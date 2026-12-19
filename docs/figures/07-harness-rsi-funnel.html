@@ -1,0 +1,184 @@
+<!-- viewport 817x660 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 7: Level 2 RSI — Cross-Dossier Harness RSI</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:660px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:660px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#e6f3f6; color:#1f7a8c; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .mm-c.on.z5 { border-color:#1f7a8c; background:#e6f3f6; color:#1f7a8c; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 8px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15.5px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node.dash { border-style:dashed; }
+  .ctr { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .lbl.c { transform:translateX(-50%); }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:10px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Level 2 RSI: Dual-Track Genome, Evidence Funnel &amp; Weight Ladder</h1>
+  <p class="sub"><em class="bc">Overview ▸ [3][5]</em>Each run carries both stamps; cheap replay and paired shadow runs precede live canary tests</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c">2 L2 / L1</div><div class="mm-c on z5">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <!-- 3 Bands -->
+  <div class="grp" style="left:14px;top:74px;width:789px;height:126px;"><span class="gname">1. Dual-Track Harness Genome (Prevents Fast Changes from Fragmenting Slow Tests)</span></div>
+  <div class="grp" style="left:14px;top:214px;width:789px;height:244px;"><span class="gname">2. Slow-Track Three-Stage Evidence Funnel (Cheap Filter First, Live Traffic Last)</span></div>
+  <div class="grp" style="left:14px;top:472px;width:789px;height:150px;"><span class="gname">3. Minimum-Weight Ladder (Prefer Lightest Fix to Prevent Rule Bloat)</span></div>
+
+  <svg width="817" height="660" aria-label="Harness RSI flows">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Dual track loops -->
+      <path d="M342,150 C342,182 80,182 80,152" marker-end="url(#a)"/>
+      <path d="M740,150 C740,182 478,182 478,152" marker-end="url(#a)"/>
+      <!-- Funnel horizontal arrows -->
+      <line x1="110" y1="274" x2="146" y2="274" marker-end="url(#a)"/>
+      <line x1="242" y1="274" x2="278" y2="274" marker-end="url(#a)"/>
+      <line x1="378" y1="274" x2="414" y2="274" marker-end="url(#a)"/>
+      <line x1="516" y1="274" x2="552" y2="274" marker-end="url(#a)"/>
+      <line x1="654" y1="274" x2="690" y2="274" marker-end="url(#a)"/>
+      <!-- Rollback -->
+      <line x1="741" y1="320" x2="741" y2="380" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- Weight ladder -->
+      <line x1="126" y1="552" x2="168" y2="552" marker-end="url(#a)"/>
+      <line x1="294" y1="552" x2="332" y2="552" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="452" y1="552" x2="490" y2="552" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="618" y1="552" x2="656" y2="552" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Band 1: Dual-track -->
+  <div class="node rsi" style="left:26px;top:90px;width:366px;height:60px;">
+    <b>Fast Track: router_state (Per-Run Attribution)</b>
+    <span>Routing weights · decaying model skill · reviewer calibration · small exploration share</span>
+  </div>
+  <div class="node rsi" style="left:424px;top:90px;width:367px;height:60px;">
+    <b>Slow Track: policy_pack (Sticky per Dossier, Shareable)</b>
+    <span>Brief templates · review &amp; audit lenses · global rules · thresholds (pinned at creation)</span>
+  </div>
+
+  <!-- Band 2: Funnel -->
+  <div class="node viz" style="left:24px;top:232px;width:86px;height:88px;">
+    <b>Signals</b>
+    <span>Human fixes · overrides · recurrences</span>
+  </div>
+  <div class="node rsi" style="left:148px;top:232px;width:94px;height:88px;">
+    <b>Proposal</b>
+    <span>Signal-driven · rate-limited · expires</span>
+  </div>
+  <div class="node rsi" style="left:280px;top:232px;width:98px;height:88px;">
+    <b>1. Replay</b>
+    <span>Labeled history filters weak ideas</span>
+  </div>
+  <div class="node rsi" style="left:416px;top:232px;width:100px;height:88px;">
+    <b>2. Shadow</b>
+    <span>Paired on same dossier; baseline acts</span>
+  </div>
+  <div class="node rsi" style="left:554px;top:232px;width:100px;height:88px;">
+    <b>3. Canary</b>
+    <span>Sharded non-inferiority · ITT scoring</span>
+  </div>
+  <div class="node human" style="left:692px;top:232px;width:99px;height:88px;">
+    <b>Approve</b>
+    <span>One-click promote + watch window</span>
+  </div>
+  <div class="node l0 ctr" style="left:660px;top:382px;width:131px;height:62px;">
+    <b>Auto / Manual Rollback</b>
+    <span>Restore prior stable pack</span>
+  </div>
+
+  <div class="node viz dash" style="left:24px;top:338px;width:306px;height:106px;">
+    <b>Why Replay &amp; Shadow Come First</b>
+    <span>Naive online A/B needs large sample counts per arm. Replay and paired shadow runs strip out task-difficulty variance via proximal metrics, keeping human burden as a release guardrail.</span>
+  </div>
+  <div class="node viz dash" style="left:342px;top:338px;width:304px;height:106px;">
+    <b>Cold-Start Discipline (Cases Before Stats)</b>
+    <span>Start with shadow warm-up; require minimum samples per bucket before auto-routing and system-wide before rule proposals. Below threshold, cite named past failures each change prevents.</span>
+  </div>
+
+  <!-- Band 3: Minimum-weight ladder -->
+  <div class="node audit" style="left:26px;top:502px;width:100px;height:104px;">
+    <b>Recurrence</b>
+    <span>Same failure class recurs across multiple dossiers</span>
+  </div>
+  <div class="node l0" style="left:170px;top:518px;width:124px;height:88px;">
+    <b>1. Script / Probe</b>
+    <span>Deterministic check · zero model calls (try first)</span>
+  </div>
+  <div class="node rsi" style="left:334px;top:508px;width:118px;height:98px;">
+    <b>2. Route Weight</b>
+    <span>Tune router_state · adds no prompt text</span>
+  </div>
+  <div class="node rsi" style="left:492px;top:498px;width:126px;height:108px;">
+    <b>3. Tagged Pattern</b>
+    <span>Inject by repo / stack tag · no global bloat</span>
+  </div>
+  <div class="node human" style="left:658px;top:488px;width:133px;height:118px;">
+    <b>4. Global Rule</b>
+    <span>Last resort · hard cap, one-in one-out · retire unused rules</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:66px;top:176px;">Online bandit · bounded step · auto-rollback on regression</div>
+  <div class="lbl" style="left:466px;top:176px;">3-stage funnel · one-click approval · reversible</div>
+
+  <div class="lbl c" style="left:129px;top:256px;">trigger</div>
+  <div class="lbl c" style="left:261px;top:256px;">draft</div>
+  <div class="lbl c" style="left:397px;top:256px;">pass</div>
+  <div class="lbl c" style="left:535px;top:256px;">pass</div>
+  <div class="lbl c" style="left:673px;top:256px;">pass</div>
+  <div class="lbl" style="left:682px;top:344px;">regression</div>
+
+  <div class="lbl c" style="left:148px;top:534px;">propose</div>
+  <div class="lbl c" style="left:314px;top:534px;">if not</div>
+  <div class="lbl c" style="left:472px;top:534px;">if not</div>
+  <div class="lbl c" style="left:638px;top:534px;">if not</div>
+
+  <div class="legend">
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>RSI / Evolution</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human approval / cap</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Deterministic / rollback</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Recurring failure</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Signals / discipline</span>
+    <span><em></em>Main flow</span>
+    <span><em class="d"></em>Rollback / escalate</span>
+  </div>
+</main>
+</body>
+</html>

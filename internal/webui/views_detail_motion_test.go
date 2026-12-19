@@ -1,0 +1,177 @@
+package webui_test
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+// animateLog records every Element.animate call from now on, so a test can say which nodes ran which animation.
+const animateLog = `window.__anims = []; const o = Element.prototype.animate; Element.prototype.animate = function (f, opts) { window.__anims.push({ cls: String(this.className), dur: opts && opts.duration, keys: JSON.stringify(f) }); return o.apply(this, arguments); }; true`
+
+func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
+	t.Run("PaintsFromTheRowWhileTheViewIsHeld", func(t *testing.T) {
+		t.Parallel()
+		f := newDetailFixture()
+		hold := make(chan struct{})
+		f.hold = hold
+		p := openDetailPage(t, f, "#/work", 800)
+		p.Eval(t, `window.__warm().then(() => true)`)
+		var got struct {
+			Ms       float64
+			Title    string
+			Phrase   string
+			Stages   int
+			CtxO     string
+			CtxKr    string
+			Skeleton int
+			Loading  bool
+		}
+		raw := p.EvalString(t, `(async () => {
+  const t0 = performance.now(); const q = (s) => document.querySelector(s);
+  void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "");
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const ms = performance.now() - t0;
+  await new Promise((r) => setTimeout(r, 200));
+  return JSON.stringify({ ms, title: q("[data-item-title]").textContent, phrase: q(".ip-phrase").textContent, stages: document.querySelectorAll(".ip-stage .ip-word").length,
+    ctxO: q('[data-ctx="o"] .ip-ctx-title').textContent, ctxKr: q('[data-ctx="kr"] .ip-ctx-title').textContent,
+    skeleton: document.querySelectorAll(".ip-stage-body[data-skeleton]").length, loading: /loading/i.test(q("[data-item-panel]").innerText) });
+})()`)
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Ms > 100 || got.Title != "Board: everything expanded by default" || got.Phrase == "" || got.Stages != 6 || got.CtxO != "O4" || got.CtxKr != "KR2" {
+			t.Errorf("instant paint = %+v", got)
+		}
+		if got.Skeleton != 5 || got.Loading { // five stages with bodies; the skipped one is a line
+			t.Errorf("held view: %d skeleton bodies, loading text %v", got.Skeleton, got.Loading)
+		}
+		close(hold)
+		p.Wait(t, `document.querySelector(".ip-goal-text") && !document.querySelector("[data-skeleton]")`)
+	})
+
+	t.Run("PrefetchedItemOpensHydrated", func(t *testing.T) {
+		t.Parallel()
+		f := newDetailFixture()
+		p := openDetailPage(t, f, "#/work", 800)
+		p.Eval(t, `window.__detail.prefetchItem(window.__ctx, "O4.KR2.W8").then(() => true)`)
+		views, boards := f.count("/api/v1/views/dossiers/"), f.count("/api/v1/views/board")
+		raw := p.EvalString(t, `(async () => {
+  void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "");
+  await new Promise((r) => requestAnimationFrame(r));
+  return JSON.stringify([document.querySelectorAll("[data-skeleton]").length, !!document.querySelector(".ip-goal-text")]);
+})()`)
+		if raw != "[0,true]" {
+			t.Errorf("after prefetch: skeletons and hydrated = %s", raw)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if f.count("/api/v1/views/dossiers/") != views || f.count("/api/v1/views/board") != boards {
+			t.Errorf("open after prefetch issued requests: views %d->%d, board %d->%d", views, f.count("/api/v1/views/dossiers/"), boards, f.count("/api/v1/views/board"))
+		}
+	})
+
+	t.Run("DesktopSlidesOnceAndSecondItemReplaces", func(t *testing.T) {
+		t.Parallel()
+		p := openDetailPage(t, newDetailFixture(), "#/work", 800)
+		p.Eval(t, animateLog)
+		p.Eval(t, `location.hash = "#/work"; window.__h = history.length`)
+		p.open("O4.KR2.W8", "")
+		p.eq("one panel animation, 240ms, transform", `JSON.stringify(window.__anims.filter((a) => a.cls.includes("item-panel")).map((a) => [a.dur, a.keys.includes("translateX")]))`, "[[240,true]]")
+		p.eq("pushed one entry", `String(history.length - window.__h)`, "1")
+		p.Eval(t, `window.__node = document.querySelector(".item-panel"); window.__anims = []`)
+		p.open("O4.KR2.W9", "")
+		p.Wait(t, `document.querySelector("[data-item-title]").textContent.startsWith("Landed")`)
+		p.eq("panel node kept", `String(window.__node === document.querySelector(".item-panel"))`, "true")
+		p.eq("no panel animation for the second item", `String(window.__anims.filter((a) => a.cls.includes("item-panel")).length)`, "0")
+		p.eq("replaced, not pushed", `String(history.length - window.__h) + location.hash`, "1#/work/O4.KR2.W9")
+		p.Eval(t, `history.back()`)
+		p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+	})
+
+	t.Run("PhoneSheetDragsToDismiss", func(t *testing.T) {
+		t.Parallel()
+		p := openDetailPage(t, newDetailFixture(), "#/work", 560)
+		p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 560, "deviceScaleFactor": 1, "mobile": true}, nil)
+		p.Call(t, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 1}, nil)
+		touch := func(kind string, y float64) {
+			pts := []map[string]any{{"x": 195, "y": y}}
+			if kind == "touchEnd" {
+				pts = []map[string]any{}
+			}
+			p.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts}, nil)
+		}
+		drag := func(y0, dy float64, steps int, pause time.Duration) {
+			touch("touchStart", y0)
+			for i := 1; i <= steps; i++ {
+				touch("touchMove", y0+dy*float64(i)/float64(steps))
+				time.Sleep(pause)
+			}
+			touch("touchEnd", 0)
+		}
+		reopen := func() {
+			p.Navigate(t, p.url+"/h.html#/work")
+			p.Wait(t, `window.__detail`)
+			p.open("O4.KR2.W8", "")
+		}
+		reopen()
+		p.eq("navrow 44px with a 36x4 grabber", `(() => { const h = document.querySelector(".ip-navrow").getBoundingClientRect(), g = document.querySelector(".ip-grabber").getBoundingClientRect(); return [h.height, g.width, g.height].join(); })()`, "44,36,4")
+		h := p.EvalFloat(`document.querySelector("[data-item-panel]").getBoundingClientRect().height`)
+
+		// 10% from the header springs back, still open at translateY(0).
+		drag(22, 0.1*h, 12, 60*time.Millisecond)
+		time.Sleep(450 * time.Millisecond)
+		p.eq("still open at translateY(0)", `document.querySelector("[data-item-panel]").style.transform + "|" + Math.round(document.querySelector("[data-item-panel]").getBoundingClientRect().top) + "|" + location.hash`, "translateY(0px)|0|#/work/O4.KR2.W8")
+
+		// A drag that starts on a body scrolled to 200px does not move the sheet.
+		p.Eval(t, `document.querySelector(".ip-body").scrollTop = 200`)
+		if got := p.EvalFloat(`document.querySelector(".ip-body").scrollTop`); got < 150 {
+			t.Fatalf("body does not scroll (%v); the fixture is too short", got)
+		}
+		drag(300, 150, 10, 30*time.Millisecond)
+		p.eq("sheet unmoved", `Math.round(document.querySelector("[data-item-panel]").getBoundingClientRect().top) + "|" + document.querySelector("[data-item-panel]").style.transform`, "0|translateY(0px)")
+
+		// 40% from the header dismisses it and restores #/work.
+		drag(22, 0.4*h, 8, 20*time.Millisecond)
+		p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+
+		// From a body at the top, the same drag dismisses too.
+		p.open("O4.KR2.W8", "")
+		p.Eval(t, `document.querySelector(".ip-body").scrollTop = 0`)
+		drag(200, 0.5*h, 8, 20*time.Millisecond)
+		p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+	})
+
+	t.Run("ColdLoadOpensOnTheStage", func(t *testing.T) {
+		t.Parallel()
+		p := openDetailPage(t, newDetailFixture(), "#/work/O4.KR2.W8?stage=audit", 520)
+		p.Wait(t, `document.querySelector(".ip-goal-text") && document.querySelector("[data-item-panel]").getAnimations().length === 0`)
+		p.Wait(t, fmtInBody("audit"))
+		p.eq("url untouched", `location.hash`, "#/work/O4.KR2.W8?stage=audit")
+		p.pressEscape()
+		p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+	})
+}
+
+// TestItemDetailOpensScrolledToTop: opening an item with no stage requested, and stepping to another item the
+// same way, always lands the panel body at the top — never mid-way down at whatever stage happens to be
+// running.
+func TestItemDetailOpensScrolledToTop(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 520)
+	p.open("O4.KR2.W8", "")
+	p.eq("opens scrolled to the top", `String(document.querySelector(".ip-body").scrollTop)`, "0")
+
+	p.Eval(t, `document.querySelector(".ip-body").scrollTop = 300`)
+	p.open("O4.KR2.W9", "")
+	p.Wait(t, `document.querySelector("[data-item-title]").textContent.startsWith("Landed")`)
+	p.eq("stepped item also starts at the top", `String(document.querySelector(".ip-body").scrollTop)`, "0")
+}
+
+func fmtInBody(stage string) string {
+	return `(() => { const b = document.querySelector(".ip-body").getBoundingClientRect(), s = document.querySelector('[data-stage="` + stage + `"]').getBoundingClientRect(); return s.top >= b.top - 2 && s.top < b.bottom - 20; })()`
+}
+
+func (p *detailPage) EvalFloat(js string) float64 {
+	p.t.Helper()
+	return float64(p.Eval(p.t, js).(float64))
+}

@@ -1,0 +1,47 @@
+package nodeagent
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// DiscoverRuntimes probes each candidate without injecting credentials (SPEC §7.7, §12.2).
+// Individual adapter failures are reported in their discovery entries.
+func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []RuntimeSpec) ([]DiscoveredRuntime, error) {
+	results := make([]DiscoveredRuntime, 0, len(candidates))
+	if len(candidates) > 0 && host == nil {
+		return results, errors.New("plugin host is required to discover runtimes")
+	}
+	for _, spec := range candidates {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		entry := DiscoveredRuntime{Spec: spec}
+		rt, err := host.StartRuntime(ctx, spec.Command, spec.Args...)
+		if err != nil {
+			entry.Error = fmt.Sprintf("start adapter: %v", err)
+		} else {
+			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, nil)
+			_ = rt.Close()
+			entry.Qualified = err == nil
+			if err != nil {
+				entry.Error = err.Error()
+			}
+		}
+		results = append(results, entry)
+	}
+	return results, ctx.Err()
+}
+
+func qualifyRuntime(ctx context.Context, host plugin.Host, rt plugin.Runtime, env map[string]string) (plugin.ProbeSuiteResult, error) {
+	res, err := host.QualifyRuntime(ctx, rt, env)
+	if err == nil && !res.Passed {
+		err = fmt.Errorf("%w: %s", plugin.ErrProbeFailed, cmp.Or(strings.TrimSpace(res.FailureReason), "qualification checks did not pass"))
+	}
+	return res, err
+}

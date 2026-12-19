@@ -1,0 +1,455 @@
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/inbox"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principal, req SubmitAuditFindingsRequest) ([]domain.AuditFinding, error) {
+	if actor != l0 && !canSubmitRun(actor, req.RunID) {
+		return nil, ErrForbidden
+	}
+	if !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {
+		return nil, invalid("audit findings submission requires run ID and positive lease epoch")
+	}
+	if s.cfg.Audit == nil {
+		return nil, invalid("audit engine is unavailable")
+	}
+	return write(ctx, s, actor, func(c command) ([]domain.AuditFinding, error) {
+		run, err := c.submissionRun(req.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if run.Role != domain.RunAuditor {
+			return nil, ErrForbidden
+		}
+		if err := c.requireLiveSubmission(run, req.LeaseEpoch, "auditor"); err != nil {
+			return nil, err
+		}
+		findings, err := s.cfg.Audit.SubmitFindings(ctx, c.tx, run, req.Findings, c.at)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range findings {
+			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest && c.s.cfg.Notifier != nil {
+				msg := fmt.Sprintf("P0 audit finding (%s) on dossier %s: %s", f.Category, f.DossierID, f.RecommendedAction)
+				event := c.event(domain.EventInboxPushRequested, domain.EntityFinding, f.ID, &f.DossierID)
+				if err := inbox.QueuePush(ctx, c.tx, event, domain.InboxP0, msg); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return viewList(findings), nil
+	})
+}
+
+func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req DecideFindingRequest) (domain.AuditFinding, error) {
+	if !canPlan(actor) {
+		return domain.AuditFinding{}, ErrForbidden
+	}
+	if !hasText(string(req.FindingID)) {
+		return domain.AuditFinding{}, invalid("finding decision requires a finding ID")
+	}
+	switch req.Action {
+	case domain.FindingAcknowledged, domain.FindingActed, domain.FindingDismissed:
+	default:
+		return domain.AuditFinding{}, invalid("finding action must be acknowledged, acted, or dismissed")
+	}
+	if req.ScheduleRework && req.Action != domain.FindingActed {
+		return domain.AuditFinding{}, invalid("rework can only be scheduled when acting on a finding")
+	}
+	if s.cfg.Audit == nil {
+		return domain.AuditFinding{}, invalid("audit engine is unavailable")
+	}
+	token := req.ActionToken
+	req.ActionToken = ""
+	mark, err := actionMark(token, req)
+	if err != nil {
+		return domain.AuditFinding{}, err
+	}
+	return write(ctx, s, actor, func(c command) (domain.AuditFinding, error) {
+		if prior, err := c.priorAction(mark); prior != nil || err != nil {
+			if err != nil {
+				return domain.AuditFinding{}, err
+			}
+			return c.tx.AuditFinding(ctx, prior.EntityID)
+		}
+		finding, err := s.cfg.Audit.DecideFinding(ctx, c.tx, actor, audit.FindingDecision{
+			FindingID:   req.FindingID,
+			Action:      req.Action,
+			SourceMsgID: req.SourceMsgID,
+			Quote:       req.Quote,
+			Reason:      req.Reason,
+			Mark:        mark,
+		}, c.at)
+		if err != nil {
+			return domain.AuditFinding{}, err
+		}
+		if req.Action == domain.FindingActed && req.ScheduleRework {
+			if err := c.scheduleAuditRework(finding); err != nil {
+				return domain.AuditFinding{}, err
+			}
+			return finding, nil
+		}
+		if d, err := c.tx.Dossier(ctx, finding.DossierID); err == nil {
+			if req.Action == domain.FindingDismissed {
+				if d, err = c.acceptEscalated(d); err != nil {
+					return domain.AuditFinding{}, err
+				}
+			}
+			if err := c.touch(d); err != nil {
+				return domain.AuditFinding{}, err
+			}
+		}
+		return finding, nil
+	})
+}
+
+func (c command) scheduleAuditRework(finding domain.AuditFinding) error {
+	d, err := c.tx.Dossier(c.ctx, finding.DossierID)
+	if err != nil {
+		return err
+	}
+	if domain.TerminalState(d.State) {
+		return invalid("cannot schedule rework on a terminal dossier")
+	}
+	if d.State == domain.DossierParked {
+		d, err = c.reactivate(d, domain.EventDetail{ReasonCode: "audit_rework", RelatedIDs: []domain.ID{finding.ID}})
+		if err != nil {
+			return err
+		}
+	}
+	if d.State == domain.DossierDelivered {
+		d, err = c.setState(d, domain.DossierRunning, "audit_rework")
+		if err != nil {
+			return err
+		}
+	}
+	if err := c.revokeRuns(d.ID, "audit_rework"); err != nil {
+		return err
+	}
+	reworkEv := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
+	reworkEv.Detail.ReasonCode = "audit_finding"
+	reworkEv.Detail.RelatedIDs = []domain.ID{finding.ID}
+	if err := c.tx.AppendEvent(c.ctx, reworkEv); err != nil {
+		return err
+	}
+	if c.s.cfg.Dispatch != nil {
+		pools, err := c.currentPools()
+		if err != nil {
+			return err
+		}
+		if _, err := c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromAudit, pools); err != nil {
+			return err
+		}
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return c.touch(d)
+}
+
+func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal, req ReviewBlindSampleRequest) (domain.BlindSample, error) {
+	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalRun {
+		return domain.BlindSample{}, ErrForbidden
+	}
+	if !hasText(string(req.SampleID)) {
+		return domain.BlindSample{}, invalid("blind sample review requires a sample ID")
+	}
+	switch req.Result {
+	case domain.BlindSampleReviewedClean:
+		if req.MissedCategory != nil {
+			return domain.BlindSample{}, invalid("reviewed_clean blind sample cannot carry a missed category")
+		}
+	case domain.BlindSampleMissedDrift:
+		if req.MissedCategory == nil || !req.MissedCategory.Valid() {
+			return domain.BlindSample{}, invalid("missed_drift blind sample requires a valid audit category")
+		}
+	default:
+		return domain.BlindSample{}, invalid("blind sample review result must be reviewed_clean or missed_drift")
+	}
+	if s.cfg.Audit == nil {
+		return domain.BlindSample{}, invalid("audit engine is unavailable")
+	}
+	return write(ctx, s, actor, func(c command) (domain.BlindSample, error) {
+		if actor.Kind == domain.PrincipalRun {
+			run, err := c.tx.Run(ctx, actor.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				return domain.BlindSample{}, ErrForbidden
+			}
+			if err != nil {
+				return domain.BlindSample{}, err
+			}
+			if run.Role != domain.RunAuditor && run.Role != domain.RunReviewer {
+				return domain.BlindSample{}, ErrForbidden
+			}
+		}
+		return s.cfg.Audit.ReviewBlindSample(ctx, c.tx, actor, audit.BlindSampleReview{
+			SampleID:       req.SampleID,
+			Result:         req.Result,
+			MissedCategory: req.MissedCategory,
+			Notes:          req.Notes,
+			EvidenceRefs:   req.EvidenceRefs,
+		}, c.at)
+	})
+}
+
+func validEvalCaseSource(s domain.EvalCaseSource) bool {
+	switch s {
+	case domain.EvalSourceCorrection, domain.EvalSourceEscapedDefect, domain.EvalSourceBlindSample:
+		return true
+	default:
+		return false
+	}
+}
+
+func validEvalCaseCategory(c domain.EvalCaseCategory) bool {
+	switch c {
+	case domain.EvalCategoryIntentDeviation, domain.EvalCategoryOverBuilding,
+		domain.EvalCategoryMisprioritization, domain.EvalCategoryExecutionDefect:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *service) AddEvalCase(ctx context.Context, actor domain.Principal, req AddEvalCaseRequest) (domain.EvalCase, error) {
+	if !authenticated(actor) {
+		return domain.EvalCase{}, ErrForbidden
+	}
+	if actor.Kind != domain.PrincipalHuman {
+		var dossierPtr *domain.ID
+		entityID := domain.ID("eval_cases")
+		if hasText(string(req.DossierID)) {
+			id := req.DossierID
+			dossierPtr = &id
+			entityID = id
+		}
+		s.recordForbiddenZoneBlocked(ctx, actor, domain.EntityEvalCase, entityID, dossierPtr, "eval_cases")
+		return domain.EvalCase{}, fmt.Errorf("%w: %w", ErrForbidden, genome.ErrForbiddenZone)
+	}
+	if !hasText(string(req.DossierID)) || !hasText(req.Description) {
+		return domain.EvalCase{}, invalid("eval case requires a dossier ID and description")
+	}
+	if !validEvalCaseSource(req.Source) {
+		return domain.EvalCase{}, invalid("unknown eval case source")
+	}
+	if !validEvalCaseCategory(req.Category) {
+		return domain.EvalCase{}, invalid("unknown eval case category")
+	}
+	evidenceRefs := []string{}
+	if len(req.EvidenceRefs) > 0 {
+		var err error
+		evidenceRefs, err = orderedStrings(req.EvidenceRefs)
+		if err != nil {
+			return domain.EvalCase{}, err
+		}
+	}
+	patternTags := []string{}
+	if len(req.PatternTags) > 0 {
+		var err error
+		patternTags, err = orderedStrings(req.PatternTags)
+		if err != nil {
+			return domain.EvalCase{}, err
+		}
+	}
+	return write(ctx, s, actor, func(c command) (domain.EvalCase, error) {
+		if _, err := c.tx.Dossier(ctx, req.DossierID); err != nil {
+			return domain.EvalCase{}, err
+		}
+		recordedAt := c.at
+		if !req.RecordedAt.IsZero() {
+			recordedAt = utc(req.RecordedAt)
+		}
+		ec := domain.EvalCase{
+			ID:              s.ids.NewID(),
+			DossierID:       req.DossierID,
+			Source:          req.Source,
+			Category:        req.Category,
+			ExpectedFinding: req.ExpectedFinding,
+			EvidenceRefs:    evidenceRefs,
+			Description:     strings.TrimSpace(req.Description),
+			PatternTags:     patternTags,
+			RecordedAt:      recordedAt,
+			CuratedBy:       actor,
+			CreatedAt:       c.at,
+		}
+		ev := c.event(domain.EventEvalCaseRecorded, domain.EntityEvalCase, ec.ID, &ec.DossierID)
+		ev.Detail.ReasonCode = string(ec.Source)
+		if err := c.tx.InsertEvalCase(ctx, ec, ev); err != nil {
+			return domain.EvalCase{}, err
+		}
+		return ec, nil
+	})
+}
+
+func (s *service) EvaluateAuditColdStart(ctx context.Context, actor domain.Principal, req EvaluateColdStartRequest) (domain.ColdStartEvalReport, error) {
+	if !canPlan(actor) && actor != l0 {
+		return domain.ColdStartEvalReport{}, ErrForbidden
+	}
+	if req.SplitAt.IsZero() {
+		return domain.ColdStartEvalReport{}, invalid("cold-start evaluation requires a split timestamp")
+	}
+	if s.cfg.Audit == nil {
+		return domain.ColdStartEvalReport{}, invalid("audit engine is unavailable")
+	}
+	req.PolicyPackVer = strings.TrimSpace(req.PolicyPackVer)
+	if req.LensID == "" {
+		return read(ctx, s.db, func(r store.Reader) (domain.ColdStartEvalReport, error) {
+			if req.PolicyPackVer == "" && s.cfg.Genome != nil {
+				if active, err := s.cfg.Genome.Active(ctx, r, domain.TrackPolicyPack); err == nil {
+					req.PolicyPackVer = active.Label
+				} else if !errors.Is(err, store.ErrNotFound) {
+					return domain.ColdStartEvalReport{}, err
+				}
+			}
+			if req.PolicyPackVer == "" {
+				req.PolicyPackVer = s.cfg.PolicyPackVer
+			}
+			return s.scoreAuditColdStart(ctx, r, req, "", utc(s.clock.Now()))
+		})
+	}
+	if actor.Kind != domain.PrincipalHuman && actor != l0 {
+		return domain.ColdStartEvalReport{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.ColdStartEvalReport, error) {
+		label, payload, err := genome.ReadPolicyCandidate(ctx, c.tx, req.PolicyPackVer)
+		if err != nil {
+			return domain.ColdStartEvalReport{}, err
+		}
+		idx := slices.IndexFunc(payload.AuditLenses, func(l domain.Lens) bool { return l.ID == req.LensID && l.Kind == "audit" })
+		if idx < 0 {
+			return domain.ColdStartEvalReport{}, invalid(fmt.Sprintf("audit lens %s is absent from %s", req.LensID, label))
+		}
+		lens := genome.AuditLensContent(payload.AuditLenses[idx])
+		req.PolicyPackVer = label
+		report, err := s.scoreAuditColdStart(ctx, c.tx, req, lens.Category, c.at)
+		if err != nil {
+			return report, err
+		}
+		report.LensID = lens.ID
+		ev := c.event(domain.EventAuditLensEvaluated, domain.EntityGenome, lens.EvidenceID(), nil)
+		ev.Detail.ReasonCode = report.Reason
+		if report.Passed {
+			ev.Detail.ReasonCode = "passed"
+		}
+		ev.Detail.Changes, err = fieldChange[any](nil, "cold_start_eval", nil, report)
+		if err != nil {
+			return report, err
+		}
+		return report, c.tx.AppendEvent(ctx, ev)
+	})
+}
+
+func (s *service) scoreAuditColdStart(ctx context.Context, r store.Reader, req EvaluateColdStartRequest, category domain.AuditCategory, at time.Time) (domain.ColdStartEvalReport, error) {
+	return s.cfg.Audit.EvaluateColdStart(ctx, r, audit.ColdStartEvalRequest{
+		PolicyPackVer: req.PolicyPackVer, SplitAt: utc(req.SplitAt), Category: category,
+		PredictedFindings: req.PredictedFindings,
+	}, at)
+}
+
+func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error) {
+	if dossierID != nil && !hasText(string(*dossierID)) {
+		return nil, invalid("findings filter requires a non-empty dossier ID")
+	}
+	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.AuditFinding, error) {
+		rows, err := r.AuditFindings(ctx, dossierID)
+		return viewList(rows), err
+	})
+}
+
+func (c command) sweepDetectors() error {
+	if c.s.cfg.Audit == nil {
+		return nil
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, pools, c.at)
+	if err != nil {
+		return err
+	}
+	for _, alert := range res.Opened {
+		if err := c.queueAlertPush(alert); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) sweepBlindSamples() error {
+	if c.s.cfg.Audit == nil {
+		return nil
+	}
+	_, err := c.s.cfg.Audit.SelectBlindSamples(c.ctx, c.tx, c.at)
+	return err
+}
+
+func (c command) sweepAuditorTriggers() error {
+	if c.s.cfg.Audit == nil || c.s.cfg.Dispatch == nil {
+		return nil
+	}
+	triggers, err := c.s.cfg.Audit.SelectTriggers(c.ctx, c.tx, c.at)
+	if err != nil {
+		return err
+	}
+	if len(triggers) == 0 {
+		return nil
+	}
+	runs, err := c.tx.Runs(c.ctx, nil)
+	if err != nil {
+		return err
+	}
+	activeAuditor := make(map[domain.ID]bool)
+	for _, r := range runs {
+		if r.EndedAt == nil && r.Role == domain.RunAuditor && r.DossierID != nil {
+			activeAuditor[*r.DossierID] = true
+		}
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	for _, tr := range triggers {
+		if activeAuditor[tr.DossierID] {
+			continue
+		}
+		d, err := c.tx.Dossier(c.ctx, tr.DossierID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		res, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
+			DossierID:     d.ID,
+			Role:          domain.RunAuditor,
+			Provenance:    domain.RunFromScheduled,
+			Pools:         pools,
+			Now:           c.at,
+			TriggerKind:   string(tr.Kind),
+			BriefOverride: tr.ContextBrief,
+			AvoidRuntime:  tr.WorkerRuntime,
+		})
+		if err != nil {
+			return err
+		}
+		if res.Queued {
+			activeAuditor[tr.DossierID] = true
+		}
+	}
+	return nil
+}

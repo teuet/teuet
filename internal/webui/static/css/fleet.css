@@ -1,0 +1,110 @@
+/* Fleet: a sentence, a budget line, then one block() per online node (band + rail + its workers/pools rows),
+   offline nodes collapsed to one line, and repositories. Blocks/meter/chip primitives live in styles.css;
+   this file only lays out fleet-specific row content. */
+.fleet { display: flex; flex-direction: column; gap: 20px; }
+.fleet-sentence { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 600; }
+.fleet-budget { margin: -12px 0 0; display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+.fleet-budget-clause { display: flex; gap: 6px; align-items: baseline; }
+.fleet[data-updating] .fleet-sentence { opacity: 0.7; transition: opacity var(--dur-fast) var(--ease-out); }
+
+.fleet-area { display: flex; flex-direction: column; }
+/* Run rows and pool rows share one row-list grid per status group (online/offline), not per
+   node block: every .fleet-node block is itself a subgrid row spanning both tracks, so a run row
+   in one block and a pool row several blocks down line up at the same x (goal 2, revision
+   KWVKOTII) -- a long handle or a wide quota reading in any block only ever grows the shared
+   track, never shifts one block out of step with the rest. */
+/* The main column's minmax floor (80px) guarantees every row's label/title column a minimum
+   reachable width even when the tail column's own content (a long model list) wants more than
+   the row has to spare -- otherwise a max-content tail column is sized first and the main 1fr
+   track gets whatever is left over, which a long enough tail can squeeze to nothing (phone
+   layout review: "idle" rendering one letter per line). */
+.fleet-online, .fleet-offline-body { display: grid; grid-template-columns: minmax(80px, 1fr) max-content; }
+.fleet-node { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.fleet-node > .blk-band { grid-column: 1 / -1; }
+.fleet-node .blk-rows, .fleet-node .fleet-workers, .fleet-node .fleet-pools { display: contents; }
+.fleet-node .blk-band { flex-wrap: wrap; row-gap: 2px; }
+.fleet-node.is-offline { color: var(--muted); }
+
+.fleet-band { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.fleet-band-name { font-weight: 600; color: var(--ink); }
+.fleet-band-heartbeat { margin-left: auto; }
+/* The node-level quota-staleness note only prints when every pool shares it. */
+.fleet-band-quota:empty { display: none; }
+/* A node's self-reported version (SPEC requirement 1, 3) is empty on an unstamped build. */
+.fleet-band-version:empty { display: none; }
+
+.fleet-row { display: flex; align-items: center; gap: 10px; padding: 8px var(--space-3); border-top: 1px solid var(--line); flex-wrap: wrap; }
+/* Within a node block, a run row and a pool row are rows of the shared .fleet-online/
+   .fleet-offline-body grid above: each spans both tracks and subgrids them, so its own two
+   cells -- main (handle+title, or the pool's label/bar) and tail (the started-at time, or a
+   pool's circuit pill/models) -- land in the same two columns every other row in the fleet uses,
+   whatever that row's own content measures (goal 2, revision KWVKOTII). */
+.fleet-node .fleet-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: 12px; align-items: baseline; flex-wrap: initial; }
+.fleet-worker-link { min-width: 0; }
+/* justify-self stays the grid default (stretch): the cell's own box -- not just its text -- must
+   fill the whole reserved tail track, or a short piece of tail content (a brief "26s ago", say)
+   shrinks its box to fit and ends up starting well right of a longer one's, the same drift this
+   grid exists to remove; text-align carries the right-aligned look instead. */
+.fleet-worker-since { text-align: right; }
+.fleet-pool-main { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
+.fleet-pool-main .barrow { flex: 1 1 auto; min-width: 0; }
+.fleet-pool-main:has(.fleet-pool-profile) { flex-wrap: wrap; row-gap: 2px; }
+.fleet-pool-profile { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fleet-pool-label { flex: 0 1 auto; min-width: 0; white-space: normal; }
+.fleet-pool-reason { flex: 1 1 auto; min-width: 80px; }
+/* The tail's own intrinsic width is bounded (not just the models text's font-size): without this, an
+   unwrapped model list's full-length max-content contribution would blow out the shared .fleet-online
+   grid's tail track (fleet-area comment above) for every row in the fleet, squeezing the main track's
+   1fr track down to near nothing -- "idle" rendering one letter per line (phone layout review). Wrapping
+   inside a bounded tail keeps every model name fully reachable (goal 4) without that side effect. */
+.fleet-pool-tail { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: min(42vw, 260px); }
+.fleet-pool-models { font-size: 12px; min-width: 80px; white-space: normal; text-align: right; }
+
+.fleet-item { display: flex; min-width: 0; }
+.fleet-item .mono { flex: none; }
+/* The title shrinks and ellipsizes first; the stage word (last) never shrinks or truncates.
+   Separators are their own flex items (.fleet-sep) holding the " · " or " " between pieces;
+   white-space: pre keeps their spacing, since a UA would otherwise trim a leading space at an item's line start. */
+.fleet-sep { flex: none; white-space: pre; }
+.fleet-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: pre; min-width: 80px; }
+.fleet-stage { flex: none; white-space: pre; }
+/* A single-cell informational row (the idle line, the collapsed "no L3" line) has only one child: let it
+   span both of the shared grid's tracks instead of being confined to the (possibly narrow) main track alone. */
+.fleet-node .fleet-row.muted { grid-template-columns: 1fr; }
+
+/* Offline nodes collapse to one muted summary line; opening it reveals the same blocks (SPEC 4.2). */
+.fleet-offline[hidden] { display: none; }
+.fleet-offline > summary { list-style: none; cursor: pointer; padding: 10px var(--space-3); color: var(--muted); font-size: 14px; line-height: 1.3; }
+.fleet-offline > summary::-webkit-details-marker { display: none; }
+.fleet-offline > summary::before { content: "▸ "; }
+.fleet-offline[open] > summary::before { content: "▾ "; }
+
+.fleet-failed { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; color: var(--danger-text); padding: 8px var(--space-3); }
+.fleet .skeleton-stack { width: 100%; }
+
+.fleet-section { display: flex; flex-direction: column; gap: 8px; }
+.fleet-section .section-title { margin: 0; font-size: 15px; }
+.fleet-repo { justify-content: flex-start; }
+
+/* L3 presence rows (SPEC §7.6, §8.3): one line each, handle and presence never wrap apart so the
+   row reads on a phone screen without the presence word dropping to its own line. */
+.fleet-l3 { flex-wrap: nowrap; gap: 8px; }
+.fleet-l3-handle { flex: none; }
+.fleet-l3-presence { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-l3-wake { flex: none; margin-left: auto; }
+/* Hosted-L3 (SPEC hosted-L3 addendum, requirement 5): same slot as the wake text, shown only
+   while a hosting lease is live for this member (empty text collapses to nothing). */
+.fleet-l3-hosted { flex: none; margin-left: 8px; }
+
+@media (max-width: 640px) {
+  .fleet-band-heartbeat { margin-left: 0; }
+  /* The right-hand "last item for L3 ..." text otherwise claims enough of the row's width to truncate
+     the status itself (e.g. "L3 not connected" clipped to "L3 no...") on a phone screen;
+     wrapping the status under the member's name reads it in full instead. */
+  .fleet-l3 { flex-wrap: wrap; }
+  .fleet-l3-presence { flex-basis: 100%; white-space: normal; overflow: visible; text-overflow: clip; }
+  .fleet-l3-wake { margin-left: 0; }
+  .fleet-l3-hosted { margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) { .fleet[data-updating] .fleet-sentence { transition: none; } }

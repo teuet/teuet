@@ -1,0 +1,147 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+type sqliteDB struct {
+	*ledgerDB
+}
+
+// OpenSQLite opens a local ledger and applies embedded migrations before returning (SPEC §11.1).
+func OpenSQLite(ctx context.Context, path string) (Database, error) {
+	inMemory := path == ":memory:"
+	if path == "" {
+		return nil, errors.New("ledger path is empty")
+	}
+
+	dsn := url.URL{Scheme: "file"}
+	if inMemory {
+		dsn.Opaque = ":memory:"
+	} else {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve ledger path: %w", err)
+		}
+		dsn.Path = filepath.ToSlash(absolute)
+	}
+	// In WAL mode, synchronous NORMAL syncs at checkpoints rather than on every
+	// commit. A process crash loses nothing; a power loss or OS crash can roll
+	// back only the latest commits and never corrupts the ledger.
+	dsn.RawQuery = url.Values{
+		"_foreign_keys": {"on"},
+		"_busy_timeout": {"5000"},
+		"_pragma":       {"recursive_triggers(1)", "synchronous(NORMAL)"},
+		"_txlock":       {"immediate"},
+	}.Encode()
+
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, fmt.Errorf("open ledger: %w", err)
+	}
+	if inMemory {
+		// A private in-memory database lives on one connection.
+		db.SetMaxOpenConns(1)
+	} else {
+		var journal string
+		err = db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&journal)
+		if err == nil && journal != "wal" {
+			err = fmt.Errorf("SQLite returned journal mode %q", journal)
+		}
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("enable ledger WAL: %w", err)
+		}
+	}
+
+	if err := migrateSQLite(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate ledger: %w", err)
+	}
+	return &sqliteDB{newLedger(db, sqliteDialect, false)}, nil
+}
+
+// OpenSQLiteReadOnly opens an existing ledger file strictly read-only for demo serving (SPEC §14.4):
+// SQLite's own mode=ro plus query_only(1) refuse any write at the driver level, and no migration runs,
+// so a periodically refreshed copy of a live ledger can be served without this process ever touching
+// it. The caller is expected to re-point or restart against a freshly refreshed copy; this connection
+// does not watch the file for changes.
+func OpenSQLiteReadOnly(ctx context.Context, path string) (Database, error) {
+	if path == "" || path == ":memory:" {
+		return nil, errors.New("read-only ledger path must be a file")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve ledger path: %w", err)
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}
+	dsn.RawQuery = url.Values{
+		"mode":          {"ro"},
+		"_busy_timeout": {"5000"},
+		"_pragma":       {"query_only(1)"},
+	}.Encode()
+
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, fmt.Errorf("open read-only ledger: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open read-only ledger: %w", err)
+	}
+	return &sqliteDB{newLedger(db, sqliteDialect, true)}, nil
+}
+
+// SQLiteSchemaVersion reports a standalone SQLite ledger file's applied migration count. It opens
+// its own short-lived strictly read-only connection with no migration side effects, so it is safe
+// to call against a `VACUUM INTO` snapshot a `teuet ledger backup`/`verify` manifest describes.
+func SQLiteSchemaVersion(ctx context.Context, path string) (int, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return 0, fmt.Errorf("resolve ledger path: %w", err)
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return 0, fmt.Errorf("open ledger snapshot: %w", err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRowContext(ctx, "SELECT coalesce(max(version), 0) FROM schema_migrations").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read ledger snapshot schema version: %w", err)
+	}
+	return version, nil
+}
+
+// SQLiteIntegrityCheck runs SQLite's own `PRAGMA integrity_check` against a standalone ledger
+// file and returns the first reported problem, or "" when the file is structurally sound. It
+// opens its own short-lived strictly read-only connection, like SQLiteSchemaVersion.
+func SQLiteIntegrityCheck(ctx context.Context, path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve ledger path: %w", err)
+	}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: url.Values{"mode": {"ro"}}.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return "", fmt.Errorf("open ledger snapshot: %w", err)
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
+		return "", fmt.Errorf("check ledger snapshot integrity: %w", err)
+	}
+	if result == "ok" {
+		return "", nil
+	}
+	return result, nil
+}

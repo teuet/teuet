@@ -1,0 +1,296 @@
+package domain
+
+import "time"
+
+// RunRole is the role of an execution (SPEC §2.2).
+type RunRole string
+
+const (
+	RunWorker      RunRole = "worker"
+	RunReviewer    RunRole = "reviewer"
+	RunCoordinator RunRole = "coordinator"
+	RunAuditor     RunRole = "auditor"
+	RunProposer    RunRole = "proposer"
+	RunVerifier    RunRole = "verifier"
+	RunMerge       RunRole = "merge"
+)
+
+// RunOutcome is assigned when a run ends (SPEC §2.2).
+type RunOutcome string
+
+const (
+	RunSucceeded      RunOutcome = "succeeded"
+	RunFailed         RunOutcome = "failed"
+	RunCancelled      RunOutcome = "cancelled"
+	RunLeaseLost      RunOutcome = "lease_lost"
+	RunOutcomeUnknown RunOutcome = "outcome_unknown"
+)
+
+// RunProvenance records why a run exists (SPEC §2.2).
+type RunProvenance string
+
+const (
+	RunFromAudit     RunProvenance = "audit"
+	RunFromSteer     RunProvenance = "steer"
+	RunFromRework    RunProvenance = "rework"
+	RunFromScheduled RunProvenance = "scheduled"
+)
+
+// Basis distinguishes estimates from measurements (SPEC §2.2, §13.4, §14.2).
+type Basis string
+
+const (
+	BasisMeasured  Basis = "measured"
+	BasisEstimated Basis = "estimated"
+)
+
+// ReviewerIndependence records whether a reviewer used another vendor or another session (SPEC §4.3–§4.4).
+type ReviewerIndependence string
+
+const (
+	ReviewerCrossVendor ReviewerIndependence = "cross_vendor"
+	ReviewerSessionOnly ReviewerIndependence = "session_only"
+)
+
+// Run is one execution. Cost, when available, is in USD (SPEC §2.2, §4.3, §8.3, §12.2).
+// An empty NodeID paired with LeaseEpoch == 0 means the run is queued and unleased.
+// A nil LeaseExpiresAt on a leased Phase 0 run keeps it outside Phase 1 lease-expiry reclaim.
+type Run struct {
+	ID        ID      `json:"id"`
+	DossierID *ID     `json:"dossier_id,omitempty"`
+	Role      RunRole `json:"role"`
+	Runtime   string  `json:"runtime"`
+	Model     *string `json:"model,omitempty"`
+	ModelTier *string `json:"model_tier,omitempty"`
+	Effort    string  `json:"effort,omitempty"`
+	// LowestEffort, when set, records that this run was enqueued asking for the
+	// lowest effort its runtime declares (e.g. a mechanical merge-conflict rebase
+	// rework, SPEC §4.6): a pull-time re-filter honors it even if the original pool
+	// is no longer the one granting the lease.
+	LowestEffort   bool       `json:"lowest_effort,omitempty"`
+	NodeID         ID         `json:"node_id"`
+	LeaseEpoch     int64      `json:"lease_epoch"`
+	LeaseNonceHash Hash       `json:"-"`
+	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
+	// LastEventAt is the kernel-clock-normalized time of this lease's last node
+	// heartbeat-reported runtime event (nil before the first one). It is set outside
+	// the audit log like LeaseExpiresAt, and feeds only the run_silent detector
+	// (SPEC §5.1, §8.3); it never gates dispatch.
+	LastEventAt          *time.Time           `json:"last_event_at,omitempty"`
+	SessionID            string               `json:"session_id,omitempty"`
+	PoolID               ID                   `json:"pool_id,omitempty"`
+	ShardKey             string               `json:"shard_key,omitempty"`
+	WorktreePath         string               `json:"worktree_path,omitempty"`
+	ReviewerIndependence ReviewerIndependence `json:"reviewer_independence,omitempty"`
+	RouterStateVer       string               `json:"router_state_ver,omitempty"`
+	PolicyPackVer        string               `json:"policy_pack_ver,omitempty"`
+	// InstructionSurfaceDigest is the adapter's own reported digest (plugin.Handshake) of
+	// the node owner's user-level instruction surface at the time of this run, recorded
+	// next to PolicyPackVer so an unpinned personal-config drift is as visible as a policy
+	// pin deviation (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means unreported.
+	InstructionSurfaceDigest string   `json:"instruction_surface_digest,omitempty"`
+	IntentRev                Revision `json:"intent_rev"`
+	Tokens                   *int64   `json:"tokens,omitempty"`
+	ReservedCost             float64  `json:"reserved_cost"`
+	// CostCapUSD is the run hard cap (SPEC §10.1): the node stops the runtime and
+	// fails the run once measured spend crosses it. Nil means no cap is known.
+	CostCapUSD       *float64       `json:"cost_cap_usd,omitempty"`
+	Cost             *float64       `json:"cost,omitempty"`
+	CostBasis        *Basis         `json:"cost_basis,omitempty"`
+	StartedAt        time.Time      `json:"started_at"`
+	EndedAt          *time.Time     `json:"ended_at,omitempty"`
+	Outcome          *RunOutcome    `json:"outcome,omitempty"`
+	ErrorClass       string         `json:"error_class,omitempty"`
+	ErrorMessage     string         `json:"error_message,omitempty"`
+	FailoverFrom     *ID            `json:"failover_from,omitempty"`
+	Provenance       *RunProvenance `json:"provenance,omitempty"`
+	ShadowProposalID *ID            `json:"shadow_proposal_id,omitempty"`
+	ShadowOfRunID    *ID            `json:"shadow_of_run_id,omitempty"`
+	TriggerKind      string         `json:"trigger_kind,omitempty"`
+	// ResumeNodeID and ResumeRunID carry a resume hint L0 copies from the predecessor run
+	// when it creates the next worker run for the same dossier on a steer, rework, or
+	// wall/lease-loss provenance: SessionID above is prefilled with the predecessor's
+	// session as part of the same hint. The node resumes only when its own ID equals
+	// ResumeNodeID and the predecessor run (ResumeRunID)'s worktree still exists; otherwise
+	// it starts fresh with the full brief and ignores the prefilled SessionID. Meta roles
+	// and shadow runs never carry a hint (unchanged).
+	ResumeNodeID ID `json:"resume_node_id,omitempty"`
+	ResumeRunID  ID `json:"resume_run_id,omitempty"`
+	// ResumeBriefDelta is the steer text or rework finding plus the new intent revision: the
+	// prompt a resumed run sends instead of the full brief (empty when there is no hint).
+	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
+}
+
+// ArtifactType is part of an artifact's content-hash namespace (SPEC §2.3).
+type ArtifactType string
+
+const (
+	ArtifactPlan              ArtifactType = "plan"
+	ArtifactDesign            ArtifactType = "design"
+	ArtifactPatch             ArtifactType = "patch"
+	ArtifactCommit            ArtifactType = "commit"
+	ArtifactTestReceipt       ArtifactType = "test_receipt"
+	ArtifactDeployReceipt     ArtifactType = "deploy_receipt"
+	ArtifactAcceptanceReceipt ArtifactType = "acceptance_receipt"
+	ArtifactReview            ArtifactType = "review"
+	ArtifactLog               ArtifactType = "log"
+	ArtifactContract          ArtifactType = "contract"
+	ArtifactOther             ArtifactType = "other"
+)
+
+// SecretScan is the outcome of checking artifact content before storage (SPEC §9.5).
+type SecretScan string
+
+const (
+	ScanClean    SecretScan = "clean"
+	ScanRedacted SecretScan = "redacted"
+	ScanBlocked  SecretScan = "blocked"
+)
+
+// Artifact is immutable content metadata. ArtifactLink carries its run and dossier associations (SPEC §2.3).
+type Artifact struct {
+	SHA256         Hash         `json:"sha256"`
+	Type           ArtifactType `json:"type"`
+	SchemaVer      int          `json:"schema_ver"`
+	CASRef         string       `json:"cas_ref"`
+	Size           int64        `json:"size"`
+	RetentionClass string       `json:"retention_class"`
+	SecretScan     SecretScan   `json:"secret_scan"`
+}
+
+// ArtifactLink attaches immutable evidence to a dossier and intent, optionally through a run (SPEC §2.3, §4.8).
+type ArtifactLink struct {
+	ID             ID        `json:"id"`
+	ArtifactSHA256 Hash      `json:"artifact_sha256"`
+	DossierID      ID        `json:"dossier_id"`
+	IntentRev      Revision  `json:"intent_rev"`
+	RunID          *ID       `json:"run_id,omitempty"`
+	ObservationID  *ID       `json:"observation_id,omitempty"`
+	LinkedAt       time.Time `json:"linked_at"`
+}
+
+// ProbeResult binds trusted verifier evidence to one check in a delivery's intent (SPEC §3.2, §4.7).
+type ProbeResult struct {
+	ID             ID                 `json:"id"`
+	DossierID      ID                 `json:"dossier_id"`
+	IntentRev      Revision           `json:"intent_rev"`
+	DeliverySHA256 Hash               `json:"delivery_sha256"`
+	CheckID        ID                 `json:"check_id"`
+	RunID          ID                 `json:"run_id"`
+	EvidenceSHA256 Hash               `json:"evidence_sha256"`
+	Result         VerificationResult `json:"result"`
+	RecordedAt     time.Time          `json:"recorded_at"`
+}
+
+// Decision is a verdict's judgment (SPEC §2.4).
+type Decision string
+
+const (
+	DecisionApprove Decision = "approve"
+	DecisionReject  Decision = "reject"
+	DecisionModify  Decision = "modify"
+)
+
+// Severity is the severity of a review verdict (SPEC §2.4, §4.4).
+type Severity string
+
+const (
+	SeverityP0 Severity = "P0"
+	SeverityP1 Severity = "P1"
+	SeverityP2 Severity = "P2"
+	SeverityP3 Severity = "P3"
+)
+
+// VerdictProvenance describes the authority used for a verdict (SPEC §2.4, §7.5).
+type VerdictProvenance string
+
+const (
+	VerdictHuman        VerdictProvenance = "human"
+	VerdictHumanRelayed VerdictProvenance = "human-relayed"
+	VerdictL3Delegated  VerdictProvenance = "l3-delegated"
+	VerdictAgent        VerdictProvenance = "agent"
+)
+
+// Verdict is a judgment anchored to an artifact and intent (SPEC §2.4, §3.2, §13.1).
+type Verdict struct {
+	ID                 ID                `json:"id"`
+	ArtifactSHA256     Hash              `json:"artifact_sha256"`
+	DossierID          ID                `json:"dossier_id"`
+	IntentRev          Revision          `json:"intent_rev"`
+	Decision           Decision          `json:"decision"`
+	Severity           *Severity         `json:"severity,omitempty"`
+	Reason             string            `json:"reason,omitempty"`
+	ProductionScenario string            `json:"production_scenario,omitempty"`
+	Provenance         VerdictProvenance `json:"provenance"`
+	Principal          Principal         `json:"principal"`
+	OnBehalfOf         *ID               `json:"on_behalf_of,omitempty"`
+	SourceMsgID        string            `json:"source_msg_id,omitempty"`
+	Quote              string            `json:"quote,omitempty"`
+	GrantRef           string            `json:"grant_ref,omitempty"`
+	SpotChecked        bool              `json:"spot_checked,omitempty"`
+	DeniedAt           *time.Time        `json:"denied_at,omitempty"`
+	Unsolicited        bool              `json:"unsolicited,omitempty"`
+	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
+	CreatedAt          time.Time         `json:"created_at"`
+}
+
+// AskKind is one of the four decisions requiring a human (SPEC §2.5).
+type AskKind string
+
+const (
+	AskAuthorization    AskKind = "authorization"
+	AskIrreversibleRisk AskKind = "irreversible_risk"
+	AskProductTradeoff  AskKind = "product_tradeoff"
+	AskFieldAcceptance  AskKind = "field_acceptance"
+)
+
+// AskTimeout is the safe default at the deadline (SPEC §2.5, §7.4).
+type AskTimeout string
+
+const (
+	TimeoutPark          AskTimeout = "park"
+	TimeoutRouteToDeputy AskTimeout = "route_to_deputy"
+	TimeoutKeepWaiting   AskTimeout = "keep_waiting"
+	TimeoutTakeFallback  AskTimeout = "take_fallback"
+)
+
+// InboxTier is the urgency of an inbox entry (SPEC §7.4).
+type InboxTier string
+
+const (
+	InboxP0  InboxTier = "P0"
+	InboxP1  InboxTier = "P1"
+	InboxFYI InboxTier = "FYI"
+)
+
+// AskState is the lifecycle of a human request (SPEC §2.5).
+type AskState string
+
+const (
+	AskOpen      AskState = "open"
+	AskAnswered  AskState = "answered"
+	AskTimedOut  AskState = "timed_out"
+	AskWithdrawn AskState = "withdrawn"
+)
+
+// Ask is a request to a human addressee, with optional aggregation and a safe default (SPEC §2.5, §7.4).
+type Ask struct {
+	ID           ID       `json:"id"`
+	Kind         AskKind  `json:"kind"`
+	Addressee    ID       `json:"addressee"`
+	DossierIDs   []ID     `json:"dossier_ids"`
+	RootCauseKey string   `json:"root_cause_key,omitempty"`
+	Question     string   `json:"question"`
+	Options      []string `json:"options"`
+	// UniquelyHuman states what only a human knows that would change the decision. Required on a
+	// human-context escalation (EVHI); the proposed alternatives are the Options.
+	UniquelyHuman  string     `json:"uniquely_human,omitempty"`
+	Deadline       time.Time  `json:"deadline"`
+	TimeoutDefault AskTimeout `json:"timeout_default,omitempty"`
+	Tier           InboxTier  `json:"tier"`
+	State          AskState   `json:"state"`
+	AnswerVerdict  *ID        `json:"answer_verdict,omitempty"`
+	AnswerOption   *string    `json:"answer_option,omitempty"`
+	OpenedAt       time.Time  `json:"opened_at"`
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+}

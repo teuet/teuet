@@ -1,0 +1,168 @@
+package webui_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// motionScript drives the three helper modules against a tiny DOM stub with real timers.
+// Each check prints "ok <name>" or "FAIL <name>: detail"; argv[3] selects the group.
+const motionScript = `
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+let reducedMotion = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+class El extends EventTarget {
+  constructor(tag = "div") { super(); this.tag = tag; this.style = { setProperty() {} }; this.dataset = {}; this.attrs = {}; this.anims = []; this.removed = false; this.textContent = ""; this.children = [];
+    this.classList = { s: new Set(), add: (c) => this.classList.s.add(c), remove: (...c) => c.forEach((x) => this.classList.s.delete(x)), contains: (c) => this.classList.s.has(c) }; this.top = 0; this.offsetWidth = 1; }
+  set className(v) { this._cn = v; } get className() { return this._cn ?? ""; }
+  append(...c) { this.children.push(...c); } appendChild(c) { this.children.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = v; } remove() { this.removed = true; }
+  getBoundingClientRect() { return { top: this.top, left: 0, height: 40, width: 100 }; }
+  animate(frames, opts) { const a = { frames, opts }; this.anims.push(a); setTimeout(() => a.onfinish?.(), opts.duration); return a; }
+}
+const links = [];
+globalThis.document = { head: { appendChild: (l) => links.push(l) }, querySelector: (s) => (sheetOpen && s === "[data-sheet-open]" ? {} : null), createElement: (t) => new El(t), documentElement: new El(), scrollingElement: { scrollTop: 0 } };
+let sheetOpen = false;
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+globalThis.matchMedia = () => ({ get matches() { return reducedMotion; } });
+globalThis.requestAnimationFrame = (f) => setTimeout(f, 16);
+const out = [];
+const check = (name, ok, detail = "") => out.push(ok ? "ok " + name : "FAIL " + name + ": " + detail);
+const root = process.argv[2];
+const load = (f, q = "") => import(pathToFileURL(join(root, f)).href + q);
+const ev = (node, type, props = {}) => { const e = new Event(type); for (const [k, v] of Object.entries(props)) Object.defineProperty(e, k, { value: v }); node.dispatchEvent(e); };
+
+if (process.argv[3] === "motion") {
+  const m = await load("lib/motion.js", "?v=abc123");
+  check("signatures", [["reduced", 0], ["tick", 2], ["pulse", 1], ["enter", 1], ["leave", 1], ["flip", 2], ["slide", 2], ["scrollToAndFlash", 1], ["skeleton", 1], ["whenSlow", 2]].every(([n, len]) => typeof m[n] === "function" && m[n].length === len), JSON.stringify(Object.keys(m)));
+  check("importing motion.js attaches no stylesheet (index.html links it)", links.length === 0, JSON.stringify(links));
+  const n = new El(); n.textContent = "45"; const seen = new Set();
+  m.tick(n, 48); const t0 = Date.now();
+  while (n.textContent !== "48" && Date.now() - t0 < 600) { seen.add(n.textContent); await sleep(5); }
+  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && Date.now() - t0 < 450, [...seen] + " " + n.textContent);
+  const snap = new El(); snap.textContent = "10"; m.tick(snap, 90, { dur: 100 }); await sleep(40);
+  check("tick snaps big jumps", snap.textContent === "10"); await sleep(100);
+  check("tick snap lands", snap.textContent === "90");
+  const f = new El(); f.textContent = "7"; m.tick(f, 8, { format: (v) => v + "%" }); await sleep(450);
+  check("tick format", f.textContent === "8%", f.textContent);
+  const e = new El(); const t1 = Date.now(); await m.enter(e);
+  check("enter 200ms", e.anims[0].opts.duration === 200 && Date.now() - t1 >= 190);
+  const l = new El(); const t2 = Date.now(); await m.leave(l);
+  check("leave 160ms and detaches", l.removed && Date.now() - t2 >= 150 && Date.now() - t2 < 400);
+  const fl = [new El(), new El()]; let moved = false;
+  m.flip(fl, () => { fl[0].top = 80; moved = true; }); await sleep(300);
+  check("flip", moved && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);
+  const many = Array.from({ length: 41 }, () => new El()); let done = false;
+  m.flip(many, () => { many.forEach((x, i) => (x.top = i)); done = true; });
+  check("flip over 40 applies with no animation", done && many.every((x) => x.anims.length === 0));
+  const crowd = Array.from({ length: 45 }, () => new El()); const ps = crowd.map((x) => m.enter(x)); await Promise.all(ps);
+  check("40 concurrent enters at most", crowd.filter((x) => x.anims.length).length === 40, String(crowd.filter((x) => x.anims.length).length));
+  let shown = 0; await m.whenSlow(sleep(50), () => shown++);
+  check("whenSlow quiet for fast promise", shown === 0);
+  let hidden = 0; const t3 = Date.now(); const v = await m.whenSlow(sleep(200), () => { shown++; return () => hidden++; });
+  check("whenSlow keeps skeleton 300ms", shown === 1 && hidden === 1 && v === undefined && Date.now() - t3 >= 290, String(Date.now() - t3));
+  reducedMotion = true; const r = new El(); r.textContent = "45"; m.tick(r, 48);
+  check("tick synchronous under reduced motion", r.textContent === "48");
+  const q = new El(); await m.enter(q); check("reduced enter is a 120ms fade", q.anims[0].opts.duration === 120);
+  reducedMotion = false;
+  for (const s of ["tree", "detail", "feed", "table"]) check("skeleton " + s, m.skeleton(s).children.length > 0);
+}
+
+if (process.argv[3] === "gesture") {
+  const g = await load("lib/gesture.js");
+  const s = await load("lib/swr.js");
+  check("signatures", [["drag", 2], ["pullToRefresh", 2], ["hoverIntent", 2]].every(([n, len]) => typeof g[n] === "function" && g[n].length === len) && typeof s.cached === "function" && s.cached.length === 2 && typeof s.invalidate === "function" && s.invalidate.length === 1);
+  const mk = (axis) => { const node = new El(); const log = { moves: 0, end: null }; const off = g.drag(node, { axis, onMove: () => log.moves++, onEnd: (e) => (log.end = e) }); return { node, log, off }; };
+  const swipe = async (node, dx, dy, steps = 4) => {
+    ev(node, "pointerdown", { clientX: 0, clientY: 0, pointerId: 1, timeStamp: 1000 });
+    for (let i = 1; i <= steps; i++) ev(node, "pointermove", { clientX: (dx * i) / steps, clientY: (dy * i) / steps, pointerId: 1, timeStamp: 1000 + i * 10 });
+    ev(node, "pointerup", { clientX: dx, clientY: dy, pointerId: 1, timeStamp: 1000 + steps * 10 });
+  };
+  let d = mk("x"); await swipe(d.node, 15, 80); check("drag ignores vertical-dominant", d.log.moves === 0 && d.log.end === null);
+  d = mk("x"); await swipe(d.node, 40, 5); check("drag engages horizontal", d.log.moves > 0 && d.log.end.dx === 40 && Math.abs(d.log.end.vx - 1) < 0.01, JSON.stringify(d.log.end));
+  d.off(); d.log.moves = 0; await swipe(d.node, 40, 5); check("drag dispose", d.log.moves === 0);
+  const pull = async (dy, scroll) => {
+    const root = new El(); root.scrollTop = scroll; let n = 0; const off = g.pullToRefresh(root, async () => { n++; });
+    ev(root, "pointerdown", { clientX: 0, clientY: 0, pointerType: "touch" }); ev(root, "pointermove", { clientX: 0, clientY: dy / 2, pointerType: "touch" }); ev(root, "pointermove", { clientX: 0, clientY: dy, pointerType: "touch" }); ev(root, "pointerup", { clientX: 0, clientY: dy, pointerType: "touch" });
+    await sleep(450); off(); return n;
+  };
+  check("pull refreshes once at scroll 0", (await pull(100, 0)) === 1);
+  check("pull ignored at scroll 300", (await pull(100, 300)) === 0);
+  sheetOpen = true; check("pull ignored with a sheet open", (await pull(100, 0)) === 0); sheetOpen = false;
+  const hover = async (hold, type = "mouse") => {
+    const node = new El(); let opened = 0; const off = g.hoverIntent(node, { onOpen: () => opened++ });
+    if (type === "touch") ev(node, "pointerdown", { pointerType: "touch" }); else ev(node, "pointerenter", { pointerType: "mouse" });
+    await sleep(hold); if (type === "mouse") ev(node, "pointerleave", { pointerType: "mouse" });
+    await sleep(60); off(); return opened;
+  };
+  check("hover opens after 150ms", (await hover(200)) === 1);
+  check("hover pass-over of 60ms does not open", (await hover(60)) === 0);
+  check("touch hold of 400ms opens", (await hover(430, "touch")) === 1);
+  check("touch tap does not open", (await hover(100, "touch")) === 0);
+  s.setPrincipal("alice");
+  const a = s.cached("view/work", async () => ({ n: 1 })); check("cached first call is stale null", a.stale === null); await a.fresh;
+  check("cached second call returns stored", JSON.stringify(s.cached("view/work", async () => ({ n: 2 })).stale) === '{"n":1}');
+  s.setPrincipal("bob"); check("cached is keyed by principal", s.cached("view/work", async () => 0).stale === null);
+  s.setPrincipal("alice"); await s.cached("view/other", async () => 5).fresh; s.invalidate("view/");
+  check("invalidate clears by prefix", s.cached("view/work", async () => 0).stale === null && s.cached("view/other", async () => 0).stale === null);
+  const store = new Map(); globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k), key: (i) => [...store.keys()][i], get length() { return store.size; } };
+  await s.cached("big", async () => "x".repeat(1100000)).fresh; await s.cached("small", async () => "y").fresh;
+  check("over 1MB stays in memory only", [...store.keys()].some((k) => k.endsWith("small")) && ![...store.keys()].some((k) => k.endsWith("big")) && s.cached("big", async () => 0).stale.length === 1100000, store.size + " " + [...store.keys()].map(JSON.stringify));
+}
+console.log(out.join("\n"));
+`
+
+func runMotionGroup(t *testing.T, group string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	script := filepath.Join(t.TempDir(), "motion.mjs")
+	if err := os.WriteFile(script, []byte(motionScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.Command(node, script, "static", group).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, raw)
+	}
+	checks := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		checks++
+		if !strings.HasPrefix(line, "ok ") {
+			t.Error(line)
+		}
+	}
+	if checks < 10 {
+		t.Fatalf("only %d checks ran:\n%s", checks, raw)
+	}
+}
+
+func TestMotionHelpersHonourSignaturesBudgetsAndReducedMotion(t *testing.T) {
+	runMotionGroup(t, "motion")
+	css, err := os.ReadFile("static/css/motion.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "@media (prefers-reduced-motion: reduce)") {
+		t.Error("stylesheet lacks the reduced-motion block")
+	}
+	if lit := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(|\b(?:transparent|white|black)\b`).FindString(string(css)); lit != "" {
+		t.Errorf("stylesheet has a colour literal %q; use tokens", lit)
+	}
+	for _, f := range []string{"static/lib/motion.js", "static/lib/gesture.js", "static/lib/swr.js"} {
+		src, _ := os.ReadFile(f)
+		if regexp.MustCompile(`(?m)^\s*(?:window|document|globalThis)\.addEventListener|fetch\(`).Match(src) {
+			t.Errorf("%s attaches a global listener or hits the network at import", f)
+		}
+	}
+}
+
+func TestGestureThresholdsAndStaleWhileRevalidateCache(t *testing.T) {
+	runMotionGroup(t, "gesture")
+}

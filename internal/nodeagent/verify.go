@@ -1,0 +1,165 @@
+package nodeagent
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+// ScopedTestPackages computes the Go package set a scoped verifier run tests for a
+// delivery: the packages whose files changed plus every package that depends on one
+// of them, forward or transitively (including test-only imports), discovered by
+// running `go list -deps -test` package by package across the module (SPEC §4,
+// requirement 1: verification that scales). A node that scoped every delivery to the
+// whole suite re-ran it on every verifier lease regardless of size; this bounds each
+// run to the packages the change could actually affect.
+//
+// changedFiles are repository-relative paths (forward slashes); non-Go files are
+// ignored. A delivery that touches no Go file returns no packages, so the caller
+// falls back to the dossier's own required probes alone.
+func ScopedTestPackages(ctx context.Context, moduleDir string, changedFiles []string) ([]string, error) {
+	modulePath, err := readModulePath(moduleDir)
+	if err != nil {
+		return nil, err
+	}
+	changed := changedFilePackages(modulePath, changedFiles)
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	all, err := goList(ctx, moduleDir, "./...")
+	if err != nil {
+		return nil, fmt.Errorf("list module packages: %w", err)
+	}
+	scope := make(map[string]bool, len(changed))
+	for pkg := range changed {
+		scope[pkg] = true
+	}
+	for _, pkg := range all {
+		if scope[pkg] {
+			continue
+		}
+		deps, err := goList(ctx, moduleDir, "-deps", "-test", pkg)
+		if err != nil {
+			return nil, fmt.Errorf("list test deps of %s: %w", pkg, err)
+		}
+		for _, dep := range deps {
+			if changed[dep] {
+				scope[pkg] = true
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(scope))
+	for pkg := range scope {
+		out = append(out, pkg)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// changedFilePackages maps changed Go files to their package import paths: a Go
+// package is one directory, so every file in the same directory maps to the same
+// import path.
+func changedFilePackages(modulePath string, changedFiles []string) map[string]bool {
+	pkgs := make(map[string]bool)
+	for _, f := range changedFiles {
+		f = filepath.ToSlash(f)
+		if !strings.HasSuffix(f, ".go") {
+			continue
+		}
+		dir := path.Dir(f)
+		if dir == "." {
+			pkgs[modulePath] = true
+			continue
+		}
+		pkgs[modulePath+"/"+dir] = true
+	}
+	return pkgs
+}
+
+// readModulePath reads the module directive from moduleDir's go.mod: the minimal
+// parse this package needs, so it does not take on a new dependency for it (the
+// contributor guide keeps this module's dependencies to the standard library plus
+// the two drivers it ships with).
+func readModulePath(moduleDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
+	if err != nil {
+		return "", fmt.Errorf("read go.mod: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "module "); ok {
+			return strings.TrimSpace(rest), nil
+		}
+	}
+	return "", fmt.Errorf("go.mod in %s has no module directive", moduleDir)
+}
+
+func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		if l := strings.TrimSpace(sc.Text()); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines, nil
+}
+
+// scopedGoTestID names the synthetic check ScopedVerifyCheck appends: distinct from
+// any id a dossier's own acceptance list could plausibly use.
+const scopedGoTestID = domain.ID("scoped-go-test")
+
+// ScopedVerifyCheck builds the additional probe a scoped verifier run adds on top of
+// the dossier's own required checks: `go test` over the packages the delivery
+// touched and their reverse dependencies (SPEC §4, requirement 1), computed from the
+// files changed between baseOID and the worktree's current HEAD. It returns nil when
+// there is no base to diff against, the worktree is not a Go module, or the delivery
+// touched no Go file -- the caller then runs only its own required probes, same as
+// before this existed.
+func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.Check, error) {
+	if worktree == "" || !domain.ValidOID(baseOID) {
+		return nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "go.mod")); err != nil {
+		return nil, nil
+	}
+	diff, err := merge.RunGit(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", baseOID, "HEAD", "--")
+	if err != nil {
+		return nil, fmt.Errorf("read delivery diff for scoped verify: %w", err)
+	}
+	var changed []string
+	for _, f := range strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00") {
+		if f != "" {
+			changed = append(changed, f)
+		}
+	}
+	pkgs, err := ScopedTestPackages(ctx, worktree, changed)
+	if err != nil {
+		return nil, err
+	}
+	if len(pkgs) == 0 {
+		return nil, nil
+	}
+	return &domain.Check{
+		ID:       scopedGoTestID,
+		Kind:     domain.CheckProbe,
+		Required: true,
+		Spec:     "go test " + strings.Join(pkgs, " "),
+	}, nil
+}

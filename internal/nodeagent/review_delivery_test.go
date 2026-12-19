@@ -1,0 +1,187 @@
+package nodeagent
+
+import (
+	"context"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// TestReviewerWorkspaceAtDeliveryCommit covers the review rubber-stamp defect (dossier
+// id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer's worktree must be checked out at the exact
+// delivery commit, not left at the dossier's base/protected ref, or a reviewer sees a clean
+// checkout with none of the delivery's files and produces a review of nothing.
+func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
+	repo := testRepository(t)
+	casRoot := t.TempDir()
+	wm := NewGitWorktreeManager(t.TempDir())
+
+	// A worker delivers a commit that is never merged into main: the reviewer's base ref
+	// (main) and the delivery commit stay distinct, the same shape a real review lease sees.
+	workerWT, err := wm.Prepare(t.Context(), repo, "dossier", "worker", false, "")
+	if err != nil {
+		t.Fatalf("prepare worker worktree: %v", err)
+	}
+	testGit(t, workerWT.Path, "commit", "--allow-empty", "-m", "the delivery")
+	deliveryOID := testGit(t, workerWT.Path, "rev-parse", "HEAD")
+	baseOID := testGit(t, repo, "rev-parse", "HEAD")
+	if deliveryOID == baseOID {
+		t.Fatal("setup: delivery commit must diverge from the base")
+	}
+	if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, workerWT); err != nil {
+		t.Fatalf("publish worker commit: %v", err)
+	}
+	delivered, err := plugin.PutCommit(casRoot, deliveryOID)
+	if err != nil {
+		t.Fatalf("put delivery commit artifact: %v", err)
+	}
+
+	var gotHEAD string
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		Leased: true, Run: &run, Brief: "review the delivery",
+		DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},
+	}}}
+	ag := New(Config{
+		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+	}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatalf("Qualify: %v", err)
+	}
+	worked, err := ag.RunOnce(t.Context())
+	if !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if gotHEAD != deliveryOID {
+		t.Fatalf("reviewer worktree HEAD = %q, want the delivery commit %q (base was %q)", gotHEAD, deliveryOID, baseOID)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v", client.receipts)
+	}
+}
+
+// TestReviewWithoutChangedFileCitationFails covers requirement 2: a review result counts
+// only with evidence. A reviewer receipt that names no file:line location in a file the
+// delivery changed must not be recorded as a successful review result; it fails so the
+// review is retried (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+func TestReviewWithoutChangedFileCitationFails(t *testing.T) {
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := emit(plugin.Event{Output: "This change looks fine overall. No concerns found."}); err != nil {
+				return err
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		Leased: true, Run: &run, Brief: "review the delivery",
+		ChangedPaths: []string{"internal/foo/bar.go"},
+	}}}
+	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/rev-1"}}
+	ag := New(Config{
+		NodeID: "node", RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+	}, client, host, &fakeKeystore{}, wt, nil, nil, fixedClock{baseTime})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatalf("Qualify: %v", err)
+	}
+	worked, err := ag.RunOnce(t.Context())
+	if !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if len(client.receipts) != 1 {
+		t.Fatalf("receipts = %+v", client.receipts)
+	}
+	receipt := client.receipts[0]
+	if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) {
+		t.Fatalf("receipt = %+v, want RunFailed/%q for a review with no changed-file citation", receipt, plugin.ErrorFailure)
+	}
+}
+
+// TestReviewSayingNoDeliveryIsEnvironmentFailure covers requirement 3: a reviewer's own
+// report that it never saw the delivery is this node's environment failing to hand it a real
+// checkout, not a review result. It must be classified as an environment failure, which the
+// kernel retries without consuming the dossier's one review round, never recorded as a
+// succeeded (vacuous) review (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+func TestReviewSayingNoDeliveryIsEnvironmentFailure(t *testing.T) {
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := emit(plugin.Event{Output: "The supplied checkout is clean at the base commit: no delivery diff to inspect."}); err != nil {
+				return err
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		Leased: true, Run: &run, Brief: "review the delivery",
+		ChangedPaths: []string{"internal/foo/bar.go"},
+	}}}
+	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/rev-1"}}
+	ag := New(Config{
+		NodeID: "node", RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+	}, client, host, &fakeKeystore{}, wt, nil, nil, fixedClock{baseTime})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatalf("Qualify: %v", err)
+	}
+	worked, err := ag.RunOnce(t.Context())
+	if !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if len(client.receipts) != 1 {
+		t.Fatalf("receipts = %+v", client.receipts)
+	}
+	receipt := client.receipts[0]
+	if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorEnvironment) {
+		t.Fatalf("receipt = %+v, want RunFailed/%q for a reviewer reporting no delivery", receipt, plugin.ErrorEnvironment)
+	}
+}
+
+// TestReviewCitesChangedPathWithoutLine: a clean review that names a changed file it read but
+// has no defect line to cite is still evidence; a look-alike name or no changed path is not.
+func TestReviewCitesChangedPathWithoutLine(t *testing.T) {
+	changed := []string{"README.md", "docs/SETUP.md"}
+	for _, tc := range []struct {
+		out  string
+		want bool
+	}{
+		{"No P0/P1 defects in `README.md`, `docs/SETUP.md`.", true},
+		{"Checked docs/SETUP.md end to end; nothing to fix.", true},
+		{"see docs/SETUP.md:42 for the runtime example", true},
+		{"This change looks fine overall.", false},
+		{"Looked at OLDREADME.md and docs/SETUP.mdx only.", false},
+	} {
+		if got := reviewCitesChangedFile(tc.out, changed); got != tc.want {
+			t.Errorf("reviewCitesChangedFile(%q) = %v, want %v", tc.out, got, tc.want)
+		}
+	}
+}

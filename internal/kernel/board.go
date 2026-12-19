@@ -1,0 +1,371 @@
+package kernel
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// BoardView projects the Goals tree onto the real dossier lifecycle: per objective and KR, each dossier is a cell in
+// its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
+func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
+	return read(ctx, s.viewDB(), func(r store.Reader) (domain.BoardView, error) {
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		runs, err := r.Runs(ctx, nil)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		goals, err := loadGoals(ctx, r, dossiers, nil, utc(s.clock.Now()))
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		facts, err := collectFacts(ctx, r, dossiers, runs)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		mergeFoldedFacts(dossiers, facts)
+		board := buildBoardView(goals, runs, facts)
+		accountForItemNumbers(&board, dossiers)
+		return board, nil
+	})
+}
+
+// boardStages is the board axis: the lifecycle states that hold cells, in order. Cancelled holds none (KRProgress counts it).
+// A stage is a state a dossier is in, never a kind of work: a new column needs a new dossier state.
+var boardStages = []domain.DossierState{domain.DossierOpen, domain.DossierRunning, domain.DossierDelivered, domain.DossierConfirmed, domain.DossierParked}
+
+// waitRank orders the groups of a stage: waits on people first, then unblocked, then waits on infrastructure.
+func waitRank(w domain.WaitingOn) int {
+	switch w {
+	case domain.WaitHuman:
+		return 0
+	case domain.WaitL3:
+		return 1
+	case domain.WaitL2:
+		return 2
+	case domain.WaitNone:
+		return 3
+	case domain.WaitDeps:
+		return 4
+	case domain.WaitNode:
+		return 5
+	case domain.WaitQuota:
+		return 6
+	case domain.WaitBudget:
+		return 7
+	}
+	return 8
+}
+
+// naturalCompare orders handles so W2 sorts before W10; an empty handle sorts last.
+func naturalCompare(a, b string) int {
+	if a == "" || b == "" {
+		return cmp.Compare(len(b), len(a)) // empty last
+	}
+	for a != "" && b != "" {
+		da, db := unicode.IsDigit(rune(a[0])), unicode.IsDigit(rune(b[0]))
+		if da != db {
+			return cmp.Compare(a[0], b[0])
+		}
+		na := strings.IndexFunc(a, func(r rune) bool { return unicode.IsDigit(r) != da })
+		nb := strings.IndexFunc(b, func(r rune) bool { return unicode.IsDigit(r) != db })
+		if na < 0 {
+			na = len(a)
+		}
+		if nb < 0 {
+			nb = len(b)
+		}
+		ra, rb := a[:na], b[:nb]
+		if da {
+			ra, rb = strings.TrimLeft(ra, "0"), strings.TrimLeft(rb, "0")
+			if c := cmp.Compare(len(ra), len(rb)); c != 0 {
+				return c
+			}
+		}
+		if c := strings.Compare(ra, rb); c != 0 {
+			return c
+		}
+		a, b = a[na:], b[nb:]
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+// cellOrder puts critical-path cells first, then handle order; the dossier id breaks ties so the order is total (K2).
+func cellOrder(a, b domain.BoardCell) int {
+	if a.OnCriticalPath != b.OnCriticalPath {
+		if a.OnCriticalPath {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(naturalCompare(a.Handle, b.Handle), cmp.Compare(a.DossierID, b.DossierID))
+}
+
+// boardStage partitions one stage's cells into waiting_on groups, in group then cell order.
+func boardStage(state domain.DossierState, cells []domain.BoardCell) domain.BoardStage {
+	slices.SortFunc(cells, func(a, b domain.BoardCell) int {
+		return cmp.Or(cmp.Compare(waitRank(a.WaitingOn), waitRank(b.WaitingOn)), cmp.Compare(a.WaitingOn, b.WaitingOn), cellOrder(a, b))
+	})
+	stage := domain.BoardStage{State: state, Count: len(cells), Groups: []domain.BoardGroup{}}
+	for _, c := range cells {
+		if n := len(stage.Groups); n == 0 || stage.Groups[n-1].WaitingOn != c.WaitingOn {
+			stage.Groups = append(stage.Groups, domain.BoardGroup{WaitingOn: c.WaitingOn, Cells: []domain.BoardCell{}})
+		}
+		g := &stage.Groups[len(stage.Groups)-1]
+		g.Cells = append(g.Cells, c)
+		g.Count++
+	}
+	return stage
+}
+
+// statusRank orders Board lanes the same way Goals groups them: in progress, idle, next, done
+// (SPEC §5.2 item 3). Archived objectives never reach a lane (goals.Objectives excludes them);
+// they go to BoardView.Archived.
+func statusRank(s domain.ObjectiveStatus) int {
+	switch s {
+	case domain.ObjectiveInProgress:
+		return 0
+	case domain.ObjectiveIdle:
+		return 1
+	case domain.ObjectiveNext:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// laneHasDossiers reports whether any Key Result in lane has ever held a dossier, cancelled
+// included (KRProgress.TotalDossiers), so an empty planning shell never counts as having one.
+func laneHasDossiers(lane domain.BoardLane) bool {
+	for _, kr := range lane.KeyResults {
+		if kr.Progress.TotalDossiers > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// krState derives a Key Result's display state (SPEC §2.6, §5.2 item 1). First match wins.
+func krState(kr domain.KeyResult, tree domain.TreeProgress) domain.KRState {
+	switch {
+	case kr.Closed:
+		return domain.KRAchieved
+	case kr.Paused:
+		return domain.KRPaused
+	case tree.Scope == 0:
+		return domain.KRNoWork
+	case tree.Landed == tree.Scope:
+		return domain.KRLandedOpen
+	default:
+		return domain.KRInProgress
+	}
+}
+
+// addOutcome tallies one KR's state into its lane's Outcome (SPEC §5.2 item 2).
+func addOutcome(o domain.TreeOutcome, state domain.KRState) domain.TreeOutcome {
+	o.KRs++
+	switch state {
+	case domain.KRAchieved:
+		o.Achieved++
+	case domain.KRPaused:
+		o.Paused++
+	case domain.KRNoWork:
+		o.NoWork++
+	case domain.KRLandedOpen:
+		o.LandedOpen++
+	case domain.KRInProgress:
+		o.InProgress++
+	}
+	return o
+}
+
+// inFlightRank orders InFlight cells: needs-human, failed, running, then waiting (SPEC §5.2 item 5).
+func inFlightRank(c domain.BoardCell) int {
+	switch {
+	case c.NeedsHuman:
+		return 0
+	case c.Headline.Status == domain.PipelineFailed:
+		return 1
+	case c.Headline.Status == domain.PipelineRunning:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// inFlightIDs lists the ids of cells that are not landed, cancelled, or parked and carry a
+// non-pending headline, ordered needs-human, failed, running, waiting, then handle order.
+func inFlightIDs(rowsKR map[domain.ID][]domain.BoardCell) []domain.ID {
+	var cells []domain.BoardCell
+	for _, rows := range rowsKR {
+		for _, c := range rows {
+			if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled || c.State == domain.DossierParked {
+				continue
+			}
+			if c.Headline.Status == domain.PipelinePending {
+				continue
+			}
+			cells = append(cells, c)
+		}
+	}
+	slices.SortFunc(cells, func(a, b domain.BoardCell) int {
+		return cmp.Or(cmp.Compare(inFlightRank(a), inFlightRank(b)), naturalCompare(a.Handle, b.Handle), cmp.Compare(a.DossierID, b.DossierID))
+	})
+	ids := make([]domain.ID, len(cells))
+	for i, c := range cells {
+		ids[i] = c.DossierID
+	}
+	return ids
+}
+
+func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.ID]*dossierFacts) domain.BoardView {
+	// The earliest-started active run speaks for a dossier; shadow runs execute nothing.
+	active := activeRuns(runs)
+	slices.SortFunc(active, func(a, b domain.Run) int {
+		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID))
+	})
+	workers := make(map[domain.ID]*domain.BoardWorker, len(active))
+	for _, run := range active {
+		if run.DossierID == nil || run.ShadowOfRunID != nil || workers[*run.DossierID] != nil {
+			continue
+		}
+		workers[*run.DossierID] = &domain.BoardWorker{
+			NodeID: run.NodeID, Runtime: run.Runtime, Model: run.Model, ModelTier: run.ModelTier, Effort: run.Effort, Role: run.Role,
+		}
+	}
+
+	handles := make(map[domain.ID]string, len(goals.DAG))
+	nodesKR := make(map[domain.ID][]domain.DAGNode)
+	for _, n := range goals.DAG {
+		handles[n.DossierID] = n.Handle
+		nodesKR[n.KRID] = append(nodesKR[n.KRID], n)
+	}
+	byKR := make(map[domain.ID]map[domain.DossierState][]domain.BoardCell)
+	rowsKR := make(map[domain.ID][]domain.BoardCell)
+	titles := dagTitles(goals.DAG)
+	for krID, nodes := range nodesKR {
+		for _, n := range nodes {
+			cell := domain.BoardCell{
+				DossierID: n.DossierID, Handle: n.Handle, Label: n.Handle[strings.LastIndex(n.Handle, ".")+1:], Alias: n.Alias,
+				Goal: n.Goal, State: n.State, WaitingOn: n.WaitingOn, ComplexityTier: n.ComplexityTier, OnCriticalPath: n.OnCriticalPath,
+				Title: titles[n.DossierID],
+			}
+			cell.Pipeline = pipeline(n.State, n.WaitingOn, facts[n.DossierID])
+			cell.NeedsHuman = needsHuman(n.State, n.WaitingOn)
+			cell.Headline = headline(n.State, cell.Pipeline, n.WaitingOn, n.BlockedBy, handles)
+			if cell.Label == "" {
+				cell.Label = string(n.DossierID)
+			}
+			if n.State == domain.DossierRunning || n.State == domain.DossierDelivered {
+				cell.Worker = workers[n.DossierID]
+			}
+			if byKR[krID] == nil {
+				byKR[krID] = make(map[domain.DossierState][]domain.BoardCell)
+			}
+			byKR[krID][n.State] = append(byKR[krID][n.State], cell)
+			rowsKR[krID] = append(rowsKR[krID], cell)
+		}
+	}
+	for _, rows := range rowsKR {
+		slices.SortFunc(rows, func(a, b domain.BoardCell) int { // a KR lists its work items W1, W2, … however they run
+			return cmp.Or(naturalCompare(a.Handle, b.Handle), cmp.Compare(a.DossierID, b.DossierID))
+		})
+	}
+
+	buildLane := func(obj domain.ObjectiveProgress) domain.BoardLane {
+		lane := domain.BoardLane{Objective: obj.Objective, Status: obj.Status, Stages: make([]domain.BoardStageCount, len(boardStages)), KeyResults: make([]domain.BoardKR, 0, len(obj.KeyResults))}
+		for i, st := range boardStages {
+			lane.Stages[i].State = st
+		}
+		for _, prog := range obj.KeyResults {
+			kr := domain.BoardKR{Progress: prog, Stages: make([]domain.BoardStage, len(boardStages)), Rows: append([]domain.BoardCell{}, rowsKR[prog.KeyResult.ID]...)}
+			kr.Tree = treeProgress(kr.Rows, goals.AsOf)
+			kr.State = krState(prog.KeyResult, kr.Tree)
+			lane.Progress = addProgress(lane.Progress, kr.Tree)
+			lane.Outcome = addOutcome(lane.Outcome, kr.State)
+			for i, st := range boardStages {
+				kr.Stages[i] = boardStage(st, byKR[prog.KeyResult.ID][st])
+				lane.Stages[i].Count += kr.Stages[i].Count
+			}
+			lane.KeyResults = append(lane.KeyResults, kr)
+		}
+		lane.Progress.Ratio = progressRatio(lane.Progress, goals.AsOf)
+		return lane
+	}
+	fleet := make([]domain.BoardStageCount, len(boardStages))
+	for i, st := range boardStages {
+		fleet[i].State = st
+	}
+	lanes := make([]domain.BoardLane, 0, len(goals.Objectives))
+	for _, obj := range goals.Objectives {
+		lane := buildLane(obj)
+		for i := range fleet {
+			fleet[i].Count += lane.Stages[i].Count
+		}
+		lanes = append(lanes, lane)
+	}
+	// A closed Objective with no dossier under any of its Key Results is an empty planning shell
+	// (SPEC §2.6): `teuet okr prune` is the real fix, but the Archived scope never shows one
+	// either way, defensively, so a forgotten shell never clutters it while it waits to be pruned.
+	archived := make([]domain.BoardLane, 0, len(goals.Closed))
+	for _, obj := range goals.Closed {
+		lane := buildLane(obj)
+		if laneHasDossiers(lane) {
+			archived = append(archived, lane)
+		}
+	}
+	// Lanes keep a stable order — status, then priority, then handle number — however work moves.
+	slices.SortStableFunc(lanes, func(a, b domain.BoardLane) int {
+		return cmp.Or(cmp.Compare(statusRank(a.Status), statusRank(b.Status)), cmp.Compare(a.Objective.Priority, b.Objective.Priority), cmp.Compare(a.Objective.Ordinal, b.Objective.Ordinal))
+	})
+	return domain.BoardView{
+		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: archived,
+		InFlight: inFlightIDs(rowsKR),
+	}
+}
+
+// Folded dossiers keep their numbers even though their attempts appear under another row.
+func accountForItemNumbers(board *domain.BoardView, dossiers []domain.Dossier) {
+	type numbers struct {
+		used    map[int]bool
+		highest int
+		folded  []string
+	}
+	byKR := map[domain.ID]*numbers{}
+	for _, d := range dossiers {
+		if d.Ordinal <= 0 {
+			continue
+		}
+		n := byKR[d.KRID]
+		if n == nil {
+			n = &numbers{used: map[int]bool{}}
+			byKR[d.KRID] = n
+		}
+		n.used[d.Ordinal] = true
+		n.highest = max(n.highest, d.Ordinal)
+		if d.FoldedInto != nil {
+			n.folded = append(n.folded, "W"+strconv.Itoa(d.Ordinal))
+		}
+	}
+	for _, lanes := range [][]domain.BoardLane{board.Lanes, board.Archived} {
+		for _, lane := range lanes {
+			for i := range lane.KeyResults {
+				kr := &lane.KeyResults[i]
+				if n := byKR[kr.Progress.KeyResult.ID]; n != nil {
+					slices.SortFunc(n.folded, naturalCompare)
+					kr.FoldedHandles = n.folded
+					kr.MissingNumbers = n.highest - len(n.used)
+				}
+			}
+		}
+	}
+}

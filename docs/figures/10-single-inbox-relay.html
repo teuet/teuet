@@ -1,0 +1,148 @@
+<!-- viewport 817x440 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 10: Single Inbox, Relayed Verdicts and Onboarding</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:440px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:440px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#eef1f0; color:#24312e; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15.5px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node span.k { color:var(--ink); }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .viz { border-color:#687672; background:#fff; }
+  code { font-family:"SFMono-Regular",Consolas,monospace; font-size:10px; color:#3d5a80; font-weight:700; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:11px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Single Inbox: Root-Cause Grouping, Relayed Verdicts &amp; Fast Join</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][3]</em>No artificial personal task cap; protect attention via grouping, tiers, and safe defaults</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <!-- Groups -->
+  <div class="grp" style="left:14px;top:74px;width:198px;height:176px;"><span class="gname">Inbox Sources</span></div>
+  <div class="grp" style="left:14px;top:270px;width:570px;height:126px;"><span class="gname">Humans Speak via L3: Verifiable Relay &amp; One-Click Deny</span></div>
+
+  <svg width="817" height="440" aria-label="Inbox and relayed verdict flows">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Sources -> Aggregation -->
+      <line x1="212" y1="160" x2="262" y2="160" marker-end="url(#a)"/>
+      <!-- Aggregation -> 3 tiers -->
+      <path d="M404,140 H428 V100 H452" marker-end="url(#a)"/>
+      <line x1="404" y1="160" x2="452" y2="160" marker-end="url(#a)"/>
+      <path d="M404,180 H428 V222 H452" marker-end="url(#a)"/>
+      <!-- P0/P1 timeout -> Safe default -->
+      <path d="M582,100 H610 V128 H634" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="582" y1="162" x2="634" y2="162" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- Human relay chain -->
+      <line x1="104" y1="321" x2="146" y2="321" marker-end="url(#a)"/>
+      <line x1="284" y1="321" x2="324" y2="321" marker-end="url(#a)"/>
+      <line x1="450" y1="321" x2="484" y2="321" marker-end="url(#a)"/>
+      <!-- Daily digest deny back to human -->
+      <path d="M529,352 V378 H65 V354" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Sources -->
+  <div class="node human" style="left:24px;top:90px;width:178px;height:80px;">
+    <b>Ask · Four Kinds Only</b>
+    <span class="k">Authorization · irreversible risk · product trade-off · live acceptance</span>
+    <span>Deadline + safe default</span>
+  </div>
+  <div class="node l3" style="left:24px;top:176px;width:178px;height:30px;padding-top:5px;"><b>Unresolved Multi-L3 Dissent</b></div>
+  <div class="node audit" style="left:24px;top:212px;width:178px;height:30px;padding-top:5px;"><b>Audit Findings &amp; Alerts</b></div>
+
+  <!-- Aggregation -->
+  <div class="node l0" style="left:264px;top:106px;width:140px;height:108px;">
+    <b>L0 Root-Cause Grouping</b>
+    <span class="k">Collapses fan-out storms</span>
+    <span>One provider outage hitting many dossiers folds into one inbox item</span>
+  </div>
+
+  <!-- 3 Tiers -->
+  <div class="node human" style="left:454px;top:76px;width:128px;height:48px;"><b>P0 · Direct Push</b><span>Immediate interruption</span></div>
+  <div class="node viz" style="left:454px;top:138px;width:128px;height:48px;"><b>P1 · Batched Digest</b><span>Scheduled summary</span></div>
+  <div class="node viz" style="left:454px;top:200px;width:128px;height:48px;"><b>FYI · UI Only</b><span>No push notification</span></div>
+
+  <!-- Safe default -->
+  <div class="node l0" style="left:636px;top:94px;width:167px;height:118px;">
+    <b>Timeout Safe Defaults</b>
+    <span class="k">Auto-park or hand off to timezone deputy</span>
+    <span style="color:#c8553d;font-weight:700;margin-top:5px;">Never auto-approves authorization or irreversible actions</span>
+  </div>
+
+  <!-- Human Relay Chain -->
+  <div class="node human" style="left:26px;top:292px;width:78px;height:60px;"><b>Human</b><span>Tells L3</span></div>
+  <div class="node l3" style="left:148px;top:292px;width:136px;height:60px;"><b>L3 Relay</b><span>Exact quote + verifiable msg_id</span></div>
+  <div class="node l0" style="left:326px;top:292px;width:124px;height:60px;"><b>L0 Verify</b><span>Unsampled relays down-weighted</span></div>
+  <div class="node viz" style="left:486px;top:292px;width:86px;height:60px;"><b>Daily Digest</b><span>In your name</span></div>
+
+  <!-- Onboarding -->
+  <div class="node l0" style="left:598px;top:270px;width:205px;height:126px;">
+    <b>Onboarding &amp; Shared Genome</b>
+    <span><code>teuet join &lt;url&gt;</code></span>
+    <span class="k">Registers pull-only node, probes local runtimes &amp; declares scope</span>
+    <span>Whole team shares one genome; personal overrides cover alerts &amp; auth only</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:219px;top:143px;">group</div>
+  <div class="lbl" style="left:420px;top:83px;">P0</div>
+  <div class="lbl" style="left:420px;top:144px;">P1</div>
+  <div class="lbl" style="left:418px;top:205px;">FYI</div>
+  <div class="lbl" style="left:591px;top:83px;">timeout</div>
+  <div class="lbl" style="left:591px;top:145px;">timeout</div>
+  <div class="lbl" style="left:108px;top:304px;">verbal</div>
+  <div class="lbl" style="left:291px;top:304px;">write</div>
+  <div class="lbl" style="left:451px;top:304px;">digest</div>
+  <div class="lbl" style="left:192px;top:368px;">One-click deny corrects state &amp; signals RSI</div>
+
+  <div class="legend">
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human / P0</span>
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Audit P0</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Digest / UI</span>
+    <span><em></em>Main flow</span>
+    <span><em class="d"></em>Timeout / deny feedback</span>
+  </div>
+</main>
+</body>
+</html>

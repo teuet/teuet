@@ -1,0 +1,87 @@
+# Release checklist
+
+teuet releases are tagged, pure-Go static binaries. A release closes the
+ROADMAP M9 requirement: tagged binaries, this checklist, and a security baseline
+review.
+
+## Before tagging
+
+1. **Gate is green.** `make check` passes, and with `TEUET_PG_URL` set so the
+   Postgres tests run:
+
+   ```sh
+   export TEUET_PG_URL='postgres://teuet:teuet@127.0.0.1:55432/teuet?sslmode=disable'
+   make check
+   make test-race
+   ```
+
+2. **Security baseline review.** Confirm the invariants in `SECURITY.md` still
+   hold:
+   - No vendor or repository secrets in the ledger or in committed fixtures;
+     runtime credentials are node-local or brokered at execution time (K5).
+   - Redaction is applied to every snapshot or payload shared outside the fleet.
+   - The protected-reference hook rejects ordinary direct writes. Check upstream branch protection separately.
+
+3. **Update the changelog.** In `CHANGELOG.md`, create `## [X.Y.Z] - YYYY-MM-DD`
+   (rename `## [Unreleased]` if present), add a fresh empty `## [Unreleased]` above it, and
+   update the link references at the bottom.
+
+## Cut the release
+
+4. **Tag** the release commit:
+
+   ```sh
+   git tag -a vX.Y.Z -m 'teuet vX.Y.Z'
+   git push origin vX.Y.Z
+   ```
+
+   Pushing a `v*` tag runs `.github/workflows/release.yml`, which does steps
+   5 and 6 below automatically. Run them by hand only to build or inspect
+   artifacts without publishing (e.g. a local sanity check before tagging).
+
+5. **Build the artifacts:**
+
+   ```sh
+   make release VERSION=vX.Y.Z
+   ```
+
+   This produces, for linux/amd64, linux/arm64, darwin/amd64, and
+   darwin/arm64, in `./dist`:
+
+   - `teuet-vX.Y.Z-<os>-<arch>.tar.gz`: one tarball per platform containing
+     the control-plane binary (`teuet`: `init`, `join`, `watch`,
+     `node register`, the operator commands, …) and every runtime adapter
+     plugin (`teuet-runtime-claude`, `teuet-runtime-codex`,
+     `teuet-runtime-agy`, `teuet-runtime-grok`; `plugins/runtime/README.md`).
+     A model-backed worker requires an adapter to launch the vendor CLI.
+   - `SHA256SUMS`, covering every tarball above.
+
+   `teuet version` prints the version stamped into the binary by this build
+   (falls back to `dev` when built without `make`, e.g. a plain `go build`).
+   `make cross` builds the same binaries unpackaged (flat, no tarball); CI's
+   quick cross-compile check uses that form, release publishing uses this one.
+
+6. **Publish.** Create the GitHub release for the tag and attach every
+   `dist/teuet-*.tar.gz` together with `dist/SHA256SUMS` (the release
+   workflow does this on tag push; otherwise `gh release create vX.Y.Z
+   dist/*.tar.gz dist/SHA256SUMS`). Paste the changelog section for this
+   version into the release notes. Point operators at
+   [scripts/install.sh](../scripts/install.sh) (`README.md` Install) for a
+   one-line install of `teuet` and the adapters into `~/.local/bin`; an
+   operator who wants a single adapter elsewhere can still extract the
+   tarball by hand and pass its path directly:
+
+   ```sh
+   teuet node run --runtime claude=/path/to/teuet-runtime-claude ...
+   ```
+
+   (repeat `--runtime` once per adapter the node should offer; see
+   `teuet node run --help` and `plugins/runtime/README.md` for the full
+   `--runtime` spec, including JSON form for extra options like `pool_id` or
+   `models`).
+
+## After release
+
+7. Verify: run `scripts/install.sh` against the published tag in a scratch
+   `$HOME` (or `--prefix`), confirm it rejects a deliberately-corrupted
+   `SHA256SUMS`, and that the installed `teuet version` reports `vX.Y.Z`.

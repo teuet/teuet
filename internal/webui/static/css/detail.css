@@ -1,0 +1,256 @@
+/* Item detail panel: a right-hand panel on desktop, a full-screen bottom sheet on a phone, the same markup. Tokens only. */
+:root { --ip-w: min(480px, 44vw); }
+
+/* The table column narrows while the panel is open (240ms in, 180ms out). */
+.view-root { transition: margin-right 180ms var(--ease-out); }
+body[data-item-open] .view-root { margin-right: var(--ip-w); transition-duration: 240ms; }
+body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
+
+.item-panel {
+  position: fixed; top: calc(48px + var(--sat)); right: 0; bottom: 0; z-index: 40; width: var(--ip-w); box-sizing: border-box;
+  display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-left: 1px solid var(--line);
+}
+.item-panel[data-full="1"] { width: 100%; left: 0; }
+
+.ip-head { position: relative; flex: none; box-sizing: border-box; padding: 0 var(--space-2) var(--space-2) var(--space-4); box-shadow: inset 0 -1px 0 var(--line); }
+.ip-grabber { display: none; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--line); }
+.ip-navrow { display: flex; align-items: center; gap: var(--space-1); min-height: 44px; }
+.ip-pos { flex: none; font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ip-gap { flex: 1 1 auto; }
+.ip-btn { min-width: var(--tap); min-height: var(--tap); display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--muted); font-size: 20px; cursor: pointer; }
+.ip-btn:hover { background: var(--panel-2); color: var(--ink); }
+.ip-btn:disabled { color: var(--unavail); cursor: default; background: transparent; }
+.ip-step { font-size: 16px; }
+/* The two context lines: Objective pill + title, KR handle + title, each a link that scrolls the tree. */
+.ip-context { display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--space-2); }
+.ip-ctx-link { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; color: inherit; text-decoration: none; font-size: 13px; }
+.ip-ctx-link:hover .ip-ctx-title { text-decoration: underline; }
+.ip-ctx-pill { flex: none; font-size: 11px; color: var(--muted); }
+/* A long O/KR title wraps to a second line before truncating, instead of a single nowrap line
+   cutting it short while the panel still has vertical room to show more of it (desktop titles
+   review). */
+.ip-ctx-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.ip-ctx-o .ip-ctx-title { font-weight: 600; }
+.ip-ctx-kr .ip-ctx-title { color: var(--muted); }
+
+.ip-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: var(--space-4); }
+.ip-intro { margin-bottom: var(--space-4); }
+.ip-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.item-panel:focus, .ip-title:focus { outline: none; }
+.ip-phrase { margin: var(--space-1) 0 0; font-size: 13px; color: var(--muted); }
+.ip-phrase:empty { display: none; }
+.ip-label { margin: 0 0 var(--space-1); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+
+/* What it did: lead sentence, decision/risk lines, evidence test chips, compact area bars, on-demand diff/design. */
+.ip-change { padding: var(--space-3) 0 var(--space-4); border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-change-lead { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.ip-change-meta { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+.ip-change-k { font-weight: 600; color: var(--muted); margin-right: var(--space-1); }
+/* `backtick` spans in Changed/Decision/Risk/Evidence/approach prose render as inline code, not literal ticks. */
+.ip-inline-code { padding: 1px 4px; border-radius: var(--r-tag); background: var(--code-bg); font-size: 0.92em; }
+.ip-change-evidence { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ip-change-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%;
+  padding: 2px var(--space-2); border-radius: var(--r-tag); border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--ink-2); font-size: 11px; line-height: 1.4;
+}
+.ip-chip-pass { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-text); }
+.ip-chip-fail { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger-text); }
+.ip-chip-glyph { flex: none; font-weight: 600; }
+.ip-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* name (ellipsis) | bar (fixed 64px) | counts (reserved, right-aligned, tabular): a wide
+   three-digit +/− count used to pull the bar after it left along with the rest of that one row's
+   flex box -- the shared grid gives counts its own reserved track instead, so every row's bar
+   starts at the same x whatever that row's own counts measure (goal 2, detail diffstat). */
+.ip-change-areas { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) 64px 5em; row-gap: var(--space-1); }
+.ip-area-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: var(--space-2); font-size: 12px; min-width: 0; }
+.ip-area-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.ip-area-bar { height: 6px; display: flex; gap: 1px; background: var(--track); border-radius: var(--r-tag); overflow: hidden; }
+.ip-area-bar-add { height: 100%; background: var(--ok); }
+.ip-area-bar-del { height: 100%; background: var(--danger); }
+/* justify-self stays the grid default (stretch) and justify-content does the right-aligning: a
+   shrink-then-align box (justify-self: end) starts at a different x per row depending on that
+   row's own digit count -- exactly the drift this column exists to remove. */
+.ip-area-counts { display: inline-flex; justify-content: flex-end; gap: var(--space-1); white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ip-count-add { color: var(--ok-text); }
+.ip-count-del { color: var(--danger-text); }
+
+.ip-change-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-top: var(--space-1); }
+.ip-change-btn { min-height: 32px; }
+.ip-diff-slot[hidden] { display: none; }
+
+/* Inline diff viewer: a file list with +/− counts, then per-file collapsible, syntax-neutral
+   mono hunks with line numbers and +/− tinting from existing tokens ("View changes" and "Read
+   the design" both open this one view). */
+.ip-diff { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-1); }
+/* The filelist and every collapsed file's own head repeat the same two columns -- path (ellipsis)
+   and +/− counts (right-aligned, tabular) -- at one literal width, so a file with three-digit
+   counts never pulls its own counts column left of every other row's (goal 2, detail diffstat). */
+.ip-diff-filelist { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) 5.5em; row-gap: var(--space-1); font-size: 12px; }
+.ip-diff-filelist-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: var(--space-2); color: var(--muted); }
+.ip-diff-filelist-row .ip-diff-path { color: var(--ink-2); }
+.ip-diff-file { border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--surface); overflow: hidden; }
+.ip-diff-file-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) 5.5em; align-items: center; column-gap: var(--space-2); padding: var(--space-2) var(--space-3);
+  background: var(--panel-2); cursor: pointer; font-size: 12px; list-style: none;
+}
+.ip-diff-file-head::-webkit-details-marker { display: none; }
+.ip-diff-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.ip-diff-counts { display: inline-flex; justify-content: flex-end; gap: var(--space-1); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ip-diff-table { overflow-x: auto; font-size: 12px; line-height: 1.5; border-top: 1px solid var(--line-soft); }
+.ip-diff-line { display: grid; grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr); min-width: max-content; }
+.ip-diff-ln { padding: 0 var(--space-1); text-align: right; color: var(--muted); user-select: none; border-right: 1px solid var(--line-soft); }
+.ip-diff-sign { text-align: center; user-select: none; color: var(--muted); }
+.ip-diff-code { padding: 0 var(--space-2) 0 var(--space-1); white-space: pre; color: var(--ink); }
+.ip-diff-hunk { background: var(--panel-2); color: var(--muted); }
+.ip-diff-hunk .ip-diff-code { color: var(--muted); }
+.ip-diff-add { background: var(--ok-bg); }
+.ip-diff-add .ip-diff-sign, .ip-diff-add .ip-diff-ln { color: var(--ok-text); }
+.ip-diff-del { background: var(--danger-bg); }
+.ip-diff-del .ip-diff-sign, .ip-diff-del .ip-diff-ln { color: var(--danger-text); }
+.ip-diff-skip { color: var(--muted); font-style: italic; }
+.ip-diff-skip .ip-diff-code { color: var(--muted); }
+.ip-diff-binary, .ip-diff-empty { margin: 0; padding: var(--space-2) var(--space-3); }
+.ip-diff-toggle { margin: var(--space-2) var(--space-3) 0; }
+
+/* Inline design document reader: also used, embedded in a diff file's panel, for a markdown file added in the change. */
+.ip-doc { border-top: 1px solid var(--line-soft); }
+.ip-doc-body { padding: var(--space-3); font-size: 13px; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
+.ip-doc-h { margin: var(--space-3) 0 var(--space-1); font-weight: 600; line-height: 1.3; color: var(--ink); }
+.ip-doc-h:first-child { margin-top: 0; }
+.ip-doc-h1 { font-size: 16px; }
+.ip-doc-h2 { font-size: 14px; }
+.ip-doc-h3, .ip-doc-h4, .ip-doc-h5, .ip-doc-h6 { font-size: 13px; }
+.ip-doc-p { margin: 0 0 var(--space-2); }
+.ip-doc-p:last-child { margin-bottom: 0; }
+.ip-doc-list { margin: 0 0 var(--space-2); padding-left: var(--space-4); }
+.ip-doc-code { padding: 1px 4px; border-radius: var(--r-tag); background: var(--code-bg); font-size: 12px; }
+.ip-doc-pre { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--r-ctl); background: var(--code-bg); overflow-x: auto; font-size: 12px; line-height: 1.45; }
+.ip-doc-quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--line); color: var(--muted); }
+.ip-doc-hr { border: 0; border-top: 1px solid var(--line-soft); margin: var(--space-3) 0; }
+
+.ip-goal { padding: var(--space-3) 0; border-top: 1px solid var(--line-soft); }
+.ip-goal-text { margin: 0 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ip-goal-text[data-clamped] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.ip-goal-text[hidden], .ip-goal-toggle[hidden] { display: none; }
+.ip-goal[data-skeleton] .skeleton-head, .ip-goal[data-skeleton] .skeleton-line:nth-child(n+4) { display: none; }
+.ip-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3); border-left: 3px solid var(--danger); background: var(--danger-bg); }
+
+/* The pipeline: one rail joins the six stage glyphs — solid --ok through passed stages, dashed --line through
+   the rest (section 2.8). Drawn as measured segments (lib/item-detail.js paintRail), one per gap between two
+   consecutive icons, centred on their glyph column and stopping at each icon's own edge so the line never runs
+   through a circle, identical on desktop and phone. */
+.ip-pipeline { position: relative; }
+.ip-rail { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.ip-rail-seg { position: absolute; width: 2px; background-image: repeating-linear-gradient(to bottom, var(--line) 0 4px, transparent 4px 8px); }
+.ip-rail-seg[data-solid="true"] { background-image: none; background-color: var(--ok); }
+.ip-stage { position: relative; z-index: 1; border-top: 1px solid var(--line-soft); }
+.ip-stage-head { display: flex; align-items: flex-start; gap: var(--space-3); width: 100%; min-height: var(--tap); padding: var(--space-2) 0; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.ip-stage-head:disabled { cursor: default; color: var(--muted); }
+.ip-glyph { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface); border: 1px solid var(--line); }
+.ip-glyph[data-status="passed"] { color: var(--ok-text); background: var(--ok-bg); border-color: var(--ok-line); }
+.ip-glyph[data-status="failed"] { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-line); }
+.ip-glyph[data-status="running"] { color: var(--l0-text); background: var(--l0-bg); border-color: var(--l0-line); }
+.ip-glyph[data-status="flagged"], .ip-glyph[data-status="waiting_human"] { color: var(--hold-text); background: var(--hold-bg); border-color: var(--hold-line); }
+/* Stage heads never truncate: the summary wraps, the duration stays right-aligned and mono. */
+.ip-head-main { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); row-gap: 2px; }
+.ip-word { flex: none; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.ip-meta { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
+.ip-dur { flex: none; align-self: flex-start; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.ip-dur:empty { display: none; }
+.ip-stage[data-current="true"] .ip-word { color: var(--accent); }
+.ip-stage-body { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 0 var(--space-3) 32px; font-size: 13px; }
+.ip-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+/* An attempt line and a probe line each stay on one row at every width, desktop included (section 2.8):
+   the model/node or check phrase shrinks and ellipsizes instead of wrapping the whole row into a ragged
+   two- or three-line block. */
+.ip-attempt-cells { flex-wrap: nowrap; }
+.ip-attempt-cells > *:not(.ip-attempt-worker) { flex: none; white-space: nowrap; }
+.ip-attempt-worker { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The verify stage's probe rows are a row-list grid: the check phrase (ellipsis) in one shared
+   track, then its pass/fail pill and its evidence link each in their own reserved track, so a
+   longer phrase on one check never pulls another's pill left of where every other row's sits. */
+.ip-stage[data-stage="verify"] .ip-stage-body { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; column-gap: var(--space-2); row-gap: var(--space-2); }
+.ip-stage[data-stage="verify"] .ip-stage-body > :not(.ip-row) { grid-column: 1 / -1; }
+.ip-row.ip-probe { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.ip-probe-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A custom shell check's own spec, shown in place of a name it has none of. */
+.ip-probe-spec { font-size: 0.93em; }
+/* The attempt's approach excerpt, when the worker reported one, sits on its own line below the
+   fixed cells row rather than forcing the row to wrap. */
+.ip-attempt-approach { margin: 0; overflow-wrap: anywhere; }
+.ip-finding-actions { display: inline-flex; gap: var(--space-2); }
+.ip-fold { font-size: 13px; }
+.ip-fold summary { color: var(--muted); cursor: pointer; }
+.ip-ev { min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
+/* Evidence: a 24px icon button (no visible label — its accessible name carries "Evidence"). */
+.ip-ev[data-evidence] { width: 24px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-size: 14px; border-radius: var(--r-ctl); }
+.ip-ev[data-evidence]:hover { background: var(--panel-2); }
+/* A Records-line entry carries its own visible name, unlike the bare icon elsewhere in the
+   panel: width goes back to auto and the name sits to the left of the glyph. */
+.ip-ev.ip-record[data-evidence] { width: auto; padding: 2px var(--space-1); gap: 0; }
+.ip-record-label { text-decoration: underline; }
+/* Requirement, Design and Feedback: the same section shell, inserted only when L0's pipeline carries them. */
+.ip-note .ip-stage-head { cursor: default; }
+.ip-note-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ip-note-from { margin: 0 0 var(--space-1); }
+.ip-records { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.ip-records-line { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: 13px; }
+
+/* Stage artifacts: one group per run, under its stage, collapsing past 5 like an attempts fold. */
+.ip-artifacts { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-artifact-group { display: flex; flex-direction: column; gap: var(--space-1); }
+.ip-artifact-run { margin: 0; }
+.ip-artifact { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.ip-artifact-label { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-artifact-dl { flex: none; min-height: 28px; padding: 2px var(--space-2); }
+
+/* History: the dossier's audit trail, read lazily once opened; earlier events fold like attempts. */
+.ip-history { margin-top: var(--space-3); font-size: 13px; }
+.ip-history > summary { color: var(--ink); font-weight: 600; cursor: pointer; list-style: none; }
+.ip-history > summary::-webkit-details-marker { display: none; }
+.ip-history-body { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-history-row { flex-wrap: nowrap; }
+.ip-history-kind { flex: none; text-transform: capitalize; }
+.ip-history-changes { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The footer: the last child of the panel, always in view. */
+.item-panel > .action-bar { position: static; flex: none; display: block; padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--sab)); background: var(--surface); border-top: 1px solid var(--line); }
+.ab-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.ab-gap { flex: 1 1 auto; }
+.item-panel .more-menu { position: relative; flex: none; }
+.item-panel .more-menu[open] { flex-basis: auto; }
+.item-panel .more-items { position: absolute; right: 0; bottom: calc(100% + var(--space-2)); z-index: 5; flex-direction: column; margin: 0; padding: var(--space-2); background: var(--float); border: 1px solid var(--line); border-radius: var(--r-float); box-shadow: var(--shadow-float); }
+.ab-input { display: flex; flex-direction: column; gap: var(--space-2); }
+.ab-fieldrow { display: flex; gap: var(--space-2); }
+.ab-fieldrow .input { flex: 1 1 auto; min-width: 0; font-size: 16px; }
+.ab-fieldrow .btn { min-height: var(--tap); }
+
+/* Toasts: the undo toast carries a 5s progress line; the failure toast stays until dismissed. */
+.toast { position: relative; display: flex; align-items: center; gap: var(--space-2); overflow: hidden; }
+.toast-text { flex: 1 1 auto; }
+.toast-btn { color: inherit; border-color: currentColor; min-height: 32px; }
+.toast-x { flex: none; min-width: 32px; min-height: 32px; border: 0; background: transparent; color: inherit; font-size: 18px; cursor: pointer; }
+.toast-line { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left; }
+.toast-danger { border-left-color: var(--danger); }
+[data-pending] .m-pending-dot { margin-right: var(--space-1); }
+
+/* Scrim and phone sheet. */
+.ip-scrim { position: fixed; inset: 0; z-index: 55; background: var(--scrim); }
+@media (max-width: 640px) {
+  .item-panel { top: 0; left: 0; right: 0; bottom: 0; z-index: 60; width: auto; border-left: 0; box-shadow: none; padding-top: var(--sat); }
+  .ip-head { padding-left: max(var(--space-4), var(--sal)); padding-right: max(var(--space-2), var(--sar)); }
+  .ip-grabber { display: block; }
+  .ip-head [data-expand] { display: none; }
+  .ip-pos { padding-top: 10px; }
+  .toast-stack { z-index: 70; }
+  body[data-item-open] .nav-tabs { visibility: hidden; }
+  body[data-item-open] .view-root { margin-right: 0; }
+  .ip-change-areas { grid-template-columns: minmax(0, 1fr) 48px 4.5em; }
+  .ip-diff { margin-left: calc(var(--space-4) * -1); margin-right: calc(var(--space-4) * -1); }
+  .ip-diff-file { border-left: 0; border-right: 0; border-radius: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .view-root { transition: none; }
+}

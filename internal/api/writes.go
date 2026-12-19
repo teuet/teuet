@@ -1,0 +1,223 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/work"
+)
+
+type objectiveRequest struct {
+	Title    string `json:"title"`
+	Priority int    `json:"priority"`
+}
+
+type priorityRequest struct {
+	Priority int `json:"priority"`
+}
+
+type emergencyRequest struct {
+	Emergency bool `json:"emergency"`
+}
+
+type aliasRequest struct {
+	Kind  domain.EntityKind `json:"kind"`
+	ID    domain.ID         `json:"id"`
+	Alias string            `json:"alias"`
+}
+
+type keyResultRequest struct {
+	ObjectiveID domain.ID `json:"objective_id"`
+	Title       string    `json:"title"`
+}
+
+type dependenciesRequest struct {
+	BaseRev      domain.Revision `json:"base_rev"`
+	Dependencies []domain.ID     `json:"dependencies"`
+}
+
+type proposalApproval struct {
+	Proposal domain.Proposal      `json:"proposal"`
+	Version  domain.GenomeVersion `json:"version"`
+}
+
+type steerCommand interface {
+	ApplySteer(context.Context, domain.Principal, steer.Request) (steer.Result, error)
+}
+
+type withdrawCommand interface {
+	WithdrawAsk(context.Context, domain.Principal, domain.ID) (domain.Ask, error)
+}
+
+type claimCommand interface {
+	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
+}
+
+type defectCommand interface {
+	ReportDefect(context.Context, domain.Principal, kernel.DefectReport) error
+}
+
+type capCommand interface {
+	SetRollingCap(context.Context, domain.Principal, kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
+}
+
+func (rt router) writes() {
+	svc := rt.cfg.Service
+	rt.okrWrites()
+	command(rt, "POST /api/v1/objectives", human, func(ctx context.Context, actor domain.Principal, req objectiveRequest) (domain.Objective, error) {
+		return svc.CreateObjective(ctx, actor, req.Title, req.Priority)
+	}, nil)
+	post(rt, "POST /api/v1/objectives/{id}/priority", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req priorityRequest) (success, error) {
+		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority)
+		return success{OK: err == nil}, err
+	})
+	post(rt, "POST /api/v1/objectives/{id}/emergency", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req emergencyRequest) (success, error) {
+		err := svc.SetObjectiveEmergency(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Emergency)
+		return success{OK: err == nil}, err
+	})
+	post(rt, "POST /api/v1/aliases", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req aliasRequest) (success, error) {
+		err := svc.SetAlias(r.Context(), auth.Principal, req.Kind, req.ID, req.Alias)
+		return success{OK: err == nil}, err
+	})
+	command(rt, "POST /api/v1/key-results", human, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
+		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title)
+	}, nil)
+	command(rt, "POST /api/v1/dossiers", planners, svc.CreateDossier, nil)
+	post(rt, "POST /api/v1/dossiers/{id}/dependencies", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req dependenciesRequest) (domain.Dossier, error) {
+		return svc.SetDependencies(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.BaseRev, req.Dependencies)
+	})
+	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req titleRequest) (domain.Dossier, error) {
+		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title)
+	})
+	rt.handle("POST /api/v1/dossiers/{id}/steer", viewers, rt.applySteer)
+	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)
+	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,
+		func(req *kernel.DenyVerdictRequest) *domain.ID { return &req.VerdictID })
+	// node is included so `teuet mcp`'s ask tool (SPEC goal O8.KR1) can reach this route; L0's own
+	// OpenAsk policy (internal/kernel) is the one place that decides whether a given actor kind may
+	// actually open a given kind of Ask, unchanged here.
+	post(rt, "POST /api/v1/asks", viewers|run|node, rt.openAsk)
+	command(rt, "POST /api/v1/asks/{id}/answer", human, svc.AnswerAsk,
+		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
+	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
+	command(rt, "POST /api/v1/unclaimed/{id}/claim", planners, optionalCommand(svc, claimCommand.Claim),
+		func(req *work.ClaimRequest) *domain.ID { return &req.ItemID })
+	post(rt, "POST /api/v1/findings/{id}/decide", viewers, rt.decideFinding)
+	command(rt, "POST /api/v1/proposals/{id}/approve", human, func(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (proposalApproval, error) {
+		proposal, version, err := svc.ApproveProposal(ctx, actor, req)
+		return proposalApproval{Proposal: proposal, Version: version}, err
+	}, func(req *kernel.ApproveProposalRequest) *domain.ID { return &req.ProposalID })
+	command(rt, "POST /api/v1/proposals/{id}/reject", human, svc.RejectProposal,
+		func(req *kernel.RejectProposalRequest) *domain.ID { return &req.ProposalID })
+	post(rt, "POST /api/v1/proposals", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.SubmitProposalRequest) (domain.Proposal, error) {
+		if req.RunID != nil {
+			return domain.Proposal{}, errForbidden
+		}
+		return svc.SubmitProposal(r.Context(), auth.Principal, req)
+	})
+	command(rt, "POST /api/v1/genome/rollback", human, svc.RollbackGenome, nil)
+	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
+	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
+	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
+	command(rt, "POST /api/v1/nodes/retire", human, acknowledge(svc.RetireNode), nil)
+	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
+	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
+	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
+	command(rt, "POST /api/v1/tokens", human, svc.IssueToken, nil)
+	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(svc.RevokeToken))
+	command(rt, "POST /api/v1/members/profile", human, svc.UpsertMember, nil)
+	command(rt, "POST /api/v1/grants", human, svc.CreateGrant, nil)
+	action(rt, "POST /api/v1/grants/{id}/revoke", acknowledge(svc.RevokeGrant))
+	post(rt, "POST /api/v1/join", human|invite, rt.join)
+}
+
+func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
+	req, err := readJSON[steer.Request](w, r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := bindID(&req.DossierID, domain.ID(r.PathValue("id"))); err != nil {
+		writeError(w, err)
+		return
+	}
+	if role(auth) == headless && (req.Scope == domain.SteerCancel || req.OnBehalfOf != nil || req.SourceMsgID != "") {
+		writeError(w, errForbidden)
+		return
+	}
+	call := optionalCommand(s.cfg.Service, steerCommand.ApplySteer)
+	result, err := call(r.Context(), auth.Principal, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var failure *rpcError
+	switch result.Outcome {
+	case steer.Stale:
+		failure = errStaleSteer
+	case steer.RateLimited:
+		failure = errSteerRateLimit
+	default:
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code, Result: data})
+}
+
+func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.VerdictRequest) (domain.Verdict, error) {
+	switch role(auth) {
+	case human:
+		if req.Provenance == domain.VerdictHuman {
+			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
+		}
+	case l3:
+		if req.Provenance == domain.VerdictHumanRelayed || req.Provenance == domain.VerdictL3Delegated {
+			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
+		}
+	case run:
+		if req.Provenance == domain.VerdictAgent && req.DossierID == *auth.Scope.DossierID && req.AskID == nil && req.ResolvesConflictID == nil {
+			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
+		}
+	}
+	return domain.Verdict{}, errForbidden
+}
+
+func (s *Server) openAsk(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.AskRequest) (domain.Ask, error) {
+	switch role(auth) {
+	case run:
+		if len(req.DossierIDs) != 1 || req.DossierIDs[0] != *auth.Scope.DossierID {
+			return domain.Ask{}, errForbidden
+		}
+	case headless:
+		if req.Kind == domain.AskIrreversibleRisk || req.Kind == domain.AskAuthorization {
+			return domain.Ask{}, errForbidden
+		}
+	}
+	return s.cfg.Service.OpenAsk(r.Context(), auth.Principal, req)
+}
+
+func (s *Server) decideFinding(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.DecideFindingRequest) (domain.AuditFinding, error) {
+	if err := bindID(&req.FindingID, domain.ID(r.PathValue("id"))); err != nil {
+		return domain.AuditFinding{}, err
+	}
+	if role(auth) == headless && (req.ScheduleRework || (req.Action != domain.FindingAcknowledged && req.Action != domain.FindingDismissed)) {
+		return domain.AuditFinding{}, errForbidden
+	}
+	return s.cfg.Service.DecideFinding(r.Context(), auth.Principal, req)
+}
+
+func (s *Server) join(r *http.Request, auth domain.AuthenticatedPrincipal, req kernel.JoinRequest) (kernel.JoinResult, error) {
+	if auth.Scope.InviteOnly && auth.Owner != req.MemberID {
+		return kernel.JoinResult{}, errForbidden
+	}
+	return s.cfg.Service.Join(r.Context(), auth.Principal, req)
+}

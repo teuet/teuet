@@ -1,0 +1,5 @@
+{"event":"init","conversation_id":"c6f1a3b2-94ee-4a1b-9c3d-8f2e6a7b1d10","init":{"model":"agy-model"}}
+{"event":"step_update","step_update":{"conversation_id":"c6f1a3b2-94ee-4a1b-9c3d-8f2e6a7b1d10","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}
+{"event":"step_update","step_update":{"conversation_id":"c6f1a3b2-94ee-4a1b-9c3d-8f2e6a7b1d10","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command"}}
+{"event":"step_update","step_update":{"conversation_id":"c6f1a3b2-94ee-4a1b-9c3d-8f2e6a7b1d10","step_index":2,"state":"DONE","step_type":"agent_response","text":"The rate limit docs are updated."}}
+{"event":"result","result":{"conversation_id":"c6f1a3b2-94ee-4a1b-9c3d-8f2e6a7b1d10","status":"SUCCESS","response":"The rate limit docs are updated.","usage":{"input_tokens":12,"output_tokens":8}}}

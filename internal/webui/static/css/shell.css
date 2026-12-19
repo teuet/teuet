@@ -1,0 +1,87 @@
+/* Shell: one 48px top bar on desktop; on phones a two-row 44+44px header (bar, then the four
+   destinations as a segmented control) and nothing else pinned. */
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  height: calc(48px + var(--sat)); box-sizing: border-box;
+  padding: var(--sat) max(20px, var(--sar)) 0 max(20px, var(--sal));
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.topbar-left, .topbar-right { display: flex; align-items: center; gap: 16px; min-width: 0; height: 100%; }
+.topbar-right { gap: 12px; }
+.brand { display: inline-flex; align-items: center; color: var(--ink); flex-shrink: 0; min-height: 44px; }
+.brand:hover { text-decoration: none; }
+.brand-mark { font-family: var(--font-mono); font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+
+.nav-tabs { display: flex; align-items: stretch; gap: 2px; min-width: 0; height: 100%; }
+.nav-tab {
+  display: inline-flex; align-items: center; justify-content: center; padding: 0 14px;
+  color: var(--muted); font-size: 14px; font-weight: 600; white-space: nowrap;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.nav-tab:hover { color: var(--ink); text-decoration: none; }
+.nav-tab.active, .nav-tab[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
+
+/* The Activity tab's own count: amber while something needs the owner, muted while L3 is still holding items,
+   nothing once both are zero (2.4, 3.7). */
+.nav-tab-count { margin-left: 4px; font-family: var(--font-mono); font-variant-numeric: var(--numeric); }
+.nav-tab-count[data-tone="needs"] { color: var(--hold-text); }
+.nav-tab-count[data-tone="muted"] { color: var(--muted); }
+
+.sse-status { display: inline-flex; align-items: center; min-width: 16px; min-height: 16px; }
+
+/* Needs you: amber, on every page, only while something waits. */
+.needs-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 8px;
+  font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--hold-text);
+}
+.needs-badge span { display: inline-flex; align-items: center; min-width: 24px; height: 24px; justify-content: center; padding: 0 6px; border-radius: 12px; background: var(--hold-bg); border: 1px solid var(--hold-line); }
+.needs-badge:hover { text-decoration: none; }
+
+/* Search: a quiet top-bar button that opens the command palette (shares the account menu's button shape).
+   The icon glyph only shows on phone, where the label and "/" hint below swap it for a bare icon button. */
+#btn-search kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: var(--r-tag); }
+.btn-search-icon { display: none; font-size: 16px; line-height: 1; }
+
+.account-menu { position: relative; }
+.account-summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; }
+.account-summary::-webkit-details-marker { display: none; }
+.account-disc {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
+  background: var(--l0-fill); color: var(--on-fill); font-family: var(--font-sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
+}
+.account-panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 220px; max-width: calc(100vw - 24px);
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px;
+  background: var(--float); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.account-panel .btn { justify-content: flex-start; }
+.account-panel .auth-bar { flex-wrap: wrap; justify-content: space-between; }
+
+#health-banner { margin: 0; border-radius: 0; padding: 8px max(20px, var(--sal)); font-size: 13px; }
+
+@media (max-width: 640px) {
+  /* Row 1: brand + status/badge/account, 44px. Row 2: the four destinations, 44px. Nothing below is pinned. */
+  .topbar { box-sizing: border-box; height: auto; flex-wrap: wrap; align-content: flex-start; row-gap: 0; padding: var(--sat) 0 0; }
+  .topbar-left { display: contents; }
+  .brand { order: 1; flex: 1 1 auto; height: 44px; padding-left: max(14px, var(--sal)); }
+  .topbar-right { order: 2; flex: 0 0 auto; height: 44px; gap: 4px; padding-right: max(14px, var(--sar)); }
+  .nav-tabs {
+    order: 3; flex: 1 1 100%; width: 100%; height: 44px; gap: 0; box-sizing: border-box;
+    padding: 0 max(14px, var(--sar)) 0 max(14px, var(--sal)); border-top: 1px solid var(--line);
+  }
+  .nav-tab { flex: 1 1 0; min-width: 44px; height: 44px; min-height: 44px; padding: 0; font-size: 13px; border-bottom: 2px solid transparent; margin: 0; }
+  .nav-tab.active, .nav-tab[aria-current="page"] { border-bottom-color: var(--accent); }
+  .account-panel { position: fixed; right: max(12px, var(--sar)); top: calc(88px + var(--sat) + 6px); }
+  #health-banner { padding-left: max(14px, var(--sal)); padding-right: max(14px, var(--sar)); }
+  /* The phone header keeps its two rows (brand/status/account, then the four destinations); there is no "/" key
+     on a touch keyboard, so search stays reachable as a bare icon button the same size as the account disc. */
+  #btn-search { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
+  .btn-search-icon { display: block; }
+  .btn-search-label, #btn-search kbd { display: none; }
+}
+
+.demo-notice {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 12px;
+  padding: 6px 12px; text-align: center; border-bottom: 1px solid var(--line);
+}

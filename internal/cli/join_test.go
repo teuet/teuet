@@ -1,0 +1,337 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// joinDiscover returns a discovery fake whose result for each candidate comes from outcome.
+func joinDiscover(outcome func(nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime) runtimeDiscovery {
+	return func(_ context.Context, _ plugin.Host, candidates []nodeagent.RuntimeSpec) ([]nodeagent.DiscoveredRuntime, error) {
+		results := make([]nodeagent.DiscoveredRuntime, 0, len(candidates))
+		for _, c := range candidates {
+			results = append(results, outcome(c))
+		}
+		return results, nil
+	}
+}
+
+// TestJoinRuntimeLinesStateOutcome covers requirement 1: each runtime line states whether the
+// runtime was declared or skipped, and why, instead of claiming "declared" for every vendor CLI.
+func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
+	// Vendor CLIs for all four runtimes are on PATH; adapters exist only for claude and grok.
+	putFakeExecutables(t, "claude", "agy", "grok", "teuet-runtime-claude", "teuet-runtime-grok")
+
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		switch c.Name {
+		case "claude":
+			return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+		case "grok":
+			return nodeagent.DiscoveredRuntime{Spec: c, ProbeResult: plugin.ProbeSuiteResult{FailureReason: "missing session_id"},
+				Error: "runtime probe suite failed: missing session_id"}
+		default:
+			return nodeagent.DiscoveredRuntime{Spec: c, Error: "start adapter: exec: not found"}
+		}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1", "--text"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	out := stdout.String()
+	for _, line := range []string{
+		"runtime claude: declared",
+		"runtime agy: skipped: adapter teuet-runtime-agy not found on PATH",
+		"runtime grok: skipped: probe failed: missing session_id",
+	} {
+		if !strings.Contains(out, line+"\n") {
+			t.Fatalf("join output missing %q:\n%s", line, out)
+		}
+	}
+}
+
+// TestJoinNoRuntimesListsReasons covers requirement 2: when vendor CLIs are present but no runtime
+// qualifies, join fails with each runtime's skip reason and how to obtain the adapters.
+func TestJoinNoRuntimesListsReasons(t *testing.T) {
+	putFakeExecutables(t, "claude", "codex", "agy", "grok")
+
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Error: "start adapter: exec: not found"}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code == 0 {
+		t.Fatalf("join succeeded with no qualified runtimes; stdout=%s", &stdout)
+	}
+	msg := stderr.String()
+	for _, want := range []string{
+		"no declared runtimes passed qualification",
+		"runtime claude: skipped: adapter teuet-runtime-claude not found on PATH",
+		"runtime codex: skipped: adapter teuet-runtime-codex not found on PATH",
+		"runtime agy: skipped: adapter teuet-runtime-agy not found on PATH",
+		"runtime grok: skipped: adapter teuet-runtime-grok not found on PATH",
+		"teuet-runtime-<name> adapters",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("join error missing %q:\n%s", want, msg)
+		}
+	}
+}
+
+// TestNeverStartedNodeNotUnhealthy covers requirement 3: a node that has never heartbeated reads
+// as not started yet, with the command that starts it, rather than as unhealthy.
+func TestNeverStartedNodeNotUnhealthy(t *testing.T) {
+	never := domain.NodeStatus{
+		ID: "node-new", Owner: "alice", QuotaSharing: domain.QuotaOwnOnly,
+		LastHeartbeat: domain.Unavailable[time.Time]("no_heartbeat_recorded", testTime),
+	}
+	stale := domain.NodeStatus{
+		ID: "node-lost", Owner: "bob", QuotaSharing: domain.QuotaOwnOnly,
+		LastHeartbeat: measured(testTime.Add(-time.Hour)), LostAt: &testTime,
+	}
+	view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Nodes: measured([]domain.NodeStatus{never, stale})}
+	text := formatNowWithOptions(encodeNow(view), false)
+
+	wantNew := "not started yet; run `teuet node run` (or `teuet node service install`)"
+	var newLine, lostLine string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "node-new") {
+			newLine = line
+		}
+		if strings.Contains(line, "node-lost") {
+			lostLine = line
+		}
+	}
+	if !strings.Contains(newLine, wantNew) || strings.Contains(newLine, "unhealthy") {
+		t.Fatalf("never-started node line = %q, want %q and not unhealthy", newLine, wantNew)
+	}
+	if !strings.Contains(lostLine, "unhealthy") {
+		t.Fatalf("node with a heartbeat that went stale should stay unhealthy: %q", lostLine)
+	}
+}
+
+// TestJoinJSONOmitsGenomePayload covers requirement 4: join --json carries each active genome's
+// label, version and sha plus the next-step hint, never the policy payload text.
+func TestJoinJSONOmitsGenomePayload(t *testing.T) {
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	const payloadMarker = "SECRET-POLICY-PAYLOAD-MARKER"
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{
+			Member:       domain.TeamMember{ID: req.MemberID},
+			L3Token:      &domain.PrincipalToken{},
+			Node:         &domain.Node{ID: req.Node.ID},
+			ActiveRouter: &domain.GenomeVersion{Track: domain.TrackRouterState, Label: "router-v3", Version: 3, SHA256: "abc123"},
+			ActivePolicy: &domain.GenomeVersion{Track: domain.TrackPolicyPack, Label: "policy-v4", Version: 4, SHA256: "def456",
+				PayloadJSON: `{"global_rules":[{"text":"` + payloadMarker + `"}]}`},
+		}, nil
+	}}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1",
+		"--runtime", "qualified=fake", "--json"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	if strings.Contains(stdout.String(), payloadMarker) || strings.Contains(stdout.String(), "payload_json") {
+		t.Fatalf("join --json embeds the genome payload:\n%s", stdout.String())
+	}
+	var out struct {
+		ActivePolicy struct {
+			Label   string `json:"label"`
+			Version int64  `json:"ver"`
+			SHA256  string `json:"sha256"`
+		} `json:"active_policy"`
+		NextCommand string `json:"next_command"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("decode join json: %v\n%s", err, stdout.String())
+	}
+	if out.ActivePolicy.Label != "policy-v4" || out.ActivePolicy.Version != 4 || out.ActivePolicy.SHA256 != "def456" {
+		t.Fatalf("active_policy = %+v", out.ActivePolicy)
+	}
+	if !strings.Contains(out.NextCommand, "teuet node run --node node-1") {
+		t.Fatalf("next_command = %q", out.NextCommand)
+	}
+}
+
+// TestJoinPrintsShortIDs covers requirement 7: join's own output (and its next-step
+// hint) prints short IDs, like every other command, never the full generated ID.
+func TestJoinPrintsShortIDs(t *testing.T) {
+	const fullMember = "id-4NJGFAKEMEMBER11"
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", fullMember,
+		"--runtime", "qualified=fake", "--text"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	text := stdout.String()
+	if strings.Contains(text, fullMember) {
+		t.Fatalf("join text printed the full member ID instead of its short form:\n%s", text)
+	}
+	if !strings.Contains(text, shortID(domain.ID(fullMember))) {
+		t.Fatalf("join text missing the short member ID %q:\n%s", shortID(domain.ID(fullMember)), text)
+	}
+
+	// The node ID is auto-generated (long, "id-"-prefixed) when --node is omitted:
+	// every mention of it, including the next-step hint, must also stay short.
+	fields := strings.Fields(text)
+	for _, f := range fields {
+		id := strings.Trim(f, "()")
+		if strings.HasPrefix(id, "id-") && len(id) > shortIDLen {
+			t.Fatalf("join text printed a full generated ID %q instead of its short form:\n%s", id, text)
+		}
+	}
+}
+
+// backtickCommands extracts each `...`-quoted command from a hint line.
+func backtickCommands(s string) []string {
+	var cmds []string
+	for {
+		i := strings.IndexByte(s, '`')
+		if i < 0 {
+			return cmds
+		}
+		s = s[i+1:]
+		j := strings.IndexByte(s, '`')
+		if j < 0 {
+			return cmds
+		}
+		cmds = append(cmds, s[:j])
+		s = s[j+1:]
+	}
+}
+
+// TestJoinNextCommandRuns covers requirement 2: every command join's next-step hint
+// quotes must actually parse (the bug was `teuet node service install --node id-…`
+// failing because `node service` defines no --node flag).
+func TestJoinNextCommandRuns(t *testing.T) {
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1",
+		"--runtime", "qualified=fake", "--json"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	var out struct {
+		NextCommand string `json:"next_command"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("decode join json: %v\n%s", err, stdout.String())
+	}
+
+	cmds := backtickCommands(out.NextCommand)
+	if len(cmds) < 2 {
+		t.Fatalf("next_command = %q, want at least two quoted commands", out.NextCommand)
+	}
+	for _, cmd := range cmds {
+		fields := strings.Fields(cmd)
+		if len(fields) < 2 || fields[0] != "teuet" || fields[1] != "node" {
+			t.Fatalf("hint command %q is not a recognized teuet node command", cmd)
+		}
+		var err error
+		switch {
+		case len(fields) >= 3 && fields[2] == "run":
+			_, err = parseNodeRunArgs(fields[3:])
+		case len(fields) >= 3 && fields[2] == "service":
+			_, err = parseNodeServiceArgs(fields[3:])
+		default:
+			t.Fatalf("hint command %q is not a recognized teuet node command", cmd)
+		}
+		if err != nil {
+			t.Fatalf("hint command %q does not parse: %v", cmd, err)
+		}
+	}
+}
+
+// TestJoinSkipReasonTruncated covers requirement 9: a runtime's skip reason in the join report is
+// its vendor error's first line, clipped to 160 runes, never the raw multi-line text a vendor CLI
+// can dump (observed ~600 characters for one runtime).
+func TestJoinSkipReasonTruncated(t *testing.T) {
+	putFakeExecutables(t, "claude", "agy", "teuet-runtime-agy")
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	firstLine := "runtime probe suite failed: " + strings.Repeat("x", 600)
+	rawError := firstLine + "\n" + strings.Repeat("stack trace line\n", 20)
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		if c.Name == "claude" {
+			return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+		}
+		return nodeagent.DiscoveredRuntime{Spec: c, Error: rawError}
+	})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1", "--text"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	out := stdout.String()
+	if strings.Contains(out, rawError) || strings.Contains(out, firstLine) {
+		t.Fatalf("join output contains the untruncated vendor error:\n%s", out)
+	}
+	if strings.Contains(out, "stack trace line") {
+		t.Fatalf("join output carries a line past the vendor error's first:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "runtime ") || !strings.Contains(line, "skipped: probe failed:") {
+			continue
+		}
+		reason := line[strings.Index(line, "skipped: probe failed:")+len("skipped: probe failed: "):]
+		if n := len([]rune(reason)); n > skipReasonMax {
+			t.Fatalf("skip reason is %d runes, want at most %d: %q", n, skipReasonMax, reason)
+		}
+	}
+}

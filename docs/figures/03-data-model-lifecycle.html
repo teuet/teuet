@@ -1,0 +1,168 @@
+<!-- viewport 817x620 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 3: Core Data Model and Dossier Lifecycle</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:620px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:620px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#eaf0f7; color:#3d5a80; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node span em { font-style:normal; font-weight:700; color:var(--ink); }
+  .st { padding:4px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .st span { margin-top:1px; font-size:10px; line-height:12px; }
+  .plan { border-style:dashed; border-color:#24312e; background:#eef1f0; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .viz { border-color:#687672; background:#fff; }
+  .done { border-color:#2a9d8f; background:#e8f6f4; border-width:2.5px; }
+  .strip { position:absolute; z-index:1; border:1px dashed #9aa8a4; background:#fff; border-radius:6px; padding:5px 9px; font-size:10px; line-height:14px; color:var(--muted); }
+  .strip b { color:var(--ink); }
+  .note { position:absolute; z-index:1; font-size:10px; line-height:13.5px; color:var(--muted); }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:10px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend i.dash { border-style:dashed; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Five Core Objects; Dossiers Separate Delivered from Confirmed</h1>
+  <p class="sub"><em class="bc">Overview ▸ [3] L0 Kernel</em>Strict budget of 5 objects and 6 states; no run stage tags or cascading invalidation</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <div class="grp" style="left:14px;top:74px;width:426px;height:508px;"><span class="gname">Entity Model · 5 Core Objects</span></div>
+  <div class="grp" style="left:452px;top:74px;width:351px;height:508px;"><span class="gname">Dossier Lifecycle (4 Primary + 2 Side States)</span></div>
+
+  <svg width="817" height="620" aria-label="Entity relationships and dossier state machine">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- ER relations -->
+      <line x1="110" y1="107" x2="158" y2="107" marker-end="url(#a)"/>
+      <line x1="194" y1="124" x2="194" y2="152" marker-end="url(#a)"/>
+      <polyline points="54,154 54,136 124,136 124,152" marker-end="url(#a)"/>
+      <line x1="274" y1="204" x2="314" y2="204" marker-end="url(#a)"/>
+      <line x1="104" y1="268" x2="104" y2="298" marker-end="url(#a)"/>
+      <line x1="234" y1="348" x2="274" y2="348" marker-end="url(#a)"/>
+      <line x1="350" y1="396" x2="350" y2="430" marker-end="url(#a)"/>
+      <!-- State machine -->
+      <line x1="522" y1="98" x2="522" y2="112" marker-end="url(#a)"/>
+      <line x1="496" y1="156" x2="496" y2="210" marker-end="url(#a)"/>
+      <line x1="580" y1="134" x2="678" y2="134" marker-end="url(#a)"/>
+      <line x1="580" y1="224" x2="678" y2="224" marker-end="url(#a)"/>
+      <line x1="680" y1="242" x2="582" y2="242" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="736" y1="212" x2="736" y2="158" marker-end="url(#a)"/>
+      <line x1="496" y1="254" x2="496" y2="320" marker-end="url(#a)"/>
+      <line x1="574" y1="322" x2="574" y2="256" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="496" y1="364" x2="496" y2="430" marker-end="url(#a)"/>
+      <line x1="522" y1="476" x2="522" y2="496" marker-end="url(#a)"/>
+    </g>
+    <circle cx="522" cy="92" r="5" fill="#24312e"/>
+    <circle cx="522" cy="504" r="7" fill="none" stroke="#24312e" stroke-width="1.5"/>
+    <circle cx="522" cy="504" r="3.5" fill="#24312e"/>
+  </svg>
+
+  <!-- ER Entities -->
+  <div class="node plan st" style="left:26px;top:90px;width:84px;height:34px;"><b>Objective</b></div>
+  <div class="node plan st" style="left:160px;top:90px;width:68px;height:34px;"><b>KR</b></div>
+  <div class="note" style="left:240px;top:90px;width:190px;">Planning data setting Objective priority; excluded from the 5 core objects</div>
+
+  <div class="node l0" style="left:26px;top:154px;width:248px;height:114px;">
+    <b>1. Dossier</b>
+    <span><em>Intent</em> (goal + acceptance checklist, rev &amp; hash, live on edit) · owner · depends_on (cross-KR DAG) · repo_targets · <em>attempt history</em> · sticky policy_pack · state</span>
+  </div>
+  <div class="node human" style="left:316px;top:154px;width:112px;height:134px;">
+    <b>5. Ask</b>
+    <span>Four kinds only: authorization, irreversible risk, product trade-off, live acceptance; deadline + safe default</span>
+  </div>
+  <div class="node l1" style="left:26px;top:300px;width:208px;height:102px;">
+    <b>2. Run</b>
+    <span>role · runtime / model · node · lease_epoch · tokens &amp; cost · outcome · <em>router_state + policy_pack</em> stamps (no stage tags)</span>
+  </div>
+  <div class="node viz" style="left:276px;top:310px;width:152px;height:86px;">
+    <b>3. Artifact</b>
+    <span>sha256 over type + schema_ver + body · CAS ref (secret-scanned)</span>
+  </div>
+  <div class="node human" style="left:26px;top:432px;width:402px;height:88px;">
+    <b>4. Verdict</b>
+    <span>Approve / reject / modify anchored to artifact hash + rationale · 4 sources: <em>human</em> (human token) · <em>human-relayed</em> (verifiable msg_id + quote) · <em>l3-delegated</em> · <em>agent</em> · irreversible actions require human token</span>
+  </div>
+  <div class="strip" style="left:26px;top:530px;width:402px;height:42px;">
+    <b>Supporting records:</b> steer is an event (base_rev, scope) · genome is dual-track config · current state + transactional audit log (no event replay)
+  </div>
+
+  <!-- Lifecycle States -->
+  <div class="node l0 st" style="left:464px;top:114px;width:116px;height:42px;"><b>Open</b><span>queued / waiting</span></div>
+  <div class="node viz st" style="left:680px;top:114px;width:112px;height:42px;"><b>Cancelled</b><span>terminal side</span></div>
+  <div class="node l0 st" style="left:464px;top:212px;width:116px;height:42px;"><b>Running</b><span>active execution</span></div>
+  <div class="node viz st" style="left:680px;top:212px;width:112px;height:42px;"><b>Parked</b><span>paused side</span></div>
+  <div class="node l0 st" style="left:464px;top:322px;width:116px;height:42px;"><b>Delivered</b><span>output observed</span></div>
+  <div class="node done st" style="left:464px;top:432px;width:116px;height:44px;"><b>Confirmed</b><span>verified done</span></div>
+
+  <div class="node l1" style="left:602px;top:418px;width:190px;height:152px;">
+    <b>Only Confirmed Counts</b>
+    <span>• Merged code is delivered, not verified in practice</span>
+    <span>• Checklists stay short; light dossiers allow spot checks</span>
+    <span>• Inactivity timeout auto-parks with a reason, avoiding stale dossiers</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:120px;top:90px;">splits</div>
+  <div class="lbl" style="left:200px;top:131px;">L3 creates</div>
+  <div class="lbl" style="left:58px;top:124px;">depends_on</div>
+  <div class="lbl" style="left:278px;top:187px;">raises</div>
+  <div class="lbl" style="left:110px;top:276px;">dispatches</div>
+  <div class="lbl" style="left:234px;top:331px;">produces</div>
+  <div class="lbl" style="left:356px;top:406px;">judged by</div>
+
+  <div class="lbl" style="left:532px;top:85px;">create</div>
+  <div class="lbl" style="left:502px;top:174px;">deps ready, L0 dispatches</div>
+  <div class="lbl" style="left:612px;top:117px;">cancel</div>
+  <div class="lbl" style="left:588px;top:206px;">inactive / manual</div>
+  <div class="lbl" style="left:610px;top:245px;">resume</div>
+  <div class="lbl" style="left:742px;top:177px;">abandon</div>
+  <div class="lbl" style="left:502px;top:276px;">output seen</div>
+  <div class="lbl" style="left:580px;top:286px;">verify fails</div>
+  <div class="lbl" style="left:502px;top:388px;">probes pass / verified</div>
+  <div class="lbl" style="left:478px;top:480px;">counted in metrics</div>
+
+  <div class="legend">
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>Dossier / state</span>
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>Run / confirmed</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human input</span>
+    <span><i class="dash" style="border-color:#24312e;background:#eef1f0"></i>Planning</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Artifact / side state</span>
+    <span><em></em>Main transition</span>
+    <span><em class="d"></em>Rework / resume</span>
+  </div>
+</main>
+</body>
+</html>

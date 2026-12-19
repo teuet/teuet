@@ -1,0 +1,208 @@
+/* Insights: the two-item switch, the body that fades and dims, evidence links, and phone-stacked metrics. Tokens only. */
+
+.insights-switch { position: relative; display: grid; grid-template-columns: 1fr 1fr; width: min(100%, 320px); border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); overflow: hidden; }
+.insights-switch a { position: relative; z-index: 1; padding: 8px 16px; min-height: 36px; box-sizing: border-box; text-align: center; color: var(--muted); text-decoration: none; font-weight: 500; transition: color var(--dur-fast) var(--ease-out); }
+.insights-switch a[aria-current="page"] { color: var(--ink); }
+.switch-mark { position: absolute; top: 0; bottom: 0; left: 0; width: 50%; background: var(--surface); box-shadow: 0 0 0 1px var(--line); border-radius: 7px; transition: transform var(--dur-base) var(--ease-in-out); }
+.insights-switch[data-active="1"] .switch-mark { transform: translateX(100%); }
+
+.btn-group[hidden] { display: none; }
+
+/* Unavailable readings on this page (tiles, rows, the blind-sample row) are one muted reason line,
+   never a dashed box (SPEC §4.3) — styles.css's shared dashed-box pill is reset here.
+   Keep inline-flex (not plain inline) so the tag/reason gap still prints a space between them:
+   without it, "Unavailableno mature confirmations…" collapses to one run of text. */
+/* white-space:normal overrides a numeric cell's own nowrap rule below: that rule is for the
+   figure itself, never for this prose reason line when a .num/.tabular cell's value is
+   unavailable instead of a number (a td keeps its num/right-align styling either way). */
+.insights-body .reading-unavail { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; border: 0; padding: 0; background: none; border-radius: 0; color: var(--muted); white-space: normal; }
+.insights-body .reading-unavail-tag { font-weight: 500; color: var(--muted); }
+/* A verdict tile's value can itself be an unavailable node; reset it off .kpi-value's large bold
+   mono so it reads as one muted body-size line, not four lines of 28px tabular text. */
+.insights-body .kpi-value .reading-unavail { display: inline-flex; flex-wrap: wrap; font-family: var(--font-sans); font-size: 13px; font-weight: 400; letter-spacing: normal; line-height: 1.4; }
+
+/* Body: cross-fades in on a section change; dims while the next window's numbers load. */
+@keyframes insights-in { from { opacity: 0; } to { opacity: 1; } }
+.insights-body { display: flex; flex-direction: column; gap: var(--space-5); transition: opacity var(--dur-fast) var(--ease-out); }
+.insights-body.insights-fade { animation: insights-in var(--dur-fast) var(--ease-out) backwards; }
+.insights-body[data-stale] { opacity: 0.6; }
+.insights-skeleton { min-height: 320px; }
+
+.metric-label { font-weight: 500; overflow-wrap: anywhere; }
+.metric-table td.metric-name { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.evidence-link { background: none; border: 0; padding: 0; min-height: 0; color: var(--l0-text); font-size: 12px; font-weight: 400; text-decoration: underline; }
+.evidence-link:hover:not(:disabled) { background: none; color: var(--ink); }
+/* A metric row's evidence: a small "↗" icon button inline at the end of the row, not an underlined
+   text line (SPEC §4.3). The accessible name carries the count; the glyph is decorative.
+   The cell itself stays a plain table-cell (display: inline-flex here used to drop it out of the
+   table box, sitting below the row's baseline and breaking the row's bottom divider); the icon
+   carries its own inline-flex and a left margin for the gap instead. */
+.metric-table td.metric-n { white-space: nowrap; }
+.evidence-link.evidence-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; font-size: 12px; text-decoration: none; border-radius: var(--r-tag); vertical-align: middle; }
+.metric-table td.metric-n .evidence-link.evidence-icon { margin-left: 4px; }
+.evidence-link.evidence-icon:hover:not(:disabled) { background: var(--panel-2); }
+.kpi-value[data-tick] { white-space: nowrap; }
+
+/* Every metric table (one per theme section, plus the audit pair's own tbody and the blind-sample
+   table) is a row-list grid with named column tracks, not a <table> relying on table-layout to
+   keep cells even: a name cell that wraps to two lines no longer rides its own border-bottom
+   lower than its row's shorter cells (a display:flex metric-name cell broke a plain table's own
+   row-height equalization), and every table on the page uses the identical literal track widths,
+   so the Value column sits at the same x whichever section is on screen (goal 1; L3 screenshot
+   review #1). Desktop only: the phone layout below turns every row into a flex-wrapped block,
+   where this grid would fight that layout's own sizing and push the page wider than the viewport. */
+@media (min-width: 641px) {
+  /* Metric and Value are literal percentages, never content-fit (a per-table max-content n
+     column, tried first, let each table's own widest sample count or evidence icon nudge every
+     table's columns by a different amount -- the same drift class as a per-row flex box, just
+     one level up): identical literal Metric/Value widths on every .metric-table is what keeps
+     the Value column at the same x whichever section is on screen (goal 1; L3 screenshot review
+     #1), whatever that table's own Delta/Target columns turn out to be.
+     A table's Delta and Target columns exist only when some row in it actually has that data
+     (data-cols, set once by efficiency.js from the rows it is about to render, never per-row) --
+     a column every row leaves empty is dropped, not printed as dead width (SPEC §4.3). Dropping
+     it must never nudge Metric or Value, the two columns every table shares, so what follows
+     Value divides the table's remaining width in fr units instead of a fixed percentage per
+     combination: n is always present (1fr); delta (3fr) and target (2fr) only enter the ratio
+     when that table's own data-cols has them, so the table's Delta/Target/N widths shift with
+     which of them exist, while Metric and Value never do. */
+  .metric-table { display: grid; column-gap: var(--space-3); grid-template-columns: minmax(0, 36%) 26% 1fr; }
+  .metric-table[data-cols~="delta"] { grid-template-columns: minmax(0, 36%) 26% 3fr 1fr; }
+  .metric-table[data-cols~="target"] { grid-template-columns: minmax(0, 36%) 26% 2fr 1fr; }
+  .metric-table[data-cols~="delta"][data-cols~="target"] { grid-template-columns: minmax(0, 36%) 26% 3fr 2fr 1fr; }
+  .metric-table thead, .metric-table tbody { display: contents; }
+  .metric-table tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .metric-table tr[data-unavail-group] > td { grid-column: 1 / -1; }
+}
+
+/* The delta against the prior window: an arrow, the change, "vs prior Nd", coloured by direction (SPEC §4.3). Tokens only. */
+.metric-delta { font-size: 12px; white-space: nowrap; }
+.metric-delta[data-delta="good"] { color: var(--ok); }
+.metric-delta[data-delta="bad"] { color: var(--danger); }
+.metric-delta[data-delta="flat"], .metric-delta[data-delta="unavailable"] { color: var(--muted); }
+.kpi-block .metric-delta { display: block; margin-top: 2px; }
+
+/* Attributable cost: a fixed 64px meta-share bar per Objective row. */
+.share-bar { display: inline-block; width: 64px; vertical-align: middle; }
+
+/* The page's provenance, in one line: window range, basis chips, metric_def version, evidence (SPEC §4.3). */
+.insights-footer { color: var(--muted); padding-top: var(--space-3); border-top: 1px solid var(--line-soft); }
+
+/* One version track per layer: dots left-to-right, oldest to newest, each with who/when/why under it (SPEC §4.3). */
+.evo-track { display: flex; flex-direction: column; gap: 4px; max-width: 640px; }
+.evo-track-label { font-size: 12px; color: var(--muted); }
+.evo-track-dots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.evo-dot-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 120px; }
+.evo-dot { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; border: 2px solid var(--l0); font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink); background: var(--surface); }
+.evo-dot-wrap.is-live .evo-dot { background: var(--l0); color: var(--ink-on-accent, var(--ink)); }
+.evo-dot.is-rollback { border-color: var(--danger); border-style: dashed; }
+.evo-live-tag { font-size: 10px; padding: 0 6px; }
+.evo-dot-caption { color: var(--muted); overflow-wrap: anywhere; }
+/* The fold block is a <details>; tree.css's .fold is the 28px outline button, so reset it here. */
+details.fold { display: block; width: auto; height: auto; }
+/* A flat list of names as wrapping mono chips. */
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.chip-list code { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); white-space: nowrap; }
+.cost-table .cost-title { display: block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cost-table td, .cost-table th { padding: 5px 10px; }
+/* Numbers never wrap mid-figure (never "$6" on one line, "47.23" on the next): the phone layout's
+   own blanket overflow-wrap:anywhere below is for prose cells, not these, so it is reset here for
+   every numeric cell regardless of viewport -- tabular-nums already rides along on .num/.mono's
+   own shared font-variant-numeric rule (styles.css). :not(:has(.reading-unavail)) excludes a
+   .num cell whose reading came back unavailable: that cell holds a reason sentence, not a figure,
+   and must keep its own prose wrapping (.reading-unavail below resets it back to normal either
+   way, but a cell with no span to target -- a bare partial-coverage string -- needs this too). */
+.num:not(:has(.reading-unavail)), .tabular:not(:has(.reading-unavail)) { white-space: nowrap; }
+.cost-table td.num, .cost-table th.num { text-align: right; }
+/* The Objective rollup row stays one line: the pill and its title never wrap onto a second line under it --
+   table-layout:fixed gives the first column a definite width so the title's own ellipsis
+   can take effect, instead of the row growing to fit the longest title. */
+.cost-table[data-table="objective-rollup"] { table-layout: fixed; }
+.cost-table[data-table="objective-rollup"] th:first-child, .cost-table[data-table="objective-rollup"] td:first-child { width: 40%; }
+.cost-table[data-table="objective-rollup"] th:not(:first-child), .cost-table[data-table="objective-rollup"] td:not(:first-child) { width: 15%; }
+.cost-table .cost-obj { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.cost-table .cost-obj-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A partial-coverage total/meta figure carries a short "*" marker, not the full "n of total measured"
+   sentence (that lives once, in .cost-partial-note below the table) -- the number column stays numbers. */
+.cost-partial { cursor: help; }
+.cost-partial-note { margin-top: 4px; }
+/* Record insets flow into columns on a wide page instead of one line per field. */
+.insights-body .evidence-inset dl { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 3px 24px; }
+.section-subtitle { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+
+/* Phone: each metric is a stacked block of label/value pairs, never a five-column table. */
+@media (max-width: 640px) {
+  .insights-body .table-wrap { border: 0; overflow: visible; }
+  .insights-body .metric-table, .insights-body .pred-table, .insights-body .cost-table { display: block; }
+  .insights-body .metric-table thead, .insights-body .pred-table thead, .insights-body .cost-table thead { display: none; }
+  .insights-body .metric-table tbody, .insights-body .pred-table tbody, .insights-body .cost-table tbody { display: block; }
+  .insights-body .metric-table tr, .insights-body .pred-table tr, .insights-body .cost-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .insights-body .metric-table td, .insights-body .pred-table td, .insights-body .cost-table td { display: block; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  /* Numbers never wrap mid-figure on the phone either: the blanket rule above is for prose cells
+     -- a .num/.tabular cell holding an unavailable reading's reason sentence instead of a figure
+     keeps that rule, via :not(:has(.reading-unavail)). */
+  .insights-body .metric-table td.num:not(:has(.reading-unavail)), .insights-body .pred-table td.num:not(:has(.reading-unavail)), .insights-body .cost-table td.num:not(:has(.reading-unavail)),
+  .insights-body .metric-table td.tabular:not(:has(.reading-unavail)), .insights-body .pred-table td.tabular:not(:has(.reading-unavail)), .insights-body .cost-table td.tabular:not(:has(.reading-unavail)) { white-space: nowrap; overflow-wrap: normal; }
+  .insights-body .metric-table td[data-label]::before, .insights-body .pred-table td[data-label]::before, .insights-body .cost-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted); }
+  /* Cost tables: one or two lines per row (identity first, then inline label/value pairs), never a tall block. */
+  .insights-body .cost-table tr, .insights-body .pred-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding: 3px 0; line-height: 1.35; }
+  .insights-body .cost-table td[data-label]::before, .insights-body .pred-table td[data-label]::before { display: inline; margin-right: 4px; }
+  .insights-body .cost-table tr > td:first-child { flex: 1 1 auto; }
+  .insights-body .cost-table tr > td:first-child::before { display: none; }
+  /* Objective rollup: every field (Objective, Items, Total, Meta, Share), not only the first, is
+     its own full-width line -- a label/value pair that wraps as one unit -- so a narrow figure
+     next to a long label (e.g. "Share of total" beside a following row's Total/Meta numbers)
+     never sits on the same line close enough to visually overlap (SPEC §4.3). */
+  .insights-body .cost-table[data-table="objective-rollup"] tr > td, .insights-body .cost-table[data-table="repositories"] tr > td { flex-basis: 100%; }
+  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2) { flex: 1 1 60px; min-width: 0; }
+  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(n+5) { order: 9; }
+  .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(2)::before, .insights-body .cost-table[data-table="top-items"] tr > td:nth-child(-n+4)::before { display: none; }
+  .insights-body .cost-table .cost-title { max-width: 100%; }
+  /* Metric rows are two lines: name + value (+ pills), then a muted "delta · target · n · evidence" line. */
+  .insights-body .metric-table thead { display: none; }
+  .insights-body .metric-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 0; }
+  .insights-body .metric-table tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .insights-body .metric-table td.metric-name { display: contents; }
+  .insights-body .metric-table .metric-label { order: 1; flex: 1 1 9em; min-width: 0; }
+  .insights-body .metric-table td.metric-value { order: 2; display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; max-width: 60%; }
+  .insights-body .metric-table .metric-name > :not(.metric-label) { order: 7; font-size: 12px; color: var(--muted); }
+  .insights-body .metric-table td.metric-delta-cell { order: 4; }
+  .insights-body .metric-table td.metric-delta-cell:empty { display: none; }
+  .insights-body .metric-table td.metric-target { order: 5; }
+  .insights-body .metric-table td.metric-target:empty { display: none; }
+  .insights-body .metric-table td.metric-n { order: 6; }
+  .insights-body .metric-table td.metric-n::before { content: "· n "; }
+  /* When delta and target are both empty (hidden), n is the row's first visible field: drop the
+     leading "·" instead of printing it with nothing before it (SPEC §4.3). */
+  .insights-body .metric-table tr:not(:has(.metric-delta-cell:not(:empty), .metric-target:not(:empty))) td.metric-n::before { content: "n "; }
+  .insights-body .metric-table tr[data-unavail-group] td { flex: 1 1 100%; }
+  .insights-body .evidence-link { padding: 8px 0; }
+  .insights-body .verdict-strip { grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+  .insights-body .verdict-strip .kpi-value { font-size: 22px; }
+  .insights-switch { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .insights-body.insights-fade { animation-duration: 120ms; }
+  .switch-mark { transition: none; }
+}
+
+.profile-table td { min-width: 0; overflow-wrap: anywhere; }
+.profile-proposal { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+
+@media (min-width: 641px) {
+  .profile-table {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .profile-table, .profile-table tbody { display: block; }
+  .profile-table thead { display: none; }
+  .profile-table tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .profile-table td { padding: 0; border: 0; }
+  .profile-table td[data-label]::before { content: attr(data-label); display: block; font-weight: 600; }
+  /* The profile identity is the one cell worth its own full-width line; task type and every
+     metric stay ordinary stacked label/value pairs (SPEC §4.3, usable at 390px). */
+  .profile-table .profile-identity { grid-column: 1 / -1; }
+}

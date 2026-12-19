@@ -1,0 +1,99 @@
+// The operator's action bar: the sticky footer of the item detail panel, the one place actions live. It shows the
+// verdict, reactivate or Ask-option buttons L0's state calls for, "..." for the other steers, and the inline reason
+// field that reject, dismiss, park, note and priority ask for. Every button calls act() (lib/optimistic.js); nothing
+// here writes.
+
+import { el } from "./components.js";
+import { t } from "./i18n.js";
+import { act } from "./optimistic.js";
+
+const TERMINAL = new Set(["confirmed", "cancelled"]);
+const TONE = { approve: "btn-ok", reject: "btn-danger", reactivate: "btn-primary", park: "btn-ghost", priority: "btn-ghost", info: "btn-ghost", cancel: "btn-danger" };
+const RECENT = "teuet.reasons";
+
+// The bar's actions by dossier state: [primary, more]. A finished dossier only takes a note.
+export function barActions(state) {
+  if (TERMINAL.has(state)) return [[], ["info"]];
+  if (state === "parked") return [["reactivate"], ["priority", "info", "cancel"]];
+  return [state === "delivered" ? ["approve", "reject"] : [], ["park", "priority", "info", "cancel"]];
+}
+
+// ---- recent reasons (offered as chips, never pre-filled) ------------------------------------------------------------
+
+export function recentReasons() {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT) || "[]").slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+export function rememberReason(reason) {
+  if (!reason) return;
+  try {
+    localStorage.setItem(RECENT, JSON.stringify([reason, ...recentReasons().filter((r) => r !== reason)].slice(0, 5)));
+  } catch {
+    // Best effort.
+  }
+}
+
+// ---- the bar ----------------------------------------------------------------------------------------------------------
+
+// cell: { dossier_id, handle, state }; view: the loaded dossier view. Null unless a signed-in human.
+export function actionBar(ctx, cell, view) {
+  if (!ctx?.isHuman || !view) return null;
+  import("./action-sheet.js"); // warm the held sheet so a hold-weight action opens at once
+  const item = { dossier_id: cell.dossier_id, handle: cell.handle, state: cell.state, view };
+  const [primary, more] = barActions(cell.state);
+  const button = (name) => el("button", { type: "button", class: `btn ${TONE[name]}`, dataset: { action: name }, onclick: () => act(ctx, item, name) }, t(`action.${name}`));
+  const asks = (view.asks || []).filter((a) => a.state === "open").flatMap((ask) =>
+    (ask.options || []).map((option) => el("button", { type: "button", class: "btn btn-primary", dataset: { option, ask: ask.id }, onclick: () => act(ctx, item, "answer", { ask, option }) }, option)));
+  const menu = more.length === 1 && !primary.length && !asks.length
+    ? button(more[0])
+    : el("details", { class: "more-menu", dataset: { more: "" } }, el("summary", { class: "btn btn-ghost", "aria-label": t("action.more") }, "…"), el("div", { class: "more-items" }, more.map(button)));
+  return el("div", { class: "action-bar", role: "group", "aria-label": t("action.bar"), dataset: { actionBar: cell.dossier_id } },
+    el("div", { class: "ab-main" }, asks, primary.map(button), el("span", { class: "ab-gap" }), menu));
+}
+
+// ---- the inline reason field ------------------------------------------------------------------------------------------
+
+const FIELD = {
+  reject: { label: "opt.reason", required: true },
+  dismiss: { label: "opt.reason", required: true },
+  answer: { label: "opt.reason", required: true },
+  park: { label: "opt.reason", required: true },
+  info: { label: "opt.note", required: true },
+  priority: { label: "opt.value", required: true, number: true },
+};
+export const needsField = (name) => name in FIELD;
+
+// askInput opens the field in the item's footer, focuses it and resolves {reason, value} on send, null on cancel.
+export function askInput(ctx, item, name) {
+  const bar = document.querySelector(`[data-action-bar="${CSS.escape(item.dossier_id)}"]`);
+  const spec = FIELD[name];
+  if (!bar || !spec) return Promise.resolve(null);
+  bar.querySelector("[data-reason-form]")?.remove();
+  return new Promise((resolve) => {
+    const input = el("input", { class: "input", type: spec.number ? "number" : "text", min: spec.number ? "0" : null, step: spec.number ? "1" : null, inputmode: spec.number ? "numeric" : null,
+      autocomplete: "off", "aria-label": t(spec.label), placeholder: t(spec.label), dataset: { reasonInput: "" } });
+    const send = el("button", { type: "submit", class: `btn ${TONE[name] || "btn-primary"}`, dataset: { reasonSend: "" } }, t("opt.send"));
+    const done = (value) => { form.remove(); main.hidden = false; resolve(value); };
+    const ready = () => (spec.number ? /^\d+$/.test(input.value.trim()) : !spec.required || input.value.trim() !== "");
+    const chips = spec.number ? [] : recentReasons().map((text) => el("button", { type: "button", class: "chip reason-chip", onclick: () => { input.value = text; input.dispatchEvent(new Event("input")); input.focus(); } }, text));
+    const form = el("form", { class: "ab-input", dataset: { reasonForm: name }, onsubmit: (e) => {
+      e.preventDefault();
+      if (!ready()) return;
+      const text = input.value.trim();
+      if (!spec.number) rememberReason(text);
+      done(spec.number ? { value: Number(text) } : { reason: text });
+    } },
+      el("div", { class: "ab-fieldrow" }, input, send, el("button", { type: "button", class: "btn btn-ghost", onclick: () => done(null) }, t("opt.cancel"))),
+      chips.length ? el("div", { class: "reason-chips", role: "group", "aria-label": t("action.reason.recent") }, chips) : null);
+    input.addEventListener("input", () => { send.disabled = !ready(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } });
+    send.disabled = true;
+    const main = bar.querySelector(".ab-main");
+    main.hidden = true;
+    bar.append(form);
+    input.focus();
+  });
+}

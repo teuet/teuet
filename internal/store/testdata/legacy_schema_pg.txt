@@ -1,0 +1,1078 @@
+COLUMN alert_dossiers.alert_id text NOT NULL
+COLUMN alert_dossiers.dossier_id text NOT NULL
+COLUMN alerts.id text NOT NULL
+COLUMN alerts.kind text NOT NULL
+COLUMN alerts.root_cause_key text NOT NULL
+COLUMN alerts.addressee text NOT NULL
+COLUMN alerts.tier text NOT NULL
+COLUMN alerts.message text NOT NULL
+COLUMN alerts.pool_id text
+COLUMN alerts.state text NOT NULL
+COLUMN alerts.opened_at bigint NOT NULL
+COLUMN alerts.resolved_at bigint
+COLUMN artifact_links.id text NOT NULL
+COLUMN artifact_links.artifact_sha256 text NOT NULL
+COLUMN artifact_links.dossier_id text NOT NULL
+COLUMN artifact_links.intent_rev bigint NOT NULL
+COLUMN artifact_links.run_id text
+COLUMN artifact_links.observation_id text
+COLUMN artifact_links.linked_at bigint NOT NULL
+COLUMN artifacts.sha256 text NOT NULL
+COLUMN artifacts.type text NOT NULL
+COLUMN artifacts.schema_ver integer NOT NULL
+COLUMN artifacts.cas_ref text NOT NULL
+COLUMN artifacts.size bigint NOT NULL
+COLUMN artifacts.retention_class text NOT NULL
+COLUMN artifacts.secret_scan text NOT NULL
+COLUMN ask_dossiers.ask_id text NOT NULL
+COLUMN ask_dossiers.dossier_id text NOT NULL
+COLUMN asks.id text NOT NULL
+COLUMN asks.kind text NOT NULL
+COLUMN asks.addressee text NOT NULL
+COLUMN asks.root_cause_key text
+COLUMN asks.question text NOT NULL
+COLUMN asks.options_json text NOT NULL
+COLUMN asks.deadline bigint NOT NULL
+COLUMN asks.timeout_default text NOT NULL
+COLUMN asks.tier text NOT NULL
+COLUMN asks.state text NOT NULL
+COLUMN asks.answer_verdict_id text
+COLUMN asks.answer_option text
+COLUMN asks.opened_at bigint NOT NULL
+COLUMN asks.closed_at bigint
+COLUMN asks.uniquely_human text
+COLUMN audit_events.event_id text NOT NULL
+COLUMN audit_events.kind text NOT NULL
+COLUMN audit_events.entity_kind text NOT NULL
+COLUMN audit_events.entity_id text NOT NULL
+COLUMN audit_events.dossier_id text
+COLUMN audit_events.dossier_rev bigint
+COLUMN audit_events.actor_id text NOT NULL
+COLUMN audit_events.actor_kind text NOT NULL
+COLUMN audit_events.at bigint NOT NULL
+COLUMN audit_events.detail_json text NOT NULL
+COLUMN audit_events_default.event_id text NOT NULL
+COLUMN audit_events_default.kind text NOT NULL
+COLUMN audit_events_default.entity_kind text NOT NULL
+COLUMN audit_events_default.entity_id text NOT NULL
+COLUMN audit_events_default.dossier_id text
+COLUMN audit_events_default.dossier_rev bigint
+COLUMN audit_events_default.actor_id text NOT NULL
+COLUMN audit_events_default.actor_kind text NOT NULL
+COLUMN audit_events_default.at bigint NOT NULL
+COLUMN audit_events_default.detail_json text NOT NULL
+COLUMN audit_findings.id text NOT NULL
+COLUMN audit_findings.dossier_id text NOT NULL
+COLUMN audit_findings.category text NOT NULL
+COLUMN audit_findings.severity text NOT NULL
+COLUMN audit_findings.evidence_refs_json text NOT NULL
+COLUMN audit_findings.evidence_hash text NOT NULL
+COLUMN audit_findings.dedupe_key text NOT NULL
+COLUMN audit_findings.recommended_action text NOT NULL
+COLUMN audit_findings.scope text NOT NULL
+COLUMN audit_findings.addressee text NOT NULL
+COLUMN audit_findings.shard_key text NOT NULL
+COLUMN audit_findings.auditor_run_id text NOT NULL
+COLUMN audit_findings.policy_pack_ver text NOT NULL
+COLUMN audit_findings.state text NOT NULL
+COLUMN audit_findings.held_from_digest boolean NOT NULL DEFAULT false
+COLUMN audit_findings.decision_by_id text
+COLUMN audit_findings.decision_by_kind text
+COLUMN audit_findings.dismissal_source text
+COLUMN audit_findings.source_msg_id text
+COLUMN audit_findings.quote text
+COLUMN audit_findings.created_at bigint NOT NULL
+COLUMN audit_findings.expires_at bigint NOT NULL
+COLUMN audit_findings.decided_at bigint
+COLUMN authorization_grants.id text NOT NULL
+COLUMN authorization_grants.human_id text NOT NULL
+COLUMN authorization_grants.grantee_id text NOT NULL
+COLUMN authorization_grants.scope text NOT NULL
+COLUMN authorization_grants.repos_json text NOT NULL DEFAULT '[]'::text
+COLUMN authorization_grants.created_at bigint NOT NULL
+COLUMN authorization_grants.expires_at bigint
+COLUMN authorization_grants.revoked_at bigint
+COLUMN blind_samples.id text NOT NULL
+COLUMN blind_samples.week_key text NOT NULL
+COLUMN blind_samples.dossier_id text NOT NULL
+COLUMN blind_samples.state text NOT NULL
+COLUMN blind_samples.missed_category text
+COLUMN blind_samples.notes text NOT NULL DEFAULT ''::text
+COLUMN blind_samples.evidence_refs_json text NOT NULL
+COLUMN blind_samples.reviewer_id text
+COLUMN blind_samples.reviewer_kind text
+COLUMN blind_samples.selected_at bigint NOT NULL
+COLUMN blind_samples.reviewed_at bigint
+COLUMN budget_policies.scope text NOT NULL
+COLUMN budget_policies.daily_cap_usd double precision NOT NULL
+COLUMN budget_policies.default_run_cap double precision
+COLUMN budget_policies.default_dossier_cap double precision
+COLUMN budget_policies.updated_by text NOT NULL
+COLUMN budget_policies.updated_by_kind text NOT NULL
+COLUMN budget_policies.updated_at bigint NOT NULL
+COLUMN digests.id text NOT NULL
+COLUMN digests.kind text NOT NULL
+COLUMN digests.addressee text NOT NULL
+COLUMN digests.period_key text NOT NULL
+COLUMN digests.item_count integer NOT NULL
+COLUMN digests.delivered boolean NOT NULL DEFAULT false
+COLUMN digests.unavailable text
+COLUMN digests.sent_at bigint NOT NULL
+COLUMN dossier_dependencies.dossier_id text NOT NULL
+COLUMN dossier_dependencies.depends_on_id text NOT NULL
+COLUMN dossiers.id text NOT NULL
+COLUMN dossiers.kr_id text NOT NULL
+COLUMN dossiers.owner text NOT NULL
+COLUMN dossiers.rev bigint NOT NULL
+COLUMN dossiers.intent_rev bigint NOT NULL
+COLUMN dossiers.intent_goal text NOT NULL
+COLUMN dossiers.acceptance_json text NOT NULL
+COLUMN dossiers.intent_sha256 text NOT NULL
+COLUMN dossiers.weight text NOT NULL
+COLUMN dossiers.complexity_tier text
+COLUMN dossiers.task_type text
+COLUMN dossiers.tags_json text NOT NULL DEFAULT '[]'::text
+COLUMN dossiers.repo_targets_json text NOT NULL
+COLUMN dossiers.state text NOT NULL
+COLUMN dossiers.waiting_on text NOT NULL
+COLUMN dossiers.attempts_json text NOT NULL
+COLUMN dossiers.rework_count integer NOT NULL
+COLUMN dossiers.policy_pack_ver text NOT NULL
+COLUMN dossiers.tokens_cap bigint
+COLUMN dossiers.cost_cap double precision
+COLUMN dossiers.wall_cap bigint
+COLUMN dossiers.min_model_tier text
+COLUMN dossiers.required_capabilities_json text
+COLUMN dossiers.park_kind text
+COLUMN dossiers.park_text text
+COLUMN dossiers.reactivate_when bigint
+COLUMN dossiers.approach text NOT NULL
+COLUMN dossiers.priority integer
+COLUMN dossiers.delivery_sha256 text
+COLUMN dossiers.delivery_intent_rev bigint
+COLUMN dossiers.delivered_at bigint
+COLUMN dossiers.confirmed_at bigint
+COLUMN dossiers.confirm_basis text
+COLUMN dossiers.created_by text NOT NULL
+COLUMN dossiers.created_by_kind text NOT NULL
+COLUMN dossiers.created_at bigint NOT NULL
+COLUMN dossiers.last_event_at bigint NOT NULL
+COLUMN dossiers.ordinal integer NOT NULL DEFAULT 0
+COLUMN dossiers.handle text NOT NULL DEFAULT ''::text
+COLUMN dossiers.alias text
+COLUMN dossiers.intent_title text NOT NULL DEFAULT ''::text
+COLUMN dossiers.folded_into text
+COLUMN eval_cases.id text NOT NULL
+COLUMN eval_cases.dossier_id text NOT NULL
+COLUMN eval_cases.source text NOT NULL
+COLUMN eval_cases.category text NOT NULL
+COLUMN eval_cases.expected_finding boolean NOT NULL
+COLUMN eval_cases.evidence_refs_json text NOT NULL
+COLUMN eval_cases.description text NOT NULL
+COLUMN eval_cases.pattern_tags_json text NOT NULL
+COLUMN eval_cases.recorded_at bigint NOT NULL
+COLUMN eval_cases.curated_by text NOT NULL
+COLUMN eval_cases.curated_by_kind text NOT NULL
+COLUMN eval_cases.created_at bigint NOT NULL
+COLUMN experiment_assignments.experiment_id text NOT NULL
+COLUMN experiment_assignments.dossier_id text NOT NULL
+COLUMN experiment_assignments.cluster_key text NOT NULL
+COLUMN experiment_assignments.stratum text NOT NULL
+COLUMN experiment_assignments.arm text NOT NULL
+COLUMN experiment_assignments.assigned_policy_ver text NOT NULL
+COLUMN experiment_assignments.pool_id text
+COLUMN experiment_assignments.assigned_at bigint NOT NULL
+COLUMN experiment_assignments.pin_deviations integer NOT NULL DEFAULT 0
+COLUMN experiments.id text NOT NULL
+COLUMN experiments.proposal_id text NOT NULL
+COLUMN experiments.layer text NOT NULL
+COLUMN experiments.state text NOT NULL
+COLUMN experiments.control_ver text NOT NULL
+COLUMN experiments.treatment_ver text NOT NULL
+COLUMN experiments.frozen_metric_def_ver integer NOT NULL
+COLUMN experiments.frozen_opposing_ver text NOT NULL
+COLUMN experiments.canary_share double precision NOT NULL
+COLUMN experiments.min_meaningful_effect double precision NOT NULL
+COLUMN experiments.observation_window_ns bigint NOT NULL
+COLUMN experiments.stop_loss_line double precision NOT NULL
+COLUMN experiments.defect_margin_pp double precision NOT NULL
+COLUMN experiments.correction_margin_rel double precision NOT NULL
+COLUMN experiments.alpha double precision NOT NULL
+COLUMN experiments.started_at bigint NOT NULL
+COLUMN experiments.window_ends_at bigint NOT NULL
+COLUMN experiments.ended_at bigint
+COLUMN experiments.stop_reason text NOT NULL DEFAULT ''::text
+COLUMN former_handles.handle text NOT NULL
+COLUMN former_handles.kind text NOT NULL
+COLUMN former_handles.entity_id text NOT NULL
+COLUMN former_handles.parent_id text NOT NULL
+COLUMN former_handles.ordinal integer NOT NULL
+COLUMN genome_versions.track text NOT NULL
+COLUMN genome_versions.ver bigint NOT NULL
+COLUMN genome_versions.label text NOT NULL
+COLUMN genome_versions.sha256 text NOT NULL
+COLUMN genome_versions.parent_ver bigint
+COLUMN genome_versions.created_by text NOT NULL
+COLUMN genome_versions.created_by_kind text NOT NULL
+COLUMN genome_versions.proposal_id text
+COLUMN genome_versions.layer text
+COLUMN genome_versions.active boolean NOT NULL DEFAULT false
+COLUMN genome_versions.rolled_back_from bigint
+COLUMN genome_versions.diff_json text NOT NULL
+COLUMN genome_versions.payload_json text NOT NULL
+COLUMN genome_versions.created_at bigint NOT NULL
+COLUMN hosted_l3_heartbeats.member_id text NOT NULL
+COLUMN hosted_l3_heartbeats.node_id text NOT NULL
+COLUMN hosted_l3_heartbeats.epoch bigint NOT NULL
+COLUMN hosted_l3_heartbeats.session_id text NOT NULL DEFAULT ''::text
+COLUMN hosted_l3_heartbeats.started_at bigint
+COLUMN hosted_l3_heartbeats.last_seen_at bigint NOT NULL
+COLUMN hosted_l3_heartbeats.restart_count integer NOT NULL DEFAULT 0
+COLUMN hosted_l3_heartbeats.next_restart_at bigint
+COLUMN hosted_l3_heartbeats.unavailable text NOT NULL DEFAULT ''::text
+COLUMN hosted_l3_heartbeats.attention_kind text NOT NULL DEFAULT ''::text
+COLUMN hosted_l3_heartbeats.attention_since bigint
+COLUMN hosted_l3_heartbeats.last_rotated_at bigint
+COLUMN hosted_l3_heartbeats.context_left_pct double precision
+COLUMN hosted_l3_heartbeats.context_unavailable_reason text NOT NULL DEFAULT ''::text
+COLUMN hosted_l3_leases.member_id text NOT NULL
+COLUMN hosted_l3_leases.node_id text NOT NULL
+COLUMN hosted_l3_leases.epoch bigint NOT NULL
+COLUMN hosted_l3_leases.expires_at bigint NOT NULL
+COLUMN hosted_l3_leases.updated_at bigint NOT NULL
+COLUMN key_results.id text NOT NULL
+COLUMN key_results.objective_id text NOT NULL
+COLUMN key_results.title text NOT NULL
+COLUMN key_results.paused boolean NOT NULL DEFAULT false
+COLUMN key_results.created_by text NOT NULL
+COLUMN key_results.created_by_kind text NOT NULL DEFAULT 'human'::text
+COLUMN key_results.created_at bigint NOT NULL
+COLUMN key_results.ordinal integer NOT NULL DEFAULT 0
+COLUMN key_results.handle text NOT NULL DEFAULT ''::text
+COLUMN key_results.alias text
+COLUMN key_results.closed boolean NOT NULL DEFAULT false
+COLUMN key_results.closed_at bigint
+COLUMN l3_heartbeats.principal_id text NOT NULL
+COLUMN l3_heartbeats.owner text NOT NULL
+COLUMN l3_heartbeats.last_seen_at bigint NOT NULL
+COLUMN l3_journals.member_id text NOT NULL
+COLUMN l3_journals.version bigint NOT NULL
+COLUMN l3_journals.content text NOT NULL
+COLUMN l3_journals.ready boolean NOT NULL
+COLUMN l3_journals.created_at bigint NOT NULL
+COLUMN l3_journals.created_by text NOT NULL
+COLUMN l3_journals.created_by_kind text NOT NULL
+COLUMN node_heartbeats.node_id text NOT NULL
+COLUMN node_heartbeats.last_seen_at bigint NOT NULL
+COLUMN node_heartbeats.build text NOT NULL DEFAULT ''::text
+COLUMN node_heartbeats.build_changed_at bigint
+COLUMN node_heartbeats.instance text NOT NULL DEFAULT ''::text
+COLUMN node_heartbeats.draining boolean NOT NULL DEFAULT false
+COLUMN node_heartbeats.instance_changed_at bigint NOT NULL DEFAULT 0
+COLUMN node_heartbeats.superseded_instance text NOT NULL DEFAULT ''::text
+COLUMN node_heartbeats.version text NOT NULL DEFAULT ''::text
+COLUMN node_heartbeats.upgrade_policy text NOT NULL DEFAULT ''::text
+COLUMN nodes.id text NOT NULL
+COLUMN nodes.rev bigint NOT NULL
+COLUMN nodes.owner text NOT NULL
+COLUMN nodes.token_hash text NOT NULL
+COLUMN nodes.accept_from_json text NOT NULL
+COLUMN nodes.repos_json text NOT NULL
+COLUMN nodes.runtimes_json text NOT NULL
+COLUMN nodes.capabilities_json text NOT NULL
+COLUMN nodes.quota_sharing text NOT NULL DEFAULT 'own_only'::text
+COLUMN nodes.registered_at bigint NOT NULL
+COLUMN nodes.lost_at bigint
+COLUMN objectives.id text NOT NULL
+COLUMN objectives.title text NOT NULL
+COLUMN objectives.priority integer NOT NULL
+COLUMN objectives.created_by text NOT NULL
+COLUMN objectives.created_by_kind text NOT NULL DEFAULT 'human'::text
+COLUMN objectives.created_at bigint NOT NULL
+COLUMN objectives.emergency boolean NOT NULL DEFAULT false
+COLUMN objectives.ordinal integer NOT NULL DEFAULT 0
+COLUMN objectives.handle text NOT NULL DEFAULT ''::text
+COLUMN objectives.alias text
+COLUMN objectives.closed boolean NOT NULL DEFAULT false
+COLUMN observations.id text NOT NULL
+COLUMN observations.repo_id text NOT NULL
+COLUMN observations.ref text
+COLUMN observations.git_oid text NOT NULL
+COLUMN observations.artifact_sha256 text NOT NULL
+COLUMN observations.auto_linked_dossier_id text
+COLUMN observations.observed_at bigint NOT NULL
+COLUMN observations.baseline boolean NOT NULL DEFAULT false
+COLUMN outbox.cursor bigint NOT NULL DEFAULT nextval('outbox_cursor_seq'::regclass)
+COLUMN outbox.event_id text NOT NULL
+COLUMN outbox.event_at bigint NOT NULL
+COLUMN outbox.rev_dossier_id text
+COLUMN outbox.rev_dossier_rev bigint
+COLUMN path_claims.id text NOT NULL
+COLUMN path_claims.repo_id text NOT NULL
+COLUMN path_claims.dossier_id text NOT NULL
+COLUMN path_claims.run_id text NOT NULL
+COLUMN path_claims.paths_json text NOT NULL
+COLUMN path_claims.claimed_at bigint NOT NULL
+COLUMN path_claims.released_at bigint
+COLUMN pools.id text NOT NULL
+COLUMN pools.node_id text NOT NULL
+COLUMN pools.runtime text NOT NULL
+COLUMN pools.models_json text NOT NULL
+COLUMN pools.allowed_repos_json text NOT NULL
+COLUMN pools.circuit text NOT NULL
+COLUMN pools.incident_id text
+COLUMN pools.retry_at bigint
+COLUMN pools.remaining_units_json text NOT NULL
+COLUMN pools.remaining_fraction_json text NOT NULL
+COLUMN pools.last_probe_at bigint
+COLUMN pools.probe_ok boolean
+COLUMN pools.updated_at bigint NOT NULL
+COLUMN pools.unavailable text NOT NULL DEFAULT ''::text
+COLUMN pools.model_capabilities_json text NOT NULL DEFAULT '[]'::text
+COLUMN probe_results.id text NOT NULL
+COLUMN probe_results.dossier_id text NOT NULL
+COLUMN probe_results.intent_rev bigint NOT NULL
+COLUMN probe_results.delivery_sha256 text NOT NULL
+COLUMN probe_results.check_id text NOT NULL
+COLUMN probe_results.run_id text NOT NULL
+COLUMN probe_results.evidence_sha256 text NOT NULL
+COLUMN probe_results.result text NOT NULL
+COLUMN probe_results.recorded_at bigint NOT NULL
+COLUMN proposals.id text NOT NULL
+COLUMN proposals.track text NOT NULL
+COLUMN proposals.layer text NOT NULL
+COLUMN proposals.ladder_rung integer NOT NULL
+COLUMN proposals.skip_justification text NOT NULL DEFAULT ''::text
+COLUMN proposals.title text NOT NULL
+COLUMN proposals.diff_json text NOT NULL
+COLUMN proposals.named_failures_json text NOT NULL
+COLUMN proposals.replace_rule_id text
+COLUMN proposals.deletes_rule_id text
+COLUMN proposals.proposer_run_id text
+COLUMN proposals.created_by text NOT NULL
+COLUMN proposals.created_by_kind text NOT NULL
+COLUMN proposals.base_genome_ver bigint NOT NULL
+COLUMN proposals.promoted_genome_ver bigint
+COLUMN proposals.replay_report_json text
+COLUMN proposals.shadow_report_json text
+COLUMN proposals.canary_report_json text
+COLUMN proposals.state text NOT NULL
+COLUMN proposals.decision_reason text NOT NULL DEFAULT ''::text
+COLUMN proposals.created_at bigint NOT NULL
+COLUMN proposals.expires_at bigint NOT NULL
+COLUMN proposals.updated_at bigint NOT NULL
+COLUMN repositories.id text NOT NULL
+COLUMN repositories.root text NOT NULL
+COLUMN repositories.rev bigint NOT NULL
+COLUMN repositories.ref_tips_json text NOT NULL
+COLUMN repositories.bindings_json text NOT NULL
+COLUMN repositories.registered_at bigint NOT NULL
+COLUMN repositories.last_scan_at bigint
+COLUMN repositories.retro_since bigint
+COLUMN runs.id text NOT NULL
+COLUMN runs.dossier_id text
+COLUMN runs.role text NOT NULL
+COLUMN runs.runtime text NOT NULL
+COLUMN runs.model text
+COLUMN runs.model_tier text
+COLUMN runs.node_id text NOT NULL
+COLUMN runs.lease_epoch bigint NOT NULL
+COLUMN runs.lease_expires_at bigint
+COLUMN runs.session_id text
+COLUMN runs.pool_id text
+COLUMN runs.shard_key text
+COLUMN runs.worktree_path text
+COLUMN runs.reviewer_independence text
+COLUMN runs.router_state_ver text NOT NULL
+COLUMN runs.policy_pack_ver text NOT NULL
+COLUMN runs.intent_rev bigint NOT NULL
+COLUMN runs.tokens bigint
+COLUMN runs.reserved_cost double precision NOT NULL
+COLUMN runs.cost double precision
+COLUMN runs.cost_basis text
+COLUMN runs.started_at bigint NOT NULL
+COLUMN runs.ended_at bigint
+COLUMN runs.outcome text
+COLUMN runs.failover_from text
+COLUMN runs.provenance text
+COLUMN runs.shadow_proposal_id text
+COLUMN runs.shadow_of_run_id text
+COLUMN runs.trigger_kind text
+COLUMN runs.lease_nonce_hash text NOT NULL DEFAULT ''::text
+COLUMN runs.effort text NOT NULL DEFAULT ''::text
+COLUMN runs.last_event_at bigint
+COLUMN runs.resume_node_id text
+COLUMN runs.resume_run_id text
+COLUMN runs.resume_brief_delta text
+COLUMN schema_migrations.version integer NOT NULL
+COLUMN shadow_observations.id text NOT NULL
+COLUMN shadow_observations.proposal_id text NOT NULL
+COLUMN shadow_observations.dossier_id text NOT NULL
+COLUMN shadow_observations.baseline_run_id text NOT NULL
+COLUMN shadow_observations.shadow_run_id text NOT NULL
+COLUMN shadow_observations.baseline_first_pass boolean NOT NULL
+COLUMN shadow_observations.shadow_first_pass boolean NOT NULL
+COLUMN shadow_observations.baseline_cost double precision
+COLUMN shadow_observations.shadow_cost double precision
+COLUMN shadow_observations.baseline_blocking_p0_p1 integer NOT NULL DEFAULT 0
+COLUMN shadow_observations.shadow_blocking_p0_p1 integer NOT NULL DEFAULT 0
+COLUMN shadow_observations.recorded_at bigint NOT NULL
+COLUMN shard_locks.shard_key text NOT NULL
+COLUMN shard_locks.epoch bigint NOT NULL
+COLUMN shard_locks.holder_run_id text
+COLUMN shard_locks.lease_expires_at bigint
+COLUMN shard_locks.buckets integer NOT NULL DEFAULT 1
+COLUMN shard_locks.under_merge_since bigint
+COLUMN shard_locks.updated_at bigint NOT NULL
+COLUMN side_effects.op_id text NOT NULL
+COLUMN side_effects.dossier_id text NOT NULL
+COLUMN side_effects.run_id text NOT NULL
+COLUMN side_effects.lease_epoch bigint NOT NULL
+COLUMN side_effects.intent_rev bigint NOT NULL
+COLUMN side_effects.action text NOT NULL
+COLUMN side_effects.target text NOT NULL
+COLUMN side_effects.irreversible boolean NOT NULL DEFAULT false
+COLUMN side_effects.state text NOT NULL
+COLUMN side_effects.result_ref text
+COLUMN side_effects.reason text
+COLUMN side_effects.requested_at bigint NOT NULL
+COLUMN side_effects.updated_at bigint NOT NULL
+COLUMN side_effects.lease_nonce_hash text NOT NULL DEFAULT ''::text
+COLUMN side_effects.node_id text NOT NULL DEFAULT ''::text
+COLUMN side_effects.held_predicate text
+COLUMN steer_conflicts.id text NOT NULL
+COLUMN steer_conflicts.dossier_id text NOT NULL
+COLUMN steer_conflicts.owner text NOT NULL
+COLUMN steer_conflicts.previous_steer_id text NOT NULL
+COLUMN steer_conflicts.challenging_steer_id text NOT NULL
+COLUMN steer_conflicts.effective_steer_id text NOT NULL
+COLUMN steer_conflicts.resolution_steer_id text
+COLUMN steer_conflicts.resolution_verdict_id text
+COLUMN steer_conflicts.opened_at bigint NOT NULL
+COLUMN steer_conflicts.resolved_at bigint
+COLUMN steers.id text NOT NULL
+COLUMN steers.dossier_id text NOT NULL
+COLUMN steers.author_id text NOT NULL
+COLUMN steers.author_kind text NOT NULL
+COLUMN steers.on_behalf_of text
+COLUMN steers.source_msg_id text
+COLUMN steers.kind text NOT NULL
+COLUMN steers.scope text NOT NULL
+COLUMN steers.base_rev bigint
+COLUMN steers.applied_rev bigint
+COLUMN steers.overrides_json text NOT NULL
+COLUMN steers.payload_json text NOT NULL
+COLUMN steers.unsolicited boolean NOT NULL DEFAULT false
+COLUMN steers.ask_id text
+COLUMN steers.disposition text NOT NULL
+COLUMN steers.created_at bigint NOT NULL
+COLUMN steers.live boolean NOT NULL DEFAULT false
+COLUMN steers.target_run_id text
+COLUMN steers.delivered_at bigint
+COLUMN steers.reply text
+COLUMN steers.replied_at bigint
+COLUMN team_members.id text NOT NULL
+COLUMN team_members.timezone text NOT NULL DEFAULT 'UTC'::text
+COLUMN team_members.deputy_id text
+COLUMN team_members.headless_l3 boolean NOT NULL DEFAULT false
+COLUMN team_members.notification_prefs_json text NOT NULL DEFAULT '{}'::text
+COLUMN team_members.authorization_prefs_json text NOT NULL DEFAULT '{}'::text
+COLUMN team_members.joined_at bigint NOT NULL
+COLUMN team_members.updated_at bigint NOT NULL
+COLUMN tokens.id text NOT NULL
+COLUMN tokens.principal_id text NOT NULL
+COLUMN tokens.principal_kind text NOT NULL
+COLUMN tokens.owner text NOT NULL
+COLUMN tokens.token_hash text NOT NULL
+COLUMN tokens.scope_json text NOT NULL
+COLUMN tokens.label text NOT NULL DEFAULT ''::text
+COLUMN tokens.created_by text NOT NULL
+COLUMN tokens.created_by_kind text NOT NULL
+COLUMN tokens.created_at bigint NOT NULL
+COLUMN tokens.expires_at bigint
+COLUMN tokens.revoked_at bigint
+COLUMN unclaimed_work.id text NOT NULL
+COLUMN unclaimed_work.observation_id text NOT NULL
+COLUMN unclaimed_work.state text NOT NULL
+COLUMN unclaimed_work.expires_at bigint NOT NULL
+COLUMN unclaimed_work.claimed_dossier_id text
+COLUMN unclaimed_work.resolved_at bigint
+COLUMN unclaimed_work.claim_actor_id text
+COLUMN unclaimed_work.claim_actor_kind text
+COLUMN unclaimed_work.claim_idempotency_key text
+COLUMN unclaimed_work.claim_request_sha256 text
+COLUMN verdicts.id text NOT NULL
+COLUMN verdicts.artifact_sha256 text NOT NULL
+COLUMN verdicts.dossier_id text NOT NULL
+COLUMN verdicts.intent_rev bigint NOT NULL
+COLUMN verdicts.decision text NOT NULL
+COLUMN verdicts.severity text
+COLUMN verdicts.reason text NOT NULL
+COLUMN verdicts.production_scenario text
+COLUMN verdicts.provenance text NOT NULL
+COLUMN verdicts.principal_id text NOT NULL
+COLUMN verdicts.principal_kind text NOT NULL
+COLUMN verdicts.on_behalf_of text
+COLUMN verdicts.source_msg_id text
+COLUMN verdicts.quote text
+COLUMN verdicts.grant_ref text
+COLUMN verdicts.spot_checked boolean NOT NULL DEFAULT false
+COLUMN verdicts.denied_at bigint
+COLUMN verdicts.unsolicited boolean NOT NULL DEFAULT false
+COLUMN verdicts.idempotency_key text NOT NULL
+COLUMN verdicts.created_at bigint NOT NULL
+COLUMN wake_triggers.id text NOT NULL
+COLUMN wake_triggers.shard_key text NOT NULL
+COLUMN wake_triggers.dossier_id text NOT NULL
+COLUMN wake_triggers.intent_rev bigint NOT NULL
+COLUMN wake_triggers.cause text NOT NULL
+COLUMN wake_triggers.detail text NOT NULL
+COLUMN wake_triggers.created_at bigint NOT NULL
+COLUMN wake_triggers.consumed_by_run_id text
+COLUMN wake_triggers.consumed_at bigint
+CONSTRAINT alert_dossiers.alert_dossiers_alert_id_fkey FOREIGN KEY (alert_id) REFERENCES alerts(id)
+CONSTRAINT alert_dossiers.alert_dossiers_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT alert_dossiers.alert_dossiers_pkey PRIMARY KEY (alert_id, dossier_id)
+CONSTRAINT alerts.alerts_addressee_check CHECK ((length(addressee) > 0))
+CONSTRAINT alerts.alerts_check CHECK ((resolved_at >= opened_at))
+CONSTRAINT alerts.alerts_check1 CHECK (((state = 'open'::text) = (resolved_at IS NULL)))
+CONSTRAINT alerts.alerts_kind_check CHECK ((kind = ANY (ARRAY['credential_invalid'::text, 'budget_warning'::text, 'budget_stop'::text, 'failover'::text, 'deadman'::text, 'dispatch_stall'::text, 'ready_unrunnable'::text, 'idle_wait'::text, 'loop'::text, 'delivered_unconfirmed'::text, 'zombie'::text, 'run_silent'::text, 'l3_absent'::text, 'node_lost'::text, 'node_flapping'::text, 'node_duplicate'::text, 'hosted_l3_failed'::text])))
+CONSTRAINT alerts.alerts_pkey PRIMARY KEY (id)
+CONSTRAINT alerts.alerts_pool_id_fkey FOREIGN KEY (pool_id) REFERENCES pools(id)
+CONSTRAINT alerts.alerts_root_cause_key_check CHECK ((length(root_cause_key) > 0))
+CONSTRAINT alerts.alerts_state_check CHECK ((state = ANY (ARRAY['open'::text, 'resolved'::text])))
+CONSTRAINT alerts.alerts_tier_check CHECK ((tier = ANY (ARRAY['P0'::text, 'P1'::text, 'FYI'::text])))
+CONSTRAINT artifact_links.artifact_links_artifact_sha256_fkey FOREIGN KEY (artifact_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT artifact_links.artifact_links_check CHECK (((run_id IS NULL) <> (observation_id IS NULL)))
+CONSTRAINT artifact_links.artifact_links_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT artifact_links.artifact_links_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT artifact_links.artifact_links_observation_id_fkey FOREIGN KEY (observation_id) REFERENCES observations(id)
+CONSTRAINT artifact_links.artifact_links_observation_id_key UNIQUE (observation_id)
+CONSTRAINT artifact_links.artifact_links_pkey PRIMARY KEY (id)
+CONSTRAINT artifact_links.artifact_links_run_id_fkey FOREIGN KEY (run_id) REFERENCES runs(id)
+CONSTRAINT artifacts.artifacts_pkey PRIMARY KEY (sha256)
+CONSTRAINT artifacts.artifacts_schema_ver_check CHECK ((schema_ver > 0))
+CONSTRAINT artifacts.artifacts_secret_scan_check CHECK ((secret_scan = ANY (ARRAY['clean'::text, 'redacted'::text])))
+CONSTRAINT artifacts.artifacts_sha256_check CHECK (((length(sha256) = 64) AND (sha256 ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT artifacts.artifacts_size_check CHECK ((size >= 0))
+CONSTRAINT artifacts.artifacts_type_check CHECK ((type = ANY (ARRAY['plan'::text, 'design'::text, 'patch'::text, 'commit'::text, 'test_receipt'::text, 'deploy_receipt'::text, 'acceptance_receipt'::text, 'review'::text, 'log'::text, 'contract'::text, 'other'::text])))
+CONSTRAINT ask_dossiers.ask_dossiers_ask_id_fkey FOREIGN KEY (ask_id) REFERENCES asks(id)
+CONSTRAINT ask_dossiers.ask_dossiers_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT ask_dossiers.ask_dossiers_pkey PRIMARY KEY (ask_id, dossier_id)
+CONSTRAINT asks.asks_answer_verdict_id_fkey FOREIGN KEY (answer_verdict_id) REFERENCES verdicts(id)
+CONSTRAINT asks.asks_check CHECK ((deadline >= opened_at))
+CONSTRAINT asks.asks_check1 CHECK ((closed_at >= opened_at))
+CONSTRAINT asks.asks_check2 CHECK (((state = 'open'::text) = (closed_at IS NULL)))
+CONSTRAINT asks.asks_check3 CHECK (((state = 'answered'::text) = ((answer_verdict_id IS NOT NULL) OR (answer_option IS NOT NULL))))
+CONSTRAINT asks.asks_kind_check CHECK ((kind = ANY (ARRAY['authorization'::text, 'irreversible_risk'::text, 'product_tradeoff'::text, 'field_acceptance'::text])))
+CONSTRAINT asks.asks_options_json_check CHECK ((jsonb_typeof((options_json)::jsonb) = 'array'::text))
+CONSTRAINT asks.asks_pkey PRIMARY KEY (id)
+CONSTRAINT asks.asks_state_check CHECK ((state = ANY (ARRAY['open'::text, 'answered'::text, 'timed_out'::text, 'withdrawn'::text])))
+CONSTRAINT asks.asks_tier_check CHECK ((tier = ANY (ARRAY['P0'::text, 'P1'::text, 'FYI'::text])))
+CONSTRAINT asks.asks_timeout_default_check CHECK ((timeout_default = ANY (ARRAY['park'::text, 'route_to_deputy'::text, 'keep_waiting'::text, 'take_fallback'::text])))
+CONSTRAINT audit_events.audit_events_actor_kind_check CHECK ((actor_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT audit_events.audit_events_check CHECK (((dossier_rev IS NULL) OR (dossier_id IS NOT NULL)))
+CONSTRAINT audit_events.audit_events_detail_json_check CHECK ((jsonb_typeof((detail_json)::jsonb) = 'object'::text))
+CONSTRAINT audit_events.audit_events_dossier_rev_check CHECK ((dossier_rev > 0))
+CONSTRAINT audit_events.audit_events_outbox_pair_fk FOREIGN KEY (event_id, at) REFERENCES outbox(event_id, event_at) DEFERRABLE INITIALLY DEFERRED
+CONSTRAINT audit_events.audit_events_pkey PRIMARY KEY (event_id, at)
+CONSTRAINT audit_events_default.audit_events_actor_kind_check CHECK ((actor_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT audit_events_default.audit_events_check CHECK (((dossier_rev IS NULL) OR (dossier_id IS NOT NULL)))
+CONSTRAINT audit_events_default.audit_events_default_pkey PRIMARY KEY (event_id, at)
+CONSTRAINT audit_events_default.audit_events_detail_json_check CHECK ((jsonb_typeof((detail_json)::jsonb) = 'object'::text))
+CONSTRAINT audit_events_default.audit_events_dossier_rev_check CHECK ((dossier_rev > 0))
+CONSTRAINT audit_events_default.audit_events_outbox_pair_fk FOREIGN KEY (event_id, at) REFERENCES outbox(event_id, event_at) DEFERRABLE INITIALLY DEFERRED
+CONSTRAINT audit_findings.audit_findings_addressee_check CHECK ((length(addressee) > 0))
+CONSTRAINT audit_findings.audit_findings_auditor_run_id_fkey FOREIGN KEY (auditor_run_id) REFERENCES runs(id)
+CONSTRAINT audit_findings.audit_findings_category_check CHECK ((category = ANY (ARRAY['intent_deviation'::text, 'over_building'::text, 'misprioritization'::text])))
+CONSTRAINT audit_findings.audit_findings_check CHECK ((expires_at > created_at))
+CONSTRAINT audit_findings.audit_findings_check1 CHECK ((decided_at >= created_at))
+CONSTRAINT audit_findings.audit_findings_check2 CHECK (((decision_by_id IS NULL) = (decision_by_kind IS NULL)))
+CONSTRAINT audit_findings.audit_findings_check3 CHECK (((state = ANY (ARRAY['open'::text, 'acknowledged'::text])) = (decided_at IS NULL)))
+CONSTRAINT audit_findings.audit_findings_check4 CHECK (((dismissal_source IS NULL) OR (state = 'dismissed'::text)))
+CONSTRAINT audit_findings.audit_findings_check5 CHECK (((dismissal_source <> 'human_verbatim'::text) OR (decision_by_kind = 'human'::text) OR ((source_msg_id IS NOT NULL) AND (quote IS NOT NULL))))
+CONSTRAINT audit_findings.audit_findings_decision_by_kind_check CHECK ((decision_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'kernel'::text])))
+CONSTRAINT audit_findings.audit_findings_dedupe_key_check CHECK ((length(dedupe_key) > 0))
+CONSTRAINT audit_findings.audit_findings_dismissal_source_check CHECK ((dismissal_source = ANY (ARRAY['l3_provisional'::text, 'human_verbatim'::text])))
+CONSTRAINT audit_findings.audit_findings_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT audit_findings.audit_findings_evidence_hash_check CHECK (((length(evidence_hash) = 64) AND (evidence_hash ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT audit_findings.audit_findings_evidence_refs_json_check CHECK (((jsonb_typeof((evidence_refs_json)::jsonb) = 'array'::text) AND (jsonb_array_length((evidence_refs_json)::jsonb) > 0)))
+CONSTRAINT audit_findings.audit_findings_pkey PRIMARY KEY (id)
+CONSTRAINT audit_findings.audit_findings_policy_pack_ver_check CHECK ((length(policy_pack_ver) > 0))
+CONSTRAINT audit_findings.audit_findings_recommended_action_check CHECK ((length(TRIM(BOTH FROM recommended_action)) > 0))
+CONSTRAINT audit_findings.audit_findings_severity_check CHECK ((severity = ANY (ARRAY['P0'::text, 'P1'::text, 'P2'::text])))
+CONSTRAINT audit_findings.audit_findings_state_check CHECK ((state = ANY (ARRAY['open'::text, 'acknowledged'::text, 'acted'::text, 'dismissed'::text, 'expired'::text])))
+CONSTRAINT authorization_grants.authorization_grants_check CHECK (((expires_at IS NULL) OR (expires_at > created_at)))
+CONSTRAINT authorization_grants.authorization_grants_check1 CHECK (((revoked_at IS NULL) OR (revoked_at >= created_at)))
+CONSTRAINT authorization_grants.authorization_grants_grantee_id_check CHECK ((length(grantee_id) > 0))
+CONSTRAINT authorization_grants.authorization_grants_human_id_check CHECK ((length(human_id) > 0))
+CONSTRAINT authorization_grants.authorization_grants_pkey PRIMARY KEY (id)
+CONSTRAINT authorization_grants.authorization_grants_repos_json_check CHECK ((jsonb_typeof((repos_json)::jsonb) = 'array'::text))
+CONSTRAINT authorization_grants.authorization_grants_scope_check CHECK ((length(TRIM(BOTH FROM scope)) > 0))
+CONSTRAINT blind_samples.blind_samples_check CHECK ((reviewed_at >= selected_at))
+CONSTRAINT blind_samples.blind_samples_check1 CHECK (((reviewer_id IS NULL) = (reviewer_kind IS NULL)))
+CONSTRAINT blind_samples.blind_samples_check2 CHECK (((state = 'open'::text) = (reviewed_at IS NULL)))
+CONSTRAINT blind_samples.blind_samples_check3 CHECK (((state = 'missed_drift'::text) = (missed_category IS NOT NULL)))
+CONSTRAINT blind_samples.blind_samples_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT blind_samples.blind_samples_evidence_refs_json_check CHECK ((jsonb_typeof((evidence_refs_json)::jsonb) = 'array'::text))
+CONSTRAINT blind_samples.blind_samples_missed_category_check CHECK ((missed_category = ANY (ARRAY['intent_deviation'::text, 'over_building'::text, 'misprioritization'::text])))
+CONSTRAINT blind_samples.blind_samples_pkey PRIMARY KEY (id)
+CONSTRAINT blind_samples.blind_samples_reviewer_kind_check CHECK ((reviewer_kind = ANY (ARRAY['human'::text, 'run'::text])))
+CONSTRAINT blind_samples.blind_samples_state_check CHECK ((state = ANY (ARRAY['open'::text, 'reviewed_clean'::text, 'missed_drift'::text])))
+CONSTRAINT blind_samples.blind_samples_week_key_check CHECK ((length(week_key) > 0))
+CONSTRAINT blind_samples.blind_samples_week_key_dossier_id_key UNIQUE (week_key, dossier_id)
+CONSTRAINT budget_policies.budget_policies_daily_cap_usd_check CHECK ((daily_cap_usd > (0)::double precision))
+CONSTRAINT budget_policies.budget_policies_default_dossier_cap_check CHECK ((default_dossier_cap >= (0)::double precision))
+CONSTRAINT budget_policies.budget_policies_default_run_cap_check CHECK ((default_run_cap >= (0)::double precision))
+CONSTRAINT budget_policies.budget_policies_pkey PRIMARY KEY (scope)
+CONSTRAINT budget_policies.budget_policies_scope_check CHECK ((length(scope) > 0))
+CONSTRAINT budget_policies.budget_policies_updated_by_check CHECK ((length(updated_by) > 0))
+CONSTRAINT budget_policies.budget_policies_updated_by_kind_check CHECK ((updated_by_kind = 'human'::text))
+CONSTRAINT digests.digests_addressee_check CHECK ((length(addressee) > 0))
+CONSTRAINT digests.digests_item_count_check CHECK ((item_count >= 0))
+CONSTRAINT digests.digests_kind_addressee_period_key_key UNIQUE (kind, addressee, period_key)
+CONSTRAINT digests.digests_kind_check CHECK ((kind = ANY (ARRAY['daily'::text, 'p1_batch'::text, 'relayed_daily'::text])))
+CONSTRAINT digests.digests_period_key_check CHECK ((length(period_key) > 0))
+CONSTRAINT digests.digests_pkey PRIMARY KEY (id)
+CONSTRAINT dossier_dependencies.dossier_dependencies_check CHECK ((dossier_id <> depends_on_id))
+CONSTRAINT dossier_dependencies.dossier_dependencies_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT dossier_dependencies.dossier_dependencies_pkey PRIMARY KEY (dossier_id, depends_on_id)
+CONSTRAINT dossiers.dossiers_acceptance_json_check CHECK ((jsonb_typeof((acceptance_json)::jsonb) = 'array'::text))
+CONSTRAINT dossiers.dossiers_attempts_json_check CHECK ((jsonb_typeof((attempts_json)::jsonb) = 'array'::text))
+CONSTRAINT dossiers.dossiers_check CHECK ((last_event_at >= created_at))
+CONSTRAINT dossiers.dossiers_check1 CHECK (((park_kind IS NULL) = (park_text IS NULL)))
+CONSTRAINT dossiers.dossiers_check2 CHECK (((state = 'parked'::text) = (park_kind IS NOT NULL)))
+CONSTRAINT dossiers.dossiers_check3 CHECK (((reactivate_when IS NULL) OR (park_kind IS NOT NULL)))
+CONSTRAINT dossiers.dossiers_check4 CHECK (((delivery_sha256 IS NULL) = (delivery_intent_rev IS NULL)))
+CONSTRAINT dossiers.dossiers_check5 CHECK (((delivery_sha256 IS NULL) = (delivered_at IS NULL)))
+CONSTRAINT dossiers.dossiers_check6 CHECK (((state <> ALL (ARRAY['delivered'::text, 'confirmed'::text])) OR (delivery_sha256 IS NOT NULL)))
+CONSTRAINT dossiers.dossiers_check7 CHECK (((confirmed_at IS NULL) = (confirm_basis IS NULL)))
+CONSTRAINT dossiers.dossiers_check8 CHECK (((state = 'confirmed'::text) = (confirmed_at IS NOT NULL)))
+CONSTRAINT dossiers.dossiers_complexity_tier_check CHECK ((complexity_tier = ANY (ARRAY['S'::text, 'M'::text, 'L'::text])))
+CONSTRAINT dossiers.dossiers_confirm_basis_check CHECK ((confirm_basis = ANY (ARRAY['probe'::text, 'human'::text, 'spot_check'::text])))
+CONSTRAINT dossiers.dossiers_cost_cap_check CHECK ((cost_cap >= (0)::double precision))
+CONSTRAINT dossiers.dossiers_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT dossiers.dossiers_delivery_intent_rev_check CHECK ((delivery_intent_rev > 0))
+CONSTRAINT dossiers.dossiers_delivery_sha256_fkey FOREIGN KEY (delivery_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT dossiers.dossiers_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT dossiers.dossiers_intent_sha256_check CHECK (((length(intent_sha256) = 64) AND (intent_sha256 ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT dossiers.dossiers_kr_id_fkey FOREIGN KEY (kr_id) REFERENCES key_results(id)
+CONSTRAINT dossiers.dossiers_min_model_tier_check CHECK ((min_model_tier = ANY (ARRAY['low'::text, 'mid'::text, 'high'::text, 'strong'::text])))
+CONSTRAINT dossiers.dossiers_park_kind_check CHECK ((park_kind = ANY (ARRAY['steer'::text, 'ask_timeout'::text, 'inactivity'::text, 'budget'::text])))
+CONSTRAINT dossiers.dossiers_pkey PRIMARY KEY (id)
+CONSTRAINT dossiers.dossiers_priority_check CHECK ((priority >= 0))
+CONSTRAINT dossiers.dossiers_repo_targets_json_check CHECK ((jsonb_typeof((repo_targets_json)::jsonb) = 'array'::text))
+CONSTRAINT dossiers.dossiers_required_capabilities_json_check CHECK (((required_capabilities_json IS NULL) OR (jsonb_typeof((required_capabilities_json)::jsonb) = 'array'::text)))
+CONSTRAINT dossiers.dossiers_rev_check CHECK ((rev > 0))
+CONSTRAINT dossiers.dossiers_rework_count_check CHECK ((rework_count >= 0))
+CONSTRAINT dossiers.dossiers_state_check CHECK ((state = ANY (ARRAY['open'::text, 'running'::text, 'delivered'::text, 'confirmed'::text, 'parked'::text, 'cancelled'::text])))
+CONSTRAINT dossiers.dossiers_tags_json_check CHECK ((jsonb_typeof((tags_json)::jsonb) = 'array'::text))
+CONSTRAINT dossiers.dossiers_tokens_cap_check CHECK ((tokens_cap >= 0))
+CONSTRAINT dossiers.dossiers_waiting_on_check CHECK ((waiting_on = ANY (ARRAY['none'::text, 'deps'::text, 'node'::text, 'quota'::text, 'budget'::text, 'l2'::text, 'l3'::text, 'human'::text])))
+CONSTRAINT dossiers.dossiers_wall_cap_check CHECK ((wall_cap >= 0))
+CONSTRAINT dossiers.dossiers_weight_check CHECK ((weight = ANY (ARRAY['light'::text, 'standard'::text])))
+CONSTRAINT eval_cases.eval_cases_category_check CHECK ((category = ANY (ARRAY['intent_deviation'::text, 'over_building'::text, 'misprioritization'::text, 'execution_defect'::text])))
+CONSTRAINT eval_cases.eval_cases_curated_by_check CHECK ((length(curated_by) > 0))
+CONSTRAINT eval_cases.eval_cases_curated_by_kind_check CHECK ((curated_by_kind = 'human'::text))
+CONSTRAINT eval_cases.eval_cases_description_check CHECK ((length(TRIM(BOTH FROM description)) > 0))
+CONSTRAINT eval_cases.eval_cases_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT eval_cases.eval_cases_evidence_refs_json_check CHECK ((jsonb_typeof((evidence_refs_json)::jsonb) = 'array'::text))
+CONSTRAINT eval_cases.eval_cases_pattern_tags_json_check CHECK ((jsonb_typeof((pattern_tags_json)::jsonb) = 'array'::text))
+CONSTRAINT eval_cases.eval_cases_pkey PRIMARY KEY (id)
+CONSTRAINT eval_cases.eval_cases_source_check CHECK ((source = ANY (ARRAY['correction'::text, 'escaped_defect'::text, 'blind_sample'::text])))
+CONSTRAINT experiment_assignments.experiment_assignments_arm_check CHECK ((arm = ANY (ARRAY['control'::text, 'treatment'::text])))
+CONSTRAINT experiment_assignments.experiment_assignments_assigned_policy_ver_check CHECK ((length(assigned_policy_ver) > 0))
+CONSTRAINT experiment_assignments.experiment_assignments_cluster_key_check CHECK ((length(cluster_key) > 0))
+CONSTRAINT experiment_assignments.experiment_assignments_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT experiment_assignments.experiment_assignments_experiment_id_fkey FOREIGN KEY (experiment_id) REFERENCES experiments(id)
+CONSTRAINT experiment_assignments.experiment_assignments_pin_deviations_check CHECK ((pin_deviations >= 0))
+CONSTRAINT experiment_assignments.experiment_assignments_pkey PRIMARY KEY (experiment_id, dossier_id)
+CONSTRAINT experiment_assignments.experiment_assignments_pool_id_fkey FOREIGN KEY (pool_id) REFERENCES pools(id)
+CONSTRAINT experiments.experiments_alpha_check CHECK (((alpha > (0)::double precision) AND (alpha < (0.5)::double precision)))
+CONSTRAINT experiments.experiments_canary_share_check CHECK (((canary_share > (0)::double precision) AND (canary_share <= (0.5)::double precision)))
+CONSTRAINT experiments.experiments_check CHECK ((window_ends_at > started_at))
+CONSTRAINT experiments.experiments_check1 CHECK ((ended_at >= started_at))
+CONSTRAINT experiments.experiments_check2 CHECK (((state = 'active'::text) = (ended_at IS NULL)))
+CONSTRAINT experiments.experiments_control_ver_check CHECK ((length(control_ver) > 0))
+CONSTRAINT experiments.experiments_correction_margin_rel_check CHECK ((correction_margin_rel > (0)::double precision))
+CONSTRAINT experiments.experiments_defect_margin_pp_check CHECK ((defect_margin_pp > (0)::double precision))
+CONSTRAINT experiments.experiments_frozen_metric_def_ver_check CHECK ((frozen_metric_def_ver > 0))
+CONSTRAINT experiments.experiments_layer_check CHECK ((layer = ANY (ARRAY['routing'::text, 'policy'::text, 'audit'::text])))
+CONSTRAINT experiments.experiments_min_meaningful_effect_check CHECK ((min_meaningful_effect > (0)::double precision))
+CONSTRAINT experiments.experiments_observation_window_ns_check CHECK ((observation_window_ns > 0))
+CONSTRAINT experiments.experiments_pkey PRIMARY KEY (id)
+CONSTRAINT experiments.experiments_proposal_id_fkey FOREIGN KEY (proposal_id) REFERENCES proposals(id)
+CONSTRAINT experiments.experiments_state_check CHECK ((state = ANY (ARRAY['active'::text, 'passed'::text, 'failed'::text, 'stopped'::text, 'cancelled'::text])))
+CONSTRAINT experiments.experiments_stop_loss_line_check CHECK ((stop_loss_line > (0)::double precision))
+CONSTRAINT experiments.experiments_treatment_ver_check CHECK ((length(treatment_ver) > 0))
+CONSTRAINT former_handles.former_handles_pkey PRIMARY KEY (handle)
+CONSTRAINT genome_versions.genome_versions_created_by_check CHECK ((length(created_by) > 0))
+CONSTRAINT genome_versions.genome_versions_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'kernel'::text])))
+CONSTRAINT genome_versions.genome_versions_diff_json_check CHECK (((diff_json)::jsonb IS NOT NULL))
+CONSTRAINT genome_versions.genome_versions_label_check CHECK ((length(label) > 0))
+CONSTRAINT genome_versions.genome_versions_label_key UNIQUE (label)
+CONSTRAINT genome_versions.genome_versions_layer_check CHECK ((layer = ANY (ARRAY['routing'::text, 'policy'::text, 'audit'::text])))
+CONSTRAINT genome_versions.genome_versions_parent_ver_check CHECK (((parent_ver IS NULL) OR (parent_ver > 0)))
+CONSTRAINT genome_versions.genome_versions_payload_json_check CHECK ((jsonb_typeof((payload_json)::jsonb) = 'object'::text))
+CONSTRAINT genome_versions.genome_versions_pkey PRIMARY KEY (track, ver)
+CONSTRAINT genome_versions.genome_versions_rolled_back_from_check CHECK (((rolled_back_from IS NULL) OR (rolled_back_from > 0)))
+CONSTRAINT genome_versions.genome_versions_sha256_check CHECK (((length(sha256) = 64) AND (sha256 ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT genome_versions.genome_versions_track_check CHECK ((track = ANY (ARRAY['router_state'::text, 'policy_pack'::text])))
+CONSTRAINT genome_versions.genome_versions_ver_check CHECK ((ver > 0))
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_attention_kind_check CHECK ((attention_kind = ANY (ARRAY[''::text, 'awaiting_approval'::text, 'awaiting_input'::text])))
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_epoch_check CHECK ((epoch > 0))
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_member_id_check CHECK ((length(member_id) > 0))
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_node_id_check CHECK ((length(node_id) > 0))
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_pkey PRIMARY KEY (member_id)
+CONSTRAINT hosted_l3_heartbeats.hosted_l3_heartbeats_restart_count_check CHECK ((restart_count >= 0))
+CONSTRAINT hosted_l3_leases.hosted_l3_leases_epoch_check CHECK ((epoch > 0))
+CONSTRAINT hosted_l3_leases.hosted_l3_leases_member_id_check CHECK ((length(member_id) > 0))
+CONSTRAINT hosted_l3_leases.hosted_l3_leases_node_id_check CHECK ((length(node_id) > 0))
+CONSTRAINT hosted_l3_leases.hosted_l3_leases_pkey PRIMARY KEY (member_id)
+CONSTRAINT key_results.key_results_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT key_results.key_results_objective_id_fkey FOREIGN KEY (objective_id) REFERENCES objectives(id)
+CONSTRAINT key_results.key_results_pkey PRIMARY KEY (id)
+CONSTRAINT l3_heartbeats.l3_heartbeats_owner_check CHECK ((length(owner) > 0))
+CONSTRAINT l3_heartbeats.l3_heartbeats_pkey PRIMARY KEY (principal_id)
+CONSTRAINT l3_journals.l3_journals_created_by_check CHECK ((length(created_by) > 0))
+CONSTRAINT l3_journals.l3_journals_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT l3_journals.l3_journals_member_id_check CHECK ((length(member_id) > 0))
+CONSTRAINT l3_journals.l3_journals_pkey PRIMARY KEY (member_id, version)
+CONSTRAINT l3_journals.l3_journals_version_check CHECK ((version > 0))
+CONSTRAINT node_heartbeats.node_heartbeats_node_id_fkey FOREIGN KEY (node_id) REFERENCES nodes(id)
+CONSTRAINT node_heartbeats.node_heartbeats_pkey PRIMARY KEY (node_id)
+CONSTRAINT nodes.nodes_accept_from_json_check CHECK ((jsonb_typeof((accept_from_json)::jsonb) = 'array'::text))
+CONSTRAINT nodes.nodes_capabilities_json_check CHECK ((jsonb_typeof((capabilities_json)::jsonb) = 'array'::text))
+CONSTRAINT nodes.nodes_check CHECK ((lost_at >= registered_at))
+CONSTRAINT nodes.nodes_owner_check CHECK ((length(owner) > 0))
+CONSTRAINT nodes.nodes_pkey PRIMARY KEY (id)
+CONSTRAINT nodes.nodes_quota_sharing_check CHECK ((quota_sharing = ANY (ARRAY['own_only'::text, 'team_pool'::text])))
+CONSTRAINT nodes.nodes_repos_json_check CHECK ((jsonb_typeof((repos_json)::jsonb) = 'array'::text))
+CONSTRAINT nodes.nodes_rev_check CHECK ((rev > 0))
+CONSTRAINT nodes.nodes_runtimes_json_check CHECK ((jsonb_typeof((runtimes_json)::jsonb) = 'array'::text))
+CONSTRAINT nodes.nodes_token_hash_check CHECK (((length(token_hash) = 64) AND (token_hash ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT nodes.nodes_token_hash_key UNIQUE (token_hash)
+CONSTRAINT objectives.objectives_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT objectives.objectives_pkey PRIMARY KEY (id)
+CONSTRAINT objectives.objectives_priority_check CHECK ((priority >= 0))
+CONSTRAINT observations.observations_artifact_sha256_fkey FOREIGN KEY (artifact_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT observations.observations_auto_linked_dossier_id_fkey FOREIGN KEY (auto_linked_dossier_id) REFERENCES dossiers(id)
+CONSTRAINT observations.observations_git_oid_check CHECK ((git_oid ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text))
+CONSTRAINT observations.observations_pkey PRIMARY KEY (id)
+CONSTRAINT observations.observations_repo_id_fkey FOREIGN KEY (repo_id) REFERENCES repositories(id)
+CONSTRAINT observations.observations_repo_id_git_oid_key UNIQUE (repo_id, git_oid)
+CONSTRAINT outbox.outbox_audit_fk FOREIGN KEY (event_id, event_at) REFERENCES audit_events(event_id, at) DEFERRABLE INITIALLY DEFERRED
+CONSTRAINT outbox.outbox_check CHECK (((rev_dossier_rev IS NULL) OR (rev_dossier_id IS NOT NULL)))
+CONSTRAINT outbox.outbox_event_id_event_at_fkey FOREIGN KEY (event_id, event_at) REFERENCES audit_events_default(event_id, at) DEFERRABLE INITIALLY DEFERRED
+CONSTRAINT outbox.outbox_event_id_key UNIQUE (event_id)
+CONSTRAINT outbox.outbox_event_pair UNIQUE (event_id, event_at)
+CONSTRAINT outbox.outbox_pkey PRIMARY KEY (cursor)
+CONSTRAINT outbox.outbox_rev_dossier_rev_check CHECK ((rev_dossier_rev > 0))
+CONSTRAINT outbox.outbox_revision_match TRIGGER DEFERRABLE INITIALLY DEFERRED
+CONSTRAINT path_claims.path_claims_check CHECK ((released_at >= claimed_at))
+CONSTRAINT path_claims.path_claims_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT path_claims.path_claims_paths_json_check CHECK ((jsonb_typeof((paths_json)::jsonb) = 'array'::text))
+CONSTRAINT path_claims.path_claims_pkey PRIMARY KEY (id)
+CONSTRAINT path_claims.path_claims_repo_id_fkey FOREIGN KEY (repo_id) REFERENCES repositories(id)
+CONSTRAINT path_claims.path_claims_run_id_fkey FOREIGN KEY (run_id) REFERENCES runs(id)
+CONSTRAINT pools.pools_allowed_repos_json_check CHECK ((jsonb_typeof((allowed_repos_json)::jsonb) = 'array'::text))
+CONSTRAINT pools.pools_check CHECK (((last_probe_at IS NULL) = (probe_ok IS NULL)))
+CONSTRAINT pools.pools_circuit_check CHECK ((circuit = ANY (ARRAY['closed'::text, 'open'::text])))
+CONSTRAINT pools.pools_model_capabilities_json_check CHECK ((jsonb_typeof((model_capabilities_json)::jsonb) = 'array'::text))
+CONSTRAINT pools.pools_models_json_check CHECK ((jsonb_typeof((models_json)::jsonb) = 'array'::text))
+CONSTRAINT pools.pools_node_id_fkey FOREIGN KEY (node_id) REFERENCES nodes(id)
+CONSTRAINT pools.pools_pkey PRIMARY KEY (id)
+CONSTRAINT pools.pools_remaining_fraction_json_check CHECK ((jsonb_typeof((remaining_fraction_json)::jsonb) = 'object'::text))
+CONSTRAINT pools.pools_remaining_units_json_check CHECK ((jsonb_typeof((remaining_units_json)::jsonb) = 'object'::text))
+CONSTRAINT pools.pools_runtime_check CHECK ((length(runtime) > 0))
+CONSTRAINT probe_results.probe_results_delivery_sha256_fkey FOREIGN KEY (delivery_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT probe_results.probe_results_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT probe_results.probe_results_evidence_sha256_fkey FOREIGN KEY (evidence_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT probe_results.probe_results_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT probe_results.probe_results_pkey PRIMARY KEY (id)
+CONSTRAINT probe_results.probe_results_result_check CHECK ((result = ANY (ARRAY['pass'::text, 'fail'::text, 'inconclusive'::text])))
+CONSTRAINT probe_results.probe_results_run_id_delivery_sha256_check_id_key UNIQUE (run_id, delivery_sha256, check_id)
+CONSTRAINT probe_results.probe_results_run_id_fkey FOREIGN KEY (run_id) REFERENCES runs(id)
+CONSTRAINT proposals.proposals_base_genome_ver_check CHECK ((base_genome_ver >= 0))
+CONSTRAINT proposals.proposals_canary_report_json_check CHECK (((canary_report_json IS NULL) OR (jsonb_typeof((canary_report_json)::jsonb) = 'object'::text)))
+CONSTRAINT proposals.proposals_check CHECK ((expires_at > created_at))
+CONSTRAINT proposals.proposals_check1 CHECK ((updated_at >= created_at))
+CONSTRAINT proposals.proposals_check2 CHECK (((ladder_rung = 1) OR (length(TRIM(BOTH FROM skip_justification)) > 0)))
+CONSTRAINT proposals.proposals_created_by_check CHECK ((length(created_by) > 0))
+CONSTRAINT proposals.proposals_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'kernel'::text])))
+CONSTRAINT proposals.proposals_diff_json_check CHECK ((jsonb_typeof((diff_json)::jsonb) = 'object'::text))
+CONSTRAINT proposals.proposals_ladder_rung_check CHECK (((ladder_rung >= 1) AND (ladder_rung <= 4)))
+CONSTRAINT proposals.proposals_layer_check CHECK ((layer = ANY (ARRAY['routing'::text, 'policy'::text, 'audit'::text])))
+CONSTRAINT proposals.proposals_named_failures_json_check CHECK ((jsonb_typeof((named_failures_json)::jsonb) = 'array'::text))
+CONSTRAINT proposals.proposals_pkey PRIMARY KEY (id)
+CONSTRAINT proposals.proposals_promoted_genome_ver_check CHECK ((promoted_genome_ver > 0))
+CONSTRAINT proposals.proposals_proposer_run_id_fkey FOREIGN KEY (proposer_run_id) REFERENCES runs(id)
+CONSTRAINT proposals.proposals_replay_report_json_check CHECK (((replay_report_json IS NULL) OR (jsonb_typeof((replay_report_json)::jsonb) = 'object'::text)))
+CONSTRAINT proposals.proposals_shadow_report_json_check CHECK (((shadow_report_json IS NULL) OR (jsonb_typeof((shadow_report_json)::jsonb) = 'object'::text)))
+CONSTRAINT proposals.proposals_state_check CHECK ((state = ANY (ARRAY['draft'::text, 'replaying'::text, 'shadowing'::text, 'canary'::text, 'awaiting_approval'::text, 'promoted'::text, 'rejected'::text, 'expired'::text, 'rolled_back'::text])))
+CONSTRAINT proposals.proposals_title_check CHECK ((length(TRIM(BOTH FROM title)) > 0))
+CONSTRAINT proposals.proposals_track_check CHECK ((track = ANY (ARRAY['router_state'::text, 'policy_pack'::text])))
+CONSTRAINT repositories.repositories_bindings_json_check CHECK ((jsonb_typeof((bindings_json)::jsonb) = 'array'::text))
+CONSTRAINT repositories.repositories_check CHECK ((last_scan_at >= registered_at))
+CONSTRAINT repositories.repositories_pkey PRIMARY KEY (id)
+CONSTRAINT repositories.repositories_ref_tips_json_check CHECK ((jsonb_typeof((ref_tips_json)::jsonb) = 'array'::text))
+CONSTRAINT repositories.repositories_rev_check CHECK ((rev > 0))
+CONSTRAINT repositories.repositories_root_key UNIQUE (root)
+CONSTRAINT runs.runs_check CHECK ((ended_at >= started_at))
+CONSTRAINT runs.runs_check1 CHECK (((lease_epoch > 0) OR (node_id = ''::text)))
+CONSTRAINT runs.runs_check2 CHECK (((lease_epoch = 0) OR (length(node_id) > 0) OR (outcome IS NOT NULL)))
+CONSTRAINT runs.runs_check3 CHECK (((lease_expires_at IS NULL) OR (lease_epoch > 0)))
+CONSTRAINT runs.runs_check4 CHECK (((outcome IS NULL) = (ended_at IS NULL)))
+CONSTRAINT runs.runs_check5 CHECK (((cost IS NULL) = (cost_basis IS NULL)))
+CONSTRAINT runs.runs_check6 CHECK (((role <> ALL (ARRAY['verifier'::text, 'merge'::text])) OR (model IS NULL)))
+CONSTRAINT runs.runs_check7 CHECK (((dossier_id IS NOT NULL) OR (role = ANY (ARRAY['coordinator'::text, 'auditor'::text, 'proposer'::text, 'merge'::text]))))
+CONSTRAINT runs.runs_check8 CHECK (((dossier_id IS NULL) OR (intent_rev > 0)))
+CONSTRAINT runs.runs_cost_basis_check CHECK ((cost_basis = ANY (ARRAY['measured'::text, 'estimated'::text])))
+CONSTRAINT runs.runs_cost_check CHECK ((cost >= (0)::double precision))
+CONSTRAINT runs.runs_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT runs.runs_failover_from_fkey FOREIGN KEY (failover_from) REFERENCES runs(id)
+CONSTRAINT runs.runs_intent_rev_check CHECK ((intent_rev >= 0))
+CONSTRAINT runs.runs_lease_epoch_check CHECK ((lease_epoch >= 0))
+CONSTRAINT runs.runs_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'cancelled'::text, 'lease_lost'::text, 'outcome_unknown'::text])))
+CONSTRAINT runs.runs_pkey PRIMARY KEY (id)
+CONSTRAINT runs.runs_provenance_check CHECK ((provenance = ANY (ARRAY['audit'::text, 'steer'::text, 'rework'::text, 'scheduled'::text])))
+CONSTRAINT runs.runs_reserved_cost_check CHECK ((reserved_cost >= (0)::double precision))
+CONSTRAINT runs.runs_reviewer_independence_check CHECK ((reviewer_independence = ANY (ARRAY['cross_vendor'::text, 'session_only'::text])))
+CONSTRAINT runs.runs_role_check CHECK ((role = ANY (ARRAY['worker'::text, 'reviewer'::text, 'coordinator'::text, 'auditor'::text, 'proposer'::text, 'verifier'::text, 'merge'::text])))
+CONSTRAINT runs.runs_shadow_of_run_id_fkey FOREIGN KEY (shadow_of_run_id) REFERENCES runs(id)
+CONSTRAINT runs.runs_shadow_proposal_fk FOREIGN KEY (shadow_proposal_id) REFERENCES proposals(id)
+CONSTRAINT runs.runs_tokens_check CHECK ((tokens >= 0))
+CONSTRAINT runs.runs_trigger_kind_check CHECK (((trigger_kind IS NULL) OR (trigger_kind = ANY (ARRAY['second_rework'::text, 'budget_50'::text, 'delivered'::text, 'random_sample'::text, 'signal_cluster'::text, 'shadow'::text]))))
+CONSTRAINT schema_migrations.schema_migrations_pkey PRIMARY KEY (version)
+CONSTRAINT schema_migrations.schema_migrations_version_check CHECK ((version > 0))
+CONSTRAINT shadow_observations.shadow_observations_baseline_blocking_p0_p1_check CHECK ((baseline_blocking_p0_p1 >= 0))
+CONSTRAINT shadow_observations.shadow_observations_baseline_cost_check CHECK ((baseline_cost >= (0)::double precision))
+CONSTRAINT shadow_observations.shadow_observations_baseline_run_id_fkey FOREIGN KEY (baseline_run_id) REFERENCES runs(id)
+CONSTRAINT shadow_observations.shadow_observations_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT shadow_observations.shadow_observations_pkey PRIMARY KEY (id)
+CONSTRAINT shadow_observations.shadow_observations_proposal_id_dossier_id_baseline_run_id_key UNIQUE (proposal_id, dossier_id, baseline_run_id)
+CONSTRAINT shadow_observations.shadow_observations_proposal_id_fkey FOREIGN KEY (proposal_id) REFERENCES proposals(id)
+CONSTRAINT shadow_observations.shadow_observations_shadow_blocking_p0_p1_check CHECK ((shadow_blocking_p0_p1 >= 0))
+CONSTRAINT shadow_observations.shadow_observations_shadow_cost_check CHECK ((shadow_cost >= (0)::double precision))
+CONSTRAINT shadow_observations.shadow_observations_shadow_run_id_fkey FOREIGN KEY (shadow_run_id) REFERENCES runs(id)
+CONSTRAINT shard_locks.shard_locks_buckets_check CHECK ((buckets >= 1))
+CONSTRAINT shard_locks.shard_locks_check CHECK (((holder_run_id IS NULL) = (lease_expires_at IS NULL)))
+CONSTRAINT shard_locks.shard_locks_epoch_check CHECK ((epoch >= 0))
+CONSTRAINT shard_locks.shard_locks_holder_run_id_fkey FOREIGN KEY (holder_run_id) REFERENCES runs(id)
+CONSTRAINT shard_locks.shard_locks_pkey PRIMARY KEY (shard_key)
+CONSTRAINT shard_locks.shard_locks_shard_key_check CHECK ((length(shard_key) > 0))
+CONSTRAINT side_effects.side_effects_action_check CHECK ((action = ANY (ARRAY['push'::text, 'merge'::text, 'deploy'::text, 'publish'::text, 'delete'::text, 'message'::text])))
+CONSTRAINT side_effects.side_effects_check CHECK ((updated_at >= requested_at))
+CONSTRAINT side_effects.side_effects_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT side_effects.side_effects_dossier_id_intent_rev_action_target_key UNIQUE (dossier_id, intent_rev, action, target)
+CONSTRAINT side_effects.side_effects_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT side_effects.side_effects_lease_epoch_check CHECK ((lease_epoch > 0))
+CONSTRAINT side_effects.side_effects_op_id_check CHECK (((length(op_id) = 64) AND (op_id ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT side_effects.side_effects_pkey PRIMARY KEY (op_id)
+CONSTRAINT side_effects.side_effects_run_id_fkey FOREIGN KEY (run_id) REFERENCES runs(id)
+CONSTRAINT side_effects.side_effects_state_check CHECK ((state = ANY (ARRAY['requested'::text, 'fence_rejected'::text, 'committed'::text, 'outcome_unknown'::text])))
+CONSTRAINT side_effects.side_effects_target_check CHECK ((length(target) > 0))
+CONSTRAINT steer_conflicts.steer_conflicts_challenging_steer_id_fkey FOREIGN KEY (challenging_steer_id) REFERENCES steers(id)
+CONSTRAINT steer_conflicts.steer_conflicts_check CHECK ((resolved_at >= opened_at))
+CONSTRAINT steer_conflicts.steer_conflicts_check1 CHECK ((previous_steer_id <> challenging_steer_id))
+CONSTRAINT steer_conflicts.steer_conflicts_check2 CHECK (((resolution_steer_id IS NULL) OR (resolution_verdict_id IS NULL)))
+CONSTRAINT steer_conflicts.steer_conflicts_check3 CHECK (((resolved_at IS NOT NULL) OR ((resolution_steer_id IS NULL) AND (resolution_verdict_id IS NULL))))
+CONSTRAINT steer_conflicts.steer_conflicts_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT steer_conflicts.steer_conflicts_effective_steer_id_fkey FOREIGN KEY (effective_steer_id) REFERENCES steers(id)
+CONSTRAINT steer_conflicts.steer_conflicts_pkey PRIMARY KEY (id)
+CONSTRAINT steer_conflicts.steer_conflicts_previous_steer_id_fkey FOREIGN KEY (previous_steer_id) REFERENCES steers(id)
+CONSTRAINT steer_conflicts.steer_conflicts_resolution_steer_id_fkey FOREIGN KEY (resolution_steer_id) REFERENCES steers(id)
+CONSTRAINT steer_conflicts.steer_conflicts_resolution_verdict_id_fkey FOREIGN KEY (resolution_verdict_id) REFERENCES verdicts(id)
+CONSTRAINT steers.steers_ask_id_fkey FOREIGN KEY (ask_id) REFERENCES asks(id)
+CONSTRAINT steers.steers_author_kind_check CHECK ((author_kind = ANY (ARRAY['human'::text, 'l3'::text])))
+CONSTRAINT steers.steers_base_rev_check CHECK ((base_rev > 0))
+CONSTRAINT steers.steers_check CHECK ((applied_rev > base_rev))
+CONSTRAINT steers.steers_check1 CHECK (((scope = 'info'::text) = (kind = 'append_only'::text)))
+CONSTRAINT steers.steers_check2 CHECK (((kind = 'state_mutating'::text) = (base_rev IS NOT NULL)))
+CONSTRAINT steers.steers_check3 CHECK ((((kind = 'state_mutating'::text) AND (disposition = 'applied'::text)) = (applied_rev IS NOT NULL)))
+CONSTRAINT steers.steers_disposition_check CHECK ((disposition = ANY (ARRAY['applied'::text, 'dissent'::text])))
+CONSTRAINT steers.steers_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT steers.steers_kind_check CHECK ((kind = ANY (ARRAY['append_only'::text, 'state_mutating'::text])))
+CONSTRAINT steers.steers_overrides_json_check CHECK ((jsonb_typeof((overrides_json)::jsonb) = 'array'::text))
+CONSTRAINT steers.steers_payload_json_check CHECK ((jsonb_typeof((payload_json)::jsonb) = 'object'::text))
+CONSTRAINT steers.steers_pkey PRIMARY KEY (id)
+CONSTRAINT steers.steers_scope_check CHECK ((scope = ANY (ARRAY['info'::text, 'goal_acceptance'::text, 'approach'::text, 'priority'::text, 'park'::text, 'cancel'::text, 'reactivate'::text])))
+CONSTRAINT team_members.team_members_authorization_prefs_json_check CHECK ((jsonb_typeof((authorization_prefs_json)::jsonb) = 'object'::text))
+CONSTRAINT team_members.team_members_check CHECK ((updated_at >= joined_at))
+CONSTRAINT team_members.team_members_check1 CHECK (((deputy_id IS NULL) OR (deputy_id <> id)))
+CONSTRAINT team_members.team_members_id_check CHECK ((length(id) > 0))
+CONSTRAINT team_members.team_members_notification_prefs_json_check CHECK ((jsonb_typeof((notification_prefs_json)::jsonb) = 'object'::text))
+CONSTRAINT team_members.team_members_pkey PRIMARY KEY (id)
+CONSTRAINT team_members.team_members_timezone_check CHECK ((length(timezone) > 0))
+CONSTRAINT tokens.tokens_check CHECK (((expires_at IS NULL) OR (expires_at > created_at)))
+CONSTRAINT tokens.tokens_check1 CHECK (((revoked_at IS NULL) OR (revoked_at >= created_at)))
+CONSTRAINT tokens.tokens_created_by_check CHECK ((length(created_by) > 0))
+CONSTRAINT tokens.tokens_created_by_kind_check CHECK ((created_by_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT tokens.tokens_owner_check CHECK ((length(owner) > 0))
+CONSTRAINT tokens.tokens_pkey PRIMARY KEY (id)
+CONSTRAINT tokens.tokens_principal_id_check CHECK ((length(principal_id) > 0))
+CONSTRAINT tokens.tokens_principal_kind_check CHECK ((principal_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'viewer'::text])))
+CONSTRAINT tokens.tokens_scope_json_check CHECK ((jsonb_typeof((scope_json)::jsonb) = 'object'::text))
+CONSTRAINT tokens.tokens_token_hash_check CHECK (((length(token_hash) = 64) AND (token_hash ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT tokens.tokens_token_hash_key UNIQUE (token_hash)
+CONSTRAINT unclaimed_work.unclaimed_work_check CHECK (((state = 'claimed'::text) = (claimed_dossier_id IS NOT NULL)))
+CONSTRAINT unclaimed_work.unclaimed_work_check1 CHECK (((state = 'open'::text) = (resolved_at IS NULL)))
+CONSTRAINT unclaimed_work.unclaimed_work_claim_actor_kind_check CHECK ((claim_actor_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text, 'node'::text, 'kernel'::text])))
+CONSTRAINT unclaimed_work.unclaimed_work_claim_idempotency_key_check CHECK ((length(claim_idempotency_key) > 0))
+CONSTRAINT unclaimed_work.unclaimed_work_claim_request_sha256_check CHECK (((length(claim_request_sha256) = 64) AND (claim_request_sha256 ~ '^[0-9a-f]{64}$'::text)))
+CONSTRAINT unclaimed_work.unclaimed_work_claimed_dossier_id_fkey FOREIGN KEY (claimed_dossier_id) REFERENCES dossiers(id)
+CONSTRAINT unclaimed_work.unclaimed_work_observation_id_fkey FOREIGN KEY (observation_id) REFERENCES observations(id)
+CONSTRAINT unclaimed_work.unclaimed_work_observation_id_key UNIQUE (observation_id)
+CONSTRAINT unclaimed_work.unclaimed_work_pkey PRIMARY KEY (id)
+CONSTRAINT unclaimed_work.unclaimed_work_state_check CHECK ((state = ANY (ARRAY['open'::text, 'claimed'::text, 'expired'::text])))
+CONSTRAINT verdicts.verdicts_artifact_sha256_fkey FOREIGN KEY (artifact_sha256) REFERENCES artifacts(sha256)
+CONSTRAINT verdicts.verdicts_check CHECK (((provenance <> 'human'::text) OR (principal_kind = 'human'::text)))
+CONSTRAINT verdicts.verdicts_check1 CHECK (((provenance <> 'agent'::text) OR (principal_kind = 'run'::text)))
+CONSTRAINT verdicts.verdicts_check2 CHECK (((provenance <> 'l3-delegated'::text) OR ((principal_kind = 'l3'::text) AND (grant_ref IS NOT NULL))))
+CONSTRAINT verdicts.verdicts_check3 CHECK (((provenance <> 'human-relayed'::text) OR ((principal_kind = 'l3'::text) AND (on_behalf_of IS NOT NULL) AND (source_msg_id IS NOT NULL) AND (quote IS NOT NULL))))
+CONSTRAINT verdicts.verdicts_decision_check CHECK ((decision = ANY (ARRAY['approve'::text, 'reject'::text, 'modify'::text])))
+CONSTRAINT verdicts.verdicts_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT verdicts.verdicts_idempotency_key_check CHECK ((length(idempotency_key) > 0))
+CONSTRAINT verdicts.verdicts_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT verdicts.verdicts_pkey PRIMARY KEY (id)
+CONSTRAINT verdicts.verdicts_principal_id_idempotency_key_key UNIQUE (principal_id, idempotency_key)
+CONSTRAINT verdicts.verdicts_principal_kind_check CHECK ((principal_kind = ANY (ARRAY['human'::text, 'l3'::text, 'run'::text])))
+CONSTRAINT verdicts.verdicts_provenance_check CHECK ((provenance = ANY (ARRAY['human'::text, 'human-relayed'::text, 'l3-delegated'::text, 'agent'::text])))
+CONSTRAINT verdicts.verdicts_severity_check CHECK ((severity = ANY (ARRAY['P0'::text, 'P1'::text, 'P2'::text, 'P3'::text])))
+CONSTRAINT wake_triggers.wake_triggers_cause_check CHECK ((cause = ANY (ARRAY['acceptance_failure'::text, 'inconclusive'::text, 'coordination'::text, 'review_block'::text, 'l3_request'::text])))
+CONSTRAINT wake_triggers.wake_triggers_check CHECK ((consumed_at >= created_at))
+CONSTRAINT wake_triggers.wake_triggers_check1 CHECK (((consumed_by_run_id IS NULL) = (consumed_at IS NULL)))
+CONSTRAINT wake_triggers.wake_triggers_consumed_by_run_id_fkey FOREIGN KEY (consumed_by_run_id) REFERENCES runs(id)
+CONSTRAINT wake_triggers.wake_triggers_dossier_id_fkey FOREIGN KEY (dossier_id) REFERENCES dossiers(id)
+CONSTRAINT wake_triggers.wake_triggers_intent_rev_check CHECK ((intent_rev > 0))
+CONSTRAINT wake_triggers.wake_triggers_pkey PRIMARY KEY (id)
+CONSTRAINT wake_triggers.wake_triggers_shard_key_check CHECK ((length(shard_key) > 0))
+INDEX CREATE INDEX alert_dossiers_reverse ON alert_dossiers USING btree (dossier_id)
+INDEX CREATE INDEX alerts_open_group ON alerts USING btree (state, addressee, root_cause_key)
+INDEX CREATE UNIQUE INDEX alerts_open_root_cause ON alerts USING btree (kind, root_cause_key) WHERE (state = 'open'::text)
+INDEX CREATE INDEX artifact_links_dossier ON artifact_links USING btree (dossier_id, intent_rev)
+INDEX CREATE UNIQUE INDEX artifact_links_observation_id_key ON artifact_links USING btree (observation_id)
+INDEX CREATE UNIQUE INDEX artifact_links_run ON artifact_links USING btree (run_id, artifact_sha256) WHERE (run_id IS NOT NULL)
+INDEX CREATE INDEX ask_dossiers_reverse ON ask_dossiers USING btree (dossier_id)
+INDEX CREATE INDEX asks_deadline ON asks USING btree (state, deadline)
+INDEX CREATE INDEX asks_group ON asks USING btree (addressee, root_cause_key) WHERE (state = 'open'::text)
+INDEX CREATE INDEX audit_events_action_token ON ONLY audit_events USING btree (actor_id, ((((detail_json)::jsonb -> 'action'::text) ->> 'token'::text))) WHERE ((((detail_json)::jsonb -> 'action'::text) ->> 'token'::text) IS NOT NULL)
+INDEX CREATE INDEX audit_events_default_actor_id_expr_idx ON audit_events_default USING btree (actor_id, ((((detail_json)::jsonb -> 'action'::text) ->> 'token'::text))) WHERE ((((detail_json)::jsonb -> 'action'::text) ->> 'token'::text) IS NOT NULL)
+INDEX CREATE INDEX audit_events_default_at_kind_idx ON audit_events_default USING btree (at, kind)
+INDEX CREATE INDEX audit_events_default_dossier_id_dossier_rev_idx ON audit_events_default USING btree (dossier_id, dossier_rev) WHERE (dossier_rev IS NOT NULL)
+INDEX CREATE INDEX audit_events_default_dossier_id_kind_idx ON audit_events_default USING btree (dossier_id, kind)
+INDEX CREATE INDEX audit_events_default_kind_idx ON audit_events_default USING btree (kind)
+INDEX CREATE INDEX audit_events_dossier ON ONLY audit_events USING btree (dossier_id, dossier_rev) WHERE (dossier_rev IS NOT NULL)
+INDEX CREATE INDEX audit_events_dossier_kind ON ONLY audit_events USING btree (dossier_id, kind)
+INDEX CREATE INDEX audit_events_kind ON ONLY audit_events USING btree (kind)
+INDEX CREATE INDEX audit_events_window ON ONLY audit_events USING btree (at, kind)
+INDEX CREATE UNIQUE INDEX audit_findings_active_dedupe ON audit_findings USING btree (dedupe_key) WHERE (state = ANY (ARRAY['open'::text, 'acknowledged'::text]))
+INDEX CREATE INDEX audit_findings_addressee ON audit_findings USING btree (addressee, created_at)
+INDEX CREATE INDEX audit_findings_cooldown ON audit_findings USING btree (dossier_id, category, created_at)
+INDEX CREATE INDEX audit_findings_dossier ON audit_findings USING btree (dossier_id, created_at)
+INDEX CREATE INDEX audit_findings_expiry ON audit_findings USING btree (state, expires_at)
+INDEX CREATE INDEX audit_findings_shard ON audit_findings USING btree (shard_key, created_at)
+INDEX CREATE INDEX authorization_grants_grantee ON authorization_grants USING btree (grantee_id, human_id)
+INDEX CREATE INDEX blind_samples_dossier ON blind_samples USING btree (dossier_id)
+INDEX CREATE INDEX blind_samples_week ON blind_samples USING btree (week_key, state)
+INDEX CREATE UNIQUE INDEX blind_samples_week_key_dossier_id_key ON blind_samples USING btree (week_key, dossier_id)
+INDEX CREATE UNIQUE INDEX digests_kind_addressee_period_key_key ON digests USING btree (kind, addressee, period_key)
+INDEX CREATE INDEX digests_kind_sent ON digests USING btree (kind, sent_at)
+INDEX CREATE INDEX dossier_dependencies_reverse ON dossier_dependencies USING btree (depends_on_id)
+INDEX CREATE INDEX dossiers_active ON dossiers USING btree (id) WHERE (state <> ALL (ARRAY['confirmed'::text, 'cancelled'::text]))
+INDEX CREATE UNIQUE INDEX dossiers_alias ON dossiers USING btree (alias) WHERE (alias IS NOT NULL)
+INDEX CREATE INDEX dossiers_kr ON dossiers USING btree (kr_id)
+INDEX CREATE INDEX dossiers_waiting ON dossiers USING btree (state, waiting_on, last_event_at)
+INDEX CREATE INDEX eval_cases_dossier ON eval_cases USING btree (dossier_id)
+INDEX CREATE INDEX eval_cases_recorded ON eval_cases USING btree (recorded_at, id)
+INDEX CREATE INDEX experiment_assignments_dossier ON experiment_assignments USING btree (dossier_id)
+INDEX CREATE UNIQUE INDEX experiments_active_layer ON experiments USING btree (layer) WHERE (state = 'active'::text)
+INDEX CREATE INDEX experiments_proposal ON experiments USING btree (proposal_id)
+INDEX CREATE INDEX former_handles_parent ON former_handles USING btree (kind, parent_id)
+INDEX CREATE UNIQUE INDEX genome_versions_active ON genome_versions USING btree (track) WHERE active
+INDEX CREATE INDEX genome_versions_created ON genome_versions USING btree (track, created_at)
+INDEX CREATE UNIQUE INDEX genome_versions_label_key ON genome_versions USING btree (label)
+INDEX CREATE UNIQUE INDEX key_results_alias ON key_results USING btree (alias) WHERE (alias IS NOT NULL)
+INDEX CREATE INDEX l3_heartbeats_owner ON l3_heartbeats USING btree (owner)
+INDEX CREATE UNIQUE INDEX nodes_token_hash_key ON nodes USING btree (token_hash)
+INDEX CREATE UNIQUE INDEX objectives_alias ON objectives USING btree (alias) WHERE (alias IS NOT NULL)
+INDEX CREATE UNIQUE INDEX observations_repo_id_git_oid_key ON observations USING btree (repo_id, git_oid)
+INDEX CREATE INDEX observations_window ON observations USING btree (observed_at, repo_id)
+INDEX CREATE UNIQUE INDEX outbox_dossier_revision ON outbox USING btree (rev_dossier_id, rev_dossier_rev) WHERE (rev_dossier_rev IS NOT NULL)
+INDEX CREATE UNIQUE INDEX outbox_event_id_key ON outbox USING btree (event_id)
+INDEX CREATE UNIQUE INDEX outbox_event_pair ON outbox USING btree (event_id, event_at)
+INDEX CREATE INDEX path_claims_active_repo ON path_claims USING btree (repo_id) WHERE (released_at IS NULL)
+INDEX CREATE INDEX path_claims_run ON path_claims USING btree (run_id) WHERE (released_at IS NULL)
+INDEX CREATE INDEX pools_circuit ON pools USING btree (circuit, retry_at)
+INDEX CREATE INDEX pools_node_runtime ON pools USING btree (node_id, runtime)
+INDEX CREATE INDEX probe_results_delivery ON probe_results USING btree (dossier_id, intent_rev, delivery_sha256)
+INDEX CREATE UNIQUE INDEX probe_results_run_id_delivery_sha256_check_id_key ON probe_results USING btree (run_id, delivery_sha256, check_id)
+INDEX CREATE INDEX proposals_created ON proposals USING btree (created_at)
+INDEX CREATE INDEX proposals_state ON proposals USING btree (state, expires_at)
+INDEX CREATE UNIQUE INDEX repositories_root_key ON repositories USING btree (root)
+INDEX CREATE INDEX runs_active ON runs USING btree (id) WHERE (ended_at IS NULL)
+INDEX CREATE INDEX runs_dossier ON runs USING btree (dossier_id)
+INDEX CREATE INDEX runs_lease_expiry ON runs USING btree (lease_expires_at) WHERE ((ended_at IS NULL) AND (lease_expires_at IS NOT NULL))
+INDEX CREATE INDEX runs_queued ON runs USING btree (started_at, id) WHERE ((ended_at IS NULL) AND (lease_epoch = 0))
+INDEX CREATE INDEX shadow_observations_proposal ON shadow_observations USING btree (proposal_id, recorded_at)
+INDEX CREATE UNIQUE INDEX shadow_observations_proposal_id_dossier_id_baseline_run_id_key ON shadow_observations USING btree (proposal_id, dossier_id, baseline_run_id)
+INDEX CREATE INDEX side_effects_dossier ON side_effects USING btree (dossier_id, state)
+INDEX CREATE UNIQUE INDEX side_effects_dossier_id_intent_rev_action_target_key ON side_effects USING btree (dossier_id, intent_rev, action, target)
+INDEX CREATE INDEX side_effects_run ON side_effects USING btree (run_id)
+INDEX CREATE INDEX steer_conflicts_dossier ON steer_conflicts USING btree (dossier_id, resolved_at)
+INDEX CREATE INDEX steers_dossier_time ON steers USING btree (dossier_id, created_at, id)
+INDEX CREATE INDEX steers_live_pending ON steers USING btree (dossier_id, live) WHERE (live AND (delivered_at IS NULL))
+INDEX CREATE INDEX tokens_owner ON tokens USING btree (owner)
+INDEX CREATE INDEX tokens_principal ON tokens USING btree (principal_id, principal_kind)
+INDEX CREATE UNIQUE INDEX tokens_token_hash_key ON tokens USING btree (token_hash)
+INDEX CREATE INDEX unclaimed_expiry ON unclaimed_work USING btree (state, expires_at)
+INDEX CREATE UNIQUE INDEX unclaimed_work_claim_key ON unclaimed_work USING btree (claim_actor_id, claim_idempotency_key) WHERE (claim_idempotency_key IS NOT NULL)
+INDEX CREATE UNIQUE INDEX unclaimed_work_observation_id_key ON unclaimed_work USING btree (observation_id)
+INDEX CREATE INDEX verdicts_dossier ON verdicts USING btree (dossier_id, intent_rev, artifact_sha256)
+INDEX CREATE UNIQUE INDEX verdicts_principal_id_idempotency_key_key ON verdicts USING btree (principal_id, idempotency_key)
+INDEX CREATE INDEX wake_triggers_dossier ON wake_triggers USING btree (dossier_id, intent_rev)
+INDEX CREATE INDEX wake_triggers_pending ON wake_triggers USING btree (shard_key, created_at) WHERE (consumed_by_run_id IS NULL)
+TRIGGER CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events_default FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events_default FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER outbox_no_delete BEFORE DELETE ON outbox FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER outbox_no_update BEFORE UPDATE ON outbox FOR EACH ROW EXECUTE FUNCTION teuet_reject_mutation()
+TRIGGER CREATE TRIGGER outbox_notify_insert AFTER INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION teuet_notify_outbox()
+TRIGGER CREATE CONSTRAINT TRIGGER outbox_revision_match AFTER INSERT ON outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION teuet_match_outbox_revision()
+FUNCTION CREATE OR REPLACE FUNCTION teuet_match_outbox_revision()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM audit_events
+        WHERE event_id = NEW.event_id AND at = NEW.event_at
+          AND dossier_id IS NOT DISTINCT FROM NEW.rev_dossier_id
+          AND dossier_rev IS NOT DISTINCT FROM NEW.rev_dossier_rev
+    ) THEN
+        RAISE EXCEPTION 'outbox revision must match its audit event' USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END;
+$function$
+
+FUNCTION CREATE OR REPLACE FUNCTION teuet_notify_outbox()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    PERFORM pg_notify('teuet_outbox', NEW.cursor::text);
+    RETURN NEW;
+END;
+$function$
+
+FUNCTION CREATE OR REPLACE FUNCTION teuet_reject_mutation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    RAISE EXCEPTION '% rows are append-only', TG_TABLE_NAME;
+END;
+$function$
+

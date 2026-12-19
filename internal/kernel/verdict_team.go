@@ -1,0 +1,238 @@
+package kernel
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+const (
+	spotCheckPrefix    = domain.RelayedSpotCheckAskPrefix
+	spotCheckConfirmed = "spot_check_confirmed"
+)
+
+func relayedVerdict(provenance domain.VerdictProvenance) bool {
+	return provenance == domain.VerdictHumanRelayed || provenance == domain.VerdictL3Delegated
+}
+
+func sampleRelayedVerdict(id domain.ID) bool {
+	sum := sha256.Sum256([]byte(string(id) + "spot_check"))
+	return binary.BigEndian.Uint64(sum[:8]) <= ^uint64(0)/10
+}
+
+func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, error) {
+	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil || req.ResolvesConflictID != nil {
+		return nil, ErrForbidden
+	}
+	if req.Provenance == domain.VerdictHumanRelayed {
+		if req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID) ||
+			!hasText(req.Quote) || req.GrantRef != "" || !verify(c.at) {
+			return nil, ErrForbidden
+		}
+		return req.OnBehalfOf, nil
+	}
+	if !hasText(req.GrantRef) || req.SourceMsgID != "" || req.Quote != "" {
+		return nil, ErrForbidden
+	}
+	grant, err := c.tx.Grant(c.ctx, domain.ID(req.GrantRef))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrForbidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	if grant.GranteeID != c.actor.ID || grant.HumanID != d.Owner ||
+		(req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID) ||
+		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, c.at) ||
+		(grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision)) ||
+		!grantCoversRepos(grant, d) {
+		return nil, ErrForbidden
+	}
+	return &grant.HumanID, nil
+}
+
+func grantCoversRepos(grant domain.AuthorizationGrant, d domain.Dossier) bool {
+	if len(grant.Repos) == 0 {
+		return true
+	}
+	if len(d.RepoTargets) == 0 {
+		return false
+	}
+	for _, target := range d.RepoTargets {
+		if !slices.Contains(grant.Repos, target.RepoID) {
+			return false
+		}
+	}
+	return true
+}
+
+func verdictHuman(ctx context.Context, r store.Reader, v domain.Verdict) (domain.ID, error) {
+	switch v.Provenance {
+	case domain.VerdictHumanRelayed:
+		if v.OnBehalfOf != nil {
+			return *v.OnBehalfOf, nil
+		}
+	case domain.VerdictL3Delegated:
+		grant, err := r.Grant(ctx, domain.ID(v.GrantRef))
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+		return grant.HumanID, nil
+	}
+	return "", nil
+}
+
+func denyEligible(v domain.Verdict, at time.Time) bool {
+	return v.DeniedAt == nil && !at.Before(v.CreatedAt) && at.Before(v.CreatedAt.Add(domain.RelayedDenyWindow))
+}
+
+func (s *service) DenyVerdict(ctx context.Context, actor domain.Principal, req DenyVerdictRequest) (domain.Verdict, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.Verdict{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.Verdict, error) {
+		v, err := c.tx.Verdict(ctx, req.VerdictID)
+		if err != nil {
+			return domain.Verdict{}, err
+		}
+		return c.denyVerdict(v, req.Reason, "")
+	})
+}
+
+func (c command) denyVerdict(v domain.Verdict, reason string, answeringAsk domain.ID) (domain.Verdict, error) {
+	human, err := verdictHuman(c.ctx, c.tx, v)
+	if err != nil {
+		return domain.Verdict{}, err
+	}
+	if c.actor.ID != human {
+		return domain.Verdict{}, ErrForbidden
+	}
+	if v.DeniedAt != nil {
+		return v, nil
+	}
+	if !denyEligible(v, c.at) {
+		return domain.Verdict{}, ErrForbidden
+	}
+	d, err := c.tx.Dossier(c.ctx, v.DossierID)
+	if err != nil {
+		return domain.Verdict{}, err
+	}
+	ev := c.event(domain.EventVerdictDenied, domain.EntityVerdict, v.ID, &d.ID)
+	ev.Detail.HumanIntervention = true
+	ev.Detail.ArtifactHashes = []domain.Hash{v.ArtifactSHA256}
+	if hasText(reason) {
+		reason, _ = domain.RedactText(reason)
+		ev.Detail.Changes, err = fieldChange(nil, "reason", "", reason)
+		if err != nil {
+			return domain.Verdict{}, err
+		}
+	}
+	if err := c.tx.DenyVerdict(c.ctx, v.ID, c.at, ev); err != nil {
+		return domain.Verdict{}, err
+	}
+	v.DeniedAt = &c.at
+	if d.State == domain.DossierConfirmed {
+		ev := c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID)
+		ev.Detail.ReasonCode = "verdict_denied"
+		ev.Detail.RelatedIDs = []domain.ID{v.ID}
+		ev.Detail.ArtifactHashes = []domain.Hash{v.ArtifactSHA256}
+		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+			return domain.Verdict{}, err
+		}
+	} else if err := c.reconsiderDeniedVerdict(d, v); err != nil {
+		return domain.Verdict{}, err
+	}
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return domain.Verdict{}, err
+	}
+	for _, ask := range asks {
+		if ask.ID != answeringAsk && ask.State == domain.AskOpen && ask.RootCauseKey == spotCheckPrefix+string(v.ID) {
+			if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, ""); err != nil {
+				return domain.Verdict{}, err
+			}
+		}
+	}
+	return v, c.touch(d)
+}
+
+func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) error {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || v.IntentRev != d.Intent.Rev ||
+		d.Delivery.ArtifactSHA256 != v.ArtifactSHA256 {
+		return nil
+	}
+	if d.State == domain.DossierRunning {
+		// Restore the delivery only while the denial can undo the rejection
+		// without discarding newer rework or another failed acceptance check.
+		rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID})
+		if err != nil {
+			return err
+		}
+		reversible := false
+		for _, row := range rows {
+			switch row.Kind {
+			case domain.EventDossierStateChanged:
+				reversible = row.Detail.ReasonCode == "acceptance_failed" && slices.Contains(row.Detail.RelatedIDs, v.ID)
+			case domain.EventRunStarted, domain.EventRunLeased, domain.EventRunCompleted, domain.EventAttemptRecorded:
+				reversible = false
+			}
+		}
+		if !reversible {
+			return nil
+		}
+		result, err := c.acceptance(d)
+		if err != nil || result.failed {
+			return err
+		}
+		ready, err := c.readyForDelivery(d)
+		if err != nil || !ready {
+			return err
+		}
+		next := d
+		next.State = domain.DossierDelivered
+		d, err = c.save(d, next, domain.EventDossierStateChanged,
+			domain.EventDetail{ReasonCode: "verdict_denied", RelatedIDs: []domain.ID{v.ID}})
+		if err != nil {
+			return err
+		}
+	}
+	_, err := c.evaluateAcceptance(d)
+	return err
+}
+
+func (c command) answerVerdictSpotCheck(ask domain.Ask, option *string) error {
+	id, spotCheck := strings.CutPrefix(ask.RootCauseKey, spotCheckPrefix)
+	if !spotCheck {
+		return nil
+	}
+	if option == nil || (*option != "confirm" && *option != "deny") {
+		return invalid("spot-check answer requires confirm or deny")
+	}
+	v, err := c.tx.Verdict(c.ctx, domain.ID(id))
+	if err != nil {
+		return err
+	}
+	if v.Provenance != domain.VerdictHumanRelayed || v.OnBehalfOf == nil || *v.OnBehalfOf != c.actor.ID ||
+		!slices.Contains(ask.DossierIDs, v.DossierID) {
+		return ErrForbidden
+	}
+	if *option == "deny" {
+		_, err := c.denyVerdict(v, "spot_check_denied", ask.ID)
+		return err
+	}
+	if !denyEligible(v, c.at) {
+		return ErrForbidden
+	}
+	// No dedicated spot-check event exists in the frozen vocabulary.
+	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &v.DossierID)
+	ev.Detail.ReasonCode = spotCheckConfirmed
+	ev.Detail.RelatedIDs = []domain.ID{ask.ID}
+	return c.tx.MarkVerdictSpotChecked(c.ctx, v.ID, ev)
+}

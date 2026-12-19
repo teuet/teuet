@@ -1,0 +1,197 @@
+<!-- viewport 817x656 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 1: System Overview</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:656px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:656px; }
+  h1 { position:absolute; left:14px; top:8px; width:658px; margin:0; font-size:16px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:658px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .master-badge { position:absolute; right:14px; top:8px; width:124px; height:44px; border:1.5px solid #3d5a80; background:#eaf0f7;
+    border-radius:6px; padding:4px 6px; text-align:center; display:flex; flex-direction:column; justify-content:center; }
+  .master-badge b { font-size:11px; line-height:15px; color:#3d5a80; }
+  .master-badge span { font-size:10px; line-height:13px; color:var(--muted); }
+  .hdiv { position:absolute; left:14px; top:60px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--ink); white-space:nowrap; }
+  .gname em { font-style:normal; color:var(--muted); font-weight:400; margin-left:4px; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 10px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10.5px; line-height:14px; color:var(--muted); overflow-wrap:anywhere; }
+  .node.db { border-radius:7px 7px 14px 14px; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l2 { border-color:#d08a1e; background:#fdf4e6; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:5px; }
+  .chip { font-style:normal; font-size:10px; line-height:14px; padding:1px 7px; border-radius:10px; background:#fff; border:1px solid #b5c6da; color:#2f4a6d; white-space:nowrap; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:9px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>System Overview: Four Layers, Three Loops, White-Box Views</h1>
+  <p class="sub">Figures 2–12 zoom into zones [1]–[6]; L0–L3 divide responsibilities, while roles and tokens enforce trust</p>
+  <div class="master-badge"><b>Master Map · Fig 1</b><span>Zones [1]–[6]</span></div>
+  <div class="hdiv"></div>
+
+  <!-- 6 Zones -->
+  <div class="grp" style="left:14px;top:72px;width:454px;height:136px;"><span class="gname">[1] Humans &amp; Supervision<em>→ Fig 9 / 10</em></span></div>
+  <div class="grp" style="left:14px;top:234px;width:454px;height:172px;"><span class="gname">[2] Execution Loop<em>→ Fig 4 / 6</em></span></div>
+  <div class="grp" style="left:548px;top:72px;width:228px;height:94px;"><span class="gname">[4] Audit Loop<em>→ Fig 5 / 8</em></span></div>
+  <div class="grp" style="left:548px;top:192px;width:228px;height:94px;"><span class="gname">[5] Evolution Loop<em>→ Fig 7 / 8</em></span></div>
+  <div class="grp" style="left:548px;top:312px;width:228px;height:94px;"><span class="gname">[6] White-Box Surfaces<em>→ Fig 11</em></span></div>
+  <div class="grp" style="left:14px;top:438px;width:789px;height:184px;"><span class="gname">[3] L0 Deterministic Kernel &amp; Data Plane<em>→ Fig 2 / 3 / 12</em></span></div>
+
+  <svg width="817" height="656" aria-label="System overview edges">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- [1] Human -> L3 -->
+      <line x1="238" y1="124" x2="238" y2="146" marker-end="url(#a)"/>
+      <!-- [1] L3 -> [2] (clear of [2] group title) -->
+      <line x1="212" y1="208" x2="212" y2="232" marker-end="url(#a)"/>
+      <!-- [2] -> [1] escalation -->
+      <line x1="358" y1="234" x2="358" y2="210" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- [2] L2 -> L1 -->
+      <line x1="148" y1="300" x2="148" y2="318" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- [2] L1 -> Verifier -->
+      <line x1="270" y1="358" x2="314" y2="358" marker-end="url(#a)"/>
+      <!-- [3] -> [2] Fast path -->
+      <line x1="94" y1="438" x2="94" y2="408" marker-end="url(#a)"/>
+      <!-- [2] -> [3] Artifacts & Confirm -->
+      <line x1="242" y1="406" x2="242" y2="436" marker-end="url(#a)"/>
+      <line x1="396" y1="406" x2="396" y2="436" marker-end="url(#a)"/>
+      <!-- [4] Audit -> [1] Human (P0) & L3 (digest) -->
+      <line x1="548" y1="104" x2="470" y2="104" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="548" y1="154" x2="470" y2="154" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- [4] Audit -> [5] RSI (right side of zone to avoid [5] group title) -->
+      <line x1="744" y1="166" x2="744" y2="190" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- [5] RSI -> [3] Genome publish (unobstructed middle lane x=508) -->
+      <polyline points="548,240 508,240 508,436" marker-end="url(#a)"/>
+      <!-- [3] -> [6] Viz read & [6] -> [3] human write -->
+      <line x1="590" y1="438" x2="590" y2="408" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="706" y1="406" x2="706" y2="436" marker-end="url(#a)"/>
+      <!-- [3] -> [4] & [5] replica/signals bus (right lane x=794) -->
+      <polyline points="794,438 794,120 778,120" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <line x1="794" y1="240" x2="778" y2="240" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Zone [1] -->
+  <div class="node human" style="left:26px;top:88px;width:430px;height:36px;padding-top:8px;">
+    <b>Humans · Set OKRs &amp; Objective Priority · Single Inbox</b>
+  </div>
+  <div class="node l3" style="left:26px;top:148px;width:430px;height:52px;">
+    <b>L3 Supervisors · Any agent CLI or human (L3 token)</b>
+    <span>Split KRs into dossiers · Handle escalations &amp; digests · Relay verdicts</span>
+  </div>
+
+  <!-- Zone [2] -->
+  <div class="node l2" style="left:26px;top:248px;width:430px;height:52px;">
+    <b>L2 Coordinators · Sharded by O/KR · Stateless, off the fast path</b>
+    <span>Batch-woken on rework, ambiguity &amp; conflicts · Rebuilt from dossier</span>
+  </div>
+  <div class="node l1" style="left:26px;top:320px;width:244px;height:78px;">
+    <b>L1 Workers · Runtime Adapters</b>
+    <span>claude · codex · agy (Gemini) · grok</span>
+    <span>Routed by tier · effort · tags · Sandboxed</span>
+  </div>
+  <div class="node viz" style="left:316px;top:320px;width:140px;height:78px;">
+    <b>Verifier / Merge</b>
+    <span>Deterministic probes · Speculative merge runner on nodes</span>
+  </div>
+
+  <!-- Zone [4] -->
+  <div class="node audit" style="left:558px;top:88px;width:208px;height:70px;">
+    <b>LLM Auditor (Cross-Vendor)</b>
+    <span>Process-only · Event + sample runs · Never steers L1/L2</span>
+  </div>
+
+  <!-- Zone [5] -->
+  <div class="node rsi" style="left:558px;top:208px;width:208px;height:70px;">
+    <b>Harness RSI Funnel</b>
+    <span>Dual genome (fast/slow) · Replay → shadow → canary → approve</span>
+  </div>
+
+  <!-- Zone [6] -->
+  <div class="node viz" style="left:558px;top:328px;width:208px;height:70px;">
+    <b>White-Box Views (Contract v3)</b>
+    <span>Work · Board · Activity · Fleet · Insights · Read-only viewer/demo</span>
+  </div>
+
+  <!-- Zone [3] -->
+  <div class="node l0" style="left:26px;top:454px;width:765px;height:70px;">
+    <b>L0 Kernel · Deterministic · Stateless Replicas · Never Calls Models · Sole State Writer</b>
+    <div class="chips">
+      <em class="chip">Ledger (5 objects)</em><em class="chip">Dispatch</em><em class="chip">Verifier</em>
+      <em class="chip">Merge queue</em><em class="chip">Audit</em><em class="chip">lease_epoch</em><em class="chip">L0 detectors</em>
+    </div>
+  </div>
+  <div class="node viz db" style="left:26px;top:534px;width:186px;height:78px;">
+    <b>State &amp; Event Store</b>
+    <span>SQLite or Postgres · Read replicas · Transactional outbox</span>
+  </div>
+  <div class="node viz db" style="left:222px;top:534px;width:174px;height:78px;">
+    <b>Artifact Store (CAS)</b>
+    <span>SHA-256 content-addressed · Direct upload · Secret-scanned</span>
+  </div>
+  <div class="node l0" style="left:406px;top:534px;width:188px;height:78px;">
+    <b>Broker (Keys &amp; Quota)</b>
+    <span>Scoped short-lived tokens · Active probes · Paced failover</span>
+  </div>
+  <div class="node viz" style="left:604px;top:534px;width:187px;height:78px;">
+    <b>Plugins &amp; Adapters</b>
+    <span>Stdio runtimes · In-process Git observer · Notifier · Verifier</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:244px;top:129px;">OKRs / priority</div>
+  <div class="lbl" style="left:218px;top:213px;">Dossiers / DAG</div>
+  <div class="lbl" style="left:364px;top:213px;">Escalation / Ask</div>
+  <div class="lbl" style="left:154px;top:302px;">Redesign / fix</div>
+  <div class="lbl" style="left:274px;top:338px;">Deliver</div>
+  <div class="lbl" style="left:99px;top:414px;">Fast dispatch</div>
+  <div class="lbl" style="left:247px;top:414px;">Artifacts / receipt</div>
+  <div class="lbl" style="left:401px;top:414px;">Probe confirm</div>
+  <div class="lbl" style="left:477px;top:88px;">P0 to human</div>
+  <div class="lbl" style="left:477px;top:138px;">Audit digest</div>
+  <div class="lbl" style="left:656px;top:170px;">Misses / precision</div>
+  <div class="lbl" style="left:475px;top:292px;">New genome</div>
+  <div class="lbl" style="left:595px;top:414px;">Replica + stream</div>
+  <div class="lbl" style="left:711px;top:414px;">Verdict / approve</div>
+  <div class="lbl" style="left:714px;top:292px;">Replica / signals</div>
+
+  <div class="legend">
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human</span>
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3</span>
+    <span><i style="border-color:#d08a1e;background:#fdf4e6"></i>L2</span>
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>L1</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Audit</span>
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>RSI</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Store / Views / Plugins</span>
+    <span><em></em>Control / write</span>
+    <span><em class="d"></em>Feedback / read</span>
+  </div>
+</main>
+</body>
+</html>

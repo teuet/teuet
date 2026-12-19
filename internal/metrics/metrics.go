@@ -1,0 +1,285 @@
+// Package metrics computes baseline ledger measurements in L0 (SPEC §13).
+package metrics
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// Metric definitions and reporting thresholds are fixed by SPEC §13 and Appendix A.
+const (
+	DefinitionVersion = 1
+	Window            = 28 * 24 * time.Hour
+	DefectMaturity    = 30 * 24 * time.Hour
+	HitWindow         = 24 * time.Hour
+	MinSample         = 10
+)
+
+// Name identifies a metric or confirmation breakdown (SPEC §13.1–§13.3).
+type Name string
+
+const (
+	ActiveCorrections Name = "active_corrections_per_confirmed"
+	// ReportedDefectRate measures ledger-reported defects.
+	ReportedDefectRate Name = "post_confirmation_defect_rate"
+	HumanInterventions Name = "human_interventions_per_confirmed"
+	AskResponseMedian  Name = "ask_response_median_seconds"
+	AskResponseP95     Name = "ask_response_p95_seconds"
+	LinkageRate        Name = "linkage_rate"
+	BackfillRate       Name = "backfill_rate"
+	ExpiredRate        Name = "expired_unclaimed_rate"
+	CoreObjectCount    Name = "core_object_count"
+
+	// Cost and meta-overhead metrics (SPEC §13.1, §13.3).
+	CostPerConfirmed  Name = "cost_per_confirmed_dossier"
+	MetaOverheadShare Name = "meta_overhead_share"
+
+	// Diagnostic and structure metrics (SPEC §5.5–§5.6, §13.2–§13.3).
+	AuditPrecision         Name = "audit_precision"
+	AuditCatchRate         Name = "audit_catch_rate"
+	FindingsPer100Dossiers Name = "findings_per_100_dossiers"
+	BlindSampleMissRate    Name = "blind_sample_miss_rate"
+	AIOverturnRate         Name = "ai_decision_overturn_rate"
+	ActiveGlobalRuleCount  Name = "active_global_rule_count"
+)
+
+// Measurement carries a value or reason, raw counts for ratios, and source evidence.
+// For ratios below MinSample, Ratio has raw counts and Reading.Value stays nil (SPEC §13.4, §14.2).
+type Measurement struct {
+	Name           Name
+	Reading        domain.Reading[float64]
+	Ratio          *Ratio
+	SampleSize     int
+	NamedDossiers  []domain.ID
+	ObservationIDs []domain.ID
+	Evidence       domain.Evidence
+}
+
+// Ratio gives the ledger counts behind a rate, even when displayed without a percentage (SPEC §13.4).
+type Ratio struct {
+	Numerator   int
+	Denominator int
+}
+
+// Report is the versioned baseline with its cohort window and confirmation breakdown (SPEC §13–§14).
+type Report struct {
+	ContractVersion         int
+	MetricDefVer            int
+	AsOf                    time.Time
+	Window                  domain.TimeRange
+	RepoIDs                 []domain.ID
+	Repositories            []domain.RepositoryStatus
+	BaselineExcluded        int
+	BaselineExclusionReason string
+	ConfirmedByBasis        map[domain.ConfirmBasis]int
+	Measurements            []Measurement
+}
+
+// Reporter reads one consistent L0 measurement snapshot (SPEC §1.3 K4, §13, §14.1).
+// A zero window requests the default window ending at the injected clock.
+type Reporter interface {
+	Report(context.Context, domain.TimeRange) (Report, error)
+	// Efficiency reports cost, predictability, and governance (SPEC §5.5–§5.6, §13, §14.1–§14.2).
+	Efficiency(context.Context, domain.TimeRange) (domain.EfficiencyView, error)
+}
+
+// New constructs a read-only reporter using ledger snapshots and deterministic time (SPEC §1.3 K2, §13).
+// scanInterval is the observer's scan interval; repository scan readings go stale past a multiple of it.
+func New(db store.Store, clock domain.Clock, scanInterval time.Duration) Reporter {
+	return &reporter{db: db, clock: clock, scanInterval: scanInterval}
+}
+
+type reporter struct {
+	db interface {
+		View(context.Context, func(store.Reader) error) error
+	}
+	clock        domain.Clock
+	scanInterval time.Duration
+}
+
+var baseEvidenceKinds = []domain.EventKind{
+	domain.EventDossierStateChanged, domain.EventDefectReported,
+	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskTimedOut,
+	domain.EventRepoScanned, domain.EventObservationRecorded,
+	domain.EventUnclaimedClaimed, domain.EventUnclaimedExpired,
+	domain.EventRunCompleted, domain.EventRunReceipt,
+}
+
+func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
+	return r.measure(ctx, window, nil)
+}
+
+// measure builds the common report and, when requested, projects Efficiency
+// before releasing the snapshot.
+func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
+	asOf := domain.UTC(r.clock.Now())
+	window, err := normalizeWindow(window, asOf)
+	if err != nil {
+		return Report{}, err
+	}
+	report := Report{
+		ContractVersion: domain.ReadContractVersion,
+		MetricDefVer:    DefinitionVersion,
+		AsOf:            asOf,
+		Window:          window,
+	}
+	err = r.db.View(ctx, func(rd store.Reader) error {
+		dossiers, err := rd.Dossiers(ctx)
+		if err != nil {
+			return fmt.Errorf("read dossiers: %w", err)
+		}
+		asks, err := rd.Asks(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("read Asks: %w", err)
+		}
+		actions, err := rd.Audit(ctx, store.AuditFilter{Window: window})
+		if err != nil {
+			return fmt.Errorf("read metric audit facts: %w", err)
+		}
+		kinds := baseEvidenceKinds
+		if efficiency != nil {
+			kinds = slices.Concat(kinds, m2EvidenceKinds)
+		}
+		events, err := rd.Audit(ctx, store.AuditFilter{Kinds: kinds})
+		if err != nil {
+			return fmt.Errorf("read metric evidence: %w", err)
+		}
+		evidence := indexEvidence(events)
+		decisions, err := loadDecisions(ctx, rd, dossiers, actions, efficiency != nil)
+		if err != nil {
+			return err
+		}
+
+		confirmed, mature, defects := confirmationCohorts(dossiers, evidence, &report)
+		var corrections, interventions cohort
+		var active []Correction
+		for _, event := range actions {
+			if !InWindow(event.At, window) {
+				continue
+			}
+			if c, ok := ClassifyCorrection(event, decisions.steers[event.EntityID], decisions.verdicts[event.EntityID], asOf); ok {
+				corrections.count++
+				corrections.addEvent(event)
+				if efficiency != nil {
+					active = append(active, c)
+				}
+			}
+			if event.Detail.HumanIntervention {
+				interventions.count++
+				interventions.addEvent(event)
+			}
+		}
+		median, p95 := askResponseTimes(asks, evidence, window, asOf)
+		var bypass []Measurement
+		report.RepoIDs, report.Repositories, report.BaselineExcluded, report.BaselineExclusionReason, bypass, err = bypassRates(ctx, rd, evidence, window, asOf, r.scanInterval)
+		if err != nil {
+			return err
+		}
+		runs, err := rd.Runs(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("read runs: %w", err)
+		}
+		costPer, metaShare, metaOverheadTotals := costMetrics(runs, confirmed, evidence, window, asOf)
+		core := measurement(CoreObjectCount, asOf, cohort{}, cohort{})
+		core.Reading.Value = new(5.0)
+		report.Measurements = append([]Measurement{
+			rate(ActiveCorrections, corrections, confirmed, asOf, "no confirmed dossiers in the window"),
+			rate(HumanInterventions, interventions, confirmed, asOf, "no confirmed dossiers in the window"),
+			rate(ReportedDefectRate, defects, mature, asOf, "no mature confirmations for ledger-reported defects"),
+			median, p95,
+		}, bypass...)
+		report.Measurements = append(report.Measurements, core, costPer, metaShare)
+		if efficiency == nil {
+			return nil
+		}
+		*efficiency, err = projectEfficiency(ctx, rd, report, dossiers, runs, events, evidence, decisions, active, confirmed, metaOverheadTotals)
+		return err
+	})
+	if err != nil {
+		name := "report"
+		if efficiency != nil {
+			name = "efficiency"
+		}
+		return Report{}, fmt.Errorf("%s metrics: %w", name, err)
+	}
+	return report, nil
+}
+
+func normalizeWindow(window domain.TimeRange, asOf time.Time) (domain.TimeRange, error) {
+	if window.From.IsZero() && window.To.IsZero() {
+		return domain.TimeRange{From: asOf.Add(-Window), To: asOf}, nil
+	}
+	window = domain.TimeRange{From: window.From.UTC(), To: window.To.UTC()}
+	if !window.From.IsZero() && !window.To.IsZero() && window.From.After(window.To) {
+		return domain.TimeRange{}, errors.New("metrics window starts after it ends")
+	}
+	return window, nil
+}
+
+type cohort struct {
+	count        int
+	dossiers     []domain.ID
+	observations []domain.ID
+	evidence     domain.Evidence
+}
+
+func (c *cohort) addEvent(event domain.AuditRow) {
+	c.evidence.EventIDs = append(c.evidence.EventIDs, event.EventID)
+	c.evidence.ArtifactHashes = append(c.evidence.ArtifactHashes, event.Detail.ArtifactHashes...)
+}
+
+func rate(name Name, numerator, denominator cohort, freshness time.Time, emptyReason string) Measurement {
+	m := measurement(name, freshness, denominator, numerator)
+	if m.SampleSize == 0 {
+		m.Reading.Unavailable = emptyReason
+		return m
+	}
+	m.Ratio = &Ratio{Numerator: numerator.count, Denominator: denominator.count}
+	if m.SampleSize >= MinSample {
+		m.Reading.Value = new(float64(numerator.count) / float64(denominator.count))
+	}
+	return m
+}
+
+func measurement(name Name, freshness time.Time, samples, extra cohort) Measurement {
+	measured := domain.BasisMeasured
+	return Measurement{
+		Name:           name,
+		Reading:        domain.Reading[float64]{Basis: &measured, Freshness: &freshness},
+		SampleSize:     samples.count,
+		NamedDossiers:  orderedUnion(samples.dossiers, extra.dossiers),
+		ObservationIDs: orderedUnion(samples.observations, extra.observations),
+		Evidence: domain.Evidence{
+			EventIDs:       orderedUnion(samples.evidence.EventIDs, extra.evidence.EventIDs),
+			ArtifactHashes: orderedUnion(samples.evidence.ArtifactHashes, extra.evidence.ArtifactHashes),
+		},
+	}
+}
+
+func orderedUnion[T cmp.Ordered](a, b []T) []T {
+	result := slices.Concat(a, b)
+	slices.Sort(result)
+	return slices.Compact(result)
+}
+
+// InWindow checks exact half-open bounds; zero endpoints are unbounded.
+func InWindow(at time.Time, window domain.TimeRange) bool {
+	return (window.From.IsZero() || !at.Before(window.From)) && (window.To.IsZero() || at.Before(window.To))
+}
+
+func medianSorted(values []float64) float64 {
+	n := len(values)
+	return (values[(n-1)/2] + values[n/2]) / 2
+}
+
+func p95Sorted(values []float64) float64 {
+	n := len(values)
+	return values[n-1-n/20] // ceil(0.95 * n), converted to a zero-based index.
+}

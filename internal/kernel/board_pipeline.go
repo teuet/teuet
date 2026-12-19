@@ -1,0 +1,704 @@
+package kernel
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
+type dossierFacts struct {
+	runs          []domain.Run
+	probes        []domain.ProbeResult
+	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
+	verdicts      []domain.Verdict
+	effects       []domain.SideEffect
+	findings      []domain.AuditFinding
+	confirmedAt   *time.Time
+	probed        bool // the intent declares probe checks, so a verify stage applies
+	requirement   noteFacts
+	design        noteFacts
+	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
+}
+
+// noteFacts is the evidence behind one Requirement or Design step: the plan/design artifact
+// hashes linked to it, oldest first, and when the note belongs to an upstream dependency rather
+// than the item's own run, that item's handle and live status. A zero value means it did not happen.
+type noteFacts struct {
+	hashes  []domain.Hash
+	endedAt *time.Time
+	from    string
+	status  domain.PipelineStatus
+}
+
+func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" }
+
+// mergeFoldedFacts folds a child's runs, probes, verdicts, side effects, and findings into its
+// parent's facts (SPEC §2.6): a folded dossier never renders its own row, so its evidence counts
+// as the parent's earlier attempts instead — the pipeline's rerun counters (SPEC §14.1) include it.
+func mergeFoldedFacts(dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts) {
+	for _, d := range dossiers {
+		if d.FoldedInto == nil {
+			continue
+		}
+		child, parent := facts[d.ID], facts[*d.FoldedInto]
+		if child == nil || parent == nil {
+			continue
+		}
+		parent.runs = append(parent.runs, child.runs...)
+		parent.probes = append(parent.probes, child.probes...)
+		parent.verdicts = append(parent.verdicts, child.verdicts...)
+		parent.effects = append(parent.effects, child.effects...)
+		parent.findings = append(parent.findings, child.findings...)
+	}
+}
+
+func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier, runs []domain.Run) (map[domain.ID]*dossierFacts, error) {
+	byID := make(map[domain.ID]domain.Dossier, len(dossiers))
+	for _, d := range dossiers {
+		byID[d.ID] = d
+	}
+	artifactTypes, err := artifactTypesByHash(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[domain.ID][]domain.ArtifactLink, len(dossiers))
+	for _, d := range dossiers {
+		l, err := r.ArtifactLinks(ctx, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		links[d.ID] = l
+	}
+
+	facts := make(map[domain.ID]*dossierFacts, len(dossiers))
+	for _, d := range dossiers {
+		f := &dossierFacts{confirmedAt: d.ConfirmedAt}
+		for _, c := range d.Intent.Acceptance {
+			f.probed = f.probed || c.Kind.IsCommand()
+		}
+		if f.probes, err = r.ProbeResults(ctx, d.ID); err != nil {
+			return nil, err
+		}
+		if d.State == domain.DossierConfirmed && d.Delivery != nil {
+			receipts, err := currentProbes(ctx, r, d, f.probes, nil)
+			if err != nil {
+				return nil, err
+			}
+			f.currentProbes = viewList(receipts)
+		}
+		if f.verdicts, err = r.Verdicts(ctx, d.ID); err != nil {
+			return nil, err
+		}
+		f.requirement = noteStep(d, byID, links, artifactTypes, domain.ArtifactPlan, "requirement")
+		f.design = noteStep(d, byID, links, artifactTypes, domain.ArtifactDesign, "design")
+		facts[d.ID] = f
+	}
+	for _, run := range runs {
+		if f := facts[ptrID(run.DossierID)]; f != nil && run.ShadowOfRunID == nil {
+			f.runs = append(f.runs, run)
+		}
+	}
+	effects, err := r.SideEffects(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range effects {
+		if f := facts[e.DossierID]; f != nil && (e.Action == domain.ActionMerge || e.Action == domain.ActionPush) {
+			f.effects = append(f.effects, e)
+		}
+	}
+	findings, err := r.AuditFindings(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, af := range findings {
+		if f := facts[af.DossierID]; f != nil {
+			f.findings = append(f.findings, af)
+		}
+	}
+	defects, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported}})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range defects {
+		if row.DossierID == nil {
+			continue
+		}
+		if f := facts[*row.DossierID]; f != nil {
+			f.defects = append(f.defects, row)
+		}
+	}
+	return facts, nil
+}
+
+// artifactTypesByHash maps every known artifact's hash to its type, so a link can be read as a
+// requirement (plan) or design note without a second store round trip per dossier.
+func artifactTypesByHash(ctx context.Context, r store.Reader) (map[domain.Hash]domain.ArtifactType, error) {
+	all, err := r.Artifacts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[domain.Hash]domain.ArtifactType, len(all))
+	for _, a := range all {
+		out[a.SHA256] = a.Type
+	}
+	return out, nil
+}
+
+// noteStep derives the evidence behind one Requirement or Design step for dossier d: its own
+// linked notes of artifact type want, else, when it directly depends on an item whose task_type
+// is taskType, that item's own notes or (absent those) its live status while it runs.
+func noteStep(d domain.Dossier, byID map[domain.ID]domain.Dossier, links map[domain.ID][]domain.ArtifactLink,
+	artifactTypes map[domain.Hash]domain.ArtifactType, want domain.ArtifactType, taskType string,
+) noteFacts {
+	if hashes, latest := notedHashes(d.ID, links, artifactTypes, want); len(hashes) > 0 {
+		return noteFacts{hashes: hashes, endedAt: latest}
+	}
+	for _, depID := range domain.OrderedIDs(d.DependsOn) {
+		dep, ok := byID[depID]
+		if !ok || strings.ToLower(strings.TrimSpace(dep.TaskType)) != taskType {
+			continue
+		}
+		if hashes, latest := notedHashes(dep.ID, links, artifactTypes, want); len(hashes) > 0 {
+			return noteFacts{hashes: hashes, endedAt: latest, from: dep.Handle.Handle}
+		}
+		if status, ok := upstreamLiveStatus(dep.State); ok {
+			return noteFacts{from: dep.Handle.Handle, status: status}
+		}
+	}
+	return noteFacts{}
+}
+
+// notedHashes returns one dossier's own linked artifact hashes of type want, oldest first, with
+// the latest link time (zero when there are none).
+func notedHashes(id domain.ID, links map[domain.ID][]domain.ArtifactLink, artifactTypes map[domain.Hash]domain.ArtifactType, want domain.ArtifactType) ([]domain.Hash, *time.Time) {
+	matches := make([]domain.ArtifactLink, 0, len(links[id]))
+	for _, l := range links[id] {
+		if artifactTypes[l.ArtifactSHA256] == want {
+			matches = append(matches, l)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(matches, func(a, b domain.ArtifactLink) int {
+		return cmp.Or(a.LinkedAt.Compare(b.LinkedAt), cmp.Compare(a.ID, b.ID))
+	})
+	hashes := make([]domain.Hash, len(matches))
+	for i, l := range matches {
+		hashes[i] = l.ArtifactSHA256
+	}
+	latest := matches[len(matches)-1].LinkedAt
+	return hashes, &latest
+}
+
+// upstreamLiveStatus reports the Requirement/Design status to show for a dependency that has not
+// yet produced its note: ok is false once nothing has happened (never started) or nothing more
+// will (confirmed with no note, or cancelled), so the step is left absent rather than guessed at.
+func upstreamLiveStatus(state domain.DossierState) (domain.PipelineStatus, bool) {
+	switch state {
+	case domain.DossierRunning, domain.DossierDelivered:
+		return domain.PipelineRunning, true
+	case domain.DossierParked:
+		return domain.PipelineWaitingHuman, true
+	default:
+		return "", false
+	}
+}
+
+func ptrID(p *domain.ID) domain.ID {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// pipeline derives one dossier's stages from its state and facts (K2: pure, no clock). The six fixed stages
+// always appear; a stage that left no record is pending while the dossier can still reach it and skipped once
+// it is confirmed or cancelled. Requirement, Design, and Feedback are emitted only when they happened: a
+// Requirement/Design step appears before Work when a plan/design note exists (its own or an upstream
+// dependency's), and a Feedback step appears after Confirm when a defect was reported against this item.
+func pipeline(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts) []domain.PipelineStep {
+	if f == nil {
+		f = &dossierFacts{}
+	}
+	done := state == domain.DossierConfirmed || state == domain.DossierCancelled
+	steps := []domain.PipelineStep{}
+	if s, ok := noteStepOut(domain.StageRequirement, f.requirement); ok {
+		steps = append(steps, s)
+	}
+	if s, ok := noteStepOut(domain.StageDesign, f.design); ok {
+		steps = append(steps, s)
+	}
+	steps = append(steps, workStep(state, f), verifyStep(f), reviewStep(f), auditStep(f), mergeStep(f), confirmStep(state, wait, f))
+	for i := range steps {
+		st := &steps[i]
+		if done {
+			switch st.Status {
+			case domain.PipelinePending:
+				st.Status = domain.PipelineSkipped
+			case domain.PipelineRunning:
+				st.Status, st.SkipReason = domain.PipelineSkipped, "run_interrupted"
+			case domain.PipelineWaitingHuman:
+				st.Status = domain.PipelineSkipped
+				if st.Stage == domain.StageAudit {
+					st.Status = domain.PipelineFlagged
+				}
+			}
+		}
+		if st.Status == domain.PipelineSkipped && st.SkipReason == "" {
+			switch state {
+			case domain.DossierConfirmed:
+				st.SkipReason = "landed_before_stage"
+			case domain.DossierCancelled:
+				st.SkipReason = "item_cancelled"
+			}
+		}
+	}
+	if s, ok := feedbackStep(f); ok {
+		steps = append(steps, s)
+	}
+	return steps
+}
+
+// noteStepOut renders noteFacts as a PipelineStep: passed with its hashes when a note exists, else
+// the upstream dependency's live status while it works toward one. ok is false when nothing happened.
+func noteStepOut(stage domain.PipelineStage, n noteFacts) (domain.PipelineStep, bool) {
+	if n.empty() {
+		return domain.PipelineStep{}, false
+	}
+	st := domain.PipelineStep{Stage: stage, From: n.from, Attempts: 1}
+	if len(n.hashes) > 0 {
+		st.Artifacts, st.EndedAt, st.Attempts = n.hashes, n.endedAt, len(n.hashes)
+		st.Status = domain.PipelinePassed
+	} else {
+		st.Status = n.status
+	}
+	return st, true
+}
+
+// feedbackStep reports a Feedback step when a defect was reported against this dossier. A confirmed
+// dossier is never reopened (SPEC §3.2), so every defect.reported event already postdates landing.
+func feedbackStep(f *dossierFacts) (domain.PipelineStep, bool) {
+	if len(f.defects) == 0 {
+		return domain.PipelineStep{}, false
+	}
+	rows := slices.Clone(f.defects)
+	slices.SortFunc(rows, func(a, b domain.AuditRow) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.EventID, b.EventID)) })
+	last := rows[len(rows)-1].At
+	return domain.PipelineStep{Stage: domain.StageFeedback, Status: domain.PipelineFailed, Attempts: len(rows), EndedAt: &last}, true
+}
+
+func roleRuns(f *dossierFacts, role domain.RunRole) []domain.Run {
+	var out []domain.Run
+	for _, r := range f.runs {
+		if r.Role == role {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.Run) int { return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID)) })
+	return out
+}
+
+func anyActive(runs []domain.Run) bool {
+	return len(activeRuns(runs)) > 0
+}
+
+// step builds a stage from its latest run (may be nil); attempts counts runs, retries included.
+func step(stage domain.PipelineStage, status domain.PipelineStatus, attempts int, run *domain.Run) domain.PipelineStep {
+	s := domain.PipelineStep{Stage: stage, Status: status, Attempts: attempts}
+	if run != nil {
+		s.RunID, s.EndedAt = run.ID, run.EndedAt
+		if run.EndedAt != nil && !run.StartedAt.IsZero() && !run.EndedAt.Before(run.StartedAt) {
+			seconds := run.EndedAt.Sub(run.StartedAt).Seconds()
+			s.DurationSeconds = &seconds
+		}
+		if status == domain.PipelineSkipped && runCancelled(run) {
+			s.SkipReason = "run_cancelled"
+		}
+		s.Worker = &domain.BoardWorker{NodeID: run.NodeID, Runtime: run.Runtime, Model: run.Model, ModelTier: run.ModelTier, Effort: run.Effort, Role: run.Role}
+	}
+	return s
+}
+
+func lastRun(runs []domain.Run) *domain.Run {
+	if len(runs) == 0 {
+		return nil
+	}
+	return &runs[len(runs)-1]
+}
+
+// runFailed reports whether the latest ended run did not complete its job. A cancelled run is not a failure:
+// it was superseded (for example by the owner confirming before the audit finished), so it renders as skipped.
+func runFailed(run *domain.Run) bool {
+	return run != nil && run.Outcome != nil && *run.Outcome != domain.RunSucceeded && !runCancelled(run)
+}
+
+func runCancelled(run *domain.Run) bool {
+	return run != nil && run.Outcome != nil && *run.Outcome == domain.RunCancelled
+}
+
+func workStep(state domain.DossierState, f *dossierFacts) domain.PipelineStep {
+	runs := roleRuns(f, domain.RunWorker)
+	last := lastRun(runs)
+	status := domain.PipelinePending
+	switch {
+	case state == domain.DossierDelivered || state == domain.DossierConfirmed:
+		status = domain.PipelinePassed
+	case anyActive(runs):
+		status = domain.PipelineRunning
+	case runFailed(last):
+		status = domain.PipelineFailed
+	case runCancelled(last):
+		status = domain.PipelineSkipped
+	case last != nil && last.EndedAt != nil:
+		status = domain.PipelinePassed
+	}
+	return step(domain.StageWork, status, len(runs), last)
+}
+
+func verifyStep(f *dossierFacts) domain.PipelineStep {
+	runs := roleRuns(f, domain.RunVerifier)
+	// A round is one verifier run's probe results; its verdict is pass only when every probe passed.
+	type round struct {
+		at   time.Time
+		pass bool
+	}
+	rounds := map[domain.ID]*round{}
+	for _, p := range f.probes {
+		rd := rounds[p.RunID]
+		if rd == nil {
+			rd = &round{pass: true}
+			rounds[p.RunID] = rd
+		}
+		rd.pass = rd.pass && p.Result == domain.VerificationPass
+		rd.at = later(rd.at, p.RecordedAt)
+	}
+	for _, r := range runs {
+		if rounds[r.ID] == nil {
+			rounds[r.ID] = &round{}
+		}
+	}
+	ids := make([]domain.ID, 0, len(rounds))
+	for id := range rounds {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b domain.ID) int { return cmp.Or(rounds[a].at.Compare(rounds[b].at), cmp.Compare(a, b)) })
+	st := domain.PipelineStep{Stage: domain.StageVerify, Status: domain.PipelinePending, Attempts: len(ids)}
+	if len(ids) > 0 && f.currentProbes == nil {
+		latest := ids[len(ids)-1]
+		st.RunID = latest
+		if i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == latest }); i >= 0 {
+			st = step(domain.StageVerify, domain.PipelinePending, len(ids), &runs[i])
+		}
+		if rd := rounds[latest]; !rd.at.IsZero() {
+			st.EndedAt = &rd.at
+			st.Status = domain.PipelineFailed
+			if rd.pass {
+				st.Status = domain.PipelinePassed
+			}
+		}
+	}
+	if len(f.currentProbes) > 0 {
+		latest := slices.MaxFunc(f.currentProbes, compareProbeRecency)
+		st = step(domain.StageVerify, domain.PipelinePassed, len(ids), nil)
+		st.RunID, st.EndedAt = latest.RunID, &latest.RecordedAt
+		if i := slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == latest.RunID }); i >= 0 {
+			st = step(domain.StageVerify, domain.PipelinePassed, len(ids), &runs[i])
+		}
+		for _, p := range f.currentProbes {
+			if p.Result != domain.VerificationPass {
+				st.Status = domain.PipelineFailed
+			}
+		}
+		return st
+	}
+	switch {
+	case anyActive(runs):
+		st.Status = domain.PipelineRunning
+	case len(ids) == 0 && !f.probed:
+		st.Status, st.SkipReason = domain.PipelineSkipped, "no_command_checks"
+	case st.Status == domain.PipelinePending && runFailed(lastRun(runs)):
+		st.Status = domain.PipelineFailed
+	case st.Status == domain.PipelinePending && runCancelled(lastRun(runs)):
+		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
+	case st.Status == domain.PipelinePending && lastRun(runs) != nil && lastRun(runs).EndedAt != nil:
+		st.Status = domain.PipelinePassed
+	}
+	return st
+}
+
+// verdictsBy returns the verdicts by a person (human) or by reviewer agents, oldest first.
+func verdictsBy(f *dossierFacts, human bool) []domain.Verdict {
+	var out []domain.Verdict
+	for _, v := range f.verdicts {
+		if (v.Provenance != domain.VerdictAgent) == human {
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.Verdict) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+func reviewStep(f *dossierFacts) domain.PipelineStep {
+	runs := roleRuns(f, domain.RunReviewer)
+	vs := verdictsBy(f, false)
+	st := step(domain.StageReview, domain.PipelinePending, max(len(runs), len(vs)), lastRun(runs))
+	switch {
+	case anyActive(runs):
+		st.Status = domain.PipelineRunning
+	case len(vs) > 0:
+		v := vs[len(vs)-1]
+		st.ReviewDecision = v.Decision
+		st.EndedAt = &v.CreatedAt
+		st.Status = domain.PipelineFailed
+		if v.Decision == domain.DecisionApprove {
+			st.Status = domain.PipelinePassed
+		}
+	case runFailed(lastRun(runs)):
+		st.Status = domain.PipelineFailed
+	case runCancelled(lastRun(runs)):
+		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
+	case st.EndedAt != nil:
+		st.Status = domain.PipelinePassed
+	}
+	return st
+}
+
+func auditStep(f *dossierFacts) domain.PipelineStep {
+	runs := roleRuns(f, domain.RunAuditor)
+	ids := map[domain.ID]bool{}
+	open := false
+	tally := map[domain.FindingState]int{}
+	for _, r := range runs {
+		ids[r.ID] = true
+	}
+	for _, af := range f.findings {
+		ids[af.AuditorRunID] = true
+		open = open || af.State == domain.FindingOpen
+		tally[af.State]++
+	}
+	st := step(domain.StageAudit, domain.PipelinePending, len(ids), lastRun(runs))
+	if len(f.findings) > 0 {
+		st.Findings = tally
+	}
+	switch {
+	case anyActive(runs):
+		st.Status = domain.PipelineRunning
+	case open: // an open finding waits for the owner to acknowledge or dismiss it
+		st.Status = domain.PipelineWaitingHuman
+	case len(f.findings) > 0: // the audit ran and raised findings; that is not a failed run
+		st.Status = domain.PipelineFlagged
+	case runFailed(lastRun(runs)):
+		st.Status = domain.PipelineFailed
+	case runCancelled(lastRun(runs)):
+		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
+	case len(ids) > 0:
+		st.Status = domain.PipelinePassed
+	}
+	return st
+}
+
+func mergeStep(f *dossierFacts) domain.PipelineStep {
+	runs := roleRuns(f, domain.RunMerge)
+	st := step(domain.StageMerge, domain.PipelinePending, max(len(runs), len(f.effects)), lastRun(runs))
+	if len(f.effects) > 0 {
+		e := slices.MaxFunc(f.effects, func(a, b domain.SideEffect) int {
+			return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.OpID, b.OpID))
+		})
+		st.RunID = e.RunID
+		switch e.State {
+		case domain.SideEffectCommitted:
+			st.Status, st.EndedAt = domain.PipelinePassed, &e.UpdatedAt
+		case domain.SideEffectRequested:
+			st.Status = domain.PipelineRunning
+		default: // fence_rejected, outcome_unknown
+			st.Status, st.EndedAt = domain.PipelineFailed, &e.UpdatedAt
+		}
+	} else {
+		switch {
+		case anyActive(runs):
+			st.Status = domain.PipelineRunning
+		case runFailed(lastRun(runs)):
+			st.Status = domain.PipelineFailed
+		case runCancelled(lastRun(runs)):
+			st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
+		case st.EndedAt != nil:
+			st.Status = domain.PipelinePassed
+		}
+	}
+	return st
+}
+
+func confirmStep(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts) domain.PipelineStep {
+	vs := verdictsBy(f, true)
+	st := domain.PipelineStep{Stage: domain.StageConfirm, Status: domain.PipelinePending, Attempts: len(vs)}
+	switch {
+	case state == domain.DossierConfirmed:
+		st.Status, st.Attempts = domain.PipelinePassed, max(len(vs), 1)
+		// A probe can confirm without a human verdict, or after one.
+		st.EndedAt = f.confirmedAt
+	case state == domain.DossierDelivered && wait == domain.WaitHuman:
+		st.Status = domain.PipelineWaitingHuman
+	}
+	return st
+}
+
+// needsHuman is true when a person's decision is what moves a live item next.
+func needsHuman(state domain.DossierState, wait domain.WaitingOn) bool {
+	return wait == domain.WaitHuman && state != domain.DossierConfirmed && state != domain.DossierCancelled && state != domain.DossierParked
+}
+
+// headline picks the stage that holds the item now: one waiting on a person, else one running, else a failed one,
+// else the first pending one; a finished item rests on its last stage. Since is when the stage before it ended.
+// A confirmed item rests on Confirm, including when there is later feedback or a historical failure.
+func headline(state domain.DossierState, steps []domain.PipelineStep, wait domain.WaitingOn, blockedBy []domain.ID, handles map[domain.ID]string) domain.CellHeadline {
+	candidates := []domain.PipelineStatus{domain.PipelineWaitingHuman, domain.PipelineRunning, domain.PipelineFailed, domain.PipelinePending}
+	if state == domain.DossierConfirmed {
+		candidates = nil
+	}
+	at := len(steps) - 1
+	if state == domain.DossierConfirmed {
+		at = slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == domain.StageConfirm })
+	}
+	for _, status := range candidates {
+		if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Status == status }); i >= 0 {
+			at = i
+			break
+		}
+	}
+	h := domain.CellHeadline{Stage: steps[at].Stage, Status: steps[at].Status, WaitingOn: wait, BlockedBy: []string{}}
+	if h.Status == domain.PipelineFailed {
+		switch {
+		case wait == domain.WaitNode:
+			h.FailureDisposition = "waitingNode"
+		case h.Stage == domain.StageVerify && (wait == "" || wait == domain.WaitNone):
+			h.FailureDisposition = "reverifying"
+		}
+	}
+	for _, s := range steps[:at] {
+		if s.EndedAt != nil {
+			h.Since = later(h.Since, *s.EndedAt)
+		}
+	}
+	if h.Since.IsZero() && steps[at].EndedAt != nil {
+		h.Since = *steps[at].EndedAt
+	}
+	for _, id := range blockedBy {
+		h.BlockedBy = append(h.BlockedBy, handles[id])
+	}
+	return h
+}
+
+// treeProgress counts a KR's items into the one progress definition; cancelled items sit outside Scope.
+func treeProgress(cells []domain.BoardCell, asOf time.Time) domain.TreeProgress {
+	var p domain.TreeProgress
+	for _, c := range cells {
+		switch {
+		case c.State == domain.DossierCancelled:
+			p.Cancelled++
+			continue
+		case c.State == domain.DossierConfirmed:
+			p.Landed++
+		case c.State == domain.DossierParked:
+			p.Parked++
+		case c.NeedsHuman:
+			p.NeedsHuman++
+		case c.State == domain.DossierOpen:
+			p.Waiting++
+		default:
+			p.Running++
+		}
+		// A landed item is never stuck (SPEC §5.2 item 2): once it is confirmed or parked, a failed
+		// headline is history, not an open problem, so only an item still live counts toward Failed.
+		if c.Headline.Status == domain.PipelineFailed && c.Headline.FailureDisposition == "" && !c.NeedsHuman && c.State != domain.DossierConfirmed && c.State != domain.DossierParked {
+			p.Failed++
+		}
+		p.Scope++
+	}
+	p.Ratio = progressRatio(p, asOf)
+	return p
+}
+
+func addProgress(a, b domain.TreeProgress) domain.TreeProgress {
+	return domain.TreeProgress{
+		Scope: a.Scope + b.Scope, Landed: a.Landed + b.Landed, Running: a.Running + b.Running, NeedsHuman: a.NeedsHuman + b.NeedsHuman,
+		Waiting: a.Waiting + b.Waiting, Parked: a.Parked + b.Parked, Cancelled: a.Cancelled + b.Cancelled, Failed: a.Failed + b.Failed,
+	}
+}
+
+func progressRatio(p domain.TreeProgress, asOf time.Time) domain.Reading[float64] {
+	if p.Scope == 0 {
+		return domain.Unavailable[float64]("no_scope", asOf)
+	}
+	return domain.Measured(float64(p.Landed)/float64(p.Scope), asOf)
+}
+
+// dagTitles titles every dossier of the DAG as the Board does: distinct within its KR.
+func dagTitles(dag []domain.DAGNode) map[domain.ID]string {
+	byKR := map[domain.ID][]domain.DAGNode{}
+	for _, n := range dag {
+		byKR[n.KRID] = append(byKR[n.KRID], n)
+	}
+	out := make(map[domain.ID]string, len(dag))
+	for _, nodes := range byKR {
+		for i, title := range cellTitles(nodes) {
+			out[nodes[i].DossierID] = title
+		}
+	}
+	return out
+}
+
+// cellTitles gives each node a title: the explicit one when its filer set it, else the title derived from its goal.
+// Derived titles that collide get the text where their goals diverge appended, falling back to the handle, so a KR
+// never shows two equal derived titles.
+func cellTitles(nodes []domain.DAGNode) []string {
+	goals := make([][]rune, len(nodes))
+	titles := make([]string, len(nodes))
+	bases := make([]string, len(nodes))
+	count := map[string]int{}
+	for i, n := range nodes {
+		goals[i] = []rune(domain.NormalizeGoal(n.Goal))
+		if n.Title != "" {
+			titles[i] = n.Title
+			continue
+		}
+		bases[i] = domain.DerivedTitle(n.Goal)
+		titles[i] = bases[i]
+		count[titles[i]]++
+	}
+	for i, n := range nodes {
+		if n.Title != "" || count[titles[i]] < 2 {
+			continue
+		}
+		split := 0
+		for j := range nodes {
+			if j != i && nodes[j].Title == "" && titles[j] == titles[i] {
+				split = max(split, commonPrefix(goals[i], goals[j]))
+			}
+		}
+		tail := strings.TrimSpace(string(goals[i][split:]))
+		if tail == "" {
+			tail = n.Handle[strings.LastIndex(n.Handle, ".")+1:]
+		}
+		tail = " … " + domain.Clip(tail, 24)
+		titles[i] = domain.Clip(bases[i], domain.TitleMax-len([]rune(tail))) + tail
+	}
+	return titles
+}
+
+func commonPrefix(a, b []rune) int {
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	return i
+}

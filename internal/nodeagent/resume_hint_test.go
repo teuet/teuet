@@ -1,0 +1,152 @@
+package nodeagent
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// TestSteerRevisedRunResumesPriorSessionOnSameNode covers the resume hint L0 copies onto the
+// next worker run it creates on a steer, rework, or wall/lease-loss provenance (SPEC §8.7): a predecessor run's session id and node, and a resume delta brief instead of the
+// full one. When the hinted node is the one that actually pulls the lease and the
+// predecessor's worktree is still there, the node resumes the session in that same worktree
+// with the delta as its prompt rather than starting fresh.
+func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
+	repo := testRepository(t)
+	wm := NewGitWorktreeManager(t.TempDir())
+	dossierID := domain.ID("d-1")
+
+	// The predecessor run (session S, node node-1) already prepared this worktree before an
+	// approach steer revoked it; L0 copies its session and node onto the replacement run.
+	predecessor, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			testGit(t, req.CWD, "commit", "--allow-empty", "-m", "resumed")
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	run := domain.Run{
+		ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+		SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Intent rev 2\nTry a narrower fix.",
+	}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		Leased: true, Run: &run, Brief: "the full original brief", PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+	}}}
+	ag := New(Config{
+		NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	worked, err := ag.RunOnce(t.Context())
+	if !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+
+	if len(rt.startReqs) != 0 || len(rt.resumeReqs) != 1 {
+		t.Fatalf("expected one Resume and no Start, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
+	}
+	got := rt.resumeReqs[0]
+	if got.SessionID != "S" {
+		t.Fatalf("Resume SessionID = %q, want %q", got.SessionID, "S")
+	}
+	if got.Prompt != run.ResumeBriefDelta {
+		t.Fatalf("Resume prompt = %q, want the steer delta %q", got.Prompt, run.ResumeBriefDelta)
+	}
+	if filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
+		t.Fatalf("Resume CWD = %q, want the predecessor worktree %q", got.CWD, predecessor.Path)
+	}
+
+	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipt = %+v, want a successful completion", client.receipts)
+	}
+}
+
+// TestResumeHintFallsBackToFreshSessionOffNode covers the resume hint's fallback: when the
+// node that pulls the lease is not the hint's node, or the predecessor's worktree is no
+// longer there, the node starts fresh with the full brief and ignores the prefilled session
+// id (SPEC §8.7).
+func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
+	tests := []struct {
+		name         string
+		resumeNodeID domain.ID
+		prepare      bool // whether the predecessor's worktree is actually prepared on disk
+	}{
+		{name: "a different node pulls the lease", resumeNodeID: "node-M", prepare: true},
+		{name: "the hinted node's worktree was reclaimed", resumeNodeID: "node-1", prepare: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testRepository(t)
+			wm := NewGitWorktreeManager(t.TempDir())
+			dossierID := domain.ID("d-1")
+			if tc.prepare {
+				if _, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rt := &fakeRuntime{
+				probeResp: plugin.ProbeResponse{OK: true},
+				startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					testGit(t, req.CWD, "commit", "--allow-empty", "-m", "fresh")
+					return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+				},
+			}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			run := domain.Run{
+				ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+				SessionID: "S", ResumeNodeID: tc.resumeNodeID, ResumeRunID: "run-A", ResumeBriefDelta: "a delta that must not be used",
+			}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: "the full original brief", PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			}}}
+			ag := New(Config{
+				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			worked, err := ag.RunOnce(t.Context())
+			if !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+
+			if len(rt.resumeReqs) != 0 || len(rt.startReqs) != 1 {
+				t.Fatalf("expected one Start and no Resume, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
+			}
+			got := rt.startReqs[0]
+			if got.SessionID != "" {
+				t.Fatalf("Start SessionID = %q, want empty (fresh session)", got.SessionID)
+			}
+			if got.Prompt != "the full original brief" {
+				t.Fatalf("Start prompt = %q, want the full brief", got.Prompt)
+			}
+
+			if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+				t.Fatalf("receipt = %+v, want a successful completion", client.receipts)
+			}
+		})
+	}
+}

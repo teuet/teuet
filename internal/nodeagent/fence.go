@@ -1,0 +1,320 @@
+package nodeagent
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+type clientFence struct {
+	client KernelClient
+}
+
+type leaseNonceKey struct{}
+
+// WithLeaseNonce carries the grant's nonce to the fence for one run.
+func WithLeaseNonce(ctx context.Context, nonce string) context.Context {
+	return context.WithValue(ctx, leaseNonceKey{}, nonce)
+}
+
+func leaseNonce(ctx context.Context) string {
+	nonce, _ := ctx.Value(leaseNonceKey{}).(string)
+	return nonce
+}
+
+// NewFence adapts a nodeagent KernelClient to the merge.Fence port (SPEC §4.10, §9.7).
+func NewFence(client KernelClient) merge.Fence {
+	return &clientFence{client: client}
+}
+
+func (f *clientFence) Check(ctx context.Context, req merge.FenceCheckRequest) (merge.FenceCheckResult, error) {
+	if f.client == nil {
+		return merge.FenceCheckResult{}, errors.New("kernel client is required")
+	}
+	// Nothing irreversible has happened yet, so a dropped connection (e.g. a watcher
+	// restart) is resubmitted like any other kernel RPC rather than failing the run.
+	var res kernel.CheckSideEffectResult
+	if err := retryTransient(ctx, func() error {
+		var err error
+		res, err = f.client.CheckSideEffect(ctx, kernelFenceRequest(ctx, req))
+		return err
+	}); err != nil {
+		return merge.FenceCheckResult{}, err
+	}
+	state := res.SideEffect.State
+	if !res.Allowed && res.Reason != "already_committed" && res.Reason != "outcome_unknown" {
+		state = domain.SideEffectFenceRejected
+	}
+	return merge.FenceCheckResult{
+		Allowed: res.Allowed,
+		State:   state,
+		Reason:  res.Reason,
+	}, nil
+}
+
+func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel.CheckSideEffectRequest {
+	return kernel.CheckSideEffectRequest{
+		OpID:       req.OpID,
+		DossierID:  req.DossierID,
+		RunID:      req.RunID,
+		LeaseEpoch: req.LeaseEpoch,
+		LeaseNonce: leaseNonce(ctx),
+		IntentRev:  req.IntentRev,
+		Action:     req.Action,
+		Target:     req.Target,
+	}
+}
+
+// RecordOutcome forwards the runner’s verdict to the kernel.
+func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error {
+	if f.client == nil {
+		return errors.New("kernel client is required")
+	}
+	// The outcome is already known (committed, rejected, or unknown); recording it is
+	// idempotent, so a dropped connection is resubmitted rather than losing the result.
+	return retryTransient(ctx, func() error {
+		_, err := f.client.RecordSideEffect(ctx, kernel.RecordSideEffectRequest{
+			OpID:       opID,
+			RunID:      runID,
+			LeaseEpoch: leaseEpoch,
+			LeaseNonce: leaseNonce(ctx),
+			State:      state,
+			ResultRef:  resultRef,
+			Reason:     reason,
+			Conflict:   reason == merge.ReasonRebaseConflict,
+		})
+		return err
+	})
+}
+
+type localMergeGit struct{ client KernelClient }
+
+// NewLocalGit constructs a deterministic local Git backend for node-side merge runs (SPEC §4.9–§4.10).
+func NewLocalGit(client KernelClient) merge.Git {
+	return &localMergeGit{client: client}
+}
+
+func (g *localMergeGit) FetchRef(ctx context.Context, repoRoot, ref string) (string, error) {
+	oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref)
+	return strings.TrimSpace(oid), err
+}
+
+func (g *localMergeGit) CreateTempRef(ctx context.Context, repoRoot, baseOID string) (string, error) {
+	tempRef := "refs/teuet-tmp/" + rand.Text()
+	if _, err := merge.RunGit(ctx, repoRoot, "update-ref", tempRef, baseOID, ""); err != nil {
+		return "", err
+	}
+	return tempRef, nil
+}
+
+// ApplyCandidate only ever fast-forwards tempRef: to the delivery commit itself when it
+// descends from the tip, otherwise to the delivery commits replayed onto the tip. The
+// published history stays linear, with no merge commit (SPEC §4.9).
+func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string, candidate merge.Candidate) (string, error) {
+	baseOID, err := g.FetchRef(ctx, repoRoot, tempRef)
+	if err != nil {
+		return "", err
+	}
+	commitOID := candidate.CommitOID
+	if commitOID == "" && candidate.Branch != "" {
+		commitOID, err = g.FetchRef(ctx, repoRoot, candidate.Branch)
+		if err != nil {
+			return "", err
+		}
+	}
+	if commitOID == "" {
+		return "", errors.New("merge candidate lacks commit oid and branch")
+	}
+
+	newOID := commitOID
+	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", baseOID, commitOID); notAncestor != nil {
+		newOID, err = replay(ctx, repoRoot, baseOID, commitOID)
+		if errors.Is(err, merge.ErrApplyFailed) {
+			return "", err
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: replay candidate %s onto %s: %w", merge.ErrEnvironment, candidate.DossierID, candidate.TargetRef, err)
+		}
+	}
+	// A migration the delivery adds may collide with one already on the tip (baseOID):
+	// parallel deliveries branched from the same prior tip can pick the same next
+	// version number. Renumber the delivery's own files mechanically before publish,
+	// rather than leaving the collision for a human reviewer to catch.
+	newOID, err = renumberCollidingMigrations(ctx, repoRoot, baseOID, newOID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "update-ref", tempRef, newOID, baseOID); err != nil {
+		return "", err
+	}
+	return newOID, nil
+}
+
+// replay cherry-picks the delivery commits in baseOID..commitOID, oldest first, onto
+// baseOID in a scratch, detached linked worktree, then discards it. Each commit keeps
+// its author, committer identity, and message byte for byte, trailers included; only
+// its parent, tree, and commit time change. Merge commits are dropped, as `git rebase`
+// drops them. Unlike `git replay` (Git >= 2.44) this runs on teuet's Git 2.30. A content
+// conflict returns merge.ErrApplyFailed; any other error means the Git invocation
+// itself failed (environment, not a rejected candidate).
+func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID string, err error) {
+	// Unrelated histories have no common ancestor, which is a property of the
+	// candidate, not of the host. Exit 128 is a Git failure and stays an environment error.
+	if _, baseErr := merge.RunGit(ctx, repoRoot, "merge-base", baseOID, commitOID); baseErr != nil {
+		var exit *exec.ExitError
+		if errors.As(baseErr, &exit) && exit.ExitCode() == 1 {
+			return "", merge.ErrApplyFailed
+		}
+		return "", baseErr
+	}
+	// rev-list prints "commit <oid>" and then the committer name and email per commit.
+	listed, err := merge.RunGit(ctx, repoRoot, "rev-list", "--reverse", "--topo-order", "--no-merges",
+		"--format=%cn%n%ce", baseOID+".."+commitOID)
+	if err != nil {
+		return "", fmt.Errorf("list delivery commits: %w", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(listed, "\n"), "\n")
+	scratch, err := os.MkdirTemp("", "teuet-replay-*")
+	if err != nil {
+		return "", fmt.Errorf("create scratch worktree directory: %w", err)
+	}
+	added := false
+	defer func() {
+		// Cancellation of the replay must not cancel removal. The scratch directory
+		// is ours until this returns, including when worktree add never registered it.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		var cleanupErr error
+		if added {
+			if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "remove", "--force", scratch); e != nil {
+				cleanupErr = errors.Join(cleanupErr, e)
+			}
+		}
+		if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "prune"); e != nil {
+			cleanupErr = errors.Join(cleanupErr, e)
+		}
+		if e := os.RemoveAll(scratch); e != nil {
+			cleanupErr = errors.Join(cleanupErr, e)
+		}
+		if cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("clean replay worktree: %w", cleanupErr))
+		}
+	}()
+	// `git worktree add` creates the directory itself and refuses a pre-existing one, so
+	// free the path MkdirTemp reserved and let Git recreate it.
+	if err = os.Remove(scratch); err != nil {
+		return "", fmt.Errorf("reserve scratch worktree path: %w", err)
+	}
+	if _, addErr := merge.RunGit(ctx, repoRoot, "worktree", "add", "--detach", scratch, baseOID); addErr != nil {
+		return "", fmt.Errorf("worktree add: %w", addErr)
+	}
+	added = true
+
+	for i := 0; i+2 < len(lines); i += 3 {
+		oid := strings.TrimPrefix(lines[i], "commit ")
+		// Local hooks, cleanup, and signing settings must not rewrite or stall the replay.
+		// Empty commits are kept, not dropped.
+		_, pickErr := merge.RunGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
+			"-c", "committer.name="+lines[i+1], "-c", "committer.email="+lines[i+2],
+			"cherry-pick", "--keep-redundant-commits", "--cleanup=verbatim", "--no-gpg-sign", oid)
+		if pickErr == nil {
+			continue
+		}
+		unmerged, unmergedErr := merge.RunGit(ctx, scratch, "diff", "--name-only", "--diff-filter=U")
+		if unmergedErr != nil {
+			return "", fmt.Errorf("list unmerged paths: %w", unmergedErr)
+		}
+		if strings.TrimSpace(unmerged) != "" {
+			return "", merge.ErrTextConflict
+		}
+		return "", fmt.Errorf("cherry-pick %s: %w", oid, pickErr)
+	}
+	head, headErr := merge.RunGit(ctx, scratch, "rev-parse", "--verify", "HEAD")
+	if headErr != nil {
+		return "", fmt.Errorf("read replayed head: %w", headErr)
+	}
+	return strings.TrimSpace(head), nil
+}
+
+// CommitMessage returns the full raw message (subject and body, trailers included) of
+// the commit at oid, used by the runner's commit-message guard before any push.
+func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string) (string, error) {
+	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
+}
+
+func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef string) error {
+	_, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}")
+	return err
+}
+
+func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {
+	token, repoID := merge.Publication(ctx)
+	if g.client == nil || !validOpID(opID) || token.OpID != opID {
+		return "", merge.ErrPushRejected
+	}
+	// The CAS old value is the tip the temporary ref was built against. Re-reading
+	// the target here would publish a base the merge never saw.
+	oldOID := merge.PublicationBase(ctx)
+	if oldOID == "" {
+		var err error
+		oldOID, err = g.FetchRef(ctx, repoRoot, targetRef)
+		if err != nil {
+			return "", err
+		}
+	}
+	newOID, err := g.FetchRef(ctx, repoRoot, tempRef)
+	if err != nil {
+		return "", err
+	}
+	req := kernelFenceRequest(ctx, token)
+	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID}
+	res, err := g.client.CheckSideEffect(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", merge.ErrOutcomeUnknown, err)
+	}
+	if !res.Allowed {
+		if res.Reason == merge.ReasonStaleBase {
+			return "", fmt.Errorf("%w", merge.ErrStaleBase)
+		}
+		return "", fmt.Errorf("%w: %s", merge.ErrPushRejected, res.Reason)
+	}
+	// L0 authorized the publish from ledger state alone; apply the protected-ref
+	// update here, on this node's own checkout, under its permit fence. A stale or
+	// rejected local apply surfaces to the runner exactly as before.
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := merge.UpdateProtectedRef(applyCtx, repoRoot, targetRef, oldOID, newOID, opID, nil, func() error { return nil }); err != nil {
+		return "", err
+	}
+	return newOID, nil
+}
+
+func (g *localMergeGit) QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (bool, bool, string, error) {
+	oid, err := merge.ReadOperation(ctx, repoRoot, opID)
+	if err != nil {
+		return false, false, "", err
+	}
+	if oid != "" {
+		return true, true, oid, nil
+	}
+	_, err = g.FetchRef(ctx, repoRoot, targetRef)
+	return false, err == nil, "", err
+}
+
+func (g *localMergeGit) DeleteTempRef(ctx context.Context, repoRoot, tempRef string) error {
+	_, err := merge.RunGit(ctx, repoRoot, "update-ref", "-d", tempRef)
+	return err
+}
+
+func validOpID(opID domain.Hash) bool {
+	return len(opID) == 64 && domain.ValidOID(string(opID))
+}

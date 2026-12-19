@@ -1,0 +1,73 @@
+package dispatch
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// TestWorkerBriefAsksForApproachSection covers the worker-side half of the approach-reporting
+// fix (dossier id-MO45L7P5UABACWUV4ACVYRRDRT): every attempt was recorded with approach
+// "not reported" because no brief ever asked the worker for a delimited section the claude
+// runtime adapter could extract. renderLeaseBrief must ask for an exact "Approach:" heading so
+// plugins/runtime/claude/main.go has something reliable to find in the worker's final message.
+func TestWorkerBriefAsksForApproachSection(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	const want = "Finish with a section headed \"Approach:\" containing four one-sentence lines:\nChanged: <user-visible effect>\nDecision: <key choice and alternative rejected, if any>\nEvidence: <named tests or probes that prove it>\nRisk: <remaining risk, or \"none\">"
+
+	tx, d, _, _ := seedBasicFixture(now)
+	workerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunWorker}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("renderLeaseBrief: %v", err)
+	}
+	if !strings.Contains(workerBrief, want) {
+		t.Fatalf("worker brief = %q, want it to contain %q", workerBrief, want)
+	}
+
+	for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunReviewer} {
+		brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: role}, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("renderLeaseBrief(%s): %v", role, err)
+		}
+		if strings.Contains(brief, want) {
+			t.Fatalf("%s brief = %q, should not ask for the worker's approach section", role, brief)
+		}
+	}
+}
+
+// TestWorkerBriefCarriesLeanReadingNote covers worker token burn (dossier
+// id-SOFERM3UCBDYVIVHH33P2MVHRO): briefs never told a worker how to stay lean, so a session
+// routinely read all of docs/SPEC.md (~98KB) and reran the whole test suite before its first
+// -run. Every worker brief must carry a short fixed note telling it to grep docs/SPEC.md and
+// docs/DESIGN.md for the sections it needs, run the named tests with -run before the full
+// suite, and pipe long output through tail; other roles never see it.
+func TestWorkerBriefCarriesLeanReadingNote(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	const want = "docs/SPEC.md"
+	tx, d, _, _ := seedBasicFixture(now)
+
+	workerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunWorker}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("renderLeaseBrief: %v", err)
+	}
+	for _, want := range []string{"docs/SPEC.md", "docs/DESIGN.md", "grep", "-run", "tail"} {
+		if !strings.Contains(workerBrief, want) {
+			t.Fatalf("worker brief = %q, want it to contain %q", workerBrief, want)
+		}
+	}
+
+	for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunReviewer} {
+		brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: role}, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("renderLeaseBrief(%s): %v", role, err)
+		}
+		if strings.Contains(brief, want) {
+			t.Fatalf("%s brief = %q, should not carry the worker-only lean reading note", role, brief)
+		}
+	}
+}

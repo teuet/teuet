@@ -1,0 +1,116 @@
+package plugin
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+// setupReuseRepo creates a one-commit repository: its tree never changes across the
+// calls this test makes.
+func setupReuseRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := merge.RunGit(t.Context(), repo, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("tree\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-b", "main")
+	git("add", "-A")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "base")
+	return repo
+}
+
+// countedProbe returns a check spec that appends one line to counterPath each time it
+// actually runs, so the test can tell a reused result apart from a re-executed one.
+func countedProbe(counterPath string) string {
+	return "echo run >> " + counterPath
+}
+
+func readCounter(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Split(strings.TrimRight(string(data), "\n"), "\n"))
+}
+
+// TestProbeResultReusedForSameTreeAndCommand proves a probe result keyed by (tree
+// SHA, probe command) is reused rather than re-run on the same tree, and that the
+// reuse is recorded on the result as ReusedFrom (SPEC §4, requirement 2). It covers
+// the exact scenarios the dossier calls out: pre-merge vs. post-merge verification of
+// an identical tree, and a re-verify after a no-op rebase.
+func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
+	repo := setupReuseRepo(t)
+	casRoot := t.TempDir()
+	counter := filepath.Join(t.TempDir(), "counter")
+	spec := countedProbe(counter)
+	verifier := NewCommandVerifier(casRoot)
+	req := VerifyRequest{
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: spec},
+		Worktree: repo,
+	}
+
+	first, err := verifier.Verify(t.Context(), req)
+	if err != nil {
+		t.Fatalf("first verify: %v", err)
+	}
+	if first.Result != domain.VerificationPass {
+		t.Fatalf("first result = %v, want pass", first.Result)
+	}
+	if first.ReusedFrom != "" {
+		t.Fatalf("first run must not report a reuse, got %q", first.ReusedFrom)
+	}
+	if got := readCounter(t, counter); got != 1 {
+		t.Fatalf("probe ran %d times after the first verify, want 1", got)
+	}
+
+	second, err := verifier.Verify(t.Context(), req)
+	if err != nil {
+		t.Fatalf("second verify: %v", err)
+	}
+	if second.Result != domain.VerificationPass {
+		t.Fatalf("second result = %v, want pass", second.Result)
+	}
+	if second.ReusedFrom == "" {
+		t.Fatal("second run on the same tree and command must report reused_from")
+	}
+	if len(first.Evidence) != 1 || second.ReusedFrom != first.Evidence[0].SHA256 {
+		t.Fatalf("reused_from = %q, want the first run's evidence hash %q", second.ReusedFrom, first.Evidence[0].SHA256)
+	}
+	if got := readCounter(t, counter); got != 1 {
+		t.Fatalf("probe ran %d times after the second verify, want still 1 (command must not re-run)", got)
+	}
+
+	// A different command against the same tree is a cache miss (key includes the
+	// command): it must actually run, never silently report someone else's result.
+	otherCounter := filepath.Join(t.TempDir(), "other-counter")
+	other, err := verifier.Verify(t.Context(), VerifyRequest{
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: countedProbe(otherCounter)},
+		Worktree: repo,
+	})
+	if err != nil {
+		t.Fatalf("different-command verify: %v", err)
+	}
+	if other.ReusedFrom != "" {
+		t.Fatalf("a different command must not reuse the first command's result, got %q", other.ReusedFrom)
+	}
+	if got := readCounter(t, otherCounter); got != 1 {
+		t.Fatalf("different-command probe ran %d times, want 1", got)
+	}
+}

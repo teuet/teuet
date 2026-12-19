@@ -1,0 +1,91 @@
+package kernel
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// TestFoldMovesRetryUnderParent covers the owner design point: fold a duplicate retry item
+// (cancel + re-file) under the dossier it retried, as one work item in the tree with one
+// earlier attempt instead of two rows (SPEC §2.6).
+func TestFoldMovesRetryUnderParent(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+
+	child := f.create()
+	parent := f.create()
+	// Seed the attempt the earlier (local, non-fleet) run would have recorded: the fold itself,
+	// not how an attempt gets recorded, is what this test covers.
+	child.Attempts = []domain.Attempt{{AttemptNo: 1, IntentRev: child.Intent.Rev,
+		Verification: domain.Verification{Result: domain.VerificationPass, EvidenceRefs: []string{}}}}
+	f.db.tx.dossiers[child.ID] = child
+	f.steer(child, domain.SteerCancel, domain.SteerPayload{})
+	child = f.dossier(child.ID) // cancelled, with its attempt intact
+
+	folded := unwrap(f.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
+	if folded.FoldedInto == nil || *folded.FoldedInto != parent.ID {
+		t.Fatalf("folded_into = %v, want %v", folded.FoldedInto, parent.ID)
+	}
+
+	t.Run("audit row present", func(t *testing.T) {
+		rows := unwrap(f.svc.Audit(ctx, store.AuditFilter{DossierID: &child.ID, Kinds: []domain.EventKind{domain.EventDossierFolded}}))(t)
+		if len(rows) != 1 || rows[0].EntityID != child.ID || rows[0].Actor != owner {
+			t.Fatalf("fold audit rows = %+v", rows)
+		}
+	})
+
+	t.Run("alias resolves", func(t *testing.T) {
+		goals := unwrap(f.svc.GoalsView(ctx))(t)
+		i := slices.IndexFunc(goals.FormerHandles, func(h domain.FormerHandle) bool { return h.Handle == child.Handle.Handle })
+		if i < 0 {
+			t.Fatalf("former handles = %+v, want an entry for %s", goals.FormerHandles, child.Handle.Handle)
+		}
+		if goals.FormerHandles[i].ID != parent.ID {
+			t.Fatalf("alias %s resolves to %v, want parent %v", child.Handle.Handle, goals.FormerHandles[i].ID, parent.ID)
+		}
+		// The folded child never renders its own row in the dependency graph.
+		if slices.ContainsFunc(goals.DAG, func(n domain.DAGNode) bool { return n.DossierID == child.ID }) {
+			t.Fatalf("folded child %s still appears as its own DAG row", child.Handle.Handle)
+		}
+	})
+
+	t.Run("counts merge into the parent", func(t *testing.T) {
+		view := unwrap(f.svc.DossierView(ctx, parent.ID))(t)
+		if len(view.Attempts) != 1 {
+			t.Fatalf("parent attempts = %+v, want the child's one folded attempt", view.Attempts)
+		}
+		if view.Attempts[0].FoldedFrom != child.Handle.Handle {
+			t.Fatalf("folded attempt folded_from = %q, want %q", view.Attempts[0].FoldedFrom, child.Handle.Handle)
+		}
+	})
+
+	t.Run("board accounts for the folded number", func(t *testing.T) {
+		board := unwrap(f.svc.BoardView(ctx))(t)
+		kr := board.Lanes[0].KeyResults[0]
+		if !slices.Equal(kr.FoldedHandles, []string{"W1"}) || kr.MissingNumbers != 0 || kr.Tree.Cancelled != 0 {
+			t.Fatalf("board numbering: folded %v, missing %d, cancelled %d", kr.FoldedHandles, kr.MissingNumbers, kr.Tree.Cancelled)
+		}
+	})
+
+	t.Run("refuses a non-terminal child", func(t *testing.T) {
+		open := f.create()
+		if _, err := f.svc.FoldDossier(ctx, owner, open.ID, open.Rev, parent.ID); err == nil {
+			t.Fatal("folding an open dossier should be refused")
+		}
+	})
+
+	t.Run("refuses a different Key Result", func(t *testing.T) {
+		otherKR := unwrap(f.svc.CreateKeyResult(ctx, owner, f.kr.ObjectiveID, "Other result"))(t)
+		other := unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: otherKR.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Different KR"},
+		}))(t)
+		f.steer(other, domain.SteerCancel, domain.SteerPayload{})
+		other = f.dossier(other.ID)
+		if _, err := f.svc.FoldDossier(ctx, owner, other.ID, other.Rev, parent.ID); err == nil {
+			t.Fatal("folding across Key Results should be refused")
+		}
+	})
+}

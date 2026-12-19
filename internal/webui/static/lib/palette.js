@@ -1,0 +1,300 @@
+// Command palette (⌘K / Ctrl-K): a keyboard-first, read-only hub. Jump between views, open a dossier by
+// handle or id, toggle language/theme, open evidence for the selected row, copy its id. It opens instantly
+// (no entrance motion) and never mutates fleet state (K4).
+
+import { el, handleChildren } from "./components.js";
+import { getLang, setLang, t } from "./i18n.js";
+import { getBoard } from "./api.js";
+import { cached } from "./swr.js";
+
+const RECENT_KEY = "teuet.palette.recent";
+const THEME_KEY = "teuet.theme";
+const MAX_SHOWN = 50;
+
+// --- Theme: html[data-theme] overrides the system preference; the choice persists. ---
+
+export function initTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+  } catch {
+    /* storage unavailable: follow the system preference */
+  }
+}
+
+export function toggleTheme() {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  const next = dark ? "light" : "dark";
+  root.dataset.theme = next;
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch {
+    /* persistence is best effort */
+  }
+  return next;
+}
+
+// --- Fuzzy matching: ordered subsequence; lower is better, null is no match. ---
+
+export function fuzzy(query, text) {
+  const q = query.toLowerCase();
+  const s = text.toLowerCase();
+  let score = 0;
+  let at = -1;
+  for (const ch of q) {
+    const i = s.indexOf(ch, at + 1);
+    if (i < 0) return null;
+    score += i - at - 1 - (i === 0 || " .-_/".includes(s[i - 1]) ? 1 : 0);
+    at = i;
+  }
+  return score + s.length / 100;
+}
+
+const readRecent = () => {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY)) || [];
+  } catch {
+    return [];
+  }
+};
+
+function remember(id) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify([id, ...readRecent().filter((r) => r !== id)].slice(0, 8)));
+  } catch {
+    /* persistence is best effort */
+  }
+}
+
+// --- Commands ---
+
+// boardTargets flattens the Work board (cached under the same key work.js reads) into one list of Objectives,
+// Key Results and items, so a typed handle, alias or id only offers "Open" when it names a real node (K4: the
+// palette renders what L0 already computed, it resolves nothing of its own).
+function boardTargets(view) {
+  const out = [];
+  const add = (kind, h) => h && out.push({ kind, id: h.id || h.dossier_id, handle: h.handle, alias: h.alias, title: h.title });
+  for (const lane of [...(view?.lanes || []), ...(view?.archived || [])]) {
+    add("objective", lane.objective);
+    for (const kr of lane.key_results || []) {
+      add("kr", kr.progress?.key_result);
+      for (const row of kr.rows || []) add("item", row);
+    }
+  }
+  return out;
+}
+
+// targetCommand turns one flattened board node into an "Open" command, searchable (via matches()'s fuzzy pass)
+// by its title and its handle alike, not just an exact id match.
+// targetCommand's label is the item's own title or handle, with no "Open " prefix: once a query is typed
+// every row in the list is a board target, so repeating the one verb on every line said nothing a reader
+// didn't already know from being in this list (SPEC review: a results list that is "Open" fifty times).
+function targetCommand(x, go) {
+  return {
+    id: `open:${x.id || x.handle}`,
+    label: x.title || x.handle,
+    hint: x.handle || x.alias || "",
+    run: () => go(`#/work/${encodeURIComponent(x.handle)}`),
+  };
+}
+
+function dossierTargets(go) {
+  const seen = new Set();
+  const out = [];
+  for (const a of document.querySelectorAll('#view-root a[href^="#/work/"], #view-root a[href^="#/dossier/"]')) {
+    const href = a.getAttribute("href");
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const tail = decodeURIComponent(href.replace(/^#\/\w+\//, ""));
+    out.push({ id: `target:${href}`, label: a.textContent.trim() || tail, hint: tail, run: () => go(href) });
+  }
+  return out;
+}
+
+// env: { views, go(hash), selected() -> row|null, announce(msg) }
+function rootCommands(env) {
+  const row = env.selected();
+  const rowID = row?.dataset.key || row?.id || "";
+  const evidence = row?.querySelector(".btn-evidence");
+  const cmds = env.views.map((v) => ({ id: `view:${v}`, label: t("palette.view", { view: t(`shell.view.${v}`) }), hint: `#/${v}`, run: () => env.go(`#/${v}`) }));
+  cmds.push({ id: "jump", label: t("palette.jump"), hint: "O1.KR2.W3", children: () => dossierTargets(env.go) });
+  if (evidence) cmds.push({ id: "evidence", label: t("palette.evidence"), hint: rowID, run: () => evidence.click() });
+  if (rowID) {
+    cmds.push({
+      id: "copy",
+      label: t("palette.copy", { id: rowID }),
+      hint: "",
+      run: () => navigator.clipboard?.writeText(rowID).then(() => env.announce(t("palette.copied"))),
+    });
+  }
+  cmds.push(
+    { id: "lang", label: t("palette.lang"), hint: getLang() === "en" ? "中文" : "English", run: () => setLang(getLang() === "en" ? "zh" : "en") },
+    { id: "theme", label: t("palette.theme"), hint: "", run: () => env.announce(toggleTheme()) },
+  );
+  return cmds;
+}
+
+// --- The layer ---
+
+export function createPalette(env) {
+  let box = null;
+  let input = null;
+  let list = null;
+  let levels = []; // stack of { title, items }
+  let shown = [];
+  let active = 0;
+  let returnFocus = null;
+  let targets = []; // the Work board flattened, for resolving a typed handle/alias/id into an "Open" command
+
+  const isOpen = () => box !== null;
+
+  // matches scores the current level's commands by fuzzy(label + hint); at the root level, with a query typed,
+  // it also searches the board itself — every Objective, Key Result and work item, by title and by handle alike
+  // (not only an exact handle/alias/id match) — so typing a title like "Truncated lists" finds that work item
+  // the same way typing its handle does. Only at the root, and only once something is typed: the base command
+  // list stays short and board-free when the palette first opens.
+  function matches() {
+    const q = input.value.trim();
+    const ql = q.toLowerCase();
+    const base = levels[levels.length - 1].items;
+    const items = q && levels.length === 1 ? [...base, ...targets.map((x) => targetCommand(x, env.go))] : base;
+    const recent = readRecent();
+    const scored = [];
+    const seen = new Set();
+    for (const item of items) {
+      if (seen.has(item.id)) continue;
+      const hay = `${item.label} ${item.hint || ""}`;
+      const f = q ? fuzzy(q, hay) : 0;
+      if (f === null) continue;
+      seen.add(item.id);
+      const r = recent.indexOf(item.id);
+      // An exact substring or exact handle match answers the query outright, so it always outranks a
+      // looser fuzzy hit -- whatever the fuzzy scorer's own gap cost happens to be for either one (SPEC
+      // review: "stale" ranked "Stable…"/"Security…"/"State…" above an item whose text actually contains
+      // "stale", only because fuzzy() charges a bigger gap cost for a late match than a short unrelated one).
+      const exact = !q || hay.toLowerCase().includes(ql) || (item.hint || "").toLowerCase() === ql;
+      scored.push({ item, tier: exact ? 0 : 1, rank: f - (r < 0 ? 0 : (8 - r) * 2) });
+    }
+    scored.sort((a, b) => (a.tier - b.tier) || (a.rank - b.rank));
+    return scored.map((s) => s.item).slice(0, MAX_SHOWN);
+  }
+
+  function render() {
+    shown = matches();
+    active = Math.min(active, Math.max(0, shown.length - 1));
+    list.textContent = "";
+    shown.forEach((item, i) => {
+      const on = i === active;
+      list.append(
+        el(
+          "li",
+          {
+            id: `palette-opt-${i}`,
+            class: `palette-item${on ? " is-active" : ""}`,
+            role: "option",
+            "aria-selected": on ? "true" : "false",
+            onmousedown: (ev) => ev.preventDefault(),
+            onclick: () => run(item),
+          },
+          el("span", {}, item.label),
+          item.children
+            ? el("span", { class: "palette-hint" }, "›")
+            : el("span", { class: "palette-hint mono" }, ...handleChildren(item.hint || "")),
+        ),
+      );
+    });
+    if (shown.length === 0) list.append(el("li", { class: "palette-empty" }, t("palette.empty")));
+    input.setAttribute("aria-activedescendant", shown.length ? `palette-opt-${active}` : "");
+    list.children[active]?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function run(item) {
+    if (item.children) {
+      levels.push({ items: item.children() });
+      input.value = "";
+      active = 0;
+      render();
+      return;
+    }
+    remember(item.id);
+    close();
+    item.run();
+  }
+
+  // back leaves one nested level, then closes.
+  function back() {
+    if (levels.length > 1) {
+      levels.pop();
+      input.value = "";
+      active = 0;
+      render();
+    } else {
+      close();
+    }
+  }
+
+  function onKey(ev) {
+    const move = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+    if (move) {
+      active = (active + move + shown.length) % Math.max(1, shown.length);
+      render();
+    } else if (ev.key === "Enter") {
+      if (shown[active]) run(shown[active]);
+    } else if (ev.key === "Escape") {
+      back();
+    } else if (ev.key === "Tab") {
+      // The input is the only stop in the layer.
+    } else {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+
+  function open() {
+    if (box) return;
+    returnFocus = document.activeElement;
+    levels = [{ items: rootCommands(env) }];
+    active = 0;
+    const { stale, fresh } = cached("work", () => getBoard());
+    targets = boardTargets(stale);
+    fresh.then((view) => {
+      targets = boardTargets(view);
+      if (isOpen()) render();
+    }, () => null);
+    input = el("input", {
+      class: "palette-input",
+      type: "text",
+      role: "combobox",
+      autocomplete: "off",
+      spellcheck: "false",
+      "aria-expanded": "true",
+      "aria-controls": "palette-list",
+      "aria-label": t("palette.title"),
+      placeholder: t("palette.placeholder"),
+      onkeydown: onKey,
+      oninput: () => {
+        active = 0;
+        render();
+      },
+    });
+    list = el("ul", { id: "palette-list", class: "palette-list", role: "listbox" });
+    box = el(
+      "div",
+      { id: "palette", class: "palette-scrim", onmousedown: (ev) => ev.target === box && close() },
+      el("div", { class: "float-layer palette-box", role: "dialog", "aria-modal": "true", "aria-label": t("palette.title") }, input, list),
+    );
+    document.body.append(box);
+    render();
+    input.focus();
+  }
+
+  function close() {
+    box?.remove();
+    box = null;
+    returnFocus?.focus?.();
+  }
+
+  return { open, close, back, isOpen };
+}

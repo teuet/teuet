@@ -1,0 +1,223 @@
+package kernel
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (tx *testTx) Token(_ context.Context, id domain.ID) (domain.PrincipalToken, error) {
+	return get(tx.tokens, id)
+}
+
+func (tx *testTx) TokenByHash(_ context.Context, hash domain.Hash) (domain.PrincipalToken, error) {
+	for _, token := range tx.tokens {
+		if token.TokenHash == hash {
+			return token, nil
+		}
+	}
+	return domain.PrincipalToken{}, store.ErrNotFound
+}
+
+func (tx *testTx) Tokens(_ context.Context, owner *domain.ID) ([]domain.PrincipalToken, error) {
+	return slices.DeleteFunc(ordered(tx.tokens), func(t domain.PrincipalToken) bool {
+		return owner != nil && t.Owner != *owner
+	}), nil
+}
+
+func (tx *testTx) InsertToken(ctx context.Context, token domain.PrincipalToken, event domain.AuditRow) error {
+	if _, err := tx.TokenByHash(ctx, token.TokenHash); err == nil {
+		return store.ErrConflict
+	}
+	put(&tx.tokens, token.ID, token)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) RevokeToken(ctx context.Context, id domain.ID, at time.Time, event domain.AuditRow) error {
+	token, err := tx.Token(ctx, id)
+	if err != nil {
+		return err
+	}
+	token.RevokedAt = &at
+	tx.tokens[id] = token
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) TeamMember(_ context.Context, id domain.ID) (domain.TeamMember, error) {
+	return get(tx.members, id)
+}
+
+func (tx *testTx) TeamMembers(context.Context) ([]domain.TeamMember, error) {
+	return ordered(tx.members), nil
+}
+
+func (tx *testTx) UpsertTeamMember(ctx context.Context, member domain.TeamMember, event domain.AuditRow) error {
+	put(&tx.members, member.ID, member)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) Grant(_ context.Context, id domain.ID) (domain.AuthorizationGrant, error) {
+	tx.grantCalls++
+	return get(tx.grants, id)
+}
+
+func (tx *testTx) Grants(_ context.Context, grantee *domain.ID) ([]domain.AuthorizationGrant, error) {
+	tx.grantsCalls++
+	return slices.DeleteFunc(ordered(tx.grants), func(g domain.AuthorizationGrant) bool {
+		return grantee != nil && g.GranteeID != *grantee
+	}), nil
+}
+
+func (tx *testTx) InsertGrant(ctx context.Context, grant domain.AuthorizationGrant, event domain.AuditRow) error {
+	put(&tx.grants, grant.ID, grant)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) RevokeGrant(ctx context.Context, id domain.ID, at time.Time, event domain.AuditRow) error {
+	grant, err := tx.Grant(ctx, id)
+	if err != nil {
+		return err
+	}
+	grant.RevokedAt = &at
+	tx.grants[id] = grant
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) AllVerdicts(context.Context) ([]domain.Verdict, error) {
+	tx.teamScanCalls++
+	tx.allVerdictsCalls++
+	return slices.Clone(tx.verdicts), nil
+}
+
+func (tx *testTx) Verdict(_ context.Context, id domain.ID) (domain.Verdict, error) {
+	for _, v := range tx.verdicts {
+		if v.ID == id {
+			return v, nil
+		}
+	}
+	return domain.Verdict{}, store.ErrNotFound
+}
+
+func (tx *testTx) DenyVerdict(ctx context.Context, id domain.ID, at time.Time, event domain.AuditRow) error {
+	for i, v := range tx.verdicts {
+		if v.ID == id && v.DeniedAt == nil {
+			tx.verdicts[i].DeniedAt = &at
+			return tx.AppendEvent(ctx, event)
+		}
+	}
+	return store.ErrConflict
+}
+
+func (tx *testTx) MarkVerdictSpotChecked(ctx context.Context, id domain.ID, event domain.AuditRow) error {
+	for i, v := range tx.verdicts {
+		if v.ID == id && !v.SpotChecked && v.DeniedAt == nil {
+			tx.verdicts[i].SpotChecked = true
+			return tx.AppendEvent(ctx, event)
+		}
+	}
+	return store.ErrConflict
+}
+
+func (tx *testTx) AllSteers(context.Context) ([]domain.Steer, error) {
+	tx.teamScanCalls++
+	tx.allSteersCalls++
+	return slices.Clone(tx.steers), nil
+}
+
+func (tx *testTx) Steers(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
+	return slices.DeleteFunc(slices.Clone(tx.steers), func(s domain.Steer) bool { return s.DossierID != dossier }), nil
+}
+
+func (tx *testTx) LatestOutboxCursor(context.Context) (int64, error) {
+	return int64(len(tx.events)), nil
+}
+
+func sortedTeamSteers(rows []domain.Steer) []domain.Steer {
+	out := slices.Clone(rows)
+	slices.SortFunc(out, func(a, b domain.Steer) int { return recentFirst(a.CreatedAt, a.ID, b.CreatedAt, b.ID) })
+	return out
+}
+
+func pageSlice[T any](rows []T, limit, offset int) []T {
+	if offset >= len(rows) {
+		return []T{}
+	}
+	end := min(offset+limit, len(rows))
+	return slices.Clone(rows[offset:end])
+}
+
+func (tx *testTx) RecentSteers(_ context.Context, dossierID *domain.ID, dissentOnly bool, limit, offset int) ([]domain.Steer, error) {
+	rows := slices.DeleteFunc(sortedTeamSteers(tx.steers), func(s domain.Steer) bool {
+		return (dossierID != nil && s.DossierID != *dossierID) || (dissentOnly && s.Disposition != domain.SteerDissent)
+	})
+	return pageSlice(rows, limit, offset), nil
+}
+
+func (tx *testTx) CountSteers(_ context.Context, dossierID *domain.ID, dissentOnly bool) (int, error) {
+	n := 0
+	for _, s := range tx.steers {
+		if (dossierID == nil || s.DossierID == *dossierID) && (!dissentOnly || s.Disposition == domain.SteerDissent) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (tx *testTx) RecentRelayedVerdicts(_ context.Context, dossierID *domain.ID, limit, offset int) ([]domain.Verdict, error) {
+	rows := slices.Clone(tx.verdicts)
+	slices.SortFunc(rows, func(a, b domain.Verdict) int { return recentFirst(a.CreatedAt, a.ID, b.CreatedAt, b.ID) })
+	rows = slices.DeleteFunc(rows, func(v domain.Verdict) bool {
+		return !relayedVerdict(v.Provenance) || (dossierID != nil && v.DossierID != *dossierID)
+	})
+	return pageSlice(rows, limit, offset), nil
+}
+
+func (tx *testTx) CountRelayedVerdicts(_ context.Context, dossierID *domain.ID) (int, error) {
+	n := 0
+	for _, v := range tx.verdicts {
+		if relayedVerdict(v.Provenance) && (dossierID == nil || v.DossierID == *dossierID) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (tx *testTx) RecentConflicts(_ context.Context, dossierID *domain.ID, limit, offset int) ([]domain.SteerConflict, error) {
+	rows := slices.Clone(tx.conflicts)
+	slices.SortFunc(rows, func(a, b domain.SteerConflict) int { return recentFirst(a.OpenedAt, a.ID, b.OpenedAt, b.ID) })
+	rows = slices.DeleteFunc(rows, func(c domain.SteerConflict) bool { return dossierID != nil && c.DossierID != *dossierID })
+	return pageSlice(rows, limit, offset), nil
+}
+
+func (tx *testTx) CountConflicts(_ context.Context, dossierID *domain.ID) (int, error) {
+	n := 0
+	for _, c := range tx.conflicts {
+		if dossierID == nil || c.DossierID == *dossierID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (tx *testTx) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {
+	return get(tx.genomes, track)
+}
+
+func (tx *testTx) GenomeVersions(_ context.Context, track domain.GenomeTrack) ([]domain.GenomeVersion, error) {
+	if gv, ok := tx.genomes[track]; ok {
+		return []domain.GenomeVersion{gv}, nil
+	}
+	return nil, nil
+}
+
+func (tx *testTx) InsertSteer(ctx context.Context, steer domain.Steer, event domain.AuditRow) error {
+	tx.steers = append(tx.steers, steer)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) BlindSamples(context.Context, string) ([]domain.BlindSample, error) {
+	return nil, nil
+}

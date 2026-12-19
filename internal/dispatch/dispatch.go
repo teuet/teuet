@@ -1,0 +1,177 @@
+// Package dispatch implements fast-path selection, routing, soft path claims,
+// lease pull and expiry reclaim, kernel-classified attempts, review scheduling, and
+// observe-only cost recording (SPEC §4.1, §4.3–§4.6, §4.9, §7.3, §8.3–§8.5, §10.1).
+package dispatch
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// Routing, lease, review, and cost-estimate defaults (SPEC §4.3–§4.5, §8.3, §10.1, Appendix A).
+// RunCapMultiplier and DossierCapMultiplier only seed cost-cap calibration rows; cost
+// never stops, downgrades, or parks work (SPEC §10.1).
+const (
+	PolicyPackVer             = "phase1-v1"
+	RouterStateVer            = "phase1-static"
+	HeartbeatInterval         = 30 * time.Second
+	LeaseTTL                  = 120 * time.Second
+	TierMedianMinSamples      = 10
+	RunCapMultiplier          = 3.0
+	DossierCapMultiplier      = 5.0
+	MaxReviewRounds           = 1
+	ReworkEscalationThreshold = 2
+)
+
+// EnqueueRequest asks the scheduler to filter arms, check budgets, and queue a run for a ready dossier (SPEC §4.1, §4.3, §5.2, §6.4, §7.3).
+type EnqueueRequest struct {
+	DossierID          domain.ID
+	Role               domain.RunRole
+	FailoverFrom       *domain.ID
+	Provenance         domain.RunProvenance
+	Pools              []domain.PoolSnapshot
+	Now                time.Time
+	ShadowProposalID   *domain.ID
+	ShadowOfRunID      *domain.ID
+	TriggerKind        string
+	TriggerFingerprint string
+	BriefOverride      string
+	AvoidRuntime       string // Preferred vendor to avoid for cross-vendor auditor/reviewer runs (SPEC §4.3, §5.2).
+	// LowestEffort asks the scheduler for the lowest effort the chosen model's runtime
+	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
+	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.
+	LowestEffort bool
+	// ResumeSessionID, ResumeNodeID, and ResumeBriefDelta carry a resume hint copied from a
+	// predecessor run on a steer, rework, or wall/lease-loss provenance (SPEC §8.7): the scheduler prefers ResumeNodeID's own pool when ranking arms, and the
+	// node resumes only when it is the one that actually pulls the lease and the
+	// predecessor's worktree still exists. Empty means no hint.
+	ResumeSessionID  string
+	ResumeNodeID     domain.ID
+	ResumeRunID      domain.ID
+	ResumeBriefDelta string
+}
+
+// EnqueueResult returns either a queued run or the derived wait reason (SPEC §4.1, §4.3, §10.1).
+type EnqueueResult struct {
+	Queued     bool
+	Run        *domain.Run
+	WaitReason domain.WaitingOn
+	Cause      string
+}
+
+// PullRequest asks the scheduler to grant one eligible queued run to a pull-only node (SPEC §4.1, §4.9, §8.3, §9.3).
+type PullRequest struct {
+	NodeID domain.ID
+	Pools  []domain.PoolSnapshot
+	Now    time.Time
+	// OnlyRoles, when non-empty, restricts the pull to queued runs whose role is in
+	// this set (SPEC §4, requirement 6): a node's merge-priority slot asks for
+	// RunMerge only, so a merge lease is never displaced by a model run claiming the
+	// same pull.
+	OnlyRoles []domain.RunRole
+	// ExcludeRoles, when non-empty, skips queued runs whose role is in this set (SPEC
+	// §4, requirement 4): a node already at its local verifier/probe concurrency cap
+	// excludes RunVerifier, so it is never leased more verifier work than it can run,
+	// instead of holding an idle lease.
+	ExcludeRoles []domain.RunRole
+}
+
+// PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).
+type PullResult struct {
+	Leased     bool
+	Run        *domain.Run
+	LeaseNonce string
+	Brief      string
+	PathClaims []domain.PathClaim
+	// RepoIDs are the dossier's explicit repo targets in brief order; BaseRefs maps each
+	// repository to its resolved protected ref (worker/reviewer leases only). The node
+	// resolves repo and worktree base from these, never from brief prose.
+	RepoIDs  []domain.ID
+	BaseRefs map[domain.ID]string
+	// DeliverySHA256s maps each repository to the commit artifact hash the current
+	// delivery pins there (reviewer leases only): the node checks the reviewer's worktree
+	// out at this exact commit instead of leaving it at BaseRefs, so review evidence is
+	// never taken from a checkout that never saw the delivery.
+	DeliverySHA256s map[domain.ID]domain.Hash
+	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
+	// only): named in the brief as the reviewer's required citation evidence.
+	ChangedPaths []string
+	// WallCap is the dossier wall-time cap, when set: the node bounds one run by it.
+	WallCap *time.Duration
+}
+
+// LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.
+func LeaseNonceHash(nonce string) domain.Hash {
+	digest := sha256.Sum256([]byte(nonce))
+	return domain.Hash(hex.EncodeToString(digest[:]))
+}
+
+// ExpiryResult records one expired lease reclaimed during a sweep (SPEC §8.4).
+type ExpiryResult struct {
+	LostRun     domain.Run
+	Attempt     domain.Attempt
+	RequeuedRun *domain.Run
+	// OpenPoolID, when set, reports that consecutive lease_lost attempts on this
+	// pool hit the circuit-breaker threshold: the kernel marks the pool unavailable
+	// (domain.PoolUnavailableRepeatedLeaseLoss) so no node re-grants it on its own
+	// next Pull, until a fresh successful probe clears it.
+	OpenPoolID *domain.ID
+	// LeaseLossStop, when set, reports that the threshold was hit with no other
+	// eligible arm to try: the kernel parks the dossier (with a backoff
+	// reactivation) instead of leasing the same doomed arm again (SPEC §4.5, §8.4).
+	LeaseLossStop string
+}
+
+// KernelFailureRequest asks the scheduler to classify an adapter-reported quota, auth, or environment failure
+// into a non-budget-consuming attempt and replacement run (SPEC §4.5–§4.6, §8.5).
+type KernelFailureRequest struct {
+	Run        domain.Run
+	Dossier    domain.Dossier
+	ErrorClass string
+	Reason     string
+	Evidence   []string
+	Pools      []domain.PoolSnapshot
+	Now        time.Time
+}
+
+// KernelFailureResult returns the attempt to persist and any replacement queued run (SPEC §4.5–§4.6).
+type KernelFailureResult struct {
+	Attempt        domain.Attempt
+	RequeuedRun    *domain.Run
+	OpenPoolID     *domain.ID
+	MergeRetryStop string
+	// EnvironmentStop, when set, reports that consecutive environment failures hit
+	// the circuit-breaker threshold: the kernel parks the dossier (with a backoff
+	// reactivation) instead of leasing yet another doomed retry (SPEC §4.6).
+	EnvironmentStop string
+}
+
+// Scheduler evaluates deterministic fast-path routing, leasing, expiry reclaim, and transient failure
+// classification within a kernel-owned transaction (SPEC §1.3 K2, §4.1, §4.3–§4.6, §8.3–§8.5, §10.1).
+type Scheduler interface {
+	Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error)
+	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
+	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)
+	ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]Unleasable, error)
+	ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error)
+}
+
+// New constructs the deterministic scheduler with static routing (SPEC §1.3 K2, §4.1, §4.3).
+func New(ids domain.IDGenerator) Scheduler {
+	return NewWithGenome(ids, nil)
+}
+
+// NewWithGenome constructs a scheduler backed by router_state bandit scoring and
+// policy_pack brief templates, anti-patterns, and global rules (SPEC §4.1, §4.3, §5.2, §6.1, §6.4).
+func NewWithGenome(ids domain.IDGenerator, gm genome.Router) Scheduler {
+	return &scheduler{
+		ids:    ids,
+		genome: gm,
+	}
+}

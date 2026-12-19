@@ -1,0 +1,205 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// TestUsageListsEveryOperatorCommand guards against the usage text (and, by
+// extension, the README command table it mirrors) silently falling behind
+// the commands the CLI actually dispatches (SPEC §14.1). Each entry here is
+// a real, reachable command; if one goes missing from `usage`, this fails.
+func TestUsageListsEveryOperatorCommand(t *testing.T) {
+	commands := []string{
+		"version",
+		"init",
+		"watch|serve",
+		"join",
+		"calibrate",
+		"budget set",
+		"node register|run|retire",
+		"node doctor",
+		"node runs",
+		"node attach",
+		"deadman",
+		"ledger backup",
+		"ledger verify",
+		"objective add|priority|emergency",
+		"objective renumber",
+		"okr prune",
+		"alias set",
+		"kr add",
+		"dossier add|show",
+		"dossier retitle",
+		"dossier fold",
+		"repo add|bind",
+		"claim",
+		"unclaimed",
+		"steer",
+		"say",
+		"verdict",
+		"verdict deny",
+		"approve",
+		"reject",
+		"ask open|answer|withdraw",
+		"side-effect resolve",
+		"defect report",
+		"finding ack|act|dismiss",
+		"blind-sample review",
+		"eval add",
+		"eval cold-start",
+		"proposal show|replay|canary|approve|reject",
+		"genome export|import",
+		"genome rollback",
+		"autonomy show|set",
+		"now",
+		"goals",
+		"efficiency",
+		"evolution",
+		"metrics",
+		"events",
+		"team",
+		"token mint|list|revoke",
+		"member set|list",
+		"grant add|revoke",
+		"l3 brief",
+		"l3 journal set|show",
+		"l3 attention",
+		"l3 wait",
+		"snapshot export",
+	}
+	for _, name := range commands {
+		if !strings.Contains(usage, name) {
+			t.Errorf("usage is missing command %q", name)
+		}
+	}
+}
+
+// putFakeExecutables creates an empty, executable file named for each of names in a fresh
+// directory and points PATH at it only, so exec.LookPath resolves exactly that set.
+func putFakeExecutables(t *testing.T, names ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+// TestJoinDetectsInstalledRuntimes covers requirement 1: with no --runtime, `teuet join`
+// detects the bundled runtime adapters (claude, codex, agy, grok) whose vendor CLI is on
+// PATH, declares each found one with its bundled teuet-runtime-<name> adapter command, and
+// reports which were found and which were skipped and why.
+func TestJoinDetectsInstalledRuntimes(t *testing.T) {
+	putFakeExecutables(t, "claude", "grok")
+
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{}
+	var received kernel.JoinRequest
+	var candidatesSeen []nodeagent.RuntimeSpec
+	fake.join = func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		received = req
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := func(_ context.Context, _ plugin.Host, candidates []nodeagent.RuntimeSpec) ([]nodeagent.DiscoveredRuntime, error) {
+		candidatesSeen = candidates
+		results := make([]nodeagent.DiscoveredRuntime, len(candidates))
+		for i, c := range candidates {
+			results[i] = nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+		}
+		return results, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite", "--member", "member-1", "--node", "node-1", "--json"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+
+	if len(candidatesSeen) != 2 || candidatesSeen[0].Name != "claude" || candidatesSeen[0].Command != "teuet-runtime-claude" ||
+		candidatesSeen[1].Name != "grok" || candidatesSeen[1].Command != "teuet-runtime-grok" {
+		t.Fatalf("detected candidates = %+v, want claude and grok declared with their bundled adapter command", candidatesSeen)
+	}
+	if strings.Join(received.Node.Runtimes, ",") != "claude,grok" {
+		t.Fatalf("join request declared runtimes = %v, want exactly the detected ones", received.Node.Runtimes)
+	}
+
+	out := stdout.String()
+	for _, found := range []string{"claude", "grok"} {
+		if !strings.Contains(out, "runtime "+found) || !strings.Contains(out, "found") {
+			t.Fatalf("output did not report %s as found: %s", found, out)
+		}
+	}
+	for _, skipped := range []string{"codex", "agy"} {
+		if !strings.Contains(out, "runtime "+skipped) || !strings.Contains(out, "skipped") {
+			t.Fatalf("output did not report %s as skipped with a reason: %s", skipped, out)
+		}
+	}
+}
+
+// TestJoinExplicitRuntimeWins covers requirement 2: an explicit --runtime still wins over
+// auto-detection, even when a bundled runtime's CLI is present on PATH.
+func TestJoinExplicitRuntimeWins(t *testing.T) {
+	putFakeExecutables(t, "claude")
+
+	home := t.TempDir()
+	const server = "https://team.invalid"
+	fake := &teamClientFake{}
+	var received kernel.JoinRequest
+	var candidatesSeen []nodeagent.RuntimeSpec
+	fake.join = func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		received = req
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}
+	dial := func(cfg api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := func(_ context.Context, _ plugin.Host, candidates []nodeagent.RuntimeSpec) ([]nodeagent.DiscoveredRuntime, error) {
+		candidatesSeen = candidates
+		results := make([]nodeagent.DiscoveredRuntime, len(candidates))
+		for i, c := range candidates {
+			results[i] = nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+		}
+		return results, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", server, "--token", "invite", "--member", "member-1", "--node", "node-1",
+		"--runtime", "custom=my-custom-cli", "--json"}
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+
+	if len(candidatesSeen) != 1 || candidatesSeen[0].Name != "custom" || candidatesSeen[0].Command != "my-custom-cli" {
+		t.Fatalf("explicit --runtime did not win: candidates = %+v", candidatesSeen)
+	}
+	if strings.Join(received.Node.Runtimes, ",") != "custom" {
+		t.Fatalf("join request declared runtimes = %v, want exactly the explicit one", received.Node.Runtimes)
+	}
+	if strings.Contains(stdout.String(), "runtime claude") {
+		t.Fatalf("explicit --runtime still ran auto-detection: %s", stdout.String())
+	}
+}
+
+func TestNoDossierBudgetCommand(t *testing.T) {
+	if strings.Contains(usage, "dossier budget") {
+		t.Fatal("usage still lists removed command \"dossier budget\"")
+	}
+	if _, err := parseOperator([]string{"dossier", "budget", "--dossier", "d-1", "--base-rev", "3", "--cost-cap", "10"}); err == nil {
+		t.Fatal("expected \"dossier budget\" to be rejected as an unknown command")
+	}
+}

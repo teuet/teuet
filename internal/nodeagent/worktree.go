@@ -1,0 +1,278 @@
+package nodeagent
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+type gitWorktreeManager struct {
+	baseDir string
+
+	mu      sync.Mutex
+	baseOID map[string]string
+}
+
+// NewGitWorktreeManager constructs a local Git worktree manager that isolates worker/reviewer
+// sandboxes under baseDir without contacting any remote (SPEC §9.4, §9.6).
+func NewGitWorktreeManager(baseDir string) WorktreeManager {
+	return &gitWorktreeManager{
+		baseDir: baseDir,
+		baseOID: make(map[string]string),
+	}
+}
+
+// worktreeDir is the deterministic path Prepare and resume both use for one dossier, run,
+// and repository: dossierID and runID alone decide it (SPEC K2), so a node can recompute it
+// from the ledger's IDs without L0 ever learning the node-local base directory.
+func worktreeDir(absBase, absRepo string, dossierID, runID domain.ID) string {
+	return filepath.Join(absBase, sanitizePathSegment(string(dossierID)), sanitizePathSegment(string(runID)),
+		fmt.Sprintf("%x", sha256.Sum256([]byte(absRepo))))
+}
+
+// resume reports whether the worktree a predecessor run prepared for dossierID is still
+// present on this node, and if so returns it ready to reuse in place (no clone, no
+// checkout): the adapter session being resumed is tied to that working directory, so a
+// fresh worktree would not let it resume anything. False means the directory was reclaimed
+// or never existed here; the caller falls back to a fresh Prepare (SPEC §8.7).
+func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID) (Worktree, bool) {
+	absRepo, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return Worktree{}, false
+	}
+	baseDir := m.baseDir
+	if baseDir == "" {
+		baseDir = filepath.Join(absRepo, ".teuet-worktrees")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return Worktree{}, false
+	}
+	wtDir := worktreeDir(absBase, absRepo, dossierID, priorRunID)
+	if info, err := os.Stat(wtDir); err != nil || !info.IsDir() {
+		return Worktree{}, false
+	}
+	commonRaw, err := merge.RunGit(ctx, wtDir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return Worktree{}, false
+	}
+	commonDir := strings.TrimSpace(commonRaw)
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(wtDir, commonDir)
+	}
+	var branch string
+	if ref, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		branch = strings.TrimPrefix(strings.TrimSpace(ref), "refs/heads/")
+	}
+	return Worktree{Path: wtDir, CommonGitDir: commonDir, Branch: branch}, true
+}
+
+func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossierID, runID domain.ID, readOnly bool, baseRef string) (Worktree, error) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return Worktree{}, errors.New("repository root is required")
+	}
+	if strings.TrimSpace(string(dossierID)) == "" || strings.TrimSpace(string(runID)) == "" {
+		return Worktree{}, errors.New("dossier id and run id are required")
+	}
+	absRepo, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return Worktree{}, err
+	}
+	baseDir := m.baseDir
+	if baseDir == "" {
+		baseDir = filepath.Join(absRepo, ".teuet-worktrees")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return Worktree{}, err
+	}
+	if err := os.MkdirAll(absBase, 0o700); err != nil {
+		return Worktree{}, fmt.Errorf("create worktree base directory: %w", err)
+	}
+
+	// A worktree based on the dossier's merge target can fast-forward that target.
+	resolveFrom := strings.TrimSpace(baseRef)
+	if resolveFrom == "" {
+		resolveFrom = "HEAD"
+	}
+	baseOID, err := merge.RunGit(ctx, absRepo, "rev-parse", "--verify", "--end-of-options", resolveFrom)
+	if err != nil {
+		return Worktree{}, fmt.Errorf("resolve repository base ref %q: %w", resolveFrom, err)
+	}
+
+	wtDir := worktreeDir(absBase, absRepo, dossierID, runID)
+	if !pathWithinDir(wtDir, absBase) {
+		return Worktree{}, errors.New("worktree path escapes base directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(wtDir), 0o700); err != nil {
+		return Worktree{}, fmt.Errorf("create worktree parent directory: %w", err)
+	}
+
+	if err := merge.ProtectRepository(ctx, absRepo); err != nil {
+		return Worktree{}, fmt.Errorf("protect repository refs: %w", err)
+	}
+	if err := cloneWorkspace(ctx, absRepo, wtDir); err != nil {
+		return Worktree{}, fmt.Errorf("clone isolated workspace: %w", err)
+	}
+	var branch string
+	if readOnly {
+		if _, err := merge.RunGit(ctx, wtDir, "checkout", "--detach", strings.TrimSpace(baseOID), "--"); err != nil {
+			return Worktree{}, fmt.Errorf("checkout isolated workspace: %w", err)
+		}
+	} else {
+		branch = fmt.Sprintf("fleet/%s/%s", sanitizePathSegment(string(dossierID)), sanitizePathSegment(string(runID)))
+		if !merge.IsFleetBranch(branch) {
+			return Worktree{}, fmt.Errorf("invalid worker branch %q", branch)
+		}
+		if _, err := merge.RunGit(ctx, wtDir, "checkout", "-b", branch, strings.TrimSpace(baseOID), "--"); err != nil {
+			return Worktree{}, fmt.Errorf("checkout worker branch: %w", err)
+		}
+		// Preflight verify branch inside the prepared worktree before spawn.
+		actualRef, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD")
+		if err != nil || strings.TrimSpace(actualRef) != "refs/heads/"+branch {
+			return Worktree{}, fmt.Errorf("worktree HEAD %q does not match expected branch %q", actualRef, branch)
+		}
+	}
+
+	commonRaw, err := merge.RunGit(ctx, wtDir, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return Worktree{}, fmt.Errorf("resolve git common dir: %w", err)
+	}
+	commonDir := strings.TrimSpace(commonRaw)
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(wtDir, commonDir)
+	}
+
+	m.mu.Lock()
+	m.baseOID[wtDir] = strings.TrimSpace(baseOID)
+	m.mu.Unlock()
+	return Worktree{Path: wtDir, CommonGitDir: commonDir, Branch: branch}, nil
+}
+
+// dossierDirs lists the dossiers that currently own worktrees under the base directory.
+func (m *gitWorktreeManager) dossierDirs() []domain.ID {
+	entries, _ := os.ReadDir(m.baseDir)
+	var ids []domain.ID
+	for _, e := range entries {
+		if e.IsDir() {
+			ids = append(ids, domain.ID(e.Name()))
+		}
+	}
+	return ids
+}
+
+// reclaim removes every worktree of dossierID except those of busy runs, and returns
+// the (sanitized) run ids whose worktree it removed, so the caller can also drop their
+// node-local stream files (SPEC; dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ).
+func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]bool) []domain.ID {
+	dir := filepath.Join(m.baseDir, sanitizePathSegment(string(dossierID)))
+	runs, _ := os.ReadDir(dir)
+	var removed []domain.ID
+	for _, r := range runs {
+		if !busy[domain.ID(r.Name())] {
+			killRootProcesses(filepath.Join(dir, r.Name()))
+			_ = os.RemoveAll(filepath.Join(dir, r.Name()))
+			removed = append(removed, domain.ID(r.Name()))
+		}
+	}
+	_ = os.Remove(dir) // only succeeds once empty
+	return removed
+}
+
+func cloneWorkspace(ctx context.Context, source, path string) error {
+	if _, err := merge.RunGit(ctx, source, "clone", "--no-hardlinks", "--no-checkout", "--", source, path); err != nil {
+		return err
+	}
+	_, err := merge.RunGit(ctx, path, "remote", "remove", "origin")
+	return err
+}
+
+// publishWorker force-updates the worker's fleet branch from its worktree. Fleet branches are
+// scratch refs owned by the fleet rather than shared history (SPEC §9.6), and a delivery is
+// identified by its commit digest, not by the branch's history, so a rework/rebase-only retry
+// that rewrites the branch (a rebase onto a new main) must still be able to publish over the
+// prior run's tip. The merge.IsFleetBranch guard still refuses to force-update anything else.
+func (m *gitWorktreeManager) publishWorker(ctx context.Context, root string, wt Worktree) error {
+	if !merge.IsFleetBranch(wt.Branch) {
+		return merge.ErrInvalidRef
+	}
+	ref := "refs/heads/" + wt.Branch
+	_, err := merge.RunGit(ctx, root, "fetch", "--no-tags", "--no-write-fetch-head", "--", wt.Path, "+HEAD:"+ref)
+	return err
+}
+
+func (m *gitWorktreeManager) ChangedPaths(ctx context.Context, worktreePath string) ([]string, error) {
+	if strings.TrimSpace(worktreePath) == "" {
+		return nil, errors.New("worktree path is required")
+	}
+	absWT, err := filepath.Abs(worktreePath)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	baseOID := m.baseOID[absWT]
+	m.mu.Unlock()
+
+	seen := make(map[string]bool)
+	addPath := func(p string) {
+		if p != "" {
+			seen[p] = true
+		}
+	}
+
+	if baseOID == "" {
+		baseOID = "HEAD~1"
+	}
+	if out, err := merge.RunGit(ctx, absWT, "diff", "--name-only", "-z", "--no-renames", baseOID+"..HEAD", "--"); err == nil {
+		for path := range strings.SplitSeq(out, "\x00") {
+			addPath(path)
+		}
+	}
+
+	statusOut, err := merge.RunGit(ctx, absWT, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+	if err != nil {
+		return nil, fmt.Errorf("read worktree status: %w", err)
+	}
+	for entry := range strings.SplitSeq(statusOut, "\x00") {
+		if len(entry) >= 4 {
+			addPath(entry[3:])
+		}
+	}
+
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+func sanitizePathSegment(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), ".")
+	if s == "" {
+		return "item"
+	}
+	return s
+}
+
+func pathWithinDir(child, parent string) bool {
+	rel, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

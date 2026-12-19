@@ -1,0 +1,478 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
+	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
+)
+
+const fakeConversationID = "2ea6424d-1dcc-4c03-b4cf-65de909869c0"
+
+func fakeCLI(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(path, readFile(t, "testdata/fake-agy.sh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+func TestAgyStartAndResume(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	dir := t.TempDir()
+	worktree := filepath.Join(dir, "linked worktree")
+	if err := os.Mkdir(worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(dir, "repo", ".git")
+	argvPath, envPath := filepath.Join(dir, "argv"), filepath.Join(dir, "env")
+	req := plugin.StartRequest{
+		Model: "agy-model", Prompt: "keep 'quotes', $vars, and `backticks`\nsecond line",
+		Sandbox: plugin.Sandbox{Worktree: worktree, ExtraWritable: []string{gitDir, " "}},
+		Env:     map[string]string{"FAKE_AGY_ARGV": argvPath, "FAKE_AGY_ENV": envPath, "GIT_TERMINAL_PROMPT": "1"},
+	}
+	prompt := "Your shell may start outside your working directory: run `cd '" + worktree + "'` before any command.\n\n" + req.Prompt
+
+	for _, resume := range []bool{false, true} {
+		op := adapter.Start
+		wantArgv := []string{"--output-format", "stream-json", "--model", "agy-model",
+			"--mode", "auto", "--dangerously-skip-permissions", "--add-dir", worktree, "--add-dir", gitDir}
+		if resume {
+			req.SessionID = " 7a4d2903-d1ba-428d-b1c8-7cc9742e74fc "
+			op = adapter.Resume
+			wantArgv = append(wantArgv, "--conversation", strings.TrimSpace(req.SessionID))
+		}
+		wantArgv = append(wantArgv, "-p", prompt)
+		var events []plugin.Event
+		if err := op(context.Background(), req, func(event plugin.Event) error {
+			events = append(events, event)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		wantID := runtimecli.FirstText(req.SessionID, fakeConversationID)
+		// events[0] is the init row's own progress line, emitted before the
+		// session ID it shares the line with (SPEC §5.1, §8.3 run_silent).
+		if len(events) != 5 || events[0].Output != "init" || events[1].SessionID != wantID ||
+			events[3].Output != "The rate limit docs are updated." || events[4].Exit == nil || events[4].Exit.Code != 0 {
+			t.Fatalf("expected init progress, session %s, usage, and successful exit, got %+v", wantID, events)
+		}
+		usage := events[2].Usage
+		if usage == nil || usage.Tokens == nil || *usage.Tokens != 20 ||
+			usage.Cost == nil || *usage.Cost != 0.002 || usage.Basis == nil || *usage.Basis != domain.BasisMeasured {
+			t.Fatalf("unexpected usage: %+v", usage)
+		}
+		gotArgv := strings.Split(strings.TrimSuffix(string(readFile(t, argvPath)), "\x00"), "\x00")
+		if !slices.Equal(gotArgv, wantArgv) {
+			t.Fatalf("argv = %q, want %q", gotArgv, wantArgv)
+		}
+		realWorktree, err := filepath.EvalSymlinks(worktree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(readFile(t, envPath)); got != realWorktree+"\n0\n" {
+			t.Fatalf("unexpected CWD and GIT_TERMINAL_PROMPT: %q", got)
+		}
+	}
+
+	req.SessionID = " "
+	req.Env["FAKE_AGY_ARGV"] = filepath.Join(dir, "missing-session-argv")
+	if err := adapter.Resume(context.Background(), req, func(plugin.Event) error { return nil }); !errors.Is(err, plugin.ErrMissingSessionID) {
+		t.Fatalf("Resume error = %v, want ErrMissingSessionID", err)
+	}
+	if _, err := os.Stat(req.Env["FAKE_AGY_ARGV"]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resume without session started the CLI, stat error = %v", err)
+	}
+}
+
+// TestAgyProbeReportsUsage pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 1: a
+// healthy agy probe reads agy's own read-only "usage" command, selects the rows for the
+// model's family, and reports the governing (lowest-remaining) window's reading, scaled to
+// RemainingUnits/CapacityUnits so existing unit-based routing already uses it.
+func TestAgyProbeReportsUsage(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: "claude-sonnet"})
+	if err != nil {
+		t.Fatalf("Probe error: %v", err)
+	}
+	if !resp.OK || resp.QuotaUnavailable != "" {
+		t.Fatalf("Probe() = %+v, want OK with no QuotaUnavailable", resp)
+	}
+	// Claude and GPT models: weekly 92%% remaining, five hour 84%% remaining; five hour governs.
+	if resp.RemainingPercent == nil || *resp.RemainingPercent != 84 {
+		t.Fatalf("RemainingPercent = %v, want 84", resp.RemainingPercent)
+	}
+	if resp.Window != "5h" {
+		t.Fatalf("Window = %q, want %q", resp.Window, "5h")
+	}
+	wantResetsAt := time.Date(2026, 12, 18, 11, 43, 24, 0, time.UTC)
+	if resp.ResetsAt == nil || !resp.ResetsAt.Equal(wantResetsAt) {
+		t.Fatalf("ResetsAt = %v, want %v", resp.ResetsAt, wantResetsAt)
+	}
+	if resp.RemainingUnits == nil || *resp.RemainingUnits != 8400 || resp.CapacityUnits == nil || *resp.CapacityUnits != 10000 {
+		t.Fatalf("RemainingUnits/CapacityUnits = %v/%v, want 8400/10000", resp.RemainingUnits, resp.CapacityUnits)
+	}
+}
+
+// capturedAgyUsageText is the verbatim stdout of `agy usage` on real agy-cli, which is
+// tab-separated text, not JSON: one row per model family and window (dossier
+// id-23EOEEXZ43R4372C6G3IG6HVAZ, captured 2026-12-18).
+//
+//go:embed testdata/usage.txt
+var capturedAgyUsageText string
+
+// TestAgyUsageTextParsedPerModelFamily pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ
+// requirement 1: a pool's reading comes from the model family it routes to — Gemini
+// models read the "Gemini Models" rows, claude-*/gpt-* models read the "Claude and GPT
+// models" rows — and the governing reading is the lowest-remaining of that family's
+// windows; a window reporting "disabled" carries no limit and is skipped, not treated as
+// 0%% remaining.
+func TestAgyUsageTextParsedPerModelFamily(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		family        agyUsageFamily
+		wantRemaining float64
+		wantWindow    string
+		wantResetsAt  time.Time
+	}{
+		{
+			// Five hour is disabled, so weekly (0%% remaining) governs even though it is
+			// the only usable window, not "no reading at all".
+			name:   "gemini family skips its disabled window and uses the one usable window",
+			family: agyUsageFamilyGemini, wantRemaining: 0, wantWindow: "weekly",
+			wantResetsAt: time.Date(2026, 12, 20, 0, 30, 20, 0, time.UTC),
+		},
+		{
+			name:   "claude and gpt family picks the lower-remaining of its two usable windows",
+			family: agyUsageFamilyClaudeOrGPT, wantRemaining: 84, wantWindow: "5h",
+			wantResetsAt: time.Date(2026, 12, 18, 11, 43, 24, 0, time.UTC),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reading, ok := parseAgyUsageText(capturedAgyUsageText, tc.family)
+			if !ok {
+				t.Fatalf("parseAgyUsageText(%q) = not found, want a reading", tc.family)
+			}
+			if reading.remaining != tc.wantRemaining {
+				t.Fatalf("remaining = %v, want %v", reading.remaining, tc.wantRemaining)
+			}
+			if reading.window != tc.wantWindow {
+				t.Fatalf("window = %q, want %q", reading.window, tc.wantWindow)
+			}
+			if reading.resetsAt == nil || !reading.resetsAt.Equal(tc.wantResetsAt) {
+				t.Fatalf("resetsAt = %v, want %v", reading.resetsAt, tc.wantResetsAt)
+			}
+		})
+	}
+
+	for _, model := range []string{"gemini-3-pro", "gemini-3-pro-high", "GEMINI-3-PRO"} {
+		if got := agyUsageFamilyForModel(model); got != agyUsageFamilyGemini {
+			t.Fatalf("agyUsageFamilyForModel(%q) = %q, want %q", model, got, agyUsageFamilyGemini)
+		}
+	}
+	for _, model := range []string{"claude-sonnet", "gpt-5-mid", "claude-sonnet-high"} {
+		if got := agyUsageFamilyForModel(model); got != agyUsageFamilyClaudeOrGPT {
+			t.Fatalf("agyUsageFamilyForModel(%q) = %q, want %q", model, got, agyUsageFamilyClaudeOrGPT)
+		}
+	}
+	if got := agyUsageFamilyForModel("grok-4"); got != "" {
+		t.Fatalf("agyUsageFamilyForModel(unrecognized) = %q, want empty", got)
+	}
+}
+
+func TestAgyErrorsAndMissingUsage(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	worktree := t.TempDir()
+	for _, tc := range []struct {
+		scenario string
+		class    plugin.ErrorClass
+		exit     int
+	}{
+		{"quota", plugin.ErrorQuota, 0},
+		{"quota_stderr", plugin.ErrorQuota, 1},
+		{"auth", plugin.ErrorAuth, 0},
+		{"failure", plugin.ErrorFailure, 0},
+		{"no_result", plugin.ErrorFailure, 0},
+		{"no_usage", "", 0},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			var failure *plugin.RuntimeError
+			var exit *plugin.ExitEvent
+			err := adapter.Start(context.Background(), plugin.StartRequest{
+				CWD: worktree, Env: map[string]string{"FAKE_AGY_SCENARIO": tc.scenario},
+			}, func(event plugin.Event) error {
+				if event.Usage != nil {
+					t.Errorf("unexpected usage: %+v", event.Usage)
+				}
+				if event.Error != nil {
+					failure = event.Error
+				}
+				if event.Exit != nil {
+					exit = event.Exit
+				}
+				return nil
+			})
+			if err != nil || exit == nil || exit.Code != tc.exit {
+				t.Fatalf("Start returned %v and exit %+v, want exit %d", err, exit, tc.exit)
+			}
+			if tc.class == "" {
+				if failure != nil {
+					t.Fatalf("unexpected failure: %+v", failure)
+				}
+			} else if failure == nil || failure.Class != tc.class {
+				t.Fatalf("error = %+v, want %s", failure, tc.class)
+			}
+			if tc.scenario == "quota" {
+				want := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+				if failure.RetryAt == nil || !failure.RetryAt.Equal(want) {
+					t.Fatalf("retry_at = %v, want %v", failure.RetryAt, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAgyProbeFlagCheck pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 1 & the
+// owner's note: agy has no confirmed read-only status command, so its probe is the --help
+// flag check plus the "usage" read (TestAgyProbeReportsUsage below) and nothing else; it
+// never starts a model turn, so a scenario that only the removed turn could have reached
+// (e.g. an unauthenticated stream row) is no longer a probe failure mode at all.
+func TestAgyProbeFlagCheck(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		env   map[string]string
+		class plugin.ErrorClass
+	}{
+		{},
+		{map[string]string{"FAKE_AGY_HELP_DROP": "--conversation"}, plugin.ErrorEnvironment},
+	} {
+		resp, err := adapter.Probe(ctx, plugin.ProbeRequest{Env: tc.env})
+		if err != nil || resp.OK != (tc.class == "") ||
+			(tc.class != "" && (resp.Error == nil || resp.Error.Class != tc.class)) {
+			t.Fatalf("Probe(%v) = %+v, %v, want class %q", tc.env, resp, err, tc.class)
+		}
+	}
+}
+
+func TestAgyStartCancelKillsHangingChild(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	started := time.Now()
+	err := adapter.Start(runCtx, plugin.StartRequest{
+		CWD: t.TempDir(), Env: map[string]string{"FAKE_AGY_SCENARIO": "hang"},
+	}, func(event plugin.Event) error {
+		if event.SessionID == fakeConversationID {
+			stop()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || time.Since(started) > 5*time.Second {
+		t.Fatalf("Start after %v = %v, want prompt cancellation of the CLI and its descendant", time.Since(started), err)
+	}
+}
+
+// capturedAgyStream is the verbatim stdout of
+// `agy --output-format stream-json ... -p "reply with the word ok"` on
+// agy-cli 1.5.32, which nests status/response/usage under "result" and
+// streams assistant text as step_update.text_delta.
+//
+//go:embed testdata/final.jsonl
+var capturedAgyStream string
+
+func TestAgyParsesNestedResultSuccess(t *testing.T) {
+	var result runtimecli.Line
+	for line := range strings.Lines(capturedAgyStream) {
+		result = parseAgyLine([]byte(line))
+	}
+	if !result.Terminal {
+		t.Fatalf("expected the nested result row to be terminal, got %+v", result)
+	}
+	if result.Failure != "" {
+		t.Fatalf("unexpected failure: %q", result.Failure)
+	}
+	if result.Output != "ok\n" {
+		t.Fatalf("Output = %q, want %q", result.Output, "ok\n")
+	}
+	if result.SessionID != "987287aa-73ef-4c37-ac17-629fa072ae9c" {
+		t.Fatalf("SessionID = %q, want captured conversation id", result.SessionID)
+	}
+}
+
+func TestAgyNestedResultUsageReported(t *testing.T) {
+	var result runtimecli.Line
+	for line := range strings.Lines(capturedAgyStream) {
+		result = parseAgyLine([]byte(line))
+	}
+	if result.Usage.Tokens == nil || *result.Usage.Tokens != 11891 {
+		t.Fatalf("Usage = %+v, want tokens 11891 (input_tokens+output_tokens from result.usage)", result.Usage)
+	}
+}
+
+func TestAgyNestedResultFailureReported(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		line   string
+		wantIn string
+	}{
+		{
+			name:   "ERROR status carries response text",
+			line:   `{"event":"result","result":{"conversation_id":"987287aa-73ef-4c37-ac17-629fa072ae9c","status":"ERROR","response":"the model refused the request"}}`,
+			wantIn: "the model refused the request",
+		},
+		{
+			name:   "FAILED status without response falls back to status label",
+			line:   `{"event":"result","result":{"conversation_id":"987287aa-73ef-4c37-ac17-629fa072ae9c","status":"FAILED"}}`,
+			wantIn: "FAILED",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := parseAgyLine([]byte(tc.line))
+			if !result.Terminal {
+				t.Fatalf("expected terminal result row, got %+v", result)
+			}
+			if result.Output != "" {
+				t.Fatalf("unexpected output on failure: %q", result.Output)
+			}
+			if !strings.Contains(result.Failure, tc.wantIn) {
+				t.Fatalf("Failure = %q, want it to contain %q", result.Failure, tc.wantIn)
+			}
+		})
+	}
+}
+
+// capturedAgySteps is a recorded agy --output-format stream-json turn (dossier
+// id-B5AUAJYCLRXWESVS4UB2575NOC, captured 2026-12-18) with an init row and
+// step_update rows for one tool call and one assistant message, before the
+// final nested result row.
+//
+//go:embed testdata/steps.jsonl
+var capturedAgySteps string
+
+func TestAgyStepUpdatesEmitProgressEvents(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "agy")
+	body := "#!/bin/sh\ncat <<'TEUET_AGY_STEPS_EOF'\n" + capturedAgySteps + "TEUET_AGY_STEPS_EOF\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: script}}
+
+	var events []plugin.Event
+	if err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(event plugin.Event) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A progress event (Approach unset) is distinct from the run's one final
+	// Output event (Approach set by runtimecli.OutputEvent), even though the
+	// assistant's last step_update and the final result here carry the same
+	// text.
+	var progress []string
+	sessionIdx := -1
+	for i, ev := range events {
+		if ev.SessionID != "" {
+			sessionIdx = i
+		}
+		if ev.Output != "" && ev.Approach == "" {
+			progress = append(progress, ev.Output)
+		}
+	}
+	want := []string{"init agy-model", "tool run_command", "tool run_command", "The rate limit docs are updated."}
+	if !slices.Equal(progress, want) {
+		t.Fatalf("progress events = %v, want %v (from %+v)", progress, want, events)
+	}
+	if sessionIdx < 1 {
+		t.Fatalf("expected the init row's progress event to precede its session id, got %+v", events)
+	}
+	last := events[len(events)-1]
+	if last.Exit == nil || last.Exit.Code != 0 {
+		t.Fatalf("expected a successful exit, got %+v", events)
+	}
+}
+
+func TestAgyQualifiesViaHost(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "agy-adapter")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build agy adapter: %v: %s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	host := plugin.NewHost()
+	runtime, err := host.StartRuntime(ctx, binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	caps := runtime.Handshake().Capabilities
+	if !slices.Contains(caps, "agy") || !slices.Contains(caps, "session_capture") {
+		t.Fatalf("unexpected handshake capabilities: %v", caps)
+	}
+	if result, err := host.QualifyRuntime(ctx, runtime, map[string]string{"TEUET_AGY_BIN": fakeCLI(t)}); err != nil || !result.Passed {
+		t.Fatalf("qualification = %+v, %v", result, err)
+	}
+}
+
+func TestAgyEffortSelectsModelVariant(t *testing.T) {
+	for _, tc := range []struct {
+		model, effort, want string
+	}{
+		{"gemini-3-pro", "high", "gemini-3-pro-high"},
+		{"gemini-3-pro-low", "high", "gemini-3-pro-high"},
+		{"gemini-3-pro-high", "high", "gemini-3-pro-high"},
+		{"agy-model", "", "agy-model"},
+	} {
+		args := buildAgyArgs(plugin.StartRequest{Model: tc.model, Effort: tc.effort}, "")
+		i := slices.Index(args, "--model")
+		if i < 0 || i+1 >= len(args) || args[i+1] != tc.want {
+			t.Fatalf("buildAgyArgs(%q, %q) model = %v, want %q", tc.model, tc.effort, args, tc.want)
+		}
+	}
+}
+
+// TestAgyQuotaFamilyFollowsDeclaredModels: a pool's probe reads the family of the declared model
+// it routes to. A claude-opus-5-5 pool reads the "Claude and GPT models" rows (84%, five hour),
+// never the Gemini family's 0% row; a gemini pool reads the Gemini row.
+func TestAgyQuotaFamilyFollowsDeclaredModels(t *testing.T) {
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
+	for _, tc := range []struct {
+		model string
+		want  float64
+	}{
+		{"claude-opus-5-5", 84},
+		{"gemini-3-pro", 0},
+	} {
+		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: tc.model})
+		if err != nil {
+			t.Fatalf("Probe(%q) error: %v", tc.model, err)
+		}
+		if resp.RemainingPercent == nil || *resp.RemainingPercent != tc.want {
+			t.Fatalf("Probe(%q) RemainingPercent = %v, want %v", tc.model, resp.RemainingPercent, tc.want)
+		}
+	}
+}

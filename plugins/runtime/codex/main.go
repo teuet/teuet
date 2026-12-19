@@ -1,0 +1,561 @@
+// Command codex is the out-of-process Codex CLI runtime adapter plugin (SPEC §12.1–§12.2).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/plugins/runtime/internal"
+)
+
+var requiredCodexExecFlags = []string{
+	"--json",
+	"-C",
+	"--sandbox",
+	"-m",
+	"-c",
+	"--add-dir",
+	"--skip-git-repo-check",
+}
+
+type codexAdapter struct {
+	binary string
+	now    func() time.Time
+}
+
+func newAdapter() plugin.RuntimeHandler {
+	return &codexAdapter{
+		binary: os.Getenv("TEUET_CODEX_BIN"),
+		now:    func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (a *codexAdapter) resolveBinary(env map[string]string) string {
+	return (runtimecli.CLI{Name: "codex", Binary: a.binary}).ResolveBinary(env)
+}
+
+func (a *codexAdapter) currentTime() time.Time {
+	// Local, not UTC: a vendor's bare "try again at 9:05 AM" is this node's wall clock,
+	// and plugin.ParseRetryAt reads it in this time's Location (it returns UTC).
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
+}
+
+func codexEffort(req plugin.StartRequest) string {
+	return runtimecli.Effort(req.Effort, req.Tier, "xhigh")
+}
+
+func buildCodexStartArgs(req plugin.StartRequest) []string {
+	return append(appendCodexArgs([]string{"exec"}, req), "-")
+}
+
+// buildCodexResumeArgs resumes a session. codex-cli 0.177's `codex exec
+// resume` subcommand does not accept -C/--sandbox/--add-dir (they are
+// exec-level options: "codex exec [OPTIONS] <COMMAND> [ARGS]"), so every
+// exec-level flag must be placed before the "resume" subcommand, not after
+// it. --skip-git-repo-check is accepted at both levels but is placed here
+// too for consistency with the start argv.
+func buildCodexResumeArgs(req plugin.StartRequest) ([]string, error) {
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		return nil, plugin.ErrMissingSessionID
+	}
+	args := appendCodexArgs([]string{"exec"}, req)
+	return append(args, "resume", sessionID, "-"), nil
+}
+
+func appendCodexArgs(args []string, req plugin.StartRequest) []string {
+	args = append(args, "--json")
+	if workDir := runtimecli.WorkDir(req); workDir != "" {
+		args = append(args, "-C", workDir)
+	}
+	// Runs already execute inside a node-managed worktree, so isolation is the
+	// node/container boundary, not codex's own sandbox (the same reasoning
+	// that gives claude bypassPermissions and grok --always-approve; see
+	// plugins/runtime/README.md). workspace-write keeps every .git directory
+	// read-only even with --add-dir, so git commit fails in a linked
+	// worktree; danger-full-access is required for a real run to commit.
+	// --add-dir only widens workspace-write's own writable roots, so it is
+	// meaningless (and dropped) under danger-full-access.
+	args = append(args, "--sandbox", "danger-full-access")
+	if m := strings.TrimSpace(req.Model); m != "" {
+		args = append(args, "-m", m)
+	}
+	args = append(args, "-c", fmt.Sprintf(`model_reasoning_effort=%q`, codexEffort(req)))
+	// Node-managed worktrees are not necessarily trusted git repos/dirs from
+	// Codex's point of view; without this the live probe and real runs can
+	// fail with "Not inside a trusted directory" outside a recognized repo.
+	return append(args, "--skip-git-repo-check")
+}
+
+// codexInstructionSurfaceRoots names the fixed, well-known locations of codex's own
+// user-level configuration under base — global AGENTS.md, config, prompts, and skills
+// (SPEC §12.2, dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). It excludes auth.json.
+func codexInstructionSurfaceRoots(base string) []string {
+	if strings.TrimSpace(base) == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(base, "AGENTS.md"),
+		filepath.Join(base, "config.toml"),
+		filepath.Join(base, "prompts"),
+		filepath.Join(base, "skills"),
+	}
+}
+
+// codexRunEnv builds the merged process env for one codex invocation, isolating CODEX_HOME
+// to a private, project-only directory that still carries the real auth file when the node
+// asked for --isolate-user-config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
+// Isolation off returns env unchanged and a no-op cleanup; the caller always calls cleanup
+// once the command using env has exited.
+func codexRunEnv(req plugin.StartRequest) (env []string, cleanup func(), err error) {
+	env = plugin.MergeEnv(nil, req.Env)
+	cleanup = func() {}
+	if !runtimecli.IsolateUserConfig(req.Env) {
+		return env, cleanup, nil
+	}
+	home, cleanupHome, err := runtimecli.IsolatedCodexHome(runtimecli.CodexHome(req.Env))
+	if err != nil {
+		return env, cleanup, err
+	}
+	return runtimecli.SetEnv(env, "CODEX_HOME", home), cleanupHome, nil
+}
+
+func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plugin.ProbeResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return plugin.ProbeResponse{}, err
+	}
+	bin := a.resolveBinary(req.Env)
+	env := plugin.MergeEnv(nil, req.Env)
+
+	// Re-read --help of the installed binary and fail when any required flag is absent.
+	helpRes, helpErr := plugin.RunDetachedCommand(ctx, "", env, nil, 512<<10, bin, "exec", "--help")
+	if ctx.Err() != nil {
+		return plugin.ProbeResponse{}, ctx.Err()
+	}
+	helpText := helpRes.Stdout + "\n" + helpRes.Stderr
+	if helpErr != nil {
+		return plugin.ProbeResponse{
+			OK: false,
+			Error: &plugin.RuntimeError{
+				Class:   plugin.ErrorEnvironment,
+				Message: fmt.Sprintf("codex exec --help failed: %v", helpErr),
+			},
+		}, nil
+	}
+	for _, flag := range requiredCodexExecFlags {
+		if !strings.Contains(helpText, flag) {
+			return plugin.ProbeResponse{
+				OK: false,
+				Error: &plugin.RuntimeError{
+					Class:   plugin.ErrorEnvironment,
+					Message: fmt.Sprintf("codex exec --help missing required flag %s", flag),
+				},
+			}, nil
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "teuet-codex-probe-*")
+	if err != nil {
+		return plugin.ProbeResponse{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// Build the real resume argv (the one Resume() would send) and check the
+	// installed CLI's argument parser accepts it, instead of only checking
+	// that "codex exec resume --help" text mentions a flag by name. On
+	// codex-cli 0.177, `codex exec resume` rejects exec-level options
+	// (-C/--sandbox/--add-dir) placed after the "resume" subcommand, so a
+	// text-only check of resume --help would not have caught that argv was
+	// rejected at runtime with "unexpected argument".
+	resumeArgs, resumeArgsErr := buildCodexResumeArgs(plugin.StartRequest{
+		SessionID: "teuet-probe-session",
+		CWD:       tmpDir,
+		Model:     req.Model,
+	})
+	if resumeArgsErr != nil {
+		return plugin.ProbeResponse{}, resumeArgsErr
+	}
+	resumeArgs[len(resumeArgs)-1] = "--help" // replace the stdin prompt marker; only argv parsing is checked
+	resumeCheck, resumeCheckErr := plugin.RunDetachedCommand(ctx, tmpDir, env, nil, 512<<10, bin, resumeArgs...)
+	if ctx.Err() != nil {
+		return plugin.ProbeResponse{}, ctx.Err()
+	}
+	resumeCheckText := resumeCheck.Stdout + "\n" + resumeCheck.Stderr
+	if resumeCheckErr != nil || strings.Contains(resumeCheckText, "unexpected argument") {
+		return plugin.ProbeResponse{
+			OK: false,
+			Error: &plugin.RuntimeError{
+				Class:   plugin.ErrorEnvironment,
+				Message: fmt.Sprintf("codex rejected resume argv %q: %s", resumeArgs, strings.TrimSpace(resumeCheckText)),
+			},
+		}, nil
+	}
+
+	if rtErr := checkCodexLoginStatus(ctx, bin, env); rtErr != nil {
+		if ctx.Err() != nil {
+			return plugin.ProbeResponse{}, ctx.Err()
+		}
+		return plugin.ProbeResponse{OK: false, Error: rtErr}, nil
+	}
+	if ctx.Err() != nil {
+		return plugin.ProbeResponse{}, ctx.Err()
+	}
+
+	resp := plugin.ProbeResponse{OK: true}
+	applyCodexUsage(&resp)
+	return resp, nil
+}
+
+// checkCodexLoginStatus runs the codex CLI's own read-only "login status" subcommand and
+// reports an auth-class RuntimeError when it is not logged in. "codex login status" prints
+// "Logged in ..." or "Not logged in" on stderr and exits 0 or 1 either way (verified directly against
+// the installed CLI, dossier id-23EOEEXZ43R4372C6G3IG6HVAZ); a run error or any
+// output not starting with "Logged in" is treated as the same logged-out signal. This is the
+// only credential read the probe performs, and it starts no model turn.
+func checkCodexLoginStatus(ctx context.Context, bin string, env []string) *plugin.RuntimeError {
+	res, err := plugin.RunDetachedCommand(ctx, "", env, nil, 64<<10, bin, "login", "status")
+	if ctx.Err() != nil {
+		return nil
+	}
+	// The real CLI prints its status line on stderr ("Logged in using ChatGPT", exit 0),
+	// so both streams are checked.
+	if err == nil && (strings.HasPrefix(strings.TrimSpace(res.Stdout), "Logged in") ||
+		strings.HasPrefix(strings.TrimSpace(res.Stderr), "Logged in")) {
+		return nil
+	}
+	msg := strings.TrimSpace(runtimecli.FirstText(res.Stdout, res.Stderr))
+	if msg == "" {
+		msg = "codex login status reported not logged in"
+	}
+	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg}
+}
+
+// applyCodexUsage reports the codex pool's quota reading as unavailable. codex-cli's
+// "exec --json" stream was assumed to carry a "token_count" event with primary/secondary
+// rate-limit windows, but a sanitized real recording of that stream (testdata/final.jsonl,
+// dossier id-23EOEEXZ43R4372C6G3IG6HVAZ) carries no such event: the shape was modeled, not
+// observed. Lacking real evidence for a read-only quota source, the reading stays
+// unavailable with a reason (K7) rather than parse and trust an unconfirmed shape; the probe
+// starts no turn at all, so there is no stream to read a reading from in the first place.
+func applyCodexUsage(resp *plugin.ProbeResponse) {
+	resp.QuotaUnavailable = plugin.QuotaSourceUnavailable
+}
+
+func (a *codexAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	args := buildCodexStartArgs(req)
+	return a.run(ctx, req, args, emit)
+}
+
+func (a *codexAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	args, err := buildCodexResumeArgs(req)
+	if err != nil {
+		return err
+	}
+	return a.run(ctx, req, args, emit)
+}
+
+func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
+	bin := a.resolveBinary(req.Env)
+	workDir := runtimecli.WorkDir(req)
+	env, cleanupEnv, err := codexRunEnv(req)
+	if err != nil {
+		if emitErr := emit(plugin.Event{Error: plugin.ClassifyRuntimeError(1, err.Error(), a.currentTime())}); emitErr != nil {
+			return emitErr
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 1}})
+	}
+	defer cleanupEnv()
+
+	var (
+		sessionEmitted bool
+		totalTokens    int64
+		hasTokens      bool
+		totalCost      float64
+		hasCost        bool
+		jsonErrors     []string
+		// lastOutput holds the most recent agent message seen; finalOutput
+		// holds one explicitly marked phase "final_answer". Only one of the
+		// two (final_answer, when present) becomes the run's Output -
+		// earlier commentary messages are never concatenated in front of it.
+		lastOutput  string
+		finalOutput string
+	)
+	// Codex reports a cumulative stream total. Forward each new total and do
+	// not repeat the same one after exit.
+	var totals runtimecli.CumulativeUsage
+	sendUsage := func() error {
+		usage := plugin.Usage{}
+		if hasTokens {
+			tokens := totalTokens
+			usage.Tokens = &tokens
+		}
+		if hasCost {
+			cost := totalCost
+			basis := domain.BasisMeasured
+			usage.Cost, usage.Basis = &cost, &basis
+		}
+		return totals.Emit(usage, emit)
+	}
+
+	onLine := func(line []byte) error {
+		if !sessionEmitted {
+			if tid := extractCodexThreadID(line); tid != "" {
+				sessionEmitted = true
+				if err := emit(plugin.Event{SessionID: tid}); err != nil {
+					return err
+				}
+			}
+		}
+		if tokens, ok := extractCodexTokens(line); ok {
+			totalTokens += tokens
+			hasTokens = true
+		}
+		if cost, ok := extractCodexCost(line); ok {
+			totalCost += cost
+			hasCost = true
+		}
+		if msg := extractCodexErrorMessage(line); msg != "" {
+			jsonErrors = append(jsonErrors, msg)
+		}
+		if extractCodexLineType(line) == "turn.completed" {
+			// turn.completed means the turn succeeded; any transient stream
+			// error rows seen earlier in this same turn are superseded.
+			jsonErrors = nil
+		}
+		if out, final := extractCodexOutput(line); out != "" {
+			out = out[:min(len(out), 1<<20)]
+			if final {
+				finalOutput = out
+			} else {
+				lastOutput = out
+			}
+		}
+		return sendUsage()
+	}
+
+	stderr, exitCode, runErr := plugin.StreamDetachedCommand(ctx, workDir, env, []byte(req.Prompt), onLine, bin, args...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if runErr != nil && exitCode == -1 {
+		// Binary could not be started (e.g., ENOENT).
+		if err := emit(plugin.Event{
+			Error: plugin.ClassifyRuntimeError(127, runErr.Error(), a.currentTime()),
+		}); err != nil {
+			return err
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 127}})
+	}
+
+	if err := sendUsage(); err != nil {
+		return err
+	}
+
+	var errParts []string
+	errParts = append(errParts, jsonErrors...)
+	if s := strings.TrimSpace(stderr); s != "" {
+		errParts = append(errParts, s)
+	}
+	combinedErr := strings.TrimSpace(strings.Join(errParts, "\n"))
+
+	if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
+		if err := emit(plugin.Event{Error: rtErr}); err != nil {
+			return err
+		}
+	} else if len(jsonErrors) > 0 {
+		if err := emit(plugin.Event{Error: &plugin.RuntimeError{
+			Class:   plugin.ErrorFailure,
+			Message: strings.Join(jsonErrors, "; "),
+		}}); err != nil {
+			return err
+		}
+	} else if exitCode == 0 {
+		if out := strings.TrimSpace(runtimecli.FirstText(finalOutput, lastOutput)); out != "" {
+			if err := emit(runtimecli.OutputEvent(out)); err != nil {
+				return err
+			}
+		}
+	}
+
+	if runErr != nil && !isExitError(runErr) && exitCode == 0 {
+		return runErr
+	}
+	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: exitCode}})
+}
+
+func isExitError(err error) bool {
+	var target interface{ ExitCode() int }
+	return errors.As(err, &target)
+}
+
+func extractCodexThreadID(line []byte) string {
+	var raw struct {
+		ThreadID  string `json:"thread_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(raw.ThreadID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(raw.SessionID)
+}
+
+func extractCodexTokens(line []byte) (int64, bool) {
+	var raw struct {
+		Usage *struct {
+			TotalTokens  *int64 `json:"total_tokens"`
+			InputTokens  int64  `json:"input_tokens"`
+			OutputTokens int64  `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil || raw.Usage == nil {
+		return 0, false
+	}
+	if raw.Usage.TotalTokens != nil {
+		return *raw.Usage.TotalTokens, true
+	}
+	if raw.Usage.InputTokens > 0 || raw.Usage.OutputTokens > 0 {
+		return raw.Usage.InputTokens + raw.Usage.OutputTokens, true
+	}
+	return 0, false
+}
+
+func extractCodexCost(line []byte) (float64, bool) {
+	var raw struct {
+		CostUSD *float64 `json:"cost_usd"`
+		Cost    *float64 `json:"cost"`
+		Usage   *struct {
+			CostUSD *float64 `json:"cost_usd"`
+			Cost    *float64 `json:"cost"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return 0, false
+	}
+	switch {
+	case raw.CostUSD != nil:
+		return *raw.CostUSD, true
+	case raw.Cost != nil:
+		return *raw.Cost, true
+	case raw.Usage != nil && raw.Usage.CostUSD != nil:
+		return *raw.Usage.CostUSD, true
+	case raw.Usage != nil && raw.Usage.Cost != nil:
+		return *raw.Usage.Cost, true
+	default:
+		return 0, false
+	}
+}
+
+func extractCodexErrorMessage(line []byte) string {
+	var raw struct {
+		Type    string          `json:"type"`
+		Message string          `json:"message"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return ""
+	}
+	if len(raw.Error) > 0 && string(raw.Error) != "null" {
+		var errStr string
+		if json.Unmarshal(raw.Error, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+			return strings.TrimSpace(errStr)
+		}
+		var errObj struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(raw.Error, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
+			return strings.TrimSpace(errObj.Message)
+		}
+	}
+	if raw.Type == "error" || raw.Type == "turn.failed" {
+		return strings.TrimSpace(raw.Message)
+	}
+	return ""
+}
+
+// extractCodexOutput returns the agent-visible text of one stream line, if
+// any, and whether it is the turn's authoritative final answer. codex marks
+// the one true final message with item.phase == "final_answer"; any other
+// agent_message/message rows seen along the way are commentary and must not
+// be concatenated with it (commentary can itself hold JSON that downstream
+// meta-run decoding would have to tell apart from the answer).
+func extractCodexOutput(line []byte) (text string, final bool) {
+	var raw struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		Result string `json:"result"`
+		Item   *struct {
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			Phase   string `json:"phase"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"item"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return "", false
+	}
+	switch raw.Type {
+	case "item.completed":
+		if raw.Item == nil || (raw.Item.Type != "agent_message" && raw.Item.Type != "message") {
+			return "", false
+		}
+		final = raw.Item.Phase == "final_answer"
+		if t := strings.TrimSpace(raw.Item.Text); t != "" {
+			return t, final
+		}
+		var parts []string
+		for _, c := range raw.Item.Content {
+			if c.Type == "" || c.Type == "text" || c.Type == "output_text" {
+				if t := strings.TrimSpace(c.Text); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "\n"), final
+	case "message", "response.output_text.done":
+		return strings.TrimSpace(raw.Text), false
+	case "result":
+		return runtimecli.FirstText(raw.Result, raw.Text), true
+	default:
+		return "", false
+	}
+}
+
+func extractCodexLineType(line []byte) string {
+	var raw struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return ""
+	}
+	return raw.Type
+}
+
+func main() {
+	hs := plugin.Handshake{
+		Kind:            plugin.KindRuntime,
+		ContractVersion: plugin.ContractVersion,
+		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable"},
+	}
+	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(codexInstructionSurfaceRoots(runtimecli.CodexHome(nil)))
+	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {
+		fmt.Fprintf(os.Stderr, "codex runtime adapter: %v\n", err)
+		os.Exit(1)
+	}
+}

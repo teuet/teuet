@@ -1,0 +1,1053 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/metrics"
+	"github.com/teuet/teuet/internal/observer"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
+)
+
+var testTime = time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+var testActor = domain.Principal{ID: "test-owner", Kind: domain.PrincipalHuman}
+
+func ptr[T any](value T) *T { return &value }
+
+type fixedClock struct{}
+
+func (fixedClock) Now() time.Time { return testTime }
+
+type testIDs struct{ remaining []domain.ID }
+
+func (g *testIDs) NewID() domain.ID {
+	id := g.remaining[0]
+	g.remaining = g.remaining[1:]
+	return id
+}
+
+type routes struct {
+	kernel.Service
+	invoked     []any
+	steerResult steer.Result
+	registerErr error
+	dossiers    map[domain.ID]domain.Dossier
+	repos       []domain.Repository
+	auditRows   []domain.AuditRow
+}
+
+func (r *routes) record(args ...any) { r.invoked = args }
+
+func (r *routes) CreateObjective(_ context.Context, p domain.Principal, title string, rank int) (domain.Objective, error) {
+	r.record("objective add", p, title, rank)
+	return domain.Objective{ID: "objective-1", Title: title, Priority: rank}, nil
+}
+
+func (r *routes) SetObjectivePriority(_ context.Context, p domain.Principal, id domain.ID, rank int) error {
+	r.record("objective priority", p, id, rank)
+	return nil
+}
+
+func (r *routes) SetObjectiveEmergency(_ context.Context, p domain.Principal, id domain.ID, emergency bool) error {
+	r.record("objective emergency", p, id, emergency)
+	return nil
+}
+
+func (r *routes) CreateKeyResult(_ context.Context, p domain.Principal, id domain.ID, title string) (domain.KeyResult, error) {
+	r.record("kr add", p, id, title)
+	return domain.KeyResult{ID: "kr-1", ObjectiveID: id, Title: title}, nil
+}
+
+func (r *routes) CreateDossier(_ context.Context, p domain.Principal, draft domain.DossierDraft) (domain.Dossier, error) {
+	r.record("dossier add", p, draft)
+	return domain.Dossier{ID: "d-new", Rev: 1, State: domain.DossierOpen, Intent: domain.Intent{IntentDraft: draft.Intent, Rev: 1}}, nil
+}
+
+func (r *routes) RetitleDossier(_ context.Context, p domain.Principal, id domain.ID, title string) (domain.Dossier, error) {
+	r.record("dossier retitle", p, id, title)
+	return domain.Dossier{ID: id, Rev: 2, Intent: domain.Intent{IntentDraft: domain.IntentDraft{Title: title}}}, nil
+}
+
+func (r *routes) Dossier(_ context.Context, id domain.ID) (domain.Dossier, error) {
+	r.record("dossier show", id)
+	if d, ok := r.dossiers[id]; ok {
+		return d, nil
+	}
+	return domain.Dossier{ID: id}, nil
+}
+
+func (r *routes) DossierView(_ context.Context, id domain.ID) (domain.DossierView, error) {
+	r.record("dossier show", id)
+	d := domain.Dossier{ID: id}
+	if existing, ok := r.dossiers[id]; ok {
+		d = existing
+	}
+	return domain.DossierView{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            testTime,
+		Dossier:         d,
+		Attempts:        d.Attempts,
+	}, nil
+}
+
+func (r *routes) SetRollingCap(_ context.Context, p domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error) {
+	r.record("budget set", p, req)
+	return domain.BudgetPolicy{
+		Scope:             req.Scope,
+		DailyCapUSD:       req.DailyCapUSD,
+		DefaultRunCap:     req.DefaultRunCap,
+		DefaultDossierCap: req.DefaultDossierCap,
+		UpdatedBy:         p,
+		UpdatedAt:         testTime,
+	}, nil
+}
+
+func (r *routes) RegisterNode(_ context.Context, p domain.Principal, req kernel.RegisterNodeRequest) (domain.Node, error) {
+	r.record("node register", p, req)
+	id := req.ID
+	if id == "" {
+		id = "node-1"
+	}
+	return domain.Node{
+		ID:           id,
+		Rev:          1,
+		Owner:        req.Owner,
+		TokenHash:    req.TokenHash,
+		AcceptFrom:   req.AcceptFrom,
+		Repos:        req.Repos,
+		Runtimes:     req.Runtimes,
+		Capabilities: req.Capabilities,
+		QuotaSharing: req.QuotaSharing,
+		RegisteredAt: testTime,
+	}, nil
+}
+
+func (r *routes) RegisterRepository(_ context.Context, p domain.Principal, root string) (domain.Repository, error) {
+	r.record("repo add", p, root)
+	return domain.Repository{ID: "repo-1", Rev: 7, Root: root}, r.registerErr
+}
+
+func (r *routes) RegisterRepositoryWithOptions(_ context.Context, p domain.Principal, req work.RegisterRequest) (domain.Repository, error) {
+	r.record("repo add opts", p, req)
+	return domain.Repository{ID: "repo-1", Rev: 7, Root: req.Root, RetroSince: req.Since}, r.registerErr
+}
+
+func (r *routes) Repositories(context.Context) ([]domain.Repository, error) {
+	if r.repos != nil {
+		return r.repos, nil
+	}
+	return []domain.Repository{{ID: "repo-1", Rev: 7, Root: "/fixture/canonical"}}, nil
+}
+
+func (r *routes) BindRef(_ context.Context, p domain.Principal, req work.BindRequest) (domain.Repository, error) {
+	r.record("repo bind", p, req)
+	return domain.Repository{ID: req.RepoID, Rev: req.RepoRev + 1}, nil
+}
+
+func (r *routes) Claim(_ context.Context, p domain.Principal, req work.ClaimRequest) (work.ClaimResult, error) {
+	r.record("claim", p, req)
+	dID := domain.ID("d-claimed")
+	if req.DossierID != nil {
+		dID = *req.DossierID
+	}
+	return work.ClaimResult{
+		Item:    domain.UnclaimedWork{ID: req.ItemID, State: domain.UnclaimedClaimed},
+		Dossier: domain.Dossier{ID: dID, Rev: 2, State: domain.DossierDelivered},
+	}, nil
+}
+
+func (r *routes) ClaimRef(_ context.Context, p domain.Principal, req work.ClaimRefRequest) (work.ClaimRefResult, error) {
+	r.record("claim ref", p, req)
+	dID := domain.ID("d-claimed-ref")
+	if req.DossierID != nil {
+		dID = *req.DossierID
+	}
+	return work.ClaimRefResult{
+		Ref:     req.Ref,
+		Items:   []domain.UnclaimedWork{{ID: "u-1", State: domain.UnclaimedClaimed}, {ID: "u-2", State: domain.UnclaimedClaimed}},
+		Dossier: domain.Dossier{ID: dID, Rev: 3, State: domain.DossierDelivered},
+	}, nil
+}
+
+func (r *routes) ApplySteer(_ context.Context, p domain.Principal, req steer.Request) (steer.Result, error) {
+	r.record("steer", p, req)
+	return r.steerResult, nil
+}
+
+func (r *routes) RecordVerdict(_ context.Context, p domain.Principal, req kernel.VerdictRequest) (domain.Verdict, error) {
+	r.record("verdict", p, req)
+	return domain.Verdict{
+		ID: "v-1", DossierID: req.DossierID, IntentRev: req.IntentRev,
+		ArtifactSHA256: req.ArtifactSHA256, Decision: req.Decision, Reason: req.Reason,
+	}, nil
+}
+
+func (r *routes) OpenAsk(_ context.Context, p domain.Principal, req kernel.AskRequest) (domain.Ask, error) {
+	r.record("ask open", p, req)
+	return domain.Ask{ID: "ask-1", Kind: req.Kind, Tier: req.Tier, Question: req.Question, Deadline: testTime.Add(time.Hour)}, nil
+}
+
+func (r *routes) AnswerAsk(_ context.Context, p domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
+	r.record("ask answer", p, req)
+	return domain.Ask{ID: req.AskID, State: domain.AskAnswered}, nil
+}
+
+func (r *routes) WithdrawAsk(_ context.Context, p domain.Principal, id domain.ID) (domain.Ask, error) {
+	r.record("ask withdraw", p, id)
+	return domain.Ask{ID: id, State: domain.AskWithdrawn}, nil
+}
+
+func (r *routes) ReportDefect(_ context.Context, p domain.Principal, req kernel.DefectReport) error {
+	r.record("defect report", p, req)
+	return nil
+}
+
+func (r *routes) Now(context.Context) (domain.NowView, error) {
+	r.record("now")
+	return domain.NowView{ContractVersion: 1, AsOf: testTime}, nil
+}
+
+func (r *routes) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	var out []domain.AuditRow
+	for _, row := range r.auditRows {
+		if len(filter.Kinds) > 0 {
+			matched := false
+			for _, k := range filter.Kinds {
+				if row.Kind == k {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+func (r *routes) Outbox(_ context.Context, after int64, limit int) ([]domain.OutboxRow, error) {
+	r.record("events", after, limit)
+	return []domain.OutboxRow{{Cursor: after + 1, Event: domain.AuditRow{EventID: "event-1", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: "d-1", Actor: testActor, At: testTime.Add(-5 * time.Minute)}}}, nil
+}
+
+type gitRoutes struct {
+	observer.Observer
+	discovered  string
+	discoverOut string
+	discoverErr error
+	resolved    [2]string
+}
+
+func (g *gitRoutes) Discover(_ context.Context, path string) (string, error) {
+	g.discovered = path
+	if g.discoverErr != nil {
+		return "", g.discoverErr
+	}
+	if g.discoverOut != "" {
+		return g.discoverOut, nil
+	}
+	return "/fixture/canonical", nil
+}
+
+func (g *gitRoutes) ResolveRef(_ context.Context, root, ref string) (string, error) {
+	g.resolved = [2]string{root, ref}
+	if ref == "refs/heads/unborn" {
+		return "", nil
+	}
+	return "git-oid", nil
+}
+
+type fakeReporter func(context.Context, domain.TimeRange) (metrics.Report, error)
+
+func (f fakeReporter) Report(ctx context.Context, window domain.TimeRange) (metrics.Report, error) {
+	return f(ctx, window)
+}
+
+func (f fakeReporter) Efficiency(context.Context, domain.TimeRange) (domain.EfficiencyView, error) {
+	return domain.EfficiencyView{ContractVersion: domain.ReadContractVersion, MetricDefVer: metrics.DefinitionVersion}, nil
+}
+
+func TestOperatorRouting(t *testing.T) {
+	newDraft := domain.DossierDraft{
+		KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}},
+		Weight: domain.WeightLight, DependsOn: []domain.ID{}, RepoTargets: []domain.RepoTarget{},
+	}
+	draft := newDraft
+	draft.Weight = domain.WeightStandard
+	draft.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckHuman, Spec: "inspected", Required: true}}
+	draft.DependsOn = []domain.ID{"d-0"}
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}}
+	draft.ComplexityTier = ptr(domain.ComplexityM)
+	draft.Budget = domain.Budget{CostCap: ptr(0.0), TokensCap: ptr(int64(500)), WallCap: ptr(time.Hour)}
+	tests := []struct {
+		args string
+		more []string
+		want []any
+	}{
+		{args: "objective add --title Ship --priority 2", want: []any{"objective add", testActor, "Ship", 2}},
+		{args: "objective priority --objective o-1 --priority 0", want: []any{"objective priority", testActor, domain.ID("o-1"), 0}},
+		{args: "kr add --objective o-1 --title Ship", want: []any{"kr add", testActor, domain.ID("o-1"), "Ship"}},
+		{args: "dossier add --kr kr-1 --goal Ship --depends-on d-0 --complexity M --tokens-cap 500 --cost-cap 0 --wall-cap 1h", more: []string{
+			"--check", `{"id":"c1","kind":"human","spec":"inspected","required":true}`, "--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
+		}, want: []any{"dossier add", testActor, draft}},
+		{args: "dossier show --dossier d-1", want: []any{"dossier show", domain.ID("d-1")}},
+		{args: "dossier show d-1", want: []any{"dossier show", domain.ID("d-1")}},
+		{args: `dossier retitle --dossier d-1 --title Portal`, want: []any{"dossier retitle", testActor, domain.ID("d-1"), "Portal"}},
+		{args: "repo add --path ../checkout", want: []any{"repo add", testActor, "/fixture/canonical"}},
+		{args: "repo bind --repo repo-1 --ref refs/heads/main --dossier d-1 --base-rev 4", want: []any{"repo bind", testActor,
+			work.BindRequest{RepoID: "repo-1", RepoRev: 7, Ref: "refs/heads/main", BaseOID: "git-oid", DossierID: "d-1", BaseRev: 4}}},
+		{args: "repo bind --repo repo-1 --repo-rev 6 --ref refs/heads/unborn --dossier d-1 --base-rev 4", want: []any{"repo bind", testActor,
+			work.BindRequest{RepoID: "repo-1", RepoRev: 6, Ref: "refs/heads/unborn", DossierID: "d-1", BaseRev: 4}}},
+		{args: "claim --item u-1 --dossier d-1 --base-rev 9", want: []any{"claim", testActor,
+			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
+		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
+			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
+		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
+		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+		{args: "steer d-1 --scope info --note Update", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+		{args: "steer --scope info d-1 --note Update", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --overrides s-1 --overrides s-2 --ask a-1 --resolves-conflict x-1", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Overrides: []domain.ID{"s-1", "s-2"}, AskID: ptr(domain.ID("a-1")), ResolvesConflictID: ptr(domain.ID("x-1")), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}}}}}},
+		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --title Portal", more: []string{
+			"--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
+		}, want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Overrides: []domain.ID{},
+				Payload: domain.SteerPayload{
+					Intent:      &domain.IntentDraft{Goal: "revised", Title: "Portal", Acceptance: []domain.Check{}},
+					RepoTargets: &[]domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}},
+				}}}},
+		{args: "steer --dossier d-1 --scope park --base-rev 4 --reason Paused --reactivate-at 2026-01-02T11:04:05+08:00", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerPark, BaseRev: ptr(domain.Revision(4)), Overrides: []domain.ID{}, Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Paused", ReactivateWhen: ptr(testTime)}}}}},
+		{args: "verdict --dossier d-1 --intent-rev 2 --artifact hash --decision reject --reason Failure --severity P1 --production-scenario Regression --idempotency-key v-1 --ask a-1 --resolves-conflict x-1", want: []any{"verdict", testActor,
+			kernel.VerdictRequest{DossierID: "d-1", IntentRev: 2, ArtifactSHA256: "hash", Decision: domain.DecisionReject, Reason: "Failure", Severity: ptr(domain.SeverityP1), ProductionScenario: "Regression", Provenance: domain.VerdictHuman, IdempotencyKey: "v-1", AskID: ptr(domain.ID("a-1")), ResolvesConflictID: ptr(domain.ID("x-1"))}}},
+		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
+			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
+		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
+		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},
+		{args: "defect report --dossier d-1 --evidence hash --follow-up d-2", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash")), FollowUpDossierID: ptr(domain.ID("d-2"))}}},
+		{args: "now", want: []any{"now"}},
+		{args: "events --after 120 --limit 5", want: []any{"events", int64(120), 5}},
+	}
+	for _, test := range tests {
+		t.Run(test.args, func(t *testing.T) {
+			l0, git, wake := new(routes), new(gitRoutes), 0
+			s := &operator{l0: l0, git: git, actor: testActor, clock: fixedClock{}, scanSoon: func() { wake++ }}
+			parsed, err := parseOperator(append(strings.Fields(test.args), test.more...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := parsed.run(t.Context(), s, "/fixture/current"); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(test.want, l0.invoked) {
+				t.Fatalf("routed args = %#v, want %#v", l0.invoked, test.want)
+			}
+			switch test.want[0] {
+			case "repo add":
+				if wake != 1 || git.discovered != filepath.Join("/fixture", "checkout") {
+					t.Fatalf("registration triggers=%d, discovered=%q", wake, git.discovered)
+				}
+			case "repo bind":
+				want := [2]string{"/fixture/canonical", test.want[2].(work.BindRequest).Ref}
+				if git.resolved != want {
+					t.Fatalf("resolve ref = %q, want %q", git.resolved, want)
+				}
+			}
+		})
+	}
+}
+
+func TestVerdictDefaultsAndShortcuts(t *testing.T) {
+	const (
+		fullID       domain.ID   = "id-dossier000012345678"
+		shortDossier             = "12345678"
+		deliveryHash domain.Hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	)
+	delivered := domain.Dossier{
+		ID: fullID, Rev: 4, State: domain.DossierDelivered,
+		Intent:   domain.Intent{Rev: 3, IntentDraft: domain.IntentDraft{Goal: "Ship"}},
+		Delivery: &domain.Delivery{ArtifactSHA256: deliveryHash, IntentRev: 3, DeliveredAt: testTime},
+	}
+	undelivered := domain.Dossier{
+		ID: "d-open", Rev: 1, State: domain.DossierOpen,
+		Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Pending"}},
+	}
+	audit := []domain.AuditRow{
+		{EventID: "ev-1", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: fullID},
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		want    kernel.VerdictRequest
+		wantErr string
+	}{
+		{
+			name: "verdict defaults all fields with positional short ID",
+			args: []string{"verdict", shortDossier, "--decision", "approve"},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "", "", ""),
+			},
+		},
+		{
+			name: "verdict explicit overrides defaults",
+			args: []string{"verdict", shortDossier, "--decision", "modify", "--artifact", "explicit-sha", "--intent-rev", "7", "--idempotency-key", "custom-key", "--reason", "Tweak"},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 7, ArtifactSHA256: "explicit-sha",
+				Decision: domain.DecisionModify, Reason: "Tweak", Provenance: domain.VerdictHuman,
+				IdempotencyKey: "custom-key",
+			},
+		},
+		{
+			name: "approve shortcut",
+			args: []string{"approve", shortDossier},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "", "", ""),
+			},
+		},
+		{
+			name: "approve shortcut with reason and json flag after positional",
+			args: []string{"approve", shortDossier, "--reason", "LGTM", "--json"},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionApprove, Reason: "LGTM", Provenance: domain.VerdictHuman,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "LGTM", "", ""),
+			},
+		},
+		{
+			name: "reject shortcut positional before reason",
+			args: []string{"reject", shortDossier, "--reason", "Missing tests"},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionReject, Reason: "Missing tests", Provenance: domain.VerdictHuman,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionReject, "Missing tests", "", ""),
+			},
+		},
+		{
+			name: "reject shortcut flag before positional",
+			args: []string{"reject", "--reason", "Missing tests", shortDossier},
+			want: kernel.VerdictRequest{
+				DossierID: fullID, IntentRev: 3, ArtifactSHA256: deliveryHash,
+				Decision: domain.DecisionReject, Reason: "Missing tests", Provenance: domain.VerdictHuman,
+				IdempotencyKey: autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionReject, "Missing tests", "", ""),
+			},
+		},
+		{
+			name:    "undelivered dossier without artifact errors",
+			args:    []string{"approve", "d-open"},
+			wantErr: "no current delivery artifact",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			l0 := &routes{
+				dossiers:  map[domain.ID]domain.Dossier{fullID: delivered, "d-open": undelivered},
+				auditRows: audit,
+			}
+			s := &operator{l0: l0, actor: testActor, clock: fixedClock{}}
+			parsed, err := parseOperator(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := parsed.run(t.Context(), s, "/fixture")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := l0.invoked[2].(kernel.VerdictRequest)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("verdict request = %+v, want %+v", got, tc.want)
+			}
+			if !strings.Contains(res.text, string(tc.want.Decision)) {
+				t.Fatalf("verdict text = %q", res.text)
+			}
+		})
+	}
+	// Auto idempotency key is deterministic and varies with decision, artifact, and reason.
+	k1 := autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "", "", "")
+	k2 := autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "", "", "")
+	k3 := autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionReject, "", "", "")
+	k4 := autoVerdictKey(fullID, 3, "other-hash", domain.DecisionApprove, "", "", "")
+	k5 := autoVerdictKey(fullID, 3, deliveryHash, domain.DecisionApprove, "different wording", "", "")
+	if k1 != k2 || k1 == k3 || k1 == k4 || k1 == k5 || k1 == "" {
+		t.Fatalf("auto keys: k1=%q k2=%q k3=%q k4=%q k5=%q", k1, k2, k3, k4, k5)
+	}
+}
+
+func TestRepoBindDefaults(t *testing.T) {
+	const (
+		repoFull    domain.ID = "id-repo000011223344"
+		subRepoFull domain.ID = "id-repo000055667788"
+		dossierFull domain.ID = "id-doss0000aabbccdd"
+	)
+	repos := []domain.Repository{
+		{ID: repoFull, Rev: 5, Root: "/work/app"},
+		{ID: subRepoFull, Rev: 2, Root: "/work/app/sub"},
+	}
+	dossiers := map[domain.ID]domain.Dossier{
+		dossierFull: {ID: dossierFull, Rev: 6, State: domain.DossierOpen},
+	}
+	audit := []domain.AuditRow{
+		{EventID: "ev-d", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: dossierFull},
+	}
+	tests := []struct {
+		name        string
+		args        []string
+		cwd         string
+		branch      string
+		branchErr   error
+		discoverOut string
+		discoverErr error
+		wantReq     work.BindRequest
+		wantText    []string
+		wantNoText  string
+		wantErr     string
+	}{
+		{
+			name:   "all defaults inferred from cwd subdirectory and dossier",
+			args:   []string{"repo", "bind", "--dossier", "aabbccdd"},
+			cwd:    "/work/app/pkg/foo",
+			branch: "refs/heads/feat-ux",
+			wantReq: work.BindRequest{
+				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/feat-ux",
+				BaseOID: "git-oid", DossierID: dossierFull, BaseRev: 6,
+			},
+			wantText: []string{"bound refs/heads/feat-ux on repo 11223344 to dossier aabbccdd (base-rev defaulted to 6)"},
+		},
+		{
+			name:   "deepest nested registered repo wins",
+			args:   []string{"repo", "bind", "--dossier", "aabbccdd"},
+			cwd:    "/work/app/sub/deep",
+			branch: "refs/heads/main",
+			wantReq: work.BindRequest{
+				RepoID: subRepoFull, RepoRev: 2, Ref: "refs/heads/main",
+				BaseOID: "git-oid", DossierID: dossierFull, BaseRev: 6,
+			},
+			wantText: []string{"55667788", "base-rev defaulted to 6"},
+		},
+		{
+			name:        "linked worktree inferred via git.Discover",
+			args:        []string{"repo", "bind", "--dossier", "aabbccdd"},
+			cwd:         "/work/wt-feature",
+			branch:      "refs/heads/wt-branch",
+			discoverOut: "/work/app",
+			wantReq: work.BindRequest{
+				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/wt-branch",
+				BaseOID: "git-oid", DossierID: dossierFull, BaseRev: 6,
+			},
+			wantText: []string{"refs/heads/wt-branch", "11223344", "base-rev defaulted to 6"},
+		},
+		{
+			name:   "explicit base-rev does not state defaulted",
+			args:   []string{"repo", "bind", "--repo", "11223344", "--ref", "refs/heads/main", "--dossier", "aabbccdd", "--base-rev", "4"},
+			cwd:    "/elsewhere",
+			branch: "refs/heads/ignored",
+			wantReq: work.BindRequest{
+				RepoID: repoFull, RepoRev: 5, Ref: "refs/heads/main",
+				BaseOID: "git-oid", DossierID: dossierFull, BaseRev: 4,
+			},
+			wantText:   []string{"bound refs/heads/main", "base-rev 4"},
+			wantNoText: "defaulted",
+		},
+		{
+			name:        "cwd outside registered repos errors",
+			args:        []string{"repo", "bind", "--dossier", "aabbccdd"},
+			cwd:         "/unregistered/place",
+			discoverErr: errors.New("not a git repository"),
+			wantErr:     "no registered repository contains the current directory",
+		},
+		{
+			name:      "detached HEAD errors when ref omitted",
+			args:      []string{"repo", "bind", "--dossier", "aabbccdd"},
+			cwd:       "/work/app",
+			branchErr: errors.New("HEAD is detached; pass --ref explicitly"),
+			wantErr:   "HEAD is detached",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			l0 := &routes{repos: repos, dossiers: dossiers, auditRows: audit}
+			git := &gitRoutes{discoverOut: tc.discoverOut, discoverErr: tc.discoverErr}
+			s := &operator{
+				l0: l0, git: git, actor: testActor, clock: fixedClock{},
+				currentBranch: func(_ context.Context, _ string) (string, error) {
+					if tc.branchErr != nil {
+						return "", tc.branchErr
+					}
+					return tc.branch, nil
+				},
+			}
+			parsed, err := parseOperator(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := parsed.run(t.Context(), s, tc.cwd)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := l0.invoked[2].(work.BindRequest)
+			if !reflect.DeepEqual(got, tc.wantReq) {
+				t.Fatalf("bind request = %+v, want %+v", got, tc.wantReq)
+			}
+			for _, sub := range tc.wantText {
+				if !strings.Contains(res.text, sub) {
+					t.Fatalf("bind text = %q, missing %q", res.text, sub)
+				}
+			}
+			if tc.wantNoText != "" && strings.Contains(res.text, tc.wantNoText) {
+				t.Fatalf("bind text = %q, should not contain %q", res.text, tc.wantNoText)
+			}
+		})
+	}
+}
+
+func runGit(t *testing.T, repo string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = append(cmd.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestGitCurrentBranch(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-b", "main")
+	// Unborn branch still reports refs/heads/main.
+	ref, err := gitCurrentBranch(t.Context(), repo)
+	if err != nil || ref != "refs/heads/main" {
+		t.Fatalf("unborn branch = %q, %v", ref, err)
+	}
+	runGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+	runGit(t, repo, "checkout", "-b", "topic/ux")
+	ref, err = gitCurrentBranch(t.Context(), repo)
+	if err != nil || ref != "refs/heads/topic/ux" {
+		t.Fatalf("feature branch = %q, %v", ref, err)
+	}
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	if _, err := gitCurrentBranch(t.Context(), repo); err == nil || !strings.Contains(err.Error(), "detached") {
+		t.Fatalf("detached HEAD error = %v", err)
+	}
+}
+
+func TestShortIDResolutionAndAmbiguity(t *testing.T) {
+	const (
+		objFull      domain.ID = "id-obj-00001111aaaa"
+		krFull       domain.ID = "id-kr--00002222bbbb"
+		d1Full       domain.ID = "id-dos-00003333cccc"
+		d2Full       domain.ID = "id-dos-00004444dddd"
+		repoFull     domain.ID = "id-rep-00005555eeee"
+		itemFull     domain.ID = "id-itm-00006666ffff"
+		askFull      domain.ID = "id-ask-00007777aaaa"
+		steerFull    domain.ID = "id-str-00008888bbbb"
+		conflictFull domain.ID = "id-cnf-00009999cccc"
+		verdictFull  domain.ID = "id-vrd-0000aaaadddd"
+
+		ambigA domain.ID = "id-dos-AAAAsame1234"
+		ambigB domain.ID = "id-dos-BBBBsame1234"
+		repoA  domain.ID = "id-rep-AAAArepo1234"
+		repoB  domain.ID = "id-rep-BBBBrepo1234"
+		itemA  domain.ID = "id-itm-AAAAitem1234"
+		itemB  domain.ID = "id-itm-BBBBitem1234"
+
+		exactEight domain.ID = "exact888"
+		longEight  domain.ID = "id-dos-0000exact888"
+	)
+	audit := []domain.AuditRow{
+		{EventID: "e1", Kind: domain.EventOKREntered, EntityKind: domain.EntityObjective, EntityID: objFull},
+		{EventID: "e2", Kind: domain.EventOKREntered, EntityKind: domain.EntityKeyResult, EntityID: krFull},
+		{EventID: "e3", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: d1Full},
+		{EventID: "e4", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: d2Full},
+		{EventID: "e5", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: ambigA},
+		{EventID: "e6", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: ambigB},
+		{EventID: "e7", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: exactEight},
+		{EventID: "e8", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: longEight},
+		{EventID: "e9", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemFull},
+		{EventID: "e10", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemA},
+		{EventID: "e11", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemB},
+		{EventID: "e12", Kind: domain.EventAskOpened, EntityKind: domain.EntityAsk, EntityID: askFull},
+		{EventID: "e13", Kind: domain.EventSteerApplied, EntityKind: domain.EntitySteer, EntityID: steerFull},
+		{EventID: "e14", Kind: domain.EventSteerContested, EntityKind: domain.EntityConflict, EntityID: conflictFull},
+		{EventID: "e15", Kind: domain.EventVerdictRecorded, EntityKind: domain.EntityVerdict, EntityID: verdictFull},
+	}
+	repos := []domain.Repository{
+		{ID: repoFull, Rev: 3, Root: "/work/one"},
+		{ID: repoA, Rev: 1, Root: "/work/a"},
+		{ID: repoB, Rev: 1, Root: "/work/b"},
+	}
+	dossiers := map[domain.ID]domain.Dossier{
+		d1Full: {
+			ID: d1Full, Rev: 4, State: domain.DossierDelivered,
+			Intent:   domain.Intent{Rev: 2, IntentDraft: domain.IntentDraft{Goal: "Ship"}},
+			Delivery: &domain.Delivery{ArtifactSHA256: "sha-delivery", IntentRev: 2, DeliveredAt: testTime},
+		},
+		exactEight: {ID: exactEight, Rev: 1, State: domain.DossierOpen},
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		check   func(t *testing.T, invoked []any)
+		wantErr string
+	}{
+		{
+			name: "objective priority short ID",
+			args: []string{"objective", "priority", "--objective", "1111aaaa", "--priority", "1"},
+			check: func(t *testing.T, invoked []any) {
+				if invoked[2] != objFull {
+					t.Fatalf("got %v, want %v", invoked[2], objFull)
+				}
+			},
+		},
+		{
+			name: "kr add short objective ID",
+			args: []string{"kr", "add", "--objective", "1111aaaa", "--title", "KR"},
+			check: func(t *testing.T, invoked []any) {
+				if invoked[2] != objFull {
+					t.Fatalf("got %v, want %v", invoked[2], objFull)
+				}
+			},
+		},
+		{
+			name: "dossier add short kr, depends-on, repo-target",
+			args: []string{"dossier", "add", "--kr", "2222bbbb", "--goal", "G", "--depends-on", "4444dddd", "--repo-target", `{"repo_id":"5555eeee"}`},
+			check: func(t *testing.T, invoked []any) {
+				d := invoked[2].(domain.DossierDraft)
+				if d.KRID != krFull || !reflect.DeepEqual(d.DependsOn, []domain.ID{d2Full}) || d.RepoTargets[0].RepoID != repoFull {
+					t.Fatalf("draft = %+v", d)
+				}
+			},
+		},
+		{
+			name: "dossier show short positional ID",
+			args: []string{"dossier", "show", "3333cccc"},
+			check: func(t *testing.T, invoked []any) {
+				if invoked[1] != d1Full {
+					t.Fatalf("got %v, want %v", invoked[1], d1Full)
+				}
+			},
+		},
+		{
+			name: "exact 8-char ID wins over suffix",
+			args: []string{"dossier", "show", "exact888"},
+			check: func(t *testing.T, invoked []any) {
+				if invoked[1] != exactEight {
+					t.Fatalf("got %v, want %v", invoked[1], exactEight)
+				}
+			},
+		},
+		{
+			name: "claim short item and dossier",
+			args: []string{"claim", "--item", "6666ffff", "--dossier", "3333cccc", "--base-rev", "4"},
+			check: func(t *testing.T, invoked []any) {
+				req := invoked[2].(work.ClaimRequest)
+				if req.ItemID != itemFull || *req.DossierID != d1Full {
+					t.Fatalf("claim req = %+v", req)
+				}
+			},
+		},
+		{
+			name: "steer short dossier, override, ask, conflict",
+			args: []string{"steer", "3333cccc", "--scope", "priority", "--base-rev", "4", "--priority", "1", "--overrides", "8888bbbb", "--ask", "7777aaaa", "--resolves-conflict", "9999cccc"},
+			check: func(t *testing.T, invoked []any) {
+				req := invoked[2].(steer.Request)
+				if req.DossierID != d1Full || req.Overrides[0] != steerFull || *req.AskID != askFull || *req.ResolvesConflictID != conflictFull {
+					t.Fatalf("steer req = %+v", req)
+				}
+			},
+		},
+		{
+			name: "approve short dossier, ask, conflict",
+			args: []string{"approve", "3333cccc", "--ask", "7777aaaa", "--resolves-conflict", "9999cccc"},
+			check: func(t *testing.T, invoked []any) {
+				req := invoked[2].(kernel.VerdictRequest)
+				if req.DossierID != d1Full || *req.AskID != askFull || *req.ResolvesConflictID != conflictFull {
+					t.Fatalf("verdict req = %+v", req)
+				}
+			},
+		},
+		{
+			name: "ask answer short ask and verdict",
+			args: []string{"ask", "answer", "--ask", "7777aaaa", "--option", "yes", "--verdict", "aaaadddd"},
+			check: func(t *testing.T, invoked []any) {
+				req := invoked[2].(kernel.AskAnswer)
+				if req.AskID != askFull || *req.VerdictID != verdictFull {
+					t.Fatalf("ask answer = %+v", req)
+				}
+			},
+		},
+		{
+			name: "ask withdraw short ask",
+			args: []string{"ask", "withdraw", "--ask", "7777aaaa"},
+			check: func(t *testing.T, invoked []any) {
+				if invoked[2] != askFull {
+					t.Fatalf("ask withdraw = %v", invoked[2])
+				}
+			},
+		},
+		{
+			name: "defect report short dossier and follow-up",
+			args: []string{"defect", "report", "--dossier", "3333cccc", "--follow-up", "4444dddd"},
+			check: func(t *testing.T, invoked []any) {
+				req := invoked[2].(kernel.DefectReport)
+				if req.DossierID != d1Full || *req.FollowUpDossierID != d2Full {
+					t.Fatalf("defect req = %+v", req)
+				}
+			},
+		},
+		{
+			name:    "ambiguous dossier short ID errors",
+			args:    []string{"dossier", "show", "same1234"},
+			wantErr: "ambiguous dossier ID",
+		},
+		{
+			name:    "ambiguous repo short ID errors",
+			args:    []string{"repo", "bind", "--repo", "repo1234", "--ref", "HEAD", "--dossier", "3333cccc", "--base-rev", "4"},
+			wantErr: "ambiguous repository ID",
+		},
+		{
+			name:    "ambiguous unclaimed item short ID errors",
+			args:    []string{"claim", "--item", "item1234", "--dossier", "3333cccc", "--base-rev", "4"},
+			wantErr: "ambiguous unclaimed_work ID",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			l0 := &routes{repos: repos, dossiers: dossiers, auditRows: audit}
+			s := &operator{l0: l0, git: &gitRoutes{}, actor: testActor, clock: fixedClock{}}
+			parsed, err := parseOperator(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = parsed.run(t.Context(), s, "/work/one")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, l0.invoked)
+		})
+	}
+}
+
+func TestParseAndUsage(t *testing.T) {
+	for _, args := range []string{"", "--help", "repo --help", "repo add --help", "watch --help", "init --help", "approve --help", "reject --help"} {
+		t.Run("help "+args, func(t *testing.T) {
+			var out bytes.Buffer
+			if status := Run(t.Context(), strings.Fields(args), nil, &out, io.Discard); status != 0 || !strings.Contains(out.String(), "Usage:") {
+				t.Fatalf("status = %d, output = %q", status, &out)
+			}
+		})
+	}
+	for _, args := range []string{
+		"watch --interval=0", "init --owner l0", "objective priority --objective o-1", "dossier add --kr k-1",
+		"claim --item u-1 --dossier d-1",
+		"claim",
+		"claim --item u-1 --ref refs/heads/x --kr k-1 --goal Ship",
+		"claim --item u-1 --repo r-1 --dossier d-1 --base-rev 1",
+		"claim --ref refs/heads/x --dossier d-1 --kr k-1 --goal Ship",
+		"claim --item u-1 --dossier d-1 --base-rev 1 --kr k-1 --goal Ship", "claim --item u-1 --base-rev 1 --kr k-1 --goal Ship",
+		"repo add --since 7d --all",
+		"repo add --since -2h",
+		"repo add --since not-a-date",
+		"steer --dossier d-1 --scope cancel", "steer --dossier d-1 --scope park --base-rev 1",
+		"steer --dossier d-1 --scope info --base-rev 1 --note note", "steer --dossier d-1 --scope priority --base-rev 1 --priority 0 --note wrong",
+		"steer d-1 --dossier d-2 --scope info --note both",
+		"dossier show d-1 --dossier d-2", "dossier show d-1 d-2",
+		"verdict d-1 --dossier d-2 --decision approve",
+		"verdict --provenance agent", "steer --on-behalf-of another", "repo bind --base-oid bypass", "objective add --actor another",
+		"approve", "reject d-1",
+		"start-run", "receipt", "ingest", "sweep", "metrics --from 2026-01-02T03:04:05Z --to 2026-01-02T03:04:05Z",
+		"events --after -1", "events --limit 0", "now extra",
+		"now --json --text", "--json now --text", "--json init --owner alice", "--text watch",
+	} {
+		t.Run(args, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if status := Run(t.Context(), strings.Fields(args), nil, io.Discard, &stderr); status != 2 || stderr.Len() == 0 {
+				t.Fatalf("status = %d, error = %q", status, &stderr)
+			}
+		})
+	}
+}
+
+func TestSteerCancelRejectsParkOnlyFlags(t *testing.T) {
+	for _, flagArgs := range []string{"--reason why", "--reactivate-at 2026-01-02T11:04:05+08:00"} {
+		var stderr bytes.Buffer
+		args := strings.Fields("steer d-1 --scope cancel --base-rev 1 " + flagArgs)
+		if status := Run(t.Context(), args, nil, io.Discard, &stderr); status != 2 ||
+			!strings.Contains(stderr.String(), "--scope info --note") || strings.Contains(stderr.String(), "different scope") {
+			t.Fatalf("%s: status = %d, error = %q", flagArgs, status, &stderr)
+		}
+	}
+}
+
+func TestRegistrationFailureDoesNotRequestScan(t *testing.T) {
+	errRegister := errors.New("registration failed")
+	s := &operator{l0: &routes{registerErr: errRegister}, git: &gitRoutes{}, actor: testActor}
+	parsed, err := parseOperator([]string{"repo", "add"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parsed.run(t.Context(), s, "/fixture"); !errors.Is(err, errRegister) {
+		t.Fatalf("registration error = %v", err)
+	}
+}
+
+func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
+	d7 := 7 * 24 * time.Hour
+	h48 := 48 * time.Hour
+	dateDay := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want work.RegisterRequest
+	}{
+		{name: "since days", args: []string{"repo", "add", "--since", "7d"}, want: work.RegisterRequest{Root: "/fixture/canonical", SinceDuration: &d7}},
+		{name: "since go duration", args: []string{"repo", "add", "--since", "48h"}, want: work.RegisterRequest{Root: "/fixture/canonical", SinceDuration: &h48}},
+		{name: "since date", args: []string{"repo", "add", "--since", "2026-01-01"}, want: work.RegisterRequest{Root: "/fixture/canonical", Since: &dateDay}},
+		{name: "since rfc3339", args: []string{"repo", "add", "--since", "2026-01-02T03:04:05Z"}, want: work.RegisterRequest{Root: "/fixture/canonical", Since: ptr(testTime)}},
+		{name: "all history", args: []string{"repo", "add", "--all"}, want: work.RegisterRequest{Root: "/fixture/canonical", All: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l0, git, wake := new(routes), new(gitRoutes), 0
+			s := &operator{l0: l0, git: git, actor: testActor, clock: fixedClock{}, scanSoon: func() { wake++ }}
+			parsed, err := parseOperator(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := parsed.run(t.Context(), s, "/fixture/current"); err != nil {
+				t.Fatal(err)
+			}
+			want := []any{"repo add opts", testActor, tc.want}
+			if !reflect.DeepEqual(l0.invoked, want) || wake != 1 {
+				t.Fatalf("invoked = %#v (wake=%d), want %#v", l0.invoked, wake, want)
+			}
+		})
+	}
+
+	// Claim by ref into existing dossier (defaults base-rev from current dossier revision).
+	dFull := domain.ID("id-dos-00001234abcd")
+	repoFull := domain.ID("id-rep-00005555eeee")
+	krFull := domain.ID("id-kr--00002222bbbb")
+	l0 := &routes{
+		repos:    []domain.Repository{{ID: repoFull, Root: "/work/app"}},
+		dossiers: map[domain.ID]domain.Dossier{dFull: {ID: dFull, Rev: 4, State: domain.DossierOpen}},
+		auditRows: []domain.AuditRow{
+			{EventID: "e1", Kind: domain.EventDossierCreated, EntityKind: domain.EntityDossier, EntityID: dFull},
+			{EventID: "e2", Kind: domain.EventOKREntered, EntityKind: domain.EntityKeyResult, EntityID: krFull},
+		},
+	}
+	s := &operator{l0: l0, actor: testActor, clock: fixedClock{}}
+	parsed, err := parseOperator([]string{"claim", "--ref", "refs/heads/feat", "--dossier", "1234abcd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := parsed.run(t.Context(), s, "/work/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReq := work.ClaimRefRequest{Ref: "refs/heads/feat", DossierID: &dFull, BaseRev: ptr(domain.Revision(4))}
+	if !reflect.DeepEqual(l0.invoked, []any{"claim ref", testActor, wantReq}) {
+		t.Fatalf("claim ref existing = %#v, want %#v", l0.invoked, wantReq)
+	}
+	if !strings.Contains(res.text, "claimed 2 items on refs/heads/feat -> dossier 1234abcd (rev 3, delivered; base-rev defaulted)") {
+		t.Fatalf("claim ref text = %q", res.text)
+	}
+
+	// Claim by ref into a new light dossier with short --repo and --kr IDs.
+	parsed, err = parseOperator([]string{"claim", "--ref", "refs/heads/feat", "--repo", "5555eeee", "--kr", "2222bbbb", "--goal", "Batch claim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = parsed.run(t.Context(), s, "/work/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNew := l0.invoked[2].(work.ClaimRefRequest)
+	if gotNew.RepoID == nil || *gotNew.RepoID != repoFull || gotNew.Ref != "refs/heads/feat" ||
+		gotNew.NewDossier == nil || gotNew.NewDossier.KRID != krFull || gotNew.NewDossier.Intent.Goal != "Batch claim" {
+		t.Fatalf("claim ref new dossier = %+v", gotNew)
+	}
+	if !strings.Contains(res.text, "claimed 2 items on refs/heads/feat") || strings.Contains(res.text, "base-rev defaulted") {
+		t.Fatalf("claim ref new text = %q", res.text)
+	}
+}
+
+func (r *routes) GoalsView(context.Context) (domain.GoalsView, error) { return domain.GoalsView{}, nil }
+
+type goalsRoutes struct {
+	*routes
+	view domain.GoalsView
+}
+
+func (g goalsRoutes) GoalsView(context.Context) (domain.GoalsView, error) { return g.view, nil }
+
+func TestResolveHandleAndAlias(t *testing.T) {
+	kr := domain.KeyResult{ID: "id-kr-aaaa1111", Handle: domain.Handle{Handle: "O1.KR2", Alias: "core"}}
+	view := domain.GoalsView{
+		Objectives: []domain.ObjectiveProgress{{
+			Objective:  domain.Objective{ID: "id-obj-bbbb2222", Handle: domain.Handle{Handle: "O1"}},
+			KeyResults: []domain.KRProgress{{KeyResult: kr}},
+		}},
+		DAG: []domain.DAGNode{{DossierID: "id-dos-cccc3333", Handle: "O1.KR2.W3", Alias: "login-flow"}},
+	}
+	s := &operator{l0: goalsRoutes{&routes{}, view}}
+	for _, tc := range []struct {
+		kind domain.EntityKind
+		raw  string
+		want domain.ID
+	}{
+		{domain.EntityDossier, "O1.KR2.W3", "id-dos-cccc3333"},
+		{domain.EntityDossier, "o1.kr2.w3", "id-dos-cccc3333"},
+		{domain.EntityDossier, "login-flow", "id-dos-cccc3333"},
+		{domain.EntityKeyResult, "O1.KR2", "id-kr-aaaa1111"},
+		{domain.EntityKeyResult, "core", "id-kr-aaaa1111"},
+		{domain.EntityObjective, "O1", "id-obj-bbbb2222"},
+		{domain.EntityDossier, "id-dos-cccc3333", "id-dos-cccc3333"},
+		{domain.EntityDossier, "unknown-name", "unknown-name"},
+	} {
+		got, err := resolveID(t.Context(), s, tc.kind, domain.ID(tc.raw))
+		if err != nil || got != tc.want {
+			t.Errorf("resolve %s %q = %q, %v; want %q", tc.kind, tc.raw, got, err, tc.want)
+		}
+	}
+}

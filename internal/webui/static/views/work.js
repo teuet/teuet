@@ -1,0 +1,582 @@
+// Work: the one Objective > Key Result > item tree with its Objective rail and Now strip. A click selects, the
+// selected item opens in the detail panel (lib/item-detail.js) and the tree never navigates away. render() paints
+// cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
+// scroll and focus survive (R1, R5).
+import { getBoard, primeBoard } from "../lib/api.js";
+import { fmtRelative, parseDate } from "../lib/format.js";
+import { el } from "../lib/components.js";
+import { t } from "../lib/i18n.js";
+import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
+import { cached } from "../lib/swr.js";
+import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
+import {
+  createBlock, patchBlock, patchList, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName,
+  unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
+} from "../lib/tree.js";
+
+const KNOWN_STAGES = [...STAGES, ...EARLY_STAGES, ...LATE_STAGES];
+
+// This module loads only once the shell already knows it is rendering Work for a signed-in reader
+// (app.js imports it from inside renderActiveRoute(), itself only reached past the sign-in check),
+// so priming the board read the moment the module is evaluated -- before render() itself runs --
+// starts it alongside health/attention rather than after them (W70 requirement 1), with no need
+// for the shell to know, from the route name alone, that Work is what needs a board at all.
+primeBoard();
+
+const KEY = "work";
+const SLICE = 20; // rows revealed per idle slice, split across KRs as needed (R2: no slice's own task exceeds ~200ms even under CPU throttling)
+
+// The panel and the optimistic action path belong to sibling modules; a missing one only removes its feature,
+// never the tree.
+let loaded;
+const modules = () => (loaded ??= Promise.all([
+  import("../lib/item-detail.js").catch(() => ({})),
+  import("../lib/optimistic.js").catch(() => ({})),
+]).then(([detail, optimistic]) => ({ ...detail, ...optimistic })));
+
+let W = null; // the Work page that is shown
+
+// ---- selection -----------------------------------------------------------------------------------------
+
+const hashParts = () => {
+  const [path, query] = window.location.hash.replace(/^#\/?/, "").split("?");
+  const [view, id] = path.split("/");
+  const raw = id ? decodeURIComponent(id) : "";
+  // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
+  // reader actually typed, for the one place nothing was found and the panel reports the
+  // handle back to them (goal item 1: as typed, never lowercased).
+  return { view, id: raw.toLowerCase(), rawId: raw, stage: new URLSearchParams(query || "").get("stage") || "" };
+};
+const cellOf = (id) => [...W.cells.values()].find((c) => [c.handle, c.alias, c.dossier_id].some((v) => v && v.toLowerCase() === id));
+const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
+
+function markSelected() {
+  W.root.querySelectorAll('[aria-current="true"]').forEach((n) => n.removeAttribute("aria-current"));
+  rowOf(W.cells.get(W.selected))?.setAttribute("aria-current", "true");
+  W.now.querySelector(`.now-row[data-key="now:${CSS.escape(W.selected)}"]`)?.setAttribute("aria-current", "true");
+}
+
+// unfoldTo opens the KR that owns cell c, if its block has rendered, so a selected item is never hidden behind a collapse.
+function unfoldTo(c) {
+  const blk = c && W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(c.kr_id ?? ""))}"]`);
+  if (blk) unfoldKR(blk);
+}
+
+// selectCell brings a cell's row on screen: unfold its KR if a reader shut it, mark it current, then scroll and
+// flash it unless it is on screen already. Every entry point that selects an item (a tree click, the Now
+// strip, a deep link, search, the item panel's own prev/next) goes through here, not just markSelected, so the
+// row is never left off-screen or collapsed behind a fold the reader forgot about (SPEC §2.8: selecting an item
+// always reveals it). `resame` skips the scroll for a no-op reselect (the panel's own stage cells pick the same
+// row again, just at a different stage): it is already wherever its first selection put it. The scroll itself
+// is instant, never the usual smooth one (motion.js's `instant` option): a caller like this one, picking one
+// row right after another (the Now strip, search), can start a second scroll before the browser's own
+// compositor has settled the first, which otherwise leaves it stuck on neither target. A selection that arrived
+// through a hash change the shell's own router saw (search, a deep link, a step inside the panel) runs this
+// while the page is still a detached staging root the shell hasn't swapped in yet, and the shell's own scroll
+// restore for that same route change runs right after it does; scrolling such a row waits one frame, by which
+// point it is live and the restore has already happened, so it is not the one undone a tick later.
+function selectCell(c, resame) {
+  unfoldTo(c);
+  markSelected();
+  if (resame) return;
+  const reveal = () => {
+    const row = rowOf(c);
+    if (row && !onScreen(row)) scrollToAndFlash(row, { instant: true });
+  };
+  if (rowOf(c)?.isConnected) reveal();
+  else frame(reveal);
+}
+
+// onScreen is true once node's own box sits fully inside the viewport: a row already on screen needs no scroll.
+function onScreen(node) {
+  const r = node.getBoundingClientRect();
+  return r.top >= 0 && r.bottom <= (window.innerHeight || document.documentElement.clientHeight);
+}
+
+// pick selects an item: one history entry for the first selection, a replace for every move after it, so Back closes the panel.
+// The tree already holds the board (W.view); it hands the panel its own locate() lookup so opening never asks
+// the board again, or re-renders the tree, just to open an item that is already on screen (R1).
+function pick(c, stage = "") {
+  const hash = `#/work/${encodeURIComponent(c.handle)}${stage ? `?stage=${stage}` : ""}`;
+  if (window.location.hash !== hash) window.history[W.selected ? "replaceState" : "pushState"](null, "", hash);
+  const resame = W.selected === c.dossier_id;
+  W.selected = c.dossier_id;
+  selectCell(c, resame);
+  modules().then((m) => m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle)));
+}
+
+// ---- prefetch and the stage preview --------------------------------------------------------------------
+
+const asked = new Map();
+async function fallbackWarm(c) {
+  if (!asked.has(c.dossier_id)) asked.set(c.dossier_id, import("../lib/api.js").then((a) => a.getDossier(c.dossier_id)));
+  return asked.get(c.dossier_id);
+}
+const warm = (c) => modules().then((m) => (m.prefetchItem ? m.prefetchItem(W.ctx, c.handle, m.locate?.(W.view, c.handle)) : fallbackWarm(c))).catch(() => null);
+
+let tip = null;
+function hideTip() {
+  tip?.remove();
+  tip = null;
+}
+
+function tipLines(c, stage, asOf) {
+  const p = step(c, stage);
+  const w = p.worker || c.worker;
+  const h = c.headline || {};
+  const since = p.ended_at || (h.stage === stage ? h.since : "");
+  return [
+    el("div", { class: "tip-head" }, `${stageName(stage)} · ${statusName(p.status)}`),
+    since ? el("div", { class: "tip-line" }, t("work.tip.when", { status: statusName(p.status), when: fmtRelative(since, asOf) })) : null,
+    w ? el("div", { class: "tip-line mono" }, [w.role, w.runtime, w.model || w.model_tier, w.node_id].filter(Boolean).join(" · ")) : null,
+    p.attempts > 1 ? el("div", { class: "tip-line" }, t("work.tip.reruns", { n: p.attempts })) : null,
+  ];
+}
+
+function showTip(cell, row) {
+  hideTip();
+  const [c, stage] = [row._cell, cell.dataset.stage];
+  const mine = el("div", { class: "w-tip", role: "tooltip" }, tipLines(c, stage, W.view?.as_of));
+  tip = mine;
+  document.body.append(mine);
+  const r = cell.getBoundingClientRect();
+  const w = mine.offsetWidth;
+  mine.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  mine.style.top = `${r.bottom + 6 + mine.offsetHeight > window.innerHeight ? Math.max(8, r.top - mine.offsetHeight - 6) : r.bottom + 6}px`;
+  Promise.all([modules(), warm(c)]).then(([m, view]) => {
+    if (tip === mine && view && m.stageSummary) mine.append(el("div", { class: "tip-line tip-summary" }, m.stageSummary(view, stage, c)));
+  });
+}
+
+// Every row is bound once at creation: click selects, hover or focus prefetches, a cell shows its preview.
+const rowHooks = {
+  bind(row) {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("a")) e.preventDefault();
+      pick(row._cell, e.target.closest(".cell, .w-mark")?.dataset.stage || "");
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pick(row._cell); }
+    });
+    // Warm the dossier view on pointerdown/touchstart, not just on click: by the time the click (or tap) fires
+    // and opens the panel, the fetch is usually already in flight or done.
+    row.addEventListener("pointerdown", () => warm(row._cell));
+    hoverIntent(row, { open: 150, close: 0, longPress: 1e9, onOpen: () => warm(row._cell) });
+    for (const cell of row.querySelectorAll(".cell, .w-mark")) {
+      hoverIntent(cell, { open: 150, close: 100, longPress: 400, onOpen: () => showTip(cell, row), onClose: hideTip });
+    }
+  },
+};
+
+// ---- the tree ------------------------------------------------------------------------------------------
+
+// The sticky Objective header compresses once its block has scrolled 24px under the top bar: an observer on a sentinel, no scroll handler.
+let compactor;
+function watchBlock(obj) {
+  if (typeof IntersectionObserver !== "function") return;
+  if (!compactor) {
+    const stick = parseFloat(getComputedStyle(obj.querySelector(".o-head")).top) || 48;
+    compactor = new IntersectionObserver((entries) => {
+      for (const e of entries) e.target.parentElement.classList.toggle("is-compact", !e.isIntersecting && e.boundingClientRect.top < (e.rootBounds?.top ?? 0));
+    }, { rootMargin: `-${stick + 24}px 0px 0px 0px` });
+  }
+  compactor.observe(obj.querySelector(".o-sentinel"));
+}
+
+// The rail's "you are here" bar follows the Key Result block nearest under the sticky bars.
+let here;
+function watchKR(blk) {
+  if (typeof IntersectionObserver !== "function") return;
+  here ??= new IntersectionObserver(() => frame(markHere), { rootMargin: "-120px 0px 0px 0px", threshold: [0, 1] });
+  here.observe(blk.querySelector(".kr-band"));
+}
+function markHere() {
+  if (!W?.root.isConnected) return;
+  const bands = [...W.tree.querySelectorAll(".kr-band")];
+  const at = bands.filter((h) => h.getBoundingClientRect().top <= 160).pop() || bands[0];
+  W.rail.querySelectorAll("[aria-current]").forEach((n) => n.removeAttribute("aria-current"));
+  const obj = at?.closest(".o-block");
+  const entry = obj && W.rail.querySelector(`[data-target="${CSS.escape(obj.dataset.key)}"]`);
+  entry?.setAttribute("aria-current", "location");
+  const mark = W.rail.querySelector(".rail-mark");
+  mark.hidden = !entry;
+  if (entry) {
+    mark.style.transform = `translateY(${entry.offsetTop}px)`;
+    mark.style.height = `${entry.offsetHeight}px`;
+  }
+}
+
+// toggleExpandAll flips every Key Result between fully open and fully shut; syncExpandAllLabel
+// keeps its button's own wording ("Expand all" / "Collapse all") matching the tree's real fold
+// state, including after a reader manually collapses the last open KR by hand.
+function toggleExpandAll() {
+  if (allExpanded(W.tree)) collapseAll(W.tree);
+  else expandAll(W.tree);
+  syncExpandAllLabel();
+}
+
+function syncExpandAllLabel() {
+  if (!W.nowExpand) return;
+  const label = t(allExpanded(W.tree) ? "work.now.collapseAll" : "work.now.expandAll");
+  if (W.nowExpand.textContent !== label) W.nowExpand.textContent = label;
+}
+
+const lanesOf = (view) => (W.scope === "archived" ? view.archived : view.lanes) || [];
+
+// scrollToKR brings a Key Result's block into view (from a meter segment or the rail), unfolding it first.
+function scrollToKR(id) {
+  const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
+  if (!blk) return;
+  unfoldKR(blk);
+  scrollToAndFlash(blk.querySelector(".kr-band"));
+}
+
+function jumpTo(target) {
+  settle();
+  if (W.view) paint(W.view, Infinity, makeFx(false));
+  const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
+  if (obj) scrollToAndFlash(obj);
+}
+
+// lastLandedText names the most recently confirmed row, for the Now strip's empty line.
+function lastLandedText(view) {
+  let best = null;
+  for (const lane of view.lanes || []) {
+    for (const kr of lane.key_results || []) {
+      for (const c of kr.rows || []) {
+        if (c.state !== "confirmed") continue;
+        const ended = parseDate(step(c, "confirm").ended_at);
+        if (ended && (!best || ended > best.ended)) best = { ended, c };
+      }
+    }
+  }
+  return best ? t("work.now.lastLanded", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of) }) : "";
+}
+
+// rowsPlan decides which of a Key Result's rows this paint reveals. Every Objective shares the same
+// budget, the first included (R2): a board's first lane can hold as many rows as any other, so handing it
+// an unlimited budget would turn the very first paint into one unchunked task sized by that lane alone, not
+// by what the reader can see. A KR too big to finish in what budget is left takes only a prefix of its own
+// rows (R2: "chunked per KR"), so one outsized KR never lands in a single task sized by its own total either.
+function rowsPlan(lane, left) {
+  return (lane.key_results || []).map((kr) => {
+    const own = rowsOf(kr);
+    if (left.n === Infinity || own.length <= left.n) {
+      left.n -= own.length;
+      return { kr, rows: own };
+    }
+    const rows = left.n > 0 ? own.slice(0, left.n) : undefined;
+    left.n = 0;
+    return { kr, rows };
+  });
+}
+
+// rowsComplete says whether plan's rows already cover every one of kr's own rows (R2's definition of "this
+// Key Result needs no further chunk").
+const rowsComplete = ({ kr, rows }) => rows !== undefined && rows.length === rowsOf(kr).length;
+
+// paint patches the rail, the Now strip and the tree to view. budget limits the rows of every Objective
+// (first-paint slices); Infinity shows all. cells and the Now strip's empty-line text are each O(total rows)
+// to compute, so both are cached per (view, scope): a chunked load calls paint() many times for the same
+// view, and recomputing either on every call would make each slice's cost grow with the whole board instead
+// of with what is newly shown.
+function paint(view, budget, fx) {
+  const lanes = lanesOf(view);
+  W.view = view;
+  if (W._cellsView !== view || W._cellsScope !== W.scope) {
+    W.cells = new Map(lanes.flatMap((l) => l.key_results || []).flatMap((kr) => (kr.rows || []).map((c) => [c.dossier_id, { ...c, kr_id: kr.progress?.key_result?.id }])));
+    W._cellsView = view;
+    W._cellsScope = W.scope;
+  }
+  W.ctx.setFreshness?.(view);
+  patchRail(W.rail.querySelector(".rail-list"), lanes, fx, scrollToKR);
+  const [open, archived] = [(view.lanes || []).length, (view.archived || []).length];
+  W.scopeBar.querySelector('[data-scope="open"]').textContent = t("work.scope.open", { n: open });
+  W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });
+  W.scopeBar.hidden = archived === 0 && W.scope === "open";
+  W.empty.hidden = lanes.length > 0;
+  const inFlight = (view.in_flight || []).map((id) => W.cells.get(id)).filter(Boolean);
+  if (W._lastLandedView !== view) {
+    W._lastLandedView = view;
+    W._lastLandedText = lastLandedText(view);
+  }
+  patchNow(W.now, W.nowEmpty, inFlight, W._lastLandedText, fx, (c) => pick(c));
+  const left = { n: budget };
+  let complete = true;
+  const plans = lanes.map((lane) => {
+    const plan = rowsPlan(lane, left);
+    if (!plan.every(rowsComplete)) complete = false;
+    return { lane, rows: plan };
+  });
+  patchList(W.tree, plans, {
+    key: ({ lane }) => `o:${lane.objective.id}`,
+    create: () => {
+      const obj = createBlock(rowHooks);
+      watchBlock(obj);
+      return obj;
+    },
+    update: (obj, { lane, rows }, settled) => {
+      patchBlock(obj, lane, fx, settled, rows, scrollToKR, view.as_of);
+      for (const blk of obj.querySelectorAll(".kr:not([data-watched])")) { blk.dataset.watched = "true"; watchKR(blk); }
+    },
+    fx,
+  });
+  markSelected();
+  clearLanded();
+  syncExpandAllLabel();
+  return complete;
+}
+
+// A pending mark goes once L0 moved the item on.
+function clearLanded() {
+  for (const mark of W.tree.querySelectorAll(".w-pending")) if (mark.closest(".w-row")._cell?.state !== "delivered") mark.remove();
+}
+
+// showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
+// regardless of size), then real rows in SLICE-sized chunks, a KR too big for one chunk spilling into the
+// next, so row 1350 never delays row 1 and no one KR's size decides how long a chunk takes. The very first
+// chunk paints synchronously with the rest of this call (a board within SLICE rows needs no idle wait at
+// all); every chunk after it waits for an idle slice.
+function showProgressive(view) {
+  const w = W;
+  let budget = SLICE;
+  const more = () => {
+    if (W !== w || w.view !== view) return;
+    budget += SLICE;
+    if (paint(view, budget, makeFx(false))) w.painted = true;
+    else w.slice = (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(more);
+  };
+  if (paint(view, budget, makeFx(false))) w.painted = true;
+  else more();
+}
+
+function settle() {
+  if (!W.slice) return;
+  (window.cancelIdleCallback || clearTimeout)(W.slice);
+  W.slice = 0;
+}
+
+// apply is the one path for SSE updates, Retry and pull-to-refresh; it waits while a pointer is down. It also
+// refreshes an already-open item panel (h): a live update repaints the tree, but the panel loaded its own view
+// once at open time and otherwise never hears about it again, so without this an item opened before a stage
+// advanced would keep showing its stale progress until the reader closed and reopened it.
+function apply(view, force = false) {
+  W.root.querySelector(".work-failed")?.remove();
+  if (!force && W.down && Date.now() - W.down < 3000) { W.pending = view; return; }
+  W.pending = null;
+  settle();
+  if (W.painted) paint(view, Infinity, makeFx(true));
+  else if (!W.tree.firstElementChild) showProgressive(view);
+  else { paint(view, Infinity, makeFx(false)); W.painted = true; }
+  // Only an already-open panel needs a live refresh; a cold load that never selected anything must
+  // not load item-detail.js just to find none is open (W70 requirement 2: it is lazy).
+  if (W.selected || loaded) {
+    modules().then((m) => {
+      const c = W.cells.get(W.selected);
+      m.refreshItem?.(W.ctx, c && m.locate?.(W.view, c.handle));
+    });
+  }
+}
+
+function fail(err) {
+  const w = W;
+  w.root.querySelector(".work-failed")?.remove();
+  w.main.prepend(el("div", { class: "work-failed", role: "alert" }, el("span", {}, t("work.failed", { reason: err?.message || "unavailable" })),
+    el("button", { type: "button", class: "btn", on: { click: () => refresh(true).catch(fail) } }, t("common.retry"))));
+  if (err?.status === 401) w.ctx.openLogin?.();
+}
+
+async function refresh(force = false) {
+  const w = W;
+  w.root.dataset.updating = "true";
+  try {
+    const view = await cached(KEY, () => getBoard()).fresh;
+    if (W === w) apply(view, force);
+  } finally {
+    delete w.root.dataset.updating;
+  }
+}
+
+// ---- scope ----------------------------------------------------------------------------------------------
+
+function setScope(scope) {
+  if (W.scope === scope) return;
+  W.scope = scope;
+  W.scopeBar.querySelectorAll("[data-scope]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.scope === scope)));
+  W.painted = false;
+  settle();
+  W.tree.replaceChildren();
+  if (W.view) showProgressive(W.view);
+}
+
+// ---- keys: o, e, n, [, ], a, r, ? (the shell owns j, k, Enter and Esc) ------------------------------------
+
+const typing = (target) => target?.closest?.("input,textarea,select,[contenteditable]");
+
+function openReason(c) {
+  W.main.querySelector(".w-reason")?.remove();
+  const input = el("input", { class: "w-reason-input", type: "text", "aria-label": t("attention.reason"), placeholder: t("attention.reason") });
+  const send = async () => {
+    const reason = input.value.trim();
+    if (!reason) return;
+    form.remove();
+    decide(c, "reject", { reason });
+  };
+  const form = el("form", { class: "w-reason", on: { submit: (e) => { e.preventDefault(); send(); }, keydown: (e) => { if (e.key === "Escape") form.remove(); } } },
+    input, el("button", { type: "submit", class: "btn btn-primary" }, t("attention.send")));
+  W.main.append(form);
+  input.focus();
+}
+
+// decide runs an action through act(); the row carries a pending mark until L0 says otherwise.
+async function decide(c, name, opts) {
+  const m = await modules();
+  if (!m.act) return;
+  const row = rowOf(c);
+  const mark = el("span", { class: "w-pending" }, el("i", { class: "m-pending-dot", "aria-hidden": "true" }), t(`work.pending.${name}`));
+  row?.querySelector(".w-main").append(mark);
+  const result = await m.act(W.ctx, c, name, opts);
+  if (result === "undone" || result === "refused") mark.remove();
+}
+
+function showKeySheet() {
+  W.root.querySelector(".w-keys")?.remove();
+  const rows = [["j / k", t("work.keys.jk")], ["Enter", t("work.keys.enter")], ["o", t("work.keys.o")], ["e", t("work.keys.e")],
+    ["[ / ]", t("work.keys.brackets")], ["n", t("work.keys.n")], ["a / r", t("work.keys.ar")], ["/", t("work.keys.slash")], ["?", t("work.keys.question")]];
+  const sheet = el("div", { class: "w-keys", role: "dialog", "aria-label": t("work.keys.title"), on: { click: (e) => { if (e.target === sheet) sheet.remove(); }, keydown: (e) => { if (e.key === "Escape") sheet.remove(); } } },
+    el("div", { class: "w-keys-block" }, el("h2", {}, t("work.keys.title")),
+      rows.map(([k, d]) => el("div", { class: "w-keys-row" }, el("kbd", {}, k), el("span", {}, d))),
+      el("button", { type: "button", class: "btn", on: { click: () => sheet.remove() } }, t("common.close"))));
+  document.body.append(sheet);
+  sheet.querySelector("button").focus();
+}
+
+function onKey(e) {
+  if (!W?.root.isConnected || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+  const c = W.cells.get(W.selected);
+  const blocks = [...W.tree.querySelectorAll(".o-block")];
+  if (e.key === "n") {
+    const rows = [...W.now.querySelectorAll(".now-row")];
+    const at = rows.findIndex((r) => r._cell?.dossier_id === W.selected);
+    const next = rows[(at + 1) % rows.length];
+    if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
+  } else if (e.key === "[" || e.key === "]") {
+    const now = blocks.filter((x) => x.getBoundingClientRect().top <= 140).length - 1;
+    const to = blocks[Math.max(0, Math.min(blocks.length - 1, now + (e.key === "]" ? 1 : -1)))];
+    if (to) scrollToAndFlash(to);
+  } else if (e.key === "o") {
+    const blk = rowOf(c)?.closest(".kr");
+    if (blk) blk.querySelector(".kr-band").click();
+  } else if (e.key === "e") {
+    expandAll(W.tree);
+  } else if (e.key === "?") {
+    showKeySheet();
+  } else if ((e.key === "a" || e.key === "r") && c?.state === "delivered" && W.ctx?.isHuman) {
+    if (e.key === "a") decide(c, "approve");
+    else openReason(c);
+  } else return;
+  e.preventDefault();
+}
+document.addEventListener("keydown", onKey);
+
+const release = () => {
+  if (!W) return;
+  W.down = 0;
+  if (W.pending) apply(W.pending);
+};
+window.addEventListener("pointerup", release);
+window.addEventListener("pointercancel", release);
+
+// ---- page ----------------------------------------------------------------------------------------------
+
+function build(root, ctx) {
+  const rail = el("nav", { class: "work-rail", "aria-label": t("work.rail.label") },
+    el("div", { class: "rail-list" }, el("i", { class: "rail-mark", hidden: true })));
+  const scopeBar = el("div", { class: "work-scope", role: "group", "aria-label": t("work.scope.label"), hidden: true },
+    ["open", "archived"].map((s) => el("button", { type: "button", class: "scope-btn", dataset: { scope: s }, "aria-pressed": String(s === "open"), on: { click: () => setScope(s) } })));
+  rail.append(scopeBar);
+  const now = el("div", { class: "now-rows" });
+  const nowEmpty = el("p", { class: "now-empty muted" });
+  const nowExpand = el("button", { type: "button", class: "btn btn-sm now-expand", on: { click: () => toggleExpandAll() } }, t("work.now.expandAll"));
+  const nowStrip = el("div", { class: "now-strip" },
+    el("div", { class: "now-head" }, t("work.now.heading"), nowExpand),
+    nowEmpty, now);
+  const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
+  const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
+  const main = el("div", { class: "work-main" }, nowStrip, tree, empty);
+  root.classList.add("work");
+  root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
+  W = { root, ctx, rail, scopeBar, now, nowEmpty, nowExpand, tree, empty, main, scope: "open", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  root.addEventListener("pointerdown", () => { W.down = Date.now(); });
+  rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
+  pullToRefresh(root, () => refresh(true).catch(fail));
+}
+
+// treeTarget resolves an Objective or Key Result handle (#/work/O3 or #/work/O3.KR4 — goal item 2: those have
+// no item cell, so cellOf finds nothing) to the id the tree itself keys nodes by ("o:<id>" / "kr:<id>",
+// lib/tree.js), case-insensitively like cellOf.
+function treeTarget(view, id) {
+  for (const lane of [...(view?.lanes || []), ...(view?.archived || [])]) {
+    if (lane.objective?.handle?.toLowerCase() === id) return { kind: "o", id: lane.objective.id };
+    for (const kr of lane.key_results || []) {
+      if (kr.progress?.key_result?.handle?.toLowerCase() === id) return { kind: "kr", id: kr.progress.key_result.id };
+    }
+  }
+  return null;
+}
+
+// Select what the address names, once the rows exist: a cold load of #/work/<handle>?stage=<stage> opens the
+// panel without a second navigation; an Objective or Key Result address instead scrolls to and highlights that
+// node, closing any open item panel (goal item 2: a real route for each, not just items).
+function followHash() {
+  const { id, rawId, stage } = hashParts();
+  const c = id && cellOf(id);
+  if (c) {
+    if (W.selected !== c.dossier_id) {
+      W.selected = c.dossier_id;
+      selectCell(c);
+      modules().then((m) => m.openItem?.(W.ctx, c.handle, KNOWN_STAGES.includes(stage) ? stage : "", false, m.locate?.(W.view, c.handle)));
+    }
+    return;
+  }
+  const target = id && W.view && treeTarget(W.view, id);
+  if (target) {
+    // Close whatever panel module is already loaded, but never load it just to find out there is
+    // nothing to close -- item-detail.js is lazy, for when a panel actually opens (W70 requirement 2).
+    if (loaded) modules().then((m) => m.closeItem?.());
+    if (target.kind === "o") jumpTo(`o:${target.id}`);
+    else scrollToKR(target.id);
+  } else if (id) {
+    // Neither a cell nor an Objective/KR: let the panel open and report there is no such item (goal
+    // item 1), naming it as the reader actually typed it, not the lowercased id used to match above.
+    modules().then((m) => m.openItem?.(W.ctx, rawId, KNOWN_STAGES.includes(stage) ? stage : ""));
+  } else if (loaded) {
+    modules().then((m) => m.closeItem?.());
+  }
+}
+
+export async function render(root, ctx = {}) {
+  build(root, ctx);
+  const w = W;
+  const { stale, fresh } = cached(KEY, () => getBoard());
+  const land = (view) => {
+    if (W !== w) return;
+    apply(view);
+    followHash();
+  };
+  if (stale) {
+    root.dataset.updating = "true";
+    showProgressive(stale);
+    followHash();
+    fresh.then(land, fail).finally(() => delete root.dataset.updating);
+    return;
+  }
+  const sk = skeleton("tree");
+  sk.dataset.skeleton = "tree";
+  whenSlow(fresh, () => (w.tree.append(sk), () => sk.remove())).then(land, (err) => { sk.remove(); fail(err); });
+}
+
+export async function update(root) {
+  if (!W || W.root !== root) return;
+  await refresh().catch(fail);
+}

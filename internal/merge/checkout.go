@@ -1,0 +1,158 @@
+package merge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// checkedOutWorktree reports the single worktree that has target checked out.
+// An empty path means there is nothing to update. A dirty checkout is rejected
+// before the ref commit.
+func checkedOutWorktree(ctx context.Context, root, target, oldOID, newOID string) (string, error) {
+	out, err := RunGit(ctx, root, "for-each-ref", "--format=%(worktreepath)", "--count=1", target)
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(out, "\n")
+	if path == "" || oldOID == newOID {
+		return "", nil
+	}
+	worktrees, err := RunGit(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if strings.Count(worktrees, "\nbranch "+target+"\n") > 1 {
+		return "", fmt.Errorf("%w: %s is checked out in multiple worktrees", ErrPushRejected, target)
+	}
+	status, err := RunGit(ctx, path, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	if err != nil {
+		return "", fmt.Errorf("%w: cannot inspect the worktree for %s: %w", ErrPushRejected, target, err)
+	}
+	if status != "" {
+		return "", fmt.Errorf("%w: %s is checked out in a dirty worktree", ErrPushRejected, target)
+	}
+	head, err := RunGit(ctx, path, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || strings.TrimSuffix(head, "\n") != target {
+		return "", fmt.Errorf("%w: the worktree for %s changed branches", ErrPushRejected, target)
+	}
+	return path, nil
+}
+
+// checkoutRecovery is the record written before the ref commit. It means the
+// checkout should become NewOID. read-tree runs only after that commit lands.
+type checkoutRecovery struct {
+	OpID     string `json:"op_id"`
+	Target   string `json:"target"`
+	OldOID   string `json:"old_oid"`
+	NewOID   string `json:"new_oid"`
+	Worktree string `json:"worktree"`
+}
+
+const checkoutRecoveryName = "teuet-checkout-recovery"
+
+func (rec checkoutRecovery) updateWorktree(ctx context.Context) error {
+	_, err := RunGit(ctx, rec.Worktree, "read-tree", "-m", "-u", rec.OldOID, rec.NewOID)
+	return err
+}
+
+func writeCheckoutRecovery(path string, rec checkoutRecovery) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".teuet-checkout-recovery-*")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if _, err := file.Write(raw); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func clearCheckoutRecovery(path string) error {
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// reconcileCheckoutRecovery finishes an interrupted checked-out update using only
+// the recorded op, the ref, and the index and worktree. applied is true when the
+// recorded publication is fully on the ref and the checkout. A tree that matches
+// neither recorded commit is refused.
+func reconcileCheckoutRecovery(ctx context.Context, root, path string) (bool, checkoutRecovery, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, checkoutRecovery{}, nil
+	}
+	if err != nil {
+		return false, checkoutRecovery{}, err
+	}
+	var rec checkoutRecovery
+	if err := json.Unmarshal(raw, &rec); err != nil || rec.Target == "" || !domain.ValidOID(rec.OldOID) || !domain.ValidOID(rec.NewOID) {
+		return false, checkoutRecovery{}, fmt.Errorf("%w: checkout recovery record is unreadable", ErrPushRejected)
+	}
+	current, err := resolveRef(ctx, root, rec.Target)
+	if err != nil {
+		return false, checkoutRecovery{}, err
+	}
+	marker, err := ReadOperation(ctx, root, domain.Hash(rec.OpID))
+	if err != nil {
+		return false, checkoutRecovery{}, err
+	}
+	matchesOld := checkoutMatches(ctx, rec.Worktree, rec.OldOID)
+	matchesNew := checkoutMatches(ctx, rec.Worktree, rec.NewOID)
+	landed := current == rec.NewOID && marker == rec.NewOID
+	switch {
+	case current == rec.OldOID && matchesOld:
+		// The transaction never reached the checkout.
+		landed = false
+	case landed && matchesOld:
+		if err := rec.updateWorktree(ctx); err != nil {
+			return false, rec, fmt.Errorf("%w: cannot finish interrupted checkout: %w", ErrPushRejected, err)
+		}
+	case matchesNew:
+		// The checkout already matches the record.
+	default:
+		return false, checkoutRecovery{}, fmt.Errorf("%w: interrupted checkout does not match the recorded update", ErrPushRejected)
+	}
+	return landed, rec, clearCheckoutRecovery(path)
+}
+
+// checkoutMatches reports whether the index and worktree are exactly oid, with no
+// untracked files. A git error means the tree is not known to match.
+func checkoutMatches(ctx context.Context, worktree, oid string) bool {
+	if worktree == "" || !domain.ValidOID(oid) {
+		return false
+	}
+	if _, err := RunGit(ctx, worktree, "diff", "--quiet", oid); err != nil {
+		return false
+	}
+	if _, err := RunGit(ctx, worktree, "diff", "--cached", "--quiet", oid); err != nil {
+		return false
+	}
+	status, err := RunGit(ctx, worktree, "status", "--porcelain=v1", "--untracked-files=normal")
+	if err != nil || strings.Contains(status, "??") {
+		return false
+	}
+	return true
+}

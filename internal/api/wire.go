@@ -1,0 +1,223 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/store"
+)
+
+const maxRequest = 1 << 20
+
+type rpcEnvelope struct {
+	Error  string          `json:"error,omitempty"`
+	Code   string          `json:"code,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+type rpcError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *rpcError) Error() string { return e.message }
+
+var (
+	errUnauthorized   = &rpcError{http.StatusUnauthorized, "unauthorized", "invalid or missing credentials; send Authorization: Bearer <token>"}
+	errForbidden      = &rpcError{http.StatusForbidden, "forbidden", "action forbidden for this credential"}
+	errUnavailable    = &rpcError{http.StatusServiceUnavailable, "unavailable", "service unavailable"}
+	errBadRequest     = &rpcError{http.StatusBadRequest, "invalid", "invalid request"}
+	errTooLarge       = &rpcError{http.StatusRequestEntityTooLarge, "too_large", "request body is too large"}
+	errInternal       = &rpcError{http.StatusInternalServerError, "internal", "internal server error"}
+	errStaleSteer     = &rpcError{http.StatusConflict, "stale", "stale steer; review the delta and use the current revision"}
+	errSteerRateLimit = &rpcError{http.StatusTooManyRequests, "rate_limited", "corrective steer rate limit reached"}
+	errDemoRateLimit  = &rpcError{http.StatusTooManyRequests, "rate_limited", "too many demo entry attempts from this address; try again later"}
+)
+
+// Legacy node clients rely on these error codes.
+var rpcErrors = []struct {
+	cause  error
+	code   string
+	status int
+}{
+	{kernel.ErrStaleEpoch, "stale_epoch", http.StatusConflict},
+	{kernel.ErrForbidden, "forbidden", http.StatusForbidden},
+	{genome.ErrForbiddenZone, "forbidden_zone", http.StatusForbidden},
+	{genome.ErrCooldownActive, "cooldown_active", http.StatusConflict},
+	{genome.ErrRuleCapExceeded, "rule_cap_exceeded", http.StatusUnprocessableEntity},
+	{genome.ErrColdStartActive, "cold_start_active", http.StatusConflict},
+	{evolution.ErrProposalThrottled, "proposal_throttled", http.StatusTooManyRequests},
+	{evolution.ErrExperimentConflict, "experiment_conflict", http.StatusConflict},
+	{evolution.ErrEvidenceGateUnmet, "evidence_gate_unmet", http.StatusConflict},
+	{store.ErrNotFound, "not_found", http.StatusNotFound},
+	{cas.ErrNotFound, "cas_not_found", http.StatusNotFound},
+	{store.ErrConflict, "conflict", http.StatusConflict},
+	{kernel.ErrInvalid, "invalid", http.StatusUnprocessableEntity},
+	{cas.ErrInvalidRef, "invalid_ref", http.StatusUnprocessableEntity},
+	{cas.ErrSecretBlocked, "secret_blocked", http.StatusUnprocessableEntity},
+	{cas.ErrDigestMismatch, "digest_mismatch", http.StatusUnprocessableEntity},
+	{store.ErrReadOnly, "unavailable", http.StatusServiceUnavailable},
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	var failure *rpcError
+	if !errors.As(err, &failure) {
+		failure = errInternal
+		for _, entry := range rpcErrors {
+			if errors.Is(err, entry.cause) {
+				failure = &rpcError{entry.status, entry.code, err.Error()}
+				break
+			}
+		}
+	}
+	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		status = http.StatusInternalServerError
+		body = []byte(`{"error":"could not encode response","code":"internal"}`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(body, '\n'))
+}
+
+func readJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	body := http.MaxBytesReader(w, r.Body, maxRequest)
+	defer body.Close()
+	var value *T
+	err := jsonv2.UnmarshalRead(body, &value, jsonv2.RejectUnknownMembers(true), jsonv2.MatchCaseInsensitiveNames(true))
+	if err == nil && value != nil {
+		return *value, nil
+	}
+	var sizeError *http.MaxBytesError
+	if errors.As(err, &sizeError) {
+		return *new(T), errTooLarge
+	}
+	return *new(T), errBadRequest
+}
+
+func query[T any](rt router, pattern string, permitted access, read func(*http.Request, domain.AuthenticatedPrincipal) (T, error)) {
+	rt.handle(pattern, permitted, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
+		result, err := read(r, auth)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+}
+
+func readView[T any](rt router, pattern string, read func(context.Context) (T, error)) {
+	query(rt, pattern, viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (T, error) {
+		return read(r.Context())
+	})
+}
+
+func post[Req, T any](rt router, pattern string, permitted access, call func(*http.Request, domain.AuthenticatedPrincipal, Req) (T, error)) {
+	rt.handle(pattern, permitted, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
+		req, err := readJSON[Req](w, r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		result, err := call(r, auth, req)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if legacyRPC(r.URL.Path) {
+			data, err := json.Marshal(result)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, rpcEnvelope{Result: data})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+}
+
+func legacyRPC(path string) bool {
+	return strings.HasPrefix(path, "/node/") || strings.HasPrefix(path, "/deadman/")
+}
+
+func command[Req, T any](rt router, pattern string, permitted access, call func(context.Context, domain.Principal, Req) (T, error),
+	pathID func(*Req) *domain.ID,
+) {
+	post(rt, pattern, permitted, func(r *http.Request, auth domain.AuthenticatedPrincipal, req Req) (T, error) {
+		if pathID != nil {
+			if err := bindID(pathID(&req), domain.ID(r.PathValue("id"))); err != nil {
+				return *new(T), err
+			}
+		}
+		return call(r.Context(), auth.Principal, req)
+	})
+}
+
+func action[T any](rt router, pattern string, call func(context.Context, domain.Principal, domain.ID) (T, error)) {
+	query(rt, pattern, human, func(r *http.Request, auth domain.AuthenticatedPrincipal) (T, error) {
+		return call(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
+	})
+}
+
+func bindID(field *domain.ID, id domain.ID) error {
+	if *field != "" && *field != id {
+		return &rpcError{http.StatusBadRequest, "id_mismatch", "body ID does not match route ID"}
+	}
+	*field = id
+	return nil
+}
+
+func optionalCommand[S any, Req, T any](svc kernel.Service, call func(S, context.Context, domain.Principal, Req) (T, error)) func(context.Context, domain.Principal, Req) (T, error) {
+	return func(ctx context.Context, actor domain.Principal, req Req) (T, error) {
+		impl, ok := any(svc).(S)
+		if !ok {
+			return *new(T), errUnavailable
+		}
+		return call(impl, ctx, actor, req)
+	}
+}
+
+func optionalAction[S any, Req any](svc kernel.Service, call func(S, context.Context, domain.Principal, Req) error) func(context.Context, domain.Principal, Req) (success, error) {
+	return optionalCommand(svc, func(impl S, ctx context.Context, actor domain.Principal, req Req) (success, error) {
+		err := call(impl, ctx, actor, req)
+		return success{OK: err == nil}, err
+	})
+}
+
+type success struct {
+	OK bool `json:"ok"`
+}
+
+func acknowledge[Req any](call func(context.Context, domain.Principal, Req) error) func(context.Context, domain.Principal, Req) (success, error) {
+	return func(ctx context.Context, actor domain.Principal, req Req) (success, error) {
+		err := call(ctx, actor, req)
+		return success{OK: err == nil}, err
+	}
+}
+
+func list[T any](rows []T) []T {
+	if rows == nil {
+		return []T{}
+	}
+	return rows
+}
+
+func invalidQuery(name string) error {
+	return &rpcError{http.StatusBadRequest, "invalid", fmt.Sprintf("invalid %s query value", name)}
+}

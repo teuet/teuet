@@ -1,0 +1,197 @@
+<!-- viewport 817x620 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 4: Execution Loop Swimlanes</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:620px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:620px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#e8f6f4; color:#1f6f66; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z2 { border-color:#2a9d8f; background:#e8f6f4; color:#1f6f66; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .lane { position:absolute; left:14px; width:789px; border:1px solid #d5dfdc; border-radius:6px; z-index:0; display:flex; overflow:hidden; }
+  .lane-tag { width:66px; flex:0 0 66px; display:flex; align-items:center; justify-content:center; text-align:center; font-size:10.5px; line-height:13.5px; font-weight:700; padding:4px; border-right:1px solid #d5dfdc; }
+  .lane-body { flex:1; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 8px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15.5px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .dia { position:absolute; z-index:2; display:flex; align-items:center; justify-content:center; text-align:center; font-size:10.5px; line-height:12.5px; font-weight:700; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l2 { border-color:#d08a1e; background:#fdf4e6; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .done { border-color:#2a9d8f; background:#e8f6f4; border-width:2.5px; text-align:center; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:10px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Execution Loop: L0 Fast Path, Stateless L2 Only on Exceptions</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][2][3]</em>Routine dossiers bypass L2 completely; L2 batch-wakes per O/KR shard on rework or ambiguity</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <!-- 4 Swimlanes -->
+  <div class="lane" style="top:70px;height:76px;background:#faf8fd;">
+    <div class="lane-tag" style="background:#f3eff9;color:#7b5ea7;">Human / L3</div><div class="lane-body"></div>
+  </div>
+  <div class="lane" style="top:152px;height:102px;background:#f4f8fc;">
+    <div class="lane-tag" style="background:#eaf0f7;color:#3d5a80;">L0 Kernel</div><div class="lane-body"></div>
+  </div>
+  <div class="lane" style="top:260px;height:112px;background:#f2faf8;">
+    <div class="lane-tag" style="background:#e8f6f4;color:#1f6f66;">L1 Nodes</div><div class="lane-body"></div>
+  </div>
+  <div class="lane" style="top:378px;height:108px;background:#fefaf3;">
+    <div class="lane-tag" style="background:#fdf4e6;color:#a86c10;">L2 Coord</div><div class="lane-body"></div>
+  </div>
+
+  <svg width="817" height="620" aria-label="Execution loop swimlane transitions">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <!-- Diamonds -->
+    <polygon points="276,174 318,202 276,230 234,202" fill="#eaf0f7" stroke="#3d5a80" stroke-width="1.5"/>
+    <polygon points="716,400 756,426 716,452 676,426" fill="#fdf4e6" stroke="#d08a1e" stroke-width="1.5"/>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- L3 -> L0 ready -->
+      <line x1="142" y1="134" x2="142" y2="170" marker-end="url(#a)"/>
+      <!-- L0 ready -> Diamond fast? -->
+      <line x1="196" y1="202" x2="232" y2="202" marker-end="url(#a)"/>
+      <!-- Diamond fast? -> Yes -> L0 dispatch -->
+      <line x1="318" y1="202" x2="352" y2="202" marker-end="url(#a)"/>
+      <!-- L0 dispatch -> L1 worker -->
+      <line x1="394" y1="234" x2="394" y2="274" marker-end="url(#a)"/>
+      <!-- L1 worker -> Reviewer -->
+      <line x1="454" y1="314" x2="502" y2="314" marker-end="url(#a)"/>
+      <!-- Reviewer -> Verifier/Merge -->
+      <line x1="628" y1="314" x2="666" y2="314" marker-end="url(#a)"/>
+      <!-- Verifier/Merge -> L0 confirmed -->
+      <line x1="724" y1="276" x2="724" y2="236" marker-end="url(#a)"/>
+      <!-- Diamond fast? -> No (dashed down & right into L2) -->
+      <polyline points="276,230 276,426 482,426" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- Verifier fail -> L2 (dashed) -->
+      <polyline points="688,354 688,372 560,372 560,390" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- L2 -> Diamond L2 decide -->
+      <line x1="636" y1="426" x2="674" y2="426" marker-end="url(#a)"/>
+      <!-- L2 decide -> patch/redesign back to Worker (clean hop over y=426) -->
+      <path d="M716,452 V474 H394 V431 A5,5 0 0,1 394,421 V356" marker-end="url(#a)"/>
+      <!-- L2 decide -> escalate to L3 (clear right channel x=790) -->
+      <polyline points="756,426 790,426 790,108 770,108" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Lane 1 -->
+  <div class="node l3" style="left:90px;top:82px;width:166px;height:52px;">
+    <b>KR → Dossiers &amp; DAG</b>
+    <span>Live immediately; overrides feed RSI</span>
+  </div>
+  <div class="node human" style="left:548px;top:82px;width:220px;height:52px;">
+    <b>L3 Escalation / Human Inbox</b>
+    <span>Rework cap hit, intent shift, or trade-off</span>
+  </div>
+
+  <!-- Lane 2 -->
+  <div class="node l0" style="left:84px;top:172px;width:112px;height:60px;">
+    <b>Deps Ready</b>
+    <span>O-priority · path avoidance</span>
+  </div>
+  <div class="dia" style="left:238px;top:186px;width:76px;height:32px;">Clear<br>fast path?</div>
+  <div class="node l0" style="left:354px;top:172px;width:120px;height:60px;">
+    <b>L0 Dispatch</b>
+    <span>router_state + quota pool</span>
+  </div>
+  <div class="node done" style="left:668px;top:172px;width:112px;height:60px;">
+    <b>Confirmed</b>
+    <span>Only state counted in metrics</span>
+  </div>
+
+  <!-- Lane 3 -->
+  <div class="node l1" style="left:334px;top:276px;width:120px;height:78px;">
+    <b>Sandboxed Worker</b>
+    <span>fleet/* only · direct CAS upload</span>
+  </div>
+  <div class="node viz" style="left:504px;top:276px;width:124px;height:78px;">
+    <b>Optional Review</b>
+    <span>Off for light work · cross-vendor · P0/P1 blocks</span>
+  </div>
+  <div class="node l0" style="left:668px;top:276px;width:112px;height:78px;">
+    <b>Verifier / Merge</b>
+    <span>Check lease · batched merge</span>
+  </div>
+
+  <!-- Lane 4 -->
+  <div class="node l2" style="left:484px;top:392px;width:152px;height:66px;">
+    <b>Stateless Batch L2</b>
+    <span>Shard lock · dossier context · hard budget</span>
+  </div>
+  <div class="dia" style="left:682px;top:412px;width:68px;height:28px;">L2<br>decide</div>
+
+  <!-- Bottom 3 Invariant Boxes -->
+  <div class="node rsi" style="left:14px;top:490px;width:256px;height:96px;">
+    <b>Routing &amp; Failover (router_state)</b>
+    <span>Scores complexity, capability, decaying skill, live quota &amp; cost · Start mid-tier, escalate on failure · Small exploration share · Paced failover</span>
+  </div>
+  <div class="node l0" style="left:280px;top:490px;width:256px;height:96px;">
+    <b>Idempotency &amp; Unclaimed Work</b>
+    <span>lease_epoch fencing extends to git &amp; deploy · Idempotency keys · Query before retry · Unclaimed commits surface for claim or expire</span>
+  </div>
+  <div class="node audit" style="left:546px;top:490px;width:257px;height:96px;">
+    <b>Runaway Bounds, Not Dollars</b>
+    <span>Dossier token/wall caps hold new runs at cap (warn 70/85/100%) · rework cap escalates to L3 · env. breaker parks after 3 fails · merge retry limit asks owner · cost is observe-only, never gates or downgrades</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:148px;top:144px;">create</div>
+  <div class="lbl" style="left:198px;top:183px;">ready</div>
+  <div class="lbl" style="left:322px;top:184px;">yes</div>
+  <div class="lbl" style="left:400px;top:248px;">pull lease</div>
+  <div class="lbl" style="left:458px;top:296px;">deliver</div>
+  <div class="lbl" style="left:633px;top:296px;">pass</div>
+  <div class="lbl" style="left:728px;top:248px;">probes pass</div>
+  <div class="lbl" style="left:282px;top:408px;">no / ambiguous</div>
+  <div class="lbl" style="left:566px;top:364px;">fail / conflict</div>
+  <div class="lbl" style="left:639px;top:408px;">route</div>
+  <div class="lbl" style="left:476px;top:466px;">Patch or redesign with attempt history (Fig 6)</div>
+  <div class="lbl" style="left:716px;top:154px;">escalate / ask</div>
+
+  <div class="legend">
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel</span>
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>L1 / Confirmed</span>
+    <span><i style="border-color:#d08a1e;background:#fdf4e6"></i>L2 Coord</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human</span>
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>Routing</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Breakers</span>
+    <span><em></em>Fast path / retry</span>
+    <span><em class="d"></em>Exception / escalate</span>
+  </div>
+</main>
+</body>
+</html>

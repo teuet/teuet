@@ -1,0 +1,197 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// AuditCategory classifies semantic process drift reported by an auditor (SPEC §5.2–§5.3).
+type AuditCategory string
+
+const (
+	AuditIntentDeviation   AuditCategory = "intent_deviation"
+	AuditOverBuilding      AuditCategory = "over_building"
+	AuditMisprioritization AuditCategory = "misprioritization"
+)
+
+// PostMergeRegressionSeverity derives the severity L0 records when a required check keeps
+// failing on a delivery that already merged, after its one flake retry (SPEC §4.5:
+// a post-merge probe failure never re-enters rework; L3 decides on a fix-forward item instead).
+// Severity follows the dossier's own risk floor rather than a human or model opinion, so the same
+// facts always score the same way (K2).
+func PostMergeRegressionSeverity(risk Risk) Severity {
+	switch risk.Class {
+	case RiskIrreversible:
+		return SeverityP0
+	case RiskCodeConfig:
+		return SeverityP1
+	default:
+		return SeverityP2
+	}
+}
+
+// Valid reports whether c is one of the three process-audit categories (SPEC §5.3).
+func (c AuditCategory) Valid() bool {
+	switch c {
+	case AuditIntentDeviation, AuditOverBuilding, AuditMisprioritization:
+		return true
+	default:
+		return false
+	}
+}
+
+// AuditTriggerKind names the event-driven conditions that may schedule an auditor run (SPEC §5.2, §6.10).
+// Priority order under budget pressure: second_rework -> budget_50 -> delivered -> random_sample.
+type AuditTriggerKind string
+
+const (
+	TriggerSecondRework AuditTriggerKind = "second_rework"
+	TriggerBudget50     AuditTriggerKind = "budget_50"
+	TriggerDelivered    AuditTriggerKind = "delivered"
+	TriggerRandomSample AuditTriggerKind = "random_sample"
+)
+
+// FindingState tracks the lifecycle of an audit finding (SPEC §5.3).
+type FindingState string
+
+const (
+	FindingOpen         FindingState = "open"
+	FindingAcknowledged FindingState = "acknowledged"
+	FindingActed        FindingState = "acted"
+	FindingDismissed    FindingState = "dismissed"
+	FindingExpired      FindingState = "expired"
+)
+
+// DismissalSource separates provisional L3 dismissals from dismissals anchored to a human's words (SPEC §5.3).
+type DismissalSource string
+
+const (
+	DismissalL3Provisional DismissalSource = "l3_provisional"
+	DismissalHumanVerbatim DismissalSource = "human_verbatim"
+)
+
+// AuditFinding is a process-semantic observation attached to a dossier; it is not a core object (SPEC §2.6, §5.3–§5.4).
+type AuditFinding struct {
+	ID                ID              `json:"id"`
+	DossierID         ID              `json:"dossier_id"`
+	Category          AuditCategory   `json:"category"`
+	Severity          Severity        `json:"severity"`
+	EvidenceRefs      []string        `json:"evidence_refs"`
+	EvidenceHash      Hash            `json:"evidence_hash"`
+	DedupeKey         string          `json:"dedupe_key"`
+	RecommendedAction string          `json:"recommended_action"`
+	Scope             string          `json:"scope"`
+	Addressee         ID              `json:"addressee"`
+	ShardKey          string          `json:"shard_key"`
+	AuditorRunID      ID              `json:"auditor_run_id"`
+	PolicyPackVer     string          `json:"policy_pack_ver"`
+	State             FindingState    `json:"state"`
+	HeldFromDigest    bool            `json:"held_from_digest,omitempty"`
+	DecisionBy        *Principal      `json:"decision_by,omitempty"`
+	DismissalSource   DismissalSource `json:"dismissal_source,omitempty"`
+	SourceMsgID       string          `json:"source_msg_id,omitempty"`
+	Quote             string          `json:"quote,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	ExpiresAt         time.Time       `json:"expires_at"`
+	DecidedAt         *time.Time      `json:"decided_at,omitempty"`
+}
+
+// EvidenceSetHash computes a canonical SHA-256 over the sorted, deduplicated set of evidence references (SPEC §5.4).
+func EvidenceSetHash(refs []string) Hash {
+	cleaned := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if t := strings.TrimSpace(r); t != "" {
+			cleaned = append(cleaned, t)
+		}
+	}
+	slices.Sort(cleaned)
+	cleaned = slices.Compact(cleaned)
+	h := sha256.New()
+	for _, r := range cleaned {
+		fmt.Fprintf(h, "%d:%s\x00", len(r), r)
+	}
+	return Hash(hex.EncodeToString(h.Sum(nil)))
+}
+
+// FindingDedupeKey computes the canonical dedupe key for (dossier_id, category, evidence_hash) (SPEC §5.4).
+func FindingDedupeKey(dossierID ID, category AuditCategory, evidenceHash Hash) string {
+	return fmt.Sprintf("%s|%s|%s", dossierID, category, evidenceHash)
+}
+
+// BlindSampleState tracks a weekly blind-sampled confirmed dossier (SPEC §5.6).
+type BlindSampleState string
+
+const (
+	BlindSampleOpen          BlindSampleState = "open"
+	BlindSampleReviewedClean BlindSampleState = "reviewed_clean"
+	BlindSampleMissedDrift   BlindSampleState = "missed_drift"
+)
+
+// BlindSample records a confirmed dossier sampled to discover missed process drift (SPEC §5.6).
+type BlindSample struct {
+	ID             ID               `json:"id"`
+	WeekKey        string           `json:"week_key"`
+	DossierID      ID               `json:"dossier_id"`
+	State          BlindSampleState `json:"state"`
+	MissedCategory *AuditCategory   `json:"missed_category,omitempty"`
+	Notes          string           `json:"notes,omitempty"`
+	EvidenceRefs   []string         `json:"evidence_refs"`
+	Reviewer       *Principal       `json:"reviewer,omitempty"`
+	SelectedAt     time.Time        `json:"selected_at"`
+	ReviewedAt     *time.Time       `json:"reviewed_at,omitempty"`
+}
+
+// EvalCaseSource identifies the ground-truth origin of a human-curated evaluation case (SPEC §5.6–§5.7, §6.4).
+type EvalCaseSource string
+
+const (
+	EvalSourceCorrection    EvalCaseSource = "correction"
+	EvalSourceEscapedDefect EvalCaseSource = "escaped_defect"
+	EvalSourceBlindSample   EvalCaseSource = "blind_sample"
+)
+
+// EvalCaseCategory classifies an evaluation case across audit categories or execution defects (SPEC §5.7, §6.4).
+type EvalCaseCategory string
+
+const (
+	EvalCategoryIntentDeviation   EvalCaseCategory = "intent_deviation"
+	EvalCategoryOverBuilding      EvalCaseCategory = "over_building"
+	EvalCategoryMisprioritization EvalCaseCategory = "misprioritization"
+	EvalCategoryExecutionDefect   EvalCaseCategory = "execution_defect"
+)
+
+// EvalCase is one human-curated ground-truth example in the forbidden-zone evaluation set (SPEC §5.7, §6.4, §6.10).
+type EvalCase struct {
+	ID              ID               `json:"id"`
+	DossierID       ID               `json:"dossier_id"`
+	Source          EvalCaseSource   `json:"source"`
+	Category        EvalCaseCategory `json:"category"`
+	ExpectedFinding bool             `json:"expected_finding"`
+	EvidenceRefs    []string         `json:"evidence_refs"`
+	Description     string           `json:"description"`
+	PatternTags     []string         `json:"pattern_tags"`
+	RecordedAt      time.Time        `json:"recorded_at"`
+	CuratedBy       Principal        `json:"curated_by"`
+	CreatedAt       time.Time        `json:"created_at"`
+}
+
+// ColdStartEvalReport summarizes a time-split held-out evaluation of auditor lenses before live activation (SPEC §5.7).
+type ColdStartEvalReport struct {
+	PolicyPackVer  string           `json:"policy_pack_ver"`
+	LensID         ID               `json:"lens_id,omitempty"`
+	SplitAt        time.Time        `json:"split_at"`
+	TrainCount     int              `json:"train_count"`
+	HeldOutCount   int              `json:"held_out_count"`
+	TruePositives  int              `json:"true_positives"`
+	FalsePositives int              `json:"false_positives"`
+	FalseNegatives int              `json:"false_negatives"`
+	Precision      Reading[float64] `json:"precision"`
+	CatchRate      Reading[float64] `json:"catch_rate"`
+	Passed         bool             `json:"passed"`
+	Reason         string           `json:"reason,omitempty"`
+	EvaluatedAt    time.Time        `json:"evaluated_at"`
+}

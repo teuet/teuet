@@ -1,0 +1,764 @@
+package plugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/observer"
+)
+
+type commandVerifier struct {
+	casRoot string
+}
+
+const verifierOutputLimit = 4 << 20
+
+// NewCommandVerifier runs local acceptance checks and stores their evidence in casRoot.
+func NewCommandVerifier(casRoot string) Verifier {
+	return &commandVerifier{casRoot: casRoot}
+}
+
+type verifyEvidenceEnvelope struct {
+	RunID          domain.ID                 `json:"run_id"`
+	LeaseEpoch     int64                     `json:"lease_epoch"`
+	DossierID      domain.ID                 `json:"dossier_id"`
+	IntentRev      domain.Revision           `json:"intent_rev"`
+	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
+	CheckID        domain.ID                 `json:"check_id"`
+	CheckSpec      string                    `json:"check_spec"`
+	Result         domain.VerificationResult `json:"result"`
+	*commandEvidence
+	Mutation   *mutationEvidence   `json:"mutation,omitempty"`
+	FailOnBase *failOnBaseEvidence `json:"fail_on_base,omitempty"`
+}
+
+// failOnBaseEvidence records a probe's run on the dossier's base commit and on the delivery,
+// so the receipt proves the change rather than a probe that is green on any commit (SPEC §2.1, §3.4).
+type failOnBaseEvidence struct {
+	Base     *commandEvidence `json:"base,omitempty"`
+	Delivery *commandEvidence `json:"delivery,omitempty"`
+	Reason   string           `json:"reason"`
+	// Classification explains why the overlaid probe failed on base: "compile" when the
+	// overlaid test does not build against base's code (the feature or fix is absent), or
+	// "test_fail" when it builds and fails on an assertion. Set only when the base run fails
+	// for a reason other than selecting no tests.
+	Classification string `json:"classification,omitempty"`
+}
+
+func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return VerifyResult{}, err
+	}
+	if strings.TrimSpace(v.casRoot) == "" || strings.TrimSpace(req.Check.Spec) == "" {
+		return VerifyResult{}, errors.New("verifier requires non-empty casRoot and check spec")
+	}
+	if req.Check.Kind != "" && !req.Check.Kind.IsCommand() {
+		return VerifyResult{}, fmt.Errorf("unsupported command check kind %q", req.Check.Kind)
+	}
+	if req.Check.Kind != domain.CheckMutation && req.Worktree != "" {
+		if info, err := os.Stat(req.Worktree); err != nil || !info.IsDir() {
+			return VerifyResult{}, fmt.Errorf("invalid verifier worktree %q", req.Worktree)
+		}
+	}
+
+	extra := map[string]string{
+		"TEUET_RUN_ID": string(req.RunID), "TEUET_LEASE_EPOCH": strconv.FormatInt(req.LeaseEpoch, 10),
+		"TEUET_DOSSIER_ID": string(req.DossierID), "TEUET_INTENT_REV": strconv.FormatInt(int64(req.IntentRev), 10),
+		"TEUET_DELIVERY_SHA256": string(req.DeliverySHA256), "TEUET_CHECK_ID": string(req.Check.ID),
+	}
+	maps.Copy(extra, req.Env)
+	env := MergeEnv(nil, extra)
+	evidence := verifyEvidenceEnvelope{
+		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, DossierID: req.DossierID,
+		IntentRev: req.IntentRev, DeliverySHA256: req.DeliverySHA256,
+		CheckID: req.Check.ID, CheckSpec: req.Check.Spec,
+	}
+	if err := req.Check.Validate(); err != nil {
+		return VerifyResult{}, err
+	}
+	// Probe result reuse (SPEC §4, requirement 2): a plain probe's outcome depends
+	// only on the code tree it runs against and the exact command, so the same tree
+	// and command reuse the recorded result instead of re-running it -- the same
+	// pre-merge tree re-verified post-merge, or a re-verify after a no-op rebase.
+	// Mutation and fail_on_base checks run two legs against two different trees and
+	// are not covered.
+	isPlainProbe := req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase)
+	var probeTree string
+	if isPlainProbe {
+		probeTree = probeTreeSHA(ctx, req.Worktree)
+		if cached, ok := reusedProbeResult(v.casRoot, probeTree, req.Check.Spec); ok {
+			return cached, nil
+		}
+	}
+	switch {
+	case req.Check.Kind == domain.CheckMutation:
+		evidence.Result, evidence.Mutation = v.verifyMutation(ctx, req, env)
+	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
+		evidence.Result, evidence.FailOnBase = v.verifyFailOnBase(ctx, req, env)
+	default:
+		cmdRes, runErr := RunDetachedCommand(ctx, req.Worktree, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+		if ctx.Err() != nil {
+			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
+		}
+		evidence.Result = domain.VerificationFail
+		// A probe that exits 0 having selected zero tests everywhere (a -run filter that
+		// matches nothing, or a stale test name) proves nothing: it is a defect in the
+		// check itself, not a passing probe. A filter that matches in some packages and
+		// not others still ran real tests, so it keeps the ordinary pass path.
+		noTests := runErr == nil && cmdRes.ExitCode == 0 && goTestSelectedNoTests(cmdRes.Stdout)
+		switch {
+		case noTests:
+			evidence.Result = domain.VerificationInconclusive
+		case runErr == nil && cmdRes.ExitCode == 0:
+			evidence.Result = domain.VerificationPass
+		case cmdRes.ExitCode == 126 || cmdRes.ExitCode == 127 || cmdRes.ExitCode < 0:
+			evidence.Result = domain.VerificationInconclusive
+		}
+		evidence.commandEvidence = &commandEvidence{ExitCode: cmdRes.ExitCode, Stdout: cmdRes.Stdout, Stderr: cmdRes.Stderr}
+		if evidence.Result == domain.VerificationInconclusive {
+			evidence.commandEvidence.FailureClass = domain.FailureEnvironment
+			if noTests {
+				evidence.commandEvidence.FailureClass = domain.FailureVerificationDefect
+			}
+		}
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return VerifyResult{}, fmt.Errorf("marshal verifier evidence: %w", err)
+	}
+	scanned, redacted := scanAndRedactSecrets(append(raw, '\n'))
+	scanStatus := domain.ScanClean
+	if redacted {
+		scanStatus = domain.ScanRedacted
+	}
+	art, err := writeCASArtifact(v.casRoot, domain.ArtifactAcceptanceReceipt, scanned, scanStatus)
+	if err != nil {
+		return VerifyResult{}, fmt.Errorf("store verifier evidence: %w", err)
+	}
+	// Inconclusive is never cached: it is usually a transient environment or check
+	// defect, a property of this run rather than of the tree, so the next verify on
+	// the same tree must still get a fresh attempt instead of replaying it forever.
+	if isPlainProbe && probeTree != "" && evidence.Result != domain.VerificationInconclusive {
+		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, evidence.Result, art)
+	}
+	return VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}}, nil
+}
+
+// PutCommit stores the sanitized commit envelope used by repository observation.
+func PutCommit(casRoot, oid string) (domain.Artifact, error) {
+	if !domain.ValidOID(oid) {
+		return domain.Artifact{}, errors.New("invalid commit ID for CAS envelope")
+	}
+	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+	return publishCASArtifact(casRoot, domain.ArtifactCommit, content, digest, domain.ScanClean)
+}
+
+// DeliveryManifest is the canonical content of a multi-repository delivery artifact.
+func DeliveryManifest(repos []domain.RepositoryDelivery) []byte {
+	raw, _ := json.Marshal(repos)
+	return append([]byte("commit-set\x001\x00"), raw...)
+}
+
+// PutDelivery stores the manifest that binds every target to its commit artifact.
+func PutDelivery(casRoot string, repos []domain.RepositoryDelivery) (domain.Artifact, error) {
+	return writeCASArtifact(casRoot, domain.ArtifactCommit, DeliveryManifest(repos), domain.ScanClean)
+}
+
+// ReadCommit verifies a commit envelope before returning the pinned Git object ID.
+func ReadCommit(casRoot string, hash domain.Hash) (string, error) {
+	if casRoot == "" || len(hash) != 64 || !domain.ValidOID(string(hash)) {
+		return "", errors.New("invalid commit artifact location")
+	}
+	file, err := os.Open(filepath.Join(casRoot, string(hash)))
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, 80))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	oid, hasPrefix := strings.CutPrefix(string(body), "commit\x001\x00")
+	oid, hasSuffix := strings.CutSuffix(oid, "\n")
+	if !hasPrefix || !hasSuffix || !domain.ValidOID(oid) || hex.EncodeToString(sum[:]) != string(hash) {
+		return "", errors.New("invalid commit artifact envelope")
+	}
+	return oid, nil
+}
+
+func writeCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, scan domain.SecretScan) (domain.Artifact, error) {
+	sum := sha256.Sum256(content)
+	return publishCASArtifact(casRoot, artType, content, domain.Hash(hex.EncodeToString(sum[:])), scan)
+}
+
+func publishCASArtifact(casRoot string, artType domain.ArtifactType, content []byte, digest domain.Hash, scan domain.SecretScan) (domain.Artifact, error) {
+	if err := os.MkdirAll(casRoot, 0o700); err != nil {
+		return domain.Artifact{}, err
+	}
+	if err := observer.PutCAS(filepath.Join(casRoot, string(digest)), content); err != nil {
+		return domain.Artifact{}, err
+	}
+	return domain.Artifact{
+		SHA256: digest, Type: artType, SchemaVer: 1,
+		CASRef: "cas:sha256:" + string(digest), Size: int64(len(content)),
+		RetentionClass: "evidence", SecretScan: scan,
+	}, nil
+}
+
+const mutationTimeout = 5 * time.Minute
+
+type MutationSpec struct {
+	Command   string `json:"command"`
+	Assertion string `json:"assertion"`
+}
+
+// ParseMutationSpec validates the command and the diagnostic a changed test must print.
+func ParseMutationSpec(raw string) (MutationSpec, error) {
+	var spec MutationSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil ||
+		strings.TrimSpace(spec.Command) == "" || strings.TrimSpace(spec.Assertion) == "" {
+		return MutationSpec{}, errors.New(`mutation check spec requires JSON {"command":"go test ./...","assertion":"incorrect answer"}; a reverted failure counts only when a changed test's diagnostic text is exactly that assertion`)
+	}
+	return spec, nil
+}
+
+type mutationEvidence struct {
+	Delivery     string              `json:"delivery_commit,omitempty"`
+	Base         string              `json:"base_commit,omitempty"`
+	RevertDiff   string              `json:"revert_diff,omitempty"`
+	Reverted     *commandEvidence    `json:"reverted,omitempty"`
+	Delivered    *commandEvidence    `json:"delivered,omitempty"`
+	Reason       string              `json:"reason"`
+	FailureClass domain.FailureClass `json:"failure_class,omitempty"`
+}
+
+type commandEvidence struct {
+	ExitCode int    `json:"exit_code"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	Error    string `json:"error,omitempty"`
+	// FailureClass is environment when the command could not run at all (exit 126/127,
+	// no exit status), as opposed to a probe that ran and failed.
+	FailureClass domain.FailureClass `json:"failure_class,omitempty"`
+}
+
+func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest, env []string) (domain.VerificationResult, *mutationEvidence) {
+	ctx, cancel := context.WithTimeout(ctx, mutationTimeout)
+	defer cancel()
+	e := &mutationEvidence{}
+	unavailable := func(class domain.FailureClass, reason string) (domain.VerificationResult, *mutationEvidence) {
+		e.FailureClass, e.Reason = class, reason
+		if ctx.Err() != nil {
+			e.FailureClass, e.Reason = domain.FailureEnvironment, "mutation check interrupted: "+ctx.Err().Error()
+		}
+		return domain.VerificationInconclusive, e
+	}
+	spec, err := ParseMutationSpec(req.Check.Spec)
+	if err != nil {
+		return unavailable(domain.FailureVerificationDefect, err.Error())
+	}
+	if req.Worktree == "" {
+		return unavailable(domain.FailureEnvironment, "mutation check requires a Git checkout of a single delivered commit")
+	}
+	var pinned string
+	if req.DeliverySHA256 != "" {
+		oid, err := ReadCommit(v.casRoot, req.DeliverySHA256)
+		if err != nil {
+			return unavailable(domain.FailureEnvironment, "mutation check requires a single delivered commit artifact: "+err.Error())
+		}
+		pinned = oid
+	}
+	delivery, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "resolve delivered checkout: "+err.Error())
+	}
+	e.Delivery = strings.TrimSpace(delivery)
+	if pinned != "" && pinned != e.Delivery {
+		return unavailable(domain.FailureVerificationDefect, "checkout HEAD differs from the delivered commit")
+	}
+	e.Base, err = mutationBase(ctx, req.Worktree, e.Delivery, req.BaseOID)
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "mutation check is not applicable: "+err.Error())
+	}
+	diff, err := merge.RunGit(ctx, req.Worktree, "diff", "--name-status", "--no-renames", "-z", e.Base, e.Delivery, "--")
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "read delivery diff: "+err.Error())
+	}
+	var fixPaths, testPaths []string
+	changedTests := make(map[string]bool)
+	fields := strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, path := fields[i], fields[i+1]
+		isTest := strings.HasSuffix(path, "_test.go")
+		if isTest || slices.Contains(strings.Split(path, "/"), "testdata") {
+			testPaths = append(testPaths, path)
+			if isTest && status != "D" {
+				changedTests[path] = true
+			}
+		} else {
+			fixPaths = append(fixPaths, path)
+		}
+	}
+	switch {
+	case len(changedTests) == 0:
+		e.Reason = "delivery has no test changes (no new or modified Go test files)"
+		return domain.VerificationFail, e
+	case len(fixPaths) == 0:
+		e.Reason = "delivery has no non-test changes to revert"
+		return domain.VerificationFail, e
+	}
+	root, err := os.MkdirTemp("", "teuet-mutation-*")
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "create mutation workspace: "+err.Error())
+	}
+	defer os.RemoveAll(root)
+	scratch := filepath.Join(root, "checkout")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = merge.RunGit(cleanup, req.Worktree, "worktree", "remove", "--force", scratch)
+	}()
+	tree, err := merge.RunGit(ctx, req.Worktree, "rev-parse", e.Delivery+"^{tree}")
+	if err != nil {
+		return unavailable(domain.FailureEnvironment, "resolve delivery tree: "+err.Error())
+	}
+	noHooks := "core.hooksPath=" + os.DevNull
+	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, e.Delivery); err != nil {
+		return unavailable(domain.FailureEnvironment, "checkout mutation worktree: "+err.Error())
+	}
+	if _, err := merge.RunGitInput(ctx, scratch, strings.NewReader(strings.Join(fixPaths, "\x00")+"\x00"),
+		"--literal-pathspecs", "restore", "--source="+e.Base, "--staged", "--worktree",
+		"--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		return unavailable(domain.FailureEnvironment, "mutation check is not applicable: cannot revert fix: "+err.Error())
+	}
+	for _, expected := range []struct {
+		ref   string
+		paths []string
+	}{{e.Delivery, fixPaths}, {e.Base, testPaths}} {
+		got, err := merge.RunGit(ctx, scratch, "diff", "--cached", "--name-only", "--no-renames", "-z", expected.ref, "--")
+		if err != nil || got != strings.Join(expected.paths, "\x00")+"\x00" {
+			return unavailable(domain.FailureVerificationDefect, "reverted tree does not match the expected fix and test paths")
+		}
+	}
+	e.RevertDiff, err = merge.RunGit(ctx, scratch, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", e.Delivery, "--")
+	if err != nil {
+		return unavailable(domain.FailureVerificationDefect, "record revert diff: "+err.Error())
+	}
+	// Structured Go output ties the assertion marker to a failed test and its source.
+	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
+	env = MergeEnv(env, map[string]string{
+		// -trimpath=false: the failure locations must be absolute paths under the scratch
+		// checkout so they map back to the changed test files.
+		"GOFLAGS": strings.TrimSpace(envValue(env, "GOFLAGS") + " -json -count=1 -fullpath -trimpath=false"),
+	})
+	e.Reverted = runMutationCommand(ctx, scratch, env, spec.Command)
+	if ctx.Err() != nil {
+		return unavailable(domain.FailureEnvironment, "")
+	}
+	if _, err := merge.RunGit(ctx, scratch, "-c", noHooks, "reset", "--hard", e.Delivery); err != nil {
+		return unavailable(domain.FailureVerificationDefect, "restore delivery tree: "+err.Error())
+	}
+	if _, err := merge.RunGit(ctx, scratch, "clean", "-ffdx"); err != nil {
+		return unavailable(domain.FailureVerificationDefect, "clean restored worktree: "+err.Error())
+	}
+	restored, err := merge.RunGit(ctx, scratch, "write-tree")
+	status, statusErr := merge.RunGit(ctx, scratch, "status", "--porcelain", "--ignored", "--untracked-files=all")
+	if err != nil || statusErr != nil || restored != tree || status != "" {
+		return unavailable(domain.FailureVerificationDefect, "restored worktree does not equal the delivered tree")
+	}
+	e.Delivered = runMutationCommand(ctx, scratch, env, spec.Command)
+	if e.Delivered.ExitCode != 0 {
+		return unavailable(domain.FailureEnvironment, "command failed on the delivered commit; check for flaky tests or environment errors")
+	}
+	if e.Reverted.ExitCode == 0 {
+		e.Reason = "tests still pass after reverting the fix"
+		return domain.VerificationFail, e
+	}
+	if len(e.Reverted.Stdout) == verifierOutputLimit || len(e.Delivered.Stdout) == verifierOutputLimit {
+		return unavailable(domain.FailureEnvironment, "test output reached the evidence limit before failures could be attributed")
+	}
+	targeted, buildFailed := mutationTestFailure(e.Reverted.Stdout, e.Delivered.Stdout, scratch, changedTests, spec.Assertion)
+	if buildFailed {
+		return unavailable(domain.FailureEnvironment, "mutation check is not applicable: reverted tree failed to build or set up tests")
+	}
+	if !targeted || e.Reverted.ExitCode != 1 {
+		return unavailable(domain.FailureEnvironment, "could not confirm an assertion failure confined to changed Go tests and a pass for those tests on delivery; check for flaky or skipped tests or environment errors")
+	}
+	e.Reason = "changed tests failed after reverting the fix and passed on the delivered commit"
+	return domain.VerificationPass, e
+}
+
+var goTestResultLine = regexp.MustCompile(`(?m)^ok\s+\S+.*$`)
+
+// goTestSelectedNoTests reports whether a "go test" run's text output shows every reported
+// package selecting zero tests (each "ok" line carries the "[no tests to run]" marker), the
+// shape left by a -run filter that matches nothing anywhere, or a stale test name. A filter
+// that matches real tests in some packages and not others leaves at least one "ok" line
+// without the marker, so it is not treated as selecting no tests.
+func goTestSelectedNoTests(stdout string) bool {
+	lines := goTestResultLine.FindAllString(stdout, -1)
+	if len(lines) == 0 {
+		return false
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "[no tests to run]") {
+			return false
+		}
+	}
+	return true
+}
+
+// probeCacheEntry is the recorded outcome of a plain probe run, keyed by (tree,
+// command) in probeCachePath (SPEC §4, requirement 2).
+type probeCacheEntry struct {
+	Result   domain.VerificationResult `json:"result"`
+	Artifact domain.Artifact           `json:"artifact"`
+}
+
+// probeCachePath locates a probe's cache entry: content-addressed on the delivery
+// tree and the exact command text, so two different commands against the same tree,
+// or the same command against two different trees, never collide.
+func probeCachePath(casRoot, tree, spec string) string {
+	sum := sha256.Sum256([]byte(tree + "\x00" + spec))
+	return filepath.Join(casRoot, "probe-cache", hex.EncodeToString(sum[:]))
+}
+
+// probeTreeSHA reports the Git tree object a probe is about to run against, or ""
+// when the worktree is empty or not a Git checkout: reuse never applies without one.
+func probeTreeSHA(ctx context.Context, worktree string) string {
+	if worktree == "" {
+		return ""
+	}
+	tree, err := merge.RunGit(ctx, worktree, "rev-parse", "--verify", "HEAD^{tree}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tree)
+}
+
+// reusedProbeResult looks up a prior result for this exact (tree, command) pair. A
+// hit returns the originally recorded evidence artifact with ReusedFrom set to its
+// hash, so the receipt records the reuse (SPEC §4, requirement 2) without the
+// command running again.
+func reusedProbeResult(casRoot, tree, spec string) (VerifyResult, bool) {
+	if casRoot == "" || tree == "" {
+		return VerifyResult{}, false
+	}
+	raw, err := os.ReadFile(probeCachePath(casRoot, tree, spec))
+	if err != nil {
+		return VerifyResult{}, false
+	}
+	var entry probeCacheEntry
+	if json.Unmarshal(raw, &entry) != nil || entry.Artifact.SHA256 == "" {
+		return VerifyResult{}, false
+	}
+	return VerifyResult{
+		Result:     entry.Result,
+		Evidence:   []domain.Artifact{entry.Artifact},
+		ReusedFrom: entry.Artifact.SHA256,
+	}, true
+}
+
+// recordProbeResult stores a fresh probe result for reuse by a later verify of the
+// same (tree, command) pair. Best-effort: a write failure only costs a future reuse,
+// never the already-computed and already-stored result this call is given.
+func recordProbeResult(casRoot, tree, spec string, result domain.VerificationResult, artifact domain.Artifact) {
+	if casRoot == "" || tree == "" {
+		return
+	}
+	raw, err := json.Marshal(probeCacheEntry{Result: result, Artifact: artifact})
+	if err != nil {
+		return
+	}
+	path := probeCachePath(casRoot, tree, spec)
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
+	_ = os.WriteFile(path, raw, 0o600)
+}
+
+const failOnBaseTimeout = 5 * time.Minute
+
+// verifyFailOnBase runs a probe on the dossier's base commit and on the delivery worktree.
+// Pass requires the base run to fail and the delivery run to pass, so the receipt proves the
+// change rather than a probe that is green on any commit (SPEC §2.1, §3.4). A base commit or
+// checkout that cannot be obtained is unavailable (K7): the check never reports pass.
+//
+// Before running the base leg, the delivery's added or modified *_test.go files are overlaid
+// onto the base checkout: a targeted probe is almost always a new test, so without the overlay
+// base has no such test and "go test -run" reports "no tests to run", proving nothing. With the
+// overlay, a base run that fails to build because the tested code does not exist yet classifies
+// as "compile"; one that builds and fails an assertion classifies as "test_fail"; "no tests to
+// run" can still occur (the probe's own selector does not match even the overlaid test) and
+// remains inconclusive rather than a base failure.
+//
+// Post-merge runs carry a recorded base only when renderLeaseBrief found the merge's pre-publish
+// target tip (SPEC §4.1). When none was recorded, this is never a pre-merge call (pre-merge
+// always carries a base, falling back to the protected ref): the base leg already ran, on this
+// same artifact, before the merge that published it, and that result is recorded there (K7). So
+// post-merge runs only the delivery leg here and its result alone decides the check, rather than
+// guessing the delivery's first parent, which for a multi-commit delivery replayed onto the
+// target would still be one of the delivery's own commits and could make the probe falsely pass
+// "on base".
+func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyRequest, env []string) (domain.VerificationResult, *failOnBaseEvidence) {
+	ctx, cancel := context.WithTimeout(ctx, failOnBaseTimeout)
+	defer cancel()
+	e := &failOnBaseEvidence{}
+	unavailable := func(reason string) (domain.VerificationResult, *failOnBaseEvidence) {
+		e.Reason = reason
+		if ctx.Err() != nil {
+			e.Reason = "fail_on_base check interrupted: " + ctx.Err().Error()
+		}
+		return domain.VerificationInconclusive, e
+	}
+	if req.Worktree == "" {
+		return unavailable("fail_on_base check requires a Git checkout of the delivery")
+	}
+	if !domain.ValidOID(req.BaseOID) {
+		return v.verifyFailOnBaseDeliveryOnly(ctx, req, env, e)
+	}
+	root, err := os.MkdirTemp("", "teuet-failonbase-*")
+	if err != nil {
+		return unavailable("create fail_on_base workspace: " + err.Error())
+	}
+	defer os.RemoveAll(root)
+	scratch := filepath.Join(root, "base")
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = merge.RunGit(cleanup, req.Worktree, "worktree", "remove", "--force", scratch)
+	}()
+	noHooks := "core.hooksPath=" + os.DevNull
+	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, req.BaseOID); err != nil {
+		return unavailable("checkout base commit: " + err.Error())
+	}
+	delivery, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return unavailable("resolve delivered checkout: " + err.Error())
+	}
+	if err := overlayDeliveryTests(ctx, req.Worktree, scratch, req.BaseOID, strings.TrimSpace(delivery)); err != nil {
+		return unavailable(err.Error())
+	}
+	baseRun, baseErr := RunDetachedCommand(ctx, scratch, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+	if ctx.Err() != nil {
+		return unavailable("")
+	}
+	e.Base = &commandEvidence{ExitCode: baseRun.ExitCode, Stdout: baseRun.Stdout, Stderr: baseRun.Stderr}
+	if baseErr != nil {
+		e.Base.Error = baseErr.Error()
+	}
+	if e.Base.ExitCode == 126 || e.Base.ExitCode == 127 || e.Base.ExitCode < 0 {
+		return unavailable("probe could not run on the base commit")
+	}
+
+	switch {
+	case e.Base.ExitCode == 0 && strings.Contains(e.Base.Stdout, "no tests to run"):
+		return unavailable("probe selects no tests on base even after overlaying delivery's test changes")
+	case e.Base.ExitCode == 0:
+		e.Reason = "probe passes on base; it does not prove the change"
+		return domain.VerificationFail, e
+	case strings.Contains(e.Base.Stdout, "[build failed]") || strings.Contains(e.Base.Stderr, "[build failed]"):
+		e.Classification = "compile"
+	default:
+		e.Classification = "test_fail"
+	}
+
+	result, err := v.runFailOnBaseDeliveryLeg(ctx, req, env, e)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	if result == domain.VerificationPass {
+		e.Reason = "probe fails on base (" + e.Classification + ") and passes on delivery"
+	}
+	return result, e
+}
+
+// verifyFailOnBaseDeliveryOnly decides a post-merge fail_on_base check from its delivery leg
+// alone, with no base leg at all: the base leg already ran before the merge that published this
+// exact artifact (verifyFailOnBase's doc comment), so there is nothing left to prove against it.
+func (v *commandVerifier) verifyFailOnBaseDeliveryOnly(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, *failOnBaseEvidence) {
+	result, err := v.runFailOnBaseDeliveryLeg(ctx, req, env, e)
+	if err != nil {
+		e.Reason = err.Error()
+		if ctx.Err() != nil {
+			e.Reason = "fail_on_base check interrupted: " + ctx.Err().Error()
+		}
+		return domain.VerificationInconclusive, e
+	}
+	if result == domain.VerificationPass {
+		e.Reason = "post-merge: base already proven before merge on this artifact; delivery leg alone decides"
+	} else {
+		e.Reason = "probe fails on delivery"
+	}
+	return result, e
+}
+
+// runFailOnBaseDeliveryLeg runs the probe on the delivery worktree and reports the resulting
+// VerificationResult (never Inconclusive on a nil error): the caller fills in e.Reason. An error
+// return means the leg could not run or proved nothing (exec failure, or a "no tests to run"
+// selector), which both callers surface as Inconclusive.
+func (v *commandVerifier) runFailOnBaseDeliveryLeg(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, error) {
+	deliveryRun, deliveryErr := RunDetachedCommand(ctx, req.Worktree, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+	if ctx.Err() != nil {
+		return domain.VerificationInconclusive, ctx.Err()
+	}
+	e.Delivery = &commandEvidence{ExitCode: deliveryRun.ExitCode, Stdout: deliveryRun.Stdout, Stderr: deliveryRun.Stderr}
+	if deliveryErr != nil {
+		e.Delivery.Error = deliveryErr.Error()
+	}
+	if e.Delivery.ExitCode == 126 || e.Delivery.ExitCode == 127 || e.Delivery.ExitCode < 0 {
+		return domain.VerificationInconclusive, errors.New("probe could not run on the delivery")
+	}
+	if e.Delivery.ExitCode == 0 {
+		if goTestSelectedNoTests(e.Delivery.Stdout) {
+			e.Delivery.FailureClass = domain.FailureVerificationDefect
+			return domain.VerificationInconclusive, errors.New("probe selects no tests on delivery")
+		}
+		return domain.VerificationPass, nil
+	}
+	return domain.VerificationFail, nil
+}
+
+// overlayDeliveryTests copies the delivery's added or modified *_test.go files onto the base
+// checkout at scratch, leaving every non-test file at base, so a targeted probe that is a new
+// test can actually run against base instead of reporting "no tests to run".
+func overlayDeliveryTests(ctx context.Context, repo, scratch, base, delivery string) error {
+	diff, err := merge.RunGit(ctx, repo, "diff", "--name-status", "--no-renames", "-z", base, delivery, "--")
+	if err != nil {
+		return fmt.Errorf("read delivery diff: %w", err)
+	}
+	fields := strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, path := fields[i], fields[i+1]
+		if status == "D" || !strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		content, err := merge.RunGit(ctx, repo, "show", delivery+":"+path)
+		if err != nil {
+			return fmt.Errorf("read delivered test file %s: %w", path, err)
+		}
+		dest := filepath.Join(scratch, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return fmt.Errorf("create overlay directory for %s: %w", path, err)
+		}
+		if err := os.WriteFile(dest, []byte(content), 0o600); err != nil {
+			return fmt.Errorf("write overlay test file %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+func mutationBase(ctx context.Context, dir, delivery, base string) (string, error) {
+	if base != "" {
+		if !domain.ValidOID(base) {
+			return "", errors.New("invalid delivery base commit")
+		}
+		out, err := merge.RunGit(ctx, dir, "merge-base", "--all", base, delivery)
+		oid := strings.TrimSpace(out)
+		if err != nil || !domain.ValidOID(oid) || oid == delivery {
+			return "", errors.New("delivery has no unique merge base before its commit")
+		}
+		return oid, nil
+	}
+	out, err := merge.RunGit(ctx, dir, "rev-list", "--parents", "-n", "1", delivery)
+	parents := strings.Fields(out)
+	if err != nil || len(parents) != 2 {
+		return "", errors.New("delivery has no unique parent commit")
+	}
+	return parents[1], nil
+}
+
+func runMutationCommand(ctx context.Context, dir string, env []string, spec string) *commandEvidence {
+	out, err := RunDetachedCommand(ctx, dir, env, nil, verifierOutputLimit, "sh", "-c", spec)
+	run := &commandEvidence{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr}
+	if err != nil {
+		run.Error = err.Error()
+	}
+	return run
+}
+
+var goTestDiagnostic = regexp.MustCompile(`^\s*(.+?_test\.go):[0-9]+: ([^\n]*)`)
+
+type goTestEvent struct{ Action, Package, Test, Output, FailedBuild string }
+
+type goTestID struct{ pkg, name string }
+
+func goTestEvents(output string) func(func(goTestEvent) bool) {
+	return func(yield func(goTestEvent) bool) {
+		for line := range strings.SplitSeq(output, "\n") {
+			var event goTestEvent
+			if json.Unmarshal([]byte(line), &event) == nil && !yield(event) {
+				return
+			}
+		}
+	}
+}
+
+func mutationTestFailure(reverted, delivered, dir string, changedTests map[string]bool, marker string) (targeted, buildFailed bool) {
+	deliveredPasses := map[goTestID]bool{}
+	for event := range goTestEvents(delivered) {
+		switch event.Action {
+		case "pass":
+			deliveredPasses[goTestID{event.Package, event.Test}] = true
+		case "fail", "build-fail":
+			return false, false
+		}
+	}
+	assertions, failures, passes := map[goTestID]bool{}, map[goTestID]bool{}, map[goTestID]bool{}
+	for event := range goTestEvents(reverted) {
+		key := goTestID{event.Package, event.Test}
+		switch {
+		case event.Action == "build-fail" || event.FailedBuild != "":
+			return false, true
+		case strings.HasPrefix(event.Output, "panic:") || strings.HasPrefix(event.Output, "fatal error:"):
+			return false, false
+		case event.Action == "fail":
+			failures[key] = true
+		case event.Action == "pass":
+			passes[key] = true
+		case event.Action == "output" && key.name != "":
+			if loc := goTestDiagnostic.FindStringSubmatch(event.Output); loc != nil && strings.TrimSpace(loc[2]) == marker {
+				if path, err := filepath.Rel(dir, loc[1]); err == nil && changedTests[filepath.ToSlash(path)] {
+					assertions[key] = true
+				}
+			}
+		}
+	}
+	unmatched := maps.Clone(failures)
+	// A failed subtest also fails its containing tests and package.
+	for test := range assertions {
+		if !failures[test] {
+			continue
+		}
+		if passes[test] || !deliveredPasses[test] || !deliveredPasses[goTestID{pkg: test.pkg}] {
+			return false, false
+		}
+		targeted = true
+		for {
+			delete(unmatched, test)
+			if test.name == "" {
+				break
+			}
+			index := strings.LastIndex(test.name, "/")
+			test.name = test.name[:max(index, 0)]
+		}
+	}
+	return targeted && len(unmatched) == 0, false
+}

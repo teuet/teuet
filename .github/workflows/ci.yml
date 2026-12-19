@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: build + vet + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # Pin to the toolchain in go.mod (currently go 1.27.x). If setup-go
+          # does not yet publish that exact patch, bump go.mod or set an
+          # explicit go-version here to the closest available release.
+          go-version-file: go.mod
+          check-latest: true
+      - name: gofmt
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$files"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: build
+        run: CGO_ENABLED=0 go build -trimpath ./...
+      - name: test
+        run: go test ./...
+
+  test-race:
+    name: test -race
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: test -race
+        run: go test -race ./...
+
+  t0-invariant:
+    # Anti-drag guard: an all-auto T=0 envelope must finish an objective with zero human touch.
+    # A change that reintroduces a mandatory (non-policy) human gate fails this job. Mark it
+    # required in branch protection.
+    name: t0-invariant (no human gate at T=0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: T=0 drill
+        run: go test -count=1 -run '^TestT0NoHumanGate$' ./integration
+
+  cross:
+    name: cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: cross
+        run: make cross
+      - uses: actions/upload-artifact@v4
+        with:
+          name: teuet-binaries
+          path: dist/
+
+  postgres:
+    name: postgres integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: teuet
+          POSTGRES_PASSWORD: teuet
+          POSTGRES_DB: teuet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U teuet"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: test (with postgres)
+        # The Postgres-backed tests skip cleanly when TEUET_PG_URL is unset;
+        # setting it here opts the whole suite into running them.
+        env:
+          TEUET_PG_URL: postgres://teuet:teuet@127.0.0.1:5432/teuet?sslmode=disable
+        run: go test ./...

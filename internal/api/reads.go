@@ -1,0 +1,273 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// waitDefaultTimeout and waitMaxTimeout bound GET /api/v1/l3/wait's long poll (SPEC §7.4): a
+// caller's ?timeout= is honored up to the ceiling, never past it, so one slow client cannot
+// hold a handler goroutine open indefinitely.
+const (
+	waitDefaultTimeout = 30 * time.Second
+	waitMaxTimeout     = 10 * time.Minute
+)
+
+func (rt router) reads() {
+	svc := rt.cfg.Service
+	query(rt, "GET /api/v1/views/now", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.NowView, error) {
+		if r.URL.Query().Get("all") == "true" {
+			return svc.NowAll(r.Context())
+		}
+		return svc.Now(r.Context())
+	})
+	readView(rt, "GET /api/v1/views/goals", svc.GoalsView)
+	readView(rt, "GET /api/v1/views/board", svc.BoardView)
+	readView(rt, "GET /api/v1/views/evolution", svc.EvolutionView)
+	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.DossierView, error) {
+		view, err := svc.DossierView(r.Context(), domain.ID(r.PathValue("id")))
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		if view.Change != nil {
+			if auth.Principal.Kind == domain.PrincipalViewer {
+				view.Change.PatchRef = ""
+				view.Change.PatchURL = ""
+			} else if view.Change.PatchRef != "" && rt.cfg.CAS != nil {
+				if signed, err := rt.cfg.CAS.PresignDownload(r.Context(), view.Change.PatchRef, cas.DefaultPresignTTL); err == nil {
+					view.Change.PatchURL = signed.URL
+				}
+			}
+		}
+		return view, nil
+	})
+	query(rt, "GET /api/v1/views/mine", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.MineView, error) {
+		return svc.MineView(r.Context(), auth.Principal, auth.Owner)
+	})
+	query(rt, "GET /api/v1/views/attention", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.AttentionView, error) {
+		return svc.AttentionView(r.Context(), auth.Principal, auth.Owner)
+	})
+	query(rt, "GET /api/v1/views/team", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.TeamView, error) {
+		q := r.URL.Query()
+		window, err := readWindow(q)
+		if err != nil {
+			return domain.TeamView{}, err
+		}
+		return svc.TeamView(r.Context(), kernel.TeamFilter{
+			MemberID: queryID(q, "member_id"), DossierID: queryID(q, "dossier_id"), Window: window, All: q.Get("all") == "true",
+			Cursors: teamCursors(q),
+		})
+	})
+	query(rt, "GET /api/v1/views/efficiency", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.EfficiencyView, error) {
+		window, err := readWindow(r.URL.Query())
+		if err != nil {
+			return domain.EfficiencyView{}, err
+		}
+		return svc.EfficiencyView(r.Context(), window)
+	})
+	// GET /api/v1/views/evidence answers the full event/artifact ids a first-screen view's
+	// summarized Evidence stands for (live-budget requirement 1): scope selects "goals",
+	// "efficiency" or "efficiency:<metric name>"; from/to scope the efficiency computation the
+	// same way they scope GET /api/v1/views/efficiency itself.
+	query(rt, "GET /api/v1/views/evidence", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.Evidence, error) {
+		q := r.URL.Query()
+		scope := strings.TrimSpace(q.Get("scope"))
+		if scope == "" {
+			return domain.Evidence{}, invalidQuery("scope")
+		}
+		window, err := readWindow(q)
+		if err != nil {
+			return domain.Evidence{}, err
+		}
+		return svc.ViewEvidence(r.Context(), scope, window)
+	})
+	query(rt, "GET /api/v1/l3/brief", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Brief, error) {
+		owner := domain.ID(r.URL.Query().Get("owner"))
+		if owner == "" {
+			owner = auth.Owner
+		}
+		return svc.L3Brief(r.Context(), auth.Principal, owner)
+	})
+	query(rt, "GET /api/v1/l3/journal", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.L3Journal, error) {
+		owner := domain.ID(r.URL.Query().Get("owner"))
+		if owner == "" {
+			owner = auth.Owner
+		}
+		return svc.L3JournalShow(r.Context(), auth.Principal, owner)
+	})
+	query(rt, "GET /api/v1/l3/wait", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.WaitInboxResult, error) {
+		q := r.URL.Query()
+		cursor, err := eventCursor(q.Get("after"))
+		if err != nil {
+			return domain.WaitInboxResult{}, err
+		}
+		timeout := waitDefaultTimeout
+		if raw := q.Get("timeout"); raw != "" {
+			secs, err := strconv.Atoi(raw)
+			if err != nil || secs <= 0 {
+				return domain.WaitInboxResult{}, invalidQuery("timeout")
+			}
+			timeout = min(time.Duration(secs)*time.Second, waitMaxTimeout)
+		}
+		owner := domain.ID(q.Get("owner"))
+		if owner == "" {
+			owner = auth.Owner
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		return svc.WaitInbox(ctx, auth.Principal, kernel.WaitInboxRequest{
+			Owner: owner, Cursor: cursor, DossierID: domain.ID(q.Get("dossier")),
+		})
+	})
+	query(rt, "GET /api/v1/snapshot", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.ExternalSnapshot, error) {
+		window, err := readWindow(r.URL.Query())
+		if err != nil {
+			return domain.ExternalSnapshot{}, err
+		}
+		return svc.ExternalSnapshot(r.Context(), kernel.SnapshotRequest{Window: window})
+	})
+	query(rt, "GET /api/v1/actions/{token}", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (kernel.ActionResult, error) {
+		return svc.ActionResult(r.Context(), auth.Principal, r.PathValue("token"))
+	})
+	query(rt, "GET /api/v1/events", viewers, rt.outbox)
+	rt.handle("GET /api/v1/events/stream", viewerReads, rt.stream)
+	query(rt, "GET /api/v1/audit", viewers, rt.audit)
+	rt.handle("GET /api/v1/artifacts/{sha256}", viewers, rt.artifact)
+	query(rt, "GET /api/v1/tokens", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.PrincipalToken, error) {
+		rows, err := svc.Tokens(r.Context(), queryID(r.URL.Query(), "owner"))
+		return list(rows), err
+	})
+	query(rt, "GET /api/v1/members", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.TeamMember, error) {
+		rows, err := svc.Members(r.Context())
+		return list(rows), err
+	})
+	query(rt, "GET /api/v1/grants", human, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.AuthorizationGrant, error) {
+		rows, err := svc.Grants(r.Context(), queryID(r.URL.Query(), "grantee_id"))
+		return list(rows), err
+	})
+}
+
+func (s *Server) audit(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.AuditRow, error) {
+	q := r.URL.Query()
+	window, err := readWindow(q)
+	if err != nil {
+		return nil, err
+	}
+	after, err := queryRevision(q, "after_rev")
+	if err != nil {
+		return nil, err
+	}
+	through, err := queryRevision(q, "through_rev")
+	if err != nil {
+		return nil, err
+	}
+	filter := store.AuditFilter{
+		Window: window, DossierID: queryID(q, "dossier_id"), AfterRev: after, ThroughRev: through,
+		Kinds: queryList[domain.EventKind](q, "kinds"),
+	}
+	rows, err := s.cfg.Service.Audit(r.Context(), filter)
+	ids := queryList[domain.ID](q, "event_ids")
+	if err != nil || len(ids) == 0 {
+		return list(rows), err
+	}
+	result := make([]domain.AuditRow, 0, min(len(ids), len(rows)))
+	matches := make(map[domain.ID]bool, len(ids))
+	for _, id := range ids {
+		matches[id] = true
+	}
+	for _, row := range rows {
+		if matches[row.EventID] {
+			result = append(result, row)
+		}
+	}
+	return result, nil
+}
+
+// teamCursors collects the "Show more" cursor for each TeamView history list (SPEC §14.1) from
+// its own "<list>_cursor" query parameter (e.g. ?decisions_cursor=50), the list names
+// kernel.TeamPage* name. A list with no such parameter starts at its most recent row.
+func teamCursors(q url.Values) map[string]string {
+	names := []string{kernel.TeamPageSteers, kernel.TeamPageDecisions, kernel.TeamPageDissents, kernel.TeamPageRelayed, kernel.TeamPageConflicts}
+	cursors := make(map[string]string, len(names))
+	for _, name := range names {
+		if cursor := q.Get(name + "_cursor"); cursor != "" {
+			cursors[name] = cursor
+		}
+	}
+	return cursors
+}
+
+func readWindow(q url.Values) (domain.TimeRange, error) {
+	var window domain.TimeRange
+	for _, bound := range []struct {
+		key  string
+		dest *time.Time
+	}{{"from", &window.From}, {"to", &window.To}} {
+		if raw := q.Get(bound.key); raw != "" {
+			at, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				return domain.TimeRange{}, invalidQuery(bound.key)
+			}
+			*bound.dest = at.UTC()
+		}
+	}
+	return window, nil
+}
+
+func windowQuery(window domain.TimeRange) url.Values {
+	q := make(url.Values)
+	if !window.From.IsZero() {
+		q.Set("from", window.From.UTC().Format(time.RFC3339Nano))
+	}
+	if !window.To.IsZero() {
+		q.Set("to", window.To.UTC().Format(time.RFC3339Nano))
+	}
+	return q
+}
+
+func queryID(q url.Values, key string) *domain.ID {
+	if id := domain.ID(q.Get(key)); id != "" {
+		return &id
+	}
+	return nil
+}
+
+func setQueryID(q url.Values, key string, id *domain.ID) {
+	if id != nil {
+		q.Set(key, string(*id))
+	}
+}
+
+func queryRevision(q url.Values, key string) (*domain.Revision, error) {
+	raw := q.Get(key)
+	if raw == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return nil, invalidQuery(key)
+	}
+	rev := domain.Revision(n)
+	return &rev, nil
+}
+
+func queryList[T ~string](q url.Values, key string) []T {
+	var result []T
+	for _, value := range q[key] {
+		for part := range strings.SplitSeq(value, ",") {
+			if part != "" {
+				result = append(result, T(part))
+			}
+		}
+	}
+	return result
+}

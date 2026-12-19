@@ -1,0 +1,144 @@
+<!-- viewport 817x600 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 8: Three-Loop Coupling and Guardrails</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:600px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:600px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#fbeeea; color:#c8553d; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z2 { border-color:#2a9d8f; background:#e8f6f4; color:#1f6f66; }
+  .mm-c.on.z4 { border-color:#c8553d; background:#fbeeea; color:#c8553d; }
+  .mm-c.on.z5 { border-color:#1f7a8c; background:#e6f3f6; color:#1f7a8c; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node.dash { border-style:dashed; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .chip { font-style:normal; font-size:10px; line-height:13.5px; padding:1px 6px; border-radius:10px; background:#fff; border:1px solid #9aa8a4; color:var(--ink); white-space:nowrap; }
+  .mhdr { position:absolute; top:74px; height:22px; font-size:11px; line-height:22px; font-weight:700; color:var(--muted); border-bottom:1.5px solid #cfd9d6; }
+  .mrow-r { position:absolute; z-index:1; border:1.5px solid #c8553d; background:#fbeeea; border-radius:7px; padding:6px 8px; display:flex; align-items:center; }
+  .mrow-r b { font-size:11.5px; line-height:15px; color:var(--ink); }
+  .mrow-g { position:absolute; z-index:1; border:1.5px solid #687672; background:#fff; border-radius:7px; padding:5px 8px; display:flex; align-items:center; }
+  .mrow-g span { font-size:10px; line-height:13.5px; color:var(--ink); overflow-wrap:anywhere; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:10px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Three Loops Share Signals; Humans Exclusively Own Evaluation</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][2][4][5]</em>Feedback flows across loops, bounded by a human-only zone and five anti-gaming guardrails</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c on z4">4 Audit</div>
+    <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c on z5">5 Evolution</div>
+    <div class="mm-c">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <svg width="817" height="600" aria-label="Three-loop coupling flows">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Exec <-> Audit -->
+      <line x1="168" y1="102" x2="260" y2="102" marker-end="url(#a)"/>
+      <line x1="262" y1="134" x2="170" y2="134" marker-end="url(#a)"/>
+      <!-- Exec -> Evolution (outer left) -->
+      <polyline points="42,150 42,340 136,340" marker-end="url(#a)"/>
+      <!-- Evolution -> Exec -->
+      <line x1="158" y1="306" x2="158" y2="152" marker-end="url(#a)"/>
+      <!-- Audit -> Evolution (outer right) -->
+      <polyline points="388,150 388,340 294,340" marker-end="url(#a)"/>
+      <!-- Evolution -> Audit -->
+      <line x1="272" y1="306" x2="272" y2="152" marker-end="url(#a)"/>
+      <!-- Human-only Zone -> Evolution -->
+      <line x1="215" y1="444" x2="215" y2="376" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Left Coupling Triangle -->
+  <div class="node l1" style="left:18px;top:82px;width:150px;height:68px;">
+    <b>Execution Loop</b>
+    <span>Fast path · within-dossier RSI</span>
+  </div>
+  <div class="node audit" style="left:262px;top:82px;width:150px;height:68px;">
+    <b>Audit Loop</b>
+    <span>Detectors + cross-vendor audit</span>
+  </div>
+  <div class="node rsi" style="left:138px;top:306px;width:154px;height:68px;">
+    <b>Evolution Loop</b>
+    <span>Dual-track Harness RSI</span>
+  </div>
+  <div class="node human dash" style="left:18px;top:444px;width:394px;height:112px;border-width:2px;">
+    <b>Human-Only Zone (Off-Limits to RSI)</b>
+    <div class="chips">
+      <em class="chip">Metric definitions</em><em class="chip">Offline eval set</em><em class="chip">Visibility thresholds (Ask / alerts)</em>
+      <em class="chip">Audit triggers</em><em class="chip">Budget caps</em>
+    </div>
+    <span style="margin-top:6px;">Cuts off every path to fake improvement by hiding problems or rewriting the test</span>
+  </div>
+
+  <!-- Coupling Edge Labels -->
+  <div class="lbl" style="left:174px;top:84px;">artifacts / fails</div>
+  <div class="lbl" style="left:174px;top:138px;">flags → L3 steer</div>
+  <div class="lbl" style="left:48px;top:322px;">history / verdicts</div>
+  <div class="lbl" style="left:90px;top:216px;">new genome</div>
+  <div class="lbl" style="left:278px;top:216px;">audit lenses</div>
+  <div class="lbl" style="left:298px;top:322px;">misses / precision</div>
+  <div class="lbl" style="left:222px;top:402px;">hard boundary</div>
+
+  <!-- Right Risk x Guardrail Matrix -->
+  <div class="mhdr" style="left:434px;width:138px;">Coupling Risk</div>
+  <div class="mhdr" style="left:580px;width:223px;">Architectural Guardrail</div>
+
+  <div class="mrow-r" style="left:434px;top:104px;width:138px;height:84px;"><b>RSI hides issues to cut human fixes</b></div>
+  <div class="mrow-g" style="left:580px;top:104px;width:223px;height:84px;"><span>Visibility thresholds stay human-only; any effort-saving proposal must pass a counter-metric gate (no rise in escaped defects)</span></div>
+
+  <div class="mrow-r" style="left:434px;top:196px;width:138px;height:84px;"><b>Auditor over-alerts to boost catch rate</b></div>
+  <div class="mrow-g" style="left:580px;top:196px;width:223px;height:84px;"><span>Hard precision floor + daily cap per L3 + strict five-part hit criteria; ignored findings count against precision</span></div>
+
+  <div class="mrow-r" style="left:434px;top:288px;width:138px;height:84px;"><b>Execution &amp; audit collude to look green</b></div>
+  <div class="mrow-g" style="left:580px;top:288px;width:223px;height:84px;"><span>Never co-evolve in the same window (freeze one while testing the other); promote only on external truth, never AI self-scores</span></div>
+
+  <div class="mrow-r" style="left:434px;top:380px;width:138px;height:84px;"><b>Concurrent tests cross-contaminate</b></div>
+  <div class="mrow-g" style="left:580px;top:380px;width:223px;height:84px;"><span>Three orthogonal layers (routing, policy, audit), at most one live experiment per layer; slow track pinned at dossier creation</span></div>
+
+  <div class="mrow-r" style="left:434px;top:472px;width:138px;height:84px;"><b>Audit &amp; rework oscillate endlessly</b></div>
+  <div class="mrow-g" style="left:580px;top:472px;width:223px;height:84px;"><span>Audit-triggered rework carries provenance; same evidence never re-triggers audit; per-dossier cooldown + isolated audit budget</span></div>
+
+  <div class="legend">
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>Execution</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Audit / Risk</span>
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>Evolution</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human-only zone</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Guardrail</span>
+    <span><em></em>Signal / release</span>
+    <span><em class="d"></em>Hard boundary</span>
+  </div>
+</main>
+</body>
+</html>

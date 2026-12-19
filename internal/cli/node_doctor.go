@@ -1,0 +1,298 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
+)
+
+// unixSocketPathLimit is the length of sockaddr_un.sun_path on Linux (SPEC §9.4):
+// 108 bytes including the trailing NUL. socketHeadroom reserves room for the
+// longest filename teuet places under a node's temp directory.
+const (
+	unixSocketPathLimit = 108
+	socketHeadroom      = 40
+	minFreeRepoDisk     = 5 << 30 // 5 GiB
+)
+
+// doctorCheck is one `teuet node doctor` line (SPEC §9.3): a joining node reports what
+// will break before it takes work, never blocking on its own result.
+type doctorCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+func (c doctorCheck) line() string {
+	status := "fail"
+	if c.OK {
+		status = "ok"
+	}
+	line := fmt.Sprintf("%-20s %-4s", c.Name, status)
+	if c.Detail != "" {
+		line += " " + c.Detail
+	}
+	if !c.OK && c.Hint != "" {
+		line += " — fix: " + c.Hint
+	}
+	return line
+}
+
+// nodeDoctorChecks runs every environment check a joining node needs before it is trusted
+// with work (SPEC §9.3): runtime adapters, acceptance-probe tools, the Unix socket path
+// budget, each mapped repository, and server reachability. registered and regErr come from
+// one shared authenticated GET (nodeagent.KernelClient.RepositoryIDs) so reachability and
+// per-repo registration share a single round trip; the caller already made that call.
+func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) []doctorCheck {
+	var checks []doctorCheck
+	for _, spec := range cfg.Runtimes {
+		checks = append(checks, checkRuntime(spec))
+	}
+	checks = append(checks, checkPathTool("sh"), checkPathTool("git"))
+	// go is only required when a bound repo is itself a Go module (acceptance probes run
+	// `go build`/`go vet`/`go test` there); a non-Go team binding non-Go repos must not be
+	// told to stop over a tool their repos never need.
+	if anyGoModuleRepo(cfg.RepoRoots) {
+		checks = append(checks, checkGoTool())
+	}
+	checks = append(checks, checkTmpdir())
+	for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
+		checks = append(checks, checkRepoRoot(id, cfg.RepoRoots[id], registered, regErr))
+	}
+	checks = append(checks, checkServerReachable(regErr))
+	return checks
+}
+
+// checkRuntime only resolves spec.Command on PATH; it does not run the live
+// qualification probe suite `node run` runs at startup. A runtime that resolves here
+// but still fails that suite (a wedged CLI, a vendor quota exhaustion) does not stop
+// `node run` from starting as long as another declared runtime qualifies: the failure
+// is logged, reported as a failed probe for its pool, and retried in the background
+// until it qualifies and rejoins (SPEC §4.3, §8.1, §8.3).
+func checkRuntime(spec nodeagent.RuntimeSpec) doctorCheck {
+	name := "runtime " + spec.Name
+	path, err := resolveExecutable(spec.Command)
+	if err != nil {
+		return doctorCheck{Name: name, Detail: spec.Command,
+			Hint: fmt.Sprintf("put %q on PATH or fix --runtime; node run will still start with the other runtimes and retry this one in the background (at the pool circuit's retry time, else with backoff)", spec.Command)}
+	}
+	return doctorCheck{Name: name, OK: true, Detail: path}
+}
+
+// resolveExecutable reports the resolved path of cmd if it both resolves (via PATH when
+// it is a bare name) and is executable, matching what os/exec will actually run.
+func resolveExecutable(cmd string) (string, error) {
+	if !strings.Contains(cmd, string(os.PathSeparator)) {
+		return exec.LookPath(cmd)
+	}
+	info, err := os.Stat(cmd)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("%s is not executable", cmd)
+	}
+	return cmd, nil
+}
+
+func checkPathTool(name string) doctorCheck {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return doctorCheck{Name: "tool " + name, Hint: fmt.Sprintf("install %s and add it to PATH; acceptance probes inherit this process's PATH", name)}
+	}
+	return doctorCheck{Name: "tool " + name, OK: true, Detail: path}
+}
+
+// anyGoModuleRepo reports whether any bound --repo root is itself a Go module (has a
+// top-level go.mod); only then do acceptance probes need `go` on PATH.
+func anyGoModuleRepo(roots map[domain.ID]string) bool {
+	for _, root := range roots {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkGoTool reports go's version in addition to resolving it, since acceptance probes
+// (`go build`, `go vet`, `go test`) fail with an uninformative exit 127 when go is missing.
+func checkGoTool() doctorCheck {
+	path, err := exec.LookPath("go")
+	if err != nil {
+		return doctorCheck{Name: "tool go", Hint: "install Go and add it to PATH; acceptance probes run `go build`/`go vet`/`go test`"}
+	}
+	out, err := exec.Command(path, "version").Output()
+	if err != nil {
+		return doctorCheck{Name: "tool go", Detail: path, Hint: "`go version` failed; reinstall Go"}
+	}
+	return doctorCheck{Name: "tool go", OK: true, Detail: strings.TrimSpace(string(out))}
+}
+
+// checkTmpdir rejects an environment whose temp directory is too long to hold the Unix
+// sockets teuet creates under it (SPEC §9.3): sockaddr_un.sun_path is 108 bytes on Linux,
+// so a long TMPDIR fails every such test inconclusively instead of with a clear cause.
+func checkTmpdir() doctorCheck {
+	dir := os.TempDir()
+	if len(dir)+socketHeadroom >= unixSocketPathLimit {
+		return doctorCheck{Name: "tmpdir", Detail: fmt.Sprintf("%s (path %d bytes)", dir, len(dir)),
+			Hint: "set TMPDIR (or the default temp dir) to a short path; AF_UNIX socket paths are capped at 108 bytes"}
+	}
+	free, err := freeDiskBytes(dir)
+	if err != nil {
+		return doctorCheck{Name: "tmpdir", Detail: dir, Hint: "cannot read free disk space for this path"}
+	}
+	return doctorCheck{Name: "tmpdir", OK: true, Detail: fmt.Sprintf("%s (%.1f GiB free)", dir, float64(free)/(1<<30))}
+}
+
+// checkRepoRoot verifies a --repo mapping is actually usable: a real git work tree with an
+// origin remote, registered under this repository ID, with room for a run's worktree and CAS
+// objects. It only needs local state and the registered list already fetched for every repo,
+// not a dedicated round trip per repo.
+func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr error) doctorCheck {
+	name := "repo " + string(id)
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return doctorCheck{Name: name, Detail: root, Hint: "the --repo path must be an existing directory"}
+	}
+	if out, err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		return doctorCheck{Name: name, Detail: root, Hint: "the --repo path must be a git work tree (git clone or git worktree add it)"}
+	}
+	// A missing origin remote is a warning, not a failure: plenty of bound repos are
+	// local-only or push through a different remote name, and a joining node still works
+	// without one.
+	originNote := ""
+	if out, err := exec.Command("git", "-C", root, "remote", "get-url", "origin").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+		originNote = "; no origin remote (add one with `git remote add origin <url>` if this repo pushes there)"
+	}
+	if regErr == nil && !slices.Contains(registered, id) {
+		return doctorCheck{Name: name, Detail: root, Hint: "run `teuet repo add` for this ID, or fix --repo's repository ID"}
+	}
+	free, err := freeDiskBytes(root)
+	switch {
+	case err != nil:
+		return doctorCheck{Name: name, Detail: root, Hint: "cannot read free disk space for this path"}
+	case free < minFreeRepoDisk:
+		return doctorCheck{Name: name, Detail: fmt.Sprintf("%s (%.1f GiB free)%s", root, float64(free)/(1<<30), originNote),
+			Hint: "free at least 5 GiB on this filesystem for worktrees and CAS objects"}
+	default:
+		return doctorCheck{Name: name, OK: true, Detail: fmt.Sprintf("%s (%.1f GiB free)%s", root, float64(free)/(1<<30), originNote)}
+	}
+}
+
+func freeDiskBytes(path string) (uint64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return 0, err
+	}
+	return stat.Bavail * uint64(stat.Bsize), nil
+}
+
+func checkServerReachable(regErr error) doctorCheck {
+	if regErr != nil {
+		return doctorCheck{Name: "server", Hint: fmt.Sprintf("check --server/--token-file and that the L0 server is running: %s", redactedError(regErr))}
+	}
+	return doctorCheck{Name: "server", OK: true, Detail: "reachable"}
+}
+
+// logDoctorWarnings runs the same checks `teuet node doctor` reports and logs a one-line
+// warning per failed check, without blocking `node run` (SPEC §9.3): a joining machine
+// should see its environment traps, not be refused work over them.
+func logDoctorWarnings(cfg nodeRunConfig, registered []domain.ID, regErr error, stderr io.Writer) {
+	for _, check := range nodeDoctorChecks(cfg, registered, regErr) {
+		if !check.OK {
+			fmt.Fprintf(stderr, "teuet node doctor: %s\n", check.line())
+		}
+	}
+}
+
+func parseNodeDoctorArgs(args []string) (nodeRunConfig, outputMode, error) {
+	p := newOperatorOptions("node doctor")
+	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
+	server := p.String("server", "", "remote team server URL")
+	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
+	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); defaults to the joined node's runtimes", parseRuntimeSpec)
+	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable); defaults to the joined node's repo roots", parseRepoMapping)
+	if err := p.parse(args); err != nil {
+		return nodeRunConfig{}, outputAuto, err
+	}
+	repoRoots := make(map[domain.ID]string, len(*repos))
+	for _, m := range *repos {
+		repoRoots[m.repoID] = m.root
+	}
+	return nodeRunConfig{
+		NodeID:    domain.ID(strings.TrimSpace(*nodeID)),
+		Target:    targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
+		Runtimes:  *runtimes,
+		RepoRoots: repoRoots,
+	}, p.outputMode(), nil
+}
+
+type nodeDoctorReport struct {
+	OK     bool          `json:"ok"`
+	Checks []doctorCheck `json:"checks"`
+}
+
+// runNodeDoctor resolves cfg exactly as `node run` would (joined profile defaults, token
+// loading) and runs every check against that resolved environment.
+func runNodeDoctor(ctx context.Context, home string, cfg nodeRunConfig, deps nodeRunDeps) ([]doctorCheck, error) {
+	cfg, target, err := resolveNodeRunTarget(home, cfg)
+	if err != nil {
+		return nil, err
+	}
+	client, err := deps.newClient(target.ClientConfig)
+	if err != nil {
+		return nil, err
+	}
+	registered, regErr := client.RepositoryIDs(ctx)
+	if regErr == nil {
+		if cfg.RepoRoots, err = resolveRepoRoots(cfg.RepoRoots, registered); err != nil {
+			return nil, err
+		}
+	}
+	checks := nodeDoctorChecks(cfg, registered, regErr)
+	report := nodeagent.InspectRoots(cmp.Or(cfg.WorktreeDir, filepath.Join(home, worktreeDir)), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
+	for path, size := range report.Bytes {
+		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
+	}
+	for _, process := range report.Processes {
+		checks = append(checks, doctorCheck{Name: "root process", OK: true, Detail: fmt.Sprintf("pid %d: %s", process.PID, process.Path)})
+	}
+	if report.Unavailable != "" {
+		checks = append(checks, doctorCheck{Name: "root scan", OK: true, Detail: report.Unavailable})
+	}
+	return checks, nil
+}
+
+func writeDoctorOutput(stdout io.Writer, checks []doctorCheck, jsonOut bool) error {
+	ok := true
+	for _, check := range checks {
+		ok = ok && check.OK
+	}
+	if jsonOut {
+		if err := writeJSON(stdout, nodeDoctorReport{OK: ok, Checks: checks}); err != nil {
+			return err
+		}
+	} else {
+		for _, check := range checks {
+			if _, err := fmt.Fprintln(stdout, check.line()); err != nil {
+				return err
+			}
+		}
+	}
+	if !ok {
+		return errors.New("one or more node doctor checks failed")
+	}
+	return nil
+}

@@ -1,0 +1,334 @@
+package merge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// An upgrade replaces our hook. Chaining it would break its parent PID check.
+const hookMarker = "# teuet:reference-transaction-hook"
+
+// The target grants a permit only while L0 holds its writer transaction. Ordinary
+// Git invocations can update fleet branches but cannot move a protected branch
+// or write its operation marker. The worker has no write access to this Git dir.
+const referenceTransaction = "#!/bin/sh\n" + hookMarker + `
+updates=$(cat) || exit 1
+reject() {
+    echo "teuet: $1 is protected; only teuet's own merge runner may move it directly (SPEC §9.1)." >&2
+    echo "teuet: to update it yourself anyway, bypass hooks for this one command: git -c core.hooksPath=/dev/null ..." >&2
+    exit 1
+}
+if [ "$1" = prepared ]; then
+    while read -r old new ref; do
+        case "$ref" in
+            refs/heads/fleet/*) continue ;;
+            refs/heads/*|refs/teuet-ops/*) ;;
+            *) continue ;;
+        esac
+        common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+        # No real move: the ref already resolves to $new (gc's harmless re-announce).
+        current=$(git rev-parse -q --verify "$ref" 2>/dev/null)
+        [ "$current" = "$new" ] && continue
+        case "$new" in
+            *[!0]*) ;;
+            *)
+                # Deletion of a loose ref that pack-refs just packed at the same value:
+                # the ref's effective value is unchanged, only its storage moved.
+                if [ -f "$common/packed-refs" ] && grep -Fxq -- "$old $ref" "$common/packed-refs"; then
+                    continue
+                fi
+                ;;
+        esac
+        case "${TEUET_REF_PERMIT:-}" in
+            permit-*/*|''|*[!a-zA-Z0-9-]*) reject "$ref" ;;
+            permit-*) ;;
+            *) reject "$ref" ;;
+        esac
+        permit="$common/teuet-permits/$TEUET_REF_PERMIT"
+        read -r pid <"$permit" || reject "$ref"
+        [ "$pid" = "$PPID" ] || reject "$ref"
+        grep -Fxq -- "$old $new $ref" "$permit" || reject "$ref"
+    done <<EOF
+$updates
+EOF
+fi
+if [ -x "$0.teuet-original" ]; then
+    printf '%s\n' "$updates" | "$0.teuet-original" "$@"
+fi
+`
+
+// ownHook reports whether a hook is a build of teuet's own template. The marker must be
+// its own line: a foreign hook that merely mentions the marker or TEUET_REF_PERMIT, for
+// example to audit sanctioned updates, is not ours and must keep running. An unmarked
+// legacy build is recognized by the permit-file path and the parent-pid check the
+// shipped template has always used, not by the permit variable name alone.
+func ownHook(content []byte) bool {
+	for line := range strings.SplitSeq(string(content), "\n") {
+		if strings.TrimSpace(line) == hookMarker {
+			return true
+		}
+	}
+	text := string(content)
+	return strings.Contains(text, "teuet-permits/") && strings.Contains(text, `"$pid" = "$PPID"`)
+}
+
+// ProtectRepository installs the reference transaction hook at Git's configured hook path.
+func ProtectRepository(ctx context.Context, root string) error {
+	_, err := protectRepository(ctx, root)
+	return err
+}
+
+func protectRepository(ctx context.Context, root string) (string, error) {
+	path, err := RunGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
+	if err != nil {
+		return "", err
+	}
+	hook := strings.TrimSpace(path)
+	info, err := os.Stat(hook)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("reference transaction hook is not a regular file: %s", hook)
+		}
+		existing, err := os.ReadFile(hook)
+		if err != nil {
+			return "", err
+		}
+		if string(existing) == referenceTransaction && info.Mode()&0o100 != 0 {
+			return hook, nil
+		}
+		backup := hook + ".teuet-original"
+		if previous, err := os.ReadFile(backup); err == nil && ownHook(previous) {
+			if err := os.Remove(backup); err != nil {
+				return "", err
+			}
+		}
+		if !ownHook(existing) {
+			if err := os.Link(hook, backup); err != nil {
+				if !errors.Is(err, os.ErrExist) {
+					return "", err
+				}
+				previous, err := os.ReadFile(backup)
+				if err != nil || !bytes.Equal(previous, existing) {
+					return "", fmt.Errorf("reference transaction hook backup conflicts: %s", backup)
+				}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(filepath.Dir(hook), ".teuet-hook-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(referenceTransaction)
+	err = errors.Join(writeErr, file.Chmod(0o755), file.Close())
+	if err != nil {
+		return "", err
+	}
+	return hook, os.Rename(file.Name(), hook)
+}
+
+// OperationRef is the durable marker written with a protected ref update.
+func OperationRef(opID domain.Hash) string {
+	return "refs/teuet-ops/" + string(opID)
+}
+
+// ReadOperation finds a published operation without interpreting the current branch tip.
+func ReadOperation(ctx context.Context, root string, opID domain.Hash) (string, error) {
+	if len(opID) != 64 || !domain.ValidOID(string(opID)) {
+		return "", errors.New("invalid merge operation ID")
+	}
+	ref := OperationRef(opID)
+	refs, err := RunGit(ctx, root, "for-each-ref", "--format=%(refname) %(objectname)", "--", ref)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		if name, oid, _ := strings.Cut(line, " "); name == ref {
+			if !domain.ValidOID(oid) {
+				return "", errors.New("invalid object ID in merge operation marker")
+			}
+			return oid, nil
+		}
+	}
+	return "", nil
+}
+
+// beforeCheckoutReadTree, when set, runs after the ref commit and before read-tree.
+// The interrupted-checkout drill exits the process here. Production leaves it nil.
+var beforeCheckoutReadTree func()
+
+// UpdateProtectedRef applies a branch CAS and creates its operation marker in
+// one Git transaction. The caller holds the kernel writer fence until Git exits.
+func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string, opID domain.Hash, writerLock *os.File, beforeCommit func() error) error {
+	if !strings.HasPrefix(target, "refs/") {
+		target = "refs/heads/" + target
+	}
+	if !strings.HasPrefix(target, "refs/heads/") || IsFleetBranch(target) ||
+		!domain.ValidOID(oldOID) || !domain.ValidOID(newOID) ||
+		len(opID) != 64 || !domain.ValidOID(string(opID)) {
+		return ErrPushRejected
+	}
+	if _, err := RunGit(ctx, root, "check-ref-format", target); err != nil {
+		return ErrPushRejected
+	}
+	common, err := gitCommonDir(ctx, root)
+	if err != nil {
+		return err
+	}
+	// Reconcile before checking for dirt from an interrupted checkout.
+	record := filepath.Join(common, checkoutRecoveryName)
+	applied, rec, err := reconcileCheckoutRecovery(ctx, root, record)
+	if err != nil {
+		return err
+	}
+	if applied && rec.OpID == string(opID) && rec.Target == target && rec.NewOID == newOID {
+		return nil
+	}
+	if _, err := RunGit(ctx, root, "merge-base", "--is-ancestor", oldOID, newOID); err != nil {
+		return ErrPushRejected
+	}
+	// Distinguish an advanced branch from other Git rejections so it can be rebuilt.
+	if current, err := resolveRef(ctx, root, target); err == nil && current != oldOID {
+		return ErrStaleBase
+	}
+	hook, err := protectRepository(ctx, root)
+	if err != nil {
+		return err
+	}
+	common, err = gitCommonDir(ctx, root)
+	if err != nil {
+		return err
+	}
+	record = filepath.Join(common, checkoutRecoveryName)
+	dir := filepath.Join(common, "teuet-permits")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, "permit-*")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	defer os.Remove(file.Name())
+
+	marker := OperationRef(opID)
+	permission := fmt.Sprintf("%s %s %s\n%s %s %s\n",
+		oldOID, newOID, target, strings.Repeat("0", len(newOID)), newOID, marker)
+	updates := fmt.Sprintf("update %s %s %s\ncreate %s %s\n", target, newOID, oldOID, marker, newOID)
+	cmd := gitCommand(ctx, root, []string{"TEUET_REF_PERMIT=" + filepath.Base(file.Name())},
+		"-c", "core.hooksPath="+filepath.Dir(hook), "update-ref", "--no-deref", "--stdin")
+	if writerLock != nil {
+		cmd.ExtraFiles = []*os.File{writerLock}
+	}
+	var checkout checkoutRecovery
+	err = commitRefTransaction(cmd, updates, file, permission, func() error {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+		path, err := checkedOutWorktree(ctx, root, target, oldOID, newOID)
+		if err != nil || path == "" {
+			return err
+		}
+		checkout = checkoutRecovery{OpID: string(opID), Target: target, OldOID: oldOID, NewOID: newOID, Worktree: path}
+		// Persist the recovery record before committing the ref and marker.
+		if err := writeCheckoutRecovery(record, checkout); err != nil {
+			return fmt.Errorf("%w: cannot record checkout recovery: %w", ErrPushRejected, err)
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrRefTransactionRejected) {
+			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if current, readErr := resolveRef(recovery, root, target); readErr == nil && current != oldOID {
+				return ErrStaleBase
+			}
+		}
+		return err
+	}
+	if checkout.Worktree == "" {
+		return nil
+	}
+	if beforeCheckoutReadTree != nil {
+		beforeCheckoutReadTree()
+	}
+	if err := checkout.updateWorktree(ctx); err != nil {
+		return fmt.Errorf("%w: cannot update the worktree for %s: %w", ErrPushRejected, target, err)
+	}
+	_ = clearCheckoutRecovery(record)
+	return nil
+}
+
+func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permission string, beforeCommit func() error) error {
+	// A hook can write a path or credential to stderr. That text stays in this
+	// process; callers persist ReasonRefTransactionRejected instead (K5).
+	cmd.Stderr = io.Discard
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	lines := bufio.NewScanner(output)
+	send := func(command, expected string) error {
+		if _, err := input.Write([]byte(command)); err != nil {
+			return err
+		}
+		if !lines.Scan() || lines.Text() != expected {
+			return fmt.Errorf("expected git update-ref response %q", expected)
+		}
+		return nil
+	}
+	if _, err = fmt.Fprintf(permit, "%d\n%s", cmd.Process.Pid, permission); err == nil {
+		err = send("start\n", "start: ok")
+	}
+	if err == nil {
+		// A failed "prepare" means Git refused the transaction before anything moved
+		// (CAS mismatch or the reference-transaction hook rejecting it): nothing was
+		// applied, so this is a clean, known rejection (SPEC §4.10), not a lost receipt.
+		if prepErr := send(updates+"prepare\n", "prepare: ok"); prepErr != nil {
+			err = ErrRefTransactionRejected
+		}
+	}
+	if err == nil {
+		if err = os.Remove(permit.Name()); err == nil {
+			err = beforeCommit()
+		}
+		if err != nil {
+			err = errors.Join(err, send("abort\n", "abort: ok"))
+		}
+	}
+	if err == nil {
+		err = send("commit\n", "commit: ok")
+	}
+	_ = input.Close()
+	waitErr := cmd.Wait()
+	if err != nil {
+		return err
+	}
+	if waitErr != nil {
+		return fmt.Errorf("%w: git update-ref failed", ErrPushRejected)
+	}
+	return nil
+}

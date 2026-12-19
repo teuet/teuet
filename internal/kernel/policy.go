@@ -1,0 +1,247 @@
+package kernel
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
+// and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
+// (a) a key decision, (b) the circuit-breaker tripped by an escaped defect on this effect class, or
+// (c) an irreversible effect.
+//
+// fleet is the fleet-wide irreversible-action counter for the rolling window ending now (SPEC §9.10 damage floor).
+func policy(facts domain.EffectFacts, ap domain.AutonomyPolicy, version string, fleet domain.IrreversibleBudgetCounter) domain.Disposition {
+	for _, class := range facts.PendingAssumptions {
+		if !ap.Acceptable(class) {
+			return hold(version, "key decision: unresolved "+string(class)+" assumption", "human decision recorded on the "+string(class)+" question")
+		}
+	}
+	if facts.EscapedDefect {
+		return hold(version, "circuit-breaker: a defect escaped on this effect class",
+			"no further defect reported within the breaker window, or a human authorizes the effect")
+	}
+	if facts.Reversibility == domain.Irreversible {
+		budget := ap.Envelope.IrreversibleActionBudget
+		if budget.MaxActions <= 0 || budget.WindowSeconds <= 0 {
+			return hold(version, "abstain: irreversible exposure cannot be bounded by the envelope budget", "human authorization recorded for the effect")
+		}
+		if fleet.Used+1 > budget.MaxActions {
+			return hold(version, fmt.Sprintf("irreversible-action budget exhausted (%d of %d in window)", fleet.Used, budget.MaxActions),
+				"fleet exposure falls under the irreversible-action budget or a human authorizes the effect")
+		}
+	}
+	return domain.Disposition{Kind: domain.DispositionProceed, Reason: "policy " + version}
+}
+
+func hold(version, reason, predicate string) domain.Disposition {
+	return domain.Disposition{Kind: domain.DispositionHold, Reason: fmt.Sprintf("%s (policy %s)", reason, version), HeldPredicate: predicate}
+}
+
+// reversibilityOf is the one classifier, keyed on action and target. A push to a worker branch is
+// freely reversible; merge, push, and publish to a shared ref are undone by a revert the fleet issues
+// (staged); every other action reaches outside the repository and is irreversible.
+func reversibilityOf(action domain.SideEffectAction, target string) domain.Reversibility {
+	switch action {
+	case domain.ActionPush:
+		if domain.IsFleetBranch(target) {
+			return domain.Reversible
+		}
+		return domain.StagedReversible
+	case domain.ActionMerge, domain.ActionPublish:
+		return domain.StagedReversible
+	}
+	return domain.Irreversible
+}
+
+// pendingUncertainties returns the classes declared on the dossier's current intent revision.
+func (c command) pendingUncertainties(d domain.Dossier) ([]domain.UncertaintyClass, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventUncertaintyDeclared}})
+	if err != nil {
+		return nil, err
+	}
+	var pending []domain.UncertaintyClass
+	for _, row := range rows {
+		run, err := c.tx.Run(c.ctx, row.Detail.RelatedIDs[0])
+		if err != nil {
+			return nil, err
+		}
+		if run.IntentRev == d.Intent.Rev {
+			for _, class := range row.Detail.Uncertainties {
+				if !slices.Contains(pending, class) {
+					pending = append(pending, class)
+				}
+			}
+		}
+	}
+	return pending, nil
+}
+
+// declareUncertainties records the classes req newly declares, so a held effect stays held on retry.
+func (c command) declareUncertainties(d domain.Dossier, run domain.Run, req CheckSideEffectRequest) error {
+	pending, err := c.pendingUncertainties(d)
+	if err != nil {
+		return err
+	}
+	var fresh []domain.UncertaintyClass
+	for _, class := range req.Uncertainties {
+		if !slices.Contains(pending, class) && !slices.Contains(fresh, class) {
+			fresh = append(fresh, class)
+		}
+	}
+	if len(fresh) == 0 || run.IntentRev != d.Intent.Rev {
+		return nil
+	}
+	ev := c.event(domain.EventUncertaintyDeclared, domain.EntityDossier, d.ID, &d.ID)
+	ev.Detail.RelatedIDs = []domain.ID{run.ID}
+	ev.Detail.Uncertainties = fresh
+	return c.tx.AppendEvent(c.ctx, ev)
+}
+
+// fleetExposure counts the irreversible effects recorded by any node or dossier inside the rolling
+// window ending at now. The ledger is the only counter state: reversible effects never debit it.
+func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.IrreversibleBudgetCounter, error) {
+	counter := domain.IrreversibleBudgetCounter{ID: "fleet", WindowStart: c.at.Add(-window)}
+	effects, err := c.tx.SideEffects(c.ctx, nil)
+	if err != nil {
+		return counter, err
+	}
+	for _, se := range effects {
+		if se.OpID != self && reversibilityOf(se.Action, se.Target) == domain.Irreversible &&
+			(se.State == domain.SideEffectCommitted || se.State == domain.SideEffectOutcomeUnknown) &&
+			!se.RequestedAt.Before(counter.WindowStart) {
+			counter.Used++
+		}
+	}
+	return counter, nil
+}
+
+// breakerTripped reports whether a defect.reported inside the window (all time when window is not
+// positive) names a dossier that already ran an effect of this class, the named dossier overlaps d's
+// repository paths or KR, and d's own required probe checks have not all passed on the merged tree.
+// The breaker is derived from the ledger on every check: it holds transiently, writes no policy, and
+// clears when the window passes.
+func (c command) breakerTripped(d domain.Dossier, action domain.SideEffectAction, window time.Duration) (bool, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported}})
+	if err != nil {
+		return false, err
+	}
+	seen := map[domain.ID]bool{}
+	tripped := false
+	for _, row := range rows {
+		if row.DossierID == nil || seen[*row.DossierID] || (window > 0 && row.At.Before(c.at.Add(-window))) {
+			continue
+		}
+		seen[*row.DossierID] = true
+		named, err := c.tx.Dossier(c.ctx, *row.DossierID)
+		if err != nil {
+			return false, err
+		}
+		if !overlaps(named, d) {
+			continue
+		}
+		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+			return se.Action == action && se.State == domain.SideEffectCommitted
+		}) {
+			tripped = true
+			break
+		}
+	}
+	if !tripped {
+		return false, nil
+	}
+	cleared, err := c.probesAllPassed(d)
+	if err != nil {
+		return false, err
+	}
+	return !cleared, nil
+}
+
+// overlaps reports whether the defect's dossier and the dossier under check share a repository (with
+// overlapping path hints, or either side untargeted meaning the whole repository) or a Key Result.
+// A breaker scoped by neither relation would hold every unrelated merge; this is what confines it.
+func overlaps(defect, candidate domain.Dossier) bool {
+	if defect.KRID != "" && defect.KRID == candidate.KRID {
+		return true
+	}
+	for _, a := range defect.RepoTargets {
+		for _, b := range candidate.RepoTargets {
+			if a.RepoID != b.RepoID {
+				continue
+			}
+			if len(a.PathsHint) == 0 || len(b.PathsHint) == 0 {
+				return true
+			}
+			for _, p := range a.PathsHint {
+				if slices.Contains(b.PathsHint, p) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// probesAllPassed reports whether every required probe check on d's current intent has a passing
+// result recorded against d's current delivery: a merge already proven on the merged tree is not held.
+func (c command) probesAllPassed(d domain.Dossier) (bool, error) {
+	var required []domain.ID
+	for _, check := range d.Intent.Acceptance {
+		if check.Required && check.Kind == domain.CheckProbe {
+			required = append(required, check.ID)
+		}
+	}
+	if len(required) == 0 || d.Delivery == nil {
+		return false, nil
+	}
+	results, err := c.tx.ProbeResults(c.ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, checkID := range required {
+		ok := slices.ContainsFunc(results, func(p domain.ProbeResult) bool {
+			return p.CheckID == checkID && p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 &&
+				p.Result == domain.VerificationPass
+		})
+		if !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// policyDisposition evaluates the side effect at the L0 boundary against the dossier's pinned policy pack.
+func (c command) policyDisposition(d domain.Dossier, req CheckSideEffectRequest) (domain.DecisionLog, error) {
+	if err := c.ensureGenome(); err != nil {
+		return domain.DecisionLog{}, err
+	}
+	label, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.DecisionLog{}, fmt.Errorf("autonomy policy unavailable: policy pack %q is not loaded", d.PolicyPackVer)
+	}
+	if err != nil {
+		return domain.DecisionLog{}, err
+	}
+	facts := domain.EffectFacts{ID: domain.ID(req.OpID), Reversibility: reversibilityOf(req.Action, req.Target), FleetExposureRef: "fleet", BlastRadius: req.Target}
+	if facts.PendingAssumptions, err = c.pendingUncertainties(d); err != nil {
+		return domain.DecisionLog{}, err
+	}
+	fleet, err := c.fleetExposure(time.Duration(ap.Envelope.IrreversibleActionBudget.WindowSeconds)*time.Second, req.OpID)
+	if err != nil {
+		return domain.DecisionLog{}, err
+	}
+	if facts.EscapedDefect, err = c.breakerTripped(d, req.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second); err != nil {
+		return domain.DecisionLog{}, err
+	}
+	return domain.DecisionLog{PolicyVersion: label, Facts: facts, FleetExposure: fleet, Disposition: policy(facts, ap, label, fleet)}, nil
+}

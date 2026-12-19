@@ -1,0 +1,156 @@
+package nodeagent
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/kernel"
+)
+
+func durationWithinJitter(t *testing.T, got, base time.Duration) {
+	t.Helper()
+	lo, hi := base-base/5, base+base/5
+	if hi > maxPollBackoff {
+		hi = maxPollBackoff
+	}
+	if got < lo || got > hi {
+		t.Fatalf("got %v, want within [%v, %v] (base %v +/-20%%, capped at %v)", got, lo, hi, base, maxPollBackoff)
+	}
+}
+
+// TestIdleSlotsBackOffAndCoalescePolls is the dossier's required test for both idle
+// backoff and poll coalescing (SPEC §4.1, §8.3).
+//
+// At the idlePoll unit level: a round that finds nothing queued doubles the shared
+// backoff on every subsequent round, capped at 30s, and every returned wait stays
+// within its step's jitter band.
+//
+// At the agent level: Concurrency idle slots that all go to poll at once -- the
+// node's defaultPollInterval scenario, ten idle slots each polling once a second --
+// must coalesce into a single PullLease call, not one per slot.
+func TestIdleSlotsBackOffAndCoalescePolls(t *testing.T) {
+	t.Run("backoff doubles and caps with jitter", func(t *testing.T) {
+		p := newIdlePoll()
+		want := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
+		for _, base := range want {
+			durationWithinJitter(t, p.next(false), base)
+		}
+	})
+
+	t.Run("one poll in flight per round", func(t *testing.T) {
+		p := newIdlePoll()
+		const slots = 10
+		var calls atomic.Int32
+		fn := func(ctx context.Context) (bool, error) {
+			calls.Add(1)
+			time.Sleep(20 * time.Millisecond) // long enough for every slot to arrive concurrently
+			return false, nil
+		}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		leasedResults := make([]bool, slots)
+		for i := range slots {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				leased, err := p.poll(context.Background(), fn)
+				if err != nil {
+					t.Errorf("poll: %v", err)
+				}
+				leasedResults[i] = leased
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("PullLease-equivalent invoked %d times for %d concurrently-idle slots, want 1 (coalesced)", got, slots)
+		}
+		for i, leased := range leasedResults {
+			if leased {
+				t.Fatalf("slot %d reported leased=true though the round found nothing", i)
+			}
+		}
+	})
+
+	t.Run("agent's idle slots coalesce their PullLease calls", func(t *testing.T) {
+		// A delay on PullLease, long enough that ten slots starting at once are all
+		// still waiting on the first call when it returns, stands in for real network
+		// latency: without it, ten fake calls would simply run back-to-back in an
+		// instant and never actually overlap, proving nothing about coalescing.
+		client := &delayedPullClient{countingPullClient: &countingPullClient{fakeKernelClient: &fakeKernelClient{}}, delay: 30 * time.Millisecond}
+		ag := New(Config{
+			NodeID: "node-1", Concurrency: 10, HeartbeatInterval: time.Hour,
+		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+
+		claimCtx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(claimCtx, claimCtx) }()
+
+		// Give every slot a chance to reach the idle poll at once, well inside the 1s
+		// minimum backoff so a second, legitimate round cannot yet have started.
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+		if got := client.pulls.Load(); got != 1 {
+			t.Fatalf("PullLease called %d times across 10 idle slots in one round, want 1", got)
+		}
+	})
+}
+
+// delayedPullClient adds a fixed delay before PullLease delegates, long enough that
+// concurrently-idle slots are still waiting on the in-flight call when it returns --
+// standing in for real network latency, since an instant fake call would never give
+// concurrent callers a window to actually overlap.
+type delayedPullClient struct {
+	*countingPullClient
+	delay time.Duration
+}
+
+func (c *delayedPullClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	time.Sleep(c.delay)
+	return c.countingPullClient.PullLease(ctx, req)
+}
+
+// TestLeaseResetsSlotBackoff is the dossier's required test for the reset trigger
+// (SPEC §4.1, §8.3): a lease granted on the node (or, equivalently, a run ending)
+// must return every slot's wait to the minimum, and wake any slot already sleeping
+// in a longer backoff rather than leaving it to sleep that out.
+func TestLeaseResetsSlotBackoff(t *testing.T) {
+	p := newIdlePoll()
+	// Advance well past the minimum, as several consecutive empty rounds would.
+	for range 5 {
+		p.next(false)
+	}
+	if p.backoff <= minPollBackoff {
+		t.Fatalf("backoff = %v after 5 empty rounds, want > %v", p.backoff, minPollBackoff)
+	}
+
+	wake := p.waitChan()
+	woke := make(chan struct{})
+	go func() {
+		<-wake
+		close(woke)
+	}()
+
+	p.reset()
+
+	select {
+	case <-woke:
+	case <-time.After(time.Second):
+		t.Fatal("reset did not wake a slot already sleeping on waitChan")
+	}
+	durationWithinJitter(t, p.next(false), minPollBackoff)
+
+	// A lease granted on the node has the same effect via next(true) directly.
+	for range 5 {
+		p.next(false)
+	}
+	p.next(true)
+	durationWithinJitter(t, p.next(false), minPollBackoff)
+}

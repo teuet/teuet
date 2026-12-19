@@ -1,0 +1,197 @@
+package webui_test
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/webui"
+)
+
+// The queue's two collaborators (WP-E) are replaced by recorders, so this test pins only the queue: act() is
+// called and nothing else is, and a decision stays pending until the test settles it.
+const queuePage = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/css/attention.css">
+<body><div id="host"></div><div style="height:3000px"></div>
+<script type="module">
+import { renderQueue } from "/lib/attention.js";
+window.__acts = []; window.__settle = [];
+window.show = (items, idle) => document.getElementById("host").replaceChildren(renderQueue({ isHuman: true }, { items, idle }));
+window.patch = (items) => renderQueue({ isHuman: true }, { items });
+window.item = (id, kind = "confirm", extra = {}) => ({ kind, dossier_id: id, handle: "O1.KR1." + id, title: "title " + id, options: [], ...extra });
+document.body.dataset.ready = "1";
+</script>`
+
+const optimisticStub = `export function act(ctx, item, name, extra) {
+  return new Promise((resolve) => { window.__acts.push({ handle: item.handle, name, ...extra }); window.__settle.push(resolve); });
+}`
+
+const itemDetailStub = `export function openItem(ctx, handle, stage) { (window.__opened ||= []).push(handle); }`
+
+func queueServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	js := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, body)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/q.html", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, queuePage) })
+	mux.HandleFunc("/lib/optimistic.js", js(optimisticStub))
+	mux.HandleFunc("/lib/item-detail.js", js(itemDetailStub))
+	mux.Handle("/", webui.Handler())
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func queueBrowser(t *testing.T, srv *httptest.Server, touch bool) *cdp.Page {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	b := cdp.Start(t, ctx, cdp.RequireChromium(t))
+	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 2, "mobile": true}, nil)
+	if touch {
+		b.Call(t, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true}, nil)
+	}
+	b.Navigate(t, srv.URL+"/q.html")
+	b.Wait(t, `document.body.dataset.ready === "1"`)
+	return b
+}
+
+// TestNeedsYouQueueActsOnlyThroughAct pins the queue's content, its single write path and its leave/undo flow.
+func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
+	// The module has no request code and never imports the action client.
+	src, err := fs.ReadFile(webui.StaticFS(), "lib/attention.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad := regexp.MustCompile(`fetch\(|XMLHttpRequest|sendBeacon|actions\.js`).Find(src); bad != nil {
+		t.Errorf("attention.js contains %q", bad)
+	}
+
+	b := queueBrowser(t, queueServer(t), false)
+	b.Eval(t, `show([item("a"), item("b", "ask", { options: ["yes", "no"], question: "go?" })])`)
+	// "open" is navigation, not an action (tagged data-nav, never data-action): a viewer keeps it.
+	if got := b.EvalString(t, `Array.from(document.querySelectorAll("[data-attention-item]")).map((c) => c.querySelector(".queue-handle").textContent + "|" + c.querySelector(".queue-title").textContent + "|" + Array.from(c.querySelectorAll(".queue-actions button")).map((x) => x.dataset.action || x.dataset.nav).join(",")).join(" ; ")`); got != "O1.KR1.a|title a|approve,reject,open ; O1.KR1.b|title b|answer,answer,open" {
+		t.Errorf("items = %q", got)
+	}
+	if got := b.EvalInt(t, `Array.from(document.querySelectorAll(".queue-actions button, .queue-reason button")).filter((x) => x.offsetParent && x.getBoundingClientRect().height < 44).length`); got != 0 {
+		t.Errorf("%d buttons under 44px", got)
+	}
+
+	// Approve calls act once, the item collapses, the next item has focus and the count ticks down.
+	b.Click(t, `[data-attention-item] [data-action="approve"]`)
+	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 1 && document.querySelector(".queue-count").textContent === "1"`)
+	if got := b.EvalString(t, `JSON.stringify(window.__acts) + (document.activeElement === document.querySelector("[data-attention-item]"))`); got != `[{"handle":"O1.KR1.a","name":"approve"}]true` {
+		t.Errorf("after approve: %s", got)
+	}
+	// Undo brings the item back at its original position.
+	b.Eval(t, `window.__settle[0]("undone")`)
+	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 2`)
+	if got := b.EvalString(t, `Array.from(document.querySelectorAll(".queue-handle")).map((x) => x.textContent).join()`); got != "O1.KR1.a,O1.KR1.b" {
+		t.Errorf("order after undo = %s", got)
+	}
+
+	// An SSE update keeps the surviving nodes and inserts the newcomer.
+	b.Eval(t, `window.__keep = document.querySelector("[data-attention-item]"); patch([item("c"), item("a"), item("b", "ask", { options: ["yes", "no"], question: "go?" })])`)
+	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 3`)
+	if got := b.EvalString(t, `String(document.querySelectorAll("[data-attention-item]")[1] === window.__keep)`); got != "true" {
+		t.Error("an update replaced a surviving item")
+	}
+
+	// Nothing waiting: one muted line, no item, no heading.
+	b.Eval(t, `patch([])`)
+	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 0`)
+	if got := b.EvalString(t, `document.querySelector(".queue-idle").textContent + "|" + document.querySelector(".queue-heading").hidden`); got != "Nothing needs you|true" {
+		t.Errorf("empty = %q", got)
+	}
+}
+
+// touch sends one finger down at (x, y), moves it by (dx, dy) in steps and lifts it.
+func touch(t *testing.T, b *cdp.Page, x, y, dx, dy float64) {
+	t.Helper()
+	send := func(kind string, px, py float64) {
+		pts := []map[string]any{}
+		if kind != "touchEnd" {
+			pts = append(pts, map[string]any{"x": px, "y": py})
+		}
+		b.Call(t, "Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": pts}, nil)
+	}
+	send("touchStart", x, y)
+	for i := 1; i <= 8; i++ {
+		send("touchMove", x+dx*float64(i)/8, y+dy*float64(i)/8)
+		time.Sleep(16 * time.Millisecond)
+	}
+	send("touchEnd", x+dx, y+dy)
+}
+
+// TestNeedsYouSwipeArmsButNeverApproves pins the phone swipe: it arms and rests open, never calls act itself.
+func TestNeedsYouSwipeArmsButNeverApproves(t *testing.T) {
+	b := queueBrowser(t, queueServer(t), true)
+	b.Eval(t, `show([item("a"), item("b")])`)
+	centre := `(() => { const r = document.querySelector("[data-attention-item] .queue-title").getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`
+	xy := func() (float64, float64) {
+		return float64(b.EvalInt(t, centre+`[0]`)), float64(b.EvalInt(t, centre+`[1]`))
+	}
+	confirmVisible := `(() => { const c = document.querySelector('[data-action="confirm-approve"]'); return getComputedStyle(c).visibility === "visible" && getComputedStyle(c.parentElement).display !== "none"; })()`
+
+	// 60px springs back and uncovers no button.
+	x, y := xy()
+	touch(t, b, x, y, 60, 0)
+	time.Sleep(300 * time.Millisecond)
+	if got := b.EvalString(t, `new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 + "|" + `+confirmVisible); got != "0|false" {
+		t.Errorf("short swipe = %q", got)
+	}
+
+	// A mostly vertical drag leaves the item alone.
+	touch(t, b, x, y+200, 15, -80)
+	time.Sleep(200 * time.Millisecond)
+	if got := b.EvalString(t, `new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 + "|" + (scrollY > 0)`); got != "0|true" {
+		t.Errorf("vertical drag = %s, want an untouched item and a scrolled page", got)
+	}
+	b.Eval(t, `scrollTo(0, 0)`)
+
+	// 120px right arms: the item rests open with a Confirm button and nothing was sent.
+	touch(t, b, x, y, 120, 0)
+	time.Sleep(300 * time.Millisecond)
+	if got := b.EvalString(t, confirmVisible+` + "|" + window.__acts.length + "|" + (new DOMMatrix(getComputedStyle(document.querySelector("[data-attention-item]")).transform).m41 > 100)`); got != "true|0|true" {
+		t.Errorf("armed swipe = %q", got)
+	}
+	// A queue update keeps it open and its node.
+	b.Eval(t, `window.__keep = document.querySelector("[data-attention-item]"); patch([item("z"), item("a"), item("b")])`)
+	b.Wait(t, `document.querySelectorAll("[data-attention-item]").length === 3`)
+	if got := b.EvalString(t, `String(document.querySelectorAll("[data-attention-item]")[1] === window.__keep && document.querySelectorAll("[data-attention-item]")[1].parentElement.dataset.open === "approve")`); got != "true" {
+		t.Error("update closed or replaced the open item")
+	}
+	// Without a tap it closes itself between 3.5s and 5s.
+	time.Sleep(3300 * time.Millisecond)
+	if b.EvalString(t, `String(window.__keep.parentElement.dataset.open === "approve")`) != "true" {
+		t.Error("closed before 3.5s")
+	}
+	b.Wait(t, `window.__keep.parentElement.dataset.open !== "approve"`)
+
+	// Re-arm and tap Confirm: act is called once.
+	x, y = float64(b.EvalInt(t, `(() => { const r = window.__keep.querySelector(".queue-title").getBoundingClientRect(); return r.left + 20; })()`)), float64(b.EvalInt(t, `(() => { const r = window.__keep.querySelector(".queue-title").getBoundingClientRect(); return r.top + r.height / 2; })()`))
+	touch(t, b, x, y, 120, 0)
+	time.Sleep(300 * time.Millisecond)
+	b.Eval(t, `window.__keep.parentElement.querySelector('[data-action="confirm-approve"]').click()`)
+	if got := b.EvalString(t, `JSON.stringify(window.__acts)`); got != `[{"handle":"O1.KR1.a","name":"approve"}]` {
+		t.Errorf("acts after confirm = %s", got)
+	}
+
+	// A left swipe opens the reason field and writes nothing.
+	x, y = float64(b.EvalInt(t, `(() => { const r = document.querySelector("[data-attention-item] .queue-title").getBoundingClientRect(); return r.left + r.width - 20; })()`)), float64(b.EvalInt(t, `(() => { const r = document.querySelector("[data-attention-item] .queue-title").getBoundingClientRect(); return r.top + r.height / 2; })()`))
+	touch(t, b, x, y, -120, 0)
+	b.Wait(t, `document.querySelector(".queue-reason:not([hidden])")`)
+	if got := b.EvalInt(t, `window.__acts.length`); got != 1 {
+		t.Errorf("a left swipe wrote: %d acts", got)
+	}
+}

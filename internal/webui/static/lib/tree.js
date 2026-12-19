@@ -1,0 +1,682 @@
+// The O > KR > item tree: Objective block, Key Result band, item row, six-stage track, the Now strip and the
+// Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
+// Each part has a create function and a patch function so a live update keeps every surviving node (R1).
+
+import { el, block, patchMeter, stateChip, handleChildren } from "./components.js";
+import { t } from "./i18n.js";
+import { fmtRelative } from "./format.js";
+import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
+
+export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
+// Requirement and Design appear before the six when a plan/design note is behind the item; Feedback after
+// Confirm when a defect came back. Every one is absent unless L0 has evidence for it (SPEC §14.1).
+export const EARLY_STAGES = ["requirement", "design"];
+export const LATE_STAGES = ["feedback"];
+const MAX_FX = 40; // at most this many nodes animate in one update
+const NOT_PAINTED = Symbol("not-painted"); // a KR block's rows, never yet patched
+
+export const lastSeg = (handle) => String(handle || "").split(".").pop();
+export const stageName = (s) => t(`board.stage.${s}`);
+export const statusName = (s) => t(`board.st.${s}`);
+export const step = (c, stage) => (c.pipeline || []).find((p) => p.stage === stage) || { stage, status: "pending", attempts: 0 };
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// A counter node ticks to its new number instead of being replaced (3.4: the Objective's 1/3 ticks to 2/3).
+function setNum(node, n, fx) {
+  if (!fx.on || !node.firstChild) { node._tick = null; setText(node, String(n)); return; }
+  tick(node, n);
+}
+
+// numberPair builds an "a/b" figure whose two numbers tick independently (the Objective's KRs-achieved figure,
+// a Key Result's own landed/scope figure).
+function numberPair(cls) {
+  return el("span", { class: cls }, el("span", { class: "n-a tabular" }), "/", el("span", { class: "n-b tabular" }));
+}
+function setNumberPair(node, a, b, fx) {
+  setNum(node.querySelector(".n-a"), a, fx);
+  setNum(node.querySelector(".n-b"), b, fx);
+}
+
+// fx is the animation budget of one update: it is off for a first paint and for reduced motion.
+export const makeFx = (animate) => ({ on: animate && !reduced(), left: MAX_FX, take() { return this.on && this.left-- > 0; } });
+
+// A short day-month figure ("12-14") for an achieved date or an old landed-at column; recent times stay relative.
+function shortDate(ts) {
+  const d = ts ? new Date(ts) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+// landedAt is the 64px mono figure beside a landed row: a bare relative time ("3h", "1d") dropping fmtRelative's
+// suffix, or the day-month once it is a week old.
+function landedAt(ts, asOf) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const ref = asOf ? new Date(asOf) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  const days = Math.floor((ref.getTime() - d.getTime()) / 86400000);
+  if (days >= 7) return shortDate(ts);
+  return fmtRelative(ts, asOf).replace(/ ago$| from now$/, "");
+}
+
+// ---- keyed list patching -------------------------------------------------------------------------------
+
+// patchList makes parent's children equal items, in order. A surviving child keeps its node; a new one enters
+// with a highlight, a vanished one fades and collapses, and a child that changed place slides (FLIP).
+export function patchList(parent, items, { key, create, update, fx }) {
+  const have = new Map([...parent.children].filter((n) => !n.dataset.leaving && n.dataset.key).map((n) => [n.dataset.key, n]));
+  const fresh = [];
+  const next = items.map((item) => {
+    const k = key(item);
+    let node = have.get(k);
+    if (node) have.delete(k);
+    else {
+      node = create(item);
+      node.dataset.key = k;
+      fresh.push(node);
+    }
+    update(node, item, !fresh.includes(node));
+    return node;
+  });
+  const order = () => {
+    let ref = parent.firstChild;
+    for (const node of next) {
+      while (ref && ref !== node && ref.dataset?.leaving) ref = ref.nextSibling;
+      if (node === ref) ref = ref.nextSibling;
+      else parent.insertBefore(node, ref);
+    }
+  };
+  const kept = next.filter((n) => !fresh.includes(n));
+  const at = new Map(next.map((n, i) => [n, i]));
+  const inOrder = [...parent.children].filter((n) => at.has(n) && !fresh.includes(n)).every((n, i, all) => i === 0 || at.get(all[i - 1]) < at.get(n));
+  if (!inOrder && fx.on) flip(kept, order);
+  else order();
+  for (const gone of have.values()) {
+    if (fx.take()) {
+      gone.dataset.leaving = "true";
+      leave(gone);
+    } else gone.remove();
+  }
+  if (!parent.isConnected) return;
+  for (const n of fresh) {
+    if (!fx.take()) continue;
+    enter(n);
+    pulse(n, "new");
+  }
+}
+
+// ---- fold (per browser): nothing folds by default; a manual collapse of a KR is remembered -------------
+
+const FOLD_KEY = "teuet.work.fold";
+const loadFold = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) || "{}"); } catch { return {}; } };
+let foldMap = loadFold();
+const saveFold = () => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldMap)); } catch { /* best effort */ } };
+
+const isShut = (krID) => foldMap[`kr:${krID}`] === "shut";
+
+function setShut(krID, shut) {
+  const key = `kr:${krID}`;
+  if (shut) foldMap[key] = "shut";
+  else delete foldMap[key];
+  saveFold();
+}
+
+// expandAll clears every manual collapse; e re-expands whatever the reader shut.
+export function expandAll(tree) {
+  foldMap = {};
+  saveFold();
+  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
+}
+
+// collapseAll shuts every Key Result rendered in tree right now, the "Expand all" button's other
+// half once everything is already open (SPEC §2.1: a toggle, not a one-way action).
+export function collapseAll(tree) {
+  for (const blk of tree.querySelectorAll(".kr[data-kr-id]")) setShut(blk.dataset.krId, true);
+  for (const blk of tree.querySelectorAll(".kr[aria-expanded]")) paintFold(blk);
+}
+
+// allExpanded reports whether every Key Result currently rendered in tree is open, so a caller can
+// label its toggle button by the tree's real fold state rather than its own guess at it.
+export function allExpanded(tree) {
+  const blocks = [...tree.querySelectorAll(".kr[aria-expanded]")];
+  return blocks.length > 0 && blocks.every((b) => b.getAttribute("aria-expanded") === "true");
+}
+
+function toggleFold(blk) {
+  setShut(blk.dataset.krId, blk.getAttribute("aria-expanded") === "true");
+  paintFold(blk, true);
+}
+
+// unfoldKR opens one Key Result (selecting an item in it, or navigating to #/work/<handle>) without touching any other.
+export function unfoldKR(blk) {
+  if (blk.getAttribute("aria-expanded") === "true") return;
+  setShut(blk.dataset.krId, false);
+  paintFold(blk, true);
+}
+
+function paintFold(blk, animated = false) {
+  const shut = isShut(blk.dataset.krId);
+  const body = blk.querySelector(".kr-rows");
+  blk.querySelector(".kr-rows-tail").hidden = shut;
+  blk.setAttribute("aria-expanded", String(!shut));
+  blk.querySelector(".kr-band").setAttribute("aria-expanded", String(!shut));
+  if (!animated || reduced() || typeof body.animate !== "function") return void (body.hidden = shut);
+  const h = body.getBoundingClientRect().height;
+  if (shut) {
+    animate(body, [{ height: `${h}px` }, { height: "0px" }]).onfinish = () => { body.hidden = true; };
+  } else {
+    body.hidden = false;
+    const full = body.getBoundingClientRect().height;
+    animate(body, [{ height: "0px" }, { height: `${full}px` }]);
+  }
+}
+
+// ---- item row ------------------------------------------------------------------------------------------
+
+export const isLanded = (c) => c.state === "confirmed";
+
+// headlineKind names what a live row's headline is actually telling the reader: a failed Verify or
+// Merge step usually means L0 is about to retry it or is held on a node, not that the item is stuck for good, so
+// only a failure that will not retry itself reads as "Failed" (and only that kind paints red).
+export function headlineKind(c) {
+  if (isLanded(c)) return "landed";
+  // Cancelled work is settled history, not a live wait or failure (SPEC §2.6, D3): its headline
+  // may still carry whatever stage/status it last had before the cancel, and must never read as
+  // a live "Failed · Merge" or "Running · Confirm".
+  if (c.state === "cancelled") return "cancelled";
+  const h = c.headline || {};
+  if (c.state === "parked") return "parked";
+  if (c.needs_human) return "needs";
+  if (h.status === "failed") return h.failure_disposition || "failed";
+  if (c.state === "open") {
+    if (h.waiting_on === "quota") return "waitingQuota";
+    return (h.blocked_by || []).length > 0 ? "waitingOn" : "waiting";
+  }
+  return "running";
+}
+
+// The one phrase of a live row; a landed row has none.
+export function phrase(c) {
+  const kind = headlineKind(c);
+  const h = c.headline || {};
+  const stage = stageName(h.stage || "work");
+  switch (kind) {
+    case "landed":
+      return "";
+    case "cancelled": {
+      const date = shortDate(h.since);
+      return date ? t("work.phrase.cancelledOn", { date }) : t("work.phrase.cancelled");
+    }
+    case "parked":
+      return t("work.phrase.parked");
+    case "needs":
+      return t("work.phrase.needs", { stage });
+    case "failed":
+      return t("work.phrase.failed", { stage });
+    case "reverifying":
+      return t("work.phrase.reverifying");
+    case "waitingNode":
+      return t("work.phrase.waitingNode");
+    case "waitingQuota":
+      return t("work.phrase.waitingQuota");
+    case "waitingOn":
+      return t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
+    case "waiting":
+      return t("work.phrase.waiting");
+    default:
+      return t("work.phrase.running", { stage });
+  }
+}
+
+function cellLabel(c, stage) {
+  const p = step(c, stage);
+  return t("work.cell", { handle: c.handle || c.label, stage: stageName(stage), status: statusName(p.status) });
+}
+
+function stageCell(stage) {
+  return el("button", { type: "button", class: "cell", dataset: { stage, status: "pending" } }, el("i", { class: "glyph", "aria-hidden": "true" }));
+}
+
+// patchCell sets one cell. A change after the first paint fades the old glyph for the new one and rings the cell.
+// headline is true for the one cell that holds the row's headline (2.5): it carries the band pill on a live row.
+function patchCell(cell, c, stage, fx, settled, headline) {
+  const p = step(c, stage);
+  const changed = settled && cell.dataset.status !== p.status;
+  cell.dataset.status = p.status;
+  if (headline) cell.dataset.headline = "true";
+  else delete cell.dataset.headline;
+  if (p.status === "flagged") cell.dataset.resolved = String(Object.keys(p.findings || {}).every((k) => k === "acted" || k === "dismissed"));
+  else delete cell.dataset.resolved;
+  const label = cellLabel(c, stage);
+  cell.setAttribute("aria-label", label);
+  cell.title = label; // native hover tooltip (desktop mouse); aria-label alone reaches only assistive tech
+  if (changed && fx.take()) {
+    animate(cell, [{ opacity: 0.15 }, { opacity: 1 }], { dur: "fast" });
+    pulse(cell);
+  }
+}
+
+// A mark is Requirement, Design or Feedback: absent unless L0 found a note or a defect behind it (SPEC §14.1).
+function markLabel(c, stage) {
+  const p = step(c, stage);
+  return t("work.cell", { handle: c.handle || c.label, stage: stageName(stage), status: statusName(p.status) });
+}
+
+function markButton(stage) {
+  const btn = el("button", { type: "button", class: "w-mark", dataset: { stage } });
+  if (stage === "feedback") btn.append(el("i", { class: "mg", "aria-hidden": "true" }));
+  else btn.textContent = stage === "requirement" ? "R" : "D";
+  return btn;
+}
+
+// patchMarks keeps slot's children exactly the stages present, in `order`, each carrying its live status.
+function patchMarks(slot, c, order) {
+  const present = order.filter((s) => (c.pipeline || []).some((p) => p.stage === s));
+  for (const node of [...slot.children]) if (!present.includes(node.dataset.stage)) node.remove();
+  for (const s of present) {
+    let node = slot.querySelector(`[data-stage="${s}"]`);
+    if (!node) slot.append((node = markButton(s)));
+    const label = markLabel(c, s);
+    node.dataset.status = step(c, s).status;
+    node.title = label;
+    node.setAttribute("aria-label", label);
+  }
+}
+
+// createRow builds one item row; hooks.bind(row) attaches the view's click, hover and focus behaviour once.
+export function createRow(hooks) {
+  const row = el("div", { class: "w-row", tabindex: "0" },
+    el("span", { class: "w-handle mono" }),
+    el("div", { class: "w-main" }, el("a", { class: "w-title" }), el("span", { class: "w-phrase", "aria-live": "off" })),
+    el("div", { class: "w-stages" },
+      el("div", { class: "w-early" }),
+      el("span", { class: "w-reruns mono", hidden: true }),
+      el("div", { class: "w-track" }, STAGES.map(stageCell)),
+      el("div", { class: "w-flag" })),
+    el("span", { class: "w-landed-at mono" }));
+  hooks.bind(row);
+  return row;
+}
+
+// rowSignature captures every field patchRow reads. A cheap string compare against the row's last signature
+// lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
+// whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
+// refresh, where only a handful of items actually moved.
+const rowSignature = (c, asOf) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, asOf]);
+
+// patchRow brings a row to its cell c. A density change (live to landed) animates the height.
+export function patchRow(row, c, fx, settled, asOf) {
+  const sig = rowSignature(c, asOf);
+  if (settled && row.dataset.rowSig === sig) {
+    row._cell = c; // keep click/keydown handlers reading the latest object even when nothing visible changed
+    return;
+  }
+  row.dataset.rowSig = sig;
+  // A cancelled row is settled history too (SPEC §2.6): it gets the same compact, one-line
+  // density as a landed row, never the live six-dot track a still-open item carries.
+  const landed = isLanded(c) || c.state === "cancelled";
+  const wasLanded = row.dataset.landed === "true";
+  const before = settled && wasLanded !== landed ? row.getBoundingClientRect().height : 0;
+  row.dataset.landed = String(landed);
+  row.dataset.state = c.state;
+  row.dataset.needs = String(!!c.needs_human);
+  row.dataset.hl = headlineKind(c);
+  row._cell = c;
+  setText(row.querySelector(".w-handle"), c.label || lastSeg(c.handle));
+  const title = row.querySelector(".w-title");
+  setText(title, c.title || c.handle);
+  title.href = `#/work/${encodeURIComponent(c.handle)}`;
+  row.setAttribute("aria-label", `${c.handle} ${c.title || ""}`.trim());
+  const ph = row.querySelector(".w-phrase");
+  const text = phrase(c);
+  if (ph.textContent !== text) {
+    const had = ph.textContent !== "";
+    ph.textContent = text;
+    if (settled && had && text && fx.take()) animate(ph, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+  }
+  ph.hidden = text === "";
+  const headlineStage = landed ? "" : c.headline?.stage || "";
+  STAGES.forEach((s, i) => patchCell(row.querySelector(".w-track").children[i], c, s, fx, settled, s === headlineStage));
+  patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
+  patchMarks(row.querySelector(".w-flag"), c, LATE_STAGES);
+  // One rerun figure per row (not one per cell), from the Work stage's own attempts (2.5).
+  const reruns = row.querySelector(".w-reruns");
+  const attempts = step(c, "work").attempts || 0;
+  reruns.hidden = !(attempts > 1);
+  setText(reruns, attempts > 1 ? `×${attempts}` : "");
+  const when = row.querySelector(".w-landed-at");
+  setText(when, landed ? landedAt(step(c, "confirm").ended_at, asOf) : "");
+  if (before && fx.take()) {
+    const after = row.getBoundingClientRect().height;
+    if (Math.abs(after - before) > 1) animate(row, [{ height: `${before}px`, overflow: "hidden" }, { height: `${after}px`, overflow: "hidden" }]);
+  }
+}
+
+// ---- Key Result band (2.1, 2.4): a band + a 3px state rail + its rows, inside the Objective block -------
+
+// The KR's rail colour by state (2.4); the band keeps the --band token at every state except achieved.
+const KR_RAIL = { achieved: "ok", landed_open: "ok-quiet", in_progress: "l0", no_work: "idle", paused: "idle" };
+
+function krBarFig() {
+  return numberPair("kr-figure mono");
+}
+
+// The KR state chip plus, only while in_progress, the one count chip that matters most (needs you, then failed,
+// then running): SPEC §2.4's "In progress · 1 running / 1 needs you / 1 failed".
+function krChip(kr, p) {
+  const k = kr.progress?.key_result || {};
+  let chip;
+  switch (kr.state) {
+    case "achieved":
+      chip = stateChip("achieved", `✓ ${t("work.achieved")}${k.closed_at ? ` ${shortDate(k.closed_at)}` : ""}`);
+      break;
+    case "landed_open":
+      chip = stateChip("landed_open", t("work.chip.landedOpen"));
+      break;
+    case "paused":
+      chip = stateChip("paused", t("work.paused"));
+      break;
+    case "no_work":
+      chip = stateChip("no_work", t("work.noWork"));
+      break;
+    default:
+      chip = stateChip("in_progress", t("work.status.in_progress").replace(/^●\s*/, ""));
+  }
+  const wrap = el("span", { class: "kr-chips" }, chip);
+  if (kr.state === "in_progress") {
+    if (p.needs_human > 0) wrap.append(el("span", { class: "chip chip-needs" }, t("work.chip.needs", { n: p.needs_human })));
+    else if (p.failed > 0) wrap.append(el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: p.failed })));
+    else if (p.running > 0) wrap.append(el("span", { class: "chip chip-running" }, t("work.chip.running", { n: p.running })));
+  }
+  return wrap;
+}
+
+export function createKR(rowHooks) {
+  const handle = el("span", { class: "kr-handle mono" });
+  const title = el("h3", { class: "kr-title" });
+  const figure = krBarFig();
+  const nowork = el("span", { class: "kr-nowork muted" }, t("work.noWork"));
+  const barFill = el("i", { class: "kr-bar-fill" });
+  const bar = el("span", { class: "kr-bar" }, barFill);
+  const state = el("span", { class: "kr-state" });
+  const chev = el("i", { class: "chev", "aria-hidden": "true" });
+  const stats = el("span", { class: "kr-stats" }, figure, nowork, bar, state);
+  const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats);
+  const band = el("div", { class: "kr-band", role: "button", tabindex: "0", "aria-expanded": "true" }, bandInner);
+  const body = el("div", { class: "kr-rows" });
+  // kr-rows-tail stands in for this KR's rows beyond what the current load budget has reached (R2):
+  // a few skeleton placeholders, never the real row count, so a KR with hundreds of rows reveals them
+  // in chunks across idle slices instead of in one task sized by its own total.
+  const tail = el("div", { class: "kr-rows-tail" });
+  // Cancelled dossiers are history, not progress (SPEC §2.6): never one of the KR's own rows,
+  // only reachable, on request, inside this one collapsed fold. Its rows build lazily on first
+  // expand, so a KR nobody ever opens never pays to render them.
+  const cancelRows = el("div", { class: "kr-cancel-rows", hidden: true });
+  const cancelToggle = el("button", { type: "button", class: "kr-cancel-toggle", "aria-expanded": "false", hidden: true });
+  const onCancelToggle = () => {
+    const shut = cancelRows.hidden;
+    cancelRows.hidden = !shut;
+    cancelToggle.setAttribute("aria-expanded", String(!cancelRows.hidden));
+    if (!cancelRows.hidden && cancelRows.dataset.built !== "true") {
+      cancelRows.dataset.built = "true";
+      buildCancelRows(cancelRows, blk._cancelled || [], rowHooks, blk._asOf);
+    }
+  };
+  cancelToggle.addEventListener("click", onCancelToggle);
+  cancelToggle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onCancelToggle(); } });
+  const numberHistory = el("p", { class: "kr-number-history muted small", hidden: true });
+  const wrap = el("div", { class: "kr-rows-wrap" }, body, tail, cancelToggle, cancelRows, numberHistory);
+  const blk = block({ rail: "idle", band, body: wrap });
+  blk.classList.add("kr");
+  blk.setAttribute("aria-expanded", "true");
+  const onToggle = () => toggleFold(blk);
+  band.addEventListener("click", onToggle);
+  band.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } });
+  blk._rowHooks = rowHooks;
+  blk._cancelled = [];
+  blk._lastRows = NOT_PAINTED; // distinct from a real `undefined` rows argument, so patchKR's first call always paints
+  return blk;
+}
+
+// buildCancelRows fills the Cancelled fold once, on first expand: plain rows, no reconciliation
+// or animation, since cancelled work is settled history that never changes under the reader.
+function buildCancelRows(container, cells, rowHooks, asOf) {
+  const fx = { on: false, take: () => false };
+  for (const c of cells) {
+    const row = createRow(rowHooks);
+    patchRow(row, c, fx, false, asOf);
+    container.append(row);
+  }
+}
+
+// rowsOf's result is cached per kr object: the same board payload keeps the same kr (and cell) references
+// across every paint of one load (first paint, each chunked slice, a live patch), so a caller that compares
+// two rowsOf(kr) calls by reference (patchKR, below) can tell "this KR's rows have not changed" for free,
+// without walking its rows again.
+const rowsOfCache = new WeakMap();
+export function rowsOf(kr) {
+  let rows = rowsOfCache.get(kr);
+  if (!rows) rowsOfCache.set(kr, (rows = (kr.rows || []).filter((c) => c.state !== "cancelled")));
+  return rows;
+}
+export const cancelledRowsOf = (kr) => (kr.rows || []).filter((c) => c.state === "cancelled");
+export const lanesRows = (lane) => (lane.key_results || []).flatMap(rowsOf);
+
+// patchKR brings blk to kr. rows, when given, is the prefix of rowsOf(kr) the current load budget has
+// reached so far (R2): fewer than rowsOf(kr).length means the rest trail behind a few skeleton placeholders
+// (kr-rows-tail) rather than all landing in one task sized by however many rows this one KR happens to
+// have; undefined means the budget has not reached this KR at all yet, so every one of its rows is still a
+// placeholder.
+export function patchKR(blk, kr, fx, settled, rows, asOf) {
+  const k = kr.progress?.key_result || {};
+  const p = kr.tree || {};
+  blk.dataset.krId = String(k.id);
+  setText(blk.querySelector(".kr-handle"), lastSeg(k.handle));
+  const title = blk.querySelector(".kr-title");
+  setText(title, k.title || lastSeg(k.handle));
+  title.title = k.title || "";
+  const figure = blk.querySelector(".kr-figure");
+  const nowork = blk.querySelector(".kr-nowork");
+  const bar = blk.querySelector(".kr-bar");
+  if (p.scope === 0) {
+    figure.hidden = true;
+    nowork.hidden = false;
+    bar.hidden = true;
+  } else {
+    figure.hidden = false;
+    nowork.hidden = true;
+    bar.hidden = false;
+    setNumberPair(figure, p.landed, p.scope, fx);
+    blk.querySelector(".kr-bar-fill").style.width = `${(p.landed / p.scope) * 100}%`;
+  }
+  blk.dataset.rail = KR_RAIL[kr.state] || "idle";
+  if (kr.state === "no_work") blk.dataset.dashed = "true";
+  else delete blk.dataset.dashed;
+  blk.querySelector(".kr-state").replaceChildren(krChip(kr, p));
+  if (!blk.hasAttribute("data-fold-painted")) {
+    blk.setAttribute("data-fold-painted", "true");
+    paintFold(blk);
+  }
+  const body = blk.querySelector(".kr-rows");
+  const tail = blk.querySelector(".kr-rows-tail");
+  const total = rowsOf(kr).length;
+  const shown = rows === undefined ? [] : rows;
+  if (blk._lastRows !== rows) {
+    // rows is a prefix of rowsOf(kr)'s cached array: once this exact reference has already been painted
+    // (the KR was fully revealed on an earlier chunk of this same load, and nothing in it has changed
+    // since), skip walking every one of its rows again — the only part of a chunked load whose cost would
+    // otherwise grow with how much has already been shown, not with how much is new.
+    body.dataset.sliced = shown.length === total ? "true" : shown.length > 0 ? "partial" : "false";
+    patchList(body, shown, { key: (c) => `w:${c.dossier_id}`, create: () => createRow(blk._rowHooks), update: (n, c, s) => patchRow(n, c, fx, s, asOf), fx });
+    blk._lastRows = rows;
+  }
+  const remaining = total - shown.length;
+  const want = Math.min(3, remaining);
+  while (tail.children.length < want) tail.append(el("div", { class: "skeleton skeleton-row" }));
+  while (tail.children.length > want) tail.lastElementChild.remove();
+  blk._asOf = asOf;
+  blk._cancelled = cancelledRowsOf(kr);
+  const cancelToggle = blk.querySelector(".kr-cancel-toggle");
+  const n = p.cancelled ?? blk._cancelled.length;
+  cancelToggle.hidden = n === 0;
+  if (n > 0) setText(cancelToggle, t("work.cancelled", { n }));
+  const history = blk.querySelector(".kr-number-history");
+  const folded = kr.folded_handles || [];
+  const missing = kr.missing_numbers || 0;
+  const parts = [
+    folded.length ? t("work.foldedNumbers", { handles: folded.join(", ") }) : "",
+    missing ? t(missing === 1 ? "work.missingNumber" : "work.missingNumbers", { n: missing }) : "",
+  ].filter(Boolean);
+  history.hidden = !parts.length;
+  setText(history, parts.join(" · "));
+}
+
+// ---- Objective block (2.1, 2.3, 2.6): a container whose header prints L0's own KRs-achieved figure -------
+
+export function createBlock(rowHooks) {
+  const body = el("div", { class: "o-body" });
+  const head = el("header", { class: "o-head" },
+    el("div", { class: "o-line" }, el("span", { class: "o-pill mono" }), el("h2", { class: "o-title" }),
+      el("span", { class: "o-figures" }, numberPair("o-num tabular mono"), el("span", { class: "o-unit muted" }))),
+    el("div", { class: "o-meter-row" }, el("div", { class: "meter", role: "img" })),
+    el("div", { class: "o-meta" }, el("span", { class: "o-status" }), el("span", { class: "o-items mono" }), el("span", { class: "counts o-counts" }), el("span", { class: "o-suffix muted" }),
+      // The leading and trailing spacers keep these six heads lined up with the row track below (2.5): each
+      // sits in its own 44px column, with a real space between them so the rendered line reads as six words,
+      // never one run-together string.
+      // Each head carries its full word as the element's real text (unchanged: textContent still
+      // reads as six spaced words, never a run-together string) plus a one-character compact form
+      // in data-short, which phone's CSS shows instead -- the full word would not fit above a
+      // 44px dot column there, so a phone's six-stage track is never a row of unlabelled dots
+      // (SPEC §14.1, Work phone layout review).
+      el("span", { class: "o-stages", "aria-hidden": "true" }, el("i", { class: "o-stages-pad" }),
+        STAGES.flatMap((s, i) => [i > 0 ? " " : null, el("span", { class: "w-head", dataset: { stage: s, short: stageName(s).charAt(0).toUpperCase() } }, stageName(s))]),
+        el("i", { class: "o-stages-pad" }))));
+  const obj = el("article", { class: "o-block" }, el("div", { class: "o-sentinel", "aria-hidden": "true" }), head, body);
+  obj._rowHooks = rowHooks;
+  return obj;
+}
+
+// objMeterTitle names one KR segment for the meter's hover/click (2.3).
+function objMeterTitle(kr) {
+  const k = kr.progress?.key_result || {};
+  const p = kr.tree || {};
+  const suffix = kr.state === "achieved" ? t("work.achieved") : kr.state === "no_work" ? t("work.noWork") : kr.state === "paused" ? t("work.paused") : t("work.notYetAchieved");
+  return t("work.meter.seg", { handle: lastSeg(k.handle), landed: p.landed ?? 0, scope: p.scope ?? 0, state: suffix });
+}
+
+// patchBlock brings a block to lane. plan is the ordered [{ kr, rows }] the caller sliced; rows undefined means
+// "not yet sliced in" for that KR (skeleton rows).
+export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
+  const o = lane.objective || {};
+  const p = lane.progress || {};
+  const outcome = lane.outcome || {};
+  setText(obj.querySelector(".o-pill"), lastSeg(o.handle));
+  const title = obj.querySelector(".o-title");
+  setText(title, o.title || lastSeg(o.handle));
+  title.title = o.title || "";
+  setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
+  setText(obj.querySelector(".o-unit"), t("work.krsUnit"));
+  patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({
+    state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
+    onClick: () => scrollToKR(kr.progress?.key_result?.id),
+  })));
+  const open = Math.max(0, (outcome.krs ?? 0) - (outcome.achieved ?? 0));
+  const statusKind = lane.status || "in_progress";
+  obj.querySelector(".o-status").replaceChildren(stateChip(statusKind, t(`work.status.${statusKind}`, { n: open })));
+  setText(obj.querySelector(".o-items"), t("work.itemsLanded", { landed: p.landed ?? 0, scope: p.scope ?? 0 }));
+  const counts = obj.querySelector(".o-counts");
+  counts.replaceChildren(
+    ...(p.needs_human > 0 ? [el("span", { class: "chip chip-needs" }, t("work.chip.needs", { n: p.needs_human }))] : []),
+    ...(p.running > 0 ? [el("span", { class: "chip chip-running" }, t("work.chip.running", { n: p.running }))] : []),
+    ...(p.failed > 0 ? [el("span", { class: "chip chip-stuck" }, t("work.chip.failed", { n: p.failed }))] : []),
+  );
+  // Cancelled dossiers are history, not progress (SPEC §2.6): the Objective header never
+  // advertises a count of them; each one stays reachable inside its own KR's Cancelled fold.
+  setText(obj.querySelector(".o-suffix"), "");
+  const body = obj.querySelector(".o-body");
+  patchList(body, plan, {
+    key: ({ kr }) => `kr:${kr.progress?.key_result?.id}`,
+    create: () => createKR(obj._rowHooks),
+    update: (node, { kr, rows }, s) => patchKR(node, kr, fx, s, rows, asOf),
+    fx,
+  });
+  obj.dataset.empty = String((lane.key_results || []).length === 0);
+}
+
+// ---- outline: the 72px Objective rail (2.6) -------------------------------------------------------------
+
+function railEntry() {
+  return el("button", { type: "button", class: "rail-entry" },
+    el("span", { class: "rail-handle mono" }),
+    el("span", { class: "rail-glyph", "aria-hidden": "true" }),
+    el("span", { class: "rail-meter" }, el("div", { class: "meter", role: "img" })),
+    el("span", { class: "rail-num mono" }));
+}
+
+function patchRailEntry(node, lane, scrollToKR) {
+  const o = lane.objective || {};
+  const outcome = lane.outcome || {};
+  node.dataset.target = `o:${o.id}`;
+  node.title = o.title || lastSeg(o.handle);
+  // An Objective's own handle ("O3") keeps the leading O in the page's sans font -- see .handle-o -- so it
+  // never reads like "03" in the rail's mono face (SPEC review).
+  node.querySelector(".rail-handle").replaceChildren(...handleChildren(lastSeg(o.handle)));
+  node.querySelector(".rail-glyph").dataset.status = lane.status || "in_progress";
+  patchMeter(node.querySelector(".rail-meter .meter"), (lane.key_results || []).map((kr) => ({
+    state: kr.state, landed: kr.tree?.landed, scope: kr.tree?.scope, title: objMeterTitle(kr),
+    onClick: () => scrollToKR(kr.progress?.key_result?.id),
+  })));
+  setText(node.querySelector(".rail-num"), `${outcome.achieved ?? 0}/${outcome.krs ?? 0}`);
+}
+
+// patchRail lists every Objective, in L0's order, with the same KRs-achieved figure as its block header.
+export function patchRail(list, lanes, fx, scrollToKR) {
+  patchList(list, lanes, {
+    key: (lane) => `o:${lane.objective.id}`,
+    create: railEntry,
+    update: (node, lane) => patchRailEntry(node, lane, scrollToKR),
+    fx: { ...fx, on: false },
+  });
+}
+
+// ---- the Now strip (2.6): BoardView.InFlight, in L0's order, with its empty line -------------------------
+
+function nowRow() {
+  return el("div", { class: "now-row", tabindex: "0" },
+    el("i", { class: "now-dot", "aria-hidden": "true" }),
+    el("span", { class: "now-handle mono" }),
+    el("span", { class: "now-title" }),
+    el("span", { class: "now-phrase" }));
+}
+
+function patchNowRow(node, c) {
+  node._cell = c;
+  node.dataset.state = c.state;
+  node.dataset.needs = String(!!c.needs_human);
+  node.dataset.hl = headlineKind(c);
+  node.querySelector(".now-handle").replaceChildren(...handleChildren(c.handle));
+  setText(node.querySelector(".now-title"), c.title || "");
+  setText(node.querySelector(".now-phrase"), phrase(c));
+}
+
+// patchNow fills the strip from cells (already in BoardView.InFlight order) and its empty line when there is none.
+export function patchNow(rows, empty, cells, lastLandedText, fx, onPick) {
+  if (!rows.firstElementChild) rows._bound = false;
+  patchList(rows, cells, {
+    key: (c) => `now:${c.dossier_id}`,
+    create: () => {
+      const node = nowRow();
+      node.addEventListener("click", () => onPick(node._cell));
+      node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(node._cell); } });
+      return node;
+    },
+    update: (n, c) => patchNowRow(n, c),
+    fx,
+  });
+  empty.hidden = cells.length > 0;
+  if (cells.length === 0) setText(empty, lastLandedText ? `${t("work.now.empty")} · ${lastLandedText}` : t("work.now.empty"));
+}

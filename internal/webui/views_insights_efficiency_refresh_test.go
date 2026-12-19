@@ -1,0 +1,118 @@
+package webui_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/webui"
+)
+
+// TestInsightsRefreshesEfficiencyAtMostPerMinute covers live-budget requirement 6: a live SSE
+// tick re-reads Insights' shown section (app.js's scheduleRefresh -> mod.update), and on a busy
+// ledger that fires roughly every 8s; Efficiency must not refetch on every one of those, only at
+// most once per 60s. The page's own Date.now is overridden so the 60s boundary is crossed
+// deterministically, never by an actual 60-second wait.
+// insightsEfficiencyServer serves the Insights page over a mock API that counts efficiency
+// requests and streams one SSE event per value sent on the returned channel.
+func insightsEfficiencyServer(t *testing.T) (*httptest.Server, chan struct{}, *atomic.Int64) {
+	t.Helper()
+	mock := newGovMockState()
+	eff := liveShapedEfficiency(mock.efficiency)
+
+	var efficiencyRequests atomic.Int64
+	events := make(chan struct{}, 16)
+	mux := http.NewServeMux()
+	mux.Handle("/", webui.Handler())
+	mux.Handle("/api/", mock.handler(t))
+	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": domain.ReadContractVersion, "as_of": "2026-12-15T09:00:00Z", "build": "x"})
+	})
+	mux.HandleFunc("/api/v1/views/attention", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+	})
+	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+	})
+	mux.HandleFunc("/api/v1/views/goals", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, http.StatusOK, map[string]any{"as_of": eff.AsOf})
+	})
+	mux.HandleFunc("/api/v1/views/efficiency", func(w http.ResponseWriter, r *http.Request) {
+		efficiencyRequests.Add(1)
+		writeTestJSON(w, http.StatusOK, eff)
+	})
+	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		flusher.Flush()
+		cursor := 0
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-events:
+				cursor++
+				fmt.Fprintf(w, "id: %d\ndata: {\"cursor\":%d}\n\n", cursor, cursor)
+				flusher.Flush()
+			}
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, events, &efficiencyRequests
+}
+
+func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
+	chromeBin := cdp.RequireChromium(t)
+	srv, events, efficiencyRequests := insightsEfficiencyServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	browser := cdp.Start(t, ctx, chromeBin)
+
+	browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+	browser.WaitSelector(t, `[data-view="efficiency"] [data-metric]`)
+	if got := efficiencyRequests.Load(); got != 1 {
+		t.Fatalf("cold load issued %d efficiency requests, want 1", got)
+	}
+
+	// Freeze the page's own clock (not real time) so the 60s live-refresh boundary moves only
+	// when this test moves it, deterministically.
+	browser.Eval(t, `window.__insightsNow = Date.now(); window.__insightsRealNow = Date.now; Date.now = () => window.__insightsNow;`)
+
+	// A burst of live SSE ticks within the same 60s window (a busy ledger firing every ~8s) must
+	// settle to exactly one extra debounced refetch -- the app.js 2s quiet-window coalesce, not a
+	// per-event one -- and no more even though several ticks landed.
+	for i := 0; i < 5; i++ {
+		events <- struct{}{}
+		time.Sleep(300 * time.Millisecond)
+	}
+	time.Sleep(2500 * time.Millisecond) // let app.js's debounce (2s) settle
+	afterBurst := efficiencyRequests.Load()
+	if afterBurst > 2 {
+		t.Fatalf("a burst of live ticks inside 60s issued %d efficiency requests, want at most 2 (cold load + one coalesced live refresh)", afterBurst)
+	}
+
+	// Still inside 60s of the last live refresh: another tick must not issue a new request.
+	events <- struct{}{}
+	time.Sleep(2500 * time.Millisecond)
+	if got := efficiencyRequests.Load(); got != afterBurst {
+		t.Fatalf("a live tick inside the 60s window issued a new efficiency request: %d -> %d", afterBurst, got)
+	}
+
+	// Cross the 60s boundary on the page's own clock, then the next live tick refetches.
+	browser.Eval(t, `window.__insightsNow += 61000;`)
+	events <- struct{}{}
+	time.Sleep(2500 * time.Millisecond)
+	if got := efficiencyRequests.Load(); got <= afterBurst {
+		t.Fatalf("a live tick after the 60s window elapsed did not refetch: calls stayed at %d", got)
+	}
+	browser.AssertClean(t)
+}

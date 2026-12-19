@@ -1,0 +1,753 @@
+package webui_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/testutil/cdp"
+	"github.com/teuet/teuet/internal/webui"
+)
+
+const strictCSP = "default-src 'self'; style-src 'self'; script-src 'self'"
+
+// detailFixture fakes L0 for the item detail panel: one board with four items, their dossier views, and the write
+// routes, recording every write with its arrival time. A page that mounts the real lib modules is served beside it.
+type detailFixture struct {
+	mu        sync.Mutex
+	kind      string        // principal kind served by /auth/me
+	mode      string        // write answer: ok | refuse | hang
+	hold      chan struct{} // while non-nil, dossier views wait for it to close
+	holdWrite chan struct{} // while non-nil, write responses wait for it to close
+	posts     []detailPost
+	gets      map[string]int
+}
+
+type detailPost struct {
+	Path string
+	Body map[string]any
+	At   time.Time
+}
+
+func (f *detailFixture) postsNow() []detailPost {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]detailPost(nil), f.posts...)
+}
+
+func (f *detailFixture) set(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+func (f *detailFixture) count(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gets[path]
+}
+
+const (
+	hashA    = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12" // 64 hex: must never reach the panel text
+	longID   = "id-ZRPSISP5X5ZB3YFXMFSHJGIZC5"
+	findingA = "id-FINDINGAAAAAAAAAAAAAAAAAA"
+)
+
+func step(stage, status string, attempts int) map[string]any {
+	s := map[string]any{"stage": stage, "status": status, "attempts": attempts}
+	if stage == "work" {
+		s["worker"] = map[string]any{"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "runtime": "claude", "model": "sonnet", "role": "worker"}
+	}
+	return s
+}
+
+func cellOf(id, handle, title, state, stage, status string, human bool, pipeline ...map[string]any) map[string]any {
+	return map[string]any{"dossier_id": id, "handle": handle, "label": handle, "title": title, "goal": title + " in full.", "state": state, "waiting_on": "none", "needs_human": human,
+		"pipeline": pipeline, "headline": map[string]any{"stage": stage, "status": status, "since": time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339), "waiting_on": "none", "blocked_by": []string{}}}
+}
+
+// historyRows builds n synthetic audit rows for a dossier, oldest first (store cursor order —
+// goal item 2: "listing the dossier's audit events in order"); the last row carries one small
+// field change so the before→after rendering has something to show.
+func historyRows(dossierID string, n int) []map[string]any {
+	base := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	rows := make([]map[string]any, n)
+	for i := 0; i < n; i++ {
+		rows[i] = map[string]any{
+			"event_id": fmt.Sprintf("hev-%d", i), "kind": "dossier_delivered", "entity_kind": "dossier",
+			"entity_id": dossierID, "dossier_id": dossierID, "actor": map[string]any{"id": "alice", "kind": "human"},
+			"at": base.Add(time.Duration(i) * time.Hour).Format(time.RFC3339), "detail": map[string]any{},
+		}
+	}
+	rows[n-1]["detail"] = map[string]any{"changes": []map[string]any{{"field": "state", "before": "running", "after": "delivered"}}}
+	return rows
+}
+
+func (f *detailFixture) board() map[string]any {
+	delivered := []map[string]any{step("work", "passed", 2), step("verify", "passed", 1), step("review", "skipped", 0), step("audit", "flagged", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)}
+	landed := []map[string]any{step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "passed", 1)}
+	auditedClean := []map[string]any{step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)}
+	// running (goal item 3, honest-stages test): Build passed with its one worker run, every later stage not
+	// reached yet.
+	running := []map[string]any{step("work", "passed", 1), step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0)}
+	// auditFailed: the auditor's own run crashed (not "ran clean raising nothing" — a different stage, a
+	// different bug, same theme: a stage must state what actually happened).
+	auditFailed := []map[string]any{step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "failed", 1), step("merge", "pending", 0), step("confirm", "pending", 0)}
+	// confirmNoVerdict: the dossier is confirmed (landed) but recorded no human verdict at all.
+	confirmNoVerdict := []map[string]any{step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "passed", 1)}
+	// retry: two worker runs on this dossier (goal item 4: the ×2 badge, the "N runs" summary and the stage
+	// duration must all read the same pipeline-step-computed count and run).
+	retry := []map[string]any{step("work", "passed", 2), step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0)}
+	rows := []any{
+		cellOf("d-w8", "O4.KR2.W8", "Board: everything expanded by default", "delivered", "confirm", "waiting_human", true, delivered...),
+		cellOf("d-w9", "O4.KR2.W9", "Landed item with a human verdict", "confirmed", "confirm", "passed", false, landed...),
+		cellOf("d-w10", "O4.KR2.W10", "Irreversible item", "delivered", "confirm", "waiting_human", true, delivered...),
+		cellOf("d-w11", "O4.KR2.W11", "Second reversible item", "delivered", "confirm", "waiting_human", true, delivered...),
+		cellOf("d-w12", "O4.KR2.W12", "Item with many verify artifacts", "delivered", "confirm", "waiting_human", true, delivered...),
+		cellOf("d-w54", "O3.KR4.W54", "Audit ran clean but showed nothing", "delivered", "confirm", "waiting_human", true, auditedClean...),
+		cellOf("d-running", "O3.KR9.W60", "Running item, stages ahead not reached yet", "running", "work", "passed", false, running...),
+		cellOf("d-auditfail", "O3.KR9.W61", "Audit run crashed", "running", "audit", "failed", false, auditFailed...),
+		cellOf("d-confirmnoverdict", "O3.KR9.W62", "Confirmed with no verdict on record", "confirmed", "confirm", "passed", false, confirmNoVerdict...),
+		cellOf("d-retry", "O3.KR9.W63", "Worker retried once", "running", "work", "passed", false, retry...),
+		cellOf("d-mergefix", "O3.KR9.W64", "Merge retried after a fence rejection", "delivered", "confirm", "waiting_human", true,
+			step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)),
+		cellOf("d-receipt", "O3.KR9.W65", "Verify artifact names its check", "delivered", "confirm", "waiting_human", true,
+			step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0)),
+	}
+	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{"objective": map[string]any{"id": "o4", "title": "O4"}, "key_results": []any{map[string]any{"rows": rows}}}}}
+}
+
+// stageArtifact builds one domain.Artifact (as the webui's JSON contract renders it) for the
+// stage-artifacts fixtures below.
+func stageArtifact(sha, typ string, size int64) map[string]any {
+	return map[string]any{"sha256": sha, "type": typ, "size": size, "secret_scan": "clean"}
+}
+
+// viewArtifacts is the item with many verify artifacts (goal item 1): a verify run with 7 CAS artifacts, past the
+// collapse-at-5 threshold, one of them a non-text type that must offer a download instead of
+// opening in the viewer.
+func (f *detailFixture) viewArtifacts(id string) map[string]any {
+	artifacts := []any{}
+	links := []any{}
+	stageArts := []any{}
+	for i := 0; i < 6; i++ {
+		sha := fmt.Sprintf("art-%d", i)
+		artifacts = append(artifacts, stageArtifact(sha, "log", int64(100+i)))
+		links = append(links, map[string]any{"artifact_sha256": sha, "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
+	}
+	artifacts = append(artifacts, stageArtifact("art-6", "commit", 42))
+	links = append(links, map[string]any{"artifact_sha256": "art-6", "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-1", "linked_at": "2026-12-15T07:10:00Z"})
+	stageArts = append(stageArts, map[string]any{"stage": "verify", "run_id": "run-verify-1", "artifacts": artifacts})
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
+			"intent": map[string]any{"goal": "Carry many verify artifacts.", "acceptance": []any{}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":            []any{map[string]any{"id": "run-verify-1", "role": "verifier", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:05:00Z"}},
+		"artifacts":       artifacts,
+		"artifact_links":  links,
+		"stage_artifacts": stageArts,
+		"probe_results":   []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.1},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewAuditClean is the audit-ran-clean item (goal item 3): the auditor ran and succeeded but raised no
+// findings. The bug it reproduces: the audit stage body showed nothing at all.
+func (f *detailFixture) viewAuditClean(id string) map[string]any {
+	report := stageArtifact("art-audit-report", "log", 321)
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
+			"intent": map[string]any{"goal": "Audit a clean change.", "acceptance": []any{}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":            []any{map[string]any{"id": "run-audit-1", "role": "auditor", "model": "opus", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T09:00:00Z", "ended_at": "2026-12-15T09:12:00Z"}},
+		"artifacts":       []any{report},
+		"artifact_links":  []any{map[string]any{"artifact_sha256": "art-audit-report", "dossier_id": id, "intent_rev": 1, "run_id": "run-audit-1", "linked_at": "2026-12-15T09:12:00Z"}},
+		"stage_artifacts": []any{map[string]any{"stage": "audit", "run_id": "run-audit-1", "artifacts": []any{report}}},
+		"probe_results":   []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.2},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{"art-audit-report"}}}
+}
+
+// viewRunning is a running item (goal item 3): one worker run, Build passed, every later stage pending — the
+// pipeline must say so ("not reached"), never invent a result for a stage that has not run yet. Exactly one
+// worker run and no delivery also exercises the "1 run" singular (goal item 5), not "1 runs".
+func (f *detailFixture) viewRunning(id string) map[string]any {
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "running", "waiting_on": "none", "rev": 1,
+			"intent": map[string]any{"goal": "Run the full pipeline.", "acceptance": []any{}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":      []any{map[string]any{"id": "run-w60", "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:05:00Z"}},
+		"artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.05},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewAuditFailed: the auditor's own run crashed. The AUDIT stage must say so, never "no findings" (goal item
+// 3 — a different stage than viewAuditClean, the same theme: state what actually happened).
+func (f *detailFixture) viewAuditFailed(id string) map[string]any {
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "running", "waiting_on": "none", "rev": 1,
+			"intent": map[string]any{"goal": "Audit a change.", "acceptance": []any{}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":      []any{map[string]any{"id": "run-audit-fail", "role": "auditor", "model": "opus", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "failed", "error_message": "panic: nil pointer dereference", "started_at": "2026-12-15T09:00:00Z", "ended_at": "2026-12-15T09:02:00Z"}},
+		"artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.05},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewConfirmNoVerdict: a dossier the kernel confirmed (landed) with no human verdict ever recorded. CONFIRM
+// must not read as "landed" above a body that flatly says nothing was recorded (goal item 3).
+func (f *detailFixture) viewConfirmNoVerdict(id string) map[string]any {
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "confirmed", "waiting_on": "none", "rev": 1,
+			"intent":   map[string]any{"goal": "Land without a recorded verdict.", "acceptance": []any{}},
+			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":      []any{map[string]any{"id": "run-cnv", "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:05:00Z"}},
+		"artifacts": []any{map[string]any{"sha256": hashA, "type": "diff", "size": 12}}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.05},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewRetry: two worker runs (one failed, one that then succeeded) on the same dossier (goal item 4): the ×2
+// retry badge and the Build stage's "N runs" summary must read the same L0-computed count.
+func (f *detailFixture) viewRetry(id string) map[string]any {
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "running", "waiting_on": "none", "rev": 2,
+			"intent": map[string]any{"goal": "Retry once after a rework.", "acceptance": []any{}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}},
+		"attempts":       []any{map[string]any{"attempt_no": 1, "artifact_hashes": []string{}}, map[string]any{"attempt_no": 2, "artifact_hashes": []string{}}}, "moves": []any{},
+		"runs": []any{
+			map[string]any{"id": "run-r1", "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "failed", "started_at": "2026-12-15T06:00:00Z", "ended_at": "2026-12-15T06:20:00Z"},
+			map[string]any{"id": "run-r2", "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:03:00Z"},
+		},
+		"artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.08},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewMergeFix: the merge was first rejected by the fence, then retried and committed. The array order
+// deliberately puts the committed side effect before the rejected one, so a summary that naively takes
+// `list[length-1]` would name the rejected attempt — the exact L3-reported bug this proves fixed.
+func (f *detailFixture) viewMergeFix(id string) map[string]any {
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
+			"intent":   map[string]any{"goal": "Retry a merge after a fence rejection.", "acceptance": []any{}},
+			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs": []any{}, "artifacts": []any{map[string]any{"sha256": hashA, "type": "diff", "size": 12}}, "artifact_links": []any{},
+		"probe_results": []any{}, "verdicts": []any{}, "asks": []any{}, "conflicts": []any{},
+		"side_effects": []any{
+			map[string]any{"op_id": "op-1", "action": "merge", "target": "refs/heads/main", "state": "committed", "result_ref": "4e17df5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "2026-12-15T08:00:00Z"},
+			map[string]any{"op_id": "op-2", "action": "merge", "target": "refs/heads/main", "state": "fence_rejected", "updated_at": "2026-12-15T07:30:00Z"},
+		},
+		"decisions": []any{map[string]any{"event_id": "ev3", "decision": map[string]any{"disposition": map[string]any{"kind": "Proceed", "reason": "within the envelope"}}}},
+		"findings":  []any{}, "cost": map[string]any{"value": 0.1},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{}}}
+}
+
+// viewReceiptCheck: a verify-stage acceptance_receipt artifact whose evidence the probe results tie to check
+// "t1" (L3 note: the receipt must name which check it is for, not just its type and size).
+func (f *detailFixture) viewReceiptCheck(id string) map[string]any {
+	report := stageArtifact("art-receipt-t1", "acceptance_receipt", 708)
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": "delivered", "waiting_on": "human", "rev": 1,
+			"intent": map[string]any{"goal": "Name the receipt's own check.", "acceptance": []any{map[string]any{"id": "t1", "kind": "probe", "spec": "go test ./internal/webui -run TestFoo", "required": true}}}},
+		"risk":           map[string]any{"class": "code_config", "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}}, "attempts": []any{}, "moves": []any{},
+		"runs":            []any{map[string]any{"id": "run-verify-t1", "role": "verifier", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:05:00Z"}},
+		"artifacts":       []any{report},
+		"artifact_links":  []any{map[string]any{"artifact_sha256": "art-receipt-t1", "dossier_id": id, "intent_rev": 1, "run_id": "run-verify-t1", "linked_at": "2026-12-15T07:05:00Z"}},
+		"stage_artifacts": []any{map[string]any{"stage": "verify", "run_id": "run-verify-t1", "artifacts": []any{report}}},
+		"probe_results":   []any{map[string]any{"id": "pr-t1", "check_id": "t1", "result": "pass", "delivery_sha256": hashA, "intent_rev": 1, "evidence_sha256": "art-receipt-t1", "recorded_at": "2026-12-15T07:05:00Z"}},
+		"verdicts":        []any{}, "asks": []any{}, "conflicts": []any{}, "side_effects": []any{},
+		"decisions": []any{}, "findings": []any{}, "cost": map[string]any{"value": 0.1},
+		"evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{"art-receipt-t1"}}}
+}
+
+func (f *detailFixture) view(id string) map[string]any {
+	switch id {
+	case "d-w12":
+		return f.viewArtifacts(id)
+	case "d-w54":
+		return f.viewAuditClean(id)
+	case "d-running":
+		return f.viewRunning(id)
+	case "d-auditfail":
+		return f.viewAuditFailed(id)
+	case "d-confirmnoverdict":
+		return f.viewConfirmNoVerdict(id)
+	case "d-retry":
+		return f.viewRetry(id)
+	case "d-mergefix":
+		return f.viewMergeFix(id)
+	case "d-receipt":
+		return f.viewReceiptCheck(id)
+	}
+	state, risk := "delivered", "code_config"
+	if id == "d-w9" {
+		state = "confirmed"
+	}
+	if id == "d-w10" {
+		risk = "irreversible"
+	}
+	checks := []any{}
+	probes := []any{}
+	for i := 0; i < 6; i++ {
+		cid := fmt.Sprintf("chk-%d", i)
+		checks = append(checks, map[string]any{"id": cid, "kind": "probe", "spec": fmt.Sprintf("go test ./internal/webui -run Case%d", i), "required": true})
+		probes = append(probes, map[string]any{"id": "pr-" + cid, "check_id": cid, "result": "pass", "delivery_sha256": hashA, "intent_rev": 1, "evidence_sha256": hashA, "recorded_at": "2026-12-15T08:00:00Z"})
+	}
+	verdicts := []any{}
+	if id == "d-w9" {
+		verdicts = append(verdicts, map[string]any{"id": "v1", "decision": "approve", "provenance": "human", "principal": map[string]any{"id": "alice", "kind": "human"}, "reason": "looks right", "created_at": "2026-12-15T08:30:00Z"})
+	}
+	return map[string]any{"contract_version": 1, "as_of": time.Now().UTC().Format(time.RFC3339),
+		"dossier": map[string]any{"id": id, "handle": "x", "state": state, "waiting_on": "human", "rev": 3,
+			"intent":   map[string]any{"goal": "Render everything expanded. The full goal text lives here.", "acceptance": checks},
+			"delivery": map[string]any{"artifact_sha256": hashA, "intent_rev": 1, "delivered_at": "2026-12-15T08:00:00Z"}},
+		"risk":           map[string]any{"class": risk, "why": "recorded by L0", "requires": "probe"},
+		"intent_history": []any{map[string]any{"event_id": "ev1"}, map[string]any{"event_id": "ev2"}},
+		"attempts":       []any{map[string]any{"attempt_no": 1, "artifact_hashes": []string{hashA}}},
+		"runs":           []any{map[string]any{"id": "run-1", "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-15T07:00:00Z", "ended_at": "2026-12-15T07:14:00Z"}},
+		"artifacts":      []any{map[string]any{"sha256": hashA, "type": "diff", "size": 12}},
+		"artifact_links": []any{}, "probe_results": probes, "current_probes": probes, "verdicts": verdicts, "asks": []any{}, "conflicts": []any{},
+		"side_effects": []any{map[string]any{"op_id": hashA, "action": "merge", "target": "main", "state": "committed", "result_ref": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}},
+		"decisions":    []any{map[string]any{"event_id": "ev3", "decision": map[string]any{"disposition": map[string]any{"kind": "Proceed", "reason": "within the envelope"}}}},
+		"findings":     []any{map[string]any{"id": findingA, "state": "open", "severity": "P1", "category": "policy", "recommended_action": "Return the item to its owner."}},
+		"cost":         map[string]any{"value": 0.84}, "evidence": map[string]any{"event_ids": []string{"ev1"}, "artifact_hashes": []string{hashA}}}
+}
+
+const detailHarnessHTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/css/shell.css"><link rel="stylesheet" href="/css/detail.css"></head>
+<body><div class="app-shell"><header class="topbar"><a class="brand" href="#/work">teuet</a>
+<nav class="nav-tabs"><a class="nav-tab" href="#/work">Work</a><a class="nav-tab" href="#/activity">Activity</a><a class="nav-tab" href="#/fleet">Fleet</a><a class="nav-tab" href="#/insights">Insights</a></nav></header>
+<div id="action-tray" class="action-tray" hidden></div>
+<main id="view-root" class="view-root">
+<div class="item-row" tabindex="0" data-key="O4.KR2.W8"><span>O4.KR2.W8</span> <span data-phrase>Needs you · Confirm · delivered 11m ago</span></div>
+<div class="item-row" tabindex="0" data-key="O4.KR2.W9"><span>O4.KR2.W9</span> <span data-phrase>Landed</span></div>
+<div class="item-row" tabindex="0" data-key="O4.KR2.W10"><span>O4.KR2.W10</span> <span data-phrase>Needs you · Confirm</span></div>
+<div class="item-row" tabindex="0" data-key="O4.KR2.W11"><span>O4.KR2.W11</span> <span data-phrase>Needs you · Confirm</span></div>
+</main></div>
+<div id="modal-root" class="modal hidden"></div><div id="toast-stack" class="toast-stack"></div>
+<script type="module" src="/harness.js"></script></body></html>`
+
+const detailHarnessJS = `
+import { openItem, closeItem, prefetchItem } from "/lib/item-detail.js?v=__V__";
+import * as wire from "/lib/actions.js?v=__V__";
+import { act } from "/lib/optimistic.js?v=__V__";
+import { mountTray } from "/lib/action-sheet.js?v=__V__";
+import { getMe, getBoard } from "/lib/api.js?v=__V__";
+import { cached } from "/lib/swr.js?v=__V__";
+import { isHuman } from "/lib/format.js?v=__V__";
+const me = await getMe();
+const modal = document.getElementById("modal-root");
+const ctx = {
+  me, isHuman: isHuman(me), route: { params: {}, query: new URLSearchParams() },
+  refresh: async () => { window.__refreshes++; },
+  openArtifact: (sha, title) => window.__opened.push({ sha, title }),
+  openEvidence: (r) => window.__opened.push(r),
+  openModal: ({ body }) => { modal.classList.remove("hidden"); modal.replaceChildren(body); },
+  closeModal: () => { modal.classList.add("hidden"); modal.replaceChildren(); },
+  toast: () => {},
+};
+Object.assign(window, { __ctx: ctx, __detail: { openItem, closeItem, prefetchItem }, __act: act, __wire: wire, __refreshes: 0, __opened: [],
+  __warm: () => cached("board", getBoard).fresh });
+mountTray(ctx);
+const m = location.hash.match(/^#\/work\/([^/?]+)\?stage=(\w+)/);
+if (m) openItem(ctx, decodeURIComponent(m[1]), m[2]);
+`
+
+func (f *detailFixture) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/h.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", strictCSP)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(detailHarnessHTML))
+	})
+	mux.HandleFunc("/harness.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", strictCSP)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write([]byte(strings.ReplaceAll(detailHarnessJS, "__V__", webui.AssetsVersion())))
+	})
+	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"ok": true}) })
+	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		kind := f.kind
+		f.mu.Unlock()
+		writeTestJSON(w, 200, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": kind}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
+	})
+	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.gets[r.URL.Path]++
+		f.mu.Unlock()
+		writeTestJSON(w, 200, f.board())
+	})
+	mux.HandleFunc("/api/v1/views/dossiers/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.gets["/api/v1/views/dossiers/"]++
+		hold := f.hold
+		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		writeTestJSON(w, 200, f.view(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
+	})
+	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.gets["/api/v1/audit"]++
+		f.mu.Unlock()
+		writeTestJSON(w, 200, historyRows(r.URL.Query().Get("dossier_id"), 17))
+	})
+	write := func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.posts = append(f.posts, detailPost{r.URL.Path, body, time.Now()})
+		mode := f.mode
+		hold := f.holdWrite
+		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		switch mode {
+		case "refuse":
+			writeTestJSON(w, 422, map[string]any{"error": "the delivery changed under you"})
+		case "hang":
+			<-r.Context().Done()
+		default:
+			writeTestJSON(w, 200, map[string]any{"ok": true})
+		}
+	}
+	for _, p := range []string{"/api/v1/verdicts", "/api/v1/dossiers/", "/api/v1/findings/", "/api/v1/asks/"} {
+		mux.HandleFunc(p, write)
+	}
+	mux.HandleFunc("/api/v1/actions/", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"found": false}) })
+	mux.Handle("/", webui.Handler())
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newDetailFixture() *detailFixture {
+	return &detailFixture{kind: "human", mode: "ok", gets: map[string]int{}}
+}
+
+// detailPage starts a browser on the harness at the given viewport height and returns small helpers.
+type detailPage struct {
+	*cdp.Page
+	t   *testing.T
+	url string
+}
+
+func openDetailPage(t *testing.T, f *detailFixture, hash string, height int) *detailPage {
+	t.Helper()
+	chromeBin := cdp.RequireChromium(t)
+	srv := f.start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	t.Cleanup(cancel)
+	b := cdp.Start(t, ctx, chromeBin)
+	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
+	b.Navigate(t, srv.URL+"/h.html"+hash)
+	b.Wait(t, `window.__detail && window.__act`)
+	return &detailPage{Page: b, t: t, url: srv.URL}
+}
+
+func (p *detailPage) eq(what, js, want string) {
+	p.t.Helper()
+	if got := p.EvalString(p.t, js); got != want {
+		p.t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+func (p *detailPage) open(handle, stage string) {
+	p.t.Helper()
+	p.Eval(p.t, fmt.Sprintf(`void window.__detail.openItem(window.__ctx, %q, %q)`, handle, stage))
+	p.Wait(p.t, `document.querySelector('[data-item-panel] .ip-goal-text') && document.querySelector("[data-item-panel]").getAnimations().length === 0`)
+}
+
+func (p *detailPage) pressEscape() {
+	p.Eval(p.t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`)
+}
+
+// inBody reports whether a stage section's top sits inside the visible part of the panel body.
+const inBody = `(() => { const b = document.querySelector(".ip-body").getBoundingClientRect(), s = document.querySelector('[data-stage="%s"]').getBoundingClientRect(); return String(s.top >= b.top - 2 && s.top < b.bottom - 20); })()`
+
+func TestItemDetailStagesOutputAndStickyActions(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 520)
+
+	// Opening on the audit stage shows the six stages in pipeline order, each with a glyph, and scrolls Audit into view.
+	p.Eval(t, `document.querySelector('[data-key="O4.KR2.W8"]').focus()`)
+	p.Eval(t, `location.hash = "#/work"`)
+	p.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W8", "audit")`)
+	p.Wait(t, `document.querySelector('[data-item-panel] .ip-goal-text')`)
+	p.eq("stages", `[...document.querySelectorAll("[data-item-panel] [data-stage]")].map((s) => s.dataset.stage).join()`, "work,verify,review,audit,merge,confirm")
+	p.eq("glyphs", `String([...document.querySelectorAll("[data-item-panel] [data-stage]")].every((s) => s.querySelector(".ip-glyph")?.textContent.trim()))`, "true")
+	p.eq("top-level sections", `[...document.querySelector(".ip-body").children].map((c) => c.dataset.stage || c.dataset.section || "intro").join()`, "intro,pipeline,goal,attempts,records")
+	p.eq("skipped review is one line", `(() => { const s = document.querySelector('[data-stage="review"]'); return s.dataset.status + "|" + s.querySelector(".ip-stage-body").children.length + "|" + s.querySelector(".ip-meta").textContent; })()`, "skipped|0|skipped")
+	p.Wait(t, fmt.Sprintf(inBody, "audit")+` === "true"`)
+	p.eq("history", `location.hash`, "#/work/O4.KR2.W8?stage=audit")
+
+	// Output sits under its stage: probes under Verify, findings under Audit, side effects under Merge.
+	p.eq("probes under verify", `String(document.querySelectorAll('[data-stage="verify"] .ip-row').length)`, "6")
+	p.eq("finding under audit", `String(document.querySelectorAll('[data-stage="audit"] [data-finding="open"]').length)`, "1")
+	p.eq("side effect under merge", `String(/Fast-forwarded main/.test(document.querySelector('[data-stage="merge"]').innerText))`, "true")
+	p.eq("no record section outside a stage", `String(document.querySelectorAll('[data-section="probes"], [data-section="findings"], [data-section="side-effects"], [data-section="verdicts"]').length)`, "0")
+	p.eq("headline phrase", `document.querySelector("[data-item-panel] .ip-phrase").textContent.replace(/\d+m ago/, "Nm ago")`, "Needs you · Confirm · Nm ago")
+	p.eq("focus moved to the panel, not the title", `String(document.activeElement.matches("[data-item-panel]"))`, "true")
+
+	// No raw ids or hashes in the panel; they appear only after an evidence link hands them to the drawer.
+	text := p.EvalString(t, `document.querySelector("[data-item-panel]").innerText`)
+	for _, bad := range []string{hashA, longID, findingA, "id-NODEXXXXXXXXXXXXXXXX4PMQ"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("panel text carries %q", bad)
+		}
+	}
+	p.eq("long tokens", `String(/[A-Za-z0-9-]{26,}/.test(document.querySelector("[data-item-panel]").innerText))`, "false")
+	p.eq("nothing opened yet", `String(window.__opened.length)`, "0")
+	p.Click(t, `[data-stage="work"] [data-evidence]`)
+	p.eq("drawer got the artifact", `window.__opened[0].sha`, hashA)
+
+	// The action bar is the panel's last child and stays in the viewport at both ends of the scroll.
+	p.eq("bar is last child", `String(document.querySelector("[data-item-panel]").lastElementChild.matches("[data-action-bar]"))`, "true")
+	visible := `(() => { const r = document.querySelector("[data-action-bar]").getBoundingClientRect(); return String(r.top >= 0 && r.bottom <= innerHeight + 1 && r.height > 0); })()`
+	body := `document.querySelector(".ip-body")`
+	p.Eval(t, body+`.scrollTop = 0`)
+	p.eq("bar visible at top", visible, "true")
+	p.Eval(t, body+`.scrollTop = 99999`)
+	p.eq("bar visible at bottom", visible, "true")
+	p.eq("delivered actions", `[...document.querySelectorAll(".ab-main > [data-action]")].map((b) => b.dataset.action).join()`, "approve,reject")
+
+	// Esc closes, restores #/work and returns focus to the row; Back does the same.
+	p.pressEscape()
+	p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+	p.eq("focus back on the row", `document.activeElement.dataset.key`, "O4.KR2.W8")
+	p.open("O4.KR2.W8", "")
+	p.Eval(t, `history.back()`)
+	p.Wait(t, `!document.querySelector("[data-item-panel]") && location.hash === "#/work"`)
+
+	// A landed item takes only a note; its human verdict sits under Confirm.
+	p.open("O4.KR2.W9", "")
+	p.Wait(t, `document.querySelector(".ab-main [data-action]")`)
+	p.eq("landed actions", `[...document.querySelectorAll("[data-action-bar] [data-action]")].map((b) => b.dataset.action).join()`, "info")
+	p.eq("verdict under confirm", `String(/alice/.test(document.querySelector('[data-stage="confirm"]').innerText))`, "true")
+	p.eq("landed phrase", `String(/landed/.test(document.querySelector("[data-item-panel] .ip-phrase").textContent))`, "true")
+	p.pressEscape()
+	p.Wait(t, `!document.querySelector("[data-item-panel]")`)
+
+	// A read-only session sees no bar.
+	f.set(func() { f.kind = "viewer" })
+	p.Navigate(t, p.url+"/h.html#/work")
+	p.Wait(t, `window.__detail`)
+	p.open("O4.KR2.W8", "")
+	p.eq("read-only bar", `String(document.querySelectorAll("[data-action-bar]").length)`, "0")
+	p.eq("read-only last child", `document.querySelector("[data-item-panel]").lastElementChild.className`, "ip-body")
+
+	// Phone: the panel covers the viewport and the tab bar is gone; the bar still hugs the bottom.
+	f.set(func() { f.kind = "human" })
+	p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 760, "deviceScaleFactor": 2, "mobile": true}, nil)
+	p.Navigate(t, p.url+"/h.html#/work")
+	p.Wait(t, `window.__detail`)
+	p.eq("tab bar before", `getComputedStyle(document.querySelector(".nav-tabs")).visibility`, "visible")
+	p.open("O4.KR2.W8", "")
+	p.eq("sheet covers the viewport", `(() => { const r = document.querySelector("[data-item-panel]").getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); })()`, "0,0,390,760")
+	p.eq("tab bar hidden", `getComputedStyle(document.querySelector(".nav-tabs")).visibility`, "hidden")
+	p.Eval(t, body+`.scrollTop = 0`)
+	p.eq("phone bar at top", visible, "true")
+	p.Eval(t, body+`.scrollTop = 99999`)
+	p.eq("phone bar at bottom", visible, "true")
+	p.eq("phone targets", `[...document.querySelectorAll("[data-item-panel] button")].filter((b) => b.getClientRects().length && (b.getBoundingClientRect().height < 43.5 || b.getBoundingClientRect().width < 43.5) && !b.matches(".ip-ev, .btn-sm")).map((b) => b.className).join("|")`, "")
+}
+
+// ---- Item detail panel: Requirement and Design read their note by hash, with the source item when set --------
+
+// noteFixture serves a Work board and item views carrying Requirement/Design pipeline steps, and the artifact
+// route those steps' notes are fetched through.
+type noteFixture struct {
+	artifacts map[string]string
+}
+
+func (f *noteFixture) board() map[string]any {
+	reqStep := map[string]any{"stage": "requirement", "status": "passed", "attempts": 1, "artifacts": []string{"sha-req"}}
+	designStep := map[string]any{"stage": "design", "status": "passed", "attempts": 1, "artifacts": []string{"sha-design"}, "from": "O5.KR1.D2"}
+	withNotes := append([]map[string]any{reqStep, designStep},
+		step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "passed", 1))
+	plain := []map[string]any{step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "passed", 1)}
+	rows := []any{
+		cellOf("d-n1", "O5.KR1.W1", "Item with a requirement and a design note", "delivered", "confirm", "passed", false, withNotes...),
+		cellOf("d-n2", "O5.KR1.W2", "Item with neither note", "delivered", "confirm", "passed", false, plain...),
+	}
+	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{"objective": map[string]any{"id": "o5", "title": "O5"}, "key_results": []any{map[string]any{"rows": rows}}}}}
+}
+
+func (f *noteFixture) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/h.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", strictCSP)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(detailHarnessHTML))
+	})
+	mux.HandleFunc("/harness.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", strictCSP)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write([]byte(strings.ReplaceAll(detailHarnessJS, "__V__", webui.AssetsVersion())))
+	})
+	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"ok": true}) })
+	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		writeTestJSON(w, 200, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": "human"}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
+	})
+	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, f.board()) })
+	mux.HandleFunc("/api/v1/views/dossiers/", func(w http.ResponseWriter, r *http.Request) {
+		d := newDetailFixture()
+		writeTestJSON(w, 200, d.view(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
+	})
+	mux.HandleFunc("/api/v1/artifacts/", func(w http.ResponseWriter, r *http.Request) {
+		sha := strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, f.artifacts[sha])
+	})
+	mux.HandleFunc("/api/v1/actions/", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"found": false}) })
+	mux.Handle("/", webui.Handler())
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
+	f := &noteFixture{artifacts: map[string]string{
+		"sha-req":    "Requirement note: keep the decision deterministic.",
+		"sha-design": "Design note: switch the event shape before coding.",
+	}}
+	srv := f.start(t)
+	chromeBin := cdp.RequireChromium(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	b := cdp.Start(t, ctx, chromeBin)
+	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}, nil)
+
+	// The panel opens straight at the DESIGN section, showing its note as text and the source item it came from.
+	b.Navigate(t, srv.URL+"/h.html#/work/O5.KR1.W1?stage=design")
+	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="design"] .ip-note-text')?.textContent === %q`, f.artifacts["sha-design"]))
+	if got := b.EvalString(t, `document.querySelector('[data-stage="design"] .ip-note-text').textContent`); got != f.artifacts["sha-design"] {
+		t.Errorf("design note text = %q, want %q", got, f.artifacts["sha-design"])
+	}
+	if got := b.EvalString(t, `document.querySelector('[data-stage="design"]').textContent`); !strings.Contains(got, "O5.KR1.D2") {
+		t.Errorf("design section = %q, want the source item O5.KR1.D2", got)
+	}
+
+	// The REQUIREMENT section reads its own note and carries no source item (its `from` is unset).
+	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="requirement"] .ip-note-text')?.textContent === %q`, f.artifacts["sha-req"]))
+	if got := b.EvalString(t, `document.querySelector('[data-stage="requirement"] .ip-note-text').textContent`); got != f.artifacts["sha-req"] {
+		t.Errorf("requirement note text = %q, want %q", got, f.artifacts["sha-req"])
+	}
+	if got := b.EvalString(t, `String(document.querySelector('[data-stage="requirement"]').textContent.includes("O5.KR1"))`); got != "false" {
+		t.Error("requirement section names a source item it should not have")
+	}
+
+	// An item with neither note shows neither section.
+	b.Navigate(t, srv.URL+"/h.html#/work/O5.KR1.W2?stage=work")
+	b.Wait(t, `document.querySelector('[data-item-panel] .ip-goal-text')`)
+	if got := b.EvalString(t, `String(!!document.querySelector('[data-stage="design"]') || !!document.querySelector('[data-stage="requirement"]'))`); got != "false" {
+		t.Error("an item with no note shows a requirement/design section")
+	}
+}
+
+// ---- Item detail panel: stage artifacts, the audit trail, and the audit-stage-with-no-findings bug -----------------
+
+// TestDetailListsStageArtifacts covers dossier goal item 1: every stage lists its own CAS
+// artifacts, grouped per run, collapsing past 5, each opening through the existing evidence
+// viewer (text types) or offering a plain download (everything else).
+func TestDetailListsStageArtifacts(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 900)
+	p.open("O4.KR2.W12", "verify")
+
+	p.eq("one run group under verify", `String(document.querySelectorAll('[data-stage="verify"] [data-artifact-group]').length)`, "1")
+	p.eq("5 visible before the fold", `String(document.querySelectorAll('[data-stage="verify"] .ip-artifact-group > [data-artifact]').length)`, "5")
+	p.eq("2 folded behind a disclosure", `String(document.querySelectorAll('[data-stage="verify"] .ip-fold [data-artifact]').length)`, "2")
+	p.eq("fold summary names the count", `document.querySelector('[data-stage="verify"] .ip-fold summary').textContent`, "2 more artifacts")
+	p.eq("a text artifact shows type/size/hash", `String(/log · \d+ B · art-0/.test(document.querySelector('[data-artifact="art-0"]').textContent))`, "true")
+	p.eq("secret-scan state shown", `String(document.querySelector('[data-artifact="art-0"] .pill')?.textContent)`, "clean")
+
+	// A text artifact opens in the existing evidence viewer.
+	p.Click(t, `[data-artifact="art-0"] [data-evidence]`)
+	p.eq("opened the text artifact", `window.__opened.at(-1).sha`, "art-0")
+
+	// The non-text artifact (a commit) offers a download instead of an evidence button.
+	p.eq("no evidence button on the download artifact", `String(!!document.querySelector('[data-artifact="art-6"] [data-evidence]'))`, "false")
+	p.eq("download link points at the artifact route", `document.querySelector('[data-artifact="art-6"] a').getAttribute("href")`, "/api/v1/artifacts/art-6")
+	p.eq("download link carries the download attribute", `String(document.querySelector('[data-artifact="art-6"] a').hasAttribute("download"))`, "true")
+}
+
+// TestDetailShowsAuditTrail covers dossier goal item 2: a collapsible History section lists the
+// dossier's audit events in order with time, kind, actor, and small before→after changes, paging
+// long histories, and loading lazily only once the section opens.
+func TestDetailShowsAuditTrail(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 900)
+	p.open("O4.KR2.W8", "")
+
+	p.eq("history collapsed by default", `String(document.querySelector("[data-history]").open)`, "false")
+	p.eq("count known before any fetch (evidence.event_ids)", `document.querySelector("[data-history] summary").textContent`, "History (1)")
+	if n := f.count("/api/v1/audit"); n != 0 {
+		t.Fatalf("audit fetched before History opened: %d requests", n)
+	}
+
+	p.Click(t, `[data-history] summary`)
+	p.Wait(t, `document.querySelectorAll("[data-history] [data-event]").length > 0`)
+	if n := f.count("/api/v1/audit"); n != 1 {
+		t.Fatalf("audit fetch count = %d, want 1", n)
+	}
+	p.eq("count updated from the fetched rows", `document.querySelector("[data-history] summary").textContent`, "History (17)")
+	p.eq("17 events render, newest page only 15 open", `String(document.querySelectorAll("[data-history] [data-event]").length)`, "17")
+	p.eq("2 earlier events fold behind a disclosure", `document.querySelector("[data-history] .ip-fold summary").textContent`, "2 earlier events")
+	p.eq("a kind renders in plain words, not snake_case", `String(/dossier delivered/.test(document.querySelector("[data-history]").textContent))`, "true")
+	p.eq("the actor is shown", `String(/alice/.test(document.querySelector("[data-history]").textContent))`, "true")
+	p.eq("a small before→after change renders inline", `String(/state: running → delivered/.test(document.querySelector("[data-history]").textContent))`, "true")
+
+	// Reopening does not fetch again.
+	p.Click(t, `[data-history] summary`)
+	p.Click(t, `[data-history] summary`)
+	if n := f.count("/api/v1/audit"); n != 1 {
+		t.Fatalf("audit refetched on reopen: %d requests", n)
+	}
+}
+
+// TestDetailAuditStageShowsAuditorRun covers dossier goal item 3: the audit-ran-clean item's AUDIT
+// stage must show its auditor run and "no findings", never a blank body, even though the run raised nothing.
+func TestDetailAuditStageShowsAuditorRun(t *testing.T) {
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 900)
+	p.open("O3.KR4.W54", "audit")
+
+	p.eq("not the blank/nothing-recorded body", `String(document.querySelector('[data-stage="audit"] .ip-stage-body').textContent.includes("Nothing recorded"))`, "false")
+	p.eq("the auditor run is shown", `String(document.querySelectorAll('[data-stage="audit"] [data-audit-run]').length)`, "1")
+	p.eq("its outcome reads succeeded/passed", `String(/opus/.test(document.querySelector('[data-stage="audit"] [data-audit-run]').textContent))`, "true")
+	p.eq("no findings is stated, not implied by silence", `document.querySelector('[data-stage="audit"] .ip-meta')?.textContent`, "no findings")
+	p.eq("the run's own artifact is listed under audit", `String(document.querySelectorAll('[data-stage="audit"] [data-artifact]').length)`, "1")
+}

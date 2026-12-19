@@ -1,0 +1,163 @@
+<!-- viewport 817x560 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 6: Level 1 RSI — Within-Dossier Work RSI</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:560px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:560px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#e8f6f4; color:#1f6f66; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z2 { border-color:#2a9d8f; background:#e8f6f4; color:#1f6f66; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node.dash { border-style:dashed; }
+  .ctr { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l2 { border-color:#d08a1e; background:#fdf4e6; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .done { border-color:#2a9d8f; background:#e8f6f4; border-width:2.5px; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px; }
+  .chip { font-style:normal; font-size:10px; line-height:13.5px; padding:1px 6px; border-radius:10px; background:#fff; border:1px solid #d5c1bc; color:var(--ink); white-space:nowrap; }
+  .opts { display:flex; gap:8px; margin-top:6px; }
+  .opt { flex:1; background:#fff; border:1px solid #c8bce0; border-radius:5px; padding:4px 7px; font-size:10px; line-height:13.5px; color:var(--ink); }
+  .opt i { font-style:normal; font-weight:700; color:#7b5ea7; display:block; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:10px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Level 1 RSI: Structured Attempt History Drives Redesign</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][2][3]</em>Improves the next attempt inside one dossier; cross-dossier patterns feed Harness RSI (Fig 7)</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <div class="grp" style="left:14px;top:74px;width:578px;height:444px;"><span class="gname">Within-Dossier Structured Iteration Loop</span></div>
+
+  <svg width="817" height="560" aria-label="Within-dossier work RSI transitions">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Attempt 1 -> Verify 1 -> History -->
+      <line x1="158" y1="128" x2="204" y2="128" marker-end="url(#a)"/>
+      <line x1="286" y1="128" x2="336" y2="128" marker-end="url(#a)"/>
+      <!-- History -> L2 Redesign -->
+      <line x1="458" y1="244" x2="458" y2="282" marker-end="url(#a)"/>
+      <!-- L2 Redesign -> Verify 2 -> Confirmed -->
+      <line x1="338" y1="322" x2="288" y2="322" marker-end="url(#a)"/>
+      <line x1="206" y1="322" x2="160" y2="322" marker-end="url(#a)"/>
+      <!-- Verify 2 -> Escalate L3 -->
+      <line x1="246" y1="348" x2="246" y2="414" marker-end="url(#a)"/>
+      <!-- History -> Harness RSI -->
+      <polyline points="578,128 706,128 706,184" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Single Dossier Loop -->
+  <div class="node l1" style="left:28px;top:94px;width:130px;height:68px;">
+    <b>Attempt 1 (L1)</b>
+    <span>Fast-path execution of initial approach</span>
+  </div>
+  <div class="node l0 ctr" style="left:206px;top:102px;width:80px;height:52px;">
+    <b>Verify 1</b>
+    <span>Probe / review</span>
+  </div>
+  <div class="node audit" style="left:338px;top:88px;width:240px;height:156px;">
+    <b>Structured Attempt History</b>
+    <span>Fixed small failure taxonomy (no free-text drift):</span>
+    <div class="chips">
+      <em class="chip">Unclear intent</em><em class="chip">Wrong approach</em><em class="chip">Environment</em>
+      <em class="chip">Capability gap</em><em class="chip">Verification flaw</em><em class="chip">Dependency</em><em class="chip">Quota</em><em class="chip">Other</em>
+    </div>
+    <span style="margin-top:6px;">Stamped with evidence hash + dual genome</span>
+  </div>
+
+  <div class="node l2" style="left:338px;top:284px;width:240px;height:76px;">
+    <b>L2 Decision → Next Attempt Brief</b>
+    <span>Patch, redesign, escalate, or stop; next brief <b>must include prior failure summary</b></span>
+  </div>
+  <div class="node l0 ctr" style="left:206px;top:296px;width:80px;height:52px;">
+    <b>Verify 2</b>
+    <span>Probe / review</span>
+  </div>
+  <div class="node done ctr" style="left:28px;top:296px;width:130px;height:52px;">
+    <b>Confirmed</b>
+    <span>Exits rework loop</span>
+  </div>
+
+  <div class="node l3" style="left:28px;top:416px;width:550px;height:88px;">
+    <b>Escalate to L3 · Rework Cap Reached Without Convergence</b>
+    <div class="opts">
+      <div class="opt"><i>1. Revise intent</i>New rev, live immediately</div>
+      <div class="opt"><i>2. Split dossier</i>Isolate uncertain sub-scope</div>
+      <div class="opt"><i>3. Accept gap</i>Record known limit &amp; close</div>
+    </div>
+  </div>
+
+  <!-- Right Side Cross-Dossier & Invariants -->
+  <div class="node rsi" style="left:608px;top:186px;width:195px;height:94px;">
+    <b>Harness RSI Input (Fig 7)</b>
+    <span>Recurring failures across multiple dossiers trigger proposals through the evidence funnel</span>
+  </div>
+  <div class="node viz dash" style="left:608px;top:296px;width:195px;height:114px;">
+    <b>Self-Notes Are Hypotheses</b>
+    <span>A failed run's takeaways never become rules directly; they need cross-dossier recurrence or human truth</span>
+  </div>
+  <div class="node l0" style="left:608px;top:426px;width:195px;height:92px;">
+    <b>Only Real Failures Count</b>
+    <span>Provider failover or node disconnects auto-redispatch in L0 without consuming rework budget</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:162px;top:110px;">artifact</div>
+  <div class="lbl" style="left:294px;top:110px;">failed</div>
+  <div class="lbl" style="left:464px;top:256px;">wake L2 with history</div>
+  <div class="lbl" style="left:294px;top:304px;">artifact</div>
+  <div class="lbl" style="left:163px;top:304px;">passed</div>
+  <div class="lbl" style="left:254px;top:372px;">rework cap hit</div>
+  <div class="lbl" style="left:598px;top:110px;">recurs across dossiers</div>
+
+  <div class="legend">
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>L1 / Confirmed</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Verify / Rules</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Failure history</span>
+    <span><i style="border-color:#d08a1e;background:#fdf4e6"></i>L2 Redesign</span>
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3 Escalate</span>
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>Harness RSI</span>
+    <span><em></em>Within dossier</span>
+    <span><em class="d"></em>Cross-dossier</span>
+  </div>
+</main>
+</body>
+</html>

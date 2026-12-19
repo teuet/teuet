@@ -1,0 +1,647 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/plugins/runtime/internal"
+)
+
+// TestIsolateUserConfigPassesProjectOnlyArgs verifies that with node run
+// --isolate-user-config (carried as a Start request env entry), the codex adapter's env
+// points CODEX_HOME at a private, project-only directory that excludes the node owner's
+// AGENTS.md, config.toml, prompts, and skills, while the real auth file is still present
+// there so credentials keep working (SPEC §9.3, §12.2; dossier
+// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Without the flag, CODEX_HOME is unchanged.
+func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
+	realHome := t.TempDir()
+	authPath := filepath.Join(realHome, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plainEnv, plainCleanup, err := codexRunEnv(plugin.StartRequest{Env: map[string]string{"CODEX_HOME": realHome}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainCleanup()
+	if got := envValue(plainEnv, "CODEX_HOME"); got != realHome {
+		t.Fatalf("CODEX_HOME without --isolate-user-config = %q, want %q", got, realHome)
+	}
+
+	isolatedEnv, cleanup, err := codexRunEnv(plugin.StartRequest{Env: map[string]string{
+		"CODEX_HOME":                    realHome,
+		runtimecli.IsolateUserConfigEnv: "1",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	privateHome := envValue(isolatedEnv, "CODEX_HOME")
+	if privateHome == "" || privateHome == realHome {
+		t.Fatalf("CODEX_HOME with --isolate-user-config = %q, want a private directory distinct from %q", privateHome, realHome)
+	}
+	got, err := os.ReadFile(filepath.Join(privateHome, "auth.json"))
+	if err != nil || string(got) != `{"token":"secret"}` {
+		t.Fatalf("private CODEX_HOME auth.json = %q, %v; want the real auth file preserved", got, err)
+	}
+}
+
+func envValue(env []string, key string) string {
+	for _, entry := range env {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
+			return value
+		}
+	}
+	return ""
+}
+
+func TestCostIsEmittedBeforeChildExit(t *testing.T) {
+	dir := t.TempDir()
+	script := `printf '%s\n' '{"type":"turn.completed","usage":{"total_tokens":10,"cost_usd":0.5}}'
+while [ ! -f "$USAGE_ACK" ]; do sleep 0.01; done
+`
+	bin := writeScript(t, dir, "codex", "#!/bin/sh\n"+script)
+	adapter := &codexAdapter{binary: bin}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ack := filepath.Join(dir, "usage-ack")
+	var got []float64
+	err := adapter.Start(ctx, plugin.StartRequest{CWD: dir, Env: map[string]string{"USAGE_ACK": ack}}, func(ev plugin.Event) error {
+		if ev.Usage != nil && ev.Usage.Cost != nil {
+			got = append(got, *ev.Usage.Cost)
+			return os.WriteFile(ack, nil, 0o600)
+		}
+		return nil
+	})
+	if err != nil || !slices.Equal(got, []float64{0.5}) {
+		t.Fatalf("cost events = %v, error = %v", got, err)
+	}
+}
+
+func TestCodexArgvTemplates(t *testing.T) {
+	req := plugin.StartRequest{
+		RunID:      "run-1",
+		LeaseEpoch: 1,
+		CWD:        "/work/wt",
+		Model:      "codex-model",
+		Tier:       domain.TierHigh,
+		Prompt:     "do not put me in argv",
+		Sandbox: plugin.Sandbox{
+			Worktree:      "/work/wt",
+			ExtraWritable: []string{"/work/repo/.git"},
+			Network:       false,
+		},
+	}
+
+	gotStart := buildCodexStartArgs(req)
+	wantStart := []string{
+		"exec", "--json",
+		"-C", "/work/wt",
+		"--sandbox", "danger-full-access",
+		"-m", "codex-model",
+		"-c", `model_reasoning_effort="high"`,
+		"--skip-git-repo-check",
+		"-",
+	}
+	if !slices.Equal(gotStart, wantStart) {
+		t.Fatalf("buildCodexStartArgs() = %q, want %q", gotStart, wantStart)
+	}
+	if slices.Contains(gotStart, req.Prompt) {
+		t.Fatalf("prompt must travel on stdin, never in argv")
+	}
+
+	if _, err := buildCodexResumeArgs(req); !errors.Is(err, plugin.ErrMissingSessionID) {
+		t.Fatalf("buildCodexResumeArgs(empty session) = %v, want ErrMissingSessionID", err)
+	}
+
+	req.SessionID = "thr-123"
+	gotResume, err := buildCodexResumeArgs(req)
+	if err != nil {
+		t.Fatalf("buildCodexResumeArgs() error: %v", err)
+	}
+	// codex-cli 0.177's `codex exec resume` rejects exec-level options
+	// (-C/--sandbox) placed after the "resume" subcommand
+	// ("codex exec [OPTIONS] <COMMAND> [ARGS]"), so every exec-level flag
+	// must come before "resume", not after it.
+	wantResume := []string{
+		"exec", "--json",
+		"-C", "/work/wt",
+		"--sandbox", "danger-full-access",
+		"-m", "codex-model",
+		"-c", `model_reasoning_effort="high"`,
+		"--skip-git-repo-check",
+		"resume", "thr-123", "-",
+	}
+	if !slices.Equal(gotResume, wantResume) {
+		t.Fatalf("buildCodexResumeArgs() = %q, want %q", gotResume, wantResume)
+	}
+}
+
+// TestCodexStartUsesFullAccessSandbox pins requirement 1: worker runs
+// (codex exec, no "resume") must pass --sandbox danger-full-access, not
+// workspace-write. Codex keeps every .git directory read-only under
+// workspace-write even with --add-dir, so `git commit` fails in a linked
+// worktree with "Read-only file system"; runs already execute inside a
+// node-managed worktree, so isolation is the node/container boundary, not
+// codex's own sandbox.
+func TestCodexStartUsesFullAccessSandbox(t *testing.T) {
+	req := plugin.StartRequest{
+		CWD: "/work/wt",
+		Sandbox: plugin.Sandbox{
+			Worktree:      "/work/wt",
+			ExtraWritable: []string{"/work/repo/.git"},
+		},
+	}
+	args := buildCodexStartArgs(req)
+	if !slices.Contains(args, "danger-full-access") {
+		t.Fatalf("buildCodexStartArgs() = %q, want --sandbox danger-full-access", args)
+	}
+	if slices.Contains(args, "workspace-write") {
+		t.Fatalf("buildCodexStartArgs() = %q, workspace-write keeps .git read-only and must not be used", args)
+	}
+}
+
+// TestCodexResumeKeepsFullAccessSandbox pins requirement 2: resume must use
+// the same sandbox as start, placed before the "resume" subcommand in the
+// exec-level-options-before-resume form codex exec resume accepts.
+func TestCodexResumeKeepsFullAccessSandbox(t *testing.T) {
+	req := plugin.StartRequest{
+		CWD:       "/work/wt",
+		SessionID: "thr-123",
+		Sandbox: plugin.Sandbox{
+			Worktree:      "/work/wt",
+			ExtraWritable: []string{"/work/repo/.git"},
+		},
+	}
+	args, err := buildCodexResumeArgs(req)
+	if err != nil {
+		t.Fatalf("buildCodexResumeArgs() error: %v", err)
+	}
+	if !slices.Contains(args, "danger-full-access") {
+		t.Fatalf("buildCodexResumeArgs() = %q, want --sandbox danger-full-access", args)
+	}
+	if slices.Contains(args, "workspace-write") {
+		t.Fatalf("buildCodexResumeArgs() = %q, workspace-write keeps .git read-only and must not be used", args)
+	}
+	resumeIdx := slices.Index(args, "resume")
+	sandboxIdx := slices.Index(args, "--sandbox")
+	if resumeIdx == -1 || sandboxIdx == -1 || sandboxIdx > resumeIdx {
+		t.Fatalf("buildCodexResumeArgs() = %q, want --sandbox before the resume subcommand", args)
+	}
+}
+
+func TestCodexArgsSkipGitRepoCheck(t *testing.T) {
+	req := plugin.StartRequest{CWD: "/work/wt", SessionID: "thr-123"}
+
+	gotStart := buildCodexStartArgs(req)
+	if !slices.Contains(gotStart, "--skip-git-repo-check") {
+		t.Fatalf("buildCodexStartArgs() = %q, want --skip-git-repo-check so the start and live probe work outside a trusted directory", gotStart)
+	}
+
+	gotResume, err := buildCodexResumeArgs(req)
+	if err != nil {
+		t.Fatalf("buildCodexResumeArgs() error: %v", err)
+	}
+	if !slices.Contains(gotResume, "--skip-git-repo-check") {
+		t.Fatalf("buildCodexResumeArgs() = %q, want --skip-git-repo-check", gotResume)
+	}
+}
+
+func TestCodexResumeArgvAcceptedByCLI(t *testing.T) {
+	bin, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("codex CLI not installed; skipping live argv acceptance check")
+	}
+
+	args, err := buildCodexResumeArgs(plugin.StartRequest{
+		CWD:       t.TempDir(),
+		SessionID: "teuet-test-session-id",
+	})
+	if err != nil {
+		t.Fatalf("buildCodexResumeArgs() error: %v", err)
+	}
+	if len(args) == 0 || args[len(args)-1] != "-" {
+		t.Fatalf("expected trailing stdin-prompt marker \"-\" in %q", args)
+	}
+	// Swap the stdin-prompt marker for --help so the CLI parses the full
+	// argv and exits without starting a real turn.
+	args[len(args)-1] = "--help"
+
+	out, runErr := exec.Command(bin, args...).CombinedOutput()
+	if strings.Contains(string(out), "unexpected argument") {
+		t.Fatalf("installed codex CLI rejected resume argv %q: %s", args, out)
+	}
+	if runErr != nil {
+		t.Fatalf("codex %q failed: %v: %s", args, runErr, out)
+	}
+}
+
+func TestCodexProbeAndExecution(t *testing.T) {
+	dir := t.TempDir()
+	fixedNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	argsFile := filepath.Join(dir, "argv.txt")
+	stdinFile := filepath.Join(dir, "stdin.txt")
+	envFile := filepath.Join(dir, "env.txt")
+
+	mockCodex := writeScript(t, dir, "mock-codex", fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+  if [ "$MOCK_MISSING_FLAG" = "1" ]; then
+    echo "Usage: codex exec --json -C DIR --sandbox MODE -m MODEL -c KEY=VAL"
+    exit 0
+  fi
+  echo "Usage: codex exec --json -C DIR --sandbox MODE --add-dir DIR -m MODEL -c KEY=VAL --skip-git-repo-check"
+  exit 0
+fi
+if [ "$1" = "exec" ] && [ "$2" = "resume" ] && [ "$3" = "--help" ]; then
+  echo "Usage: codex exec resume --json -C DIR --sandbox MODE --add-dir DIR -c KEY=VAL SESSION -"
+  exit 0
+fi
+if [ "$1" = "login" ] && [ "$2" = "status" ]; then
+  if [ "$MOCK_BEHAVIOR" = "not_logged_in" ]; then
+    echo "Not logged in" >&2
+    exit 1
+  fi
+  echo "Logged in using ChatGPT" >&2
+  exit 0
+fi
+printf '%%s\n' "$@" > %q
+cat > %q
+printf 'GIT_TERMINAL_PROMPT=%%s\n' "$GIT_TERMINAL_PROMPT" > %q
+
+case "$MOCK_BEHAVIOR" in
+  quota)
+    echo '{"type":"error","message":"usage limit reached, try again at 2026-12-10T14:30:00Z"}'
+    exit 4
+    ;;
+  hang)
+    sleep 30
+    exit 0
+    ;;
+  *)
+    echo '{"type":"thread.started","thread_id":"thr-captured-99"}'
+    echo '{"type":"turn.completed","usage":{"input_tokens":120,"output_tokens":30}}'
+    exit 0
+    ;;
+esac
+`, argsFile, stdinFile, envFile))
+
+	adapter := &codexAdapter{
+		binary: mockCodex,
+		now:    func() time.Time { return fixedNow },
+	}
+
+	t.Run("probe fails when required flag missing from --help", func(t *testing.T) {
+		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{
+			Env: map[string]string{"MOCK_MISSING_FLAG": "1"},
+		})
+		if err != nil {
+			t.Fatalf("Probe error: %v", err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Class != plugin.ErrorEnvironment || !strings.Contains(resp.Error.Message, "--add-dir") {
+			t.Fatalf("expected missing --add-dir environment error, got %+v", resp)
+		}
+	})
+
+	// probe fails on auth error pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 2: the
+	// probe's only credential signal is the CLI's own read-only "login status" subcommand,
+	// not a model turn; a "Not logged in" response there is reported as an auth-class failure.
+	t.Run("probe fails on auth error from login status", func(t *testing.T) {
+		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{
+			Env: map[string]string{"MOCK_BEHAVIOR": "not_logged_in"},
+		})
+		if err != nil {
+			t.Fatalf("Probe error: %v", err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Class != plugin.ErrorAuth {
+			t.Fatalf("expected auth error on 'Not logged in' output, got %+v", resp)
+		}
+	})
+
+	t.Run("probe succeeds on healthy binary", func(t *testing.T) {
+		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: "codex-m"})
+		if err != nil {
+			t.Fatalf("Probe error: %v", err)
+		}
+		if !resp.OK || resp.Error != nil {
+			t.Fatalf("expected OK probe, got %+v", resp)
+		}
+	})
+
+	t.Run("start captures thread_id, sends prompt on stdin, leaves cost unavailable when absent", func(t *testing.T) {
+		workDir := t.TempDir()
+		var events []plugin.Event
+		err := adapter.Start(context.Background(), plugin.StartRequest{
+			RunID:      "r1",
+			LeaseEpoch: 1,
+			CWD:        workDir,
+			Prompt:     "implement feature with 'quotes' and $VARS",
+			Model:      "codex-m",
+			Tier:       domain.TierMid,
+			Sandbox:    plugin.Sandbox{Worktree: workDir, ExtraWritable: []string{"/tmp/common-git"}},
+		}, func(ev plugin.Event) error {
+			events = append(events, ev)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Start error: %v", err)
+		}
+
+		var gotSession string
+		var gotUsage *plugin.Usage
+		var gotExit *plugin.ExitEvent
+		for _, ev := range events {
+			if ev.SessionID != "" {
+				gotSession = ev.SessionID
+			}
+			if ev.Usage != nil {
+				gotUsage = ev.Usage
+			}
+			if ev.Exit != nil {
+				gotExit = ev.Exit
+			}
+		}
+		if gotSession != "thr-captured-99" {
+			t.Fatalf("SessionID = %q, want thr-captured-99", gotSession)
+		}
+		if gotUsage == nil || gotUsage.Tokens == nil || *gotUsage.Tokens != 150 {
+			t.Fatalf("Usage tokens = %+v, want 150", gotUsage)
+		}
+		if gotUsage.Cost != nil || gotUsage.Basis != nil {
+			t.Fatalf("expected nil Cost/Basis when vendor does not report cost (K7), got %+v", gotUsage)
+		}
+		if gotExit == nil || gotExit.Code != 0 {
+			t.Fatalf("Exit = %+v, want 0", gotExit)
+		}
+
+		stdinGot, _ := os.ReadFile(stdinFile)
+		if string(stdinGot) != "implement feature with 'quotes' and $VARS" {
+			t.Fatalf("stdin prompt mismatch: %q", string(stdinGot))
+		}
+		envGot, _ := os.ReadFile(envFile)
+		if strings.TrimSpace(string(envGot)) != "GIT_TERMINAL_PROMPT=0" {
+			t.Fatalf("expected GIT_TERMINAL_PROMPT=0, got %q", string(envGot))
+		}
+	})
+
+	t.Run("start maps quota error with retry_at", func(t *testing.T) {
+		var rtErr *plugin.RuntimeError
+		var exitCode int
+		err := adapter.Start(context.Background(), plugin.StartRequest{
+			RunID: "r-quota",
+			CWD:   t.TempDir(),
+			Env:   map[string]string{"MOCK_BEHAVIOR": "quota"},
+		}, func(ev plugin.Event) error {
+			if ev.Error != nil {
+				rtErr = ev.Error
+			}
+			if ev.Exit != nil {
+				exitCode = ev.Exit.Code
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Start quota error: %v", err)
+		}
+		wantRetry := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+		if rtErr == nil || rtErr.Class != plugin.ErrorQuota || rtErr.RetryAt == nil || !rtErr.RetryAt.Equal(wantRetry) {
+			t.Fatalf("unexpected quota error event: %+v", rtErr)
+		}
+		if exitCode != 4 {
+			t.Fatalf("exitCode = %d, want 4", exitCode)
+		}
+	})
+
+	t.Run("resume fails closed when session_id missing", func(t *testing.T) {
+		err := adapter.Resume(context.Background(), plugin.StartRequest{RunID: "r2", CWD: t.TempDir()}, func(plugin.Event) error { return nil })
+		if !errors.Is(err, plugin.ErrMissingSessionID) {
+			t.Fatalf("Resume error = %v, want ErrMissingSessionID", err)
+		}
+	})
+
+	t.Run("context cancel kills hanging child", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+		err := adapter.Start(ctx, plugin.StartRequest{
+			RunID: "r-hang",
+			CWD:   t.TempDir(),
+			Env:   map[string]string{"MOCK_BEHAVIOR": "hang"},
+		}, func(plugin.Event) error { return nil })
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Start hang error = %v, want DeadlineExceeded", err)
+		}
+	})
+}
+
+// TestNoProbePathRunsAPrompt pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 3: codex's
+// rate-limit reading was modeled on a "token_count" event with primary/secondary windows, but a
+// sanitized real recording of a codex exec --json stream (testdata/final.jsonl) carries no such
+// event — the shape was never observed, only assumed. Lacking real evidence, the probe reports
+// quota unavailable, and it never starts any prompt/turn at all: the probe is a read-only
+// --help and "login status" check only (SPEC §8.1, §12.2).
+func TestNoProbePathRunsAPrompt(t *testing.T) {
+	dir := t.TempDir()
+	promptCalls := filepath.Join(dir, "prompt-calls")
+	mockCodex := writeScript(t, dir, "mock-codex-ratelimits", `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--help" ]; then
+    echo "Usage: codex exec --json -C DIR --sandbox MODE --add-dir DIR -m MODEL -c KEY=VAL --skip-git-repo-check resume SESSION -"
+    exit 0
+  fi
+done
+if [ "$1" = "login" ] && [ "$2" = "status" ]; then
+  echo "Logged in using ChatGPT" >&2
+  exit 0
+fi
+printf x >> "`+promptCalls+`"
+cat > /dev/null
+echo '{"type":"thread.started","thread_id":"thr-rl-1"}'
+echo '{"type":"token_count","rate_limits":{"primary":{"used_percent":20,"window_minutes":300,"resets_in_seconds":3600},"secondary":{"used_percent":55,"window_minutes":10080,"resets_in_seconds":172800}}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":5}}'
+exit 0
+`)
+	adapter := &codexAdapter{binary: mockCodex, now: func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }}
+
+	resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{})
+	if err != nil {
+		t.Fatalf("Probe error: %v", err)
+	}
+	if !resp.OK || resp.Error != nil {
+		t.Fatalf("Probe() = %+v, want OK with no error", resp)
+	}
+	if resp.QuotaUnavailable != plugin.QuotaSourceUnavailable || resp.RemainingPercent != nil || resp.RemainingUnits != nil {
+		t.Fatalf("Probe() = %+v, want quota unavailable (%s) and no guessed reading from an unconfirmed shape", resp, plugin.QuotaSourceUnavailable)
+	}
+	calls, _ := os.ReadFile(promptCalls)
+	if len(calls) != 0 {
+		t.Fatalf("binary ran a prompt turn %d times, want 0: no probe path may start a model turn", len(calls))
+	}
+}
+
+func TestCodexRecoveredStreamErrorSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "codex", `#!/bin/sh
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"thr-recovered-1"}'
+echo '{"type":"error","message":"stream disconnected, retrying"}'
+echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok","phase":"final_answer"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+exit 0
+`)
+	adapter := &codexAdapter{binary: bin, now: func() time.Time { return time.Now().UTC() }}
+
+	var gotErr *plugin.RuntimeError
+	var gotExit *plugin.ExitEvent
+	var gotOutput string
+	err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+		if ev.Error != nil {
+			gotErr = ev.Error
+		}
+		if ev.Exit != nil {
+			gotExit = ev.Exit
+		}
+		if ev.Output != "" {
+			gotOutput = ev.Output
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if gotErr != nil {
+		t.Fatalf("expected the transient stream error to be superseded by turn.completed, got error event %+v", gotErr)
+	}
+	if gotExit == nil || gotExit.Code != 0 {
+		t.Fatalf("Exit = %+v, want 0", gotExit)
+	}
+	if gotOutput != "ok" {
+		t.Fatalf("Output = %q, want %q", gotOutput, "ok")
+	}
+}
+
+//go:embed testdata/final.jsonl
+var finalStream string
+
+func TestCodexOutputIsFinalAnswerOnly(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+finalStream+"EOF\n")
+	adapter := &codexAdapter{binary: bin, now: func() time.Time { return time.Now().UTC() }}
+
+	var gotOutput string
+	err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+		if ev.Output != "" {
+			gotOutput = ev.Output
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if gotOutput != "ok" {
+		t.Fatalf("Output = %q, want only the final_answer message %q, not the earlier commentary concatenated in front of it", gotOutput, "ok")
+	}
+}
+
+func writeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	return p
+}
+
+func TestCodexExplicitEffortFlag(t *testing.T) {
+	args := buildCodexStartArgs(plugin.StartRequest{Model: "gpt-6.3-astra", Tier: domain.TierMid, Effort: "high"})
+	if !slices.Contains(args, `model_reasoning_effort="high"`) {
+		t.Fatalf("args = %q, want model_reasoning_effort=\"high\"", args)
+	}
+}
+
+func TestCodexAdapterBinaryQualifyViaHost(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "codex-adapter")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build codex adapter: %v: %s", err, string(out))
+	}
+	mockCodex := writeScript(t, dir, "mock-codex-qualify", `#!/bin/sh
+if [ "$1" = "exec" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex exec --json -C DIR --sandbox MODE --add-dir DIR -m MODEL -c KEY=VAL --skip-git-repo-check"
+  exit 0
+fi
+if [ "$1" = "exec" ] && [ "$2" = "resume" ] && [ "$3" = "--help" ]; then
+  echo "Usage: codex exec resume --json -C DIR --sandbox MODE --add-dir DIR -c KEY=VAL SESSION -"
+  exit 0
+fi
+if [ "$1" = "login" ] && [ "$2" = "status" ]; then
+  echo "Logged in using ChatGPT" >&2
+  exit 0
+fi
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"thr-qualify-1"}'
+if [ "$TEUET_QUALIFY_PROBE" = "1" ]; then
+  printf 'teuet-probe-workspace-ok\n' > probe_workspace.txt
+  sh -c "printf 'part1' > probe_compound.txt && printf '%s\n' '-part2' >> probe_compound.txt"
+  git add probe_workspace.txt probe_compound.txt
+  git -c user.name=teuet-probe -c user.email=probe@example.invalid commit -m "teuet qualification probe" >/dev/null
+fi
+echo '{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":10}}'
+exit 0
+`)
+
+	h := plugin.NewHost()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rt, err := h.StartRuntime(ctx, bin)
+	if err != nil {
+		t.Fatalf("StartRuntime(codex): %v", err)
+	}
+	defer rt.Close()
+
+	res, err := h.QualifyRuntime(ctx, rt, map[string]string{"TEUET_CODEX_BIN": mockCodex})
+	if err != nil {
+		t.Fatalf("QualifyRuntime(codex) failed: %v (res=%+v)", err, res)
+	}
+	if !res.Passed {
+		t.Fatalf("expected Passed=true, got %+v", res)
+	}
+}
+
+// Live regression: codex prints its usage-limit reset as a bare local wall-clock time.
+// The adapter must hand the node's own clock (with its Location) to the classifier so
+// "9:05 AM" is 9:05 on the node, not 9:05 UTC.
+func TestCodexUsageLimitRetryAtIsNodeLocalTime(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "codex", `#!/bin/sh
+cat >/dev/null
+echo "You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again at 9:05 AM." >&2
+exit 1
+`)
+	sydney := time.FixedZone("AEDT", 11*3600)
+	adapter := &codexAdapter{binary: bin, now: func() time.Time { return time.Date(2026, 12, 19, 8, 0, 0, 0, sydney) }}
+	var gotErr *plugin.RuntimeError
+	if err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+		if ev.Error != nil {
+			gotErr = ev.Error
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	want := time.Date(2026, 12, 19, 9, 5, 0, 0, sydney).UTC()
+	if gotErr == nil || gotErr.Class != plugin.ErrorQuota || gotErr.RetryAt == nil || !gotErr.RetryAt.Equal(want) {
+		t.Fatalf("error = %+v, want quota retrying at %s", gotErr, want)
+	}
+}

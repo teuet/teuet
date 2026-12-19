@@ -1,0 +1,306 @@
+package coord
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecycle, run domain.Run, decision domain.CoordinatorDecision, now time.Time) (ApplyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ApplyResult{}, err
+	}
+	if tx == nil || w.ids == nil {
+		return ApplyResult{}, errors.New("coord: nil transaction or id generator")
+	}
+	if lifecycle == nil {
+		return ApplyResult{}, errors.New("coord: nil lifecycle")
+	}
+	at, err := requireNow(now)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if err := validateRun(run); err != nil {
+		return ApplyResult{}, err
+	}
+	if err := validateDecision(decision); err != nil {
+		return ApplyResult{}, err
+	}
+	epoch, err := wokenEpoch(ctx, tx, run.ID)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	lock, found, err := readLock(ctx, tx, run.ShardKey)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if !found || lock.HolderRunID == nil || lock.Epoch != epoch {
+		return ApplyResult{}, ErrStaleShardEpoch
+	}
+	consumed, err := consumedForRun(ctx, tx, run, decision.DossierID)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if len(consumed) == 0 {
+		return ApplyResult{}, fmt.Errorf("coord: dossier %s run %s: %w", decision.DossierID, run.ID, ErrDossierNotInWake)
+	}
+	decided, err := decisionsForRun(ctx, tx, run.ID)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if decided[decision.DossierID] {
+		return ApplyResult{}, store.ErrConflict
+	}
+	dossier, err := tx.Dossier(ctx, decision.DossierID)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("coord: load dossier %s: %w", decision.DossierID, err)
+	}
+	if decision.BaseRev != dossier.Rev {
+		return w.rejectStale(ctx, tx, run, dossier, consumed, at)
+	}
+
+	updated, attempt, err := lifecycle.ApplyCoordinatorEffect(ctx, tx, run, dossier, decision, at)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	event := w.event(at, domain.EventL2Decision, domain.EntityDossier, dossier.ID)
+	event.DossierID = &dossier.ID
+	event.Detail.ReasonCode = string(decision.Decision)
+	event.Detail.RelatedIDs = []domain.ID{run.ID}
+	if err := tx.AppendEvent(ctx, event); err != nil {
+		return ApplyResult{}, err
+	}
+	current := updated.Rev
+	if current == 0 {
+		current = dossier.Rev
+	}
+	return ApplyResult{
+		Applied: true, CurrentRev: current,
+		EscalatedToL3: decision.Decision == domain.CoordEscalateIntent, Attempt: attempt,
+	}, nil
+}
+
+func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time) (ApplyResult, error) {
+	result := ApplyResult{StaleBaseRev: true, CurrentRev: dossier.Rev}
+	escalated, err := w.retryWake(ctx, tx, dossier, consumed, run.ID, now, ReasonStaleBaseRev)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	result.EscalatedToL3 = escalated
+	event := w.event(now, domain.EventL2Decision, domain.EntityDossier, dossier.ID)
+	event.DossierID = &dossier.ID
+	event.Detail.ReasonCode = ReasonStaleBaseRev
+	event.Detail.RelatedIDs = []domain.ID{run.ID}
+	if err := tx.AppendEvent(ctx, event); err != nil {
+		return ApplyResult{}, err
+	}
+	return result, nil
+}
+
+func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, triggers []domain.WakeTrigger, runID domain.ID, now time.Time, reason string) (bool, error) {
+	escalate, err := w.wakeBudgetDecision(ctx, tx, d, now)
+	if err != nil {
+		return false, err
+	}
+	if !escalate {
+		return false, w.requeueTriggers(ctx, tx, d, triggers, now, reason)
+	}
+	event := w.event(now, domain.EventL3Escalated, domain.EntityDossier, d.ID)
+	event.DossierID = &d.ID
+	event.Detail.ReasonCode = ReasonWakeBudget
+	event.Detail.RelatedIDs = []domain.ID{runID}
+	return true, tx.AppendEvent(ctx, event)
+}
+
+func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time, reason string) error {
+	key, err := w.assignShard(ctx, tx, dossier, now)
+	if err != nil {
+		return err
+	}
+	for _, previous := range consumed {
+		trigger := domain.WakeTrigger{
+			ID: w.ids.NewID(), ShardKey: key, DossierID: dossier.ID, IntentRev: dossier.Intent.Rev,
+			Cause: previous.Cause, Detail: previous.Detail, CreatedAt: now,
+		}
+		event := w.event(now, domain.EventL2WakeRequested, domain.EntityWakeTrigger, trigger.ID)
+		event.DossierID = &dossier.ID
+		event.Detail.ReasonCode = reason
+		if err := tx.InsertWakeTrigger(ctx, trigger, event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map[domain.ID]bool, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL2Decision}})
+	if err != nil {
+		return nil, err
+	}
+	decided := make(map[domain.ID]bool)
+	for _, ev := range rows {
+		if ev.DossierID != nil && slices.Contains(ev.Detail.RelatedIDs, runID) {
+			decided[*ev.DossierID] = true
+		}
+	}
+	return decided, nil
+}
+
+// FinishRun returns unprocessed triggers to their shard and releases the group
+// when all of its queued or leased runs have ended.
+func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run domain.Run, now time.Time, reason string) ([]domain.ID, error) {
+	w := waker{ids: ids}
+	decided, err := decisionsForRun(ctx, tx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	triggers, err := loadTriggers(ctx, tx, run.ShardKey, false)
+	if err != nil {
+		return nil, err
+	}
+	byDossier := make(map[domain.ID][]domain.WakeTrigger)
+	var dossierIDs []domain.ID
+	for _, trigger := range triggers {
+		if trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID || decided[trigger.DossierID] {
+			continue
+		}
+		if len(byDossier[trigger.DossierID]) == 0 {
+			dossierIDs = append(dossierIDs, trigger.DossierID)
+		}
+		byDossier[trigger.DossierID] = append(byDossier[trigger.DossierID], trigger)
+	}
+	var escalated []domain.ID
+	for _, id := range domain.OrderedIDs(dossierIDs) {
+		d, err := tx.Dossier(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+			continue
+		}
+		triggers := slices.DeleteFunc(byDossier[id], func(trigger domain.WakeTrigger) bool {
+			return trigger.IntentRev != d.Intent.Rev
+		})
+		if len(triggers) == 0 {
+			continue
+		}
+		exhausted, err := w.retryWake(ctx, tx, d, triggers, run.ID, now, reason)
+		if err != nil {
+			return nil, err
+		}
+		if exhausted {
+			escalated = append(escalated, id)
+		}
+	}
+	return escalated, w.releaseShard(ctx, tx, run, now, reason)
+}
+
+// CancelQueuedRun retires an unleased coordinator whose wake is being handed
+// off to L3. It releases the shard without requeueing the consumed triggers.
+func CancelQueuedRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run domain.Run, now time.Time, reason string) error {
+	if err := validateRun(run); err != nil {
+		return err
+	}
+	w := waker{ids: ids}
+	ended := now
+	if ended.Before(run.StartedAt) {
+		ended = run.StartedAt
+	}
+	run.EndedAt, run.Outcome = &ended, new(domain.RunCancelled)
+	run.Cost, run.CostBasis = new(0.0), new(domain.BasisMeasured)
+	run.ReservedCost = 0
+	event := w.event(now, domain.EventRunRevoked, domain.EntityRun, run.ID)
+	event.Detail.ReasonCode = reason
+	if err := tx.UpdateRun(ctx, run.LeaseEpoch, run, event); err != nil {
+		return err
+	}
+	return w.releaseShard(ctx, tx, run, now, reason)
+}
+
+func (w waker) releaseShard(ctx context.Context, tx store.Tx, run domain.Run, now time.Time, reason string) error {
+	lock, found, err := readLock(ctx, tx, run.ShardKey)
+	if err != nil || !found || lock.HolderRunID == nil {
+		return err
+	}
+	held, err := shardHasWork(ctx, tx, run.ShardKey)
+	if err != nil || held {
+		return err
+	}
+	released := lock
+	released.HolderRunID = nil
+	released.LeaseExpiresAt = nil
+	released.UpdatedAt = now
+	if released.Buckets < 1 {
+		released.Buckets = 1
+	}
+	event := w.event(now, domain.EventShardReleased, domain.EntityShardLock, domain.ID(lock.ShardKey))
+	event.Detail.ReasonCode = reason
+	event.Detail.RelatedIDs = []domain.ID{run.ID}
+	return tx.UpsertShardLock(ctx, lock.Epoch, released, event)
+}
+
+func validateRun(run domain.Run) error {
+	if run.ID == "" || run.Role != domain.RunCoordinator || run.ShardKey == "" || run.Outcome != nil {
+		return fmt.Errorf("coord: run %s: %w", run.ID, ErrNotCoordinator)
+	}
+	return nil
+}
+
+func validateDecision(decision domain.CoordinatorDecision) error {
+	switch decision.Decision {
+	case domain.CoordPatch, domain.CoordRedesign, domain.CoordEscalateIntent, domain.CoordStop:
+	default:
+		return fmt.Errorf("coord: decision %q: %w", decision.Decision, ErrInvalidDecision)
+	}
+	if decision.DossierID == "" {
+		return fmt.Errorf("coord: decision has no dossier: %w", ErrInvalidDecision)
+	}
+	if decision.FailureClass != "" && !decision.FailureClass.Valid() {
+		return fmt.Errorf("coord: failure class %q: %w", decision.FailureClass, ErrInvalidDecision)
+	}
+	return nil
+}
+
+func wokenEpoch(ctx context.Context, tx store.Tx, runID domain.ID) (int64, error) {
+	rows, err := readOutbox(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	var epoch int64
+	found := false
+	for _, row := range rows {
+		if row.Event.Kind != domain.EventL2Woken || row.Event.EntityID != runID {
+			continue
+		}
+		var parsed, from, through int64
+		if _, err := fmt.Sscanf(row.Event.Detail.ReasonCode, "epoch=%d from=%d through=%d", &parsed, &from, &through); err != nil {
+			return 0, fmt.Errorf("coord: run %s wake epoch: %w", runID, ErrNotCoordinator)
+		}
+		epoch = parsed
+		found = true
+	}
+	if !found {
+		return 0, fmt.Errorf("coord: run %s has no wake: %w", runID, ErrNotCoordinator)
+	}
+	return epoch, nil
+}
+
+func consumedForRun(ctx context.Context, tx store.Tx, run domain.Run, dossierID domain.ID) ([]domain.WakeTrigger, error) {
+	triggers, err := loadTriggers(ctx, tx, run.ShardKey, false)
+	if err != nil {
+		return nil, err
+	}
+	var matched []domain.WakeTrigger
+	for _, trigger := range triggers {
+		if trigger.DossierID != dossierID || trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID {
+			continue
+		}
+		matched = append(matched, trigger)
+	}
+	return matched, nil
+}

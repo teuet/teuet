@@ -1,0 +1,133 @@
+package kernel
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (c command) sweepRelayedDigests() error {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
+		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
+		Kinds: []domain.EventKind{
+			domain.EventVerdictRecorded, domain.EventSteerApplied, domain.EventSteerDissentRecorded,
+			domain.EventDigestRelayedSent,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	sent := make(map[domain.ID]bool)
+	for _, row := range rows {
+		if row.Kind == domain.EventDigestRelayedSent {
+			for _, id := range row.Detail.RelatedIDs {
+				sent[id] = true
+			}
+		}
+	}
+	type item struct {
+		id      domain.ID
+		summary string
+	}
+	items := make(map[domain.ID][]item)
+	verdicts := make(map[domain.ID][]domain.Verdict)
+	steers := make(map[domain.ID][]domain.Steer)
+	for _, row := range rows {
+		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 || sent[row.EntityID] {
+			continue
+		}
+		dossierID := *row.DossierID
+		switch row.Kind {
+		case domain.EventVerdictRecorded:
+			if _, ok := verdicts[dossierID]; !ok {
+				verdicts[dossierID], err = c.tx.Verdicts(c.ctx, dossierID)
+				if err != nil {
+					return err
+				}
+			}
+			for _, v := range verdicts[dossierID] {
+				if v.ID != row.EntityID || !relayedVerdict(v.Provenance) {
+					continue
+				}
+				human, err := verdictHuman(c.ctx, c.tx, v)
+				if err != nil {
+					return err
+				}
+				if human != "" {
+					items[human] = append(items[human], item{v.ID, fmt.Sprintf("Verdict %s on dossier %s (%s)", v.ID, dossierID, v.Decision)})
+				}
+			}
+		case domain.EventSteerApplied, domain.EventSteerDissentRecorded:
+			if _, ok := steers[dossierID]; !ok {
+				steers[dossierID], err = c.tx.Steers(c.ctx, dossierID)
+				if err != nil {
+					return err
+				}
+			}
+			for _, steer := range steers[dossierID] {
+				if steer.ID == row.EntityID && steer.OnBehalfOf != nil {
+					human := *steer.OnBehalfOf
+					items[human] = append(items[human], item{steer.ID, fmt.Sprintf("Steer %s on dossier %s (%s)", steer.ID, dossierID, steer.Scope)})
+				}
+			}
+		}
+		sent[row.EntityID] = true
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	existing, err := c.tx.Digests(c.ctx, domain.DigestRelayedDaily)
+	if err != nil {
+		return err
+	}
+	period := c.at.Format("2006-01-02")
+	sentToday := make(map[domain.ID]bool)
+	for _, digest := range existing {
+		if digest.PeriodKey == period {
+			sentToday[digest.Addressee] = true
+		}
+	}
+	var addressees []domain.ID
+	for id := range items {
+		addressees = append(addressees, id)
+	}
+	for _, human := range domain.OrderedIDs(addressees) {
+		if sentToday[human] {
+			continue
+		}
+		ev := c.event(domain.EventDigestRelayedSent, domain.EntityDigest, c.s.ids.NewID(), nil)
+		lines := []string{fmt.Sprintf("Relayed activity for %s", human)}
+		for _, item := range items[human] {
+			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, item.id)
+			lines = append(lines, item.summary)
+		}
+		if err := c.recordRelayedDigest(ev, human, period, strings.Join(lines, "\n")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) recordRelayedDigest(ev domain.AuditRow, human domain.ID, period, text string) error {
+	reason := inbox.NotifierUnconfigured
+	if c.s.cfg.Notifier != nil {
+		reason = "delivery_pending"
+	}
+	digest := domain.Digest{
+		ID: ev.EntityID, Kind: domain.DigestRelayedDaily, Addressee: human, PeriodKey: period,
+		ItemCount: len(ev.Detail.RelatedIDs), Unavailable: reason, SentAt: c.at,
+	}
+	ev.Detail.ReasonCode = reason
+	if err := c.tx.InsertDigest(c.ctx, digest, ev); err != nil {
+		return err
+	}
+	if c.s.cfg.Notifier == nil {
+		return nil
+	}
+	push := c.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, nil)
+	text, _ = domain.RedactText(text)
+	return inbox.QueuePush(c.ctx, c.tx, push, domain.InboxP1, text)
+}

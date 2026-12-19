@@ -1,0 +1,149 @@
+<!-- viewport 817x580 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 12: Operational Invariants — Reliability, Security and Cost</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:580px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:580px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#eaf0f7; color:#3d5a80; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z2 { border-color:#2a9d8f; background:#e8f6f4; color:#1f6f66; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15.5px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l2 { border-color:#d08a1e; background:#fdf4e6; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .viz { border-color:#687672; background:#fff; }
+  .srow { position:absolute; z-index:1; border:1.5px solid; border-radius:6px; padding:6px 9px; font-size:10px; line-height:13.5px; color:var(--ink); }
+  .srow b { display:block; font-size:11px; line-height:15px; color:var(--ink); margin-bottom:2px; }
+  .tbox { position:absolute; z-index:1; border:1.5px solid; border-radius:6px; padding:6px 6px; text-align:center; }
+  .tbox b { display:block; font-size:11.5px; line-height:15px; }
+  .tbox span { display:block; font-size:10px; line-height:13px; color:var(--muted); margin-top:2px; }
+  code { font-family:"SFMono-Regular",Consolas,monospace; font-size:10px; color:#3d5a80; font-weight:700; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:11px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Operational Invariants: Fencing, Trust Boundaries &amp; Runaway Bounds</h1>
+  <p class="sub"><em class="bc">Overview ▸ [2][3]</em>End-to-end side-effect safety, baseline security without heavy RBAC, and non-dollar runaway bounds</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <!-- Band 1: Reliability -->
+  <div class="grp" style="left:14px;top:74px;width:789px;height:168px;"><span class="gname">1. Reliability &amp; Side-Effect Idempotency (Prevent Split-Brain &amp; Silent Stalls)</span></div>
+  <!-- Band 2: Security -->
+  <div class="grp" style="left:14px;top:258px;width:414px;height:282px;"><span class="gname">2. Security Baseline (Minimal Trust Without RBAC)</span></div>
+  <!-- Band 3: Cost -->
+  <div class="grp" style="left:440px;top:258px;width:363px;height:282px;"><span class="gname">3. Runaway Bounds, Not Dollars (Cost Is Observe-Only)</span></div>
+
+  <svg width="817" height="580" aria-label="Operational invariant flows">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Reliability chain -->
+      <line x1="184" y1="128" x2="226" y2="128" marker-end="url(#a)"/>
+      <line x1="392" y1="128" x2="434" y2="128" marker-end="url(#a)"/>
+      <line x1="600" y1="128" x2="642" y2="128" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Band 1 Nodes -->
+  <div class="node l0" style="left:26px;top:92px;width:158px;height:72px;">
+    <b>Active Health Probes</b>
+    <span>Cheap live API probes in broker + leader-elected dead-man checks</span>
+  </div>
+  <div class="node l0" style="left:228px;top:92px;width:164px;height:72px;">
+    <b>Monotonic lease_epoch</b>
+    <span>Kernel increments epoch on lease reclaim; stale receipts rejected</span>
+  </div>
+  <div class="node l1" style="left:436px;top:92px;width:164px;height:72px;">
+    <b>Fenced Side Effects</b>
+    <span>Fencing reaches git hooks &amp; deploy proxy + stable idempotency keys</span>
+  </div>
+  <div class="node audit" style="left:644px;top:92px;width:147px;height:72px;">
+    <b>Query Before Retry</b>
+    <span>On lost receipt, query external op ID; pause if uncertain</span>
+  </div>
+  <div class="node viz" style="left:26px;top:174px;width:765px;height:58px;">
+    <b>Scaling Pressure Points Handled Upfront</b>
+    <span>Single-repo merge contention (external batched merge + path-overlap avoidance) · Rate-limit herds (token bucket + capacity-paced failover) · Shared-failure storms (root-cause grouping)</span>
+  </div>
+
+  <!-- Band 2 Security Rows -->
+  <div class="srow l0" style="left:24px;top:276px;width:394px;height:56px;">
+    <b>1. No Long-Lived Secrets in Kernel or Worker Shells</b>
+    Broker holds credentials and mints short-lived <code>repo × action</code> tokens
+  </div>
+  <div class="srow l1" style="left:24px;top:340px;width:394px;height:56px;">
+    <b>2. Sandbox &amp; Branch Isolation</b>
+    Workers run in worktrees/containers, restricted to <code>fleet/*</code>; merge queue writes <code>main</code>
+  </div>
+  <div class="srow human" style="left:24px;top:404px;width:394px;height:56px;">
+    <b>3. Prompt-Injection Defense &amp; Human Tokens</b>
+    Observer inputs stay untrusted data; irreversible actions require a kernel-verified <code>Human Token</code>
+  </div>
+  <div class="srow viz" style="left:24px;top:468px;width:394px;height:58px;">
+    <b>4. Secret Scanning, Redaction &amp; Node Scope</b>
+    CAS scans before store; shared logs redact sensitive content; nodes declare accepted work
+  </div>
+
+  <!-- Band 3: Non-Dollar Runaway Bounds -->
+  <div class="tbox l0" style="left:452px;top:278px;width:106px;height:56px;"><b>Dossier Caps</b><span>tokens/wall hold at 100% (warn 70/85)</span></div>
+  <div class="tbox l0" style="left:568px;top:278px;width:110px;height:56px;"><b>Rework Cap</b><span>Escalate to L3 at 2</span></div>
+  <div class="tbox l0" style="left:688px;top:278px;width:104px;height:56px;"><b>Env. Breaker</b><span>Park after 3 fails</span></div>
+
+  <div class="tbox l1" style="left:452px;top:356px;width:94px;height:66px;"><b>Merge Limit</b><span>Ask owner at 2 fails</span></div>
+  <div class="tbox l2" style="left:574px;top:356px;width:98px;height:66px;"><b>L2 Wake Budget</b><span>2/rev · 6/shard/hr</span></div>
+  <div class="tbox audit" style="left:688px;top:356px;width:104px;height:66px;"><b>Cost: Never Gates</b><span>Observe-only, always</span></div>
+
+  <div class="node audit" style="left:452px;top:432px;width:340px;height:94px;">
+    <b>Meta-Overhead Is Reported, Not Capped (L2 + Audit + RSI)</b>
+    <span>Recorded as its own spend share with no dollar cap; bounded only by the count limits above (wake budgets, audit triggers/finding caps, proposal throttling). Runs default to mid-tier and escalate only on failure — cost never changes that choice.</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:188px;top:110px;">reclaim</div>
+  <div class="lbl" style="left:397px;top:110px;">fence</div>
+  <div class="lbl" style="left:602px;top:110px;">lost ack</div>
+
+  <div class="legend">
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel / Broker</span>
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>Sandbox / Merge</span>
+    <span><i style="border-color:#d08a1e;background:#fdf4e6"></i>L2 budget</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Halt / Recovery</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human token</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Policy / Scale</span>
+    <span><em></em>Escalation / guard flow</span>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,2461 @@
+package nodeagent
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+const (
+	defaultHeartbeatInterval = 30 * time.Second
+	defaultProbeInterval     = 10 * time.Minute
+	defaultPollInterval      = 1 * time.Second
+	defaultDrainTimeout      = 20 * time.Minute
+	costCapEpsilon           = 1e-9
+)
+
+// defaultRequalifyBackoff is the fallback retry delay for a runtime that failed
+// startup qualification and has no pool circuit retry_at to schedule against
+// (e.g. qualification failed for a reason other than a live credential probe).
+// Consecutive failures double this, capped at maxRequalifyBackoff.
+const defaultRequalifyBackoff = 10 * time.Minute
+
+// maxRequalifyBackoff bounds exponential backoff between background requalification
+// attempts so a persistently broken runtime is still retried, just rarely.
+const maxRequalifyBackoff = 2 * time.Hour
+
+// requalifyCheckInterval is how often the background loop checks whether any failed
+// runtime's scheduled retry time has arrived. It is a var so tests can shorten it.
+var requalifyCheckInterval = time.Minute
+
+// qualifyTimeout bounds one runtime's startup qualification so a wedged adapter
+// (e.g. a model CLI that never returns) becomes a legible qualification failure
+// (K7) instead of silently blocking node startup. It is a var so tests can
+// shorten it; there is no runtime knob.
+var qualifyTimeout = 5 * time.Minute
+
+// defaultRunWall bounds one runtime run when the dossier sets no wall cap, so a
+// wedged run cannot hold its lease (and be heartbeated) forever. It is a var so
+// tests can shorten it; there is no runtime knob.
+var defaultRunWall = 2 * time.Hour
+
+// worktreeGCInterval is how often the node reclaims worktrees of terminal dossiers.
+const worktreeGCInterval = 10 * time.Minute
+
+// defaultUpgradeCheckInterval is how often a node checks the target version its last
+// heartbeat advertised against its own self-upgrade policy (SPEC requirement 2), jittered
+// (see jitter in idle_poll.go) so a whole fleet restarted together does not then all check,
+// or all download an auto policy's release tarball, in lockstep.
+const defaultUpgradeCheckInterval = 10 * time.Minute
+
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return domain.UTC(time.Now()) }
+
+type agent struct {
+	cfg         Config
+	client      KernelClient
+	host        plugin.Host
+	keystore    broker.Keystore
+	worktrees   WorktreeManager
+	mergeRunner merge.Runner
+	verifier    plugin.Verifier
+	clock       domain.Clock
+	scanContent func([]byte) ([]byte, domain.SecretScan)
+
+	mu           sync.Mutex
+	specs        map[string]RuntimeSpec
+	runtimes     map[string]plugin.Runtime
+	activeLeases map[domain.ID]int64
+	// lastEvent is the node-clock time of each active lease's last adapter stream
+	// event (SPEC §5.1 run_silent, §8.3), seeded at lease start so a run that never
+	// streams an event still ages toward the threshold.
+	lastEvent map[domain.ID]time.Time
+	// sessionID is the adapter-reported runtime session id of each active lease, once seen
+	// (SPEC §8.3, §8.7): reported on the next heartbeat so L0 records it on the
+	// run before any receipt, surviving a later revoke or crash.
+	sessionID map[domain.ID]string
+	// runtimeOf names each active lease's runtime, so a live `teuet say` message can
+	// find the one adapter handle currently executing it (SPEC §2.7); a runtime adapter process runs at most one lease at a time.
+	runtimeOf map[domain.ID]string
+	// pendingAck lists live message IDs this node has already handed to a runtime
+	// (or, lacking one, nothing yet) and must report delivered on its next
+	// LiveMessages call (SPEC §2.7).
+	pendingAck    []domain.ID
+	heartbeatLoop bool
+	// targetVersion is the release version this node's last heartbeat response advertised
+	// (SPEC requirement 1); "" until the first successful heartbeat.
+	targetVersion string
+	// upgradeAvailable is the target version to report as available under a notify policy
+	// this heartbeat (SPEC requirement 2): recomputed on every upgrade check, so it clears
+	// again once the node catches up.
+	upgradeAvailable string
+	// upgradeRollback is the reason an auto policy's last upgrade attempt rolled back (SPEC
+	// requirement 3-4), reported once on the next heartbeat and then cleared: it names an
+	// event, not an ongoing state.
+	upgradeRollback string
+	// failed holds runtimes that did not qualify, scheduled for a background
+	// requalification attempt (SPEC §4.3, §8.1, §8.3): a quota failure schedules
+	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
+	// exponential backoff on repeated failure.
+	failed map[string]*failedRuntime
+
+	busy     sync.Map // runtime name → its qualified adapter is executing a run
+	draining atomic.Bool
+
+	// instance is a random id generated once for this `node run` process (SPEC §8.3, §9.3):
+	// it lets the kernel tell this instance from the one that ran before or after it on the
+	// same node ID, across a restart, for the node_lost/node_duplicate detectors (§5.1).
+	instance string
+
+	registry *processRegistry // node-local adapter process registry (SPEC §9.11); nil disables it
+	reapOnce sync.Once
+
+	// activeRuns is the node-local list of runs this node is currently executing, for
+	// `teuet node runs`/`teuet node attach`; nil disables it (attach.go).
+	activeRuns *activeRunRegistry
+
+	// idle coordinates this node's Run worker slots' PullLease backoff and coalescing
+	// while idle (SPEC §4.1, §8.3); see idle_poll.go.
+	idle *idlePoll
+
+	// verifierCap bounds how many verifier (heavy probe/suite) runs this node
+	// executes at once (SPEC §4, requirement 4), independent of the worker slots in
+	// Run: a buffered channel used as a semaphore, sized cfg.VerifierConcurrency.
+	verifierCap chan struct{}
+
+	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §8.3); see
+	// host_l3.go. nil when the node is not hosting an L3 for anyone.
+	hostL3 *hostL3Supervisor
+
+	// rootCacheMu guards rootCache/rootCacheAt: InspectRoots walks every file under
+	// the node's roots and scans all of /proc, so the heartbeat (every
+	// HeartbeatInterval, inside the call that renews leases) reuses a cached report
+	// and recomputes it at most once per rootCacheTTL. `node doctor` calls
+	// InspectRoots directly and always gets a fresh report.
+	rootCacheMu sync.Mutex
+	rootCache   RootReport
+	rootCacheAt time.Time
+}
+
+// rootCacheTTL bounds how often sendHeartbeat recomputes the root report (SPEC §9.11):
+// InspectRoots is too expensive to run on every heartbeat.
+const rootCacheTTL = 5 * time.Minute
+
+// failedRuntime tracks one runtime spec that failed qualification and when to retry it.
+type failedRuntime struct {
+	spec    RuntimeSpec
+	nextAt  time.Time
+	backoff time.Duration
+}
+
+// New constructs a pull-only node agent over injected client, plugin host, keystore, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
+func New(
+	cfg Config,
+	client KernelClient,
+	host plugin.Host,
+	keystore broker.Keystore,
+	worktrees WorktreeManager,
+	mergeRunner merge.Runner,
+	verifier plugin.Verifier,
+	clock domain.Clock,
+) Agent {
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = defaultHeartbeatInterval
+	}
+	if cfg.ProbeInterval <= 0 {
+		cfg.ProbeInterval = defaultProbeInterval
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = defaultPollInterval
+	}
+	if cfg.DrainTimeout <= 0 {
+		cfg.DrainTimeout = defaultDrainTimeout
+	}
+	if cfg.UpgradeCheckInterval <= 0 {
+		cfg.UpgradeCheckInterval = defaultUpgradeCheckInterval
+	}
+	if cfg.Concurrency < 0 || (cfg.Concurrency == 0 && cfg.HostL3 == nil) {
+		cfg.Concurrency = 1
+	}
+	if cfg.VerifierConcurrency < 1 {
+		cfg.VerifierConcurrency = max(1, runtime.NumCPU()/8)
+	}
+	if cfg.MergeConcurrency < 0 {
+		cfg.MergeConcurrency = 0
+	}
+	if clock == nil {
+		clock = wallClock{}
+	}
+	if cfg.CASPresigner == nil {
+		cfg.CASPresigner, _ = client.(CASPresigner)
+	}
+	specs := make(map[string]RuntimeSpec, len(cfg.Runtimes))
+	for _, spec := range cfg.Runtimes {
+		specs[spec.Name] = spec
+	}
+	a := &agent{
+		cfg:          cfg,
+		client:       client,
+		host:         host,
+		keystore:     keystore,
+		worktrees:    worktrees,
+		mergeRunner:  mergeRunner,
+		verifier:     verifier,
+		clock:        clock,
+		scanContent:  cas.ScanContent,
+		specs:        specs,
+		runtimes:     make(map[string]plugin.Runtime),
+		activeLeases: make(map[domain.ID]int64),
+		lastEvent:    make(map[domain.ID]time.Time),
+		failed:       make(map[string]*failedRuntime),
+		registry:     newProcessRegistry(cfg.StateDir),
+		activeRuns:   newActiveRunRegistry(cfg.StateDir),
+		instance:     rand.Text(),
+		idle:         newIdlePoll(),
+		verifierCap:  make(chan struct{}, cfg.VerifierConcurrency),
+	}
+	if cfg.HostL3 != nil {
+		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, renderL3JournalReady, claudeContextProbe(cfg.HostL3.Runtime, cfg.HostL3.Member, cfg.HostL3.Dir))
+	}
+	return a
+}
+
+// renderL3Brief shells out to this node's own `teuet l3 brief --json`, the same JSON the
+// hosted session's brief file holds (SPEC §8.3, requirements 1 and 3), rather than duplicating
+// its shape here. It inherits node run's own environment (home, token, server target), the
+// same way the qualification probes do.
+func renderL3Brief(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "teuet", "l3", "brief", "--json").Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// renderL3JournalReady shells out to this node's own `teuet l3 journal show --json` and
+// reports whether the member's latest stored journal artifact is marked ready (SPEC §8.3,
+// requirement 3), the soft-rotation handshake's gate. An error — including "no journal has
+// ever been set" — is treated by the caller as not ready, never as a reason to rotate anyway.
+func renderL3JournalReady(ctx context.Context) (bool, error) {
+	out, err := exec.CommandContext(ctx, "teuet", "l3", "journal", "show", "--json").Output()
+	if err != nil {
+		return false, err
+	}
+	var h domain.L3Journal
+	if err := json.Unmarshal(out, &h); err != nil {
+		return false, err
+	}
+	return h.Ready, nil
+}
+
+// Qualify starts each declared runtime adapter, runs the out-of-process qualification probe suite,
+// marks only passing runtimes as routable, and reports initial live credential pool probes (SPEC §8.1, §12.2).
+// A runtime that fails qualification does not stop the others from qualifying: its failure is
+// still reported through ReportProbe (so a quota failure opens its pool's circuit with the
+// vendor's retry time, same as a live probe failure today), it is scheduled for a background
+// requalification attempt (see requalifyFailed), and its name is left out of qualifiedRuntimes.
+// The returned error joins every runtime's failure for the caller to log; QualifiedRuntimes
+// reports what actually started, which is what a caller should check to decide whether to abort
+// (zero qualified) or proceed with a subset (SPEC §4.3, §8.1, §8.3).
+func (a *agent) Qualify(ctx context.Context) error {
+	if len(a.cfg.Runtimes) == 0 {
+		return nil
+	}
+	if a.host == nil {
+		return errors.New("plugin host is required to qualify runtimes")
+	}
+	var errs []error
+	for _, spec := range a.cfg.Runtimes {
+		if err := a.qualifyOne(ctx, spec); err != nil {
+			errs = append(errs, fmt.Errorf("runtime %q: %w", spec.Name, err))
+		}
+	}
+	if err := a.syncDeclaredRuntimes(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("sync declared runtimes: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// syncDeclaredRuntimes brings the node's own declaration's runtimes field in line with the
+// runtimes it was started with — its own config/flags, not just the subset that happened to
+// qualify — using its node token (SPEC §9.3). Without a client (a local solo CAS-only run),
+// there is no declaration to sync.
+func (a *agent) syncDeclaredRuntimes(ctx context.Context) error {
+	if a.client == nil {
+		return nil
+	}
+	names := make([]string, 0, len(a.cfg.Runtimes))
+	for _, spec := range a.cfg.Runtimes {
+		names = append(names, spec.Name)
+	}
+	_, err := a.client.SyncNodeRuntimes(ctx, kernel.SyncNodeRuntimesRequest{NodeID: a.cfg.NodeID, Runtimes: names})
+	return err
+}
+
+func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
+	ctx, cancel := context.WithTimeout(ctx, qualifyTimeout)
+	defer cancel()
+	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
+	if err != nil {
+		if a.client != nil && spec.PoolID != "" {
+			if _, perr := a.probeSpec(ctx, spec, nil); perr != nil {
+				err = errors.Join(err, perr)
+			}
+		}
+		a.scheduleRequalify(spec, nil)
+		return fmt.Errorf("start adapter: %w", err)
+	}
+	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
+	if err != nil {
+		_ = rt.Close()
+		a.scheduleRequalify(spec, nil)
+		return fmt.Errorf("mint probe credentials: %w", err)
+	}
+	_, qualifyErr := qualifyRuntime(ctx, a.host, rt, env)
+	revoke()
+	if qualifyErr != nil {
+		var retryAt *time.Time
+		if a.client != nil && spec.PoolID != "" {
+			var perr error
+			if retryAt, perr = a.probeSpec(ctx, spec, rt); perr != nil {
+				qualifyErr = errors.Join(qualifyErr, perr)
+			}
+		}
+		_ = rt.Close()
+		a.scheduleRequalify(spec, retryAt)
+		return qualifyErr
+	}
+
+	a.mu.Lock()
+	if prev, ok := a.runtimes[spec.Name]; ok && prev != nil {
+		_ = prev.Close()
+	}
+	a.runtimes[spec.Name] = rt
+	delete(a.failed, spec.Name)
+	a.mu.Unlock()
+
+	if a.client != nil && spec.PoolID != "" {
+		if _, err := a.probeSpec(ctx, spec, rt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scheduleRequalify records spec for a background requalification attempt
+// (requalifyFailed): at retryAt when the failure came with a pool circuit retry
+// time, else after defaultRequalifyBackoff, doubled on each consecutive failure
+// up to maxRequalifyBackoff.
+func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.clock.Now()
+	backoff := defaultRequalifyBackoff
+	if prev, ok := a.failed[spec.Name]; ok && prev.backoff > 0 {
+		backoff = min(prev.backoff*2, maxRequalifyBackoff)
+	}
+	next := now.Add(backoff)
+	if retryAt != nil && retryAt.After(now) {
+		next = *retryAt
+		backoff = defaultRequalifyBackoff
+	}
+	a.failed[spec.Name] = &failedRuntime{spec: spec, nextAt: next, backoff: backoff}
+}
+
+// dueRequalifications snapshots the specs whose scheduled retry time has arrived.
+func (a *agent) dueRequalifications() []RuntimeSpec {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.clock.Now()
+	var due []RuntimeSpec
+	for _, fr := range a.failed {
+		if !fr.nextAt.After(now) {
+			due = append(due, fr.spec)
+		}
+	}
+	return due
+}
+
+// requalifyFailed retries, in the background, every runtime that failed qualification
+// and whose scheduled retry time has arrived. A runtime that qualifies now joins the
+// live set qualifyOne maintains, so the next heartbeat reports it and the next
+// ReportProbe call makes its pool available again (SPEC §4.3, §8.1, §8.3).
+func (a *agent) requalifyFailed(ctx context.Context) error {
+	var errs []error
+	for _, spec := range a.dueRequalifications() {
+		if err := a.qualifyOne(ctx, spec); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *agent) probeAll(ctx context.Context) error {
+	if a.client == nil {
+		return nil
+	}
+	a.mu.Lock()
+	type target struct {
+		spec RuntimeSpec
+		rt   plugin.Runtime
+	}
+	var targets []target
+	for _, spec := range a.cfg.Runtimes {
+		if spec.PoolID == "" {
+			continue
+		}
+		if rt := a.runtimes[spec.Name]; rt != nil {
+			targets = append(targets, target{spec: spec, rt: rt})
+		}
+	}
+	a.mu.Unlock()
+
+	var errs []error
+	for _, t := range targets {
+		if _, err := a.probeSpec(ctx, t.spec, t.rt); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// probeSpec reports one live credential pool probe for spec through the kernel's
+// existing ReportProbe path and returns the pool's circuit retry time, if any, from
+// the response snapshot. rt is nil when the runtime's adapter process never started
+// (e.g. qualification failed before or during StartRuntime); that is reported as an
+// environment failure without attempting a live probe.
+func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
+	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
+	if err != nil {
+		return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
+	}
+	defer revoke()
+
+	model := ""
+	if len(spec.Models) > 0 {
+		model = spec.Models[0]
+	}
+	var resp plugin.ProbeResponse
+	var probeErr error
+	if rt != nil {
+		resp, probeErr = rt.Probe(ctx, plugin.ProbeRequest{Model: model, Env: env})
+		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
+			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
+			// own non-interactive login. If it recovers on its own, re-probe and report
+			// that instead, so no device-login Ask is ever opened.
+			if a.recoverAuthFailure(ctx, rt, env, spec.PoolID) {
+				resp, probeErr = rt.Probe(ctx, plugin.ProbeRequest{Model: model, Env: env})
+			}
+		}
+	} else {
+		probeErr = errors.New("adapter unavailable")
+	}
+	req := kernel.ReportProbeRequest{
+		PoolID:            spec.PoolID,
+		NodeID:            a.cfg.NodeID,
+		Runtime:           spec.Name,
+		Models:            slices.Clone(spec.Models),
+		ModelCapabilities: domain.CloneModelCapabilities(spec.ModelCapabilities),
+		AllowedRepos:      a.allowedRepos(),
+	}
+	if rt != nil {
+		req.InstructionSurfaceDigest = rt.Handshake().InstructionSurfaceDigest
+	}
+	if probeErr != nil {
+		req.OK = false
+		req.ErrorClass = string(plugin.ErrorEnvironment)
+	} else {
+		req.OK = resp.OK
+		req.RemainingUnits = resp.RemainingUnits
+		req.CapacityUnits = resp.CapacityUnits
+		if resp.Error != nil {
+			req.ErrorClass = string(resp.Error.Class)
+			req.RetryAt = resp.Error.RetryAt
+		}
+	}
+	snapshot, err := a.client.ReportProbe(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.RetryAt, nil
+}
+
+// recoverAuthFailure tries an adapter's optional non-interactive login before the kernel ever
+// sees a pool's auth failure (SPEC §8.1). It reports true only when login completed without a
+// human, telling the caller to re-probe; the kernel then never learns of the original failure.
+// When it cannot complete without a human, the adapter's device-login URL and expiry are handed
+// to L0 once (ReportLoginChallenge), which opens the owner's authorization Ask. Secrets never
+// leave the node (K5): only that URL crosses this one call, and the node never persists it either.
+func (a *agent) recoverAuthFailure(ctx context.Context, rt plugin.Runtime, env map[string]string, poolID domain.ID) bool {
+	if !slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityLogin) {
+		return false
+	}
+	lc, ok := rt.(plugin.LoginCapable)
+	if !ok {
+		return false
+	}
+	resp, err := lc.Login(ctx, plugin.LoginRequest{Env: env})
+	if err != nil {
+		return false
+	}
+	if resp.OK {
+		return true
+	}
+	if resp.DeviceURL == "" || resp.ExpiresAt == nil || a.client == nil {
+		return false
+	}
+	_, _ = a.client.ReportLoginChallenge(ctx, kernel.ReportLoginChallengeRequest{
+		PoolID: poolID, NodeID: a.cfg.NodeID, DeviceURL: resp.DeviceURL, ExpiresAt: *resp.ExpiresAt,
+	})
+	return false
+}
+
+func (a *agent) allowedRepos() []domain.ID {
+	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.cfg.RepoRoots))...)
+}
+
+func (a *agent) mintProbeEnv(ctx context.Context, poolID domain.ID) (map[string]string, func(), error) {
+	repos := a.allowedRepos()
+	if len(repos) == 0 {
+		// A repo-less probe can use the adapter's own authentication.
+		return a.mintEnv(ctx, "", broker.Scope{})
+	}
+	return a.mintEnv(ctx, poolID, broker.Scope{RepoID: repos[0], Action: "probe"})
+}
+
+func (a *agent) mintEnv(ctx context.Context, poolID domain.ID, scope broker.Scope) (map[string]string, func(), error) {
+	noop := func() {}
+	if a.keystore == nil || poolID == "" {
+		return map[string]string{}, noop, nil
+	}
+	handle, err := a.keystore.Mint(ctx, poolID, scope, a.clock.Now().UTC())
+	if errors.Is(err, broker.ErrUnknownPool) {
+		// No material registered for this pool on this node: the adapter uses its own authentication.
+		return map[string]string{}, noop, nil
+	}
+	if err != nil {
+		return nil, noop, err
+	}
+	revoke := func() {
+		_ = a.keystore.Revoke(context.WithoutCancel(ctx), handle.ID)
+	}
+	env, err := a.keystore.EnvForHandle(ctx, handle.ID)
+	if err != nil {
+		revoke()
+		return nil, noop, err
+	}
+	copied := make(map[string]string, len(env))
+	maps.Copy(copied, env)
+	return copied, revoke, nil
+}
+
+// RunOnce pulls and executes at most one leased run (SPEC §4.1).
+func (a *agent) RunOnce(ctx context.Context) (bool, error) {
+	return a.pullAndRun(ctx, ctx)
+}
+
+// pullAndRun claims a lease on claimCtx and, once leased, executes and reports it on
+// runCtx. The steady-state Run loop gives these two different lifetimes so that
+// draining (claimCtx cancelled) stops new claims without touching a run already
+// in flight; RunOnce (used by `node run --once` and by tests) passes the same
+// context for both.
+func (a *agent) pullAndRun(claimCtx, runCtx context.Context) (bool, error) {
+	if a.client == nil {
+		return false, errors.New("kernel client is required")
+	}
+	// Reap, once, before this node claims its first lease (SPEC §9.11): any adapter
+	// process group a prior incarnation of this node left running is this node's own
+	// responsibility, and it must not start claiming work while one might still be
+	// running unsupervised.
+	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	pull, err := a.client.PullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID})
+	if err != nil {
+		return false, err
+	}
+	if !pull.Leased || pull.Run == nil {
+		return false, nil
+	}
+	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
+	if err != nil {
+		return true, err
+	}
+	return true, a.recordReceipt(runCtx, receipt)
+}
+
+// runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
+// itself (not the claim that produced it): cancelling it is the only thing that
+// aborts a run in progress.
+func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
+	defer a.trackLease(run)()
+
+	stopHB := a.maybeStartRunHeartbeat(ctx)
+	defer stopHB()
+
+	var receipt kernel.RunReceipt
+	switch run.Role {
+	case domain.RunWorker:
+		receipt = a.executeWorkerRun(ctx, run, pull)
+	case domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
+		receipt = a.executeRuntimeRun(ctx, run, pull, 0)
+	case domain.RunVerifier:
+		// Node-level cap on concurrent heavy verifier/probe runs (SPEC §4, requirement
+		// 4): claimLease already excludes RunVerifier once this cap is full, so
+		// blocking here (rather than failing) only ever waits out a lease this same
+		// node already held before the cap tightened or a race let one more through.
+		select {
+		case a.verifierCap <- struct{}{}:
+			defer func() { <-a.verifierCap }()
+		case <-ctx.Done():
+			return environmentFailure("node verifier cap: %v", ctx.Err()), nil
+		}
+		receipt = a.executeVerifierRun(ctx, run, pull.Brief, pull.PathClaims)
+		setZeroCost(&receipt)
+	case domain.RunMerge:
+		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief)
+		setZeroCost(&receipt)
+	default:
+		receipt = environmentFailure("unsupported run role %q", run.Role)
+	}
+	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
+		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
+			if ctx.Err() != nil {
+				return receipt, ctx.Err()
+			}
+			message, _ := domain.RedactText(err.Error())
+			failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
+			receipt.Artifacts, receipt.Probes = nil, nil
+			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+		}
+	}
+	receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
+	receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
+	return receipt, nil
+}
+
+// runtimeInstructionSurfaceDigest reports the qualified adapter's own handshake digest for
+// name's user-level instruction surface, carried onto the run's receipt next to
+// policy_pack_ver (SPEC §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). An unqualified or
+// unknown runtime reports no digest rather than guessing.
+func (a *agent) runtimeInstructionSurfaceDigest(name string) string {
+	a.mu.Lock()
+	rt := a.runtimes[name]
+	a.mu.Unlock()
+	if rt == nil {
+		return ""
+	}
+	return rt.Handshake().InstructionSurfaceDigest
+}
+
+// RunUntilLeased polls for a single lease and reports whether it ran one.
+func (a *agent) RunUntilLeased(ctx context.Context, timeout time.Duration) (bool, error) {
+	deadline, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(a.cfg.PollInterval)
+	defer ticker.Stop()
+	for {
+		worked, err := a.RunOnce(ctx)
+		if err != nil || worked {
+			return worked, err
+		}
+		select {
+		case <-deadline.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func setZeroCost(receipt *kernel.RunReceipt) {
+	if receipt.Cost == nil {
+		zero := 0.0
+		basis := domain.BasisMeasured
+		receipt.Cost = &zero
+		receipt.CostBasis = &basis
+	}
+	if receipt.Tokens == nil {
+		receipt.Tokens = new(int64)
+	}
+}
+
+// recordReceipt resubmits until the watcher accepts the receipt. A dropped
+// connection (watcher restart) must not abandon a finished lease: the same
+// receipt is idempotent, and the lease stays heartbeated while we retry.
+func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) error {
+	return retryTransient(ctx, func() error {
+		_, err := a.client.RecordReceipt(ctx, receipt)
+		return err
+	})
+}
+
+func retryTransient(ctx context.Context, call func() error) error {
+	for delay := 20 * time.Millisecond; ; delay = min(delay*2, time.Second) {
+		err := call()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !transientNetworkError(err) {
+			return err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// transientNetworkError reports whether err is a dropped-connection-style failure
+// (e.g. a watcher restart) worth resubmitting, as opposed to a considered rejection.
+// Shared by every idempotent kernel RPC retried through retryTransient: receipts,
+// shadow/cost submissions (submitRunResult), and the merge fence (clientFence).
+func transientNetworkError(err error) bool {
+	if err == nil || errors.Is(err, kernel.ErrInvalid) || errors.Is(err, kernel.ErrForbidden) || errors.Is(err, kernel.ErrStaleEpoch) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "watcher is unavailable") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe")
+}
+
+// acquireAdapter gives a run an adapter process of its own. An adapter runs one
+// operation at a time, so while another slot's run holds the qualified adapter this
+// run starts another process of the same qualified command, closed when it ends.
+func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
+	if _, busy := a.busy.LoadOrStore(name, true); !busy {
+		return qualified, func() { a.busy.Delete(name) }, nil
+	}
+	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rt, func() { _ = rt.Close() }, nil
+}
+
+// recordAdapterRun registers run.ID in the node's adapter process registry against the
+// OS process rt is currently running on, so a crash of this node leaves behind a row a
+// restarted node can find and reap (SPEC §9.11). It returns a func that removes the
+// row again; call it once the run has ended, success or failure, so a normal run end
+// leaves no row behind. Nothing is recorded when the registry is disabled or the
+// adapter's process identity cannot be read (e.g. a fake adapter in tests, or any
+// adapter on a platform this package cannot introspect): the returned func is then a
+// no-op too.
+func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
+	if a.registry == nil {
+		return func() {}
+	}
+	pid, ok := rt.Pgid()
+	if !ok {
+		return func() {}
+	}
+	start, ok := processStartTime(pid)
+	if !ok {
+		return func() {}
+	}
+	row := registryRow{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, PGID: pid, PID: pid, StartTime: start}
+	if err := a.registry.record(row); err != nil {
+		return func() {}
+	}
+	return func() { _ = a.registry.forget(run.ID) }
+}
+
+// recordActiveRun registers run on the node's active-run list for `teuet node
+// runs`/`teuet node attach` (dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ), for as long as
+// this node is executing it. Unlike recordAdapterRun/registryRow (crash recovery
+// only, gated on reading the adapter's OS process identity), this is recorded for
+// every run whenever the registry is enabled, since it exists purely for display and
+// does not depend on process introspection. The returned func removes the row again;
+// call it once the run has ended so attach and `node runs` can tell.
+func (a *agent) recordActiveRun(run domain.Run) func() {
+	if a.activeRuns == nil {
+		return func() {}
+	}
+	var dossierID domain.ID
+	if run.DossierID != nil {
+		dossierID = *run.DossierID
+	}
+	row := ActiveRun{RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, StartedAt: run.StartedAt}
+	if err := a.activeRuns.record(row); err != nil {
+		return func() {}
+	}
+	return func() { _ = a.activeRuns.forget(run.ID) }
+}
+
+func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, spent float64) kernel.RunReceipt {
+	brief, claims := pull.Brief, pull.PathClaims
+	a.mu.Lock()
+	rt := a.runtimes[run.Runtime]
+	spec := a.specs[run.Runtime]
+	a.mu.Unlock()
+	if rt == nil {
+		return refusedRuntime(run.Runtime, a.cfg.NodeID)
+	}
+	rt, release, err := a.acquireAdapter(ctx, run.Runtime, rt, spec)
+	if err != nil {
+		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
+	}
+	defer release()
+	defer a.recordAdapterRun(rt, run)()
+	defer a.recordActiveRun(run)()
+	stream, _ := openRunStream(a.cfg.StateDir, run.ID)
+	defer stream.Close()
+
+	isShadow := run.ShadowProposalID != nil && *run.ShadowProposalID != ""
+	readOnly := run.Role != domain.RunWorker || isShadow
+	prompt := brief
+	var shadowChecks []domain.Check
+	if run.Role == domain.RunCoordinator {
+		prompt = coordinatorPrompt + brief
+	}
+	if isShadow {
+		prompt, shadowChecks = parseShadowBrief(brief)
+	}
+
+	// A resume hint applies only on this exact node, for a worker, non-shadow run, and only
+	// when the predecessor's worktree is still there to resume into: otherwise the node
+	// starts fresh with the full brief and ignores the prefilled SessionID (SPEC §8.7). Meta roles and shadow runs never carry a hint (unchanged).
+	resumeEligible := run.Role == domain.RunWorker && !isShadow && run.ResumeNodeID != "" &&
+		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != "" && run.SessionID != ""
+	resumed := false
+
+	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
+	var wt Worktree
+	if domain.MetaRole(run.Role) {
+		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
+		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
+		// dependencies", proposer "bounded to the signal cluster"). None of them get a repo
+		// checkout, so none can explore the repository looking for context the brief omitted.
+		dir, err := os.MkdirTemp("", "teuet-meta-*")
+		if err != nil {
+			return environmentFailure("prepare %s workspace: %v", run.Role, err)
+		}
+		defer os.RemoveAll(dir)
+		wt.Path = dir
+	} else if a.worktrees != nil && repoRoot != "" {
+		dossierID := run.ID
+		if run.DossierID != nil {
+			dossierID = *run.DossierID
+		}
+		if resumeEligible {
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID); ok {
+				wt, resumed = prepared, true
+			}
+		}
+		if !resumed {
+			baseRef := pull.BaseRefs[repoID]
+			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
+			if err != nil {
+				return environmentFailure("prepare worktree: %v", err)
+			}
+			if !readOnly && prepared.Branch != "" && !merge.IsFleetBranch(prepared.Branch) {
+				return environmentFailure("worker branch %q is not under fleet/*", prepared.Branch)
+			}
+			wt = prepared
+			// A reviewer's worktree is prepared at the dossier's base ref like any other
+			// read-only lease, but a review drawn from that base never saw the delivery it
+			// was leased to review (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D): check it out at
+			// the exact delivery commit before the reviewer ever starts. A lease with no
+			// resolvable delivery commit is an environment failure, never a review result,
+			// so the run is retried instead of recorded as a (vacuous) success. Scoped to the
+			// real git worktree manager, like publishWorker below: the checkout is a raw git
+			// operation the abstract WorktreeManager interface does not carry, and every test
+			// fake has no real git directory to run it against.
+			if run.Role == domain.RunReviewer && !isShadow {
+				if _, ok := a.worktrees.(*gitWorktreeManager); ok {
+					deliverySHA := pull.DeliverySHA256s[repoID]
+					if deliverySHA == "" {
+						return environmentFailure("reviewer lease for dossier %s names no delivery commit for repository %s", dossierID, repoID)
+					}
+					oid, err := plugin.ReadCommit(a.cfg.CASRoot, deliverySHA)
+					if err != nil {
+						return environmentFailure("read reviewer delivery commit: %v", err)
+					}
+					if _, err := merge.RunGit(ctx, wt.Path, "checkout", "--detach", oid, "--"); err != nil {
+						return environmentFailure("checkout reviewer delivery: %v", err)
+					}
+				}
+			}
+		}
+	} else {
+		wt.Path = run.WorktreePath
+	}
+
+	// Run-local scratch is removed after descendants have been stopped. It sits at a
+	// short path so unix sockets created under TMPDIR fit sun_path (see runTmpdir).
+	runID := sanitizePathSegment(string(run.ID))
+	tmpDir, err := prepareRunTmpdir(runID)
+	if err != nil {
+		return environmentFailure("prepare run tmpdir: %v", err)
+	}
+	defer removeRunTmpdir(runID)
+	cleanupRoots := []string{tmpDir}
+	if manager, ok := a.worktrees.(*gitWorktreeManager); ok && manager.baseDir != "" {
+		base, _ := filepath.Abs(manager.baseDir)
+		path, _ := filepath.Abs(wt.Path)
+		if wt.Path != "" && pathWithinDir(path, base) {
+			cleanupRoots = append(cleanupRoots, path)
+		}
+	}
+	defer killRootProcesses(cleanupRoots...)
+	sandbox := plugin.Sandbox{Worktree: wt.Path, Network: false, ExtraWritable: []string{tmpDir}}
+	if (!readOnly || isShadow) && wt.CommonGitDir != "" && !pathWithinDir(wt.CommonGitDir, wt.Path) {
+		sandbox.ExtraWritable = append(sandbox.ExtraWritable, wt.CommonGitDir)
+	}
+
+	// A worker run must deliver a new commit (SPEC §4.5): record HEAD before execution
+	// so a clean exit that left HEAD unchanged is classified as a failure rather than
+	// delivering the pre-existing commit (the same before/after check QualifyRuntime uses).
+	var preHEAD string
+	if !readOnly && wt.Path != "" {
+		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
+			preHEAD = strings.TrimSpace(h)
+		}
+	}
+
+	poolID := cmp.Or(run.PoolID, spec.PoolID)
+	scope := broker.Scope{RepoID: repoID, Action: string(run.Role)}
+	if isShadow {
+		scope.Action = "shadow"
+	} else if run.Role == domain.RunWorker {
+		scope.BranchGlob = cmp.Or(wt.Branch, "fleet/*")
+	}
+	// A run with no repository does not guess one. resolveRepo already fills the
+	// sole checkout; minting repos[0] on a multi-repo node would authorize the
+	// wrong repository. An empty pool skips the broker (mintEnv).
+	if scope.RepoID == "" {
+		poolID = ""
+	}
+	env, revoke, err := a.mintEnv(ctx, poolID, scope)
+	if err != nil {
+		return credentialFailure("run", err)
+	}
+	defer revoke()
+
+	env["TMPDIR"] = tmpDir
+	env["GOTMPDIR"] = tmpDir
+	maps.Copy(env, a.cpuEnv())
+	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
+	if a.cfg.IsolateUserConfig {
+		// node run --isolate-user-config (SPEC §9.3, §12.2; dossier
+		// id-CL3YPEOZX3ADR7KV5NA67HHPIN): carried as an env entry since adapters already
+		// read per-run config out of Env, and this keeps the plugin protocol itself
+		// unchanged.
+		setDefaultEnv(env, "TEUET_ISOLATE_USER_CONFIG", "1")
+	}
+	setDefaultEnv(env, "TEUET_RUN_ID", string(run.ID))
+	setDefaultEnv(env, "TEUET_LEASE_EPOCH", strconv.FormatInt(run.LeaseEpoch, 10))
+	setDefaultEnv(env, "TEUET_RUN_ROLE", string(run.Role))
+	if run.DossierID != nil {
+		setDefaultEnv(env, "TEUET_DOSSIER_ID", string(*run.DossierID))
+	}
+	if isShadow {
+		setDefaultEnv(env, "TEUET_SHADOW_PROPOSAL_ID", string(*run.ShadowProposalID))
+	}
+
+	var model string
+	if run.Model != nil {
+		model = *run.Model
+	}
+	var tier domain.ModelTier
+	if run.ModelTier != nil {
+		tier = domain.ModelTier(*run.ModelTier)
+	}
+
+	sessionID := run.SessionID
+	if domain.MetaRole(run.Role) || isShadow {
+		// SPEC §4.2, §5.2, §6.3–§6.4: coordinator, auditor, proposer, and shadow runs never resume prior sessions.
+		sessionID = ""
+	} else if run.ResumeNodeID != "" && !resumed {
+		// A cross-run resume hint that did not resolve on this node (off-node, or the
+		// predecessor's worktree was reclaimed) starts fresh with the full brief, ignoring
+		// the prefilled session id (SPEC §8.7).
+		sessionID = ""
+	} else if resumed && run.ResumeBriefDelta != "" {
+		prompt = run.ResumeBriefDelta
+	}
+	startReq := plugin.StartRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
+		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
+		CostCapUSD: run.CostCapUSD,
+	}
+
+	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
+	var exitCode int
+	var rtErr *plugin.RuntimeError
+	var outputChunks []string
+	// Usage events carry an invocation's cumulative total; an output-format follow-up
+	// (below) is a second invocation, whose totals add to the first one's.
+	var baseTokens int64
+	var baseCost float64
+	// Stop the runtime as streamed usage crosses the run cap (SPEC §10.1).
+	var costCapExceeded bool
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	// A run past its wall budget is stopped and stops being heartbeated, so its lease
+	// lapses even if the adapter never returns.
+	wall := defaultRunWall
+	if pull.WallCap != nil && *pull.WallCap > 0 {
+		wall = *pull.WallCap
+	}
+	var wallExceeded atomic.Bool
+	wallTimer := time.AfterFunc(wall, func() {
+		wallExceeded.Store(true)
+		a.untrackLease(run.ID)
+		stopRun()
+	})
+	defer wallTimer.Stop()
+	// tee bounds a node-local copy of the adapter's event stream — output text,
+	// tool-call summaries, and errors — for upload as a log artifact regardless of
+	// how the run ends (SPEC §9.1, §11.3).
+	tee := &transcriptTee{}
+	onEvent := func(ev plugin.Event) error {
+		a.touchLastEvent(run.ID, a.now())
+		// Approach rides alongside its own Output event (plugin.Event), so it is read
+		// independently of the switch below rather than as one more exclusive case.
+		if ev.Approach != "" {
+			receipt.Approach = boundApproachText(ev.Approach)
+		}
+		switch {
+		case ev.SessionID != "":
+			receipt.SessionID = ev.SessionID
+			a.touchSessionID(run.ID, ev.SessionID)
+		case ev.Output != "":
+			outputChunks = append(outputChunks, ev.Output)
+			tee.writeLine(ev.Output)
+			stream.writeLine(ev.Output)
+		case ev.Usage != nil:
+			if ev.Usage.Tokens != nil {
+				receipt.Tokens = new(baseTokens + *ev.Usage.Tokens)
+			}
+			if ev.Usage.Cost != nil && ev.Usage.Basis != nil {
+				receipt.Cost = new(baseCost + *ev.Usage.Cost)
+				receipt.CostBasis = new(*ev.Usage.Basis)
+			}
+			if run.CostCapUSD != nil && receipt.Cost != nil && spent+*receipt.Cost > *run.CostCapUSD+costCapEpsilon {
+				costCapExceeded = true
+				stopRun()
+			}
+		case ev.Exit != nil:
+			exitCode = ev.Exit.Code
+		case ev.Error != nil:
+			rtErr = new(*ev.Error)
+			tee.writeLine("error: " + ev.Error.Message)
+			stream.writeLine("error: " + ev.Error.Message)
+		}
+		return nil
+	}
+
+	execute := func(req plugin.StartRequest) error {
+		if req.SessionID != "" {
+			return rt.Resume(runCtx, req, onEvent)
+		}
+		return rt.Start(runCtx, req, onEvent)
+	}
+	execErr := execute(startReq)
+
+	commitRoot, commitRef := wt.Path, "HEAD"
+	if !readOnly && a.worktrees != nil && wt.Path != "" {
+		if paths, err := a.worktrees.ChangedPaths(ctx, wt.Path); err == nil {
+			receipt.ChangedPaths = paths
+		}
+		if manager, ok := a.worktrees.(*gitWorktreeManager); ok && repoRoot != "" {
+			if err := manager.publishWorker(ctx, repoRoot, wt); err != nil {
+				if execErr == nil {
+					execErr = fmt.Errorf("publish worker branch: %w", err)
+				}
+			} else {
+				commitRoot, commitRef = repoRoot, "refs/heads/"+wt.Branch
+			}
+		}
+	}
+
+	settle := func(execErr error) {
+		switch {
+		case wallExceeded.Load():
+			failReceipt(&receipt, plugin.ErrorFailure, "run_wall_exceeded: run exceeded its %s wall budget and was terminated", wall)
+		case costCapExceeded:
+			failCostCap(&receipt, spent+*receipt.Cost, *run.CostCapUSD)
+		case rtErr != nil:
+			receipt.Outcome = domain.RunFailed
+			receipt.ErrorClass = string(rtErr.Class)
+			receipt.ErrorMessage = rtErr.Message
+			receipt.RetryAt = rtErr.RetryAt
+			// SPEC §8.1: a run's own auth failure gets the same non-interactive-login-first
+			// treatment as a pool probe's. This run has already failed and is reported as such
+			// either way; recovery (or a device-login challenge to L0) only affects the pool's
+			// circuit and the next run routed to it, not this receipt.
+			if rtErr.Class == plugin.ErrorAuth {
+				a.recoverAuthFailure(ctx, rt, env, poolID)
+			}
+		case execErr != nil:
+			failReceipt(&receipt, plugin.ErrorEnvironment, "%s", execErr.Error())
+		case exitCode != 0:
+			failReceipt(&receipt, plugin.ErrorFailure, "runtime exited with code %d", exitCode)
+		}
+	}
+	settle(execErr)
+
+	output := strings.Join(outputChunks, "\n")
+	// A meta run whose final message holds no JSON of the expected shape slipped on format,
+	// not judgment: ask once more for only the JSON, resuming the run's own session when the
+	// adapter reported one (else a fresh start with the same brief), before the run fails.
+	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
+	if receipt.Outcome == domain.RunSucceeded && !isShadow && errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
+		retry := startReq
+		retry.SessionID, retry.Prompt = receipt.SessionID, outputFormatFollowUp
+		if retry.SessionID == "" {
+			retry.Prompt = prompt + "\n\n" + outputFormatFollowUp
+		}
+		if receipt.Tokens != nil {
+			baseTokens = *receipt.Tokens
+		}
+		if receipt.Cost != nil {
+			baseCost = *receipt.Cost
+		}
+		outputChunks, exitCode, rtErr = nil, 0, nil
+		tee.writeLine("teuet: output did not decode; asking once for only the JSON")
+		stream.writeLine("teuet: output did not decode; asking once for only the JSON")
+		settle(execute(retry))
+		output = strings.Join(outputChunks, "\n")
+	}
+	if receipt.ErrorMessage != "" {
+		tee.writeLine("error: " + receipt.ErrorMessage)
+		stream.writeLine("error: " + receipt.ErrorMessage)
+	}
+	switch {
+	case isShadow:
+		a.finishShadowRun(ctx, run, wt.Path, shadowChecks, &receipt)
+	case run.Role == domain.RunCoordinator && receipt.Outcome == domain.RunSucceeded:
+		a.finishCoordinatorRun(ctx, run, brief, output, &receipt)
+	case run.Role == domain.RunAuditor && receipt.Outcome == domain.RunSucceeded:
+		a.finishAuditRun(ctx, run, output, &receipt)
+	case run.Role == domain.RunProposer && receipt.Outcome == domain.RunSucceeded:
+		a.finishProposerRun(ctx, run, output, &receipt)
+	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
+		// A review counts only with evidence (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D): one
+		// that says it never saw the delivery is this node's own environment failing to
+		// hand the reviewer a real checkout, not a review result, so it must not consume
+		// this dossier's one review round (dispatch.reviewRoundsCompleted counts only
+		// RunSucceeded). One that cites no file:line location in a file the delivery
+		// changed is likewise not evidence, but it is a reviewer failure, not an
+		// environment one, so it is recorded as a failed review and retried normally.
+		switch {
+		case reviewerReportsNoDelivery(output):
+			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
+		case !reviewCitesChangedFile(output, pull.ChangedPaths):
+			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
+		}
+	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
+		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
+		art, err := a.storeWorkerCommit(ctx, commitRoot, commitRef, preHEAD)
+		switch {
+		case errors.Is(err, errNoNewCommit):
+			failReceipt(&receipt, plugin.ErrorFailure, "worker run exited cleanly but produced no new commit")
+		case err != nil:
+			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
+		default:
+			receipt.Artifacts = []domain.Artifact{art}
+			receipt.DeliverySHA256 = &art.SHA256
+			if patchArt, stats, withheld, patchErr := a.collectWorkerChange(ctx, commitRoot, commitRef, preHEAD); patchErr == nil {
+				if patchArt != nil {
+					receipt.Artifacts = append(receipt.Artifacts, *patchArt)
+				}
+				receipt.FileStats = stats
+				receipt.PatchWithheld = withheld
+			} else if len(stats) > 0 {
+				receipt.FileStats = stats
+			}
+		}
+	}
+	if art, err := a.storeTranscript(tee); err == nil && art != nil {
+		receipt.Artifacts = append(receipt.Artifacts, *art)
+	}
+	return receipt
+}
+
+// errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5
+// requires a deliverable, so this must not be reported as a successful delivery.
+var errNoNewCommit = errors.New("worker run made no new commit")
+
+func (a *agent) storeWorkerCommit(ctx context.Context, root, ref, preHEAD string) (domain.Artifact, error) {
+	if a.cfg.CASRoot == "" {
+		return domain.Artifact{}, errors.New("CASRoot is required to stage worker artifacts")
+	}
+	oid, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	oid = strings.TrimSpace(oid)
+	if preHEAD != "" && oid == preHEAD {
+		return domain.Artifact{}, errNoNewCommit
+	}
+	return plugin.PutCommit(a.cfg.CASRoot, oid)
+}
+
+// maxPatchBytes caps the delivery diff uploaded to CAS so oversized generated files
+// cannot inflate storage or viewer payloads.
+const maxPatchBytes = 256 << 10
+
+// docDiffContextLines is the unified-diff context width for markdown doc paths (SPEC detail
+// polish, owner decision): wider than code's default so "Read the design" shows more of the
+// document around each change, while code hunks keep git's normal 3-line context.
+const docDiffContextLines = 10
+
+func (a *agent) collectWorkerChange(ctx context.Context, root, ref, preHEAD string) (*domain.Artifact, []domain.FileStat, string, error) {
+	if a.cfg.CASRoot == "" {
+		return nil, nil, "", nil
+	}
+	base := strings.TrimSpace(preHEAD)
+	if base == "" {
+		if parent, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"~1^{commit}"); err == nil {
+			base = strings.TrimSpace(parent)
+		}
+	}
+	if base == "" {
+		return nil, nil, "", nil
+	}
+	rangeSpec := base + ".." + ref
+	numstatOut, err := merge.RunGit(ctx, root, "diff", "--numstat", "-z", "--no-renames", rangeSpec, "--")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	stats := domain.ParseGitNumstat(numstatOut)
+	diffOut, err := diffWithWideDocContext(ctx, root, rangeSpec, stats)
+	if err != nil {
+		return nil, stats, "", err
+	}
+	if diffOut == "" {
+		return nil, stats, "", nil
+	}
+	if testsByFile := domain.ExtractDiffTests([]byte(diffOut)); len(testsByFile) > 0 {
+		for i := range stats {
+			if names := testsByFile[stats[i].Path]; len(names) > 0 {
+				stats[i].Tests = names
+			}
+		}
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(capPatchBytes([]byte(diffOut), maxPatchBytes))
+	if status == domain.ScanBlocked {
+		return nil, stats, domain.PatchWithheldSecretScan, nil
+	}
+	framed, digest := cas.Envelope(domain.ArtifactPatch, 1, sanitized)
+	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+		return nil, stats, "", err
+	}
+	art := domain.Artifact{
+		SHA256:         digest,
+		Type:           domain.ArtifactPatch,
+		SchemaVer:      1,
+		CASRef:         "cas:sha256:" + string(digest),
+		Size:           int64(len(framed)),
+		RetentionClass: "evidence",
+		SecretScan:     status,
+	}
+	return &art, stats, "", nil
+}
+
+// diffWithWideDocContext renders rangeSpec's unified diff, widening the context lines around
+// markdown doc paths (domain.IsDocFile) to docDiffContextLines while leaving every other path at
+// git's normal context, by splitting into two diff calls over disjoint pathspecs and
+// concatenating their output (SPEC detail polish, owner decision). With no doc paths changed,
+// this is exactly the one call collectWorkerChange made before.
+func diffWithWideDocContext(ctx context.Context, root, rangeSpec string, stats []domain.FileStat) (string, error) {
+	var docPaths []string
+	for _, st := range stats {
+		if domain.IsDocFile(st.Path) {
+			docPaths = append(docPaths, st.Path)
+		}
+	}
+	if len(docPaths) == 0 {
+		return merge.RunGit(ctx, root, "diff", "--no-color", "--no-ext-diff", rangeSpec, "--")
+	}
+
+	codeArgs := []string{"diff", "--no-color", "--no-ext-diff", rangeSpec, "--", "."}
+	for _, p := range docPaths {
+		codeArgs = append(codeArgs, ":(exclude)"+p)
+	}
+	codeDiff, err := merge.RunGit(ctx, root, codeArgs...)
+	if err != nil {
+		return "", err
+	}
+
+	docArgs := append([]string{"diff", "--no-color", "--no-ext-diff", fmt.Sprintf("-U%d", docDiffContextLines), rangeSpec, "--"}, docPaths...)
+	docDiff, err := merge.RunGit(ctx, root, docArgs...)
+	if err != nil {
+		return "", err
+	}
+
+	switch {
+	case codeDiff == "":
+		return docDiff, nil
+	case docDiff == "":
+		return codeDiff, nil
+	default:
+		return codeDiff + docDiff, nil
+	}
+}
+
+func capPatchBytes(data []byte, limit int) []byte {
+	if limit <= 0 || len(data) <= limit {
+		return data
+	}
+	const marker = "\n... [diff truncated]\n"
+	if limit <= len(marker) {
+		return data[:limit]
+	}
+	cut := limit - len(marker)
+	for cut > 0 && !utf8.Valid(data[:cut]) {
+		cut--
+	}
+	out := make([]byte, 0, cut+len(marker))
+	out = append(out, data[:cut]...)
+	out = append(out, marker...)
+	return out
+}
+
+func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
+	if err := os.MkdirAll(casRoot, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(casRoot, string(digest))
+	tmp, err := os.CreateTemp(casRoot, ".patch-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// verifyBriefPayload is the structured JSON brief accepted by RunVerifier leases.
+type verifyBriefPayload struct {
+	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
+	CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
+	RepoID         domain.ID                 `json:"repo_id,omitempty"`
+	Worktree       string                    `json:"worktree,omitempty"`
+	Check          *domain.Check             `json:"check,omitempty"`
+	Checks         []domain.Check            `json:"checks,omitempty"`
+	Published      map[domain.ID]string      `json:"published,omitempty"`
+	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
+	BaseRef        string                    `json:"base_ref,omitempty"`
+}
+
+func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim) kernel.RunReceipt {
+	if a.verifier == nil {
+		return environmentFailure("verifier plugin is not configured")
+	}
+	// The batch-suite run (SPEC §4, requirement 3) is the one dossierless verifier run:
+	// the full suite against main's head, not any dossier's delivery. Every other
+	// verifier run must name its dossier.
+	batchSuite := run.DossierID == nil && run.ShadowProposalID == nil
+	if run.DossierID == nil && !batchSuite {
+		return environmentFailure("verifier run lacks dossier id")
+	}
+	var dossierID domain.ID
+	if run.DossierID != nil {
+		dossierID = *run.DossierID
+	}
+	var payload verifyBriefPayload
+	if err := json.Unmarshal([]byte(brief), &payload); err != nil {
+		return environmentFailure("decode verifier brief: %v", err)
+	}
+	checks := payload.Checks
+	// The singular Check may repeat an entry of Checks; each check runs once.
+	if payload.Check != nil && !slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == payload.Check.ID }) {
+		checks = append([]domain.Check{*payload.Check}, checks...)
+	}
+	if len(checks) == 0 {
+		return environmentFailure("verifier brief contains no acceptance checks")
+	}
+	// Keep probe order within each kind and run mutation after required probes.
+	checks = slices.Clone(checks)
+	slices.SortStableFunc(checks, func(a, b domain.Check) int {
+		if a.Kind == domain.CheckMutation && b.Kind != domain.CheckMutation {
+			return 1
+		}
+		if b.Kind == domain.CheckMutation && a.Kind != domain.CheckMutation {
+			return -1
+		}
+		return 0
+	})
+
+	var baseOID string
+	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
+	commits := payload.Published
+	if len(commits) == 0 && len(payload.Deliveries) > 1 {
+		commits = map[domain.ID]string{}
+		for id, hash := range payload.Deliveries {
+			oid, err := plugin.ReadCommit(a.cfg.CASRoot, hash)
+			if err != nil {
+				return environmentFailure("read delivery commit for repository %q: %v", id, err)
+			}
+			commits[id] = oid
+		}
+	}
+	if batchSuite {
+		root, err := os.MkdirTemp("", "teuet-verify-*")
+		if err != nil {
+			return environmentFailure("prepare verifier workspace: %v", err)
+		}
+		defer os.RemoveAll(root)
+		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, root); err != nil {
+			return environmentFailure("checkout main for batch suite: %v", err)
+		}
+	} else if len(commits) > 1 {
+		root, err := os.MkdirTemp("", "teuet-verify-*")
+		if err != nil {
+			return environmentFailure("prepare verifier workspace: %v", err)
+		}
+		defer os.RemoveAll(root)
+		for _, id := range slices.Sorted(maps.Keys(commits)) {
+			if !domain.ValidOID(commits[id]) || a.cfg.RepoRoots[id] == "" {
+				return environmentFailure("verifier lacks the published commit for repository %q", id)
+			}
+			if err := checkoutPublished(ctx, a.cfg.RepoRoots[id], filepath.Join(root, sanitizePathSegment(string(id))), commits[id]); err != nil {
+				return environmentFailure("checkout published repository %q: %v", id, err)
+			}
+		}
+		worktreePath = root
+	} else if payload.CommitSHA256 != "" {
+		repoRoot := a.cfg.RepoRoots[payload.RepoID]
+		if a.worktrees == nil || repoRoot == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
+			return environmentFailure("verifier lacks a workspace for its commit artifact")
+		}
+		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.CommitSHA256)
+		if err != nil {
+			return environmentFailure("read verifier commit artifact: %v", err)
+		}
+		oid = cmp.Or(payload.Published[payload.RepoID], oid)
+		wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, payload.BaseRef)
+		if err != nil {
+			return environmentFailure("prepare verifier worktree: %v", err)
+		}
+		worktreePath = wt.Path
+		if payload.BaseRef != "" {
+			base, err := merge.RunGit(ctx, worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
+			if err != nil {
+				return environmentFailure("resolve verifier base: %v", err)
+			}
+			baseOID = strings.TrimSpace(base)
+		}
+		if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
+			return environmentFailure("checkout verifier delivery: %v", err)
+		}
+	} else if worktreePath == "" && a.worktrees != nil {
+		if _, repoRoot := a.resolveRepo(claims, nil); repoRoot != "" {
+			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, "")
+			if err != nil {
+				return environmentFailure("prepare verifier worktree: %v", err)
+			}
+			worktreePath = wt.Path
+		}
+	}
+
+	// Scoped verify (SPEC §4, requirement 1): add go test over the packages the
+	// delivery touched and their reverse dependencies, on top of the dossier's own
+	// required probes, instead of relying on every dossier's acceptance list to name
+	// a whole-suite command. A worktree the node could not diff against a base (no
+	// Go module, or no recorded base) runs only the checks above, same as before.
+	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, baseOID); err != nil {
+		return environmentFailure("compute scoped verify packages: %v", err)
+	} else if scoped != nil {
+		// Re-stabilize mutation-last order (checks was already sorted above): a
+		// scoped probe appended at the end must still run before any mutation check.
+		checks = append(checks, *scoped)
+		slices.SortStableFunc(checks, func(a, b domain.Check) int {
+			if a.Kind == domain.CheckMutation && b.Kind != domain.CheckMutation {
+				return 1
+			}
+			if b.Kind == domain.CheckMutation && a.Kind != domain.CheckMutation {
+				return -1
+			}
+			return 0
+		})
+	}
+
+	seenArtifacts := make(map[domain.Hash]bool)
+	var artifacts []domain.Artifact
+	probes := make([]kernel.ProbeEvidence, 0, len(checks))
+	probesPassed := true
+	for _, check := range checks {
+		if check.Kind == domain.CheckMutation && !probesPassed {
+			break
+		}
+		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
+			RunID:          run.ID,
+			LeaseEpoch:     run.LeaseEpoch,
+			DossierID:      dossierID,
+			IntentRev:      run.IntentRev,
+			DeliverySHA256: payload.DeliverySHA256,
+			Check:          check,
+			Worktree:       worktreePath,
+			BaseOID:        baseOID,
+			Env:            a.cpuEnv(),
+		})
+		if err != nil {
+			return environmentFailure("verify check %s: %v", check.ID, err)
+		}
+		if check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
+			probesPassed = false
+		}
+		var evidenceHash domain.Hash
+		for _, art := range res.Evidence {
+			if evidenceHash == "" {
+				evidenceHash = art.SHA256
+			}
+			if !seenArtifacts[art.SHA256] {
+				seenArtifacts[art.SHA256] = true
+				artifacts = append(artifacts, art)
+			}
+		}
+		if check.ID == scopedGoTestID {
+			// The scoped check is the verifier's own addition, not one of the dossier's
+			// declared acceptance checks (SPEC §4, requirement 1): its evidence is still
+			// uploaded above, but it is not reported as a probe, which the kernel
+			// validates against the dossier's current intent (K7) and would otherwise
+			// reject as unknown.
+			continue
+		}
+		probes = append(probes, kernel.ProbeEvidence{
+			DeliverySHA256: payload.DeliverySHA256,
+			CheckID:        check.ID,
+			EvidenceSHA256: evidenceHash,
+			Result:         res.Result,
+			ReusedFrom:     res.ReusedFrom,
+		})
+	}
+
+	return kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath}
+}
+
+// checkoutMainHead clones the batch-suite repository into a scratch directory under
+// root, detached at the head of main (the brief's base ref when it names one), and
+// returns the checkout's path. The repository is the brief's, or the node's only one.
+func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, root string) (string, error) {
+	repoID, repoRoot := payload.RepoID, a.cfg.RepoRoots[payload.RepoID]
+	if repoID == "" {
+		repoID, repoRoot = a.resolveRepo(claims, nil)
+	}
+	if repoRoot == "" {
+		return "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
+	}
+	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
+	oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", ref, err)
+	}
+	path := filepath.Join(root, "main")
+	if err := checkoutPublished(ctx, repoRoot, path, strings.TrimSpace(oid)); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func checkoutPublished(ctx context.Context, source, path, oid string) error {
+	if err := cloneWorkspace(ctx, source, path); err != nil {
+		return err
+	}
+	_, err := merge.RunGit(ctx, path, "checkout", "--detach", oid, "--")
+	return err
+}
+
+type mergeBatchInput struct {
+	merge.Batch
+	DeliverySHA256 domain.Hash `json:"delivery_sha256"`
+}
+
+func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief string) kernel.RunReceipt {
+	if a.mergeRunner == nil {
+		return environmentFailure("merge runner is not configured")
+	}
+	var payload struct {
+		mergeBatchInput
+		Batches []mergeBatchInput
+	}
+	if err := json.Unmarshal([]byte(brief), &payload); err != nil {
+		return environmentFailure("decode merge batch: %v", err)
+	}
+	batches := payload.Batches
+	if len(batches) == 0 {
+		batches = []mergeBatchInput{payload.mergeBatchInput}
+	}
+	for _, batch := range batches {
+		if batch.RepoID != "" && a.cfg.RepoRoots[batch.RepoID] == "" {
+			return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
+		}
+	}
+	for _, batch := range batches {
+		if receipt := a.executeMergeBatch(ctx, run, batch); receipt.Outcome != domain.RunSucceeded {
+			return receipt
+		}
+	}
+	return kernel.RunReceipt{Outcome: domain.RunSucceeded}
+}
+
+func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput) kernel.RunReceipt {
+	batch := payload.Batch
+	if payload.DeliverySHA256 != "" {
+		if len(batch.Candidates) != 1 {
+			return environmentFailure("merge delivery hash requires one candidate")
+		}
+		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.DeliverySHA256)
+		if err != nil {
+			return environmentFailure("read merge commit artifact: %v", err)
+		}
+		batch.Candidates[0].CommitOID = oid
+	}
+	repoRoot := a.cfg.RepoRoots[batch.RepoID]
+	if batch.RepoID == "" {
+		repoRoot = run.WorktreePath
+		if repoRoot == "" {
+			_, repoRoot = a.resolveRepo(nil, nil)
+		}
+	}
+	if repoRoot == "" {
+		return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
+	}
+
+	_, revoke, err := a.mintEnv(ctx, run.PoolID, broker.Scope{
+		RepoID: batch.RepoID, Action: "merge", BranchGlob: batch.TargetRef,
+	})
+	if err != nil {
+		return credentialFailure("merge", err)
+	}
+	defer revoke()
+
+	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch)
+	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
+	switch {
+	case len(res.Unknown) > 0:
+		receipt.Outcome = domain.RunOutcomeUnknown
+		if execErr != nil {
+			receipt.ErrorMessage = execErr.Error()
+		}
+	case len(res.StaleBase) > 0:
+		// L0 decides whether to rebuild using the base recorded by the fence (SPEC §4.9).
+		receipt.Outcome = domain.RunFailed
+		receipt.ErrorClass = string(plugin.ErrorEnvironment)
+		receipt.ErrorMessage = "merge target advanced past delivery base"
+	case errors.Is(execErr, merge.ErrEnvironment):
+		// A Git invocation needed to build the merge failed for a reason other than a
+		// content conflict (e.g. a missing feature on an older Git). That is a node/host
+		// problem, not a rejected candidate, so classify it like any other environment
+		// failure rather than charging it as a merge rejection.
+		receipt.Outcome = domain.RunFailed
+		receipt.ErrorClass = string(plugin.ErrorEnvironment)
+		receipt.ErrorMessage = execErr.Error()
+	case execErr != nil:
+		receipt.Outcome = domain.RunFailed
+		receipt.ErrorClass = string(plugin.ErrorFailure)
+		receipt.ErrorMessage = execErr.Error()
+	case len(res.Committed) == 0 || len(res.Committed) != len(batch.Candidates) || len(res.Rejected) > 0:
+		receipt.Outcome = domain.RunFailed
+		receipt.ErrorClass = string(plugin.ErrorFailure)
+		receipt.ErrorMessage = res.RejectionReason
+		if receipt.ErrorMessage == "" {
+			receipt.ErrorMessage = "merge batch rejected"
+		}
+	}
+	return receipt
+}
+
+func environmentFailure(format string, args ...any) kernel.RunReceipt {
+	return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorEnvironment), ErrorMessage: fmt.Sprintf(format, args...)}
+}
+
+// refusedRuntime ends a lease the node was granted for a runtime it does not
+// actually serve. This is distinct from an environment failure: it carries no
+// error class, so the kernel neither appends an attempt nor opens a circuit for
+// it, and the run simply returns to the queue for re-routing (SPEC §4.3, §8.3).
+// A node's live qualified set can lag the kernel's routing view (a reconfigured
+// node, a race with the next heartbeat); this is the last-resort backstop.
+func refusedRuntime(runtime string, nodeID domain.ID) kernel.RunReceipt {
+	return kernel.RunReceipt{
+		Outcome:      domain.RunCancelled,
+		ErrorMessage: fmt.Sprintf("runtime %q is not qualified on node %s; returning to queue", runtime, nodeID),
+	}
+}
+
+func credentialFailure(action string, err error) kernel.RunReceipt {
+	// A broker scope rejection is a fixed configuration error (empty repository
+	// or action). It is not an expired credential, so it must not open the pool
+	// circuit or be retried as quota.
+	class := plugin.ErrorAuth
+	if errors.Is(err, broker.ErrScopeRejected) {
+		class = plugin.ErrorEnvironment
+	}
+	return kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: string(class), ErrorMessage: fmt.Sprintf("mint %s credentials: %v", action, err)}
+}
+
+func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format string, args ...any) {
+	receipt.Outcome = domain.RunFailed
+	receipt.ErrorClass = string(class)
+	receipt.ErrorMessage = fmt.Sprintf(format, args...)
+}
+
+func failCostCap(receipt *kernel.RunReceipt, cost, capUSD float64) {
+	failReceipt(receipt, plugin.ErrorCostCap, "run cost $%.4f crossed the run cap $%.4f", cost, capUSD)
+}
+
+// reviewCitationPattern matches a file:line location such as internal/nodeagent/agent.go:123,
+// the deterministic citation shape the reviewer brief asks for (SPEC; dossier
+// id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+var reviewCitationPattern = regexp.MustCompile(`[\w./-]+\.[A-Za-z0-9_]+:\d+`)
+
+// reviewCitesChangedFile reports whether output names at least one file:line location in a
+// file the delivery changed: the deterministic evidence check a reviewer's receipt must pass
+// before it is recorded as a success, rather than trusting that a model that never saw the
+// diff happened to review it anyway (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D). An empty changed
+// list means the delivery's own changed-path record is unavailable, so the check cannot be
+// applied; it never fails a review on data it did not cause to go missing. Likewise, an
+// adapter that reported no review text at all is unchanged by this check: this is a check on
+// the evidence a review's own prose cites, not a requirement that a reviewer say anything.
+func reviewCitesChangedFile(output string, changed []string) bool {
+	if len(changed) == 0 || strings.TrimSpace(output) == "" {
+		return true
+	}
+	for _, loc := range reviewCitationPattern.FindAllString(output, -1) {
+		path := loc[:strings.LastIndex(loc, ":")]
+		for _, c := range changed {
+			if path == c || strings.HasSuffix(path, "/"+c) || strings.HasSuffix(c, "/"+path) {
+				return true
+			}
+		}
+	}
+	// A clean review has no defect line to point at; naming a changed file it read (as a whole
+	// path token, e.g. `docs/SETUP.md`) is still evidence the delivery was in front of it.
+	for _, c := range changed {
+		if changedPathToken(c).MatchString(output) {
+			return true
+		}
+	}
+	return false
+}
+
+// changedPathToken matches path c as a whole token: not as a suffix of a longer path or name.
+func changedPathToken(c string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^\w./-])` + regexp.QuoteMeta(c) + `($|[^\w/-])`)
+}
+
+// reviewerReportsNoDelivery reports whether a reviewer's own output says its checkout never
+// carried the delivery it was leased to review: this node's environment failed to hand it a
+// real checkout, not a finding about the change itself (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
+func reviewerReportsNoDelivery(output string) bool {
+	lower := strings.ToLower(output)
+	for _, phrase := range [...]string{
+		"no delivery diff",
+		"no delivery to inspect",
+		"could not see the delivery",
+		"cannot see the delivery",
+		"does not contain this delivery",
+		"no delivery diff to inspect",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// boundApproachText redacts secrets from the runtime's "Approach:" extraction, the same
+// treatment every other receipt text field is given (K5), and caps it at
+// domain.MaxApproachBytes so a runaway worker message cannot inflate the receipt or the
+// ledger (K7: the text is still carried, just truncated, never dropped to "").
+func boundApproachText(s string) string {
+	redacted, _ := domain.RedactText(s)
+	if len(redacted) <= domain.MaxApproachBytes {
+		return redacted
+	}
+	truncated := redacted[:domain.MaxApproachBytes]
+	for len(truncated) > 0 && !utf8.ValidString(truncated) {
+		truncated = truncated[:len(truncated)-1]
+	}
+	return truncated
+}
+
+func (a *agent) resolveRepo(claims []domain.PathClaim, repoIDs []domain.ID) (domain.ID, string) {
+	for _, claim := range claims {
+		if root, ok := a.cfg.RepoRoots[claim.RepoID]; ok && root != "" {
+			return claim.RepoID, root
+		}
+	}
+	if len(a.cfg.RepoRoots) == 1 {
+		for id, root := range a.cfg.RepoRoots {
+			return id, root
+		}
+	}
+	for _, id := range repoIDs {
+		if root := a.cfg.RepoRoots[id]; root != "" {
+			return id, root
+		}
+	}
+	return "", ""
+}
+
+// resumeWorktree reports whether the predecessor run's worktree is still present on this
+// node and, if so, returns it ready to reuse in place: L0 never learns the node-local path,
+// only the predecessor run's ID, which is enough to recompute it deterministically with the
+// same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
+// the real git worktree manager; any other WorktreeManager (including every test fake) has
+// no node-local directory to resume, so the caller falls back to a fresh Prepare.
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID) (Worktree, bool) {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok {
+		return Worktree{}, false
+	}
+	return m.resume(ctx, repoRoot, dossierID, priorRunID)
+}
+
+func (a *agent) trackLease(run domain.Run) func() {
+	a.mu.Lock()
+	a.activeLeases[run.ID] = run.LeaseEpoch
+	if a.lastEvent == nil {
+		a.lastEvent = make(map[domain.ID]time.Time)
+	}
+	a.lastEvent[run.ID] = a.now()
+	if a.runtimeOf == nil {
+		a.runtimeOf = make(map[domain.ID]string)
+	}
+	a.runtimeOf[run.ID] = run.Runtime
+	a.mu.Unlock()
+	return func() { a.untrackLease(run.ID) }
+}
+
+func (a *agent) untrackLease(id domain.ID) {
+	a.mu.Lock()
+	delete(a.activeLeases, id)
+	delete(a.lastEvent, id)
+	delete(a.sessionID, id)
+	delete(a.runtimeOf, id)
+	a.mu.Unlock()
+}
+
+// touchSessionID records the adapter's runtime session id for an active lease so the next
+// heartbeat reports it (SPEC §8.3, §8.7). A run untracked between the event and
+// this call is silently dropped, the same as touchLastEvent.
+func (a *agent) touchSessionID(id domain.ID, session string) {
+	a.mu.Lock()
+	if _, active := a.activeLeases[id]; active {
+		if a.sessionID == nil {
+			a.sessionID = make(map[domain.ID]string)
+		}
+		a.sessionID[id] = session
+	}
+	a.mu.Unlock()
+}
+
+// now is the node clock, defaulting to the wall clock for an agent built by test
+// literal (every production path goes through New, which never leaves cfg.clock nil).
+func (a *agent) now() time.Time {
+	if a.clock != nil {
+		return a.clock.Now()
+	}
+	return domain.UTC(time.Now())
+}
+
+// touchLastEvent records the node-clock time of one active lease's latest adapter
+// stream event (SPEC §5.1 run_silent). A run untracked between the event and this
+// call (lease lost, wall exceeded) is silently dropped: there is nothing left to heartbeat.
+func (a *agent) touchLastEvent(id domain.ID, at time.Time) {
+	a.mu.Lock()
+	if _, active := a.activeLeases[id]; active {
+		if a.lastEvent == nil {
+			a.lastEvent = make(map[domain.ID]time.Time)
+		}
+		a.lastEvent[id] = at
+	}
+	a.mu.Unlock()
+}
+
+func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	leases := make([]domain.LeaseHeartbeat, 0, len(a.activeLeases))
+	for _, id := range slices.Sorted(maps.Keys(a.activeLeases)) {
+		leases = append(leases, domain.LeaseHeartbeat{
+			RunID: id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
+		})
+	}
+	return leases
+}
+
+// qualifiedRuntimes reports the runtime names this node can actually execute right
+// now (SPEC §4.3, §8.3): what Qualify started successfully, not the static cfg.Runtimes
+// declaration, which a reconfiguration can leave stale.
+func (a *agent) qualifiedRuntimes() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	names := make([]string, 0, len(a.runtimes))
+	for name, rt := range a.runtimes {
+		if rt != nil {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// QualifiedRuntimes reports the runtime names this node can actually execute right
+// now. A caller (e.g. `teuet node run`) uses it after Qualify to judge whether enough
+// of a node's declared runtimes are usable to proceed: Qualify's own error return
+// joins every runtime's failure for logging, but startup should only abort once this
+// is empty (SPEC §4.3, §8.1, §8.3).
+func (a *agent) QualifiedRuntimes() []string { return a.qualifiedRuntimes() }
+
+func (a *agent) sendHeartbeat(ctx context.Context) error {
+	if a.client == nil {
+		return nil
+	}
+	var hostedL3 *domain.HostedL3Report
+	if a.hostL3 != nil {
+		restartAttempted, restartOK, rotated, err := a.hostL3.tick(ctx)
+		a.hostL3.logError(err)
+		report := a.hostL3.report(restartAttempted, restartOK, rotated)
+		hostedL3 = &report
+	}
+	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
+		NodeID:   a.cfg.NodeID,
+		Build:    buildID(),
+		Leases:   a.snapshotLeases(),
+		NodeNow:  a.now(),
+		Runtimes: a.qualifiedRuntimes(),
+		Instance: a.instance,
+		Draining: a.Draining(),
+		HostedL3: hostedL3,
+		Roots:    a.rootReport(),
+		Upgrade:  a.upgradeReport(),
+	})
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.targetVersion = res.TargetVersion
+	a.upgradeRollback = "" // reported above; it names an event, not an ongoing state
+	a.mu.Unlock()
+	return nil
+}
+
+// upgradeReport builds this heartbeat's self-upgrade facts (SPEC requirement 1-4), or nil on
+// a node built without a release version: such a node only ever upgrades manually.
+func (a *agent) upgradeReport() *domain.NodeUpgradeReport {
+	if a.cfg.Version == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return &domain.NodeUpgradeReport{
+		Version:        a.cfg.Version,
+		Policy:         a.cfg.UpgradePolicy.String(),
+		Available:      a.upgradeAvailable,
+		RollbackReason: a.upgradeRollback,
+	}
+}
+
+// checkUpgrade applies this node's self-upgrade policy to the target version its last
+// heartbeat advertised (SPEC requirement 1-4), on its own clock independent of the
+// heartbeat loop (upgradeCheckLoop). A pinned node never moves past its pin; a notify node
+// only recomputes whether it is behind target, reported on the next heartbeat; an auto node
+// with an Upgrader configured drives the actual fetch/verify/swap, recording any rollback the
+// same way.
+func (a *agent) checkUpgrade(ctx context.Context) {
+	if a.cfg.Version == "" {
+		return
+	}
+	a.mu.Lock()
+	target := a.targetVersion
+	a.mu.Unlock()
+	policy := a.cfg.UpgradePolicy
+	if target == "" || target == a.cfg.Version || !policy.AllowsTarget(target) {
+		a.mu.Lock()
+		a.upgradeAvailable = ""
+		a.mu.Unlock()
+		return
+	}
+	if policy.Mode != UpgradeModeAuto {
+		// notify (including the zero value, SPEC requirement 2): surface the fact on the
+		// next heartbeat; L0 raises the owner-facing attention item.
+		a.mu.Lock()
+		a.upgradeAvailable = target
+		a.mu.Unlock()
+		return
+	}
+	if a.cfg.Upgrader == nil {
+		return
+	}
+	u := *a.cfg.Upgrader
+	u.OnRollback = func(reason string) {
+		if a.cfg.Upgrader.OnRollback != nil {
+			a.cfg.Upgrader.OnRollback(reason)
+		}
+		a.mu.Lock()
+		a.upgradeRollback = reason
+		a.mu.Unlock()
+	}
+	res, err := u.Upgrade(ctx, a.cfg.Version, target)
+	if err != nil && a.cfg.Stderr != nil {
+		fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
+	}
+	_ = res
+}
+
+// deliverLiveMessages pulls pending `teuet say` notes for the node's active leases and
+// hands each to its runtime via Inject, when the adapter declared CapabilityInject and
+// the lease is still active; it reports delivery on the next call rather than this one,
+// since L0 only needs to know once the node is sure (SPEC §2.7). A
+// message whose runtime lacks the capability, or whose lease has already ended, is left
+// alone: L0 folds it into the dossier's next run brief itself. Called on the node's own
+// heartbeat cadence, alongside Heartbeat.
+func (a *agent) deliverLiveMessages(ctx context.Context) error {
+	if a.client == nil {
+		return nil
+	}
+	a.mu.Lock()
+	runIDs := slices.Sorted(maps.Keys(a.activeLeases))
+	ack := a.pendingAck
+	a.pendingAck = nil
+	a.mu.Unlock()
+	if len(runIDs) == 0 && len(ack) == 0 {
+		return nil
+	}
+	res, err := a.client.LiveMessages(ctx, kernel.LiveMessagesRequest{NodeID: a.cfg.NodeID, RunIDs: runIDs, Ack: ack})
+	if err != nil {
+		a.mu.Lock()
+		a.pendingAck = append(a.pendingAck, ack...)
+		a.mu.Unlock()
+		return err
+	}
+	var delivered []domain.ID
+	for runID, messages := range res.Messages {
+		a.mu.Lock()
+		name := a.runtimeOf[runID]
+		rt := a.runtimes[name]
+		epoch := a.activeLeases[runID]
+		a.mu.Unlock()
+		if rt == nil || !slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityInject) {
+			continue
+		}
+		ic, ok := rt.(plugin.InjectCapable)
+		if !ok {
+			continue
+		}
+		for _, msg := range messages {
+			text := ""
+			if msg.Payload.Note != nil {
+				text = *msg.Payload.Note
+			}
+			if err := ic.Inject(ctx, plugin.InjectRequest{RunID: runID, LeaseEpoch: epoch, Text: text}); err == nil {
+				delivered = append(delivered, msg.ID)
+			}
+		}
+	}
+	if len(delivered) > 0 {
+		a.mu.Lock()
+		a.pendingAck = append(a.pendingAck, delivered...)
+		a.mu.Unlock()
+	}
+	return nil
+}
+
+// buildID names the running binary: its VCS revision, else the module version.
+func buildID() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return info.Main.Version
+}
+
+func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
+	a.mu.Lock()
+	alreadyRunning := a.heartbeatLoop
+	a.mu.Unlock()
+	if alreadyRunning || a.cfg.HeartbeatInterval <= 0 {
+		return func() {}
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// Run executes the steady-state poll, probe, and heartbeat loops. Cancelling claimCtx
+// (the node's first SIGTERM/SIGINT) starts draining: every worker slot stops claiming
+// new leases immediately, while the heartbeat, probe, and worktree-GC loops and any
+// run already in flight keep going on runCtx. Draining ends, and Run returns nil, once
+// every slot has stopped (no more leases in flight); cancelling runCtx directly (a
+// second signal) or letting Config.DrainTimeout elapse while draining cancels any
+// still-running run exactly as a lost lease does today (SPEC §8.1, §8.3).
+// Each of Config.Concurrency worker slots pulls and executes its own leases, plus
+// Config.MergeConcurrency slots dedicated to merge leases (SPEC §4, requirement 6),
+// when Concurrency > 0 and MergeConcurrency > 0.
+func (a *agent) Run(claimCtx, runCtx context.Context) error {
+	if a.client == nil {
+		return errors.New("kernel client is required")
+	}
+	defer a.closeRuntimes()
+
+	a.mu.Lock()
+	a.heartbeatLoop = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.heartbeatLoop = false
+		a.mu.Unlock()
+	}()
+
+	runCtx, cancelRun := context.WithCancel(runCtx)
+	defer cancelRun()
+
+	var slots sync.WaitGroup
+	for range a.cfg.Concurrency {
+		slots.Go(func() { a.pollLeases(claimCtx, runCtx) })
+	}
+	if a.cfg.Concurrency > 0 {
+		for range a.cfg.MergeConcurrency {
+			slots.Go(func() { a.pollMergeLeases(claimCtx, runCtx) })
+		}
+	}
+	go func() {
+		// Draining is complete once every slot has stopped claiming and finished
+		// whatever it had in flight (or runCtx was already cancelled). An L3-only
+		// node (Concurrency == 0) has no worker or merge slots and stays up until
+		// claimCtx or runCtx is cancelled. Either way, the periodic loops below can
+		// then stop too.
+		if a.cfg.Concurrency == 0 {
+			select {
+			case <-claimCtx.Done():
+			case <-runCtx.Done():
+			}
+		} else {
+			slots.Wait()
+		}
+		cancelRun()
+	}()
+	go func() {
+		select {
+		case <-claimCtx.Done():
+		case <-runCtx.Done():
+			return
+		}
+		a.draining.Store(true)
+		timer := time.NewTimer(a.cfg.DrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancelRun()
+		case <-runCtx.Done():
+		}
+	}()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_ = a.sendHeartbeat(runCtx)
+		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
+	})
+	wg.Go(func() {
+		_ = a.deliverLiveMessages(runCtx)
+		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages)
+	})
+	wg.Go(func() { runPeriodic(runCtx, a.cfg.ProbeInterval, a.probeAll) })
+	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
+	wg.Go(func() { a.upgradeCheckLoop(runCtx) })
+	wg.Go(func() {
+		_ = a.reclaimWorktrees(runCtx)
+		runPeriodic(runCtx, worktreeGCInterval, a.reclaimWorktrees)
+	})
+	slots.Wait()
+	wg.Wait()
+	return nil
+}
+
+// Draining reports whether the node has stopped claiming new leases and is waiting
+// for runs already in flight to finish (SPEC §8.1).
+func (a *agent) Draining() bool { return a.draining.Load() }
+
+// pollLeases is one worker slot: it executes one lease at a time, claimed on claimCtx
+// and run on runCtx, until claimCtx is cancelled. While idle, its PullLease attempts
+// are coalesced and exponentially backed off across every slot on this node through
+// a.idle (SPEC §4.1, §8.3), rather than each slot polling on its own fixed timer.
+// It excludes RunVerifier once the node's local verifier cap is full (SPEC §4,
+// requirement 4); a merge lease is otherwise as eligible here as anywhere else.
+func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
+	a.pollLeasesFiltered(claimCtx, runCtx, nil, a.verifierExcludeRoles)
+}
+
+// pollMergeLeases is a slot dedicated to merge leases (SPEC §4, requirement 6): it
+// asks only for RunMerge, so it is never handed a model run in place of a merge that
+// is not yet queued, and it does not count toward Config.Concurrency, so a merge
+// lease is never left waiting behind a node's worker slots, all busy on model runs.
+func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context) {
+	only := []domain.RunRole{domain.RunMerge}
+	a.pollLeasesFiltered(claimCtx, runCtx, only, func() []domain.RunRole { return nil })
+}
+
+// pollLeasesFiltered is pollLeases' shared loop, parameterized by onlyRoles (fixed
+// for the call's lifetime) and excludeRoles (recomputed before every claim, so a
+// worker slot's verifier exclusion can change as the node's own load changes).
+func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole) {
+	for {
+		if claimCtx.Err() != nil {
+			return
+		}
+		var claimed *kernel.PullLeaseResult
+		leased, err := a.idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
+			pull, err := a.claimLease(ctx, onlyRoles, excludeRoles())
+			if err != nil {
+				return false, err
+			}
+			claimed = pull
+			return pull != nil, nil
+		})
+		if claimCtx.Err() != nil {
+			return
+		}
+		if claimed != nil {
+			a.runClaimedLease(runCtx, *claimed)
+			continue // more work may be queued; try again immediately
+		}
+		if err != nil {
+			leased = false // a transient claim error is not "nothing queued", but still waits
+		}
+		wake := a.idle.waitChan()
+		timer := time.NewTimer(a.idle.next(leased))
+		select {
+		case <-claimCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		case <-wake:
+			timer.Stop()
+		}
+	}
+}
+
+// claimLease issues one PullLease RPC, reporting the grant only to its own caller:
+// idle.poll coalesces this call itself across a node's idle slots, so a quiet node
+// never has more than one slot hitting the network per round (SPEC §4.1, §8.3).
+// onlyRoles and excludeRoles are the node's own scheduling filters for this one
+// call (SPEC §4, requirements 4 and 6); either or both may be nil.
+func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain.RunRole) (*kernel.PullLeaseResult, error) {
+	// Reap, once, before this node claims its first lease (SPEC §9.11): any adapter
+	// process group a prior incarnation of this node left running is this node's own
+	// responsibility, and it must not start claiming work while one might still be
+	// running unsupervised.
+	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{
+		NodeID: a.cfg.NodeID, OnlyRoles: onlyRoles, ExcludeRoles: excludeRoles,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !pull.Leased || pull.Run == nil {
+		return nil, nil
+	}
+	return &pull, nil
+}
+
+// verifierExcludeRoles reports the ExcludeRoles this node's ordinary worker slots
+// pass to claimLease: RunVerifier once the node's local cap on concurrent heavy
+// verifier/probe runs is full (SPEC §4, requirement 4), so it is never leased more
+// of that work than it can run right now -- the rest queue on the node (held by the
+// kernel, not claimed) instead of sitting on an idle lease.
+func (a *agent) verifierExcludeRoles() []domain.RunRole {
+	if len(a.verifierCap) >= cap(a.verifierCap) {
+		return []domain.RunRole{domain.RunVerifier}
+	}
+	return nil
+}
+
+// runClaimedLease executes and reports a lease this slot (and no other) claimed. Its
+// grant, and then its end, each reset every slot's idle wait to the minimum (SPEC
+// §4.1, §8.3): the queue has very likely changed either way.
+func (a *agent) runClaimedLease(runCtx context.Context, pull kernel.PullLeaseResult) {
+	a.idle.reset()
+	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
+	if err == nil {
+		_ = a.recordReceipt(runCtx, receipt)
+	}
+	a.idle.reset()
+}
+
+// reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.
+func (a *agent) reclaimWorktrees(ctx context.Context) error {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	lister, listed := a.client.(TerminalDossierLister)
+	if !ok || !listed || m.baseDir == "" {
+		return nil
+	}
+	ids := m.dossierDirs()
+	if len(ids) == 0 {
+		return nil
+	}
+	terminal, err := lister.TerminalDossiers(ctx, ids)
+	if err != nil {
+		return err
+	}
+	busy := make(map[domain.ID]bool)
+	for _, l := range a.snapshotLeases() {
+		busy[domain.ID(sanitizePathSegment(string(l.RunID)))] = true
+	}
+	for _, id := range terminal {
+		for _, runID := range m.reclaim(id, busy) {
+			_ = removeRunStream(a.cfg.StateDir, runID)
+			removeRunTmpdir(string(runID))
+		}
+	}
+	return nil
+}
+
+// upgradeCheckLoop runs checkUpgrade on its own jittered clock (SPEC requirement 2),
+// independent of the heartbeat loop that merely learns the target version: checking a
+// locally-held value is free, but an auto policy's check can download a release tarball, so
+// a whole fleet restarted together must not do that in lockstep.
+func (a *agent) upgradeCheckLoop(ctx context.Context) {
+	for {
+		timer := time.NewTimer(jitter(a.cfg.UpgradeCheckInterval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		a.checkUpgrade(ctx)
+	}
+}
+
+func runPeriodic(ctx context.Context, interval time.Duration, run func(context.Context) error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = run(ctx)
+		}
+	}
+}
+
+func (a *agent) closeRuntimes() {
+	a.mu.Lock()
+	runtimes := a.runtimes
+	a.runtimes = make(map[string]plugin.Runtime)
+	a.mu.Unlock()
+	for _, rt := range runtimes {
+		if rt != nil {
+			_ = rt.Close()
+		}
+	}
+}
+
+// cpuEnv is the per-run CPU cap for this node's concurrency (plugin.CapCPU), applied to worker
+// runs and verifier checks alike.
+func (a *agent) cpuEnv() map[string]string {
+	env := map[string]string{}
+	plugin.CapCPU(env, runtime.NumCPU(), a.cfg.Concurrency)
+	return env
+}
+
+func setDefaultEnv(env map[string]string, key, value string) {
+	if _, exists := env[key]; !exists {
+		env[key] = value
+	}
+}
+
+// rootReport returns the node's root usage/stray-process report for the heartbeat,
+// caching it for rootCacheTTL since InspectRoots walks every file under the node's
+// roots and scans all of /proc (SPEC §9.11). `node doctor` calls InspectRoots
+// directly instead, so its report is always fresh.
+func (a *agent) rootReport() RootReport {
+	now := a.now()
+
+	a.rootCacheMu.Lock()
+	defer a.rootCacheMu.Unlock()
+	if !a.rootCacheAt.IsZero() && now.Sub(a.rootCacheAt) < rootCacheTTL {
+		return a.rootCache
+	}
+
+	var wt string
+	if m, ok := a.worktrees.(*gitWorktreeManager); ok {
+		wt = m.baseDir
+	}
+	var runs string
+	if a.cfg.StateDir != "" {
+		runs = filepath.Join(a.cfg.StateDir, "runs")
+	}
+	a.rootCache = InspectRoots(wt, runs, a.cfg.CASRoot)
+	a.rootCacheAt = now
+	return a.rootCache
+}

@@ -1,0 +1,64 @@
+/* Activity: one feed grouped by day, one entry per burst. Tokens only. */
+.view-activity { position: relative; overscroll-behavior-y: contain; }
+.view-activity[data-updating] { opacity: 0.92; }
+
+.feed-filters { margin: 0 0 var(--space-2, 8px); gap: 6px; }
+.feed-filter-btn { cursor: pointer; }
+.feed-filter-btn[aria-pressed="true"] { background: var(--panel-2); color: var(--text, inherit); font-weight: 600; }
+
+.feed-day { margin: var(--space-4, 16px) 0 var(--space-1, 4px); min-width: 0; }
+.feed-day-label { margin: 0; color: var(--muted); font-weight: 600; }
+.feed-day-summary { margin-top: 2px; }
+
+/* The feed is one row-list grid (goal 1): a glyph column, a handle column sized to the widest
+   handle any entry on screen actually has, and a title column that takes the rest and ellipsizes.
+   Every entry -- and, inside a bulk entry, every stacked item line and its "+N more" line -- is a
+   subgrid row sharing those same tracks (.rowgrid-row/.rowgrid-contents, styles.css), so a handle
+   never drifts out of its column because a neighbouring entry's title is longer or shorter, and
+   "+N more" lands under the handles it is hiding rather than at the row's bare left edge. */
+.feed { display: grid; grid-template-columns: 1.4em min-content minmax(0, 1fr); column-gap: 8px; }
+.feed > * { grid-column: 1 / -1; }
+
+.feed-entry {
+  display: grid; grid-template-columns: subgrid; row-gap: 2px; padding: 6px 4px; border-bottom: 1px solid var(--line);
+  min-width: 0; max-width: 100%; cursor: pointer;
+}
+.feed-entry:hover, .feed-entry:focus-visible { background: var(--panel-2); transition: background var(--dur-fast) var(--ease-out); }
+.feed-entry:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: -2px; }
+.feed-entry-main { display: contents; }
+/* Every box between the entry and a row-list cell spans the full subgrid width (feed-entry-main's
+   promoted children row1/row2/expand; inside row1's bulk variant, each stacked item-line and the
+   "+N more" line) and, except row2, re-exposes the same tracks via `grid-template-columns:
+   subgrid` so glyph/handle/title (or glyph-spacer/"+N more") land in the feed's own columns. */
+.feed-entry-line1, .feed-entry-line2, .feed-expand, .feed-item-line, .feed-more { grid-column: 1 / -1; }
+.feed-glyph { text-align: center; }
+.feed-entry-line1, .feed-item-line, .feed-more {
+  display: grid; grid-template-columns: subgrid; align-items: baseline; column-gap: 8px; min-width: 0; max-width: 100%; line-height: 20px;
+}
+.feed-entry-line2 { display: flex; align-items: baseline; gap: 2px 8px; min-width: 0; max-width: 100%; line-height: 20px; }
+.feed-entry-line1.wrap, .feed-entry-line2.wrap { flex-wrap: wrap; }
+.feed-entry-line2 { color: var(--muted); }
+.feed-handle { white-space: nowrap; }
+.feed-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-verbs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.feed-more {
+  white-space: nowrap; background: none; border: 0; padding: 0; font: inherit; color: var(--link, inherit);
+  cursor: pointer; text-decoration: underline;
+}
+/* The bulk entry's stack of item-lines, and its expanded-in-place remainder, are themselves
+   subgrid rows (full width) whose own children stack vertically in the row-list's tracks. */
+.feed-entry-line1.stack-xs, .feed-expand.stack-xs { display: grid; grid-template-columns: subgrid; row-gap: 2px; min-width: 0; }
+.feed-expand { margin: 4px 0 2px 0; }
+.feed-hold { display: none; }
+.feed-pill {
+  position: fixed; top: 64px; left: 50%; z-index: 5; transform: translateX(-50%); padding: 4px 14px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text, inherit);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 8%); cursor: pointer;
+}
+.feed-pill[hidden] { display: none; }
+@media (max-width: 640px) {
+  .feed-title, .feed-verbs { white-space: nowrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-entry:hover { transition: none; }
+}

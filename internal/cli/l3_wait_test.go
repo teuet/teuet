@@ -1,0 +1,142 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// withShortWaitTuning shrinks the package-level knobs runL3Wait uses to split and retry, so tests
+// run in milliseconds/low seconds instead of waiting out a real 50s poll or 1s backoff.
+func withShortWaitTuning(t *testing.T, poll, backoff time.Duration) {
+	t.Helper()
+	prevPoll, prevBackoff := maxPollDuration, gatewayRetryBackoff
+	maxPollDuration, gatewayRetryBackoff = poll, backoff
+	t.Cleanup(func() { maxPollDuration, gatewayRetryBackoff = prevPoll, prevBackoff })
+}
+
+// jsonResult writes a successful (200) WaitInboxResult response.
+func jsonResult(w http.ResponseWriter, res domain.WaitInboxResult) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+// TestL3WaitLongTimeoutSplitsIntoShortPolls covers requirement 1: a --timeout much longer than a
+// single poll is spent as several bounded long-poll requests, each holding for at most
+// maxPollDuration, rather than one request that an intermediary gateway could cut off. The fake
+// server holds every request for its requested ?timeout= and always reports TimedOut, so the
+// call only returns once the whole --timeout budget is spent, by which point it must have made
+// more than one request and exited with the distinct timeout status.
+func TestL3WaitLongTimeoutSplitsIntoShortPolls(t *testing.T) {
+	withShortWaitTuning(t, time.Second, time.Second)
+
+	var requests int64
+	var maxRequestedSeconds int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&requests, 1)
+		secs, _ := strconv.Atoi(r.URL.Query().Get("timeout"))
+		for {
+			prev := atomic.LoadInt64(&maxRequestedSeconds)
+			if int64(secs) <= prev || atomic.CompareAndSwapInt64(&maxRequestedSeconds, prev, int64(secs)) {
+				break
+			}
+		}
+		if secs > 0 {
+			time.Sleep(time.Duration(secs) * time.Second)
+		}
+		jsonResult(w, domain.WaitInboxResult{Owner: "alice", Cursor: 7, TimedOut: true})
+	}))
+	defer server.Close()
+
+	client, err := api.NewClient(api.ClientConfig{BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	ctx := t.Context()
+	cfg := waitConfig{Cursor: 0, Timeout: 3 * time.Second, Owner: "alice", Output: outputText}
+	var stdout bytes.Buffer
+	start := time.Now()
+	err = runL3Wait(ctx, cfg, &stdout, false, client)
+	elapsed := time.Since(start)
+
+	if err != errWaitTimedOut {
+		t.Fatalf("runL3Wait error = %v, want errWaitTimedOut", err)
+	}
+	got := atomic.LoadInt64(&requests)
+	if got < 2 {
+		t.Fatalf("made %d request(s) for a %v --timeout with a %v poll cap; want more than one", got, cfg.Timeout, maxPollDuration)
+	}
+	if max := atomic.LoadInt64(&maxRequestedSeconds); max > int64(maxPollDuration/time.Second) {
+		t.Fatalf("a single request asked the server to hold for %ds, want at most %v", max, maxPollDuration)
+	}
+	// minPollDuration can shave up to one poll's worth off the end of the budget (a final sliver
+	// too short to be worth another round trip), so allow for that without letting it run long.
+	if elapsed < cfg.Timeout-maxPollDuration || elapsed > cfg.Timeout+maxPollDuration {
+		t.Fatalf("returned after %v, want close to the %v --timeout budget spent", elapsed, cfg.Timeout)
+	}
+	if !bytes.Contains(stdout.Bytes(), []byte("timed out")) {
+		t.Fatalf("stdout = %q, want a timeout message", stdout.String())
+	}
+}
+
+// TestL3WaitRetriesGatewayErrorsWithinBudget covers requirement 2: a transient gateway error
+// (HTTP 524, as Cloudflare returns when a long poll outlasts its own idle timeout) is retried
+// inside the --timeout budget rather than surfaced as a CLI error, so a wait that eventually
+// gets a real answer from the server still succeeds.
+func TestL3WaitRetriesGatewayErrorsWithinBudget(t *testing.T) {
+	withShortWaitTuning(t, 2*time.Second, 20*time.Millisecond)
+
+	var requests int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt64(&requests, 1)
+		if n <= 2 {
+			// Simulate Cloudflare's 524 (and a plain 502) cutting the long poll off before the
+			// server itself ever replied.
+			if n == 1 {
+				w.WriteHeader(524)
+			} else {
+				w.WriteHeader(http.StatusBadGateway)
+			}
+			return
+		}
+		jsonResult(w, domain.WaitInboxResult{
+			Owner: "alice", Cursor: 9, TimedOut: false,
+			Asks: []domain.Ask{{ID: "ask-1", Kind: "clarify", Question: "which repo?"}},
+		})
+	}))
+	defer server.Close()
+
+	client, err := api.NewClient(api.ClientConfig{BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	ctx := t.Context()
+	cfg := waitConfig{Cursor: 0, Timeout: 5 * time.Second, Owner: "alice", Output: outputText}
+	var stdout bytes.Buffer
+	start := time.Now()
+	err = runL3Wait(ctx, cfg, &stdout, false, client)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("runL3Wait error = %v, want nil (the gateway errors should retry, not surface)", err)
+	}
+	if got := atomic.LoadInt64(&requests); got != 3 {
+		t.Fatalf("made %d request(s), want exactly 3 (two gateway failures, then the real reply)", got)
+	}
+	if elapsed >= cfg.Timeout {
+		t.Fatalf("took %v to succeed, want well under the %v --timeout budget it never needed to exhaust", elapsed, cfg.Timeout)
+	}
+	if !bytes.Contains(stdout.Bytes(), []byte("which repo?")) {
+		t.Fatalf("stdout = %q, want the delivered ask", stdout.String())
+	}
+}

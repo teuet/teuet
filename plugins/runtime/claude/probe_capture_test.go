@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"testing"
+
+	"encoding/json"
+
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// probeStream is a real `claude -p ... --output-format stream-json --verbose` transcript
+// (claude-cli 2.1.348), captured on this node with a trivial prompt and replayed verbatim
+// except for invented session/message ids, paths, and the unrelated tool/mcp/plugin lists
+// on the "system" init row (dossier id-665DMCQE7XAZLFXPJ5QQRFQPVI requirement 1). It is the
+// only real capture available: applyClaudeUsage never calls a CLI (see its own comment,
+// and the AGENTS.md line this change does not touch), so there is no separate quota
+// command to capture for claude.
+//
+//go:embed testdata/probe.jsonl
+var probeStream string
+
+// TestClaudeStreamParsesRealCapture replays the real transcript above through the adapter's
+// stream-line parser (claudeStreamRow, totalTokens, extractClaudeError) and checks it reaches
+// the same token count, cost, and output the real claude CLI reported.
+func TestClaudeStreamParsesRealCapture(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "claude", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+probeStream+"EOF\n")
+	adapter := &claudeAdapter{binary: bin, newID: func() string { return "test-session" }}
+
+	var gotOutput string
+	var gotTokens *int64
+	var gotCost *float64
+	err := adapter.Start(context.Background(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
+		if ev.Output != "" {
+			gotOutput = ev.Output
+		}
+		if ev.Usage != nil {
+			if ev.Usage.Tokens != nil {
+				gotTokens = ev.Usage.Tokens
+			}
+			if ev.Usage.Cost != nil {
+				gotCost = ev.Usage.Cost
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	if gotOutput != "OK" {
+		t.Errorf("Output = %q, want %q", gotOutput, "OK")
+	}
+	// The real result row's usage (input+cache_creation+cache_read+output) is
+	// 2+27247+11843+18 = 39110; the result row wins over the summed assistant usage.
+	if gotTokens == nil || *gotTokens != 39110 {
+		t.Errorf("Tokens = %v, want 39110", gotTokens)
+	}
+	if gotCost == nil || *gotCost != 0.2208414 {
+		t.Errorf("Cost = %v, want 0.2208414", gotCost)
+	}
+}
+
+//go:embed testdata/oauth_usage.json
+var oauthUsageCapture []byte
+
+// TestClaudeOAuthUsageRealCapture feeds applyClaudeOAuthUsage the sanitized response the real
+// OAuth usage endpoint returned (12-18): five_hour is null on this plan and seven_day carries
+// the governing window, which must become the pool's reading.
+func TestClaudeOAuthUsageRealCapture(t *testing.T) {
+	var usage claudeOAuthUsageResponse
+	if err := json.Unmarshal(oauthUsageCapture, &usage); err != nil {
+		t.Fatalf("real capture no longer parses: %v", err)
+	}
+	var resp plugin.ProbeResponse
+	applyClaudeOAuthUsage(&resp, usage)
+	if resp.QuotaUnavailable != "" || resp.RemainingPercent == nil || *resp.RemainingPercent != 27 {
+		t.Fatalf("reading = %+v, want 27%% remaining from the seven_day window", resp)
+	}
+	if resp.Window != "7d" {
+		t.Fatalf("Window = %q, want 7d", resp.Window)
+	}
+}

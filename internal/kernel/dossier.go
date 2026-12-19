@@ -1,0 +1,549 @@
+package kernel
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func canPlan(actor domain.Principal) bool {
+	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalL3
+}
+
+func bytesHash(data []byte) domain.Hash {
+	digest := sha256.Sum256(data)
+	return domain.Hash(hex.EncodeToString(digest[:]))
+}
+
+func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) (domain.Intent, error) {
+	if strings.TrimSpace(draft.Goal) == "" {
+		return domain.Intent{}, invalid("intent requires a goal")
+	}
+	title, err := validTitle(draft.Title)
+	if err != nil {
+		return domain.Intent{}, err
+	}
+	draft.Title = title
+	type check struct {
+		ID         domain.ID        `json:"id"`
+		Kind       domain.CheckKind `json:"kind"`
+		Spec       string           `json:"spec"`
+		Required   bool             `json:"required"`
+		FailOnBase bool             `json:"fail_on_base,omitempty"`
+	}
+	canonical := struct {
+		Goal       string  `json:"goal"`
+		Acceptance []check `json:"acceptance"`
+	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance))}
+	seen := make(map[domain.ID]bool)
+	for _, item := range draft.Acceptance {
+		if strings.TrimSpace(string(item.ID)) == "" || strings.TrimSpace(item.Spec) == "" || seen[item.ID] {
+			return domain.Intent{}, invalid("acceptance requires unique check IDs and a specification")
+		}
+		if err := item.Validate(); err != nil {
+			return domain.Intent{}, invalid(err.Error())
+		}
+		switch item.Kind {
+		case domain.CheckProbe:
+			if !item.Required {
+				return domain.Intent{}, invalid("probe checks must be required: the verifier runs only required probes")
+			}
+			// fail_on_base compares the delivery against a single recorded base commit (SPEC
+			// §3.4). A dossier with no repository target (a design delivery) has nothing to
+			// merge and is always scored from the delivery leg alone, by design (verifyFail
+			// OnBaseDeliveryOnly). But a multi-repo dossier never sets a base at all
+			// (renderLeaseBrief only resolves one for len(RepoTargets)==1), so it would
+			// silently take that same delivery-leg-only path pre-merge too, never proving the
+			// check against base. Reject it outright instead.
+			if item.FailOnBase && repoTargets > 1 {
+				return domain.Intent{}, invalid("fail_on_base checks do not support multiple repository targets")
+			}
+		case domain.CheckHuman, domain.CheckSpotCheck:
+		case domain.CheckMutation:
+			if repoTargets != 1 {
+				return domain.Intent{}, invalid("mutation checks require a single repository")
+			}
+			if _, err := plugin.ParseMutationSpec(item.Spec); err != nil {
+				return domain.Intent{}, invalid(err.Error())
+			}
+		default:
+			return domain.Intent{}, invalid("unknown acceptance check kind")
+		}
+		seen[item.ID] = true
+		canonical.Acceptance = append(canonical.Acceptance, check(item))
+	}
+	data, err := json.Marshal(canonical)
+	if err != nil {
+		return domain.Intent{}, err
+	}
+	draft.Acceptance = append([]domain.Check{}, draft.Acceptance...)
+	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: bytesHash(data)}, nil
+}
+
+// dependencyDepth validates the proposed edges and finds the longest upstream chain.
+func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
+	const visiting = -1
+	depths := make(map[domain.ID]int)
+	var visit func(domain.ID) (int, error)
+	visit = func(current domain.ID) (int, error) {
+		if depth, ok := depths[current]; ok {
+			if depth == visiting {
+				return 0, invalid("dependency cycle")
+			}
+			return depth, nil
+		}
+		upstream := deps
+		if current != id {
+			if strings.TrimSpace(string(current)) == "" {
+				return 0, invalid("empty dependency ID")
+			}
+			d, err := c.tx.Dossier(c.ctx, current)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return 0, err
+			}
+			upstream = d.DependsOn
+		}
+		depths[current] = visiting
+		longest := 0
+		for _, dep := range upstream {
+			depth, err := visit(dep)
+			if err != nil {
+				return 0, err
+			}
+			longest = max(longest, depth+1)
+		}
+		depths[current] = longest
+		return longest, nil
+	}
+	return visit(id)
+}
+
+// dependencyStatus distinguishes a blocked dossier from one waiting on active upstream work.
+func (c command) dependencyStatus(deps []domain.ID) (blocked, active bool, err error) {
+	for _, id := range deps {
+		dep, err := c.tx.Dossier(c.ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			blocked = true
+			continue
+		}
+		if err != nil {
+			return false, false, err
+		}
+		switch dep.State {
+		case domain.DossierConfirmed:
+		case domain.DossierParked, domain.DossierCancelled:
+			blocked = true
+		default:
+			blocked, active = true, true
+		}
+	}
+	return blocked, active, nil
+}
+
+func validDossierBudget(b domain.Budget) bool {
+	return (b.TokensCap == nil || *b.TokensCap >= 0) &&
+		(b.WallCap == nil || *b.WallCap >= 0) &&
+		(b.CostCap == nil || validCost(*b.CostCap))
+}
+
+// repoTargets copies explicit targets, or defaults the only registered repository.
+// The result is never nil: an empty slice is a dossier with no merge target.
+func (c command) repoTargets(draft []domain.RepoTarget) ([]domain.RepoTarget, error) {
+	if len(draft) == 0 {
+		repos, err := c.tx.Repositories(c.ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(repos) == 1 {
+			return []domain.RepoTarget{{RepoID: repos[0].ID}}, nil
+		}
+		return []domain.RepoTarget{}, nil
+	}
+	targets := append([]domain.RepoTarget{}, draft...)
+	seen := make(map[domain.ID]bool, len(targets))
+	for i := range targets {
+		if strings.TrimSpace(string(targets[i].RepoID)) == "" {
+			return nil, invalid("repository target requires a repository ID")
+		}
+		if seen[targets[i].RepoID] {
+			return nil, invalid("repository targets must be distinct")
+		}
+		seen[targets[i].RepoID] = true
+		targets[i].PathsHint = append([]string{}, targets[i].PathsHint...)
+	}
+	return targets, nil
+}
+
+func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error) {
+	if !canPlan(actor) {
+		return domain.Dossier{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+		return c.createDossier(draft)
+	})
+}
+
+func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	if strings.TrimSpace(string(draft.KRID)) == "" || strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
+		return domain.Dossier{}, invalid("dossier requires a key result and human owner")
+	}
+	if err := c.requireOpenKR(draft.KRID); err != nil {
+		return domain.Dossier{}, err
+	}
+	if draft.Weight == "" {
+		draft.Weight = domain.WeightStandard
+	}
+	if draft.Weight != domain.WeightLight && draft.Weight != domain.WeightStandard {
+		return domain.Dossier{}, invalid("unknown dossier weight")
+	}
+	if draft.ComplexityTier != nil {
+		switch *draft.ComplexityTier {
+		case domain.ComplexityS, domain.ComplexityM, domain.ComplexityL:
+		default:
+			return domain.Dossier{}, invalid("unknown complexity tier")
+		}
+	}
+	var minTier *domain.ModelTier
+	if draft.MinModelTier != nil {
+		if !validModelTier(*draft.MinModelTier) {
+			return domain.Dossier{}, invalid("unknown minimum model tier")
+		}
+		t := *draft.MinModelTier
+		minTier = &t
+	}
+	var reqCaps []string
+	if len(draft.RequiredCapabilities) > 0 {
+		var err error
+		reqCaps, err = orderedStrings(draft.RequiredCapabilities)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	if !validDossierBudget(draft.Budget) {
+		return domain.Dossier{}, invalid("invalid dossier budget")
+	}
+	// Resolve targets before the intent so a mutation check sees the defaulted
+	// repository. One registered repository is the quickstart case: the dossier
+	// names it. Zero or several stay empty, and a later merge escalates instead
+	// of leasing a scope the broker will reject.
+	targets, err := c.repoTargets(draft.RepoTargets)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	requirements := 0
+	for _, line := range strings.Split(draft.Intent.Goal, "\n") {
+		i := 0
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(line) && line[i] == '.' {
+			requirements++
+		}
+	}
+	required := 0
+	for _, item := range draft.Intent.Acceptance {
+		if item.Required {
+			required++
+		}
+	}
+	if requirements > required {
+		return domain.Dossier{}, invalid(fmt.Sprintf("goal has %d numbered requirements but %d required checks", requirements, required))
+	}
+	intent, err := makeIntent(draft.Intent, 1, len(targets))
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	kr, err := c.tx.KeyResult(c.ctx, draft.KRID)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	ordinal, err := c.tx.NextOrdinal(c.ctx, domain.EntityDossier, draft.KRID)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	d := domain.Dossier{
+		Handle: domain.NewHandle(kr.Handle.Handle, "W", ordinal),
+		ID:     c.s.ids.NewID(), KRID: draft.KRID, Owner: draft.Owner, Rev: 1, Intent: intent,
+		Weight: draft.Weight, ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
+		RepoTargets: targets, State: domain.DossierOpen, Attempts: []domain.Attempt{},
+		PolicyPackVer: c.s.cfg.PolicyPackVer, Budget: draft.Budget,
+		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags,
+		MinModelTier: minTier, RequiredCapabilities: reqCaps,
+		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
+	}
+	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	basis := "declared"
+	if d.ComplexityTier == nil {
+		d.ComplexityTier = new(dispatch.DeriveComplexity(targets, depth, intent.IntentDraft))
+		basis = "derived"
+	}
+	d.WaitingOn, err = c.waiting(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	ev := c.event(domain.EventDossierCreated, domain.EntityDossier, d.ID, &d.ID)
+	ev.DossierRev = &d.Rev
+	ev.Detail.RelatedIDs = append([]domain.ID{d.KRID}, d.DependsOn...)
+	ev.Detail.Changes, err = fieldChange[any](nil, "complexity_basis", nil, basis)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	var assignment *domain.ExperimentAssignment
+	if c.s.cfg.Genome != nil {
+		if err := c.ensureGenome(); err != nil {
+			return domain.Dossier{}, err
+		}
+		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		d.PolicyPackVer = active.Label
+	}
+	if c.s.cfg.Evolution != nil {
+		pin, a, err := c.s.cfg.Evolution.AssignDossier(c.ctx, c.tx, d, c.at)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if pin != "" {
+			d.PolicyPackVer = pin
+		}
+		assignment = a
+	}
+	if err := c.tx.InsertDossier(c.ctx, d, ev); err != nil {
+		return domain.Dossier{}, err
+	}
+	if assignment != nil {
+		ev := c.event(domain.EventExperimentStarted, domain.EntityExperiment, assignment.ExperimentID, &d.ID)
+		ev.Detail.ReasonCode = "dossier_enrolled"
+		if err := c.tx.InsertExperimentAssignment(c.ctx, *assignment, ev); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	return d, nil
+}
+
+func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, deps []domain.ID) (domain.Dossier, error) {
+	if !canPlan(actor) {
+		return domain.Dossier{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+		d, err := c.tx.Dossier(ctx, id)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if d.Rev != base {
+			return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
+		}
+		if domain.TerminalState(d.State) {
+			return domain.Dossier{}, invalid("terminal dossier")
+		}
+		next := d
+		next.DependsOn = domain.OrderedIDs(deps)
+		if slices.Equal(d.DependsOn, next.DependsOn) {
+			return d, nil
+		}
+		if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
+			return domain.Dossier{}, err
+		}
+		next, err = c.save(d, next, domain.EventDependencyChanged, domain.EventDetail{})
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.reconcile(next, false)
+	})
+}
+
+func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return domain.WaitNone, nil
+	}
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return "", err
+	}
+	if waitingForAsk(asks) {
+		return domain.WaitHuman, nil
+	}
+	blocked, _, err := c.dependencyStatus(d.DependsOn)
+	if err != nil {
+		return "", err
+	}
+	if blocked {
+		return domain.WaitDeps, nil
+	}
+	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
+	if err != nil {
+		return "", err
+	}
+	if kr.Paused {
+		return domain.WaitL3, nil
+	}
+	if d.State == domain.DossierOpen || d.State == domain.DossierRunning {
+		blocked, err := c.budgetBlocked(d)
+		if err != nil {
+			return "", err
+		}
+		if blocked {
+			return domain.WaitBudget, nil
+		}
+	}
+	if d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation only.
+		res, err := c.acceptance(d)
+		if err != nil {
+			return "", err
+		}
+		if res.humanOwed {
+			return domain.WaitHuman, nil
+		}
+	}
+	return domain.WaitNone, nil
+}
+
+func isFleetWait(w domain.WaitingOn) bool {
+	return w == domain.WaitNode || w == domain.WaitQuota || w == domain.WaitL2 || w == domain.WaitL3
+}
+
+// save writes one business revision, including the wait derived from the proposed state.
+func (c command) save(before, after domain.Dossier, kind domain.EventKind, detail domain.EventDetail) (domain.Dossier, error) {
+	if before.State != after.State && !transitionAllowed(before.State, after.State) {
+		return domain.Dossier{}, invalid("illegal dossier state transition")
+	}
+	wait, err := c.waiting(after)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	switch {
+	case domain.TerminalState(after.State) || after.State == domain.DossierParked:
+		after.WaitingOn = domain.WaitNone
+	case wait != domain.WaitNone:
+		after.WaitingOn = wait
+	case after.WaitingOn != before.WaitingOn:
+		// Preserve caller-supplied wait transition (e.g. fleet WaitNode/WaitQuota/WaitL2/WaitL3 or explicit clear).
+	case isFleetWait(before.WaitingOn) && before.State == after.State:
+		// A fleet wait survives edits in place; a state transition (a reject sending a delivery back
+		// to rework) answers it, so the wait is recomputed and clears.
+		after.WaitingOn = before.WaitingOn
+	default:
+		after.WaitingOn = domain.WaitNone
+	}
+	fields := []struct {
+		name          string
+		before, after any
+	}{
+		{"state", before.State, after.State},
+		{"kr_id", before.KRID, after.KRID},
+		{"handle", before.Handle.Handle, after.Handle.Handle},
+		{"waiting_on", before.WaitingOn, after.WaitingOn},
+		{"weight", before.Weight, after.Weight},
+		{"depends_on", append([]domain.ID{}, before.DependsOn...), append([]domain.ID{}, after.DependsOn...)},
+		{"repo_targets", append([]domain.RepoTarget{}, before.RepoTargets...), append([]domain.RepoTarget{}, after.RepoTargets...)},
+		{"intent", before.Intent, after.Intent},
+		{"approach", before.Approach, after.Approach},
+		{"priority", before.Priority, after.Priority},
+		{"budget", before.Budget, after.Budget},
+		{"park_reason", before.ParkReason, after.ParkReason},
+		{"delivery", before.Delivery, after.Delivery},
+		{"confirmed_at", before.ConfirmedAt, after.ConfirmedAt},
+		{"confirm_basis", before.ConfirmBasis, after.ConfirmBasis},
+		{"attempts", append([]domain.Attempt{}, before.Attempts...), append([]domain.Attempt{}, after.Attempts...)},
+		{"rework_count", before.ReworkCount, after.ReworkCount},
+		{"policy_pack_ver", before.PolicyPackVer, after.PolicyPackVer},
+		{"folded_into", before.FoldedInto, after.FoldedInto},
+	}
+	for _, field := range fields {
+		detail.Changes, err = fieldChange(detail.Changes, field.name, field.before, field.after)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	if len(detail.Changes) == 0 {
+		return before, nil
+	}
+	after.Rev = before.Rev + 1
+	if c.at.After(after.LastEventAt) {
+		after.LastEventAt = c.at
+	}
+	ev := c.event(kind, domain.EntityDossier, after.ID, &after.ID)
+	ev.DossierRev = &after.Rev
+	ev.Detail = detail
+	if err := c.tx.UpdateDossier(c.ctx, before.Rev, after, ev); err != nil {
+		return domain.Dossier{}, err
+	}
+	return after, nil
+}
+
+func transitionAllowed(from, to domain.DossierState) bool {
+	switch from {
+	case domain.DossierOpen:
+		return to == domain.DossierRunning || to == domain.DossierParked || to == domain.DossierCancelled
+	case domain.DossierRunning:
+		return to == domain.DossierDelivered || to == domain.DossierParked || to == domain.DossierCancelled
+	case domain.DossierDelivered:
+		return to == domain.DossierConfirmed || to == domain.DossierRunning || to == domain.DossierParked || to == domain.DossierCancelled
+	case domain.DossierParked:
+		return to == domain.DossierOpen || to == domain.DossierCancelled
+	default:
+		return false
+	}
+}
+
+func (c command) readyForDelivery(d domain.Dossier) (bool, error) {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return false, nil
+	}
+	blocked, _, err := c.dependencyStatus(d.DependsOn)
+	if blocked || err != nil {
+		return false, err
+	}
+	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
+	return err == nil && !kr.Paused, err
+}
+
+func (c command) setState(d domain.Dossier, state domain.DossierState, reason string) (domain.Dossier, error) {
+	next := d
+	next.State = state
+	return c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: reason})
+}
+
+func (c command) setWaiting(d domain.Dossier, wait domain.WaitingOn, reason string) (domain.Dossier, error) {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return d, nil
+	}
+	next := d
+	next.WaitingOn = wait
+	return c.save(d, next, domain.EventDossierWaitingChanged, domain.EventDetail{ReasonCode: reason})
+}
+
+func (c command) reconcileDependents(id domain.ID) error {
+	dossiers, err := c.tx.Dossiers(c.ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range dossiers {
+		if slices.Contains(d.DependsOn, id) {
+			// A prior confirmation in this transaction may already have reconciled this row.
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return err
+			}
+			if _, err := c.reconcile(d, false); err != nil {
+				return fmt.Errorf("reconcile dependent: %w", err)
+			}
+		}
+	}
+	return nil
+}

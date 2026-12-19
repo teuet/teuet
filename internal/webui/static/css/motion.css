@@ -1,0 +1,64 @@
+/* Shared motion layer (WP-K): keyframes, skeleton, press, focus ring, pull indicator. Tokens only; no colour literals. */
+
+@keyframes m-ring { from { opacity: 1; } to { opacity: 0; } }
+@keyframes m-highlight { from { opacity: 1; } to { opacity: 0; } }
+@keyframes m-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.7); } }
+@keyframes m-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes m-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }
+@keyframes m-outline { from { outline: 2px solid var(--focus); outline-offset: 2px; } to { outline: 0 solid var(--focus); outline-offset: 2px; } }
+
+/* Change ring and new-item highlight are overlays so only opacity animates. */
+.m-pulse, .m-new { position: relative; }
+.m-pulse::after, .m-new::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+.m-pulse::after { inset: -2px; border: 2px solid var(--focus); animation: m-ring 600ms var(--ease-out) both; }
+.m-new::before { background: var(--l0-bg); animation: m-highlight 1200ms var(--ease-out) both; }
+
+/* Pending dot and one-shot shake for a refused action. */
+.m-pending-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--focus); animation: m-pulse 1200ms var(--ease-in-out) infinite; }
+.m-shake { animation: m-shake 240ms var(--ease-in-out); }
+
+/* Skeleton blocks carry the page's real geometry; a shimmer sweeps across them. */
+.skeleton { display: block; position: relative; overflow: hidden; background: var(--panel-2); border-radius: 6px; min-height: 12px; }
+.skeleton::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--panel-2), var(--surface), var(--panel-2)); opacity: 0.6; animation: m-shimmer 1200ms linear infinite; }
+.skeleton-stack { display: flex; flex-direction: column; gap: 8px; }
+.skeleton-block { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.skeleton-head { height: 48px; }
+.skeleton-kr { height: 24px; width: 60%; }
+.skeleton-row { height: 32px; }
+.skeleton-line { height: 14px; }
+
+/* Press: every pressable scales within 80ms and releases over 120ms. */
+button, .btn, [role="tab"], [data-press] { transition: transform var(--dur-fast) var(--ease-out), filter var(--dur-fast) var(--ease-out); }
+button:active, .btn:active, [role="tab"]:active, [data-press]:active { transform: scale(0.97); filter: brightness(0.94); transition-duration: 80ms; }
+
+/* Focus ring: keyboard only, never on mouse click. */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* The page scroller owns overscroll so the browser's own pull-to-reload stays off. */
+html, body, [data-scroller] { overscroll-behavior-y: contain; }
+
+/* A live patch's own node (data-key patching) keeps scroll stable on purpose (R1, R5); the browser's own scroll
+   anchoring would second-guess it when an unrelated node (e.g. a sticky header compressing) changes height nearby,
+   leaving a stray sub-pixel offset once its compensation settles. Turn it off everywhere the page scrolls. */
+html, body { overflow-anchor: none; }
+
+/* Pull to refresh: the page follows the finger (--pull); the indicator arms past the threshold. */
+[data-pull] { transform: translateY(var(--pull, 0px)); transition: transform var(--dur-base) var(--ease-out); }
+[data-pull="pulling"], [data-pull="armed"] { transition: none; }
+[data-pull]::before { content: ""; position: absolute; top: -36px; left: 50%; width: 24px; height: 24px; margin-left: -12px; box-sizing: border-box; border: 2px solid var(--line); border-top-color: var(--focus); border-radius: 50%; opacity: 0.5; transition: opacity var(--dur-fast) var(--ease-out); }
+[data-pull="armed"]::before, [data-pull="refreshing"]::before { opacity: 1; }
+[data-pull="refreshing"]::before { animation: m-spin 800ms linear infinite; }
+@keyframes m-spin { to { transform: rotate(360deg); } }
+
+/* Reduced motion: every duration collapses except 120ms opacity fades; nothing slides, ticks, shimmers or breathes. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
+  .skeleton::after, .m-pending-dot { animation: none !important; }
+  .m-pulse::after, .m-new::before { animation-duration: 120ms !important; }
+  .m-shake { animation: m-outline 120ms linear !important; }
+  [data-fade] { transition: opacity 120ms linear !important; }
+  [data-pull] { transform: none; }
+}
+
+/* Route change: the old page fades out as the new one fades in, one fast step. Reduced motion never starts a transition (app.js). */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: var(--dur-fast); animation-timing-function: var(--ease-out); }

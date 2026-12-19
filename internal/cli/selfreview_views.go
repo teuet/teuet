@@ -1,0 +1,416 @@
+package cli
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+)
+
+func formatGoalsView(view domain.GoalsView, now time.Time) string {
+	var b strings.Builder
+	asOf := view.AsOf
+	if asOf.IsZero() {
+		asOf = now
+	}
+	if asOf.IsZero() {
+		b.WriteString("Goals\n")
+	} else {
+		fmt.Fprintf(&b, "Goals (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+
+	if len(view.Objectives) == 0 {
+		b.WriteString("\nObjectives (0)\n  none\n")
+	} else {
+		fmt.Fprintf(&b, "\nObjectives (%d)\n", len(view.Objectives))
+		for _, op := range view.Objectives {
+			// Emergency is the human-only P0 marker: it always dispatches ahead of every
+			// ranked Objective, regardless of that Objective's own Priority rank (SPEC
+			// §7.3). A non-emergency Objective at Priority 0 still just shows its rank,
+			// so "P0" in this list means emergency and nothing else.
+			rank := fmt.Sprintf("[%d]", op.Objective.Priority)
+			if op.Objective.Emergency {
+				rank = "[P0]"
+			}
+			fmt.Fprintf(&b, "  %s %s  %s  (%s)\n", rank, shortID(op.Objective.ID), op.Objective.Title, op.Status)
+			for _, kr := range op.KeyResults {
+				paused := pick(kr.KeyResult.Paused, " (paused)", "")
+				ratio := formatReadingFloat(kr.ConfirmedRatio, "%.2f")
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s\n",
+					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio)
+			}
+		}
+	}
+
+	if len(view.Closed) > 0 {
+		fmt.Fprintf(&b, "\nClosed (%d)\n", len(view.Closed))
+		for _, op := range view.Closed {
+			fmt.Fprintf(&b, "  %s  %s%s  (%d closed KR)\n", op.Objective.Handle.Handle, op.Objective.Title, pick(op.Objective.Closed, " (closed)", ""), len(op.KeyResults))
+		}
+	}
+
+	if len(view.CriticalPath) > 0 {
+		fmt.Fprintf(&b, "\nCritical path (%d)\n  %s\n", len(view.CriticalPath), strings.Join(mapList(view.CriticalPath, shortID), " -> "))
+	}
+
+	if len(view.WaitChains) > 0 {
+		fmt.Fprintf(&b, "\nWait chains (%d)\n", len(view.WaitChains))
+		for _, wc := range view.WaitChains {
+			chain := strings.Join(mapList(wc.Chain, shortID), " -> ")
+			if chain == "" {
+				chain = shortID(wc.DossierID)
+			}
+			fmt.Fprintf(&b, "  %s  root=%s (%s, waiting_on=%s)\n", chain, shortID(wc.RootBlocker), wc.RootState, wc.RootWait)
+		}
+	}
+
+	if len(view.DAG) > 0 {
+		fmt.Fprintf(&b, "\nDAG (%d)\n", len(view.DAG))
+		for _, n := range view.DAG {
+			fmt.Fprintf(&b, "  %s  %s  waiting_on=%s  kr=%s", shortID(n.DossierID), n.State, n.WaitingOn, shortID(n.KRID))
+			if n.ComplexityTier != nil {
+				fmt.Fprintf(&b, "  tier=%s", *n.ComplexityTier)
+			}
+			if len(n.DependsOn) > 0 {
+				fmt.Fprintf(&b, "  deps=%s", formatShortIDs(n.DependsOn))
+			}
+			if len(n.BlockedBy) > 0 {
+				fmt.Fprintf(&b, "  blocked_by=%s", formatShortIDs(n.BlockedBy))
+			}
+			if n.OnCriticalPath {
+				b.WriteString("  [critical]")
+			}
+			if n.Goal != "" {
+				fmt.Fprintf(&b, "  %q", n.Goal)
+			}
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func formatMetricReadingStatus(m domain.MetricReading) string {
+	fraction := ""
+	if m.Ratio != nil && m.Ratio.Denominator > 0 {
+		fraction = fmt.Sprintf("%d/%d", m.Ratio.Numerator, m.Ratio.Denominator)
+	}
+	switch {
+	case m.Reading.Unavailable != "":
+		return fmt.Sprintf("unavailable (%s)", m.Reading.Unavailable)
+	case m.Reading.Value != nil:
+		v := *m.Reading.Value
+		if fraction != "" {
+			return fmt.Sprintf("%.2f (%s)", v, fraction)
+		}
+		if math.Trunc(v) == v {
+			return fmt.Sprintf("%.0f", v)
+		}
+		return fmt.Sprintf("%.2f", v)
+	case fraction != "":
+		status := fraction + " (small sample)"
+		if len(m.NamedDossiers) > 0 {
+			status += " [" + formatShortIDs(m.NamedDossiers) + "]"
+		}
+		return status
+	default:
+		return "unavailable"
+	}
+}
+
+func formatBasis(b *domain.Basis) string {
+	if b == nil {
+		return "-"
+	}
+	return string(*b)
+}
+
+func formatReadingFloat(r domain.Reading[float64], verb string) string {
+	if r.Value == nil {
+		if r.Unavailable != "" {
+			return fmt.Sprintf("unavailable (%s)", r.Unavailable)
+		}
+		return "unavailable"
+	}
+	out := fmt.Sprintf(verb, *r.Value)
+	if r.Basis != nil {
+		out += fmt.Sprintf(" (%s)", *r.Basis)
+	}
+	if r.Stale {
+		out += " [stale]"
+	}
+	return out
+}
+
+func formatEfficiencyView(view domain.EfficiencyView) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
+		view.MetricDefVer, view.Window.From.UTC().Format("2006-01-02"), view.Window.To.UTC().Format("2006-01-02"))
+
+	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "CATEGORY\tMETRIC\tVALUE / STATUS\tSAMPLES\tBASIS")
+	for _, group := range []struct {
+		label string
+		rows  []domain.MetricReading
+	}{
+		{"primary", view.Primary},
+		{"diagnostic", view.Diagnostic},
+		{"weight", view.Weight},
+	} {
+		for _, m := range group.rows {
+			cat := group.label
+			if m.Category != "" {
+				cat = m.Category
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", cat, m.Name, formatMetricReadingStatus(m), m.SampleSize, formatBasis(m.Reading.Basis))
+		}
+	}
+	_ = tw.Flush()
+
+	if len(view.ConfirmedByBasis) > 0 {
+		parts := mapList(slices.Sorted(maps.Keys(view.ConfirmedByBasis)), func(k domain.ConfirmBasis) string {
+			return fmt.Sprintf("%s=%d", k, view.ConfirmedByBasis[k])
+		})
+		fmt.Fprintf(&b, "\nConfirmed by basis: %s\n", strings.Join(parts, ", "))
+	}
+
+	ah := view.AuditHealth
+	b.WriteString("\nAudit health (paired)\n")
+	fmt.Fprintf(&b, "  precision:               %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.Precision), ah.Precision.SampleSize, formatBasis(ah.Precision.Reading.Basis))
+	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading.Basis))
+	fmt.Fprintf(&b, "  findings_per_100:        %s\n", formatReadingFloat(ah.FindingsPer100Dossiers, "%.2f"))
+	fmt.Fprintf(&b, "  blind_sample_miss_rate:  %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.BlindSampleMissRate), ah.BlindSampleMissRate.SampleSize, formatBasis(ah.BlindSampleMissRate.Reading.Basis))
+	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d, expired=%d\n",
+		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.ExpiredFindings)
+	if ah.ColdStartEval != nil {
+		cs := ah.ColdStartEval
+		fmt.Fprintf(&b, "  cold_start_eval:         %s %s (held_out=%d, precision=%s, catch_rate=%s)\n",
+			cs.PolicyPackVer, pick(cs.Passed, "passed", "failed"), cs.HeldOutCount,
+			formatReadingFloat(cs.Precision, "%.2f"), formatReadingFloat(cs.CatchRate, "%.2f"))
+	}
+
+	if len(view.Predictability) > 0 {
+		fmt.Fprintf(&b, "\nPredictability (%d)\n", len(view.Predictability))
+		for _, tp := range view.Predictability {
+			fmt.Fprintf(&b, "  tier=%s  n=%d  wall_med=%s  wall_p95=%s  tokens_med=%s  tokens_p95=%s\n",
+				tp.Tier, tp.SampleSize,
+				formatReadingFloat(tp.MedianWallRatio, "%.2f"), formatReadingFloat(tp.P95WallRatio, "%.2f"),
+				formatReadingFloat(tp.MedianTokensRatio, "%.2f"), formatReadingFloat(tp.P95TokensRatio, "%.2f"))
+		}
+	}
+
+	if len(view.DossierCosts) > 0 {
+		fmt.Fprintf(&b, "\nDossier costs (%d)\n", len(view.DossierCosts))
+		for _, row := range view.DossierCosts {
+			fmt.Fprintf(&b, "  %s  %s  cost=%s  meta=%s  runs=%d\n",
+				shortID(row.DossierID), row.State, formatReadingFloat(row.CostUSD, "$%.2f"), formatReadingFloat(row.MetaUSD, "$%.2f"), row.RunCount)
+		}
+	}
+
+	if len(view.Repositories) == 0 {
+		b.WriteString("\nRepositories: none\n")
+	} else {
+		parts := mapList(view.Repositories, func(r domain.RepositoryStatus) string {
+			if r.LastSuccess.Value != nil {
+				return fmt.Sprintf("%s (scanned %s)", shortID(r.RepoID), relativeTime(*r.LastSuccess.Value, view.AsOf))
+			}
+			return fmt.Sprintf("%s (unavailable: %s)", shortID(r.RepoID), r.LastSuccess.Unavailable)
+		})
+		fmt.Fprintf(&b, "\nRepositories: %s\n", strings.Join(parts, ", "))
+	}
+	return b.String()
+}
+
+func normalizeProposal(p domain.Proposal) domain.Proposal {
+	p.NamedFailures = list(p.NamedFailures)
+	if p.ReplayReport != nil {
+		rr := *p.ReplayReport
+		rr.NamedCasesImproved = list(rr.NamedCasesImproved)
+		rr.NamedCasesRegress = list(rr.NamedCasesRegress)
+		p.ReplayReport = &rr
+	}
+	return p
+}
+
+// Preserve v3 arrays for legacy proposal reports and policy payloads.
+func encodeEvolution(view domain.EvolutionView) domain.EvolutionView {
+	view.Proposals = mapList(view.Proposals, normalizeProposal)
+	view.AntiPatterns = mapList(view.AntiPatterns, func(ap domain.AntiPattern) domain.AntiPattern {
+		ap.Tags = list(ap.Tags)
+		return ap
+	})
+	view.VerifierScripts = mapList(view.VerifierScripts, func(vs domain.VerifierScript) domain.VerifierScript {
+		vs.Tags = list(vs.Tags)
+		return vs
+	})
+	return view
+}
+
+func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
+	var b strings.Builder
+	asOf := view.AsOf
+	if asOf.IsZero() {
+		asOf = now
+	}
+	if asOf.IsZero() {
+		b.WriteString("Evolution\n")
+	} else {
+		fmt.Fprintf(&b, "Evolution (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+
+	if view.ColdStartActive {
+		until := ""
+		if view.ColdStartUntil != nil {
+			until = " (until " + view.ColdStartUntil.UTC().Format("2006-01-02 15:04 UTC") + ")"
+		}
+		fmt.Fprintf(&b, "  Cold start:    active%s\n", until)
+	} else {
+		b.WriteString("  Cold start:    inactive\n")
+	}
+	writeActiveGenome := func(label string, gv *domain.GenomeVersion) {
+		if gv == nil {
+			fmt.Fprintf(&b, "  %-14s none\n", label+":")
+			return
+		}
+		rb := ""
+		if gv.RolledBackFrom != nil {
+			rb = fmt.Sprintf(", rolled_back_from=v%d", *gv.RolledBackFrom)
+		}
+		fmt.Fprintf(&b, "  %-14s v%d (%s, sha=%s%s, %s)\n", label+":", gv.Version, gv.Label, shortHash(gv.SHA256), rb, relativeTime(gv.CreatedAt, asOf))
+	}
+	for _, track := range []domain.GenomeTrack{domain.TrackRouterState, domain.TrackPolicyPack} {
+		if status := view.TrackStatus[track]; status != "" {
+			fmt.Fprintf(&b, "  %-14s %s\n", string(track)+":", status)
+		}
+	}
+	writeActiveGenome("Active router", view.ActiveRouter)
+	writeActiveGenome("Active policy", view.ActivePolicy)
+
+	if len(view.ActiveExperiments) > 0 {
+		fmt.Fprintf(&b, "\nActive experiments (%d)\n", len(view.ActiveExperiments))
+		for _, exp := range view.ActiveExperiments {
+			fmt.Fprintf(&b, "  %s  proposal=%s  layer=%s  state=%s  %s vs %s  share=%.2f  ends %s\n",
+				shortID(exp.ID), shortID(exp.ProposalID), exp.Layer, exp.State, exp.ControlVer, exp.TreatmentVer, exp.CanaryShare, relativeTime(exp.WindowEndsAt, asOf))
+		}
+	}
+
+	if len(view.LayerCooldowns) > 0 {
+		fmt.Fprintf(&b, "\nLayer cooldowns (%d)\n", len(view.LayerCooldowns))
+		for _, cd := range view.LayerCooldowns {
+			fmt.Fprintf(&b, "  %s  promoted=v%d  until %s\n", cd.Layer, cd.PromotedVer, relativeTime(cd.Until, asOf))
+		}
+	}
+
+	if len(view.Proposals) > 0 {
+		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))
+		for _, p := range view.Proposals {
+			fmt.Fprintf(&b, "  %s  [%s]  %s/%s  rung=%d  %q  failures=%d  expires %s\n",
+				shortID(p.ID), p.State, p.Track, p.Layer, p.LadderRung, p.Title, len(p.NamedFailures), relativeTime(p.ExpiresAt, asOf))
+		}
+	}
+
+	fmt.Fprintf(&b, "\nGlobal rules (%d/%d)\n", len(view.GlobalRules), genome.MaxGlobalRules)
+	if len(view.GlobalRules) == 0 {
+		b.WriteString("  none\n")
+	}
+	for _, r := range view.GlobalRules {
+		src := "-"
+		if r.SourceProposalID != nil {
+			src = shortID(*r.SourceProposalID)
+		}
+		del := pick(r.DeletionCandidate, "  [deletion_candidate]", "")
+		fmt.Fprintf(&b, "  %s  hits=%d  source=%s%s  %q\n", shortID(r.ID), r.HitCount, src, del, r.Text)
+	}
+
+	if len(view.AntiPatterns) > 0 {
+		fmt.Fprintf(&b, "\nAnti-patterns (%d)\n", len(view.AntiPatterns))
+		for _, ap := range view.AntiPatterns {
+			fmt.Fprintf(&b, "  %s  tags=[%s]  matches=%d  %q\n", shortID(ap.ID), strings.Join(ap.Tags, ","), ap.MatchCount, ap.Text)
+		}
+	}
+	if len(view.VerifierScripts) > 0 {
+		fmt.Fprintf(&b, "\nVerifier scripts (%d)\n", len(view.VerifierScripts))
+		for _, vs := range view.VerifierScripts {
+			fmt.Fprintf(&b, "  %s  %s  tags=[%s]\n", shortID(vs.ID), vs.Name, strings.Join(vs.Tags, ","))
+		}
+	}
+	if len(view.AuditLenses) > 0 {
+		fmt.Fprintf(&b, "\nAudit lenses (%d)\n", len(view.AuditLenses))
+		for _, l := range view.AuditLenses {
+			fmt.Fprintf(&b, "  %s  %s  category=%s  active=%t\n", shortID(l.ID), l.Name, orDash(string(l.Category)), l.Active)
+		}
+	}
+	if len(view.RouterTrajectory) > 0 {
+		fmt.Fprintf(&b, "\nRouter trajectory (%d)\n", len(view.RouterTrajectory))
+		for _, gv := range view.RouterTrajectory {
+			writeGenomeHistoryLine(&b, gv, asOf)
+		}
+	}
+	if len(view.PolicyVersions) > 0 {
+		fmt.Fprintf(&b, "\nPolicy versions (%d)\n", len(view.PolicyVersions))
+		for _, gv := range view.PolicyVersions {
+			writeGenomeHistoryLine(&b, gv, asOf)
+		}
+	}
+	if len(view.ForbiddenZone) > 0 {
+		fmt.Fprintf(&b, "\nForbidden zone (%d): %s\n", len(view.ForbiddenZone), strings.Join(view.ForbiddenZone, ", "))
+	}
+	return b.String()
+}
+
+func writeGenomeHistoryLine(b *strings.Builder, gv domain.GenomeVersion, asOf time.Time) {
+	active := pick(gv.Active, " [active]", "")
+	rb := ""
+	if gv.RolledBackFrom != nil {
+		rb = fmt.Sprintf("  rolled_back_from=v%d", *gv.RolledBackFrom)
+	}
+	fmt.Fprintf(b, "  v%d  %s  sha=%s  by=%s%s%s  %s\n",
+		gv.Version, gv.Label, shortHash(gv.SHA256), gv.CreatedBy.ID, active, rb, relativeTime(gv.CreatedAt, asOf))
+}
+
+func formatProposal(p domain.Proposal, now time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Proposal %s (%s)\n", shortID(p.ID), p.State)
+	fmt.Fprintf(&b, "  Title:      %s\n", p.Title)
+	fmt.Fprintf(&b, "  Scope:      track=%s  layer=%s  rung=%d  base_ver=v%d", p.Track, p.Layer, p.LadderRung, p.BaseGenomeVer)
+	if p.PromotedGenomeVer != nil {
+		fmt.Fprintf(&b, "  promoted=v%d", *p.PromotedGenomeVer)
+	}
+	b.WriteByte('\n')
+	if p.SkipJustification != "" {
+		fmt.Fprintf(&b, "  Skip why:   %s\n", p.SkipJustification)
+	}
+	if len(p.NamedFailures) > 0 {
+		fmt.Fprintf(&b, "  Failures:   %s\n", formatShortIDs(p.NamedFailures))
+	}
+	if p.ReplaceRuleID != nil {
+		fmt.Fprintf(&b, "  Replaces:   %s\n", shortID(*p.ReplaceRuleID))
+	}
+	if p.DeletesRuleID != nil {
+		fmt.Fprintf(&b, "  Deletes:    %s\n", shortID(*p.DeletesRuleID))
+	}
+	if p.DecisionReason != "" {
+		fmt.Fprintf(&b, "  Reason:     %s\n", p.DecisionReason)
+	}
+	fmt.Fprintf(&b, "  Expires:    %s\n", relativeTime(p.ExpiresAt, now))
+	if rr := p.ReplayReport; rr != nil {
+		fmt.Fprintf(&b, "  Replay:     %s (cases=%d, baseline_blocked=%d, candidate_blocked=%d, fp=%d)\n",
+			pick(rr.Passed, "passed", "failed"), rr.TotalCases, rr.BaselineBlocked, rr.CandidateBlocked, rr.FalsePositives)
+	}
+	if sr := p.ShadowReport; sr != nil {
+		fmt.Fprintf(&b, "  Shadow:     %s (paired=%d, first_pass=%d->%d, blocking_p0_p1=%d->%d)\n",
+			pick(sr.Passed, "passed", "failed"), sr.PairedCount, sr.BaselineFirstPass, sr.CandidateFirstPass, sr.BaselineBlockingP01, sr.CandidateBlocking01)
+	}
+	if cr := p.CanaryReport; cr != nil {
+		fmt.Fprintf(&b, "  Canary:     %s (exp=%s, control_n=%d, treatment_n=%d, defect_ni=%t, corr_ni=%t, stop_loss=%t)\n",
+			pick(cr.Passed, "passed", "failed"), shortID(cr.ExperimentID), cr.Control.EnrolledCount, cr.Treatment.EnrolledCount,
+			cr.DefectTest.NonInferior, cr.CorrectionTest.NonInferior, cr.StopLossTripped)
+	}
+	return b.String()
+}

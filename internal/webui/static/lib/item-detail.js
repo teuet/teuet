@@ -1,0 +1,1318 @@
+// The item detail panel: one component for the desktop side panel, the phone bottom sheet and the full-width page
+// (R2). Its body is the pipeline in six stages; the records that have a stage live inside it, what has none is one
+// "Records" line that opens the evidence drawer. The sticky footer is the action bar, the one place actions live.
+// Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
+
+import { getBoard, getDossier, getArtifact, getPatchText, getAudit } from "./api.js";
+import { cached } from "./swr.js";
+import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
+import { phrase, unfoldKR } from "./tree.js";
+import { drag } from "./gesture.js";
+import { el, oneLine, renderInlineCode } from "./components.js";
+import { t } from "./i18n.js";
+import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
+import { actionBar } from "./action-bar.js";
+import { act } from "./optimistic.js";
+import { parseUnifiedDiff, renderDiffViewer } from "./diff.js";
+
+export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
+// Requirement and Design sit before Work, Feedback after Confirm; each exists only when the item's pipeline
+// carries it (a plan/design note behind it, or a defect reported after it landed — SPEC §14.1).
+const NOTE_STAGES = ["requirement", "design", "feedback"];
+const GLYPH = { passed: "✓", running: "◐", pending: "○", failed: "✕", skipped: "–", flagged: "!", waiting_human: "…" };
+const CACHE_MAX = 30;
+const CACHE_TTL = 60000;
+const DISMISS_FRACTION = 0.3;
+const DISMISS_VELOCITY = 0.5;
+const STEP_PX = 96; // same commit thresholds as the queue swipe (section 3.5)
+const STEP_VELOCITY = 0.5;
+
+// ---- the view cache: the last 30 items, each the board cell plus its dossier view -------------------------------------
+
+const cache = new Map(); // handle -> { cell, view, at }
+const inflight = new Map(); // handle -> Promise<entry>
+const partial = new Map(); // handle -> the cell found while the view is still loading
+
+export function forgetItem(handle) {
+  cache.delete(handle);
+  inflight.delete(handle);
+}
+
+// locate finds a handle's board cell and the Objective/KR it sits under, plus its order within the KR
+// (cancelled rows skipped — SPEC §2.8) for the position readout and prev/next stepping. Exported so a host page
+// that already holds the live board (the Work tree) can locate a handle itself and hand the result to
+// openItem/prefetchItem as `known`, instead of this module re-fetching the board to do the same lookup.
+export function locate(board, handle) {
+  for (const lane of [...(board?.lanes || []), ...(board?.archived || [])])
+    for (const kr of lane.key_results || []) {
+      const hit = (kr.rows || []).find((c) => c.handle === handle);
+      if (hit) return { cell: hit, objective: lane.objective, kr: kr.progress?.key_result, order: (kr.rows || []).filter((c) => c.state !== "cancelled") };
+    }
+  return null;
+}
+
+const handleSeg = (handle, n) => (handle || "").split(".").slice(0, n).join(".");
+
+// objectiveInfo/krInfo fall back to the item's own handle segments when the board cell carries no Objective or
+// KR title yet (a thinner board payload); this mirrors the tree's own `title || lastSeg(handle)` convention.
+function objectiveInfo(ctx) {
+  const seg = handleSeg(ctx?.cell?.handle, 1);
+  return { handle: ctx?.objective?.handle || seg, title: ctx?.objective?.title || seg };
+}
+function krInfo(ctx) {
+  const seg = handleSeg(ctx?.cell?.handle, 2);
+  return { handle: ctx?.kr?.handle || seg, title: ctx?.kr?.title || seg.split(".").pop() || seg };
+}
+
+function remember(handle, entry) {
+  cache.delete(handle);
+  cache.set(handle, { ...entry, at: Date.now() });
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+}
+
+const fresh = (handle) => {
+  const hit = cache.get(handle);
+  return hit && Date.now() - hit.at < CACHE_TTL ? hit : null;
+};
+
+// loadEntry resolves the board cell, its Objective/KR context, and the dossier view of a handle, asking once
+// however many callers there are. `known` is a locate() result the caller already has in hand (the Work tree
+// knows its own board); when given, this never asks the board at all — only the one small dossier view
+// (R1: opening or stepping an item must not refetch the board).
+function loadEntry(handle, onCtx, known) {
+  const hit = fresh(handle);
+  if (hit) return Promise.resolve(hit);
+  if (inflight.has(handle)) return inflight.get(handle);
+  const run = (async () => {
+    let ctx = known;
+    if (ctx) {
+      partial.set(handle, ctx);
+      onCtx?.(ctx);
+    } else {
+      const board = cached("board", getBoard);
+      ctx = locate(board.stale, handle);
+      if (ctx) partial.set(handle, ctx);
+      if (ctx) onCtx?.(ctx);
+      else {
+        ctx = locate(await board.fresh.catch(() => null), handle);
+        if (!ctx) throw Object.assign(new Error(t("detail.unknownItem")), { unknown: true });
+        partial.set(handle, ctx);
+        onCtx?.(ctx);
+      }
+    }
+    const view = await getDossier(ctx.cell.dossier_id);
+    const entry = { ...ctx, view };
+    remember(handle, entry);
+    return entry;
+  })();
+  inflight.set(handle, run);
+  const done = () => inflight.get(handle) === run && inflight.delete(handle);
+  run.then(done, done);
+  return run;
+}
+
+// prefetchItem fills the cache (hover, keyboard focus, touch start) and resolves the item's dossier view. `known`
+// is the caller's own locate() result, same as openItem's.
+export const prefetchItem = (ctx, handle, known) => loadEntry(handle, undefined, known).then((e) => e.view);
+
+// ---- what a stage says ----------------------------------------------------------------------------------------------------
+
+const word = (status) => t(`detail.status.${status}`);
+const latestProbes = (view) => view?.current_probes || [];
+
+// checkPhrase: the human phrase for an acceptance check — a recognized name (a -run match, or a go
+// build/vet/test step) when one can be derived from the spec, else the spec itself in short form (mono: true),
+// else "custom check" when there is no spec at all to show (section 2.8). A custom shell
+// check never renders as the literal "custom check" label while its spec is sitting right there unused.
+function checkPhrase(c) {
+  const spec = c?.spec || "";
+  const run = spec.match(/-run\s+'?"?\^?([\w/]+)/)?.[1];
+  const steps = [["build", /\bgo build\b/], ["vet", /\bgo vet\b/], ["all tests", /\bgo test\b/]].filter(([, re]) => re.test(spec)).map(([w]) => w);
+  const named = run || steps.join(", ");
+  if (named) return { text: named, mono: false };
+  if (spec) return { text: oneLine(spec, 60), mono: true };
+  return { text: t("detail.check.custom"), mono: false };
+}
+const agentVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance === "agent");
+const humanVerdicts = (view) => (view?.verdicts || []).filter((v) => v.provenance !== "agent");
+
+// workRunCount is the single count of this dossier's worker runs that the Build summary, its stage body and
+// its ×N retry badge all read (goal item 4): the pipeline step's own L0-computed attempts tally when a board
+// cell is at hand, else the view's own worker runs — never two independently filtered counts that can drift
+// apart and read as disagreeing ("3 runs" next to "×2").
+function workRunCount(view, cell) {
+  const step = (cell?.pipeline || []).find((p) => p.stage === "work");
+  return step?.attempts ?? (view?.runs || []).filter((r) => r.role === "worker").length;
+}
+
+// latestSideEffect picks the side effect the merge stage's one-line summary names: the committed one when
+// there is one (a retried merge's earlier fence_rejected attempt must never outrank the push that actually
+// landed), else the most recently updated attempt, same tie-break as the kernel's own mergeStep (goal item 3 /
+// L3 note: the header must name the latest/committed side effect, not whichever happens to sort last).
+function latestSideEffect(effects) {
+  if (!effects.length) return null;
+  const committed = effects.filter((e) => e.state === "committed");
+  const pool = committed.length ? committed : effects;
+  return pool.reduce((a, b) => {
+    const [at, bt] = [new Date(a.updated_at || 0), new Date(b.updated_at || 0)];
+    return bt > at || (bt.getTime() === at.getTime() && b.op_id > a.op_id) ? b : a;
+  });
+}
+
+// stageFailureReason names why a stage that ran failed, from the run the kernel already attributes to it
+// (K4): a technical failure (the auditor crashed) must say so, never read as if the stage simply found nothing
+// or gave no decision (goal item 3: "a failed stage states its reason"). Verify, merge and work already state
+// their own failure in their own case below (probe counts, the rejected side effect, a failed run); only
+// audit's and review's case logic reads identically whether the stage ran clean or crashed, so only those two
+// read this instead.
+const STAGE_ROLE = { audit: "auditor", review: "reviewer" };
+function stageFailureReason(view, stage) {
+  const role = STAGE_ROLE[stage];
+  const runs = role ? (view?.runs || []).filter((r) => r.role === role) : [];
+  const run = runs[runs.length - 1];
+  const reason = run?.error_message || run?.outcome;
+  return reason ? t("detail.failed.reason", { reason: oneLine(String(reason), 100) }) : t("detail.failed.unknown");
+}
+
+function summaryText(view, stage, cell) {
+  const d = view?.dossier;
+  if (!d) return "";
+  const step = (cell?.pipeline || []).find((p) => p.stage === stage);
+  const status = step?.status || "pending";
+  if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
+  // A stage the pipeline has not reached yet carries no result to report; a stage whose run failed states why
+  // it failed, not whatever zero-evidence phrasing its own case below would otherwise print (goal item 3).
+  if (status === "pending") return t("detail.notReached");
+  if (status === "failed" && stage in STAGE_ROLE && !step?.review_decision) return stageFailureReason(view, stage);
+  const last = (list) => list[list.length - 1];
+  switch (stage) {
+    case "work": {
+      if (d.delivery) return t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+      const n = workRunCount(view, cell);
+      return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
+    }
+    case "verify": { const p = latestProbes(view); return p.length ? t("detail.probes", { p: p.filter((x) => x.result === "pass").length, n: p.length }) : t("detail.probes.unavailable"); }
+    case "review": return step?.review_decision || word(status);
+    case "audit": {
+      const f = view.findings || [];
+      return f.length ? `${t(f.length === 1 ? "detail.findings.one" : "detail.findings.n", { n: f.length })}, ${[...new Set(f.map((x) => x.state))].join("/")}` : t("detail.findings.none");
+    }
+    case "merge": {
+      const s = latestSideEffect(view.side_effects || []);
+      return s ? `${s.action} ${s.state === "committed" && s.result_ref ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
+    }
+    default: {
+      const v = last(humanVerdicts(view));
+      if (d.state === "confirmed") return t("detail.landed");
+      return v ? v.decision : d.state === "delivered" ? t("detail.confirm.waiting") : t("detail.confirm.none");
+    }
+  }
+}
+
+// stageSummary: the one-line summary of a stage from the item view, for the panel header and the cell preview.
+// `cell` is the board cell (its pipeline step), when the caller has one at hand (SPEC: K4 computed state).
+export const stageSummary = (view, stage, cell) => el("span", { class: "ip-summary", dataset: { stageSummary: stage } }, summaryText(view, stage, cell));
+
+function workRun(step, view) {
+  const byStep = step?.run_id && (view?.runs || []).find((r) => r.id === step.run_id);
+  return byStep || [...(view?.runs || [])].reverse().find((r) => r.role === "worker");
+}
+
+function workMeta(step, view) {
+  const w = step?.worker;
+  const run = workRun(step, view);
+  return [w?.model || run?.model, w?.effort || run?.effort, w?.node_id ? t("detail.node", { id: String(w.node_id).slice(-4) }) : null, step?.attempts > 1 ? `×${step.attempts}` : null].filter(Boolean).join(" · ");
+}
+
+const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { id: String(r.node_id).slice(-4) }) : null].filter(Boolean).join(" · ") : "");
+
+function phraseOf(cell) {
+  const h = cell?.headline;
+  if (!h?.stage) return "";
+  const label = cell.state === "confirmed" ? [t(`detail.stage.${h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
+  return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
+}
+
+// ---- stage bodies ---------------------------------------------------------------------------------------------------------
+
+const row = (...cells) => el("div", { class: "ip-row" }, cells.map((c) => (c instanceof Node ? c : el("span", {}, c))));
+const tone = (label, kind) => el("span", { class: `pill pill-${kind}`, dataset: { status: kind } }, label);
+// evidence is a 24px icon button (no visible label — section 2.8): the accessible name carries "Evidence".
+const evidence = (label, open) => el("button", { type: "button", class: "ip-ev", dataset: { evidence: "" }, "aria-label": label, onclick: open }, "↗");
+// recordLink is a Records-line entry: unlike the bare evidence() icon, each record carries its own visible
+// name next to the "↗" glyph -- "intent revisions 2", not a nameless icon with the name hidden
+// in aria-label.
+const recordLink = (text, open) => el("button", { type: "button", class: "ip-ev ip-record", dataset: { evidence: "" }, onclick: open },
+  el("span", { class: "ip-record-label" }, text), el("span", { "aria-hidden": "true" }, " ↗"));
+
+// ---- CAS artifacts, grouped per run under their stage (view.stage_artifacts, L0-computed) ------------------------
+
+const ARTIFACT_FOLD = 5;
+// Logs, acceptance receipts, probe evidence, and patches render as text in the existing viewer;
+// every other artifact type offers a download instead (goal item 1).
+const TEXT_ARTIFACT_TYPES = new Set(["log", "acceptance_receipt", "test_receipt", "patch"]);
+
+function fmtBytes(n) {
+  if (!(n > 0)) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+}
+
+// checkIDFor names the acceptance check an artifact is evidence for, by matching its hash against the
+// dossier's own probe results (L3 note: an acceptance receipt must show which check — suite/t1/t2 — it is
+// for, not just its type and size).
+function checkIDFor(view, sha256) {
+  return (view?.probe_results || []).find((p) => p.evidence_sha256 === sha256)?.check_id || "";
+}
+
+function artifactRow(a, open, checkID) {
+  const label = [a.type, checkID, fmtBytes(a.size), shortHash(a.sha256)].filter(Boolean).join(" · ");
+  const scan = a.secret_scan;
+  return el("div", { class: "ip-artifact", dataset: { artifact: a.sha256 } },
+    el("span", { class: "ip-artifact-label mono", title: label }, label),
+    scan ? tone(scan, scan === "clean" ? "ok" : "warn") : el("span", {}),
+    TEXT_ARTIFACT_TYPES.has(a.type)
+      ? evidence(t("detail.evidence"), () => open(a))
+      : el("a", { class: "btn btn-ghost btn-sm ip-artifact-dl", href: `/api/v1/artifacts/${encodeURIComponent(a.sha256)}`, download: "" }, t("detail.artifacts.download")));
+}
+
+// artifactGroup renders one run's artifacts, collapsing past ARTIFACT_FOLD behind a disclosure
+// (goal item 1: "collapse when more than 5").
+function artifactGroup(g, open, n, view) {
+  const rows = g.artifacts.map((a) => artifactRow(a, open, checkIDFor(view, a.sha256)));
+  const head = el("p", { class: "muted small ip-artifact-run" }, t("detail.artifacts.run", { n }));
+  if (rows.length <= ARTIFACT_FOLD) return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...rows);
+  const visible = rows.slice(0, ARTIFACT_FOLD), rest = rows.slice(ARTIFACT_FOLD);
+  return el("div", { class: "ip-artifact-group", dataset: { artifactGroup: g.run_id } }, head, ...visible,
+    el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest));
+}
+
+// artifactsBlock lists a stage's CAS artifacts, one group per run (view.stage_artifacts is already
+// grouped and ordered by L0 — K4): the panel renders it, it does not derive it.
+function artifactsBlock(ctx, view, stage) {
+  const groups = (view.stage_artifacts || []).filter((g) => g.stage === stage);
+  if (!groups.length) return [];
+  const open = (a) => ctx.openArtifact?.(a.sha256, a.type);
+  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...groups.map((g, i) => artifactGroup(g, open, i + 1, view)))];
+}
+
+function stageBody(ctx, item, stage, cell) {
+  const view = item.view;
+  const art = (sha, title) => evidence(t("detail.evidence"), () => ctx.openArtifact?.(sha, title));
+  const none = () => [el("p", { class: "muted small" }, t("detail.nothing"))];
+  const status = (cell?.pipeline || []).find((p) => p.stage === stage)?.status;
+  let rows = [];
+  if (stage === "work") {
+    const d = view.dossier;
+    const step = (cell?.pipeline || []).find((p) => p.stage === "work");
+    const runs = (view.runs || []).filter((r) => r.role === "worker");
+    const last = workRun(step, view) || runs[runs.length - 1];
+    // This row's own "N runs" wording describes the runs actually listed here, not the pipeline step's
+    // separate retry tally (goal item 4 is about the header's own ×N badge and summary agreeing with each
+    // other, below and in summaryText — not about overruling what this view's own runs array holds).
+    const n = runs.length;
+    const attempts = view.attempts || [];
+    const earlier = attempts.slice(0, -1); // the latest attempt is already the delivery/run line above; the rest fold
+    // A delivered item's Build badge reflects the delivery, not whichever worker run happens to be last in time:
+    // a superseded attempt can end `cancelled` after an earlier run already delivered, and that cancelled run
+    // belongs in the earlier-attempts fold below, not read as the stage's own outcome.
+    const outcome = d.delivery ? "succeeded" : last?.outcome;
+    // The run line carries exactly one Evidence arrow: the delivery's own
+    // link when there is a delivery (the "delivery <sha> · rev N · N artifacts" text already shows
+    // once, in the stage head's meta line painted by paintContent, so this is only the link, not the
+    // text again), else the link to the run list itself when there was more than one.
+    const runEvidence = d.delivery
+      ? art(d.delivery.artifact_sha256, t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length }))
+      : n > 1 ? evidence(t("detail.evidence"), () => ctx.openEvidence?.({ title: t("detail.runs", { n }), dossierID: d.id })) : null;
+    rows = [
+      ...(runs.length ? [row(
+        ...(n > 1 ? [t("detail.runs.last", { n, run: runLabel(last) })] : [runLabel(last)]),
+        ...(runEvidence ? [runEvidence] : []),
+        outcome ? tone(outcome, outcome === "succeeded" ? "ok" : "danger") : tone(word("running"), "l0"))] : []),
+      ...(earlier.length ? [el("details", { class: "ip-fold" },
+        el("summary", {}, earlier.length === 1 ? t("detail.attempts.fold.one") : t("detail.attempts.more", { n: earlier.length })),
+        ...earlier.map((a, i) => attemptRow(a, view, i + 1)))] : []),
+    ];
+  } else if (stage === "verify") {
+    const probes = latestProbes(view);
+    const checks = view.dossier.intent?.acceptance || [];
+    // ip-probe/.ip-probe-label (truncated at phone width — section 2.8) keep the label and its Evidence button
+    // on one line instead of wrapping into a ragged two- or three-line row.
+    rows = probes.map((p) => {
+      const c = checks.find((x) => x.id === p.check_id);
+      const id = c?.id || p.check_id;
+      const { text, mono } = checkPhrase(c);
+      return el("div", { class: "ip-row ip-probe" },
+        el("span", { class: "ip-probe-label", title: `${id} — ${text}` }, `${id} — `, mono ? el("code", { class: "ip-probe-spec" }, text) : text),
+        tone(p.result, p.result === "pass" ? "ok" : p.result === "fail" ? "danger" : "warn"),
+        p.evidence_sha256 ? art(p.evidence_sha256, c?.spec || "") : el("span", {}));
+    });
+  } else if (stage === "review") {
+    const verdicts = agentVerdicts(view);
+    rows = verdicts.slice(0, -1).map((v) => row(tone(v.decision, v.decision === "approve" ? "ok" : "warn"), oneLine(v.reason || "", 100)));
+    if (verdicts.at(-1)?.reason) rows.push(row(oneLine(verdicts.at(-1).reason, 100)));
+  } else if (stage === "audit") {
+    // Bug fix (goal item 3): an audit that ran and raised nothing still shows the auditor's own
+    // run(s), never a blank body for "Nothing recorded for this stage" while runs succeeded.
+    const auditRuns = (view.runs || []).filter((r) => r.role === "auditor");
+    const findingRows = (view.findings || []).map((f) => {
+      const open = f.state === "open" && ctx.isHuman;
+      const go = (name) => act(ctx, item, name, { finding: f });
+      return el("div", { class: "ip-row ip-finding", dataset: { finding: f.state } },
+        el("span", {}, `${f.severity} ${f.category} — ${oneLine(f.recommended_action || "", 90)}`), tone(f.state, f.state === "open" ? "warn" : "ok"),
+        open ? el("span", { class: "ip-finding-actions" },
+          el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "acknowledge" }, onclick: () => go("acknowledge") }, t("action.finding.acknowledged")),
+          el("button", { type: "button", class: "btn btn-ghost btn-sm", dataset: { finding: "dismiss" }, onclick: () => go("dismiss") }, t("action.finding.dismissed"))) : null);
+    });
+    rows = [
+      ...auditRuns.map((r) => el("div", { class: "ip-row ip-audit-run", dataset: { auditRun: r.id } },
+        el("span", {}, runLabel(r)), tone(r.outcome || word("running"), r.outcome === "succeeded" ? "ok" : r.outcome ? "danger" : "l0"))),
+      ...findingRows,
+    ];
+  } else if (stage === "merge") {
+    const dec = (view.decisions || []).at(-1)?.decision;
+    const allowed = dec ? t(dec.disposition?.kind === "Proceed" ? "detail.merge.allowed" : "detail.merge.decided", { policy: dec.policy_version || "policy", kind: String(dec.disposition?.kind || "").toLowerCase() }) : "";
+    const effects = view.side_effects || [];
+    const current = latestSideEffect(effects);
+    rows = effects.map((s) => {
+      const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
+      const line = done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
+      return row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+    });
+  } else {
+    // Verdict lines read newest first, each with its own time, so a rejected-then-approved item never reads
+    // as contradictory (section 2.8).
+    const byNewest = (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0);
+    rows = [
+      ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
+        tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
+        el("span", {}, v.principal?.id || ""), el("span", {}, oneLine(v.reason || "", 100)))),
+      ...(view.asks || []).filter((a) => a.state === "open").map((a) => row(tone(t("detail.needsYou"), "warn"), oneLine(a.question, 110))),
+    ];
+  }
+  // A stage not reached yet, or whose own run failed with nothing else to show, says so instead of whatever
+  // its own case above produced for the empty case (goal item 3); "landed with no verdict" states the one
+  // genuine contradiction a confirmed item with no verdict row would otherwise read as ("landed" above a
+  // body that says nothing was recorded).
+  let body;
+  if (rows.length) body = rows;
+  else if (status === "pending" || stage === "review") body = [];
+  else if (stage === "confirm" && item.state === "confirmed") body = [el("p", { class: "muted small" }, t("detail.confirm.landedNoVerdict"))];
+  else if (stage === "audit" || stage === "merge") body = rows; // their own summaries already say "none"
+  else body = none();
+  return [...body, ...artifactsBlock(ctx, view, stage)];
+}
+
+// ---- Attempts: every attempt of the item, folded retries included (SPEC §2.6, §14.1) ------------------------------
+// view.attempts is already in order (earlier folded dossiers first, this item's own attempts last); folded ones
+// carry folded_from, the handle of the dossier they came from.
+
+const ATTEMPTS_COLLAPSED = 3;
+
+function attemptRun(a, view) {
+  return (view.runs || []).find((r) => (a.run_ids || []).includes(r.id));
+}
+
+function attemptWorker(a, view) {
+  return runLabel(attemptRun(a, view));
+}
+
+function attemptWhen(a, view) {
+  const at = attemptRun(a, view)?.ended_at || attemptRun(a, view)?.started_at;
+  return at ? fmtRelative(at) : "";
+}
+
+function attemptOutcome(a) {
+  return a.verification?.result || a.failure_class || "";
+}
+
+// attemptTranscript finds this attempt's node-local run transcript, if one was uploaded: the
+// log-type artifact among its artifact_hashes (SPEC §9.1, §11.3). Every other artifact type
+// already has its own evidence link (delivery, probe); the transcript's is here.
+function attemptTranscript(a, view) {
+  const hashes = new Set(a.artifact_hashes || []);
+  return (view.artifacts || []).find((art) => art.type === "log" && hashes.has(art.sha256));
+}
+
+// attemptApproachLine renders a one-line excerpt of this attempt's raw approach text (inline
+// `code` spans rendered, not shown as literal backticks — SPEC detail polish), omitted when the
+// worker reported none (K7: a missing measurement stays absent, never a placeholder).
+const ATTEMPT_APPROACH_NOT_REPORTED = "not reported"; // mirrors domain.AttemptApproachNotReported
+
+function attemptApproachLine(a) {
+  const raw = String(a.approach || "").trim();
+  if (!raw || raw === ATTEMPT_APPROACH_NOT_REPORTED) return null;
+  return el("p", { class: "ip-attempt-approach muted small" }, el("strong", {}, t("detail.attempts.workerReport")), " ", ...renderInlineCode(raw));
+}
+
+function attemptRow(a, view, n) {
+  const label = a.folded_from ? t("detail.attempts.folded", { n, handle: a.folded_from }) : t("detail.attempts.n", { n });
+  const outcome = attemptOutcome(a);
+  const transcript = attemptTranscript(a, view);
+  // .ip-attempt-worker truncates the model/node part at phone width (section 2.8) so the row never wraps.
+  const cells = el("div", { class: "ip-row ip-attempt-cells" },
+    el("span", {}, label), el("span", { class: "ip-attempt-worker" }, attemptWorker(a, view)),
+    outcome ? tone(outcome, outcome === "pass" ? "ok" : outcome === "fail" ? "danger" : "warn") : el("span", {}),
+    el("span", {}, attemptWhen(a, view)), el("span", { class: "muted small" }, `rev ${a.intent_rev}`),
+    transcript && evidence(t("detail.attempts.transcript"), () => S.ctx?.openArtifact?.(transcript.sha256, t("detail.attempts.transcript"))));
+  return el("div", { class: "ip-attempt", dataset: { attempt: String(n) } }, cells, attemptApproachLine(a));
+}
+
+// attemptsBlock collapses to the latest ATTEMPTS_COLLAPSED attempts; earlier ones (including folded retries) sit
+// behind a <details> disclosure, one tap away.
+function attemptsBlock(view) {
+  const attempts = view.attempts || [];
+  if (!attempts.length) return [];
+  const rows = attempts.map((a, i) => attemptRow(a, view, i + 1));
+  const latest = rows.slice(-ATTEMPTS_COLLAPSED);
+  const earlier = rows.slice(0, -ATTEMPTS_COLLAPSED);
+  return [
+    el("h3", { class: "ip-label" }, t("detail.attempts.title")),
+    ...(earlier.length ? [el("details", { class: "ip-attempts-earlier" }, el("summary", {}, t("detail.attempts.more", { n: earlier.length })), ...earlier)] : []),
+    ...latest,
+  ];
+}
+
+// messageRow shows one live `teuet say` note and, once the running adapter answered it, the reply
+// directly beneath it (SPEC inject protocol addendum: the reply appears beside its message).
+function messageRow(m) {
+  return el("div", { class: "ip-row ip-message", dataset: { message: m.id } },
+    el("p", { class: "ip-message-text" }, m.payload?.note || ""),
+    m.reply ? el("p", { class: "ip-message-reply", dataset: { reply: m.id } }, m.reply) : null);
+}
+
+// renderMessagesSection builds the dossier's live say notes, oldest first, each with its reply
+// (if any) right beneath it, or null when there are none: like .ip-change, the section itself
+// only exists in the DOM once there is something to show, so it never shifts the fixed
+// intro/pipeline/goal/attempts/records order (SPEC inject protocol addendum).
+function renderMessagesSection(view) {
+  const messages = view.live_messages || [];
+  if (!messages.length) return null;
+  return el("section", { class: "ip-messages", dataset: { section: "messages" } },
+    el("h3", { class: "ip-label" }, t("detail.messages.title")), ...messages.map(messageRow));
+}
+
+// ---- Requirement, Design and Feedback: present only with a note or a defect behind them --------------------------------
+
+const noteCache = new Map(); // artifact sha256 -> its text, fetched once through the existing artifact route
+function noteText(sha256) {
+  if (!noteCache.has(sha256)) noteCache.set(sha256, getArtifact(sha256).then((a) => a.text).catch(() => null));
+  return noteCache.get(sha256);
+}
+
+// ensureNoteSection creates the section once (inserted right before `before`) and reuses it after that.
+function ensureNoteSection(stage, before) {
+  let sec = $(`[data-stage="${stage}"]`);
+  if (sec) return sec;
+  sec = el("section", { class: "ip-stage ip-note", dataset: { stage } },
+    el("div", { class: "ip-stage-head" }, el("span", { class: "ip-glyph", dataset: { status: "pending" } }, GLYPH.pending), el("span", { class: "ip-word" }, t(`detail.stage.${stage}`))),
+    el("div", { class: "ip-stage-body" }));
+  before.before(sec);
+  return sec;
+}
+
+// paintNote fills one Requirement/Design/Feedback section from the board cell's pipeline step alone: the note
+// text (fetched by hash through the artifact route) and, when the step's `from` is set, the upstream item it
+// belongs to. A step with neither a note nor a `from` reports the upstream item's own live status instead.
+function paintNote(sec, cell, stage) {
+  const st = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
+  const status = st.status || "pending";
+  sec.dataset.status = status;
+  const glyph = sec.querySelector(".ip-glyph");
+  glyph.dataset.status = status;
+  glyph.textContent = GLYPH[status] || GLYPH.pending;
+  glyph.setAttribute("aria-label", word(status));
+  const bodyEl = sec.querySelector(".ip-stage-body");
+  bodyEl.replaceChildren();
+  if (st.from) bodyEl.append(el("p", { class: "ip-note-from muted small" }, t("detail.note.from", { handle: st.from })));
+  if (st.artifacts?.length) {
+    for (const sha of st.artifacts) {
+      const p = el("p", { class: "ip-note-text" }, t("detail.note.loading"));
+      bodyEl.append(p);
+      noteText(sha).then((text) => { if (sec.isConnected) p.textContent = text ?? t("detail.note.unavailable"); });
+    }
+  } else if (!st.from) {
+    bodyEl.append(el("p", { class: "muted small" }, t("detail.nothing")));
+  }
+}
+
+// syncNoteSections keeps exactly the sections the cell's pipeline carries, in order: Requirement, Design before
+// Work; Feedback after Confirm.
+function syncNoteSections(cell) {
+  const have = (stage) => (cell?.pipeline || []).some((p) => p.stage === stage);
+  if (have("design")) paintNote(ensureNoteSection("design", $('[data-stage="work"]')), cell, "design");
+  else $('[data-stage="design"]')?.remove();
+  if (have("requirement")) paintNote(ensureNoteSection("requirement", $('[data-stage="design"]') || $('[data-stage="work"]')), cell, "requirement");
+  else $('[data-stage="requirement"]')?.remove();
+  if (have("feedback")) paintNote(ensureNoteSection("feedback", $(".ip-goal")), cell, "feedback");
+  else $('[data-stage="feedback"]')?.remove();
+}
+
+// ---- History: the dossier's audit trail, read lazily once the collapsible section opens (goal item 2) ------------
+
+const HISTORY_PAGE = 15;
+const historyCache = new Map(); // dossier id -> Promise<AuditRow[]>
+
+function loadHistory(dossierID) {
+  if (!historyCache.has(dossierID)) {
+    const req = getAudit({ dossier_id: dossierID });
+    historyCache.set(dossierID, req);
+    req.catch(() => historyCache.delete(dossierID));
+  }
+  return historyCache.get(dossierID);
+}
+
+// fmtChangeValue reads one FieldChange side (JSON-encoded) as a short display string; a value too
+// long to show inline (goal item 2: "when small") is signalled by returning null.
+function fmtChangeValue(raw) {
+  if (raw === undefined || raw === null) return "–";
+  let v;
+  try { v = JSON.parse(raw); } catch { v = raw; }
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  return s.length <= 40 ? s : null;
+}
+
+// historyRow shows one audit event in plain words: when, what kind (humanized, not the raw
+// snake_case EventKind), who, and — only for small values — the changed fields' before→after.
+function historyRow(e) {
+  const changes = (e.detail?.changes || [])
+    .map((c) => ({ field: c.field, before: fmtChangeValue(c.before), after: fmtChangeValue(c.after) }))
+    .filter((c) => c.before !== null && c.after !== null)
+    .slice(0, 4);
+  return el("div", { class: "ip-row ip-history-row", dataset: { event: e.event_id } },
+    el("span", { class: "muted small mono", title: e.at }, e.at ? fmtRelative(e.at) : ""),
+    el("span", { class: "ip-history-kind" }, String(e.kind || "").replace(/_/g, " ")),
+    el("span", { class: "muted small" }, e.actor?.id || ""),
+    changes.length ? el("span", { class: "ip-history-changes muted small" },
+      changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join("; ")) : null);
+}
+
+// renderHistoryRows folds every event but the latest HISTORY_PAGE behind a disclosure, same
+// convention as attemptsBlock's earlier-attempts fold (goal item 2: "paging for long histories").
+function renderHistoryRows(rows) {
+  const items = rows.map(historyRow);
+  if (items.length <= HISTORY_PAGE) return items;
+  const earlier = items.slice(0, -HISTORY_PAGE), latest = items.slice(-HISTORY_PAGE);
+  return [el("details", { class: "ip-fold" }, el("summary", {}, t("detail.history.more", { n: earlier.length })), ...earlier), ...latest];
+}
+
+// historySection builds the collapsible History block; its audit rows are fetched only once it is
+// opened, and only the first time (goal: "load evidence lazily when its section opens").
+function historySection(dossierID, knownCount) {
+  const summary = el("summary", {}, t("detail.history.count", { n: knownCount }));
+  const body = el("div", { class: "ip-history-body" });
+  const details = el("details", { class: "ip-history", dataset: { history: "" } }, summary, body);
+  let loaded = false;
+  details.addEventListener("toggle", () => {
+    if (!details.open || loaded) return;
+    loaded = true;
+    body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.loading")));
+    loadHistory(dossierID).then((rows) => {
+      if (!details.isConnected) return;
+      summary.textContent = t("detail.history.count", { n: rows.length });
+      body.replaceChildren(...(rows.length ? renderHistoryRows(rows) : [el("p", { class: "muted small" }, t("detail.history.empty"))]));
+    }).catch(() => { if (details.isConnected) body.replaceChildren(el("p", { class: "muted small" }, t("detail.history.unavailable"))); });
+  });
+  return details;
+}
+
+// ---- the panel -----------------------------------------------------------------------------------------------------------
+
+const S = { ctx: null, handle: "", stage: "", panel: null, scrim: null, bar: null, seq: 0, pushed: false, closing: false, full: false, opener: null, entry: null, sig: "", off: [], order: [] };
+const phone = () => !!globalThis.matchMedia?.("(max-width: 640px)").matches;
+
+// A handle's dot-segment count names its kind (SPEC: Handle derives O{n}, O{n}.KR{m}, O{n}.KR{m}.W{k}): one
+// segment is an Objective, two a Key Result, three an item. #/work/<handle> only ever opens the panel for an
+// item (goal item 2); an Objective or Key Result address is the Work tree's own route to scroll to and
+// highlight that node, not this module's.
+const isItemHandle = (handle) => handle.split(".").length >= 3;
+
+function itemRoute() {
+  const m = location.hash.match(/^#\/work\/([^/?]+)(?:\?(.*))?$/);
+  if (!m) return null;
+  const handle = decodeURIComponent(m[1]);
+  if (!isItemHandle(handle)) return null;
+  const q = new URLSearchParams(m[2] || "");
+  return { handle, stage: q.get("stage") || "", full: q.get("full") === "1" };
+}
+
+function hashFor(handle, stage, full) {
+  const q = new URLSearchParams();
+  if (stage) q.set("stage", stage);
+  if (full) q.set("full", "1");
+  return `#/work/${encodeURIComponent(handle)}${q.size ? `?${q}` : ""}`;
+}
+
+// ctxLink is one context line: a pill with the Objective/KR handle and its title, carrying a real route to
+// that Objective or Key Result (goal item 2: #/work/<handle> for it, not href="#") so a reader can copy or
+// open it in a new tab; a plain click instead takes the fast path, scrolling the tree in place to the node the
+// board already keys as `${kind}:${id}` (section 2.8), without leaving the item it was opened from.
+function ctxLink(kind) {
+  return el("a", { href: "#", class: `ip-ctx-link ip-ctx-${kind}`, dataset: { ctx: kind }, onclick: (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // let the browser open a new tab itself
+    e.preventDefault();
+    scrollTree(e.currentTarget.dataset.target);
+  } },
+    el("span", { class: "ip-ctx-pill mono" }), el("span", { class: "ip-ctx-title" }));
+}
+
+function build() {
+  const phoneMode = phone();
+  const head = el("header", { class: "ip-head", dataset: { itemHead: "" } },
+    el("span", { class: "ip-grabber", "aria-hidden": "true", title: t("detail.grabber") }),
+    el("div", { class: "ip-navrow" },
+      el("button", { type: "button", class: "ip-btn ip-step", dataset: { step: "prev" }, "aria-label": t("detail.prev"), title: t("detail.prev"), onclick: () => stepItem(-1) }, "‹"),
+      el("span", { class: "ip-pos", dataset: { pos: "" } }),
+      el("button", { type: "button", class: "ip-btn ip-step", dataset: { step: "next" }, "aria-label": t("detail.next"), title: t("detail.next"), onclick: () => stepItem(1) }, "›"),
+      el("span", { class: "ip-gap" }),
+      el("button", { type: "button", class: "ip-btn", dataset: { expand: "" }, "aria-label": t("detail.expand"), title: t("detail.expand"), onclick: toggleFull }, "⤢"),
+      el("button", { type: "button", class: "ip-btn", dataset: { close: "" }, "aria-label": t("detail.close"), title: t("detail.close"), onclick: () => closeItem() }, "×")),
+    el("nav", { class: "ip-context", dataset: { context: "" } }, ctxLink("o"), ctxLink("kr")));
+  const body = el("div", { class: "ip-body", dataset: { itemBody: "" } },
+    el("div", { class: "ip-intro" },
+      el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
+      el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } }),
+      el("p", { class: "ip-phrase", dataset: { phrase: "" } })),
+    el("div", { class: "ip-pipeline", dataset: { section: "pipeline" } },
+      el("div", { class: "ip-rail", "aria-hidden": "true" }),
+      STAGES.map((s) => el("section", { class: "ip-stage", dataset: { stage: s } },
+        el("button", { type: "button", class: "ip-stage-head", "aria-expanded": "true", onclick: (e) => toggleStage(e.currentTarget) },
+          el("span", { class: "ip-glyph", dataset: { status: "pending" } }, GLYPH.pending),
+          el("div", { class: "ip-head-main" }, el("span", { class: "ip-word" }, t(`detail.stage.${s}`)), el("span", { class: "ip-meta" })),
+          el("span", { class: "ip-dur mono" })),
+        el("div", { class: "ip-stage-body" })))),
+    el("section", { class: "ip-goal", dataset: { section: "goal" } }),
+    el("section", { class: "ip-attempts", dataset: { section: "attempts" } }),
+    el("section", { class: "ip-records", dataset: { section: "records" } }));
+  const panel = el("aside", { class: "item-panel", role: "dialog", tabindex: "-1", "aria-modal": phoneMode ? "true" : "false", "aria-labelledby": "ip-title", dataset: { itemPanel: "", mode: phoneMode ? "sheet" : "panel" } }, head, body);
+  const scrim = phoneMode ? el("div", { class: "ip-scrim", dataset: { itemScrim: "" }, onclick: () => closeItem() }) : null;
+  return { panel, scrim, head, body };
+}
+
+// scrollTree jumps to the Objective/KR node the Work tree already keys as `o:<id>`/`kr:<id>` (lib/tree.js), when
+// that tree happens to be in the document (the Work page beside the panel); elsewhere this is a quiet no-op. A KR
+// target unfolds first (a reader's earlier collapse must never hide the very node its own breadcrumb points at)
+// and, when the open item's own row is inside it, lands on that row rather than just the KR's band.
+function scrollTree(target) {
+  if (!target) return;
+  const node = document.querySelector(`[data-key="${CSS.escape(target)}"]`);
+  if (!node) return;
+  if (target.startsWith("kr:")) unfoldKR(node);
+  const row = S.entry?.cell?.dossier_id && node.querySelector(`[data-key="w:${CSS.escape(S.entry.cell.dossier_id)}"]`);
+  scrollToAndFlash(row || (target.startsWith("kr:") ? node.querySelector(".kr-band") || node : node));
+}
+
+// stepItem moves to the previous/next item in the current KR (cancelled rows already excluded from S.order),
+// replacing the URL without closing the panel or replaying the open animation (section 2.8).
+function stepItem(dir) {
+  const i = S.order.findIndex((c) => c.handle === S.handle);
+  const next = i < 0 ? null : S.order[i + dir];
+  // The current entry already carries this KR's Objective/KR and the full order; stepping within it needs no
+  // board lookup at all, board fetch included (R1).
+  if (next) openItem(S.ctx, next.handle, "", false, { cell: next, objective: S.entry?.objective, kr: S.entry?.kr, order: S.order });
+}
+
+const $ = (sel) => S.panel?.querySelector(sel);
+
+function toggleStage(btn) {
+  const open = btn.getAttribute("aria-expanded") !== "true";
+  btn.setAttribute("aria-expanded", String(open));
+  btn.nextElementSibling.hidden = !open;
+  // Expanding/collapsing a stage's body moves every icon below it, so the rail's measured segments need redrawing.
+  paintRail(S.entry?.cell);
+}
+
+function toggleFull() {
+  S.full = !S.full;
+  S.panel.dataset.full = S.full ? "1" : "";
+  document.body.dataset.itemFull = S.full ? "1" : "";
+  setURL(S.handle, S.stage, S.full, true);
+}
+
+function setURL(handle, stage, full, replace) {
+  const hash = hashFor(handle, stage, full);
+  if (location.hash === hash) return;
+  if (replace) location.replace(hash);
+  else location.hash = hash;
+}
+
+// paintNav fills the two context lines and the prev/next/position readout from the board's own Objective/KR
+// and this KR's row order (section 2.8); it runs on every paint, cell-only or full, since all of this is
+// already on the board cell.
+function paintNav(ctx) {
+  const o = objectiveInfo(ctx), kr = krInfo(ctx);
+  const oLink = $('[data-ctx="o"]'), krLink = $('[data-ctx="kr"]');
+  oLink.dataset.target = ctx?.objective?.id ? `o:${ctx.objective.id}` : "";
+  oLink.href = ctx?.objective?.handle ? hashFor(ctx.objective.handle) : "#";
+  oLink.querySelector(".ip-ctx-pill").textContent = o.handle;
+  oLink.querySelector(".ip-ctx-title").textContent = o.title;
+  const krSeg = kr.handle.split(".").pop() || kr.handle;
+  krLink.dataset.target = ctx?.kr?.id ? `kr:${ctx.kr.id}` : "";
+  krLink.href = ctx?.kr?.handle ? hashFor(ctx.kr.handle) : "#";
+  krLink.querySelector(".ip-ctx-pill").textContent = krSeg;
+  krLink.querySelector(".ip-ctx-title").textContent = kr.title;
+
+  S.order = ctx?.order || [];
+  const i = S.order.findIndex((c) => c.handle === S.handle);
+  const pos = $("[data-pos]"), prev = $('[data-step="prev"]'), next = $('[data-step="next"]');
+  pos.textContent = i >= 0 && S.order.length ? t("detail.position", { i: i + 1, n: S.order.length, kr: krSeg }) : "";
+  prev.disabled = i <= 0;
+  next.disabled = i < 0 || i >= S.order.length - 1;
+}
+
+// paintRail draws one rail segment between each pair of consecutive stage icons, centred on their measured
+// glyph column and stopping at each icon's own edge rather than running one long line behind them
+// (section 2.8): solid --ok through every consecutively-passed stage from the top, dashed --line through the
+// rest, identical on desktop and phone because it is measured, not guessed from fixed offsets.
+function paintRail(cell) {
+  const rail = $(".ip-rail");
+  if (!rail) return;
+  rail.replaceChildren();
+  const glyphs = STAGES.map((s) => $(`[data-stage="${s}"] .ip-glyph`)).filter(Boolean);
+  if (glyphs.length < 2) return;
+  let through = 0;
+  for (const s of STAGES) {
+    if ((cell?.pipeline?.find((p) => p.stage === s)?.status || "pending") !== "passed") break;
+    through++;
+  }
+  const base = rail.getBoundingClientRect();
+  for (let i = 0; i < glyphs.length - 1; i++) {
+    const a = glyphs[i].getBoundingClientRect(), b = glyphs[i + 1].getBoundingClientRect();
+    const cx = a.left + a.width / 2 - base.left;
+    rail.append(el("div", { class: "ip-rail-seg", dataset: { solid: String(i < through) }, style: {
+      left: `${cx - 1}px`, top: `${a.bottom - base.top}px`, height: `${Math.max(0, b.top - a.bottom)}px`,
+    } }));
+  }
+}
+
+// paintShell fills what a board cell already knows: the Objective/KR context, title, phrase, the stage statuses
+// and the rail. ctx is a locate() result: { cell, objective, kr, order }.
+function paintShell(ctx) {
+  if (!S.panel) return;
+  const cell = ctx?.cell;
+  const handle = S.handle;
+  S.panel.dataset.handle = handle;
+  // A previous open on this same panel may have hidden the intro/pipeline for an unknown handle
+  // (paintError below); painting a new one always starts from both shown again.
+  $(".ip-intro").hidden = false;
+  $('[data-section="pipeline"]').hidden = false;
+  paintNav(ctx);
+  $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
+  $("[data-item-title]").textContent = cell?.title || handle;
+  $("[data-phrase]").textContent = phraseOf(cell);
+  for (const s of STAGES) {
+    const step = cell?.pipeline?.find((p) => p.stage === s);
+    const sec = $(`[data-stage="${s}"]`);
+    const status = step?.status || "pending";
+    sec.dataset.status = status;
+    sec.dataset.current = String(cell?.headline?.stage === s);
+    const glyph = sec.querySelector(".ip-glyph");
+    glyph.dataset.status = status;
+    glyph.textContent = GLYPH[status] || GLYPH.pending;
+    glyph.setAttribute("aria-label", word(status));
+    sec.querySelector(".ip-meta").textContent = status === "skipped" ? (step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word("skipped")) : "";
+    sec.querySelector(".ip-dur").textContent = step?.duration_seconds != null ? fmtDurationSec(step.duration_seconds) : "";
+  }
+  paintRail(cell);
+  syncNoteSections(cell);
+}
+
+function skeletons() {
+  for (const body of S.panel.querySelectorAll(".ip-stage-body")) {
+    if (body.closest("[data-status=skipped]")) continue;
+    body.dataset.skeleton = "";
+    body.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
+  }
+  const goal = $(".ip-goal");
+  goal.dataset.skeleton = "";
+  goal.replaceChildren(skeleton("detail"));
+  return () => {};
+}
+
+// ---- What it did: structured delivery summary + on-demand diff / design reader ------------------------------------------
+
+const patchCache = new Map(); // patch_ref|patch_url -> Promise<string>
+const TEST_NAME_RE = /\b(?:(?:Test|Benchmark|Fuzz|Example)[A-Za-z0-9_]+|test_[A-Za-z0-9_]+)\b/g;
+
+function loadPatch(change) {
+  const key = change?.patch_ref || change?.patch_url;
+  if (!key) return Promise.reject(new Error("patch unavailable"));
+  if (!patchCache.has(key)) {
+    const req = getPatchText({ patchURL: change.patch_url, patchRef: change.patch_ref });
+    patchCache.set(key, req);
+    req.catch(() => patchCache.delete(key));
+  }
+  return patchCache.get(key);
+}
+
+function verifiedTests(view) {
+  const checks = new Map((view.dossier.intent?.acceptance || []).map((c) => [c.id, c.spec]));
+  return latestProbes(view).flatMap((probe) => {
+    const spec = checks.get(probe.check_id) || "";
+    const name = spec.match(/-run\s+'?"?\^?([\w]+)\$?(?:['"\s]|$)/)?.[1];
+    return name && name.match(TEST_NAME_RE)?.[0] === name ? [{ name, result: probe.result }] : [];
+  });
+}
+
+function renderChangeSection(ctx, view) {
+  const ch = view?.change;
+  if (!ch || typeof ch !== "object") return null;
+  const closeout = ch.closeout || {};
+  const changed = String(closeout.changed || "").trim();
+  const decision = String(closeout.decision || "").trim();
+  const tests = verifiedTests(view);
+  const areas = Array.isArray(ch.areas) ? ch.areas.filter((a) => a && a.component) : [];
+  const docs = Array.isArray(ch.docs_changed) ? ch.docs_changed.filter(Boolean) : [];
+  const canViewPatch = Boolean(ctx?.isHuman && (ch.patch_url || ch.patch_ref));
+
+  if (!changed && !decision && !tests.length && !areas.length && !canViewPatch) {
+    return null;
+  }
+
+  const children = [el("h3", { class: "ip-label" }, t("detail.change.title"))];
+  if (changed) children.push(el("p", { class: "ip-change-lead", dataset: { change: "changed" } }, ...renderInlineCode(changed)));
+  if (decision) {
+    children.push(el("p", { class: "ip-change-meta", dataset: { change: "decision" } },
+      el("span", { class: "ip-change-k" }, t("detail.change.decision")), " ", ...renderInlineCode(decision)));
+  }
+  if (tests.length) {
+    children.push(el("div", { class: "ip-change-evidence", dataset: { change: "evidence" } },
+      tests.map(({ name, result: res }) => {
+        const cls = res === "pass" ? "ip-change-chip ip-chip-pass" : res === "fail" ? "ip-change-chip ip-chip-fail" : "ip-change-chip";
+        const glyph = res === "pass" ? GLYPH.passed : res === "fail" ? GLYPH.failed : "";
+        return el("span", { class: cls, dataset: { testChip: name, result: res }, title: name },
+          glyph ? el("span", { class: "ip-chip-glyph", "aria-hidden": "true" }, glyph) : null,
+          el("span", { class: "ip-chip-name mono" }, name));
+      })));
+  }
+
+  if (areas.length) {
+    const maxChurn = Math.max(1, ...areas.map((a) => Number(a.added || 0) + Number(a.deleted ?? a.removed ?? 0)));
+    children.push(el("ul", { class: "ip-change-areas", dataset: { change: "areas" } },
+      areas.map((a) => {
+        const add = Number(a.added || 0);
+        const del = Number(a.deleted ?? a.removed ?? 0);
+        const addPct = Math.round((add / maxChurn) * 100);
+        const delPct = Math.round((del / maxChurn) * 100);
+        return el("li", { class: "ip-area-row", dataset: { area: a.component } },
+          el("span", { class: "ip-area-name mono", title: a.component }, a.component),
+          el("span", { class: "ip-area-bar", "aria-hidden": "true" },
+            addPct > 0 ? el("span", { class: "ip-area-bar-add", style: { width: `${addPct}%` } }) : null,
+            delPct > 0 ? el("span", { class: "ip-area-bar-del", style: { width: `${delPct}%` } }) : null),
+          el("span", { class: "ip-area-counts mono tabular" },
+            add > 0 || del === 0 ? el("span", { class: "ip-count-add" }, `+${add}`) : null,
+            del > 0 ? el("span", { class: "ip-count-del" }, `−${del}`) : null));
+      })));
+  }
+
+  if (canViewPatch) {
+    // "View changes" and "Read the design" are two entry points into the same git-style diff
+    // view (owner decision, superseding the earlier separate doc reader): both toggle the one
+    // diffSlot, fetching the patch at most once. A changed markdown file renders formatted inside
+    // its own per-file panel (renderDiffViewer), not as a second tree.
+    const diffSlot = el("div", { class: "ip-diff-slot", dataset: { diffSlot: "" } });
+    diffSlot.hidden = true;
+    let diffLoaded = false;
+
+    const labelKey = (btn) => btn.dataset.changeAction === "design" ? "detail.change.readDesign" : "detail.change.viewDiff";
+    const hideKey = (btn) => btn.dataset.changeAction === "design" ? "detail.change.hideDesign" : "detail.change.hideDiff";
+    const buttons = [];
+    const toggle = async () => {
+      const open = buttons[0].getAttribute("aria-expanded") !== "true";
+      for (const btn of buttons) {
+        btn.setAttribute("aria-expanded", String(open));
+        btn.textContent = t(open ? hideKey(btn) : labelKey(btn));
+      }
+      diffSlot.hidden = !open;
+      if (!open || diffLoaded) return;
+      diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.loading")));
+      try {
+        const patchText = await loadPatch(ch);
+        if (!diffSlot.isConnected) return;
+        diffSlot.replaceChildren(renderDiffViewer(parseUnifiedDiff(patchText)));
+        diffLoaded = true;
+      } catch {
+        if (diffSlot.isConnected) diffSlot.replaceChildren(el("p", { class: "muted small" }, t("detail.change.unavailable")));
+      }
+    };
+
+    const diffBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "diff" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.viewDiff"));
+    buttons.push(diffBtn);
+    const actions = [diffBtn];
+    if (docs.length) {
+      const docBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm ip-change-btn", dataset: { changeAction: "design" }, "aria-expanded": "false", onclick: toggle }, t("detail.change.readDesign"));
+      buttons.push(docBtn);
+      actions.push(docBtn);
+    }
+
+    children.push(el("div", { class: "ip-change-actions" }, ...actions), diffSlot);
+  }
+
+  return el("section", { class: "ip-change", dataset: { section: "change" } }, ...children);
+}
+
+// ---- paintContent fills the loaded view into the sections, then the footer.
+function paintContent(entry, { quiet = false } = {}) {
+  const ctx = S.ctx;
+  const { cell, view } = entry;
+  const d = view.dossier;
+  const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
+  paintShell(entry);
+  const body = $("[data-item-body]");
+  const top = body.scrollTop;
+  const changeSec = renderChangeSection(ctx, view);
+  const existingChange = $(".ip-change");
+  if (changeSec) {
+    if (existingChange) existingChange.replaceWith(changeSec);
+    else $(".ip-pipeline").before(changeSec);
+  } else {
+    existingChange?.remove();
+  }
+  const checks = d.intent?.acceptance || [];
+  const goal = $(".ip-goal");
+  delete goal.dataset.skeleton;
+  goal.replaceChildren(el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || ""),
+    checks.length ? el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })) : null);
+  const messagesSec = renderMessagesSection(view);
+  const existingMessages = $(".ip-messages");
+  if (messagesSec) {
+    if (existingMessages) existingMessages.replaceWith(messagesSec);
+    else $(".ip-attempts").before(messagesSec);
+  } else {
+    existingMessages?.remove();
+  }
+  $(".ip-attempts").replaceChildren(...attemptsBlock(view));
+  for (const s of STAGES) {
+    const sec = $(`[data-stage="${s}"]`);
+    const bodyEl = sec.querySelector(".ip-stage-body");
+    const skipped = sec.dataset.status === "skipped";
+    delete bodyEl.dataset.skeleton;
+    bodyEl.replaceChildren(...(skipped ? [] : stageBody(ctx, item, s, cell)));
+    bodyEl.hidden = skipped || sec.querySelector(".ip-stage-head").getAttribute("aria-expanded") !== "true";
+    sec.querySelector(".ip-stage-head").disabled = skipped;
+    if (!skipped) {
+      sec.querySelector(".ip-meta").replaceChildren(el("span", {}, [s === "work" ? workMeta(cell?.pipeline?.find((p) => p.stage === s), view) : "", summaryText(view, s, cell)].filter(Boolean).join(" · ")));
+    }
+    if (!quiet) animate(bodyEl, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
+  }
+  // The real stage bodies just replaced the skeletons at whatever height they need, which moves every icon
+  // below the first one that grew or shrank; redraw the rail now that layout is final.
+  paintRail(cell);
+  const cost = view.cost?.value;
+  const open = (title, events = [], hashes = []) => ctx.openEvidence?.({ title, eventIDs: events, artifactHashes: hashes, dossierID: d.id });
+  const link = (key, n, events, hashes) => recordLink(t(`detail.records.${key}`, { n, v: fmtUSD(cost) }), () => open(t(`detail.records.${key}`, { n, v: "" }).trim(), events, hashes));
+  $(".ip-records").replaceChildren(el("h3", { class: "ip-label" }, t("detail.records")), el("div", { class: "ip-records-line" },
+    link("intent", (view.intent_history || []).length, (view.intent_history || []).map((x) => x.event_id), []),
+    link("attempts", (view.attempts || []).length, [], (view.attempts || []).flatMap((a) => a.artifact_hashes || [])),
+    link("decisions", (view.decisions || []).length, (view.decisions || []).map((x) => x.event_id), []),
+    link("cost", 0, view.evidence?.event_ids || [], view.evidence?.artifact_hashes || [])),
+    historySection(d.id, (view.evidence?.event_ids || []).length));
+  if (!S.bar?.querySelector("[data-reason-form]")) {
+    S.bar?.remove();
+    S.bar = actionBar(ctx, { dossier_id: d.id, handle: S.handle, state: d.state }, view);
+    if (S.bar) S.panel.append(S.bar);
+  }
+  body.scrollTop = top;
+  S.entry = entry;
+  S.sig = JSON.stringify([cell, { ...view, as_of: 0 }]);
+}
+
+// plainGoal turns a markdown task prompt into readable text: no heading hashes, bullets for list items, no emphasis marks.
+function plainGoal(src) {
+  return src.replace(/^\s{0,3}#{1,6}\s+/gm, "").replace(/^(\s*)[-*+]\s+/gm, "$1• ").replace(/(\*\*|__|`)/g, "").trim();
+}
+
+// goalBlocks shows the first paragraph clamped to four lines; the toggle expands the whole goal in place.
+function goalBlocks(src) {
+  const [first, ...rest] = plainGoal(src).split(/\n\s*\n/);
+  const text = el("p", { class: "ip-goal-text", dataset: { clamped: "" } }, first || "");
+  const more = el("p", { class: "ip-goal-text ip-goal-rest" }, rest.join("\n\n"));
+  more.hidden = true;
+  const toggle = el("button", { type: "button", class: "ip-ev ip-goal-toggle", "aria-expanded": "false", onclick: () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = t(open ? "detail.goal.less" : "detail.goal.more");
+    if (open) delete text.dataset.clamped; else text.dataset.clamped = "";
+    more.hidden = !open;
+  } }, t("detail.goal.more"));
+  toggle.hidden = !rest.length;
+  if (!rest.length) frame(() => { toggle.hidden = text.scrollHeight <= text.clientHeight + 1; });
+  return [text, more, toggle];
+}
+
+// paintError replaces the whole panel body with the failure, including a missing item's own handle (goal item
+// 1): the previous item's attempts, Records and action bar must never still sit underneath it just because
+// this item never got far enough to repaint them.
+function paintError(err) {
+  for (const body of S.panel.querySelectorAll(".ip-stage-body")) delete body.dataset.skeleton;
+  delete $(".ip-goal").dataset.skeleton;
+  const message = err?.unknown ? t("detail.error.missing", { handle: S.handle }) : t("detail.error", { reason: err?.message || String(err) });
+  $(".ip-goal").replaceChildren(el("div", { class: "ip-error", role: "alert" }, el("span", {}, message),
+    err?.unknown ? null : el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { forgetItem(S.handle); openItem(S.ctx, S.handle, S.stage, true); } }, t("detail.retry"))));
+  for (const body of S.panel.querySelectorAll(".ip-stage-body")) body.replaceChildren();
+  $(".ip-attempts")?.replaceChildren();
+  $(".ip-records")?.replaceChildren();
+  $(".ip-change")?.remove();
+  S.bar?.remove();
+  S.bar = null;
+  // An unknown handle (goal item 1) has no cell to show a title, phrase or six-stage pipeline
+  // for; paintShell already drew that shell on open (it has only the handle to go on), so the
+  // panel must hide it now and show only this message, with the handle exactly as typed.
+  $(".ip-intro").hidden = Boolean(err?.unknown);
+  $('[data-section="pipeline"]').hidden = Boolean(err?.unknown);
+}
+
+// goStage scrolls to a named stage, or — when no stage is named — to the top of the panel: opening or stepping
+// to an item always starts at its title and BUILD head, never mid-pipeline at whatever stage happens to be
+// running (section 2.8).
+function goStage(stage, { smooth = true } = {}) {
+  const body = $("[data-item-body]");
+  const known = STAGES.includes(stage) || NOTE_STAGES.includes(stage);
+  const sec = known && $(`[data-stage="${stage}"]`);
+  if (!sec) {
+    body.scrollTo({ top: 0, behavior: smooth && !reduced() ? "smooth" : "auto" });
+    return;
+  }
+  S.stage = stage;
+  body.scrollTo({ top: Math.max(0, sec.offsetTop - body.offsetTop), behavior: smooth && !reduced() ? "smooth" : "auto" });
+}
+
+// ---- opening and closing -----------------------------------------------------------------------------------------------
+
+// openItem opens the panel on `handle`, scrolled to `stage` (default: the item's current stage). It resolves when the
+// item view has been painted. The shell (title, phrase, six stage headers) paints at once from the board cell.
+// `known` is a locate() result the caller already has (the Work tree hands its own board lookup here) so opening
+// never asks the board itself (R1); callers with no live board of their own (the Activity feed) omit it and this
+// falls back to asking the board the one time it actually needs to.
+export async function openItem(ctx, handle, stage = "", force = false, known = null) {
+  S.ctx = ctx;
+  if (S.closing) teardown();
+  if (S.panel && S.handle === handle && !force) {
+    if (stage) goStage(stage);
+    return;
+  }
+  const first = !S.panel;
+  const seq = ++S.seq;
+  const route = itemRoute();
+  S.handle = handle;
+  S.stage = stage;
+  S.entry = null;
+  if (first) {
+    S.full = !!route?.full;
+    S.opener = document.activeElement !== document.body ? document.activeElement : null;
+    S.pushed = !route; // opening from any other hash pushes one entry; Back then closes
+    mount();
+  }
+  if (!route || route.handle !== handle) setURL(handle, stage, S.full, !first || !!route);
+  // A step swaps the title/shell at once, before the new item's view has loaded; reset the scroll in the same
+  // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
+  // would otherwise keep it there (section 2.8).
+  if (!first && !stage) $("[data-item-body]").scrollTop = 0;
+  if (!first) $(".ip-change")?.remove();
+  if (known) partial.set(handle, known);
+  paintShell(fresh(handle) || partial.get(handle));
+  const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
+  const hit = fresh(handle);
+  if (!first) animate($("[data-item-body]"), [{ opacity: 0.4 }, { opacity: 1 }], { dur: "fast" });
+  S.panel.focus({ preventScroll: true });
+  try {
+    const entry = await (hit ? ready : whenSlow(ready, () => (seq === S.seq ? skeletons() : null), { delay: 80 }));
+    if (seq !== S.seq) return;
+    paintContent(entry, { quiet: !!hit });
+    goStage(stage, { smooth: false });
+  } catch (err) {
+    if (seq === S.seq) paintError(err);
+  }
+}
+
+function mount() {
+  const { panel, scrim, head, body } = build();
+  S.panel = panel;
+  S.scrim = scrim;
+  S.bar = null;
+  panel.dataset.full = S.full ? "1" : "";
+  document.body.dataset.itemFull = S.full ? "1" : "";
+  if (scrim) document.body.append(scrim);
+  document.body.append(panel);
+  document.body.dataset.itemOpen = "1";
+  const sheet = panel.dataset.mode === "sheet";
+  slide(panel, { from: sheet ? "bottom" : "right", open: true }).then(() => panel.getAnimations?.().forEach((a) => a.cancel()));
+  if (scrim) animate(scrim, [{ opacity: 0 }, { opacity: 1 }], { dur: "panel" });
+  const onKey = (e) => keydown(e);
+  document.addEventListener("keydown", onKey);
+  // A width change (rotation, the side panel's own breakpoint) moves the glyph column; redraw the rail's
+  // measured segments rather than leave them at the previous layout's positions.
+  const onResize = () => paintRail(S.entry?.cell);
+  addEventListener("resize", onResize);
+  S.off = [() => document.removeEventListener("keydown", onKey), () => removeEventListener("resize", onResize)];
+  if (sheet) S.off.push(...sheetGestures(panel, head, body));
+}
+
+function teardown() {
+  S.off.forEach((f) => f());
+  S.off = [];
+  S.panel?.remove();
+  S.scrim?.remove();
+  Object.assign(S, { panel: null, scrim: null, bar: null, closing: false, handle: "" });
+  delete document.body.dataset.itemOpen;
+  delete document.body.dataset.itemFull;
+}
+
+// closeVisual runs the close transition (from `offset` px when a drag released it) and removes the panel.
+async function closeVisual(offset = 0) {
+  if (!S.panel || S.closing) return;
+  const { panel, scrim } = S;
+  S.closing = true;
+  S.seq++;
+  S.handle = "";
+  S.off.forEach((f) => f());
+  S.off = [];
+  delete document.body.dataset.itemOpen;
+  const back = S.opener?.isConnected ? S.opener : document.querySelector(`[data-key="${CSS.escape(panel.dataset.handle || "")}"]`);
+  back?.focus?.({ preventScroll: true });
+  panel.getAnimations?.().forEach((a) => a.cancel());
+  const sheet = panel.dataset.mode === "sheet";
+  if (scrim) animate(scrim, [{ opacity: Number(scrim.style.opacity || 1) }, { opacity: 0 }], { fill: "both" });
+  if (offset && !reduced()) await animate(panel, [{ transform: `translateY(${offset}px)` }, { transform: "translateY(100%)" }], { fill: "both" })?.finished.catch(() => {});
+  else await slide(panel, { from: sheet ? "bottom" : "right", open: false });
+  if (S.closing && S.panel === panel) teardown();
+}
+
+// closeItem closes the panel and restores #/work: one history step back when opening pushed one, else a replace.
+export function closeItem(offset = 0) {
+  if (!S.panel || S.closing) return;
+  const pushed = S.pushed;
+  S.pushed = false;
+  closeVisual(offset);
+  if (pushed) history.back();
+  else if (itemRoute()) location.replace("#/work");
+}
+
+// refreshItem re-reads the open item after a live update and patches the panel if anything changed. `known` is
+// the caller's own locate() result (the Work tree hands its own board lookup here, same as openItem's), so a
+// live update never asks the board a second time just to refresh a panel that is already open on it (R1).
+export async function refreshItem(ctx, known = null) {
+  if (!S.panel || S.closing) return;
+  S.ctx = ctx;
+  const seq = S.seq;
+  forgetItem(S.handle);
+  const entry = await loadEntry(S.handle, undefined, known).catch(() => null);
+  if (!entry || seq !== S.seq || JSON.stringify([entry.cell, { ...entry.view, as_of: 0 }]) === S.sig) return;
+  paintContent(entry, { quiet: true });
+}
+
+addEventListener("hashchange", () => {
+  const route = itemRoute();
+  if (!route) return void closeVisual();
+  if (S.panel && route.full !== S.full) {
+    S.full = route.full;
+    S.panel.dataset.full = route.full ? "1" : "";
+    document.body.dataset.itemFull = route.full ? "1" : "";
+  }
+  if (S.ctx && route.handle !== S.handle) openItem(S.ctx, route.handle, route.stage);
+  else if (S.panel && route.stage) goStage(route.stage);
+});
+
+// ---- keyboard ---------------------------------------------------------------------------------------------------------------
+
+function keydown(e) {
+  if (!S.panel || S.closing) return;
+  const typing = e.target.closest?.("input,textarea,select,[contenteditable]");
+  if (e.key === "Tab" && phone()) return trap(e);
+  if (e.metaKey || e.ctrlKey || e.altKey || typing) return;
+  if (e.key === "Escape") {
+    const layer = (id) => { const n = document.getElementById(id); return n && !n.classList.contains("hidden"); };
+    if (layer("evidence-drawer") || layer("modal-root")) return;
+    return void closeItem();
+  }
+  if (e.key === "j" || e.key === "k") {
+    // The shell also binds j/k to the background row list (lib/keys.js, on window); stop it here so stepping
+    // within the KR never also moves the hidden list behind the panel.
+    e.stopPropagation();
+    e.preventDefault();
+    return void stepItem(e.key === "j" ? 1 : -1);
+  }
+  if (e.key === "h" || e.key === "l") {
+    const at = STAGES.findIndex((s) => $(`[data-stage="${s}"]`)?.dataset.current === "true" || s === S.stage);
+    const next = STAGES[Math.min(5, Math.max(0, (at < 0 ? 0 : at) + (e.key === "l" ? 1 : -1)))];
+    S.stage = next;
+    for (const s of STAGES) $(`[data-stage="${s}"]`).dataset.current = String(s === next);
+    goStage(next);
+    $(`[data-stage="${next}"] .ip-stage-head`).focus({ preventScroll: true });
+  } else if ((e.key === "a" || e.key === "r") && S.entry?.view.dossier.state === "delivered" && S.bar) {
+    const item = { dossier_id: S.entry.view.dossier.id, handle: S.handle, state: "delivered", view: S.entry.view };
+    act(S.ctx, item, e.key === "a" ? "approve" : "reject");
+  }
+}
+
+function trap(e) {
+  const nodes = [...S.panel.querySelectorAll("button:not([disabled]),a[href],input,summary,[tabindex]:not([tabindex='-1'])")].filter((n) => n.getClientRects().length);
+  if (!nodes.length) return;
+  const [firstNode, lastNode] = [nodes[0], nodes[nodes.length - 1]];
+  if (!S.panel.contains(document.activeElement)) { e.preventDefault(); firstNode.focus(); }
+  else if (e.shiftKey && document.activeElement === firstNode) { e.preventDefault(); lastNode.focus(); }
+  else if (!e.shiftKey && document.activeElement === lastNode) { e.preventDefault(); firstNode.focus(); }
+}
+
+// ---- the phone sheet: dragging down from the header, or from a body scrolled to its top -------------------------------
+
+function sheetGestures(panel, head, body) {
+  const scrim = S.scrim;
+  const height = () => panel.getBoundingClientRect().height || 1;
+  const move = (dy) => {
+    const y = Math.max(0, dy);
+    panel.style.transform = `translateY(${y}px)`;
+    if (scrim) scrim.style.opacity = String(Math.max(0, 1 - y / height()));
+  };
+  const release = (dy, vy) => {
+    if (dy > DISMISS_FRACTION * height() || vy > DISMISS_VELOCITY) return closeItem(Math.max(0, dy));
+    const spring = animate(panel, [{ transform: `translateY(${Math.max(0, dy)}px)` }, { transform: "translateY(0px)" }], { dur: reduced() ? 0 : "base" });
+    panel.style.transform = "translateY(0px)";
+    if (scrim) scrim.style.opacity = "1";
+    spring?.finished?.catch(() => {});
+  };
+  // Horizontal swipe on the header steps to the previous/next item in the KR (section 3.5); same thresholds as
+  // the queue swipe (drag()'s own 10px/2x axis lock), committing past 96px or 0.5px/ms.
+  const offs = [
+    drag(head, { axis: "y", onMove: (dx, dy) => move(dy), onEnd: ({ dy, vy }) => release(dy, vy) }),
+    drag(head, { axis: "x", onEnd: ({ dx, vx }) => { if (Math.abs(dx) > STEP_PX || Math.abs(vx) > STEP_VELOCITY) stepItem(dx < 0 ? 1 : -1); } }),
+  ];
+  head.style.touchAction = "none"; // both axes of the header's own gesture are ours; nothing here should pan
+  // The body drags only when it started scrolled to the top; touches use touch events so native scrolling keeps working.
+  let g = null;
+  const down = (e) => { g = e.pointerType === "touch" ? null : { y: e.clientY, x: e.clientX, top: body.scrollTop === 0, on: false, t: e.timeStamp, last: e.clientY }; };
+  const mv = (e) => {
+    if (!g?.top) return;
+    const [dy, dx] = [e.clientY - g.y, e.clientX - g.x];
+    if (!g.on && (dy < 10 || dy < 2 * Math.abs(dx))) return;
+    g.on = true;
+    g.v = (e.clientY - g.last) / Math.max(1, e.timeStamp - g.t);
+    [g.last, g.t] = [e.clientY, e.timeStamp];
+    move(dy);
+  };
+  const up = (e) => { const was = g; g = null; if (was?.on) release(e.clientY - was.y, was.v || 0); };
+  body.addEventListener("pointerdown", down);
+  body.addEventListener("pointermove", mv);
+  body.addEventListener("pointerup", up);
+  let tg = null;
+  const ts = (e) => { tg = { y: e.touches[0].clientY, top: body.scrollTop === 0, on: false, t: e.timeStamp, last: e.touches[0].clientY, v: 0 }; };
+  const tm = (e) => {
+    if (!tg?.top) return;
+    const dy = e.touches[0].clientY - tg.y;
+    if (!tg.on && dy < 10) return;
+    tg.on = true;
+    e.preventDefault();
+    tg.v = (e.touches[0].clientY - tg.last) / Math.max(1, e.timeStamp - tg.t);
+    [tg.last, tg.t] = [e.touches[0].clientY, e.timeStamp];
+    move(dy);
+  };
+  const te = (e) => { const was = tg; tg = null; if (was?.on) release(e.changedTouches[0].clientY - was.y, was.v); };
+  body.addEventListener("touchstart", ts, { passive: true });
+  body.addEventListener("touchmove", tm, { passive: false });
+  body.addEventListener("touchend", te);
+  return [...offs, () => ["pointerdown", "pointermove", "pointerup"].forEach((n, i) => body.removeEventListener(n, [down, mv, up][i])),
+    () => body.removeEventListener("touchstart", ts), () => body.removeEventListener("touchmove", tm), () => body.removeEventListener("touchend", te)];
+}

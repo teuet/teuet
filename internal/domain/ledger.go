@@ -1,0 +1,487 @@
+package domain
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// SteerKind distinguishes contextual notes from CAS mutations (SPEC §2.7, §7.1).
+type SteerKind string
+
+const (
+	SteerAppendOnly    SteerKind = "append_only"
+	SteerStateMutating SteerKind = "state_mutating"
+)
+
+// SteerScope selects the effect of a steer (SPEC §2.7).
+type SteerScope string
+
+const (
+	SteerInfo           SteerScope = "info"
+	SteerGoalAcceptance SteerScope = "goal_acceptance"
+	SteerApproach       SteerScope = "approach"
+	SteerPriority       SteerScope = "priority"
+	SteerPark           SteerScope = "park"
+	SteerCancel         SteerScope = "cancel"
+	SteerReactivate     SteerScope = "reactivate"
+)
+
+// SteerPayload is selected by scope. Cancel and reactivate take an empty payload (SPEC §2.7).
+type SteerPayload struct {
+	Note     *string      `json:"note,omitempty"`
+	Intent   *IntentDraft `json:"intent,omitempty"`
+	Approach *string      `json:"approach,omitempty"`
+	Priority *int         `json:"priority,omitempty"`
+	Park     *ParkReason  `json:"park,omitempty"`
+	// Invalidates names the in-flight runs an approach correction makes stale. Only those runs are
+	// revoked (K6); every other run of the dossier keeps going. Empty means no run is invalidated.
+	Invalidates []ID `json:"invalidates,omitempty"`
+	// RepoTargets, valid only alongside Intent on a goal_acceptance steer, replaces the dossier's
+	// repository targets and path claims in the same revision as the goal/checks correction. Nil
+	// means the current targets are kept; a non-nil slice (possibly empty) replaces them (SPEC §2.1, §2.7).
+	RepoTargets *[]RepoTarget `json:"repo_targets,omitempty"`
+}
+
+// SteerDisposition records whether a submitted position took effect (SPEC §7.1).
+type SteerDisposition string
+
+const (
+	SteerApplied SteerDisposition = "applied"
+	SteerDissent SteerDisposition = "dissent"
+)
+
+// Steer is an event. A revision is required only for state-mutating steers (SPEC §2.7, §7.1).
+type Steer struct {
+	ID          ID               `json:"id"`
+	DossierID   ID               `json:"dossier_id"`
+	Author      Principal        `json:"author"`
+	OnBehalfOf  *ID              `json:"on_behalf_of,omitempty"`
+	SourceMsgID string           `json:"source_msg_id,omitempty"`
+	Kind        SteerKind        `json:"kind"`
+	Scope       SteerScope       `json:"scope"`
+	BaseRev     *Revision        `json:"base_rev,omitempty"`
+	AppliedRev  *Revision        `json:"applied_rev,omitempty"`
+	Overrides   []ID             `json:"overrides,omitempty"`
+	Payload     SteerPayload     `json:"payload"`
+	Unsolicited bool             `json:"unsolicited,omitempty"`
+	AskID       *ID              `json:"ask_id,omitempty"`
+	Disposition SteerDisposition `json:"disposition"`
+	CreatedAt   time.Time        `json:"created_at"`
+	// Live marks an append-only info steer sent by `teuet say` for live delivery to a
+	// running node rather than history only (SPEC §2.7). TargetRunID
+	// names the run it is aimed at: the dossier's active worker run when sent, or nil when
+	// none was active (the message then waits for the dossier's next run). DeliveredAt is
+	// set once the node acknowledges live injection or the message is folded into a run's
+	// brief, whichever comes first; neither path writes its own audit row (unaudited, like
+	// LeaseExpiresAt). Reply and RepliedAt carry the running adapter's response text, when
+	// the node reports one, for display beside the message.
+	Live        bool        `json:"live,omitempty"`
+	TargetRunID *ID         `json:"target_run_id,omitempty"`
+	DeliveredAt *time.Time  `json:"delivered_at,omitempty"`
+	Reply       string      `json:"reply,omitempty"`
+	RepliedAt   *time.Time  `json:"replied_at,omitempty"`
+	Mark        *ActionMark `json:"-"`
+}
+
+// SteerConflict records a counter-override and the effective owner decision (SPEC §7.1–§7.2).
+// ResolvedAt is nil while the contest is open. EffectiveSteerID names the position in force.
+type SteerConflict struct {
+	ID                  ID         `json:"id"`
+	DossierID           ID         `json:"dossier_id"`
+	Owner               ID         `json:"owner"`
+	PreviousSteerID     ID         `json:"previous_steer_id"`
+	ChallengingSteerID  ID         `json:"challenging_steer_id"`
+	EffectiveSteerID    ID         `json:"effective_steer_id"`
+	ResolutionSteerID   *ID        `json:"resolution_steer_id,omitempty"`
+	ResolutionVerdictID *ID        `json:"resolution_verdict_id,omitempty"`
+	OpenedAt            time.Time  `json:"opened_at"`
+	ResolvedAt          *time.Time `json:"resolved_at,omitempty"`
+}
+
+// GitTip is a Git ref name and object ID in a successfully scanned snapshot (SPEC §4.7).
+type GitTip struct {
+	Ref string `json:"ref"`
+	OID string `json:"oid"`
+}
+
+// RefBinding gives a registered ref authority to link work after BaseOID (SPEC §4.7–§4.8).
+// An empty BaseOID represents an unborn ref. IntentRev pins the binding to the brief it was set for.
+// SuspendedAt and SuspendReason record sticky suspension after an anchor stops being an ancestor;
+// only an explicit rebind clears them.
+//
+// Tagged snake_case like every other wire type; it is persisted in repositories.bindings_json,
+// the live binding state loaded on every repository read, and a one-time migration rewrote its
+// keys in repositories registered before that change so decoding stays a single path.
+type RefBinding struct {
+	Ref           string     `json:"ref"`
+	BaseOID       string     `json:"base_oid"`
+	DossierID     ID         `json:"dossier_id"`
+	IntentRev     Revision   `json:"intent_rev"`
+	BoundAt       time.Time  `json:"bound_at"`
+	SuspendedAt   *time.Time `json:"suspended_at,omitempty"`
+	SuspendReason string     `json:"suspend_reason,omitempty"`
+}
+
+// Suspended reports whether the binding is durably suspended pending an explicit rebind.
+func (b RefBinding) Suspended() bool {
+	return b.SuspendedAt != nil
+}
+
+// Repository is a registered Git source and its optimistic scan checkpoint (SPEC §4.7, §13.3).
+// RetroSince bounds pre-registration history that creates unclaimed items on the first scan;
+// nil means unbounded history (--all).
+type Repository struct {
+	ID           ID           `json:"id"`
+	Root         string       `json:"root"`
+	Rev          Revision     `json:"rev"`
+	RefTips      []GitTip     `json:"ref_tips,omitempty"`
+	Bindings     []RefBinding `json:"bindings,omitempty"`
+	RegisteredAt time.Time    `json:"registered_at"`
+	LastScanAt   *time.Time   `json:"last_scan_at,omitempty"`
+	RetroSince   *time.Time   `json:"retro_since,omitempty"`
+}
+
+// Observation is one distinct Git commit in a registered repository (SPEC §4.7, §13.3).
+// Ref records the local ref where the commit was observed when available.
+// AutoLinkedDossierID is set only at first sighting. Retroactive claims are recorded separately.
+// Baseline marks a pre-registration commit older than Repository.RetroSince; baseline commits
+// are observed for deduplication but do not create unclaimed items.
+type Observation struct {
+	ID                  ID        `json:"id"`
+	RepoID              ID        `json:"repo_id"`
+	Ref                 string    `json:"ref"`
+	GitOID              string    `json:"git_oid"`
+	ArtifactSHA256      Hash      `json:"artifact_sha256"`
+	AutoLinkedDossierID *ID       `json:"auto_linked_dossier_id,omitempty"`
+	ObservedAt          time.Time `json:"observed_at"`
+	Baseline            bool      `json:"baseline,omitempty"`
+}
+
+// IsUnlinkedFleetCommit identifies worker evidence excluded from unclaimed intake and bypass.
+// The observer records a fleet ref only when no ordinary ref reaches the commit.
+func (o Observation) IsUnlinkedFleetCommit() bool {
+	return o.AutoLinkedDossierID == nil && IsFleetBranch(o.Ref)
+}
+
+// UnclaimedState is the state of a detected work item (SPEC §4.8).
+type UnclaimedState string
+
+const (
+	UnclaimedOpen    UnclaimedState = "open"
+	UnclaimedClaimed UnclaimedState = "claimed"
+	UnclaimedExpired UnclaimedState = "expired"
+)
+
+// ClaimRequestID records the immutable identity of the claim request that resolved an
+// unclaimed work item, enabling typed replay verification (SPEC §4.8, §11.2).
+type ClaimRequestID struct {
+	Actor          Principal `json:"actor"`
+	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	RequestSHA256  Hash      `json:"request_sha256"`
+}
+
+// UnclaimedWork tracks one unresolved observation and its eventual disposition (SPEC §4.8).
+type UnclaimedWork struct {
+	ID               ID              `json:"id"`
+	ObservationID    ID              `json:"observation_id"`
+	State            UnclaimedState  `json:"state"`
+	ExpiresAt        time.Time       `json:"expires_at"`
+	ClaimedDossierID *ID             `json:"claimed_dossier_id,omitempty"`
+	ClaimRequest     *ClaimRequestID `json:"claim_request,omitempty"`
+	ResolvedAt       *time.Time      `json:"resolved_at,omitempty"`
+}
+
+// EntityKind identifies a ledger record in an audit or evidence reference (SPEC §1.3 K3, §14.2).
+type EntityKind string
+
+const (
+	EntityObjective   EntityKind = "objective"
+	EntityKeyResult   EntityKind = "key_result"
+	EntityDossier     EntityKind = "dossier"
+	EntityRun         EntityKind = "run"
+	EntityArtifact    EntityKind = "artifact"
+	EntityLink        EntityKind = "artifact_link"
+	EntityProbe       EntityKind = "probe_result"
+	EntityVerdict     EntityKind = "verdict"
+	EntityAsk         EntityKind = "ask"
+	EntitySteer       EntityKind = "steer"
+	EntityConflict    EntityKind = "steer_conflict"
+	EntityRepository  EntityKind = "repository"
+	EntityObservation EntityKind = "observation"
+	EntityUnclaimed   EntityKind = "unclaimed_work"
+	EntityNode        EntityKind = "node"
+	EntityPool        EntityKind = "pool"
+	EntityPathClaim   EntityKind = "path_claim"
+	EntitySideEffect  EntityKind = "side_effect"
+	EntityAlert       EntityKind = "alert"
+	EntityWakeTrigger EntityKind = "wake_trigger"
+	EntityShardLock   EntityKind = "shard_lock"
+	EntityBudget      EntityKind = "budget"
+	EntityDigest      EntityKind = "digest"
+	// EntityHostL3Lease is the per-member hosting lease a node holds to run a member's L3
+	// agent session (SPEC §8.3; keyed by MemberID, like EntityShardLock's
+	// ShardKey).
+	EntityHostL3Lease EntityKind = "host_l3_lease"
+	// EntityL3Journal is the per-member versioned journal artifact a member's L3 records for
+	// its own successor session (SPEC §8.3, requirement 1; keyed by MemberID,
+	// like EntityHostL3Lease).
+	EntityL3Journal EntityKind = "l3_journal"
+
+	// Self-review and evolution entities (SPEC §5, §6; records and config, not core objects).
+	EntityFinding     EntityKind = "audit_finding"
+	EntityBlindSample EntityKind = "blind_sample"
+	EntityEvalCase    EntityKind = "eval_case"
+	EntityGenome      EntityKind = "genome_version"
+	EntityProposal    EntityKind = "proposal"
+	EntityExperiment  EntityKind = "experiment"
+	EntityShadow      EntityKind = "shadow_observation"
+
+	// Team entities (SPEC §7.5–§7.7, §9.2, §9.7; auth/config records, not core objects).
+	EntityToken  EntityKind = "token"
+	EntityMember EntityKind = "team_member"
+	EntityGrant  EntityKind = "authorization_grant"
+)
+
+// EventKind names durable changes and audited protocol decisions (SPEC Appendix B, §11.2).
+type EventKind string
+
+const (
+	EventOKREntered      EventKind = "okr.entered"
+	EventOKRPrioritySet  EventKind = "okr.priority_set"
+	EventOKREmergencySet EventKind = "okr.emergency_set"
+	EventAliasSet        EventKind = "okr.alias_set"
+	EventOKREdited       EventKind = "okr.edited"
+	EventOKRClosed       EventKind = "okr.closed"
+	EventOKRReopened     EventKind = "okr.reopened"
+	EventOKRMoved        EventKind = "okr.moved"
+	// EventOKRPruned records `teuet okr prune` removing a closed Objective or Key Result no
+	// dossier has ever referenced; Changes carries its handle and title (SPEC §2.6).
+	EventOKRPruned             EventKind = "okr.pruned"
+	EventDossierMoved          EventKind = "dossier.moved"
+	EventDossierCreated        EventKind = "dossier.created"
+	EventDependencyChanged     EventKind = "dossier.dependency_changed"
+	EventDossierBudgetRaised   EventKind = "dossier.budget_raised"
+	EventDossierRetitled       EventKind = "dossier.retitled"
+	EventIntentRevised         EventKind = "dossier.intent_revised"
+	EventDossierStateChanged   EventKind = "dossier.state_changed"
+	EventDossierWaitingChanged EventKind = "dossier.waiting_changed"
+	EventDossierAutoParked     EventKind = "dossier.auto_parked"
+	EventDossierSteered        EventKind = "dossier.steered"
+	EventDossierTouched        EventKind = "dossier.activity_recorded"
+	EventDossierFolded         EventKind = "dossier.folded"
+	EventRunStarted            EventKind = "run.started"
+	EventRunCompleted          EventKind = "run.completed"
+	EventRunRevoked            EventKind = "run.revoked"
+	EventArtifactRecorded      EventKind = "artifact.recorded"
+	EventArtifactLinked        EventKind = "artifact.linked"
+	EventProbeRecorded         EventKind = "probe.result"
+	EventVerdictRecorded       EventKind = "verdict.recorded"
+	EventAskOpened             EventKind = "ask.opened"
+	EventAskAnswered           EventKind = "ask.answered"
+	EventAskTimedOut           EventKind = "ask.timed_out"
+	EventAskWithdrawn          EventKind = "ask.withdrawn"
+	EventSteerApplied          EventKind = "steer.applied"
+	EventSteerRejectedStale    EventKind = "steer.rejected_stale"
+	EventSteerOverrideNotified EventKind = "steer.override_notified"
+	EventSteerContested        EventKind = "steer.contested"
+	EventSteerDissentRecorded  EventKind = "steer.dissent_recorded"
+	EventSteerRateLimited      EventKind = "steer.rate_limited"
+	EventSteerResolved         EventKind = "steer.resolved"
+	EventRepoRegistered        EventKind = "repository.registered"
+	EventRepoBound             EventKind = "repository.ref_bound"
+	EventRepoScanned           EventKind = "repository.scanned"
+	EventObservationRecorded   EventKind = "observation.recorded"
+	EventUnclaimedDetected     EventKind = "unclaimed.detected"
+	EventUnclaimedClaimed      EventKind = "unclaimed.claimed"
+	EventUnclaimedExpired      EventKind = "unclaimed.expired"
+	EventDefectReported        EventKind = "defect.reported"
+	EventUncertaintyDeclared   EventKind = "uncertainty.declared"
+
+	EventSpotCheckBatchSampled   EventKind = "spotcheck.batch_sampled"
+	EventSpotCheckBatchConfirmed EventKind = "spotcheck.batch_confirmed"
+
+	// Fleet execution events (SPEC Appendix B, §4, §7.4, §8, §10).
+	// EventProbeRecorded ("probe.result") remains the acceptance-check event.
+	EventDossierWeightUpgraded EventKind = "dossier.weight_upgraded"
+	EventRunQueued             EventKind = "run.queued"
+	EventRunLeased             EventKind = "run.leased"
+	EventRunReceipt            EventKind = "run.receipt"
+	EventRunLeaseLost          EventKind = "run.lease_lost"
+	EventRunFailover           EventKind = "run.failover"
+	EventAttemptRecorded       EventKind = "attempt.recorded"
+	EventReworkDecided         EventKind = "rework.decided"
+	// EventProbeFlakyNoted marks a required pre-merge probe check as flaky after it failed once
+	// on a delivery and then passed on L0's one re-run (SPEC §4.5): a passive record
+	// for L3, not an Ask, so it never gates waitingForAsk or reaches the owner's Needs-you list.
+	EventProbeFlakyNoted EventKind = "probe.flaky_noted"
+	// EventPostMergeRegressionDisposed records the owner's answer to a post_merge_regression
+	// Ask (SPEC §4.5): no_action or file_fix_forward, either way disposing of
+	// the failed post-merge evidence so acceptance stops treating it as pending and the merged
+	// delivery can reach confirmed on its other evidence.
+	EventPostMergeRegressionDisposed EventKind = "probe.post_merge_regression_disposed"
+	EventArtifactScanBlocked         EventKind = "artifact.scan_blocked"
+	EventArtifactExpiryRequested     EventKind = "artifact.expiry_requested"
+	EventArtifactExpired             EventKind = "artifact.expired"
+	EventArtifactQuarantined         EventKind = "artifact.quarantined"
+	EventArtifactRestored            EventKind = "artifact.restored"
+	EventArtifactPurged              EventKind = "artifact.purged"
+	EventL2WakeRequested             EventKind = "l2.wake_requested"
+	EventL2Woken                     EventKind = "l2.woken"
+	EventL2Decision                  EventKind = "l2.decision"
+	EventL2BudgetExhausted           EventKind = "l2.budget_exhausted"
+	// EventL2WakeBudgetAutoRetried records L0 granting the one automatic extra wake per
+	// intent_rev it spends before opening an owner-facing Ask (SPEC §4.2): the first time a
+	// dossier's per-rev wake budget is exhausted, L0 grants this instead of escalating; only a
+	// second exhaustion for the same intent_rev escalates to L3 (coord.waker.wakeBudgetDecision).
+	EventL2WakeBudgetAutoRetried  EventKind = "l2.wake_budget_auto_retried"
+	EventL3Escalated              EventKind = "l3.escalated"
+	EventSideEffectRequested      EventKind = "side_effect.requested"
+	EventSideEffectFenceRejected  EventKind = "side_effect.fence_rejected"
+	EventSideEffectCommitted      EventKind = "side_effect.committed"
+	EventSideEffectOutcomeUnknown EventKind = "side_effect.outcome_unknown"
+	EventPathClaimed              EventKind = "path_claim.claimed"
+	EventPathReleased             EventKind = "path_claim.released"
+	EventShardLocked              EventKind = "shard.locked"
+	EventShardReleased            EventKind = "shard.released"
+	// EventHostL3Leased records a grant or renewal of the hosted-L3 lease (SPEC §8.3): same epoch-fenced CAS pattern as shard.locked.
+	EventHostL3Leased EventKind = "host_l3.leased"
+	// EventL3JournalSet records a member's L3 storing a new versioned journal artifact (SPEC
+	// §8.3, requirement 1).
+	EventL3JournalSet           EventKind = "l3_journal.set"
+	EventAlertOpened            EventKind = "alert.opened"
+	EventAlertResolved          EventKind = "alert.resolved"
+	EventInboxAggregated        EventKind = "inbox.aggregated"
+	EventInboxPushed            EventKind = "inbox.pushed"
+	EventInboxPushRequested     EventKind = "inbox.push_requested"
+	EventInboxPushFailed        EventKind = "inbox.push_failed"
+	EventDigestSent             EventKind = "digest.sent"
+	EventBudgetSet              EventKind = "budget.set"
+	EventNodeRegistered         EventKind = "node.registered"
+	EventNodeRetired            EventKind = "node.retired"
+	EventNodeDeclarationChanged EventKind = "node.declaration_changed"
+	EventNodeLost               EventKind = "node.lost"
+	EventNodeRecovered          EventKind = "node.recovered"
+	EventPoolProbeRecorded      EventKind = "pool.probe_recorded"
+	EventPoolCircuitOpened      EventKind = "pool.circuit_opened"
+	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
+	EventPoolUnavailable        EventKind = "pool.unavailable"
+	EventPoolAvailable          EventKind = "pool.available"
+	EventDeadmanAlert           EventKind = "deadman.alert"
+
+	// Self-review and evolution events (SPEC Appendix B, §5, §6).
+	EventDetectorAlert       EventKind = "detector.alert"
+	EventFindingOpened       EventKind = "finding.opened"
+	EventFindingAcknowledged EventKind = "finding.acknowledged"
+	EventFindingActed        EventKind = "finding.acted"
+	EventFindingDismissed    EventKind = "finding.dismissed"
+	EventFindingExpired      EventKind = "finding.expired"
+	// EventFindingNoted records an auditor draft L0 kept out of the finding lifecycle entirely
+	// (SPEC §5.3, §5.5): today, only report-format/traceability drafts about the delivery's own
+	// "Approach:" close-out. A note is not a finding: it never opens, is never decided, and never
+	// enters the precision denominator, so it cannot be dismissed, acted, or expired, and never
+	// needs back-filling.
+	EventFindingNoted         EventKind = "finding.noted"
+	EventCorrectionRecorded   EventKind = "correction.recorded"
+	EventBlindSampleSelected  EventKind = "blindsample.selected"
+	EventBlindSampleReviewed  EventKind = "blindsample.reviewed"
+	EventEvalCaseRecorded     EventKind = "eval_case.recorded"
+	EventAuditLensEvaluated   EventKind = "audit.lens_evaluated"
+	EventRouterUpdated        EventKind = "router.updated"
+	EventRouterRolledBack     EventKind = "router.rolled_back"
+	EventProposalCreated      EventKind = "proposal.created"
+	EventProposalStageChanged EventKind = "proposal.stage_changed"
+	EventProposalExpired      EventKind = "proposal.expired"
+	EventExperimentStarted    EventKind = "experiment.started"
+	EventExperimentStopped    EventKind = "experiment.stopped"
+	EventPolicyPromoted       EventKind = "policy.promoted"
+	EventPolicyRolledBack     EventKind = "policy.rolled_back"
+	EventShadowRecorded       EventKind = "shadow.recorded"
+	EventForbiddenZoneBlocked EventKind = "forbidden_zone.blocked"
+
+	// Team, relayed verification, and external snapshot events (SPEC Appendix B, §7.5–§7.7, §9.2, §14.3).
+	EventVerdictRejectedProvenance EventKind = "verdict.rejected_provenance"
+	EventVerdictDenied             EventKind = "verdict.denied"
+	EventDigestRelayedSent         EventKind = "digest.relayed_sent"
+	EventL3BriefGenerated          EventKind = "l3.brief_generated"
+	EventTokenIssued               EventKind = "token.issued"
+	EventTokenRevoked              EventKind = "token.revoked"
+	EventMemberUpdated             EventKind = "member.updated"
+	EventMemberJoined              EventKind = "member.joined"
+	EventGrantCreated              EventKind = "grant.created"
+	EventGrantRevoked              EventKind = "grant.revoked"
+)
+
+// FieldChange is an allowlisted, canonical JSON before/after value in a dossier delta (SPEC §7.1).
+type FieldChange struct {
+	Field  string          `json:"field"`
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+}
+
+const (
+	ReceiptErrorMessageField        = "error_message"
+	SideEffectAuthorizationRequired = "authorization_required"
+)
+
+// EventDetail is the version 1 payload shared by audit, outbox and metrics (SPEC §7.1, §11.2, §13).
+type EventDetail struct {
+	Changes           []FieldChange      `json:"changes,omitempty"`
+	RelatedIDs        []ID               `json:"related_ids,omitempty"`
+	ArtifactHashes    []Hash             `json:"artifact_hashes,omitempty"`
+	ActiveCorrection  bool               `json:"active_correction,omitempty"`
+	HumanIntervention bool               `json:"human_intervention,omitempty"`
+	ReasonCode        string             `json:"reason_code,omitempty"`
+	AuditCategory     AuditCategory      `json:"audit_category,omitempty"`
+	BlindSampleID     *ID                `json:"blind_sample_id,omitempty"`
+	Uncertainties     []UncertaintyClass `json:"uncertainties,omitempty"`
+	Reclaim           *ReclaimReceipt    `json:"reclaim,omitempty"`
+	Action            *ActionMark        `json:"action,omitempty"`
+
+	SpotCheck *SpotCheckRound `json:"spot_check,omitempty"`
+	Decision  *DecisionLog    `json:"decision,omitempty"`
+}
+
+// ActionMark ties the one event an operator action wrote to its client-minted token and request
+// digest. (actor, token) is the replay key: the same digest replays the original result, a
+// different digest conflicts. The token's client prefix (for example "portal:") records origin.
+type ActionMark struct {
+	Token  string `json:"token"`
+	Digest string `json:"digest"`
+}
+
+// SpotCheckRound pins the batch to deliveries and the sample to their inbox Asks.
+type SpotCheckRound struct {
+	Rate     float64           `json:"rate"`
+	Replaces ID                `json:"replaces,omitempty"`
+	Members  []SpotCheckMember `json:"members"`
+}
+
+type SpotCheckMember struct {
+	DossierID ID       `json:"dossier_id"`
+	Delivery  Delivery `json:"delivery"`
+	AskID     ID       `json:"ask_id,omitempty"`
+}
+
+// AuditRow records a semantic mutation or protocol decision. DossierRev denotes a revision written
+// by this event, so only one row per dossier revision has DossierRev set (SPEC §1.3 K3, §7.1).
+//
+// Tagged snake_case like every other wire type, along with OutboxRow below: internal/cli's
+// `events --json` output and internal/webui's SSE fixtures use this shape
+// (cli/watch_test.go, webui/webui_test.go).
+type AuditRow struct {
+	EventID    ID          `json:"event_id"`
+	Kind       EventKind   `json:"kind"`
+	EntityKind EntityKind  `json:"entity_kind"`
+	EntityID   ID          `json:"entity_id"`
+	DossierID  *ID         `json:"dossier_id,omitempty"`
+	DossierRev *Revision   `json:"dossier_rev,omitempty"`
+	Actor      Principal   `json:"actor"`
+	At         time.Time   `json:"at"`
+	Detail     EventDetail `json:"detail"`
+}
+
+// OutboxRow joins a monotonic delivery cursor with its unique audit event (SPEC §11.2).
+type OutboxRow struct {
+	Cursor int64    `json:"cursor"`
+	Event  AuditRow `json:"event"`
+}

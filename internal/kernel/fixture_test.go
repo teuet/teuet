@@ -1,0 +1,1068 @@
+package kernel
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
+)
+
+var owner = domain.Principal{ID: "owner", Kind: domain.PrincipalHuman}
+
+type manualClock struct{ at time.Time }
+
+func (c *manualClock) Now() time.Time { return c.at }
+
+type sequentialIDs struct{ seq int }
+
+func (ids *sequentialIDs) NewID() domain.ID {
+	ids.seq++
+	return domain.ID(fmt.Sprintf("id-%04d", ids.seq))
+}
+
+func must[T any](t *testing.T, value T, err error) T {
+	t.Helper()
+	check(t, err)
+	return value
+}
+
+// unwrap lets call sites supply a multi-valued expression as the single argument.
+func unwrap[T any](value T, err error) func(*testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		return must(t, value, err)
+	}
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func equal[T comparable](t *testing.T, field string, got, want T) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s = %v, want %v", field, got, want)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type fixture struct {
+	t     *testing.T
+	db    *testStore
+	clock *manualClock
+	svc   Service
+	kr    domain.KeyResult
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	clock := &manualClock{at: time.Date(2030, 1, 15, 12, 0, 0, 123456789, time.FixedZone("fixture", 3600))}
+	ids := &sequentialIDs{}
+	db := &testStore{}
+	svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}},
+		testSteer{ids: ids}, nil)
+	ctx := t.Context()
+	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 2))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
+	return &fixture{t, db, clock, svc, kr}
+}
+
+func (f *fixture) draft(deps ...domain.ID) domain.DossierDraft {
+	return domain.DossierDraft{KRID: f.kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver the fixture"}, DependsOn: deps}
+}
+
+func (f *fixture) create(deps ...domain.ID) domain.Dossier {
+	f.t.Helper()
+	return unwrap(f.svc.CreateDossier(f.t.Context(), owner, f.draft(deps...)))(f.t)
+}
+
+func (f *fixture) dossier(id domain.ID) domain.Dossier {
+	f.t.Helper()
+	return unwrap(f.svc.Dossier(f.t.Context(), id))(f.t)
+}
+
+func (f *fixture) start(d domain.Dossier, role domain.RunRole) domain.Run {
+	f.t.Helper()
+	return unwrap(f.svc.StartRun(f.t.Context(), owner, StartRunRequest{d.ID, d.Rev, role, 1}))(f.t)
+}
+
+func artifact(kind domain.ArtifactType, content string) domain.Artifact {
+	hash := bytesHash([]byte(string(kind) + "\x001\x00" + content))
+	return domain.Artifact{SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: kind, SchemaVer: 1,
+		Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean}
+}
+
+func actorFor(run domain.Run) domain.Principal {
+	return domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
+}
+
+func receipt(run domain.Run, a domain.Artifact) RunReceipt {
+	return RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{a}, DeliverySHA256: &a.SHA256, Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
+}
+
+func (f *fixture) deliver(d domain.Dossier) domain.Dossier {
+	f.t.Helper()
+	run := f.start(d, domain.RunWorker)
+	req := receipt(run, artifact(domain.ArtifactDeployReceipt, string(run.ID)))
+	unwrap(f.svc.RecordReceipt(f.t.Context(), actorFor(run), req))(f.t)
+	return f.dossier(d.ID)
+}
+
+func verdict(d domain.Dossier, key string, decision domain.Decision) VerdictRequest {
+	return VerdictRequest{DossierID: d.ID, ArtifactSHA256: d.Delivery.ArtifactSHA256, IntentRev: d.Intent.Rev,
+		Decision: decision, Provenance: domain.VerdictHuman, IdempotencyKey: key}
+}
+
+func (f *fixture) steer(d domain.Dossier, scope domain.SteerScope, payload domain.SteerPayload) steer.Result {
+	f.t.Helper()
+	return unwrap(f.svc.ApplySteer(f.t.Context(), owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: scope, Payload: payload,
+	}))(f.t)
+}
+
+type testSteer struct {
+	steer.Processor
+	ids domain.IDGenerator
+}
+
+func (p testSteer) Apply(ctx context.Context, tx store.Tx, lifecycle steer.Lifecycle, actor domain.Principal, req steer.Request, at time.Time) (steer.Result, error) {
+	d, err := tx.Dossier(ctx, req.DossierID)
+	if err != nil {
+		return steer.Result{}, err
+	}
+	e := domain.Steer{ID: p.ids.NewID(), DossierID: d.ID, Author: actor, Kind: req.Kind,
+		Scope: req.Scope, BaseRev: req.BaseRev, Payload: req.Payload, CreatedAt: at}
+	if req.Scope != domain.SteerInfo && req.BaseRev != nil && *req.BaseRev != d.Rev {
+		row := domain.AuditRow{EventID: p.ids.NewID(), EntityKind: domain.EntitySteer, EntityID: e.ID,
+			Kind: domain.EventSteerRejectedStale, DossierID: &d.ID, Actor: actor, At: at}
+		delta, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, AfterRev: req.BaseRev, ThroughRev: &d.Rev})
+		if err != nil {
+			return steer.Result{}, err
+		}
+		return steer.Result{Outcome: steer.Stale, CurrentRev: d.Rev, Delta: delta}, tx.AppendEvent(ctx, row)
+	}
+	d, err = lifecycle.ApplySteerEffect(ctx, tx, d, e)
+	return steer.Result{Outcome: steer.Applied, CurrentRev: d.Rev, Steer: &e}, err
+}
+
+type testIntake struct {
+	work.Processor
+	claim  func(context.Context, store.Tx, work.Lifecycle, domain.Principal, work.ClaimRequest, time.Time) (work.ClaimResult, error)
+	expire func(context.Context, store.Tx, time.Time) error
+}
+
+func (p testIntake) Claim(ctx context.Context, tx store.Tx, lifecycle work.Lifecycle, actor domain.Principal, req work.ClaimRequest, at time.Time) (work.ClaimResult, error) {
+	return p.claim(ctx, tx, lifecycle, actor, req, at)
+}
+
+func (p testIntake) Expire(ctx context.Context, tx store.Tx, at time.Time) error {
+	return p.expire(ctx, tx, at)
+}
+
+type testStore struct {
+	store.Store
+	mu     sync.Mutex
+	tx     testTx
+	failOn domain.EventKind
+}
+
+func (s *testStore) View(_ context.Context, read func(store.Reader) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return read(&s.tx)
+}
+
+func (s *testStore) RecordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.tx.nodes[nodeID]; !ok {
+		return store.ErrNotFound
+	}
+	hb := s.tx.heartbeats[nodeID]
+	hb.NodeID, hb.LastSeenAt = nodeID, at
+	if build != "" && build != hb.Build {
+		hb.Build, hb.BuildChangedAt = build, &at
+	}
+	// instance_changed_at and superseded_instance mirror store.ledgerDB.RecordHeartbeat's SQL
+	// CASE logic (SPEC §5.1 node_duplicate): a pure function of the stored row and this
+	// heartbeat's own (instance, draining, at).
+	if instance != hb.Instance {
+		hb.InstanceChangedAt = at
+		if hb.Draining {
+			hb.SupersededInstance = ""
+		} else {
+			hb.SupersededInstance = hb.Instance
+		}
+	}
+	hb.Instance, hb.Draining = instance, draining
+	if version != "" {
+		hb.Version = version
+	}
+	if upgradePolicy != "" {
+		hb.UpgradePolicy = upgradePolicy
+	}
+	put(&s.tx.heartbeats, nodeID, hb)
+	for _, lh := range leases {
+		run, ok := s.tx.runs[lh.RunID]
+		if !ok || run.NodeID != nodeID || run.LeaseEpoch != lh.LeaseEpoch || run.EndedAt != nil {
+			continue
+		}
+		if run.LeaseExpiresAt != nil && at.Before(*run.LeaseExpiresAt) && leaseExpiresAt.After(*run.LeaseExpiresAt) {
+			exp := leaseExpiresAt
+			run.LeaseExpiresAt = &exp
+		}
+		// The session id is set once, the first heartbeat that carries it (SPEC §8.3, §8.7): unaudited, like lease_expires_at and last_event_at above it.
+		if lh.SessionID != "" && run.SessionID == "" {
+			run.SessionID = lh.SessionID
+		}
+		s.tx.runs[lh.RunID] = run
+	}
+	return nil
+}
+
+func (s *testStore) RecordL3Heartbeat(_ context.Context, principalID, owner domain.ID, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hb := s.tx.l3heartbeats[principalID]
+	if hb.LastSeenAt.After(at) {
+		at = hb.LastSeenAt
+	}
+	hb.PrincipalID, hb.Owner, hb.LastSeenAt = principalID, owner, at
+	put(&s.tx.l3heartbeats, principalID, hb)
+	return nil
+}
+
+func (s *testStore) RecordHostedL3Heartbeat(_ context.Context, hb domain.HostedL3Heartbeat) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prior, ok := s.tx.hostedL3Heartbeats[hb.MemberID]; ok && prior.LastSeenAt.After(hb.LastSeenAt) {
+		hb.LastSeenAt = prior.LastSeenAt
+	}
+	put(&s.tx.hostedL3Heartbeats, hb.MemberID, hb)
+	return nil
+}
+
+func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx := s.tx
+	tx.objectives = maps.Clone(tx.objectives)
+	tx.krs = maps.Clone(tx.krs)
+	tx.dossiers = maps.Clone(tx.dossiers)
+	tx.runs = maps.Clone(tx.runs)
+	tx.artifacts = maps.Clone(tx.artifacts)
+	tx.asks = maps.Clone(tx.asks)
+	tx.links = slices.Clone(tx.links)
+	tx.probes = slices.Clone(tx.probes)
+	tx.verdicts = slices.Clone(tx.verdicts)
+	tx.steers = slices.Clone(tx.steers)
+	tx.conflicts = slices.Clone(tx.conflicts)
+	tx.nodes = maps.Clone(tx.nodes)
+	tx.tokens = maps.Clone(tx.tokens)
+	tx.members = maps.Clone(tx.members)
+	tx.grants = maps.Clone(tx.grants)
+	tx.heartbeats = maps.Clone(tx.heartbeats)
+	tx.l3heartbeats = maps.Clone(tx.l3heartbeats)
+	tx.pools = maps.Clone(tx.pools)
+	tx.pathClaims = maps.Clone(tx.pathClaims)
+	tx.sideEffects = maps.Clone(tx.sideEffects)
+	tx.alerts = maps.Clone(tx.alerts)
+	tx.digests = maps.Clone(tx.digests)
+	tx.wakeTriggers = maps.Clone(tx.wakeTriggers)
+	tx.shardLocks = maps.Clone(tx.shardLocks)
+	tx.hostedL3Leases = maps.Clone(tx.hostedL3Leases)
+	tx.hostedL3Heartbeats = maps.Clone(tx.hostedL3Heartbeats)
+	tx.l3Journals = maps.Clone(tx.l3Journals)
+	for id, versions := range tx.l3Journals {
+		tx.l3Journals[id] = slices.Clone(versions)
+	}
+	tx.budgets = maps.Clone(tx.budgets)
+	tx.findings = slices.Clone(tx.findings)
+	tx.events = slices.Clone(tx.events)
+	tx.failOn = s.failOn
+	if err := write(&tx); err != nil {
+		return err
+	}
+	if tx.err != nil {
+		return tx.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.tx = tx
+	return nil
+}
+
+type testTx struct {
+	proposals []domain.Proposal
+	store.Tx
+	objectives         map[domain.ID]domain.Objective
+	krs                map[domain.ID]domain.KeyResult
+	dossiers           map[domain.ID]domain.Dossier
+	runs               map[domain.ID]domain.Run
+	artifacts          map[domain.Hash]domain.Artifact
+	asks               map[domain.ID]domain.Ask
+	links              []domain.ArtifactLink
+	probes             []domain.ProbeResult
+	verdicts           []domain.Verdict
+	repositories       []domain.Repository
+	observations       []domain.Observation
+	unclaimed          []domain.UnclaimedWork
+	conflicts          []domain.SteerConflict
+	nodes              map[domain.ID]domain.Node
+	tokens             map[domain.ID]domain.PrincipalToken
+	members            map[domain.ID]domain.TeamMember
+	grants             map[domain.ID]domain.AuthorizationGrant
+	steers             []domain.Steer
+	former             []domain.FormerHandle
+	genomes            map[domain.GenomeTrack]domain.GenomeVersion
+	heartbeats         map[domain.ID]domain.NodeHeartbeat
+	l3heartbeats       map[domain.ID]domain.L3Heartbeat
+	pools              map[domain.ID]domain.PoolSnapshot
+	pathClaims         map[domain.ID]domain.PathClaim
+	sideEffects        map[domain.Hash]domain.SideEffect
+	alerts             map[domain.ID]domain.Alert
+	digests            map[domain.ID]domain.Digest
+	wakeTriggers       map[domain.ID]domain.WakeTrigger
+	shardLocks         map[string]domain.ShardLock
+	hostedL3Leases     map[domain.ID]domain.HostedL3Lease
+	hostedL3Heartbeats map[domain.ID]domain.HostedL3Heartbeat
+	l3Journals         map[domain.ID][]domain.L3Journal
+	budgets            map[string]domain.BudgetPolicy
+	findings           []domain.AuditFinding
+	events             []domain.AuditRow
+	failOn             domain.EventKind
+	err                error
+	auditCalls         int // counts Audit() calls filtered to EventNodeRetired, to pin retiredNodes' per-transaction cache
+	// teamScanCalls counts AllSteers/AllVerdicts/Audit calls, the full-history scans TeamView's
+	// bounded history pages (SPEC §14.1) must avoid once a cached aggregate or an indexed Recent*
+	// query covers the same read.
+	teamScanCalls    int
+	allVerdictsCalls int // counts AllVerdicts() calls, to pin EfficiencyView's cache (see efficiency_cache_test.go)
+	allSteersCalls   int // counts AllSteers() calls, to pin loadDecisions' bulk read (see efficiency_cache_test.go)
+	// grantCalls and grantsCalls count Grant() (per-id) and Grants() (bulk) reads, to pin
+	// TeamView's delegated-verdict resolution to one bulk read regardless of page size (see
+	// views_budget_live_test.go).
+	grantCalls  int
+	grantsCalls int
+}
+
+func get[K comparable, V any](rows map[K]V, key K) (V, error) {
+	row, ok := rows[key]
+	if !ok {
+		return row, store.ErrNotFound
+	}
+	return row, nil
+}
+
+func ordered[V any](rows map[domain.ID]V) []V {
+	out := make([]V, 0, len(rows))
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		out = append(out, rows[id])
+	}
+	return out
+}
+
+func (tx *testTx) Objective(_ context.Context, id domain.ID) (domain.Objective, error) {
+	return get(tx.objectives, id)
+}
+
+func (tx *testTx) KeyResult(_ context.Context, id domain.ID) (domain.KeyResult, error) {
+	return get(tx.krs, id)
+}
+
+func (tx *testTx) Dossier(_ context.Context, id domain.ID) (domain.Dossier, error) {
+	return get(tx.dossiers, id)
+}
+
+func (tx *testTx) Dossiers(context.Context) ([]domain.Dossier, error) {
+	return ordered(tx.dossiers), nil
+}
+
+func (tx *testTx) ActiveDossiers(context.Context) ([]domain.Dossier, error) {
+	rows := ordered(tx.dossiers)
+	return slices.DeleteFunc(rows, func(d domain.Dossier) bool { return domain.TerminalState(d.State) }), nil
+}
+
+func (tx *testTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
+	return get(tx.runs, id)
+}
+
+func (tx *testTx) Runs(_ context.Context, dossier *domain.ID) ([]domain.Run, error) {
+	rows := ordered(tx.runs)
+	return slices.DeleteFunc(rows, func(r domain.Run) bool { return dossier != nil && !sameOptional(r.DossierID, dossier) }), nil
+}
+
+func (tx *testTx) ActiveRuns(context.Context) ([]domain.Run, error) {
+	rows := ordered(tx.runs)
+	return slices.DeleteFunc(rows, func(r domain.Run) bool { return r.EndedAt != nil }), nil
+}
+
+func (tx *testTx) Artifact(_ context.Context, sha domain.Hash) (domain.Artifact, error) {
+	return get(tx.artifacts, sha)
+}
+
+func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
+	out := make([]domain.Artifact, 0, len(tx.artifacts))
+	for _, sha := range slices.Sorted(maps.Keys(tx.artifacts)) {
+		out = append(out, tx.artifacts[sha])
+	}
+	return out, nil
+}
+
+func (tx *testTx) ArtifactLinks(_ context.Context, id domain.ID) ([]domain.ArtifactLink, error) {
+	return slices.DeleteFunc(slices.Clone(tx.links), func(link domain.ArtifactLink) bool { return link.DossierID != id }), nil
+}
+
+func (tx *testTx) ProbeResults(_ context.Context, id domain.ID) ([]domain.ProbeResult, error) {
+	return slices.DeleteFunc(slices.Clone(tx.probes), func(p domain.ProbeResult) bool { return p.DossierID != id }), nil
+}
+
+func (tx *testTx) Verdicts(_ context.Context, id domain.ID) ([]domain.Verdict, error) {
+	return slices.DeleteFunc(slices.Clone(tx.verdicts), func(v domain.Verdict) bool { return v.DossierID != id }), nil
+}
+
+func (tx *testTx) VerdictByKey(_ context.Context, id domain.ID, key string) (domain.Verdict, error) {
+	for _, v := range tx.verdicts {
+		if v.Principal.ID == id && v.IdempotencyKey == key {
+			return v, nil
+		}
+	}
+	return domain.Verdict{}, store.ErrNotFound
+}
+
+func (tx *testTx) Ask(_ context.Context, id domain.ID) (domain.Ask, error) {
+	return get(tx.asks, id)
+}
+
+func (tx *testTx) Asks(_ context.Context, dossier *domain.ID) ([]domain.Ask, error) {
+	return slices.DeleteFunc(ordered(tx.asks), func(a domain.Ask) bool {
+		return dossier != nil && !slices.Contains(a.DossierIDs, *dossier)
+	}), nil
+}
+
+func (tx *testTx) Conflicts(_ context.Context, dossier *domain.ID) ([]domain.SteerConflict, error) {
+	return slices.DeleteFunc(slices.Clone(tx.conflicts), func(c domain.SteerConflict) bool {
+		return dossier != nil && c.DossierID != *dossier
+	}), nil
+}
+
+func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
+	var out []domain.Steer
+	for _, s := range tx.steers {
+		if s.DossierID == dossier && s.Live && s.DeliveredAt == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) MarkLiveMessagesDelivered(_ context.Context, ids []domain.ID, at time.Time) error {
+	for i := range tx.steers {
+		if slices.Contains(ids, tx.steers[i].ID) && tx.steers[i].DeliveredAt == nil {
+			when := at
+			tx.steers[i].DeliveredAt = &when
+		}
+	}
+	return nil
+}
+
+func (tx *testTx) Repository(_ context.Context, id domain.ID) (domain.Repository, error) {
+	for _, repo := range tx.repositories {
+		if repo.ID == id {
+			return repo, nil
+		}
+	}
+	return domain.Repository{}, store.ErrNotFound
+}
+
+func (tx *testTx) Repositories(context.Context) ([]domain.Repository, error) {
+	return slices.Clone(tx.repositories), nil
+}
+
+func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Observation, error) {
+	return slices.DeleteFunc(slices.Clone(tx.observations), func(obs domain.Observation) bool {
+		return repo != nil && obs.RepoID != *repo
+	}), nil
+}
+
+func (tx *testTx) Unclaimed(_ context.Context, state *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {
+	return slices.DeleteFunc(slices.Clone(tx.unclaimed), func(item domain.UnclaimedWork) bool {
+		return state != nil && item.State != *state
+	}), nil
+}
+
+func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditRow, error) {
+	if slices.Contains(f.Kinds, domain.EventNodeRetired) {
+		tx.auditCalls++
+	}
+	if slices.Equal(f.Kinds, teamDecisionAuditKinds) {
+		tx.teamScanCalls++
+	}
+	return slices.DeleteFunc(slices.Clone(tx.events), func(ev domain.AuditRow) bool {
+		return (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
+			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
+			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||
+			(!f.Window.From.IsZero() && ev.At.Before(f.Window.From)) || (!f.Window.To.IsZero() && !ev.At.Before(f.Window.To))
+	}), nil
+}
+
+func (tx *testTx) Outbox(_ context.Context, after int64, limit int) ([]domain.OutboxRow, error) {
+	out := []domain.OutboxRow{}
+	for i, ev := range tx.events {
+		if int64(i+1) > after && len(out) < limit {
+			out = append(out, domain.OutboxRow{Cursor: int64(i + 1), Event: ev})
+		}
+	}
+	return out, nil
+}
+
+// PruneOutbox keeps the in-memory outbox, as a Postgres ledger does.
+func (tx *testTx) PruneOutbox(context.Context, time.Time) error { return nil }
+
+// LatestCursor mirrors Outbox's cursor numbering: the fixture's outbox never prunes, so the
+// latest cursor is just the event count.
+func (tx *testTx) LatestCursor(context.Context) (int64, error) { return int64(len(tx.events)), nil }
+
+func (tx *testTx) AppendEvent(_ context.Context, ev domain.AuditRow) error {
+	if ev.Kind == tx.failOn {
+		tx.err = fmt.Errorf("injected event failure: %s", ev.Kind)
+		return tx.err
+	}
+	tx.events = append(tx.events, ev)
+	return nil
+}
+
+func put[K comparable, V any](rows *map[K]V, key K, value V) {
+	if *rows == nil {
+		*rows = make(map[K]V)
+	}
+	(*rows)[key] = value
+}
+
+func (tx *testTx) InsertObjective(ctx context.Context, row domain.Objective, ev domain.AuditRow) error {
+	put(&tx.objectives, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) SetObjectivePriority(ctx context.Context, id domain.ID, priority int, ev domain.AuditRow) error {
+	row := tx.objectives[id]
+	row.Priority = priority
+	return tx.InsertObjective(ctx, row, ev)
+}
+
+func (tx *testTx) SetObjectiveEmergency(ctx context.Context, id domain.ID, emergency bool, ev domain.AuditRow) error {
+	row := tx.objectives[id]
+	row.Emergency = emergency
+	return tx.InsertObjective(ctx, row, ev)
+}
+
+func (tx *testTx) InsertKeyResult(ctx context.Context, row domain.KeyResult, ev domain.AuditRow) error {
+	put(&tx.krs, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertDossier(ctx context.Context, row domain.Dossier, ev domain.AuditRow) error {
+	put(&tx.dossiers, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateDossier(ctx context.Context, base domain.Revision, row domain.Dossier, ev domain.AuditRow) error {
+	if tx.dossiers[row.ID].Rev != base || row.Rev != base+1 {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	return tx.InsertDossier(ctx, row, ev)
+}
+
+func (tx *testTx) TouchDossier(ctx context.Context, id domain.ID, ev domain.AuditRow) error {
+	row := tx.dossiers[id]
+	if !ev.At.After(row.LastEventAt) {
+		return nil
+	}
+	row.LastEventAt = ev.At
+	return tx.InsertDossier(ctx, row, ev)
+}
+
+func (tx *testTx) InsertRun(ctx context.Context, row domain.Run, ev domain.AuditRow) error {
+	put(&tx.runs, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateRun(ctx context.Context, epoch int64, row domain.Run, ev domain.AuditRow) error {
+	if tx.runs[row.ID].LeaseEpoch != epoch {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	return tx.InsertRun(ctx, row, ev)
+}
+
+func (tx *testTx) InsertArtifact(ctx context.Context, row domain.Artifact, ev domain.AuditRow) error {
+	put(&tx.artifacts, row.SHA256, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertArtifactLink(ctx context.Context, link domain.ArtifactLink, ev domain.AuditRow) error {
+	tx.links = append(tx.links, link)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertProbeResult(ctx context.Context, row domain.ProbeResult, ev domain.AuditRow) error {
+	tx.probes = append(tx.probes, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertVerdict(ctx context.Context, row domain.Verdict, ev domain.AuditRow) error {
+	tx.verdicts = append(tx.verdicts, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertAsk(ctx context.Context, row domain.Ask, ev domain.AuditRow) error {
+	put(&tx.asks, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateAsk(ctx context.Context, state domain.AskState, row domain.Ask, ev domain.AuditRow) error {
+	if tx.asks[row.ID].State != state {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	return tx.InsertAsk(ctx, row, ev)
+}
+
+func (tx *testTx) Objectives(context.Context) ([]domain.Objective, error) {
+	return ordered(tx.objectives), nil
+}
+
+func (tx *testTx) KeyResults(context.Context) ([]domain.KeyResult, error) {
+	return ordered(tx.krs), nil
+}
+
+func (tx *testTx) Node(_ context.Context, id domain.ID) (domain.Node, error) {
+	return get(tx.nodes, id)
+}
+
+func (tx *testTx) NodeByTokenHash(_ context.Context, hash domain.Hash) (domain.Node, error) {
+	for _, n := range ordered(tx.nodes) {
+		if n.TokenHash == hash {
+			return n, nil
+		}
+	}
+	return domain.Node{}, store.ErrNotFound
+}
+
+func (tx *testTx) Nodes(context.Context) ([]domain.Node, error) {
+	return ordered(tx.nodes), nil
+}
+
+func (tx *testTx) NodeHeartbeat(_ context.Context, id domain.ID) (domain.NodeHeartbeat, error) {
+	return get(tx.heartbeats, id)
+}
+
+func (tx *testTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error) {
+	return ordered(tx.heartbeats), nil
+}
+
+func (tx *testTx) L3Heartbeat(_ context.Context, principalID domain.ID) (domain.L3Heartbeat, error) {
+	return get(tx.l3heartbeats, principalID)
+}
+
+func (tx *testTx) L3Heartbeats(context.Context) ([]domain.L3Heartbeat, error) {
+	return ordered(tx.l3heartbeats), nil
+}
+
+func (tx *testTx) Pool(_ context.Context, id domain.ID) (domain.PoolSnapshot, error) {
+	return get(tx.pools, id)
+}
+
+func (tx *testTx) Pools(_ context.Context, nodeID *domain.ID) ([]domain.PoolSnapshot, error) {
+	rows := ordered(tx.pools)
+	return slices.DeleteFunc(rows, func(p domain.PoolSnapshot) bool { return nodeID != nil && p.NodeID != *nodeID }), nil
+}
+
+func (tx *testTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.PathClaim, error) {
+	rows := ordered(tx.pathClaims)
+	return slices.DeleteFunc(rows, func(c domain.PathClaim) bool { return repoID != nil && c.RepoID != *repoID }), nil
+}
+
+func (tx *testTx) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEffect, error) {
+	return get(tx.sideEffects, opID)
+}
+
+func (tx *testTx) SideEffects(_ context.Context, dossierID *domain.ID) ([]domain.SideEffect, error) {
+	out := make([]domain.SideEffect, 0, len(tx.sideEffects))
+	for _, k := range slices.Sorted(maps.Keys(tx.sideEffects)) {
+		se := tx.sideEffects[k]
+		if dossierID == nil || se.DossierID == *dossierID {
+			out = append(out, se)
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) Alert(_ context.Context, id domain.ID) (domain.Alert, error) {
+	return get(tx.alerts, id)
+}
+
+func (tx *testTx) Alerts(_ context.Context, state *domain.AlertState) ([]domain.Alert, error) {
+	rows := ordered(tx.alerts)
+	return slices.DeleteFunc(rows, func(a domain.Alert) bool { return state != nil && a.State != *state }), nil
+}
+
+func (tx *testTx) Digests(_ context.Context, kind string) ([]domain.Digest, error) {
+	rows := ordered(tx.digests)
+	return slices.DeleteFunc(rows, func(d domain.Digest) bool { return kind != "" && d.Kind != kind }), nil
+}
+
+func (tx *testTx) WakeTriggers(_ context.Context, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error) {
+	rows := ordered(tx.wakeTriggers)
+	return slices.DeleteFunc(rows, func(w domain.WakeTrigger) bool {
+		return (shardKey != "" && w.ShardKey != shardKey) || (pendingOnly && w.ConsumedByRunID != nil)
+	}), nil
+}
+
+func (tx *testTx) ShardLock(_ context.Context, shardKey string) (domain.ShardLock, error) {
+	return get(tx.shardLocks, shardKey)
+}
+
+func (tx *testTx) ShardLocks(context.Context) ([]domain.ShardLock, error) {
+	out := make([]domain.ShardLock, 0, len(tx.shardLocks))
+	for _, k := range slices.Sorted(maps.Keys(tx.shardLocks)) {
+		out = append(out, tx.shardLocks[k])
+	}
+	return out, nil
+}
+
+func (tx *testTx) HostedL3Lease(_ context.Context, memberID domain.ID) (domain.HostedL3Lease, error) {
+	return get(tx.hostedL3Leases, memberID)
+}
+
+func (tx *testTx) HostedL3Leases(context.Context) ([]domain.HostedL3Lease, error) {
+	return ordered(tx.hostedL3Leases), nil
+}
+
+func (tx *testTx) HostedL3Heartbeat(_ context.Context, memberID domain.ID) (domain.HostedL3Heartbeat, error) {
+	return get(tx.hostedL3Heartbeats, memberID)
+}
+
+func (tx *testTx) HostedL3Heartbeats(context.Context) ([]domain.HostedL3Heartbeat, error) {
+	return ordered(tx.hostedL3Heartbeats), nil
+}
+
+func (tx *testTx) UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64, lease domain.HostedL3Lease, ev domain.AuditRow) error {
+	cur, ok := tx.hostedL3Leases[lease.MemberID]
+	if !ok && expectedEpoch != 0 {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	if ok && cur.Epoch != expectedEpoch {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.hostedL3Leases, lease.MemberID, lease)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {
+	versions := tx.l3Journals[memberID]
+	if len(versions) == 0 {
+		return domain.L3Journal{}, store.ErrNotFound
+	}
+	return versions[len(versions)-1], nil
+}
+
+func (tx *testTx) InsertL3Journal(ctx context.Context, h domain.L3Journal, ev domain.AuditRow) error {
+	if tx.l3Journals == nil {
+		tx.l3Journals = make(map[domain.ID][]domain.L3Journal)
+	}
+	tx.l3Journals[h.MemberID] = append(tx.l3Journals[h.MemberID], h)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) BudgetPolicy(_ context.Context, scope string) (domain.BudgetPolicy, error) {
+	return get(tx.budgets, scope)
+}
+
+func (tx *testTx) BudgetPolicies(context.Context) ([]domain.BudgetPolicy, error) {
+	out := make([]domain.BudgetPolicy, 0, len(tx.budgets))
+	for _, k := range slices.Sorted(maps.Keys(tx.budgets)) {
+		out = append(out, tx.budgets[k])
+	}
+	return out, nil
+}
+
+func (tx *testTx) InsertNode(ctx context.Context, row domain.Node, ev domain.AuditRow) error {
+	for _, existing := range tx.nodes {
+		if existing.ID == row.ID || existing.TokenHash == row.TokenHash {
+			tx.err = store.ErrConflict
+			return tx.err
+		}
+	}
+	put(&tx.nodes, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateNode(ctx context.Context, base domain.Revision, row domain.Node, ev domain.AuditRow) error {
+	if tx.nodes[row.ID].Rev != base || row.Rev != base+1 {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.nodes, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpsertPool(ctx context.Context, row domain.PoolSnapshot, ev domain.AuditRow) error {
+	put(&tx.pools, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertPathClaim(ctx context.Context, row domain.PathClaim, ev domain.AuditRow) error {
+	put(&tx.pathClaims, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) ReleasePathClaim(ctx context.Context, id domain.ID, releasedAt time.Time, ev domain.AuditRow) error {
+	cl, ok := tx.pathClaims[id]
+	if !ok {
+		tx.err = store.ErrNotFound
+		return tx.err
+	}
+	cl.ReleasedAt = &releasedAt
+	tx.pathClaims[id] = cl
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertSideEffect(ctx context.Context, row domain.SideEffect, ev domain.AuditRow) error {
+	if _, exists := tx.sideEffects[row.OpID]; exists {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.sideEffects, row.OpID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateSideEffect(ctx context.Context, expected domain.SideEffectState, row domain.SideEffect, ev domain.AuditRow) error {
+	cur, ok := tx.sideEffects[row.OpID]
+	if !ok || cur.State != expected {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	tx.sideEffects[row.OpID] = row
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertAlert(ctx context.Context, row domain.Alert, ev domain.AuditRow) error {
+	if row.State == domain.AlertOpen {
+		for _, a := range tx.alerts {
+			if a.State == domain.AlertOpen && a.Kind == row.Kind && a.RootCauseKey == row.RootCauseKey {
+				tx.err = store.ErrConflict
+				return tx.err
+			}
+		}
+	}
+	put(&tx.alerts, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateAlert(ctx context.Context, expected domain.AlertState, row domain.Alert, ev domain.AuditRow) error {
+	cur, ok := tx.alerts[row.ID]
+	if !ok || cur.State != expected {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	tx.alerts[row.ID] = row
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertDigest(ctx context.Context, row domain.Digest, ev domain.AuditRow) error {
+	for _, d := range tx.digests {
+		if d.Kind == row.Kind && d.Addressee == row.Addressee && d.PeriodKey == row.PeriodKey {
+			tx.err = store.ErrConflict
+			return tx.err
+		}
+	}
+	put(&tx.digests, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateDigestDelivery(ctx context.Context, id domain.ID, delivered bool, reason string, ev domain.AuditRow) error {
+	row, ok := tx.digests[id]
+	if !ok || row.Delivered {
+		return store.ErrConflict
+	}
+	row.Delivered, row.Unavailable = delivered, reason
+	tx.digests[id] = row
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) InsertWakeTrigger(ctx context.Context, row domain.WakeTrigger, ev domain.AuditRow) error {
+	put(&tx.wakeTriggers, row.ID, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) ConsumeWakeTriggers(ctx context.Context, triggerIDs []domain.ID, runID domain.ID, consumedAt time.Time, ev domain.AuditRow) error {
+	for _, id := range triggerIDs {
+		tr, ok := tx.wakeTriggers[id]
+		if !ok || tr.ConsumedByRunID != nil {
+			tx.err = store.ErrConflict
+			return tx.err
+		}
+		r := runID
+		t := consumedAt
+		tr.ConsumedByRunID = &r
+		tr.ConsumedAt = &t
+		tx.wakeTriggers[id] = tr
+	}
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpsertShardLock(ctx context.Context, expectedEpoch int64, lock domain.ShardLock, ev domain.AuditRow) error {
+	cur, ok := tx.shardLocks[lock.ShardKey]
+	if !ok && expectedEpoch != 0 {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	if ok && cur.Epoch != expectedEpoch {
+		tx.err = store.ErrConflict
+		return tx.err
+	}
+	put(&tx.shardLocks, lock.ShardKey, lock)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpsertBudgetPolicy(ctx context.Context, row domain.BudgetPolicy, ev domain.AuditRow) error {
+	put(&tx.budgets, row.Scope, row)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) AuditFindings(_ context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error) {
+	if dossierID == nil {
+		return slices.Clone(tx.findings), nil
+	}
+	var out []domain.AuditFinding
+	for _, f := range tx.findings {
+		if f.DossierID == *dossierID {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func (tx *testTx) NextOrdinal(_ context.Context, kind domain.EntityKind, parent domain.ID) (int, error) {
+	n := 0
+	if kind == domain.EntityObjective {
+		return len(tx.objectives) + 1, nil
+	}
+	for _, kr := range tx.krs {
+		if kind == domain.EntityKeyResult && kr.ObjectiveID == parent {
+			n = max(n, kr.Ordinal)
+		}
+	}
+	for _, d := range tx.dossiers {
+		if kind == domain.EntityDossier && d.KRID == parent {
+			n = max(n, d.Ordinal)
+		}
+	}
+	for _, h := range tx.former {
+		if h.Kind == kind && h.ParentID == parent {
+			n = max(n, h.Ordinal)
+		}
+	}
+	return n + 1, nil
+}
+
+// SetObjective mirrors the store: a handle change (renumbering) keeps the old handle and rehomes
+// every live Key Result and dossier under it.
+func (tx *testTx) SetObjective(ctx context.Context, row domain.Objective, ev domain.AuditRow) error {
+	old := tx.objectives[row.ID]
+	if old.Handle.Handle != row.Handle.Handle {
+		tx.former = append(tx.former, domain.FormerHandle{Handle: old.Handle.Handle, Kind: domain.EntityObjective, ID: row.ID, Ordinal: old.Ordinal})
+		for krID, kr := range tx.krs {
+			if kr.ObjectiveID != row.ID {
+				continue
+			}
+			tx.former = append(tx.former, domain.FormerHandle{Handle: kr.Handle.Handle, Kind: domain.EntityKeyResult, ID: krID, ParentID: row.ID, Ordinal: kr.Ordinal})
+			kr.Handle = domain.NewHandle(row.Handle.Handle, "KR", kr.Ordinal)
+			kr.Handle.Alias = kr.Alias
+			tx.krs[krID] = kr
+			for dID, d := range tx.dossiers {
+				if d.KRID != krID {
+					continue
+				}
+				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: dID, ParentID: krID, Ordinal: d.Ordinal})
+				d.Handle = domain.NewHandle(kr.Handle.Handle, "W", d.Ordinal)
+				d.Handle.Alias = d.Alias
+				tx.dossiers[dID] = d
+			}
+		}
+	}
+	return tx.InsertObjective(ctx, row, ev)
+}
+
+// SetKeyResult mirrors the store: a handle change keeps the old handles and rehomes the dossiers.
+func (tx *testTx) SetKeyResult(ctx context.Context, row domain.KeyResult, ev domain.AuditRow) error {
+	old := tx.krs[row.ID]
+	if old.Handle.Handle != row.Handle.Handle {
+		tx.former = append(tx.former, domain.FormerHandle{Handle: old.Handle.Handle, Kind: domain.EntityKeyResult, ID: row.ID, ParentID: old.ObjectiveID, Ordinal: old.Ordinal})
+		for id, d := range tx.dossiers {
+			if d.KRID == row.ID {
+				tx.former = append(tx.former, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier, ID: id, ParentID: row.ID, Ordinal: d.Ordinal})
+				d.Handle = domain.NewHandle(row.Handle.Handle, "W", d.Ordinal)
+				d.Handle.Alias = d.Alias
+				tx.dossiers[id] = d
+			}
+		}
+	}
+	return tx.InsertKeyResult(ctx, row, ev)
+}
+
+func (tx *testTx) DeleteKeyResult(ctx context.Context, id domain.ID, ev domain.AuditRow) error {
+	delete(tx.krs, id)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) DeleteObjective(ctx context.Context, id domain.ID, ev domain.AuditRow) error {
+	delete(tx.objectives, id)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) RememberHandle(_ context.Context, h domain.FormerHandle) error {
+	tx.former = append(tx.former, h)
+	return nil
+}
+
+func (tx *testTx) FormerHandles(context.Context) ([]domain.FormerHandle, error) {
+	return slices.Clone(tx.former), nil
+}
+
+func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string, ev domain.AuditRow) error {
+	switch kind {
+	case domain.EntityObjective:
+		row := tx.objectives[id]
+		row.Alias = alias
+		put(&tx.objectives, id, row)
+	case domain.EntityKeyResult:
+		row := tx.krs[id]
+		row.Alias = alias
+		put(&tx.krs, id, row)
+	case domain.EntityDossier:
+		row := tx.dossiers[id]
+		row.Alias = alias
+		put(&tx.dossiers, id, row)
+	}
+	return tx.AppendEvent(ctx, ev)
+}

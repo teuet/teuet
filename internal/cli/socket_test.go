@@ -1,0 +1,52 @@
+package cli
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// writeJSON must not HTML-escape goal/brief text: a raw '<' or '&' in a dossier
+// title is legitimate content for a CLI consumer, not markup (P2-6).
+func TestWriteJSONDoesNotEscapeHTML(t *testing.T) {
+	var buf strings.Builder
+	if err := writeJSON(&buf, map[string]string{"title": "fix a<b && c"}); err != nil {
+		t.Fatalf("writeJSON: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "\\u003c") || strings.Contains(out, "&lt;") || strings.Contains(out, "\\u0026") {
+		t.Fatalf("writeJSON HTML-escaped output: %q", out)
+	}
+	if !strings.Contains(out, "fix a<b && c") {
+		t.Fatalf("writeJSON output missing literal text: %q", out)
+	}
+}
+
+// The server side must not HTML-escape response bytes either: writeResult and
+// writeResponse marshal through socket.go directly, upstream of any client-side
+// re-encode (N1; round 1's P2-6 fix landed only in the now-redundant client path).
+func TestSocketResponseDoesNotEscapeHTML(t *testing.T) {
+	home := t.TempDir()
+	startCommandSocket(t, home, &operator{l0: &routes{}, actor: testActor, clock: fixedClock{}, git: &gitRoutes{}})
+	client := &http.Client{Transport: unixTransport(home)}
+	defer client.CloseIdleConnections()
+
+	body := `{"args":["objective","add","--title","fix a<b && c"],"directory":"/fixture"}`
+	res, err := client.Post("http://teuet/command", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(raw)
+	if strings.Contains(out, "\\u003c") || strings.Contains(out, "\\u0026") {
+		t.Fatalf("socket response HTML-escaped: %q", out)
+	}
+	if !strings.Contains(out, "fix a<b && c") {
+		t.Fatalf("socket response missing literal text: %q", out)
+	}
+}

@@ -1,0 +1,280 @@
+# Deployment
+
+teuet is one static Go binary. The same binary is the L0 server, the node
+agent, and the CLI. This guide covers three deployments, smallest first, and
+the security model for exposing a shared server to remote collaborators.
+
+Placeholders below — `L0_HOST`, `fleet.example.com`, `REPO_ID`, `NODE_ID` —
+are yours to fill in.
+
+## Build
+
+```sh
+CGO_ENABLED=0 go build -o teuet ./cmd/teuet
+# runtime adapters (one per CLI agent you use): claude, codex, grok, agy, fake
+CGO_ENABLED=0 go build -o teuet-runtime-claude ./plugins/runtime/claude
+```
+
+The binary is static (pure-Go SQLite, no cgo), so it cross-compiles cleanly
+(`GOOS=linux GOARCH=arm64 …`) and drops into a `scratch`/distroless/alpine
+container with nothing else.
+
+## 1. Solo, local
+
+One machine, one ledger, no server to expose.
+
+```sh
+teuet init --owner me
+teuet watch &                      # L0 + git observer on a local SQLite ledger
+teuet repo add --path .
+teuet objective add --title "…"; teuet kr add --objective <OBJ_ID> --title "…"
+teuet dossier add --kr <KR_ID> --goal "…"
+```
+
+A node with a real runtime runs on the same machine; see the README quickstart
+and "Try it without a real model".
+
+## 2. Team, single-host
+
+One L0 server, several nodes dialing in over HTTP. Still one process, so **no
+Postgres is required** — SQLite is enough. Postgres (`--pg`) only adds leader
+election and read replicas for high availability; add it when you want a
+standby L0, not before.
+
+```sh
+teuet init --owner me
+teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com   # add --pg DSN only for HA
+# In another terminal:
+teuet repo add --path /path/to/a/checkout          # registers a repo id
+teuet token mint --invite --member alice           # single-use join invite
+```
+
+Each contributor joins and runs a node (see §4).
+
+## 3. Team, distributed (a shared server + remote collaborators)
+
+The shared L0 belongs on a **neutral host**, never on a contributor's personal
+machine: a teammate's node must reach the server, and you do not want outsiders
+reaching into your home or workstation. Everyone — including you — runs a
+pull-only node that dials **out** to the neutral server.
+
+### 3.1 The L0 container
+
+Run the server as a single container, bound to localhost, with a volume for the
+ledger:
+
+```sh
+# Dockerfile: FROM alpine
+#   RUN adduser -D -h /data -u 10001 teuet   # alpine ships no "nonroot" user; create one
+#   RUN apk add --no-cache git               # only if the L0 registers/observes a local repo
+#   COPY teuet /usr/local/bin/teuet
+#   USER teuet
+#   ENV TEUET_HOME=/data
+#   ENTRYPOINT ["/bin/sh", "-c", "teuet init --owner me && exec teuet \"$@\"", "--"]
+#
+# `teuet init` is idempotent for the same owner, so running it on every container
+# start is safe and is what turns an empty volume into an initialized ledger — without
+# it `serve` exits with "ledger is not initialized" and the container restart-loops.
+# A fresh named volume is root-owned; chown it to the "teuet" user above once before
+# the first run: `docker run --rm -v teuet-data:/data alpine chown -R 10001:10001 /data`.
+docker run -d --name teuet-l0 --restart unless-stopped \
+  -v teuet-data:/data -p 127.0.0.1:8080:8080 \
+  teuet-l0 serve --listen 0.0.0.0:8080 --interval 5s \
+  --cas-url https://fleet.example.com
+```
+
+Nothing else shares its volume, so a compromise of the container cannot reach
+anything else on the host.
+
+**Set `--cas-url` for remote nodes using local CAS.** In team mode a node uploads
+its run artifacts straight to the L0's content store through a short-lived
+pre-signed URL that the L0 mints. Without `--cas-url`, that URL defaults to the
+`--listen` address (`http://0.0.0.0:8080`), which a remote node cannot reach, so
+every run fails at receipt upload with `presigned CAS PUT request failed`. Set
+it to the **public** base URL the nodes dial (the same host as below); the CAS
+path lives under `/api`, so it rides the same bypass and is authenticated by the
+URL's own signature, not an edge session.
+
+### 3.2 Exposing it without a bypassable origin
+
+Put a reverse proxy or an outbound tunnel in front; do **not** open the L0 port
+to the internet directly (a public origin can be hit directly, bypassing any
+edge auth). An outbound tunnel (e.g. cloudflared) is ideal: the host opens no
+inbound port at all.
+
+```
+contributor node ─┐
+                  ├─ https://fleet.example.com ─ (edge) ─ tunnel ─ 127.0.0.1:8080 (teuet-l0)
+your node ────────┘
+```
+
+### 3.3 Two auth layers, two jobs
+
+Keep the perimeter and the identity separate:
+
+- **Edge identity gate = the door.** Front the **human UI** (`/`) with an
+  identity-aware proxy (OAuth / email OTP / SSO) whose allow-list is a
+  **dedicated policy for this server only**, so a contributor you add here
+  cannot reach your other internal apps.
+- **teuet token = the identity.** The **machine paths** (`/api`, `/node`,
+  `/healthz`) cannot do an interactive login, so put them on an edge **bypass**
+  and let teuet's own tokens authenticate them. teuet decides *who* each caller
+  is and *what* they may do from the member/node token minted at `join` — not
+  from the edge identity. This keeps one identity system across the UI, the
+  CLI, and nodes, and keeps teuet working identically on a LAN with no edge gate
+  at all.
+
+The human UI therefore asks for a teuet human token *after* the edge login
+(`teuet token mint --kind human --member me`); that token becomes a session
+cookie.
+
+## 4. Onboard a node (you or a teammate)
+
+```sh
+# On the server (owner), mint an invite:
+teuet token mint --invite --member alice
+# On the contributor's machine (saving the invite to a private file first, instead of
+# passing it on the command line, keeps it out of shell history and the process list):
+(umask 077; cat > invite.token)  # paste the token, press Enter, then Ctrl-D
+teuet join https://fleet.example.com --token-file invite.token --member alice \
+  --repo REPO_ID=/their/local/checkout \
+  --runtime claude=/path/to/teuet-runtime-claude
+teuet node run --server https://fleet.example.com --node NODE_ID
+```
+
+Before (or instead of) `node run`, `teuet node doctor --node NODE_ID` checks
+this machine's own environment — PATH tools, a short-enough TMPDIR, each
+`--repo` checkout, and server reachability — and reports what will break
+without taking any work; `node run` logs the same checks as warnings on
+startup but never blocks on them.
+
+`node run` qualifies every `--runtime` adapter before taking work, and starts
+as long as at least one qualifies; each runtime that fails (a wedged CLI, a
+vendor quota exhaustion, a failed live credential probe) is logged with its
+reason and reported as a failed probe for its pool, opening that pool's
+circuit for quota or credential failures just as a later live probe failure
+would, and leaving it out of the runtimes the node heartbeats and can lease
+work for. If runtimes are declared and none qualify, the node exits non-zero. Failed runtimes are retried in the background — at the pool's circuit
+retry time when one is known, otherwise every ten minutes with backoff — and
+rejoin the live set on their next successful qualification, which the
+following heartbeat then reports.
+
+Vendor API keys stay on the node, available through the vendor CLI or
+brokered into the worker's environment; they are **never** sent to or stored on the server (K5). A node is
+pull-only: it reaches out, leases work, and never accepts inbound connections.
+
+To add a repository to a node that already exists, re-run `join`/`node
+register` declaring it (a node's declared repo set is fixed at registration).
+
+### How a node lands a merge
+
+L0 authorizes a protected merge from ledger state alone, resolving the target
+repository by identity (the repository whose canonical publication target is
+the requested ref). The node that ran the merge then applies the ref update on
+its own checkout under its permit fence and reports the outcome, so a node on
+a different machine than L0 can complete merges while L0 does no Git or
+filesystem work.
+
+Publishing is a linear fast-forward that keeps the delivery's authorship. If
+the delivery commit already descends from the protected tip, the ref moves to
+that exact commit. If the tip has advanced, the node replays the delivery's
+commits onto it, keeping each commit's author and message (including
+`Co-Authored-By` trailers), and moves the ref to the replayed head. No merge or
+wrapper commit is created. A replay that conflicts fails the merge run without
+moving the ref, like any other failed merge.
+
+## 5. Landing confirmed work upstream
+
+teuet's merge runner fast-forwards a **local** protected `main` under the kernel
+fence; it does not push to a Git remote. Choose how confirmed deliveries reach
+your upstream:
+
+- **Direct push (small teams / solo):** after a dossier confirms, push the
+  node checkout's `main` to your remote. Automate it with a watcher once you
+  trust the loop.
+- **Pull request (multi-person):** push the delivered `fleet/*` branch to the
+  remote and open a PR for human review instead of advancing `main` directly.
+
+## 6. Security checklist
+
+- Dedicated host, or at least a dedicated container with no shared volume
+  (blast-radius isolation).
+- No public origin port; reach the server only through the edge/tunnel.
+- A dedicated edge allow-list for this server, never a shared one.
+- Machine paths on token-gated bypass; the human UI behind the edge identity
+  gate.
+- Vendor and repository secrets never enter the ledger (K5); back up the ledger
+  volume, which contains OKRs, dossiers, events, and hashed tokens only.
+- Put TLS in front of anything beyond a trusted LAN.
+
+### 6.1 Backing up a SQLite ledger
+
+`teuet ledger backup` takes an online snapshot with SQLite's own `VACUUM INTO`,
+so it never blocks (or is blocked by) a running `teuet watch`/`serve`. Run it
+on a timer and keep a bounded number of generations with `--keep`:
+
+```ini
+# /etc/systemd/system/teuet-backup.timer
+[Timer]
+OnCalendar=hourly
+[Install]
+WantedBy=timers.target
+```
+
+```ini
+# /etc/systemd/system/teuet-backup.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/teuet --home /var/lib/teuet ledger backup --to /var/backups/teuet --keep 48
+```
+
+`teuet ledger verify /var/backups/teuet` checks the newest backup's integrity,
+its manifest digest against the actual snapshot bytes, and its audit-chain
+invariants, and reports its age — run it after the backup job, or on its own
+timer, as a health check. A Postgres ledger (`TEUET_PG` set) prints that
+backup and verification are the database's own job and exits 0; back it up
+with your usual Postgres tooling instead.
+
+## 7. Public read-only demo
+
+`teuet serve --demo` lets outsiders watch the real web UI against near-live
+data with no credential and no way to change anything (SPEC §14.4): it opens
+its ledger file strictly read-only (SQLite `mode=ro`), never acquires the
+writer lock, and never registers a node, run, or write route — the whole
+process cannot mutate the file underneath it even if something upstream of it
+went wrong.
+
+Keep a periodically refreshed copy of your real ledger next to it, and point
+`--home` at the copy's directory, never at the live one. Refresh it by writing
+a consistent copy under a temporary name and renaming it into place — never
+by rewriting the live path in place (`sqlite3 .backup` targeting it directly,
+for instance): a rename is atomic, so the demo server never sees a half-written
+file, and `teuet serve --demo` notices the replacement itself (by the file's
+inode or modification time, checked at most every 30 seconds or when the next
+request arrives) and swaps to it on the fly. There is no restart step: the
+running process keeps its listener, finishes any request already in flight
+against the old copy, and serves the new one from then on; its snapshot clock
+(`DemoAsOf`, the web UI's displayed "as of" time) moves to match.
+
+```sh
+# cron, every few minutes: snapshot the live ledger, then rename it into place
+sqlite3 /var/lib/teuet/ledger.sqlite ".backup /var/lib/teuet-demo/ledger.sqlite.next"
+mv -f /var/lib/teuet-demo/ledger.sqlite.next /var/lib/teuet-demo/ledger.sqlite
+
+# the demo server itself, on its own hostname — started once; refreshes above
+# never need it restarted
+teuet --home /var/lib/teuet-demo serve --demo --listen 127.0.0.1:8081 \
+  --turnstile-site-key "$TURNSTILE_SITE_KEY" \
+  --turnstile-secret-file /etc/teuet-demo/turnstile-secret
+```
+
+Put this behind its own hostname (`demo.example.com`), separate from the real
+server's, with TLS in front as usual. `--turnstile-site-key` and
+`--turnstile-secret-file` are optional together; when set, anonymous entry
+(`POST /api/v1/auth/demo`, which the web UI's "View the live demo" button
+calls) requires a verified [Cloudflare
+Turnstile](https://developers.cloudflare.com/turnstile/) token first. Entry is
+also rate-limited per client IP (`CF-Connecting-IP` behind a Cloudflare
+tunnel, otherwise the TCP peer). A visitor who clicks through gets a
+short-lived (12h) viewer session cookie; every response they see has every
+string value redacted (§14.3), and every write they could attempt is refused.

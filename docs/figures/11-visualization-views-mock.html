@@ -1,0 +1,125 @@
+<!-- viewport 900x570 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=900, initial-scale=1">
+<title>Figure 11 · White-box visibility in Work and item Detail</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; }
+  * { box-sizing:border-box; }
+  body { position:relative; width:900px; height:570px; margin:0; background:var(--canvas);
+    color:var(--ink); font:11px/16px Arial,sans-serif; }
+  h1, h2, p { margin:0; }
+  h1 { position:absolute; left:16px; top:17px; font-size:16px; }
+  h2 { font-size:12px; }
+  .note { position:absolute; right:16px; top:17px; color:var(--muted); }
+  section, aside, article { position:absolute; border:1px solid; border-radius:7px; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l2 { border-color:#d08a1e; background:#fdf4e6; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .viz { border-color:#687672; background:#fff; }
+  .work { left:16px; top:49px; width:530px; height:300px; }
+  nav, aside header { height:36px; display:flex; align-items:center; gap:23px; padding:0 14px;
+    background:var(--ink); color:white; border-radius:6px 6px 0 0; }
+  nav b { background:white; color:var(--ink); padding:2px 10px; border-radius:4px; }
+  .board { display:flex; justify-content:space-between; padding:11px 13px; }
+  table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:11px; }
+  th, td { height:30px; padding:0; border-bottom:1px solid var(--line); }
+  thead th:first-child { width:198px; }
+  th:first-child { text-align:left; padding-left:13px; }
+  .kr th { padding-left:28px; background:var(--canvas); }
+  tbody th[scope] { padding-left:46px; font-weight:400; }
+  .selected th[scope] { font-weight:700; box-shadow:inset 4px 0 #1f7a8c; }
+  td { text-align:center; }
+  i { display:inline-block; width:10px; height:10px; border-radius:50%; vertical-align:-1px; border:1px solid #9aa8a4; }
+  .done { background:#2a9d8f; border-color:#21786e; }
+  .running { border:3px solid #d08a1e; background:white; }
+  footer { display:flex; gap:18px; padding:14px; color:var(--muted); }
+  footer i { margin-right:5px; }
+  svg { position:absolute; inset:0; }
+  aside { left:614px; top:49px; width:270px; height:300px; }
+  aside header { justify-content:space-between; }
+  .summary { padding:12px 13px; }
+  .summary h2 { color:#1f7a8c; margin-bottom:12px; }
+  .summary p { margin-bottom:13px; }
+  .areas { padding-top:8px; border-top:1px solid var(--line); }
+  .diff { display:inline-block; border:1px solid #3d5a80; color:#3d5a80; padding:2px 7px;
+    border-radius:4px; margin:2px 6px 0 0; }
+  article { top:363px; width:280px; height:76px; padding:10px 13px; }
+  article p, .rules p { margin-top:4px; color:var(--muted); }
+  .rules { left:16px; top:455px; width:868px; height:100px; padding:10px 13px; }
+  .rules h2 { color:#3d5a80; margin-bottom:9px; }
+  .rules > div { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; }
+</style>
+</head>
+<body>
+<h1>White-box visibility · From objective to evidence</h1>
+<span class="note">Illustrative Work wireframe · Human access</span>
+<section class="work viz">
+  <nav><strong>teuet</strong><b>Work</b> <span>Activity</span> <span>Fleet</span> <span>Insights</span></nav>
+  <div class="board"><h2>Board</h2><span>Objective bands × lifecycle cells</span></div>
+  <table>
+    <thead>
+      <tr><th>O → KR → Item</th><th>Build</th><th>Verify</th><th>Review</th><th>Audit</th><th>Merge</th><th>Confirm</th></tr>
+    </thead>
+    <tbody>
+      <tr class="l0"><th colspan="7">O &nbsp; Make exports reliable</th></tr>
+      <tr class="kr"><th colspan="7">KR &nbsp; Preserve all rows on export</th></tr>
+      <tr class="selected rsi"><th scope="row">Keep empty rows</th>
+        <td><i class="done"></i></td><td><i class="done"></i></td><td><i class="done"></i></td>
+        <td><i class="done"></i></td><td><i class="done"></i></td><td><i class="done"></i></td></tr>
+      <tr><th scope="row">Escape line breaks</th>
+        <td><i class="done"></i></td><td><i class="running"></i></td><td><i></i></td>
+        <td><i></i></td><td><i></i></td><td><i></i></td></tr>
+      <tr><th scope="row">Check row counts</th>
+        <td><i class="running"></i></td><td><i></i></td><td><i></i></td>
+        <td><i></i></td><td><i></i></td><td><i></i></td></tr>
+    </tbody>
+  </table>
+  <footer><span><i class="done"></i>Passed</span><span><i class="running"></i>Running</span><span><i></i>Pending</span></footer>
+</section>
+<svg width="900" height="570" aria-label="Selecting the highlighted item opens its Detail pane">
+  <text x="580" y="221" text-anchor="middle" fill="#24312e">Select item</text>
+  <path d="M546 229 H608" stroke="#1f7a8c" stroke-width="2"/>
+  <path d="M605 224 L614 229 L605 234 Z" fill="#1f7a8c"/>
+</svg>
+<aside class="viz">
+  <header><h2>Item Detail</h2><span>Keep empty rows</span></header>
+  <div class="summary">
+    <h2>What it did</h2>
+    <p><b>Changed</b> &nbsp; CSV exports now keep empty rows.</p>
+    <p><b>Decision</b> &nbsp; Write one record per input row, even when every field is empty.</p>
+    <p><b>Evidence</b> &nbsp; TestEmptyRows passed.</p>
+    <p><b>Risk</b> &nbsp; Some readers may still skip blank lines.</p>
+    <p class="areas"><b>Areas touched</b> &nbsp; CSV writer · Export tests</p>
+    <b class="diff l0">View changes</b> Diff on demand
+  </div>
+</aside>
+<article class="viz" style="left:16px">
+  <h2>Activity</h2>
+  <p>A plain-sentence feed groups deliveries and human decisions by day.</p>
+</article>
+<article class="viz" style="left:310px">
+  <h2>Fleet</h2>
+  <p>Inspect nodes, pools and open circuits. See each model’s tier and supported effort levels.</p>
+</article>
+<article class="rsi" style="left:604px">
+  <h2>Insights</h2>
+  <p>Efficiency tracks effort and quality. Evolution shows how routing and policies change.</p>
+</article>
+<section class="rules l0">
+  <h2>White-box principles</h2>
+  <div>
+    <div><b>Observation over self-report</b><p>Verifier results and human verdicts determine acceptance.</p></div>
+    <div><b>L0 computes, clients render</b><p>The UI and CLI read business state from the kernel.</p></div>
+    <div><b>Unavailable with a reason</b><p>Missing readings carry a reason. Fleet shows “No spending cap”.</p></div>
+    <div><b>Read-only viewer and demo</b><p>Viewers see redacted data and cannot write or open patches.</p></div>
+  </div>
+</section>
+</body>
+</html>

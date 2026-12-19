@@ -1,0 +1,405 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// An invite principal carries the credential identity into Join, whose frozen
+// signature only accepts a Principal. Other commands reject this namespace.
+const invitePrefix = "invite:"
+
+func memberID(id domain.ID) bool {
+	return hasText(string(id)) && id != l0.ID && !strings.HasPrefix(string(id), invitePrefix)
+}
+
+func credentialActive(created time.Time, expires, revoked *time.Time, at time.Time) bool {
+	return !at.Before(created) && revoked == nil && (expires == nil || at.Before(*expires))
+}
+
+func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req IssueTokenRequest) (domain.PrincipalToken, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.PrincipalToken{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.PrincipalToken, error) {
+		return c.issueToken(req)
+	})
+}
+
+func (c command) issueToken(req IssueTokenRequest) (domain.PrincipalToken, error) {
+	if !validHash(req.TokenHash) || !memberID(req.Owner) || !authenticated(req.Principal) ||
+		(req.ExpiresAt != nil && !utc(*req.ExpiresAt).After(c.at)) {
+		return domain.PrincipalToken{}, invalid("invalid token identity, hash or expiry")
+	}
+	scope := req.Scope
+	runScoped := scope.RunID != nil || scope.DossierID != nil || scope.LeaseEpoch != nil
+	if (runScoped && req.Principal.Kind != domain.PrincipalRun) ||
+		(scope.HeadlessL3 && req.Principal.Kind != domain.PrincipalL3) ||
+		(scope.InviteOnly && req.Principal.Kind != domain.PrincipalHuman) {
+		return domain.PrincipalToken{}, invalid("token scope does not match its principal")
+	}
+	if req.Principal.Kind == domain.PrincipalL3 {
+		tokens, err := c.tx.Tokens(c.ctx, nil)
+		if err != nil {
+			return domain.PrincipalToken{}, err
+		}
+		for _, token := range tokens {
+			if token.Principal == req.Principal && token.Owner != req.Owner {
+				return domain.PrincipalToken{}, store.ErrConflict
+			}
+		}
+	}
+	if req.Principal.Kind == domain.PrincipalNode {
+		if err := c.requireActiveNode(req.Principal.ID); err != nil {
+			return domain.PrincipalToken{}, err
+		}
+	}
+	id := c.s.ids.NewID()
+	if scope.InviteOnly {
+		id = domain.ID(invitePrefix + string(id))
+	}
+	label, _ := domain.RedactText(req.Label)
+	token := domain.PrincipalToken{
+		ID: id, Principal: req.Principal, Owner: req.Owner, TokenHash: req.TokenHash,
+		Scope: scope, Label: label, CreatedBy: c.actor, CreatedAt: c.at, ExpiresAt: req.ExpiresAt,
+	}
+	if err := validateTokenBinding(c.ctx, c.tx, token, c.at); err != nil {
+		return domain.PrincipalToken{}, err
+	}
+	node, err := c.tx.NodeByTokenHash(c.ctx, req.TokenHash)
+	if err == nil && (token.Principal.Kind != domain.PrincipalNode || node.ID != token.Principal.ID) {
+		return domain.PrincipalToken{}, store.ErrConflict
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return domain.PrincipalToken{}, err
+	}
+	return token, c.tx.InsertToken(c.ctx, token, c.event(domain.EventTokenIssued, domain.EntityToken, token.ID, nil))
+}
+
+func validateTokenBinding(ctx context.Context, r store.Reader, token domain.PrincipalToken, at time.Time) error {
+	switch token.Principal.Kind {
+	case domain.PrincipalHuman:
+		if token.Scope.InviteOnly || token.Principal.ID == token.Owner {
+			return nil
+		}
+	case domain.PrincipalL3:
+		return nil
+	case domain.PrincipalViewer:
+		// A viewer is a standalone read-only credential, not a team member: it owns
+		// itself, like a human's own token, with no separate "member" row (SPEC §9.2).
+		if token.Principal.ID == token.Owner {
+			return nil
+		}
+	case domain.PrincipalNode:
+		node, err := r.Node(ctx, token.Principal.ID)
+		if err != nil {
+			return err
+		}
+		if node.Owner == token.Owner {
+			return nil
+		}
+	case domain.PrincipalRun:
+		scope := token.Scope
+		if scope.RunID == nil || *scope.RunID != token.Principal.ID || scope.DossierID == nil ||
+			scope.LeaseEpoch == nil || *scope.LeaseEpoch <= 0 {
+			return invalid("run token requires its run, dossier and lease epoch")
+		}
+		run, err := r.Run(ctx, *scope.RunID)
+		if err != nil {
+			return err
+		}
+		if run.DossierID == nil || *run.DossierID != *scope.DossierID ||
+			!currentEpoch(run, *scope.LeaseEpoch) || (run.EndedAt == nil && leaseExpired(run, at)) {
+			return ErrStaleEpoch
+		}
+		d, err := r.Dossier(ctx, *scope.DossierID)
+		if err != nil {
+			return err
+		}
+		if d.Owner == token.Owner && d.Intent.Rev == run.IntentRev {
+			return nil
+		}
+	}
+	return ErrForbidden
+}
+
+func (s *service) RevokeToken(ctx context.Context, actor domain.Principal, tokenID domain.ID) error {
+	if actor.Kind != domain.PrincipalHuman {
+		return ErrForbidden
+	}
+	return s.update(ctx, actor, func(c command) error { return c.revokeToken(tokenID) })
+}
+
+func (c command) revokeToken(id domain.ID) error {
+	token, err := c.tx.Token(c.ctx, id)
+	if err != nil || token.RevokedAt != nil {
+		return err
+	}
+	return c.tx.RevokeToken(c.ctx, id, later(c.at, token.CreatedAt), c.event(domain.EventTokenRevoked, domain.EntityToken, id, nil))
+}
+
+func (s *service) AuthenticateToken(ctx context.Context, tokenHash domain.Hash) (domain.AuthenticatedPrincipal, error) {
+	if !validHash(tokenHash) {
+		return domain.AuthenticatedPrincipal{}, ErrForbidden
+	}
+	at := utc(s.clock.Now())
+	auth, err := read(ctx, s.db, func(r store.Reader) (domain.AuthenticatedPrincipal, error) {
+		token, err := r.TokenByHash(ctx, tokenHash)
+		if errors.Is(err, store.ErrNotFound) {
+			node, err := r.NodeByTokenHash(ctx, tokenHash)
+			if errors.Is(err, store.ErrNotFound) {
+				err = ErrForbidden
+			}
+			return domain.AuthenticatedPrincipal{
+				Principal: domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, Owner: node.Owner,
+			}, err
+		}
+		if err != nil {
+			return domain.AuthenticatedPrincipal{}, err
+		}
+		if !authenticated(token.Principal) || !credentialActive(token.CreatedAt, token.ExpiresAt, token.RevokedAt, at) {
+			return domain.AuthenticatedPrincipal{}, ErrForbidden
+		}
+		if err := validateTokenBinding(ctx, r, token, at); err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrStaleEpoch) {
+				err = ErrForbidden
+			}
+			return domain.AuthenticatedPrincipal{}, err
+		}
+		principal := token.Principal
+		if token.Scope.InviteOnly {
+			if !strings.HasPrefix(string(token.ID), invitePrefix) {
+				return domain.AuthenticatedPrincipal{}, ErrForbidden
+			}
+			principal.ID = token.ID
+		}
+		return domain.AuthenticatedPrincipal{
+			Principal: principal, Owner: token.Owner, TokenID: token.ID, Scope: token.Scope,
+		}, nil
+	})
+	if err != nil {
+		return domain.AuthenticatedPrincipal{}, err
+	}
+	// Every authenticated L3 (or headless-L3) call advances the caller's L3 heartbeat, including
+	// `l3 wait`'s own long-poll entry, outside the audit log (SPEC §7.4, §7.6, §8.3, K1). A write
+	// failure here must still fail the call: an unrecorded heartbeat is exactly the condition the
+	// l3_absent detector and Team view exist to catch honestly, so it cannot be swallowed silently.
+	if auth.Principal.Kind == domain.PrincipalL3 {
+		if err := s.db.RecordL3Heartbeat(ctx, auth.Principal.ID, auth.Owner, at); err != nil {
+			return domain.AuthenticatedPrincipal{}, err
+		}
+	}
+	return auth, nil
+}
+
+func (s *service) UpsertMember(ctx context.Context, actor domain.Principal, req UpsertMemberRequest) (domain.TeamMember, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.TeamMember{}, ErrForbidden
+	}
+	return write(ctx, s, actor, func(c command) (domain.TeamMember, error) {
+		return c.upsertMember(req, domain.EventMemberUpdated)
+	})
+}
+
+func (c command) upsertMember(req UpsertMemberRequest, kind domain.EventKind) (domain.TeamMember, error) {
+	if !memberID(req.MemberID) || (req.DeputyID != nil && (!memberID(*req.DeputyID) || *req.DeputyID == req.MemberID)) {
+		return domain.TeamMember{}, invalid("invalid member or deputy ID")
+	}
+	if req.Timezone == "" {
+		req.Timezone = "UTC"
+	}
+	if _, err := time.LoadLocation(req.Timezone); err != nil || req.Timezone == "Local" {
+		return domain.TeamMember{}, invalid("timezone must be an IANA timezone")
+	}
+	before, err := c.tx.TeamMember(c.ctx, req.MemberID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return domain.TeamMember{}, err
+	}
+	member := domain.TeamMember{
+		ID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID, HeadlessL3: req.HeadlessL3,
+		JoinedAt: c.at, UpdatedAt: c.at,
+	}
+	if err == nil {
+		member.JoinedAt, member.UpdatedAt = before.JoinedAt, later(before.UpdatedAt, c.at)
+	}
+	member.NotificationPrefs, err = preferenceObject(req.NotificationPrefs, before.NotificationPrefs)
+	if err != nil {
+		return domain.TeamMember{}, err
+	}
+	if _, err := parseQuietWindow(member.NotificationPrefs); err != nil {
+		return domain.TeamMember{}, err
+	}
+	member.AuthorizationPrefs, err = preferenceObject(req.AuthorizationPrefs, before.AuthorizationPrefs)
+	if err != nil {
+		return domain.TeamMember{}, err
+	}
+	return member, c.tx.UpsertTeamMember(c.ctx, member, c.event(kind, domain.EntityMember, member.ID, nil))
+}
+
+func preferenceObject(value, previous json.RawMessage) (json.RawMessage, error) {
+	if len(value) == 0 {
+		return domain.DefaultJSONObject(previous), nil
+	}
+	var prefs map[string]json.RawMessage
+	if err := json.Unmarshal(value, &prefs); err != nil || prefs == nil {
+		return nil, invalid("member preferences must be JSON objects")
+	}
+	if _, count := domain.RedactText(string(value)); count != 0 {
+		return nil, invalid("member preferences contain sensitive text")
+	}
+	return json.Marshal(prefs)
+}
+
+func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req CreateGrantRequest) (domain.AuthorizationGrant, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.AuthorizationGrant{}, ErrForbidden
+	}
+	if !memberID(req.GranteeID) || !hasText(req.Scope) {
+		return domain.AuthorizationGrant{}, invalid("grant requires an L3 grantee and a scope")
+	}
+	repos, err := validateNonEmptyIDs(req.Repos)
+	if err != nil {
+		return domain.AuthorizationGrant{}, err
+	}
+	return write(ctx, s, actor, func(c command) (domain.AuthorizationGrant, error) {
+		if req.ExpiresAt != nil && !utc(*req.ExpiresAt).After(c.at) {
+			return domain.AuthorizationGrant{}, invalid("grant expiry must be in the future")
+		}
+		grant := domain.AuthorizationGrant{
+			ID: s.ids.NewID(), HumanID: actor.ID, GranteeID: req.GranteeID, Scope: strings.TrimSpace(req.Scope),
+			Repos: repos, CreatedAt: c.at, ExpiresAt: req.ExpiresAt,
+		}
+		return grant, c.tx.InsertGrant(ctx, grant, c.event(domain.EventGrantCreated, domain.EntityGrant, grant.ID, nil))
+	})
+}
+
+func (s *service) RevokeGrant(ctx context.Context, actor domain.Principal, grantID domain.ID) error {
+	if actor.Kind != domain.PrincipalHuman {
+		return ErrForbidden
+	}
+	return s.update(ctx, actor, func(c command) error {
+		grant, err := c.tx.Grant(ctx, grantID)
+		if err != nil {
+			return err
+		}
+		if grant.HumanID != actor.ID {
+			return ErrForbidden
+		}
+		if grant.RevokedAt != nil {
+			return nil
+		}
+		return c.tx.RevokeGrant(ctx, grant.ID, later(c.at, grant.CreatedAt), c.event(domain.EventGrantRevoked, domain.EntityGrant, grant.ID, nil))
+	})
+}
+
+func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequest) (JoinResult, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return JoinResult{}, ErrForbidden
+	}
+	if strings.HasPrefix(string(actor.ID), invitePrefix) {
+		// The invite has no general human authority. Revalidate it before any
+		// onboarding changes and use its issuer as the audit actor.
+		return write(ctx, s, l0, func(c command) (JoinResult, error) {
+			tok, err := c.tx.Token(ctx, actor.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				return JoinResult{}, ErrForbidden
+			}
+			if err != nil {
+				return JoinResult{}, err
+			}
+			if !tok.Scope.InviteOnly || tok.Owner != req.MemberID || !credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
+				return JoinResult{}, ErrForbidden
+			}
+			c.actor = tok.CreatedBy
+			if err := c.revokeToken(tok.ID); err != nil {
+				return JoinResult{}, err
+			}
+			return c.join(req)
+		})
+	}
+	return write(ctx, s, actor, func(c command) (JoinResult, error) { return c.join(req) })
+}
+
+func (c command) join(req JoinRequest) (JoinResult, error) {
+	if req.L3TokenHash == nil && req.L3PrincipalID != "" {
+		return JoinResult{}, invalid("L3 principal requires a token hash")
+	}
+	member, err := c.upsertMember(UpsertMemberRequest{
+		MemberID: req.MemberID, Timezone: req.Timezone, DeputyID: req.DeputyID, HeadlessL3: req.HeadlessL3,
+	}, domain.EventMemberJoined)
+	if err != nil {
+		return JoinResult{}, err
+	}
+	result := JoinResult{Member: member}
+	result.HumanToken, err = c.issueToken(IssueTokenRequest{
+		Principal: domain.Principal{ID: member.ID, Kind: domain.PrincipalHuman}, Owner: member.ID, TokenHash: req.HumanTokenHash,
+	})
+	if err != nil {
+		return JoinResult{}, err
+	}
+	if req.L3TokenHash != nil {
+		id := req.L3PrincipalID
+		if id == "" {
+			id = c.s.ids.NewID()
+		}
+		token, err := c.issueToken(IssueTokenRequest{
+			Principal: domain.Principal{ID: id, Kind: domain.PrincipalL3}, Owner: member.ID, TokenHash: *req.L3TokenHash,
+			Scope: domain.TokenScope{HeadlessL3: req.HeadlessL3},
+		})
+		if err != nil {
+			return JoinResult{}, err
+		}
+		result.L3Token = &token
+	}
+	if req.Node != nil {
+		nodeReq := *req.Node
+		if nodeReq.Owner != "" && nodeReq.Owner != member.ID {
+			return JoinResult{}, ErrForbidden
+		}
+		nodeReq.Owner = member.ID
+		// A node registers its hashed credential in the legacy node record.
+		if _, err := c.tx.TokenByHash(c.ctx, nodeReq.TokenHash); !errors.Is(err, store.ErrNotFound) {
+			if err == nil {
+				err = store.ErrConflict
+			}
+			return JoinResult{}, err
+		}
+		node, err := c.registerNode(nodeReq)
+		if err != nil {
+			return JoinResult{}, err
+		}
+		result.Node = &node
+	}
+	if err := c.ensureGenome(); err != nil {
+		return JoinResult{}, err
+	}
+	result.ActiveRouter, result.ActivePolicy, err = activeGenomes(c.ctx, c.tx)
+	return result, err
+}
+
+func (s *service) Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
+		rows, err := r.Tokens(ctx, owner)
+		return viewList(rows), err
+	})
+}
+
+func (s *service) Members(ctx context.Context) ([]domain.TeamMember, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.TeamMember, error) {
+		rows, err := r.TeamMembers(ctx)
+		return viewList(rows), err
+	})
+}
+
+func (s *service) Grants(ctx context.Context, granteeID *domain.ID) ([]domain.AuthorizationGrant, error) {
+	return read(ctx, s.db, func(r store.Reader) ([]domain.AuthorizationGrant, error) {
+		rows, err := r.Grants(ctx, granteeID)
+		return viewList(rows), err
+	})
+}

@@ -1,0 +1,330 @@
+// Package plugin defines the out-of-process JSON-line plugin contract and host supervisor (SPEC §12).
+package plugin
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// ContractVersionMajor is the only major plugin protocol version accepted in Phase 1 (SPEC §12.2).
+const (
+	ContractVersionMajor = 1
+	ContractVersion      = "1.0"
+)
+
+var (
+	ErrBadHandshake       = errors.New("invalid plugin handshake")
+	ErrUnsupportedVersion = errors.New("unsupported plugin contract version")
+	ErrMissingSessionID   = errors.New("missing runtime session id")
+	ErrProbeFailed        = errors.New("runtime probe suite failed")
+)
+
+// Kind identifies one of the four out-of-process plugin categories (SPEC §12.1).
+type Kind string
+
+const (
+	KindRuntime  Kind = "runtime"
+	KindObserver Kind = "observer"
+	KindNotifier Kind = "notifier"
+	KindVerifier Kind = "verifier"
+)
+
+// Handshake is the opening JSON line emitted by a plugin on stdout over stdio (SPEC §12.2).
+type Handshake struct {
+	Kind            Kind     `json:"kind"`
+	ContractVersion string   `json:"contract_version"`
+	Capabilities    []string `json:"capabilities"`
+	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed
+	// once at adapter startup from local process state only (never a request field), of the
+	// digest and file list — never contents — of the node owner's user-level instructions,
+	// memory, skills, hooks, and MCP config this adapter would load outside the current
+	// project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). A runtime adapter that does not
+	// implement this check leaves both empty, same as one that found no such surface.
+	InstructionSurfaceDigest string   `json:"instruction_surface_digest,omitempty"`
+	InstructionSurfaceFiles  []string `json:"instruction_surface_files,omitempty"`
+}
+
+// ErrorClass maps vendor-specific CLI errors into kernel-actionable classes (SPEC §4.5, §12.2).
+type ErrorClass string
+
+const (
+	ErrorQuota       ErrorClass = "quota"
+	ErrorAuth        ErrorClass = "auth"
+	ErrorEnvironment ErrorClass = "environment"
+	ErrorFailure     ErrorClass = "failure"
+	// ErrorCostCap marks a run the node stopped itself because measured spend crossed
+	// the run's hard cost cap (SPEC §10.1). No adapter emits it; the node assigns it
+	// when it stops the runtime.
+	ErrorCostCap ErrorClass = "cost_cap"
+)
+
+// Sandbox defines writable roots (including external git common dir) and network policy (SPEC §9.4, §9.6).
+type Sandbox struct {
+	Worktree      string   `json:"worktree"`
+	ExtraWritable []string `json:"extra_writable,omitempty"`
+	Network       bool     `json:"network"`
+}
+
+// StartRequest carries structured stdin-JSON parameters and broker-minted env for Start/Resume (SPEC §9.1, §12.2).
+type StartRequest struct {
+	RunID      domain.ID         `json:"run_id"`
+	LeaseEpoch int64             `json:"lease_epoch"`
+	SessionID  string            `json:"session_id,omitempty"`
+	CWD        string            `json:"cwd"`
+	Prompt     string            `json:"prompt"`
+	Model      string            `json:"model"`
+	Tier       domain.ModelTier  `json:"tier"`
+	Effort     string            `json:"effort,omitempty"`
+	Sandbox    Sandbox           `json:"sandbox"`
+	Env        map[string]string `json:"env,omitempty"`
+	// CostCapUSD is the run hard cap (SPEC §10.1). Adapters pass it to a
+	// provider-enforced limit when the CLI has one. Zero means no provider limit.
+	CostCapUSD *float64 `json:"cost_cap_usd,omitempty"`
+}
+
+// Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
+type Usage struct {
+	Tokens *int64        `json:"tokens,omitempty"`
+	Cost   *float64      `json:"cost,omitempty"`
+	Basis  *domain.Basis `json:"basis,omitempty"`
+}
+
+// RuntimeError is a vendor failure mapped by an adapter into the fixed error classes (SPEC §8.5, §12.2).
+type RuntimeError struct {
+	Class   ErrorClass `json:"class"`
+	Message string     `json:"message"`
+	RetryAt *time.Time `json:"retry_at,omitempty"`
+}
+
+// ExitEvent reports child process termination status (SPEC §12.2).
+type ExitEvent struct {
+	Code int `json:"code"`
+}
+
+// Event is one streamed JSON line from a runtime adapter; exactly one field is set, except that
+// Approach rides alongside its own Output event (SPEC §12.2). Output carries structured text or
+// JSON emitted by read-only roles (auditor, proposer, coordinator, reviewer). Approach carries a
+// worker runtime's extraction of the final message's "Approach:" section (or, absent one, a
+// fallback summary) for the receipt's approach field (dossier id-MO45L7P5UABACWUV4ACVYRRDRT).
+// Attention is an optional signal emitted when a hosted session pauses awaiting human approval
+// or input (SPEC §8.3, attention signal).
+type Event struct {
+	SessionID string                 `json:"session_id,omitempty"`
+	Output    string                 `json:"output,omitempty"`
+	Approach  string                 `json:"approach,omitempty"`
+	Usage     *Usage                 `json:"usage,omitempty"`
+	Exit      *ExitEvent             `json:"exit,omitempty"`
+	Error     *RuntimeError          `json:"error,omitempty"`
+	Attention domain.L3AttentionKind `json:"attention,omitempty"`
+}
+
+// ProbeRequest asks an adapter for one cheap live auth check without touching the ledger (SPEC §8.1, §12.2).
+type ProbeRequest struct {
+	Model string            `json:"model,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+}
+
+// ProbeResponse reports the outcome of a live credential pool probe (SPEC §8.1, §12.2).
+type ProbeResponse struct {
+	OK             bool `json:"ok"`
+	RemainingUnits *int `json:"remaining_units,omitempty"`
+	CapacityUnits  *int `json:"capacity_units,omitempty"`
+	// RemainingPercent, Window, and ResetsAt report a vendor-native quota reading an
+	// adapter read from its own read-only source on the node (its existing CLI/app-server
+	// output or local usage report — no new network service, and no secret ever crosses
+	// this boundary): the fraction of the governing window's quota left (0-100), that
+	// window's label (e.g. "5h", "weekly"), and when it resets. These are additive to
+	// RemainingUnits/CapacityUnits above, which an adapter that has a percent reading
+	// still fills (scaled to basis points) so existing unit-based routing keeps working
+	// unchanged; a caller with no use for the richer reading simply ignores them.
+	RemainingPercent *float64   `json:"remaining_percent,omitempty"`
+	Window           string     `json:"window,omitempty"`
+	ResetsAt         *time.Time `json:"resets_at,omitempty"`
+	// QuotaUnavailable is a reason code set when the adapter's auth probe succeeded but
+	// its vendor quota source could not be read or returned a shape the adapter did not
+	// recognize (K7: report unavailable with a reason, never guess a value). Empty with
+	// RemainingPercent also unset means the adapter does not implement a quota reading at
+	// all, same as before this field existed.
+	QuotaUnavailable string        `json:"quota_unavailable,omitempty"`
+	Error            *RuntimeError `json:"error,omitempty"`
+}
+
+// QuotaUnavailable reason codes an adapter sets on ProbeResponse.QuotaUnavailable (SPEC §1.3 K7, §8.1).
+const (
+	// QuotaSourceUnavailable means the adapter's vendor quota source (a CLI
+	// subcommand, app-server channel, or local usage report) could not be
+	// reached or run at all.
+	QuotaSourceUnavailable = "quota_source_unavailable"
+	// QuotaUnexpectedShape means the source ran and returned data, but not in
+	// a shape the adapter recognizes, so it reports unavailable rather than guess.
+	QuotaUnexpectedShape = "quota_unexpected_shape"
+)
+
+// CapabilityLogin names the handshake capability an adapter declares when it implements the
+// optional non-interactive login operation (SPEC §8.1, §12.2). A node checks for it before ever
+// calling Login; an adapter that never declares it is not asked.
+const CapabilityLogin = "login"
+
+// LoginRequest asks an adapter to attempt a non-interactive credential refresh for its pool,
+// with no human present (SPEC §8.1, §12.2). Only sent to an adapter that declared CapabilityLogin.
+type LoginRequest struct {
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// LoginResponse reports whether non-interactive login completed. When it could not without a
+// human, the adapter returns a device-login URL and its expiry instead of any credential
+// material: secrets never leave the node (K5), and the URL is the only thing that crosses the
+// node/kernel boundary for this flow, never a token (SPEC §8.1, §12.2).
+type LoginResponse struct {
+	OK        bool          `json:"ok"`
+	DeviceURL string        `json:"device_url,omitempty"`
+	ExpiresAt *time.Time    `json:"expires_at,omitempty"`
+	Error     *RuntimeError `json:"error,omitempty"`
+}
+
+// LoginCapable is implemented by a host Runtime handle for an adapter that declared
+// CapabilityLogin in its handshake (SPEC §8.1, §12.2). A caller checks the handshake capability
+// before asserting this interface.
+type LoginCapable interface {
+	Login(ctx context.Context, req LoginRequest) (LoginResponse, error)
+}
+
+// LoginHandler is implemented by an adapter binary (RuntimeHandler) that supports
+// CapabilityLogin (SPEC §12.2).
+type LoginHandler interface {
+	Login(ctx context.Context, req LoginRequest) (LoginResponse, error)
+}
+
+// CapabilityInject names the handshake capability an adapter declares when it can accept
+// a live turn into an in-progress run (SPEC §2.7, §12.2). A node
+// checks for it before ever calling Inject; an adapter that never declares it is simply
+// never asked, and the message waits for the run's next brief instead.
+const CapabilityInject = "inject"
+
+// InjectRequest asks a running adapter to accept one more human/L3 turn into the run it
+// is currently executing (`teuet say`, SPEC §2.7). It targets the
+// adapter's one active run by lease, since an adapter process runs at most one at a time.
+type InjectRequest struct {
+	RunID      domain.ID `json:"run_id"`
+	LeaseEpoch int64     `json:"lease_epoch"`
+	Text       string    `json:"text"`
+}
+
+// InjectCapable is implemented by a host Runtime handle for an adapter that declared
+// CapabilityInject in its handshake. A caller checks the handshake capability before
+// asserting this interface. Fire-and-forget: Inject does not wait for the adapter's
+// reply, which (if any) arrives as an ordinary Output event on the run already in
+// progress (SPEC §2.7).
+type InjectCapable interface {
+	Inject(ctx context.Context, req InjectRequest) error
+}
+
+// InjectHandler is implemented by an adapter binary (RuntimeHandler) that supports
+// CapabilityInject.
+type InjectHandler interface {
+	Inject(ctx context.Context, req InjectRequest) error
+}
+
+// Receipt is the common plugin output envelope; plugins never write state tables directly (SPEC §1.3 K1, §12.2).
+type Receipt struct {
+	RunID      *domain.ID        `json:"run_id,omitempty"`
+	LeaseEpoch *int64            `json:"lease_epoch,omitempty"`
+	OpID       *domain.Hash      `json:"op_id,omitempty"`
+	Artifacts  []domain.Artifact `json:"artifacts,omitempty"`
+	Usage      *Usage            `json:"usage,omitempty"`
+}
+
+// Runtime is the host-side handle to one supervised out-of-process CLI runtime adapter (SPEC §12.1–§12.2).
+type Runtime interface {
+	Handshake() Handshake
+	Probe(ctx context.Context, req ProbeRequest) (ProbeResponse, error)
+	Start(ctx context.Context, req StartRequest, onEvent func(Event) error) error
+	Resume(ctx context.Context, req StartRequest, onEvent func(Event) error) error
+	Close() error
+	// Pgid reports the adapter leader's process group ID — equal to its own PID, since
+	// it is started as the leader of a new group (SPEC §9.11) — and whether it is known.
+	// A caller that records it for orphan reaping also needs the leader's start time to
+	// guard against pid reuse; read that separately, from the OS, at the same moment.
+	Pgid() (pgid int, ok bool)
+}
+
+// RuntimeHandler is implemented by each out-of-process runtime adapter binary (SPEC §12.2).
+type RuntimeHandler interface {
+	Probe(ctx context.Context, req ProbeRequest) (ProbeResponse, error)
+	Start(ctx context.Context, req StartRequest, emit func(Event) error) error
+	Resume(ctx context.Context, req StartRequest, emit func(Event) error) error
+}
+
+// ProbeSuiteResult records each check of the runtime qualification probe suite (SPEC §12.2).
+type ProbeSuiteResult struct {
+	Passed          bool
+	WorkspaceWrite  bool
+	CompoundCommand bool
+	GitCommit       bool
+	ReceiptDelivery bool
+	SessionCaptured bool
+	FailureReason   string
+}
+
+// Host supervises out-of-process plugins over stdio JSON lines and runs the runtime probe suite (SPEC §12.2).
+type Host interface {
+	StartRuntime(ctx context.Context, command string, args ...string) (Runtime, error)
+	QualifyRuntime(ctx context.Context, rt Runtime, env map[string]string) (ProbeSuiteResult, error)
+}
+
+// NewHost constructs a stdio plugin supervisor (SPEC §12.2).
+func NewHost() Host {
+	return &host{cancelGrace: defaultCancelGrace}
+}
+
+// VerifyRequest asks a verifier plugin to evaluate one acceptance check on a delivered artifact (SPEC §12.1–§12.2).
+type VerifyRequest struct {
+	RunID          domain.ID       `json:"run_id"`
+	LeaseEpoch     int64           `json:"lease_epoch"`
+	DossierID      domain.ID       `json:"dossier_id"`
+	IntentRev      domain.Revision `json:"intent_rev"`
+	DeliverySHA256 domain.Hash     `json:"delivery_sha256"`
+	Check          domain.Check    `json:"check"`
+	Worktree       string          `json:"worktree"`
+	BaseOID        string          `json:"base_oid,omitempty"`
+	// Env carries the node's per-run environment (CPU cap) onto the check's process.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// VerifyResult reports a deterministic check outcome and its evidence artifacts (SPEC §12.2).
+type VerifyResult struct {
+	Result   domain.VerificationResult `json:"result"`
+	Evidence []domain.Artifact         `json:"evidence"`
+	// ReusedFrom is the evidence artifact hash of a prior probe run this result reuses
+	// instead of re-running the command (SPEC §4, requirement 2: verification that
+	// scales). Set only when the check's (tree, command) pair matched a cached result;
+	// empty means the command actually ran this time.
+	ReusedFrom domain.Hash `json:"reused_from,omitempty"`
+}
+
+// Verifier runs one deterministic acceptance check out of process (SPEC §12.1–§12.2).
+type Verifier interface {
+	Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error)
+}
+
+// NotifyRequest sends an inbox notification or dead-man alert to a secondary channel (SPEC §7.4, §8.2, §12.1).
+type NotifyRequest struct {
+	DeliveryID domain.ID        `json:"delivery_id,omitempty"`
+	Link       string           `json:"link,omitempty"` // portal hash route of the pushed item; append to the portal URL
+	Tier       domain.InboxTier `json:"tier"`
+	Text       string           `json:"text"`
+}
+
+// NotifyResult reports whether the secondary channel accepted delivery (SPEC §12.1).
+type NotifyResult struct {
+	Accepted bool   `json:"accepted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Notifier delivers P0 alerts, digests, and dead-man alarms to a secondary channel (SPEC §7.4, §8.2, §12.1).
+type Notifier interface {
+	Notify(ctx context.Context, req NotifyRequest) (NotifyResult, error)
+}

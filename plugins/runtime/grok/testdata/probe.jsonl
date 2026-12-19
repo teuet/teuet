@@ -1,0 +1,3 @@
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","write"],"commands":["compact","context","feedback"]}
+{"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","write"],"commands":["compact","context","feedback"]}
+{"type":"error","message":"Internal error: {\n  \"message\": \"API error (status 402 Payment Required): Grok Build usage balance exhausted\",\n  \"http_status\": 402\n}","cwd":"/home/alice/work/example"}

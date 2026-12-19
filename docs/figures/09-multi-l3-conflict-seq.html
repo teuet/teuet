@@ -1,0 +1,147 @@
+<!-- viewport 817x600 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 9: Multi-L3 Conflict Resolution Sequence</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:600px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:600px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#f3eff9; color:#7b5ea7; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:3px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node span em { font-style:normal; font-weight:700; color:var(--ink); }
+  .node.head { text-align:center; padding:7px 6px; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .alt { position:absolute; z-index:0; border:1px dashed #8a9794; border-radius:7px; background:rgba(255,255,255,0.45); }
+  .aname { position:absolute; z-index:2; font-size:10.5px; line-height:14px; font-weight:700; color:#3d5a80; background:var(--canvas); padding:0 5px; }
+  .guard { position:absolute; z-index:2; font-size:10px; line-height:14px; font-weight:700; color:var(--muted); background:var(--canvas); padding:0 4px; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .lbl.c { transform:translateX(-50%); }
+  code { font-family:"SFMono-Regular",Consolas,monospace; font-size:10px; color:#3d5a80; font-weight:700; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:11px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend i.g { border:1px dashed #8a9794; background:transparent; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+  .legend em.v { border-top:1px dashed #a8b5b1; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Multi-L3 Conflicts: base_rev Check, Auto-Rebase &amp; Final Gate</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][3]</em>Two L3s steer the same dossier from rev k; kernel resolves races via base_rev before paging humans</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <!-- alt frame -->
+  <div class="alt" style="left:20px;top:328px;width:552px;height:156px;"></div>
+  <div class="aname" style="left:30px;top:321px;">alt · Conflict convergence</div>
+
+  <svg width="817" height="600" aria-label="Multi-L3 conflict sequence">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <!-- Lifelines -->
+    <g stroke="#a8b5b1" stroke-width="1" stroke-dasharray="4 4" fill="none">
+      <line x1="90" y1="108" x2="90" y2="554"/>
+      <line x1="300" y1="108" x2="300" y2="554"/>
+      <line x1="510" y1="108" x2="510" y2="554"/>
+    </g>
+    <!-- alt divider -->
+    <line x1="20" y1="396" x2="572" y2="396" stroke="#8a9794" stroke-width="1" stroke-dasharray="4 4"/>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- 1 Alice -> Kernel -->
+      <line x1="90" y1="142" x2="298" y2="142" marker-end="url(#a)"/>
+      <!-- 2 Kernel -> Alice -->
+      <line x1="300" y1="178" x2="92" y2="178" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- 3 Bob -> Kernel -->
+      <line x1="510" y1="220" x2="302" y2="220" marker-end="url(#a)"/>
+      <!-- 4 Kernel -> Bob (CAS reject) -->
+      <line x1="300" y1="256" x2="508" y2="256" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- 5 Bob self rebase -->
+      <path d="M510,282 H548 V308 H512" marker-end="url(#a)"/>
+      <!-- 6 alt branch 1: Bob -> Kernel resend -->
+      <line x1="510" y1="370" x2="302" y2="370" marker-end="url(#a)"/>
+      <!-- 7 alt branch 2: Kernel self owner wins -->
+      <path d="M300,420 H342 V446 H302" marker-end="url(#a)"/>
+      <!-- 8 alt branch 2: Kernel -> Alice dissent -->
+      <line x1="300" y1="466" x2="92" y2="466" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Lifeline Headers -->
+  <div class="node l3 head" style="left:22px;top:74px;width:136px;height:34px;"><b>L3 · Alice (owner)</b></div>
+  <div class="node l0 head" style="left:244px;top:74px;width:112px;height:34px;"><b>L0 Kernel</b></div>
+  <div class="node l3 head" style="left:454px;top:74px;width:112px;height:34px;"><b>L3 · Bob</b></div>
+
+  <!-- Sequence Message Labels -->
+  <div class="lbl c" style="left:195px;top:125px;">1. steer(base_rev=k, mutating)</div>
+  <div class="lbl c" style="left:195px;top:161px;">rev ok → commit rev k+1</div>
+  <div class="lbl c" style="left:405px;top:203px;">2. blind steer(base_rev=k, mutating)</div>
+  <div class="lbl c" style="left:405px;top:239px;">stale reject + diff k→k+1</div>
+  <div class="lbl" style="left:420px;top:288px;">3. auto-rebase</div>
+
+  <div class="guard" style="left:32px;top:340px;">[orthogonal / mergeable]</div>
+  <div class="lbl c" style="left:405px;top:353px;">retry(base_rev=k+1) → rev k+2</div>
+
+  <div class="guard" style="left:32px;top:404px;">[else both insist on conflict]</div>
+  <div class="lbl" style="left:348px;top:425px;">4. execute owner plan</div>
+  <div class="lbl c" style="left:195px;top:449px;">send Bob's view as dissent to inbox</div>
+
+  <!-- Final check note -->
+  <div class="node l0" style="left:118px;top:496px;width:364px;height:56px;text-align:center;border-width:2px;">
+    <b>5. Pre-Side-Effect Constraint Re-Check</b>
+    <span>Re-verify immediately before deploy, delete, or merge to main (blocks if shard just paused)</span>
+  </div>
+
+  <!-- Right Policy Boxes -->
+  <div class="node l0" style="left:592px;top:74px;width:211px;height:186px;">
+    <b>Two Steer Scopes</b>
+    <span><em>Append-only:</em> add context or links; never conflicts and commits directly.</span>
+    <span style="margin-top:6px;"><em>State-mutating:</em> goal/acceptance, approach, priority, park, cancel, or reactivate; requires <code>base_rev</code> compare-and-swap. Informed overwrites commit with audit trail; blind writes follow the flow at left.</span>
+  </div>
+  <div class="node human" style="left:592px;top:276px;width:211px;height:140px;">
+    <b>Primary Conflict at Scale: Resources</b>
+    <span>At high concurrency, L3s rarely edit the same dossier; they compete for <em>node capacity and model quota</em>.</span>
+    <span style="margin-top:6px;">Human-set <em>Objective priority</em> arbitrates dispatch under contention.</span>
+  </div>
+  <div class="node l3" style="left:592px;top:432px;width:211px;height:120px;">
+    <b>Offline Continuity</b>
+    <span>Each person configures a timezone and <em>deputy</em>, plus an optional restricted headless L3 for non-irreversible escalations, syncing via a kernel-built L3 brief.</span>
+  </div>
+
+  <div class="legend">
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3 Supervisor</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human (priority)</span>
+    <span><em></em>Request / internal step</span>
+    <span><em class="d"></em>Kernel reply / dissent</span>
+    <span><em class="v"></em>Lifeline</span>
+    <span><i class="g"></i>alt branch</span>
+  </div>
+</main>
+</body>
+</html>

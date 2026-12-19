@@ -1,0 +1,193 @@
+// Package merge implements the deterministic node-side speculative merge planner, bisector,
+// and side-effect-fenced merge runner (SPEC §4.9–§4.10, §8.6, §9.6–§9.7).
+// Neither the planner nor the runner imports kernel or store; all L0 checks cross the Fence port.
+package merge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// Sentinel errors returned by the runner and expected from Git adapters.
+// Adapters wrap these with %w so errors.Is keeps working (SPEC §4.9–§4.10).
+var (
+	// ErrFleetTarget means the runner was asked to publish a worker fleet/* ref.
+	ErrFleetTarget = errors.New("merge: refusing to publish a fleet ref")
+	// ErrInvalidRef means a ref is empty or not safe to pass to Git.
+	ErrInvalidRef = errors.New("merge: invalid ref")
+	// ErrBatchTooLarge means Execute was given more than DefaultBatchSize candidates.
+	ErrBatchTooLarge = errors.New("merge: batch exceeds maximum size")
+	// ErrApplyFailed means a candidate did not apply onto the temporary ref because its
+	// changes conflict with the base, not because of a broken Git invocation.
+	ErrApplyFailed  = errors.New("merge: candidate did not apply")
+	ErrTextConflict = fmt.Errorf("%w: textual conflict", ErrApplyFailed)
+	// ErrEnvironment means a Git invocation needed to build or inspect a merge failed for a
+	// reason other than a content conflict (e.g. a missing feature on an older Git, a
+	// corrupt object, or a filesystem error). The node agent reports this as an environment
+	// failure rather than charging it as a merge rejection.
+	ErrEnvironment = errors.New("merge: git environment failure")
+	// ErrVerifyFailed means the temporary ref failed verification.
+	ErrVerifyFailed = errors.New("merge: temporary ref failed verification")
+	// ErrPushRejected means the protected ref refused the update and the result is known.
+	ErrPushRejected = errors.New("merge: protected ref rejected update")
+	// ErrOutcomeUnknown means the op_id could not be found or ruled out on the target.
+	// The runner records outcome_unknown and does not push again (SPEC §4.10 step 4, §8.6).
+	ErrOutcomeUnknown = errors.New("merge: publish outcome unknown")
+	// ErrLostPushNotRetried means a publish response was lost, a query showed the op_id is
+	// absent, and the runner did not issue another push.
+	ErrLostPushNotRetried = errors.New("merge: lost publish was not retried")
+	// ErrStaleBase means the protected ref advanced past the delivery's base after it was
+	// built (SPEC §4.9, §8.4): a genuine fast-forward rejection distinct from a dead
+	// grant owner, resolved by rebuilding and requeuing rather than by a human steer.
+	// It satisfies errors.Is(err, ErrPushRejected).
+	ErrStaleBase = fmt.Errorf("%w: protected ref advanced past the delivery base", ErrPushRejected)
+	// ErrRefTransactionRejected means Git's reference transaction refused the update
+	// before anything moved (a hook rejection or a CAS mismatch whose ref did not
+	// actually change). The raw subprocess diagnostic stays on the node (K5).
+	// It satisfies errors.Is(err, ErrPushRejected).
+	ErrRefTransactionRejected = fmt.Errorf("%w: ref transaction rejected", ErrPushRejected)
+	// ErrMigrationKindsRegression means a migration the delivery adds collided with one
+	// already on the tip, the collision was resolved by renaming, but the renamed
+	// migration rebuilds the alerts table without a kind already present on the tip.
+	// Renaming it mechanically would silently drop that kind, so the delivery needs the
+	// worker instead of a rename (dossier: migration version collisions at merge time).
+	ErrMigrationKindsRegression = errors.New("merge: renamed migration drops an alert kind present on the tip")
+	// ErrForbiddenCommitMessage means a candidate's commit message carries content that
+	// must never reach a published commit on main: a planning handle, or a Git
+	// fixup/squash/WIP marker showing the commit was never meant to land as-is
+	// (AGENTS.md "Commits and history"). The runner rejects that candidate rather than
+	// publish it.
+	ErrForbiddenCommitMessage = errors.New("merge: commit message is not publishable")
+)
+
+// ReasonStaleBase is the side-effect rejection reason recorded for ErrStaleBase. It is a
+// stable string, rather than the error itself, because it crosses the node/kernel RPC
+// boundary as a CheckSideEffectResult.Reason.
+const ReasonStaleBase = "stale_base"
+
+// ReasonSpeculativeRejected identifies an unconfirmed apply or verification rejection.
+const ReasonSpeculativeRejected = "speculative_merge_rejected"
+
+// ReasonRefTransactionRejected is the stable ledger reason for ErrRefTransactionRejected.
+const ReasonRefTransactionRejected = "ref_transaction_rejected"
+
+// ReasonMigrationKindsRegression is the stable ledger reason for ErrMigrationKindsRegression.
+const ReasonMigrationKindsRegression = "migration_rebuild_missing_tip_kinds"
+
+// ReasonForbiddenCommitMessage is the stable ledger reason for ErrForbiddenCommitMessage.
+const ReasonForbiddenCommitMessage = "forbidden_commit_message"
+
+// ReasonRebaseConflict identifies a confirmed replay conflict.
+const ReasonRebaseConflict = "rebase_conflict"
+
+// maxAutoRebase bounds how many times the runner rebuilds and re-publishes a candidate
+// after a stale-base push before giving up and surfacing the rejection like any other
+// (SPEC §4.9: "a tip that advances after the replay is a stale base"). A clean auto-rebase
+// stays inside one Execute call and is never reported as a merge-run failure.
+const maxAutoRebase = 3
+
+// DefaultBatchSize is the maximum speculative merge batch size per repository (SPEC §4.9, Appendix A).
+const DefaultBatchSize = 4
+
+// IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a protected ref (SPEC §9.6).
+func IsFleetBranch(ref string) bool {
+	return domain.IsFleetBranch(ref)
+}
+
+// Candidate is one ready dossier delivery branch queued for merge onto TargetRef (SPEC §4.9).
+type Candidate struct {
+	DossierID       domain.ID
+	IntentRev       domain.Revision
+	RunID           domain.ID
+	Branch          string
+	CommitOID       string
+	TargetRef       string
+	OperationTarget string `json:",omitempty"`
+}
+
+// Batch is one ordered speculative merge batch of at most DefaultBatchSize candidates (SPEC §4.9).
+type Batch struct {
+	RepoID     domain.ID
+	TargetRef  string
+	Candidates []Candidate
+}
+
+// Planner is a pure deterministic batcher and bisector for speculative merges (SPEC §4.9).
+type Planner interface {
+	PlanBatches(repoID domain.ID, targetRef string, candidates []Candidate, maxBatch int) []Batch
+	Bisect(failed Batch) (left Batch, right Batch)
+}
+
+// NewPlanner constructs the deterministic speculative merge planner (SPEC §4.9).
+func NewPlanner() Planner {
+	return planner{}
+}
+
+// Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).
+type Git interface {
+	FetchRef(ctx context.Context, repoRoot, ref string) (oid string, err error)
+	CreateTempRef(ctx context.Context, repoRoot, baseOID string) (tempRef string, err error)
+	// ApplyCandidate fast-forwards tempRef to the candidate commit, or to its commits replayed
+	// onto tempRef. It never creates a merge commit (SPEC §4.9).
+	ApplyCandidate(ctx context.Context, repoRoot, tempRef string, candidate Candidate) (newOID string, err error)
+	// CommitMessage returns the full raw message (subject and body) of the commit at
+	// oid, so the runner's commit-message guard can inspect it before anything is
+	// pushed (AGENTS.md "Commits and history").
+	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
+	VerifyTempRef(ctx context.Context, repoRoot, tempRef string) error
+	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
+	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
+	QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (committed bool, known bool, publishedOID string, err error)
+	DeleteTempRef(ctx context.Context, repoRoot, tempRef string) error
+}
+
+// FenceCheckRequest validates lease epoch and final irreversible-action guards with L0 immediately before publish (SPEC §4.10, §9.7).
+type FenceCheckRequest struct {
+	OpID       domain.Hash
+	DossierID  domain.ID
+	RunID      domain.ID
+	LeaseEpoch int64
+	IntentRev  domain.Revision
+	Action     domain.SideEffectAction
+	Target     string
+}
+
+// FenceCheckResult reports whether L0 authorized the protected-ref update (SPEC §4.10).
+type FenceCheckResult struct {
+	Allowed bool
+	State   domain.SideEffectState
+	Reason  string
+}
+
+// Fence is the kernel fencing client invoked before any protected-ref update and after completion or timeout (SPEC §4.10, §8.6).
+type Fence interface {
+	Check(ctx context.Context, req FenceCheckRequest) (FenceCheckResult, error)
+	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error
+}
+
+// RunResult summarizes the outcome of executing one merge batch (SPEC §4.9–§4.10).
+type RunResult struct {
+	PublishedOID    string
+	Committed       []Candidate
+	Rejected        []Candidate
+	RejectionReason string
+	Unknown         []Candidate
+	// StaleBase is the subset of Rejected rejected specifically because the target advanced
+	// past their delivery base, so the caller can requeue a rebuild instead of charging
+	// rework.
+	StaleBase []Candidate
+	Bisected  bool
+}
+
+// Runner performs batched speculative merges, bisection, pre-publish fence checks, and query-before-retry (SPEC §4.9–§4.10, §8.6).
+type Runner interface {
+	Execute(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, batch Batch) (RunResult, error)
+}
+
+// NewRunner constructs a deterministic node-side merge runner over injected Planner, Git, and Fence ports (SPEC §4.9–§4.10).
+func NewRunner(planner Planner, git Git, fence Fence) Runner {
+	return &runner{planner: planner, git: git, fence: fence}
+}

@@ -1,0 +1,193 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+)
+
+// L0ActorID is the id of the internal kernel principal (SPEC §9.2).
+// Callers build Principal{ID: L0ActorID, Kind: PrincipalKernel}.
+// The authorization check stays in the kernel.
+const L0ActorID ID = "l0"
+
+// IsFleetBranch reports whether a Git ref belongs to the worker namespace.
+func IsFleetBranch(ref string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(ref, "refs/heads/"), "fleet/")
+}
+
+// UTC truncates t to UTC microseconds, the ledger clock (SPEC §1.3 K2).
+func UTC(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Microsecond)
+}
+
+// Measured records a known value with basis "measured".
+// asOf is stored as given; pass UTC when the clock must be canonical.
+func Measured[T any](value T, asOf time.Time) Reading[T] {
+	basis := BasisMeasured
+	return Reading[T]{Value: &value, Freshness: &asOf, Basis: &basis}
+}
+
+// Unavailable records a missing measurement and why (SPEC §1.3 K7).
+// asOf is stored as given; pass UTC when the clock must be canonical.
+func Unavailable[T any](reason string, asOf time.Time) Reading[T] {
+	return Reading[T]{Unavailable: reason, Freshness: &asOf}
+}
+
+// MeasuredAt records a value measured at measuredAt and flags it Stale when it is older than bound,
+// as of the kernel clock asOf (SPEC §1.3 K2, K7): a measured value is not the same as a current one.
+// A non-positive bound means the reading has no natural freshness bound and never goes stale.
+func MeasuredAt[T any](value T, measuredAt, asOf time.Time, bound time.Duration) Reading[T] {
+	r := Measured(value, measuredAt)
+	r.Stale = bound > 0 && asOf.Sub(measuredAt) > bound
+	return r
+}
+
+// EmptyEvidence is evidence with no audit rows and no artifact hashes.
+// Both slices are non-nil.
+func EmptyEvidence() Evidence {
+	return Evidence{EventIDs: []ID{}, ArtifactHashes: []Hash{}}
+}
+
+// SummarizeEvidence bounds ev to a count and a digest, never the ids themselves (live-budget
+// requirement 1): a first-screen view's Evidence field is always this shape. The ids stay
+// available from a scoped evidence read (Queries.ViewEvidence), computed from the same ledger
+// state (K4 unchanged). Digest is order-independent (sorted before hashing), so two reads of the
+// same ledger state agree regardless of scan order (K2).
+func SummarizeEvidence(ev Evidence) Evidence {
+	events := OrderedIDs(ev.EventIDs)
+	hashes := slices.Clone(ev.ArtifactHashes)
+	slices.Sort(hashes)
+	h := sha256.New()
+	for _, id := range events {
+		h.Write([]byte(id))
+		h.Write([]byte{0})
+	}
+	for _, hash := range hashes {
+		h.Write([]byte(hash))
+		h.Write([]byte{0})
+	}
+	return Evidence{
+		EventIDs:       []ID{},
+		ArtifactHashes: []Hash{},
+		EventCount:     len(events),
+		ArtifactCount:  len(hashes),
+		Digest:         Hash(hex.EncodeToString(h.Sum(nil))),
+	}
+}
+
+// OrderedIDs returns a sorted copy of ids with duplicates removed.
+// A nil or empty input returns a non-nil empty slice. The input is not modified.
+func OrderedIDs(ids []ID) []ID {
+	out := append([]ID{}, ids...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ValidOID reports whether oid is a lowercase hexadecimal Git object id,
+// SHA-1 (40 hex digits) or SHA-256 (64 hex digits).
+func ValidOID(oid string) bool {
+	if len(oid) != 40 && len(oid) != 64 {
+		return false
+	}
+	for i := range len(oid) {
+		b := oid[i]
+		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// TipRefForOID returns the ref in tips that points at oid.
+// A non-HEAD ref wins over HEAD. The first non-HEAD match in tips is kept.
+// The result is empty when no tip matches.
+func TipRefForOID(tips []GitTip, oid string) string {
+	var head bool
+	for _, tip := range tips {
+		if tip.OID != oid {
+			continue
+		}
+		if tip.Ref == "HEAD" {
+			head = true
+			continue
+		}
+		return tip.Ref
+	}
+	if head {
+		return "HEAD"
+	}
+	return ""
+}
+
+// MetaRole reports a coordinator, auditor, or proposer run (SPEC §6.10, §10.3).
+func MetaRole(role RunRole) bool {
+	return role == RunCoordinator || role == RunAuditor || role == RunProposer
+}
+
+// SuspendedBindings returns the suspended bindings, sorted by ref.
+// Each result has its own SuspendedAt. The input is not modified.
+// The result is a non-nil empty slice when none are suspended.
+func SuspendedBindings(bindings []RefBinding) []RefBinding {
+	suspended := []RefBinding{}
+	for _, binding := range bindings {
+		if !binding.Suspended() {
+			continue
+		}
+		at := *binding.SuspendedAt
+		binding.SuspendedAt = &at
+		suspended = append(suspended, binding)
+	}
+	slices.SortFunc(suspended, func(a, b RefBinding) int { return strings.Compare(a.Ref, b.Ref) })
+	return suspended
+}
+
+// TerminalState reports a dossier that has left the active lifecycle (SPEC §3).
+// Confirmed and cancelled are terminal. Parked is not.
+func TerminalState(state DossierState) bool {
+	return state == DossierConfirmed || state == DossierCancelled
+}
+
+// EqualRepoTargets reports whether two repository target lists name the same
+// repositories with the same path hints, in the same order.
+func EqualRepoTargets(a, b []RepoTarget) bool {
+	return slices.EqualFunc(a, b, func(x, y RepoTarget) bool {
+		return x.RepoID == y.RepoID && slices.Equal(x.PathsHint, y.PathsHint)
+	})
+}
+
+// SHA256Hex returns the lowercase hexadecimal SHA-256 digest of b.
+func SHA256Hex(b []byte) Hash {
+	sum := sha256.Sum256(b)
+	return Hash(hex.EncodeToString(sum[:]))
+}
+
+// ValidDigest reports whether h is a 64-character lowercase hexadecimal SHA-256 digest.
+func ValidDigest(h Hash) bool {
+	return len(h) == 64 && ValidOID(string(h))
+}
+
+// JoinIDs formats ids as a comma-space separated list.
+func JoinIDs(ids []ID) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = string(id)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// FirstIDPtr returns a pointer to a copy of the first ID in ids, or nil if empty.
+func FirstIDPtr(ids []ID) *ID {
+	if len(ids) == 0 {
+		return nil
+	}
+	id := ids[0]
+	return &id
+}
+
+// ShellQuote wraps s in single quotes for POSIX sh, escaping embedded single quotes.
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

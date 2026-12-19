@@ -1,0 +1,845 @@
+package domain
+
+import (
+	"path"
+	"time"
+)
+
+// ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
+const ReadContractVersion = 4
+
+// Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
+// Value is a pointer so a known empty collection or zero can be distinguished from missing data.
+// Stale marks a measured Value whose Freshness is older than the reading's natural bound (SPEC §1.3 K7):
+// the measurement exists but is no longer current. Only readings with a known bound (heartbeat/lease,
+// probe interval, scan interval, ...) ever set it; a reading with no natural bound is never stale.
+type Reading[T any] struct {
+	Value       *T         `json:"value,omitempty"`
+	Unavailable string     `json:"unavailable,omitempty"`
+	Freshness   *time.Time `json:"freshness,omitempty"`
+	Basis       *Basis     `json:"basis,omitempty"`
+	Stale       bool       `json:"stale,omitempty"`
+}
+
+// Evidence points to the audit rows and artifact hashes underlying a read result (SPEC §14.2).
+// A first-screen view bounds this to a count and a digest instead of the ids themselves
+// (live-budget requirement 1): SummarizeEvidence clears EventIDs/ArtifactHashes to empty and sets
+// EventCount, ArtifactCount and Digest from them, so the shape stays Evidence either way and a
+// caller that wants the ids asks Queries.ViewEvidence instead (K4 unchanged: L0 still computes
+// both from the same ledger state).
+type Evidence struct {
+	EventIDs       []ID   `json:"event_ids"`
+	ArtifactHashes []Hash `json:"artifact_hashes"`
+	// EventCount and ArtifactCount are the true sizes behind EventIDs/ArtifactHashes once those are
+	// summarized away; Digest is a deterministic fingerprint of the same ids (K2: order-independent),
+	// letting two reads notice they cover identical evidence without re-fetching it.
+	EventCount    int  `json:"event_count,omitempty"`
+	ArtifactCount int  `json:"artifact_count,omitempty"`
+	Digest        Hash `json:"digest,omitempty"`
+}
+
+// InboxGroup groups open Asks, steer disputes, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
+type InboxGroup struct {
+	Addressee    ID              `json:"addressee"`
+	RootCauseKey string          `json:"root_cause_key,omitempty"`
+	Tier         InboxTier       `json:"tier"`
+	Asks         []Ask           `json:"asks"`
+	Conflicts    []SteerConflict `json:"conflicts"`
+	Alerts       []Alert         `json:"alerts"`
+	Findings     []AuditFinding  `json:"findings,omitempty"`
+	DossierIDs   []ID            `json:"dossier_ids"`
+	Evidence     Evidence        `json:"evidence"`
+}
+
+// ShortGitOIDLen is the deterministic prefix length for ShortOID in L0 projections (SPEC §1.3 K2, K4).
+const ShortGitOIDLen = 7
+
+// ShortGitOID returns the deterministic short prefix of a Git object ID.
+func ShortGitOID(oid string) string {
+	if len(oid) <= ShortGitOIDLen {
+		return oid
+	}
+	return oid[:ShortGitOIDLen]
+}
+
+// DossierWait reports a kernel-computed wait or stall with its supporting evidence (SPEC §2.1, §14.1).
+type DossierWait struct {
+	DossierID  ID           `json:"dossier_id"`
+	State      DossierState `json:"state"`
+	WaitingOn  WaitingOn    `json:"waiting_on"`
+	ParkReason *ParkReason  `json:"park_reason,omitempty"`
+	// Detail says why a non-parked wait exists; DetailUnavailable explains its absence (K7).
+	Detail            *WaitDetail `json:"detail,omitempty"`
+	DetailUnavailable string      `json:"detail_unavailable,omitempty"`
+	Since             time.Time   `json:"since"`
+	Evidence          Evidence    `json:"evidence"`
+}
+
+// WaitDetail is the derived source of a wait: the blocking ask or dependency (Ref) and its
+// kind, state, or recorded reason code (Token). It is display-only; nothing switches on it.
+type WaitDetail struct {
+	Ref   ID     `json:"ref,omitempty"`
+	Token string `json:"token"`
+	// HeldPredicate is the unmet condition of a policy Hold (SPEC §9.10); set only for held waits.
+	HeldPredicate string `json:"held_predicate,omitempty"`
+}
+
+// EffectDecision is one recorded autonomy decision for a side effect, read from the effect's own
+// audit row so a reader sees the policy version and facts behind a proceed or hold (SPEC §9.10).
+type EffectDecision struct {
+	OpID     Hash        `json:"op_id"`
+	EventID  ID          `json:"event_id"`
+	At       time.Time   `json:"at"`
+	Decision DecisionLog `json:"decision"`
+}
+
+// UnclaimedItem projects a claimable work item with its observation identity and evidence
+// from the same L0 snapshot (SPEC §4.8, §14.1–§14.2).
+type UnclaimedItem struct {
+	ID             ID             `json:"id"`
+	ObservationID  ID             `json:"observation_id"`
+	RepoID         ID             `json:"repo_id,omitempty"`
+	Ref            string         `json:"ref,omitempty"`
+	GitOID         string         `json:"git_oid,omitempty"`
+	ShortOID       string         `json:"short_oid,omitempty"`
+	ArtifactSHA256 Hash           `json:"artifact_sha256,omitempty"`
+	State          UnclaimedState `json:"state"`
+	ObservedAt     time.Time      `json:"observed_at,omitempty"`
+	ExpiresAt      time.Time      `json:"expires_at"`
+	Evidence       Evidence       `json:"evidence,omitempty"`
+}
+
+// RepositoryStatus shows local scan freshness and suspended bindings without exposing filesystem paths (SPEC §9.9, §14.2).
+type RepositoryStatus struct {
+	RepoID            ID                 `json:"repo_id"`
+	Name              string             `json:"name,omitempty"` // last segment of the root: a readable label that exposes no path
+	LastSuccess       Reading[time.Time] `json:"last_success"`
+	SuspendedBindings []RefBinding       `json:"suspended_bindings,omitempty"`
+}
+
+// ScanStaleIntervals is how many observer scan intervals a successful scan stays fresh.
+const ScanStaleIntervals = 3
+
+// ScanStatus projects the last scan, stale once older than ScanStaleIntervals of the observer's
+// scan interval. A non-positive interval means no bound is known and the reading never goes stale.
+func (r Repository) ScanStatus(asOf time.Time, scanInterval time.Duration) RepositoryStatus {
+	last := Unavailable[time.Time]("no successful repository scan", asOf)
+	if r.LastScanAt != nil {
+		scanned := r.LastScanAt.UTC()
+		last = MeasuredAt(scanned, scanned, asOf, ScanStaleIntervals*scanInterval)
+	}
+	return RepositoryStatus{RepoID: r.ID, Name: path.Base(r.Root), LastSuccess: last, SuspendedBindings: SuspendedBindings(r.Bindings)}
+}
+
+// NodeStatus projects a registered node and its non-audit heartbeat posture without credentials (SPEC §8.3, §9.3, §14.1).
+type NodeStatus struct {
+	ID            ID                 `json:"id"`
+	Owner         ID                 `json:"owner"`
+	AcceptFrom    []ID               `json:"accept_from"`
+	Repos         []ID               `json:"repos"`
+	Runtimes      []string           `json:"runtimes"`
+	Capabilities  []string           `json:"capabilities"`
+	QuotaSharing  QuotaSharing       `json:"quota_sharing"`
+	RegisteredAt  time.Time          `json:"registered_at"`
+	LostAt        *time.Time         `json:"lost_at,omitempty"`
+	RetiredAt     *time.Time         `json:"retired_at,omitempty"`
+	LastHeartbeat Reading[time.Time] `json:"last_heartbeat"`
+	Healthy       bool               `json:"healthy"`
+	// Instance and Build are this node's latest heartbeated process instance id and build
+	// (SPEC §8.3, §9.3): shown so the Fleet view exposes build skew across a node's own
+	// process restarts and across the fleet.
+	Instance string `json:"instance,omitempty"`
+	Build    string `json:"build,omitempty"`
+	// Version and UpgradePolicy are this node's self-reported self-upgrade facts (SPEC
+	// requirement 1-3): the release version it is running, and its posture ("auto",
+	// "notify", or "pinned <ver>") toward the fleet's TargetVersion (NowView). Empty on a
+	// node too old to report them.
+	Version       string `json:"version,omitempty"`
+	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
+	// now (Team view, SPEC §14.1); nil means the node is idle.
+	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`
+}
+
+// NodeCurrentRun is what a node is doing right now: the dossier it is executing, the pipeline stage that
+// run belongs to, and the runtime/model behind it (SPEC §2.2, §14.1).
+type NodeCurrentRun struct {
+	DossierID ID            `json:"dossier_id"`
+	Handle    string        `json:"handle"`
+	Stage     PipelineStage `json:"stage"`
+	Runtime   string        `json:"runtime"`
+	Model     *string       `json:"model,omitempty"`
+}
+
+// ActiveRun is a run in flight with the item it works: handle, Board title and pipeline stage (K4).
+type ActiveRun struct {
+	Run
+	Handle string        `json:"handle,omitempty"`
+	Title  string        `json:"title,omitempty"`
+	Stage  PipelineStage `json:"stage"`
+}
+
+// NotifierStatus reports whether L0 has a secondary push channel configured and how many of its
+// most recent P0 pushes failed in a row (SPEC §7.4, §1.3 K7). A node-local dead-man check asks
+// for this instead of keeping its own copy of the notifier's health, so a silent primary channel
+// is caught the same way an unreachable L0 API is.
+type NotifierStatus struct {
+	Configured          bool `json:"configured"`
+	ConsecutiveFailures int  `json:"consecutive_failures"`
+}
+
+// NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
+type NowView struct {
+	ContractVersion int                         `json:"contract_version"`
+	AsOf            time.Time                   `json:"as_of"`
+	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
+	Waiting         Reading[[]DossierWait]      `json:"waiting"`
+	ActiveRuns      Reading[[]ActiveRun]        `json:"active_runs"`
+	Unclaimed       Reading[[]UnclaimedItem]    `json:"unclaimed"`
+	Repositories    Reading[[]RepositoryStatus] `json:"repositories"`
+	Nodes           Reading[[]NodeStatus]       `json:"nodes"`
+	// TargetVersion is the release version L0 advertises to the fleet (SPEC requirement
+	// 1, 3): the version each node's own Version is compared against. Empty when L0 has
+	// none configured.
+	TargetVersion  string                     `json:"target_version,omitempty"`
+	Pools          Reading[[]PoolSnapshot]    `json:"pools"`
+	PoolProfiles   map[ID]PoolProfileHeadline `json:"pool_profiles,omitempty"`
+	DetectorAlerts Reading[int]               `json:"detector_alerts"`
+	NodeHealth     Reading[int]               `json:"node_health"`
+	Quota          Reading[float64]           `json:"quota"`
+	// Budget is remaining USD of the team rolling 24h execution cap (meta and shadow excluded), not a fraction of that cap.
+	Budget Reading[float64] `json:"budget_remaining_usd"`
+	// BudgetCapped is false when no spend cap is configured (SPEC §5.2 item 6): Budget is then
+	// unavailable with reason "no cap", never a sentinel amount.
+	BudgetCapped bool `json:"budget_capped"`
+	// Coverage aggregates the unavailable and stale readings above; empty means every tracked value is measured and fresh.
+	Coverage []CoverageGap `json:"coverage"`
+}
+
+// CoverageGap names one reading that is unavailable (Reason set) or measured but Stale (SPEC §1.3 K7).
+// Area groups gaps (cost, quota, nodes, repositories, alerts); Where locates the item inside the area.
+type CoverageGap struct {
+	Area   string `json:"area"`
+	Item   string `json:"item"`
+	Where  string `json:"where,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	Stale  bool   `json:"stale,omitempty"`
+}
+
+// IntentRevision records one historical intent revision and its hash diff link (SPEC §2.1, §14.1).
+type IntentRevision struct {
+	Intent     Intent    `json:"intent"`
+	PrevSHA256 *Hash     `json:"prev_sha256,omitempty"`
+	EventID    ID        `json:"event_id"`
+	ChangedBy  Principal `json:"changed_by"`
+	ChangedAt  time.Time `json:"changed_at"`
+}
+
+// DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
+type DossierView struct {
+	ContractVersion int              `json:"contract_version"`
+	AsOf            time.Time        `json:"as_of"`
+	Dossier         Dossier          `json:"dossier"`
+	Risk            Risk             `json:"risk"`
+	Wait            *DossierWait     `json:"wait,omitempty"`
+	IntentHistory   []IntentRevision `json:"intent_history"`
+	Moves           []DossierMove    `json:"moves"`
+	Attempts        []Attempt        `json:"attempts"`
+	Runs            []Run            `json:"runs"`
+	Artifacts       []Artifact       `json:"artifacts"`
+	ArtifactLinks   []ArtifactLink   `json:"artifact_links"`
+	ProbeResults    []ProbeResult    `json:"probe_results"`
+	CurrentProbes   []ProbeResult    `json:"current_probes"`
+	Verdicts        []Verdict        `json:"verdicts"`
+	SideEffects     []SideEffect     `json:"side_effects"`
+	Decisions       []EffectDecision `json:"decisions"`
+	Asks            []Ask            `json:"asks"`
+	Conflicts       []SteerConflict  `json:"conflicts"`
+	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
+	// with any reply the running adapter gave it: the Detail pane shows the reply beside
+	// its message (SPEC §2.7).
+	LiveMessages []Steer          `json:"live_messages"`
+	Findings     []AuditFinding   `json:"findings"`
+	Cost         Reading[float64] `json:"cost"`
+	Change       *ChangeSummary   `json:"change,omitempty"`
+	Evidence     Evidence         `json:"evidence"`
+	// StageArtifacts groups the dossier's CAS artifacts by the pipeline stage and run that
+	// produced them (SPEC §1.3 K4, §14.1): the detail panel lists each stage's evidence without
+	// deriving the run -> stage mapping itself.
+	StageArtifacts []StageArtifactGroup `json:"stage_artifacts"`
+}
+
+// StageArtifactGroup is one run's CAS artifacts under one pipeline stage, computed by L0 from the
+// dossier's runs, artifact links, and artifact rows (SPEC §1.3 K4, §14.1).
+type StageArtifactGroup struct {
+	Stage     PipelineStage `json:"stage"`
+	RunID     ID            `json:"run_id"`
+	Artifacts []Artifact    `json:"artifacts"`
+}
+
+// DossierMove records one rebinding of a dossier to another Key Result.
+type DossierMove struct {
+	EventID    ID        `json:"event_id"`
+	FromHandle string    `json:"from_handle"`
+	ToHandle   string    `json:"to_handle"`
+	At         time.Time `json:"at"`
+	By         Principal `json:"by"`
+}
+
+// KRProgress summarizes dossier state progress under one Key Result (SPEC §14.1).
+type KRProgress struct {
+	KeyResult      KeyResult        `json:"key_result"`
+	TotalDossiers  int              `json:"total_dossiers"`
+	OpenCount      int              `json:"open_count"`
+	RunningCount   int              `json:"running_count"`
+	DeliveredCount int              `json:"delivered_count"`
+	ConfirmedCount int              `json:"confirmed_count"`
+	ParkedCount    int              `json:"parked_count"`
+	CancelledCount int              `json:"cancelled_count"`
+	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
+	DossierIDs     []ID             `json:"dossier_ids"`
+	// Remaining counts dossiers that are neither confirmed nor cancelled. Next is the one
+	// dossier that moves the KR next; nil when nothing remains. No time forecast is made (K7).
+	Remaining int     `json:"remaining"`
+	Next      *KRNext `json:"next,omitempty"`
+}
+
+// KRNext names the single dossier that moves a Key Result next: Why is "running", "delivered"
+// (awaiting confirmation), "open" (ready), or "blocked" (with WaitingOn and BlockedBy).
+type KRNext struct {
+	DossierID ID           `json:"dossier_id"`
+	Goal      string       `json:"goal"`
+	State     DossierState `json:"state"`
+	Why       string       `json:"why"`
+	WaitingOn WaitingOn    `json:"waiting_on"`
+	BlockedBy []ID         `json:"blocked_by"`
+}
+
+// ObjectiveProgress summarizes one Objective in O-priority order with its Key Results (SPEC §7.3, §14.1).
+// Status is L0-computed (K4): done, in_progress, next, or archived.
+type ObjectiveProgress struct {
+	Objective  Objective       `json:"objective"`
+	KeyResults []KRProgress    `json:"key_results"`
+	Status     ObjectiveStatus `json:"status"`
+}
+
+// DAGNode projects one dossier node in the cross-KR dependency graph (SPEC §2.1, §14.1).
+// Goal is kept off the wire (json:"-", live-budget requirement 2): at hundreds of nodes across a
+// live ledger it was the largest thing on the Goals payload, and Title is always set (buildGoalsView
+// derives one when the filer left it blank, the same DisplayTitle() every other view uses), so no
+// web or CLI reader has ever needed the full text here. The full goal stays on the dossier's own
+// detail view.
+type DAGNode struct {
+	DossierID      ID              `json:"dossier_id"`
+	Handle         string          `json:"handle"`
+	Alias          string          `json:"alias,omitempty"`
+	KRID           ID              `json:"kr_id"`
+	ObjectiveID    ID              `json:"objective_id"`
+	Goal           string          `json:"-"`
+	Title          string          `json:"title"`
+	State          DossierState    `json:"state"`
+	WaitingOn      WaitingOn       `json:"waiting_on"`
+	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
+	DependsOn      []ID            `json:"depends_on"`
+	BlockedBy      []ID            `json:"blocked_by"`
+	OnCriticalPath bool            `json:"on_critical_path"`
+}
+
+// WaitChain traces a waiting dossier through its blocking dependencies to the root blocker (SPEC §14.1).
+type WaitChain struct {
+	DossierID   ID        `json:"dossier_id"`
+	Chain       []ID      `json:"chain"`
+	RootBlocker ID        `json:"root_blocker"`
+	RootState   string    `json:"root_state"`
+	RootWait    WaitingOn `json:"root_wait"`
+}
+
+// GoalsView is the L0-computed Goals & Dependencies read contract for CLI and web SPA (SPEC §1.3 K4, §14.1–§14.2).
+type GoalsView struct {
+	HistorySince    *time.Time          `json:"history_since,omitempty"`
+	ContractVersion int                 `json:"contract_version"`
+	AsOf            time.Time           `json:"as_of"`
+	Objectives      []ObjectiveProgress `json:"objectives"`
+	// Closed holds archived (human-closed) objectives with all their Key Results.
+	Closed        []ObjectiveProgress `json:"closed"`
+	FormerHandles []FormerHandle      `json:"former_handles"`
+	DAG           []DAGNode           `json:"dag"`
+	// DAGTotal is DAG's true size before the bound the public read contract keeps it to: every
+	// dossier still open, running, delivered, or parked is always kept (the live dependency graph
+	// needs them), so HasMore means confirmed/cancelled history beyond the most recently touched
+	// kept (its own detail view still has it) (SPEC §1.3 K7).
+	DAGTotal     ListCount   `json:"dag_total"`
+	CriticalPath []ID        `json:"critical_path"`
+	WaitChains   []WaitChain `json:"wait_chains"`
+	Evidence     Evidence    `json:"evidence"`
+}
+
+// BoardWorker names the executor of a dossier's active run: where, on what runtime and model, in which role.
+type BoardWorker struct {
+	NodeID    ID      `json:"node_id"`
+	Runtime   string  `json:"runtime"`
+	Model     *string `json:"model,omitempty"`
+	ModelTier *string `json:"model_tier,omitempty"`
+	Effort    string  `json:"effort,omitempty"`
+	Role      RunRole `json:"role"`
+}
+
+// BoardCell is one dossier on the board, one cell of the matrix: the Goals node trimmed to what a cell and its
+// hover/peek header need. Label is the handle's final segment ("W30"); Worker is set only while a run is active.
+// Goal is kept off the wire (json:"-"): Title is always set (cellTitles derives one from Goal when the filer left
+// it blank), so no web or CLI reader has ever needed the cell's full goal text, and at hundreds of rows it was the
+// largest thing on the board payload.
+type BoardCell struct {
+	DossierID      ID              `json:"dossier_id"`
+	Handle         string          `json:"handle"`
+	Label          string          `json:"label"`
+	Alias          string          `json:"alias,omitempty"`
+	Goal           string          `json:"-"`
+	State          DossierState    `json:"state"`
+	WaitingOn      WaitingOn       `json:"waiting_on"`
+	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
+	OnCriticalPath bool            `json:"on_critical_path"`
+	Worker         *BoardWorker    `json:"worker,omitempty"`
+	// Pipeline is the dossier's six stages in execution order, each with the status of its latest run or decision.
+	Pipeline []PipelineStep `json:"pipeline"`
+	// Title is the goal's first clause, at most 72 runes and distinct within its KR; NeedsHuman is true when a
+	// person's decision is what moves the item next. Headline names where it stands: one stage, one status (K4).
+	Title      string       `json:"title"`
+	Headline   CellHeadline `json:"headline"`
+	NeedsHuman bool         `json:"needs_human"`
+}
+
+// CellHeadline is the one-line state of a cell: the stage that holds it, that stage's status, and since when
+// (zero when the stage left no timestamp). BlockedBy lists the handles of the dependencies it waits on.
+type CellHeadline struct {
+	Stage              PipelineStage  `json:"stage"`
+	Status             PipelineStatus `json:"status"`
+	FailureDisposition string         `json:"failure_disposition,omitempty"`
+	Since              time.Time      `json:"since,omitzero"`
+	WaitingOn          WaitingOn      `json:"waiting_on"`
+	BlockedBy          []string       `json:"blocked_by"`
+}
+
+// TreeProgress is the one progress definition of the Work tree. Scope excludes cancelled items;
+// Landed + Running + NeedsHuman + Waiting + Parked == Scope, and Ratio is Landed/Scope.
+type TreeProgress struct {
+	Scope      int `json:"scope"`
+	Landed     int `json:"landed"`
+	Running    int `json:"running"`
+	NeedsHuman int `json:"needs_human"`
+	Waiting    int `json:"waiting"`
+	Parked     int `json:"parked"`
+	Cancelled  int `json:"cancelled"`
+	// Failed counts headline failures within Waiting/Running, excluding scheduled retries
+	// and node waits.
+	Failed int              `json:"failed"`
+	Ratio  Reading[float64] `json:"ratio"`
+}
+
+// KRState is the L0-computed display state of a Key Result (SPEC §2.6, §5.2 item 1, §14.1).
+// First match wins: Closed -> achieved; Paused -> paused; Tree.Scope == 0 -> no_work;
+// Tree.Landed == Tree.Scope -> landed_open; else in_progress.
+type KRState string
+
+const (
+	KRAchieved   KRState = "achieved"
+	KRPaused     KRState = "paused"
+	KRInProgress KRState = "in_progress"
+	KRLandedOpen KRState = "landed_open"
+	KRNoWork     KRState = "no_work"
+)
+
+// TreeOutcome tallies a lane's Key Results by KRState (SPEC §5.2 item 2): the five counts sum to KRs.
+type TreeOutcome struct {
+	KRs        int `json:"krs"`
+	Achieved   int `json:"achieved"`
+	LandedOpen int `json:"landed_open"`
+	InProgress int `json:"in_progress"`
+	NoWork     int `json:"no_work"`
+	Paused     int `json:"paused"`
+}
+
+// PipelineStage names one step of the delivery pipeline a dossier moves through. Requirement,
+// Design, and Feedback are early/late stages shown only when they happened (SPEC §14.1): the
+// six fixed stages always apply, these three are emitted only with evidence behind them.
+type PipelineStage string
+
+const (
+	StageRequirement PipelineStage = "requirement"
+	StageDesign      PipelineStage = "design"
+	StageWork        PipelineStage = "work"
+	StageVerify      PipelineStage = "verify"
+	StageReview      PipelineStage = "review"
+	StageAudit       PipelineStage = "audit"
+	StageMerge       PipelineStage = "merge"
+	StageConfirm     PipelineStage = "confirm"
+	StageFeedback    PipelineStage = "feedback"
+)
+
+// PipelineStatus is where a stage stands. Skipped means the stage did not apply or left no record.
+type PipelineStatus string
+
+const (
+	PipelinePending      PipelineStatus = "pending"
+	PipelineRunning      PipelineStatus = "running"
+	PipelinePassed       PipelineStatus = "passed"
+	PipelineFailed       PipelineStatus = "failed"
+	PipelineSkipped      PipelineStatus = "skipped"
+	PipelineFlagged      PipelineStatus = "flagged" // the stage ran and raised findings; it did not fail
+	PipelineWaitingHuman PipelineStatus = "waiting_human"
+)
+
+// PipelineStep is one stage of a dossier's pipeline: its status, how many times it ran (retries and rework), and
+// the latest run behind it. Worker names that run's executor when there is one.
+type PipelineStep struct {
+	Stage           PipelineStage  `json:"stage"`
+	Status          PipelineStatus `json:"status"`
+	Attempts        int            `json:"attempts"`
+	RunID           ID             `json:"run_id,omitempty"`
+	EndedAt         *time.Time     `json:"ended_at,omitempty"`
+	Worker          *BoardWorker   `json:"worker,omitempty"`
+	DurationSeconds *float64       `json:"duration_seconds,omitempty"`
+	SkipReason      string         `json:"skip_reason,omitempty"`
+	ReviewDecision  Decision       `json:"review_decision,omitempty"`
+	// Findings counts the audit stage's findings by state; set only when there are any.
+	Findings map[FindingState]int `json:"findings,omitempty"`
+	// Artifacts are the plan/design artifact hashes behind a Requirement or Design step, oldest first.
+	Artifacts []Hash `json:"artifacts,omitempty"`
+	// From is the handle of the upstream item the note belongs to, set only when the note behind a
+	// Requirement or Design step is not this item's own (SPEC §14.1).
+	From string `json:"from,omitempty"`
+}
+
+// BoardGroup is the cells of one stage that share a waiting_on (a total, disjoint partition of the stage). Cells
+// stays off the wire (json:"-"): it is the same BoardCell already carried once in BoardKR.Rows, and no web or CLI
+// reader groups by waiting_on within a stage, so shipping it again per stage only doubled the board payload.
+type BoardGroup struct {
+	WaitingOn WaitingOn   `json:"waiting_on"`
+	Count     int         `json:"count"`
+	Cells     []BoardCell `json:"-"`
+}
+
+// BoardStage is one KR x lifecycle-state block; every stage of the axis is present, empty ones with Count 0.
+type BoardStage struct {
+	State  DossierState `json:"state"`
+	Count  int          `json:"count"`
+	Groups []BoardGroup `json:"groups"`
+}
+
+// BoardStageCount is one lifecycle state with its L0 total (fleet axis or objective rollup).
+type BoardStageCount struct {
+	State DossierState `json:"state"`
+	Count int          `json:"count"`
+}
+
+// BoardKR is one Key Result row: its Goals progress header and its cells by stage, in axis order.
+// Cancelled dossiers are counted in Progress and listed in Rows, but sit in no stage.
+type BoardKR struct {
+	FoldedHandles  []string     `json:"folded_handles,omitempty"`
+	MissingNumbers int          `json:"missing_numbers,omitempty"`
+	Progress       KRProgress   `json:"progress"`
+	Tree           TreeProgress `json:"tree"`
+	// State is the KR's L0-computed display state (SPEC §2.6, §5.2 item 1).
+	State  KRState      `json:"state"`
+	Stages []BoardStage `json:"stages"`
+	// Rows is every dossier of the KR, cancelled included, in handle order: the work-item table's rows.
+	Rows []BoardCell `json:"rows"`
+}
+
+// BoardLane is one Objective band with its L0 stage rollup and Key Results. Status is L0-computed (K4).
+type BoardLane struct {
+	Objective Objective       `json:"objective"`
+	Status    ObjectiveStatus `json:"status"`
+	Progress  TreeProgress    `json:"progress"`
+	// Outcome tallies the lane's Key Results by state (SPEC §5.2 item 2).
+	Outcome    TreeOutcome       `json:"outcome"`
+	Stages     []BoardStageCount `json:"stages"`
+	KeyResults []BoardKR         `json:"key_results"`
+}
+
+// BoardView is the L0-computed Board read contract: the ordered stage axis with fleet totals, then objective -> KR
+// -> cells by real lifecycle state (SPEC §1.3 K4). The axis is the lifecycle states that hold cells, never a kind of work.
+type BoardView struct {
+	ContractVersion int               `json:"contract_version"`
+	AsOf            time.Time         `json:"as_of"`
+	Stages          []BoardStageCount `json:"stages"`
+	Lanes           []BoardLane       `json:"lanes"`
+	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
+	Archived []BoardLane `json:"archived"`
+	// InFlight lists dossier ids that are not landed, cancelled, or parked and carry a non-pending
+	// headline, ordered needs-human, failed, running, waiting, then handle order (SPEC §5.2 item 5).
+	InFlight []ID `json:"in_flight"`
+}
+
+// MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).
+type MetricRatio struct {
+	Numerator   int `json:"numerator"`
+	Denominator int `json:"denominator"`
+}
+
+// MetricReading is one self-describing metric row in EfficiencyView (SPEC §13.1–§13.4, §14.2).
+type MetricReading struct {
+	Name     string           `json:"name"`
+	Category string           `json:"category"` // "primary", "diagnostic", "weight"
+	Reading  Reading[float64] `json:"reading"`
+	// Prior is the same metric measured over the window of equal length ending where this
+	// one starts; unavailable with a reason when that earlier window has no samples (SPEC §5.2 item 7).
+	Prior          Reading[float64] `json:"prior"`
+	Ratio          *MetricRatio     `json:"ratio,omitempty"`
+	SampleSize     int              `json:"sample_size"`
+	NamedDossiers  []ID             `json:"named_dossiers,omitempty"`
+	ObservationIDs []ID             `json:"observation_ids,omitempty"`
+	Evidence       Evidence         `json:"evidence"`
+}
+
+// TierPredictability reports actual/expected wall time and token distributions per complexity tier (SPEC §13.2).
+type TierPredictability struct {
+	Tier              ComplexityTier   `json:"tier"`
+	SampleSize        int              `json:"sample_size"`
+	ExpectedWallSec   Reading[float64] `json:"expected_wall_seconds"`
+	MedianWallRatio   Reading[float64] `json:"median_wall_ratio"`
+	P95WallRatio      Reading[float64] `json:"p95_wall_ratio"`
+	ExpectedTokens    Reading[float64] `json:"expected_tokens"`
+	MedianTokensRatio Reading[float64] `json:"median_tokens_ratio"`
+	P95TokensRatio    Reading[float64] `json:"p95_tokens_ratio"`
+	NamedDossiers     []ID             `json:"named_dossiers,omitempty"`
+}
+
+// AuditHealthReading ALWAYS pairs precision with catch rate, finding density, and blind-sample miss rate (SPEC §5.3, §5.5–§5.7, §13.2).
+type AuditHealthReading struct {
+	Precision               MetricReading        `json:"precision"`
+	CatchRate               MetricReading        `json:"catch_rate"`
+	FindingsPer100Dossiers  Reading[float64]     `json:"findings_per_100_dossiers"`
+	BlindSampleMissRate     MetricReading        `json:"blind_sample_miss_rate"`
+	L3ProvisionalDismissals int                  `json:"l3_provisional_dismissals"`
+	HumanVerbatimDismissals int                  `json:"human_verbatim_dismissals"`
+	ExpiredFindings         int                  `json:"expired_findings"`
+	ColdStartEval           *ColdStartEvalReport `json:"cold_start_eval,omitempty"`
+}
+
+// MetaOverheadTotals carries the two raw dollar sums meta_overhead_share's headline value is
+// computed from: the window's total settled run cost, and the meta-cost portion of it (SPEC
+// §13.3). A per-Objective breakdown built against these two numbers — rather than re-summing its
+// own rows into a second, different total — shares the headline's one denominator, so its parts
+// sum back to the headline exactly instead of drifting from it (K4).
+type MetaOverheadTotals struct {
+	SettledUSD float64 `json:"settled_usd"`
+	MetaUSD    float64 `json:"meta_usd"`
+}
+
+// DossierCostRow reports per-dossier attributable cost alongside fleet cost per confirmed dossier (SPEC §13.1).
+type DossierCostRow struct {
+	DossierID ID               `json:"dossier_id"`
+	Handle    string           `json:"handle"`
+	Title     string           `json:"title"` // the display title; never goal text
+	State     DossierState     `json:"state"`
+	CostUSD   Reading[float64] `json:"cost_usd"`
+	MetaUSD   Reading[float64] `json:"meta_usd"`
+	RunCount  int              `json:"run_count"`
+}
+
+// ProfileWorkType reports completed-run measurements for one kind of work.
+type ProfileWorkType struct {
+	WorkType                  string           `json:"work_type"`
+	Runs                      int              `json:"runs"`
+	SuccessRate               Reading[float64] `json:"success_rate"`
+	ReworkRate                Reading[float64] `json:"rework_rate"`
+	MedianDispatchToConfirmed Reading[float64] `json:"median_dispatch_to_confirmed_seconds"`
+	Cost                      Reading[float64] `json:"cost_usd"`
+}
+
+type ProfileProposal struct {
+	ID             ID         `json:"id"`
+	SourceCitation string     `json:"source_citation"`
+	SourceDate     *time.Time `json:"source_date,omitempty"`
+}
+
+type ModelProfile struct {
+	Runtime          string            `json:"runtime"`
+	Model            string            `json:"model"`
+	Effort           string            `json:"effort,omitempty"`
+	Runs             int               `json:"runs"`
+	ByWorkType       []ProfileWorkType `json:"by_work_type"`
+	PendingProposals []ProfileProposal `json:"pending_proposals,omitempty"`
+}
+
+type PoolProfileHeadline struct {
+	Model                     string           `json:"model"`
+	Effort                    string           `json:"effort,omitempty"`
+	SuccessRate               Reading[float64] `json:"success_rate"`
+	MedianDispatchToConfirmed Reading[float64] `json:"median_dispatch_to_confirmed_seconds"`
+}
+
+// EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
+type EfficiencyView struct {
+	ContractVersion int       `json:"contract_version"`
+	MetricDefVer    int       `json:"metric_def_ver"`
+	AsOf            time.Time `json:"as_of"`
+	Window          TimeRange `json:"window"`
+	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
+	// reaching further back than this see no more data than one ending here: the UI uses it to
+	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).
+	HistorySince     *time.Time           `json:"history_since,omitempty"`
+	ConfirmedByBasis map[ConfirmBasis]int `json:"confirmed_by_basis"`
+	Primary          []MetricReading      `json:"primary"`
+	Diagnostic       []MetricReading      `json:"diagnostic"`
+	Weight           []MetricReading      `json:"weight"`
+	Predictability   []TierPredictability `json:"predictability"`
+	AuditHealth      AuditHealthReading   `json:"audit_health"`
+	// DossierCosts carries the costliest dossiers in the window first, capped for the first-screen
+	// payload (SPEC §13.1); DossierCostsTotal names how many the window actually has and whether
+	// the cap dropped any (K7: the drop is named, not silent). A dropped dossier's own cost is
+	// still available from its own detail view.
+	DossierCosts      []DossierCostRow `json:"dossier_costs"`
+	DossierCostsTotal ListCount        `json:"dossier_costs_total"`
+	// MetaOverheadTotals is nil only when meta_overhead_share itself has nothing settled to report (K7).
+	MetaOverheadTotals *MetaOverheadTotals `json:"meta_overhead_totals,omitempty"`
+	Profiles           []ModelProfile      `json:"profiles"`
+	ProfilesTotal      ListCount           `json:"profiles_total"`
+	Repositories       []RepositoryStatus  `json:"repositories"`
+	Evidence           Evidence            `json:"evidence"`
+	// Stale marks a window served from the at-most-once-per-60s recompute cache (SPEC §13,
+	// live-budget requirement 5) while the ledger has since moved past the cursor AsOf was
+	// computed at: the numbers are still the last ones L0 computed, just not the very latest.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// LayerCooldown reports an active 7-day post-promotion regression watch window for one evolution layer (SPEC §6.8).
+type LayerCooldown struct {
+	Layer       EvolutionLayer `json:"layer"`
+	PromotedVer int64          `json:"promoted_ver"`
+	Until       time.Time      `json:"until"`
+}
+
+// EvolutionView is the L0-computed Evolution read contract for CLI and web SPA (SPEC §1.3 K4, §6, §14.1–§14.2).
+type EvolutionView struct {
+	ContractVersion   int              `json:"contract_version"`
+	AsOf              time.Time        `json:"as_of"`
+	ColdStartActive   bool             `json:"cold_start_active"`
+	ColdStartUntil    *time.Time       `json:"cold_start_until,omitempty"`
+	ActiveRouter      *GenomeVersion   `json:"active_router,omitempty"`
+	ActivePolicy      *GenomeVersion   `json:"active_policy,omitempty"`
+	RouterTrajectory  []GenomeVersion  `json:"router_trajectory"`
+	PolicyVersions    []GenomeVersion  `json:"policy_versions"`
+	ActiveExperiments []Experiment     `json:"active_experiments"`
+	LayerCooldowns    []LayerCooldown  `json:"layer_cooldowns"`
+	Proposals         []Proposal       `json:"proposals"`
+	GlobalRules       []GlobalRule     `json:"global_rules"`
+	AntiPatterns      []AntiPattern    `json:"anti_patterns"`
+	VerifierScripts   []VerifierScript `json:"verifier_scripts"`
+	AuditLenses       []Lens           `json:"audit_lenses"`
+	ForbiddenZone     []string         `json:"forbidden_zone"`
+	Evidence          Evidence         `json:"evidence"`
+
+	// ProposalBlockers gives each in-flight proposal one plain-language reason it is not
+	// promoting right now, keyed by proposal id (terminal proposals are omitted). TopBlockers
+	// rolls those reasons up across proposals, most common first, so a stalled evolution loop
+	// is visible at a glance rather than reconstructed from scattered stage reports.
+	ProposalBlockers map[ID]string  `json:"proposal_blockers,omitempty"`
+	TopBlockers      []BlockerTally `json:"top_blockers,omitempty"`
+
+	TrackStatus map[GenomeTrack]string `json:"track_status,omitempty"`
+}
+
+// BlockerTally counts how many in-flight proposals share one blocking reason (SPEC §6.9).
+type BlockerTally struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+// ReclaimClass names the residue a reclaim candidate belongs to.
+type ReclaimClass string
+
+const (
+	ReclaimArtifact      ReclaimClass = "artifact"       // unreferenced CAS artifact
+	ReclaimRunDetritus   ReclaimClass = "run_detritus"   // terminal-dossier run logs past retention
+	ReclaimGenomeVersion ReclaimClass = "genome_version" // retired genome version past the window
+)
+
+// ReclaimCandidate is one proposed reclamation, computed purely from ledger facts.
+type ReclaimCandidate struct {
+	Class  ReclaimClass `json:"class"`
+	Ref    string       `json:"ref"` // artifact sha256, or "<track>/v<N>" for a genome version
+	Reason string       `json:"reason"`
+}
+
+// ReclaimReceipt records where a quarantined item went and how to restore it.
+type ReclaimReceipt struct {
+	Class         ReclaimClass `json:"class"`
+	Ref           string       `json:"ref"`
+	SHA256        Hash         `json:"sha256"`
+	SizeBytes     int64        `json:"size_bytes"`
+	Location      string       `json:"location"`
+	Restore       string       `json:"restore"`
+	QuarantinedAt time.Time    `json:"quarantined_at"`
+	GraceUntil    time.Time    `json:"grace_until"`
+}
+
+// ReclaimSkip is a candidate that apply refused, with the precondition that failed.
+type ReclaimSkip struct {
+	Ref    string `json:"ref"`
+	Reason string `json:"reason"`
+}
+
+// ReclaimPlan is the read-only reclaim proposal plus what is currently quarantined (K7: an
+// unavailable quarantine area is named, not hidden).
+type ReclaimPlan struct {
+	At                    time.Time          `json:"at"`
+	GraceSeconds          int64              `json:"grace_seconds"`
+	Candidates            []ReclaimCandidate `json:"candidates"`
+	Quarantined           []ReclaimReceipt   `json:"quarantined"`
+	QuarantineUnavailable string             `json:"quarantine_unavailable,omitempty"`
+}
+
+// ReclaimResult reports what an apply quarantined and what it skipped.
+type ReclaimResult struct {
+	Quarantined []ReclaimReceipt `json:"quarantined"`
+	Skipped     []ReclaimSkip    `json:"skipped"`
+}
+
+// MineRow is one dossier on the operator's personal landing: the Goals-node facts a row needs plus why it is listed.
+// Deadline is set only when an open Ask addressed to the operator names this dossier; Since is the Ask open time
+// or the dossier's last event, so urgency and age are L0 facts (K4).
+type MineRow struct {
+	DossierID ID           `json:"dossier_id"`
+	Handle    string       `json:"handle"`
+	Alias     string       `json:"alias,omitempty"`
+	Goal      string       `json:"goal"`
+	Title     string       `json:"title"`
+	State     DossierState `json:"state"`
+	WaitingOn WaitingOn    `json:"waiting_on"`
+	AskID     *ID          `json:"ask_id,omitempty"`
+	Deadline  *time.Time   `json:"deadline,omitempty"`
+	Since     time.Time    `json:"since"`
+	Owner     ID           `json:"owner,omitempty"`
+}
+
+// MineView is the per-operator Dossier landing: dossiers waiting on this operator, most urgent first, and the
+// non-terminal dossiers the operator owns. Both lists are derived and ordered by L0 (SPEC §14.1).
+type MineView struct {
+	ContractVersion int       `json:"contract_version"`
+	AsOf            time.Time `json:"as_of"`
+	Owner           ID        `json:"owner"`
+	AwaitingYou     []MineRow `json:"awaiting_you"`
+	YourActive      []MineRow `json:"your_active"`
+	// RecentlyDelivered lists the fleet's last delivered or confirmed dossiers (Since = that time), newest first.
+	RecentlyDelivered []MineRow `json:"recently_delivered"`
+}
+
+// WaitInboxResult is the outcome of a long-poll on the outbox cursor for items the inbox router
+// (InboxGroup's Addressee) would address to Owner: an open Ask, a contested steer they own, or a
+// P0/P1 finding or alert, plus, when the request named a dossier, that dossier once its state
+// changes (SPEC §7.4, §14.1). Cursor is the next value to pass back; the cursor itself stays
+// client-side. TimedOut means nothing matched before the caller's context ended.
+type WaitInboxResult struct {
+	ContractVersion int             `json:"contract_version"`
+	AsOf            time.Time       `json:"as_of"`
+	Owner           ID              `json:"owner"`
+	Cursor          int64           `json:"cursor"`
+	TimedOut        bool            `json:"timed_out"`
+	Asks            []Ask           `json:"asks,omitempty"`
+	Conflicts       []SteerConflict `json:"conflicts,omitempty"`
+	Alerts          []Alert         `json:"alerts,omitempty"`
+	Findings        []AuditFinding  `json:"findings,omitempty"`
+	Dossier         *Dossier        `json:"dossier,omitempty"`
+}

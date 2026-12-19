@@ -1,0 +1,223 @@
+package kernel
+
+import (
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// hostL3Fixture is a minimal fleet-mode fixture for the hosted-L3 lease, restart/backoff,
+// and repeated-failure P0 behaviors (SPEC §8.3).
+type hostL3Fixture struct {
+	*fixture
+}
+
+func newHostL3Fixture(t *testing.T) *hostL3Fixture {
+	t.Helper()
+	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
+	ids := &sequentialIDs{}
+	db := &testStore{}
+	svc := New(db, clock, ids, Config{}, testSteer{ids: ids}, nil)
+	return &hostL3Fixture{&fixture{t: t, db: db, clock: clock, svc: svc}}
+}
+
+func (f *hostL3Fixture) registerNode(id string) domain.Node {
+	f.t.Helper()
+	return unwrap(f.svc.RegisterNode(f.t.Context(), owner, RegisterNodeRequest{
+		ID:        domain.ID(id),
+		Owner:     owner.ID,
+		TokenHash: bytesHash([]byte("secret-token-" + id)),
+	}))(f.t)
+}
+
+func (f *hostL3Fixture) requestHostL3(nodeID, memberID domain.ID) (domain.HostedL3Lease, error) {
+	f.t.Helper()
+	return f.svc.RequestHostL3(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
+		HostL3Request{NodeID: nodeID, MemberID: memberID})
+}
+
+func (f *hostL3Fixture) heartbeatHostL3(nodeID domain.ID, report domain.HostedL3Report) error {
+	f.t.Helper()
+	_, err := f.svc.Heartbeat(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
+		HeartbeatRequest{NodeID: nodeID, HostedL3: &report})
+	return err
+}
+
+func (f *hostL3Fixture) openAlert(kind domain.AlertKind, rootCauseKey string) (domain.Alert, bool) {
+	for _, a := range f.db.tx.alerts {
+		if a.Kind == kind && a.RootCauseKey == rootCauseKey && a.State == domain.AlertOpen {
+			return a, true
+		}
+	}
+	return domain.Alert{}, false
+}
+
+// TestHostL3LeaseIsExclusivePerMember covers requirement 2: the hosting lease is
+// epoch-fenced per member, like a run lease or a ShardLock (K6). A second node's request to
+// host the same member's L3 is refused while the first lease is still live; once it expires,
+// a different node can take it over on the next epoch.
+func TestHostL3LeaseIsExclusivePerMember(t *testing.T) {
+	f := newHostL3Fixture(t)
+	nodeA := f.registerNode("node-a")
+	nodeB := f.registerNode("node-b")
+	member := domain.ID("member-1")
+
+	lease := unwrap(f.requestHostL3(nodeA.ID, member))(t)
+	equal(t, "lease.NodeID", lease.NodeID, nodeA.ID)
+	equal(t, "lease.Epoch", lease.Epoch, int64(1))
+
+	// A second node asking for the same member while the first lease is still live is refused.
+	if _, err := f.requestHostL3(nodeB.ID, member); err != ErrHostL3LeaseHeld {
+		t.Fatalf("second node's host request = %v, want ErrHostL3LeaseHeld", err)
+	}
+
+	// The current holder renews in place: same epoch, extended expiry.
+	renewed := unwrap(f.requestHostL3(nodeA.ID, member))(t)
+	equal(t, "renewed.NodeID", renewed.NodeID, nodeA.ID)
+	equal(t, "renewed.Epoch", renewed.Epoch, int64(1))
+
+	// Once the lease has expired, a different node can take over on the next epoch.
+	f.clock.at = f.clock.at.Add(dispatch.LeaseTTL + time.Second)
+	takenOver := unwrap(f.requestHostL3(nodeB.ID, member))(t)
+	equal(t, "takenOver.NodeID", takenOver.NodeID, nodeB.ID)
+	equal(t, "takenOver.Epoch", takenOver.Epoch, int64(2))
+}
+
+// TestHostedL3RestartsWithResumeAndBackoff covers requirement 3: once the node reports a
+// failed resume attempt on a hosted L3 session that went silent/exited, L0 records the
+// restart against a counter and computes the next backoff deadline (5 min, doubling, capped
+// at 60 min), all while preserving the recorded session id so the next resume still knows
+// what to reattach to.
+func TestHostedL3RestartsWithResumeAndBackoff(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	member := domain.ID("member-1")
+	_ = unwrap(f.requestHostL3(node.ID, member))(t)
+
+	// The session comes up clean first.
+	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: member, Epoch: 1, SessionID: "sess-1"}))
+	hb := unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
+	equal(t, "hb.SessionID", hb.SessionID, "sess-1")
+	equal(t, "hb.RestartCount", hb.RestartCount, 0)
+
+	// It goes silent/exits, and the node's first resume attempt (resuming the recorded
+	// session id) fails.
+	t1 := f.clock.at.Add(2 * time.Hour)
+	f.clock.at = t1
+	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
+		MemberID: member, Epoch: 1, SessionID: "sess-1", Exited: true, RestartAttempted: true, RestartOK: false,
+	}))
+	hb = unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
+	equal(t, "hb.RestartCount after 1st failure", hb.RestartCount, 1)
+	equal(t, "hb.SessionID resumed", hb.SessionID, "sess-1")
+	equal(t, "hb.NextRestartAt after 1st failure", hb.NextRestartAt, t1.Add(5*time.Minute))
+
+	// A second consecutive failed resume doubles the backoff.
+	t2 := t1.Add(10 * time.Minute)
+	f.clock.at = t2
+	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
+		MemberID: member, Epoch: 1, SessionID: "sess-1", RestartAttempted: true, RestartOK: false,
+	}))
+	hb = unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
+	equal(t, "hb.RestartCount after 2nd failure", hb.RestartCount, 2)
+	equal(t, "hb.NextRestartAt after 2nd failure", hb.NextRestartAt, t2.Add(10*time.Minute))
+
+	// A successful resume clears the streak.
+	t3 := t2.Add(20 * time.Minute)
+	f.clock.at = t3
+	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
+		MemberID: member, Epoch: 1, SessionID: "sess-1", RestartAttempted: true, RestartOK: true,
+	}))
+	hb = unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
+	equal(t, "hb.RestartCount after recovery", hb.RestartCount, 0)
+	equal(t, "hb.NextRestartAt after recovery", hb.NextRestartAt, time.Time{})
+
+	// The backoff schedule itself is exponential from 5 min, capped at 60 min.
+	equal(t, "HostL3Backoff(1)", HostL3Backoff(1), 5*time.Minute)
+	equal(t, "HostL3Backoff(2)", HostL3Backoff(2), 10*time.Minute)
+	equal(t, "HostL3Backoff(3)", HostL3Backoff(3), 20*time.Minute)
+	equal(t, "HostL3Backoff(4)", HostL3Backoff(4), 40*time.Minute)
+	equal(t, "HostL3Backoff(5)", HostL3Backoff(5), 60*time.Minute)
+	equal(t, "HostL3Backoff(9)", HostL3Backoff(9), 60*time.Minute)
+}
+
+// TestHostedL3RepeatedFailureRaisesP0 covers requirement 3's tail: three consecutive failed
+// restarts raise a P0 alert to the human owning the hosted member, naming the reason, and a
+// fourth does not duplicate it (same open alert, keyed by root cause).
+func TestHostedL3RepeatedFailureRaisesP0(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	member := domain.ID("member-1")
+	_ = unwrap(f.requestHostL3(node.ID, member))(t)
+
+	fail := func() {
+		f.t.Helper()
+		f.clock.at = f.clock.at.Add(time.Hour)
+		check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
+			MemberID: member, Epoch: 1, SessionID: "sess-1", RestartAttempted: true, RestartOK: false,
+		}))
+	}
+
+	fail()
+	if _, ok := f.openAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(member)); ok {
+		t.Fatal("P0 raised after only 1 consecutive failed restart")
+	}
+	fail()
+	if _, ok := f.openAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(member)); ok {
+		t.Fatal("P0 raised after only 2 consecutive failed restarts")
+	}
+	fail()
+	alert, ok := f.openAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(member))
+	if !ok {
+		t.Fatal("no P0 raised after 3 consecutive failed restarts")
+	}
+	equal(t, "alert.Tier", alert.Tier, domain.InboxP0)
+	equal(t, "alert.Addressee", alert.Addressee, member)
+	if alert.Message == "" {
+		t.Fatal("P0 alert carries no reason")
+	}
+
+	// A fourth consecutive failure does not open a second, duplicate alert.
+	fail()
+	count := 0
+	for _, a := range f.db.tx.alerts {
+		if a.Kind == domain.AlertHostedL3Failed && a.RootCauseKey == "hosted_l3_failed:"+string(member) {
+			count++
+		}
+	}
+	equal(t, "open hosted_l3_failed alert count", count, 1)
+}
+
+// TestRotationNotCountedAsFailure covers context rotation's interaction with requirement 3's
+// failure backoff: a rotation is an orderly hosting-lease event under the same epoch, not a
+// crash, so three of them in a row neither advance the restart counter nor raise the
+// repeated-failure P0 that three consecutive failed *restarts* would.
+func TestRotationNotCountedAsFailure(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	member := domain.ID("member-1")
+	_ = unwrap(f.requestHostL3(node.ID, member))(t)
+
+	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: member, Epoch: 1, SessionID: "sess-1"}))
+
+	rotate := func() {
+		f.t.Helper()
+		f.clock.at = f.clock.at.Add(time.Hour)
+		check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{
+			MemberID: member, Epoch: 1, SessionID: "sess-1", Rotated: true,
+		}))
+	}
+
+	rotate()
+	rotate()
+	rotate()
+
+	if _, ok := f.openAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(member)); ok {
+		t.Fatal("P0 raised after three rotations; a rotation must not be counted as a failure")
+	}
+	hb := unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
+	equal(t, "hb.RestartCount after three rotations", hb.RestartCount, 0)
+	equal(t, "hb.NextRestartAt after three rotations", hb.NextRestartAt, time.Time{})
+}

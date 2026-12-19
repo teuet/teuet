@@ -1,0 +1,453 @@
+package domain
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Objective is a human-entered planning record; lower ranks have higher priority (SPEC §1.2, §7.3).
+// Emergency is a human-only P0 marker: its work is dispatched ahead of every ranked Objective (SPEC §7.3).
+type Objective struct {
+	ID        ID        `json:"id"`
+	Title     string    `json:"title"`
+	Priority  int       `json:"priority"`
+	Emergency bool      `json:"emergency"`
+	Closed    bool      `json:"closed,omitempty"`
+	CreatedBy Principal `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+	Handle
+}
+
+// KeyResult is a planning record under exactly one Objective (SPEC §2.6). A KR becomes ACHIEVED
+// when a human closes it (`kr close`); ClosedAt records when. Achieved KRs stay visible, never hidden.
+type KeyResult struct {
+	ID          ID         `json:"id"`
+	ObjectiveID ID         `json:"objective_id"`
+	Title       string     `json:"title"`
+	Paused      bool       `json:"paused"`
+	Closed      bool       `json:"closed,omitempty"`
+	ClosedAt    *time.Time `json:"closed_at,omitempty"`
+	CreatedBy   Principal  `json:"created_by"`
+	CreatedAt   time.Time  `json:"created_at"`
+	Handle
+}
+
+// PrunedDossier names one cancelled dossier removed with the Key Result that held it, so its id
+// and title survive on the removal's audit event even though the dossier row itself is gone (K3).
+type PrunedDossier struct {
+	ID    ID     `json:"id"`
+	Title string `json:"title"`
+}
+
+// OKRPruneRecord names one closed Objective or Key Result removed by `teuet okr prune` (SPEC §2.6):
+// its handle and title, any dossier IDs an audit trail shows were once moved out of it, and any
+// cancelled dossiers removed along with it, are carried on the audit event that records the
+// removal, so the shell's history — including the work that was re-homed out of it or cancelled
+// inside it — survives in the audit log once the record itself is gone (K3).
+type OKRPruneRecord struct {
+	ID              ID              `json:"id"`
+	Kind            EntityKind      `json:"kind"`
+	Handle          string          `json:"handle"`
+	Title           string          `json:"title"`
+	MovedDossierIDs []ID            `json:"moved_dossier_ids,omitempty"`
+	RemovedDossiers []PrunedDossier `json:"removed_dossiers,omitempty"`
+}
+
+// OKRPruneReport lists the closed Objectives and Key Results that currently hold no dossier, or
+// hold only cancelled dossiers with nothing open pointing at them (SPEC §2.6). Applied is false
+// for a dry-run listing and true once `--apply` removed them.
+type OKRPruneReport struct {
+	Removed []OKRPruneRecord `json:"removed"`
+	Applied bool             `json:"applied"`
+}
+
+// ObjectiveStatus is the L0-computed display status of an Objective (SPEC §2.6, §14.1). It is never
+// stored: it is derived each read from Closed, KR achievement, and in-flight dossier work (K4).
+type ObjectiveStatus string
+
+const (
+	// ObjectiveDone: open, has at least one Key Result, and every Key Result is achieved (closed).
+	ObjectiveDone ObjectiveStatus = "done"
+	// ObjectiveInProgress: open, not done, and has a dossier that is open, running, or delivered.
+	ObjectiveInProgress ObjectiveStatus = "in_progress"
+	// ObjectiveIdle: open, not done, nothing in flight, and at least one non-cancelled dossier
+	// exists: work landed under this Objective but no Key Result has been closed yet (SPEC §2.6).
+	ObjectiveIdle ObjectiveStatus = "idle"
+	// ObjectiveNext: open, not done, nothing in flight, and no non-cancelled dossier exists.
+	ObjectiveNext ObjectiveStatus = "next"
+	// ObjectiveArchived: closed by a human with `objective close`; excluded from Goals/Board/Now by default.
+	ObjectiveArchived ObjectiveStatus = "archived"
+)
+
+// DossierState is the six-state lifecycle (SPEC §3).
+type DossierState string
+
+const (
+	DossierOpen      DossierState = "open"
+	DossierRunning   DossierState = "running"
+	DossierDelivered DossierState = "delivered"
+	DossierConfirmed DossierState = "confirmed"
+	DossierParked    DossierState = "parked"
+	DossierCancelled DossierState = "cancelled"
+)
+
+// WaitingOn is computed by L0 for visibility (SPEC §2.1, §3.2).
+type WaitingOn string
+
+const (
+	WaitNone   WaitingOn = "none"
+	WaitDeps   WaitingOn = "deps"
+	WaitNode   WaitingOn = "node"
+	WaitQuota  WaitingOn = "quota"
+	WaitBudget WaitingOn = "budget"
+	WaitL2     WaitingOn = "l2"
+	WaitL3     WaitingOn = "l3"
+	WaitHuman  WaitingOn = "human"
+)
+
+// Weight selects the review policy (SPEC §2.1, §4.4).
+type Weight string
+
+const (
+	WeightLight    Weight = "light"
+	WeightStandard Weight = "standard"
+)
+
+// ComplexityTier is the coarse task size used for routing and metrics (SPEC §2.1, §13.2).
+type ComplexityTier string
+
+const (
+	ComplexityS ComplexityTier = "S"
+	ComplexityM ComplexityTier = "M"
+	ComplexityL ComplexityTier = "L"
+)
+
+// CheckKind identifies an acceptance check's evidence source (SPEC §2.1, §3.4).
+type CheckKind string
+
+const (
+	CheckProbe     CheckKind = "probe"
+	CheckMutation  CheckKind = "mutation"
+	CheckHuman     CheckKind = "human"
+	CheckSpotCheck CheckKind = "spot_check"
+)
+
+// IsCommand reports whether the verifier runs this kind of check.
+func (k CheckKind) IsCommand() bool {
+	return k == CheckProbe || k == CheckMutation
+}
+
+// Check is one acceptance criterion in an intent revision (SPEC §2.1).
+type Check struct {
+	ID       ID        `json:"id"`
+	Kind     CheckKind `json:"kind"`
+	Spec     string    `json:"spec"`
+	Required bool      `json:"required"`
+	// FailOnBase asks the verifier to prove the probe fails on the dossier's base commit
+	// and passes on the delivery; valid only for kind=probe (SPEC §2.1, §3.4).
+	FailOnBase bool `json:"fail_on_base,omitempty"`
+}
+
+// Validate reports whether the check's fields are mutually consistent (SPEC §2.1).
+func (c Check) Validate() error {
+	if c.FailOnBase && c.Kind != CheckProbe {
+		return fmt.Errorf("fail_on_base is only valid for probe checks, not kind %q", c.Kind)
+	}
+	return nil
+}
+
+// MaxTitleRunes bounds an explicit dossier title.
+const MaxTitleRunes = 80
+
+// IntentDraft supplies the content of a new intent revision (SPEC §2.1).
+//
+// Title is an optional short name (at most MaxTitleRunes) set by whoever files the work. It is presentation, not
+// acceptance: it is not part of the content hash and `dossier retitle` changes it without a new revision.
+type IntentDraft struct {
+	Goal       string  `json:"goal"`
+	Title      string  `json:"title,omitempty"`
+	Acceptance []Check `json:"acceptance"`
+}
+
+// HasMutationCheck reports whether the author opted in to mutation verification.
+func (d IntentDraft) HasMutationCheck() bool {
+	for _, check := range d.Acceptance {
+		if check.Kind == CheckMutation {
+			return true
+		}
+	}
+	return false
+}
+
+// HasRequiredCommandCheck reports whether a required check is one the verifier runs (probe or mutation).
+func (d IntentDraft) HasRequiredCommandCheck() bool {
+	for _, check := range d.Acceptance {
+		if check.Required && check.Kind.IsCommand() {
+			return true
+		}
+	}
+	return false
+}
+
+// Intent is a kernel-numbered, content-hashed goal and checklist (SPEC §2.1).
+type Intent struct {
+	IntentDraft
+	Rev    Revision `json:"rev"`
+	SHA256 Hash     `json:"sha256"`
+}
+
+// RepoTarget names a repository and optional path hints (SPEC §2.1).
+//
+// Tagged snake_case like every other wire type; a one-time migration rewrote the
+// RepoID/PathsHint keys of ledgers written before that change so decoding stays a single path.
+type RepoTarget struct {
+	RepoID    ID       `json:"repo_id"`
+	PathsHint []string `json:"paths_hint"`
+}
+
+// RepositoryDelivery pins the commit artifact produced for one repository target.
+//
+// Deliberately untagged: it is marshaled into the dispatch delivery-manifest hash
+// (internal/plugin/verifier.go) and replayed from audit history (internal/dispatch), so
+// renaming its keys would invalidate manifests and history recorded before this change.
+// It is not an external API surface: RunReceipt.RepoDeliveries (internal/kernel/kernel.go)
+// is accepted only as node-agent input to RecordReceipt, and domain.Run, the only type the
+// API returns for a run, carries no RepositoryDelivery field, so no client ever decodes one.
+type RepositoryDelivery struct {
+	RepoID       ID
+	CommitSHA256 Hash
+}
+
+// Budget holds optional dossier caps. Cost caps are in USD (SPEC §2.1, §10.1).
+type Budget struct {
+	TokensCap *int64         `json:"tokens_cap"`
+	CostCap   *float64       `json:"cost_cap"`
+	WallCap   *time.Duration `json:"wall_cap"`
+}
+
+// ParkKind records the trigger for T6 (SPEC §3.2–§3.3).
+type ParkKind string
+
+const (
+	ParkSteer       ParkKind = "steer"
+	ParkAskTimeout  ParkKind = "ask_timeout"
+	ParkInactivity  ParkKind = "inactivity"
+	ParkEnvironment ParkKind = "environment"
+)
+
+// ParkReason explains a park and optionally gives a UTC reactivation time (SPEC §2.1, §3.2).
+type ParkReason struct {
+	Kind           ParkKind   `json:"kind"`
+	Text           string     `json:"text"`
+	ReactivateWhen *time.Time `json:"reactivate_when,omitempty"`
+}
+
+// ConfirmBasis explains how T4 was satisfied (SPEC §3.4, §13.1).
+type ConfirmBasis string
+
+const (
+	ConfirmProbe     ConfirmBasis = "probe"
+	ConfirmHuman     ConfirmBasis = "human"
+	ConfirmSpotCheck ConfirmBasis = "spot_check"
+)
+
+// Delivery identifies the evidence evaluated against the current intent (SPEC §3.2).
+type Delivery struct {
+	ArtifactSHA256 Hash      `json:"artifact_sha256"`
+	IntentRev      Revision  `json:"intent_rev"`
+	DeliveredAt    time.Time `json:"delivered_at"`
+}
+
+// DossierDraft supplies the business fields accepted by T1 (SPEC §2.1, §3.2, §10.3).
+//
+// Tagged snake_case like every other wire type; internal/webui's claim form
+// (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
+type DossierDraft struct {
+	KRID                 ID              `json:"kr_id"`
+	Owner                ID              `json:"owner"`
+	Intent               IntentDraft     `json:"intent"`
+	Weight               Weight          `json:"weight"`
+	ComplexityTier       *ComplexityTier `json:"complexity_tier,omitempty"`
+	TaskType             string          `json:"task_type,omitempty"`
+	Tags                 []string        `json:"tags,omitempty"`
+	DependsOn            []ID            `json:"depends_on,omitempty"`
+	RepoTargets          []RepoTarget    `json:"repo_targets,omitempty"`
+	Budget               Budget          `json:"budget"`
+	MinModelTier         *ModelTier      `json:"min_model_tier,omitempty"`
+	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+}
+
+// Dossier is the unit of work under one KR. Owner is a human principal ID (SPEC §2.1, §4.3, §6.6, §10.3).
+type Dossier struct {
+	ID                   ID              `json:"id"`
+	KRID                 ID              `json:"kr_id"`
+	Owner                ID              `json:"owner"`
+	Rev                  Revision        `json:"rev"`
+	Intent               Intent          `json:"intent"`
+	Weight               Weight          `json:"weight"`
+	ComplexityTier       *ComplexityTier `json:"complexity_tier,omitempty"`
+	TaskType             string          `json:"task_type,omitempty"`
+	Tags                 []string        `json:"tags,omitempty"`
+	DependsOn            []ID            `json:"depends_on,omitempty"`
+	RepoTargets          []RepoTarget    `json:"repo_targets,omitempty"`
+	State                DossierState    `json:"state"`
+	WaitingOn            WaitingOn       `json:"waiting_on"`
+	Attempts             []Attempt       `json:"attempts"`
+	ReworkCount          int             `json:"rework_count"`
+	PolicyPackVer        string          `json:"policy_pack_ver,omitempty"`
+	Budget               Budget          `json:"budget"`
+	MinModelTier         *ModelTier      `json:"min_model_tier,omitempty"`
+	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+	ParkReason           *ParkReason     `json:"park_reason,omitempty"`
+	Approach             string          `json:"approach,omitempty"`
+	Priority             *int            `json:"priority,omitempty"`
+	Delivery             *Delivery       `json:"delivery,omitempty"`
+	ConfirmedAt          *time.Time      `json:"confirmed_at,omitempty"`
+	ConfirmBasis         *ConfirmBasis   `json:"confirm_basis,omitempty"`
+	CreatedBy            Principal       `json:"created_by"`
+	CreatedAt            time.Time       `json:"created_at"`
+	LastEventAt          time.Time       `json:"last_event_at"`
+	// FoldedInto names the dossier this one was folded into with `dossier fold` (SPEC §2.6): a
+	// duplicate retry created by cancel + re-file, recorded as the target's earlier attempt
+	// instead of a second work item. nil means this dossier stands on its own.
+	FoldedInto *ID `json:"folded_into,omitempty"`
+	Handle
+}
+
+// FailureClass is the fixed taxonomy for attempt failures (SPEC §4.6, §6.10).
+type FailureClass string
+
+const (
+	FailureIntentUnclear      FailureClass = "intent_unclear"
+	FailureWrongApproach      FailureClass = "wrong_approach"
+	FailureCapability         FailureClass = "capability"
+	FailureVerificationDefect FailureClass = "verification_defect"
+	FailureDependency         FailureClass = "dependency"
+	FailureEnvironment        FailureClass = "environment"
+	FailureQuota              FailureClass = "quota"
+	FailureOther              FailureClass = "other"
+)
+
+// Valid reports whether c belongs to the fixed eight-class failure taxonomy (SPEC §4.6, §6.10).
+func (c FailureClass) Valid() bool {
+	switch c {
+	case FailureIntentUnclear, FailureWrongApproach, FailureCapability, FailureVerificationDefect,
+		FailureDependency, FailureEnvironment, FailureQuota, FailureOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// ConsumesBudget reports whether a failure of class c increments rework_count (SPEC §4.5–§4.6).
+func (c FailureClass) ConsumesBudget() bool {
+	switch c {
+	case FailureEnvironment, FailureQuota:
+		return false
+	default:
+		return c.Valid()
+	}
+}
+
+// VerificationResult is the result of an evidence-backed check (SPEC §4.6).
+type VerificationResult string
+
+const (
+	VerificationPass         VerificationResult = "pass"
+	VerificationFail         VerificationResult = "fail"
+	VerificationInconclusive VerificationResult = "inconclusive"
+)
+
+// Verification records a result with its evidence references (SPEC §4.6).
+//
+// Tagged snake_case like every other wire type, along with Attempt below; both are persisted
+// in dossiers.attempts_json, and a one-time migration rewrote their keys in ledgers written
+// before that change so decoding stays a single path.
+type Verification struct {
+	Result       VerificationResult `json:"result"`
+	EvidenceRefs []string           `json:"evidence_refs"`
+}
+
+// AttemptApproachNotReported marks an attempt whose worker receipt carried no approach text,
+// distinct from a zero-value field: a missing measurement is unavailable, with a reason (K7).
+const AttemptApproachNotReported = "not reported"
+
+// MaxApproachBytes bounds the runtime's "Approach:" extraction as it is carried onto a worker
+// run's receipt (SPEC §12.2): a runaway worker message must not inflate the receipt or the
+// ledger, the same treatment every other receipt text field is given (K5).
+const MaxApproachBytes = 4096
+
+// Attempt captures the evidence and configuration for an attempted approach (SPEC §4.6).
+type Attempt struct {
+	AttemptNo           int           `json:"attempt_no"`
+	IntentRev           Revision      `json:"intent_rev"`
+	Approach            string        `json:"approach"`
+	RunIDs              []ID          `json:"run_ids"`
+	ArtifactHashes      []Hash        `json:"artifact_hashes"`
+	Verification        Verification  `json:"verification"`
+	FailureClass        *FailureClass `json:"failure_class,omitempty"`
+	RootCauseRef        string        `json:"root_cause_ref,omitempty"`
+	LearnedHypothesis   string        `json:"learned_hypothesis,omitempty"`
+	CountsAgainstBudget bool          `json:"counts_against_budget"`
+	RouterStateVer      string        `json:"router_state_ver"`
+	PolicyPackVer       string        `json:"policy_pack_ver"`
+	DecidedBy           Principal     `json:"decided_by"`
+	// FoldedFrom is set only in a read view (never persisted on the dossier that recorded the
+	// attempt): the handle of the folded dossier this attempt came from, for the detail panel's
+	// "attempt N (folded from <handle>)" label (SPEC §2.6, §14.1).
+	FoldedFrom string `json:"folded_from,omitempty"`
+}
+
+// RiskClass is the ordered risk of a dossier's change. L0 derives it from structured facts
+// (side-effect reversibility, repo paths, task_type); no surface wording or goal text can lower it.
+type RiskClass string
+
+const (
+	RiskDocsMechanical RiskClass = "docs_mechanical"
+	RiskCodeConfig     RiskClass = "code_config"
+	RiskIrreversible   RiskClass = "irreversible"
+)
+
+// Risk is the derived classification with its reason and the evidence floor it requires.
+type Risk struct {
+	Class    RiskClass `json:"class"`
+	Why      string    `json:"why"`
+	Requires string    `json:"requires"`
+}
+
+// irreversibleTaskTypes are structured task_type values that always reach outside the repository.
+var irreversibleTaskTypes = map[string]bool{"deploy": true, "migration": true, "release": true}
+
+// DeriveRisk is a pure function of the dossier's facts. irreversibleEffect reports whether the
+// side-effect ledger holds an irreversible effect that was not fence-rejected. The intent text is
+// never consulted, so negative phrasing ("do not deploy") cannot lower the class.
+func DeriveRisk(d Dossier, irreversibleEffect bool) Risk {
+	taskType := strings.ToLower(strings.TrimSpace(d.TaskType))
+	switch {
+	case irreversibleEffect:
+		return Risk{RiskIrreversible, "irreversible side effect recorded", "passing required probe; the policy authorizes the effect itself (SPEC §9.7, §9.10)"}
+	case irreversibleTaskTypes[taskType]:
+		return Risk{RiskIrreversible, "task_type " + taskType, "passing required probe; the policy authorizes the effect itself (SPEC §9.7, §9.10)"}
+	case allDocsTargets(d.RepoTargets):
+		return Risk{RiskDocsMechanical, "docs/test-only or no repo change", "build/vet + any declared check"}
+	}
+	return Risk{RiskCodeConfig, "code or config paths", "passing required probe"}
+}
+
+// allDocsTargets is true when no repo is targeted, or every target names only docs/test paths.
+func allDocsTargets(targets []RepoTarget) bool {
+	for _, t := range targets {
+		if len(t.PathsHint) == 0 {
+			return false
+		}
+		for _, p := range t.PathsHint {
+			p = strings.ToLower(p)
+			docs := strings.HasPrefix(p, "docs/") || strings.HasSuffix(p, ".md") || strings.HasSuffix(p, "_test.go")
+			if !docs {
+				return false
+			}
+		}
+	}
+	return true
+}

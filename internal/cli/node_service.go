@@ -1,0 +1,335 @@
+package cli
+
+// node_service.go implements `teuet node service install|uninstall|status` (SPEC §8.3):
+// a per-user background service that keeps `teuet node run` alive without a terminal
+// attached — a systemd --user unit on Linux (including WSL once systemd is enabled
+// there), a launchd LaunchAgent on macOS, and a printed WSL instruction on native
+// Windows, which has neither. `--host-l3` installs a second, separate service (its own
+// unit/plist name) that runs `teuet node run --host-l3 JSON` instead, so a machine can
+// deploy its worker and its one hosted L3 session independently of each other.
+//
+// Install/uninstall/status call out to the real service manager (systemctl, launchctl)
+// and are not unit-tested. The rendering functions (renderSystemdUnit, renderLaunchdPlist)
+// are pure and produce the unit/plist text; node_service_test.go covers those without
+// touching the system.
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+)
+
+// windowsWSLInstruction is printed instead of installing anything on native Windows
+// (GOOS "windows"; a WSL guest reports GOOS "linux" and is handled like any other Linux
+// box), which has neither systemd nor launchd.
+const windowsWSLInstruction = "teuet node service is not supported on native Windows. Install WSL (`wsl --install`), enable systemd there " +
+	"(add `systemd=true` under `[boot]` in /etc/wsl.conf, then `wsl --shutdown` and reopen it), and run `teuet node service install` inside that WSL distribution instead."
+
+// nodeServiceLogDirName holds service log files under the teuet home directory.
+const nodeServiceLogDirName = "service-logs"
+
+type nodeServiceConfig struct {
+	Action string // "install", "uninstall", or "status"
+	HostL3 string // raw --host-l3 JSON; empty manages the plain worker service
+}
+
+func parseNodeServiceArgs(args []string) (nodeServiceConfig, error) {
+	p := newOptions("node service")
+	p.maxPositional = 1
+	p.positionalUsage = "install|uninstall|status"
+	hostL3 := p.String("host-l3", "",
+		`JSON {"member":"…","runtime":"…",...} (same shape as node run --host-l3): manage the separate hosted-L3 service for that member instead of the worker service`)
+	if err := p.parse(args); err != nil {
+		return nodeServiceConfig{}, err
+	}
+	if len(p.positionals) != 1 {
+		return nodeServiceConfig{}, errors.New("usage: teuet node service install|uninstall|status [--host-l3 JSON]")
+	}
+	action := p.positionals[0]
+	if action != "install" && action != "uninstall" && action != "status" {
+		return nodeServiceConfig{}, fmt.Errorf("unknown node service action %q; want install, uninstall, or status", action)
+	}
+	cfg := nodeServiceConfig{Action: action, HostL3: strings.TrimSpace(*hostL3)}
+	if cfg.HostL3 != "" {
+		if _, err := parseHostL3Spec(cfg.HostL3); err != nil {
+			return nodeServiceConfig{}, err
+		}
+	}
+	return cfg, nil
+}
+
+// serviceSpec is everything install/uninstall/status need to name, render, and point at
+// a service, independent of which OS service manager renders it. buildServiceSpec gives
+// the worker and hosted-L3 services distinct names (and so distinct unit/plist files),
+// which is what lets one be installed, started, or removed without touching the other.
+type serviceSpec struct {
+	Name        string // bare name, e.g. "teuet-node" or "teuet-node-l3-alice"
+	Description string
+	Args        []string // full argv; Args[0] is the resolved teuet binary's own path
+	Path        string   // the PATH value the unit/plist records, so adapters and go resolve
+	LogPath     string   // where stdout/stderr are appended
+}
+
+func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, logDir string) (serviceSpec, error) {
+	spec := serviceSpec{
+		Name: "teuet-node", Description: "teuet pull-only worker node",
+		Args: []string{teuetPath, "node", "run"}, Path: path,
+	}
+	if cfg.HostL3 != "" {
+		hostL3, err := parseHostL3Spec(cfg.HostL3)
+		if err != nil {
+			return serviceSpec{}, err
+		}
+		spec.Name = "teuet-node-l3-" + sanitizeFileToken(string(hostL3.Member))
+		spec.Description = fmt.Sprintf("teuet hosted L3 session for %s", hostL3.Member)
+		spec.Args = append(spec.Args, "--host-l3", cfg.HostL3)
+	}
+	spec.LogPath = filepath.Join(logDir, spec.Name+".log")
+	return spec, nil
+}
+
+// quoteSystemdArg quotes an ExecStart argument the way systemd's own command-line
+// splitter expects (whitespace-delimited with optional double-quoted spans); an argument
+// with no whitespace or quoting metacharacter is left bare for readability.
+func quoteSystemdArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\"'\\$") {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		if r == '"' || r == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func systemdExecStart(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = quoteSystemdArg(a)
+	}
+	return strings.Join(quoted, " ")
+}
+
+// renderSystemdUnit renders a systemd --user unit for spec (SPEC §8.3). It restarts on
+// failure and records spec.Path as the unit's own PATH so the agent CLIs and go that
+// `node run` shells out to are found exactly as they were at `node service install` time.
+func renderSystemdUnit(spec serviceSpec) string {
+	return fmt.Sprintf(`[Unit]
+Description=%s
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="PATH=%s"
+ExecStart=%s
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:%s
+StandardError=append:%s
+
+[Install]
+WantedBy=default.target
+`, spec.Description, spec.Path, systemdExecStart(spec.Args), spec.LogPath, spec.LogPath)
+}
+
+func xmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// launchdLabel is the LaunchAgent label for a service named name: reverse-DNS by
+// convention, used both as the plist's own Label and its filename.
+func launchdLabel(name string) string {
+	return "space.teuet." + name
+}
+
+// renderLaunchdPlist renders a launchd LaunchAgent plist for spec (SPEC §8.3): one
+// ProgramArguments entry per argv element (so no shell quoting is needed, unlike
+// systemd's single-line ExecStart), spec.Path recorded the same way as the systemd unit,
+// and KeepAlive/RunAtLoad so it starts at login and is restarted if it exits.
+func renderLaunchdPlist(spec serviceSpec) string {
+	var args strings.Builder
+	for _, a := range spec.Args {
+		fmt.Fprintf(&args, "\t\t<string>%s</string>\n", xmlEscape(a))
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+%s	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>%s</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`, xmlEscape(launchdLabel(spec.Name)), args.String(), xmlEscape(spec.Path), xmlEscape(spec.LogPath), xmlEscape(spec.LogPath))
+}
+
+func nodeServiceUnitPath(name string) (string, error) {
+	dir, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, ".config", "systemd", "user", name+".service"), nil
+}
+
+func nodeServicePlistPath(name string) (string, error) {
+	dir, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Library", "LaunchAgents", launchdLabel(name)+".plist"), nil
+}
+
+// hasSystemdUser reports whether this machine can run a systemd --user unit: systemctl
+// on PATH is sufficient to tell native Linux and a systemd-enabled WSL guest (SPEC §8.3)
+// apart from a WSL guest that has not turned systemd on.
+func hasSystemdUser() error {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return errors.New("systemctl was not found on PATH; enable systemd first " +
+			"(on WSL: add `systemd=true` under `[boot]` in /etc/wsl.conf, then `wsl --shutdown` and reopen it)")
+	}
+	return nil
+}
+
+// runNodeService implements `teuet node service install|uninstall|status` (SPEC §8.3,
+// requirements 1-4): one resolved serviceSpec per call, dispatched to the systemd,
+// launchd, or Windows-without-WSL path for cfg.Action.
+func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	spec, err := buildServiceSpec(cfg, exe, os.Getenv("PATH"), filepath.Join(home, nodeServiceLogDirName))
+	if err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "linux":
+		return runSystemdService(cfg.Action, spec, stdout)
+	case "darwin":
+		return runLaunchdService(cfg.Action, spec, stdout)
+	case "windows":
+		fmt.Fprintln(stdout, windowsWSLInstruction)
+		return nil
+	default:
+		return fmt.Errorf("teuet node service is not supported on %s", runtime.GOOS)
+	}
+}
+
+func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error {
+	path, err := nodeServiceUnitPath(spec.Name)
+	if err != nil {
+		return err
+	}
+	unit := spec.Name + ".service"
+	switch action {
+	case "install":
+		if err := hasSystemdUser(); err != nil {
+			return err
+		}
+		if err := ensurePrivateDir(filepath.Dir(spec.LogPath)); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := writeAtomicFile(path, []byte(renderSystemdUnit(spec)), false); err != nil {
+			return err
+		}
+		if out, err := exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl --user daemon-reload: %w: %s", err, out)
+		}
+		// enable --now is idempotent: a rerun on an already-enabled, already-running
+		// unit just reports it is already there.
+		if out, err := exec.Command("systemctl", "--user", "enable", "--now", unit).CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl --user enable --now %s: %w: %s", unit, err, out)
+		}
+		fmt.Fprintf(stdout, "installed and started %s (%s)\n", spec.Name, path)
+		return nil
+	case "uninstall":
+		// disable --now on a unit that was never installed just fails harmlessly; what
+		// matters for idempotency is that the unit file itself ends up absent either way.
+		_ = exec.Command("systemctl", "--user", "disable", "--now", unit).Run()
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		fmt.Fprintf(stdout, "uninstalled %s\n", spec.Name)
+		return nil
+	default: // status
+		out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+		state := strings.TrimSpace(string(out))
+		if state == "" {
+			state = "inactive"
+		}
+		fmt.Fprintf(stdout, "%s: %s\nlog: journalctl --user -u %s -f\n", spec.Name, state, unit)
+		return nil
+	}
+}
+
+func runLaunchdService(action string, spec serviceSpec, stdout io.Writer) error {
+	path, err := nodeServicePlistPath(spec.Name)
+	if err != nil {
+		return err
+	}
+	label := launchdLabel(spec.Name)
+	switch action {
+	case "install":
+		if err := ensurePrivateDir(filepath.Dir(spec.LogPath)); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := writeAtomicFile(path, []byte(renderLaunchdPlist(spec)), false); err != nil {
+			return err
+		}
+		// unload before load makes this idempotent: loading an already-loaded plist
+		// otherwise fails, so a stale load is cleared first and any error from it
+		// (not loaded yet) is expected and ignored.
+		_ = exec.Command("launchctl", "unload", path).Run()
+		if out, err := exec.Command("launchctl", "load", "-w", path).CombinedOutput(); err != nil {
+			return fmt.Errorf("launchctl load -w %s: %w: %s", path, err, out)
+		}
+		fmt.Fprintf(stdout, "installed and started %s (%s)\n", spec.Name, path)
+		return nil
+	case "uninstall":
+		_ = exec.Command("launchctl", "unload", path).Run()
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		fmt.Fprintf(stdout, "uninstalled %s\n", spec.Name)
+		return nil
+	default: // status
+		err := exec.Command("launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/"+label).Run()
+		state := pick(err == nil, "active", "inactive")
+		fmt.Fprintf(stdout, "%s: %s\nlog: tail -f %s\n", spec.Name, state, spec.LogPath)
+		return nil
+	}
+}

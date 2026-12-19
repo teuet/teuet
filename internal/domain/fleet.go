@@ -1,0 +1,735 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ModelTier names a coarse model capability tier used by routing and budget downgrades (SPEC §4.3, §10.3).
+type ModelTier string
+
+const (
+	TierLow    ModelTier = "low"
+	TierMid    ModelTier = "mid"
+	TierHigh   ModelTier = "high"
+	TierStrong ModelTier = "strong"
+)
+
+// Valid reports whether t is one of the four declared model tiers.
+func (t ModelTier) Valid() bool {
+	switch t {
+	case TierLow, TierMid, TierHigh, TierStrong:
+		return true
+	default:
+		return false
+	}
+}
+
+// EffortProfile declares one named effort step a model serves. Tier and Cost, when set,
+// override the owning ModelCapability's own Tier/Cost for runs dispatched at this specific
+// effort (SPEC §4.3 requirement 1): tier and cost can differ per effort, e.g. a model may
+// declare a medium effort at tier high for less than its own high effort costs. A profile
+// that sets neither falls back to the capability's Tier/Cost, the same meaning a plain effort
+// name always had.
+type EffortProfile struct {
+	Name string    `json:"name"`
+	Tier ModelTier `json:"tier,omitempty"`
+	Cost *float64  `json:"cost,omitempty"`
+}
+
+// MarshalJSON renders a profile with no Tier or Cost override as a plain string, so a
+// declaration that never uses per-effort overrides round-trips exactly as it did before this
+// type existed.
+func (p EffortProfile) MarshalJSON() ([]byte, error) {
+	if p.Tier == "" && p.Cost == nil {
+		return json.Marshal(p.Name)
+	}
+	type alias EffortProfile
+	return json.Marshal(alias(p))
+}
+
+// UnmarshalJSON accepts either a plain effort name (today's meaning) or an object carrying its
+// own Tier and/or Cost override (SPEC §4.3 requirement 1).
+func (p *EffortProfile) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err == nil {
+		*p = EffortProfile{Name: name}
+		return nil
+	}
+	type alias EffortProfile
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	*p = EffortProfile(a)
+	return nil
+}
+
+// PlainEfforts builds effort profiles from plain names, with no per-effort tier/cost override:
+// a convenience for declaring (or testing) a capability the old, string-only way.
+func PlainEfforts(names ...string) []EffortProfile {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]EffortProfile, len(names))
+	for i, n := range names {
+		out[i] = EffortProfile{Name: n}
+	}
+	return out
+}
+
+// ModelCapability declares the routing capabilities of one model served by a pool (SPEC §4.3, §8.1).
+// Fields other than Name are optional: an empty Tier falls back to name-token inference. Cost is
+// the owner's own relative scale for this model — a subscription drain multiplier or an API
+// price, the owner's choice — carried through to L0 unchanged; the harness never looks up or
+// compares it against any built-in price (SPEC §4.3).
+type ModelCapability struct {
+	Name    string          `json:"name"`
+	Tier    ModelTier       `json:"tier,omitempty"`
+	Efforts []EffortProfile `json:"efforts,omitempty"`
+	Tags    []string        `json:"tags,omitempty"`
+	Cost    *float64        `json:"cost,omitempty"`
+}
+
+// EffortTierCost resolves one of this capability's declared effort profiles: Tier is the
+// profile's own override, or "" when it declares none (an unset effort tier conventionally
+// means "follow this effort's own position on the low/medium/high/xhigh ladder," not the
+// capability's single base Tier, so routing resolves that fallback itself). Cost falls back to
+// the capability's own Cost when the profile declares none (SPEC §4.3 requirement 1).
+func (c ModelCapability) EffortTierCost(p EffortProfile) (ModelTier, *float64) {
+	cost := p.Cost
+	if cost == nil {
+		cost = c.Cost
+	}
+	return p.Tier, cost
+}
+
+// CloneModelCapabilities returns a deep copy of caps.
+func CloneModelCapabilities(caps []ModelCapability) []ModelCapability {
+	if len(caps) == 0 {
+		return nil
+	}
+	out := make([]ModelCapability, len(caps))
+	for i, c := range caps {
+		var efforts []EffortProfile
+		if len(c.Efforts) > 0 {
+			efforts = make([]EffortProfile, len(c.Efforts))
+			for j, e := range c.Efforts {
+				cost := e.Cost
+				if cost != nil {
+					v := *cost
+					cost = &v
+				}
+				efforts[j] = EffortProfile{Name: e.Name, Tier: e.Tier, Cost: cost}
+			}
+		}
+		var cost *float64
+		if c.Cost != nil {
+			v := *c.Cost
+			cost = &v
+		}
+		out[i] = ModelCapability{
+			Name:    c.Name,
+			Tier:    c.Tier,
+			Efforts: efforts,
+			Tags:    slices.Clone(c.Tags),
+			Cost:    cost,
+		}
+	}
+	return out
+}
+
+// NormalizeModelCapability trims and validates one declared model capability.
+func NormalizeModelCapability(c ModelCapability) (ModelCapability, error) {
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Name == "" {
+		return ModelCapability{}, fmt.Errorf("model capability requires a non-empty name")
+	}
+	c.Tier = ModelTier(strings.ToLower(strings.TrimSpace(string(c.Tier))))
+	if c.Tier != "" && !c.Tier.Valid() {
+		return ModelCapability{}, fmt.Errorf("model %q has unknown tier %q", c.Name, c.Tier)
+	}
+	if c.Cost != nil && *c.Cost < 0 {
+		return ModelCapability{}, fmt.Errorf("model %q has negative cost %v", c.Name, *c.Cost)
+	}
+	if len(c.Efforts) > 0 {
+		seen := make(map[string]struct{}, len(c.Efforts))
+		efforts := make([]EffortProfile, 0, len(c.Efforts))
+		for _, raw := range c.Efforts {
+			e := raw
+			e.Name = strings.ToLower(strings.TrimSpace(e.Name))
+			if e.Name == "" {
+				return ModelCapability{}, fmt.Errorf("model %q has empty effort", c.Name)
+			}
+			e.Tier = ModelTier(strings.ToLower(strings.TrimSpace(string(e.Tier))))
+			if e.Tier != "" && !e.Tier.Valid() {
+				return ModelCapability{}, fmt.Errorf("model %q effort %q has unknown tier %q", c.Name, e.Name, e.Tier)
+			}
+			if e.Cost != nil && *e.Cost < 0 {
+				return ModelCapability{}, fmt.Errorf("model %q effort %q has negative cost %v", c.Name, e.Name, *e.Cost)
+			}
+			if _, dup := seen[e.Name]; dup {
+				continue
+			}
+			seen[e.Name] = struct{}{}
+			efforts = append(efforts, e)
+		}
+		c.Efforts = efforts
+	} else {
+		c.Efforts = nil
+	}
+	if len(c.Tags) > 0 {
+		tags := make([]string, 0, len(c.Tags))
+		for _, raw := range c.Tags {
+			tag := strings.ToLower(strings.TrimSpace(raw))
+			if tag == "" {
+				return ModelCapability{}, fmt.Errorf("model %q has empty tag", c.Name)
+			}
+			tags = append(tags, tag)
+		}
+		slices.Sort(tags)
+		c.Tags = slices.Compact(tags)
+	} else {
+		c.Tags = nil
+	}
+	return c, nil
+}
+
+// DeclarationChange proposes an owner's edit to one declared model's tier, cost, or tags
+// (SPEC §4.3, evaluation requirement 4). An L3 proposes it through the existing proposal funnel
+// (replay/shadow/canary, SPEC §6.3-§6.8) under the routing layer; the pool's owner approves it
+// like any other promotion. Fields left nil/empty leave that part of the declaration unchanged.
+type DeclarationChange struct {
+	PoolID ID        `json:"pool_id"`
+	Model  string    `json:"model"`
+	Tier   ModelTier `json:"tier,omitempty"`
+	Cost   *float64  `json:"cost,omitempty"`
+	Tags   []string  `json:"tags,omitempty"`
+}
+
+// QuotaSharing declares whether a node's credentials serve only its owner or a shared team pool (SPEC §9.3).
+type QuotaSharing string
+
+const (
+	QuotaOwnOnly  QuotaSharing = "own_only"
+	QuotaTeamPool QuotaSharing = "team_pool"
+)
+
+// Node is a pull-only execution host and its capability declarations (SPEC §8.3, §9.2–§9.3).
+// Heartbeats are stored outside this audited row. TokenHash holds only a one-way SHA-256 digest (SPEC §1.3 K5).
+type Node struct {
+	ID           ID           `json:"id"`
+	Rev          Revision     `json:"rev"`
+	Owner        ID           `json:"owner"`
+	TokenHash    Hash         `json:"-"`
+	AcceptFrom   []ID         `json:"accept_from,omitempty"`
+	Repos        []ID         `json:"repos,omitempty"`
+	Runtimes     []string     `json:"runtimes,omitempty"`
+	Capabilities []string     `json:"capabilities,omitempty"`
+	QuotaSharing QuotaSharing `json:"quota_sharing"`
+	RegisteredAt time.Time    `json:"registered_at"`
+	LostAt       *time.Time   `json:"lost_at,omitempty"`
+}
+
+// NodeHeartbeat records the latest kernel-clock heartbeat for one node outside the audit log (SPEC §8.3).
+type NodeHeartbeat struct {
+	NodeID     ID        `json:"node_id"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	// Build is the build the node last reported; BuildChangedAt is when it last differed (nil when unreported).
+	Build          string     `json:"build,omitempty"`
+	BuildChangedAt *time.Time `json:"build_changed_at,omitempty"`
+	// Instance is a random id generated once per `node run` process (SPEC §8.3, §9.3): it changes
+	// across a restart (including a rolling drain -> exit -> new instance) but not across the
+	// heartbeats of one running process. Draining is that instance's current drain state
+	// (nodeagent Draining()); a node's final heartbeat before going quiet sets it true, which is
+	// how the kernel tells an orderly shutdown's node.lost from a crash's (§5.1 node_lost), and how
+	// it tells a normal upgrade overlap (one draining instance alongside a fresh one) from two live
+	// instances racing the same node ID (§5.1 node_duplicate).
+	Instance string `json:"instance,omitempty"`
+	Draining bool   `json:"draining,omitempty"`
+	// SupersededInstance is the Instance this row's current Instance most recently replaced
+	// without that prior instance draining (SPEC §5.1 node_duplicate): a plain restart's best
+	// guess at "the instance that might still be alive". It clears to "" on a draining hand-over
+	// (the normal upgrade overlap, never a duplicate) but otherwise persists across resolution,
+	// so the same two instances alternating again is still recognized as one. InstanceChangedAt
+	// is when Instance last differed from the previous heartbeat's.
+	SupersededInstance string    `json:"superseded_instance,omitempty"`
+	InstanceChangedAt  time.Time `json:"instance_changed_at,omitempty"`
+	// Version is the node's own self-reported release version (e.g. "v0.2.0"), distinct from
+	// Build (its VCS revision): the one a self-upgrade target compares against (SPEC
+	// requirement 1, 3). Empty on a node too old to report it.
+	Version string `json:"version,omitempty"`
+	// UpgradePolicy is this node's self-upgrade posture, in the form nodeagent.UpgradePolicy
+	// renders ("auto", "notify", or "pinned <ver>"), as last reported (SPEC requirement 2, 3).
+	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+}
+
+// NodeUpgradeReport carries one heartbeat's self-upgrade facts for a node (SPEC requirement
+// 1-4): its own running version and policy, and, at most once per event, that an upgrade is
+// available under a notify policy or that an attempted auto-upgrade just rolled back.
+type NodeUpgradeReport struct {
+	// Version is this node's own currently running release version.
+	Version string `json:"version"`
+	// Policy is this node's self-upgrade posture, rendered the same way
+	// nodeagent.UpgradePolicy.String() does.
+	Policy string `json:"policy"`
+	// Available is set to the target version when, under a notify policy, this node is
+	// behind it this heartbeat (requirement 2): L0 raises an owner-facing attention item.
+	Available string `json:"available,omitempty"`
+	// RollbackReason is set once, on the heartbeat right after an auto-upgrade attempt rolled
+	// back (requirement 3, 4): L0 opens an owner-facing Ask with it.
+	RollbackReason string `json:"rollback_reason,omitempty"`
+}
+
+// L3Heartbeat records the latest kernel-clock last_seen_at for one L3 principal's authenticated
+// API call, including `l3 wait`, outside the audit log (SPEC §7.4, §7.6, §8.3). Owner names the
+// human member so the l3_absent detector and the Team view can aggregate presence per member
+// across that member's L3 and headless-L3 principals without a second lookup against tokens,
+// whose own history (reissue, revocation) is not this heartbeat's concern.
+type L3Heartbeat struct {
+	PrincipalID ID        `json:"principal_id"`
+	Owner       ID        `json:"owner"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+}
+
+// LeaseHeartbeat identifies one active run lease renewed by a node heartbeat (SPEC §8.3).
+// LastEventAt is the node-clock time of the adapter's last stream event for this lease
+// (zero when the adapter has not emitted one since the node's own last heartbeat send).
+// L0 normalizes it to the kernel clock offset before storing it on the run (SPEC §8.3, §5.1 run_silent).
+type LeaseHeartbeat struct {
+	RunID       ID        `json:"run_id"`
+	LeaseEpoch  int64     `json:"lease_epoch"`
+	LastEventAt time.Time `json:"last_event_at,omitempty"`
+	// SessionID is the adapter's runtime session id for this lease, once the node has seen
+	// it (empty until then). L0 records it on the run's first heartbeat that carries it,
+	// even though the run may later be revoked or crash before any receipt arrives, so a
+	// steer, rework, or wall/lease-loss resume hint can still copy it forward (SPEC §8.3).
+	SessionID string `json:"session_id,omitempty"`
+}
+
+// HostedL3Lease grants one node exclusive, epoch-fenced rights to host a member's L3 agent
+// session in a tmux window (or child-process fallback), the same fencing convention as a
+// ShardLock (SPEC §1.3 K6, §8.3-8.4): a second node's request to host
+// the same member's L3 while this lease is still live (now before ExpiresAt) is refused; the
+// current holder renews it in place (same Epoch, extended ExpiresAt) on its own heartbeat
+// cadence, and a fresh holder after expiry gets the next epoch.
+type HostedL3Lease struct {
+	MemberID  ID        `json:"member_id"`
+	NodeID    ID        `json:"node_id"`
+	Epoch     int64     `json:"epoch"`
+	ExpiresAt time.Time `json:"expires_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// L3AttentionKind names why a hosted L3 session is paused waiting for a human (SPEC §8.3, attention signal). Only two kinds exist: a permission/tool approval prompt or a
+// direct input prompt.
+type L3AttentionKind string
+
+const (
+	L3AttentionAwaitingApproval L3AttentionKind = "awaiting_approval"
+	L3AttentionAwaitingInput    L3AttentionKind = "awaiting_input"
+)
+
+// Valid reports whether k is one of the declared hosted-L3 attention kinds.
+func (k L3AttentionKind) Valid() bool {
+	return k == L3AttentionAwaitingApproval || k == L3AttentionAwaitingInput
+}
+
+// HostedL3Heartbeat records the hosting node's liveness facts for one member's hosted L3
+// session outside the audit log, the same unaudited shape as NodeHeartbeat (SPEC §8.3).
+// It is the only bookkeeping the restart/backoff/P0 behavior needs beyond HostedL3Lease:
+// no new top-level entity. SessionID is the hosting tmux session name (`teuet-l3-<member>`)
+// once started and is preserved across reports carrying none. RestartCount is consecutive
+// failed restart attempts since the session last came up clean; NextRestartAt is the
+// earliest time the node may try the next restart (5 min, doubling, capped at 60 min).
+// Unavailable carries a reason when liveness cannot be shown as current (K7), e.g.
+// "exited" or "restart_failed".
+// AttentionKind and AttentionSince record when the session began waiting on a permission or
+// input prompt so L0 can open a single P1 authorization Ask after 5 min and close it once
+// activity resumes. The session's own last wake is not duplicated here: the hosted L3
+// authenticates `teuet l3 wait` as that member's L3 principal exactly like any L3 session, so
+// L3Heartbeat already has it.
+type HostedL3Heartbeat struct {
+	MemberID       ID              `json:"member_id"`
+	NodeID         ID              `json:"node_id"`
+	Epoch          int64           `json:"epoch"`
+	SessionID      string          `json:"session_id,omitempty"`
+	StartedAt      time.Time       `json:"started_at,omitempty"`
+	LastSeenAt     time.Time       `json:"last_seen_at"`
+	RestartCount   int             `json:"restart_count"`
+	NextRestartAt  time.Time       `json:"next_restart_at,omitempty"`
+	Unavailable    string          `json:"unavailable,omitempty"`
+	AttentionKind  L3AttentionKind `json:"attention_kind,omitempty"`
+	AttentionSince time.Time       `json:"attention_since,omitempty"`
+	// LastRotatedAt is the kernel-clock time of this session's most recent orderly context
+	// rotation (soft or hard), zero until the first one (SPEC §8.3, requirement 3): recorded
+	// here only for Fleet visibility. The node's own soft-rotation interval gate (at least
+	// HostL3SoftRotateMinInterval since the last rotation) tracks this locally, the same
+	// convention as RestartCount/NextRestartAt, so the decision never costs a round trip.
+	LastRotatedAt time.Time `json:"last_rotated_at,omitempty"`
+	// ContextLeftPct is the hosting node's latest self-reported context-left percentage
+	// (0-100) for this session, nil when unavailable (SPEC §8.3, requirement 4; K7: unavailable
+	// is carried with a reason, never guessed).
+	ContextLeftPct *float64 `json:"context_left_pct,omitempty"`
+	// ContextUnavailableReason names why ContextLeftPct is nil (e.g. "transcript_unavailable",
+	// "unknown_context_window"), empty whenever a percentage is available (SPEC §8.3, requirement 4).
+	ContextUnavailableReason string `json:"context_unavailable_reason,omitempty"`
+}
+
+// HostedL3Report is a node's per-heartbeat fact about the member's L3 session it is
+// currently hosting (SPEC §8.3). SessionID is the tmux/process session the
+// node is tracking, once known. Exited is the node's own OS-level observation that the
+// session's process/tmux window is gone since its last heartbeat. RestartAttempted and
+// RestartOK report a fresh restart attempt the node made this heartbeat and whether it came
+// back alive; the node decides when to attempt one on its own local backoff clock
+// (pull-only, K1: L0 never pushes a restart command to a node) and simply reports the
+// outcome so the restart counter, next backoff deadline, and the P0 after repeated failures
+// stay centrally recorded by L0.
+//
+// Rotated reports that the node, this heartbeat, ended an idle session whose context-left
+// percentage had fallen to or below the rotation threshold and started a fresh one in its
+// place (SPEC §8.3, context rotation). The node reads context-left from the
+// adapter's own usage report mapped against the model's context window; an unknown window
+// reports unavailable rather than a guess (K7), and the node never rotates mid-turn, only
+// while idle in `teuet l3 wait`. A rotation is an orderly hosting-lease event under the same
+// epoch, not a crash: unlike RestartAttempted, it never advances the restart counter or
+// counts toward the repeated-failure P0.
+//
+// AttentionKind, when non-empty, forwards the session's attention signal (from its
+// notification hook or recent pane-tail classification) to L0 without answering the prompt.
+// An alive report with empty AttentionKind signals activity, clearing any pending wait.
+type HostedL3Report struct {
+	MemberID         ID              `json:"member_id"`
+	Epoch            int64           `json:"epoch"`
+	SessionID        string          `json:"session_id,omitempty"`
+	Exited           bool            `json:"exited,omitempty"`
+	RestartAttempted bool            `json:"restart_attempted,omitempty"`
+	RestartOK        bool            `json:"restart_ok,omitempty"`
+	Rotated          bool            `json:"rotated,omitempty"`
+	AttentionKind    L3AttentionKind `json:"attention_kind,omitempty"`
+	// ContextLeftPct and ContextUnavailableReason forward this heartbeat's context-left
+	// reading from the hosting node's runtime adapter, or why none is available (SPEC §8.3,
+	// requirement 4; K7).
+	ContextLeftPct           *float64 `json:"context_left_pct,omitempty"`
+	ContextUnavailableReason string   `json:"context_unavailable_reason,omitempty"`
+}
+
+// L3Journal is one versioned journal artifact a member's L3 records for its own successor
+// session (SPEC §8.3, requirement 1): status against goals, ordered todos, decisions and
+// owner directions, and lessons, carried as the author's own structured text. L0 only stores
+// and versions it — one more per-member fact alongside HostedL3Lease/HostedL3Heartbeat, not a
+// new domain entity. Versions are append-only per member (the next version is always the
+// prior latest's + 1, never edited in place); Ready marks it fit to rotate onto, the gate the
+// soft-rotation handshake waits for (requirement 3).
+type L3Journal struct {
+	MemberID  ID        `json:"member_id"`
+	Version   int       `json:"version"`
+	Content   string    `json:"content"`
+	Ready     bool      `json:"ready"`
+	CreatedAt time.Time `json:"created_at"`
+	CreatedBy Principal `json:"created_by"`
+}
+
+// CircuitState is the breaker state of a credential pool (SPEC §8.1, §8.5).
+type CircuitState string
+
+const (
+	CircuitClosed CircuitState = "closed"
+	CircuitOpen   CircuitState = "open"
+)
+
+// PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
+// It carries no vendor secret, token, or account string (SPEC §1.3 K5).
+type PoolSnapshot struct {
+	ID                ID                `json:"id"`
+	NodeID            ID                `json:"node_id"`
+	Runtime           string            `json:"runtime"`
+	Models            []string          `json:"models"`
+	ModelCapabilities []ModelCapability `json:"model_capabilities,omitempty"`
+	AllowedRepos      []ID              `json:"allowed_repos"`
+	Circuit           CircuitState      `json:"circuit"`
+	IncidentID        ID                `json:"incident_id,omitempty"`
+	RetryAt           *time.Time        `json:"retry_at,omitempty"`
+	RemainingUnits    Reading[int]      `json:"remaining_units"`
+	RemainingFraction Reading[float64]  `json:"remaining_fraction"`
+	LastProbeAt       *time.Time        `json:"last_probe_at,omitempty"`
+	ProbeOK           *bool             `json:"probe_ok,omitempty"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+	// Unavailable is a reason code set when the node no longer serves this pool's
+	// runtime (e.g. "runtime_not_served"). Routing never selects a pool while this is
+	// set, independent of the node's own declared Runtimes, which a restart can leave
+	// stale (SPEC §4.3, §8.3, §9.3).
+	Unavailable string `json:"unavailable,omitempty"`
+	// InstructionSurfaceDigest is the probed adapter's own reported digest (plugin.Handshake)
+	// of the node owner's user-level instruction surface (global instructions, memory,
+	// skills, hooks, MCP servers) it would load outside the project, so a team-pool node's
+	// personal config drift is visible next to the pool's other reported facts without the
+	// node ever uploading file contents (SPEC §8.1, §9.1, §12.2; dossier
+	// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the adapter reported none.
+	InstructionSurfaceDigest string `json:"instruction_surface_digest,omitempty"`
+}
+
+// ModelCostsIncomplete reports whether this pool's owner declared a cost (SPEC §4.3) for some
+// but not all of its models: a declaration left half-finished, which routing can't use as a
+// comparison (selectModels only sorts by cost when every candidate declares one) and the
+// attention view reminds the owner to finish.
+func (p PoolSnapshot) ModelCostsIncomplete() bool {
+	names := make(map[string]struct{}, len(p.Models))
+	for _, m := range p.Models {
+		if name := strings.TrimSpace(m); name != "" {
+			names[name] = struct{}{}
+		}
+	}
+	costed := make(map[string]struct{}, len(p.ModelCapabilities))
+	for _, c := range p.ModelCapabilities {
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			continue
+		}
+		names[name] = struct{}{}
+		if c.Cost != nil {
+			costed[name] = struct{}{}
+		}
+	}
+	return len(costed) > 0 && len(costed) < len(names)
+}
+
+// PoolUnavailableRuntimeNotServed marks a pool whose node heartbeated a live runtime
+// set that no longer includes this pool's runtime (SPEC §4.3, §8.3).
+const PoolUnavailableRuntimeNotServed = "runtime_not_served"
+
+// PoolUnavailableRepeatedLeaseLoss marks a pool that kept losing a dossier's lease
+// without the run ever starting, past the circuit-breaker threshold (SPEC §4.5,
+// §8.4). A fresh successful probe on the pool clears it (SPEC §8.1): it is not a
+// credential/quota incident, so it does not use the pool's Circuit field.
+const PoolUnavailableRepeatedLeaseLoss = "repeated_lease_loss"
+
+// PathClaim records soft file-path ownership for an active run in one repository (SPEC §4.9).
+// An empty Paths slice claims the whole repository.
+type PathClaim struct {
+	ID         ID         `json:"id"`
+	RepoID     ID         `json:"repo_id"`
+	DossierID  ID         `json:"dossier_id"`
+	RunID      ID         `json:"run_id"`
+	Paths      []string   `json:"paths,omitempty"`
+	ClaimedAt  time.Time  `json:"claimed_at"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+}
+
+// SideEffectAction names an external side effect gated by lease fencing (SPEC §4.10, §9.7).
+type SideEffectAction string
+
+const (
+	ActionPush    SideEffectAction = "push"
+	ActionMerge   SideEffectAction = "merge"
+	ActionDeploy  SideEffectAction = "deploy"
+	ActionPublish SideEffectAction = "publish"
+	ActionDelete  SideEffectAction = "delete"
+	ActionMessage SideEffectAction = "message"
+)
+
+// SideEffectState tracks a fenced external action through outcome resolution (SPEC §4.10, §8.6).
+type SideEffectState string
+
+const (
+	SideEffectRequested      SideEffectState = "requested"
+	SideEffectFenceRejected  SideEffectState = "fence_rejected"
+	SideEffectCommitted      SideEffectState = "committed"
+	SideEffectOutcomeUnknown SideEffectState = "outcome_unknown"
+)
+
+// SideEffect is a fenced external operation keyed by its deterministic OpID (SPEC §4.10, §8.6, §9.7).
+type SideEffect struct {
+	OpID         Hash             `json:"op_id"`
+	DossierID    ID               `json:"dossier_id"`
+	RunID        ID               `json:"run_id"`
+	LeaseEpoch   int64            `json:"lease_epoch"`
+	IntentRev    Revision         `json:"intent_rev"`
+	Action       SideEffectAction `json:"action"`
+	Target       string           `json:"target"`
+	Irreversible bool             `json:"irreversible"`
+	State        SideEffectState  `json:"state"`
+	ResultRef    string           `json:"result_ref,omitempty"`
+	Reason       string           `json:"reason,omitempty"`
+	// HeldPredicate is the unmet condition that releases the effect, set only while the fence
+	// rejection is a policy Hold (SPEC §9.10). It projects into the dossier's held-predicate wait.
+	HeldPredicate string    `json:"held_predicate,omitempty"`
+	RequestedAt   time.Time `json:"requested_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+
+	LeaseNonceHash Hash `json:"lease_nonce_hash,omitempty"`
+	NodeID         ID   `json:"node_id,omitempty"`
+}
+
+// SideEffectOpID computes sha256(dossier_id, intent_rev, action, target) over canonical
+// decimal-length-prefixed fields so distinct tuples never collide (SPEC §4.10).
+func SideEffectOpID(dossierID ID, intentRev Revision, action SideEffectAction, target string) Hash {
+	h := sha256.New()
+	writeField := func(s string) {
+		fmt.Fprintf(h, "%d:%s\x00", len(s), s)
+	}
+	writeField(string(dossierID))
+	writeField(strconv.FormatInt(int64(intentRev), 10))
+	writeField(string(action))
+	writeField(target)
+	return Hash(hex.EncodeToString(h.Sum(nil)))
+}
+
+// AlertKind names the deterministic detector and operational alerts routed through the unified inbox (SPEC §5.1, §7.4, §8.1, §8.5, §10.1).
+type AlertKind string
+
+const (
+	AlertCredentialInvalid    AlertKind = "credential_invalid"
+	AlertBudgetWarning        AlertKind = "budget_warning"
+	AlertFailover             AlertKind = "failover"
+	AlertDeadman              AlertKind = "deadman"
+	AlertDispatchStall        AlertKind = "dispatch_stall"
+	AlertReadyUnrunnable      AlertKind = "ready_unrunnable"
+	AlertIdleWait             AlertKind = "idle_wait"
+	AlertLoop                 AlertKind = "loop"
+	AlertDeliveredUnconfirmed AlertKind = "delivered_unconfirmed"
+	AlertZombie               AlertKind = "zombie"
+	// AlertRunSilent fires on a leased, heartbeating run whose lease has had no runtime
+	// event for RunSilentAfter, unless its pool sits in an accepted RetryAt/backoff
+	// window (SPEC §5.1, §8.3).
+	AlertRunSilent AlertKind = "run_silent"
+	// AlertL3Absent fires when a team member's L3 (and any headless L3) has not been seen for
+	// L3AbsentAfter while that member has an open P0/P1 Ask addressed to them: their L3 is not
+	// picking up work (SPEC §5.1, §7.6).
+	AlertL3Absent AlertKind = "l3_absent"
+	// AlertNodeLost fires when a node has sat node.lost (no heartbeat) for more than
+	// NodeLostGrace without its last heartbeat reporting it draining: a drained node's own
+	// final heartbeat marks the reason "drained" and this never fires for it, so a rolling
+	// restart (drain -> exit -> new instance) never pages (SPEC §5.1, §8.3, §9.3). Resolves
+	// on node.recovered.
+	AlertNodeLost AlertKind = "node_lost"
+	// AlertNodeFlapping fires when a node has gone node.lost three or more times within
+	// NodeFlappingWindow: repeated short-lived loss/recovery cycles, not one grace-period
+	// wait (SPEC §5.1, §8.3).
+	AlertNodeFlapping AlertKind = "node_flapping"
+	// AlertNodeDuplicate fires the instant two non-draining instances of the same node ID
+	// heartbeat within one lease TTL of each other: both may claim leases for that node, which
+	// the kernel never intends (SPEC §8.3, §9.3). A draining old instance alongside a fresh one
+	// is the normal upgrade overlap and never raises this.
+	AlertNodeDuplicate AlertKind = "node_duplicate"
+	// AlertHostedL3Failed fires after HostL3RestartP0Threshold consecutive failed restart
+	// attempts on a hosted L3 session: the node could not bring a fresh session back up
+	// (SPEC §8.3). Resolves once a restart succeeds or the session reports alive again.
+	AlertHostedL3Failed AlertKind = "hosted_l3_failed"
+
+	// AlertBudgetStop is no longer raised: cost is observe-only and token/wall caps only
+	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
+	// and resolved by the detector sweep.
+	AlertBudgetStop AlertKind = "budget_stop"
+)
+
+// AlertState tracks an operational inbox alert (SPEC §7.4).
+type AlertState string
+
+const (
+	AlertOpen     AlertState = "open"
+	AlertResolved AlertState = "resolved"
+)
+
+// Alert is a durable Phase 1 operational alert routed through the unified inbox (SPEC §7.4, §8.1, §8.5, §10.1).
+type Alert struct {
+	ID           ID         `json:"id"`
+	Kind         AlertKind  `json:"kind"`
+	RootCauseKey string     `json:"root_cause_key"`
+	Addressee    ID         `json:"addressee"`
+	Tier         InboxTier  `json:"tier"`
+	Message      string     `json:"message"`
+	DossierIDs   []ID       `json:"dossier_ids"`
+	PoolID       *ID        `json:"pool_id,omitempty"`
+	State        AlertState `json:"state"`
+	OpenedAt     time.Time  `json:"opened_at"`
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+}
+
+// Digest records a daily dead-man or P1 batched inbox digest emitted by L0 (SPEC §7.4, §8.2).
+type Digest struct {
+	ID          ID        `json:"id"`
+	Kind        string    `json:"kind"`
+	Addressee   ID        `json:"addressee"`
+	PeriodKey   string    `json:"period_key"`
+	ItemCount   int       `json:"item_count"`
+	Delivered   bool      `json:"delivered"`
+	Unavailable string    `json:"unavailable,omitempty"`
+	SentAt      time.Time `json:"sent_at"`
+}
+
+// WakeCause names the condition that requested an L2 coordinator wake (SPEC §4.2).
+type WakeCause string
+
+const (
+	WakeAcceptanceFailure WakeCause = "acceptance_failure"
+	WakeInconclusive      WakeCause = "inconclusive"
+	WakeCoordination      WakeCause = "coordination"
+	WakeReviewBlock       WakeCause = "review_block"
+	WakeL3Request         WakeCause = "l3_request"
+)
+
+// WakeTrigger records one pending or consumed L2 wake signal (SPEC §4.2).
+type WakeTrigger struct {
+	ID              ID         `json:"id"`
+	ShardKey        string     `json:"shard_key"`
+	DossierID       ID         `json:"dossier_id"`
+	IntentRev       Revision   `json:"intent_rev"`
+	Cause           WakeCause  `json:"cause"`
+	Detail          string     `json:"detail,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ConsumedByRunID *ID        `json:"consumed_by_run_id,omitempty"`
+	ConsumedAt      *time.Time `json:"consumed_at,omitempty"`
+}
+
+// ShardLock provides per-shard mutual exclusion with epoch CAS and hot-shard bucketing (SPEC §4.2, §11.5).
+type ShardLock struct {
+	ShardKey        string     `json:"shard_key"`
+	Epoch           int64      `json:"epoch"`
+	HolderRunID     *ID        `json:"holder_run_id,omitempty"`
+	LeaseExpiresAt  *time.Time `json:"lease_expires_at,omitempty"`
+	Buckets         int        `json:"buckets"`
+	UnderMergeSince *time.Time `json:"under_merge_since,omitempty"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+// CoordinatorAction is the set of durable rework decisions an L2 run may output (SPEC §4.2, §4.5).
+type CoordinatorAction string
+
+const (
+	CoordPatch          CoordinatorAction = "patch"
+	CoordRedesign       CoordinatorAction = "redesign"
+	CoordEscalateIntent CoordinatorAction = "escalate_intent"
+	CoordStop           CoordinatorAction = "stop"
+)
+
+// CoordinatorDecision is a validated L2 output applied with dossier CAS (SPEC §4.2, §4.5).
+//
+// Tagged snake_case like every other wire type; internal/nodeagent's L2 coordinator
+// prompt asks the model for these exact snake_case field names and parses its output
+// with this type.
+type CoordinatorDecision struct {
+	DossierID    ID                `json:"dossier_id"`
+	Decision     CoordinatorAction `json:"decision"`
+	Brief        string            `json:"brief,omitempty"`
+	BaseRev      Revision          `json:"base_rev"`
+	FailureClass FailureClass      `json:"failure_class,omitempty"`
+	Hypothesis   string            `json:"hypothesis,omitempty"`
+}
+
+// BudgetPolicy stores the human-configured rolling cap and cold-start execution defaults (SPEC §6.10, §10.1–§10.2).
+// Scope is "team" or "kr:<id>".
+type BudgetPolicy struct {
+	Scope             string    `json:"scope"`
+	DailyCapUSD       float64   `json:"daily_cap_usd"`
+	DefaultRunCap     *float64  `json:"default_run_cap,omitempty"`
+	DefaultDossierCap *float64  `json:"default_dossier_cap,omitempty"`
+	UpdatedBy         Principal `json:"updated_by"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}

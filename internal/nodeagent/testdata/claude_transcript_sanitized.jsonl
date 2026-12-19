@@ -1,0 +1,4 @@
+{"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 14283, "cache_read_input_tokens": 15355, "output_tokens": 2870}}}
+{"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 14283, "cache_read_input_tokens": 15355, "output_tokens": 2870}}}
+{"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2952, "cache_read_input_tokens": 29638, "output_tokens": 105}}}
+{"type": "user", "message": {"role": "user"}}

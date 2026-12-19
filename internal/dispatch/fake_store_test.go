@@ -1,0 +1,480 @@
+package dispatch
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+type seqIDs struct {
+	prefix string
+	next   int
+}
+
+func (g *seqIDs) NewID() domain.ID {
+	g.next++
+	if g.prefix == "" {
+		return domain.ID(fmt.Sprintf("id-%04d", g.next))
+	}
+	return domain.ID(fmt.Sprintf("%s-%04d", g.prefix, g.next))
+}
+
+type fakeTx struct {
+	store.Tx
+	objectives map[domain.ID]domain.Objective
+	krs        map[domain.ID]domain.KeyResult
+	dossiers   map[domain.ID]domain.Dossier
+	runs       map[domain.ID]domain.Run
+	artifacts  map[domain.Hash]domain.Artifact
+	links      []domain.ArtifactLink
+
+	verdicts []domain.Verdict
+	asks     map[domain.ID]domain.Ask
+
+	repos map[domain.ID]domain.Repository
+	nodes map[domain.ID]domain.Node
+
+	pools        map[domain.ID]domain.PoolSnapshot
+	claims       map[domain.ID]domain.PathClaim
+	policies     map[string]domain.BudgetPolicy
+	observations []domain.Observation
+	sideEffects  []domain.SideEffect
+	audit        []domain.AuditRow
+	probes       []domain.ProbeResult
+	steers       []domain.Steer
+}
+
+func newFakeTx() *fakeTx {
+	return &fakeTx{
+		objectives: make(map[domain.ID]domain.Objective),
+		krs:        make(map[domain.ID]domain.KeyResult),
+		dossiers:   make(map[domain.ID]domain.Dossier),
+		runs:       make(map[domain.ID]domain.Run),
+		artifacts:  make(map[domain.Hash]domain.Artifact),
+		asks:       make(map[domain.ID]domain.Ask),
+		repos:      make(map[domain.ID]domain.Repository),
+		nodes:      make(map[domain.ID]domain.Node),
+
+		pools:    make(map[domain.ID]domain.PoolSnapshot),
+		claims:   make(map[domain.ID]domain.PathClaim),
+		policies: make(map[string]domain.BudgetPolicy),
+	}
+}
+
+func (f *fakeTx) recordEvent(e domain.AuditRow) error {
+	if e.EventID == "" || e.Kind == "" || e.EntityKind == "" || e.EntityID == "" || e.Actor.ID == "" {
+		return fmt.Errorf("incomplete audit row: %w", store.ErrConflict)
+	}
+	f.audit = append(f.audit, e)
+
+	return nil
+}
+
+func (f *fakeTx) Objectives(_ context.Context) ([]domain.Objective, error) {
+	out := make([]domain.Objective, 0, len(f.objectives))
+	for _, o := range f.objectives {
+		out = append(out, o)
+	}
+	slices.SortFunc(out, func(a, b domain.Objective) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) KeyResult(_ context.Context, id domain.ID) (domain.KeyResult, error) {
+	kr, ok := f.krs[id]
+	if !ok {
+		return domain.KeyResult{}, store.ErrNotFound
+	}
+	return kr, nil
+}
+
+func (f *fakeTx) KeyResults(_ context.Context) ([]domain.KeyResult, error) {
+	out := make([]domain.KeyResult, 0, len(f.krs))
+	for _, kr := range f.krs {
+		out = append(out, kr)
+	}
+	slices.SortFunc(out, func(a, b domain.KeyResult) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) Dossier(_ context.Context, id domain.ID) (domain.Dossier, error) {
+	d, ok := f.dossiers[id]
+	if !ok {
+		return domain.Dossier{}, store.ErrNotFound
+	}
+	return d, nil
+}
+
+func (f *fakeTx) Dossiers(_ context.Context) ([]domain.Dossier, error) {
+	out := make([]domain.Dossier, 0, len(f.dossiers))
+	for _, d := range f.dossiers {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b domain.Dossier) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) Run(_ context.Context, id domain.ID) (domain.Run, error) {
+	r, ok := f.runs[id]
+	if !ok {
+		return domain.Run{}, store.ErrNotFound
+	}
+	return r, nil
+}
+
+func (f *fakeTx) Runs(_ context.Context, dossierID *domain.ID) ([]domain.Run, error) {
+	out := make([]domain.Run, 0, len(f.runs))
+	for _, r := range f.runs {
+		if dossierID != nil && (r.DossierID == nil || *r.DossierID != *dossierID) {
+			continue
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b domain.Run) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) ActiveRuns(_ context.Context) ([]domain.Run, error) {
+	out := make([]domain.Run, 0, len(f.runs))
+	for _, r := range f.runs {
+		if r.EndedAt != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b domain.Run) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) ActiveDossiers(_ context.Context) ([]domain.Dossier, error) {
+	out := make([]domain.Dossier, 0, len(f.dossiers))
+	for _, d := range f.dossiers {
+		if domain.TerminalState(d.State) {
+			continue
+		}
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b domain.Dossier) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) Artifact(_ context.Context, h domain.Hash) (domain.Artifact, error) {
+	a, ok := f.artifacts[h]
+	if !ok {
+		return domain.Artifact{}, store.ErrNotFound
+	}
+	return a, nil
+}
+
+func (f *fakeTx) ArtifactLinks(_ context.Context, dossierID domain.ID) ([]domain.ArtifactLink, error) {
+	var out []domain.ArtifactLink
+	for _, l := range f.links {
+		if l.DossierID == dossierID {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTx) Verdicts(_ context.Context, dossierID domain.ID) ([]domain.Verdict, error) {
+	var out []domain.Verdict
+	for _, v := range f.verdicts {
+		if v.DossierID == dossierID {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeTx) Asks(_ context.Context, dossierID *domain.ID) ([]domain.Ask, error) {
+	var out []domain.Ask
+	for _, a := range f.asks {
+		if dossierID != nil && !slices.Contains(a.DossierIDs, *dossierID) {
+			continue
+		}
+		out = append(out, a)
+	}
+	slices.SortFunc(out, func(a, b domain.Ask) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) Repository(_ context.Context, id domain.ID) (domain.Repository, error) {
+	r, ok := f.repos[id]
+	if !ok {
+		return domain.Repository{}, store.ErrNotFound
+	}
+	return r, nil
+}
+
+func (f *fakeTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Observation, error) {
+	if repo == nil {
+		return slices.Clone(f.observations), nil
+	}
+	out := make([]domain.Observation, 0, len(f.observations))
+	for _, row := range f.observations {
+		if row.RepoID == *repo {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTx) Audit(_ context.Context, _ store.AuditFilter) ([]domain.AuditRow, error) {
+	return slices.Clone(f.audit), nil
+}
+func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeResult, error) {
+	return slices.Clone(f.probes), nil
+}
+func (f *fakeTx) Steers(_ context.Context, dossierID domain.ID) ([]domain.Steer, error) {
+	var out []domain.Steer
+	for _, s := range f.steers {
+		if s.DossierID == dossierID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTx) PendingLiveMessages(_ context.Context, dossierID domain.ID) ([]domain.Steer, error) {
+	var out []domain.Steer
+	for _, s := range f.steers {
+		if s.DossierID == dossierID && s.Live && s.DeliveredAt == nil {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTx) MarkLiveMessagesDelivered(_ context.Context, ids []domain.ID, at time.Time) error {
+	for i := range f.steers {
+		if slices.Contains(ids, f.steers[i].ID) && f.steers[i].DeliveredAt == nil {
+			when := at
+			f.steers[i].DeliveredAt = &when
+		}
+	}
+	return nil
+}
+func (f *fakeTx) Node(_ context.Context, id domain.ID) (domain.Node, error) {
+	n, ok := f.nodes[id]
+	if !ok {
+		return domain.Node{}, store.ErrNotFound
+	}
+	return n, nil
+}
+
+func (f *fakeTx) Pool(_ context.Context, id domain.ID) (domain.PoolSnapshot, error) {
+	p, ok := f.pools[id]
+	if !ok {
+		return domain.PoolSnapshot{}, store.ErrNotFound
+	}
+	return p, nil
+}
+
+func (f *fakeTx) Pools(_ context.Context, nodeID *domain.ID) ([]domain.PoolSnapshot, error) {
+	out := make([]domain.PoolSnapshot, 0, len(f.pools))
+	for _, p := range f.pools {
+		if nodeID != nil && p.NodeID != *nodeID {
+			continue
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b domain.PoolSnapshot) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.PathClaim, error) {
+	out := make([]domain.PathClaim, 0, len(f.claims))
+	for _, c := range f.claims {
+		if repoID != nil && c.RepoID != *repoID {
+			continue
+		}
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b domain.PathClaim) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) SideEffects(_ context.Context, _ *domain.ID) ([]domain.SideEffect, error) {
+	return slices.Clone(f.sideEffects), nil
+}
+func (f *fakeTx) Nodes(_ context.Context) ([]domain.Node, error) {
+	out := make([]domain.Node, 0, len(f.nodes))
+	for _, n := range f.nodes {
+		out = append(out, n)
+	}
+	slices.SortFunc(out, func(a, b domain.Node) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	return out, nil
+}
+
+func (f *fakeTx) SideEffect(_ context.Context, _ domain.Hash) (domain.SideEffect, error) {
+	return domain.SideEffect{}, store.ErrNotFound
+}
+func (f *fakeTx) BudgetPolicies(_ context.Context) ([]domain.BudgetPolicy, error) {
+	out := make([]domain.BudgetPolicy, 0, len(f.policies))
+	for _, p := range f.policies {
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b domain.BudgetPolicy) int { return strings.Compare(a.Scope, b.Scope) })
+	return out, nil
+}
+
+// Write methods.
+func (f *fakeTx) InsertRun(_ context.Context, r domain.Run, e domain.AuditRow) error {
+	if _, exists := f.runs[r.ID]; exists {
+		return store.ErrConflict
+	}
+	if e.EntityKind != domain.EntityRun || e.EntityID != r.ID {
+		return store.ErrConflict
+	}
+	// Mirror 0005_fleet_execution.sql CHECK constraints.
+	if (r.Role == domain.RunVerifier || r.Role == domain.RunMerge) && r.Model != nil {
+		return fmt.Errorf("verifier/merge run must have nil model: %w", store.ErrConflict)
+	}
+	if r.LeaseEpoch == 0 && r.NodeID != "" {
+		return fmt.Errorf("epoch 0 requires empty node_id: %w", store.ErrConflict)
+	}
+	if r.LeaseExpiresAt != nil && r.LeaseEpoch == 0 {
+		return fmt.Errorf("lease_expires_at requires positive epoch: %w", store.ErrConflict)
+	}
+	f.runs[r.ID] = r
+	return f.recordEvent(e)
+}
+
+func (f *fakeTx) UpdateRun(_ context.Context, expectedEpoch int64, r domain.Run, e domain.AuditRow) error {
+	cur, ok := f.runs[r.ID]
+	if !ok || cur.LeaseEpoch != expectedEpoch || r.LeaseEpoch < expectedEpoch {
+		return store.ErrConflict
+	}
+	if e.EntityKind != domain.EntityRun || e.EntityID != r.ID {
+		return store.ErrConflict
+	}
+	f.runs[r.ID] = r
+	return f.recordEvent(e)
+}
+
+func (f *fakeTx) AppendEvent(_ context.Context, e domain.AuditRow) error {
+	return f.recordEvent(e)
+}
+func (f *fakeTx) InsertPathClaim(_ context.Context, c domain.PathClaim, e domain.AuditRow) error {
+	if _, exists := f.claims[c.ID]; exists {
+		return store.ErrConflict
+	}
+	if e.EntityKind != domain.EntityPathClaim || e.EntityID != c.ID {
+		return store.ErrConflict
+	}
+	f.claims[c.ID] = c
+	return f.recordEvent(e)
+}
+func (f *fakeTx) ReleasePathClaim(_ context.Context, id domain.ID, releasedAt time.Time, e domain.AuditRow) error {
+	c, ok := f.claims[id]
+	if !ok || c.ReleasedAt != nil {
+		return store.ErrConflict
+	}
+	if e.EntityKind != domain.EntityPathClaim || e.EntityID != id {
+		return store.ErrConflict
+	}
+	c.ReleasedAt = &releasedAt
+	f.claims[id] = c
+	return f.recordEvent(e)
+}
+func intReading(v int) domain.Reading[int] {
+	return domain.Reading[int]{Value: &v}
+}
+
+func unavailIntReading(reason string) domain.Reading[int] {
+	return domain.Reading[int]{Unavailable: reason}
+}
+
+// addMeasuredRun seeds a completed, measured run so GateCost/BudgetBreaker see it as spend.
+func addMeasuredRun(tx *fakeTx, now time.Time, id domain.ID, dossierID *domain.ID, role domain.RunRole, cost float64) {
+	basis := domain.BasisMeasured
+	ended := now.Add(-time.Minute)
+	out := domain.RunSucceeded
+	tx.runs[id] = domain.Run{
+		ID: id, DossierID: dossierID, Role: role, Runtime: "codex",
+		NodeID: "node-1", LeaseEpoch: 1, RouterStateVer: RouterStateVer,
+		PolicyPackVer: PolicyPackVer, IntentRev: 1, ReservedCost: cost,
+		Cost: &cost, CostBasis: &basis, StartedAt: now.Add(-2 * time.Minute),
+		EndedAt: &ended, Outcome: &out,
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func tierPtr(t domain.ModelTier) *domain.ModelTier { return &t }
+
+func complexityPtr(c domain.ComplexityTier) *domain.ComplexityTier { return &c }
+
+func hashHex(seed string) domain.Hash {
+	// Deterministic valid 64-hex hash for fixtures.
+	return domain.SideEffectOpID(domain.ID(seed), 1, domain.ActionPush, seed)
+}
+
+func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, domain.PoolSnapshot) {
+	tx := newFakeTx()
+	human := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Title: "Ship M1", Priority: 1, CreatedBy: human, CreatedAt: now}
+	tx.krs["kr-1"] = domain.KeyResult{ID: "kr-1", ObjectiveID: "obj-1", Title: "Fleet execution", CreatedBy: human, CreatedAt: now}
+	tx.policies["team"] = domain.BudgetPolicy{
+		Scope:       "team",
+		DailyCapUSD: 100.0,
+		UpdatedBy:   human,
+		UpdatedAt:   now,
+	}
+	dossier := domain.Dossier{
+		ID:    "dos-1",
+		KRID:  "kr-1",
+		Owner: "alice",
+		Rev:   1,
+		Intent: domain.Intent{
+			IntentDraft: domain.IntentDraft{
+				Goal: "Implement fast-path scheduler",
+				Acceptance: []domain.Check{
+					{ID: "chk-1", Kind: domain.CheckProbe, Spec: "go test ./internal/dispatch", Required: true},
+				},
+			},
+			Rev:    1,
+			SHA256: hashHex("intent-1"),
+		},
+		Weight:        domain.WeightStandard,
+		RepoTargets:   []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/dispatch"}}},
+		State:         domain.DossierOpen,
+		WaitingOn:     domain.WaitNone,
+		PolicyPackVer: PolicyPackVer,
+		CreatedBy:     human,
+		CreatedAt:     now,
+		LastEventAt:   now,
+	}
+	tx.dossiers[dossier.ID] = dossier
+
+	node := domain.Node{
+		ID:           "node-1",
+		Rev:          1,
+		Owner:        "alice",
+		TokenHash:    hashHex("node-1-token"),
+		AcceptFrom:   []domain.ID{"alice"},
+		Repos:        []domain.ID{"repo-1"},
+		Runtimes:     []string{"codex", "claude"},
+		Capabilities: []string{"linux", "go"},
+		QuotaSharing: domain.QuotaOwnOnly,
+		RegisteredAt: now,
+	}
+	tx.nodes[node.ID] = node
+
+	pool := domain.PoolSnapshot{
+		ID:             "pool-a",
+		NodeID:         "node-1",
+		Runtime:        "codex",
+		Models:         []string{"codex-low", "codex-mid", "codex-high", "codex-strong"},
+		AllowedRepos:   []domain.ID{"repo-1"},
+		Circuit:        domain.CircuitClosed,
+		RemainingUnits: intReading(10),
+		LastProbeAt:    &now,
+		ProbeOK:        boolPtr(true),
+		UpdatedAt:      now,
+	}
+	tx.pools[pool.ID] = pool
+
+	return tx, dossier, node, pool
+}

@@ -1,0 +1,493 @@
+// Command agy adapts the Agy CLI stream-json protocol to the runtime contract.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/plugin"
+	runtimecli "github.com/teuet/teuet/plugins/runtime/internal"
+)
+
+var (
+	requiredAgyFlags = []string{
+		"--output-format", "--model", "--mode", "--dangerously-skip-permissions",
+		"--add-dir", "-p", "--conversation",
+	}
+	conversationID = regexp.MustCompile(`"conversation_id"\s*:\s*"([0-9a-f-]{36})"`)
+	shellSafePath  = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
+)
+
+type agyAdapter struct {
+	cli runtimecli.CLI
+}
+
+var agyEffortSuffixes = []string{"-low", "-medium", "-mid", "-high", "-xhigh", "-max"}
+
+// agyModel selects the model variant for an explicit dispatch effort (agy encodes effort in the model name).
+func agyModel(model, effort string) string {
+	model = strings.TrimSpace(model)
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if model == "" || effort == "" {
+		return model
+	}
+	lower := strings.ToLower(model)
+	for _, suf := range agyEffortSuffixes {
+		if strings.HasSuffix(lower, suf) {
+			model = model[:len(model)-len(suf)]
+			break
+		}
+	}
+	return model + "-" + effort
+}
+
+func buildAgyArgs(req plugin.StartRequest, sessionID string) []string {
+	dir := runtimecli.FirstText(runtimecli.WorkDir(req), ".")
+	path := dir
+	if !shellSafePath.MatchString(path) {
+		path = "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
+	}
+	prompt := "Your shell may start outside your working directory: run `cd " + path + "` before any command.\n\n" + req.Prompt
+
+	args := []string{"--output-format", "stream-json"}
+	if model := agyModel(req.Model, req.Effort); model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, "--mode", "auto", "--dangerously-skip-permissions", "--add-dir", dir)
+	args = runtimecli.AddDirs(args, req.Sandbox.ExtraWritable)
+	if sessionID != "" {
+		args = append(args, "--conversation", sessionID)
+	}
+	return append(args, "-p", prompt)
+}
+
+// Probe checks the installed agy CLI's flags, then reads its own read-only "usage" command.
+// agy has no confirmed read-only status command (unlike claude's "auth status" or codex's
+// "login status"), so a failed usage read is reported as quota-unavailable, not auth
+// failure, and a healthy probe here does not itself prove the stored credential is valid,
+// only that the binary is installed, up to date, and its usage report is reachable (SPEC
+// §8.1, §12.2).
+func (a *agyAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plugin.ProbeResponse, error) {
+	resp, err := a.cli.Probe(ctx, req, requiredAgyFlags)
+	if err != nil || !resp.OK {
+		return resp, err
+	}
+	a.applyAgyUsage(ctx, req.Env, req.Model, &resp)
+	return resp, nil
+}
+
+// agyUsageFamily is agy's own read-only "usage" command's model-family row label — its
+// equivalent of the other adapters' usage sources (SPEC §8.1, §9.1, §12.2); no new
+// network call and no secret crosses this boundary, since the adapter only reads its own
+// CLI's read-only report. A pool's reading comes from the family its model routes to.
+type agyUsageFamily string
+
+const (
+	agyUsageFamilyGemini      agyUsageFamily = "Gemini Models"
+	agyUsageFamilyClaudeOrGPT agyUsageFamily = "Claude and GPT models"
+)
+
+// agyUsageReading is one governing-window reading parsed from one model family's rows of
+// agy's own "usage" report.
+type agyUsageReading struct {
+	remaining float64
+	window    string
+	resetsAt  *time.Time
+}
+
+// agyUsageFamilyForModel maps a pool's model to the family row agy's own "usage" report
+// carries its reading under: Gemini models read the "Gemini Models" rows, claude-*/gpt-*
+// models read the "Claude and GPT models" rows. Returns "" for a model naming neither.
+func agyUsageFamilyForModel(model string) agyUsageFamily {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(m, "gemini"):
+		return agyUsageFamilyGemini
+	case strings.HasPrefix(m, "claude"), strings.HasPrefix(m, "gpt"):
+		return agyUsageFamilyClaudeOrGPT
+	default:
+		return ""
+	}
+}
+
+// agyUsageWindowLabel renders agy's own window column ("Weekly Limit Remaining", "Five Hour
+// Limit Remaining") as Fleet names it.
+func agyUsageWindowLabel(column string) string {
+	switch c := strings.ToLower(column); {
+	case strings.Contains(c, "weekly"):
+		return "weekly"
+	case strings.Contains(c, "five hour"):
+		return "5h"
+	default:
+		return strings.TrimSpace(column)
+	}
+}
+
+// parseAgyUsageText parses agy's own "usage" command's real output: one row per
+// family/window, tab-separated as family, window label, remaining percent (or "disabled",
+// meaning no limit for that window, which this skips rather than treat as 0 remaining), and
+// an optional resets_at. It returns family's governing (lowest-remaining) window among its
+// rows, or ok=false when family has no row with a parseable remaining percent.
+func parseAgyUsageText(text string, family agyUsageFamily) (agyUsageReading, bool) {
+	var best agyUsageReading
+	found := false
+	for line := range strings.SplitSeq(text, "\n") {
+		cols := strings.Split(line, "\t")
+		if len(cols) < 3 || agyUsageFamily(strings.TrimSpace(cols[0])) != family {
+			continue
+		}
+		value := strings.TrimSpace(cols[2])
+		if strings.EqualFold(value, "disabled") {
+			continue
+		}
+		remaining, err := strconv.ParseFloat(strings.TrimSuffix(value, "%"), 64)
+		if err != nil {
+			continue
+		}
+		var resetsAt *time.Time
+		if len(cols) > 3 {
+			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(cols[3])); err == nil {
+				resetsAt = &t
+			}
+		}
+		if !found || remaining < best.remaining {
+			found = true
+			best = agyUsageReading{remaining: remaining, window: agyUsageWindowLabel(cols[1]), resetsAt: resetsAt}
+		}
+	}
+	return best, found
+}
+
+// applyAgyUsage reads agy's own usage report, parses model's governing family's rows, and
+// sets that reading on resp, scaled to basis points on RemainingUnits/CapacityUnits so
+// existing unit-based routing already uses it. A failure to run the command, a model naming
+// neither family, or no parseable row for that family reports why in resp.QuotaUnavailable
+// rather than guess (K7); this never fails the probe itself, which by this point has only
+// confirmed the binary is installed and up to date, not that the stored credential is valid
+// (agy has no confirmed read-only status command to check that separately).
+func (a *agyAdapter) applyAgyUsage(ctx context.Context, env map[string]string, model string, resp *plugin.ProbeResponse) {
+	bin := a.cli.ResolveBinary(env)
+	res, err := plugin.RunDetachedCommand(ctx, "", plugin.MergeEnv(nil, env), nil, 64<<10, bin, "usage")
+	if ctx.Err() != nil || err != nil || res.ExitCode != 0 {
+		resp.QuotaUnavailable = plugin.QuotaSourceUnavailable
+		return
+	}
+	family := agyUsageFamilyForModel(model)
+	if family == "" {
+		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
+		return
+	}
+	reading, ok := parseAgyUsageText(res.Stdout, family)
+	if !ok {
+		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
+		return
+	}
+
+	remaining := reading.remaining
+	resp.RemainingPercent = &remaining
+	resp.Window = reading.window
+	resp.ResetsAt = reading.resetsAt
+	units := int(math.Round(remaining * 100))
+	capacity := 10000
+	resp.RemainingUnits = &units
+	resp.CapacityUnits = &capacity
+}
+
+func (a *agyAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	return a.run(ctx, req, buildAgyArgs(req, ""), emit)
+}
+
+func (a *agyAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	id := strings.TrimSpace(req.SessionID)
+	if id == "" {
+		return plugin.ErrMissingSessionID
+	}
+	return a.run(ctx, req, buildAgyArgs(req, id), emit)
+}
+
+// run streams one agy turn. It mirrors runtimecli.CLI.Run (used by the grok
+// adapter) for session capture, usage, output, and exit handling, but adds
+// one thing that generic helper cannot: before parseAgyLine's own handling
+// of a line, it checks agyProgress, and if the line is an init or
+// step_update row it emits that as a non-terminal Output event immediately,
+// not just once the run finishes. init/step_update rows otherwise carry no
+// terminal result and no assistant text parseAgyLine recognizes, so without
+// this a long agy run emits nothing at all until its last line — a 0-byte
+// live stream and transcript, and a spurious run_silent (SPEC §5.1, §8.3) —
+// the same way claude's and codex's own streams already keep moving the
+// run's last-event time while they work (dossier
+// id-B5AUAJYCLRXWESVS4UB2575NOC).
+func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
+	bin := a.cli.ResolveBinary(req.Env)
+	env := plugin.MergeEnv(nil, req.Env)
+
+	var terminal, sessionEmitted bool
+	var failures, output, streamOut strings.Builder
+	var finalOut string
+	var usage plugin.Usage
+	var totals runtimecli.CumulativeUsage
+	var emitErr error
+	emitUsage := func() error { return totals.Emit(usage, emit) }
+
+	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
+		if progress := agyProgress(raw); progress != "" {
+			if emitErr = emit(plugin.Event{Output: progress}); emitErr != nil {
+				return emitErr
+			}
+		}
+		line := parseAgyLine(raw)
+		terminal = terminal || line.Terminal
+		appendAgyDiagnostic(&failures, line.Failure)
+		appendAgyDiagnostic(&output, line.Text)
+		if line.Output != "" {
+			if line.Terminal {
+				finalOut = strings.TrimSpace(line.Output)
+			} else {
+				appendAgyBounded(&streamOut, line.Output, 1<<20)
+			}
+		}
+		if line.Usage.Tokens != nil {
+			t := *line.Usage.Tokens
+			if usage.Tokens == nil || *usage.Tokens != t {
+				usage.Tokens = &t
+			}
+		}
+		if line.Usage.Cost != nil {
+			c := *line.Usage.Cost
+			if usage.Cost == nil || *usage.Cost != c || !sameAgyBasis(usage.Basis, line.Usage.Basis) {
+				usage.Cost = &c
+				usage.Basis = nil
+				if line.Usage.Basis != nil {
+					basis := *line.Usage.Basis
+					usage.Basis = &basis
+				}
+			}
+		}
+		if line.SessionID != "" && !sessionEmitted {
+			sessionEmitted = true
+			emitErr = emit(plugin.Event{SessionID: line.SessionID})
+		}
+		if emitErr == nil {
+			emitErr = emitUsage()
+		}
+		return emitErr
+	}, bin, args...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if emitErr != nil {
+		return emitErr
+	}
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		var lookupErr *exec.Error
+		var pathErr *os.PathError
+		if errors.As(err, &lookupErr) || (errors.As(err, &pathErr) && pathErr.Op == "fork/exec") {
+			return agyEmitExit(emit, 127, agyEnvironmentError(err.Error()))
+		}
+		return err
+	}
+	if err := emitUsage(); err != nil {
+		return err
+	}
+	// A completed turn wins over transient retry text from the CLI.
+	if terminal && failures.Len() == 0 && exitCode == 0 {
+		if out := runtimecli.FirstText(finalOut, streamOut.String()); out != "" {
+			if err := emit(runtimecli.OutputEvent(out)); err != nil {
+				return err
+			}
+		}
+		return agyEmitExit(emit, exitCode, nil)
+	}
+	diagnostic := runtimecli.FirstText(failures.String(), output.String())
+	diagnostic = strings.TrimSpace(diagnostic + "\n" + stderr)
+	classificationCode := exitCode
+	if exitCode == 0 {
+		classificationCode = 1
+		if diagnostic == "" {
+			diagnostic = "agy stream ended without a result"
+		}
+	}
+	return agyEmitExit(emit, exitCode, runtimecli.Classify(classificationCode, diagnostic, time.Now()))
+}
+
+func appendAgyDiagnostic(b *strings.Builder, message string) {
+	appendAgyBounded(b, message, 8<<10)
+}
+
+func appendAgyBounded(b *strings.Builder, message string, limit int) {
+	if message = strings.TrimSpace(message); message != "" && b.Len() < limit {
+		b.WriteString(message[:min(len(message), limit-b.Len())])
+		b.WriteByte('\n')
+	}
+}
+
+func agyEmitExit(emit func(plugin.Event) error, code int, failure *plugin.RuntimeError) error {
+	if failure != nil {
+		if err := emit(plugin.Event{Error: failure}); err != nil {
+			return err
+		}
+	}
+	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: code}})
+}
+
+func agyEnvironmentError(message string) *plugin.RuntimeError {
+	message = strings.TrimSpace(message)
+	return &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: message[:min(len(message), 1024)]}
+}
+
+func sameAgyBasis(a, b *domain.Basis) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func parseAgyLine(line []byte) runtimecli.Line {
+	var row struct {
+		runtimecli.Spend
+		Event   string           `json:"event"`
+		Role    string           `json:"role"`
+		Status  string           `json:"status"`
+		Error   json.RawMessage  `json:"error"`
+		Message json.RawMessage  `json:"message"`
+		Result  json.RawMessage  `json:"result"`
+		Text    string           `json:"text"`
+		Usage   runtimecli.Spend `json:"usage"`
+		Stats   runtimecli.Spend `json:"stats"`
+	}
+	if err := json.Unmarshal(line, &row); err != nil {
+		return runtimecli.Line{Text: string(line)}
+	}
+
+	// Agy 1.5 nests the terminal status/response/usage under "result" instead
+	// of reporting them at the top level. Recognize that shape first and fall
+	// back to the older flat format otherwise.
+	var nested struct {
+		Status   string           `json:"status"`
+		Response string           `json:"response"`
+		Usage    runtimecli.Spend `json:"usage"`
+	}
+	if len(row.Result) > 0 && json.Unmarshal(row.Result, &nested) == nil && nested.Status != "" {
+		result := runtimecli.Line{
+			Terminal: true,
+			Usage:    runtimecli.ReportedUsage(nested.Usage, row.Spend, row.Usage, row.Stats),
+		}
+		if match := conversationID.FindSubmatch(line); len(match) > 0 {
+			result.SessionID = string(match[1])
+		}
+		status := strings.ToLower(strings.TrimSpace(nested.Status))
+		if status == "success" || status == "ok" {
+			result.Output = nested.Response
+		} else {
+			result.Failure = runtimecli.FirstText(nested.Response, "agy result status: "+runtimecli.FirstText(nested.Status, "missing"))
+		}
+		return result
+	}
+
+	resultText := runtimecli.FirstText(runtimecli.ErrorText(row.Result), row.Text)
+	result := runtimecli.Line{
+		Terminal: row.Event == "result",
+		Failure:  runtimecli.ErrorText(row.Error),
+		Text:     runtimecli.FirstText(runtimecli.ErrorText(row.Message), resultText),
+	}
+	if match := conversationID.FindSubmatch(line); len(match) > 0 {
+		result.SessionID = string(match[1])
+	}
+	if row.Event == "message" && (row.Role == "" || row.Role == "assistant") {
+		result.Output = resultText
+	}
+	if result.Terminal {
+		result.Usage = runtimecli.ReportedUsage(row.Spend, row.Usage, row.Stats)
+		if row.Status != "success" && row.Status != "ok" {
+			result.Failure = runtimecli.FirstText(result.Failure, result.Text, "agy result status: "+runtimecli.FirstText(row.Status, "missing"))
+		} else {
+			result.Output = resultText
+		}
+	}
+	if row.Event == "error" {
+		result.Failure = runtimecli.FirstText(result.Failure, result.Text, "agy reported an error")
+	}
+	return result
+}
+
+// agyProgress reports a short, human-readable line for an agy init or
+// step_update row — the two event kinds parseAgyLine leaves with no
+// Output and no Failure, because they carry no terminal result and (bar
+// agent_response text) no assistant-visible text. The run loop emits
+// whatever this returns as its own non-terminal Output event, immediately,
+// so that a run_silent check and the live stream see activity for every
+// tool call and assistant message as agy reports it, not only once the
+// whole turn ends. Returns "" for a row that is neither (including the
+// terminal "result" row, which parseAgyLine already handles) or carries no
+// progress worth reporting.
+func agyProgress(line []byte) string {
+	var row struct {
+		Event string `json:"event"`
+		Init  *struct {
+			Model json.RawMessage `json:"model"`
+		} `json:"init"`
+		StepUpdate *struct {
+			StepType  string `json:"step_type"`
+			ToolName  string `json:"tool_name"`
+			Text      string `json:"text"`
+			TextDelta string `json:"text_delta"`
+		} `json:"step_update"`
+	}
+	if err := json.Unmarshal(line, &row); err != nil {
+		return ""
+	}
+	switch row.Event {
+	case "init":
+		model := ""
+		if row.Init != nil {
+			var s string
+			if json.Unmarshal(row.Init.Model, &s) == nil {
+				model = strings.TrimSpace(s)
+			}
+		}
+		return strings.TrimSpace("init " + model)
+	case "step_update":
+		su := row.StepUpdate
+		if su == nil {
+			return ""
+		}
+		switch su.StepType {
+		case "tool":
+			name := strings.TrimSpace(su.ToolName)
+			if name == "" {
+				return "tool"
+			}
+			return "tool " + name
+		case "agent_response":
+			return strings.TrimSpace(runtimecli.FirstText(su.Text, su.TextDelta))
+		default:
+			return strings.TrimSpace(su.StepType)
+		}
+	default:
+		return ""
+	}
+}
+
+func main() {
+	hs := plugin.Handshake{
+		Kind:            plugin.KindRuntime,
+		ContractVersion: plugin.ContractVersion,
+		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage"},
+	}
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy"}}
+	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {
+		fmt.Fprintf(os.Stderr, "agy runtime adapter: %v\n", err)
+		os.Exit(1)
+	}
+}

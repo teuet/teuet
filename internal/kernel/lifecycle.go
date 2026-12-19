@@ -1,0 +1,533 @@
+package kernel
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (s *service) CreateObservedDossier(ctx context.Context, tx store.Tx, actor domain.Principal, draft domain.DossierDraft, at time.Time) (domain.Dossier, error) {
+	draft.Weight = domain.WeightLight
+	c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(at)}
+	return c.createDossier(draft)
+}
+
+func (s *service) TryDeliverObserved(ctx context.Context, tx store.Tx, actor domain.Principal, link domain.ArtifactLink, at time.Time) error {
+	c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(at)}
+	if link.ObservationID == nil || link.RunID != nil {
+		return invalid("observed delivery requires an observation link")
+	}
+	d, err := tx.Dossier(ctx, link.DossierID)
+	if err != nil {
+		return err
+	}
+	if link.IntentRev != d.Intent.Rev || domain.TerminalState(d.State) {
+		return store.ErrConflict
+	}
+	d, err = c.deliverObserved(d, link)
+	if err != nil {
+		return err
+	}
+	return c.touch(d)
+}
+
+func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (domain.Dossier, error) {
+	if len(d.RepoTargets) > 1 {
+		return d, nil
+	}
+	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
+		return d, nil
+	}
+	ready, err := c.readyForDelivery(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if !ready {
+		return c.refreshWait(d)
+	}
+	artifact, err := c.tx.Artifact(c.ctx, link.ArtifactSHA256)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if artifact.Type != domain.ArtifactCommit || validateArtifact(artifact) != nil {
+		return domain.Dossier{}, invalid("observed delivery requires a scan-accepted commit")
+	}
+	if d.State == domain.DossierOpen {
+		d, err = c.setState(d, domain.DossierRunning, "observed_work")
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	d, err = c.deliver(d, link.ArtifactSHA256, "observed_commit", link.ID, *link.ObservationID)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.reconcileDelivery(d, nil)
+}
+
+func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs ...domain.ID) (domain.Dossier, error) {
+	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
+		return domain.Dossier{}, invalid("delivery requires running or delivered work")
+	}
+	if d.State == domain.DossierDelivered && d.Delivery != nil &&
+		d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == hash {
+		return d, nil
+	}
+	if c.s.cfg.Dispatch != nil && reason == "run_receipt" && len(d.RepoTargets) > 0 && d.Weight == domain.WeightLight {
+		var err error
+		d, err = c.upgradeWeight(d, "irreversible_side_effect")
+		if err != nil {
+			return d, err
+		}
+	}
+	next := d
+	next.State = domain.DossierDelivered
+	next.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev, DeliveredAt: c.at}
+	next, err := c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{
+		ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash},
+	})
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.evaluateAcceptance(next)
+}
+
+func (c command) refreshWait(d domain.Dossier) (domain.Dossier, error) {
+	return c.save(d, d, domain.EventDossierWaitingChanged, domain.EventDetail{})
+}
+
+func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, error) {
+	ready, err := c.readyForDelivery(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if !ready {
+		return c.refreshWait(d)
+	}
+	link, err := c.pendingObservation(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if link != nil {
+		return c.deliverObserved(d, *link)
+	}
+	if reactivated && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		decision, err := c.acceptance(d)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if !decision.failed {
+			d, err = c.setState(d, domain.DossierRunning, "retained_delivery")
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			return c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery")
+		}
+		if decision.humanReject != nil {
+			// reactivate() already left d.State outside Delivered (it reset to Open before
+			// calling reconcile), so evaluateAcceptance's own carry-the-reason step below never
+			// runs: it only fires from a Delivered dossier. Without this, a reject recorded
+			// while the dossier was parked would lose its reason text and hand the next worker
+			// a bare "acceptance_failed" code instead of what the human actually objected to.
+			note := humanRejectReworkNote(*decision.humanReject, d.Delivery.ArtifactSHA256)
+			if d.Approach != note {
+				next := d
+				next.Approach = note
+				d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{
+					ReasonCode: "acceptance_failed", RelatedIDs: []domain.ID{decision.humanReject.ID},
+					ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
+				})
+				if err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+		}
+	}
+	d, err = c.refreshWait(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.evaluateAcceptance(d)
+}
+
+// Select a pending observation by link-event order. In particular, a dependency
+// change or a sweep must not redeliver the same commit after T5.
+func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, error) {
+	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[domain.ID]domain.ArtifactLink)
+	for _, link := range links {
+		if link.ObservationID != nil && link.IntentRev == d.Intent.Rev {
+			byID[link.ID] = link
+		}
+	}
+	if len(byID) == 0 {
+		return nil, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
+		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventArtifactLinked, domain.EventDossierStateChanged},
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
+			row.Kind == domain.EventDossierStateChanged && row.Detail.ReasonCode != "acceptance_failed" && slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+			break
+		}
+		if link, ok := byID[row.EntityID]; row.Kind == domain.EventArtifactLinked && ok {
+			if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || d.Delivery.ArtifactSHA256 != link.ArtifactSHA256 {
+				return &link, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error) {
+	if !canPlan(actor) {
+		return steer.Result{}, ErrForbidden
+	}
+	if (req.OnBehalfOf != nil || req.SourceMsgID != "") &&
+		(actor.Kind != domain.PrincipalL3 || req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID)) {
+		return steer.Result{}, ErrForbidden
+	}
+	token := req.ActionToken
+	req.ActionToken = ""
+	mark, err := actionMark(token, req)
+	if err != nil {
+		return steer.Result{}, err
+	}
+	req.Mark = mark
+	return write(ctx, s, actor, func(c command) (steer.Result, error) {
+		if s.steering == nil {
+			return steer.Result{}, invalid("steering is unavailable")
+		}
+		if prior, err := c.priorAction(mark); prior != nil || err != nil {
+			if err != nil {
+				return steer.Result{}, err
+			}
+			return c.replaySteer(*prior)
+		}
+		effects := steerEffects{command: c, resolution: req.ResolvesConflictID}
+		result, err := s.steering.Apply(ctx, c.tx, effects, actor, req, c.at)
+		if err == nil && result.Outcome == steer.RateLimited {
+			err = c.askForConsolidatedIntent(req)
+		}
+		return result, err
+	})
+}
+
+const consolidateIntentPrefix = domain.ConsolidateIntentAskPrefix
+
+func (c command) askForConsolidatedIntent(req steer.Request) error {
+	d, err := c.tx.Dossier(c.ctx, req.DossierID)
+	if err != nil {
+		return err
+	}
+	addressee := c.actor.ID
+	if req.OnBehalfOf != nil {
+		addressee = *req.OnBehalfOf
+	} else if c.actor.Kind == domain.PrincipalL3 {
+		addressee = d.Owner
+		tokens, err := c.tx.Tokens(c.ctx, nil)
+		if err != nil {
+			return err
+		}
+		for _, token := range tokens {
+			if token.Principal == c.actor {
+				addressee = token.Owner
+				break
+			}
+		}
+	}
+	key := consolidateIntentPrefix + string(d.ID) + ":" + string(c.actor.ID)
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return err
+	}
+	for _, ask := range asks {
+		if ask.RootCauseKey == key && ask.Addressee == addressee &&
+			(ask.State == domain.AskOpen || ask.OpenedAt.After(c.at.Add(-steer.CorrectionWindow))) {
+			return nil
+		}
+	}
+	c.actor = l0
+	_, err = c.openAsk(domain.Ask{
+		Kind: domain.AskProductTradeoff, Addressee: addressee, DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: key, Question: "Consolidate the corrections into one intent revision and submit it after the steer rate limit clears.",
+		Options: []string{"acknowledge"}, Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)),
+		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+	})
+	return err
+}
+
+type steerEffects struct {
+	command
+	resolution *domain.ID
+}
+
+func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
+	if event.Scope == domain.SteerInfo {
+		if err := c.touch(d); err != nil {
+			return domain.Dossier{}, err
+		}
+		d.LastEventAt = later(d.LastEventAt, c.at)
+		return d, nil
+	}
+	if domain.TerminalState(d.State) {
+		return domain.Dossier{}, invalid("terminal dossier")
+	}
+	if event.BaseRev == nil || *event.BaseRev != d.Rev {
+		return domain.Dossier{}, store.ErrConflict
+	}
+	detail := domain.EventDetail{RelatedIDs: []domain.ID{event.ID}, ReasonCode: string(event.Scope)}
+	next := d
+	switch event.Scope {
+	case domain.SteerGoalAcceptance:
+		if event.Payload.Intent == nil {
+			return domain.Dossier{}, invalid("intent steer lacks intent")
+		}
+		draft := *event.Payload.Intent
+		if draft.Title == "" {
+			draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
+		}
+		// A goal_acceptance steer may also replace the dossier's repository targets and path
+		// claims in the same revision, so a scope correction never needs a new dossier (SPEC §2.1, §2.7).
+		targets := d.RepoTargets
+		if event.Payload.RepoTargets != nil {
+			var err error
+			if targets, err = c.repoTargets(*event.Payload.RepoTargets); err != nil {
+				return domain.Dossier{}, err
+			}
+		}
+		intent, err := makeIntent(draft, d.Intent.Rev+1, len(targets))
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) {
+			return c.reaffirm(d, detail)
+		}
+		next.Intent = intent
+		next.RepoTargets = targets
+		next.WaitingOn = domain.WaitNone
+		// A goal_acceptance steer on a delivery that already merged, which does not add any
+		// required check beyond what that merged commit already proved, cannot be proven by
+		// reworking either: hold on WaitL3 with a finding instead of looping (SPEC §4.5). The new Intent still saves (the goal text may have changed usefully even
+		// though its checks did not); only the state and wait differ from an ordinary rework.
+		noNewTest := false
+		if d.State == domain.DossierDelivered {
+			merged, err := c.mergedDelivery(d)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if merged && fixForwardHasNoNewTest(d.Intent.Acceptance, intent.Acceptance) {
+				noNewTest = true
+			} else {
+				next.State = domain.DossierRunning
+			}
+		}
+		if err := c.revokeRuns(d.ID, "intent_revised"); err != nil {
+			return domain.Dossier{}, err
+		}
+		saved, err := c.save(d, next, domain.EventIntentRevised, detail)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if noNewTest {
+			return c.openFixForwardFinding(saved)
+		}
+		return saved, nil
+	case domain.SteerApproach:
+		if event.Payload.Approach == nil {
+			return domain.Dossier{}, invalid("approach steer lacks approach")
+		}
+		next.Approach = *event.Payload.Approach
+		switch {
+		case len(event.Payload.Invalidates) > 0:
+			stale := event.Payload.Invalidates
+			runs, err := c.tx.Runs(c.ctx, &d.ID)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			for _, id := range stale {
+				if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.ID == id && run.EndedAt == nil }) {
+					return domain.Dossier{}, invalid("steer invalidates a run that is not active on this dossier")
+				}
+			}
+			if err := c.revokeRunsWhere(d.ID, "steer_invalidated", func(run domain.Run) bool { return !slices.Contains(stale, run.ID) }); err != nil {
+				return domain.Dossier{}, err
+			}
+			detail.RelatedIDs = append(detail.RelatedIDs, stale...)
+		case next.Approach == d.Approach:
+			return c.reaffirm(d, detail)
+		default:
+			// No caller names the runs an approach correction makes stale (Invalidates is never
+			// set from the CLI or portal), so without this the active worker run would keep
+			// executing on the stale approach text until it ends on its own. Revoke it so the
+			// correction reaches the very next lease brief, the same way a goal_acceptance steer
+			// already revokes every active run on an intent revision.
+			runs, err := c.tx.Runs(c.ctx, &d.ID)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			prior := activeWorkerRun(runs, d.Intent.Rev)
+			if err := c.revokeRunsWhere(d.ID, "approach_revised", func(run domain.Run) bool { return run.Role != domain.RunWorker }); err != nil {
+				return domain.Dossier{}, err
+			}
+			saved, err := c.save(d, next, domain.EventDossierSteered, detail)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			return c.resumeWorkerAfterApproachSteer(saved, prior, *event.Payload.Approach)
+		}
+	case domain.SteerPriority:
+		if event.Payload.Priority == nil || *event.Payload.Priority < 0 {
+			return domain.Dossier{}, invalid("priority steer requires a nonnegative priority")
+		}
+		next.Priority = event.Payload.Priority
+		if sameOptional(next.Priority, d.Priority) {
+			return c.reaffirm(d, detail)
+		}
+	case domain.SteerPark:
+		if event.Payload.Park == nil {
+			return domain.Dossier{}, invalid("park reason required")
+		}
+		reason := *event.Payload.Park
+		reason.Kind = domain.ParkSteer
+		return c.park(d, reason, detail)
+	case domain.SteerReactivate:
+		return c.reactivate(d, detail)
+	case domain.SteerCancel:
+		next.State, next.ParkReason = domain.DossierCancelled, nil
+		if err := c.revokeRuns(d.ID, "cancelled"); err != nil {
+			return domain.Dossier{}, err
+		}
+		saved, err := c.save(d, next, domain.EventDossierStateChanged, detail)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.withdrawAsksOutlivedByCancel(saved.ID, ""); err != nil {
+			return domain.Dossier{}, err
+		}
+		return saved, nil
+	default:
+		return domain.Dossier{}, invalid("unknown steer effect")
+	}
+	return c.save(d, next, domain.EventDossierSteered, detail)
+}
+
+// activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any:
+// the predecessor an approach steer resumes from (SPEC §8.7).
+func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
+	for i := range runs {
+		run := runs[i]
+		if run.Role == domain.RunWorker && run.EndedAt == nil && run.IntentRev == intentRev && run.ShadowProposalID == nil {
+			return &runs[i]
+		}
+	}
+	return nil
+}
+
+// resumeWorkerAfterApproachSteer immediately queues the worker an approach steer just
+// revoked rather than waiting for the maintenance sweep to notice (SPEC §8.7):
+// provenance steer, carrying the revoked run's session and node forward as a resume hint
+// and the new approach text as the resume delta. Without a prior active worker, or without
+// a configured scheduler, this is a no-op: the ordinary dispatch path picks the dossier up.
+func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.Run, approach string) (domain.Dossier, error) {
+	if prior == nil || c.s.cfg.Dispatch == nil {
+		return d, nil
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	req := dispatch.EnqueueRequest{
+		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer, Pools: pools,
+		BriefOverride: approach,
+	}
+	if prior.SessionID != "" && prior.NodeID != "" {
+		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
+		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, approach)
+	}
+	if _, err := c.enqueueRun(&d, req); err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+// An authorized owner can close a contest by reaffirming the effective position.
+// The steer processor has checked the open contest before invoking the effect.
+func (c steerEffects) reaffirm(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
+	if c.resolution == nil {
+		return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
+	}
+	detail.RelatedIDs = append(detail.RelatedIDs, *c.resolution)
+	detail.Changes = []domain.FieldChange{{
+		Field: "steer_conflict", Before: []byte(`"open"`), After: []byte(`"resolved"`),
+	}}
+	return c.save(d, d, domain.EventDossierSteered, detail)
+}
+
+func (c command) park(d domain.Dossier, reason domain.ParkReason, detail domain.EventDetail) (domain.Dossier, error) {
+	if !transitionAllowed(d.State, domain.DossierParked) || !hasText(reason.Text) {
+		return domain.Dossier{}, invalid("parking requires an eligible dossier and a reason")
+	}
+	if reason.ReactivateWhen != nil {
+		at := utc(*reason.ReactivateWhen)
+		reason.ReactivateWhen = &at
+	}
+	if err := c.revokeRuns(d.ID, string(reason.Kind)); err != nil {
+		return domain.Dossier{}, err
+	}
+	next := d
+	next.State, next.ParkReason = domain.DossierParked, &reason
+	kind := domain.EventDossierStateChanged
+	if reason.Kind == domain.ParkInactivity {
+		kind = domain.EventDossierAutoParked
+	}
+	return c.save(d, next, kind, detail)
+}
+
+func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
+	if d.State == domain.DossierDelivered {
+		// A delivered dossier has nothing to resume; reactivation only re-runs an inconclusive verifier.
+		if inconclusive, err := c.inconclusiveVerifiers(d); err != nil || len(inconclusive) == 0 {
+			if err == nil {
+				err = invalid("only a parked dossier or one with inconclusive probes can be reactivated")
+			}
+			return domain.Dossier{}, err
+		}
+		return c.releaseNodeHold(d, true)
+	}
+	if d.State != domain.DossierParked {
+		return domain.Dossier{}, invalid("only a parked dossier can be reactivated")
+	}
+	next := d
+	next.State, next.ParkReason, next.WaitingOn = domain.DossierOpen, nil, domain.WaitNone
+	next, err := c.save(d, next, domain.EventDossierStateChanged, detail)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	next, err = c.reconcile(next, true)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.releaseNodeHold(next, true)
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

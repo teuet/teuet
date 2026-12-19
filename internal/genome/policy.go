@@ -1,0 +1,730 @@
+package genome
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string) (BriefContext, error) {
+	if err := ctx.Err(); err != nil {
+		return BriefContext{}, err
+	}
+	label := strings.TrimSpace(policyPackVer)
+	label, payload, err := ReadPolicyCandidate(ctx, r, label)
+	if err != nil {
+		return BriefContext{}, err
+	}
+
+	tagSet := makeTagSet(tags)
+	antiPatterns := []domain.AntiPattern{}
+	for _, ap := range payload.AntiPatterns {
+		if tagsOverlap(tagSet, ap.Tags) {
+			cp := ap
+			cp.Tags = slices.Clone(ap.Tags)
+			antiPatterns = append(antiPatterns, cp)
+		}
+	}
+	slices.SortFunc(antiPatterns, func(a, b domain.AntiPattern) int { return cmp.Compare(a.ID, b.ID) })
+
+	globalRules := make([]domain.GlobalRule, len(payload.GlobalRules))
+	copy(globalRules, payload.GlobalRules)
+	slices.SortFunc(globalRules, func(a, b domain.GlobalRule) int { return cmp.Compare(a.ID, b.ID) })
+
+	lenses := []domain.Lens{}
+	switch role {
+	case domain.RunReviewer:
+		for _, l := range payload.ReviewLenses {
+			if l.Active {
+				cp := l
+				cp.Tags = slices.Clone(l.Tags)
+				lenses = append(lenses, cp)
+			}
+		}
+	case domain.RunAuditor:
+		for _, l := range payload.AuditLenses {
+			if l.Active {
+				cp := l
+				cp.Tags = slices.Clone(l.Tags)
+				lenses = append(lenses, cp)
+			}
+		}
+	}
+	slices.SortFunc(lenses, func(a, b domain.Lens) int { return cmp.Compare(a.ID, b.ID) })
+
+	verifiers := []domain.VerifierScript{}
+	for _, vs := range payload.VerifierScripts {
+		if len(vs.Tags) == 0 || tagsOverlap(tagSet, vs.Tags) {
+			cp := vs
+			cp.Tags = slices.Clone(vs.Tags)
+			verifiers = append(verifiers, cp)
+		}
+	}
+	slices.SortFunc(verifiers, func(a, b domain.VerifierScript) int { return cmp.Compare(a.ID, b.ID) })
+
+	return BriefContext{
+		PolicyPackVer:   label,
+		Template:        payload.BriefTemplates[role],
+		AntiPatterns:    antiPatterns,
+		GlobalRules:     globalRules,
+		Lenses:          lenses,
+		Autonomy:        payload.Autonomy,
+		VerifierScripts: verifiers,
+	}, nil
+}
+
+// ReadPolicyCandidate resolves a recorded policy pack or a proposal's immutable preview.
+func ReadPolicyCandidate(ctx context.Context, r store.Reader, label string) (string, domain.PolicyPackPayload, error) {
+	if id, ok := strings.CutPrefix(label, "proposal:"); ok {
+		p, err := r.Proposal(ctx, domain.ID(id))
+		if err != nil {
+			return "", domain.PolicyPackPayload{}, err
+		}
+		payload, err := ProposalPolicy(ctx, r, p)
+		return label, payload, err
+	}
+	gv, payload, err := ReadPolicyPack(ctx, r, label)
+	return gv.Label, payload, err
+}
+
+// ProposalPromotion returns the same candidate change for previews and promotion.
+func ProposalPromotion(p domain.Proposal) PromotePolicyRequest {
+	return PromotePolicyRequest{
+		ProposalID: &p.ID, Layer: p.Layer, LadderRung: p.LadderRung,
+		SkipJustification: p.SkipJustification, Diff: p.Diff,
+		ReplaceRuleID: p.ReplaceRuleID, DeletesRuleID: p.DeletesRuleID,
+	}
+}
+
+// ProposalPolicy reconstructs the immutable candidate from its recorded base.
+func ProposalPolicy(ctx context.Context, r store.Reader, p domain.Proposal) (domain.PolicyPackPayload, error) {
+	_, payload, err := decodePolicyPack(r.GenomeVersion(ctx, domain.TrackPolicyPack, p.BaseGenomeVer))
+	if err != nil {
+		return domain.PolicyPackPayload{}, err
+	}
+	return (&manager{}).ValidatePolicyDiff(payload, p.CreatedBy, ProposalPromotion(p))
+}
+
+func (m *manager) ValidateForbiddenZone(actor domain.Principal, diff domain.PolicyDiff) error {
+	if actor.Kind == domain.PrincipalHuman {
+		return nil
+	}
+	for _, field := range diff.TargetFields {
+		if domain.IsForbiddenZoneTarget(field) {
+			return fmt.Errorf("%w: %s", ErrForbiddenZone, strings.TrimSpace(field))
+		}
+	}
+	return nil
+}
+
+func (m *manager) auditForbiddenZone(ctx context.Context, tx store.Tx, actor domain.Principal, req PromotePolicyRequest, err error, at time.Time) {
+	if !errors.Is(err, ErrForbiddenZone) {
+		return
+	}
+	_ = tx.AppendEvent(ctx, domain.AuditRow{
+		EventID:    m.ids.NewID(),
+		Kind:       domain.EventForbiddenZoneBlocked,
+		EntityKind: domain.EntityGenome,
+		EntityID:   domain.ID(domain.TrackPolicyPack),
+		Actor:      actor,
+		At:         at,
+		Detail:     domain.EventDetail{RelatedIDs: ptrIDSlice(req.ProposalID), ReasonCode: err.Error()},
+	})
+}
+
+// validateAutonomy applies the §9.10 forbidden zone to an autonomy edit: only a human may edit
+// the taxonomy or widen the envelope; automated actors may tune Params and may narrow the envelope.
+func validateAutonomy(cur domain.AutonomyPolicy, actor domain.Principal, next domain.AutonomyPolicy) error {
+	if actor.Kind == domain.PrincipalHuman {
+		return nil
+	}
+	if !maps.Equal(cur.Taxonomy, next.Taxonomy) {
+		return fmt.Errorf("%w: autonomy_taxonomy", ErrForbiddenZone)
+	}
+	if cur.HumanChecksGateMerge != next.HumanChecksGateMerge {
+		return fmt.Errorf("%w: autonomy_gating", ErrForbiddenZone)
+	}
+	if cur.Envelope.Widens(next.Envelope) {
+		return fmt.Errorf("%w: autonomy_envelope", ErrForbiddenZone)
+	}
+	return nil
+}
+
+func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor domain.Principal, req PromotePolicyRequest) (domain.PolicyPackPayload, error) {
+	if err := m.ValidateForbiddenZone(actor, req.Diff); err != nil {
+		return domain.PolicyPackPayload{}, err
+	}
+	if req.Layer != "" && !req.Layer.Valid() {
+		return domain.PolicyPackPayload{}, fmt.Errorf("invalid evolution layer %q", req.Layer)
+	}
+	if !req.LadderRung.Valid() {
+		return domain.PolicyPackPayload{}, fmt.Errorf("invalid ladder rung %d", req.LadderRung)
+	}
+	if req.LadderRung > domain.LadderProbe && strings.TrimSpace(req.SkipJustification) == "" {
+		return domain.PolicyPackPayload{}, fmt.Errorf("ladder rung %d requires non-empty skip_justification", req.LadderRung)
+	}
+	if len(req.Diff.AddGlobalRules) > 0 && req.LadderRung < domain.LadderGlobalRule {
+		return domain.PolicyPackPayload{}, fmt.Errorf("adding global rules requires ladder rung %d", domain.LadderGlobalRule)
+	}
+	if len(req.Diff.AddAntiPatterns) > 0 && req.LadderRung < domain.LadderAntiPattern {
+		return domain.PolicyPackPayload{}, fmt.Errorf("adding anti-patterns requires ladder rung %d or higher", domain.LadderAntiPattern)
+	}
+
+	next := clonePolicyPayload(current)
+	if a := req.Diff.Autonomy; a != nil {
+		if err := validateAutonomy(current.Autonomy, actor, *a); err != nil {
+			return domain.PolicyPackPayload{}, err
+		}
+		next.Autonomy = cloneAutonomy(*a)
+	}
+
+	// Verifier scripts (rung 1).
+	next.VerifierScripts = removeByID(next.VerifierScripts, req.Diff.RemoveVerifierIDs, func(v domain.VerifierScript) domain.ID { return v.ID })
+	for _, vs := range req.Diff.AddVerifierScripts {
+		if strings.TrimSpace(vs.Name) == "" || strings.TrimSpace(vs.Spec) == "" {
+			return domain.PolicyPackPayload{}, errors.New("verifier script requires non-empty name and spec")
+		}
+		item := vs
+		item.Tags = normalizeTags(vs.Tags)
+		if item.ID == "" {
+			item.ID = derivedItemID("verifier", item.Name+"|"+item.Spec)
+		}
+		if item.SourceProposalID == nil && req.ProposalID != nil {
+			pid := *req.ProposalID
+			item.SourceProposalID = &pid
+		}
+		next.VerifierScripts = upsertByID(next.VerifierScripts, item, func(v domain.VerifierScript) domain.ID { return v.ID })
+	}
+
+	// Tag-scoped anti-patterns (rung 3).
+	next.AntiPatterns = removeByID(next.AntiPatterns, req.Diff.RemoveAntiPatternIDs, func(a domain.AntiPattern) domain.ID { return a.ID })
+	for _, ap := range req.Diff.AddAntiPatterns {
+		if strings.TrimSpace(ap.Text) == "" {
+			return domain.PolicyPackPayload{}, errors.New("anti-pattern requires non-empty text")
+		}
+		normTags := normalizeTags(ap.Tags)
+		if len(normTags) == 0 {
+			return domain.PolicyPackPayload{}, errors.New("anti-pattern requires at least one repo/stack tag")
+		}
+		item := ap
+		item.Tags = normTags
+		if item.ID == "" {
+			item.ID = derivedItemID("antipattern", strings.Join(normTags, ",")+"|"+item.Text)
+		}
+		if item.SourceProposalID == nil && req.ProposalID != nil {
+			pid := *req.ProposalID
+			item.SourceProposalID = &pid
+		}
+		next.AntiPatterns = upsertByID(next.AntiPatterns, item, func(a domain.AntiPattern) domain.ID { return a.ID })
+	}
+
+	// Global rules (rung 4): <= 15 hard cap with mandatory one-in-one-out replacement.
+	removeRules := slices.Clone(req.Diff.RemoveGlobalRuleIDs)
+	if req.DeletesRuleID != nil && *req.DeletesRuleID != "" {
+		if !hasRuleID(next.GlobalRules, *req.DeletesRuleID) {
+			return domain.PolicyPackPayload{}, fmt.Errorf("deletes_rule_id %q not found in active policy_pack", *req.DeletesRuleID)
+		}
+		removeRules = append(removeRules, *req.DeletesRuleID)
+	}
+	if req.ReplaceRuleID != nil && *req.ReplaceRuleID != "" {
+		if !hasRuleID(next.GlobalRules, *req.ReplaceRuleID) {
+			return domain.PolicyPackPayload{}, fmt.Errorf("replace_rule_id %q not found in active policy_pack: %w", *req.ReplaceRuleID, ErrRuleCapExceeded)
+		}
+		removeRules = append(removeRules, *req.ReplaceRuleID)
+	}
+	next.GlobalRules = removeByID(next.GlobalRules, removeRules, func(g domain.GlobalRule) domain.ID { return g.ID })
+	for _, gr := range req.Diff.AddGlobalRules {
+		if strings.TrimSpace(gr.Text) == "" {
+			return domain.PolicyPackPayload{}, errors.New("global rule requires non-empty text")
+		}
+		item := gr
+		if item.ID == "" {
+			item.ID = derivedItemID("rule", item.Text)
+		}
+		if item.SourceProposalID == nil && req.ProposalID != nil {
+			pid := *req.ProposalID
+			item.SourceProposalID = &pid
+		}
+		next.GlobalRules = upsertByID(next.GlobalRules, item, func(g domain.GlobalRule) domain.ID { return g.ID })
+	}
+	if len(next.GlobalRules) > MaxGlobalRules {
+		return domain.PolicyPackPayload{}, fmt.Errorf("%w: resulting count %d exceeds %d", ErrRuleCapExceeded, len(next.GlobalRules), MaxGlobalRules)
+	}
+
+	// Review and audit lenses.
+	next.ReviewLenses = removeByID(next.ReviewLenses, req.Diff.RemoveLensIDs, func(l domain.Lens) domain.ID { return l.ID })
+	next.AuditLenses = removeByID(next.AuditLenses, req.Diff.RemoveLensIDs, func(l domain.Lens) domain.ID { return l.ID })
+	for _, lens := range req.Diff.UpsertLenses {
+		if strings.TrimSpace(lens.Name) == "" || strings.TrimSpace(lens.Prompt) == "" {
+			return domain.PolicyPackPayload{}, errors.New("lens requires non-empty name and prompt")
+		}
+		item := lens
+		item.Tags = normalizeTags(lens.Tags)
+		if item.ID == "" {
+			item.ID = derivedItemID("lens", item.Kind+"|"+item.Name)
+		}
+		switch item.Kind {
+		case "review":
+			next.ReviewLenses = upsertByID(next.ReviewLenses, item, func(l domain.Lens) domain.ID { return l.ID })
+		case "audit":
+			next.AuditLenses = upsertByID(next.AuditLenses, item, func(l domain.Lens) domain.ID { return l.ID })
+		default:
+			return domain.PolicyPackPayload{}, fmt.Errorf("invalid lens kind %q", item.Kind)
+		}
+	}
+
+	// Brief templates.
+	for role, tmpl := range req.Diff.BriefTemplates {
+		if strings.TrimSpace(tmpl) == "" {
+			delete(next.BriefTemplates, role)
+			continue
+		}
+		next.BriefTemplates[role] = tmpl
+	}
+
+	// Non-forbidden thresholds (Appendix A "Pol" rows).
+	if req.Diff.Thresholds != nil {
+		merged, err := mergeThresholds(next.Thresholds, *req.Diff.Thresholds)
+		if err != nil {
+			return domain.PolicyPackPayload{}, err
+		}
+		next.Thresholds = merged
+	}
+
+	sortPolicyPayload(&next)
+	return next, nil
+}
+
+func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor domain.Principal, req PromotePolicyRequest, now time.Time) (domain.GenomeVersion, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.GenomeVersion{}, err
+	}
+	if m.ids == nil {
+		return domain.GenomeVersion{}, errors.New("genome ID generator is not configured")
+	}
+	at := domain.UTC(now)
+
+	if err := m.ValidateForbiddenZone(actor, req.Diff); err != nil {
+		m.auditForbiddenZone(ctx, tx, actor, req, err, at)
+		return domain.GenomeVersion{}, err
+	}
+
+	if !canPromotePolicy(actor, req) {
+		return domain.GenomeVersion{}, errors.New("policy_pack promotion requires human approval")
+	}
+
+	layer := req.Layer
+	if layer == "" {
+		layer = domain.LayerPolicy
+	}
+	if !layer.Valid() {
+		return domain.GenomeVersion{}, fmt.Errorf("invalid evolution layer %q", layer)
+	}
+	req.Layer = layer
+
+	versions, err := tx.GenomeVersions(ctx, domain.TrackPolicyPack)
+	if err != nil {
+		return domain.GenomeVersion{}, fmt.Errorf("list policy_pack versions: %w", err)
+	}
+
+	active, current, policyErr := ReadPolicyPack(ctx, tx, "")
+	if cd := layerCooldown(versions, layer, at, current.Thresholds); cd != nil && !directAutonomyEdit(actor, req) {
+		return domain.GenomeVersion{}, fmt.Errorf("%w: layer %s locked until %s", ErrCooldownActive, layer, cd.Until.Format(time.RFC3339))
+	}
+	if policyErr != nil {
+		return domain.GenomeVersion{}, policyErr
+	}
+
+	nextPayload, err := m.ValidatePolicyDiff(current, actor, req)
+	if err != nil {
+		m.auditForbiddenZone(ctx, tx, actor, req, err, at)
+		return domain.GenomeVersion{}, err
+	}
+	stampPolicyAddedAt(&nextPayload, at)
+
+	payloadJSON, err := marshalJSON(nextPayload)
+	if err != nil {
+		return domain.GenomeVersion{}, fmt.Errorf("encode policy_pack: %w", err)
+	}
+	diffJSON, err := marshalJSON(req.Diff)
+	if err != nil {
+		return domain.GenomeVersion{}, fmt.Errorf("encode policy diff: %w", err)
+	}
+
+	if err := m.applyHumanRouterOverride(ctx, tx, actor, req, at); err != nil {
+		return domain.GenomeVersion{}, err
+	}
+
+	return m.appendVersion(ctx, tx, versions, domain.GenomeVersion{
+		Track:       domain.TrackPolicyPack,
+		ParentVer:   &active.Version,
+		CreatedBy:   actor,
+		ProposalID:  req.ProposalID,
+		Layer:       &layer,
+		Active:      true,
+		DiffJSON:    diffJSON,
+		PayloadJSON: payloadJSON,
+		CreatedAt:   at,
+	}, domain.AuditRow{
+		Kind: domain.EventPolicyPromoted,
+		Detail: domain.EventDetail{
+			RelatedIDs: ptrIDSlice(req.ProposalID),
+			ReasonCode: string(layer),
+		},
+	})
+}
+
+func (m *manager) applyHumanRouterOverride(
+	ctx context.Context,
+	tx store.Tx,
+	actor domain.Principal,
+	req PromotePolicyRequest,
+	at time.Time,
+) error {
+	var tuning domain.PolicyThresholds
+	if req.Diff.Thresholds != nil {
+		tuning = *req.Diff.Thresholds
+	}
+	explicit := req.Diff.RouterOverrides
+	adjustments := req.Diff.RouterWeightAdjustments
+	if explicit == nil && len(adjustments) == 0 &&
+		tuning.CapabilityHalfLifeDays == 0 && tuning.MinRunsForAutoRouting == 0 && tuning.RouterStepCap == 0 {
+		return nil
+	}
+	active, err := tx.ActiveGenome(ctx, domain.TrackRouterState)
+	if err != nil {
+		return fmt.Errorf("read active router_state for override: %w", err)
+	}
+	versions, err := tx.GenomeVersions(ctx, domain.TrackRouterState)
+	if err != nil {
+		return fmt.Errorf("list router_state versions for override: %w", err)
+	}
+	var override domain.RouterStatePayload
+	if explicit != nil {
+		override = *explicit
+		override.Arms = slices.Clone(explicit.Arms)
+		override.ReviewerWeights = slices.Clone(explicit.ReviewerWeights)
+	} else if err := json.Unmarshal([]byte(active.PayloadJSON), &override); err != nil {
+		return fmt.Errorf("decode active router_state: %w", err)
+	}
+	// A supplied router setting takes precedence over its policy spelling.
+	// A threshold-only edit changes the named controls and preserves learned state.
+	if tuning.CapabilityHalfLifeDays > 0 && (explicit == nil || override.HalfLifeDays == 0) {
+		override.HalfLifeDays = tuning.CapabilityHalfLifeDays
+	}
+	if tuning.MinRunsForAutoRouting > 0 && (explicit == nil || override.MinRunsForAutoRouting == 0) {
+		override.MinRunsForAutoRouting = tuning.MinRunsForAutoRouting
+	}
+	if tuning.RouterStepCap > 0 && (explicit == nil || override.StepCapPerHour == 0) {
+		override.StepCapPerHour = tuning.RouterStepCap
+	}
+	// Unlike explicit (a full-payload replace), each adjustment nudges exactly one arm
+	// or reviewer pair and leaves every other learned weight untouched (SPEC §6.7).
+	for _, adj := range adjustments {
+		applyRouterWeightAdjustment(&override, adj)
+	}
+	sortRouterPayload(&override)
+	payloadJSON, err := marshalJSON(override)
+	if err != nil {
+		return fmt.Errorf("encode router override: %w", err)
+	}
+	reasonCode := "human_router_override"
+	diffJSON := `{"router_override":true}`
+	if explicit == nil && len(adjustments) > 0 {
+		reasonCode = "router_weight_adjustment"
+		if raw, err := marshalJSON(adjustments); err == nil {
+			diffJSON = string(raw)
+		}
+	}
+	_, err = m.appendVersion(ctx, tx, versions, domain.GenomeVersion{
+		Track:       domain.TrackRouterState,
+		ParentVer:   &active.Version,
+		CreatedBy:   actor,
+		ProposalID:  req.ProposalID,
+		Layer:       &req.Layer,
+		Active:      true,
+		DiffJSON:    diffJSON,
+		PayloadJSON: payloadJSON,
+		CreatedAt:   at,
+	}, domain.AuditRow{
+		Kind: domain.EventRouterUpdated,
+		Detail: domain.EventDetail{
+			RelatedIDs: ptrIDSlice(req.ProposalID),
+			ReasonCode: reasonCode,
+		},
+	})
+	return err
+}
+
+// applyRouterWeightAdjustment sets exactly one arm or reviewer-pair weight, adding the
+// entry if it does not yet exist. Both routes clamp to the same absolute floor/ceiling
+// the online bandit uses, so a promoted correction cannot leave router_state outside its
+// normal weight range (SPEC §6.7).
+func applyRouterWeightAdjustment(p *domain.RouterStatePayload, adj domain.RouterWeightAdjustment) {
+	if adj.WorkerRuntime != "" || adj.ReviewerRuntime != "" {
+		weight := clampFloat(adj.Weight, minReviewerWeight, maxReviewerWeight)
+		for i := range p.ReviewerWeights {
+			rw := &p.ReviewerWeights[i]
+			if rw.WorkerRuntime == adj.WorkerRuntime && rw.ReviewerRuntime == adj.ReviewerRuntime {
+				rw.Weight = weight
+				return
+			}
+		}
+		p.ReviewerWeights = append(p.ReviewerWeights, domain.ReviewerWeight{
+			WorkerRuntime:   adj.WorkerRuntime,
+			ReviewerRuntime: adj.ReviewerRuntime,
+			Weight:          weight,
+		})
+		return
+	}
+	weight := clampFloat(adj.Weight, minArmWeight, maxArmWeight)
+	for i := range p.Arms {
+		a := &p.Arms[i]
+		if a.Runtime == adj.Runtime && a.Model == adj.Model && a.Bucket == adj.Bucket {
+			a.Weight = weight
+			return
+		}
+	}
+	p.Arms = append(p.Arms, domain.RouterArmState{
+		Runtime: adj.Runtime, Model: adj.Model, Bucket: adj.Bucket,
+		Alpha: 1.0, Beta: 1.0, Weight: weight,
+	})
+}
+
+// ReadPolicyPack returns the active policy for an empty label or the exact
+// recorded version for a nonempty label. Missing rows return store.ErrNotFound.
+func ReadPolicyPack(ctx context.Context, r store.Reader, label string) (domain.GenomeVersion, domain.PolicyPackPayload, error) {
+	return decodePolicyPack(resolvePolicyPack(ctx, r, strings.TrimSpace(label)))
+}
+
+func decodePolicyPack(gv domain.GenomeVersion, err error) (domain.GenomeVersion, domain.PolicyPackPayload, error) {
+	var payload domain.PolicyPackPayload
+	if err != nil {
+		return gv, payload, err
+	}
+	if err := json.Unmarshal([]byte(gv.PayloadJSON), &payload); err != nil {
+		return gv, domain.PolicyPackPayload{}, fmt.Errorf("decode policy_pack %q: %w", gv.Label, err)
+	}
+	return gv, payload, nil
+}
+
+func resolvePolicyPack(ctx context.Context, r store.Reader, label string) (domain.GenomeVersion, error) {
+	if label == "" {
+		return r.ActiveGenome(ctx, domain.TrackPolicyPack)
+	}
+	if ver, ok := parseVersionLabel(domain.TrackPolicyPack, label); ok {
+		gv, err := r.GenomeVersion(ctx, domain.TrackPolicyPack, ver)
+		if err == nil && gv.Label == label {
+			return gv, nil
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return domain.GenomeVersion{}, err
+		}
+	}
+	versions, err := r.GenomeVersions(ctx, domain.TrackPolicyPack)
+	if err != nil {
+		return domain.GenomeVersion{}, err
+	}
+	for _, v := range versions {
+		if v.Label == label {
+			return v, nil
+		}
+	}
+	return domain.GenomeVersion{}, store.ErrNotFound
+}
+
+// directAutonomyEdit is an operator setting the autonomy policy by hand; it is the human override
+// of the evolution cooldown, which paces automated and proposal-driven promotions.
+func directAutonomyEdit(actor domain.Principal, req PromotePolicyRequest) bool {
+	return actor.Kind == domain.PrincipalHuman && req.ProposalID == nil && req.Diff.Autonomy != nil
+}
+
+func canPromotePolicy(actor domain.Principal, req PromotePolicyRequest) bool {
+	if strings.TrimSpace(string(actor.ID)) == "" {
+		return false
+	}
+	if actor.Kind == domain.PrincipalHuman {
+		return true
+	}
+	return actor.Kind == domain.PrincipalL3 &&
+		strings.TrimSpace(req.SourceMsgID) != "" &&
+		strings.TrimSpace(req.Quote) != ""
+}
+
+func makeTagSet(tags []string) map[string]bool {
+	set := make(map[string]bool, len(tags))
+	for _, t := range tags {
+		if norm := strings.ToLower(strings.TrimSpace(t)); norm != "" {
+			set[norm] = true
+		}
+	}
+	return set
+}
+
+func tagsOverlap(tagSet map[string]bool, itemTags []string) bool {
+	if len(tagSet) == 0 || len(itemTags) == 0 {
+		return false
+	}
+	for _, t := range itemTags {
+		if tagSet[strings.ToLower(strings.TrimSpace(t))] {
+			return true
+		}
+	}
+	return false
+}
+
+func clonePolicyPayload(p domain.PolicyPackPayload) domain.PolicyPackPayload {
+	out := domain.PolicyPackPayload{
+		BriefTemplates:  make(map[domain.RunRole]string, len(p.BriefTemplates)),
+		ReviewLenses:    make([]domain.Lens, len(p.ReviewLenses)),
+		AuditLenses:     make([]domain.Lens, len(p.AuditLenses)),
+		AntiPatterns:    make([]domain.AntiPattern, len(p.AntiPatterns)),
+		GlobalRules:     make([]domain.GlobalRule, len(p.GlobalRules)),
+		VerifierScripts: make([]domain.VerifierScript, len(p.VerifierScripts)),
+		Thresholds:      p.Thresholds,
+		Autonomy:        cloneAutonomy(p.Autonomy),
+	}
+	for k, v := range p.BriefTemplates {
+		out.BriefTemplates[k] = v
+	}
+	copy(out.ReviewLenses, p.ReviewLenses)
+	copy(out.AuditLenses, p.AuditLenses)
+	for i, ap := range p.AntiPatterns {
+		ap.Tags = slices.Clone(ap.Tags)
+		out.AntiPatterns[i] = ap
+	}
+	copy(out.GlobalRules, p.GlobalRules)
+	for i, vs := range p.VerifierScripts {
+		vs.Tags = slices.Clone(vs.Tags)
+		out.VerifierScripts[i] = vs
+	}
+	return out
+}
+
+func cloneAutonomy(a domain.AutonomyPolicy) domain.AutonomyPolicy {
+	a.Envelope.AcceptableUncertainties = slices.Clone(a.Envelope.AcceptableUncertainties)
+	a.Taxonomy = maps.Clone(a.Taxonomy)
+	return a
+}
+
+func sortPolicyPayload(p *domain.PolicyPackPayload) {
+	slices.SortFunc(p.ReviewLenses, func(a, b domain.Lens) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.AuditLenses, func(a, b domain.Lens) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.AntiPatterns, func(a, b domain.AntiPattern) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.GlobalRules, func(a, b domain.GlobalRule) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.VerifierScripts, func(a, b domain.VerifierScript) int { return cmp.Compare(a.ID, b.ID) })
+}
+
+func stampPolicyAddedAt(p *domain.PolicyPackPayload, at time.Time) {
+	for i := range p.GlobalRules {
+		if p.GlobalRules[i].AddedAt.IsZero() {
+			p.GlobalRules[i].AddedAt = at
+		}
+	}
+	for i := range p.AntiPatterns {
+		if p.AntiPatterns[i].AddedAt.IsZero() {
+			p.AntiPatterns[i].AddedAt = at
+		}
+	}
+	for i := range p.VerifierScripts {
+		if p.VerifierScripts[i].AddedAt.IsZero() {
+			p.VerifierScripts[i].AddedAt = at
+		}
+	}
+}
+
+func removeByID[T any](items []T, removeIDs []domain.ID, getID func(T) domain.ID) []T {
+	if len(removeIDs) == 0 {
+		return items
+	}
+	drop := make(map[domain.ID]bool, len(removeIDs))
+	for _, id := range removeIDs {
+		drop[id] = true
+	}
+	return slices.DeleteFunc(items, func(item T) bool { return drop[getID(item)] })
+}
+
+func upsertByID[T any](items []T, item T, getID func(T) domain.ID) []T {
+	id := getID(item)
+	for i := range items {
+		if getID(items[i]) == id {
+			items[i] = item
+			return items
+		}
+	}
+	return append(items, item)
+}
+
+func hasRuleID(rules []domain.GlobalRule, id domain.ID) bool {
+	for _, r := range rules {
+		if r.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func derivedItemID(prefix, content string) domain.ID {
+	sum := domain.SHA256Hex([]byte(prefix + ":" + content))
+	return domain.ID(prefix + "-" + string(sum)[:12])
+}
+
+func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThresholds, error) {
+	if delta.AutoParkDays < 0 || delta.SpotCheckRate < 0 || delta.SpotCheckRate > 1 ||
+		delta.L2WakesPerDossierRev < 0 || delta.L2WakesPerShardHour < 0 || delta.L2ContextCapTokens < 0 ||
+		delta.CapabilityHalfLifeDays < 0 || delta.MinRunsForAutoRouting < 0 ||
+		delta.RouterStepCap < 0 || delta.RouterStepCap > 1 || delta.RouterRollbackMultiplier < 0 ||
+		delta.ReviewRoundsMax < 0 || delta.ReworkEscalationThreshold < 0 ||
+		delta.ProposalMinOccurrences < 0 || delta.ProposalMinDossiers < 0 ||
+		delta.RuleProposalMinConfirmed < 0 || delta.ProposalWeeklyCap < 0 ||
+		delta.ProposalExpiryDays < 0 || delta.ObservationWindowDays < 0 ||
+		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 {
+		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative and within valid bounds")
+	}
+	if delta.L2ContextCapTokens > 0 && (delta.L2ContextCapTokens < 16000 || delta.L2ContextCapTokens > 128000) {
+		return domain.PolicyThresholds{}, errors.New("l2_context_cap_tokens must be between 16000 and 128000")
+	}
+	cur.AutoParkDays = overrideThreshold(cur.AutoParkDays, delta.AutoParkDays)
+	cur.SpotCheckRate = overrideThreshold(cur.SpotCheckRate, delta.SpotCheckRate)
+	cur.L2WakesPerDossierRev = overrideThreshold(cur.L2WakesPerDossierRev, delta.L2WakesPerDossierRev)
+	cur.L2WakesPerShardHour = overrideThreshold(cur.L2WakesPerShardHour, delta.L2WakesPerShardHour)
+	cur.L2ContextCapTokens = overrideThreshold(cur.L2ContextCapTokens, delta.L2ContextCapTokens)
+	cur.CapabilityHalfLifeDays = overrideThreshold(cur.CapabilityHalfLifeDays, delta.CapabilityHalfLifeDays)
+	cur.MinRunsForAutoRouting = overrideThreshold(cur.MinRunsForAutoRouting, delta.MinRunsForAutoRouting)
+	cur.RouterStepCap = overrideThreshold(cur.RouterStepCap, delta.RouterStepCap)
+	cur.RouterRollbackMultiplier = overrideThreshold(cur.RouterRollbackMultiplier, delta.RouterRollbackMultiplier)
+	cur.ReviewRoundsMax = overrideThreshold(cur.ReviewRoundsMax, delta.ReviewRoundsMax)
+	cur.ReworkEscalationThreshold = overrideThreshold(cur.ReworkEscalationThreshold, delta.ReworkEscalationThreshold)
+	cur.ProposalMinOccurrences = overrideThreshold(cur.ProposalMinOccurrences, delta.ProposalMinOccurrences)
+	cur.ProposalMinDossiers = overrideThreshold(cur.ProposalMinDossiers, delta.ProposalMinDossiers)
+	cur.RuleProposalMinConfirmed = overrideThreshold(cur.RuleProposalMinConfirmed, delta.RuleProposalMinConfirmed)
+	cur.ProposalWeeklyCap = overrideThreshold(cur.ProposalWeeklyCap, delta.ProposalWeeklyCap)
+	cur.ProposalExpiryDays = overrideThreshold(cur.ProposalExpiryDays, delta.ProposalExpiryDays)
+	cur.ObservationWindowDays = overrideThreshold(cur.ObservationWindowDays, delta.ObservationWindowDays)
+	cur.PromotionCooldownDays = overrideThreshold(cur.PromotionCooldownDays, delta.PromotionCooldownDays)
+	cur.RuleExpiryDays = overrideThreshold(cur.RuleExpiryDays, delta.RuleExpiryDays)
+	return cur, nil
+}
+
+func overrideThreshold[T int | float64](current, proposed T) T {
+	if proposed > 0 {
+		return proposed
+	}
+	return current
+}
+
+func ptrIDSlice(id *domain.ID) []domain.ID {
+	if id == nil || *id == "" {
+		return nil
+	}
+	return []domain.ID{*id}
+}

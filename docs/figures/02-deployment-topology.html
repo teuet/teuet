@@ -1,0 +1,178 @@
+<!-- viewport 817x600 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 2: Deployment Topology and Component Boundaries</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:600px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:600px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#eaf0f7; color:#3d5a80; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z2 { border-color:#2a9d8f; background:#e8f6f4; color:#1f6f66; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .mm-c.on.z6 { border-color:#24312e; background:#eef1f0; color:#24312e; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:11.5px; line-height:15px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node.db { border-radius:7px 7px 14px 14px; }
+  .l1 { border-color:#2a9d8f; background:#e8f6f4; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .viz { border-color:#687672; background:#fff; }
+  .rsi { border-color:#1f7a8c; background:#e6f3f6; }
+  .note { position:absolute; z-index:1; font-size:10px; line-height:13.5px; color:var(--muted); }
+  .chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .chip { font-style:normal; font-size:10px; line-height:14px; padding:1.5px 7px; border-radius:10px; background:#fff; border:1px solid #b8c2bf; color:#3d4d49; white-space:nowrap; }
+  .chip.no { border-color:#e3b3a7; color:#a5432e; }
+  .mode { margin-top:6px; font-size:10px; line-height:14px; color:var(--ink); }
+  .mode i { font-style:normal; font-weight:700; color:#3d5a80; margin-right:4px; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:9px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+  .legend em.g { width:13px; height:9px; border:1px dashed #9aa8a4; border-radius:2px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Stateless Kernel, Multi-Runtime Nodes, Direct CAS &amp; Read-Only Demo</h1>
+  <p class="sub"><em class="bc">Overview ▸ [2][3][6]</em>Control plane and data plane stay decoupled; one codebase covers solo, team, and demo shapes</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c">1 Human/L3</div><div class="mm-c">4 Audit</div>
+    <div class="mm-c on z2">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c on z6">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <div class="grp" style="left:14px;top:74px;width:196px;height:316px;"><span class="gname">Execution Nodes (Pull-Only)</span></div>
+  <div class="grp" style="left:294px;top:74px;width:318px;height:316px;"><span class="gname">Control Plane &amp; Data Stores</span></div>
+
+  <svg width="817" height="600" aria-label="Deployment topology connections">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Nodes -> Kernel / Broker / CAS -->
+      <line x1="210" y1="130" x2="302" y2="130" marker-end="url(#a)"/>
+      <line x1="210" y1="218" x2="302" y2="218" marker-end="url(#a)"/>
+      <line x1="210" y1="316" x2="302" y2="316" marker-end="url(#a)"/>
+      <!-- Kernel -> State Store -->
+      <polyline points="458,144 548,144 548,196" marker-end="url(#a)"/>
+      <!-- White-Box UI -> Kernel (human writes / verdicts) -->
+      <line x1="676" y1="108" x2="460" y2="108" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- State Store -> White-Box UI (Read + SSE) -->
+      <polyline points="602,224 638,224 638,160 674,160" stroke-dasharray="5 3" marker-end="url(#a)"/>
+      <!-- State Store -> Demo Server (Periodic ledger copy) -->
+      <line x1="602" y1="296" x2="674" y2="296" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Nodes -->
+  <div class="node l1" style="left:24px;top:92px;width:176px;height:52px;">
+    <b>Node A · Workstation</b>
+    <span>claude · codex · agy · worktree</span>
+  </div>
+  <div class="node l1" style="left:24px;top:154px;width:176px;height:52px;">
+    <b>Node B · Cloud Runner</b>
+    <span>codex · grok · container</span>
+  </div>
+  <div class="note" style="left:24px;top:214px;width:176px;">
+    • Pull leases atomically; fence with lease_epoch<br>
+    • Serve multiple runtimes; background requalification<br>
+    • Declare accepted people &amp; repos<br>
+    • Push fleet/* only, never main<br>
+    • Run deterministic Verifier / Merge
+  </div>
+
+  <!-- Core side -->
+  <div class="node l0" style="left:304px;top:90px;width:154px;height:86px;">
+    <b>L0 Kernel ×N</b>
+    <span>Stateless · Deterministic · Leader sweeps · In-process Git observer · No secrets</span>
+  </div>
+  <div class="node l0" style="left:304px;top:186px;width:154px;height:68px;">
+    <b>Credential Broker</b>
+    <span>Repo × action tokens · Active probes · Paced failover</span>
+  </div>
+  <div class="node viz db" style="left:304px;top:264px;width:154px;height:96px;">
+    <b>Artifact Store (CAS)</b>
+    <span>SHA-256 content-addressed · Local or S3 · Direct upload · Secret scan</span>
+  </div>
+  <div class="node viz db" style="left:484px;top:198px;width:118px;height:162px;">
+    <b>State Store</b>
+    <span>+ Read Replicas<br>• Current state<br>• Audit log (ACID)<br>• Event outbox<br>• Lease locks</span>
+  </div>
+  <div class="note" style="left:484px;top:148px;width:122px;">Outbox + cursor catch-up drives live stream; no extra MQ</div>
+
+  <!-- Right Column -->
+  <div class="node viz" style="left:676px;top:86px;width:127px;height:102px;">
+    <b>White-Box UI</b>
+    <span>SPA · Contract v3<br>Work · Board · Activity · Fleet · Insights</span>
+  </div>
+  <div class="node rsi" style="left:676px;top:220px;width:127px;height:140px;">
+    <b>Demo Server (Optional)</b>
+    <span>teuet serve --demo<br>Read-only ledger copy (periodically refreshed) · Bot check · Redacted</span>
+  </div>
+
+  <!-- Bottom 3 Boxes -->
+  <div class="node viz" style="left:14px;top:406px;width:256px;height:158px;">
+    <b>Plugins &amp; Node Runners</b>
+    <span>Runtime adapters run out-of-process (stdio JSONL); observer is in-process Git scan</span>
+    <div class="chips">
+      <em class="chip">Runtime (stdio)</em><em class="chip">Git observer</em>
+      <em class="chip">Notifier cmd</em><em class="chip">Verifier cmd</em>
+    </div>
+    <span style="margin-top:6px;">Merge runner executes on nodes; kernel owns metadata and locks</span>
+  </div>
+  <div class="node audit" style="left:280px;top:406px;width:256px;height:158px;">
+    <b>Explicitly Omitted (Stay Light)</b>
+    <div class="chips">
+      <em class="chip no">✕ DB sharding</em><em class="chip no">✕ External MQ</em>
+      <em class="chip no">✕ Extra cache</em><em class="chip no">✕ Workflow engine</em>
+    </div>
+    <span style="margin-top:8px;">Single-primary relational storage preserves ACID cross-KR DAG transactions without extra distributed state</span>
+  </div>
+  <div class="node l0" style="left:546px;top:406px;width:257px;height:158px;">
+    <b>One Codebase, Two Shapes</b>
+    <div class="mode"><i>Solo mode</i>Single process + SQLite + local CAS; zero external services</div>
+    <div class="mode"><i>Team mode</i>Stateless kernel replicas + Postgres primary/replicas + S3 CAS</div>
+    <span style="margin-top:6px;">UI, auditor, and RSI read replicas; optional demo serves a read-only copy</span>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:215px;top:113px;">Leases / receipts</div>
+  <div class="lbl" style="left:220px;top:201px;">Scoped tokens</div>
+  <div class="lbl" style="left:222px;top:299px;">Direct upload</div>
+  <div class="lbl" style="left:470px;top:127px;">Single writer</div>
+  <div class="lbl" style="left:534px;top:91px;">Human writes (verdicts)</div>
+  <div class="lbl" style="left:608px;top:186px;">Read + SSE</div>
+  <div class="lbl" style="left:606px;top:279px;">Periodic copy</div>
+
+  <div class="legend">
+    <span><i style="border-color:#2a9d8f;background:#e8f6f4"></i>Execution node</span>
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Kernel / Broker</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Store / UI / Plugins</span>
+    <span><i style="border-color:#1f7a8c;background:#e6f3f6"></i>Optional demo</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Omitted infra</span>
+    <span><em></em>Request / write</span>
+    <span><em class="d"></em>Read / copy / verdict</span>
+    <span><em class="g"></em>Deploy boundary</span>
+  </div>
+</main>
+</body>
+</html>

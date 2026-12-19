@@ -1,0 +1,161 @@
+<!-- viewport 817x580 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=817, initial-scale=1">
+<title>Figure 5: Two-Layer Audit Loop</title>
+<style>
+  :root { --ink:#24312e; --muted:#5c6b67; --line:#cfd9d6; --canvas:#f6f8f7; --surface:#fff; }
+  * { box-sizing:border-box; }
+  html, body { width:817px; height:580px; margin:0; overflow:hidden; background:var(--canvas); color:var(--ink);
+    font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; }
+  #canvas { position:relative; width:817px; height:580px; }
+  h1 { position:absolute; left:14px; top:8px; width:594px; margin:0; font-size:15.5px; line-height:22px; font-weight:700; }
+  .sub { position:absolute; left:14px; top:34px; width:594px; margin:0; font-size:10.5px; line-height:15px; color:var(--muted); }
+  .bc { display:inline-block; font-style:normal; font-size:10px; line-height:14px; padding:0 5px; border-radius:3px; background:#fbeeea; color:#c8553d; font-weight:700; margin-right:5px; }
+  .mm { position:absolute; right:14px; top:5px; width:186px; height:52px; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(3,1fr); gap:2px; padding:2px; background:#fff; border:1px solid #c5d0cd; border-radius:5px; }
+  .mm-c { font-size:10px; line-height:12px; border-radius:2px; border:1px solid #dce3e1; background:#f2f5f4; color:#8b9894; display:flex; align-items:center; justify-content:center; white-space:nowrap; }
+  .mm-c.on { font-weight:700; border-width:1.5px; }
+  .mm-c.on.z1 { border-color:#7b5ea7; background:#f3eff9; color:#7b5ea7; }
+  .mm-c.on.z3 { border-color:#3d5a80; background:#eaf0f7; color:#3d5a80; }
+  .mm-c.on.z4 { border-color:#c8553d; background:#fbeeea; color:#c8553d; }
+  .hdiv { position:absolute; left:14px; top:61px; width:789px; height:1px; background:#dce4e1; }
+  svg { position:absolute; left:0; top:0; z-index:0; }
+  .grp { position:absolute; z-index:0; border:1px dashed #9aa8a4; border-radius:7px; background:rgba(255,255,255,0.35); }
+  .gname { position:absolute; left:8px; top:-9px; padding:0 5px; background:var(--canvas); font-size:10.5px; line-height:16px; font-weight:700; color:var(--muted); white-space:nowrap; }
+  .node { position:absolute; z-index:1; border:1.5px solid; border-radius:7px; padding:6px 9px; min-width:0; }
+  .node b { display:block; font-size:12px; line-height:16px; overflow-wrap:anywhere; }
+  .node span { display:block; margin-top:2px; font-size:10px; line-height:13.5px; color:var(--muted); overflow-wrap:anywhere; }
+  .node span em { font-style:normal; font-weight:700; color:var(--ink); }
+  .ctr { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .human { border-color:#24312e; background:#eef1f0; }
+  .l3 { border-color:#7b5ea7; background:#f3eff9; }
+  .l0 { border-color:#3d5a80; background:#eaf0f7; }
+  .audit { border-color:#c8553d; background:#fbeeea; }
+  .viz { border-color:#687672; background:#fff; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px; }
+  .chip { font-style:normal; font-size:10px; line-height:13.5px; padding:1px 6px; border-radius:10px; background:#fff; border:1px solid #c5cfcc; color:var(--ink); white-space:nowrap; }
+  .lbl { position:absolute; z-index:2; font-size:10px; line-height:13px; padding:1px 4px; border-radius:3px; background:var(--canvas); color:var(--ink); white-space:nowrap; }
+  .legend { position:absolute; left:14px; bottom:10px; display:flex; gap:11px; align-items:center; font-size:10px; line-height:14px; color:var(--muted); white-space:nowrap; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; border:1.5px solid; margin-right:3px; vertical-align:-1.5px; }
+  .legend em { display:inline-block; width:16px; height:0; border-top:1.5px solid #4b5a57; margin-right:3px; vertical-align:3px; }
+  .legend em.d { border-top-style:dashed; }
+</style>
+</head>
+<body>
+<main id="canvas">
+  <h1>Two-Layer Audit: Deterministic Detectors + Cross-Vendor Audit</h1>
+  <p class="sub"><em class="bc">Overview ▸ [1][3][4]</em>Event-triggered and sampled; auditor never steers L1/L2; human fixes supply ground truth</p>
+  <div class="mm" aria-label="Overview locator mini-map">
+    <div class="mm-c on z1">1 Human/L3</div><div class="mm-c on z4">4 Audit</div>
+    <div class="mm-c">2 L2 / L1</div><div class="mm-c">5 Evolution</div>
+    <div class="mm-c on z3">3 L0 Kernel</div><div class="mm-c">6 Views</div>
+  </div>
+  <div class="hdiv"></div>
+
+  <div class="grp" style="left:14px;top:374px;width:789px;height:166px;"><span class="gname">Active Corrections = Audit Ground Truth &amp; Calibration</span></div>
+
+  <svg width="817" height="580" aria-label="Audit loop flows">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#4b5a57"/>
+      </marker>
+    </defs>
+    <g stroke="#4b5a57" stroke-width="1.5" fill="none">
+      <!-- Layer 1 & 2 -> Governance -->
+      <line x1="268" y1="150" x2="342" y2="150" marker-end="url(#a)"/>
+      <line x1="268" y1="276" x2="342" y2="276" marker-end="url(#a)"/>
+      <!-- Governance -> L3 & Human -->
+      <line x1="534" y1="154" x2="602" y2="154" marker-end="url(#a)"/>
+      <line x1="534" y1="270" x2="602" y2="270" marker-end="url(#a)"/>
+      <!-- Human correction -> Calibration -->
+      <line x1="128" y1="454" x2="194" y2="454" marker-end="url(#a)"/>
+      <!-- Calibration -> LLM Auditor (feedback) -->
+      <line x1="236" y1="392" x2="236" y2="348" stroke-dasharray="5 3" marker-end="url(#a)"/>
+    </g>
+  </svg>
+
+  <!-- Layer 1 & Layer 2 -->
+  <div class="node l0" style="left:14px;top:74px;width:254px;height:134px;">
+    <b>Layer 1: L0 Deterministic Detectors</b>
+    <span>Rule-based · Zero model calls · Real-time</span>
+    <div class="chips">
+      <em class="chip">Idle timeout</em><em class="chip">Repeat loop</em><em class="chip">Budget overrun</em>
+      <em class="chip">Unconfirmed delivery</em><em class="chip">Stale dossier</em>
+      <em class="chip">Invalid credentials</em><em class="chip">Unassigned ready work</em><em class="chip">Dispatch stall</em>
+    </div>
+  </div>
+  <div class="node audit" style="left:14px;top:222px;width:254px;height:124px;">
+    <b>Layer 2: Cross-Vendor LLM Auditor</b>
+    <span>Read replica · Process-only · Own budget</span>
+    <span>Triggers (priority order): 2nd rework, 50% cap, delivered, sample</span>
+    <div class="chips">
+      <em class="chip">Intent drift</em><em class="chip">Over-building</em><em class="chip">Wrong priority</em>
+    </div>
+  </div>
+
+  <!-- Governance / Filter -->
+  <div class="node audit" style="left:344px;top:108px;width:190px;height:206px;">
+    <b>Attachment &amp; Noise Control</b>
+    <span>• Attach findings to the dossier</span>
+    <span>• Deduplicate &amp; rank by severity</span>
+    <span>• Per-dossier, per-class cooldown</span>
+    <span>• Daily finding cap per L3</span>
+    <span>• Audit-triggered rework carries <em>provenance</em>; same evidence never re-triggers audit</span>
+  </div>
+
+  <!-- Delivery -->
+  <div class="node l3" style="left:604px;top:108px;width:199px;height:86px;">
+    <b>L3 Audit Digest (Default)</b>
+    <span>L3 decides whether to steer L2 with full context; auditor never commands L1 or L2 directly</span>
+  </div>
+  <div class="node human" style="left:604px;top:226px;width:199px;height:88px;">
+    <b>Human Inbox (P0 Only)</b>
+    <span>Severe drift, safety breach, or irreversible-policy risk bypasses digest straight to human</span>
+  </div>
+
+  <!-- Calibration & Definitions -->
+  <div class="node human ctr" style="left:26px;top:424px;width:102px;height:60px;">
+    <b>Human Fix</b>
+    <span>UI or via L3</span>
+  </div>
+  <div class="node audit" style="left:196px;top:392px;width:228px;height:134px;">
+    <b>Precision + Catch rate (Paired)</b>
+    <span>• Catch rate is diagnostic only, <em>always constrained by precision</em></span>
+    <span>• Blind random checks of unflagged dossiers surface misses</span>
+    <span>• Cold start seeds an offline test set from curated cases</span>
+  </div>
+
+  <div class="node viz" style="left:440px;top:392px;width:350px;height:66px;border-width:2.5px;border-color:#24312e;">
+    <b>Primary Metric: Active Corrections per Confirmed Dossier</b>
+    <span>Directly tracks how often humans must step in to steer work</span>
+  </div>
+  <div class="node viz" style="left:440px;top:466px;width:350px;height:70px;">
+    <b>Strict Catch rate-Hit Criteria (All Five Required)</b>
+    <div class="chips">
+      <em class="chip">Same dossier</em><em class="chip">Same class</em><em class="chip">Earlier than fix</em>
+      <em class="chip">Actionable &amp; upheld</em><em class="chip">Matched once</em>
+    </div>
+  </div>
+
+  <!-- Edge Labels -->
+  <div class="lbl" style="left:274px;top:133px;">hard alerts</div>
+  <div class="lbl" style="left:270px;top:259px;">semantic flags</div>
+  <div class="lbl" style="left:550px;top:137px;">digest</div>
+  <div class="lbl" style="left:547px;top:253px;">P0 only</div>
+  <div class="lbl" style="left:131px;top:437px;">ground truth</div>
+  <div class="lbl" style="left:242px;top:352px;">misses → refine audit lenses</div>
+
+  <div class="legend">
+    <span><i style="border-color:#3d5a80;background:#eaf0f7"></i>L0 Detectors</span>
+    <span><i style="border-color:#c8553d;background:#fbeeea"></i>Audit / Calibration</span>
+    <span><i style="border-color:#7b5ea7;background:#f3eff9"></i>L3</span>
+    <span><i style="border-color:#24312e;background:#eef1f0"></i>Human</span>
+    <span><i style="border-color:#687672;background:#fff"></i>Metric rules</span>
+    <span><em></em>Finding flow</span>
+    <span><em class="d"></em>Miss feedback</span>
+  </div>
+</main>
+</body>
+</html>
