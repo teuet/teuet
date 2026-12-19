@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 type projection struct {
@@ -671,7 +672,7 @@ func TestOperatorTextSummaries(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			home := t.TempDir()
+			home := testutil.SocketDir(t)
 			l0 := summaryRoutes{&routes{steerResult: tc.steer}}
 			startCommandSocket(t, home, &operator{l0: l0, actor: testActor, clock: fixedClock{}, git: &gitRoutes{discoverOut: "/work/app"}})
 			args := append([]string{"--home", home, "--text"}, tc.args...)

@@ -1,0 +1,18 @@
+{
+  "format": "teuet.policy_pack/v1",
+  "track": "policy_pack",
+  "ver": 1,
+  "sha256": "a20a9894938465e2e2c5d1628b0de14b4a7a70c03c31fd70fea8e1bc8549d61c",
+  "parent_ver": null,
+  "content": {
+    "brief_templates": {
+      "worker": "Review <alice>"
+    }
+  },
+  "diff": {},
+  "provenance": {
+    "created_by": "alice",
+    "created_by_kind": "human",
+    "created_at": "2026-01-01T00:00:00Z"
+  }
+}

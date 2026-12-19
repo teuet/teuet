@@ -24,7 +24,7 @@ review.
 
 3. **Update the changelog.** In `CHANGELOG.md`, create `## [X.Y.Z] - YYYY-MM-DD`
    (rename `## [Unreleased]` if present), add a fresh empty `## [Unreleased]` above it, and
-   update the link references at the bottom.
+   update the link references at the bottom. List breaking contract changes and their new version markers.
 
 ## Cut the release
 

@@ -1,0 +1,6 @@
+{
+  "type": "log",
+  "schema_ver": 1,
+  "body": "{\"message\":\"hello alice\"}\n",
+  "sha256": "2752e49f55fa29f5199bd99e2b1968cbaeb38588d8ce4f98795d76f197e20650"
+}

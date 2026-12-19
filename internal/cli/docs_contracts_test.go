@@ -1,0 +1,277 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/mcp"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+type contractExample struct {
+	Authority        string          `json:"authority"`
+	Route            string          `json:"route"`
+	Handshake        json.RawMessage `json:"handshake"`
+	InvalidHandshake json.RawMessage `json:"invalid_handshake"`
+	Request          json.RawMessage `json:"request"`
+	InvalidRequest   json.RawMessage `json:"invalid_request"`
+	Reply            json.RawMessage `json:"reply"`
+	Failure          json.RawMessage `json:"failure"`
+	Probe            json.RawMessage `json:"probe"`
+	Artifact         json.RawMessage `json:"artifact"`
+}
+
+func contractDoc(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("../../docs/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func readContractExamples(t *testing.T) map[string]contractExample {
+	t.Helper()
+	docs := contractDoc(t, "EXTENSIONS.md")
+	block := regexp.MustCompile("(?m)^### ([^\n]+)\n[^#]*?^```json\n([\\s\\S]*?)^```$")
+	examples := make(map[string]contractExample)
+	for _, match := range block.FindAllStringSubmatch(docs, -1) {
+		if _, exists := examples[match[1]]; exists {
+			t.Fatalf("duplicate example for %s", match[1])
+		}
+		examples[match[1]] = contractJSON[contractExample](t, []byte(match[2]))
+	}
+	return examples
+}
+
+// json/v2 matches struct tags case-sensitively and rejects unknown members.
+func contractJSON[T any](t *testing.T, data []byte) T {
+	t.Helper()
+	var value T
+	if err := jsonv2.Unmarshal(data, &value, jsonv2.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("decode %T from %s: %v", value, data, err)
+	}
+	return value
+}
+
+func TestContractExamplesPresentPerContract(t *testing.T) {
+	examples := readContractExamples(t)
+	_, section, found := strings.Cut(contractDoc(t, "SPEC.md"), "### 12.3 Extension contracts\n")
+	if !found {
+		t.Fatal("missing SPEC extension contracts section")
+	}
+	section, _, _ = strings.Cut(section, "\n###")
+	table := regexp.MustCompile(`(?m)^\| ([^|]+?) \| (.+) \|$`)
+	rows := table.FindAllStringSubmatch(section, -1)
+	if len(rows) < 2 || rows[0][1] != "Contract" {
+		t.Fatal("missing SPEC contract table")
+	}
+	for _, row := range rows[1:] {
+		name := row[1]
+		example, ok := examples[name]
+		if !ok || strings.TrimSpace(example.Authority) == "" || len(example.Failure) == 0 ||
+			bytes.Equal(example.Failure, []byte("null")) ||
+			len(example.Handshake)+len(example.Request)+len(example.Reply) == 0 {
+			t.Errorf("%s needs an exchange with authority and failure", name)
+		}
+	}
+	if len(examples) != len(rows)-1 {
+		t.Errorf("found %d examples for %d SPEC contracts", len(examples), len(rows)-1)
+	}
+}
+
+func TestContractExamplesMatchCode(t *testing.T) {
+	examples := readContractExamples(t)
+	for _, name := range []string{
+		"Runtime adapter", "Notifier", "Message verifier and verifier scripts", "Policy pack",
+		"HTTP API", "Events watch", "Operator and node MCP", "Action tokens", "Artifact CAS",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ok := examples[name]
+			if !ok {
+				t.Fatal("missing checked example")
+			}
+			switch name {
+			case "Runtime adapter":
+				checkDocsHandshake(t, e.Handshake, plugin.KindRuntime)
+				bad := contractJSON[plugin.Handshake](t, e.InvalidHandshake)
+				if err := plugin.ValidateHandshake(bad, plugin.KindRuntime); !errors.Is(err, plugin.ErrUnsupportedVersion) ||
+					contractJSON[string](t, e.Failure) != plugin.ErrUnsupportedVersion.Error() {
+					t.Fatalf("unsupported runtime version returned %v", err)
+				}
+			case "Notifier":
+				checkDocsHandshake(t, e.Handshake, plugin.KindNotifier)
+				req := contractJSON[plugin.NotifyRequest](t, e.Request)
+				want := contractJSON[plugin.NotifyResult](t, e.Failure)
+				notifier := plugin.NewCommandNotifier("sh", "-c", `printf '%s\n' "$1" "$2"`, "notifier", string(e.Handshake), string(e.Failure))
+				got, err := notifier.Notify(t.Context(), req)
+				if err != nil || got != want || got.Accepted || got.Reason == "" {
+					t.Fatalf("notifier decline = %+v, %v", got, err)
+				}
+			case "Message verifier and verifier scripts":
+				checkDocsVerifiers(t, e)
+			case "Policy pack":
+				archive := contractJSON[genome.PolicyPackArchive](t, e.Reply)
+				if _, err := genome.DecodePolicyPackArchive(e.Reply); err != nil {
+					t.Fatal(err)
+				}
+				archive.SHA256 = domain.SHA256Hex([]byte("different content"))
+				bad, err := json.Marshal(archive)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := genome.DecodePolicyPackArchive(bad); err == nil || err.Error() != contractJSON[string](t, e.Failure) {
+					t.Fatalf("bad archive returned %v", err)
+				}
+			case "HTTP API":
+				view := contractJSON[domain.AttentionView](t, e.Reply)
+				if view.ContractVersion != domain.ReadContractVersion {
+					t.Fatalf("view contract version = %d, want %d", view.ContractVersion, domain.ReadContractVersion)
+				}
+				checkDocsHTTPFailure(t, e, "")
+			case "Events watch":
+				rows := contractJSON[[]domain.OutboxRow](t, e.Reply)
+				if len(rows) != 1 || rows[0].Cursor <= 0 || rows[0].Event.EventID == "" ||
+					rows[0].Event.Kind != domain.EventDossierCreated {
+					t.Fatalf("invalid event page: %+v", rows)
+				}
+				checkDocsHTTPFailure(t, e, "")
+			case "Operator and node MCP":
+				var output bytes.Buffer
+				input := strings.Join([]string{string(e.Request), string(e.InvalidRequest)}, "\n")
+				if err := new(mcp.Server).Serve(t.Context(), strings.NewReader(input), &output); err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Split(strings.TrimSpace(output.String()), "\n")
+				want := []json.RawMessage{e.Reply, e.Failure}
+				if len(got) != len(want) {
+					t.Fatalf("MCP replies: %s", output.String())
+				}
+				for i, reply := range got {
+					if !reflect.DeepEqual(contractJSON[any](t, []byte(reply)), contractJSON[any](t, want[i])) {
+						t.Errorf("MCP reply = %s, want %s", reply, want[i])
+					}
+				}
+			case "Action tokens":
+				result := contractJSON[kernel.ActionResult](t, e.Reply)
+				if result.Found || !bytes.Contains(e.Reply, []byte(`"found"`)) {
+					t.Fatal("example action lookup should be empty")
+				}
+				checkDocsHTTPFailure(t, e, domain.PrincipalRun)
+			case "Artifact CAS":
+				req := contractJSON[api.PresignCASRequest](t, e.Request)
+				artifact := contractJSON[domain.Artifact](t, e.Artifact)
+				frame, digest := cas.Envelope(artifact.Type, artifact.SchemaVer, []byte("hello"))
+				if artifact.Type != domain.ArtifactLog || artifact.SchemaVer != 1 ||
+					req.SHA256 != digest || req.Size != int64(len(frame)) {
+					t.Fatalf("presign request %+v does not describe the example frame", req)
+				}
+				checkDocsHTTPFailure(t, e, domain.PrincipalHuman)
+			}
+		})
+	}
+}
+
+func checkDocsHandshake(t *testing.T, data []byte, kind plugin.Kind) {
+	t.Helper()
+	h := contractJSON[plugin.Handshake](t, data)
+	if err := plugin.ValidateHandshake(h, kind); err != nil {
+		t.Fatal(err)
+	}
+	if h.ContractVersion != plugin.ContractVersion {
+		t.Fatalf("handshake version = %q, want %q", h.ContractVersion, plugin.ContractVersion)
+	}
+}
+
+func checkDocsVerifiers(t *testing.T, e contractExample) {
+	t.Helper()
+	member := domain.ID("alice")
+	id := "msg-1"
+	at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	// Compact the documented request before comparing it with the command's actual stdin.
+	var request bytes.Buffer
+	if err := json.Compact(&request, e.Request); err != nil {
+		t.Fatal(err)
+	}
+	const command = `read -r line && [ "$line" = "$1" ] && printf '%s\n' "$2"`
+	verify := commandMessageVerifier("sh", []string{"-c", command, "verifier", request.String(), string(e.Failure)})
+	if verified, err := verify(t.Context(), member, id, "", at); err != nil || verified {
+		t.Fatalf("message verifier decline = %t, %v", verified, err)
+	}
+	reply := contractJSON[struct {
+		Verified *bool `json:"verified"`
+	}](t, e.Failure)
+	if reply.Verified == nil || *reply.Verified {
+		t.Fatal("expected an explicit negative reply")
+	}
+
+	probe := contractJSON[struct {
+		Command string                    `json:"command"`
+		Result  domain.VerificationResult `json:"result"`
+	}](t, e.Probe)
+	result, err := plugin.NewCommandVerifier(t.TempDir()).Verify(t.Context(), plugin.VerifyRequest{
+		Worktree: t.TempDir(),
+		Check:    domain.Check{Kind: domain.CheckProbe, Spec: probe.Command},
+	})
+	if err != nil || result.Result != probe.Result || result.Result != domain.VerificationFail {
+		t.Fatalf("verifier script result = %q, %v", result.Result, err)
+	}
+}
+
+type docsContractService struct {
+	kernel.Service
+	kind domain.PrincipalKind
+}
+
+func (s docsContractService) AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error) {
+	id, dossier, epoch := domain.ID("alice"), domain.ID("d1"), int64(1)
+	auth := domain.AuthenticatedPrincipal{Principal: domain.Principal{ID: id, Kind: s.kind}}
+	if s.kind == domain.PrincipalRun {
+		auth.Scope.RunID, auth.Scope.DossierID, auth.Scope.LeaseEpoch = &id, &dossier, &epoch
+	}
+	return auth, nil
+}
+
+func checkDocsHTTPFailure(t *testing.T, e contractExample, kind domain.PrincipalKind) {
+	t.Helper()
+	method, path, ok := strings.Cut(e.Route, " ")
+	if !ok || !strings.HasPrefix(path, "/api/v1/") {
+		t.Fatalf("expected a versioned HTTP route, got %q", e.Route)
+	}
+	want := contractJSON[struct {
+		Status int    `json:"status"`
+		Code   string `json:"code"`
+	}](t, e.Failure)
+	server, err := api.NewServer(api.Config{Service: docsContractService{kind: kind}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(e.Request))
+	if kind != "" {
+		req.Header.Set("Authorization", "Bearer example")
+	}
+	res := httptest.NewRecorder()
+	server.Handler(api.TransportHTTP).ServeHTTP(res, req)
+	got := contractJSON[struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}](t, res.Body.Bytes())
+	if res.Code != want.Status || got.Code != want.Code || got.Error == "" {
+		t.Fatalf("%s returned %d %s, want %d %s", e.Route, res.Code, got.Code, want.Status, want.Code)
+	}
+}

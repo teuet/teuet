@@ -14,12 +14,13 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
 func newTestLedgerHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.SocketDir(t)
 	if err := initialize(t.Context(), home, testActor.ID, store.OpenSQLite); err != nil {
 		t.Fatal(err)
 	}

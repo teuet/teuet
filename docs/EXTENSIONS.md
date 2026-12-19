@@ -1,0 +1,223 @@
+# Writing an extension
+
+Choose the smallest interface in [SPEC §12.3](SPEC.md#123-extension-contracts).
+Pin a teuet release. Check its markers before processing work and report mismatches.
+Keep implementation, secrets and state in your own project. Use the host app's existing
+channels, push service and scheduler. No installation in L0 is needed.
+
+## Commands and data
+
+- **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
+  Start stdout with `{"kind":"runtime","contract_version":"1.0","capabilities":[]}`.
+  Correlate replies by request ID. Probe without a model turn. Stream events through
+  `done`, handle cancellation during a run and require a session ID for resume.
+  Advertise optional operations only if implemented. Qualify in a disposable checkout.
+- **Notifier.** Read one stdin line such as `{"tier":"P0","text":"Review Ask"}`.
+  The tier is also in `TEUET_NOTIFY_TIER`. Deduplicate retries by optional `delivery_id`.
+  Resolve an optional `link` against a trusted origin. Use a private destination since
+  there is no recipient field. Emit a notifier handshake like the runtime example with
+  kind `notifier`, then `{"accepted":true}` or `{"accepted":false,"reason":"offline"}`.
+  A bare result works too. A parsed result takes precedence over exit status.
+  Unrecognized output with exit zero can count as success.
+- **Message verifier.** The `--verify-message` command reads `on_behalf_of`,
+  `source_msg_id`, optional `quote` and `before` as JSON. Verify the paired sender,
+  time and any verbatim quote against the original. Only then exit zero with
+  `{"verified":true}` within five seconds and 4096 bytes. Steers omit the quote.
+- **Verifier script.** Run trusted checks via `sh -c` in the worktree. Read
+  `TEUET_CHECK_ID` and `TEUET_DELIVERY_SHA256` for context. Exit zero for success.
+  Missing commands and empty Go test selections can be inconclusive. Results may
+  be reused by tree and command, so avoid mutable external inputs.
+- **Policy pack.** Start with an export. Preserve lineage and provenance. Hash the
+  compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go`.
+  Import computes a proposed delta. Evaluation, human approval, forbidden fields
+  and dossier pins still apply (§6).
+
+## Clients
+
+- **HTTP.** Use a bearer token or session under `/api/v1`. For example,
+  `GET /api/v1/views/attention` returns the caller's attention view. Send only
+  declared fields. Check status and `error`/`code` on failure. Some node and
+  deadman POSTs wrap success in `result`.
+- **Events.** Page `GET /api/v1/events?after=0&limit=100` or subscribe to
+  `GET /api/v1/events/stream`. SSE `id` is the decimal cursor, `event` the kind,
+  and `data` the JSON row with `cursor` and `event`. Deduplicate by `event.event_id`.
+  Save the cursor after processing, including skipped kinds. On reconnect,
+  `Last-Event-ID` overrides `after`. Refresh projections because SQLite can resume
+  silently at the oldest retained row (§11.2). Viewers get redacted SSE only.
+- **MCP.** Initialize over stdio, then use `tools/list` and `tools/call`.
+  The joined node uses `next_item`, `heartbeat` and `submit`. Select an operator
+  credential explicitly for `progress`, `findings`, `node_health`, `dispatch`,
+  `steer` or `answer`. Check each operation's authority: a listed tool never grants permission.
+  To send a live message, call `steer` with arguments like
+  `{"DossierID":"d1","Kind":"append_only","Scope":"info","Live":true,"Payload":{"note":"Check logs"}}`.
+- **Action tokens.** For steer, answer or finding decisions, use a fresh nonblank
+  `action_token` of at most 128 bytes per confirmed intent. After a timeout,
+  check `GET /api/v1/actions/{token}` as the same actor before an identical retry.
+  Changed requests conflict. Refresh and reconfirm stale revisions with new keys.
+  Verdicts require their own `idempotency_key`. Never put keys or credentials in links.
+- **CAS.** Frame bytes as type, NUL, decimal schema version, NUL, body. Compute
+  SHA-256 over the frame. As a node or scoped run, POST the digest and size to
+  `/api/v1/cas/presign`, then upload to the signed URL. Authorized readers use
+  `GET /api/v1/artifacts/{sha256}`. Preserve scanning and digest verification.
+
+## Checked exchanges
+
+Each JSON block groups wire payloads with the authority and failure for that
+exchange. The wrapper keys label the individual payloads.
+
+### Runtime adapter
+
+The configured node agent launches the child under its local account. The
+child uses its own vendor credential. This example shows a version check
+failure for an unsupported major version.
+
+```json
+{
+  "authority": "configured node agent",
+  "handshake": {"kind":"runtime","contract_version":"1.0","capabilities":[]},
+  "invalid_handshake": {"kind":"runtime","contract_version":"99.0","capabilities":[]},
+  "failure": "unsupported plugin contract version"
+}
+```
+
+### Notifier
+
+The configured service account invokes the notifier. The child owns its private
+destination credential. Here the child declines delivery because its destination
+is offline. The handshake is optional.
+
+```json
+{
+  "authority": "configured service account",
+  "handshake": {"kind":"notifier","contract_version":"1.0","capabilities":[]},
+  "request": {"tier":"P0","text":"Review Ask"},
+  "failure": {"accepted":false,"reason":"offline"}
+}
+```
+
+### Message verifier and verifier scripts
+
+Both commands run under the account that configured the local integration and
+have no wire version. The message verifier uses its paired account to check
+alice's original message. It exits zero with a negative reply when the message
+cannot be verified. The separate acceptance probe runs in the assigned worktree
+and records a failed check when the command exits 1.
+
+```json
+{
+  "authority": "configured local account",
+  "request": {"on_behalf_of":"alice","source_msg_id":"msg-1","before":"2026-01-01T00:00:00Z"},
+  "failure": {"verified":false},
+  "probe": {"command":"exit 1","result":"fail"}
+}
+```
+
+### Policy pack
+
+A human or L3 credential can submit the import proposal. The archive below
+uses empty content to illustrate the format and digest. Changing its digest
+without changing the content fails local archive validation.
+
+```json
+{
+  "authority": "human or L3 credential",
+  "reply": {
+    "format":"teuet.policy_pack/v1","track":"policy_pack","ver":1,
+    "sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "parent_ver":null,"content":{},"diff":{},
+    "provenance":{"created_by":"alice","created_by_kind":"human","created_at":"2026-01-01T00:00:00Z"}
+  },
+  "failure": "policy pack archive sha256 mismatch"
+}
+```
+
+### HTTP API
+
+Alice uses a human bearer credential to read her attention view at
+`https://example.invalid`. Omitting the credential on TCP returns an error.
+
+```json
+{
+  "authority": "human bearer credential",
+  "route": "GET /api/v1/views/attention",
+  "reply": {"contract_version":4,"as_of":"2026-01-01T00:00:00Z","items":[],"owner":[],"l3":[]},
+  "failure": {"status":401,"code":"unauthorized"}
+}
+```
+
+### Events watch
+
+A human, L3 or headless credential can page the event rows. The same row shape
+appears in SSE data. The HTTP path carries the version marker. Paging without
+credentials on TCP fails.
+
+```json
+{
+  "authority": "human, L3 or headless bearer credential",
+  "route": "GET /api/v1/events?after=0",
+  "reply": [{"cursor":1,"event":{"event_id":"ev-1","kind":"dossier.created","entity_kind":"dossier","entity_id":"d1","actor":{"id":"alice","kind":"human"},"at":"2026-01-01T00:00:00Z","detail":{}}}],
+  "failure": {"status":401,"code":"unauthorized"}
+}
+```
+
+### Operator and node MCP
+
+A human, L3 or headless credential selects operator tools. A joined node bearer
+credential selects node tools. Both sessions get the same initialization reply.
+An unknown method receives a JSON-RPC error.
+
+```json
+{
+  "authority": "operator or joined node credential",
+  "request": {"jsonrpc":"2.0","id":1,"method":"initialize"},
+  "reply": {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"teuet","version":"1"}}},
+  "invalid_request": {"jsonrpc":"2.0","id":2,"method":"unknown"},
+  "failure": {"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: unknown"}}
+}
+```
+
+### Action tokens
+
+Alice looks up a token as the same human actor that sent the action. Here
+there is no recorded action for that actor and token. The HTTP path carries
+the version marker. A scoped run credential is forbidden.
+
+```json
+{
+  "authority": "same human actor's bearer credential",
+  "route": "GET /api/v1/actions/portal:example",
+  "reply": {"found":false},
+  "failure": {"status":403,"code":"forbidden"}
+}
+```
+
+### Artifact CAS
+
+A node or scoped run credential can request an upload URL. This request is for
+a log with `schema_ver` 1 and body `hello`, framed as 11 bytes. The presign request
+uses the HTTP path version and carries the digest of the framed content. A human
+credential is forbidden from presigning an upload.
+
+```json
+{
+  "authority": "node or scoped run bearer credential",
+  "route": "POST /api/v1/cas/presign",
+  "request": {"sha256":"240c7189763982085dcbeaf3a35e59f472726728beb52e470d730f19afc53e25","size":11},
+  "artifact": {"type":"log","schema_ver":1},
+  "failure": {"status":403,"code":"forbidden"}
+}
+```
+
+## Conformance and recipes
+
+Use the target tag's tests as examples. Under `internal/`, see
+`plugin/plugin_test.go` (handshake and notifier), `plugin/verifier_test.go`,
+`cli/team_test.go` (message verification), `evolution/pack_test.go`,
+`api/api_test.go` (including SSE), `mcp/{server,operator_tools}_test.go`,
+`kernel/action_token_test.go` and `cas/cas_test.go`.
+The standalone adapter check is planned for M12.
+Portable vectors cover the [policy-pack archive](../internal/genome/testdata/policy-pack.json), [forbidden policy field](../internal/genome/testdata/policy-pack-forbidden.json), and [CAS artifact](../internal/cas/testdata/artifact.json).
+
+See [SETUP](SETUP.md) for MCP. The planned owner-maintained `teuet/extensions`
+index will link private push, phone confirmation, native L3 and scheduled brief
+recipes. A failed conformance check on the current release marks an entry stale.

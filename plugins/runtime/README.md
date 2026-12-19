@@ -203,12 +203,11 @@ a temporary linked worktree.
   if a CLI is not on `PATH`, or export `PATH` in the shell/service that launches
   `teuet node run`, not in a later per-run override.
 
-## Wire protocol v1 (frozen)
+## Wire protocol v1
 
-This section is the stable, frozen v1 surface of the plugin JSON-lines protocol
-(`internal/plugin`, SPEC §12). Every message is one JSON object per line on
-stdio, at most 16 MiB per line. Additive changes within v1 (new optional fields,
-new `op` kinds) are allowed; anything incompatible requires a new major version.
+Each stdio line carries one JSON object, at most 16 MiB. Before teuet 1.0
+any release may break this protocol. Check the release notes and test against
+the target release ([SPEC §12](../../docs/SPEC.md)).
 
 ### Handshake
 
@@ -228,7 +227,7 @@ A plugin writes exactly one handshake line on stdout when it starts:
 - `capabilities` is a list of non-empty strings.
 
 The host validates the handshake as soon as the process starts, before
-qualification or routing, so an incompatible plugin is never used for a run.
+qualification or routing. This checks the declared kind and version.
 A runtime that exits or sends non-JSON before the handshake is also
 `invalid plugin handshake`.
 

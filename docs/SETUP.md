@@ -122,6 +122,13 @@ If you would rather not install a system service, run `teuet node run`
 instead, in a terminal or process supervisor of your own choosing, and keep
 it running.
 
+For a shared pool, start the node with `teuet node run --isolate-user-config`
+to use project-only settings on supported adapters while keeping credentials
+and tools available. `teuet node doctor` lists adapter-reported personal config
+files that shared runs would load. Use `--viewer-token-file` if doctor has no
+joined viewer credentials, and pass `--isolate-user-config` to doctor to check
+with isolation enabled.
+
 ## 5. Stay current
 
 A release build of `teuet node run` checks its own target version on its own clock; L0 only ever

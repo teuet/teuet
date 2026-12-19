@@ -1,0 +1,13 @@
+{"kind":"runtime","contract_version":"1.0","capabilities":[]}
+{"id":"1","op":"start","start":{"run_id":"alice-start","env":{"TEUET_FAKE_MODE":"noop"},"lease_epoch":1,"prompt":"Start a transcript session."}}
+{"id":"1","type":"event","event":{"session_id":"alice-session"}}
+{"id":"1","type":"event","event":{"exit":{"code":0}}}
+{"id":"1","type":"done"}
+{"id":"2","op":"start","start":{"run_id":"alice-cancel","env":{"TEUET_FAKE_MODE":"growing_usage"},"lease_epoch":1,"prompt":"Wait for cancellation after reporting progress."}}
+{"id":"2","type":"event","event":{"output":"working"}}
+{"id":"2","op":"cancel"}
+{"id":"2","type":"done","error":"context canceled"}
+{"id":"3","op":"resume","start":{"run_id":"alice-resume","env":{"TEUET_FAKE_MODE":"noop"},"lease_epoch":2,"session_id":"alice-session","prompt":"Resume the transcript session."}}
+{"id":"3","type":"event","event":{"session_id":"alice-session"}}
+{"id":"3","type":"event","event":{"exit":{"code":0}}}
+{"id":"3","type":"done"}

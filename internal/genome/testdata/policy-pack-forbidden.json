@@ -1,0 +1,16 @@
+{
+  "format": "teuet.policy_pack/v1",
+  "track": "policy_pack",
+  "ver": 1,
+  "sha256": "71b634737892dab7aaeebef7243795cffbde15088b28d4905ae31d8590a9ccb4",
+  "parent_ver": null,
+  "content": {
+    "budget_caps": {}
+  },
+  "diff": {},
+  "provenance": {
+    "created_by": "alice",
+    "created_by_kind": "human",
+    "created_at": "2026-01-01T00:00:00Z"
+  }
+}

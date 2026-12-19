@@ -129,6 +129,7 @@ type nodeRunConfig struct {
 	PollInterval      time.Duration
 	Concurrency       int
 	Once              bool
+	IsolateUserConfig bool
 	DrainTimeout      time.Duration
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
 	// inside this node process: pull-only nodes already poll L0, so no new server or entity
@@ -157,6 +158,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	probe := p.Duration("probe-interval", 10*time.Minute, "live credential pool probe interval")
 	poll := p.Duration("poll-interval", 1*time.Second, "lease pull polling interval")
 	concurrency := p.Int("concurrency", 1, "worker slots: leased runs executed at once, each in its own worktree and adapter process (--once runs one; 0 is allowed with --host-l3 for an L3-only host)")
+	isolate := p.Bool("isolate-user-config", false, "use project-only runtime settings while retaining credentials and tools")
 	once := p.Bool("once", false, "qualify runtimes and execute at most one leased run, then exit")
 	drainTimeout := p.Duration("drain-timeout", 20*time.Minute, "on the first SIGTERM/SIGINT, how long to let in-flight runs finish before cancelling them like a lost lease; a second signal cancels them immediately")
 	deadmanNotifier := p.String("deadman-notifier", "", "run the same teuet deadman check inside this node process, pushing through this local notifier command")
@@ -187,7 +189,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 		Runtimes: *runtimes, RepoRoots: repoRoots, WorktreeDir: strings.TrimSpace(*wtDir),
 		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, Once: *once,
 		DrainTimeout: *drainTimeout, DeadmanNotifier: strings.TrimSpace(*deadmanNotifier), HostL3: *hostL3,
-		UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
+		IsolateUserConfig: *isolate, UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
 	}, nil
 }
 
@@ -396,7 +398,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			Concurrency: cfg.Concurrency, MergeConcurrency: mergeConcurrency,
 			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
-			HostL3: cfg.HostL3, Stderr: stderr,
+			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
 			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,
 		},
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),

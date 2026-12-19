@@ -1,0 +1,4 @@
+{"kind":"runtime","contract_version":"1.0","capabilities":[]}
+{"id":"1","op":"start","start":{"run_id":"alice-error","env":{"TEUET_FAKE_MODE":"failure"},"lease_epoch":1,"prompt":"Report a sample runtime failure."}}
+{"id":"1","type":"event","event":{"error":{"class":"failure","message":"example runtime failure"}}}
+{"id":"1","type":"done","error":"example operation failure"}

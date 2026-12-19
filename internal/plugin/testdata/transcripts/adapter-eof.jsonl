@@ -1,0 +1,3 @@
+{"kind":"runtime","contract_version":"1.0","capabilities":[]}
+{"id":"1","op":"start","start":{"run_id":"alice-eof","env":{"TEUET_FAKE_MODE":"noop"},"lease_epoch":1,"prompt":"Close the stream before sending done."}}
+{"id":"1","type":"event","event":{"exit":{"code":0}}}

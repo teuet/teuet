@@ -13,9 +13,12 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // unixSocketPathLimit is the length of sockaddr_un.sun_path on Linux (SPEC §9.4):
@@ -30,16 +33,20 @@ const (
 // doctorCheck is one `teuet node doctor` line (SPEC §9.3): a joining node reports what
 // will break before it takes work, never blocking on its own result.
 type doctorCheck struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail,omitempty"`
-	Hint   string `json:"hint,omitempty"`
+	Name    string `json:"name"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail,omitempty"`
+	Hint    string `json:"hint,omitempty"`
+	Warning bool   `json:"warning,omitempty"`
 }
 
 func (c doctorCheck) line() string {
 	status := "fail"
 	if c.OK {
 		status = "ok"
+	}
+	if c.Warning {
+		status = "warn"
 	}
 	line := fmt.Sprintf("%-20s %-4s", c.Name, status)
 	if c.Detail != "" {
@@ -217,26 +224,34 @@ func logDoctorWarnings(cfg nodeRunConfig, registered []domain.ID, regErr error, 
 	}
 }
 
-func parseNodeDoctorArgs(args []string) (nodeRunConfig, outputMode, error) {
+type nodeDoctorConfig struct {
+	nodeRunConfig
+	viewerTokenFile string
+}
+
+func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	p := newOperatorOptions("node doctor")
 	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
 	server := p.String("server", "", "remote team server URL")
 	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
+	isolate := p.Bool("isolate-user-config", false, "check the node as if run with project-only runtime settings")
+	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
 	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); defaults to the joined node's runtimes", parseRuntimeSpec)
 	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable); defaults to the joined node's repo roots", parseRepoMapping)
 	if err := p.parse(args); err != nil {
-		return nodeRunConfig{}, outputAuto, err
+		return nodeDoctorConfig{}, outputAuto, err
 	}
 	repoRoots := make(map[domain.ID]string, len(*repos))
 	for _, m := range *repos {
 		repoRoots[m.repoID] = m.root
 	}
-	return nodeRunConfig{
-		NodeID:    domain.ID(strings.TrimSpace(*nodeID)),
-		Target:    targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
-		Runtimes:  *runtimes,
-		RepoRoots: repoRoots,
-	}, p.outputMode(), nil
+	return nodeDoctorConfig{viewerTokenFile: strings.TrimSpace(*viewerToken), nodeRunConfig: nodeRunConfig{
+		IsolateUserConfig: *isolate,
+		NodeID:            domain.ID(strings.TrimSpace(*nodeID)),
+		Target:            targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
+		Runtimes:          *runtimes,
+		RepoRoots:         repoRoots,
+	}}, p.outputMode(), nil
 }
 
 type nodeDoctorReport struct {
@@ -246,8 +261,8 @@ type nodeDoctorReport struct {
 
 // runNodeDoctor resolves cfg exactly as `node run` would (joined profile defaults, token
 // loading) and runs every check against that resolved environment.
-func runNodeDoctor(ctx context.Context, home string, cfg nodeRunConfig, deps nodeRunDeps) ([]doctorCheck, error) {
-	cfg, target, err := resolveNodeRunTarget(home, cfg)
+func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, deps nodeRunDeps) ([]doctorCheck, error) {
+	cfg, target, err := resolveNodeRunTarget(home, options.nodeRunConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +277,9 @@ func runNodeDoctor(ctx context.Context, home string, cfg nodeRunConfig, deps nod
 		}
 	}
 	checks := nodeDoctorChecks(cfg, registered, regErr)
+	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
+		checks = append(checks, doctorInstructionChecks(ctx, home, cfg, target, options.viewerTokenFile, deps.newHost)...)
+	}
 	report := nodeagent.InspectRoots(cmp.Or(cfg.WorktreeDir, filepath.Join(home, worktreeDir)), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
 		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
@@ -273,6 +291,53 @@ func runNodeDoctor(ctx context.Context, home string, cfg nodeRunConfig, deps nod
 		checks = append(checks, doctorCheck{Name: "root scan", OK: true, Detail: report.Unavailable})
 	}
 	return checks, nil
+}
+
+func doctorInstructionChecks(ctx context.Context, home string, cfg nodeRunConfig, target clientTarget, viewerTokenFile string, newHost func() plugin.Host) []doctorCheck {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	unavailable := doctorCheck{Name: "personal config", OK: true, Warning: true,
+		Detail: "quota sharing unavailable; supply a viewer token with --viewer-token-file"}
+	viewerTarget, err := resolveTarget(home, targetOptions{server: target.BaseURL, tokenFile: viewerTokenFile}, domain.PrincipalHuman)
+	if err != nil {
+		return []doctorCheck{unavailable}
+	}
+	viewer, err := api.NewClient(viewerTarget.ClientConfig)
+	if err != nil {
+		return []doctorCheck{unavailable}
+	}
+	view, err := viewer.NowAll(ctx)
+	if err != nil || view.Nodes.Value == nil {
+		return []doctorCheck{unavailable}
+	}
+	i := slices.IndexFunc(*view.Nodes.Value, func(node domain.NodeStatus) bool { return node.ID == cfg.NodeID })
+	if i < 0 {
+		return []doctorCheck{unavailable}
+	}
+	quota := (*view.Nodes.Value)[i].QuotaSharing
+	if quota != domain.QuotaTeamPool {
+		return nil
+	}
+
+	host := newHost()
+	var checks []doctorCheck
+	for _, spec := range cfg.Runtimes {
+		rt, err := host.StartRuntime(ctx, spec.Command, spec.Args...)
+		if err != nil {
+			checks = append(checks, doctorCheck{Name: "personal config " + spec.Name, OK: true, Warning: true,
+				Detail: "could not inspect adapter configuration; consider --isolate-user-config"})
+			continue
+		}
+		hs := rt.Handshake()
+		_ = rt.Close()
+		if warning := nodeagent.InstructionSurfaceWarning(quota, hs.InstructionSurfaceDigest); warning != "" {
+			if len(hs.InstructionSurfaceFiles) > 0 {
+				warning += " (files: " + strings.Join(hs.InstructionSurfaceFiles, ", ") + ")"
+			}
+			checks = append(checks, doctorCheck{Name: "personal config " + spec.Name, OK: true, Warning: true, Detail: warning})
+		}
+	}
+	return checks
 }
 
 func writeDoctorOutput(stdout io.Writer, checks []doctorCheck, jsonOut bool) error {

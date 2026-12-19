@@ -22,6 +22,7 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -78,7 +79,7 @@ func newCLI(t *testing.T) *cliFixture {
 	t.Setenv("TEUET_PG_REPLICA", "")
 	bin, err := buildTeuet()
 	check(t, err)
-	f := &cliFixture{t: t, bin: bin, home: filepath.Join(t.TempDir(), "home")}
+	f := &cliFixture{t: t, bin: bin, home: filepath.Join(testutil.SocketDir(t), "home")}
 	f.run("init", "--owner", string(owner.ID))
 	return f
 }

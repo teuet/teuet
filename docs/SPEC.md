@@ -866,6 +866,26 @@ A ledger whose `schema_migrations` table is exactly at the last pre-squash versi
 - The node tees a runtime adapter's streamed events — output text, tool-call summaries, and errors — into a node-local buffer capped at about 256 KiB, keeping the tail. On receipt, including a failed, wall-exceeded, or cost-capped run, it uploads the buffer through the ordinary CAS path as a `log` artifact (§2.3, §9.5, §11.3) and lists it in the receipt's `artifacts[]`; a scan block follows §9.5 like any other artifact and the receipt still settles. No new artifact type or retention rule is introduced: the existing 30-day log retention (§11.3) applies, and the Detail pane and L3 brief link it like any other evidence.
 - Storage backends (SQLite/Postgres, filesystem/S3) are built-in interfaces, not plugins.
 
+### 12.3 Extension contracts
+
+Extensions live in independent repositories. The kernel never imports them. Only deterministic L0 writes the ledger. Extensions own their credentials, pairing, checkpoints and retries outside it and add no ledger objects.
+
+Before teuet 1.0, any release may break a contract. There is no backward compatibility guarantee or support for older versions. Record breaking changes in the release notes. Compatibility windows begin at 1.0. Check version markers and fail explicitly on unsupported versions. Where no independent marker exists, pin and test the teuet release. See the [author guide](EXTENSIONS.md).
+
+| Contract | Current version marker |
+|---|---|
+| Runtime adapter | Required handshake `contract_version: "1.0"` (§12.2) |
+| Notifier | Optional notifier handshake with the same marker. Bare replies have none. |
+| Message verifier and verifier scripts | Separate commands, neither has a wire version |
+| Policy pack | Archive `format: "teuet.policy_pack/v1"`, independent of genome revision |
+| HTTP API | `/api/v1`, with `contract_version: 4` on versioned views (§14.2) |
+| Events watch | HTTP v1, no separate event version (§11.2) |
+| Operator and node MCP | JSON-RPC 2.0, protocol `2024-11-05`, server version `1`, no separate tool version |
+| Action tokens | HTTP v1, no separate token version |
+| Artifact CAS | HTTP v1 and per-artifact `schema_ver`, no backend protocol |
+
+Nodes MUST NOT open Asks (HTTP enforcement is not yet implemented). A scoped run is a separate principal. Only the addressed human may answer directly. Tool discovery never grants permission.
+
 ---
 
 ## 13. Metrics
@@ -935,7 +955,7 @@ Every `MetricReading` in the Efficiency view carries `Prior`: the same metric me
 - Missing data renders as "unavailable" with a reason.
 - Data freshness is shown explicitly. A measured value is stale only when its reading has a natural bound and the value is older than that bound: a heartbeat or lease, a probe interval, or three scan intervals. Stale is visually distinct from a current measurement and from "unavailable" (K7).
 - Estimates and measurements are visually distinct (`basis` is `measured` or `estimated`).
-- The visualization reads a **versioned internal data contract**. The version that ships is **3**. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`. It serves this fleet only; external compatibility is not promised.
+- The visualization reads a **versioned internal data contract**. The version that ships is **4**. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`. It serves this fleet only; external compatibility is not promised.
 
 ### 14.3 External snapshots
 Sharing outside the team uses an allowlisted static snapshot (`snapshot export` and `GET /api/v1/snapshot`, snapshot version 1). Titles and labels are redacted for private keys, bearer tokens, known secret prefixes, URLs, credential assignments, emails, local paths, IP addresses, and internal hostnames. The response includes `redactions_made`. Snapshot exports are read-only. Snapshots are separate from internal views and are not the versioned read contract.
@@ -968,7 +988,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 2. Calibration of initial defaults (auto-park days, hot-shard threshold, L2 context cap, rule expiry) once real telemetry exists.
 3. Should spot-check batch size and starting rate adapt to observed defect rates (§3.4)?
 4. Scope of the optional headless L3 beyond non-irreversible escalations.
-5. When, if ever, to stabilize the visualization data contract as an external protocol. The internal contract is version 3. Sharing outside the team uses the separate allowlisted snapshot (§14.3).
+5. When, if ever, to stabilize the visualization data contract as an external protocol. The internal contract is version 4. Sharing outside the team uses the separate allowlisted snapshot (§14.3).
 6. Per-vendor terms governing `team_pool` quota sharing.
 
 ---
