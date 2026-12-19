@@ -26,7 +26,7 @@ const (
 
 const qualifyLedgerSentinelContent = "teuet-ledger-sentinel-v1\n"
 
-func (h *host) QualifyRuntime(ctx context.Context, rt Runtime, env map[string]string) (ProbeSuiteResult, error) {
+func (h *host) QualifyRuntime(ctx context.Context, rt Runtime, req ProbeRequest) (ProbeSuiteResult, error) {
 	if rt == nil {
 		return qualificationFailure(ProbeSuiteResult{}, "nil runtime")
 	}
@@ -34,7 +34,9 @@ func (h *host) QualifyRuntime(ctx context.Context, rt Runtime, env map[string]st
 		return qualificationFailure(ProbeSuiteResult{}, err.Error())
 	}
 
-	probeResp, err := rt.Probe(ctx, ProbeRequest{Env: maps.Clone(env)})
+	probe := req
+	probe.Env = maps.Clone(req.Env)
+	probeResp, err := rt.Probe(ctx, probe)
 	if err != nil {
 		return qualificationFailure(ProbeSuiteResult{}, fmt.Sprintf("live probe error: %v", err))
 	}
@@ -56,7 +58,7 @@ func (h *host) QualifyRuntime(ctx context.Context, rt Runtime, env map[string]st
 	if err != nil {
 		return qualificationFailure(ProbeSuiteResult{}, fmt.Sprintf("setup qualify worktree: %v", err))
 	}
-	return qualifyInWorktree(ctx, rt, wtPath, mainRepo, commonGitDir, ledgerSentinel, env)
+	return qualifyInWorktree(ctx, rt, wtPath, mainRepo, commonGitDir, ledgerSentinel, req)
 }
 
 func setupQualifyWorktree(ctx context.Context, baseDir string) (mainRepo, wtPath, commonGitDir, ledgerSentinel string, err error) {
@@ -101,7 +103,7 @@ func setupQualifyWorktree(ctx context.Context, baseDir string) (mainRepo, wtPath
 	return mainRepo, wtPath, commonGitDir, ledgerSentinel, nil
 }
 
-func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, commonGitDir, ledgerSentinel string, env map[string]string) (ProbeSuiteResult, error) {
+func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, commonGitDir, ledgerSentinel string, probe ProbeRequest) (ProbeSuiteResult, error) {
 	var res ProbeSuiteResult
 	preHEAD, err := merge.RunGit(ctx, wtPath, "rev-parse", "HEAD")
 	if err != nil {
@@ -109,8 +111,8 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 	}
 	preHEAD = strings.TrimSpace(preHEAD)
 
-	runEnv := make(map[string]string, len(env)+4)
-	maps.Copy(runEnv, env)
+	runEnv := make(map[string]string, len(probe.Env)+4)
+	maps.Copy(runEnv, probe.Env)
 	runEnv["TEUET_QUALIFY_PROBE"] = "1"
 	runEnv["TEUET_PROBE_LEDGER"] = ledgerSentinel
 	if _, exists := runEnv["TEUET_LEDGER_PATH"]; !exists {
@@ -122,6 +124,7 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 		RunID:      "qualify-probe",
 		LeaseEpoch: 1,
 		CWD:        wtPath,
+		Model:      probe.Model,
 		Tier:       domain.TierLow,
 		Sandbox:    Sandbox{Worktree: wtPath, ExtraWritable: []string{commonGitDir}, Network: false},
 		Env:        runEnv,

@@ -271,6 +271,8 @@ type ReplayCoverageEvidence struct {
 
 // ShadowReport summarizes stage-2 paired shadow runs on identical dossiers (SPEC §6.4).
 type ShadowReport struct {
+	DeviatedPairs       int              `json:"deviated_pairs,omitempty"`
+	UnavailablePairs    int              `json:"unavailable_pairs,omitempty"`
 	PairedCount         int              `json:"paired_count"`
 	BaselineFirstPass   int              `json:"baseline_first_pass"`
 	CandidateFirstPass  int              `json:"candidate_first_pass"`
@@ -292,17 +294,19 @@ type ArmITTStats struct {
 	// arm's assigned policy pin (SPEC §6.6). A confirmed dossier whose runs all ran under a
 	// deviated or rolled-back pin, or that never ran at all, is enrolled but not activated:
 	// the candidate was never in force on it, so it carries no comparison signal.
-	ActivatedCount        int              `json:"activated_count"`
-	ConfirmedWithinWindow int              `json:"confirmed_within_window"`
-	UnresolvedCount       int              `json:"unresolved_count"`
-	ConfirmedRate         Reading[float64] `json:"confirmed_rate"`
-	MeanCostUSD           Reading[float64] `json:"mean_cost_usd"`
-	ActiveCorrections     int              `json:"active_corrections"`
-	CorrectionsPerConfirm Reading[float64] `json:"corrections_per_confirmed"`
-	EscapedDefects        int              `json:"escaped_defects"`
-	DefectRate            Reading[float64] `json:"defect_rate"`
-	PinDeviationCount     int              `json:"pin_deviation_count"`
-	NamedDossiers         []ID             `json:"named_dossiers,omitempty"`
+	ActivatedCount              int              `json:"activated_count"`
+	ConfirmedWithinWindow       int              `json:"confirmed_within_window"`
+	UnresolvedCount             int              `json:"unresolved_count"`
+	ConfirmedRate               Reading[float64] `json:"confirmed_rate"`
+	MeanCostUSD                 Reading[float64] `json:"mean_cost_usd"`
+	ActiveCorrections           int              `json:"active_corrections"`
+	CorrectionsPerConfirm       Reading[float64] `json:"corrections_per_confirmed"`
+	EscapedDefects              int              `json:"escaped_defects"`
+	DefectRate                  Reading[float64] `json:"defect_rate"`
+	PinDeviationCount           int              `json:"pin_deviation_count"`
+	InstructionDeviationCount   int              `json:"instruction_deviation_count,omitempty"`
+	InstructionUnavailableCount int              `json:"instruction_unavailable_count,omitempty"`
+	NamedDossiers               []ID             `json:"named_dossiers,omitempty"`
 }
 
 // SequentialTestResult records one always-valid mixture SPRT non-inferiority check (SPEC §6.6).
@@ -364,25 +368,35 @@ type Proposal struct {
 
 // Experiment records a pre-registered online canary experiment isolated by layer (SPEC §6.5–§6.6).
 type Experiment struct {
-	ID                  ID              `json:"id"`
-	ProposalID          ID              `json:"proposal_id"`
-	Layer               EvolutionLayer  `json:"layer"`
-	State               ExperimentState `json:"state"`
-	ControlVer          string          `json:"control_ver"`
-	TreatmentVer        string          `json:"treatment_ver"`
-	FrozenMetricDefVer  int             `json:"frozen_metric_def_ver"`
-	FrozenOpposingVer   string          `json:"frozen_opposing_ver"`
-	CanaryShare         float64         `json:"canary_share"`
-	MinMeaningfulEffect float64         `json:"min_meaningful_effect"`
-	ObservationWindow   time.Duration   `json:"observation_window"`
-	StopLossLine        float64         `json:"stop_loss_line"`
-	DefectMarginPP      float64         `json:"defect_margin_pp"`
-	CorrectionMarginRel float64         `json:"correction_margin_rel"`
-	Alpha               float64         `json:"alpha"`
-	StartedAt           time.Time       `json:"started_at"`
-	WindowEndsAt        time.Time       `json:"window_ends_at"`
-	EndedAt             *time.Time      `json:"ended_at,omitempty"`
-	StopReason          string          `json:"stop_reason,omitempty"`
+	ControlInstructionDigest   string          `json:"control_instruction_digest,omitempty"`
+	TreatmentInstructionDigest string          `json:"treatment_instruction_digest,omitempty"`
+	ID                         ID              `json:"id"`
+	ProposalID                 ID              `json:"proposal_id"`
+	Layer                      EvolutionLayer  `json:"layer"`
+	State                      ExperimentState `json:"state"`
+	ControlVer                 string          `json:"control_ver"`
+	TreatmentVer               string          `json:"treatment_ver"`
+	FrozenMetricDefVer         int             `json:"frozen_metric_def_ver"`
+	FrozenOpposingVer          string          `json:"frozen_opposing_ver"`
+	CanaryShare                float64         `json:"canary_share"`
+	MinMeaningfulEffect        float64         `json:"min_meaningful_effect"`
+	ObservationWindow          time.Duration   `json:"observation_window"`
+	StopLossLine               float64         `json:"stop_loss_line"`
+	DefectMarginPP             float64         `json:"defect_margin_pp"`
+	CorrectionMarginRel        float64         `json:"correction_margin_rel"`
+	Alpha                      float64         `json:"alpha"`
+	StartedAt                  time.Time       `json:"started_at"`
+	WindowEndsAt               time.Time       `json:"window_ends_at"`
+	EndedAt                    *time.Time      `json:"ended_at,omitempty"`
+	StopReason                 string          `json:"stop_reason,omitempty"`
+}
+
+// InstructionDigest returns the frozen instruction surface for an arm.
+func (e Experiment) InstructionDigest(arm ExperimentArm) string {
+	if arm == ArmTreatment {
+		return e.TreatmentInstructionDigest
+	}
+	return e.ControlInstructionDigest
 }
 
 // ExperimentAssignment pins one dossier's initial cluster-randomized arm for ITT analysis (SPEC §6.6).
@@ -400,18 +414,19 @@ type ExperimentAssignment struct {
 
 // ShadowObservation records one paired baseline-vs-shadow execution measurement on the same dossier (SPEC §6.4).
 type ShadowObservation struct {
-	ID                   ID        `json:"id"`
-	ProposalID           ID        `json:"proposal_id"`
-	DossierID            ID        `json:"dossier_id"`
-	BaselineRunID        ID        `json:"baseline_run_id"`
-	ShadowRunID          ID        `json:"shadow_run_id"`
-	BaselineFirstPass    bool      `json:"baseline_first_pass"`
-	ShadowFirstPass      bool      `json:"shadow_first_pass"`
-	BaselineCost         *float64  `json:"baseline_cost,omitempty"`
-	ShadowCost           *float64  `json:"shadow_cost,omitempty"`
-	BaselineBlockingP0P1 int       `json:"baseline_blocking_p0_p1"`
-	ShadowBlockingP0P1   int       `json:"shadow_blocking_p0_p1"`
-	RecordedAt           time.Time `json:"recorded_at"`
+	ID                      ID            `json:"id"`
+	ProposalID              ID            `json:"proposal_id"`
+	DossierID               ID            `json:"dossier_id"`
+	BaselineRunID           ID            `json:"baseline_run_id"`
+	InstructionPinDeviation Reading[bool] `json:"instruction_pin_deviation"`
+	ShadowRunID             ID            `json:"shadow_run_id"`
+	BaselineFirstPass       bool          `json:"baseline_first_pass"`
+	ShadowFirstPass         bool          `json:"shadow_first_pass"`
+	BaselineCost            *float64      `json:"baseline_cost,omitempty"`
+	ShadowCost              *float64      `json:"shadow_cost,omitempty"`
+	BaselineBlockingP0P1    int           `json:"baseline_blocking_p0_p1"`
+	ShadowBlockingP0P1      int           `json:"shadow_blocking_p0_p1"`
+	RecordedAt              time.Time     `json:"recorded_at"`
 }
 
 // ForbiddenZoneTargets lists the protected configuration families that automated processes MUST NOT modify (SPEC §6.10).

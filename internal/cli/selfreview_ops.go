@@ -122,7 +122,7 @@ func reviewBlindSampleOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		sample.EvidenceRefs = list(sample.EvidenceRefs)
+		sample.EvidenceRefs = domain.NonNilSlice(sample.EvidenceRefs)
 		catSuffix := ""
 		if sample.MissedCategory != nil {
 			catSuffix = fmt.Sprintf(" (%s)", *sample.MissedCategory)
@@ -178,7 +178,7 @@ func addEvalCaseOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		ec.EvidenceRefs, ec.PatternTags = list(ec.EvidenceRefs), list(ec.PatternTags)
+		ec.EvidenceRefs, ec.PatternTags = domain.NonNilSlice(ec.EvidenceRefs), domain.NonNilSlice(ec.PatternTags)
 		return summary(ec, "eval case %s added for dossier %s (%s, %s, expected_finding=%t)",
 			shortID(ec.ID), shortID(ec.DossierID), ec.Source, ec.Category, ec.ExpectedFinding), nil
 	})

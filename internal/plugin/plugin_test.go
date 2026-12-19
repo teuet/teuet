@@ -51,13 +51,13 @@ func TestValidateHandshake(t *testing.T) {
 			expectedKind: KindRuntime,
 		},
 		{
-			name:         "valid notifier 1.2.3",
-			hs:           Handshake{Kind: KindNotifier, ContractVersion: "1.2.3"},
+			name:         "valid notifier 1.0",
+			hs:           Handshake{Kind: KindNotifier, ContractVersion: "1.0"},
 			expectedKind: KindNotifier,
 		},
 		{
 			name:         "valid wildcard expected kind",
-			hs:           Handshake{Kind: KindVerifier, ContractVersion: "1.1"},
+			hs:           Handshake{Kind: KindVerifier, ContractVersion: "1.0"},
 			expectedKind: "",
 		},
 		{
@@ -88,31 +88,31 @@ func TestValidateHandshake(t *testing.T) {
 			name:         "empty version",
 			hs:           Handshake{Kind: KindRuntime, ContractVersion: ""},
 			expectedKind: KindRuntime,
-			wantErr:      ErrBadHandshake,
+			wantErr:      ErrUnsupportedVersion,
 		},
 		{
 			name:         "malformed version v1.0",
 			hs:           Handshake{Kind: KindRuntime, ContractVersion: "v1.0"},
 			expectedKind: KindRuntime,
-			wantErr:      ErrBadHandshake,
+			wantErr:      ErrUnsupportedVersion,
 		},
 		{
 			name:         "malformed single segment",
 			hs:           Handshake{Kind: KindRuntime, ContractVersion: "1"},
 			expectedKind: KindRuntime,
-			wantErr:      ErrBadHandshake,
+			wantErr:      ErrUnsupportedVersion,
 		},
 		{
 			name:         "malformed trailing dot",
 			hs:           Handshake{Kind: KindRuntime, ContractVersion: "1."},
 			expectedKind: KindRuntime,
-			wantErr:      ErrBadHandshake,
+			wantErr:      ErrUnsupportedVersion,
 		},
 		{
 			name:         "malformed negative version",
 			hs:           Handshake{Kind: KindRuntime, ContractVersion: "-1.0"},
 			expectedKind: KindRuntime,
-			wantErr:      ErrBadHandshake,
+			wantErr:      ErrUnsupportedVersion,
 		},
 		{
 			name:         "empty capability entry",
@@ -400,13 +400,13 @@ func TestHostHandshakeRejection(t *testing.T) {
 			name:    "unsupported major version",
 			script:  `#!/bin/sh` + "\n" + `echo '{"kind":"runtime","contract_version":"2.0","capabilities":[]}'` + "\n" + `sleep 5` + "\n",
 			wantErr: ErrUnsupportedVersion,
-			wantMsg: "major 2 (want 1)",
+			wantMsg: `contract_version "2.0" (want "1.0")`,
 		},
 		{
 			name:    "unsupported major version 0",
 			script:  `#!/bin/sh` + "\n" + `echo '{"kind":"runtime","contract_version":"0.9","capabilities":[]}'` + "\n" + `sleep 5` + "\n",
 			wantErr: ErrUnsupportedVersion,
-			wantMsg: "major 0 (want 1)",
+			wantMsg: `contract_version "0.9" (want "1.0")`,
 		},
 		{
 			name:    "wrong plugin kind",
@@ -622,7 +622,7 @@ func TestQualifyRuntimeWithFakeBinaryAndFailureModes(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
-			res, err := h.QualifyRuntime(ctx, rt, tc.env)
+			res, err := h.QualifyRuntime(ctx, rt, ProbeRequest{Env: tc.env})
 			tc.check(t, res, err)
 		})
 	}
@@ -924,5 +924,21 @@ func TestParseRetryAtLocalWallClockAndOrdinals(t *testing.T) {
 				t.Fatalf("ParseRetryAt(%q) = %v, want %v (UTC)", tc.text, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestHandshakeVersionMismatchRefused(t *testing.T) {
+	rt, err := NewHost().StartRuntime(t.Context(), "sh", "-c",
+		`printf '%s\n' '{"kind":"runtime","contract_version":"1.1","capabilities":[]}'`)
+	if rt != nil {
+		defer rt.Close()
+	}
+	if !errors.Is(err, ErrUnsupportedVersion) {
+		t.Errorf("runtime handshake error = %v, want %v", err, ErrUnsupportedVersion)
+	}
+
+	_, _, err = parseNotifyOutput("{\"kind\":\"notifier\",\"contract_version\":\"1.1\",\"capabilities\":[]}\n{\"accepted\":true}")
+	if !errors.Is(err, ErrUnsupportedVersion) {
+		t.Errorf("notifier handshake error = %v, want %v", err, ErrUnsupportedVersion)
 	}
 }

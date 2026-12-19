@@ -114,7 +114,7 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 
 	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
 	unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-1", Owner: owner.ID, TokenHash: bytesHash([]byte("node-1-token")),
+		ID: "node-1", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-1-token")),
 		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"},
 	}))(t)
 	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{

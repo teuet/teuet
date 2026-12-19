@@ -119,7 +119,7 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 	})
 	check(err)
 	_, err = l0.ReportProbe(ctx, node, kernel.ReportProbeRequest{
-		NodeID: node.ID, PoolID: "rsi-pool", Runtime: runtime, Models: []string{"sonnet", "opus"}, OK: true,
+		NodeID: node.ID, PoolID: "rsi-pool", InstructionSurfaceDigest: "fixture", Runtime: runtime, Models: []string{"sonnet", "opus"}, OK: true,
 	})
 	check(err)
 	pull := func(role domain.RunRole) kernel.PullLeaseResult {
@@ -145,8 +145,9 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 		t.Helper()
 		run := domain.Run{
 			ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: runtime, Model: new("sonnet"),
+			PinnedInstructionSurfaceDigest: "fixture", InstructionSurfaceDigest: "fixture",
 			PolicyPackVer: d.PolicyPackVer, RouterStateVer: "router-v1", IntentRev: d.Intent.Rev,
-			LeaseEpoch: 1, StartedAt: at.Add(-time.Minute), EndedAt: &at, Outcome: new(domain.RunSucceeded), Cost: &cost, CostBasis: new(domain.BasisMeasured),
+			LeaseEpoch: 1, StartedAt: at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Cost: &cost, CostBasis: new(domain.BasisMeasured),
 		}
 		f.update(func(tx store.Tx) error {
 			return tx.InsertRun(ctx, run, f.ev(domain.EventRunCompleted, domain.EntityRun, run.ID, &d.ID, at))
@@ -273,7 +274,7 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 	}
 	_, err = l0.RecordShadowResult(ctx, node, kernel.RecordShadowResultRequest{
 		RunID: shadow.Run.ID, LeaseEpoch: shadow.Run.LeaseEpoch,
-		Result: evolution.ShadowObservationDraft{ShadowFirstPass: true, ShadowCost: new(1.0)},
+		Result: evolution.ShadowObservationDraft{InstructionSurfaceDigest: "fixture", ShadowFirstPass: true, ShadowCost: new(1.0)},
 	})
 	check(err)
 	receipt(shadow.Run, 1)

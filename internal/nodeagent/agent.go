@@ -144,7 +144,7 @@ type agent struct {
 
 	// idle coordinates this node's Run worker slots' PullLease backoff and coalescing
 	// while idle (SPEC §4.1, §8.3); see idle_poll.go.
-	idle *idlePoll
+	idle, mergeIdle *idlePoll
 
 	// verifierCap bounds how many verifier (heavy probe/suite) runs this node
 	// executes at once (SPEC §4, requirement 4), independent of the worker slots in
@@ -240,6 +240,7 @@ func New(
 		activeRuns:   newActiveRunRegistry(cfg.StateDir),
 		instance:     rand.Text(),
 		idle:         newIdlePoll(),
+		mergeIdle:    newIdlePoll(),
 		verifierCap:  make(chan struct{}, cfg.VerifierConcurrency),
 	}
 	if cfg.HostL3 != nil {
@@ -326,7 +327,7 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
 	if err != nil {
 		if a.client != nil && spec.PoolID != "" {
-			if _, perr := a.probeSpec(ctx, spec, nil); perr != nil {
+			if _, perr := a.probeSpec(ctx, spec, nil, false); perr != nil {
 				err = errors.Join(err, perr)
 			}
 		}
@@ -339,13 +340,13 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 		a.scheduleRequalify(spec, nil)
 		return fmt.Errorf("mint probe credentials: %w", err)
 	}
-	_, qualifyErr := qualifyRuntime(ctx, a.host, rt, env)
+	_, qualifyErr := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
 	revoke()
 	if qualifyErr != nil {
 		var retryAt *time.Time
 		if a.client != nil && spec.PoolID != "" {
 			var perr error
-			if retryAt, perr = a.probeSpec(ctx, spec, rt); perr != nil {
+			if retryAt, perr = a.probeSpec(ctx, spec, rt, false); perr != nil {
 				qualifyErr = errors.Join(qualifyErr, perr)
 			}
 		}
@@ -363,7 +364,7 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	a.mu.Unlock()
 
 	if a.client != nil && spec.PoolID != "" {
-		if _, err := a.probeSpec(ctx, spec, rt); err != nil {
+		if _, err := a.probeSpec(ctx, spec, rt, true); err != nil {
 			return err
 		}
 	}
@@ -440,7 +441,7 @@ func (a *agent) probeAll(ctx context.Context) error {
 
 	var errs []error
 	for _, t := range targets {
-		if _, err := a.probeSpec(ctx, t.spec, t.rt); err != nil {
+		if _, err := a.probeSpec(ctx, t.spec, t.rt, true); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -452,27 +453,24 @@ func (a *agent) probeAll(ctx context.Context) error {
 // the response snapshot. rt is nil when the runtime's adapter process never started
 // (e.g. qualification failed before or during StartRuntime); that is reported as an
 // environment failure without attempting a live probe.
-func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
+func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool) (*time.Time, error) {
 	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
 	if err != nil {
 		return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
 	}
 	defer revoke()
 
-	model := ""
-	if len(spec.Models) > 0 {
-		model = spec.Models[0]
-	}
 	var resp plugin.ProbeResponse
 	var probeErr error
 	if rt != nil {
-		resp, probeErr = rt.Probe(ctx, plugin.ProbeRequest{Model: model, Env: env})
+		probe := spec.probeRequest(env)
+		resp, probeErr = rt.Probe(ctx, probe)
 		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
 			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
 			// own non-interactive login. If it recovers on its own, re-probe and report
 			// that instead, so no device-login Ask is ever opened.
 			if a.recoverAuthFailure(ctx, rt, env, spec.PoolID) {
-				resp, probeErr = rt.Probe(ctx, plugin.ProbeRequest{Model: model, Env: env})
+				resp, probeErr = rt.Probe(ctx, probe)
 			}
 		}
 	} else {
@@ -489,7 +487,9 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 	if rt != nil {
 		req.InstructionSurfaceDigest = rt.Handshake().InstructionSurfaceDigest
 	}
-	if probeErr != nil {
+	// Preserve live quota and auth failures for backoff even when qualification
+	// failed. A passing credential probe alone cannot open the pool for routing.
+	if probeErr != nil || (resp.OK && !qualified) {
 		req.OK = false
 		req.ErrorClass = string(plugin.ErrorEnvironment)
 	} else {
@@ -1974,7 +1974,14 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		report := a.hostL3.report(restartAttempted, restartOK, rotated)
 		hostedL3 = &report
 	}
+	poolIDs := make([]domain.ID, 0, len(a.cfg.Runtimes))
+	for _, spec := range a.cfg.Runtimes {
+		if spec.PoolID != "" {
+			poolIDs = append(poolIDs, spec.PoolID)
+		}
+	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
+		PoolIDs:  poolIDs,
 		NodeID:   a.cfg.NodeID,
 		Build:    buildID(),
 		Leases:   a.snapshotLeases(),
@@ -2246,12 +2253,11 @@ func (a *agent) Draining() bool { return a.draining.Load() }
 
 // pollLeases is one worker slot: it executes one lease at a time, claimed on claimCtx
 // and run on runCtx, until claimCtx is cancelled. While idle, its PullLease attempts
-// are coalesced and exponentially backed off across every slot on this node through
-// a.idle (SPEC §4.1, §8.3), rather than each slot polling on its own fixed timer.
+// share an exponential backoff with other ordinary slots (SPEC §4.1, §8.3).
 // It excludes RunVerifier once the node's local verifier cap is full (SPEC §4,
 // requirement 4); a merge lease is otherwise as eligible here as anywhere else.
 func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
-	a.pollLeasesFiltered(claimCtx, runCtx, nil, a.verifierExcludeRoles)
+	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, nil, a.verifierExcludeRoles)
 }
 
 // pollMergeLeases is a slot dedicated to merge leases (SPEC §4, requirement 6): it
@@ -2260,19 +2266,21 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
 // lease is never left waiting behind a node's worker slots, all busy on model runs.
 func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context) {
 	only := []domain.RunRole{domain.RunMerge}
-	a.pollLeasesFiltered(claimCtx, runCtx, only, func() []domain.RunRole { return nil })
+	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, only, func() []domain.RunRole { return nil })
 }
 
 // pollLeasesFiltered is pollLeases' shared loop, parameterized by onlyRoles (fixed
 // for the call's lifetime) and excludeRoles (recomputed before every claim, so a
 // worker slot's verifier exclusion can change as the node's own load changes).
-func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole) {
+func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole) {
+	// A merge-only pull can miss queued worker or verifier leases. Coalesce
+	// only within the same slot class, with independent idle backoff.
 	for {
 		if claimCtx.Err() != nil {
 			return
 		}
 		var claimed *kernel.PullLeaseResult
-		leased, err := a.idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
+		leased, err := idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
 			pull, err := a.claimLease(ctx, onlyRoles, excludeRoles())
 			if err != nil {
 				return false, err
@@ -2290,8 +2298,8 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, onlyRoles [
 		if err != nil {
 			leased = false // a transient claim error is not "nothing queued", but still waits
 		}
-		wake := a.idle.waitChan()
-		timer := time.NewTimer(a.idle.next(leased))
+		wake := idle.waitChan()
+		timer := time.NewTimer(idle.next(leased))
 		select {
 		case <-claimCtx.Done():
 			timer.Stop()
@@ -2304,8 +2312,8 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, onlyRoles [
 }
 
 // claimLease issues one PullLease RPC, reporting the grant only to its own caller:
-// idle.poll coalesces this call itself across a node's idle slots, so a quiet node
-// never has more than one slot hitting the network per round (SPEC §4.1, §8.3).
+// idle.poll coalesces this call itself across idle slots with the same role
+// filter, sending one request per class per round (SPEC §4.1, §8.3).
 // onlyRoles and excludeRoles are the node's own scheduling filters for this one
 // call (SPEC §4, requirements 4 and 6); either or both may be nil.
 func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain.RunRole) (*kernel.PullLeaseResult, error) {
@@ -2338,16 +2346,21 @@ func (a *agent) verifierExcludeRoles() []domain.RunRole {
 	return nil
 }
 
+func (a *agent) resetLeasePolls() {
+	a.idle.reset()
+	a.mergeIdle.reset()
+}
+
 // runClaimedLease executes and reports a lease this slot (and no other) claimed. Its
 // grant, and then its end, each reset every slot's idle wait to the minimum (SPEC
 // §4.1, §8.3): the queue has very likely changed either way.
 func (a *agent) runClaimedLease(runCtx context.Context, pull kernel.PullLeaseResult) {
-	a.idle.reset()
+	a.resetLeasePolls()
 	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
 	if err == nil {
 		_ = a.recordReceipt(runCtx, receipt)
 	}
-	a.idle.reset()
+	a.resetLeasePolls()
 }
 
 // reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.

@@ -2,7 +2,7 @@
 // node (band: name/owner/runtimes/heartbeat; rows: its workers, then its pools), offline nodes collapsed to
 // one line, and repositories. update() patches in place; a surviving block/row keeps its node.
 import { getNow, getTeam } from "../lib/api.js";
-import { snapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, fmtRelative, fmtDurationSec } from "../lib/format.js";
+import { snapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec } from "../lib/format.js";
 import { agoText, durationText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
 import { el, renderUnavailable, renderBarRow, renderTonePill, humanToken, block } from "../lib/components.js";
@@ -180,13 +180,7 @@ const poolRow = () => el("div", { class: "fleet-row fleet-pool" }, el("span", { 
 // nodeQuotaStale). Anything else -- the common case of a healthy pool whose runtime never reports
 // units -- shows nothing at all rather than the dashed Unavailable box or a reason with no
 // information in it.
-// now is passed in explicitly (the page's own clock, computed once per patch) rather than read via
-// row.closest("[data-view]") the way setRel's relative times are: a freshly created pool row is
-// still detached from the page when patchRows first calls update() on it, so that lookup would
-// find no ancestor carrying _now yet and silently fall back to the real wall clock (L3 screenshot
-// review surfaced this through the retry wording, which needs the page's own clock to tell past
-// from future at all).
-function poolUpdate(row, p, hideStaleReason, now) {
+function poolUpdate(row, p, hideStaleReason) {
   const [main, tail] = row.children;
   const label = `${p.runtime || ""} ${poolDisplayID(p.id)}`.trim();
   const v = val(p.remaining_fraction);
@@ -217,17 +211,24 @@ function poolUpdate(row, p, hideStaleReason, now) {
   }
   if (headline) main.append(el("span", { class: "fleet-pool-profile small muted", title: headline }, headline));
   const tailChildren = [];
+  delete row._tickRetry;
   if (p.circuit === "open") {
-    // A retry time already in the past reads as "retry due", never as "retry {time} ago" --
-    // that would misreport a wait that is already over as if it were still ongoing (L3 screenshot
-    // review). Only a genuinely future retry_at gets the "in {time}" phrasing; fmtRelative's own
-    // "in {q}"/"{q} ago" prefix says which, the same way agoText below reads it.
-    let text = t("fleet.circuitOpen");
-    if (p.retry_at) {
-      const due = !fmtRelative(p.retry_at, now).startsWith("in ");
-      text = due ? t("fleet.circuitOpenRetryDue") : t("fleet.circuitOpenRetry", { time: agoText(p.retry_at, now) });
+    const pill = renderTonePill(t("fleet.circuitOpen"), "danger");
+    const retryAt = parseDate(p.retry_at);
+    if (retryAt) {
+      row._tickRetry = (now) => {
+        const remaining = retryAt - now;
+        if (remaining <= 0) {
+          setText(pill, t("fleet.circuitOpenRetryDue"));
+          return;
+        }
+        // The general relative formatter calls future times within a minute "just now".
+        const time = remaining < 60000 ? t("time.in.seconds", { n: Math.max(1, Math.floor(remaining / 1000)) })
+          : remaining === 60000 ? t("time.in.minutes", { n: 1 }) : agoText(retryAt, now);
+        setText(pill, t("fleet.circuitOpenRetry", { time }));
+      };
     }
-    tailChildren.push(renderTonePill(text, "danger"));
+    tailChildren.push(pill);
   }
   if (modelsText) tailChildren.push(el("span", { class: "fleet-pool-models muted mono", title: modelsText }, modelsText));
   tail.replaceChildren(...tailChildren);
@@ -304,7 +305,7 @@ function nodeBlock() {
   return blk;
 }
 
-function nodeUpdate(blk, { node, online, runs, pools, targetVersion }, now) {
+function nodeUpdate(blk, { node, online, runs, pools, targetVersion }) {
   const changedState = blk.dataset.rail !== "none" && blk.dataset.rail !== (online ? "ok" : "idle");
   blk.classList.toggle("is-offline", !online);
   blk.dataset.rail = online ? "ok" : "idle";
@@ -321,7 +322,7 @@ function nodeUpdate(blk, { node, online, runs, pools, targetVersion }, now) {
     patchRows(workers, byItem(runs), { key: (i) => i.key, create: workerRow, update: workerUpdate });
   }
   const hideStaleReason = nodeQuotaStale(pools);
-  patchRows(blk.querySelector(".fleet-pools"), pools, { key: (p) => p.id, create: poolRow, update: (row, p) => poolUpdate(row, p, hideStaleReason, now) });
+  patchRows(blk.querySelector(".fleet-pools"), pools, { key: (p) => p.id, create: poolRow, update: (row, p) => poolUpdate(row, p, hideStaleReason) });
 }
 
 function groupByNode(items) {
@@ -344,12 +345,6 @@ function offlineSummaryText(nodes, now) {
   return t(nodes.length === 1 ? "fleet.offline.summary" : "fleet.offline.summary.other", { n: nodes.length, list });
 }
 
-// now is the page's own clock (root._now(), computed once per patch in patch() below), passed in
-// explicitly rather than read off a live ancestor: a freshly created node or pool row is still
-// detached from the page the first time patchRows calls update() on it, so a row.closest("[data-view]")
-// lookup at that point would find no ancestor carrying _now and silently fall back to the real
-// wall clock instead (L3 screenshot review surfaced this through the circuit retry wording, which
-// needs the page's own clock to tell a past retry_at from a future one at all).
 function patchFleetArea(area, view, retry, now) {
   const nodesReading = view.nodes;
   const nodes = val(nodesReading);
@@ -396,7 +391,7 @@ function patchFleetArea(area, view, retry, now) {
   patchRows(area.querySelector(".fleet-online"), online, {
     key: (n) => n.id,
     create: nodeBlock,
-    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }, now),
+    update: (blk, n) => nodeUpdate(blk, { node: n, online: true, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }),
   });
 
   const details = area.querySelector(".fleet-offline");
@@ -408,7 +403,7 @@ function patchFleetArea(area, view, retry, now) {
     patchRows(details.querySelector(".fleet-offline-body"), offline, {
       key: (n) => n.id,
       create: nodeBlock,
-      update: (blk, n) => nodeUpdate(blk, { node: n, online: false, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }, now),
+      update: (blk, n) => nodeUpdate(blk, { node: n, online: false, runs: runsByNode.get(n.id) || [], pools: poolsByNode.get(n.id) || [], targetVersion }),
     });
   }
 }
@@ -526,40 +521,31 @@ function l3Rows(members, now, nodesByID) {
   return rows;
 }
 
-// patchCost renders the headline's confirmed-item cost figure (SPEC §5.2 item 6): the same metric
-// Insights' own verdict strip reports, but read off the Team view payload this page already
-// fetches for L3 presence (patchTeam) -- Fleet never requests the Efficiency view itself. Nothing
-// prints when the figure is unavailable, same rule the budget line below it follows.
 function patchCost(node, team) {
-  const v = val(team?.cost_per_confirmed_item);
-  const mode = v == null ? "empty" : "value";
-  const key = `${mode}|${v}|${team?.cost_window_days}|${Boolean(team?.cost_window_all_history)}`;
+  const reading = team?.cost_per_confirmed_item;
+  const v = val(reading);
+  const mode = v == null ? "unavailable" : "value";
+  const reason = reading?.unavailable || (team ? "" : t("fleet.costFetchFailed"));
+  const key = JSON.stringify([mode, v, reason, team?.cost_window_days, team?.cost_window_all_history]);
   if (node.dataset.cacheKey === key) return;
   node.dataset.mode = mode;
   node.dataset.cacheKey = key;
-  // The window text always names the window the reading actually answers from (SPEC §5.2 item
-  // 7): when the ledger's recorded history is shorter than the headline's own 28d request,
-  // cost_window_days is already that shorter effective window, and this adds "(all history)" in
-  // visible text so a reader never mistakes a short history for a stuck or misreported window.
-  const msg = team?.cost_window_all_history ? "fleet.costPerConfirmedAllHistory" : "fleet.costPerConfirmed";
-  node.replaceChildren(v == null ? "" : el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })));
+  if (v == null) {
+    node.replaceChildren(t("fleet.costLabel"), " ", renderUnavailable(reason));
+  } else {
+    const msg = team.cost_window_all_history ? "fleet.costPerConfirmedAllHistory" : "fleet.costPerConfirmed";
+    node.replaceChildren(el("span", {}, t(msg, { days: team.cost_window_days, amount: fmtUSD(v) })));
+  }
 }
 
-// patchTeam fetches the Team view's members and cost figure on the side (the same read Activity's
-// feed already uses), never blocking the Fleet page's own view: a slow or failed fetch just
-// leaves these sections as they were, like the budget line's own cost metric used to. nodes is
-// this Now view's own node list, so a hosted-L3 line names a node the same way the blocks above
-// it do.
-function patchTeam(sec, costNode, now, nodes) {
-  const body = sec.querySelector(".fleet-body");
-  const nodesByID = new Map((nodes || []).map((n) => [n.id, n]));
-  const apply = (team) => {
-    body.replaceChildren(...l3Rows(team.members, now, nodesByID));
-    patchCost(costNode, team);
+// Read both views concurrently so the first Fleet render includes the Team cost reading.
+function readFleet() {
+  const fleet = cached("fleet", () => getNow());
+  const team = cached("fleet-team", () => getTeam({}));
+  return {
+    stale: fleet.stale && team.stale ? [fleet.stale, team.stale] : null,
+    fresh: Promise.all([fleet.fresh, team.fresh.catch(() => team.stale)]),
   };
-  const { stale, fresh } = cached("fleet-team", () => getTeam({}));
-  if (stale) apply(stale);
-  fresh.then(apply, () => {});
 }
 
 // --- the sentence -----------------------------------------------------------------------------------
@@ -641,19 +627,23 @@ function patchBudget(node, view) {
 
 // --- page -------------------------------------------------------------------------------------------
 
-function patch(root, view) {
+function patch(root, [view, team]) {
   const q = (name) => root.querySelector(`[data-section="${name}"]`);
-  const asOf = Date.parse(view.as_of);
-  const skew = Number.isNaN(asOf) ? 0 : asOf - Date.now();
-  root._now = snapshotTime ? () => view.as_of : () => new Date(Date.now() + skew);
-  const now = root._now();
+  const wallTime = Date.now();
+  const now = parseDate(view.as_of) || snapshotTime || new Date(wallTime);
+  const skew = now.getTime() - wallTime;
+  root._now = snapshotTime ? () => now : () => new Date(Date.now() + skew);
   patchSentence(root.querySelector(".fleet-sentence"), view);
   patchBudget(root.querySelector(".fleet-budget"), view);
   const retry = () => refresh(root);
   patchFleetArea(q("nodes"), view, retry, now);
-  patchTeam(q("l3"), root.querySelector(".fleet-cost"), now, val(view.nodes));
+  patchCost(root.querySelector(".fleet-cost"), team);
+  if (team) {
+    const nodesByID = new Map((val(view.nodes) || []).map((n) => [n.id, n]));
+    q("l3").querySelector(".fleet-body").replaceChildren(...l3Rows(team.members, now, nodesByID));
+  }
   patchRepositories(q("repositories"), view.repositories, retry);
-  root.querySelectorAll("[data-rel]").forEach((n) => setText(n, agoText(n.dataset.rel, now)));
+  patchTimes(root, now);
 }
 
 function build(root) {
@@ -668,12 +658,16 @@ function build(root) {
   );
 }
 
+function patchTimes(root, now) {
+  root.querySelectorAll("[data-rel]").forEach((n) => setText(n, agoText(n.dataset.rel, now)));
+  root.querySelectorAll(".fleet-pool").forEach((row) => row._tickRetry?.(now));
+}
+
 // One 1s timer advances every relative time in place; it stops when the page leaves the document.
 function startClock(root) {
   const id = setInterval(() => {
     if (!root.isConnected) return clearInterval(id);
-    const now = root._now?.();
-    root.querySelectorAll("[data-rel]").forEach((n) => setText(n, agoText(n.dataset.rel, now)));
+    if (root._now) patchTimes(root, root._now());
   }, 1000);
 }
 
@@ -681,7 +675,7 @@ function startClock(root) {
 async function refresh(root) {
   root.dataset.updating = "true";
   try {
-    patch(root, await cached("fleet", () => getNow()).fresh);
+    patch(root, await readFleet().fresh);
     root.querySelector(".fleet-error")?.remove();
   } finally {
     delete root.dataset.updating;
@@ -690,7 +684,7 @@ async function refresh(root) {
 
 export async function render(root, ctx = {}) {
   build(root);
-  const { stale, fresh } = cached("fleet", () => getNow());
+  const { stale, fresh } = readFleet();
   if (!snapshotTime) startClock(root);
   pullToRefresh(root, () => refresh(root));
   const fail = (err) => {

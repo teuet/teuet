@@ -267,6 +267,7 @@ func repoContaining(repos []domain.Repository, dir string) (domain.Repository, b
 	return best, bestLen >= 0
 }
 
+// Repository selection requires absolute paths, while node worktree containment accepts relative paths.
 func pathWithin(child, parent string) bool {
 	if child == "" || parent == "" || !filepath.IsAbs(child) || !filepath.IsAbs(parent) {
 		return false

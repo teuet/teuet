@@ -520,7 +520,7 @@ func TestGrokAdapterBinaryQualifyViaHost(t *testing.T) {
 		t.Fatalf("unexpected handshake capabilities: %+v", hs)
 	}
 
-	res, err := h.QualifyRuntime(ctx, rt, map[string]string{"TEUET_GROK_BIN": fake})
+	res, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{Env: map[string]string{"TEUET_GROK_BIN": fake}})
 	if err != nil {
 		t.Fatalf("QualifyRuntime(grok) failed: %v (res=%+v)", err, res)
 	}

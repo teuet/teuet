@@ -172,13 +172,13 @@ func (r *ledgerReader) NodeHeartbeats(ctx context.Context) ([]domain.NodeHeartbe
 }
 
 const poolColumns = `id, node_id, runtime, models_json, model_capabilities_json, allowed_repos_json, circuit, incident_id, retry_at,
-	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable`
+	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable, instruction_surface_digest`
 
 func scanPool(row scanner) (domain.PoolSnapshot, error) {
 	var d domain.PoolSnapshot
 	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
 		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &d.RemainingFraction},
-		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable)
+		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest))
 	if len(d.ModelCapabilities) == 0 {
 		d.ModelCapabilities = nil
 	}
@@ -189,7 +189,7 @@ func poolValues(d domain.PoolSnapshot) []any {
 	return []any{d.ID, d.NodeID, d.Runtime, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
 		d.Circuit, nullString(string(d.IncidentID)), unixMicro(d.RetryAt),
 		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: normalizeReading(d.RemainingFraction)},
-		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable}
+		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest)}
 }
 
 func (r *ledgerReader) Pool(ctx context.Context, id domain.ID) (domain.PoolSnapshot, error) {

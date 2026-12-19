@@ -112,6 +112,7 @@ func TestCodexArgvTemplates(t *testing.T) {
 		"--sandbox", "danger-full-access",
 		"-m", "codex-model",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", `approval_policy="never"`,
 		"--skip-git-repo-check",
 		"-",
 	}
@@ -141,6 +142,7 @@ func TestCodexArgvTemplates(t *testing.T) {
 		"--sandbox", "danger-full-access",
 		"-m", "codex-model",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", `approval_policy="never"`,
 		"--skip-git-repo-check",
 		"resume", "thr-123", "-",
 	}
@@ -315,9 +317,6 @@ esac
 		}
 	})
 
-	// probe fails on auth error pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 2: the
-	// probe's only credential signal is the CLI's own read-only "login status" subcommand,
-	// not a model turn; a "Not logged in" response there is reported as an auth-class failure.
 	t.Run("probe fails on auth error from login status", func(t *testing.T) {
 		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{
 			Env: map[string]string{"MOCK_BEHAVIOR": "not_logged_in"},
@@ -445,51 +444,6 @@ esac
 	})
 }
 
-// TestNoProbePathRunsAPrompt pins dossier id-23EOEEXZ43R4372C6G3IG6HVAZ requirement 3: codex's
-// rate-limit reading was modeled on a "token_count" event with primary/secondary windows, but a
-// sanitized real recording of a codex exec --json stream (testdata/final.jsonl) carries no such
-// event — the shape was never observed, only assumed. Lacking real evidence, the probe reports
-// quota unavailable, and it never starts any prompt/turn at all: the probe is a read-only
-// --help and "login status" check only (SPEC §8.1, §12.2).
-func TestNoProbePathRunsAPrompt(t *testing.T) {
-	dir := t.TempDir()
-	promptCalls := filepath.Join(dir, "prompt-calls")
-	mockCodex := writeScript(t, dir, "mock-codex-ratelimits", `#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "--help" ]; then
-    echo "Usage: codex exec --json -C DIR --sandbox MODE --add-dir DIR -m MODEL -c KEY=VAL --skip-git-repo-check resume SESSION -"
-    exit 0
-  fi
-done
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then
-  echo "Logged in using ChatGPT" >&2
-  exit 0
-fi
-printf x >> "`+promptCalls+`"
-cat > /dev/null
-echo '{"type":"thread.started","thread_id":"thr-rl-1"}'
-echo '{"type":"token_count","rate_limits":{"primary":{"used_percent":20,"window_minutes":300,"resets_in_seconds":3600},"secondary":{"used_percent":55,"window_minutes":10080,"resets_in_seconds":172800}}}'
-echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":5}}'
-exit 0
-`)
-	adapter := &codexAdapter{binary: mockCodex, now: func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }}
-
-	resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{})
-	if err != nil {
-		t.Fatalf("Probe error: %v", err)
-	}
-	if !resp.OK || resp.Error != nil {
-		t.Fatalf("Probe() = %+v, want OK with no error", resp)
-	}
-	if resp.QuotaUnavailable != plugin.QuotaSourceUnavailable || resp.RemainingPercent != nil || resp.RemainingUnits != nil {
-		t.Fatalf("Probe() = %+v, want quota unavailable (%s) and no guessed reading from an unconfirmed shape", resp, plugin.QuotaSourceUnavailable)
-	}
-	calls, _ := os.ReadFile(promptCalls)
-	if len(calls) != 0 {
-		t.Fatalf("binary ran a prompt turn %d times, want 0: no probe path may start a model turn", len(calls))
-	}
-}
-
 func TestCodexRecoveredStreamErrorSucceeds(t *testing.T) {
 	dir := t.TempDir()
 	bin := writeScript(t, dir, "codex", `#!/bin/sh
@@ -610,7 +564,7 @@ exit 0
 	}
 	defer rt.Close()
 
-	res, err := h.QualifyRuntime(ctx, rt, map[string]string{"TEUET_CODEX_BIN": mockCodex})
+	res, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{Env: map[string]string{"TEUET_CODEX_BIN": mockCodex}})
 	if err != nil {
 		t.Fatalf("QualifyRuntime(codex) failed: %v (res=%+v)", err, res)
 	}

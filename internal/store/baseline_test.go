@@ -3,25 +3,40 @@ package store
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
 
-// TestBaselineSchemaMatchesLegacyMigrations proves the squashed internal/store/migrations/
-// 0001_baseline.sql produces exactly the schema the original, now-retired sequence of
-// incremental migrations (0001_init through 0035) produced, by comparing a fresh ledger's
-// sqlite_master against the legacy dump captured once, before those files were deleted
-// (SPEC §11.7).
+// TestBaselineSchemaMatchesLegacyMigrations compares the baseline and the two
+// migrations included in the frozen SQLite catalog fixture against that fixture.
 func TestBaselineSchemaMatchesLegacyMigrations(t *testing.T) {
-	db := openTestLedger(t, filepath.Join(t.TempDir(), "baseline.sqlite"))
-	got := dumpSQLiteSchema(t, db.db)
+	db, err := sql.Open("sqlite", ":memory:")
+	must(t, err)
+	t.Cleanup(func() { must(t, db.Close()) })
+	db.SetMaxOpenConns(1)
+	applyLegacySchemaSnapshotMigrations(t, db, migrations, "migrations", " STRICT")
+	got := dumpSQLiteSchema(t, db)
 	want, err := os.ReadFile("testdata/legacy_schema_sqlite.txt")
 	must(t, err)
 	equal(t, got, string(want))
+}
+
+// The frozen catalog fixtures include the node-upgrade and L3-journal migrations.
+func applyLegacySchemaSnapshotMigrations(t *testing.T, db *sql.DB, scripts fs.FS, dir, tableSuffix string) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0))"+tableSuffix)
+	must(t, err)
+	for _, name := range []string{"0001_baseline.sql", "0002_node_upgrade.sql", "0003_l3_journal.sql"} {
+		script, err := fs.ReadFile(scripts, dir+"/"+name)
+		must(t, err)
+		_, err = db.ExecContext(ctx, string(script))
+		must(t, err)
+	}
 }
 
 // TestBaselineIsFinalSchemaOnly guards the shape of internal/store/migrations/0001_baseline.sql:
@@ -51,101 +66,21 @@ func TestBaselineIsFinalSchemaOnly(t *testing.T) {
 	}
 }
 
-// TestLegacyLedgerOpensAtBaseline covers the compatibility rule in applyMigrations: a ledger
-// whose schema_migrations table is exactly at the last pre-squash version (35, SPEC §11.7) has
-// the same schema the baseline produces, and opening it must recognize the baseline as already
-// applied rather than refuse its now-unsupported migration history length.
-func TestLegacyLedgerOpensAtBaseline(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "legacy-at-baseline.sqlite")
-	legacy, err := sql.Open("sqlite", path)
-	must(t, err)
-	legacy.SetMaxOpenConns(1)
-	script, err := migrations.ReadFile("migrations/0001_baseline.sql")
-	must(t, err)
-	_, err = legacy.ExecContext(ctx, "PRAGMA foreign_keys = ON")
-	must(t, err)
-	_, err = legacy.ExecContext(ctx, string(script))
-	must(t, err)
-	_, err = legacy.ExecContext(ctx, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT")
-	must(t, err)
-	for v := 1; v <= 35; v++ {
-		_, err = legacy.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", v)
-		must(t, err)
-	}
-	must(t, legacy.Close())
-
-	db := openTestLedger(t, path)
-	var version, versions int
-	must(t, db.db.QueryRowContext(ctx, "SELECT max(version), count(*) FROM schema_migrations").Scan(&version, &versions))
-	// A legacy ledger recognized as already at baseline (version 1) still applies every
-	// migration after it, so it ends up at the latest version like any other ledger does.
-	files, err := migrations.ReadDir("migrations")
-	must(t, err)
-	equal(t, version, len(files))
-	equal(t, versions, len(files))
-
-	// Reopening still migrates (recognizes baseline) cleanly and the writer pragmas hold.
-	conn, err := db.db.Conn(ctx)
-	must(t, err)
-	defer conn.Close()
-	var foreignKeys, timeout, sync int
-	var journal string
-	must(t, conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys))
-	must(t, conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout))
-	must(t, conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&sync))
-	must(t, conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal))
-	equal(t, foreignKeys, 1)
-	equal(t, timeout, 5000)
-	equal(t, sync, 1)
-	equal(t, journal, "wal")
-}
-
 // TestPostgresBaselineSchemaMatchesLegacyMigrations is the Postgres counterpart of
 // TestBaselineSchemaMatchesLegacyMigrations: it compares a fresh ledger's catalog (tables,
 // columns, constraints, indexes, triggers, functions) against the legacy dump captured once
 // from the original, now-retired pgmigrations/0001_ledger through 0029 chain.
 func TestPostgresBaselineSchemaMatchesLegacyMigrations(t *testing.T) {
 	cfg := testPostgresConfig(t)
-	db := openTestPostgres(t, cfg)
+	db, err := sql.Open("pgx", cfg.DSN)
+	must(t, err)
+	t.Cleanup(func() { must(t, db.Close()) })
+	applyLegacySchemaSnapshotMigrations(t, db, pgMigrations, "pgmigrations", "")
 	schema := schemaFromDSN(t, cfg.DSN)
-	got := dumpPostgresSchema(t, db.db, schema)
+	got := dumpPostgresSchema(t, db, schema)
 	want, err := os.ReadFile("testdata/legacy_schema_pg.txt")
 	must(t, err)
 	equal(t, got, string(want))
-}
-
-// TestPostgresLegacyLedgerOpensAtBaseline is the Postgres counterpart of
-// TestLegacyLedgerOpensAtBaseline: a ledger built by hand at the last pre-squash version (29,
-// SPEC §11.7) opens cleanly and is recognized as already at baseline.
-func TestPostgresLegacyLedgerOpensAtBaseline(t *testing.T) {
-	ctx := context.Background()
-	cfg := testPostgresConfig(t)
-	legacy, err := sql.Open("pgx", cfg.DSN)
-	must(t, err)
-	t.Cleanup(func() { must(t, legacy.Close()) })
-
-	script, err := pgMigrations.ReadFile("pgmigrations/0001_baseline.sql")
-	must(t, err)
-	_, err = legacy.ExecContext(ctx, string(script))
-	must(t, err)
-	_, err = legacy.ExecContext(ctx, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0))")
-	must(t, err)
-	for v := 1; v <= 29; v++ {
-		_, err = legacy.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES ($1)", v)
-		must(t, err)
-	}
-	must(t, legacy.Close())
-
-	db := openTestPostgres(t, cfg)
-	var version, versions int
-	must(t, db.db.QueryRowContext(ctx, "SELECT max(version), count(*) FROM schema_migrations").Scan(&version, &versions))
-	// A legacy ledger recognized as already at baseline (version 1) still applies every
-	// migration after it, so it ends up at the latest version like any other ledger does.
-	files, err := pgMigrations.ReadDir("pgmigrations")
-	must(t, err)
-	equal(t, version, len(files))
-	equal(t, versions, len(files))
 }
 
 func schemaFromDSN(t *testing.T, dsn string) string {

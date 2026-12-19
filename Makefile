@@ -71,6 +71,7 @@ cross:
 # as the flat-binary form CI's quick cross-compile check uses.
 .PHONY: release
 release:
+	$(GO) test $(LDFLAGS) ./internal/cli -run '^TestUnmarkedContractsPinnedToRelease$$'
 	@rm -rf $(DIST) && mkdir -p $(DIST)
 	@for p in $(PLATFORMS); do \
 		os=$${p%/*}; arch=$${p#*/}; \

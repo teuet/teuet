@@ -143,7 +143,7 @@ func TestL3BriefJSONWithin10KBLiveShape(t *testing.T) {
 		id := domain.ID(fmt.Sprintf("f-%02d", i))
 		f.db.tx.findings = append(f.db.tx.findings, domain.AuditFinding{
 			ID: id, DossierID: dossiers[i].ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
-			EvidenceRefs: []string{strings.Repeat("evidence/ref/", 20)}, EvidenceHash: bytesHash([]byte(id)),
+			EvidenceRefs: []string{strings.Repeat("evidence/ref/", 20)}, EvidenceHash: domain.SHA256Hex([]byte(id)),
 			DedupeKey: string(id), RecommendedAction: strings.Repeat("Trim the scope of this dossier. ", 10),
 			Scope: "scope", ShardKey: "shard", PolicyPackVer: "p", State: domain.FindingOpen, Addressee: owner.ID,
 			CreatedAt: f.clock.Now(), ExpiresAt: f.clock.Now().AddDate(1, 0, 0),

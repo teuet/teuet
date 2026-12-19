@@ -1,69 +1,48 @@
-// Package mcp serves teuet's node surface as a stdio MCP (Model Context Protocol) server: a thin
-// translator that turns MCP tool calls into the existing node HTTP API (SPEC §8.1-§8.3, §9.2,
-// §11.3), so a desktop or IDE agent can act as a node with a node token without running `teuet
-// node run`. It holds no business logic of its own: every tool maps to exactly one call on
-// Client, which is satisfied by *api.Client against the real server (or a fake in tests).
+// Package mcp translates stdio MCP calls into requests to the authenticated L0 API.
 package mcp
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
 
-	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/steer"
 )
 
 // protocolVersion is the MCP protocol date this server speaks.
 const protocolVersion = "2024-11-05"
 
-// Client is the subset of api.Client this server needs: Me to tell a node-scoped token apart
-// from every other kind (SPEC §9.2's viewer-reads allowlist denies GET /api/v1/auth/me to a node
-// or run token, so a 403 there is how NewServer recognizes one without a dedicated endpoint), one
-// method per node tool (PullLease/Heartbeat/RecordReceipt/OpenAsk), and one method per operator
-// tool (Now/GoalsView/CreateDossier/ApplySteer/AnswerAsk/DecideFinding), each already exactly one
-// HTTP call on an existing route.
+// Client reports the credential's effective tools and forwards their API calls.
 type Client interface {
-	Me(context.Context) (api.AuthMeResponse, error)
+	OperatorClient
+	MCPTools(context.Context) ([]string, error)
 	PullLease(context.Context, kernel.PullLeaseRequest) (kernel.PullLeaseResult, error)
 	Heartbeat(context.Context, kernel.HeartbeatRequest) (kernel.HeartbeatResult, error)
 	RecordReceipt(context.Context, kernel.RunReceipt) (domain.Run, error)
-	OpenAsk(context.Context, kernel.AskRequest) (domain.Ask, error)
-	Now(context.Context) (domain.NowView, error)
-	GoalsView(context.Context) (domain.GoalsView, error)
-	CreateDossier(context.Context, domain.DossierDraft) (domain.Dossier, error)
-	ApplySteer(context.Context, steer.Request) (steer.Result, error)
-	AnswerAsk(context.Context, kernel.AskAnswer) (domain.Ask, error)
-	DecideFinding(context.Context, kernel.DecideFindingRequest) (domain.AuditFinding, error)
 }
 
-// Server is a stdio MCP server scoped to whichever tools the authenticated credential permits
-// (SPEC goal O8.KR1 requirement 2, O8.KR2 requirement 4): a node token gets the node tools; a
-// human (or L3/headless) token gets the operator tools; neither ever gets the other's.
+// Server is a stdio MCP server scoped to the tool set reported by L0.
 type Server struct {
 	tools []Tool
 }
 
-// NewServer authenticates client (one GET /api/v1/auth/me call) and scopes the tool set to what
-// that credential may use. A human, L3, or headless token can reach /api/v1/auth/me and gets the
-// operator tools; a node (or run) token cannot reach that viewer-only route, and gets the node
-// tools instead. Any other failure (no server, invalid token) is returned as-is.
+// NewServer authenticates the client and uses the same allowed tools for listing and calling.
 func NewServer(ctx context.Context, client Client) (*Server, error) {
-	_, err := client.Me(ctx)
-	switch {
-	case err == nil:
-		return &Server{tools: OperatorTools(client)}, nil
-	case errors.Is(err, kernel.ErrForbidden):
-		return &Server{tools: NodeTools(client)}, nil
-	default:
-		return nil, fmt.Errorf("authenticate MCP credential: %w", err)
+	allowed, err := client.MCPTools(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read MCP tool permissions: %w", err)
 	}
+	server := &Server{}
+	for _, tool := range append(NodeTools(client), OperatorTools(client)...) {
+		if slices.Contains(allowed, tool.Name) {
+			server.tools = append(server.tools, tool)
+		}
+	}
+	return server, nil
 }
 
 // Serve reads newline-delimited JSON-RPC 2.0 requests from r and writes responses to w (the MCP
@@ -133,7 +112,7 @@ func (s *Server) callTool(ctx context.Context, req rpcRequest) rpcResponse {
 	}
 	i := slices.IndexFunc(s.tools, func(t Tool) bool { return t.Name == params.Name })
 	if i < 0 {
-		return rpcResponse{JSONRPC: jsonrpcVersion, ID: req.ID, Error: &rpcError{Code: -32602, Message: "unknown tool: " + params.Name}}
+		return rpcResponse{JSONRPC: jsonrpcVersion, ID: req.ID, Error: &rpcError{Code: -32001, Message: "permission denied: " + params.Name}}
 	}
 	result, err := s.tools[i].Call(ctx, params.Arguments)
 	if err != nil {

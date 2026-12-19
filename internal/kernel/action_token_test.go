@@ -116,7 +116,7 @@ func TestActionTokenFindingReplay(t *testing.T) {
 	ctx := t.Context()
 	finding := domain.AuditFinding{
 		ID: "f1", DossierID: f.d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
-		EvidenceRefs: []string{"x"}, EvidenceHash: bytesHash([]byte("x")), DedupeKey: "k", RecommendedAction: "Trim scope", Scope: "s", ShardKey: "s", PolicyPackVer: "p", State: domain.FindingOpen, Addressee: owner.ID,
+		EvidenceRefs: []string{"x"}, EvidenceHash: domain.SHA256Hex([]byte("x")), DedupeKey: "k", RecommendedAction: "Trim scope", Scope: "s", ShardKey: "s", PolicyPackVer: "p", State: domain.FindingOpen, Addressee: owner.ID,
 		CreatedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), ExpiresAt: time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC),
 	}
 	run := domain.Run{

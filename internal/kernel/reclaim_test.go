@@ -115,7 +115,7 @@ func TestReclaimArtifactsQuarantineNotDelete(t *testing.T) {
 	check(t, e.svc.RestoreReclaimed(ctx, owner, unref.SHA256))
 	got, err := e.live.Get(ctx, unref.SHA256)
 	check(t, err)
-	if bytesHash(got) != unref.SHA256 || len(e.plan().Quarantined) != 0 || planRefs(e.plan())[string(unref.SHA256)] {
+	if domain.SHA256Hex(got) != unref.SHA256 || len(e.plan().Quarantined) != 0 || planRefs(e.plan())[string(unref.SHA256)] {
 		t.Fatal("restore must return verified bytes and not re-propose them immediately")
 	}
 
@@ -134,7 +134,7 @@ func TestReclaimGenomeProposals(t *testing.T) {
 	e := newReclaimEnv(t)
 	insert := func(ver int64, parent, from *int64, active bool, diff string) {
 		v := domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: ver, Label: "pack-" + string(rune('0'+ver)),
-			SHA256: bytesHash([]byte{byte(ver)}), ParentVer: parent, RolledBackFrom: from, Active: active,
+			SHA256: domain.SHA256Hex([]byte{byte(ver)}), ParentVer: parent, RolledBackFrom: from, Active: active,
 			CreatedBy: owner, CreatedAt: e.start, DiffJSON: diff, PayloadJSON: `{}`}
 		check(t, e.svc.(*service).db.Update(ctx, func(tx store.Tx) error {
 			return tx.InsertGenomeVersion(ctx, v, domain.AuditRow{EventID: domain.ID("g" + v.Label), Kind: domain.EventPolicyPromoted,

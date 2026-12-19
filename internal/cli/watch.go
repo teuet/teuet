@@ -53,6 +53,7 @@ type watchConfig struct {
 	postgres, replica string
 	listen, casURL    string
 	signingSecretFile string
+	sseLimit          int
 	s3                cas.S3Config
 	// demo and the turnstile fields configure `teuet serve --demo` (SPEC §14.4): a strictly
 	// read-only server over a periodically refreshed copy of a ledger file.
@@ -66,6 +67,7 @@ type watchConfig struct {
 func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	p := newOptions(name)
 	var cfg watchConfig
+	p.IntVar(&cfg.sseLimit, "sse-limit", api.DefaultSSELimit, "maximum concurrent event streams per credential")
 	p.DurationVar(&cfg.interval, "interval", 30*time.Second, "repository scan and sweep interval")
 	p.StringVar(&cfg.notifier, "notifier", "", "optional secondary notifier executable path")
 	notifierArgs := repeated(p, "notifier-arg", "argument passed to --notifier (repeatable)", nonempty[string])
@@ -96,6 +98,8 @@ func parseWatchArgs(name string, args []string) (watchConfig, error) {
 	cfg.s3.AccessKeyID = cmp.Or(cfg.s3.AccessKeyID, os.Getenv("AWS_ACCESS_KEY_ID"))
 	cfg.s3.SecretAccessKey = cmp.Or(cfg.s3.SecretAccessKey, os.Getenv("AWS_SECRET_ACCESS_KEY"))
 	switch {
+	case cfg.sseLimit <= 0:
+		return watchConfig{}, errors.New("--sse-limit must be positive")
 	case cfg.interval <= 0:
 		return watchConfig{}, errors.New("--interval must be positive")
 	case len(cfg.notifierArgs) > 0 && strings.TrimSpace(cfg.notifier) == "":
@@ -256,7 +260,8 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	team := cfg.postgres != ""
 	leader.Store(!team)
 	apiCfg := api.Config{
-		Service: s.local(), CAS: kcfg.CAS, CASRoot: apiCASRoot, LocalOwner: &s.actor,
+		SSELimit: cfg.sseLimit,
+		Service:  s.local(), CAS: kcfg.CAS, CASRoot: apiCASRoot, LocalOwner: &s.actor,
 		Outbox: db, IsLeader: leader.Load, Mode: "solo", PublicURL: strings.TrimRight(localCASURL, "/"),
 		LocalCommand: http.HandlerFunc(s.handleCommand),
 		WebUI:        deps.webUI(), SigningSecret: secret, Clock: clock,

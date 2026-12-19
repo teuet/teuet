@@ -25,9 +25,7 @@ type ack struct {
 	OK bool `json:"ok"`
 }
 
-// NodeTools is the fixed tool set a node-scoped token gets (SPEC goal O8.KR1 requirement 1): each
-// one calls exactly one existing node or Ask API endpoint on client, with no business logic of
-// its own.
+// NodeTools defines the tools backed by the node API. L0 decides which ones are available.
 func NodeTools(client Client) []Tool {
 	return []Tool{
 		jsonTool("next_item",
@@ -45,11 +43,6 @@ func NodeTools(client Client) []Tool {
 			"Deliver a commit or branch for the leased work item. The verifier still runs every probe on L0's side.",
 			func(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
 				return client.RecordReceipt(ctx, req)
-			}),
-		jsonTool("ask",
-			"Open an Ask addressed to a human or L3 about the work this agent is leasing.",
-			func(ctx context.Context, req kernel.AskRequest) (domain.Ask, error) {
-				return client.OpenAsk(ctx, req)
 			}),
 	}
 }

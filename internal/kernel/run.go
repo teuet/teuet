@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
@@ -789,7 +790,7 @@ func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDeliv
 	if len(d.RepoTargets) <= 1 && len(repos) == 0 {
 		return nil
 	}
-	if len(repos) != len(d.RepoTargets) || *evidence.delivery != bytesHash(plugin.DeliveryManifest(repos)) {
+	if len(repos) != len(d.RepoTargets) || *evidence.delivery != domain.SHA256Hex(plugin.DeliveryManifest(repos)) {
 		return invalid("delivery requires a manifest covering every repository target")
 	}
 	for i, repo := range repos {
@@ -828,9 +829,8 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	if req.WorktreePath != "" {
 		run.WorktreePath = req.WorktreePath
 	}
-	if req.InstructionSurfaceDigest != "" {
-		run.InstructionSurfaceDigest = req.InstructionSurfaceDigest
-	}
+	run.InstructionSurfaceDigest = strings.TrimSpace(req.InstructionSurfaceDigest)
+	deviation, _ := json.Marshal(evolution.InstructionPinDeviation(run.PinnedInstructionSurfaceDigest, run.InstructionSurfaceDigest, c.at))
 	ev := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, run.DossierID)
 	ev.Detail.ReasonCode = req.ErrorClass
 	raw, _ := json.Marshal(evidence.fingerprint.v1)
@@ -838,6 +838,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	ev.Detail.Changes = []domain.FieldChange{
 		{Field: receiptFingerprintField, After: raw},
 		{Field: receiptFingerprintVersionField, After: version},
+		{Field: "instruction_pin_deviation", After: deviation},
 	}
 	if req.ErrorMessage != "" {
 		message, _ := domain.RedactText(req.ErrorMessage)
@@ -1005,6 +1006,9 @@ func (c command) openPoolCircuitForError(poolID domain.ID, errClass string, retr
 	}
 	if err != nil {
 		return err
+	}
+	if pool.Unavailable == poolRetired {
+		return nil
 	}
 	wasOpen := pool.Circuit == domain.CircuitOpen
 	decision := c.classifyProbe(pool, broker.ProbeInput{

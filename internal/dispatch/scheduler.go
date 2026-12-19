@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -551,34 +552,39 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		intentRev = dossierPtr.Intent.Rev
 	}
 
+	instructionPin, err := experimentInstructionPin(ctx, tx, req, now)
+	if err != nil {
+		return EnqueueResult{}, err
+	}
 	run := domain.Run{
-		ID:                   s.ids.NewID(),
-		DossierID:            dossierIDPtr,
-		Role:                 role,
-		Runtime:              selected.pool.Runtime,
-		Model:                selected.model,
-		ModelTier:            modelTier,
-		Effort:               effort,
-		LowestEffort:         req.LowestEffort,
-		NodeID:               "",
-		LeaseEpoch:           0,
-		LeaseExpiresAt:       nil,
-		SessionID:            req.ResumeSessionID,
-		PoolID:               selected.pool.ID,
-		ReviewerIndependence: independence,
-		RouterStateVer:       routerVer,
-		PolicyPackVer:        policyVer,
-		IntentRev:            intentRev,
-		ReservedCost:         budget.reservation(dossierVal, role, tier),
-		StartedAt:            now,
-		FailoverFrom:         failoverFrom,
-		Provenance:           &prov,
-		ShadowProposalID:     shadowProposalID,
-		ShadowOfRunID:        shadowOfRunID,
-		TriggerKind:          triggerKind,
-		ResumeNodeID:         req.ResumeNodeID,
-		ResumeRunID:          req.ResumeRunID,
-		ResumeBriefDelta:     req.ResumeBriefDelta,
+		ID:                             s.ids.NewID(),
+		DossierID:                      dossierIDPtr,
+		Role:                           role,
+		Runtime:                        selected.pool.Runtime,
+		Model:                          selected.model,
+		ModelTier:                      modelTier,
+		Effort:                         effort,
+		LowestEffort:                   req.LowestEffort,
+		NodeID:                         "",
+		LeaseEpoch:                     0,
+		LeaseExpiresAt:                 nil,
+		SessionID:                      req.ResumeSessionID,
+		PoolID:                         selected.pool.ID,
+		PinnedInstructionSurfaceDigest: instructionPin,
+		ReviewerIndependence:           independence,
+		RouterStateVer:                 routerVer,
+		PolicyPackVer:                  policyVer,
+		IntentRev:                      intentRev,
+		ReservedCost:                   budget.reservation(dossierVal, role, tier),
+		StartedAt:                      now,
+		FailoverFrom:                   failoverFrom,
+		Provenance:                     &prov,
+		ShadowProposalID:               shadowProposalID,
+		ShadowOfRunID:                  shadowOfRunID,
+		TriggerKind:                    triggerKind,
+		ResumeNodeID:                   req.ResumeNodeID,
+		ResumeRunID:                    req.ResumeRunID,
+		ResumeBriefDelta:               req.ResumeBriefDelta,
 	}
 
 	eventKind := domain.EventRunQueued
@@ -2673,4 +2679,29 @@ func fleetPathSegment(raw string) string {
 		return "item"
 	}
 	return s
+}
+
+// experimentInstructionPin resolves the enrolled exposure independently of pool selection.
+func experimentInstructionPin(ctx context.Context, tx store.Tx, req EnqueueRequest, now time.Time) (string, error) {
+	if req.ShadowOfRunID != nil {
+		baseline, err := tx.Run(ctx, *req.ShadowOfRunID)
+		return cmp.Or(baseline.PinnedInstructionSurfaceDigest, baseline.InstructionSurfaceDigest), err
+	}
+	if req.DossierID == "" || req.Role == domain.RunMerge || req.Role == domain.RunVerifier {
+		return "", nil
+	}
+	assignments, err := tx.DossierAssignments(ctx, req.DossierID)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range assignments {
+		experiment, err := tx.Experiment(ctx, a.ExperimentID)
+		if err != nil {
+			return "", err
+		}
+		if experiment.State == domain.ExperimentActive && !now.Before(a.AssignedAt) && now.Before(experiment.WindowEndsAt) {
+			return experiment.InstructionDigest(a.Arm), nil
+		}
+	}
+	return "", nil
 }

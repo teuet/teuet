@@ -217,7 +217,7 @@ const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, no
 	router_state_ver, policy_pack_ver, intent_rev, tokens, reserved_cost, cost, cost_basis,
 	started_at, ended_at, outcome, failover_from, provenance,
 	shadow_proposal_id, shadow_of_run_id, trigger_kind, lease_nonce_hash,
-	resume_node_id, resume_run_id, resume_brief_delta`
+	resume_node_id, resume_run_id, resume_brief_delta, instruction_surface_digest, pinned_instruction_surface_digest`
 
 func scanRun(row scanner) (domain.Run, error) {
 	var d domain.Run
@@ -227,7 +227,8 @@ func scanRun(row scanner) (domain.Run, error) {
 		&d.RouterStateVer, &d.PolicyPackVer, &d.IntentRev, &d.Tokens, &d.ReservedCost, &d.Cost, &d.CostBasis,
 		timestampColumn{&d.StartedAt}, timestampColumn{&d.EndedAt}, &d.Outcome, &d.FailoverFrom, &d.Provenance,
 		&d.ShadowProposalID, &d.ShadowOfRunID, textColumn(&d.TriggerKind), &d.LeaseNonceHash,
-		textColumn(&d.ResumeNodeID), textColumn(&d.ResumeRunID), textColumn(&d.ResumeBriefDelta))
+		textColumn(&d.ResumeNodeID), textColumn(&d.ResumeRunID), textColumn(&d.ResumeBriefDelta),
+		textColumn(&d.InstructionSurfaceDigest), textColumn(&d.PinnedInstructionSurfaceDigest))
 	return d, err
 }
 

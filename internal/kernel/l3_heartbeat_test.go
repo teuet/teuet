@@ -16,7 +16,7 @@ func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 	ctx := t.Context()
 
 	l3 := domain.Principal{ID: "l3-principal", Kind: domain.PrincipalL3}
-	hash := bytesHash([]byte("l3 credential"))
+	hash := domain.SHA256Hex([]byte("l3 credential"))
 	unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
 		Principal: l3, Owner: owner.ID, TokenHash: hash,
 	}))(t)
@@ -50,7 +50,7 @@ func TestL3LastSeenUpdatesOnAuthenticatedCall(t *testing.T) {
 	}
 
 	// A human-token call never touches the l3 heartbeat table.
-	humanHash := bytesHash([]byte("human credential"))
+	humanHash := domain.SHA256Hex([]byte("human credential"))
 	unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
 		Principal: domain.Principal{ID: "human-2", Kind: domain.PrincipalHuman}, Owner: "human-2", TokenHash: humanHash,
 	}))(t)

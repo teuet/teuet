@@ -108,3 +108,12 @@ func TestPortalVocabularyAndAmberMeanOneThing(t *testing.T) {
 		}
 	})
 }
+
+func TestWebuiQueueFaceVocabulary(t *testing.T) {
+	pattern := regexp.MustCompile(`(?i)\b` + "ca" + "rd" + `\b`)
+	for name, src := range staticFiles(t) {
+		if loc := pattern.FindStringIndex(src); loc != nil {
+			t.Errorf("%s:%d uses prohibited queue vocabulary", name, strings.Count(src[:loc[0]], "\n")+1)
+		}
+	}
+}

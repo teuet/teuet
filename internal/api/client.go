@@ -89,30 +89,35 @@ func (c *Client) Me(ctx context.Context) (AuthMeResponse, error) {
 	return get[AuthMeResponse](ctx, c, "/api/v1/auth/me", nil)
 }
 
+// MCPTools reports the tools L0 allows this credential to use.
+func (c *Client) MCPTools(ctx context.Context) ([]string, error) {
+	return get[[]string](ctx, c, mcpToolsPath, nil)
+}
+
 // --- Read Views & Streams (SPEC §14, §11.2) ---
 
 func (c *Client) Now(ctx context.Context) (domain.NowView, error) {
-	return get[domain.NowView](ctx, c, "/api/v1/views/now", nil)
+	return getVersionedView[domain.NowView](ctx, c, "/api/v1/views/now", nil)
 }
 
 func (c *Client) NowAll(ctx context.Context) (domain.NowView, error) {
-	return get[domain.NowView](ctx, c, "/api/v1/views/now", url.Values{"all": {"true"}})
+	return getVersionedView[domain.NowView](ctx, c, "/api/v1/views/now", url.Values{"all": {"true"}})
 }
 
 func (c *Client) BoardView(ctx context.Context) (domain.BoardView, error) {
-	return get[domain.BoardView](ctx, c, "/api/v1/views/board", nil)
+	return getVersionedView[domain.BoardView](ctx, c, "/api/v1/views/board", nil)
 }
 
 func (c *Client) AttentionView(ctx context.Context) (domain.AttentionView, error) {
-	return get[domain.AttentionView](ctx, c, "/api/v1/views/attention", nil)
+	return getVersionedView[domain.AttentionView](ctx, c, "/api/v1/views/attention", nil)
 }
 
 func (c *Client) GoalsView(ctx context.Context) (domain.GoalsView, error) {
-	return get[domain.GoalsView](ctx, c, "/api/v1/views/goals", nil)
+	return getVersionedView[domain.GoalsView](ctx, c, "/api/v1/views/goals", nil)
 }
 
 func (c *Client) DossierView(ctx context.Context, id domain.ID) (domain.DossierView, error) {
-	return get[domain.DossierView](ctx, c, idPath("/api/v1/views/dossiers/", id, ""), nil)
+	return getVersionedView[domain.DossierView](ctx, c, idPath("/api/v1/views/dossiers/", id, ""), nil)
 }
 
 func (c *Client) TeamView(ctx context.Context, filter kernel.TeamFilter) (domain.TeamView, error) {
@@ -122,11 +127,11 @@ func (c *Client) TeamView(ctx context.Context, filter kernel.TeamFilter) (domain
 	if filter.All {
 		q.Set("all", "true")
 	}
-	return get[domain.TeamView](ctx, c, "/api/v1/views/team", q)
+	return getVersionedView[domain.TeamView](ctx, c, "/api/v1/views/team", q)
 }
 
 func (c *Client) EfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
-	return get[domain.EfficiencyView](ctx, c, "/api/v1/views/efficiency", windowQuery(window))
+	return getVersionedView[domain.EfficiencyView](ctx, c, "/api/v1/views/efficiency", windowQuery(window))
 }
 
 // ViewEvidence answers the full event/artifact ids a first-screen view's summarized Evidence
@@ -139,11 +144,11 @@ func (c *Client) ViewEvidence(ctx context.Context, scope string, window domain.T
 }
 
 func (c *Client) EvolutionView(ctx context.Context) (domain.EvolutionView, error) {
-	return get[domain.EvolutionView](ctx, c, "/api/v1/views/evolution", nil)
+	return getVersionedView[domain.EvolutionView](ctx, c, "/api/v1/views/evolution", nil)
 }
 
 func (c *Client) L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, error) {
-	return get[domain.L3Brief](ctx, c, "/api/v1/l3/brief", url.Values{"owner": {string(owner)}})
+	return getVersionedView[domain.L3Brief](ctx, c, "/api/v1/l3/brief", url.Values{"owner": {string(owner)}})
 }
 
 // L3JournalShow reads GET /api/v1/l3/journal (SPEC §8.3, requirement 1).
@@ -170,11 +175,11 @@ func (c *Client) WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (do
 	if req.Timeout > 0 {
 		q.Set("timeout", strconv.Itoa(int(req.Timeout/time.Second)))
 	}
-	return get[domain.WaitInboxResult](ctx, c, "/api/v1/l3/wait", q)
+	return getVersionedView[domain.WaitInboxResult](ctx, c, "/api/v1/l3/wait", q)
 }
 
 func (c *Client) ExternalSnapshot(ctx context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {
-	return get[domain.ExternalSnapshot](ctx, c, "/api/v1/snapshot", windowQuery(req.Window))
+	return getVersionedView[domain.ExternalSnapshot](ctx, c, "/api/v1/snapshot", windowQuery(req.Window))
 }
 
 func (c *Client) ArtifactContent(ctx context.Context, sha256 domain.Hash) ([]byte, error) {
@@ -465,6 +470,30 @@ func get[T any](ctx context.Context, c *Client, path string, q url.Values) (T, e
 	var result T
 	err := c.json(ctx, http.MethodGet, path, q, nil, &result)
 	return result, err
+}
+
+// ErrViewContractMismatch indicates that the server uses an unsupported view version.
+var ErrViewContractMismatch = errors.New("unsupported view contract version")
+
+func getVersionedView[T any](ctx context.Context, c *Client, path string, q url.Values) (T, error) {
+	var result T
+	body, err := get[json.RawMessage](ctx, c, path, q)
+	if err != nil {
+		return result, err
+	}
+	var marker struct {
+		ContractVersion int `json:"contract_version"`
+	}
+	if err := json.Unmarshal(body, &marker); err != nil {
+		return result, fmt.Errorf("%w: %s: %v", ErrViewContractMismatch, path, err)
+	}
+	if marker.ContractVersion != domain.ReadContractVersion {
+		return result, fmt.Errorf("%w: %s: got %d, want %d", ErrViewContractMismatch, path, marker.ContractVersion, domain.ReadContractVersion)
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("decode API response: %w", err)
+	}
+	return result, nil
 }
 
 func send[T any](ctx context.Context, c *Client, path string, payload any) (T, error) {

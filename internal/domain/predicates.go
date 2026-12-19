@@ -191,3 +191,11 @@ func FirstIDPtr(ids []ID) *ID {
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// NonNilSlice returns an empty slice for nil input and preserves any existing slice.
+func NonNilSlice[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}

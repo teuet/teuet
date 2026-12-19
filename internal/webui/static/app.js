@@ -17,12 +17,13 @@ import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 // same file. The other views are not preloaded, so a plain computed path costs them nothing.
 const VIEWS = {
   work: { load: () => import("./views/work.js") },
+  now: { load: () => import("./views/now.js") },
   activity: { module: "/views/activity.js" },
   fleet: { module: "/views/fleet.js" },
   insights: { module: "/views/insights.js" },
 };
 
-const viewTitle = (view) => t(`shell.view.${VIEWS[view] ? view : "work"}`);
+const viewTitle = (view) => view === "now" ? "Now" : t(`shell.view.${VIEWS[view] ? view : "work"}`);
 
 const state = {
   started: false,
@@ -98,7 +99,8 @@ export function canonicalHash(rawHash) {
   const head = (segments[0] || "").toLowerCase();
   const rest = segments.slice(1);
   let path = ["work"];
-  if (VIEWS[head]) path = [head, ...rest];
+  if (head === "now" && new URLSearchParams(queryPart).has("ask")) path = ["now"];
+  else if (head !== "now" && VIEWS[head]) path = [head, ...rest];
   else if (LEGACY[head]) path = LEGACY[head].split("/").concat(head === "board" || head === "dossier" ? rest : []);
   if (path[0] === "insights") path[1] = path[1] === "evolution" ? "evolution" : "efficiency";
   return `#/${path.join("/")}${queryPart ? `?${queryPart}` : ""}`;
@@ -1092,6 +1094,11 @@ async function renderActiveRoute({ silent = false } = {}) {
     else if (routeChanged) {
       const pos = routeScroll.get(scrollKey(route.hash));
       window.scrollTo(pos?.x ?? 0, pos?.y ?? 0);
+    }
+    if (!silent && route.view === "now") {
+      const ask = staging.querySelector("[data-ask-target]");
+      ask?.focus({ preventScroll: true });
+      ask?.scrollIntoView({ block: "center" });
     }
   } catch (err) {
     if (seq !== state.renderSeq) return;

@@ -269,6 +269,7 @@ func sanitizePathSegment(raw string) string {
 	return s
 }
 
+// Worktree containment accepts relative paths, while CLI repository selection requires absolute paths.
 func pathWithinDir(child, parent string) bool {
 	rel, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
 	if err != nil {

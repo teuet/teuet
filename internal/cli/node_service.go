@@ -113,6 +113,7 @@ func quoteSystemdArg(s string) string {
 	return b.String()
 }
 
+// ExecStart arguments use systemd quoting, while hosted tmux commands use POSIX shell quoting.
 func systemdExecStart(args []string) string {
 	quoted := make([]string, len(args))
 	for i, a := range args {

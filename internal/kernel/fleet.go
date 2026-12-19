@@ -380,6 +380,9 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		case current.NodeID != req.NodeID:
 			return domain.PoolSnapshot{}, ErrForbidden
 		}
+		if current.Unavailable == poolRetired {
+			return current, nil
+		}
 		current.Runtime = strings.TrimSpace(req.Runtime)
 		current.Models = models
 		current.ModelCapabilities = modelCaps
@@ -438,7 +441,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		}
 		recovered := snap.ProbeOK != nil && *snap.ProbeOK && current.ProbeOK != nil && !*current.ProbeOK
 		if decision.ResolveAlert || recovered {
-			if err := c.resolvePoolAlerts(snap.ID); err != nil {
+			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return domain.PoolSnapshot{}, err
 			}
 			// A passing probe is the evidence a device-login challenge was cleared (SPEC
@@ -473,7 +476,7 @@ func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) dom
 	if snap.Models == nil {
 		snap.Models = fallback.Models
 	}
-	snap.Models = viewList(snap.Models)
+	snap.Models = domain.NonNilSlice(snap.Models)
 	if snap.ModelCapabilities == nil {
 		snap.ModelCapabilities = fallback.ModelCapabilities
 	}
@@ -481,7 +484,7 @@ func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) dom
 	if snap.AllowedRepos == nil {
 		snap.AllowedRepos = fallback.AllowedRepos
 	}
-	snap.AllowedRepos = viewList(snap.AllowedRepos)
+	snap.AllowedRepos = domain.NonNilSlice(snap.AllowedRepos)
 	if snap.Circuit == "" {
 		snap.Circuit = domain.CircuitClosed
 	}
@@ -625,13 +628,20 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}); err != nil {
 		return HeartbeatResult{}, err
 	}
-	if req.Runtimes != nil {
-		runtimes, err := orderedStrings(req.Runtimes)
-		if err != nil {
+	if req.Runtimes != nil || req.PoolIDs != nil {
+		runtimes := req.Runtimes
+		if runtimes != nil {
+			var err error
+			runtimes, err = orderedStrings(runtimes)
+			if err != nil {
+				return HeartbeatResult{}, err
+			}
+		}
+		if _, err := validateNonEmptyIDs(req.PoolIDs); err != nil {
 			return HeartbeatResult{}, err
 		}
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			return struct{}{}, c.syncPoolAvailability(req.NodeID, runtimes)
+			return struct{}{}, c.syncPoolAvailability(req.NodeID, runtimes, req.PoolIDs)
 		}); err != nil {
 			return HeartbeatResult{}, err
 		}
@@ -871,30 +881,41 @@ func normalizeLeaseEvents(leases []domain.LeaseHeartbeat, nodeNow, at time.Time)
 	return out
 }
 
-// syncPoolAvailability marks this node's pools whose runtime is absent from its live
-// heartbeated runtime set unavailable (reason runtime_not_served), and clears pools
-// that serve it again. The node's declared Runtimes (SPEC §9.3) is a static,
-// human-set declaration that a restart or reconfiguration can leave stale; this is
-// the live signal routing actually trusts, independent of that declaration (SPEC
-// §4.3, §8.3).
-func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string) error {
+const poolRetired = "pool_retired"
+
+// syncPoolAvailability reconciles the configured pool IDs and the live runtime set.
+func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, poolIDs []domain.ID) error {
 	pools, err := c.tx.Pools(c.ctx, &nodeID)
 	if err != nil {
 		return err
 	}
-	served := make(map[string]bool, len(liveRuntimes))
-	for _, rt := range liveRuntimes {
-		served[rt] = true
-	}
 	for _, p := range pools {
-		reason := ""
-		if !served[p.Runtime] {
+		reason := p.Unavailable
+		switch {
+		case poolIDs != nil && !slices.Contains(poolIDs, p.ID):
+			reason = poolRetired
+		case poolIDs == nil && p.Unavailable == poolRetired:
+			continue
+		case liveRuntimes != nil && !slices.Contains(liveRuntimes, p.Runtime):
 			reason = domain.PoolUnavailableRuntimeNotServed
+		case p.Unavailable == poolRetired || (liveRuntimes != nil && p.Unavailable == domain.PoolUnavailableRuntimeNotServed):
+			reason = ""
 		}
 		if p.Unavailable == reason {
 			continue
 		}
 		next := p
+		if reason == poolRetired {
+			if err := c.resolvePoolAlerts(p.ID, poolRetired); err != nil {
+				return err
+			}
+		}
+		if p.Unavailable == poolRetired {
+			next.Circuit, next.IncidentID, next.RetryAt = domain.CircuitClosed, "", nil
+			next.LastProbeAt, next.ProbeOK = nil, nil
+			next.RemainingUnits = domain.Unavailable[int]("awaiting probe", c.at)
+			next.RemainingFraction = domain.Unavailable[float64]("awaiting probe", c.at)
+		}
 		next.Unavailable = reason
 		next.UpdatedAt = c.at
 		kind := domain.EventPoolUnavailable
@@ -923,7 +944,7 @@ func (c command) markPoolUnavailable(poolID domain.ID, reason string, dossierID 
 	if err != nil {
 		return err
 	}
-	if pool.Unavailable == reason {
+	if pool.Unavailable == poolRetired || pool.Unavailable == reason {
 		return nil
 	}
 	pool.Unavailable = reason
@@ -1312,7 +1333,7 @@ func (c command) upsertOperationalAlert(kind domain.AlertKind, rootCauseKey stri
 	return alert, err
 }
 
-func (c command) resolvePoolAlerts(poolID domain.ID) error {
+func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 	open := domain.AlertOpen
 	alerts, err := c.tx.Alerts(c.ctx, &open)
 	if err != nil {
@@ -1322,10 +1343,10 @@ func (c command) resolvePoolAlerts(poolID domain.ID) error {
 		if a.PoolID == nil || *a.PoolID != poolID {
 			continue
 		}
-		if a.Kind != domain.AlertCredentialInvalid && a.Kind != domain.AlertFailover {
+		if reason != poolRetired && a.Kind != domain.AlertCredentialInvalid && a.Kind != domain.AlertFailover {
 			continue
 		}
-		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, "pool_recovered"); err != nil {
+		if err := audit.ResolveAlert(c.ctx, c.tx, c.s.ids, c.actor, a, c.at, reason); err != nil {
 			return err
 		}
 	}

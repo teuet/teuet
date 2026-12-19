@@ -97,10 +97,7 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)
 	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,
 		func(req *kernel.DenyVerdictRequest) *domain.ID { return &req.VerdictID })
-	// node is included so `teuet mcp`'s ask tool (SPEC goal O8.KR1) can reach this route; L0's own
-	// OpenAsk policy (internal/kernel) is the one place that decides whether a given actor kind may
-	// actually open a given kind of Ask, unchanged here.
-	post(rt, "POST /api/v1/asks", viewers|run|node, rt.openAsk)
+	post(rt, "POST /api/v1/asks", viewers|run, rt.openAsk)
 	command(rt, "POST /api/v1/asks/{id}/answer", human, svc.AnswerAsk,
 		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
 	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
@@ -128,7 +125,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
 	command(rt, "POST /api/v1/tokens", human, svc.IssueToken, nil)
-	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(svc.RevokeToken))
+	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(rt.revokeToken))
 	command(rt, "POST /api/v1/members/profile", human, svc.UpsertMember, nil)
 	command(rt, "POST /api/v1/grants", human, svc.CreateGrant, nil)
 	action(rt, "POST /api/v1/grants/{id}/revoke", acknowledge(svc.RevokeGrant))

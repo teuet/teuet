@@ -2,8 +2,6 @@ package kernel
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -21,13 +19,6 @@ const loginAskAcknowledgeOption = "acknowledge"
 // device-login Ask and the pool's credential_invalid Alert dedupe and resolve together.
 func loginAskRootCause(poolID domain.ID) string {
 	return "credential_invalid:" + string(poolID)
-}
-
-// loginChallengeHash is the only trace of the device-login URL the ledger ever carries: a
-// human cannot use it to sign in, only to tell which challenge an Ask answers (SPEC §8.1, K5).
-func loginChallengeHash(deviceURL string) string {
-	sum := sha256.Sum256([]byte(deviceURL))
-	return hex.EncodeToString(sum[:])
 }
 
 func loginChallengeQuestion(poolID domain.ID, hash string, expiresAt time.Time) string {
@@ -53,7 +44,7 @@ func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Princip
 		return domain.Ask{}, invalid("login challenge requires a pool ID, node ID, and device login URL")
 	}
 	expiresAt := utc(req.ExpiresAt)
-	hash := loginChallengeHash(req.DeviceURL)
+	hash := string(domain.SHA256Hex([]byte(req.DeviceURL)))
 
 	var ask domain.Ask
 	isNew := false

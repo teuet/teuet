@@ -49,7 +49,7 @@ func (s *service) ArtifactContent(ctx context.Context, sha256 domain.Hash) (doma
 	}
 	header := []byte(string(artifact.Type) + "\x00" + strconv.Itoa(artifact.SchemaVer) + "\x00")
 	body, ok := bytes.CutPrefix(content, header)
-	if !ok || bytesHash(content) != sha256 || int64(len(content)) != artifact.Size {
+	if !ok || domain.SHA256Hex(content) != sha256 || int64(len(content)) != artifact.Size {
 		return domain.Artifact{}, nil, cas.ErrDigestMismatch
 	}
 	return artifact, []byte(redact(string(body))), nil

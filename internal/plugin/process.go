@@ -120,6 +120,47 @@ func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 	return RunCommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: code}, err
 }
 
+// ExchangeDetachedCommand supports request/reply protocols that interleave writes and
+// reads. It kills and reaps the process on completion or cancellation.
+func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exchange func(io.Writer, io.Reader) error, name string, args ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cmd := detachedCommand(dir, env, name, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer stdin.Close()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer stdout.Close()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		killProcessGroup(cmd)
+		_ = stdin.Close()
+		_ = stdout.Close()
+		close(stopped)
+	})
+	defer func() {
+		cancel()
+		<-stopped
+		_ = cmd.Wait()
+	}()
+	err = exchange(stdin, stdout)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 // StreamDetachedCommand passes nonempty stdout lines to onLine and captures stderr.
 func StreamDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, onLine func([]byte) error, name string, args ...string) (stderr string, exitCode int, err error) {
 	if err := ctx.Err(); err != nil {

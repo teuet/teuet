@@ -2,6 +2,8 @@ package integration
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,11 +25,12 @@ var kernelActor = domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalK
 
 type m2Fleet struct {
 	*fleet
-	objective   domain.ID
-	keyResult   domain.ID
-	auditEngine audit.Engine
-	genome      genome.Manager
-	scheduler   dispatch.Scheduler
+	objective         domain.ID
+	keyResult         domain.ID
+	auditEngine       audit.Engine
+	genome            genome.Manager
+	scheduler         dispatch.Scheduler
+	instructionDigest string
 }
 
 func newM2Fleet(t *testing.T, root string) *m2Fleet {
@@ -37,7 +40,15 @@ func newM2Fleet(t *testing.T, root string) *m2Fleet {
 
 func newM2FleetWithConfig(t *testing.T, root string, cfg kernel.Config) *m2Fleet {
 	t.Helper()
+	setFixtureInstructionSurface(t)
 	f := &m2Fleet{fleet: openFleet(t, root, "m2")}
+	rt, err := plugin.NewHost().StartRuntime(f.ctx(), fakeBinary(t))
+	check(t, err)
+	f.instructionDigest = rt.Handshake().InstructionSurfaceDigest
+	check(t, rt.Close())
+	if f.instructionDigest == "" {
+		t.Fatal("fake runtime did not report the fixture instruction surface")
+	}
 	f.auditEngine = audit.New(f.ids)
 	f.genome = genome.New(f.ids)
 	f.scheduler = dispatch.NewWithGenome(f.ids, f.genome)
@@ -226,4 +237,11 @@ func (f *m2Fleet) queuedRun(dossier *domain.ID, role domain.RunRole, shadow bool
 	}
 	f.t.Fatalf("missing queued %s run, shadow=%t: %+v", role, shadow, rows)
 	return domain.Run{}
+}
+
+func setFixtureInstructionSurface(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "instructions.md")
+	check(t, os.WriteFile(path, []byte("Fixture instructions"), 0o600))
+	t.Setenv("TEUET_FAKE_INSTRUCTION_SURFACE_FILES", path)
 }

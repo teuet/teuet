@@ -51,8 +51,9 @@ const (
 // routeRecord pins one mux registration for the security baseline test, which walks every
 // registered pattern and fails if a new route is wired up without going through handle/open.
 type routeRecord struct {
-	pattern string
-	gated   bool // true when handle()'s token/session check guards this pattern
+	pattern   string
+	gated     bool // true when handle()'s token/session check guards this pattern
+	permitted access
 }
 
 type router struct {
@@ -70,7 +71,7 @@ func (rt router) open(pattern string, handler http.HandlerFunc) {
 }
 
 func (rt router) handle(pattern string, permitted access, handler func(http.ResponseWriter, *http.Request, domain.AuthenticatedPrincipal)) {
-	*rt.registered = append(*rt.registered, routeRecord{pattern: pattern, gated: true})
+	*rt.registered = append(*rt.registered, routeRecord{pattern: pattern, gated: true, permitted: permitted})
 	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		auth, err := rt.authenticate(r)
 		if err != nil {

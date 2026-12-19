@@ -31,7 +31,7 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	o := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Meet acceptance"))(t)
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node", Owner: owner.ID, TokenHash: bytesHash([]byte("fixture-node-token")), Runtimes: []string{"test"},
+		ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("fixture-node-token")), Runtimes: []string{"test"},
 	}))(t)
 	nodeActor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{

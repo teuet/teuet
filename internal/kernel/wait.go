@@ -9,8 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// waitOutboxBatch bounds one outbox read while polling for a match (SPEC §7.4, §11.2); far
-// larger than any plausible single-tick burst, so a crowded ledger still resolves in one pass.
+// waitOutboxBatch bounds the number of outbox rows consumed per check (SPEC §7.4, §11.2).
 const waitOutboxBatch = 500
 
 // WaitInboxRequest asks WaitInbox to block on the caller's own outbox cursor until the inbox
@@ -43,14 +42,18 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 	}
 	cursor := req.Cursor
 	for {
-		check, next, err := s.checkWaitInbox(ctx, owner, cursor, req.DossierID)
-		cursor = next
+		result, err := read(ctx, s.db, func(r store.Reader) (domain.WaitInboxResult, error) {
+			return s.checkWaitInbox(ctx, r, owner, cursor, req.DossierID)
+		})
 		if err != nil {
 			return domain.WaitInboxResult{}, err
 		}
-		if check.matched {
-			check.result.Cursor = cursor
-			return check.result, nil
+		cursor = result.Cursor
+		if result.Count > 0 {
+			return result, nil
+		}
+		if result.HasMore {
+			continue
 		}
 		if err := s.waitOutbox(ctx, cursor); err != nil {
 			if ctx.Err() != nil {
@@ -89,27 +92,21 @@ func (s *service) resolveWaitOwner(ctx context.Context, actor domain.Principal, 
 	})
 }
 
-type waitCheck struct {
-	matched bool
-	result  domain.WaitInboxResult
-}
-
-// checkWaitInbox reads outbox rows after cursor and, only if one touches an Ask, Alert, Finding,
-// Conflict, or the optional watched dossier, re-aggregates the inbox to decide whether it is
-// addressed to owner. It always returns the cursor to resume from.
-func (s *service) checkWaitInbox(ctx context.Context, owner domain.ID, cursor int64, dossierID domain.ID) (waitCheck, int64, error) {
-	rows, err := s.Outbox(ctx, cursor, waitOutboxBatch)
+// checkWaitInbox reads a page and matches it in the same ledger snapshot, so a
+// lagging replica cannot hide an item after its outbox cursor has been consumed.
+func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, cursor int64, dossierID domain.ID) (domain.WaitInboxResult, error) {
+	rows, err := r.Outbox(ctx, cursor, waitOutboxBatch+1)
 	if err != nil {
-		return waitCheck{}, cursor, err
+		return domain.WaitInboxResult{}, err
 	}
-	if len(rows) == 0 {
-		return waitCheck{}, cursor, nil
+	hasMore := len(rows) > waitOutboxBatch
+	if hasMore {
+		rows = rows[:waitOutboxBatch]
 	}
-	next := cursor
 	changed := map[domain.ID]bool{}
 	dossierChanged := false
 	for _, row := range rows {
-		next = row.Cursor
+		cursor = row.Cursor
 		switch row.Event.EntityKind {
 		case domain.EntityAsk, domain.EntityAlert, domain.EntityFinding, domain.EntityConflict:
 			changed[row.Event.EntityID] = true
@@ -119,23 +116,21 @@ func (s *service) checkWaitInbox(ctx context.Context, owner domain.ID, cursor in
 			}
 		}
 	}
-	if len(changed) == 0 && !dossierChanged {
-		return waitCheck{}, next, nil
+
+	result := domain.WaitInboxResult{Cursor: cursor, HasMore: hasMore}
+	if len(changed) != 0 || dossierChanged {
+		err = s.matchWaitInbox(ctx, r, owner, changed, dossierID, dossierChanged, &result)
 	}
-	check, err := read(ctx, s.viewDB(), func(r store.Reader) (waitCheck, error) {
-		return s.matchWaitInbox(ctx, r, owner, changed, dossierID, dossierChanged)
-	})
-	return check, next, err
+	return result, err
 }
 
 // matchWaitInbox reuses the inbox router's own Aggregate (no second "addressed to me" rule to
 // drift from Now's inbox or the digest): a group counts when it is addressed to owner and either
 // carries an Ask or Conflict (addressed regardless of tier, SPEC §7.4) or is P0/P1 (an Alert- or
 // Finding-only group outside that tier, e.g. a zombie alert, does not wake the wait).
-func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, dossierID domain.ID, dossierChanged bool) (waitCheck, error) {
+func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, dossierID domain.ID, dossierChanged bool, result *domain.WaitInboxResult) error {
 	at := utc(s.clock.Now())
-	result := domain.WaitInboxResult{ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner}
-	matched := false
+	result.ContractVersion, result.AsOf, result.Owner = domain.ReadContractVersion, at, owner
 
 	if len(changed) > 0 {
 		inboxReader := r
@@ -144,7 +139,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 		}
 		groups, err := s.inboxRouter().Aggregate(ctx, inboxReader, at)
 		if err != nil {
-			return waitCheck{}, err
+			return err
 		}
 		for _, g := range groups {
 			if g.Addressee != owner {
@@ -156,25 +151,21 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 			for _, a := range g.Asks {
 				if changed[a.ID] {
 					result.Asks = append(result.Asks, a)
-					matched = true
 				}
 			}
 			for _, c := range g.Conflicts {
 				if changed[c.ID] {
 					result.Conflicts = append(result.Conflicts, c)
-					matched = true
 				}
 			}
 			for _, al := range g.Alerts {
 				if changed[al.ID] {
 					result.Alerts = append(result.Alerts, al)
-					matched = true
 				}
 			}
 			for _, f := range g.Findings {
 				if changed[f.ID] {
 					result.Findings = append(result.Findings, f)
-					matched = true
 				}
 			}
 		}
@@ -184,12 +175,14 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 		case err != nil:
-			return waitCheck{}, err
+			return err
 		default:
-			result.Dossier, matched = &d, true
+			result.Dossier = &d
+			result.Count++
 		}
 	}
-	return waitCheck{matched: matched, result: result}, nil
+	result.Count += len(result.Asks) + len(result.Conflicts) + len(result.Alerts) + len(result.Findings)
+	return nil
 }
 
 // waitOutbox blocks until a new outbox row appears after cursor or ctx ends. It reuses the

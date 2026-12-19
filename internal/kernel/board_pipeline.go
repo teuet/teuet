@@ -90,7 +90,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			if err != nil {
 				return nil, err
 			}
-			f.currentProbes = viewList(receipts)
+			f.currentProbes = domain.NonNilSlice(receipts)
 		}
 		if f.verdicts, err = r.Verdicts(ctx, d.ID); err != nil {
 			return nil, err

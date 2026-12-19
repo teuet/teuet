@@ -590,7 +590,8 @@ func (f *evoFixture) readyShadowProposal(layer domain.EvolutionLayer, title stri
 		_, prop, err = f.eng.RecordShadowObservation(f.t.Context(), tx, evolution.ShadowObservationDraft{
 			ProposalID: prop.ID, DossierID: dID, BaselineRunID: baseRun.ID, ShadowRunID: shdRun.ID,
 			BaselineFirstPass: false, ShadowFirstPass: true, BaselineCost: ptr(2.0), ShadowCost: ptr(1.0),
-			BaselineBlockingP0P1: 1, ShadowBlockingP0P1: 0,
+			InstructionPinDeviation: domain.Measured(false, at),
+			BaselineBlockingP0P1:    1, ShadowBlockingP0P1: 0,
 		}, at.Add(2*time.Minute))
 		return err
 	})
@@ -745,7 +746,7 @@ func TestCanaryUninformativeWhenCandidateNeverInForce(t *testing.T) {
 	f.update(func(tx store.Tx) error {
 		var err error
 		exp, err = f.eng.StartExperiment(t.Context(), tx, human, evolution.StartExperimentRequest{
-			ProposalID: prop.ID, CanaryShare: 0.5, MinMeaningfulEffect: 0.05, StopLossLine: 0.2, ObservationWindow: 24 * time.Hour,
+			ProposalID: prop.ID, ControlInstructionDigest: "fixture", TreatmentInstructionDigest: "fixture", CanaryShare: 0.5, MinMeaningfulEffect: 0.05, StopLossLine: 0.2, ObservationWindow: 24 * time.Hour,
 		}, now.Add(10*time.Minute))
 		return err
 	})
@@ -785,7 +786,7 @@ func TestCanaryUninformativeWhenCandidateNeverInForce(t *testing.T) {
 			}
 			run := domain.Run{
 				ID: f.ids.NewID(), DossierID: ptr(dID), Role: domain.RunWorker, Runtime: "fake", NodeID: "n1",
-				LeaseEpoch: 1, IntentRev: 1, PolicyPackVer: pin, StartedAt: assignedAt,
+				LeaseEpoch: 1, IntentRev: 1, PolicyPackVer: pin, InstructionSurfaceDigest: "fixture", StartedAt: assignedAt,
 				EndedAt: ptr(confirmedAt), Cost: ptr(cost), CostBasis: ptr(domain.BasisMeasured), Outcome: ptr(domain.RunSucceeded),
 			}
 			return tx.InsertRun(t.Context(), run, f.ev(domain.EventRunStarted, domain.EntityRun, run.ID, &dID, assignedAt))

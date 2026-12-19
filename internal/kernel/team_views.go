@@ -731,7 +731,7 @@ func teamSteer(event domain.Steer, d domain.Dossier) domain.TeamSteerRow {
 	return domain.TeamSteerRow{
 		ID: event.ID, DossierID: event.DossierID, DossierTitle: redact(d.DisplayTitle()), Author: event.Author,
 		OnBehalfOf: event.OnBehalfOf, SourceMsgID: redact(event.SourceMsgID), Kind: event.Kind, Scope: event.Scope,
-		BaseRev: event.BaseRev, AppliedRev: event.AppliedRev, Overrides: viewList(event.Overrides), Summary: redact(summary),
+		BaseRev: event.BaseRev, AppliedRev: event.AppliedRev, Overrides: domain.NonNilSlice(event.Overrides), Summary: redact(summary),
 		Disposition: event.Disposition, Unsolicited: event.Unsolicited, CreatedAt: event.CreatedAt,
 	}
 }

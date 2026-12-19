@@ -39,6 +39,8 @@ export const messages = {
   // The confirmed-item cost figure Insights' own verdict strip reports, restored to Fleet's
   // headline from the Team view's own payload (never a second /views/efficiency request, SPEC
   // §5.2 item 6, L3 screenshot review).
+  "fleet.costLabel": { en: "Cost / confirmed item:", zh: "每个已确认工作项的成本：" },
+  "fleet.costFetchFailed": { en: "could not load cost data", zh: "无法加载成本数据" },
   "fleet.costPerConfirmed": { en: "Cost / confirmed item (last {days} days): {amount}", zh: "每个已确认工作项的成本（最近 {days} 天）：{amount}" },
   // Shown instead of the line above when the ledger's recorded history is shorter than the 28d
   // window the headline asks for: {days} is already that shorter effective window, and naming it

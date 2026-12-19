@@ -2,10 +2,12 @@ package api
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -19,12 +21,20 @@ type Server struct {
 	sessionKey  []byte
 	demoLimiter demoLimiter
 	filter      viewerFilter
+	streamMu    sync.Mutex
+	streams     map[streamCaller]map[context.Context]context.CancelFunc
 }
 
 // NewServer constructs a unified L0 API server.
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Service == nil {
 		return nil, fmt.Errorf("API requires a kernel service")
+	}
+	if cfg.SSELimit < 0 {
+		return nil, fmt.Errorf("SSE limit must be positive")
+	}
+	if cfg.SSELimit == 0 {
+		cfg.SSELimit = DefaultSSELimit
 	}
 	if cfg.LocalOwner != nil {
 		owner := *cfg.LocalOwner
@@ -47,7 +57,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Demo && cfg.TurnstileSiteKey != "" && cfg.WebUI != nil {
 		cfg.WebUI = webui.WithTurnstileCSP(cfg.WebUI)
 	}
-	s := &Server{cfg: cfg, sessionKey: sessionKey}
+	s := &Server{cfg: cfg, sessionKey: sessionKey, streams: make(map[streamCaller]map[context.Context]context.CancelFunc)}
 	if cfg.Demo {
 		filter, err := demoFilter(cfg.Service)
 		if err != nil {
@@ -99,6 +109,7 @@ func (s *Server) routes(transport TransportKind) router {
 			s.cfg.LocalCommand.ServeHTTP(w, r)
 		})
 	}
+	routes.mcpTools()
 	return routes
 }
 

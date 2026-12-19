@@ -2,8 +2,6 @@ package kernel
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,11 +16,6 @@ import (
 
 func canPlan(actor domain.Principal) bool {
 	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalL3
-}
-
-func bytesHash(data []byte) domain.Hash {
-	digest := sha256.Sum256(data)
-	return domain.Hash(hex.EncodeToString(digest[:]))
 }
 
 func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) (domain.Intent, error) {
@@ -87,7 +80,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) 
 		return domain.Intent{}, err
 	}
 	draft.Acceptance = append([]domain.Check{}, draft.Acceptance...)
-	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: bytesHash(data)}, nil
+	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: domain.SHA256Hex(data)}, nil
 }
 
 // dependencyDepth validates the proposed edges and finds the longest upstream chain.

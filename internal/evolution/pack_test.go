@@ -140,7 +140,7 @@ func TestPolicyPackImportRejectsInvalidArchive(t *testing.T) {
 			match   string
 			wantErr error
 		}{
-			{name: "unknown format", data: bytes.Replace(data, []byte("teuet.policy_pack/v1"), []byte("teuet.policy_pack/v2"), 1), match: "expected a teuet.policy_pack/v1"},
+			{name: "unknown format", data: bytes.Replace(data, []byte("teuet.policy_pack/v1"), []byte("teuet.policy_pack/v2"), 1), match: "unsupported policy pack archive format"},
 			{name: "tampered sha256", data: tampered, match: "sha256 mismatch"},
 			{name: "forbidden zone", data: forbidden, wantErr: genome.ErrForbiddenZone},
 			{name: "rule cap", data: overCap, wantErr: genome.ErrRuleCapExceeded},

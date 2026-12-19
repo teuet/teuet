@@ -23,7 +23,7 @@ func TestRepeatedLeaseLossReroutes(t *testing.T) {
 		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
 	}))(t)
 	node2 := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-2", Owner: owner.ID, TokenHash: bytesHash([]byte("node-2-token")),
+		ID: "node-2", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-2-token")),
 		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"}, Capabilities: []string{"git"},
 	}))(t)
 	node2Act := domain.Principal{ID: node2.ID, Kind: domain.PrincipalNode}

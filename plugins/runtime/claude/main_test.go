@@ -538,7 +538,7 @@ exit 0
 	}
 	defer rt.Close()
 
-	res, err := h.QualifyRuntime(ctx, rt, map[string]string{"TEUET_CLAUDE_BIN": mockClaude, "HOME": t.TempDir()})
+	res, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{Env: map[string]string{"TEUET_CLAUDE_BIN": mockClaude, "HOME": t.TempDir()}})
 	if err != nil {
 		t.Fatalf("QualifyRuntime(claude) failed: %v (res=%+v)", err, res)
 	}

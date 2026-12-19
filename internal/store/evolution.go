@@ -273,14 +273,14 @@ func (r *ledgerReader) Proposals(ctx context.Context, state *domain.ProposalStat
 const experimentColumns = `id, proposal_id, layer, state, control_ver, treatment_ver,
 	frozen_metric_def_ver, frozen_opposing_ver, canary_share, min_meaningful_effect,
 	observation_window_ns, stop_loss_line, defect_margin_pp, correction_margin_rel, alpha,
-	started_at, window_ends_at, ended_at, stop_reason`
+	started_at, window_ends_at, ended_at, stop_reason, control_instruction_digest, treatment_instruction_digest`
 
 func scanExperiment(row scanner) (domain.Experiment, error) {
 	var d domain.Experiment
 	err := row.Scan(&d.ID, &d.ProposalID, &d.Layer, &d.State, &d.ControlVer, &d.TreatmentVer,
 		&d.FrozenMetricDefVer, &d.FrozenOpposingVer, &d.CanaryShare, &d.MinMeaningfulEffect,
 		&d.ObservationWindow, &d.StopLossLine, &d.DefectMarginPP, &d.CorrectionMarginRel, &d.Alpha,
-		timestampColumn{&d.StartedAt}, timestampColumn{&d.WindowEndsAt}, timestampColumn{&d.EndedAt}, &d.StopReason)
+		timestampColumn{&d.StartedAt}, timestampColumn{&d.WindowEndsAt}, timestampColumn{&d.EndedAt}, &d.StopReason, &d.ControlInstructionDigest, &d.TreatmentInstructionDigest)
 	return d, err
 }
 
@@ -288,7 +288,7 @@ func experimentValues(d domain.Experiment) []any {
 	return []any{d.ID, d.ProposalID, d.Layer, d.State, d.ControlVer, d.TreatmentVer,
 		d.FrozenMetricDefVer, d.FrozenOpposingVer, d.CanaryShare, d.MinMeaningfulEffect,
 		d.ObservationWindow, d.StopLossLine, d.DefectMarginPP, d.CorrectionMarginRel, d.Alpha,
-		d.StartedAt.UnixMicro(), d.WindowEndsAt.UnixMicro(), unixMicro(d.EndedAt), d.StopReason}
+		d.StartedAt.UnixMicro(), d.WindowEndsAt.UnixMicro(), unixMicro(d.EndedAt), d.StopReason, d.ControlInstructionDigest, d.TreatmentInstructionDigest}
 }
 
 func (r *ledgerReader) Experiment(ctx context.Context, id domain.ID) (domain.Experiment, error) {
@@ -332,20 +332,20 @@ func (r *ledgerReader) DossierAssignments(ctx context.Context, dossierID domain.
 
 const shadowObservationColumns = `id, proposal_id, dossier_id, baseline_run_id, shadow_run_id,
 	baseline_first_pass, shadow_first_pass, baseline_cost, shadow_cost,
-	baseline_blocking_p0_p1, shadow_blocking_p0_p1, recorded_at`
+	baseline_blocking_p0_p1, shadow_blocking_p0_p1, recorded_at, instruction_pin_deviation`
 
 func scanShadowObservation(row scanner) (domain.ShadowObservation, error) {
 	var d domain.ShadowObservation
 	err := row.Scan(&d.ID, &d.ProposalID, &d.DossierID, &d.BaselineRunID, &d.ShadowRunID,
 		&d.BaselineFirstPass, &d.ShadowFirstPass, &d.BaselineCost, &d.ShadowCost,
-		&d.BaselineBlockingP0P1, &d.ShadowBlockingP0P1, timestampColumn{&d.RecordedAt})
+		&d.BaselineBlockingP0P1, &d.ShadowBlockingP0P1, timestampColumn{&d.RecordedAt}, jsonColumn{value: &d.InstructionPinDeviation, nullable: true})
 	return d, err
 }
 
 func shadowObservationValues(d domain.ShadowObservation) []any {
 	return []any{d.ID, d.ProposalID, d.DossierID, d.BaselineRunID, d.ShadowRunID,
 		d.BaselineFirstPass, d.ShadowFirstPass, d.BaselineCost, d.ShadowCost,
-		d.BaselineBlockingP0P1, d.ShadowBlockingP0P1, d.RecordedAt.UnixMicro()}
+		d.BaselineBlockingP0P1, d.ShadowBlockingP0P1, d.RecordedAt.UnixMicro(), jsonColumn{value: d.InstructionPinDeviation}}
 }
 
 func (r *ledgerReader) ShadowObservations(ctx context.Context, proposalID domain.ID) ([]domain.ShadowObservation, error) {

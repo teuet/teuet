@@ -83,18 +83,13 @@ func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) [
 	return checks
 }
 
-// checkRuntime only resolves spec.Command on PATH; it does not run the live
-// qualification probe suite `node run` runs at startup. A runtime that resolves here
-// but still fails that suite (a wedged CLI, a vendor quota exhaustion) does not stop
-// `node run` from starting as long as another declared runtime qualifies: the failure
-// is logged, reported as a failed probe for its pool, and retried in the background
-// until it qualifies and rejoins (SPEC §4.3, §8.1, §8.3).
+// checkRuntime checks PATH for the environment report shared by join, run, and doctor.
 func checkRuntime(spec nodeagent.RuntimeSpec) doctorCheck {
 	name := "runtime " + spec.Name
 	path, err := resolveExecutable(spec.Command)
 	if err != nil {
 		return doctorCheck{Name: name, Detail: spec.Command,
-			Hint: fmt.Sprintf("put %q on PATH or fix --runtime; node run will still start with the other runtimes and retry this one in the background (at the pool circuit's retry time, else with backoff)", spec.Command)}
+			Hint: fmt.Sprintf("put %q on PATH or fix the runtime declaration; node run will still start with the other runtimes and retry this one in the background (at the pool circuit's retry time, else with backoff)", spec.Command)}
 	}
 	return doctorCheck{Name: name, OK: true, Detail: path}
 }
@@ -236,7 +231,7 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
 	isolate := p.Bool("isolate-user-config", false, "check the node as if run with project-only runtime settings")
 	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
-	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); defaults to the joined node's runtimes", parseRuntimeSpec)
+	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
 	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable); defaults to the joined node's repo roots", parseRepoMapping)
 	if err := p.parse(args); err != nil {
 		return nodeDoctorConfig{}, outputAuto, err
@@ -277,6 +272,15 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		}
 	}
 	checks := nodeDoctorChecks(cfg, registered, regErr)
+	if len(cfg.Runtimes) > 0 {
+		host := deps.newHost()
+		// The environment report starts with runtime checks, in declaration order.
+		for i, spec := range cfg.Runtimes {
+			if checks[i].OK {
+				checks[i] = checkRuntimeQualification(ctx, host, spec, checks[i])
+			}
+		}
+	}
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
 		checks = append(checks, doctorInstructionChecks(ctx, home, cfg, target, options.viewerTokenFile, deps.newHost)...)
 	}
@@ -291,6 +295,23 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		checks = append(checks, doctorCheck{Name: "root scan", OK: true, Detail: report.Unavailable})
 	}
 	return checks, nil
+}
+
+func checkRuntimeQualification(ctx context.Context, host plugin.Host, spec nodeagent.RuntimeSpec, check doctorCheck) doctorCheck {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	results, err := nodeagent.DiscoverRuntimes(ctx, host, []nodeagent.RuntimeSpec{spec})
+	switch {
+	case err != nil:
+		check.Detail = redactedError(err).Error()
+	case !results[0].Qualified:
+		check.Detail = redactedError(errors.New(results[0].Error)).Error()
+	default:
+		return check
+	}
+	check.OK = false
+	check.Hint = "fix the runtime qualification failure; node run can still use healthy pools"
+	return check
 }
 
 func doctorInstructionChecks(ctx context.Context, home string, cfg nodeRunConfig, target clientTarget, viewerTokenFile string, newHost func() plugin.Host) []doctorCheck {

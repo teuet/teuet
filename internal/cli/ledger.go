@@ -2,9 +2,7 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,7 +148,7 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 		return result, err
 	}
 
-	digest, err := sha256File(snapshotPath)
+	digest, err := domain.SHA256File(snapshotPath)
 	if err != nil {
 		return result, err
 	}
@@ -229,19 +227,6 @@ func runLedgerBackup(ctx context.Context, home, toDir string, keep int, clock do
 		Removed:      removed,
 	}
 	return result, nil
-}
-
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // manifestFiles lists a backup directory's manifests, oldest first: the timestamp-prefixed
@@ -392,7 +377,7 @@ func runLedgerVerify(ctx context.Context, dir string, clock domain.Clock) (verif
 		return result, fmt.Errorf("ledger snapshot %s failed integrity check: %s", snapshotPath, problem)
 	}
 
-	digest, err := sha256File(snapshotPath)
+	digest, err := domain.SHA256File(snapshotPath)
 	if err != nil {
 		return result, fmt.Errorf("read ledger snapshot: %w", err)
 	}

@@ -31,7 +31,7 @@ func newL3HoldFixture(t *testing.T) l3HoldFixture {
 	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node", Owner: owner.ID, TokenHash: bytesHash([]byte("fixture-node-token")), Runtimes: []string{"test"},
+		ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("fixture-node-token")), Runtimes: []string{"test"},
 	}))(t)
 	nodeActor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{

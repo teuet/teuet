@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"embed"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -84,5 +86,76 @@ func TestTeamModeConstraints(t *testing.T) {
 	if _, err := db.db.ExecContext(ctx, `INSERT INTO authorization_grants (id, human_id, grantee_id, scope, repos_json, created_at)
 		VALUES ('g-ok', 'alice', 'l3-alice', 'verdict:light', '["repo-1"]', 10)`); err != nil {
 		t.Fatalf("valid grant rejected: %v", err)
+	}
+}
+
+func TestPreBaselineHistoryRejected(t *testing.T) {
+	for _, store := range []struct {
+		dir     string
+		scripts embed.FS
+		version int
+	}{
+		{"migrations", migrations, 35},
+		{"pgmigrations", pgMigrations, 29},
+	} {
+		t.Run(store.dir, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := sql.Open("sqlite", ":memory:")
+			must(t, err)
+			defer db.Close()
+			tx, err := db.BeginTx(ctx, nil)
+			must(t, err)
+			defer tx.Rollback()
+
+			_, err = tx.ExecContext(ctx, `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT`)
+			must(t, err)
+			for version := 1; version <= store.version; version++ {
+				_, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", version)
+				must(t, err)
+			}
+
+			// Both migration sets share the history check, before any backend-specific script runs.
+			changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, store.scripts, store.dir)
+			want := fmt.Sprintf("unsupported ledger migration history at version %d (supported baseline: version 1)", store.version)
+			if changed || err == nil || err.Error() != want {
+				t.Errorf("applyMigrations = (%v, %v), want (false, %q)", changed, err, want)
+			}
+			var version, count int
+			must(t, tx.QueryRowContext(ctx, "SELECT max(version), count(*) FROM schema_migrations").Scan(&version, &count))
+			if version != store.version || count != store.version {
+				t.Errorf("history changed to version %d with %d rows", version, count)
+			}
+		})
+	}
+}
+
+func TestFreshAndCurrentLedgersOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.db")
+	files, err := migrations.ReadDir("migrations")
+	must(t, err)
+	for _, state := range []string{"fresh", "current"} {
+		t.Run(state, func(t *testing.T) {
+			db := openTestLedger(t, path)
+			var first, version, count int
+			must(t, db.db.QueryRowContext(t.Context(), "SELECT min(version), max(version), count(*) FROM schema_migrations").Scan(&first, &version, &count))
+			if first != 1 || version != len(files) || count != len(files) {
+				t.Fatalf("history spans %d through %d with %d rows, want versions 1 through %d", first, version, count, len(files))
+			}
+
+			ctx := t.Context()
+			conn, err := db.db.Conn(ctx)
+			must(t, err)
+			defer conn.Close()
+			var foreignKeys, timeout, sync int
+			var journal string
+			must(t, conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys))
+			must(t, conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout))
+			must(t, conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&sync))
+			must(t, conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal))
+			equal(t, foreignKeys, 1)
+			equal(t, timeout, 5000)
+			equal(t, sync, 1)
+			equal(t, journal, "wal")
+		})
 	}
 }

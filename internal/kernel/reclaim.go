@@ -209,7 +209,7 @@ func (c command) quarantine(cand domain.ReclaimCandidate, hash domain.Hash) (dom
 	if err != nil {
 		return domain.ReclaimReceipt{}, "", err
 	}
-	if bytesHash(content) != hash {
+	if domain.SHA256Hex(content) != hash {
 		return domain.ReclaimReceipt{}, "stored bytes no longer match their hash", nil
 	}
 	receipt := domain.ReclaimReceipt{

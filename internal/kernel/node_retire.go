@@ -233,10 +233,9 @@ func (c command) revokeDrainedNodeTokens(nodeID domain.ID) error {
 }
 
 func activeNodePools(pools []domain.PoolSnapshot, retired map[domain.ID]*time.Time) []domain.PoolSnapshot {
-	if len(retired) == 0 {
-		return pools
-	}
-	return slices.DeleteFunc(slices.Clone(pools), func(pool domain.PoolSnapshot) bool { return retired[pool.NodeID] != nil })
+	return slices.DeleteFunc(slices.Clone(pools), func(pool domain.PoolSnapshot) bool {
+		return pool.Unavailable == poolRetired || retired[pool.NodeID] != nil
+	})
 }
 
 func (c command) activeNodePools() ([]domain.PoolSnapshot, error) {

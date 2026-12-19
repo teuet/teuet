@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -121,11 +123,31 @@ func sayThroughOperator(home string, target clientTarget, dial commandDialer) sa
 // stream — SPEC). It never writes to the runtime's own stdin.
 func attachInputLoop(ctx context.Context, in io.Reader, out io.Writer, dossierID domain.ID, say sayFunc) error {
 	scanner := bufio.NewScanner(in)
-	for scanner.Scan() {
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		for ctx.Err() == nil && scanner.Scan() {
+			select {
+			case lines <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	for {
+		var line string
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case next, ok := <-lines:
+			if !ok {
+				return scanner.Err()
+			}
+			line = next
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line := scanner.Text()
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -133,7 +155,6 @@ func attachInputLoop(ctx context.Context, in io.Reader, out io.Writer, dossierID
 			fmt.Fprintf(out, "teuet node attach: say: %s\n", redactedError(err))
 		}
 	}
-	return scanner.Err()
 }
 
 // attachPoll is FollowRunStream's poll interval for a real `teuet node attach`.
@@ -177,19 +198,68 @@ func runNodeAttach(ctx context.Context, home string, target clientTarget, dial c
 		return openAttachTmuxWindow(run.RunID)
 	}
 
+	lock, holder, err := acquireAttachInput(stateDir, run.RunID)
+	if err != nil {
+		return fmt.Errorf("node attach: claim input for run %s: %w", run.RunID, err)
+	}
+	if lock == nil {
+		fmt.Fprintf(stderr, "teuet node attach: input refused for run %s: held by PID %s (read-only)\n", run.RunID, holder)
+		return nodeagent.FollowRunStream(ctx, stateDir, run.RunID, stdout, attachPoll)
+	}
+
 	say := sayThroughOperator(home, target, dial)
 	followCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	followDone := make(chan error, 1)
-	go func() { followDone <- nodeagent.FollowRunStream(followCtx, stateDir, run.RunID, stdout, attachPoll) }()
+	go func() {
+		err := nodeagent.FollowRunStream(followCtx, stateDir, run.RunID, stdout, attachPoll)
+		cancel()
+		followDone <- err
+	}()
 
-	inputDone := make(chan error, 1)
-	go func() { inputDone <- attachInputLoop(followCtx, stdin, stdout, run.DossierID, say) }()
+	inputErr := attachInputLoop(followCtx, stdin, stderr, run.DossierID, say)
+	lock.Close()
+	if inputErr != nil && !errors.Is(inputErr, followCtx.Err()) {
+		fmt.Fprintf(stderr, "teuet node attach: input: %s\n", redactedError(inputErr))
+	}
+	return <-followDone
+}
 
-	err = <-followDone // the run ending (or ctx cancellation) ends the attach session
-	cancel()
-	<-inputDone
-	return err
+func acquireAttachInput(stateDir string, runID domain.ID) (*os.File, string, error) {
+	// Serialize acquisition and PID publication so a read-only attach can name
+	// the holder even when it arrives while that holder is starting.
+	dir, err := os.Open(stateDir)
+	if err != nil {
+		return nil, "", err
+	}
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(stateDir, "attach-"+url.PathEscape(string(runID))+".lock")
+	lock, err := openPrivate(path, os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		return nil, "", err
+	}
+	acquired, err := tryFileLock(lock)
+	if err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	if !acquired {
+		pid, err := io.ReadAll(lock)
+		lock.Close()
+		return nil, string(pid), err
+	}
+	if err := lock.Truncate(0); err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	if _, err := fmt.Fprint(lock, os.Getpid()); err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	return lock, "", nil
 }
 
 // openAttachTmuxWindow opens runID's `teuet node attach` in a named tmux window

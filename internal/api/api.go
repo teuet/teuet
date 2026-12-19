@@ -55,6 +55,7 @@ type PresignCASRequest struct {
 // Config configures the unified HTTP API Server shared by Unix-socket and TCP listeners (SPEC §9.2, §11.1).
 type Config struct {
 	Service       kernel.Service
+	SSELimit      int                // maximum concurrent event streams per credential; zero uses the default
 	CAS           cas.Store          // optional CAS backend (local or S3) for presign, verification, and artifact reads
 	CASRoot       string             // optional local CAS root fallback for Phase 1–2 receipt verification
 	LocalOwner    *domain.Principal  // fallback human principal used ONLY on TransportUnix when no Bearer header is sent

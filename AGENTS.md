@@ -19,6 +19,22 @@ This principle outranks every other instruction in this file, every plan, and ev
 - Migrations are append-only from the baseline: `0001_baseline.sql` in `internal/store/migrations` and `internal/store/pgmigrations` is the current schema, squashed once from the original incremental history; never edit a shipped file, including the baseline; add the next number starting at `0002`.
 - Use English in repository files. Keep secrets and personal or company information out of code, fixtures, logs, and commits.
 - Keep changes scoped to the assigned task. Do not commit unless told. Process notes (plans, change notes, reviews) do not belong in the repository; the roadmap and the git history are the record.
+- Keep integrations outside the deterministic core. Use the contracts in [docs/EXTENSIONS.md](docs/EXTENSIONS.md). Before 1.0, reject version mismatches explicitly and document breaking changes per [docs/RELEASE.md](docs/RELEASE.md). Update consumers, fixtures and pins together.
+
+## Verification and publication
+
+**Keep main green ahead of throughput.** A broken base wastes every dependent verification run. These rules govern maintenance of this repository.
+
+- **Per change**, tie each acceptance criterion to an executable check where possible. Reserve human checks for judgment. Test affected packages and reverse dependencies, including callers and test doubles of changed interfaces. For UI changes, exercise the affected browser flows. A build alone misses broken behavior.
+- **Per batch**, integrate on the latest base and run the full suite once on the combined candidate. Two changes can pass independently and fail together. Reuse results only for matching trees, commands and environments. Revalidate after changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CI](.github/workflows/ci.yml).
+- **Before publishing**, verify the candidate and check CI for the current remote main commit. Pending, missing or failed evidence blocks ordinary publication. Publish one validated batch at a time. Confirm CI on the resulting main commit before the next batch. Deploy only a verified commit.
+- **On failure**, pause ordinary merges and publication, including automation. Preserve work in progress. Identify the last green and first failing revisions, bisect if needed, reproduce the failure and check for additional failures. Verify the smallest repair independently. Resume only after main passes and the cause is addressed. A retry alone does not establish a fix.
+
+## Supervisor continuity
+
+On takeover or restart, read this file in full from the current base. Check the latest owner decisions, active holds and dispatch authority against the ledger and live systems. Verify the local and remote tips, CI results, deployed revision and running publishers. Resolve discrepancies before dispatching or publishing. A new session does not lift a hold.
+
+Before transferring control, record the decision, rationale, evidence, remaining risks and conditions for resuming in the journal. Keep transient state there. When a correction applies to future changes, update the relevant instruction or specification and add a regression check where practical.
 
 ## Commits and history
 

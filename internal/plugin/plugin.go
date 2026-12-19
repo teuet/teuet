@@ -9,11 +9,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// ContractVersionMajor is the only major plugin protocol version accepted in Phase 1 (SPEC §12.2).
-const (
-	ContractVersionMajor = 1
-	ContractVersion      = "1.0"
-)
+// ContractVersion is the only supported plugin handshake version (SPEC §12.2).
+const ContractVersion = "1.0"
 
 var (
 	ErrBadHandshake       = errors.New("invalid plugin handshake")
@@ -272,7 +269,7 @@ type ProbeSuiteResult struct {
 // Host supervises out-of-process plugins over stdio JSON lines and runs the runtime probe suite (SPEC §12.2).
 type Host interface {
 	StartRuntime(ctx context.Context, command string, args ...string) (Runtime, error)
-	QualifyRuntime(ctx context.Context, rt Runtime, env map[string]string) (ProbeSuiteResult, error)
+	QualifyRuntime(ctx context.Context, rt Runtime, req ProbeRequest) (ProbeSuiteResult, error)
 }
 
 // NewHost constructs a stdio plugin supervisor (SPEC §12.2).

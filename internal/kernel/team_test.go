@@ -29,7 +29,7 @@ func TestKernelJoinConsumesOnlyTheAuthenticatedInvite(t *testing.T) {
 	ctx := t.Context()
 	invite := func(key string) domain.PrincipalToken {
 		return unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
-			Principal: owner, Owner: "teammate", TokenHash: bytesHash([]byte(key)), Scope: domain.TokenScope{InviteOnly: true},
+			Principal: owner, Owner: "teammate", TokenHash: domain.SHA256Hex([]byte(key)), Scope: domain.TokenScope{InviteOnly: true},
 		}))(t)
 	}
 	first, other := invite("first"), invite("other")
@@ -37,10 +37,10 @@ func TestKernelJoinConsumesOnlyTheAuthenticatedInvite(t *testing.T) {
 	equal(t, "invite credential ID", auth.TokenID, first.ID)
 	_, err := f.svc.CreateObjective(ctx, auth.Principal, "Forbidden", 1)
 	wantTeamError(t, err, ErrForbidden)
-	l3Hash := bytesHash([]byte("joined L3"))
-	nodeHash := bytesHash([]byte("joined node"))
+	l3Hash := domain.SHA256Hex([]byte("joined L3"))
+	nodeHash := domain.SHA256Hex([]byte("joined node"))
 	req := JoinRequest{
-		MemberID: "teammate", Timezone: "Asia/Tokyo", HumanTokenHash: bytesHash([]byte("joined human")),
+		MemberID: "teammate", Timezone: "Asia/Tokyo", HumanTokenHash: domain.SHA256Hex([]byte("joined human")),
 		L3PrincipalID: teamL3.ID, L3TokenHash: &l3Hash, HeadlessL3: true,
 		Node: &RegisterNodeRequest{ID: "team-node", TokenHash: nodeHash, Runtimes: []string{"runtime"}},
 	}
@@ -85,7 +85,7 @@ func TestKernelAuthenticateTokenFencesRunAndRevokedNodeCredentials(t *testing.T)
 	ctx := t.Context()
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
-	req := IssueTokenRequest{Principal: actorFor(run), Owner: d.Owner, TokenHash: bytesHash([]byte("run credential")),
+	req := IssueTokenRequest{Principal: actorFor(run), Owner: d.Owner, TokenHash: domain.SHA256Hex([]byte("run credential")),
 		Scope: domain.TokenScope{DossierID: &d.ID, RunID: &run.ID, LeaseEpoch: &run.LeaseEpoch}}
 	unwrap(f.svc.IssueToken(ctx, owner, req))(t)
 	equal(t, "scoped run", unwrap(f.svc.AuthenticateToken(ctx, req.TokenHash))(t).Principal, actorFor(run))
@@ -93,7 +93,7 @@ func TestKernelAuthenticateTokenFencesRunAndRevokedNodeCredentials(t *testing.T)
 	_, err := f.svc.AuthenticateToken(ctx, req.TokenHash)
 	wantTeamError(t, err, ErrForbidden)
 
-	node := unwrap(f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{TokenHash: bytesHash([]byte("node credential"))}))(t)
+	node := unwrap(f.svc.RegisterNode(ctx, owner, RegisterNodeRequest{TokenHash: domain.SHA256Hex([]byte("node credential"))}))(t)
 	token := unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
 		Principal: domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, Owner: node.Owner, TokenHash: node.TokenHash,
 	}))(t)
@@ -103,7 +103,7 @@ func TestKernelAuthenticateTokenFencesRunAndRevokedNodeCredentials(t *testing.T)
 
 	expires := utc(f.clock.at.Add(time.Hour))
 	minted := unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
-		Principal: owner, Owner: owner.ID, TokenHash: bytesHash([]byte("expiring credential")), ExpiresAt: &expires,
+		Principal: owner, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("expiring credential")), ExpiresAt: &expires,
 	}))(t)
 	f.clock.at = expires
 	_, err = f.svc.AuthenticateToken(ctx, minted.TokenHash)

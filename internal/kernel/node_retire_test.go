@@ -22,7 +22,7 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 				}
 			}
 
-			extra := IssueTokenRequest{Principal: ff.nodeAct, Owner: owner.ID, TokenHash: bytesHash([]byte("secondary node credential"))}
+			extra := IssueTokenRequest{Principal: ff.nodeAct, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("secondary node credential"))}
 			unwrap(ff.svc.IssueToken(ctx, owner, extra))(t)
 			unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 			check(t, ff.svc.Sweep(ctx))
@@ -78,7 +78,7 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 			}
 			revocations := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventTokenRevoked}}))(t)
 			equal(t, "both tokens revoked through the ledger", len(revocations), 2)
-			extra.TokenHash = bytesHash([]byte("replacement node credential"))
+			extra.TokenHash = domain.SHA256Hex([]byte("replacement node credential"))
 			if _, err := ff.svc.IssueToken(ctx, owner, extra); !errors.Is(err, ErrForbidden) {
 				t.Fatalf("issuing token for retired node = %v, want ErrForbidden", err)
 			}
@@ -97,7 +97,7 @@ func TestTeamOwnerRetiresLostNodeOfOtherMember(t *testing.T) {
 
 	t.Run("never heartbeated", func(t *testing.T) {
 		node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-			ID: "node-never-hb", Owner: member, TokenHash: bytesHash([]byte("member-2 node token A")),
+			ID: "node-never-hb", Owner: member, TokenHash: domain.SHA256Hex([]byte("member-2 node token A")),
 		}))(t)
 		check(t, ff.svc.RetireNode(ctx, owner, RetireNodeRequest{NodeID: node.ID, Reason: "stale, never came up"}))
 		events := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventNodeRetired}}))(t)
@@ -106,7 +106,7 @@ func TestTeamOwnerRetiresLostNodeOfOtherMember(t *testing.T) {
 
 	t.Run("lost_at set", func(t *testing.T) {
 		node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-			ID: "node-lost", Owner: member, TokenHash: bytesHash([]byte("member-2 node token B")),
+			ID: "node-lost", Owner: member, TokenHash: domain.SHA256Hex([]byte("member-2 node token B")),
 		}))(t)
 		nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 		unwrap(ff.svc.Heartbeat(ctx, nodeAct, HeartbeatRequest{NodeID: node.ID}))(t)
@@ -135,7 +135,7 @@ func TestTeamOwnerCannotRetireLiveNodeOfOtherMember(t *testing.T) {
 	ctx := t.Context()
 	member := domain.ID("member-2")
 	node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-live", Owner: member, TokenHash: bytesHash([]byte("member-2 node token C")),
+		ID: "node-live", Owner: member, TokenHash: domain.SHA256Hex([]byte("member-2 node token C")),
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(ff.svc.Heartbeat(ctx, nodeAct, HeartbeatRequest{NodeID: node.ID}))(t)

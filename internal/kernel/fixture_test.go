@@ -99,7 +99,7 @@ func (f *fixture) start(d domain.Dossier, role domain.RunRole) domain.Run {
 }
 
 func artifact(kind domain.ArtifactType, content string) domain.Artifact {
-	hash := bytesHash([]byte(string(kind) + "\x001\x00" + content))
+	hash := domain.SHA256Hex([]byte(string(kind) + "\x001\x00" + content))
 	return domain.Artifact{SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: kind, SchemaVer: 1,
 		Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean}
 }
@@ -1065,4 +1065,8 @@ func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domai
 		put(&tx.dossiers, id, row)
 	}
 	return tx.AppendEvent(ctx, ev)
+}
+
+func (t *testTx) DossierAssignments(context.Context, domain.ID) ([]domain.ExperimentAssignment, error) {
+	return nil, nil
 }

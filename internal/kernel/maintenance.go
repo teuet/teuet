@@ -318,7 +318,7 @@ func (c command) sweepProbes() error {
 	}
 	for _, next := range nextPools {
 		before, ok := byID[next.ID]
-		if !ok {
+		if !ok || before.Unavailable == poolRetired {
 			continue
 		}
 		snap := normalizePoolSnapshot(next, before, c.at)
@@ -336,7 +336,7 @@ func (c command) sweepProbes() error {
 			return err
 		}
 		if recovered {
-			if err := c.resolvePoolAlerts(snap.ID); err != nil {
+			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return err
 			}
 		}

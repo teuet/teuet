@@ -5,6 +5,10 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
+Unmarked contracts are tested against teuet `v0.1.0`.
+This pin covers bare notifier replies, message verifiers, verifier scripts,
+event payloads, MCP tools, action tokens, and CAS backend behavior.
+
 ## Commands and data
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
@@ -35,9 +39,10 @@ channels, push service and scheduler. No installation in L0 is needed.
 ## Clients
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
-  `GET /api/v1/views/attention` returns the caller's attention view. Send only
-  declared fields. Check status and `error`/`code` on failure. Some node and
-  deadman POSTs wrap success in `result`.
+  `GET /api/v1/views/attention` returns the caller's attention view. Require
+  `contract_version: 4` on versioned views. Send only declared fields. Check
+  status and `error`/`code` on failure. Some node and deadman POSTs wrap success
+  in `result`.
 - **Events.** Page `GET /api/v1/events?after=0&limit=100` or subscribe to
   `GET /api/v1/events/stream`. SSE `id` is the decimal cursor, `event` the kind,
   and `data` the JSON row with `cursor` and `event`. Deduplicate by `event.event_id`.
@@ -69,7 +74,7 @@ exchange. The wrapper keys label the individual payloads.
 
 The configured node agent launches the child under its local account. The
 child uses its own vendor credential. This example shows a version check
-failure for an unsupported major version.
+failure for an unsupported contract version.
 
 ```json
 {

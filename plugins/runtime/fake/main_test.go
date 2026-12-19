@@ -32,7 +32,7 @@ func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
 	defer rt.Close()
 
 	// 1. Qualification probe suite passes offline.
-	qualRes, err := h.QualifyRuntime(ctx, rt, nil)
+	qualRes, err := h.QualifyRuntime(ctx, rt, plugin.ProbeRequest{})
 	if err != nil {
 		t.Fatalf("QualifyRuntime failed: %v (res=%+v)", err, qualRes)
 	}

@@ -30,7 +30,7 @@ func newShadowFixture(t *testing.T, at time.Time) (Service, store.Database, *seq
 	ids := &sequentialIDs{}
 	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: shadowNodeID, Owner: owner.ID, TokenHash: bytesHash([]byte("shadow-node-secret")),
+		ID: shadowNodeID, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("shadow-node-secret")),
 		AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{"fake"},
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
@@ -535,6 +535,7 @@ func TestShadowReportUsesCappedPairs(t *testing.T) {
 		if got.ShadowReport == nil {
 			t.Fatalf("expected a shadow report once one observation was recorded, got nil")
 		}
-		equal(t, "the shadow report counts only the one recorded observation, not the capped pair total", got.ShadowReport.PairedCount, 1)
+		equal(t, "one recorded observation lacks instruction data", got.ShadowReport.UnavailablePairs, 1)
+		equal(t, "no clean pairs", got.ShadowReport.PairedCount, 0)
 	}
 }

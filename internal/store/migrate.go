@@ -82,16 +82,6 @@ func checkSQLiteForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-// legacyBaselineVersions names, per migration directory, the last version number a ledger
-// could reach before its incremental migrations were squashed into a single 0001_baseline.sql.
-// A ledger exactly at that version has the same schema the baseline produces, so applyMigrations
-// below recognizes it as already at baseline instead of refusing its now-unsupported history
-// length (SPEC §11.7). Removable once no ledger predates the squash.
-var legacyBaselineVersions = map[string]int{
-	"migrations":   35,
-	"pgmigrations": 29,
-}
-
 func applyMigrations(ctx context.Context, tx ledgerSQL, scripts embed.FS, dir string) (bool, error) {
 	files, err := scripts.ReadDir(dir)
 	if err != nil {
@@ -113,17 +103,8 @@ func applyMigrations(ctx context.Context, tx ledgerSQL, scripts embed.FS, dir st
 		Scan(&current, &count, &first); err != nil {
 		return false, err
 	}
-	if legacy, ok := legacyBaselineVersions[dir]; ok && first == 1 && current == legacy && count == legacy {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migrations"); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (1)"); err != nil {
-			return false, err
-		}
-		current, count = 1, 1
-	}
 	if first != 1 || current != count || current > len(files) {
-		return false, fmt.Errorf("unsupported ledger migration history at version %d", current)
+		return false, fmt.Errorf("unsupported ledger migration history at version %d (supported baseline: version 1)", current)
 	}
 	for i, file := range files {
 		prefix, _, found := strings.Cut(file.Name(), "_")

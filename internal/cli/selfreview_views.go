@@ -228,11 +228,11 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 }
 
 func normalizeProposal(p domain.Proposal) domain.Proposal {
-	p.NamedFailures = list(p.NamedFailures)
+	p.NamedFailures = domain.NonNilSlice(p.NamedFailures)
 	if p.ReplayReport != nil {
 		rr := *p.ReplayReport
-		rr.NamedCasesImproved = list(rr.NamedCasesImproved)
-		rr.NamedCasesRegress = list(rr.NamedCasesRegress)
+		rr.NamedCasesImproved = domain.NonNilSlice(rr.NamedCasesImproved)
+		rr.NamedCasesRegress = domain.NonNilSlice(rr.NamedCasesRegress)
 		p.ReplayReport = &rr
 	}
 	return p
@@ -242,11 +242,11 @@ func normalizeProposal(p domain.Proposal) domain.Proposal {
 func encodeEvolution(view domain.EvolutionView) domain.EvolutionView {
 	view.Proposals = mapList(view.Proposals, normalizeProposal)
 	view.AntiPatterns = mapList(view.AntiPatterns, func(ap domain.AntiPattern) domain.AntiPattern {
-		ap.Tags = list(ap.Tags)
+		ap.Tags = domain.NonNilSlice(ap.Tags)
 		return ap
 	})
 	view.VerifierScripts = mapList(view.VerifierScripts, func(vs domain.VerifierScript) domain.VerifierScript {
-		vs.Tags = list(vs.Tags)
+		vs.Tags = domain.NonNilSlice(vs.Tags)
 		return vs
 	})
 	return view

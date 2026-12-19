@@ -24,7 +24,11 @@ review.
 
 3. **Update the changelog.** In `CHANGELOG.md`, create `## [X.Y.Z] - YYYY-MM-DD`
    (rename `## [Unreleased]` if present), add a fresh empty `## [Unreleased]` above it, and
-   update the link references at the bottom. List breaking contract changes and their new version markers.
+   update the link references at the bottom. For every breaking contract change,
+   update its marker or, for an unmarked contract, its release pin in
+   [EXTENSIONS.md](EXTENSIONS.md). Add a release note line describing the change
+   and the new marker or pin. Pre-1.0 releases can break contracts with each
+   release. Update the documented pin to the release being built.
 
 ## Cut the release
 

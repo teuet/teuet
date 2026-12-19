@@ -16,6 +16,7 @@ import (
 type OperatorClient interface {
 	Now(context.Context) (domain.NowView, error)
 	GoalsView(context.Context) (domain.GoalsView, error)
+	AttentionView(context.Context) (domain.AttentionView, error)
 	CreateDossier(context.Context, domain.DossierDraft) (domain.Dossier, error)
 	ApplySteer(context.Context, steer.Request) (steer.Result, error)
 	AnswerAsk(context.Context, kernel.AskAnswer) (domain.Ask, error)
@@ -55,9 +56,7 @@ type NodeHealth struct {
 	LoadAverage   domain.Reading[float64] `json:"load_average"`
 }
 
-// OperatorTools is the fixed tool set a human (or L3/headless) token gets (SPEC goal O8.KR2
-// requirement 1): each one calls exactly one existing endpoint on client, with no business
-// logic of its own beyond the per-tool shaping documented on it.
+// OperatorTools defines the tools backed by the operator API. L0 decides which ones are available.
 func OperatorTools(client OperatorClient) []Tool {
 	return []Tool{
 		{
@@ -73,6 +72,14 @@ func OperatorTools(client OperatorClient) []Tool {
 					return client.GoalsView(ctx)
 				}
 				return client.Now(ctx)
+			},
+		},
+		{
+			Name:        "attention",
+			Description: "Read the owner and L3 attention summary, including open asks, holds, and alerts.",
+			InputSchema: objectSchema(struct{}{}),
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return client.AttentionView(ctx)
 			},
 		},
 		jsonTool("dispatch", "Create a dossier with acceptance checks under a Key Result.", client.CreateDossier),

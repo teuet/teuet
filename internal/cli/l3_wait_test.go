@@ -25,6 +25,7 @@ func withShortWaitTuning(t *testing.T, poll, backoff time.Duration) {
 
 // jsonResult writes a successful (200) WaitInboxResult response.
 func jsonResult(w http.ResponseWriter, res domain.WaitInboxResult) {
+	res.ContractVersion = domain.ReadContractVersion
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
 }

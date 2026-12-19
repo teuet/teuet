@@ -28,7 +28,7 @@ func (f *hostL3Fixture) registerNode(id string) domain.Node {
 	return unwrap(f.svc.RegisterNode(f.t.Context(), owner, RegisterNodeRequest{
 		ID:        domain.ID(id),
 		Owner:     owner.ID,
-		TokenHash: bytesHash([]byte("secret-token-" + id)),
+		TokenHash: domain.SHA256Hex([]byte("secret-token-" + id)),
 	}))(f.t)
 }
 

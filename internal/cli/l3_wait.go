@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -97,6 +98,21 @@ func parseL3WaitArgs(args []string) (waitConfig, error) {
 // reset) is retried after a short backoff, still inside the --timeout budget; it only surfaces as
 // an error once the budget runs out without ever completing a poll.
 func runL3Wait(ctx context.Context, cfg waitConfig, stdout io.Writer, jsonOut bool, client waitAPI) error {
+	if cfg.CursorFile != "" {
+		// Keep the lock inode stable while writeCursorFile replaces the cursor.
+		lock, err := openPrivate(cfg.CursorFile+".lock", os.O_CREATE|os.O_RDWR)
+		if err != nil {
+			return fmt.Errorf("open lock for cursor file %s: %w", cfg.CursorFile, err)
+		}
+		defer lock.Close()
+		acquired, err := tryFileLock(lock)
+		if err != nil {
+			return fmt.Errorf("lock cursor file %s: %w", cfg.CursorFile, err)
+		}
+		if !acquired {
+			return fmt.Errorf("cursor file %s is already in use by another l3 wait", cfg.CursorFile)
+		}
+	}
 	cursor := cfg.Cursor
 	if cursor < 0 {
 		read, err := readCursorFile(cfg.CursorFile)
@@ -127,13 +143,18 @@ func runL3Wait(ctx context.Context, cfg waitConfig, stdout io.Writer, jsonOut bo
 		lastErr = nil
 		last = &result
 		cursor = result.Cursor
+		if !result.TimedOut {
+			if err := finishWait(stdout, result, jsonOut); err != nil {
+				return err
+			}
+		}
 		if cfg.CursorFile != "" {
 			if err := writeCursorFile(cfg.CursorFile, result.Cursor); err != nil {
 				return err
 			}
 		}
 		if !result.TimedOut {
-			return finishWait(stdout, result, jsonOut)
+			return nil
 		}
 	}
 	if last != nil {
@@ -143,6 +164,14 @@ func runL3Wait(ctx context.Context, cfg waitConfig, stdout io.Writer, jsonOut bo
 		return lastErr
 	}
 	return finishWait(stdout, domain.WaitInboxResult{TimedOut: true, Cursor: cursor, Owner: cfg.Owner}, jsonOut)
+}
+
+func tryFileLock(file *os.File) (bool, error) {
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // pollWaitInbox makes one bounded long-poll request, asking the server to honor pollTimeout and
@@ -241,6 +270,9 @@ func formatWaitResult(res domain.WaitInboxResult) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "l3 wait: new items for %s (cursor %d)\n", res.Owner, res.Cursor)
+	if res.HasMore {
+		fmt.Fprintf(&b, "  returned %d items; more outbox rows remain\n", res.Count)
+	}
 	for _, a := range res.Asks {
 		fmt.Fprintf(&b, "  ask %s  %s  %q\n", shortID(a.ID), a.Kind, a.Question)
 	}

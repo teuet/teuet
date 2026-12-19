@@ -282,7 +282,7 @@ type fakeHost struct {
 	runtimes     map[string]*fakeRuntime
 	qualifyRes   map[string]plugin.ProbeSuiteResult
 	qualifyErr   map[string]error
-	qualifyEnvs  []map[string]string
+	qualifyReqs  []plugin.ProbeRequest
 	qualifyBlock map[string]bool // commands whose qualification hangs until ctx is cancelled
 
 	mu      sync.Mutex
@@ -311,8 +311,8 @@ func (h *fakeHost) StartRuntime(_ context.Context, command string, _ ...string) 
 	return rt, nil
 }
 
-func (h *fakeHost) QualifyRuntime(ctx context.Context, rt plugin.Runtime, env map[string]string) (plugin.ProbeSuiteResult, error) {
-	h.qualifyEnvs = append(h.qualifyEnvs, env)
+func (h *fakeHost) QualifyRuntime(ctx context.Context, rt plugin.Runtime, req plugin.ProbeRequest) (plugin.ProbeSuiteResult, error) {
+	h.qualifyReqs = append(h.qualifyReqs, req)
 	for cmd, candidate := range h.runtimes {
 		if candidate == rt {
 			if h.qualifyBlock[cmd] {
@@ -715,7 +715,7 @@ func TestFailedRuntimeRequalifiesAndRejoins(t *testing.T) {
 		NodeID: "node-1",
 		Runtimes: []RuntimeSpec{
 			{Name: "fake-good", Command: "cmd-good", PoolID: "pool-a"},
-			{Name: "fake-bad", Command: "cmd-bad", PoolID: "pool-b"},
+			{Name: "fake-bad", Command: "cmd-bad", PoolID: "pool-b", Models: []string{"family-a"}},
 		},
 	}, client, host, &fakeKeystore{}, nil, nil, nil, clock)
 
@@ -754,6 +754,9 @@ func TestFailedRuntimeRequalifiesAndRejoins(t *testing.T) {
 	}
 	if len(host.extras) != 1 {
 		t.Fatalf("requalification started %d adapter processes, want 1", len(host.extras))
+	}
+	if len(host.qualifyReqs) != 3 || host.qualifyReqs[1].Model != "family-a" || host.qualifyReqs[2].Model != "family-a" {
+		t.Fatal("qualification and requalification must both request family-a")
 	}
 
 	// The next heartbeat reports both runtimes live again, which is what makes fake-bad's

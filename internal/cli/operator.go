@@ -464,7 +464,7 @@ func parseOperator(args []string) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			rows := list(events)
+			rows := domain.NonNilSlice(events)
 			return opResult{data: rows, text: formatEvents(rows, *after, s.now())}, nil
 		}
 	default:

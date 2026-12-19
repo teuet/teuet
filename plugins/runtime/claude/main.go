@@ -40,7 +40,7 @@ type claudeAdapter struct {
 func newAdapter() plugin.RuntimeHandler {
 	return &claudeAdapter{
 		binary: os.Getenv("TEUET_CLAUDE_BIN"),
-		now:    func() time.Time { return time.Now().UTC() },
+		now:    time.Now, // node-local: a bare "try again at 7:14 PM" is this wall clock
 		newID:  runtimecli.NewUUIDv4,
 	}
 }

@@ -386,20 +386,20 @@ func (c command) join(req JoinRequest) (JoinResult, error) {
 func (s *service) Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error) {
 	return read(ctx, s.db, func(r store.Reader) ([]domain.PrincipalToken, error) {
 		rows, err := r.Tokens(ctx, owner)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }
 
 func (s *service) Members(ctx context.Context) ([]domain.TeamMember, error) {
 	return read(ctx, s.db, func(r store.Reader) ([]domain.TeamMember, error) {
 		rows, err := r.TeamMembers(ctx)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }
 
 func (s *service) Grants(ctx context.Context, granteeID *domain.ID) ([]domain.AuthorizationGrant, error) {
 	return read(ctx, s.db, func(r store.Reader) ([]domain.AuthorizationGrant, error) {
 		rows, err := r.Grants(ctx, granteeID)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }

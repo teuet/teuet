@@ -83,7 +83,7 @@ func TestSweepArtifactRetention(t *testing.T) {
 			return err
 		}
 		v := domain.GenomeVersion{Track: domain.TrackPolicyPack, Version: 1, Label: "prior-pack",
-			SHA256: bytesHash([]byte("prior-pack")), CreatedBy: owner, CreatedAt: start, DiffJSON: `"` + keptByGenome.CASRef + `"`, PayloadJSON: `{}`}
+			SHA256: domain.SHA256Hex([]byte("prior-pack")), CreatedBy: owner, CreatedAt: start, DiffJSON: `"` + keptByGenome.CASRef + `"`, PayloadJSON: `{}`}
 		return tx.InsertGenomeVersion(ctx, v, domain.AuditRow{EventID: "prior-pack-promoted", Kind: domain.EventPolicyPromoted,
 			EntityKind: domain.EntityGenome, EntityID: domain.ID(v.Label), Actor: owner, At: start})
 	}))

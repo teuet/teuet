@@ -151,7 +151,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
 	server := p.String("server", "", "remote team server URL")
 	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
-	runtimes := repeated(p, "runtime", `runtime adapter as JSON {"name":"…","command":"…","args":[…],"pool_id":"…","models":["name",{"name":"…","tier":"…","efforts":[…],"tags":[…],"cost":0}]} or name=command (repeatable); "cost" is this owner's own relative scale for that model (a subscription drain multiplier or an API price), carried through to routing unchanged and never fetched or compared by the harness itself; probe and run checks inherit this process's own environment, so PATH must already include the vendor CLI (and git) before this command starts; the node starts as long as at least one --runtime qualifies, retrying any that failed in the background until it qualifies and rejoins`, parseRuntimeSpec)
+	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
 	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable)", parseRepoMapping)
 	wtDir := p.String("worktree-dir", "", "base directory for isolated worktrees (defaults to <home>/worktrees)")
 	hb := p.Duration("heartbeat-interval", 30*time.Second, "node and lease heartbeat interval")
@@ -254,9 +254,8 @@ func parseRuntimeSpec(raw string) (nodeagent.RuntimeSpec, error) {
 	}, nil
 }
 
-// resolveNodeRunTarget resolves a node run/doctor config exactly once: the joined profile's
-// defaults for an unset node ID, runtimes, and repo roots, and the dialing target's token.
-// node doctor and node run share it so a doctor run checks precisely what run would use.
+// resolveNodeRunTarget loads the dialing target and node defaults shared by run and doctor.
+// Runtime flags override the node home config, which overrides the joined profile.
 func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, clientTarget, error) {
 	target, err := resolveTarget(home, cfg.Target, domain.PrincipalNode)
 	if err != nil {
@@ -285,7 +284,13 @@ func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, client
 		}
 	}
 	if len(cfg.Runtimes) == 0 {
-		cfg.Runtimes = target.profile.Runtimes
+		cfg.Runtimes, err = readNodeRuntimes(home)
+		if err != nil {
+			return cfg, target, err
+		}
+		if cfg.Runtimes == nil {
+			cfg.Runtimes = target.profile.Runtimes
+		}
 	}
 	if len(cfg.RepoRoots) == 0 {
 		cfg.RepoRoots = target.profile.RepoRoots
@@ -463,6 +468,7 @@ func buildNodeUpgrader(cfg nodeRunConfig, target clientTarget, buildVersion stri
 // (SPEC requirement 2 overlap), with this process's own full command line (starting "node
 // run", unlike the shorter identity args the doctor check uses) and environment, so it
 // authenticates and resolves paths exactly as the running node does.
+// Automatic upgrades use a two-second settle delay and SIGTERM for the candidate's drain.
 func launchNodeOverlap(binaryPath string, args []string) (nodeagent.Instance, error) {
 	cmd := exec.Command(binaryPath, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

@@ -133,10 +133,12 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 			return domain.ShadowObservation{}, err
 		}
 		if baseline.DossierID == nil || *baseline.DossierID != obs.DossierID ||
-			baseline.Role != domain.RunWorker || baseline.ShadowProposalID != nil ||
+			baseline.Role != run.Role || baseline.ShadowProposalID != nil ||
 			baseline.IntentRev != run.IntentRev || baseline.EndedAt == nil {
-			return domain.ShadowObservation{}, invalid("shadow baseline must be a completed worker on the same intent")
+			return domain.ShadowObservation{}, invalid("shadow baseline must be a completed run of the same role and intent")
 		}
+		run.InstructionSurfaceDigest = strings.TrimSpace(obs.InstructionSurfaceDigest)
+		obs.InstructionPinDeviation = evolution.ShadowInstructionPinDeviation(baseline, run, c.at)
 		obs.BaselineCost = baseline.Cost
 		obs.BaselineFirstPass = baseline.Outcome != nil && *baseline.Outcome == domain.RunSucceeded
 		if d, err := c.tx.Dossier(ctx, obs.DossierID); err != nil {
@@ -308,7 +310,7 @@ func (s *service) Proposals(ctx context.Context, state *domain.ProposalState) ([
 	}
 	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.Proposal, error) {
 		rows, err := r.Proposals(ctx, state)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }
 
@@ -377,19 +379,19 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 		proposals = slices.Clone(proposals)
 		for i := range proposals {
 			p := &proposals[i]
-			p.NamedFailures = viewList(p.NamedFailures)
+			p.NamedFailures = domain.NonNilSlice(p.NamedFailures)
 			if p.ReplayReport != nil {
 				report := *p.ReplayReport
-				report.NamedCasesImproved = viewList(report.NamedCasesImproved)
-				report.NamedCasesRegress = viewList(report.NamedCasesRegress)
+				report.NamedCasesImproved = domain.NonNilSlice(report.NamedCasesImproved)
+				report.NamedCasesRegress = domain.NonNilSlice(report.NamedCasesRegress)
 				p.ReplayReport = &report
 			}
 		}
 		for i := range policy.AntiPatterns {
-			policy.AntiPatterns[i].Tags = viewList(policy.AntiPatterns[i].Tags)
+			policy.AntiPatterns[i].Tags = domain.NonNilSlice(policy.AntiPatterns[i].Tags)
 		}
 		for i := range policy.VerifierScripts {
-			policy.VerifierScripts[i].Tags = viewList(policy.VerifierScripts[i].Tags)
+			policy.VerifierScripts[i].Tags = domain.NonNilSlice(policy.VerifierScripts[i].Tags)
 		}
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventRouterUpdated, domain.EventRouterRolledBack,
@@ -437,15 +439,15 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			ColdStartUntil:    coldStartUntil,
 			ActiveRouter:      activeRouter,
 			ActivePolicy:      activePolicy,
-			RouterTrajectory:  viewList(routerVersions),
-			PolicyVersions:    viewList(policyVersions),
-			ActiveExperiments: viewList(experiments),
+			RouterTrajectory:  domain.NonNilSlice(routerVersions),
+			PolicyVersions:    domain.NonNilSlice(policyVersions),
+			ActiveExperiments: domain.NonNilSlice(experiments),
 			LayerCooldowns:    cooldowns,
-			Proposals:         viewList(proposals),
-			GlobalRules:       viewList(policy.GlobalRules),
-			AntiPatterns:      viewList(policy.AntiPatterns),
-			VerifierScripts:   viewList(policy.VerifierScripts),
-			AuditLenses:       viewList(policy.AuditLenses),
+			Proposals:         domain.NonNilSlice(proposals),
+			GlobalRules:       domain.NonNilSlice(policy.GlobalRules),
+			AntiPatterns:      domain.NonNilSlice(policy.AntiPatterns),
+			VerifierScripts:   domain.NonNilSlice(policy.VerifierScripts),
+			AuditLenses:       domain.NonNilSlice(policy.AuditLenses),
 			ForbiddenZone:     slices.Clone(domain.ForbiddenZoneTargets),
 			Evidence:          evidence,
 			ProposalBlockers:  blockers,

@@ -21,15 +21,8 @@ func displayReading[T any](source domain.Reading[T], asOf time.Time, reason stri
 	return source
 }
 
-func list[T any](entries []T) []T {
-	if entries == nil {
-		return []T{}
-	}
-	return entries
-}
-
 func displayEvidence(evidence domain.Evidence) domain.Evidence {
-	return domain.Evidence{EventIDs: list(evidence.EventIDs), ArtifactHashes: list(evidence.ArtifactHashes)}
+	return domain.Evidence{EventIDs: domain.NonNilSlice(evidence.EventIDs), ArtifactHashes: domain.NonNilSlice(evidence.ArtifactHashes)}
 }
 
 func mapList[S, T any](entries []S, convert func(S) T) []T {
@@ -55,7 +48,7 @@ const (
 )
 
 func normalizeFinding(f domain.AuditFinding) domain.AuditFinding {
-	f.EvidenceRefs = list(f.EvidenceRefs)
+	f.EvidenceRefs = domain.NonNilSlice(f.EvidenceRefs)
 	return f
 }
 
@@ -208,8 +201,8 @@ func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (m
 	}
 	rows := mapList(report.Measurements, func(m metrics.Measurement) measurementView {
 		row := measurementView{
-			Name: m.Name, SampleSize: m.SampleSize, NamedDossiers: list(m.NamedDossiers),
-			ObservationIDs: list(m.ObservationIDs), Evidence: displayEvidence(m.Evidence),
+			Name: m.Name, SampleSize: m.SampleSize, NamedDossiers: domain.NonNilSlice(m.NamedDossiers),
+			ObservationIDs: domain.NonNilSlice(m.ObservationIDs), Evidence: displayEvidence(m.Evidence),
 			Reading: displayReading(m.Reading, report.AsOf, "measurement is missing"),
 		}
 		if m.Ratio != nil && m.Ratio.Denominator > 0 {
@@ -222,7 +215,7 @@ func renderMetrics(ctx context.Context, s *operator, window domain.TimeRange) (m
 	})
 	return metricView{
 		ContractVersion: report.ContractVersion, MetricDefVer: report.MetricDefVer, AsOf: report.AsOf,
-		From: report.Window.From, To: report.Window.To, RepoIDs: list(report.RepoIDs),
+		From: report.Window.From, To: report.Window.To, RepoIDs: domain.NonNilSlice(report.RepoIDs),
 		RepoFreshness:           metricRepoFreshness(ctx, s.local(), report),
 		SessionScope:            domain.Unavailable[int]("no node session source is registered yet", report.AsOf),
 		GitScope:                "Registered local repositories. Work producing neither a commit nor a session is outside the observation scope; pre-registration baseline commits older than a repository's retro-registration window are excluded from bypass denominators.",

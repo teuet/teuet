@@ -34,10 +34,16 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	}), domain.DossierDelivered)
 	f.completedWorker(dAud, "router-v1", m1Runtime, true, 50)
 	f.registerRuntime("exec-node", m1Runtime, repo.ID)
-	f.reportProbe("exec-node", "exec-pool", 50, true, "", nil)
+	f.agent("exec-node", m1Runtime, map[domain.ID]string{repo.ID: git.root}, &observedRuntimeHost{Host: plugin.NewHost(), t: t})
+	var instructionDigest string
+	f.view(func(r store.Reader) error {
+		pool, err := r.Pool(f.ctx(), "exec-node-pool")
+		instructionDigest = pool.InstructionSurfaceDigest
+		return err
+	})
 	f.registerRuntime("audit-node", auditRuntime, repo.ID)
 	_, err := f.l0.ReportProbe(f.ctx(), nodePrincipal("audit-node"), kernel.ReportProbeRequest{
-		PoolID: "audit-pool", NodeID: "audit-node", Runtime: auditRuntime,
+		PoolID: "audit-pool", NodeID: "audit-node", Runtime: auditRuntime, InstructionSurfaceDigest: instructionDigest,
 		Models: []string{"low", "mid", "high", "strong"}, AllowedRepos: []domain.ID{repo.ID},
 		OK: true, RemainingUnits: new(50), CapacityUnits: new(50),
 	})
@@ -494,6 +500,7 @@ func m2Timeout(d time.Duration) time.Duration {
 }
 
 func TestM2WatchAndNodeProcesses(t *testing.T) {
+	setFixtureInstructionSurface(t)
 	g := newGitRepo(t)
 	baseRef := g.commit("anchor")
 	p := newCLI(t)

@@ -44,7 +44,7 @@ func (s *service) Digests(ctx context.Context, kind string) ([]domain.Digest, er
 	}
 	return read(ctx, s.db, func(r store.Reader) ([]domain.Digest, error) {
 		rows, err := r.Digests(ctx, kind)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }
 
@@ -323,18 +323,18 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Wait:            wait,
 			IntentHistory:   history,
 			Moves:           moves,
-			Attempts:        viewList(attempts),
-			Runs:            viewList(runs),
+			Attempts:        domain.NonNilSlice(attempts),
+			Runs:            domain.NonNilSlice(runs),
 			Artifacts:       artifacts,
-			ArtifactLinks:   viewList(links),
-			ProbeResults:    viewList(probes),
-			CurrentProbes:   viewList(current),
-			Verdicts:        viewList(verdicts),
+			ArtifactLinks:   domain.NonNilSlice(links),
+			ProbeResults:    domain.NonNilSlice(probes),
+			CurrentProbes:   domain.NonNilSlice(current),
+			Verdicts:        domain.NonNilSlice(verdicts),
 			Risk:            domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
-			SideEffects:     viewList(sideEffects),
+			SideEffects:     domain.NonNilSlice(sideEffects),
 			Decisions:       decisions,
 			Asks:            asks,
-			Conflicts:       viewList(conflicts),
+			Conflicts:       domain.NonNilSlice(conflicts),
 			LiveMessages:    liveMessages,
 			Findings:        findings,
 			Cost:            dossierCostReading(runs, asOf),
@@ -1240,13 +1240,6 @@ func costValue(r domain.Reading[float64]) float64 {
 		return -1
 	}
 	return *r.Value
-}
-
-func viewList[T any](rows []T) []T {
-	if rows == nil {
-		return []T{}
-	}
-	return rows
 }
 
 // activeRuns keeps the runs that are executing now. Never-leased runs are queued, not running;

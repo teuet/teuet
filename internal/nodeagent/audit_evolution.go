@@ -65,8 +65,9 @@ func (a *agent) finishShadowRun(ctx context.Context, run domain.Run, worktreePat
 		RunID:      run.ID,
 		LeaseEpoch: run.LeaseEpoch,
 		Result: evolution.ShadowObservationDraft{
-			ShadowFirstPass: shadowFirstPass,
-			ShadowCost:      receipt.Cost,
+			InstructionSurfaceDigest: a.runtimeInstructionSurfaceDigest(run.Runtime),
+			ShadowFirstPass:          shadowFirstPass,
+			ShadowCost:               receipt.Cost,
 		},
 	})
 }

@@ -29,7 +29,7 @@ func spotCheckFixture(t *testing.T, rate float64) (*fixture, domain.DossierDraft
 					return err
 				}
 				policy := domain.GenomeVersion{
-					Track: domain.TrackPolicyPack, Version: int64(i + 1), Label: label, SHA256: bytesHash(payload),
+					Track: domain.TrackPolicyPack, Version: int64(i + 1), Label: label, SHA256: domain.SHA256Hex(payload),
 					PayloadJSON: string(payload), DiffJSON: "{}", CreatedBy: l0, CreatedAt: clock.at, Active: true,
 				}
 				if err := tx.InsertGenomeVersion(ctx, policy, processorEvent(ids, domain.EventPolicyPromoted, domain.EntityGenome, domain.ID(label), nil, clock.at)); err != nil {

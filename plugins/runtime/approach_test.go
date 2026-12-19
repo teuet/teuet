@@ -97,6 +97,9 @@ if [ "$1" = "login" ] && [ "$2" = "status" ]; then
   echo "Logged in using ChatGPT"
   exit 0
 fi
+if [ "$#" = 2 ] && [ "$1" = "app-server" ] && [ "$2" = "--stdio" ]; then
+  exit 1 # The quota source can be unavailable after successful login.
+fi
 echo "$@" >> "$RECORD_FILE"
 exit 1
 `,

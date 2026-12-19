@@ -322,6 +322,8 @@ type HeartbeatRequest struct {
 	// restart or reconfiguration can leave stale. L0 marks this node's pools whose
 	// runtime is absent from the set unavailable (SPEC §4.3, §8.3, §9.3).
 	Runtimes []string
+	// PoolIDs is the complete configured pool set when non-nil. An empty list retires all pools.
+	PoolIDs []domain.ID `json:"pool_ids"`
 	// Instance is a random id the node generated once for this `node run` process (SPEC
 	// §8.3, §9.3): it tells L0 one restarted instance from the next so a rolling restart
 	// (drain -> exit -> new instance) is not mistaken for two nodes racing the same ID

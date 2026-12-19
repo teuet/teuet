@@ -433,7 +433,7 @@ func TestAgyQualifiesViaHost(t *testing.T) {
 	if !slices.Contains(caps, "agy") || !slices.Contains(caps, "session_capture") {
 		t.Fatalf("unexpected handshake capabilities: %v", caps)
 	}
-	if result, err := host.QualifyRuntime(ctx, runtime, map[string]string{"TEUET_AGY_BIN": fakeCLI(t)}); err != nil || !result.Passed {
+	if result, err := host.QualifyRuntime(ctx, runtime, plugin.ProbeRequest{Env: map[string]string{"TEUET_AGY_BIN": fakeCLI(t)}}); err != nil || !result.Passed {
 		t.Fatalf("qualification = %+v, %v", result, err)
 	}
 }

@@ -101,7 +101,7 @@ func (s *operator) handleNode(w http.ResponseWriter, r *http.Request) {
 	case "/node/audit-findings":
 		serveRPC(w, r, principal, func(ctx context.Context, actor domain.Principal, req kernel.SubmitAuditFindingsRequest) ([]domain.AuditFinding, error) {
 			findings, err := s.local().SubmitAuditFindings(ctx, actor, req)
-			return list(findings), err
+			return domain.NonNilSlice(findings), err
 		}, nil)
 	case "/node/proposal":
 		serveRPC(w, r, principal, s.local().SubmitProposal, nil)
@@ -168,7 +168,7 @@ func (s *operator) handleDeadman(w http.ResponseWriter, r *http.Request) {
 			Kind string `json:"kind"`
 		}) ([]domain.Digest, error) {
 			digests, err := s.local().Digests(ctx, req.Kind)
-			return list(digests), err
+			return domain.NonNilSlice(digests), err
 		}, nil)
 	case "/deadman/alert":
 		serveRPC(w, r, s.actor, func(ctx context.Context, actor domain.Principal, req kernel.DeadmanAlertRequest) (domain.Alert, error) {

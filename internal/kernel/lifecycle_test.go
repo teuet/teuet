@@ -75,7 +75,7 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 	equal(t, "initial intent revision", d.Intent.Rev, 1)
 	equal(t, "default policy", d.PolicyPackVer, "phase0-v1")
 	equal(t, "normalized command time", d.CreatedAt, utc(f.clock.at))
-	equal(t, "canonical intent hash", d.Intent.SHA256, bytesHash([]byte(`{"goal":"Deliver the fixture","acceptance":[]}`)))
+	equal(t, "canonical intent hash", d.Intent.SHA256, domain.SHA256Hex([]byte(`{"goal":"Deliver the fixture","acceptance":[]}`)))
 	if d.Attempts == nil || d.Intent.Acceptance == nil || d.RepoTargets == nil || d.DependsOn == nil {
 		t.Fatal("dossier creation returned a null list")
 	}
@@ -375,7 +375,7 @@ func TestReceiptReplayAcrossVersions(t *testing.T) {
 			// Install the exact normalized JSON fingerprint written by the shipped watcher.
 			payload := fmt.Sprintf(`{"RunID":%q,"LeaseEpoch":%d,"Outcome":"failed","Artifacts":[%s],"DeliverySHA256":null,"Probes":[],"Tokens":null,"Cost":null,"CostBasis":null,"SessionID":"","WorktreePath":"","ChangedPaths":[],"ErrorClass":"","ErrorMessage":"","RetryAt":null}`,
 				run.ID, run.LeaseEpoch, fmt.Sprintf(tc.artifact, log.SHA256, log.CASRef))
-			hash := unwrap(json.Marshal(bytesHash([]byte(payload))))(t)
+			hash := unwrap(json.Marshal(domain.SHA256Hex([]byte(payload))))(t)
 			for i := range f.db.tx.events {
 				ev := &f.db.tx.events[i]
 				if ev.Kind == domain.EventRunCompleted && ev.EntityID == run.ID {

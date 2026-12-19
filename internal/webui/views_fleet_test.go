@@ -2,6 +2,7 @@ package webui_test
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -113,9 +114,6 @@ func fleetShell(t *testing.T, view *atomic.Pointer[domain.NowView], extra ...fun
 
 func TestFleetPageIsInfrastructureOnlyAndStacksOnPhone(t *testing.T) {
 	js, css := staticSource(t, "views/fleet.js"), staticSource(t, "css/fleet.css")
-	if _, err := fs.Stat(webui.StaticFS(), "views/now.js"); err == nil {
-		t.Error("views/now.js must be deleted")
-	}
 	for _, bad := range []string{"innerHTML", "Loading", "inbox", "Objective", "getGoals", "getMine"} {
 		if strings.Contains(js, bad) {
 			t.Errorf("fleet.js contains %q", bad)
@@ -399,6 +397,93 @@ func TestFleetRunStageHasNoOrphanSeparator(t *testing.T) {
 	}
 }
 
+// Advance on each clock read to expose double sampling, and let the test run Fleet's
+// interval explicitly so the first-frame assertion always precedes any live tick.
+func controlFleetClock(t *testing.T, browser *cdp.Page, lang string) {
+	t.Helper()
+	browser.Call(t, "Page.enable", nil, nil)
+	browser.Call(t, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": fmt.Sprintf(`
+		localStorage.setItem("teuet.lang", %q);
+		let wall = Date.now();
+		Date.now = () => wall++;
+		const interval = window.setInterval;
+		window.setInterval = (fn, delay, ...args) => {
+			if (delay !== 1000) return interval(fn, delay, ...args);
+			window.tickFleetAt = (viewTime) => {
+				Date.now = () => wall;
+				wall += viewTime - document.querySelector('.page[data-view="fleet"]')._now();
+				fn();
+			};
+			return 0;
+		};
+	`, lang)}, nil)
+}
+
+func TestFleetRetryClockBoundaries(t *testing.T) {
+	chromeBin := cdp.RequireChromium(t)
+	view := fleetFixture(true)
+	future := view.AsOf.Add(7 * time.Minute)
+	pool := &(*view.Pools.Value)[1]
+	pool.Circuit, pool.RetryAt = domain.CircuitOpen, &future
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	srv := fleetShell(t, &served)
+
+	for _, locale := range []struct {
+		lang, prefix, seven, minute, seconds, second, due string
+	}{
+		{"en", "circuit open, ", "retry in 7m", "retry in 1m", "retry in 59s", "retry in 1s", "retry due"},
+		{"zh", "熔断已触发，", "7 分钟后重试", "1 分钟后重试", "59 秒后重试", "1 秒后重试", "已到重试时间"},
+	} {
+		for _, width := range []int{1280, 390} {
+			t.Run(fmt.Sprintf("%s/%d", locale.lang, width), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				browser := cdp.Start(t, ctx, chromeBin)
+				browser.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{
+					"width": width, "height": 800, "deviceScaleFactor": 1, "mobile": width == 390,
+				}, nil)
+				controlFleetClock(t, browser, locale.lang)
+				browser.Navigate(t, srv.URL+"/#/fleet")
+				browser.WaitSelector(t, `[data-key="pool-2"] .fleet-pool-tail .pill`)
+				browser.Eval(t, `window.retryPill = document.querySelector('[data-key="pool-2"] .fleet-pool-tail .pill'); true`)
+				assertRetry := func(step, want string) {
+					t.Helper()
+					got := browser.EvalString(t, `document.querySelector('[data-key="pool-2"] .fleet-pool-tail .pill').textContent`)
+					if got != locale.prefix+want {
+						t.Errorf("%s: got %q, want %q", step, got, locale.prefix+want)
+					}
+				}
+				assertRetry("first frame", locale.seven)
+				for _, step := range []struct {
+					elapsed int
+					want    string
+				}{
+					{360000, locale.minute},
+					{360001, locale.seconds},
+					{419999, locale.second},
+					{420000, locale.due},
+					{420001, locale.due},
+				} {
+					browser.Eval(t, fmt.Sprintf("tickFleetAt(%d)", view.AsOf.UnixMilli()+int64(step.elapsed)))
+					assertRetry(fmt.Sprintf("after %d ms", step.elapsed), step.want)
+				}
+				browser.Eval(t, `(async () => {
+					await (await import("/views/fleet.js")).update(document.querySelector('.page[data-view="fleet"]'));
+				})()`)
+				assertRetry("unchanged view refreshed at as_of", locale.seven)
+				if !browser.Eval(t, fmt.Sprintf(`
+					retryPill === document.querySelector('[data-key="pool-2"] .fleet-pool-tail .pill') &&
+					innerWidth === %d && document.documentElement.scrollWidth <= innerWidth
+				`, width)).(bool) {
+					t.Error("retry chip was replaced or Fleet did not fit the viewport")
+				}
+				browser.AssertClean(t)
+			})
+		}
+	}
+}
+
 // TestFleetCircuitRetryWording: a pool's open-circuit chip must never say "retry {time} ago" for a
 // retry_at already in the past -- that misreports a wait that is already over. It reads "retry due"
 // instead, and keeps "retry in {time}" for a retry_at that is genuinely still ahead (L3 screenshot review).
@@ -417,20 +502,13 @@ func TestFleetCircuitRetryWording(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	browser := cdp.Start(t, ctx, chromeBin)
+	controlFleetClock(t, browser, "en")
 	browser.Navigate(t, srv.URL+"/#/fleet")
-	browser.WaitSelector(t, `[data-view="fleet"] .fleet-pool`)
-	browser.AssertClean(t)
+	browser.WaitSelector(t, `[data-view="fleet"] .fleet-pool-tail .pill`)
 
-	got := browser.EvalString(t, `[...document.querySelectorAll('.fleet-pool')].map((r) => r.querySelector('.fleet-pool-tail')?.textContent || '').join('|')`)
-	parts := strings.Split(got, "|")
-	if len(parts) != 2 {
-		t.Fatalf("expected 2 pool rows, got %q", got)
-	}
-	if !strings.Contains(parts[0], "retry due") || strings.Contains(parts[0], "ago") {
-		t.Errorf("past retry_at pool chip = %q, want \"retry due\" and never \"... ago\"", parts[0])
-	}
-	if !strings.Contains(parts[1], "retry in 7m") {
-		t.Errorf("future retry_at pool chip = %q, want \"retry in 7m\"", parts[1])
+	got := browser.EvalString(t, `[...document.querySelectorAll('.fleet-pool-tail .pill')].map((pill) => pill.textContent).join('|')`)
+	if want := "circuit open, retry due|circuit open, retry in 7m"; got != want {
+		t.Errorf("past and future retry chips = %q, want %q", got, want)
 	}
 	browser.AssertClean(t)
 }

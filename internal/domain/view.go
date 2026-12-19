@@ -837,6 +837,8 @@ type WaitInboxResult struct {
 	Owner           ID              `json:"owner"`
 	Cursor          int64           `json:"cursor"`
 	TimedOut        bool            `json:"timed_out"`
+	HasMore         bool            `json:"has_more"` // Additional outbox rows follow Cursor.
+	Count           int             `json:"count"`    // Number of items returned in this response.
 	Asks            []Ask           `json:"asks,omitempty"`
 	Conflicts       []SteerConflict `json:"conflicts,omitempty"`
 	Alerts          []Alert         `json:"alerts,omitempty"`

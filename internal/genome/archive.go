@@ -63,8 +63,11 @@ func DecodePolicyPackArchive(data []byte) (PolicyPackArchive, error) {
 }
 
 func (a PolicyPackArchive) verify() error {
-	if a.Format != policyPackFormat || a.Track != domain.TrackPolicyPack {
-		return errors.New("expected a teuet.policy_pack/v1 policy_pack archive")
+	if a.Format != policyPackFormat {
+		return fmt.Errorf("unsupported policy pack archive format: got %q, want %q", a.Format, policyPackFormat)
+	}
+	if a.Track != domain.TrackPolicyPack {
+		return fmt.Errorf("invalid policy pack archive track: got %q, want %q", a.Track, domain.TrackPolicyPack)
 	}
 	if a.Version < 1 || (a.ParentVer != nil && (*a.ParentVer < 1 || *a.ParentVer >= a.Version)) {
 		return errors.New("invalid policy pack archive version or parent version")

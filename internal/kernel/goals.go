@@ -373,7 +373,7 @@ func computeCriticalPath(dossiers []domain.Dossier, byID map[domain.ID]domain.Do
 			best = cand
 		}
 	}
-	return viewList(best)
+	return domain.NonNilSlice(best)
 }
 
 // buildWaitChains traces every waiting non-terminal dossier along its deepest blocking dependency chain.

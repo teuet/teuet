@@ -50,7 +50,7 @@ func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principa
 				}
 			}
 		}
-		return viewList(findings), nil
+		return domain.NonNilSlice(findings), nil
 	})
 }
 
@@ -366,7 +366,7 @@ func (s *service) Findings(ctx context.Context, dossierID *domain.ID) ([]domain.
 	}
 	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.AuditFinding, error) {
 		rows, err := r.AuditFindings(ctx, dossierID)
-		return viewList(rows), err
+		return domain.NonNilSlice(rows), err
 	})
 }
 

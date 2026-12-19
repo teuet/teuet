@@ -75,17 +75,46 @@ adapter built or installed on this machine (for example
 itself, so point `--runtime` at the adapter binary, never the vendor CLI
 directly), so the node can take work right away.
 
-For per-model routing control, use this alternative join command with JSON instead of
-`name=command`, declaring `models` as a mix of plain names and capability
-objects:
+For per-model routing control, save a `node.json` file in this node's
+teuet home (the directory selected by `--home`). For example, a node
+joined as `alice` at `https://example.invalid` could use these declarations.
+Set the file mode to `0600` and use the pool IDs for this node.
 
-```sh
-teuet join <server> --member <member> --token-file teuet-invite.token --runtime '{"name":"claude","command":"teuet-runtime-claude","models":[
-  {"name":"claude-haiku","tier":"low","cost":0.2},
-  {"name":"claude-sonnet","tier":"mid","cost":1},
-  {"name":"claude-opus","tier":"strong","cost":6}
-]}'
+```json
+{
+  "runtimes": [
+    {
+      "name": "claude",
+      "command":"teuet-runtime-claude",
+      "pool_id": "alice-claude",
+      "models": [
+        {"name":"claude-haiku","tier":"low","cost":0.2},
+        {"name":"claude-sonnet","tier":"mid","cost":1},
+        {"name":"claude-opus","tier":"strong","cost":6}
+      ]
+    },
+    {
+      "name": "codex",
+      "command": "teuet-runtime-codex",
+      "pool_id": "alice-codex",
+      "models": [
+        {"name":"gpt-5","tier":"strong","efforts":["medium","high"],"tags":["review"],"cost":2}
+      ]
+    }
+  ]
+}
 ```
+
+`teuet node run` reads these declarations at startup and on every restart.
+Each model can be a name or an object with routing attributes. Repeat
+`--runtime` to override the file's entire runtime list for one invocation.
+If the file is absent, the runtime list saved by `teuet join` supplies the
+defaults.
+
+`teuet node doctor` checks qualification using locally available
+credentials. Qualification can run a model turn. If one runtime fails,
+`teuet node run` skips its pool until it qualifies and keeps serving work
+through healthy pools.
 
 `cost` is optional and is your own relative scale for that model — a
 subscription drain multiplier, an API price, whatever you want to compare

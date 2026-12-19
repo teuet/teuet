@@ -150,7 +150,7 @@ func (c command) sampleSpotChecks(kr domain.ID, dossiers []domain.Dossier, rate 
 	count := max(1, int(math.Ceil(float64(len(dossiers))*rate)))
 	ranks := make(map[domain.ID]domain.Hash, len(dossiers))
 	for _, d := range dossiers {
-		ranks[d.ID] = bytesHash([]byte(string(ev.EventID) + ":" + string(d.ID)))
+		ranks[d.ID] = domain.SHA256Hex([]byte(string(ev.EventID) + ":" + string(d.ID)))
 	}
 	slices.SortFunc(dossiers, func(a, b domain.Dossier) int {
 		if order := cmp.Compare(ranks[a.ID], ranks[b.ID]); order != 0 {

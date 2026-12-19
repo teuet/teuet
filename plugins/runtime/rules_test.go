@@ -17,7 +17,7 @@ import (
 var runtimeParsers = map[string][]string{
 	"agy":    {"parseAgyLine", "parseAgyUsageText"},
 	"claude": {"applyClaudeOAuthUsage"},
-	"codex":  {"extractCodexThreadID", "extractCodexTokens"},
+	"codex":  {"extractCodexThreadID", "extractCodexTokens", "parseCodexQuota"},
 	"grok":   {"parseGrokLine"},
 }
 

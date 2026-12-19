@@ -40,7 +40,7 @@ const l3BriefRenderedCap = 10 * 1024
 const l3BriefJournalBodyCap = 4000
 
 func cappedList[T any](values []T, limit int) []T {
-	return viewList(values[:min(len(values), limit)])
+	return domain.NonNilSlice(values[:min(len(values), limit)])
 }
 
 // cappedCount reports how many rows exist before a cap and whether the cap dropped any.

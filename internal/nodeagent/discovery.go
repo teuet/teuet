@@ -26,7 +26,7 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 		if err != nil {
 			entry.Error = fmt.Sprintf("start adapter: %v", err)
 		} else {
-			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, nil)
+			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, spec.probeRequest(nil))
 			_ = rt.Close()
 			entry.Qualified = err == nil
 			if err != nil {
@@ -38,8 +38,16 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 	return results, ctx.Err()
 }
 
-func qualifyRuntime(ctx context.Context, host plugin.Host, rt plugin.Runtime, env map[string]string) (plugin.ProbeSuiteResult, error) {
-	res, err := host.QualifyRuntime(ctx, rt, env)
+func (spec RuntimeSpec) probeRequest(env map[string]string) plugin.ProbeRequest {
+	req := plugin.ProbeRequest{Env: env}
+	if len(spec.Models) > 0 {
+		req.Model = spec.Models[0]
+	}
+	return req
+}
+
+func qualifyRuntime(ctx context.Context, host plugin.Host, rt plugin.Runtime, req plugin.ProbeRequest) (plugin.ProbeSuiteResult, error) {
+	res, err := host.QualifyRuntime(ctx, rt, req)
 	if err == nil && !res.Passed {
 		err = fmt.Errorf("%w: %s", plugin.ErrProbeFailed, cmp.Or(strings.TrimSpace(res.FailureReason), "qualification checks did not pass"))
 	}

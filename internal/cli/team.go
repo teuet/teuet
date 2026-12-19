@@ -51,7 +51,7 @@ func parseTeamOperator(name string, p *options, args []string) (parsedOp, error)
 				return opResult{}, err
 			}
 			rows, err := s.l0.Tokens(ctx, owner)
-			return opResult{data: list(rows), text: formatRows("tokens", rows, func(t domain.PrincipalToken) string {
+			return opResult{data: domain.NonNilSlice(rows), text: formatRows("tokens", rows, func(t domain.PrincipalToken) string {
 				status := "active"
 				switch {
 				case t.RevokedAt != nil:
@@ -69,7 +69,7 @@ func parseTeamOperator(name string, p *options, args []string) (parsedOp, error)
 	case "member list":
 		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			rows, err := s.l0.Members(ctx)
-			return opResult{data: list(rows), text: formatRows("members", rows, formatMember)}, err
+			return opResult{data: domain.NonNilSlice(rows), text: formatRows("members", rows, formatMember)}, err
 		})
 	case "member set":
 		return memberSetOperation(p, args)

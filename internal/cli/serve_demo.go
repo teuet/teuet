@@ -193,7 +193,7 @@ func demoServe(ctx context.Context, home string, cfg watchConfig, stderr io.Writ
 		return err
 	}
 	build := func(info os.FileInfo) (*demoGeneration, error) {
-		return buildDemoGeneration(ctx, path, demoFileIDOf(info), secret, siteKey, turnstileVerify, deps)
+		return buildDemoGeneration(ctx, path, demoFileIDOf(info), secret, siteKey, turnstileVerify, cfg.sseLimit, deps)
 	}
 
 	info, err := os.Stat(path)
@@ -248,7 +248,7 @@ func demoServe(ctx context.Context, home string, cfg watchConfig, stderr io.Writ
 	return err
 }
 
-func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret []byte, siteKey string, turnstileVerify api.TurnstileVerifier, deps watchDeps) (*demoGeneration, error) {
+func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret []byte, siteKey string, turnstileVerify api.TurnstileVerifier, sseLimit int, deps watchDeps) (*demoGeneration, error) {
 	if err := checkPrivateFile(path, os.O_RDONLY); err != nil {
 		return nil, err
 	}
@@ -264,7 +264,8 @@ func buildDemoGeneration(ctx context.Context, path string, id demoFileID, secret
 	ids := localIDs{}
 	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), work.New(ids))
 	apiCfg := api.Config{
-		Service: svc, Mode: "demo", WebUI: deps.webUI(), SigningSecret: secret, DemoAsOf: clock.Now(),
+		SSELimit: sseLimit,
+		Service:  svc, Mode: "demo", WebUI: deps.webUI(), SigningSecret: secret, DemoAsOf: clock.Now(),
 		Demo: true, TurnstileSiteKey: siteKey, TurnstileVerify: turnstileVerify,
 	}
 	handler, err := deps.handler(apiCfg)

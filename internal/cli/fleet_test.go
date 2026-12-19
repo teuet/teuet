@@ -647,7 +647,7 @@ type stubPluginHost struct{ rt plugin.Runtime }
 func (h stubPluginHost) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
 	return h.rt, nil
 }
-func (h stubPluginHost) QualifyRuntime(context.Context, plugin.Runtime, map[string]string) (plugin.ProbeSuiteResult, error) {
+func (h stubPluginHost) QualifyRuntime(context.Context, plugin.Runtime, plugin.ProbeRequest) (plugin.ProbeSuiteResult, error) {
 	return plugin.ProbeSuiteResult{Passed: true, WorkspaceWrite: true, CompoundCommand: true, GitCommit: true, ReceiptDelivery: true, SessionCaptured: true}, nil
 }
 

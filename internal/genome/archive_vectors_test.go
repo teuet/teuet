@@ -59,3 +59,13 @@ func TestPolicyPackForbiddenFieldRejected(t *testing.T) {
 		t.Fatalf("archive delta error = %v, want %v", err, ErrForbiddenZone)
 	}
 }
+
+func TestPolicyPackFormatMismatchRejected(t *testing.T) {
+	for _, format := range []string{"teuet.policy_pack/v0", "teuet.policy_pack/v2", ""} {
+		data := fmt.Appendf(nil, `{"format":%q,"track":"policy_pack","ver":1,"content":{},"sha256":%q}`, format, domain.SHA256Hex([]byte("{}")))
+		_, err := DecodePolicyPackArchive(data)
+		if err == nil || err.Error() != fmt.Sprintf("unsupported policy pack archive format: got %q, want %q", format, policyPackFormat) {
+			t.Errorf("format %q: got %v, want explicit format mismatch", format, err)
+		}
+	}
+}

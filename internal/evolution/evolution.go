@@ -107,30 +107,61 @@ type ProposalDraft struct {
 	PolicyPackArchive json.RawMessage `json:"policy_pack_archive,omitempty"`
 }
 
+// InstructionPinDeviation compares a reported digest with its frozen exposure.
+func InstructionPinDeviation(pinned, actual string, now time.Time) domain.Reading[bool] {
+	if actual == "" {
+		return domain.Unavailable[bool]("instruction_digest_unreported", now)
+	}
+	if pinned == "" {
+		return domain.Unavailable[bool]("instruction_digest_unpinned", now)
+	}
+	return domain.Measured(pinned != actual, now)
+}
+
+// ShadowInstructionPinDeviation reports drift if either arm deviated.
+func ShadowInstructionPinDeviation(baseline, shadow domain.Run, now time.Time) domain.Reading[bool] {
+	controlPin := baseline.PinnedInstructionSurfaceDigest
+	if controlPin == "" {
+		controlPin = shadow.PinnedInstructionSurfaceDigest
+	}
+	control := InstructionPinDeviation(controlPin, baseline.InstructionSurfaceDigest, now)
+	candidate := InstructionPinDeviation(shadow.PinnedInstructionSurfaceDigest, shadow.InstructionSurfaceDigest, now)
+	if candidate.Value == nil || *candidate.Value {
+		if control.Value == nil || !*control.Value {
+			return candidate
+		}
+	}
+	return control
+}
+
 // ShadowObservationDraft records paired proximal metrics from a baseline run and its shadow run (SPEC §6.4).
 type ShadowObservationDraft struct {
-	ProposalID           domain.ID
-	DossierID            domain.ID
-	BaselineRunID        domain.ID
-	ShadowRunID          domain.ID
-	BaselineFirstPass    bool
-	ShadowFirstPass      bool
-	BaselineCost         *float64
-	ShadowCost           *float64
-	BaselineBlockingP0P1 int
-	ShadowBlockingP0P1   int
+	ProposalID               domain.ID
+	DossierID                domain.ID
+	BaselineRunID            domain.ID
+	ShadowRunID              domain.ID
+	InstructionSurfaceDigest string
+	InstructionPinDeviation  domain.Reading[bool] `json:"-"`
+	BaselineFirstPass        bool
+	ShadowFirstPass          bool
+	BaselineCost             *float64
+	ShadowCost               *float64
+	BaselineBlockingP0P1     int
+	ShadowBlockingP0P1       int
 }
 
 // StartExperimentRequest pre-registers a stage-3 online canary experiment (SPEC §6.5–§6.6).
 type StartExperimentRequest struct {
-	ProposalID          domain.ID
-	CanaryShare         float64
-	MinMeaningfulEffect float64
-	ObservationWindow   time.Duration
-	StopLossLine        float64
-	DefectMarginPP      float64
-	CorrectionMarginRel float64
-	Alpha               float64
+	ControlInstructionDigest   string `json:"control_instruction_digest,omitempty"`
+	TreatmentInstructionDigest string `json:"treatment_instruction_digest,omitempty"`
+	ProposalID                 domain.ID
+	CanaryShare                float64
+	MinMeaningfulEffect        float64
+	ObservationWindow          time.Duration
+	StopLossLine               float64
+	DefectMarginPP             float64
+	CorrectionMarginRel        float64
+	Alpha                      float64
 }
 
 // ApproveRequest authorizes promoting a policy_pack proposal (SPEC §6.7).

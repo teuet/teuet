@@ -20,7 +20,7 @@ func TestNodeRunSyncsDeclaredRuntimes(t *testing.T) {
 
 	// The node joined with --runtime claude only.
 	node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-codex", Owner: owner.ID, TokenHash: bytesHash([]byte("node-codex-token")),
+		ID: "node-codex", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-codex-token")),
 		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"claude"}, Capabilities: []string{"git"},
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
@@ -64,7 +64,7 @@ func TestNodeTokenCannotWidenOtherDeclarationFields(t *testing.T) {
 	ctx := t.Context()
 
 	other := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-other", Owner: owner.ID, TokenHash: bytesHash([]byte("node-other-token")),
+		ID: "node-other", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-other-token")),
 		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"claude"}, Capabilities: []string{"git"},
 	}))(t)
 

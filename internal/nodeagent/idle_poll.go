@@ -17,10 +17,10 @@ const (
 	maxPollBackoff = 30 * time.Second
 )
 
-// idlePoll coordinates one node's worker slots so that, while idle, at most one of
+// idlePoll coordinates slots of one class so that, while idle, at most one of
 // them calls PullLease per round -- the others wait on that call's result instead of
 // each hitting the network on their own timer (SPEC §4.1, §8.3: ten idle slots must
-// not mean ten pulls a second). Every slot backs off the same shared, exponentially
+// not mean ten pulls a second). Slots of this class share an exponentially
 // growing interval after a round finds nothing queued; a lease granted on the node or
 // a run ending resets it, and every slot already sleeping, back to the minimum
 // immediately, since the queue just changed.

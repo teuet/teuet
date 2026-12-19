@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -34,7 +33,7 @@ type wireResponse struct {
 	Error string         `json:"error,omitempty"`
 }
 
-// ValidateHandshake checks the plugin kind, major version, and capability names.
+// ValidateHandshake checks the plugin kind, exact contract version, and capability names.
 func ValidateHandshake(h Handshake, expectedKind Kind) error {
 	if !slices.Contains([]Kind{KindRuntime, KindObserver, KindNotifier, KindVerifier}, h.Kind) {
 		return fmt.Errorf("%w: unknown plugin kind %q", ErrBadHandshake, h.Kind)
@@ -42,12 +41,8 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 	if expectedKind != "" && h.Kind != expectedKind {
 		return fmt.Errorf("%w: expected kind %q, got %q", ErrBadHandshake, expectedKind, h.Kind)
 	}
-	major, ok := contractMajor(h.ContractVersion)
-	if !ok {
-		return fmt.Errorf("%w: malformed contract_version %q", ErrBadHandshake, h.ContractVersion)
-	}
-	if major != ContractVersionMajor {
-		return fmt.Errorf("%w: major %d (want %d)", ErrUnsupportedVersion, major, ContractVersionMajor)
+	if h.ContractVersion != ContractVersion {
+		return fmt.Errorf("%w: contract_version %q (want %q)", ErrUnsupportedVersion, h.ContractVersion, ContractVersion)
 	}
 	for _, capName := range h.Capabilities {
 		if strings.TrimSpace(capName) == "" {
@@ -55,20 +50,6 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 		}
 	}
 	return nil
-}
-
-func contractMajor(version string) (int, bool) {
-	parts := strings.Split(version, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, false
-	}
-	for _, part := range parts {
-		if part == "" || strings.Trim(part, "0123456789") != "" {
-			return 0, false
-		}
-	}
-	major, err := strconv.Atoi(parts[0])
-	return major, err == nil
 }
 
 func validateEvent(ev Event) error {

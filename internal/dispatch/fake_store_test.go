@@ -478,3 +478,7 @@ func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, doma
 
 	return tx, dossier, node, pool
 }
+
+func (f *fakeTx) DossierAssignments(context.Context, domain.ID) ([]domain.ExperimentAssignment, error) {
+	return nil, nil
+}

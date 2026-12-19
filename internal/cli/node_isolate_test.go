@@ -78,7 +78,7 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 				case "/node/repositories":
 					fmt.Fprint(w, `{"result":[]}`)
 				case "/api/v1/views/now":
-					fmt.Fprintf(w, `{"nodes":{"value":[{"id":"node-test","quota_sharing":%q}]}}`, tc.sharing)
+					fmt.Fprintf(w, `{"contract_version":%d,"nodes":{"value":[{"id":"node-test","quota_sharing":%q}]}}`, domain.ReadContractVersion, tc.sharing)
 				default:
 					http.NotFound(w, r)
 				}

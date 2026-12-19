@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/kernel"
@@ -153,4 +154,44 @@ func TestLeaseResetsSlotBackoff(t *testing.T) {
 	}
 	p.next(true)
 	durationWithinJitter(t, p.next(false), minPollBackoff)
+}
+
+type blockingPollClient struct {
+	*fakeKernelClient
+	requests chan kernel.PullLeaseRequest
+}
+
+func (c *blockingPollClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	c.requests <- req
+	<-ctx.Done()
+	return kernel.PullLeaseResult{}, ctx.Err()
+}
+
+// An empty merge queue says nothing about queued verifier work. Conversely,
+// a dedicated merge slot must be able to pull while a worker is polling.
+func TestMergeAndWorkerPollIndependently(t *testing.T) {
+	for _, mergeFirst := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &blockingPollClient{&fakeKernelClient{}, make(chan kernel.PullLeaseRequest, 2)}
+			a := New(Config{NodeID: "node-1", Concurrency: 1, MergeConcurrency: 1}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			first, second := a.pollLeases, a.pollMergeLeases
+			if mergeFirst {
+				first, second = second, first
+			}
+			go first(ctx, ctx)
+			start := <-client.requests
+			go second(ctx, ctx)
+			synctest.Wait()
+			select {
+			case other := <-client.requests:
+				if (len(start.OnlyRoles) > 0) != mergeFirst || (len(other.OnlyRoles) > 0) == mergeFirst {
+					t.Fatalf("unexpected role filters: %v then %v", start.OnlyRoles, other.OnlyRoles)
+				}
+			default:
+				t.Fatalf("poll with role filter %v suppressed a different lease request", start.OnlyRoles)
+			}
+		})
+	}
 }

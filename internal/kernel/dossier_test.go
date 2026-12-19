@@ -36,7 +36,7 @@ func TestDossierComplexityBasisAndRouting(t *testing.T) {
 				Alpha: 1000, Beta: 1, Runs: genome.MinRunsForAutoRouting, Weight: 1, LastUpdatedAt: clock.at,
 			}}}))(t)
 			router := domain.GenomeVersion{
-				Track: domain.TrackRouterState, Version: 1, Label: "router-v1", SHA256: bytesHash(payload),
+				Track: domain.TrackRouterState, Version: 1, Label: "router-v1", SHA256: domain.SHA256Hex(payload),
 				PayloadJSON: string(payload), DiffJSON: "{}", CreatedBy: l0, CreatedAt: clock.at, Active: true,
 			}
 			check(t, db.Update(ctx, func(tx store.Tx) error {
@@ -47,7 +47,7 @@ func TestDossierComplexityBasisAndRouting(t *testing.T) {
 			o := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
 			kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Meet acceptance"))(t)
 			node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-				ID: "node", Owner: owner.ID, TokenHash: bytesHash([]byte("fixture-node-token")), Runtimes: []string{"test"},
+				ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("fixture-node-token")), Runtimes: []string{"test"},
 			}))(t)
 			nodeActor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 			unwrap(svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{

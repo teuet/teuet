@@ -232,7 +232,7 @@ func (e *engine) RecordShadowObservation(ctx context.Context, tx store.Tx, draft
 		BaselineFirstPass: draft.BaselineFirstPass, ShadowFirstPass: draft.ShadowFirstPass,
 		BaselineCost: draft.BaselineCost, ShadowCost: draft.ShadowCost,
 		BaselineBlockingP0P1: draft.BaselineBlockingP0P1, ShadowBlockingP0P1: draft.ShadowBlockingP0P1,
-		RecordedAt: now,
+		RecordedAt: now, InstructionPinDeviation: draft.InstructionPinDeviation,
 	}
 	ev := e.newEvent(domain.EventShadowRecorded, domain.EntityShadow, obs.ID, &obs.DossierID, l0Actor, now,
 		domain.EventDetail{RelatedIDs: []domain.ID{obs.BaselineRunID, obs.ShadowRunID, p.ID}})
@@ -288,10 +288,19 @@ func validCost(cost *float64) bool {
 }
 
 func shadowReport(rows []domain.ShadowObservation, now time.Time) domain.ShadowReport {
-	r := domain.ShadowReport{PairedCount: len(rows), EvaluatedAt: now}
+	r := domain.ShadowReport{EvaluatedAt: now}
 	var baseline, candidate float64
 	costPairs := 0
 	for _, row := range rows {
+		if row.InstructionPinDeviation.Value == nil {
+			r.UnavailablePairs++
+			continue
+		}
+		if *row.InstructionPinDeviation.Value {
+			r.DeviatedPairs++
+			continue
+		}
+		r.PairedCount++
 		if row.BaselineFirstPass {
 			r.BaselineFirstPass++
 		}

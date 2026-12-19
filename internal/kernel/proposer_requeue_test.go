@@ -60,7 +60,7 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-		ID: "node-1", Owner: owner.ID, TokenHash: bytesHash([]byte("node-secret")),
+		ID: "node-1", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-secret")),
 		AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{"fake"},
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}

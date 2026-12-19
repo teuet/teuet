@@ -103,7 +103,7 @@ func fingerprintReceipt(req RunReceipt, replay bool) (receiptFingerprint, error)
 	if err != nil {
 		return receiptFingerprint{}, invalid("receipt cannot be encoded")
 	}
-	fingerprint := receiptFingerprint{v1: bytesHash(raw)}
+	fingerprint := receiptFingerprint{v1: domain.SHA256Hex(raw)}
 	if replay && len(artifacts) > 0 {
 		legacy := make([]legacyReceiptArtifact, len(artifacts))
 		for i, artifact := range artifacts {
@@ -114,7 +114,7 @@ func fingerprintReceipt(req RunReceipt, replay bool) (receiptFingerprint, error)
 		if err != nil {
 			return receiptFingerprint{}, invalid("receipt cannot be encoded")
 		}
-		fingerprint.legacy = bytesHash(raw)
+		fingerprint.legacy = domain.SHA256Hex(raw)
 	}
 	return fingerprint, nil
 }

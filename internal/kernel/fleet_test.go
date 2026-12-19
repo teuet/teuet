@@ -361,7 +361,7 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	o := unwrap(svc.CreateObjective(ctx, owner, "Fleet Objective", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Fleet KR"))(t)
 	ff.fixture = &fixture{t: t, db: db, clock: clock, svc: svc, kr: kr}
-	tokenHash := bytesHash([]byte("secret-node-token-1"))
+	tokenHash := domain.SHA256Hex([]byte("secret-node-token-1"))
 	ff.node = unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID:           "node-1",
 		Owner:        owner.ID,
@@ -467,7 +467,7 @@ func TestNodeRegistrationAuthenticationAndDeclarationCAS(t *testing.T) {
 	_, err := ff.svc.AuthenticateNode(ctx, domain.Hash("not-a-sha256"))
 	equal(t, "malformed hash rejected", errors.Is(err, ErrInvalid), true)
 
-	_, err = ff.svc.AuthenticateNode(ctx, bytesHash([]byte("unknown")))
+	_, err = ff.svc.AuthenticateNode(ctx, domain.SHA256Hex([]byte("unknown")))
 	equal(t, "unknown hash not found", errors.Is(err, store.ErrNotFound), true)
 
 	// Duplicate token hash rejected.
@@ -1388,7 +1388,7 @@ func TestQuotaReceiptReroutesQueuedRun(t *testing.T) {
 			var alt domain.Principal
 			if tc.fallback {
 				node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-					ID: "node-2", Owner: owner.ID, TokenHash: bytesHash([]byte("node-2-token")),
+					ID: "node-2", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-2-token")),
 					AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"}, Capabilities: []string{"git"},
 				}))(t)
 				alt = domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
@@ -1457,7 +1457,7 @@ func TestCodexUsageLimitHoldsPoolCircuitAcrossProbes(t *testing.T) {
 	unwrap(ff.svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
 	register := func(id domain.ID, rt string) domain.Principal {
 		n := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
-			ID: id, Owner: owner.ID, TokenHash: bytesHash([]byte(string(id) + "-token")),
+			ID: id, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte(string(id) + "-token")),
 			AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{rt}, Capabilities: []string{"git"},
 		}))(t)
 		return domain.Principal{ID: n.ID, Kind: domain.PrincipalNode}

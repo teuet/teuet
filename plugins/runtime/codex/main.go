@@ -2,10 +2,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +37,7 @@ type codexAdapter struct {
 func newAdapter() plugin.RuntimeHandler {
 	return &codexAdapter{
 		binary: os.Getenv("TEUET_CODEX_BIN"),
-		now:    func() time.Time { return time.Now().UTC() },
+		now:    time.Now, // node-local: a bare "try again at 7:14 PM" is this wall clock
 	}
 }
 
@@ -92,6 +95,10 @@ func appendCodexArgs(args []string, req plugin.StartRequest) []string {
 		args = append(args, "-m", m)
 	}
 	args = append(args, "-c", fmt.Sprintf(`model_reasoning_effort=%q`, codexEffort(req)))
+	// A resumed thread keeps the approval policy it was saved with; codex-cli 0.178 `exec`
+	// rejects every approval request non-interactively, so a thread saved with on-request
+	// approvals fails its first write. Runs are headless by construction: never ask.
+	args = append(args, "-c", `approval_policy="never"`)
 	// Node-managed worktrees are not necessarily trusted git repos/dirs from
 	// Codex's point of view; without this the live probe and real runs can
 	// fail with "Not inside a trusted directory" outside a recognized repo.
@@ -213,7 +220,10 @@ func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plug
 	}
 
 	resp := plugin.ProbeResponse{OK: true}
-	applyCodexUsage(&resp)
+	applyCodexUsage(ctx, tmpDir, bin, env, &resp)
+	if ctx.Err() != nil {
+		return plugin.ProbeResponse{}, ctx.Err()
+	}
 	return resp, nil
 }
 
@@ -221,8 +231,7 @@ func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plug
 // reports an auth-class RuntimeError when it is not logged in. "codex login status" prints
 // "Logged in ..." or "Not logged in" on stderr and exits 0 or 1 either way (verified directly against
 // the installed CLI, dossier id-23EOEEXZ43R4372C6G3IG6HVAZ); a run error or any
-// output not starting with "Logged in" is treated as the same logged-out signal. This is the
-// only credential read the probe performs, and it starts no model turn.
+// output not starting with "Logged in" is treated as the same logged-out signal.
 func checkCodexLoginStatus(ctx context.Context, bin string, env []string) *plugin.RuntimeError {
 	res, err := plugin.RunDetachedCommand(ctx, "", env, nil, 64<<10, bin, "login", "status")
 	if ctx.Err() != nil {
@@ -241,15 +250,125 @@ func checkCodexLoginStatus(ctx context.Context, bin string, env []string) *plugi
 	return &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: msg}
 }
 
-// applyCodexUsage reports the codex pool's quota reading as unavailable. codex-cli's
-// "exec --json" stream was assumed to carry a "token_count" event with primary/secondary
-// rate-limit windows, but a sanitized real recording of that stream (testdata/final.jsonl,
-// dossier id-23EOEEXZ43R4372C6G3IG6HVAZ) carries no such event: the shape was modeled, not
-// observed. Lacking real evidence for a read-only quota source, the reading stays
-// unavailable with a reason (K7) rather than parse and trust an unconfirmed shape; the probe
-// starts no turn at all, so there is no stream to read a reading from in the first place.
-func applyCodexUsage(resp *plugin.ProbeResponse) {
-	resp.QuotaUnavailable = plugin.QuotaSourceUnavailable
+const codexQuotaTimeout = 5 * time.Second
+
+var errCodexQuotaShape = errors.New("unexpected Codex quota response")
+
+func applyCodexUsage(ctx context.Context, dir, bin string, env []string, resp *plugin.ProbeResponse) {
+	ctx, cancel := context.WithTimeout(ctx, codexQuotaTimeout)
+	defer cancel()
+	var result json.RawMessage
+	err := plugin.ExchangeDetachedCommand(ctx, dir, env, func(stdin io.Writer, stdout io.Reader) error {
+		lines := bufio.NewScanner(stdout)
+		if _, err := io.WriteString(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"teuet","version":"1.0"}}}`+"\n"); err != nil {
+			return err
+		}
+		if _, err := readCodexRPCResult(lines, "1"); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(stdin, `{"method":"initialized"}`+"\n"+
+			`{"id":2,"method":"account/rateLimits/read"}`+"\n"); err != nil {
+			return err
+		}
+		var err error
+		result, err = readCodexRPCResult(lines, "2")
+		return err
+	}, bin, "app-server", "--stdio")
+	if err != nil {
+		resp.QuotaUnavailable = plugin.QuotaSourceUnavailable
+		if errors.Is(err, errCodexQuotaShape) {
+			resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
+		}
+		return
+	}
+	if !parseCodexQuota(result, resp) {
+		resp.QuotaUnavailable = plugin.QuotaUnexpectedShape
+	}
+}
+
+func readCodexRPCResult(lines *bufio.Scanner, id string) (json.RawMessage, error) {
+	for lines.Scan() {
+		var reply struct {
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal(lines.Bytes(), &reply); err != nil {
+			return nil, errCodexQuotaShape
+		}
+		if string(reply.ID) != id {
+			continue // notifications and replies for other requests
+		}
+		if len(reply.Error) > 0 && string(reply.Error) != "null" {
+			return nil, errors.New("Codex app-server RPC failed")
+		}
+		if len(reply.Result) == 0 || reply.Result[0] != '{' {
+			return nil, errCodexQuotaShape
+		}
+		return reply.Result, nil
+	}
+	if err := lines.Err(); err != nil {
+		return nil, err
+	}
+	return nil, io.EOF
+}
+
+func parseCodexQuota(result json.RawMessage, resp *plugin.ProbeResponse) bool {
+	var limits struct {
+		ByID map[string]json.RawMessage `json:"rateLimitsByLimitId"`
+		Flat json.RawMessage            `json:"rateLimits"`
+	}
+	if json.Unmarshal(result, &limits) != nil {
+		return false
+	}
+	snapshot, keyed := limits.ByID["codex"]
+	if !keyed {
+		snapshot = limits.Flat
+	}
+	var windows struct {
+		ID        string          `json:"limitId"`
+		Primary   json.RawMessage `json:"primary"`
+		Secondary json.RawMessage `json:"secondary"`
+	}
+	if json.Unmarshal(snapshot, &windows) != nil || (windows.ID != "codex" && !(keyed && windows.ID == "")) {
+		return false
+	}
+
+	for _, raw := range []json.RawMessage{windows.Primary, windows.Secondary} {
+		var window struct {
+			Used    *float64 `json:"usedPercent"`
+			Minutes int      `json:"windowDurationMins"`
+			Reset   *int64   `json:"resetsAt"`
+		}
+		if json.Unmarshal(raw, &window) != nil || window.Used == nil || *window.Used < 0 || *window.Used > 100 || window.Minutes <= 0 {
+			continue
+		}
+		var reset *time.Time
+		if window.Reset != nil {
+			const lastRFC3339Second = 253402300799
+			if *window.Reset <= 0 || *window.Reset > lastRFC3339Second {
+				continue
+			}
+			at := time.Unix(*window.Reset, 0).UTC()
+			reset = &at
+		}
+		remaining := 100 - *window.Used
+		if resp.RemainingPercent != nil && remaining >= *resp.RemainingPercent {
+			continue
+		}
+		resp.Window = fmt.Sprintf("%dm", window.Minutes)
+		switch window.Minutes {
+		case 300:
+			resp.Window = "5h"
+		case 10080:
+			resp.Window = "weekly"
+		}
+		resp.ResetsAt = reset
+		resp.RemainingPercent = &remaining
+		units, capacity := int(math.Round(remaining*100)), 10000
+		resp.RemainingUnits, resp.CapacityUnits = &units, &capacity
+	}
+	return resp.RemainingPercent != nil
 }
 
 func (a *codexAdapter) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {

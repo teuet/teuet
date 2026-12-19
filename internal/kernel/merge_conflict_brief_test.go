@@ -40,7 +40,7 @@ func gitSeedCommit(t *testing.T) (root, oid string) {
 func casArtifact(t *testing.T, objects cas.Store, kind domain.ArtifactType, content string) domain.Artifact {
 	t.Helper()
 	body := []byte(string(kind) + "\x001\x00" + content)
-	hash := bytesHash(body)
+	hash := domain.SHA256Hex(body)
 	a := domain.Artifact{
 		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: kind, SchemaVer: 1,
 		Size: int64(len(body)), RetentionClass: "evidence", SecretScan: domain.ScanClean,

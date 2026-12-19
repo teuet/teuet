@@ -108,7 +108,7 @@ func (f *testKernel) Now(context.Context) (domain.NowView, error) {
 func (f *testKernel) DossierView(_ context.Context, id domain.ID) (domain.DossierView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return domain.DossierView{Dossier: domain.Dossier{ID: id, Rev: f.rev}}, nil
+	return domain.DossierView{ContractVersion: domain.ReadContractVersion, Dossier: domain.Dossier{ID: id, Rev: f.rev}}, nil
 }
 
 func (f *testKernel) ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error) {

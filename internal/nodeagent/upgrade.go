@@ -4,8 +4,6 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // Node self-upgrade (KR O6.KR5): L0 only ever advertises a target version (fetched by
@@ -277,6 +277,7 @@ func defaultDoctor(ctx context.Context, binaryPath string, args []string) error 
 // soon as the process is still alive after a short settle delay; a caller that can observe
 // the node's own heartbeat (e.g. `node run`'s steady-state loop) should supply its own
 // LaunchFunc instead.
+// Manual upgrades use a half-second settle delay and interrupt the candidate for graceful shutdown.
 func defaultLaunch(ctx context.Context, binaryPath string, args []string) (Instance, error) {
 	cmd := exec.Command(binaryPath, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -349,7 +350,7 @@ func (u *Upgrader) Upgrade(ctx context.Context, currentVersion, targetVersion st
 	if err := u.Fetcher.FetchAsset(ctx, targetVersion, asset, archivePath); err != nil {
 		return UpgradeResult{}, fmt.Errorf("download %s: %w", asset, err)
 	}
-	actual, err := sha256File(archivePath)
+	actual, err := domain.SHA256File(archivePath)
 	if err != nil {
 		return UpgradeResult{}, err
 	}
@@ -539,19 +540,6 @@ func restoreInstalled(t UpgradeTarget, names []string, backupDir string) error {
 		}
 	}
 	return nil
-}
-
-func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // extractTarGz extracts a .tar.gz archive (the release tarball install.sh unpacks) into dir,

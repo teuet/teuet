@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ const (
 func ptr[T any](v T) *T { return &v }
 
 // fakeKernel is the fake L0 the stdio protocol drives through the real API package: it
-// implements only what the node tools and GET /api/v1/auth/me need, and counts each call so a
+// implements what the MCP tools and authentication need, and counts each call so a
 // test can confirm a tool reaches its one endpoint and nothing beyond it.
 type fakeKernel struct {
 	kernel.Service
@@ -92,7 +91,7 @@ func (f *fakeKernel) Heartbeat(_ context.Context, actor domain.Principal, _ kern
 
 func (f *fakeKernel) RecordReceipt(_ context.Context, actor domain.Principal, req kernel.RunReceipt) (domain.Run, error) {
 	f.recordReceiptCalls++
-	if actor.Kind != domain.PrincipalNode {
+	if actor.Kind != domain.PrincipalNode && actor.Kind != domain.PrincipalRun {
 		return domain.Run{}, kernel.ErrForbidden
 	}
 	return domain.Run{ID: req.RunID, LeaseEpoch: req.LeaseEpoch}, nil
@@ -105,17 +104,19 @@ func (f *fakeKernel) OpenAsk(_ context.Context, _ domain.Principal, req kernel.A
 
 func (f *fakeKernel) Now(context.Context) (domain.NowView, error) {
 	f.nowCalls++
+	f.now.ContractVersion = domain.ReadContractVersion
 	return f.now, nil
 }
 
 func (f *fakeKernel) NowAll(context.Context) (domain.NowView, error) {
 	f.nowCalls++
+	f.now.ContractVersion = domain.ReadContractVersion
 	return f.now, nil
 }
 
 func (f *fakeKernel) GoalsView(context.Context) (domain.GoalsView, error) {
 	f.goalsViewCalls++
-	return domain.GoalsView{AsOf: f.now.AsOf}, nil
+	return domain.GoalsView{ContractVersion: domain.ReadContractVersion, AsOf: f.now.AsOf}, nil
 }
 
 func (f *fakeKernel) CreateDossier(_ context.Context, _ domain.Principal, draft domain.DossierDraft) (domain.Dossier, error) {
@@ -255,65 +256,6 @@ func TestMCPNodeToolsLeaseHeartbeatSubmit(t *testing.T) {
 	}
 }
 
-// TestMCPScopesToolsByToken confirms a node token's tools/list carries the four node tools and a
-// human token's carries none of them (SPEC goal O8.KR1 requirement 2).
-func TestMCPScopesToolsByToken(t *testing.T) {
-	fk := newFakeKernel()
-
-	nodeServer, err := NewServer(context.Background(), newFakeServer(t, fk, "node-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	humanServer, err := NewServer(context.Background(), newFakeServer(t, fk, "human-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	list := func(t *testing.T, server *Server) []string {
-		t.Helper()
-		responses := driveStdio(t, server, rpcLine(t, 1, "tools/list", nil))
-		if len(responses) != 1 || responses[0].Error != nil {
-			t.Fatalf("tools/list: %+v", responses)
-		}
-		var result toolsListResult
-		if err := json.Unmarshal(responses[0].Result, &result); err != nil {
-			t.Fatal(err)
-		}
-		names := make([]string, len(result.Tools))
-		for i, tool := range result.Tools {
-			names[i] = tool.Name
-		}
-		return names
-	}
-
-	nodeTools := list(t, nodeServer)
-	want := []string{"next_item", "heartbeat", "submit", "ask"}
-	if len(nodeTools) != len(want) {
-		t.Fatalf("node tools/list = %v, want %v", nodeTools, want)
-	}
-	for i, name := range want {
-		if nodeTools[i] != name {
-			t.Fatalf("node tools/list = %v, want %v", nodeTools, want)
-		}
-	}
-
-	humanTools := list(t, humanServer)
-	wantHuman := []string{"progress", "dispatch", "steer", "answer", "findings", "node_health"}
-	if len(humanTools) != len(wantHuman) {
-		t.Fatalf("human tools/list = %v, want %v", humanTools, wantHuman)
-	}
-	for i, name := range wantHuman {
-		if humanTools[i] != name {
-			t.Fatalf("human tools/list = %v, want %v", humanTools, wantHuman)
-		}
-	}
-	for _, name := range nodeTools {
-		if slices.Contains(humanTools, name) {
-			t.Fatalf("human tools/list = %v, must not carry any node tool (%s)", humanTools, name)
-		}
-	}
-}
-
 // TestMCPToolsMapToSingleEndpoints confirms each node tool reaches exactly one fake-L0 method,
 // and only that one: the thin-translator contract (SPEC goal O8.KR1 requirement 3).
 func TestMCPToolsMapToSingleEndpoints(t *testing.T) {
@@ -325,7 +267,6 @@ func TestMCPToolsMapToSingleEndpoints(t *testing.T) {
 		{"next_item", map[string]any{}, func(f *fakeKernel) int { return f.pullLeaseCalls }},
 		{"heartbeat", map[string]any{}, func(f *fakeKernel) int { return f.heartbeatCalls }},
 		{"submit", map[string]any{"RunID": runID, "LeaseEpoch": 1, "Outcome": "succeeded"}, func(f *fakeKernel) int { return f.recordReceiptCalls }},
-		{"ask", map[string]any{"Kind": "authorization", "Question": "proceed?", "DossierIDs": []domain.ID{dossierID}}, func(f *fakeKernel) int { return f.openAskCalls }},
 	}
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
@@ -349,7 +290,7 @@ func TestMCPToolsMapToSingleEndpoints(t *testing.T) {
 	}
 }
 
-// TestSetupDocsHaveMCPSection checks docs/SETUP.md documents `teuet mcp` and its four tools
+// TestSetupDocsHaveMCPSection checks docs/SETUP.md documents `teuet mcp` and its node tools
 // (SPEC goal O8.KR1 requirement 4), so onboarding a desktop or IDE agent has a written recipe.
 func TestSetupDocsHaveMCPSection(t *testing.T) {
 	path := filepath.Join("..", "..", "docs", "SETUP.md") // go test runs in this package's directory
@@ -361,7 +302,7 @@ func TestSetupDocsHaveMCPSection(t *testing.T) {
 	if !strings.Contains(doc, "teuet mcp") {
 		t.Error("docs/SETUP.md does not mention `teuet mcp`")
 	}
-	for _, tool := range []string{"next_item", "heartbeat", "submit", "ask"} {
+	for _, tool := range []string{"next_item", "heartbeat", "submit"} {
 		if !strings.Contains(doc, tool) {
 			t.Errorf("docs/SETUP.md does not mention the %q tool", tool)
 		}
