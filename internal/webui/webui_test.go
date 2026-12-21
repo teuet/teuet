@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -90,7 +91,7 @@ func TestWebShellHandlerHeadersAndFallback(t *testing.T) {
 		wantType   string
 		wantBody   string
 	}{
-		{"root index", http.MethodGet, "/", http.StatusOK, "text/html", `<script type="module" src="/app.js?v=` + webui.AssetsVersion() + `"></script>`},
+		{"root index", http.MethodGet, "/", http.StatusOK, "text/html", `<script id="app-entry" type="module" src="/startup.js?v=` + webui.AssetsVersion() + `"></script>`},
 		{"explicit index", http.MethodGet, "/index.html", http.StatusOK, "text/html", `id="evidence-drawer"`},
 		{"head index", http.MethodHead, "/", http.StatusOK, "text/html", ""},
 		{"styles css", http.MethodGet, "/styles.css", http.StatusOK, "text/css", "--bg: #f7f8fa;"},
@@ -214,7 +215,12 @@ func TestAssetsVersionDerivesFromEmbeddedContent(t *testing.T) {
 	if len(v) != 12 || v == "dev" || strings.Trim(v, "0123456789abcdef") != "" || v != webui.AssetsVersion() {
 		t.Fatalf("AssetsVersion = %q, want stable 12-char hex", v)
 	}
+	generator, err := os.ReadFile("bundle.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := sha256.New()
+	h.Write(generator)
 	_ = fs.WalkDir(webui.StaticFS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err

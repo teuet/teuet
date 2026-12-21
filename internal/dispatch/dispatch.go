@@ -25,7 +25,6 @@ const (
 	TierMedianMinSamples      = 10
 	RunCapMultiplier          = 3.0
 	DossierCapMultiplier      = 5.0
-	MaxReviewRounds           = 1
 	ReworkEscalationThreshold = 2
 )
 
@@ -65,8 +64,22 @@ type EnqueueResult struct {
 	Cause      string
 }
 
+// AcceptanceTarget restricts one node pull to the named delivery. It grants no authority.
+type AcceptanceTarget struct {
+	Role           domain.RunRole  `json:"role"`
+	DossierID      domain.ID       `json:"dossier_id"`
+	IntentRev      domain.Revision `json:"intent_rev"`
+	ArtifactSHA256 domain.Hash     `json:"artifact_sha256"`
+}
+
+func (t AcceptanceTarget) Valid() bool {
+	return (t.Role == domain.RunReviewer || t.Role == domain.RunVerifier) &&
+		t.DossierID != "" && t.IntentRev > 0 && domain.ValidDigest(t.ArtifactSHA256)
+}
+
 // PullRequest asks the scheduler to grant one eligible queued run to a pull-only node (SPEC §4.1, §4.9, §8.3, §9.3).
 type PullRequest struct {
+	Target *AcceptanceTarget
 	NodeID domain.ID
 	Pools  []domain.PoolSnapshot
 	Now    time.Time
@@ -99,6 +112,8 @@ type PullResult struct {
 	// out at this exact commit instead of leaving it at BaseRefs, so review evidence is
 	// never taken from a checkout that never saw the delivery.
 	DeliverySHA256s map[domain.ID]domain.Hash
+	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
+	ReviewArtifact domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): named in the brief as the reviewer's required citation evidence.
 	ChangedPaths []string

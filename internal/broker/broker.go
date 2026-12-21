@@ -65,13 +65,16 @@ func NewLocalKeystore(ids domain.IDGenerator) Keystore {
 
 // ProbeInput supplies the raw result of one scheduled live pool probe (SPEC §8.1).
 type ProbeInput struct {
-	PoolID         domain.ID
-	OK             bool
-	ErrorClass     string
-	RetryAt        *time.Time
-	RemainingUnits *int
-	CapacityUnits  *int
-	At             time.Time
+	PoolID           domain.ID
+	OK               bool
+	ErrorClass       string
+	RetryAt          *time.Time
+	RemainingUnits   *int
+	CapacityUnits    *int
+	RemainingPercent *float64
+	QuotaUnavailable string
+	domain.QuotaWindow
+	At time.Time
 }
 
 // ProbeDecision is the deterministic pool state transition computed from a probe result (SPEC §1.3 K2, §8.1).

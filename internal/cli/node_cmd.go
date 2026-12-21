@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -129,6 +130,7 @@ type nodeRunConfig struct {
 	PollInterval      time.Duration
 	Concurrency       int
 	Once              bool
+	Acceptance        *dispatch.AcceptanceTarget
 	IsolateUserConfig bool
 	DrainTimeout      time.Duration
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
@@ -159,6 +161,14 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	poll := p.Duration("poll-interval", 1*time.Second, "lease pull polling interval")
 	concurrency := p.Int("concurrency", 1, "worker slots: leased runs executed at once, each in its own worktree and adapter process (--once runs one; 0 is allowed with --host-l3 for an L3-only host)")
 	isolate := p.Bool("isolate-user-config", false, "use project-only runtime settings while retaining credentials and tools")
+	var accept *dispatch.AcceptanceTarget
+	p.Func("accept-only", "with --once, restrict the pull to one role, dossier_id, intent_rev and artifact_sha256 (JSON)", func(raw string) error {
+		if accept != nil {
+			return errors.New("only one acceptance target is allowed")
+		}
+		accept = new(dispatch.AcceptanceTarget)
+		return jsonv2.Unmarshal([]byte(raw), accept, jsonv2.RejectUnknownMembers(true))
+	})
 	once := p.Bool("once", false, "qualify runtimes and execute at most one leased run, then exit")
 	drainTimeout := p.Duration("drain-timeout", 20*time.Minute, "on the first SIGTERM/SIGINT, how long to let in-flight runs finish before cancelling them like a lost lease; a second signal cancels them immediately")
 	deadmanNotifier := p.String("deadman-notifier", "", "run the same teuet deadman check inside this node process, pushing through this local notifier command")
@@ -169,6 +179,9 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	releaseURL := p.String("release-url", defaultReleaseURL, "release artifacts base URL for an auto-policy self-upgrade (same shape install.sh and node upgrade use)")
 	if err := p.parse(args); err != nil {
 		return nodeRunConfig{}, err
+	}
+	if accept != nil && (!*once || *hostL3 != nil || !accept.Valid()) {
+		return nodeRunConfig{}, errors.New("--accept-only requires --once, no hosted agent, and a complete reviewer or verifier target")
 	}
 	if *hb <= 0 || *probe <= 0 || *poll <= 0 || *drainTimeout <= 0 {
 		return nodeRunConfig{}, errors.New("--heartbeat-interval, --probe-interval, --poll-interval, and --drain-timeout must be positive")
@@ -187,7 +200,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	return nodeRunConfig{
 		NodeID: domain.ID(strings.TrimSpace(*nodeID)), Target: targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
 		Runtimes: *runtimes, RepoRoots: repoRoots, WorktreeDir: strings.TrimSpace(*wtDir),
-		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, Once: *once,
+		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, Once: *once, Acceptance: accept,
 		DrainTimeout: *drainTimeout, DeadmanNotifier: strings.TrimSpace(*deadmanNotifier), HostL3: *hostL3,
 		IsolateUserConfig: *isolate, UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
 	}, nil
@@ -322,6 +335,21 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	if err != nil {
 		return err
 	}
+	// Older watchers may ignore unfamiliar fields. Check support before even
+	// qualifying runtimes (which records pool probes).
+	if cfg.Acceptance != nil {
+		c, err := api.NewClient(target.ClientConfig)
+		if err != nil {
+			return err
+		}
+		status, err := c.Health(ctx)
+		if err != nil {
+			return fmt.Errorf("check acceptance target support: %w", err)
+		}
+		if !status.OK || !status.IsLeader || !status.AcceptanceTarget {
+			return errors.New("no active leader supporting acceptance targets")
+		}
+	}
 	client, err := deps.newClient(target.ClientConfig)
 	if err != nil {
 		return err
@@ -420,7 +448,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		fmt.Fprintf(stderr, "teuet node run: %s\n", redactedError(err))
 	}
 	if cfg.Once {
-		worked, err := ag.RunUntilLeased(ctx, dispatch.LeaseTTL)
+		worked, err := ag.RunUntilLeased(ctx, dispatch.LeaseTTL, cfg.Acceptance)
 		if err != nil {
 			return err
 		}

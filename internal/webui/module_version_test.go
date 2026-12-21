@@ -20,7 +20,7 @@ func serve(t *testing.T, url string) string {
 }
 
 func TestEntryModuleCarriesBuildVersion(t *testing.T) {
-	want := `src="/app.js?v=` + AssetsVersion() + `"`
+	want := `src="/startup.js?v=` + AssetsVersion() + `"`
 	if !strings.Contains(serve(t, "/"), want) {
 		t.Fatalf("index.html lacks %s", want)
 	}

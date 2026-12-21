@@ -27,6 +27,7 @@ import (
 
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -245,6 +246,7 @@ func New(
 	}
 	if cfg.HostL3 != nil {
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, renderL3JournalReady, claudeContextProbe(cfg.HostL3.Runtime, cfg.HostL3.Member, cfg.HostL3.Dir))
+		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
 }
@@ -496,6 +498,9 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 		req.OK = resp.OK
 		req.RemainingUnits = resp.RemainingUnits
 		req.CapacityUnits = resp.CapacityUnits
+		req.RemainingPercent = resp.RemainingPercent
+		req.QuotaUnavailable = resp.QuotaUnavailable
+		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt}
 		if resp.Error != nil {
 			req.ErrorClass = string(resp.Error.Class)
 			req.RetryAt = resp.Error.RetryAt
@@ -579,15 +584,10 @@ func (a *agent) mintEnv(ctx context.Context, poolID domain.ID, scope broker.Scop
 
 // RunOnce pulls and executes at most one leased run (SPEC §4.1).
 func (a *agent) RunOnce(ctx context.Context) (bool, error) {
-	return a.pullAndRun(ctx, ctx)
+	return a.pullAndRun(ctx, nil)
 }
 
-// pullAndRun claims a lease on claimCtx and, once leased, executes and reports it on
-// runCtx. The steady-state Run loop gives these two different lifetimes so that
-// draining (claimCtx cancelled) stops new claims without touching a run already
-// in flight; RunOnce (used by `node run --once` and by tests) passes the same
-// context for both.
-func (a *agent) pullAndRun(claimCtx, runCtx context.Context) (bool, error) {
+func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarget) (bool, error) {
 	if a.client == nil {
 		return false, errors.New("kernel client is required")
 	}
@@ -596,18 +596,18 @@ func (a *agent) pullAndRun(claimCtx, runCtx context.Context) (bool, error) {
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.client.PullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID})
+	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
 	if err != nil {
 		return false, err
 	}
 	if !pull.Leased || pull.Run == nil {
 		return false, nil
 	}
-	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
+	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
 	if err != nil {
 		return true, err
 	}
-	return true, a.recordReceipt(runCtx, receipt)
+	return true, a.recordReceipt(ctx, receipt)
 }
 
 // runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
@@ -653,6 +653,8 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 			failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
 			receipt.Artifacts, receipt.Probes = nil, nil
 			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+			receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil
+			receipt.FileStats, receipt.ChangedPaths = nil, nil
 		}
 	}
 	receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
@@ -675,13 +677,13 @@ func (a *agent) runtimeInstructionSurfaceDigest(name string) string {
 }
 
 // RunUntilLeased polls for a single lease and reports whether it ran one.
-func (a *agent) RunUntilLeased(ctx context.Context, timeout time.Duration) (bool, error) {
+func (a *agent) RunUntilLeased(ctx context.Context, timeout time.Duration, target *dispatch.AcceptanceTarget) (bool, error) {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(a.cfg.PollInterval)
 	defer ticker.Stop()
 	for {
-		worked, err := a.RunOnce(ctx)
+		worked, err := a.pullAndRun(ctx, target)
 		if err != nil || worked {
 			return worked, err
 		}
@@ -831,17 +833,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if rt == nil {
 		return refusedRuntime(run.Runtime, a.cfg.NodeID)
 	}
-	rt, release, err := a.acquireAdapter(ctx, run.Runtime, rt, spec)
-	if err != nil {
-		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
-	}
-	defer release()
-	defer a.recordAdapterRun(rt, run)()
-	defer a.recordActiveRun(run)()
-	stream, _ := openRunStream(a.cfg.StateDir, run.ID)
-	defer stream.Close()
-
 	isShadow := run.ShadowProposalID != nil && *run.ShadowProposalID != ""
+	liveReview := run.Role == domain.RunReviewer && !isShadow
 	readOnly := run.Role != domain.RunWorker || isShadow
 	prompt := brief
 	var shadowChecks []domain.Check
@@ -860,6 +853,26 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	resumed := false
 
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
+	var reviewOID string
+	if liveReview {
+		if len(pull.DeliverySHA256s) != 1 || len(pull.RepoIDs) > 1 || pull.ReviewArtifact == "" {
+			return environmentFailure("reviewer lease requires a single repository delivery")
+		}
+		for id, digest := range pull.DeliverySHA256s {
+			if digest != pull.ReviewArtifact || len(pull.RepoIDs) == 1 && pull.RepoIDs[0] != id {
+				return environmentFailure("reviewer delivery does not match the leased artifact and repository")
+			}
+			repoID, repoRoot = id, a.cfg.RepoRoots[id]
+		}
+		if a.worktrees == nil || repoRoot == "" {
+			return environmentFailure("reviewer checkout unavailable for repository %s", repoID)
+		}
+		var err error
+		reviewOID, err = plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact)
+		if err != nil {
+			return environmentFailure("read reviewer delivery commit: %v", err)
+		}
+	}
 	var wt Worktree
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
@@ -883,7 +896,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 		if !resumed {
-			baseRef := pull.BaseRefs[repoID]
+			baseRef := cmp.Or(reviewOID, pull.BaseRefs[repoID])
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
 			if err != nil {
 				return environmentFailure("prepare worktree: %v", err)
@@ -892,34 +905,29 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				return environmentFailure("worker branch %q is not under fleet/*", prepared.Branch)
 			}
 			wt = prepared
-			// A reviewer's worktree is prepared at the dossier's base ref like any other
-			// read-only lease, but a review drawn from that base never saw the delivery it
-			// was leased to review (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D): check it out at
-			// the exact delivery commit before the reviewer ever starts. A lease with no
-			// resolvable delivery commit is an environment failure, never a review result,
-			// so the run is retried instead of recorded as a (vacuous) success. Scoped to the
-			// real git worktree manager, like publishWorker below: the checkout is a raw git
-			// operation the abstract WorktreeManager interface does not carry, and every test
-			// fake has no real git directory to run it against.
-			if run.Role == domain.RunReviewer && !isShadow {
-				if _, ok := a.worktrees.(*gitWorktreeManager); ok {
-					deliverySHA := pull.DeliverySHA256s[repoID]
-					if deliverySHA == "" {
-						return environmentFailure("reviewer lease for dossier %s names no delivery commit for repository %s", dossierID, repoID)
-					}
-					oid, err := plugin.ReadCommit(a.cfg.CASRoot, deliverySHA)
-					if err != nil {
-						return environmentFailure("read reviewer delivery commit: %v", err)
-					}
-					if _, err := merge.RunGit(ctx, wt.Path, "checkout", "--detach", oid, "--"); err != nil {
-						return environmentFailure("checkout reviewer delivery: %v", err)
-					}
-				}
-			}
 		}
 	} else {
 		wt.Path = run.WorktreePath
 	}
+	if liveReview {
+		if wt.Path == "" {
+			return environmentFailure("prepared reviewer checkout has no path")
+		}
+		head, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD")
+		if err != nil || strings.TrimSpace(head) != reviewOID {
+			return environmentFailure("reviewer checkout is not at the leased delivery commit")
+		}
+	}
+
+	rt, release, err := a.acquireAdapter(ctx, run.Runtime, rt, spec)
+	if err != nil {
+		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
+	}
+	defer release()
+	defer a.recordAdapterRun(rt, run)()
+	defer a.recordActiveRun(run)()
+	stream, _ := openRunStream(a.cfg.StateDir, run.ID)
+	defer stream.Close()
 
 	// Run-local scratch is removed after descendants have been stopped. It sits at a
 	// short path so unix sockets created under TMPDIR fit sun_path (see runTmpdir).
@@ -946,10 +954,21 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// A worker run must deliver a new commit (SPEC §4.5): record HEAD before execution
 	// so a clean exit that left HEAD unchanged is classified as a failure rather than
 	// delivering the pre-existing commit (the same before/after check QualifyRuntime uses).
-	var preHEAD string
+	var preHEAD, patchBase string
 	if !readOnly && wt.Path != "" {
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
+		}
+		patchBase = preHEAD
+		if resumed {
+			// The resumed checkout already contains prior work. Measure the full
+			// delivery against the target observed before the worker starts.
+			patchBase = ""
+			if ref := pull.BaseRefs[repoID]; ref != "" {
+				if oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
+					patchBase = strings.TrimSpace(oid)
+				}
+			}
 		}
 	}
 
@@ -1050,7 +1069,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// how the run ends (SPEC §9.1, §11.3).
 	tee := &transcriptTee{}
 	onEvent := func(ev plugin.Event) error {
-		a.touchLastEvent(run.ID, a.now())
+		a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 		// Approach rides alongside its own Output event (plugin.Event), so it is read
 		// independently of the switch below rather than as one more exclusive case.
 		if ev.Approach != "" {
@@ -1173,22 +1192,32 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	case run.Role == domain.RunProposer && receipt.Outcome == domain.RunSucceeded:
 		a.finishProposerRun(ctx, run, output, &receipt)
 	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
-		// A review counts only with evidence (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D): one
-		// that says it never saw the delivery is this node's own environment failing to
-		// hand the reviewer a real checkout, not a review result, so it must not consume
-		// this dossier's one review round (dispatch.reviewRoundsCompleted counts only
-		// RunSucceeded). One that cites no file:line location in a file the delivery
-		// changed is likewise not evidence, but it is a reviewer failure, not an
-		// environment one, so it is recorded as a failed review and retried normally.
+		// An unavailable checkout is an environment retry. Missing citations
+		// are a failed review of the supplied delivery.
 		switch {
 		case reviewerReportsNoDelivery(output):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
 		case !reviewCitesChangedFile(output, pull.ChangedPaths):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
+		default:
+			if decision := reviewDecision(output); decision != "" && pull.ReviewArtifact != "" {
+				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision}
+			}
 		}
 	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
 		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
-		art, err := a.storeWorkerCommit(ctx, commitRoot, commitRef, preHEAD)
+		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
+		tip = strings.TrimSpace(tip)
+		if err == nil && preHEAD != "" && tip == preHEAD {
+			err = errNoNewCommit
+		}
+		var art domain.Artifact
+		if err == nil && a.cfg.CASRoot == "" {
+			err = errors.New("CASRoot is required to stage worker artifacts")
+		}
+		if err == nil {
+			art, err = plugin.PutCommit(a.cfg.CASRoot, tip)
+		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
 			failReceipt(&receipt, plugin.ErrorFailure, "worker run exited cleanly but produced no new commit")
@@ -1197,7 +1226,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		default:
 			receipt.Artifacts = []domain.Artifact{art}
 			receipt.DeliverySHA256 = &art.SHA256
-			if patchArt, stats, withheld, patchErr := a.collectWorkerChange(ctx, commitRoot, commitRef, preHEAD); patchErr == nil {
+			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
+			if patchArt, stats, withheld, patchErr := a.collectWorkerChange(ctx, commitRoot, tip, patchBase); patchErr == nil {
 				if patchArt != nil {
 					receipt.Artifacts = append(receipt.Artifacts, *patchArt)
 				}
@@ -1218,21 +1248,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 // requires a deliverable, so this must not be reported as a successful delivery.
 var errNoNewCommit = errors.New("worker run made no new commit")
 
-func (a *agent) storeWorkerCommit(ctx context.Context, root, ref, preHEAD string) (domain.Artifact, error) {
-	if a.cfg.CASRoot == "" {
-		return domain.Artifact{}, errors.New("CASRoot is required to stage worker artifacts")
-	}
-	oid, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
-	if err != nil {
-		return domain.Artifact{}, err
-	}
-	oid = strings.TrimSpace(oid)
-	if preHEAD != "" && oid == preHEAD {
-		return domain.Artifact{}, errNoNewCommit
-	}
-	return plugin.PutCommit(a.cfg.CASRoot, oid)
-}
-
 // maxPatchBytes caps the delivery diff uploaded to CAS so oversized generated files
 // cannot inflate storage or viewer payloads.
 const maxPatchBytes = 256 << 10
@@ -1242,20 +1257,11 @@ const maxPatchBytes = 256 << 10
 // document around each change, while code hunks keep git's normal 3-line context.
 const docDiffContextLines = 10
 
-func (a *agent) collectWorkerChange(ctx context.Context, root, ref, preHEAD string) (*domain.Artifact, []domain.FileStat, string, error) {
-	if a.cfg.CASRoot == "" {
+func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string) (*domain.Artifact, []domain.FileStat, string, error) {
+	if a.cfg.CASRoot == "" || base == "" {
 		return nil, nil, "", nil
 	}
-	base := strings.TrimSpace(preHEAD)
-	if base == "" {
-		if parent, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"~1^{commit}"); err == nil {
-			base = strings.TrimSpace(parent)
-		}
-	}
-	if base == "" {
-		return nil, nil, "", nil
-	}
-	rangeSpec := base + ".." + ref
+	rangeSpec := base + ".." + tip
 	numstatOut, err := merge.RunGit(ctx, root, "diff", "--numstat", "-z", "--no-renames", rangeSpec, "--")
 	if err != nil {
 		return nil, nil, "", err
@@ -1552,6 +1558,9 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			Worktree:       worktreePath,
 			BaseOID:        baseOID,
 			Env:            a.cpuEnv(),
+			OnOutput: func() {
+				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
+			},
 		})
 		if err != nil {
 			return environmentFailure("verify check %s: %v", check.ID, err)
@@ -1758,6 +1767,23 @@ func failCostCap(receipt *kernel.RunReceipt, cost, capUSD float64) {
 	failReceipt(receipt, plugin.ErrorCostCap, "run cost $%.4f crossed the run cap $%.4f", cost, capUSD)
 }
 
+// reviewDecision accepts one explicit final line in the reviewer output.
+func reviewDecision(output string) domain.Decision {
+	output = strings.TrimSpace(output)
+	last := strings.LastIndexByte(output, '\n') + 1
+	if strings.Contains(strings.ToLower(output[:last]), "review-disposition") {
+		return ""
+	}
+	switch strings.TrimSpace(output[last:]) {
+	case "Review-Disposition: approve":
+		return domain.DecisionApprove
+	case "Review-Disposition: request_changes":
+		return domain.DecisionReject
+	default:
+		return ""
+	}
+}
+
 // reviewCitationPattern matches a file:line location such as internal/nodeagent/agent.go:123,
 // the deterministic citation shape the reviewer brief asks for (SPEC; dossier
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D).
@@ -1873,7 +1899,8 @@ func (a *agent) trackLease(run domain.Run) func() {
 	if a.lastEvent == nil {
 		a.lastEvent = make(map[domain.ID]time.Time)
 	}
-	a.lastEvent[run.ID] = a.now()
+	// Keep the kernel's grant timestamp until this lease observes progress.
+	delete(a.lastEvent, run.ID)
 	if a.runtimeOf == nil {
 		a.runtimeOf = make(map[domain.ID]string)
 	}
@@ -1914,15 +1941,10 @@ func (a *agent) now() time.Time {
 	return domain.UTC(time.Now())
 }
 
-// touchLastEvent records the node-clock time of one active lease's latest adapter
-// stream event (SPEC §5.1 run_silent). A run untracked between the event and this
-// call (lease lost, wall exceeded) is silently dropped: there is nothing left to heartbeat.
-func (a *agent) touchLastEvent(id domain.ID, at time.Time) {
+// touchLastEvent records progress on the lease that observed it.
+func (a *agent) touchLastEvent(id domain.ID, epoch int64, at time.Time) {
 	a.mu.Lock()
-	if _, active := a.activeLeases[id]; active {
-		if a.lastEvent == nil {
-			a.lastEvent = make(map[domain.ID]time.Time)
-		}
+	if activeEpoch, active := a.activeLeases[id]; active && activeEpoch == epoch && at.After(a.lastEvent[id]) {
 		a.lastEvent[id] = at
 	}
 	a.mu.Unlock()
@@ -1968,11 +1990,20 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		return nil
 	}
 	var hostedL3 *domain.HostedL3Report
-	if a.hostL3 != nil {
-		restartAttempted, restartOK, rotated, err := a.hostL3.tick(ctx)
-		a.hostL3.logError(err)
-		report := a.hostL3.report(restartAttempted, restartOK, rotated)
-		hostedL3 = &report
+	var hostRuntime *string
+	h := a.hostL3
+	if h != nil {
+		hostRuntime = &h.spec.Runtime
+	}
+	// A refused pull leaves no report. It must not trigger another registration.
+	register := h != nil && h.instance == ""
+	if h != nil && !register {
+		restartAttempted, restartOK, rotated, err := h.tick(ctx)
+		h.logError(err)
+		report := h.report(restartAttempted, restartOK, rotated)
+		if report.Epoch > 0 {
+			hostedL3 = &report
+		}
 	}
 	poolIDs := make([]domain.ID, 0, len(a.cfg.Runtimes))
 	for _, spec := range a.cfg.Runtimes {
@@ -1980,21 +2011,34 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			poolIDs = append(poolIDs, spec.PoolID)
 		}
 	}
+	runtimes := a.qualifiedRuntimes()
+	if a.cfg.Concurrency == 0 {
+		// The separate hosted service cannot declare the worker's pools unavailable.
+		poolIDs, runtimes = nil, nil
+	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
-		PoolIDs:  poolIDs,
-		NodeID:   a.cfg.NodeID,
-		Build:    buildID(),
-		Leases:   a.snapshotLeases(),
-		NodeNow:  a.now(),
-		Runtimes: a.qualifiedRuntimes(),
-		Instance: a.instance,
-		Draining: a.Draining(),
-		HostedL3: hostedL3,
-		Roots:    a.rootReport(),
-		Upgrade:  a.upgradeReport(),
+		PoolIDs:     poolIDs,
+		NodeID:      a.cfg.NodeID,
+		Build:       buildID(),
+		Leases:      a.snapshotLeases(),
+		NodeNow:     a.now(),
+		Runtimes:    runtimes,
+		Instance:    a.instance,
+		Draining:    a.Draining(),
+		Hosting:     register,
+		HostRuntime: hostRuntime,
+		HostedL3:    hostedL3,
+		Roots:       a.rootReport(),
+		Upgrade:     a.upgradeReport(),
 	})
 	if err != nil {
 		return err
+	}
+	if register {
+		h.instance = a.instance
+		h.selectionEpoch = res.L3Epoch
+		_, _, _, err := h.tick(ctx)
+		h.logError(err)
 	}
 	a.mu.Lock()
 	a.targetVersion = res.TargetVersion

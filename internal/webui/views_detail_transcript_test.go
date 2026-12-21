@@ -11,9 +11,9 @@ func TestDetailAttemptShowsTranscriptLink(t *testing.T) {
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();
 	  j.attempts = [
 	    { attempt_no: 1, intent_rev: 1, run_ids: ["run-1"], verification: { result: "fail" }, artifact_hashes: ["aaaa"] },
-	    { attempt_no: 2, intent_rev: 1, run_ids: ["run-1"], verification: { result: "pass" }, artifact_hashes: ["bbbb", "cccc"] },
+	    { attempt_no: 2, intent_rev: 1, run_ids: ["run-1"], verification: { result: "pass" }, artifact_hashes: ["bbbb", "c".repeat(64)] },
 	  ];
-	  j.artifacts = [{ sha256: "aaaa", type: "diff", size: 12 }, { sha256: "bbbb", type: "diff", size: 12 }, { sha256: "cccc", type: "log", size: 900 }];
+	  j.artifacts = [{ sha256: "aaaa", type: "diff", size: 12 }, { sha256: "bbbb", type: "diff", size: 12 }, { sha256: "c".repeat(64), type: "log", secret_scan: "clean", size: 900 }];
 	  return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; return true; })()`)
 	p.open("O4.KR2.W8", "")
 
@@ -21,7 +21,7 @@ func TestDetailAttemptShowsTranscriptLink(t *testing.T) {
 	p.eq("attempt 2 (has a log artifact) shows a transcript link", `document.querySelector('.ip-attempt[data-attempt="2"] [data-evidence]')?.getAttribute("aria-label")`, "Transcript")
 
 	p.Eval(t, `document.querySelector('.ip-attempt[data-attempt="2"] [data-evidence]').click()`)
-	p.eq("clicking it opens the log artifact by hash", `JSON.stringify(window.__opened.at(-1))`, `{"sha":"cccc","title":"Transcript"}`)
+	p.eq("clicking it opens the log artifact by hash", `JSON.stringify(window.__opened.at(-1))`, `{"sha":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","title":"Transcript"}`)
 }
 
 // TestDetailBuildStageShowsTranscriptLinkOnce: a delivered item whose BUILD stage had more than one

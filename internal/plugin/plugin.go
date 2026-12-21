@@ -289,6 +289,8 @@ type VerifyRequest struct {
 	BaseOID        string          `json:"base_oid,omitempty"`
 	// Env carries the node's per-run environment (CPU cap) onto the check's process.
 	Env map[string]string `json:"env,omitempty"`
+	// OnOutput reports child stdout or stderr activity. It may be called concurrently.
+	OnOutput func() `json:"-"`
 }
 
 // VerifyResult reports a deterministic check outcome and its evidence artifacts (SPEC §12.2).

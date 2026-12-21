@@ -193,3 +193,24 @@ func TestSetupConfigExampleParses(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeAcceptanceTarget(t *testing.T) {
+	raw := `{"role":"reviewer","dossier_id":"example","intent_rev":1,"artifact_sha256":"` + strings.Repeat("a", 64) + `"}`
+	cfg, err := parseNodeRunArgs([]string{"--once", "--accept-only", raw})
+	if err != nil || cfg.Acceptance == nil || cfg.Acceptance.DossierID != "example" {
+		t.Fatalf("missing acceptance target: %v", err)
+	}
+	for _, args := range [][]string{
+		{"--accept-only", raw},
+		{"--once", "--accept-only", raw, "--accept-only", raw},
+		{"--once", "--accept-only", raw, "--host-l3", `{"member":"alice","runtime":"fake"}`},
+		{"--once", "--accept-only", "null"},
+		{"--once", "--accept-only", strings.Replace(raw, "reviewer", "merge", 1)},
+		{"--once", "--accept-only", strings.Replace(raw, `"intent_rev":1`, `"intent_rev":2,"intent_rev":1`, 1)},
+		{"--once", "--accept-only", strings.Replace(raw, "artifact_sha256", "unknown", 1)},
+	} {
+		if _, err := parseNodeRunArgs(args); err == nil {
+			t.Fatalf("accepted %q", args)
+		}
+	}
+}

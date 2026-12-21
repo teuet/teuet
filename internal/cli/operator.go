@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -59,9 +61,11 @@ type opResult struct {
 type operation func(context.Context, *operator, string) (opResult, error)
 
 type parsedOp struct {
-	run       operation
-	output    outputMode
-	localOnly bool
+	run            operation
+	output         outputMode
+	localOnly      bool
+	localPlanner   bool
+	journalContent []byte
 }
 
 type success struct {
@@ -89,6 +93,10 @@ func localOperation(parsed parsedOp, err error) (parsedOp, error) {
 }
 
 func parseOperator(args []string) (parsedOp, error) {
+	return parseOperatorInput(args, os.Stdin)
+}
+
+func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	if len(args) == 0 {
 		return parsedOp{}, errors.New("missing operator command")
 	}
@@ -474,10 +482,11 @@ func parseOperator(args []string) (parsedOp, error) {
 		if parsed, ok, err := parseOKROperator(name, p, rest); ok {
 			return parsed, err
 		}
-		return parseTeamOperator(name, p, rest)
+		return parseTeamOperator(name, p, rest, input)
 	}
 	parsed, err := p.build(rest, validate, op)
-	parsed.localOnly = name == "side-effect resolve" || name == "objective renumber" || name == "okr prune"
+	parsed.localPlanner = name == "objective renumber" || name == "okr prune"
+	parsed.localOnly = name == "side-effect resolve" || parsed.localPlanner
 	return parsed, err
 }
 
@@ -742,7 +751,7 @@ func claimOperation(p *options, args []string) (parsedOp, error) {
 		}
 		return claimSummary(res, "item "+shortID(res.Item.ID), res.Dossier, false), nil
 	})
-	parsed.localOnly = hasRef
+	parsed.localOnly, parsed.localPlanner = hasRef, hasRef
 	return parsed, err
 }
 

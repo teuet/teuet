@@ -18,9 +18,7 @@ import (
 // HostL3Spec is `teuet node run --host-l3`'s JSON argument (SPEC §8.3,
 // requirement 1): which member's L3 to host, which runtime adapter and model/effort to run
 // it with, any extra CLI args that runtime needs (e.g. a remote-control flag), and the
-// working directory to start it in. None of this ever reaches L0 (K5, pull-only): the node
-// only ever reports the lease request and heartbeat facts defined on HostedL3Lease/
-// HostedL3Heartbeat.
+// working directory to start it in. Only the member and runtime name enter the lease request.
 type HostL3Spec struct {
 	Member    domain.ID `json:"member"`
 	Runtime   string    `json:"runtime"`
@@ -65,7 +63,7 @@ type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 // once the soft rotation threshold is crossed (SPEC §8.3, requirement 3): always
 // the same text, never model-generated, so the ritual is the same for every member and every
 // run.
-const softRotationPrepareMessage = "Your context is running low; prepare to rotate. Run `teuet l3 journal set --ready` with your status vs goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const softRotationPrepareMessage = "Your context is running low; prepare to rotate. Use the journal version from your brief or from `teuet l3 journal show` (0 if none) as the base for your update. Run `teuet l3 journal set --expected-version <version> --ready` with your status vs goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
@@ -182,6 +180,10 @@ type hostL3Supervisor struct {
 	// soft rotation never completes without one; the hard threshold still rotates regardless.
 	journalReady func(ctx context.Context) (bool, error)
 
+	instance       string
+	selectionEpoch int64
+	proof          string
+
 	mu            sync.Mutex
 	leaseEpoch    int64
 	sessionID     string
@@ -234,7 +236,17 @@ func (h *hostL3Supervisor) now() time.Time {
 // refusal (another node already hosts this member) is returned to the caller unchanged so
 // `node run --host-l3` fails loudly at startup instead of silently fighting another host.
 func (h *hostL3Supervisor) acquireLease(ctx context.Context) error {
-	lease, err := h.client.RequestHostL3(ctx, kernel.HostL3Request{NodeID: h.cfg.NodeID, MemberID: h.spec.Member})
+	h.mu.Lock()
+	epoch := h.leaseEpoch
+	h.mu.Unlock()
+	acquire := epoch == 0
+	if acquire {
+		epoch = h.selectionEpoch
+	}
+	lease, err := h.client.RequestHostL3(ctx, kernel.HostL3Request{
+		NodeID: h.cfg.NodeID, MemberID: h.spec.Member, Runtime: h.spec.Runtime,
+		Instance: h.instance, Acquire: acquire, Epoch: epoch, ProofHash: domain.SHA256Hex([]byte(h.proof)),
+	})
 	if err != nil {
 		return err
 	}

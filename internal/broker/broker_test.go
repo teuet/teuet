@@ -142,7 +142,7 @@ func TestClassifyProbeClasses(t *testing.T) {
 				if decision.RaiseAlertKind != nil || decision.Snapshot.Circuit != domain.CircuitClosed {
 					t.Fatalf("non-incident changed the circuit: %+v", decision)
 				}
-				if decision.Snapshot.RemainingUnits.Value == nil || *decision.Snapshot.RemainingUnits.Value != units {
+				if decision.Snapshot.RemainingUnits.Value != nil || decision.Snapshot.RemainingUnits.Unavailable != "quota_probe_failed" {
 					t.Fatalf("units = %+v", decision.Snapshot.RemainingUnits)
 				}
 			}
@@ -394,12 +394,13 @@ func TestAdmitFallbackPacing(t *testing.T) {
 		Attempt:        0,
 		Now:            testNow,
 	})
-	if noFallback.Admitted || noFallback.WaitReason != WaitCircuitOpen || noFallback.RetryAt == nil || !noFallback.RetryAt.Equal(retry) {
+	if noFallback.Admitted || noFallback.WaitReason != WaitQuotaExhausted || noFallback.RetryAt == nil || !noFallback.RetryAt.Equal(retry) {
 		t.Fatalf("wait = %+v", noFallback)
 	}
 
 	refill := failed
 	refill.RetryAt = new(testNow)
+	refill.RemainingUnits = domain.Unavailable[int]("probe_omitted_units", testNow)
 	refilled := New(nil).Admit(AdmitRequest{
 		CandidatePools: []domain.PoolSnapshot{refill},
 		FailedPoolID:   new(domain.ID("pool-a")),
@@ -410,7 +411,7 @@ func TestAdmitFallbackPacing(t *testing.T) {
 		t.Fatalf("refill = %+v", refilled)
 	}
 
-	stale := freshPool("pool-a", 0, testNow.Add(-ProbeInterval))
+	stale := freshPool("pool-a", 1, testNow.Add(-ProbeInterval))
 	stale.Circuit = domain.CircuitOpen
 	stale.IncidentID = "inc-a"
 	stale.RetryAt = new(testNow)
@@ -519,6 +520,28 @@ func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
 		got := New(&seqIDs{}).ClassifyProbe(domain.PoolSnapshot{ID: "pool-a"}, ProbeInput{PoolID: "pool-a", ErrorClass: class, At: testNow})
 		if got.RaiseAlertKind == nil || *got.RaiseAlertKind != domain.AlertFailover {
 			t.Fatalf("%s: alert %v", class, got.RaiseAlertKind)
+		}
+	}
+}
+
+func TestFailedProbeClearsQuota(t *testing.T) {
+	b := New(nil)
+	success := b.ClassifyProbe(domain.PoolSnapshot{ID: "pool-a"}, ProbeInput{
+		OK: true, RemainingUnits: new(1), CapacityUnits: new(1), At: testNow,
+		QuotaWindow: domain.QuotaWindow{Window: "90m", ResetsAt: new(testNow.Add(90 * time.Minute))},
+	}).Snapshot
+	for _, reason := range []string{"", "quota_source_unavailable"} {
+		failed := b.ClassifyProbe(success, ProbeInput{
+			ErrorClass: "environment", QuotaUnavailable: reason, At: testNow.Add(time.Second),
+		}).Snapshot
+		want := reason
+		if want == "" {
+			want = "quota_probe_failed"
+		}
+		if failed.RemainingUnits.Value != nil || failed.RemainingFraction.Value != nil ||
+			failed.RemainingUnits.Unavailable != want || failed.RemainingFraction.Unavailable != want ||
+			failed.Window != "" || failed.ResetsAt != nil || failed.ProbeOK == nil || *failed.ProbeOK {
+			t.Errorf("failed probe with reason %q retained quota or lost the failure reason: %+v", reason, failed)
 		}
 	}
 }

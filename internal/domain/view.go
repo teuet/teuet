@@ -40,15 +40,16 @@ type Evidence struct {
 
 // InboxGroup groups open Asks, steer disputes, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
 type InboxGroup struct {
-	Addressee    ID              `json:"addressee"`
-	RootCauseKey string          `json:"root_cause_key,omitempty"`
-	Tier         InboxTier       `json:"tier"`
-	Asks         []Ask           `json:"asks"`
-	Conflicts    []SteerConflict `json:"conflicts"`
-	Alerts       []Alert         `json:"alerts"`
-	Findings     []AuditFinding  `json:"findings,omitempty"`
-	DossierIDs   []ID            `json:"dossier_ids"`
-	Evidence     Evidence        `json:"evidence"`
+	Addressee      ID              `json:"addressee"`
+	RootCauseKey   string          `json:"root_cause_key,omitempty"`
+	Tier           InboxTier       `json:"tier"`
+	Asks           []Ask           `json:"asks"`
+	Conflicts      []SteerConflict `json:"conflicts"`
+	Alerts         []Alert         `json:"alerts"`
+	Findings       []AuditFinding  `json:"findings,omitempty"`
+	DossierIDs     []ID            `json:"dossier_ids"`
+	Evidence       Evidence        `json:"evidence"`
+	DossierHandles []string        `json:"dossier_handles,omitempty"`
 }
 
 // ShortGitOIDLen is the deterministic prefix length for ShortOID in L0 projections (SPEC §1.3 K2, K4).
@@ -68,8 +69,9 @@ type DossierWait struct {
 	State      DossierState `json:"state"`
 	WaitingOn  WaitingOn    `json:"waiting_on"`
 	ParkReason *ParkReason  `json:"park_reason,omitempty"`
-	// Detail says why a non-parked wait exists; DetailUnavailable explains its absence (K7).
+	// Detail says why the primary wait exists; DetailUnavailable explains its absence (K7).
 	Detail            *WaitDetail `json:"detail,omitempty"`
+	SecondaryDetail   *WaitDetail `json:"secondary_detail,omitempty"`
 	DetailUnavailable string      `json:"detail_unavailable,omitempty"`
 	Since             time.Time   `json:"since"`
 	Evidence          Evidence    `json:"evidence"`
@@ -298,8 +300,10 @@ type KRProgress struct {
 	CancelledCount int              `json:"cancelled_count"`
 	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
 	DossierIDs     []ID             `json:"dossier_ids"`
-	// Remaining counts dossiers that are neither confirmed nor cancelled. Next is the one
-	// dossier that moves the KR next; nil when nothing remains. No time forecast is made (K7).
+	Owner          ID               `json:"owner"`
+	ETASeconds     Reading[float64] `json:"eta_seconds"` // Estimated wall time for remaining dossiers.
+	// Remaining counts non-folded dossiers outside terminal states.
+	// Next is the dossier that moves the KR next, or nil when nothing remains.
 	Remaining int     `json:"remaining"`
 	Next      *KRNext `json:"next,omitempty"`
 }

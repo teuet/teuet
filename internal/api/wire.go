@@ -51,6 +51,7 @@ var rpcErrors = []struct {
 	code   string
 	status int
 }{
+	{kernel.ErrHostL3LeaseHeld, "host_l3_held", http.StatusConflict},
 	{kernel.ErrStaleEpoch, "stale_epoch", http.StatusConflict},
 	{kernel.ErrForbidden, "forbidden", http.StatusForbidden},
 	{genome.ErrForbiddenZone, "forbidden_zone", http.StatusForbidden},

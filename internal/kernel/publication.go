@@ -19,17 +19,6 @@ import (
 // (SPEC §4.10, §9.7). Keeping the kernel free of filesystem I/O both honors K2
 // and lets a node on a different machine than L0 complete the merge.
 func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSideEffectRequest) error {
-	reviewed, _, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
-	if err != nil {
-		return err
-	}
-	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-	if err != nil {
-		return err
-	}
-	if !reviewed || (run.DossierID != nil && !matches[run.ID]) {
-		return merge.ErrPushRejected
-	}
 	// Resolve the target repository by identity — the repository whose canonical
 	// publication target is req.Target — not by the node's checkout path.
 	id, ok, err := c.resolvePublicationRepo(d, run, req.Target)
@@ -49,6 +38,10 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 	}
 	repo := repos[idx]
 	if len(d.RepoTargets) > 1 {
+		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+		if err != nil {
+			return err
+		}
 		published, err := dispatch.PublishedTargets(c.ctx, c.tx, d, matches)
 		if err != nil {
 			return err

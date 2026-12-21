@@ -580,6 +580,11 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		for i := range groups {
 			groups[i].Findings = slices.Clone(groups[i].Findings)
 			normalizeFindingEvidence(groups[i].Findings)
+			for _, id := range groups[i].DossierIDs {
+				if d, ok := byDossier[id]; ok && d.Handle.Handle != "" {
+					groups[i].DossierHandles = append(groups[i].DossierHandles, d.Handle.Handle)
+				}
+			}
 		}
 		view.Inbox = domain.Measured(groups, asOf)
 
@@ -838,37 +843,34 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 	return out
 }
 
-// waitDetail derives why a non-parked dossier waits from data the read already holds.
-// reason is the code recorded with the latest waiting_on change, if any.
-func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string) (*domain.WaitDetail, string) {
-	switch {
-	case held != "":
-		return &domain.WaitDetail{Token: "held: predicate " + held + " unmet", HeldPredicate: held}, ""
-	case d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitNone:
-		return &domain.WaitDetail{Token: "acceptance_review"}, ""
-	case d.WaitingOn == domain.WaitHuman:
-		for _, a := range asks {
-			if slices.Contains(a.DossierIDs, d.ID) && waitingForAsk([]domain.Ask{a}) {
-				return &domain.WaitDetail{Ref: a.ID, Token: string(a.Kind)}, ""
-			}
-		}
-		if d.State == domain.DossierDelivered {
-			return &domain.WaitDetail{Token: "human_decision"}, ""
-		}
-	case d.WaitingOn == domain.WaitDeps:
-		for _, id := range d.DependsOn {
-			if st, ok := states[id]; !ok || st != domain.DossierConfirmed {
-				token := "unknown"
-				if ok {
-					token = string(st)
-				}
-				return &domain.WaitDetail{Ref: id, Token: token}, ""
-			}
-		}
-	case reason != "":
-		return &domain.WaitDetail{Token: reason}, ""
+// waitDetail uses only facts already loaded by the query.
+func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
+	kind := d.WaitingOn
+	if held != "" {
+		return kind, &domain.WaitDetail{Token: "held: predicate " + held + " unmet", HeldPredicate: held}
 	}
-	return nil, "wait_reason_not_recorded"
+	if d.State == domain.DossierDelivered && kind == domain.WaitNone {
+		return kind, &domain.WaitDetail{Token: "acceptance_review"}
+	}
+	if kind == domain.WaitHuman || legacyTimedPark {
+		if a := blockingAsk(asks, d.ID); a != nil {
+			return domain.WaitHuman, &domain.WaitDetail{Ref: a.ID, Token: string(a.Kind)}
+		}
+		if kind == domain.WaitHuman && (d.State == domain.DossierDelivered || (d.State == domain.DossierParked && d.Delivery != nil)) {
+			return kind, &domain.WaitDetail{Token: "human_decision"}
+		}
+	}
+	if kind == domain.WaitDeps || legacyTimedPark {
+		for _, id := range d.DependsOn {
+			if st, ok := states[id]; ok && st != domain.DossierConfirmed {
+				return domain.WaitDeps, &domain.WaitDetail{Ref: id, Token: string(st)}
+			}
+		}
+	}
+	if kind != domain.WaitHuman && kind != domain.WaitDeps && !legacyTimedPark && reason != "" {
+		return kind, &domain.WaitDetail{Token: reason}
+	}
+	return kind, nil
 }
 
 // heldPredicates maps each dossier to the predicate of its current fence-rejected Hold, if any
@@ -967,11 +969,37 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 				wait.Evidence.ArtifactHashes = append([]domain.Hash{}, ev.Detail.ArtifactHashes...)
 			}
 		}
-		if d.State != domain.DossierParked {
-			if conflict != nil {
-				wait.Detail, wait.DetailUnavailable = conflict, ""
-			} else {
-				wait.Detail, wait.DetailUnavailable = waitDetail(d, asks, states, reason, held)
+		outsideWait, outside := parkWait(d)
+		if outside == nil {
+			for _, id := range d.DependsOn {
+				if _, known := states[id]; !known {
+					outsideWait = domain.WaitExternal
+					outside = &domain.WaitDetail{Ref: id, Token: "outside dependency"}
+					break
+				}
+			}
+		}
+		// Timed parks written before the outside wait values could store none.
+		legacyTimedPark := outsideWait == domain.WaitTime && d.WaitingOn == domain.WaitNone
+		switch {
+		case conflict != nil:
+			wait.Detail = conflict
+		case d.State != domain.DossierParked || d.WaitingOn != domain.WaitNone || held != "" || legacyTimedPark:
+			wait.WaitingOn, wait.Detail = waitDetail(d, asks, states, reason, held, legacyTimedPark)
+			if wait.Detail == nil {
+				wait.DetailUnavailable = "wait_reason_not_recorded"
+			}
+		}
+		if outside != nil {
+			switch {
+			case held != "" && (d.WaitingOn == outsideWait || d.WaitingOn == domain.WaitNone):
+				wait.WaitingOn, wait.SecondaryDetail = domain.WaitHuman, outside
+			case conflict == nil && (wait.WaitingOn == outsideWait || (wait.Detail == nil && (wait.WaitingOn == domain.WaitDeps ||
+				(wait.WaitingOn == domain.WaitNone && d.State == domain.DossierParked)))):
+				// Older rows can still have deps for a missing dependency or none for a timed park.
+				wait.WaitingOn, wait.Detail, wait.DetailUnavailable = outsideWait, outside, ""
+			default:
+				wait.SecondaryDetail = outside
 			}
 		}
 		if d.Delivery != nil && !slices.Contains(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256) {

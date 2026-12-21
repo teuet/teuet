@@ -290,13 +290,27 @@ function artifactGroup(g, open, n, view) {
     el("details", { class: "ip-fold" }, el("summary", {}, t("detail.artifacts.more", { n: rest.length })), ...rest));
 }
 
+function canReadArtifacts(ctx) {
+  const auth = ctx.me?.auth;
+  return !auth?.scope?.invite_only && ["human", "l3"].includes(auth?.principal?.kind);
+}
+
+function canOpenTranscript(ctx, artifact) {
+  return artifact.type === "log" && /^[a-f0-9]{64}$/.test(artifact.sha256) &&
+    ["clean", "redacted"].includes(artifact.secret_scan) &&
+    Boolean(ctx.openArtifact) && canReadArtifacts(ctx);
+}
+
 // artifactsBlock lists a stage's CAS artifacts, one group per run (view.stage_artifacts is already
 // grouped and ordered by L0 — K4): the panel renders it, it does not derive it.
 function artifactsBlock(ctx, view, stage) {
   const groups = (view.stage_artifacts || []).filter((g) => g.stage === stage);
-  if (!groups.length) return [];
+  const visible = (a) => stage !== "work" || a.type !== "log" || canOpenTranscript(ctx, a);
+  const numbered = groups.map((g, i) => ({ ...g, n: i + 1, artifacts: g.artifacts.filter(visible) }))
+    .filter((g) => g.artifacts.length);
+  if (!numbered.length) return [];
   const open = (a) => ctx.openArtifact?.(a.sha256, a.type);
-  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...groups.map((g, i) => artifactGroup(g, open, i + 1, view)))];
+  return [el("div", { class: "ip-artifacts", dataset: { artifacts: stage } }, ...numbered.map((g) => artifactGroup(g, open, g.n, view)))];
 }
 
 function stageBody(ctx, item, stage, cell) {
@@ -327,14 +341,20 @@ function stageBody(ctx, item, stage, cell) {
     const runEvidence = d.delivery
       ? art(d.delivery.artifact_sha256, t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length }))
       : n > 1 ? evidence(t("detail.evidence"), () => ctx.openEvidence?.({ title: t("detail.runs", { n }), dossierID: d.id })) : null;
+    const transcript = last?.id && (view.stage_artifacts || [])
+      .find((group) => group.stage === stage && group.run_id === last.id)?.artifacts?.find((a) => canOpenTranscript(ctx, a));
+    const transcriptLabel = t("detail.attempts.transcript");
     rows = [
       ...(runs.length ? [row(
         ...(n > 1 ? [t("detail.runs.last", { n, run: runLabel(last) })] : [runLabel(last)]),
-        ...(runEvidence ? [runEvidence] : []),
+        ...(runEvidence && canReadArtifacts(ctx) ? [runEvidence] : []),
+        transcript
+          ? recordLink(transcriptLabel, () => ctx.openArtifact?.(transcript.sha256, transcriptLabel))
+          : el("span", { class: "muted small" }, t("detail.runs.noTranscript")),
         outcome ? tone(outcome, outcome === "succeeded" ? "ok" : "danger") : tone(word("running"), "l0"))] : []),
       ...(earlier.length ? [el("details", { class: "ip-fold" },
         el("summary", {}, earlier.length === 1 ? t("detail.attempts.fold.one") : t("detail.attempts.more", { n: earlier.length })),
-        ...earlier.map((a, i) => attemptRow(a, view, i + 1)))] : []),
+        ...earlier.map((a, i) => attemptRow(ctx, a, view, i + 1)))] : []),
     ];
   } else if (stage === "verify") {
     const probes = latestProbes(view);
@@ -432,9 +452,9 @@ function attemptOutcome(a) {
 // attemptTranscript finds this attempt's node-local run transcript, if one was uploaded: the
 // log-type artifact among its artifact_hashes (SPEC §9.1, §11.3). Every other artifact type
 // already has its own evidence link (delivery, probe); the transcript's is here.
-function attemptTranscript(a, view) {
+function attemptTranscript(ctx, a, view) {
   const hashes = new Set(a.artifact_hashes || []);
-  return (view.artifacts || []).find((art) => art.type === "log" && hashes.has(art.sha256));
+  return (view.artifacts || []).find((art) => hashes.has(art.sha256) && canOpenTranscript(ctx, art));
 }
 
 // attemptApproachLine renders a one-line excerpt of this attempt's raw approach text (inline
@@ -448,25 +468,25 @@ function attemptApproachLine(a) {
   return el("p", { class: "ip-attempt-approach muted small" }, el("strong", {}, t("detail.attempts.workerReport")), " ", ...renderInlineCode(raw));
 }
 
-function attemptRow(a, view, n) {
+function attemptRow(ctx, a, view, n) {
   const label = a.folded_from ? t("detail.attempts.folded", { n, handle: a.folded_from }) : t("detail.attempts.n", { n });
   const outcome = attemptOutcome(a);
-  const transcript = attemptTranscript(a, view);
+  const transcript = attemptTranscript(ctx, a, view);
   // .ip-attempt-worker truncates the model/node part at phone width (section 2.8) so the row never wraps.
   const cells = el("div", { class: "ip-row ip-attempt-cells" },
     el("span", {}, label), el("span", { class: "ip-attempt-worker" }, attemptWorker(a, view)),
     outcome ? tone(outcome, outcome === "pass" ? "ok" : outcome === "fail" ? "danger" : "warn") : el("span", {}),
     el("span", {}, attemptWhen(a, view)), el("span", { class: "muted small" }, `rev ${a.intent_rev}`),
-    transcript && evidence(t("detail.attempts.transcript"), () => S.ctx?.openArtifact?.(transcript.sha256, t("detail.attempts.transcript"))));
+    transcript && evidence(t("detail.attempts.transcript"), () => ctx.openArtifact(transcript.sha256, t("detail.attempts.transcript"))));
   return el("div", { class: "ip-attempt", dataset: { attempt: String(n) } }, cells, attemptApproachLine(a));
 }
 
 // attemptsBlock collapses to the latest ATTEMPTS_COLLAPSED attempts; earlier ones (including folded retries) sit
 // behind a <details> disclosure, one tap away.
-function attemptsBlock(view) {
+function attemptsBlock(ctx, view) {
   const attempts = view.attempts || [];
   if (!attempts.length) return [];
-  const rows = attempts.map((a, i) => attemptRow(a, view, i + 1));
+  const rows = attempts.map((a, i) => attemptRow(ctx, a, view, i + 1));
   const latest = rows.slice(-ATTEMPTS_COLLAPSED);
   const earlier = rows.slice(0, -ATTEMPTS_COLLAPSED);
   return [
@@ -675,7 +695,8 @@ function build() {
     el("div", { class: "ip-intro" },
       el("p", { class: "ip-handle mono muted small", dataset: { itemHandle: "" } }),
       el("h2", { class: "ip-title", id: "ip-title", tabindex: "-1", dataset: { itemTitle: "" } }),
-      el("p", { class: "ip-phrase", dataset: { phrase: "" } })),
+      el("p", { class: "ip-phrase", dataset: { phrase: "" } }),
+      el("div", { dataset: { itemConflict: "" } })),
     el("div", { class: "ip-pipeline", dataset: { section: "pipeline" } },
       el("div", { class: "ip-rail", "aria-hidden": "true" }),
       STAGES.map((s) => el("section", { class: "ip-stage", dataset: { stage: s } },
@@ -961,6 +982,10 @@ function paintContent(entry, { quiet = false } = {}) {
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
   paintShell(entry);
+  const conflict = view.conflicts?.some(c => !c.resolved_at);
+  $("[data-item-conflict]").replaceChildren(...(conflict ? [
+    el("span", { class: "pill pill-warn", dataset: { steerConflict: "" } }, t("inbox.conflict")),
+  ] : []));
   const body = $("[data-item-body]");
   const top = body.scrollTop;
   const changeSec = renderChangeSection(ctx, view);
@@ -984,7 +1009,7 @@ function paintContent(entry, { quiet = false } = {}) {
   } else {
     existingMessages?.remove();
   }
-  $(".ip-attempts").replaceChildren(...attemptsBlock(view));
+  $(".ip-attempts").replaceChildren(...attemptsBlock(ctx, view));
   for (const s of STAGES) {
     const sec = $(`[data-stage="${s}"]`);
     const bodyEl = sec.querySelector(".ip-stage-body");

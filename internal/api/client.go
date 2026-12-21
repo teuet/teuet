@@ -26,9 +26,10 @@ import (
 // Client is the unified authenticated HTTP client over either a remote URL or a local Unix socket.
 // It satisfies nodeagent.KernelClient and nodeagent.CASPresigner in addition to human/L3/team operations.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	l3Session string
+	baseURL   string
+	token     string
+	http      *http.Client
 }
 
 var (
@@ -76,7 +77,12 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		}
 		base = strings.TrimRight(u.String(), "/")
 	}
-	return &Client{baseURL: base, token: cfg.Token, http: &client}, nil
+	if cfg.L3Session != "" {
+		if _, _, err := parseL3Session(cfg.L3Session); err != nil {
+			return nil, errors.New("invalid L3 session file")
+		}
+	}
+	return &Client{l3Session: cfg.L3Session, baseURL: base, token: cfg.Token, http: &client}, nil
 }
 
 // --- Health & Auth ---
@@ -527,6 +533,9 @@ func (c *Client) request(ctx context.Context, method, path string, q url.Values,
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.l3Session != "" && method == http.MethodPost {
+		req.Header.Set(L3SessionHeader, c.l3Session)
 	}
 	return c.http.Do(req)
 }

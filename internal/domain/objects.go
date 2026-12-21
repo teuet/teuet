@@ -72,10 +72,9 @@ type Run struct {
 	LeaseEpoch     int64      `json:"lease_epoch"`
 	LeaseNonceHash Hash       `json:"-"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
-	// LastEventAt is the kernel-clock-normalized time of this lease's last node
-	// heartbeat-reported runtime event (nil before the first one). It is set outside
-	// the audit log like LeaseExpiresAt, and feeds only the run_silent detector
-	// (SPEC §5.1, §8.3); it never gates dispatch.
+	// LastEventAt starts at lease grant and advances with runtime events or verifier
+	// command output reported by the node. It is normalized to the kernel clock
+	// and feeds the silence and loop detectors (SPEC §5.1, §8.3).
 	LastEventAt          *time.Time           `json:"last_event_at,omitempty"`
 	SessionID            string               `json:"session_id,omitempty"`
 	PoolID               ID                   `json:"pool_id,omitempty"`

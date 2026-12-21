@@ -87,16 +87,53 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 	}
 	next.UpdatedAt = at
 	next.LastProbeAt = &at
+	percent := input.RemainingPercent
+	if percent != nil && !(*percent >= 0 && *percent <= 100) {
+		percent = nil
+		input.QuotaUnavailable = "probe_invalid_units"
+	}
+	units := input.RemainingUnits
+	positive := units != nil && *units > 0
+	exhausted := units != nil && *units == 0
+	if percent != nil {
+		positive, exhausted = *percent > 0, *percent == 0
+	}
+	if input.OK && exhausted {
+		input.OK, input.ErrorClass = false, "quota"
+		if input.RetryAt == nil {
+			input.RetryAt = input.ResetsAt
+		}
+	}
 	next.ProbeOK = &input.OK
+	kind := circuitAlert(strings.ToLower(strings.TrimSpace(input.ErrorClass)))
+	if !input.OK && kind == "" {
+		reason := input.QuotaUnavailable
+		if reason == "" {
+			reason = "quota_probe_failed"
+		}
+		next.QuotaWindow = domain.QuotaWindow{}
+		next.RemainingUnits = domain.Unavailable[int](reason, at)
+		next.RemainingFraction = domain.Unavailable[float64](reason, at)
+		return decision
+	}
+	next.QuotaWindow = input.QuotaWindow
+	if next.ResetsAt != nil {
+		next.ResetsAt = new(domain.UTC(*next.ResetsAt))
+	}
+	next.RemainingUnits, next.RemainingFraction = quotaReadings(units, input.CapacityUnits, at)
+	if percent != nil {
+		next.RemainingFraction = domain.Measured(*percent/100, at)
+	} else if next.RemainingFraction.Value == nil && input.QuotaUnavailable != "" {
+		next.RemainingFraction = domain.Unavailable[float64](input.QuotaUnavailable, at)
+	}
 
 	if input.OK && next.Circuit == domain.CircuitOpen && next.RetryAt != nil && at.Before(domain.UTC(*next.RetryAt)) &&
-		(input.RemainingUnits == nil || *input.RemainingUnits <= 0) {
+		!positive {
 		// A passing probe without a measured positive quota reading (codex's login
 		// check) proves only that the credential works, not that the vendor's stated
 		// quota window is over: the circuit stays open until RetryAt (SPEC §8.5) and
 		// ProbeOK keeps the failure, so the incident and its alert stay open too.
 		next.ProbeOK = copyPtr(current.ProbeOK)
-		next.RemainingUnits, next.RemainingFraction = quotaReadings(input.RemainingUnits, input.CapacityUnits, at)
 		return decision
 	}
 	if input.OK {
@@ -105,12 +142,6 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		next.Circuit = domain.CircuitClosed
 		next.IncidentID = ""
 		next.RetryAt = nil
-		next.RemainingUnits, next.RemainingFraction = quotaReadings(input.RemainingUnits, input.CapacityUnits, at)
-		return decision
-	}
-
-	kind := circuitAlert(strings.ToLower(strings.TrimSpace(input.ErrorClass)))
-	if kind == "" {
 		return decision
 	}
 
@@ -122,7 +153,6 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		next.RetryAt = nil
 	}
 	next.RetryAt = resolveRetry(next.ID, next.IncidentID, at, input.RetryAt, next.RetryAt)
-	next.RemainingUnits, next.RemainingFraction = quotaReadings(input.RemainingUnits, input.CapacityUnits, at)
 	return decision
 }
 
@@ -227,15 +257,24 @@ type poolFit struct {
 	reason   string
 }
 
+func quotaExhausted(pool domain.PoolSnapshot) bool {
+	units, fraction := pool.RemainingUnits, pool.RemainingFraction
+	return units.Unavailable == "" && units.Value != nil && *units.Value == 0 ||
+		fraction.Unavailable == "" && fraction.Value != nil && *fraction.Value == 0
+}
+
 // CircuitBlocked reports whether the pool is still waiting for recovery or its retry window.
 func CircuitBlocked(pool domain.PoolSnapshot, now time.Time) bool {
-	return (pool.Circuit == domain.CircuitOpen || pool.ProbeOK != nil && !*pool.ProbeOK) &&
+	return quotaExhausted(pool) || (pool.Circuit == domain.CircuitOpen || pool.ProbeOK != nil && !*pool.ProbeOK) &&
 		(pool.RetryAt == nil || now.Before(*pool.RetryAt))
 }
 
 // RecoveryCapacity bounds admissions once an open pool's retry window has elapsed.
 // A stale measurement is not remaining capacity.
 func RecoveryCapacity(pool domain.PoolSnapshot, now time.Time) int {
+	if quotaExhausted(pool) {
+		return 0
+	}
 	if pool.RemainingUnits.Stale || pool.RemainingFraction.Stale {
 		return 1
 	}
@@ -260,6 +299,10 @@ func assessPool(pool domain.PoolSnapshot, now time.Time) poolFit {
 		fit.reason = WaitProbeMissing
 		return fit
 	}
+	if quotaExhausted(pool) {
+		fit.reason = WaitQuotaExhausted
+		return fit
+	}
 	if CircuitBlocked(pool, now) {
 		fit.reason = WaitCircuitOpen
 		return fit
@@ -276,10 +319,6 @@ func assessPool(pool domain.PoolSnapshot, now time.Time) poolFit {
 	units, measured := readingUnits(pool.RemainingUnits)
 	if !measured {
 		fit.reason = WaitQuotaUnmeasured
-		return fit
-	}
-	if units <= 0 {
-		fit.reason = WaitQuotaExhausted
 		return fit
 	}
 	fit.eligible = true
@@ -363,6 +402,7 @@ func ownedSnapshot(pool domain.PoolSnapshot) domain.PoolSnapshot {
 	pool.ModelCapabilities = domain.CloneModelCapabilities(pool.ModelCapabilities)
 	pool.AllowedRepos = slices.Clone(pool.AllowedRepos)
 	pool.RetryAt = copyPtr(pool.RetryAt)
+	pool.ResetsAt = copyPtr(pool.ResetsAt)
 	pool.LastProbeAt = copyPtr(pool.LastProbeAt)
 	pool.ProbeOK = copyPtr(pool.ProbeOK)
 	pool.RemainingUnits.Value = copyPtr(pool.RemainingUnits.Value)
@@ -395,6 +435,11 @@ func Degraded(pool domain.PoolSnapshot) bool {
 	return !frac.Stale && frac.Unavailable == "" && frac.Value != nil && *frac.Value < quotaFloor
 }
 
+// ProviderWait reports whether a blocked pool has a scheduled retry.
+func ProviderWait(pool domain.PoolSnapshot, now time.Time) bool {
+	return pool.RetryAt != nil && now.Before(*pool.RetryAt) && CircuitBlocked(pool, now)
+}
+
 // CapacityWait reports whether every pool serving runtime sits in an accepted backoff window
 // (open circuit with a vendor or backoff RetryAt still ahead). The run is waiting on provider
 // capacity until the earliest RetryAt, not stalled.
@@ -404,7 +449,7 @@ func CapacityWait(pools []domain.PoolSnapshot, runtime string, now time.Time) (t
 		if pool.Runtime != runtime {
 			continue
 		}
-		if pool.RetryAt == nil || !CircuitBlocked(pool, now) {
+		if !ProviderWait(pool, now) {
 			return time.Time{}, false
 		}
 		if until.IsZero() || pool.RetryAt.Before(until) {

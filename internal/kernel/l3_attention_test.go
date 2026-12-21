@@ -25,7 +25,7 @@ func (f *hostL3Fixture) attentionAsks(member domain.ID) []domain.Ask {
 func TestHostedL3ApprovalWaitOpensSingleAsk(t *testing.T) {
 	f := newHostL3Fixture(t)
 	node := f.registerNode("node-a")
-	member := domain.ID("member-1")
+	member := owner.ID
 	_ = unwrap(f.requestHostL3(node.ID, member))(t)
 
 	// First attention signal at t=0: starts the 5-minute wait, does not open an Ask yet.
@@ -76,7 +76,7 @@ func TestHostedL3ApprovalWaitOpensSingleAsk(t *testing.T) {
 func TestHostedL3ActivityClosesAttentionAsk(t *testing.T) {
 	f := newHostL3Fixture(t)
 	node := f.registerNode("node-a")
-	member := domain.ID("member-1")
+	member := owner.ID
 	_ = unwrap(f.requestHostL3(node.ID, member))(t)
 
 	// Signal attention, then cross the 5-minute threshold so the Ask opens.

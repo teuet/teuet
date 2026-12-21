@@ -67,6 +67,7 @@ export const messages = {
   "detail.runs": { en: "{n} runs", zh: "{n} 次运行" },
   "detail.runs.one": { en: "{n} run", zh: "{n} 次运行" },
   "detail.runs.last": { en: "{n} runs · last: {run}", zh: "{n} 次运行 · 最近：{run}" },
+  "detail.runs.noTranscript": { en: "no transcript yet", zh: "暂无运行日志" },
   "detail.merge.target": { en: "Fast-forwarded {target}", zh: "已快进 {target}" },
   "detail.merge.done": { en: "Fast-forwarded {target} to {sha}", zh: "已将 {target} 快进到 {sha}" },
   "detail.merge.allowed": { en: "{policy} allowed", zh: "{policy} 已允许" },

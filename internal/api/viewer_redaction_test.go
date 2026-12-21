@@ -272,9 +272,7 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 		t.Fatal("missing demo cookie")
 	}
 	handles := regexp.MustCompile(`\b(alice|bob)\b`)
-	get := func(path string) string {
-		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-		defer cancel()
+	get := func(ctx context.Context, path string) string {
 		req := httptest.NewRequestWithContext(ctx, "GET", path, nil)
 		req.AddCookie(cookie)
 		res := httptest.NewRecorder()
@@ -288,13 +286,13 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 		}
 		return body
 	}
-	if body := get("/api/v1/auth/me"); !strings.Contains(body, `"id":"demo-viewer"`) {
+	if body := get(t.Context(), "/api/v1/auth/me"); !strings.Contains(body, `"id":"demo-viewer"`) {
 		t.Errorf("unexpected demo identity %s", body)
 	}
-	get("/api/v1/health")
+	get(t.Context(), "/api/v1/health")
 	dossier := "/api/v1/views/dossiers/" + string(f.dossierID)
 	for _, path := range f.paths() {
-		body := get(path)
+		body := get(t.Context(), path)
 		if path == dossier {
 			for _, want := range []string{`"owner":"member-1"`, "[member-1] [member-2] malice bobby", string(f.dossierID), "viewer-node"} {
 				if !strings.Contains(body, want) {
@@ -303,7 +301,9 @@ func TestDemoAliasesMemberHandles(t *testing.T) {
 			}
 		}
 	}
-	if body := get("/api/v1/events/stream?after=0"); !strings.Contains(body, "member-1 and member-2") {
+	streamCtx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if body := get(streamCtx, "/api/v1/events/stream?after=0"); !strings.Contains(body, "member-1 and member-2") {
 		t.Error("missing aliased finding in SSE")
 	}
 	normal := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)

@@ -154,22 +154,17 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 // (dossier goal: lighter pipeline). A fixed Appendix-A-style policy constant, not a tunable.
 const SmallDeliveryMaxChangedLines = 200
 
-// SmallDeliverySkipsReviewer reports whether a delivery qualifies for the dossier goal's
-// LLM-reviewer skip: complexity S, a small diff (<=200 changed lines), and at least one
-// required command check gating the merge -- the verifier that already runs for every delivery
-// of this shape is what "whose required probes all pass" leans on; a failing required check
-// still blocks merge exactly as it always does (RequiredCommandChecksPass / MutationAllowsMerge,
-// unaffected by this rule). DeliveryProgress folds this into `reviewed` the same way a
-// light-weight dossier's review-off default already is, so every caller that trusts `reviewed`
-// (scheduling, receipt validation, confirmation) agrees. The auditor and the existing spot-check
-// sampling are unaffected; only the LLM review round itself is skipped. A dossier with no
-// required command check to lean on, or no file-stats evidence yet, never qualifies.
-func SmallDeliverySkipsReviewer(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
-	if d.ComplexityTier == nil || *d.ComplexityTier != domain.ComplexityS || !VerifierBeforeMerge(d) {
+func smallDeliveryEligible(d domain.Dossier) bool {
+	return d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS &&
+		len(d.RepoTargets) > 0 && d.Intent.HasRequiredCommandCheck()
+}
+
+func smallDeliverySkipsReviewer(d domain.Dossier, raw json.RawMessage) (bool, error) {
+	if !smallDeliveryEligible(d) || raw == nil {
 		return false, nil
 	}
-	stats, err := DeliveredFileStats(ctx, tx, d)
-	if err != nil || len(stats) == 0 {
+	var stats []domain.FileStat
+	if err := json.Unmarshal(raw, &stats); err != nil || len(stats) == 0 {
 		return false, err
 	}
 	changed := 0
@@ -182,45 +177,30 @@ func SmallDeliverySkipsReviewer(ctx context.Context, tx store.Reader, d domain.D
 // DeliveryProgress derives fleet acceptance prerequisites from the current delivery
 // and the completed runs and protected publications that belong to it.
 func DeliveryProgress(ctx context.Context, tx store.Reader, d domain.Dossier) (reviewed, published bool, err error) {
-	reviewed = d.Weight != domain.WeightStandard
-	published = len(d.RepoTargets) == 0
-	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || (reviewed && published) {
-		return reviewed, published, nil
-	}
-	if !reviewed {
-		if reviewed, err = SmallDeliverySkipsReviewer(ctx, tx, d); err != nil {
-			return false, false, err
-		}
-	}
-	runs, err := tx.Runs(ctx, &d.ID)
+	review, err := DeliveryReview(ctx, tx, d)
 	if err != nil {
 		return false, false, err
 	}
-	matches, err := DeliveryRuns(ctx, tx, d)
-	if err != nil {
-		return false, false, err
+	published, err = DeliveryPublished(ctx, tx, d, review)
+	return review.Cleared, published, err
+}
+
+// DeliveryPublished uses the leases already read for the delivery under review.
+func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, review DeliveryReviewStatus) (bool, error) {
+	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
 	}
-	var merged bool
-	for _, run := range runs {
-		if run.IntentRev != d.Intent.Rev || run.ShadowProposalID != nil ||
-			run.Outcome == nil || *run.Outcome != domain.RunSucceeded || !matches[run.ID] {
-			continue
-		}
-		switch run.Role {
-		case domain.RunReviewer:
-			reviewed = true
-		case domain.RunMerge:
-			merged = true
+	if len(d.RepoTargets) == 0 {
+		return true, nil
+	}
+	for _, run := range review.Runs {
+		if run.Role == domain.RunMerge && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil &&
+			run.Outcome != nil && *run.Outcome == domain.RunSucceeded && review.Matches[run.ID] {
+			results, err := PublishedTargets(ctx, tx, d, review.Matches)
+			return len(results) == len(d.RepoTargets), err
 		}
 	}
-	if !published && merged {
-		results, err := PublishedTargets(ctx, tx, d, matches)
-		if err != nil {
-			return false, false, err
-		}
-		published = len(results) == len(d.RepoTargets)
-	}
-	return reviewed, published, nil
+	return false, nil
 }
 
 // PublicationTarget identifies a protected ref within a delivery. Rework on
@@ -351,17 +331,22 @@ func deliveryChange(ctx context.Context, tx store.Reader, d domain.Dossier, fiel
 	if err != nil {
 		return nil, err
 	}
+	return deliveryChangeFromHistory(rows, d.Delivery.ArtifactSHA256, field), nil
+}
+
+func deliveryChangeFromHistory(rows []domain.AuditRow, artifact domain.Hash, field string) json.RawMessage {
 	for _, ev := range slices.Backward(rows) {
-		if !slices.Contains(ev.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+		if ev.Kind != domain.EventRunCompleted || !slices.Contains(ev.Detail.ArtifactHashes, artifact) {
 			continue
 		}
 		for _, change := range ev.Detail.Changes {
 			if change.Field == field {
-				return change.After, nil
+				return change.After
 			}
 		}
+		return nil
 	}
-	return nil, nil
+	return nil
 }
 
 func repositoryDeliveries(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.RepositoryDelivery, error) {
@@ -404,29 +389,44 @@ func DeliveredPaths(ctx context.Context, tx store.Reader, d domain.Dossier) ([]s
 // DeliveryRuns identifies work leased for the current delivery. Old lease rows
 // use their position after the delivery event when they have no artifact hash.
 func DeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
+	return deliveryRuns(ctx, tx, d, false)
+}
+
+// PinnedDeliveryRuns requires the lease itself to name the artifact.
+func PinnedDeliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]bool, error) {
+	return deliveryRuns(ctx, tx, d, true)
+}
+
+func deliveryRuns(ctx context.Context, tx store.Reader, d domain.Dossier, pinned bool) (map[domain.ID]bool, error) {
 	rows, err := tx.Audit(ctx, store.AuditFilter{
 		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased},
 	})
 	if err != nil {
 		return nil, err
 	}
-	matches := make(map[domain.ID]bool)
 	if d.Delivery == nil {
-		return matches, nil
+		return map[domain.ID]bool{}, nil
 	}
+	return deliveryRunMatches(rows, d.Delivery.ArtifactSHA256, pinned), nil
+}
+
+func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned bool) map[domain.ID]bool {
+	matches := make(map[domain.ID]bool)
 	seenDelivery := false
 	for _, ev := range rows {
-		if ev.Kind == domain.EventDossierStateChanged {
-			if (ev.Detail.ReasonCode == "run_receipt" || ev.Detail.ReasonCode == "observed_commit") &&
-				len(ev.Detail.ArtifactHashes) > 0 {
-				clear(matches)
-				seenDelivery = slices.Contains(ev.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
-			}
-			continue
+		if deliveryEvent(ev) {
+			clear(matches)
+			seenDelivery = ev.Detail.ArtifactHashes[0] == artifact
 		}
-		if seenDelivery && (len(ev.Detail.ArtifactHashes) == 0 || slices.Contains(ev.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)) {
+		if ev.Kind == domain.EventRunLeased && seenDelivery &&
+			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || (!pinned && len(ev.Detail.ArtifactHashes) == 0)) {
 			matches[ev.EntityID] = true
 		}
 	}
-	return matches, nil
+	return matches
+}
+
+func deliveryEvent(row domain.AuditRow) bool {
+	return row.Kind == domain.EventDossierStateChanged && len(row.Detail.ArtifactHashes) == 1 &&
+		(row.Detail.ReasonCode == "run_receipt" || row.Detail.ReasonCode == "observed_commit")
 }

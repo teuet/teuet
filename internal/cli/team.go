@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +21,7 @@ import (
 // runaway redirect never silently reads an unbounded stream.
 const maxJournalBytes = 256 * 1024
 
-func parseTeamOperator(name string, p *options, args []string) (parsedOp, error) {
+func parseTeamOperator(name string, p *options, args []string, input io.Reader) (parsedOp, error) {
 	switch name {
 	case "team":
 		all := p.Bool("all", false, "include retired nodes")
@@ -105,25 +105,36 @@ func parseTeamOperator(name string, p *options, args []string) (parsedOp, error)
 	case "l3 journal set":
 		owner := p.String("owner", "", "member ID (defaults to the authenticated human owner)")
 		ready := p.Bool("ready", false, "mark this journal ready to rotate onto")
-		var content string
-		return p.build(args, func() error {
-			data, err := io.ReadAll(io.LimitReader(os.Stdin, maxJournalBytes+1))
+		expected := optional(p, "expected-version", "required journal version from brief or show (0 for the first write)", strconv.Atoi)
+		var content []byte
+		parsed, err := p.build(args, func() error {
+			if *expected == nil {
+				return errors.New("--expected-version is required")
+			}
+			if **expected < 0 {
+				return errors.New("--expected-version must be non-negative")
+			}
+			data, err := io.ReadAll(io.LimitReader(input, maxJournalBytes+1))
 			if err != nil {
 				return fmt.Errorf("l3 journal set: read content from stdin: %w", err)
 			}
 			if len(data) > maxJournalBytes {
 				return fmt.Errorf("l3 journal set: content exceeds %d bytes", maxJournalBytes)
 			}
-			content = string(data)
+			content = data
 			return nil
 		}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			id, err := resolveID(ctx, s, domain.EntityMember, domain.ID(strings.TrimSpace(*owner)))
 			if err != nil {
 				return opResult{}, err
 			}
-			h, err := s.l0.L3JournalSet(ctx, s.actor, kernel.L3JournalRequest{Owner: id, Content: content, Ready: *ready})
+			h, err := s.l0.L3JournalSet(ctx, s.actor, kernel.L3JournalRequest{
+				Owner: id, Content: string(content), Ready: *ready, ExpectedVersion: *expected,
+			})
 			return summary(h, "l3 journal v%d set for %s (ready=%v)", h.Version, h.MemberID, h.Ready), err
 		})
+		parsed.journalContent = content
+		return parsed, err
 	case "l3 journal show":
 		owner := p.String("owner", "", "member ID (defaults to the authenticated human owner)")
 		return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -381,6 +392,8 @@ func formatBrief(b domain.L3Brief) string {
 	if h := b.Journal; h != nil {
 		text += fmt.Sprintf("Journal v%d (ready=%v, by %s at %s%s):\n%s\n",
 			h.Version, h.Ready, h.Author, h.At.UTC().Format(time.RFC3339), pick(h.Truncated, ", truncated", ""), h.Body)
+	} else {
+		text += "Journal v0 (no journal yet)\n"
 	}
 	text += formatRows("Objectives", b.Objectives, func(o domain.BriefObjective) string {
 		return fmt.Sprintf("%s %s", shortID(o.ID), o.Title)

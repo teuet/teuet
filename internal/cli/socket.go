@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 )
 
@@ -23,9 +25,11 @@ const maxRequest = 1 << 20
 var quietHTTPLog = log.New(io.Discard, "", 0)
 
 type request struct {
-	Args         []string          `json:"args,omitempty"`
-	Directory    string            `json:"directory"`
-	Registration *nodeRegistration `json:"node_registration,omitempty"`
+	session        string            // Client only. Sent in the session header, never the JSON body.
+	Args           []string          `json:"args,omitempty"`
+	Directory      string            `json:"directory"`
+	Registration   *nodeRegistration `json:"node_registration,omitempty"`
+	JournalContent []byte            `json:"journal_content,omitempty"` // Base64 keeps any bounded input within maxRequest.
 }
 
 type response struct {
@@ -52,8 +56,9 @@ func (s *operator) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var run operation
+	var localPlanner bool
 	if reg := req.Registration; reg != nil {
-		if len(req.Args) != 0 {
+		if len(req.Args) != 0 || req.JournalContent != nil {
 			writeResponse(w, http.StatusBadRequest, response{Error: "invalid command request"})
 			return
 		}
@@ -65,14 +70,26 @@ func (s *operator) handleCommand(w http.ResponseWriter, r *http.Request) {
 			return s.registerNode(ctx, *reg)
 		}
 	} else {
-		parsed, err := parseOperator(req.Args)
+		parsed, err := parseOperatorInput(req.Args, bytes.NewReader(req.JournalContent))
 		if err != nil {
 			writeResponse(w, http.StatusBadRequest, response{Error: err.Error()})
 			return
 		}
-		run = parsed.run
+		if req.JournalContent != nil && parsed.journalContent == nil {
+			writeResponse(w, http.StatusBadRequest, response{Error: "invalid command request"})
+			return
+		}
+		run, localPlanner = parsed.run, parsed.localPlanner
+	}
+	if !localPlanner && len(r.Header.Values(api.L3SessionHeader)) != 0 {
+		writeResponse(w, http.StatusForbidden, response{Error: "session not allowed for this local command"})
+		return
 	}
 	res, err := run(r.Context(), s, req.Directory)
+	if errors.Is(err, kernel.ErrStaleEpoch) {
+		writeResponse(w, http.StatusConflict, response{Error: err.Error(), Code: "stale_epoch"})
+		return
+	}
 	if err != nil {
 		writeResponse(w, http.StatusUnprocessableEntity, response{Error: err.Error()})
 		return
@@ -134,11 +151,16 @@ func encodeNoEscape(v any) (json.RawMessage, error) {
 }
 
 func call(ctx context.Context, home string, args []string, stdout io.Writer, jsonOut bool) error {
+	return callLocal(ctx, home, request{Args: args}, stdout, jsonOut)
+}
+
+func callLocal(ctx context.Context, home string, req request, stdout io.Writer, jsonOut bool) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	message, err := commandResponse(ctx, home, request{Args: args, Directory: cwd})
+	req.Directory = cwd
+	message, err := commandResponse(ctx, home, req)
 	if err != nil {
 		return err
 	}
@@ -161,7 +183,7 @@ func postSocket(ctx context.Context, home, path, token string, payload any) (res
 	if err != nil {
 		return response{}, 0, err
 	}
-	client := &http.Client{Transport: unixTransport(home)}
+	client := &http.Client{Transport: unixTransport(home), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://teuet"+path, bytes.NewReader(data))
 	if err != nil {
@@ -170,6 +192,9 @@ func postSocket(ctx context.Context, home, path, token string, payload any) (res
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if cmd, ok := payload.(request); ok && cmd.session != "" {
+		req.Header.Set(api.L3SessionHeader, cmd.session)
 	}
 	res, err := client.Do(req)
 	if err != nil {

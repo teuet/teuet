@@ -37,6 +37,14 @@ func (t *ledgerTx) upsert(ctx context.Context, table, columns string, values []a
 }
 
 func (s *ledgerDB) RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+	return s.recordHeartbeat(ctx, nodeID, build, instance, version, upgradePolicy, draining, at, leaseExpiresAt, leases, false)
+}
+
+func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
+	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true)
+}
+
+func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
 	// Bound as a bare parameter so it takes the column type; Postgres types a CASE over parameters as text.
 	var buildChangedAt *time.Time
 	if build != "" {
@@ -58,19 +66,25 @@ func (s *ledgerDB) RecordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 				build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
 				build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
 					THEN excluded.last_seen_at ELSE node_heartbeats.build_changed_at END,
-				instance = excluded.instance, draining = excluded.draining,
+				instance = excluded.instance, draining = excluded.draining, legacy_host = FALSE,
 				instance_changed_at = CASE WHEN excluded.instance <> node_heartbeats.instance
 					THEN excluded.last_seen_at ELSE node_heartbeats.instance_changed_at END,
 				superseded_instance = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_instance
 					WHEN node_heartbeats.draining THEN '' ELSE node_heartbeats.instance END,
 				version = CASE WHEN excluded.version = '' THEN node_heartbeats.version ELSE excluded.version END,
-				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END`,
-			at.UnixMicro(), build, unixMicro(buildChangedAt), instance, draining, at.UnixMicro(), version, upgradePolicy, nodeID)
+				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
+			WHERE NOT ? OR node_heartbeats.instance = ''`,
+			at.UnixMicro(), build, unixMicro(buildChangedAt), instance, draining, at.UnixMicro(), version, upgradePolicy, nodeID, observer)
 		if err != nil {
 			return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)
 		}
 		if affected == 0 {
-			return ErrNotFound
+			// A worker may have registered since a standalone host saw an
+			// empty instance slot. Only an unknown node is an error.
+			r := ledgerReader{tx: tx}
+			if _, err := r.NodeHeartbeat(ctx, nodeID); err != nil {
+				return err
+			}
 		}
 		expiresMicros := leaseExpiresAt.UnixMicro()
 		for _, lease := range leases {
@@ -154,12 +168,12 @@ func (r *ledgerReader) Nodes(ctx context.Context) ([]domain.Node, error) {
 	return readList(ctx, r.tx, scanNode, "SELECT "+nodeColumns+" FROM nodes ORDER BY id")
 }
 
-const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, version, upgrade_policy"
+const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, version, upgrade_policy, host_instance, host_seen_at"
 
 func scanNodeHeartbeat(row scanner) (domain.NodeHeartbeat, error) {
 	var d domain.NodeHeartbeat
 	err := row.Scan(&d.NodeID, timestampColumn{&d.LastSeenAt}, &d.Build, timestampColumn{&d.BuildChangedAt}, &d.Instance, &d.Draining,
-		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, &d.Version, &d.UpgradePolicy)
+		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, &d.Version, &d.UpgradePolicy, &d.HostInstance, timestampColumn{&d.HostSeenAt})
 	return d, err
 }
 
@@ -174,11 +188,19 @@ func (r *ledgerReader) NodeHeartbeats(ctx context.Context) ([]domain.NodeHeartbe
 const poolColumns = `id, node_id, runtime, models_json, model_capabilities_json, allowed_repos_json, circuit, incident_id, retry_at,
 	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable, instruction_surface_digest`
 
+// Keep the window with its fraction in the existing reading document.
+type poolFraction struct {
+	domain.Reading[float64]
+	domain.QuotaWindow
+}
+
 func scanPool(row scanner) (domain.PoolSnapshot, error) {
 	var d domain.PoolSnapshot
+	var fraction poolFraction
 	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
-		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &d.RemainingFraction},
+		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &fraction},
 		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest))
+	d.RemainingFraction, d.QuotaWindow = fraction.Reading, fraction.QuotaWindow
 	if len(d.ModelCapabilities) == 0 {
 		d.ModelCapabilities = nil
 	}
@@ -188,7 +210,7 @@ func scanPool(row scanner) (domain.PoolSnapshot, error) {
 func poolValues(d domain.PoolSnapshot) []any {
 	return []any{d.ID, d.NodeID, d.Runtime, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
 		d.Circuit, nullString(string(d.IncidentID)), unixMicro(d.RetryAt),
-		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: normalizeReading(d.RemainingFraction)},
+		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: poolFraction{normalizeReading(d.RemainingFraction), d.QuotaWindow}},
 		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest)}
 }
 
@@ -317,16 +339,16 @@ func (r *ledgerReader) ShardLocks(ctx context.Context) ([]domain.ShardLock, erro
 	return readList(ctx, r.tx, scanShardLock, "SELECT "+shardLockColumns+" FROM shard_locks ORDER BY shard_key")
 }
 
-const hostedL3LeaseColumns = "member_id, node_id, epoch, expires_at, updated_at"
+const hostedL3LeaseColumns = "member_id, node_id, epoch, expires_at, updated_at, mode, runtime, instance, proof_hash"
 
 func scanHostedL3Lease(row scanner) (domain.HostedL3Lease, error) {
 	var d domain.HostedL3Lease
-	err := row.Scan(&d.MemberID, &d.NodeID, &d.Epoch, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt})
+	err := row.Scan(&d.MemberID, &d.NodeID, &d.Epoch, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt}, &d.Mode, &d.Runtime, &d.Instance, &d.ProofHash)
 	return d, err
 }
 
 func hostedL3LeaseValues(d domain.HostedL3Lease) []any {
-	return []any{d.MemberID, d.NodeID, d.Epoch, d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro()}
+	return []any{d.MemberID, d.NodeID, d.Epoch, d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro(), d.Mode, d.Runtime, d.Instance, d.ProofHash}
 }
 
 func (r *ledgerReader) HostedL3Lease(ctx context.Context, memberID domain.ID) (domain.HostedL3Lease, error) {
@@ -355,28 +377,23 @@ func (r *ledgerReader) HostedL3Heartbeats(ctx context.Context) ([]domain.HostedL
 	return readList(ctx, r.tx, scanHostedL3Heartbeat, "SELECT "+hostedL3HeartbeatColumns+" FROM hosted_l3_heartbeats ORDER BY member_id")
 }
 
-// RecordHostedL3Heartbeat advances one member's hosted-L3 liveness facts outside the audit
-// log, the same unaudited shape as RecordHeartbeat/RecordL3Heartbeat (SPEC §8.3): last_seen_at only ever moves forward.
-func (s *ledgerDB) RecordHostedL3Heartbeat(ctx context.Context, hb domain.HostedL3Heartbeat) error {
-	return s.heartbeat(ctx, func(tx ledgerSQL) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO hosted_l3_heartbeats
-			(member_id, node_id, epoch, session_id, started_at, last_seen_at, restart_count, next_restart_at, unavailable, attention_kind, attention_since, last_rotated_at, context_left_pct, context_unavailable_reason)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(member_id) DO UPDATE SET node_id = excluded.node_id, epoch = excluded.epoch,
-				session_id = excluded.session_id, started_at = excluded.started_at,
-				last_seen_at = `+tx.scalarMax()+`(hosted_l3_heartbeats.last_seen_at, excluded.last_seen_at),
-				restart_count = excluded.restart_count, next_restart_at = excluded.next_restart_at,
-				unavailable = excluded.unavailable, attention_kind = excluded.attention_kind,
-				attention_since = excluded.attention_since, last_rotated_at = excluded.last_rotated_at,
-				context_left_pct = excluded.context_left_pct, context_unavailable_reason = excluded.context_unavailable_reason`,
-			hb.MemberID, hb.NodeID, hb.Epoch, hb.SessionID, nullableMicro(hb.StartedAt), hb.LastSeenAt.UnixMicro(),
-			hb.RestartCount, nullableMicro(hb.NextRestartAt), hb.Unavailable, hb.AttentionKind, nullableMicro(hb.AttentionSince),
-			nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason)
-		if err != nil {
-			return fmt.Errorf("record hosted l3 heartbeat %q: %w", hb.MemberID, err)
-		}
-		return nil
+func (t *ledgerTx) RecordHostInstance(ctx context.Context, hb domain.NodeHeartbeat) error {
+	// A migrated instance might belong to the old standalone host. Only
+	// advance liveness until an ordinary heartbeat clears the flag above.
+	seen := nullableMicro(hb.HostSeenAt)
+	_, err := t.execChanged(ctx, `UPDATE node_heartbeats SET host_instance = ?, host_seen_at = ?,
+		last_seen_at = CASE WHEN legacy_host AND last_seen_at < ? THEN ? ELSE last_seen_at END
+		WHERE node_id = ?`, hb.HostInstance, seen, seen, seen, hb.NodeID)
+	return t.poison(err)
+}
+
+func (t *ledgerTx) RecordHostedL3Heartbeat(ctx context.Context, hb domain.HostedL3Heartbeat) error {
+	_, err := t.upsert(ctx, "hosted_l3_heartbeats", hostedL3HeartbeatColumns, []any{
+		hb.MemberID, hb.NodeID, hb.Epoch, hb.SessionID, nullableMicro(hb.StartedAt), hb.LastSeenAt.UnixMicro(),
+		hb.RestartCount, nullableMicro(hb.NextRestartAt), hb.Unavailable, hb.AttentionKind, nullableMicro(hb.AttentionSince),
+		nullableMicro(hb.LastRotatedAt), hb.ContextLeftPct, hb.ContextUnavailableReason,
 	})
+	return t.poison(err)
 }
 
 const budgetPolicyColumns = "scope, daily_cap_usd, default_run_cap, default_dossier_cap, updated_by, updated_by_kind, updated_at"

@@ -421,7 +421,10 @@ func (m *fakeMergeRunner) Execute(ctx context.Context, repoRoot string, mergeRun
 
 func TestQualifyRuntimeAndProbes(t *testing.T) {
 	goodRT := &fakeRuntime{
-		probeResp: plugin.ProbeResponse{OK: true, RemainingUnits: ptr(4), CapacityUnits: ptr(10)},
+		probeResp: plugin.ProbeResponse{
+			OK: true, RemainingUnits: ptr(0), CapacityUnits: ptr(10),
+			RemainingPercent: ptr(0.0), Window: "90m", ResetsAt: ptr(baseTime.Add(90 * time.Minute)),
+		},
 	}
 	badRT := &fakeRuntime{}
 	host := &fakeHost{
@@ -459,8 +462,15 @@ func TestQualifyRuntimeAndProbes(t *testing.T) {
 		t.Fatalf("reported probes = %d, want 2", len(client.probes))
 	}
 	goodProbe, badProbe := client.probes[0], client.probes[1]
-	if goodProbe.PoolID != "pool-a" || !goodProbe.OK || *goodProbe.RemainingUnits != 4 || !reflect.DeepEqual(goodProbe.AllowedRepos, []domain.ID{"repo-a", "repo-b"}) {
+	if goodProbe.PoolID != "pool-a" || !goodProbe.OK || *goodProbe.RemainingUnits != 0 || !reflect.DeepEqual(goodProbe.AllowedRepos, []domain.ID{"repo-a", "repo-b"}) {
 		t.Fatalf("unexpected good probe report = %+v", goodProbe)
+	}
+	if goodProbe.RemainingPercent == nil || *goodProbe.RemainingPercent != 0 ||
+		goodProbe.Window != "90m" || goodProbe.ResetsAt == nil || !goodProbe.ResetsAt.Equal(*goodRT.probeResp.ResetsAt) {
+		t.Fatalf("exhaustion evidence was lost: %+v", goodProbe)
+	}
+	if len(goodRT.startReqs)+len(goodRT.resumeReqs) != 0 {
+		t.Fatal("depleted pool probe started a model turn")
 	}
 	if badProbe.PoolID != "pool-b" || badProbe.OK {
 		t.Fatalf("unexpected bad probe report = %+v", badProbe)
@@ -935,10 +945,16 @@ func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 				result:       Worktree{Path: "/wt/d-1/run-1", CommonGitDir: "/repo/.git", Branch: "fleet/d-1/run-1"},
 				changedPaths: []string{"a.go", "b.go"},
 			}
+			repoRoot, casRoot := "/repo", ""
+			if tc.run.Role == domain.RunReviewer {
+				repoRoot, casRoot, tc.wantBaseRef = reviewCheckoutFixture(t, &client.pulls[0])
+				wt.result = Worktree{Path: repoRoot, CommonGitDir: filepath.Join(repoRoot, ".git")}
+			}
 			ag := New(Config{
 				NodeID:    "node-1",
 				Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
-				RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
+				RepoRoots: map[domain.ID]string{"repo-1": repoRoot},
+				CASRoot:   casRoot,
 			}, client, host, ks, wt, nil, nil, fixedClock{baseTime})
 
 			if err := ag.Qualify(t.Context()); err != nil {
@@ -1274,7 +1290,7 @@ func TestRunUntilLeasedPollsBeforeALeaseAppears(t *testing.T) {
 	}}
 	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, nil, ver, fixedClock{baseTime})
 
-	worked, err := ag.RunUntilLeased(t.Context(), time.Second)
+	worked, err := ag.RunUntilLeased(t.Context(), time.Second, nil)
 	if err != nil || !worked {
 		t.Fatalf("RunUntilLeased = (%v, %v), want (true, nil)", worked, err)
 	}
@@ -1291,7 +1307,7 @@ func TestRunUntilLeasedReportsNoRunWithinBound(t *testing.T) {
 	client := &fakeKernelClient{}
 	ag := New(Config{NodeID: "node-1", PollInterval: 5 * time.Millisecond}, client, nil, nil, nil, nil, nil, fixedClock{baseTime})
 
-	worked, err := ag.RunUntilLeased(t.Context(), 30*time.Millisecond)
+	worked, err := ag.RunUntilLeased(t.Context(), 30*time.Millisecond, nil)
 	if err != nil || worked {
 		t.Fatalf("RunUntilLeased = (%v, %v), want (false, nil)", worked, err)
 	}
@@ -1337,7 +1353,11 @@ func TestWorkerDeliveryReceipt(t *testing.T) {
 			if req.Env["TEUET_TEST_CREDENTIAL"] != "test-fixture" {
 				t.Fatal("worker did not receive scoped credentials")
 			}
-			testGit(t, req.CWD, "commit", "--allow-empty", "-m", "worker")
+			if err := os.WriteFile(filepath.Join(req.CWD, "delivery.txt"), []byte("fixture\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, req.CWD, "add", "delivery.txt")
+			testGit(t, req.CWD, "commit", "-m", "worker")
 			wantOID = testGit(t, req.CWD, "rev-parse", "HEAD")
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 		},
@@ -1371,8 +1391,11 @@ func TestWorkerDeliveryReceipt(t *testing.T) {
 	}
 	receipt := client.receipts[0]
 	if receipt.RunID != run.ID || receipt.LeaseEpoch != run.LeaseEpoch || receipt.Outcome != domain.RunSucceeded ||
-		receipt.DeliverySHA256 == nil || len(receipt.Artifacts) != 1 {
+		receipt.DeliverySHA256 == nil || len(receipt.Artifacts) != 2 {
 		t.Fatalf("worker receipt = %+v", receipt)
+	}
+	if receipt.PatchIdentity == "" || receipt.PatchIdentity != merge.PatchIdentity(t.Context(), repo, baseOID, wantOID) {
+		t.Fatalf("worker receipt lacks the full file transition proof: %+v", receipt)
 	}
 	art := receipt.Artifacts[0]
 	body, err := os.ReadFile(filepath.Join(casRoot, string(art.SHA256)))

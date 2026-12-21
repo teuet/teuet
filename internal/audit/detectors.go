@@ -84,10 +84,84 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 	budget := dispatch.NewBudgetFacts(dossiers, runs, at, "")
+	acceptedPoolWait := make(map[domain.ID]bool)
+	for _, pool := range pools {
+		if broker.ProviderWait(pool, at) {
+			acceptedPoolWait[pool.ID] = true
+		}
+	}
+	waitingOnProvider := func(r domain.Run) bool {
+		if r.PoolID != "" {
+			return acceptedPoolWait[r.PoolID]
+		}
+		if r.LeaseEpoch != 0 || r.Runtime == "" {
+			return false
+		}
+		_, waiting := broker.CapacityWait(pools, r.Runtime, at)
+		return waiting
+	}
 	activeExecRun := make(map[domain.ID]bool)
-	for _, r := range runs {
-		if r.EndedAt == nil && r.ShadowProposalID == nil && r.Role != domain.RunAuditor && r.DossierID != nil {
-			activeExecRun[*r.DossierID] = true
+	buildActivity := make(map[domain.ID]*domain.Run)
+	coordinatorProviderWait := make(map[domain.ID]bool)
+	shardProviderWait := make(map[domain.ID]bool)
+	for i, r := range runs {
+		if r.EndedAt != nil || r.ShadowProposalID != nil || r.Role == domain.RunAuditor {
+			continue
+		}
+		providerWait := r.Role == domain.RunCoordinator &&
+			(r.LeaseEpoch == 0 || liveRunLease(r, at)) && waitingOnProvider(r)
+		if r.DossierID == nil {
+			if providerWait {
+				shardProviderWait[r.ID] = true
+			}
+			continue
+		}
+		id := *r.DossierID
+		activeExecRun[id] = true
+		if r.IntentRev != dossierByID[id].Intent.Rev {
+			continue
+		}
+		if providerWait {
+			coordinatorProviderWait[id] = true
+		}
+		activity := lastRunActivity(r, at)
+		if (r.Role == domain.RunWorker || r.Role == domain.RunVerifier) &&
+			liveRunLease(r, at) && activity.After(r.StartedAt) && at.Sub(activity) < RunSilentAfter {
+			buildActivity[r.ID] = &runs[i]
+		}
+	}
+	if len(shardProviderWait) > 0 {
+		wakes, err := tx.WakeTriggers(ctx, "", false)
+		if err != nil {
+			return DetectorResult{}, fmt.Errorf("audit: read coordinator wakes: %w", err)
+		}
+		for _, wake := range wakes {
+			d, exists := dossierByID[wake.DossierID]
+			if exists && wake.IntentRev == d.Intent.Rev && wake.ConsumedByRunID != nil &&
+				shardProviderWait[*wake.ConsumedByRunID] {
+				coordinatorProviderWait[d.ID] = true
+			}
+		}
+	}
+
+	progressingBuild := make(map[domain.ID]bool)
+	if len(buildActivity) > 0 {
+		// The scheduler initializes last_event_at at grant. Only activity after
+		// that baseline can postpone a loop alert.
+		grants, err := tx.Audit(ctx, store.AuditFilter{
+			Kinds:  []domain.EventKind{domain.EventRunLeased},
+			Window: domain.TimeRange{From: at.Add(-RunSilentAfter)},
+		})
+		if err != nil {
+			return DetectorResult{}, fmt.Errorf("audit: read recent lease grants: %w", err)
+		}
+		for _, grant := range grants {
+			if r, ok := buildActivity[grant.EntityID]; ok && !r.LastEventAt.After(grant.At) {
+				delete(buildActivity, r.ID)
+			}
+		}
+		for _, r := range buildActivity {
+			progressingBuild[*r.DossierID] = true
 		}
 	}
 
@@ -106,7 +180,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		active := !domain.TerminalState(d.State) && d.State != domain.DossierParked
 		if active {
 			// 1. idle_wait (SPEC §5.1)
-			if msg, ok := checkIdleWait(d, openAsksByDossier[d.ID], activeExecRun[d.ID], at); ok {
+			if msg, ok := checkIdleWait(d, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at); ok {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertIdleWait,
 					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", d.WaitingOn, d.ID),
@@ -117,8 +191,8 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 				})
 			}
 
-			// 2. loop (SPEC §5.1)
-			if fc, ok := checkLoop(d); ok {
+			// 2. loop (SPEC §5.1). Reassess prior failures once build progress stops.
+			if fc, ok := checkLoop(d); ok && !progressingBuild[d.ID] {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertLoop,
 					RootCauseKey: fmt.Sprintf("loop:%s:%s", fc, d.ID),
@@ -258,7 +332,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	stalledOwners := make(map[string][]domain.ID)
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.StartedAt) >= DispatchStallAfter {
-			if _, waiting := broker.CapacityWait(pools, r.Runtime, at); waiting {
+			if waitingOnProvider(r) {
 				continue // idle is not stalled: the run waits on provider capacity
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
@@ -294,24 +368,16 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		})
 	}
 
-	// 9. run_silent (SPEC §5.1, §8.3): a leased, heartbeating run whose adapter has
-	// reported no runtime event for RunSilentAfter, unless its pool sits in an
-	// accepted RetryAt/backoff window (broker.CapacityWait) — that run is waiting on
-	// provider capacity, not silent.
+	// 9. run_silent (SPEC §5.1, §8.3): a live lease with no recent runtime event.
+	// An accepted retry window on the assigned pool can explain the silence.
 	silentRunsByPool := make(map[domain.ID][]domain.ID)
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
 	silentOwnersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range runs {
-		if r.EndedAt != nil || r.LeaseEpoch == 0 || r.LeaseExpiresAt == nil || r.LastEventAt == nil {
+		if !liveRunLease(r, at) || at.Sub(lastRunActivity(r, at)) < RunSilentAfter {
 			continue
 		}
-		if !at.Before(*r.LeaseExpiresAt) {
-			continue // lease already lapsed: orphan reclaim (§8.4) handles it, not this detector
-		}
-		if at.Sub(*r.LastEventAt) < RunSilentAfter {
-			continue
-		}
-		if _, waiting := broker.CapacityWait(pools, r.Runtime, at); waiting {
+		if waitingOnProvider(r) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))
@@ -587,7 +653,18 @@ func hasNewID(before, after []domain.ID) bool {
 	return false
 }
 
-func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun bool, now time.Time) (string, bool) {
+func liveRunLease(r domain.Run, now time.Time) bool {
+	return r.EndedAt == nil && r.LeaseEpoch > 0 && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+}
+
+func lastRunActivity(r domain.Run, now time.Time) time.Time {
+	if r.LastEventAt != nil && r.LastEventAt.After(r.StartedAt) && !r.LastEventAt.After(now) {
+		return *r.LastEventAt
+	}
+	return r.StartedAt
+}
+
+func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {
 	switch d.WaitingOn {
 	case domain.WaitNone:
 		// General stall guard (SPEC §5.1, dossier goal): a delivered dossier waiting on
@@ -600,7 +677,7 @@ func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun bool, n
 			return fmt.Sprintf("Dossier %s delivered with no queued or active run and no open ask for >=%s", d.ID, IdleDeliveredAfter), true
 		}
 	case domain.WaitL2:
-		if now.Sub(d.LastEventAt) >= IdleWaitL2 {
+		if !coordinatorProviderWait && now.Sub(d.LastEventAt) >= IdleWaitL2 {
 			return fmt.Sprintf("Dossier %s waiting on L2 with no event for >=%s", d.ID, IdleWaitL2), true
 		}
 	case domain.WaitL3:

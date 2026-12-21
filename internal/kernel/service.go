@@ -66,36 +66,52 @@ type command struct {
 	tx      store.Tx
 	actor   domain.Principal
 	at      time.Time
-	mark    *domain.ActionMark // operator action token stamped on the command's primary event
-	retired *retiredNodesCache // shared across every copy of this command within one transaction
+	planner *domain.HostedL3Lease // validated for this transaction only
+	mark    *domain.ActionMark    // operator action token stamped on the command's primary event
+	retired *retiredNodesCache    // shared across every copy of this command within one transaction
 }
 
 func utc(t time.Time) time.Time { return domain.UTC(t) }
 
 func (s *service) update(ctx context.Context, actor domain.Principal, apply func(command) error) error {
-	if !authenticated(actor) {
-		return ErrForbidden
-	}
-	err := s.db.Update(ctx, func(tx store.Tx) error {
-		return apply(command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}})
-	})
-	if err == nil {
-		s.flushNotifications(ctx)
-	}
+	_, err := write(ctx, s, actor, func(c command) (struct{}, error) { return struct{}{}, apply(c) })
+	return err
+}
+
+func (s *service) plannerUpdate(ctx context.Context, actor domain.Principal, apply func(command) error) error {
+	_, err := plannerWrite(ctx, s, actor, func(c command) (struct{}, error) { return struct{}{}, apply(c) })
 	return err
 }
 
 func write[T any](ctx context.Context, s *service, actor domain.Principal, apply func(command) (T, error)) (T, error) {
-	var result T
-	err := s.update(ctx, actor, func(c command) error {
+	return mutate(ctx, s, actor, false, apply)
+}
+
+func plannerWrite[T any](ctx context.Context, s *service, actor domain.Principal, apply func(command) (T, error)) (T, error) {
+	return mutate(ctx, s, actor, true, apply)
+}
+
+// Check any supplied session before business logic or replay. Planner commands
+// also require proof from managed members using a plain human credential.
+func mutate[T any](ctx context.Context, s *service, actor domain.Principal, planning bool, apply func(command) (T, error)) (T, error) {
+	var result, zero T
+	if !authenticated(actor) {
+		return zero, ErrForbidden
+	}
+	err := s.db.Update(ctx, func(tx store.Tx) error {
+		c := command{s: s, ctx: ctx, tx: tx, actor: actor, at: utc(s.clock.Now()), retired: &retiredNodesCache{}}
 		var err error
+		c.planner, err = c.plannerLease(planning)
+		if err != nil {
+			return err
+		}
 		result, err = apply(c)
 		return err
 	})
 	if err != nil {
-		var zero T
 		return zero, err
 	}
+	s.flushNotifications(ctx)
 	return result, nil
 }
 
@@ -207,7 +223,7 @@ func (s *service) Claim(ctx context.Context, actor domain.Principal, req work.Cl
 	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3 {
 		return work.ClaimResult{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (work.ClaimResult, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (work.ClaimResult, error) {
 		if s.intake == nil {
 			return work.ClaimResult{}, invalid("repository intake is unavailable")
 		}
@@ -219,7 +235,7 @@ func (s *service) ClaimRef(ctx context.Context, actor domain.Principal, req work
 	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3 {
 		return work.ClaimRefResult{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (work.ClaimRefResult, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (work.ClaimRefResult, error) {
 		if s.intake == nil {
 			return work.ClaimRefResult{}, invalid("repository intake is unavailable")
 		}

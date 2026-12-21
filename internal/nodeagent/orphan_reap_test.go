@@ -141,7 +141,7 @@ func TestRegistryRowRemovedOnNormalRunEnd(t *testing.T) {
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
 	}
 	run := domain.Run{
-		ID: "run-normal", DossierID: ptr(domain.ID("d-1")), Role: domain.RunReviewer,
+		ID: "run-normal", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker,
 		Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
 	}
 	client := &fakeKernelClient{

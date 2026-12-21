@@ -31,9 +31,8 @@ var (
 	ErrForbidden = errors.New("kernel command forbidden")
 	// ErrStaleEpoch means a receipt used a noncurrent fencing epoch (SPEC §8.3).
 	ErrStaleEpoch = errors.New("stale lease epoch")
-	// ErrHostL3LeaseHeld means another node's hosted-L3 lease on the same member is still
-	// live (SPEC §8.3, K6).
-	ErrHostL3LeaseHeld = errors.New("hosted L3 lease held by another node")
+	// ErrHostL3LeaseHeld means the selection or active lease prevents this pull (SPEC §8.3).
+	ErrHostL3LeaseHeld = errors.New("L3 selection or active lease prevents hosting")
 )
 
 // Config wires local execution, fleet processors, and team services.
@@ -104,9 +103,15 @@ type ProbeEvidence struct {
 	ReusedFrom domain.Hash `json:",omitempty"`
 }
 
-// RunReceipt is a terminal run receipt with scan-accepted artifacts, optional usage,
-// and session, path, and adapter-error metadata (SPEC §4.5, §4.9, §8.3, §12.2).
+// ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
+type ReviewDisposition struct {
+	ArtifactSHA256 domain.Hash
+	Decision       domain.Decision
+}
+
+// RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
 type RunReceipt struct {
+	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
 	Outcome        domain.RunOutcome
@@ -122,6 +127,7 @@ type RunReceipt struct {
 	WorktreePath   string
 	ChangedPaths   []string
 	FileStats      []domain.FileStat `json:"file_stats,omitempty"`
+	PatchIdentity  domain.Hash       `json:"patch_identity,omitempty"`
 	PatchWithheld  string            `json:"patch_withheld,omitempty"`
 	ErrorClass     string
 	ErrorMessage   string
@@ -235,6 +241,9 @@ type ReportProbeRequest struct {
 	RetryAt           *time.Time
 	RemainingUnits    *int
 	CapacityUnits     *int
+	RemainingPercent  *float64
+	QuotaUnavailable  string
+	domain.QuotaWindow
 	// InstructionSurfaceDigest is the probed adapter's own reported digest of the node
 	// owner's user-level instruction surface, carried onto the pool snapshot next to its
 	// other reported facts (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
@@ -255,6 +264,8 @@ type ReportLoginChallengeRequest struct {
 
 // PullLeaseRequest asks L0 to grant one eligible queued run to an authenticated node (SPEC §4.1, §8.3, §9.3).
 type PullLeaseRequest struct {
+	// Omit on ordinary pulls. Older servers reject unknown request fields.
+	Target *dispatch.AcceptanceTarget `json:",omitempty"`
 	NodeID domain.ID
 	// OnlyRoles and ExcludeRoles are the node's own scheduling filters (SPEC §4,
 	// requirements 4 and 6): see dispatch.PullRequest, which these pass through to
@@ -279,6 +290,8 @@ type PullLeaseResult struct {
 	// alone, so a reviewer always sees the exact tree the verifier will test, not the
 	// dossier's base ref (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
 	DeliverySHA256s map[domain.ID]domain.Hash `json:",omitempty"`
+	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
+	ReviewArtifact domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): the brief lists it as the reviewer's required citation evidence, and the node
 	// rejects a review receipt that cites none of it.
@@ -287,12 +300,24 @@ type PullLeaseResult struct {
 	WallCap *time.Duration `json:",omitempty"`
 }
 
-// HostL3Request asks L0 to grant one node an exclusive, epoch-fenced lease to host a
-// member's L3 agent session in a tmux window or child-process fallback (SPEC §8.3, requirement 2, K6): refused while another node's lease on the same member is
-// still live; renewed in place when the current holder asks again.
+// HostL3Request compares Epoch with the observed selection for an acquisition
+// or with the granted epoch for a renewal. A renewal can never acquire.
 type HostL3Request struct {
-	NodeID   domain.ID
-	MemberID domain.ID
+	Acquire   bool
+	NodeID    domain.ID
+	MemberID  domain.ID
+	Runtime   string
+	Instance  string
+	Epoch     int64
+	ProofHash domain.Hash
+}
+
+// L3SwitchRequest targets only the authenticated human's own selection.
+type L3SwitchRequest struct {
+	ExpectedEpoch *int64      `json:"expected_epoch"`
+	Mode          string      `json:"mode"`
+	Runtime       string      `json:"runtime,omitempty"`
+	ProofHash     domain.Hash `json:"proof_hash,omitempty"`
 }
 
 // L3JournalRequest is `teuet l3 journal set`'s argument (SPEC §8.3, requirement
@@ -302,9 +327,10 @@ type HostL3Request struct {
 // resolves the same way L3Brief's does (the acting human, or the member an L3/headless-L3
 // principal's current token names).
 type L3JournalRequest struct {
-	Owner   domain.ID
-	Content string
-	Ready   bool
+	Owner           domain.ID
+	Content         string
+	Ready           bool
+	ExpectedVersion *int `json:"expected_version"` // Required. Zero means no journal has been set.
 }
 
 // HeartbeatRequest renews node liveness and active lease expiries on the kernel clock without audit rows (SPEC §8.3).
@@ -334,6 +360,11 @@ type HeartbeatRequest struct {
 	// an orderly shutdown's node.lost from a crash's, and a normal upgrade overlap from a
 	// live duplicate (SPEC §5.1 node_lost, node_duplicate, §8.3, §9.3).
 	Draining bool
+	// HostRuntime identifies a hosted service even while it has no grant to report.
+	// An explicitly empty name cannot act as a runtime-independent registration.
+	HostRuntime *string `json:",omitempty"`
+	// Hosting requests registration before the first pull.
+	Hosting bool
 	// HostedL3 is a node's per-heartbeat liveness fact for the member's L3 session it is
 	// currently hosting (SPEC §8.3, requirement 2-3): nil when this node is
 	// not hosting anyone right now. The restart counter, backoff deadline, and the P0 after
@@ -347,10 +378,9 @@ type HeartbeatRequest struct {
 	Upgrade *domain.NodeUpgradeReport
 }
 
-// HeartbeatResult is L0's reply to a node's heartbeat (SPEC requirement 1): the only thing it
-// ever carries today is the release version L0 advertises as the fleet's target. A node reads
-// it on its own clock and applies its own upgrade policy; L0 never pushes.
+// HeartbeatResult includes the node owner's selection epoch on host registration.
 type HeartbeatResult struct {
+	L3Epoch       int64
 	TargetVersion string
 }
 
@@ -685,6 +715,8 @@ type Commands interface {
 	// RequestHostL3 grants or refuses the epoch-fenced hosted-L3 lease a node needs before
 	// starting `teuet node run --host-l3` for a member (SPEC §8.3, requirement 2).
 	RequestHostL3(context.Context, domain.Principal, HostL3Request) (domain.HostedL3Lease, error)
+	SwitchL3(context.Context, domain.Principal, L3SwitchRequest) (domain.HostedL3Lease, error)
+	RenewL3(context.Context, domain.Principal) (domain.HostedL3Lease, error)
 	// L3JournalSet stores the next version of a member's journal artifact (SPEC §8.3,
 	// requirement 1): K1 (L0 is the sole writer) and K3 (one transaction with its audit and
 	// outbox row).
@@ -740,6 +772,7 @@ type Queries interface {
 	EvolutionView(context.Context) (domain.EvolutionView, error)
 	TeamView(context.Context, TeamFilter) (domain.TeamView, error)
 	L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error)
+	L3Status(context.Context, domain.Principal) (domain.HostedL3Lease, error)
 	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,
 	// requirement 1), or ErrNotFound when none has ever been set.
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)

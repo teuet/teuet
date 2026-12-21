@@ -112,7 +112,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
 		evidence.Result, evidence.FailOnBase = v.verifyFailOnBase(ctx, req, env)
 	default:
-		cmdRes, runErr := RunDetachedCommand(ctx, req.Worktree, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+		cmdRes, runErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 		if ctx.Err() != nil {
 			return VerifyResult{Result: domain.VerificationInconclusive}, ctx.Err()
 		}
@@ -368,7 +368,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 		// checkout so they map back to the changed test files.
 		"GOFLAGS": strings.TrimSpace(envValue(env, "GOFLAGS") + " -json -count=1 -fullpath -trimpath=false"),
 	})
-	e.Reverted = runMutationCommand(ctx, scratch, env, spec.Command)
+	e.Reverted = req.runMutationCommand(ctx, scratch, env, spec.Command)
 	if ctx.Err() != nil {
 		return unavailable(domain.FailureEnvironment, "")
 	}
@@ -383,7 +383,7 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 	if err != nil || statusErr != nil || restored != tree || status != "" {
 		return unavailable(domain.FailureVerificationDefect, "restored worktree does not equal the delivered tree")
 	}
-	e.Delivered = runMutationCommand(ctx, scratch, env, spec.Command)
+	e.Delivered = req.runMutationCommand(ctx, scratch, env, spec.Command)
 	if e.Delivered.ExitCode != 0 {
 		return unavailable(domain.FailureEnvironment, "command failed on the delivered commit; check for flaky tests or environment errors")
 	}
@@ -556,7 +556,7 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	if err := overlayDeliveryTests(ctx, req.Worktree, scratch, req.BaseOID, strings.TrimSpace(delivery)); err != nil {
 		return unavailable(err.Error())
 	}
-	baseRun, baseErr := RunDetachedCommand(ctx, scratch, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+	baseRun, baseErr := req.runCommand(ctx, scratch, env, req.Check.Spec)
 	if ctx.Err() != nil {
 		return unavailable("")
 	}
@@ -615,7 +615,7 @@ func (v *commandVerifier) verifyFailOnBaseDeliveryOnly(ctx context.Context, req 
 // return means the leg could not run or proved nothing (exec failure, or a "no tests to run"
 // selector), which both callers surface as Inconclusive.
 func (v *commandVerifier) runFailOnBaseDeliveryLeg(ctx context.Context, req VerifyRequest, env []string, e *failOnBaseEvidence) (domain.VerificationResult, error) {
-	deliveryRun, deliveryErr := RunDetachedCommand(ctx, req.Worktree, env, nil, verifierOutputLimit, "sh", "-c", req.Check.Spec)
+	deliveryRun, deliveryErr := req.runCommand(ctx, req.Worktree, env, req.Check.Spec)
 	if ctx.Err() != nil {
 		return domain.VerificationInconclusive, ctx.Err()
 	}
@@ -685,8 +685,12 @@ func mutationBase(ctx context.Context, dir, delivery, base string) (string, erro
 	return parents[1], nil
 }
 
-func runMutationCommand(ctx context.Context, dir string, env []string, spec string) *commandEvidence {
-	out, err := RunDetachedCommand(ctx, dir, env, nil, verifierOutputLimit, "sh", "-c", spec)
+func (req VerifyRequest) runCommand(ctx context.Context, dir string, env []string, spec string) (RunCommandResult, error) {
+	return runDetachedCommand(ctx, dir, env, nil, verifierOutputLimit, req.OnOutput, "sh", "-c", spec)
+}
+
+func (req VerifyRequest) runMutationCommand(ctx context.Context, dir string, env []string, spec string) *commandEvidence {
+	out, err := req.runCommand(ctx, dir, env, spec)
 	run := &commandEvidence{ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr}
 	if err != nil {
 		run.Error = err.Error()

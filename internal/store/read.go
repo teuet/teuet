@@ -272,6 +272,10 @@ func (r *ledgerReader) ArtifactLinks(ctx context.Context, dossier domain.ID) ([]
 	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links WHERE dossier_id = ? ORDER BY id", dossier)
 }
 
+func (r *ledgerReader) AllArtifactLinks(ctx context.Context) ([]domain.ArtifactLink, error) {
+	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links ORDER BY id")
+}
+
 const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at"
 
 func scanProbe(row scanner) (domain.ProbeResult, error) {
@@ -282,6 +286,10 @@ func scanProbe(row scanner) (domain.ProbeResult, error) {
 
 func (r *ledgerReader) ProbeResults(ctx context.Context, dossier domain.ID) ([]domain.ProbeResult, error) {
 	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results WHERE dossier_id = ? ORDER BY id", dossier)
+}
+
+func (r *ledgerReader) AllProbeResults(ctx context.Context) ([]domain.ProbeResult, error) {
+	return readList(ctx, r.tx, scanProbe, "SELECT "+probeColumns+" FROM probe_results ORDER BY id")
 }
 
 const verdictColumns = `id, artifact_sha256, dossier_id, intent_rev, decision, severity, reason, production_scenario,

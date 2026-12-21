@@ -96,14 +96,16 @@ const (
 type WaitingOn string
 
 const (
-	WaitNone   WaitingOn = "none"
-	WaitDeps   WaitingOn = "deps"
-	WaitNode   WaitingOn = "node"
-	WaitQuota  WaitingOn = "quota"
-	WaitBudget WaitingOn = "budget"
-	WaitL2     WaitingOn = "l2"
-	WaitL3     WaitingOn = "l3"
-	WaitHuman  WaitingOn = "human"
+	WaitNone     WaitingOn = "none"
+	WaitDeps     WaitingOn = "deps"
+	WaitNode     WaitingOn = "node"
+	WaitQuota    WaitingOn = "quota"
+	WaitBudget   WaitingOn = "budget"
+	WaitL2       WaitingOn = "l2"
+	WaitL3       WaitingOn = "l3"
+	WaitHuman    WaitingOn = "human"
+	WaitTime     WaitingOn = "time"
+	WaitExternal WaitingOn = "external"
 )
 
 // Weight selects the review policy (SPEC §2.1, §4.4).
@@ -231,6 +233,7 @@ type ParkKind string
 
 const (
 	ParkSteer       ParkKind = "steer"
+	ParkExternal    ParkKind = "external"
 	ParkAskTimeout  ParkKind = "ask_timeout"
 	ParkInactivity  ParkKind = "inactivity"
 	ParkEnvironment ParkKind = "environment"

@@ -105,7 +105,7 @@ func (s *service) StartRun(ctx context.Context, actor domain.Principal, req Star
 	if !validExecutor(executor) || !validCost(req.ReservedCost) {
 		return domain.Run{}, invalid("eligible local executor and valid reservation required")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Run, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Run, error) {
 		if err := c.requireActiveNode(executor.NodeID); err != nil {
 			return domain.Run{}, err
 		}
@@ -118,6 +118,9 @@ func (s *service) StartRun(ctx context.Context, actor domain.Principal, req Star
 		}
 		if d.Rev != req.BaseRev {
 			return domain.Run{}, store.StaleRevision(d.ID, d.Rev)
+		}
+		if dispatch.UnsupportedReview(d, req.Role) {
+			return domain.Run{}, invalid(dispatch.MultiRepoReviewUnsupported)
 		}
 		if !eligibleRole(req.Role, d.State) {
 			return domain.Run{}, invalid("run role is ineligible for the dossier state")
@@ -340,6 +343,10 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		!deliveryClass(evidence.artifacts[*req.DeliverySHA256].Type)) {
 		return receiptEvidence{}, invalid("delivery requires a successful worker and a delivery-class artifact")
 	}
+	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.ShadowProposalID != nil ||
+		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit || len(req.RepoDeliveries) > 0) {
+		return receiptEvidence{}, invalid("patch identity requires a single worker commit")
+	}
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
@@ -454,6 +461,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 		}
 		if run.EndedAt != nil {
+			if req.Review != nil || req.PatchIdentity != "" {
+				return run, store.ErrConflict
+			}
 			return run, c.replayLegacyReceipt(run, req, evidence, completion, isolated)
 		}
 		if s.cfg.CAS != nil {
@@ -492,6 +502,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 			return domain.Run{}, invalid("dossier cannot accept receipts")
 		}
+		if dispatch.UnsupportedReview(d, run.Role) && req.Outcome == domain.RunSucceeded {
+			return domain.Run{}, invalid(dispatch.MultiRepoReviewUnsupported)
+		}
 		if evidence.delivery != nil {
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence); err != nil {
 				return domain.Run{}, err
@@ -513,16 +526,22 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			// receipt no longer needs `reviewed` -- only that something actually gates
 			// verification: either a required check pending pre-merge, or a commit already
 			// published that a post-merge verifier is checking.
-			_, published, err := dispatch.DeliveryProgress(ctx, c.tx, d)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			if !published && !dispatch.VerifierBeforeMerge(d) {
-				return domain.Run{}, invalid("check requires completed delivery prerequisites")
-			}
 			matches, err := dispatch.DeliveryRuns(ctx, c.tx, d)
 			if err != nil {
 				return domain.Run{}, err
+			}
+			if !dispatch.VerifierBeforeMerge(d) {
+				runs, err := c.tx.Runs(ctx, &d.ID)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				published, err := dispatch.DeliveryPublished(ctx, c.tx, d, dispatch.DeliveryReviewStatus{Runs: runs, Matches: matches})
+				if err != nil {
+					return domain.Run{}, err
+				}
+				if !published {
+					return domain.Run{}, invalid("check requires completed delivery prerequisites")
+				}
 			}
 			if run.LeaseExpiresAt != nil && !matches[run.ID] {
 				return domain.Run{}, store.ErrConflict
@@ -624,6 +643,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
+	if err := c.recordReviewDisposition(d, run, req, evidence); err != nil {
+		return domain.Run{}, err
+	}
 	run, err = c.settleReceipt(run, req, evidence)
 	if err != nil {
 		return domain.Run{}, err
@@ -654,6 +676,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 					return domain.Run{}, err
 				}
 			}
+		}
+		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+			d, err = c.evaluateAcceptance(d)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
 		}
 		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
 			(req.ErrorClass == "" || req.ErrorClass == "failure") {
@@ -860,6 +889,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 			return domain.Run{}, err
 		}
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.FileStatsField, After: raw})
+	}
+	if req.PatchIdentity != "" {
+		raw, _ := json.Marshal(req.PatchIdentity)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PatchIdentityField, After: raw})
 	}
 	if req.PatchWithheld != "" {
 		raw, err := json.Marshal(req.PatchWithheld)
@@ -1070,6 +1103,17 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, nil
 	}
+	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
+	if review.Failed {
+		result, err := c.acceptanceWithReview(d, review)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.applyAcceptance(d, result)
+	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || waitingForAsk(asks) {
 		return d, err
@@ -1080,14 +1124,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}) {
 		return d, err
 	}
-	runs, err := c.tx.Runs(c.ctx, &d.ID)
-	if err != nil {
-		return d, err
-	}
-	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-	if err != nil {
-		return d, err
-	}
+	runs, matches := review.Runs, review.Matches
 	for _, se := range effects {
 		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
@@ -1122,31 +1159,14 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if active[domain.RunWorker] || (len(d.RepoTargets) == 0 && !worked) {
 		return d, nil
 	}
-	reviewed, published, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
+	reviewed := review.Cleared
+	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
 	if err != nil {
 		return d, err
 	}
-	if !reviewed {
-		// A merge-conflict rebase rework is not a new attempt at the goal: skip the
-		// reviewer only when it changed nothing outside the conflicting hunks.
-		if needsReviewer, err := c.reworkRebaseKeepsReviewer(d, runs); err != nil {
+	if review.Small {
+		if err := c.noteDecision(d, reasonSmallDeliverySkipsReviewer); err != nil {
 			return d, err
-		} else if !needsReviewer {
-			reviewed = true
-		}
-	}
-	if reviewed {
-		// dispatch.DeliveryProgress already folds the dossier goal's complexity-S reviewer
-		// skip into `reviewed` (every other caller that trusts it, e.g. receipt validation,
-		// needs to agree); note the decision here, once, purely for the audit trail. The
-		// auditor still runs and spot-check sampling still applies (SPEC §4.4); only the
-		// review round itself is skipped.
-		if skip, err := dispatch.SmallDeliverySkipsReviewer(c.ctx, c.tx, d); err != nil {
-			return d, err
-		} else if skip {
-			if err := c.noteDecision(d, reasonSmallDeliverySkipsReviewer); err != nil {
-				return d, err
-			}
 		}
 	}
 
@@ -1156,7 +1176,8 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// Review is queued unconditionally whenever it is still outstanding, whatever else is
 	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
 	// below decides the verifier/merge side independently, never gating this on it).
-	if !reviewed {
+	unsupported := !reviewed && dispatch.UnsupportedReview(d, domain.RunReviewer)
+	if !reviewed && !unsupported {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
@@ -1269,6 +1290,10 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		if err != nil || d.State != domain.DossierDelivered {
 			return d, err
 		}
+	}
+	// Keep independent probes runnable, and expose the hold once on the normal wait view.
+	if unsupported && d.WaitingOn == domain.WaitNone {
+		return c.setWaiting(d, domain.WaitNode, dispatch.MultiRepoReviewUnsupported)
 	}
 	if escalateMergeScope {
 		if err := c.openMergeScopeAsk(d); err != nil {

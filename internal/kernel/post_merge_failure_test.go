@@ -33,6 +33,8 @@ func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artif
 	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
 	}))(t)
 
 	verifier1 := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)

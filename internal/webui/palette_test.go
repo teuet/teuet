@@ -44,6 +44,7 @@ export async function render(root) {
   }
 }`)
 	})
+	mux.HandleFunc("/startup.js", serveSourceEntry)
 	mux.Handle("/", webui.Handler())
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

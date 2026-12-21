@@ -213,8 +213,11 @@ func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.D
 	d.Intent.Acceptance = []domain.Check{{ID: checkID, Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
 	artifact := domain.Hash(strings.Repeat("e", 64))
 	d.Delivery = &domain.Delivery{ArtifactSHA256: artifact, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-	d.State = domain.DossierDelivered
+	d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
 	put(&ff.db.tx.dossiers, d.ID, d)
+	delivery := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
+	delivery.Detail.ReasonCode, delivery.Detail.ArtifactHashes = "run_receipt", []domain.Hash{artifact}
+	check(t, ff.db.tx.AppendEvent(t.Context(), delivery))
 	ff.db.tx.probes = append(ff.db.tx.probes, domain.ProbeResult{
 		ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: artifact,
 		CheckID: checkID, RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
@@ -227,6 +230,9 @@ func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.D
 		LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash("nonce-1"), NodeID: ff.node.ID,
 	}
 	put(&ff.db.tx.runs, run.ID, run)
+	lease := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
+	lease.Detail.ArtifactHashes = []domain.Hash{artifact}
+	check(t, ff.db.tx.AppendEvent(t.Context(), lease))
 	req := CheckSideEffectRequest{
 		OpID:      domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main"),
 		DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: "nonce-1",
@@ -392,5 +398,63 @@ func TestSetAutonomyIsHumanRatified(t *testing.T) {
 	}
 	if !read().Acceptable(domain.UncertaintyDirectionScope) {
 		t.Fatal("taxonomy was not stored")
+	}
+}
+
+func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		noPreference, noApproval bool
+		severity                 domain.Severity
+	}{
+		{name: "approved and green"},
+		{name: "missing preference", noPreference: true},
+		{name: "missing approval", noApproval: true},
+		{name: "open P0", severity: domain.SeverityP0},
+		{name: "open P1", severity: domain.SeverityP1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+			ctx := t.Context()
+			if !tc.noPreference {
+				put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(`{"protected_merge":"auto_when_green"}`)})
+			}
+			reviewer := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			verifier := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
+			if tc.noApproval {
+				pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
+					NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+				}))(t)
+				equal(t, "merge leased", pull.Leased, false)
+				return
+			}
+			req := dispositionReceipt(t, *reviewer.Run, commit.SHA256, domain.DecisionApprove)
+			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+			lease := pullReviewFixtureRole(t, ff, domain.RunMerge)
+			if tc.severity != "" {
+				ff.db.tx.findings = append(ff.db.tx.findings, domain.AuditFinding{
+					ID: "finding", DossierID: d.ID, Severity: tc.severity, State: domain.FindingOpen,
+				})
+			}
+			request := reviewPublicationRequest(d, lease, commit.SHA256)
+			request.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
+			result := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, request))(t)
+			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+			if tc.noPreference || tc.severity != "" {
+				equal(t, "permit", result.Allowed, false)
+				equal(t, "reason", result.Reason, authorizationRequired)
+				equal(t, "ask count", len(asks), 1)
+				equal(t, "ask kind", asks[0].Kind, domain.AskAuthorization)
+				return
+			}
+			equal(t, "permit", result.Allowed, true)
+			equal(t, "ask count", len(asks), 0)
+			rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectRequested}}))(t)
+			if len(rows) != 1 || rows[0].Detail.Decision == nil || !slices.Contains(rows[0].Detail.Decision.Facts.EvidenceRefs, autoWhenGreenEvidenceRef) {
+				t.Fatal("missing automatic authorization audit evidence")
+			}
+		})
 	}
 }

@@ -29,7 +29,7 @@ func (c *countingPullClient) PullLease(ctx context.Context, req kernel.PullLease
 // running on the separate run context, reports succeeded normally, and Run
 // returns nil once draining completes.
 func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
-	run := domain.Run{ID: "run-1", Role: domain.RunReviewer, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1}
+	run := domain.Run{ID: "run-1", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1}
 	client := &countingPullClient{fakeKernelClient: &fakeKernelClient{
 		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run}},
 	}}

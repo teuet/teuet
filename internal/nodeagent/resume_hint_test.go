@@ -2,11 +2,14 @@ package nodeagent
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -16,6 +19,23 @@ import (
 // predecessor's worktree is still there, the node resumes the session in that same worktree
 // with the delta as its prompt rather than starting fresh.
 func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
+	for _, tc := range []struct {
+		name, baseRef         string
+		priorLines, wantLines int
+	}{
+		{name: "full large change", baseRef: "refs/heads/main", priorLines: 250, wantLines: 251},
+		{name: "full small change", baseRef: "refs/heads/main", priorLines: 1, wantLines: 2},
+		{name: "absent base", priorLines: 250},
+		{name: "unresolvable base", baseRef: "refs/heads/missing", priorLines: 250},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkResumedDelivery(t, tc.baseRef, tc.priorLines, tc.wantLines)
+		})
+	}
+}
+
+func checkResumedDelivery(t *testing.T, baseRef string, priorLines, wantLines int) {
+	t.Helper()
 	repo := testRepository(t)
 	wm := NewGitWorktreeManager(t.TempDir())
 	dossierID := domain.ID("d-1")
@@ -27,10 +47,22 @@ func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	base := testGit(t, repo, "rev-parse", "refs/heads/main")
+	if err := os.WriteFile(filepath.Join(predecessor.Path, "prior.txt"), []byte(strings.Repeat("previous work\n", priorLines)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, predecessor.Path, "add", "prior.txt")
+	testGit(t, predecessor.Path, "commit", "-m", "predecessor")
+	var tip string
 	rt := &fakeRuntime{
 		probeResp: plugin.ProbeResponse{OK: true},
 		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-			testGit(t, req.CWD, "commit", "--allow-empty", "-m", "resumed")
+			if err := os.WriteFile(filepath.Join(req.CWD, "new.txt"), []byte("new work\n"), 0600); err != nil {
+				return err
+			}
+			testGit(t, req.CWD, "add", "new.txt")
+			testGit(t, req.CWD, "commit", "-m", "resumed")
+			tip = testGit(t, req.CWD, "rev-parse", "HEAD")
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 		},
 	}
@@ -42,11 +74,15 @@ func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
 		ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
 		SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Intent rev 2\nTry a narrower fix.",
 	}
+	var refs map[domain.ID]string
+	if baseRef != "" {
+		refs = map[domain.ID]string{"repo-1": baseRef}
+	}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
-		Leased: true, Run: &run, Brief: "the full original brief", PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+		Leased: true, BaseRefs: refs, Run: &run, Brief: "the full original brief", PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
 	}}}
 	ag := New(Config{
-		NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
+		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
 	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
 
@@ -74,6 +110,28 @@ func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
 
 	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
 		t.Fatalf("receipt = %+v, want a successful completion", client.receipts)
+	}
+	receipt := client.receipts[0]
+	if receipt.DeliverySHA256 == nil {
+		t.Fatal("missing delivery commit")
+	}
+	lines := 0
+	patch := false
+	for _, stat := range receipt.FileStats {
+		lines += stat.Added + stat.Deleted
+	}
+	for _, art := range receipt.Artifacts {
+		patch = patch || art.Type == domain.ArtifactPatch
+	}
+	var proof domain.Hash
+	if wantLines > 0 {
+		proof = merge.PatchIdentity(t.Context(), repo, base, tip)
+		if proof == "" {
+			t.Fatal("fixture has no patch identity")
+		}
+	}
+	if lines != wantLines || patch != (wantLines > 0) || receipt.PatchIdentity != proof {
+		t.Fatalf("delivery has %d changed lines, patch=%t, proof=%q; want %d lines, proof=%q", lines, patch, receipt.PatchIdentity, wantLines, proof)
 	}
 }
 

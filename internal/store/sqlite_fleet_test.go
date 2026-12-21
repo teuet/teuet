@@ -102,6 +102,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 	node2Want.QuotaSharing = domain.QuotaOwnOnly
 
 	pool1 := domain.PoolSnapshot{
+		QuotaWindow:  domain.QuotaWindow{Window: "90m", ResetsAt: &later},
 		ID:           "pool-b",
 		NodeID:       node1.ID,
 		Runtime:      "codex",
@@ -571,6 +572,20 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 				return nil
 			}))
 		})
+	}
+
+	// A standalone host can finish its first heartbeat after a worker starts.
+	must(t, db.RecordHeartbeat(ctx, node2.ID, "worker", "worker-a", "", "", false, tHB1, tExp2, nil))
+	observer, ok := db.(interface {
+		RecordObserverHeartbeat(context.Context, domain.ID, string, string, string, bool, time.Time) error
+	})
+	if !ok {
+		t.Fatal("store cannot distinguish standalone hosts from ordinary heartbeats")
+	}
+	must(t, observer.RecordObserverHeartbeat(ctx, node2.ID, "host", "", "", true, tHB2))
+	hb := readValue(t, db, func(r Reader) (domain.NodeHeartbeat, error) { return r.NodeHeartbeat(ctx, node2.ID) })
+	if hb.Instance != "worker-a" || hb.Build != "worker" || hb.LastSeenAt != tHB1 || hb.Draining {
+		t.Fatal("observer displaced the worker")
 	}
 
 	// Verify persistence across reopen.
@@ -1355,7 +1370,15 @@ func TestFleetBudgetPolicyUpsertAndHumanOnlyGuard(t *testing.T) {
 func TestHostedL3HeartbeatWithZeroTimesReadsBack(t *testing.T) {
 	db := openTestLedger(t, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	ctx := t.Context()
-	must(t, db.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime}))
+	must(t, db.Update(ctx, func(tx Tx) error {
+		writer, ok := tx.(interface {
+			RecordHostedL3Heartbeat(context.Context, domain.HostedL3Heartbeat) error
+		})
+		if !ok {
+			t.Fatal("hosted liveness must be writable inside the ledger transaction")
+		}
+		return writer.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{MemberID: "m1", NodeID: "n1", Epoch: 1, LastSeenAt: testTime})
+	}))
 	must(t, db.View(ctx, func(r Reader) error {
 		hbs, err := r.HostedL3Heartbeats(ctx)
 		must(t, err)

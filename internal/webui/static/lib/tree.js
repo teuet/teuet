@@ -2,9 +2,9 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, patchMeter, stateChip, handleChildren } from "./components.js";
+import { el, block, patchMeter, stateChip, handleChildren, humanToken } from "./components.js";
 import { t } from "./i18n.js";
-import { fmtRelative } from "./format.js";
+import { fmtDurationSec, fmtRelative } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
@@ -405,7 +405,9 @@ export function createKR(rowHooks) {
   const state = el("span", { class: "kr-state" });
   const chev = el("i", { class: "chev", "aria-hidden": "true" });
   const stats = el("span", { class: "kr-stats" }, figure, nowork, bar, state);
-  const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats);
+  const outlook = el("span", { class: "kr-outlook muted", hidden: true },
+    el("span", { class: "kr-owner" }), el("span", { class: "kr-eta" }));
+  const bandInner = el("div", { class: "kr-band-inner" }, handle, title, chev, stats, outlook);
   const band = el("div", { class: "kr-band", role: "button", tabindex: "0", "aria-expanded": "true" }, bandInner);
   const body = el("div", { class: "kr-rows" });
   // kr-rows-tail stands in for this KR's rows beyond what the current load budget has reached (R2):
@@ -479,6 +481,12 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   const title = blk.querySelector(".kr-title");
   setText(title, k.title || lastSeg(k.handle));
   title.title = k.title || "";
+  const outlook = blk.querySelector(".kr-outlook");
+  const { owner, eta_seconds: eta } = kr.progress || {};
+  const etaText = eta?.value == null ? humanToken("reason", eta?.unavailable) : fmtDurationSec(eta.value);
+  outlook.hidden = !owner && !etaText;
+  setText(outlook.querySelector(".kr-owner"), owner ? t("work.krOwner", { owner }) : "");
+  setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
   const bar = blk.querySelector(".kr-bar");

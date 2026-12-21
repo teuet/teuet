@@ -187,7 +187,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		Primary:            rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
 		Diagnostic:         rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
 		Weight:             rows("weight", MetaOverheadShare, LinkageRate, BackfillRate, ExpiredRate, ActiveGlobalRuleCount, CoreObjectCount),
-		Predictability:     tierPredictability(dossiers, runs, window, asOf),
+		Predictability:     TierPredictability(dossiers, runs, window, asOf),
 		DossierCosts:       dossierCosts(dossiers, runs, window, asOf),
 		AuditHealth:        health,
 		MetaOverheadTotals: metaOverheadTotals,
@@ -202,9 +202,9 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	return view, nil
 }
 
-// tierPredictability computes per-complexity-tier actual/expected distributions for wall time and tokens (SPEC §13.2).
+// TierPredictability computes per-complexity-tier actual/expected distributions for wall time and tokens (SPEC §13.2).
 // Expected is the historical median across confirmed dossiers in the tier up to window.To.
-func tierPredictability(dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, asOf time.Time) []domain.TierPredictability {
+func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, asOf time.Time) []domain.TierPredictability {
 	runsByDossier := make(map[domain.ID][]domain.Run)
 	for _, run := range runs {
 		if run.DossierID == nil || run.ShadowProposalID != nil {

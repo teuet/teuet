@@ -208,7 +208,7 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		return steer.Result{}, err
 	}
 	req.Mark = mark
-	return write(ctx, s, actor, func(c command) (steer.Result, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (steer.Result, error) {
 		if s.steering == nil {
 			return steer.Result{}, invalid("steering is unavailable")
 		}
@@ -403,7 +403,9 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			return domain.Dossier{}, invalid("park reason required")
 		}
 		reason := *event.Payload.Park
-		reason.Kind = domain.ParkSteer
+		if reason.Kind != domain.ParkExternal {
+			reason.Kind = domain.ParkSteer
+		}
 		return c.park(d, reason, detail)
 	case domain.SteerReactivate:
 		return c.reactivate(d, detail)

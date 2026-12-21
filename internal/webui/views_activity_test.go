@@ -150,8 +150,7 @@ func TestActivityFeedInsertsLiveWithoutMovingScroll(t *testing.T) {
 	}
 
 	served.Store(feedView(append([]domain.TeamDecision{feedLine("fresh", "landed", 0, "O9.KR1.W1")}, lines...)...))
-	refresh := `(async () => { const m = await import('/views/activity.js'); await m.update(document.querySelector('#view-root').firstElementChild, {}); return 'ok'; })()`
-	browser.Eval(t, refresh)
+	refreshActivity(t, browser)
 	browser.WaitSelector(t, `[data-key="decision:fresh"]`)
 	got := browser.EvalString(t, `JSON.stringify({
   y: Math.max(window.scrollY, document.getElementById('view-root').scrollTop),
@@ -293,4 +292,12 @@ func TestActivityMoreExpandsInline(t *testing.T) {
 		t.Errorf("after folding back: %s", got)
 	}
 	browser.AssertClean(t)
+}
+
+func refreshActivity(t *testing.T, browser *cdp.Page) {
+	t.Helper()
+	browser.Eval(t, fmt.Sprintf(`(async () => {
+		const view = await import(%q);
+		await view.update(document.querySelector('#view-root').firstElementChild, {});
+	})()`, bundledModuleURL("/views/activity.js")))
 }

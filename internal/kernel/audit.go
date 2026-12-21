@@ -78,7 +78,7 @@ func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req
 	if err != nil {
 		return domain.AuditFinding{}, err
 	}
-	return write(ctx, s, actor, func(c command) (domain.AuditFinding, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.AuditFinding, error) {
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
 			if err != nil {
 				return domain.AuditFinding{}, err
@@ -324,7 +324,7 @@ func (s *service) EvaluateAuditColdStart(ctx context.Context, actor domain.Princ
 	if actor.Kind != domain.PrincipalHuman && actor != l0 {
 		return domain.ColdStartEvalReport{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.ColdStartEvalReport, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.ColdStartEvalReport, error) {
 		label, payload, err := genome.ReadPolicyCandidate(ctx, c.tx, req.PolicyPackVer)
 		if err != nil {
 			return domain.ColdStartEvalReport{}, err

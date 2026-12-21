@@ -1,6 +1,7 @@
 package audit_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -95,12 +96,18 @@ func TestL3AbsentQuietWhileHostedL3SessionLive(t *testing.T) {
 	f.insertDossier(domain.Dossier{ID: "d-hosted-live", State: domain.DossierRunning, WaitingOn: domain.WaitHuman})
 	f.issueL3Token(t, "l3-human-1", human.ID)
 
-	if err := f.db.RecordHostedL3Heartbeat(t.Context(), domain.HostedL3Heartbeat{
-		MemberID: human.ID, NodeID: "node-1", Epoch: 1, SessionID: "sess-1",
-		StartedAt: now.Add(-time.Hour), LastSeenAt: now.Add(-time.Minute),
-	}); err != nil {
-		t.Fatalf("record hosted l3 heartbeat: %v", err)
-	}
+	f.update(func(tx store.Tx) error {
+		writer, ok := tx.(interface {
+			RecordHostedL3Heartbeat(context.Context, domain.HostedL3Heartbeat) error
+		})
+		if !ok {
+			t.Fatal("hosted liveness must be writable inside the ledger transaction")
+		}
+		return writer.RecordHostedL3Heartbeat(t.Context(), domain.HostedL3Heartbeat{
+			MemberID: human.ID, NodeID: "node-1", Epoch: 1, SessionID: "sess-1",
+			StartedAt: now.Add(-time.Hour), LastSeenAt: now.Add(-time.Minute),
+		})
+	})
 
 	ask := domain.Ask{
 		ID: "ask-hosted", Kind: domain.AskFieldAcceptance, Addressee: human.ID, DossierIDs: []domain.ID{"d-hosted-live"},

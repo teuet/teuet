@@ -24,6 +24,7 @@ type receiptFingerprint struct {
 // run.completed fingerprint with artifacts can still be retried at its current
 // lease epoch. Completion preserves the epoch, and replay leaves the audit row intact.
 type receiptFingerprintPayload struct {
+	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
 	Outcome        domain.RunOutcome
@@ -38,6 +39,7 @@ type receiptFingerprintPayload struct {
 	WorktreePath   string
 	ChangedPaths   []string
 	FileStats      []domain.FileStat `json:",omitempty"`
+	PatchIdentity  domain.Hash       `json:",omitempty"`
 	PatchWithheld  string            `json:",omitempty"`
 	ErrorClass     string
 	ErrorMessage   string
@@ -92,11 +94,11 @@ func fingerprintReceipt(req RunReceipt, replay bool) (receiptFingerprint, error)
 		probes[i] = receiptFingerprintProbe(probe)
 	}
 	payload := receiptFingerprintPayload{
-		RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: req.Outcome, Artifacts: artifacts,
+		Review: req.Review, RunID: req.RunID, LeaseEpoch: req.LeaseEpoch, Outcome: req.Outcome, Artifacts: artifacts,
 		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes,
 		Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,
-		PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
+		PatchIdentity: req.PatchIdentity, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
 		ErrorMessage: req.ErrorMessage, RetryAt: req.RetryAt,
 	}
 	raw, err := json.Marshal(payload)

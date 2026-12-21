@@ -48,7 +48,7 @@ func logArtifact(t *testing.T, casRoot string, receipt kernel.RunReceipt) (domai
 // in order (SPEC §9.1, §11.3).
 func TestReceiptCarriesRunTranscriptLogArtifact(t *testing.T) {
 	casRoot := t.TempDir()
-	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunReviewer, Runtime: "fake"}
+	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review"}}}
 	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 		for _, line := range []string{"first output line", "second output line", "third output line"} {
@@ -96,7 +96,7 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 	t.Run("wall exceeded", func(t *testing.T) {
 		casRoot := t.TempDir()
 		wall := 40 * time.Millisecond
-		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunReviewer, Runtime: "fake"}
+		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work", WallCap: &wall}}}
 		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 			if err := emit(plugin.Event{Output: "working before the wall hits"}); err != nil {
@@ -132,7 +132,7 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 	t.Run("cost capped", func(t *testing.T) {
 		casRoot := t.TempDir()
 		capUSD := 1.0
-		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunReviewer, Runtime: "fake", CostCapUSD: &capUSD}
+		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", CostCapUSD: &capUSD}
 		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work"}}}
 		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 			if err := emit(plugin.Event{Output: "spending before the cap hits"}); err != nil {
@@ -179,7 +179,7 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 // stores only the tail and a truncation marker, and never exceeds the cap (SPEC §9.1).
 func TestTranscriptOverCapKeepsTailAndMarksTruncation(t *testing.T) {
 	casRoot := t.TempDir()
-	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunReviewer, Runtime: "fake"}
+	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review"}}}
 	const lineLen = 2000
 	const lines = 200 // 400,000 bytes total, well over transcriptCap (256 KiB)

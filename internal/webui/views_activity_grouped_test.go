@@ -145,7 +145,7 @@ func TestActivityFilterAndPhoneEntryHeight(t *testing.T) {
 
 	// A live update (same content) must keep the filter applied.
 	served.Store(feedView(landed, approve, goal))
-	browser.Eval(t, `(async () => { const m = await import('/views/activity.js'); await m.update(document.querySelector('#view-root').firstElementChild, {}); return 'ok'; })()`)
+	refreshActivity(t, browser)
 	got = browser.EvalString(t, `JSON.stringify({ hash: window.location.hash, n: document.querySelectorAll('.feed-entry').length })`)
 	for _, want := range []string{`"hash":"#/activity?kind=landed"`, `"n":1`} {
 		if !strings.Contains(got, want) {

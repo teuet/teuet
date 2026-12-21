@@ -72,7 +72,7 @@ func TestTeamViewL3PresenceCountsHostedSession(t *testing.T) {
 	unwrap(f.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID}))(t)
 
 	seenAt := utc(f.clock.at.Add(-time.Minute))
-	check(t, f.db.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{
+	check(t, f.db.tx.RecordHostedL3Heartbeat(ctx, domain.HostedL3Heartbeat{
 		MemberID: owner.ID, NodeID: "node", Epoch: 1, SessionID: "sess-1",
 		StartedAt: seenAt.Add(-time.Hour), LastSeenAt: seenAt,
 	}))

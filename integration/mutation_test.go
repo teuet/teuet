@@ -55,7 +55,7 @@ func TestAnswer(t *testing.T) {
 	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0)
 	d = f.dossier(d.ID)
 	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
-	f.succeed(node.ID, reviewer, nil, nil, nil, 0)
+	f.approveReview(node.ID, reviewer, art.SHA256, nil)
 	agent := nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas, RepoRoots: map[domain.ID]string{repo.ID: g.root}},
 		kernelClient{f: f, node: nodePrincipal(node.ID)}, nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()),
 		f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)

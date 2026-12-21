@@ -7,12 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
 // dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
 type dossierFacts struct {
+	reviewUnsupported bool // Derived only for this read. Historical approvals cannot cover an active multi-repo delivery.
+
 	runs          []domain.Run
 	probes        []domain.ProbeResult
 	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
@@ -67,37 +70,43 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 	if err != nil {
 		return nil, err
 	}
+	allLinks, err := r.AllArtifactLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	links := make(map[domain.ID][]domain.ArtifactLink, len(dossiers))
-	for _, d := range dossiers {
-		l, err := r.ArtifactLinks(ctx, d.ID)
-		if err != nil {
-			return nil, err
-		}
-		links[d.ID] = l
+	for _, link := range allLinks {
+		links[link.DossierID] = append(links[link.DossierID], link)
 	}
 
 	facts := make(map[domain.ID]*dossierFacts, len(dossiers))
 	for _, d := range dossiers {
 		f := &dossierFacts{confirmedAt: d.ConfirmedAt}
+		f.reviewUnsupported = !domain.TerminalState(d.State) && dispatch.UnsupportedReview(d, domain.RunReviewer)
 		for _, c := range d.Intent.Acceptance {
 			f.probed = f.probed || c.Kind.IsCommand()
-		}
-		if f.probes, err = r.ProbeResults(ctx, d.ID); err != nil {
-			return nil, err
-		}
-		if d.State == domain.DossierConfirmed && d.Delivery != nil {
-			receipts, err := currentProbes(ctx, r, d, f.probes, nil)
-			if err != nil {
-				return nil, err
-			}
-			f.currentProbes = domain.NonNilSlice(receipts)
-		}
-		if f.verdicts, err = r.Verdicts(ctx, d.ID); err != nil {
-			return nil, err
 		}
 		f.requirement = noteStep(d, byID, links, artifactTypes, domain.ArtifactPlan, "requirement")
 		f.design = noteStep(d, byID, links, artifactTypes, domain.ArtifactDesign, "design")
 		facts[d.ID] = f
+	}
+	probes, err := r.AllProbeResults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, probe := range probes {
+		if f := facts[probe.DossierID]; f != nil {
+			f.probes = append(f.probes, probe)
+		}
+	}
+	verdicts, err := r.AllVerdicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, verdict := range verdicts {
+		if f := facts[verdict.DossierID]; f != nil {
+			f.verdicts = append(f.verdicts, verdict)
+		}
 	}
 	for _, run := range runs {
 		if f := facts[ptrID(run.DossierID)]; f != nil && run.ShadowOfRunID == nil {
@@ -122,19 +131,115 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 			f.findings = append(f.findings, af)
 		}
 	}
-	defects, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported}})
-	if err != nil {
+	if err := collectPipelineHistory(ctx, r, dossiers, facts, effects); err != nil {
 		return nil, err
 	}
-	for _, row := range defects {
+	return facts, nil
+}
+
+func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect) error {
+	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow)}
+	needsPublication := false
+	for _, d := range dossiers {
+		if d.State != domain.DossierConfirmed || d.Delivery == nil {
+			continue
+		}
+		f := facts[d.ID]
+		f.currentProbes = []domain.ProbeResult{}
+		if len(f.probes) > 0 && d.Delivery.IntentRev == d.Intent.Rev {
+			reader.history[d.ID] = nil
+			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
+		}
+	}
+	kinds := []domain.EventKind{domain.EventDefectReported}
+	if len(reader.history) > 0 {
+		kinds = append(kinds, domain.EventProbeRecorded)
+	}
+	if needsPublication {
+		kinds = append(kinds, domain.EventDossierStateChanged, domain.EventRunLeased, domain.EventRunCompleted)
+		repos, err := r.Repositories(ctx)
+		if err != nil {
+			return err
+		}
+		reader.repos = make(map[domain.ID]domain.Repository, len(repos))
+		for _, repo := range repos {
+			reader.repos[repo.ID] = repo
+		}
+		reader.effects = make(map[domain.ID][]domain.SideEffect)
+		reader.ops = make(map[domain.Hash]domain.SideEffect, len(effects))
+		for _, e := range effects {
+			reader.effects[e.DossierID] = append(reader.effects[e.DossierID], e)
+			reader.ops[e.OpID] = e
+		}
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: kinds})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
 		if row.DossierID == nil {
 			continue
 		}
-		if f := facts[*row.DossierID]; f != nil {
-			f.defects = append(f.defects, row)
+		id := *row.DossierID
+		if row.Kind == domain.EventDefectReported {
+			if f := facts[id]; f != nil {
+				f.defects = append(f.defects, row)
+			}
+		} else if history, ok := reader.history[id]; ok {
+			reader.history[id] = append(history, row)
 		}
 	}
-	return facts, nil
+	for _, d := range dossiers {
+		if history, ok := reader.history[d.ID]; ok {
+			f := facts[d.ID]
+			receipts, err := currentProbes(ctx, reader, d, f.probes, domain.NonNilSlice(history))
+			if err != nil {
+				return err
+			}
+			f.currentProbes = domain.NonNilSlice(receipts)
+		}
+	}
+	return nil
+}
+
+// pipelineProbeReader serves the dossier-scoped reads used to match probes to a delivery.
+// Its embedded Reader is nil so a new read cannot silently query the store per dossier.
+type pipelineProbeReader struct {
+	store.Reader
+	history map[domain.ID][]domain.AuditRow
+	effects map[domain.ID][]domain.SideEffect
+	ops     map[domain.Hash]domain.SideEffect
+	repos   map[domain.ID]domain.Repository
+}
+
+func (r pipelineProbeReader) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	var rows []domain.AuditRow
+	for _, row := range r.history[*filter.DossierID] {
+		if slices.Contains(filter.Kinds, row.Kind) {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
+}
+
+func (r pipelineProbeReader) SideEffects(_ context.Context, id *domain.ID) ([]domain.SideEffect, error) {
+	return r.effects[*id], nil
+}
+
+func (r pipelineProbeReader) SideEffect(_ context.Context, opID domain.Hash) (domain.SideEffect, error) {
+	effect, ok := r.ops[opID]
+	if !ok {
+		return effect, store.ErrNotFound
+	}
+	return effect, nil
+}
+
+func (r pipelineProbeReader) Repository(_ context.Context, id domain.ID) (domain.Repository, error) {
+	repo, ok := r.repos[id]
+	if !ok {
+		return repo, store.ErrNotFound
+	}
+	return repo, nil
 }
 
 // artifactTypesByHash maps every known artifact's hash to its type, so a link can be read as a
@@ -469,6 +574,9 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
 	case st.EndedAt != nil:
 		st.Status = domain.PipelinePassed
+	}
+	if f.reviewUnsupported && st.Status == domain.PipelinePassed {
+		return step(domain.StageReview, domain.PipelinePending, st.Attempts, nil)
 	}
 	return st
 }

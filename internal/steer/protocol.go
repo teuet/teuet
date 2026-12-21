@@ -74,7 +74,7 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 		}
 	case domain.SteerPark:
 		if fields == 1 && payload.Park != nil && strings.TrimSpace(payload.Park.Text) != "" &&
-			(payload.Park.Kind == "" || payload.Park.Kind == domain.ParkSteer) {
+			(payload.Park.Kind == "" || payload.Park.Kind == domain.ParkSteer || payload.Park.Kind == domain.ParkExternal) {
 			return nil
 		}
 	case domain.SteerCancel, domain.SteerReactivate:
@@ -140,7 +140,9 @@ func normalizePayload(payload domain.SteerPayload) domain.SteerPayload {
 	}
 	if payload.Park != nil {
 		park := *payload.Park
-		park.Kind = domain.ParkSteer
+		if park.Kind != domain.ParkExternal {
+			park.Kind = domain.ParkSteer
+		}
 		if park.ReactivateWhen != nil {
 			when := domain.UTC(*park.ReactivateWhen)
 			park.ReactivateWhen = &when

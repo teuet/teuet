@@ -31,12 +31,13 @@ const (
 
 // HealthStatus is returned by GET /healthz and GET /api/v1/health (SPEC §11.1, §14.2).
 type HealthStatus struct {
-	OK              bool      `json:"ok"`
-	Mode            string    `json:"mode"`
-	IsLeader        bool      `json:"is_leader"`
-	ContractVersion int       `json:"contract_version"`
-	AsOf            time.Time `json:"as_of"`
-	Build           string    `json:"build"`
+	AcceptanceTarget bool      `json:"acceptance_target,omitempty"`
+	OK               bool      `json:"ok"`
+	Mode             string    `json:"mode"`
+	IsLeader         bool      `json:"is_leader"`
+	ContractVersion  int       `json:"contract_version"`
+	AsOf             time.Time `json:"as_of"`
+	Build            string    `json:"build"`
 }
 
 // AuthMeResponse is returned by GET /api/v1/auth/me for the Web SPA and remote CLI.
@@ -85,6 +86,7 @@ type TurnstileVerifier func(ctx context.Context, token, remoteIP string) (bool, 
 
 // ClientConfig configures the unified HTTP client over either a remote URL or a local Unix socket (SPEC §9.2, §11.1).
 type ClientConfig struct {
+	L3Session  string       // Optional session file contents, sent only on writes.
 	BaseURL    string       // e.g. "https://fleet.example.com" or "http://127.0.0.1:8080"
 	UnixSocket string       // optional Unix socket path used when BaseURL is empty
 	Token      string       // Bearer token sent strictly in Authorization header (SPEC §9.2, K5)

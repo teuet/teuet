@@ -397,13 +397,16 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		}
 
 		input := broker.ProbeInput{
-			PoolID:         req.PoolID,
-			OK:             req.OK,
-			ErrorClass:     req.ErrorClass,
-			RetryAt:        cloneTimePtr(req.RetryAt),
-			RemainingUnits: req.RemainingUnits,
-			CapacityUnits:  req.CapacityUnits,
-			At:             c.at,
+			PoolID:           req.PoolID,
+			OK:               req.OK,
+			ErrorClass:       req.ErrorClass,
+			RetryAt:          cloneTimePtr(req.RetryAt),
+			RemainingUnits:   req.RemainingUnits,
+			CapacityUnits:    req.CapacityUnits,
+			RemainingPercent: req.RemainingPercent,
+			QuotaUnavailable: req.QuotaUnavailable,
+			QuotaWindow:      req.QuotaWindow,
+			At:               c.at,
 		}
 		decision := c.classifyProbe(current, input)
 		snap := normalizePoolSnapshot(decision.Snapshot, current, c.at)
@@ -411,12 +414,15 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		probeEv := c.event(domain.EventPoolProbeRecorded, domain.EntityPool, snap.ID, nil)
 		probeEv.Detail.RelatedIDs = []domain.ID{snap.NodeID}
 		probeEv.Detail.ReasonCode = req.ErrorClass
+		if req.OK && decision.CircuitOpened {
+			probeEv.Detail.ReasonCode = "quota"
+		}
 		if err := c.tx.UpsertPool(ctx, snap, probeEv); err != nil {
 			return domain.PoolSnapshot{}, err
 		}
 		if decision.CircuitOpened {
 			openEv := c.event(domain.EventPoolCircuitOpened, domain.EntityPool, snap.ID, nil)
-			openEv.Detail.ReasonCode = req.ErrorClass
+			openEv.Detail.ReasonCode = probeEv.Detail.ReasonCode
 			openEv.Detail.RelatedIDs = []domain.ID{snap.NodeID}
 			if snap.IncidentID != "" {
 				openEv.Detail.RelatedIDs = append(openEv.Detail.RelatedIDs, snap.IncidentID)
@@ -516,6 +522,9 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if actor != l0 && (actor.Kind != domain.PrincipalNode || actor.ID != req.NodeID) {
 		return PullLeaseResult{}, ErrForbidden
 	}
+	if req.Target != nil && !req.Target.Valid() {
+		return PullLeaseResult{}, invalid("invalid acceptance target")
+	}
 	if !hasText(string(req.NodeID)) {
 		return PullLeaseResult{}, invalid("lease pull requires a node ID")
 	}
@@ -536,6 +545,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		pulled, err := s.cfg.Dispatch.Pull(ctx, c.tx, dispatch.PullRequest{
+			Target:       req.Target,
 			NodeID:       req.NodeID,
 			Pools:        pools,
 			Now:          c.at,
@@ -546,6 +556,15 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		if !pulled.Leased || pulled.Run == nil {
+			if t := req.Target; t != nil && t.Role == domain.RunReviewer {
+				d, err := c.tx.Dossier(ctx, t.DossierID)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return PullLeaseResult{}, err
+				}
+				if dispatch.UnsupportedReview(d, t.Role) && d.Intent.Rev == t.IntentRev && d.Delivery != nil && d.Delivery.IntentRev == t.IntentRev && d.Delivery.ArtifactSHA256 == t.ArtifactSHA256 {
+					return PullLeaseResult{}, invalid(dispatch.MultiRepoReviewUnsupported)
+				}
+			}
 			return PullLeaseResult{Leased: false}, nil
 		}
 		run := pulled.Run
@@ -574,6 +593,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,
 			DeliverySHA256s: pulled.DeliverySHA256s,
+			ReviewArtifact:  pulled.ReviewArtifact,
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
 		}, nil
@@ -597,7 +617,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}
 	var node domain.Node
 	var priorHB domain.NodeHeartbeat
-	var hadHB, hadOpenDuplicate bool
+	var hadHB, hostUpdate, observer, resolveDuplicate bool
 	if err := s.db.View(ctx, func(r store.Reader) error {
 		n, err := r.Node(ctx, req.NodeID)
 		if err != nil {
@@ -612,18 +632,27 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		default:
 			priorHB, hadHB = hb, true
 		}
+		boundHost := req.Instance != "" && req.Instance == priorHB.HostInstance
+		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && (req.Draining || req.HostRuntime != nil)
+		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
+		if observer || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
+			return nil
+		}
+		if hasText(priorHB.SupersededInstance) {
+			resolveDuplicate = true
+			return nil
+		}
+		// Eligibility by age is checked after pool synchronization. Read legacy
+		// alerts in this snapshot only when no superseded instance is recorded.
 		open := domain.AlertOpen
 		alerts, err := r.Alerts(ctx, &open)
 		if err != nil {
 			return err
 		}
 		key := "node_duplicate:" + string(req.NodeID)
-		for _, a := range alerts {
-			if a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key {
-				hadOpenDuplicate = true
-				break
-			}
-		}
+		resolveDuplicate = slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+			return a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key
+		})
 		return nil
 	}); err != nil {
 		return HeartbeatResult{}, err
@@ -649,6 +678,9 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	at := utc(s.clock.Now())
 	expiresAt := at.Add(dispatch.LeaseTTL)
 	switch {
+	case observer:
+		// Only workers participate in instance alternation. A standalone host
+		// reports node liveness without occupying the worker's instance slot.
 	case hasText(req.Instance) && !req.Draining && hadHB && !priorHB.Draining && hasText(priorHB.Instance) &&
 		priorHB.Instance != req.Instance && req.Instance == priorHB.SupersededInstance && at.Sub(priorHB.LastSeenAt) < dispatch.LeaseTTL:
 		// The instance this node's current one superseded has heartbeated again while that
@@ -664,8 +696,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		}); err != nil {
 			return HeartbeatResult{}, err
 		}
-	case hadHB && hasText(priorHB.Instance) && req.Instance == priorHB.Instance &&
-		(hasText(priorHB.SupersededInstance) || hadOpenDuplicate) && at.Sub(priorHB.InstanceChangedAt) >= dispatch.LeaseTTL:
+	case resolveDuplicate && at.Sub(priorHB.InstanceChangedAt) >= dispatch.LeaseTTL:
 		// This instance has heartbeated alone for a full lease TTL since it last changed: any
 		// open node_duplicate for this node resolves on its own (SPEC §5.1, requirement 2),
 		// whether or not a superseded instance is recorded -- an alert raised before
@@ -678,22 +709,88 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			return HeartbeatResult{}, err
 		}
 	}
-	if req.HostedL3 != nil {
-		if err := s.recordHostedL3Report(ctx, actor, req.NodeID, *req.HostedL3, at); err != nil {
+	if !observer || priorHB.Instance == "" {
+		var version, upgradePolicy string
+		if req.Upgrade != nil {
+			version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
+			if err := s.recordNodeUpgradeReport(ctx, node, *req.Upgrade); err != nil {
+				return HeartbeatResult{}, err
+			}
+		}
+		var err error
+		if observer {
+			err = s.db.RecordObserverHeartbeat(ctx, req.NodeID, req.Build, version, upgradePolicy, req.Draining, at)
+		} else {
+			err = s.db.RecordHeartbeat(ctx, req.NodeID, req.Build, req.Instance, version, upgradePolicy, req.Draining, at, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
+		}
+		if err != nil {
 			return HeartbeatResult{}, err
 		}
 	}
-	var version, upgradePolicy string
-	if req.Upgrade != nil {
-		version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
-		if err := s.recordNodeUpgradeReport(ctx, node, *req.Upgrade); err != nil {
+	res := HeartbeatResult{TargetVersion: s.targetVersion()}
+	if hostUpdate {
+		epoch, err := write(ctx, s, actor, func(c command) (int64, error) {
+			return c.hostHeartbeat(req, node.Owner)
+		})
+		if err != nil {
 			return HeartbeatResult{}, err
 		}
+		res.L3Epoch = epoch
 	}
-	if err := s.db.RecordHeartbeat(ctx, req.NodeID, req.Build, req.Instance, version, upgradePolicy, req.Draining, at, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at)); err != nil {
-		return HeartbeatResult{}, err
+	return res, nil
+}
+
+// Only registration returns the selection epoch. A report can refresh its
+// own live instance but cannot register a replacement or revive a drain.
+func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, error) {
+	if !hasText(req.Instance) {
+		return 0, invalid("hosting requires a process instance")
 	}
-	return HeartbeatResult{TargetVersion: s.targetVersion()}, nil
+	hb, err := c.tx.NodeHeartbeat(c.ctx, req.NodeID)
+	if err != nil {
+		return 0, err
+	}
+	if req.Draining && hb.HostInstance != req.Instance {
+		return 0, nil
+	}
+	lease, err := l3Lease(c.ctx, c.tx, owner)
+	if err != nil {
+		return 0, err
+	}
+	// Selection can change while the heartbeat waits for this transaction.
+	// An unselected service must leave both the binding and grant untouched.
+	if req.HostRuntime != nil && (!hasText(*req.HostRuntime) || !allowsHostRuntime(lease, *req.HostRuntime)) {
+		return 0, nil
+	}
+	if !req.Draining && req.HostedL3 != nil {
+		return 0, c.recordHostedL3Report(req, hb, lease)
+	}
+	if !req.Draining && !req.Hosting {
+		// A migrated lease has no runtime. While waiting for its expiry the
+		// registered host can signal liveness but has no grant to report.
+		if lease.Mode != domain.L3Hosted || lease.Runtime != "" || !c.hostLive(hb, req.Instance) {
+			return 0, nil
+		}
+		hb.HostSeenAt = c.at
+		return 0, c.tx.RecordHostInstance(c.ctx, hb)
+	}
+
+	// A lost binding cannot be restored by registering the old instance again.
+	if lease.NodeID == req.NodeID && lease.Instance != "" && c.at.Before(lease.ExpiresAt) &&
+		(req.Draining || lease.Instance != req.Instance || !c.hostLive(hb, req.Instance)) {
+		lease, err = c.saveL3(lease, domain.HostedL3Lease{
+			MemberID: owner, Mode: lease.Mode, Runtime: lease.Runtime, Epoch: lease.Epoch + 1,
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	if req.Draining {
+		hb.HostInstance, hb.HostSeenAt = "", time.Time{}
+		return 0, c.tx.RecordHostInstance(c.ctx, hb)
+	}
+	hb.HostInstance, hb.HostSeenAt = req.Instance, c.at
+	return lease.Epoch, c.tx.RecordHostInstance(c.ctx, hb)
 }
 
 // targetVersion is the release version L0 advertises to every node this heartbeat (SPEC
@@ -730,65 +827,59 @@ func (s *service) recordNodeUpgradeReport(ctx context.Context, node domain.Node,
 	return err
 }
 
-// recordHostedL3Report folds a node's per-heartbeat hosted-L3 facts into the member's
-// heartbeat record and, past HostL3RestartP0Threshold consecutive failed restarts, raises a
-// P0 to the member (SPEC §8.3, requirement 3). A report whose epoch no longer
-// matches the current lease holder is a stale lease epoch (K6) and is silently ignored: the
-// rest of the heartbeat (pool/lease renewal) still applies.
-func (s *service) recordHostedL3Report(ctx context.Context, actor domain.Principal, nodeID domain.ID, report domain.HostedL3Report, at time.Time) error {
+// The hosted facts and their effects share the lease's writer transaction.
+// A stale report is ignored independently of the node's ordinary heartbeat.
+func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease) error {
+	report := *req.HostedL3
 	if !hasText(string(report.MemberID)) || report.Epoch <= 0 {
 		return invalid("hosted L3 report requires a member ID and positive epoch")
 	}
 	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
 		return invalid("unknown hosted L3 attention kind")
 	}
-	var lease domain.HostedL3Lease
-	var priorHB domain.HostedL3Heartbeat
-	if err := s.db.View(ctx, func(r store.Reader) error {
-		l, err := r.HostedL3Lease(ctx, report.MemberID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		lease = l
-		hb, err := r.HostedL3Heartbeat(ctx, report.MemberID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		priorHB = hb
+	if report.MemberID != lease.MemberID || lease.Mode != domain.L3Hosted || lease.NodeID != req.NodeID ||
+		lease.Instance != req.Instance || lease.Epoch != report.Epoch || !c.at.Before(lease.ExpiresAt) || !c.hostLive(node, req.Instance) {
 		return nil
-	}); err != nil {
+	}
+	if err := c.requireActiveNode(req.NodeID); err != nil {
+		if errors.Is(err, ErrForbidden) {
+			return nil
+		}
 		return err
 	}
-	if lease.NodeID != nodeID || lease.Epoch != report.Epoch {
-		return nil
+	node.HostSeenAt = c.at
+	if err := c.tx.RecordHostInstance(c.ctx, node); err != nil {
+		return err
 	}
-	newHB, outcome := applyHostedL3Report(priorHB, nodeID, report, at)
+	prior, err := c.tx.HostedL3Heartbeat(c.ctx, report.MemberID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if prior.Epoch != report.Epoch {
+		prior = domain.HostedL3Heartbeat{}
+	}
+	hb, outcome := applyHostedL3Report(prior, req.NodeID, report, later(c.at, prior.LastSeenAt))
+	if err := c.tx.RecordHostedL3Heartbeat(c.ctx, hb); err != nil {
+		return err
+	}
 	if outcome.raiseP0 {
-		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
-			_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
-				report.MemberID, domain.InboxP0,
-				fmt.Sprintf("teuet could not restart %s's hosted L3 on node %s after %d consecutive attempts", report.MemberID, nodeID, newHB.RestartCount),
-				nil, nil)
-			return struct{}{}, err
-		}); err != nil {
+		_, err := c.upsertOperationalAlert(domain.AlertHostedL3Failed, "hosted_l3_failed:"+string(report.MemberID),
+			report.MemberID, domain.InboxP0,
+			fmt.Sprintf("teuet could not restart %s's hosted L3 on node %s after %d consecutive attempts", report.MemberID, req.NodeID, hb.RestartCount),
+			nil, nil)
+		if err != nil {
 			return err
 		}
 	}
+	c.actor = l0
 	if outcome.openAttentionAsk {
-		if _, err := write(ctx, s, l0, func(c command) (domain.Ask, error) {
-			return c.openL3AttentionAsk(report.MemberID, nodeID, newHB.SessionID, newHB.AttentionKind)
-		}); err != nil {
-			return err
-		}
+		_, err := c.openL3AttentionAsk(report.MemberID, req.NodeID, hb.SessionID, hb.AttentionKind)
+		return err
 	}
 	if outcome.closeAttentionAsk {
-		if _, err := write(ctx, s, l0, func(c command) (struct{}, error) {
-			return struct{}{}, c.closeL3AttentionAsks(report.MemberID)
-		}); err != nil {
-			return err
-		}
+		return c.closeL3AttentionAsks(report.MemberID)
 	}
-	return s.db.RecordHostedL3Heartbeat(ctx, newHB)
+	return nil
 }
 
 // LiveMessages hands a node its active leases' still-undelivered `teuet say` notes and
@@ -1571,7 +1662,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 	// SPEC §4.5: once rework_count has reached the cap, the next acceptance
 	// failure is a kernel escalation. It must run before the missing-pool
 	// path, which would otherwise open an L2-unavailable Ask instead.
-	if cause == domain.WakeAcceptanceFailure && d.ReworkCount >= dispatch.ReworkEscalationThreshold {
+	if (cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock) && d.ReworkCount >= dispatch.ReworkEscalationThreshold {
 		return c.escalateReworkCap(d, detail)
 	}
 	if c.s.cfg.Dispatch != nil && !domain.TerminalState(d.State) && d.State != domain.DossierParked {

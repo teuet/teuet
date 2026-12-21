@@ -253,6 +253,9 @@ type NodeHeartbeat struct {
 	// instances racing the same node ID (§5.1 node_duplicate).
 	Instance string `json:"instance,omitempty"`
 	Draining bool   `json:"draining,omitempty"`
+	// A separate hosted service can share the worker's node ID.
+	HostInstance string    `json:"-"`
+	HostSeenAt   time.Time `json:"-"`
 	// SupersededInstance is the Instance this row's current Instance most recently replaced
 	// without that prior instance draining (SPEC §5.1 node_duplicate): a plain restart's best
 	// guess at "the instance that might still be alive". It clears to "" on a draining hand-over
@@ -313,13 +316,19 @@ type LeaseHeartbeat struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-// HostedL3Lease grants one node exclusive, epoch-fenced rights to host a member's L3 agent
-// session in a tmux window (or child-process fallback), the same fencing convention as a
-// ShardLock (SPEC §1.3 K6, §8.3-8.4): a second node's request to host
-// the same member's L3 while this lease is still live (now before ExpiresAt) is refused; the
-// current holder renews it in place (same Epoch, extended ExpiresAt) on its own heartbeat
-// cadence, and a fresh holder after expiry gets the next epoch.
+const (
+	L3Hosted = "hosted"
+	L3Manual = "manual"
+	L3Paused = "paused"
+)
+
+// HostedL3Lease is the sole selection and writer fence for a member (SPEC §8.3).
+// A hosted selection has no node until a host pulls it. ProofHash stays in the store.
 type HostedL3Lease struct {
+	Mode      string    `json:"mode"`
+	Runtime   string    `json:"runtime"`
+	Instance  string    `json:"-"`
+	ProofHash Hash      `json:"-"`
 	MemberID  ID        `json:"member_id"`
 	NodeID    ID        `json:"node_id"`
 	Epoch     int64     `json:"epoch"`
@@ -446,7 +455,13 @@ const (
 
 // PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
 // It carries no vendor secret, token, or account string (SPEC §1.3 K5).
+type QuotaWindow struct {
+	Window   string     `json:"window,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+}
+
 type PoolSnapshot struct {
+	QuotaWindow
 	ID                ID                `json:"id"`
 	NodeID            ID                `json:"node_id"`
 	Runtime           string            `json:"runtime"`

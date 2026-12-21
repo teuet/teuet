@@ -60,7 +60,7 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 		}
 		seen[option] = true
 	}
-	return write(ctx, s, actor, func(c command) (domain.Ask, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
 		ask := domain.Ask{
 			Kind: req.Kind, Addressee: req.Addressee, DossierIDs: domain.OrderedIDs(req.DossierIDs),
 			RootCauseKey: req.RootCauseKey, Question: req.Question, Options: options, UniquelyHuman: req.UniquelyHuman,
@@ -294,25 +294,32 @@ func (c command) withdrawAsksOutlivedByCancel(cancelledID, skipAskID domain.ID) 
 }
 
 func waitingForAsk(asks []domain.Ask) bool {
-	for _, ask := range asks {
-		if !domain.AskBlocksWork(ask) {
+	return blockingAsk(asks, "") != nil
+}
+
+// An empty dossier ID means the caller already scoped the Ask history.
+func blockingAsk(asks []domain.Ask, dossierID domain.ID) *domain.Ask {
+	for i := range asks {
+		ask := &asks[i]
+		if (dossierID != "" && !slices.Contains(ask.DossierIDs, dossierID)) || !domain.AskBlocksWork(*ask) {
 			continue
 		}
 		if ask.State == domain.AskOpen {
-			return true
+			return ask
 		}
 		if ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting {
 			superseded := slices.ContainsFunc(asks, func(other domain.Ask) bool {
-				return other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
-					(sameQuestion(ask, other) || sameMergeAuthorizationAsk(ask, other)) &&
+				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
+					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
+					(sameQuestion(*ask, other) || sameMergeAuthorizationAsk(*ask, other)) &&
 					(other.State == domain.AskAnswered || other.State == domain.AskWithdrawn)
 			})
 			if !superseded {
-				return true
+				return ask
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 func (c command) solicitedAsk(id, dossier domain.ID) (domain.Ask, error) {
@@ -439,7 +446,7 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 	if !canPlan(actor) && actor != l0 {
 		return domain.Ask{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.Ask, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
 		ask, err := c.tx.Ask(ctx, id)
 		if err != nil {
 			return domain.Ask{}, err

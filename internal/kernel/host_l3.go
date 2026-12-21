@@ -86,50 +86,194 @@ func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {
 	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3HardRotateThresholdPct
 }
 
-// RequestHostL3 grants or refuses one node's exclusive, epoch-fenced lease to host a
-// member's L3 (SPEC §8.3, requirement 2; K1, K6): a second node's request
-// while a different node's lease on the same member has not yet expired is refused; the
-// current holder renews the same lease in place.
+type l3Session struct {
+	epoch int64
+	hash  domain.Hash
+}
+
+// WithL3Session attaches the authenticated request's session proof digest. It is
+// separate from the principal, which is copied into audit rows and work records.
+func WithL3Session(ctx context.Context, epoch int64, hash domain.Hash) context.Context {
+	return context.WithValue(ctx, l3Session{}, l3Session{epoch, hash})
+}
+
+func l3Lease(ctx context.Context, r store.Reader, member domain.ID) (domain.HostedL3Lease, error) {
+	lease, err := r.HostedL3Lease(ctx, member)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.HostedL3Lease{MemberID: member}, nil
+	}
+	return lease, err
+}
+
+func (s *service) L3Status(ctx context.Context, actor domain.Principal) (domain.HostedL3Lease, error) {
+	if !authenticated(actor) || !canPlan(actor) {
+		return domain.HostedL3Lease{}, ErrForbidden
+	}
+	return read(ctx, s.db, func(r store.Reader) (domain.HostedL3Lease, error) {
+		member, err := resolveL3Owner(ctx, r, actor, "", utc(s.clock.Now()))
+		if err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+		lease, err := l3Lease(ctx, r, member)
+		lease.ProofHash, lease.Instance = "", ""
+		return lease, err
+	})
+}
+
+func (s *service) SwitchL3(ctx context.Context, actor domain.Principal, req L3SwitchRequest) (domain.HostedL3Lease, error) {
+	if actor.Kind != domain.PrincipalHuman {
+		return domain.HostedL3Lease{}, ErrForbidden
+	}
+	if req.ExpectedEpoch == nil || *req.ExpectedEpoch < 0 {
+		return domain.HostedL3Lease{}, invalid("expected_epoch is required")
+	}
+	return write(ctx, s, actor, func(c command) (domain.HostedL3Lease, error) {
+		// Only a human acting outside a planner session can select a writer.
+		if c.planner != nil {
+			return domain.HostedL3Lease{}, ErrForbidden
+		}
+		prior, err := l3Lease(ctx, c.tx, actor.ID)
+		if err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+		if prior.Epoch != *req.ExpectedEpoch {
+			return domain.HostedL3Lease{}, ErrStaleEpoch
+		}
+		next := domain.HostedL3Lease{MemberID: actor.ID, Mode: req.Mode, Runtime: req.Runtime, Epoch: prior.Epoch + 1, ProofHash: req.ProofHash}
+		switch {
+		case req.Mode == domain.L3Paused && req.Runtime == "" && req.ProofHash == "":
+			next.Runtime = prior.Runtime
+		case req.Mode == domain.L3Hosted && hasText(req.Runtime) && req.ProofHash == "",
+			req.Mode == domain.L3Manual && hasText(req.Runtime) && validHash(req.ProofHash) && req.ProofHash != prior.ProofHash:
+		default:
+			return domain.HostedL3Lease{}, invalid("invalid L3 selection or session digest")
+		}
+		return c.saveL3(prior, next)
+	})
+}
+
+func (c command) saveL3(prior, next domain.HostedL3Lease) (domain.HostedL3Lease, error) {
+	next.UpdatedAt, next.ExpiresAt = c.at, c.at
+	if next.ProofHash != "" {
+		next.ExpiresAt = c.at.Add(dispatch.LeaseTTL)
+	}
+	ev := c.event(domain.EventHostL3Leased, domain.EntityHostL3Lease, next.MemberID, nil)
+	if prior.Epoch != next.Epoch {
+		var err error
+		ev.Detail.Changes, err = fieldChange(nil, "lease", prior, next)
+		if err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+	}
+	err := c.tx.UpsertHostedL3Lease(c.ctx, prior.Epoch, next, ev)
+	next.ProofHash, next.Instance = "", ""
+	return next, err
+}
+
+func (s *service) RenewL3(ctx context.Context, actor domain.Principal) (domain.HostedL3Lease, error) {
+	if !canPlan(actor) {
+		return domain.HostedL3Lease{}, ErrForbidden
+	}
+	return plannerWrite(ctx, s, actor, func(c command) (domain.HostedL3Lease, error) {
+		if c.planner.Mode != domain.L3Manual {
+			return domain.HostedL3Lease{}, ErrStaleEpoch
+		}
+		return c.saveL3(*c.planner, *c.planner)
+	})
+}
+
+// Node and run work use their own leases. A human acting outside a session
+// can still make human decisions such as answering an Ask.
+func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
+	proof, supplied := c.ctx.Value(l3Session{}).(l3Session)
+	if !canPlan(c.actor) || !planning && !supplied {
+		return nil, nil
+	}
+	member, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := l3Lease(c.ctx, c.tx, member)
+	if err != nil {
+		return nil, err
+	}
+	if lease.Epoch == 0 && !supplied {
+		return &lease, nil
+	}
+	if lease.Mode == domain.L3Paused || proof.epoch != lease.Epoch || proof.hash == "" ||
+		proof.hash != lease.ProofHash || !c.at.Before(lease.ExpiresAt) {
+		return nil, ErrStaleEpoch
+	}
+	if lease.Mode == domain.L3Hosted {
+		if err := c.liveHost(lease.NodeID, member, lease.Instance); err != nil {
+			return nil, err
+		}
+	}
+	return &lease, nil
+}
+
+func (c command) liveHost(id, member domain.ID, instance string) error {
+	node, err := c.tx.Node(c.ctx, id)
+	if err != nil {
+		return err
+	}
+	if node.Owner != member {
+		return ErrForbidden
+	}
+	if err := c.requireActiveNode(id); err != nil {
+		return err
+	}
+	hb, err := c.tx.NodeHeartbeat(c.ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if !c.hostLive(hb, instance) {
+		return ErrStaleEpoch
+	}
+	return nil
+}
+
+func (c command) hostLive(hb domain.NodeHeartbeat, instance string) bool {
+	return hasText(instance) && hb.HostInstance == instance && c.at.Before(hb.HostSeenAt.Add(dispatch.LeaseTTL))
+}
+
+func allowsHostRuntime(lease domain.HostedL3Lease, runtime string) bool {
+	return lease.Epoch == 0 || lease.Mode == domain.L3Hosted && (lease.Runtime == "" || lease.Runtime == runtime)
+}
+
 func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req HostL3Request) (domain.HostedL3Lease, error) {
 	if actor.Kind != domain.PrincipalNode || actor.ID != req.NodeID {
 		return domain.HostedL3Lease{}, ErrForbidden
 	}
-	if !hasText(string(req.MemberID)) {
-		return domain.HostedL3Lease{}, invalid("host L3 requires a member ID")
+	if !hasText(req.Runtime) || !validHash(req.ProofHash) || !memberID(req.MemberID) {
+		return domain.HostedL3Lease{}, invalid("host L3 requires a member, runtime and session digest")
 	}
 	return write(ctx, s, actor, func(c command) (domain.HostedL3Lease, error) {
-		return c.requestHostL3(req)
-	})
-}
-
-func (c command) requestHostL3(req HostL3Request) (domain.HostedL3Lease, error) {
-	prior, err := c.tx.HostedL3Lease(c.ctx, req.MemberID)
-	hadPrior := true
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		hadPrior = false
-	case err != nil:
-		return domain.HostedL3Lease{}, err
-	}
-	var expectedEpoch, epoch int64 = 0, 1
-	if hadPrior {
-		if prior.NodeID != req.NodeID && c.at.Before(prior.ExpiresAt) {
+		if err := c.liveHost(req.NodeID, req.MemberID, req.Instance); err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+		prior, err := l3Lease(ctx, c.tx, req.MemberID)
+		if err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+		if !allowsHostRuntime(prior, req.Runtime) {
 			return domain.HostedL3Lease{}, ErrHostL3LeaseHeld
 		}
-		expectedEpoch, epoch = prior.Epoch, prior.Epoch
-		if prior.NodeID != req.NodeID {
-			epoch = prior.Epoch + 1
+		if req.Epoch != prior.Epoch {
+			return domain.HostedL3Lease{}, ErrStaleEpoch
 		}
-	}
-	lease := domain.HostedL3Lease{
-		MemberID: req.MemberID, NodeID: req.NodeID, Epoch: epoch,
-		ExpiresAt: c.at.Add(dispatch.LeaseTTL), UpdatedAt: c.at,
-	}
-	ev := c.event(domain.EventHostL3Leased, domain.EntityHostL3Lease, req.MemberID, nil)
-	if err := c.tx.UpsertHostedL3Lease(c.ctx, expectedEpoch, lease, ev); err != nil {
-		return domain.HostedL3Lease{}, err
-	}
-	return lease, nil
+		if !req.Acquire {
+			if prior.NodeID != req.NodeID || prior.Instance != req.Instance || prior.ProofHash != req.ProofHash || !c.at.Before(prior.ExpiresAt) {
+				return domain.HostedL3Lease{}, ErrStaleEpoch
+			}
+			return c.saveL3(prior, prior)
+		}
+		if c.at.Before(prior.ExpiresAt) || prior.ProofHash == req.ProofHash {
+			return domain.HostedL3Lease{}, ErrHostL3LeaseHeld
+		}
+		return c.saveL3(prior, domain.HostedL3Lease{MemberID: req.MemberID, Mode: domain.L3Hosted, Runtime: req.Runtime,
+			Epoch: prior.Epoch + 1, NodeID: req.NodeID, Instance: req.Instance, ProofHash: req.ProofHash})
+	})
 }
 
 // hostedL3ReportOutcome carries the deterministic L0 side effects derived from one

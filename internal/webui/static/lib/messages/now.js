@@ -2,6 +2,15 @@
 // Domain tokens (runtimes, circuit states, ids) stay canonical English in both languages.
 
 export const messages = {
+  "inbox.title": { en: "Inbox", zh: "收件箱" },
+  "inbox.empty": { en: "Inbox is clear.", zh: "收件箱暂无待处理事项。" },
+  "inbox.relatedQuestions": { en: "Related questions", zh: "相关问题" },
+  "inbox.count": { en: "{n} related notices", zh: "{n} 条相关通知" },
+  "inbox.conflict": { en: "Open steer conflict", zh: "待解决的指令冲突" },
+  "inbox.dissent": { en: "Recorded dissent", zh: "已记录的异议" },
+  "inbox.closedAsk": { en: "This question was already answered", zh: "此问题已回答" },
+  "inbox.missingAsk": { en: "This question was not found", zh: "未找到此问题" },
+  "inbox.otherAsk": { en: "This question is addressed to someone else", zh: "此问题由其他人处理" },
   "now.summary.running": { en: "in progress", zh: "进行中" },
   "now.summary.blocked": { en: "blocked", zh: "阻塞" },
   "now.summary.needs": { en: "to confirm", zh: "待确认" },
@@ -17,6 +26,11 @@ export const messages = {
   "fleet.quotaTightestStale": { en: "tightest quota {pct} (as of {age})", zh: "最紧张的配额 {pct}（截至{age}）" },
   // The kernel's own reason, plain (e.g. "no pool is currently usable"), never a fixed "no pools
   // reported" string that would print even when pools exist but are all paused.
+  "fleet.quotaUnits": { en: "{n} units remaining", zh: "剩余 {n} 单位" },
+  "fleet.quotaWindow": { en: "{window} window", zh: "{window} 窗口" },
+  "fleet.quotaWindowMissing": { en: "window not reported", zh: "未上报配额窗口" },
+  "fleet.quotaReset": { en: "resets {time}", zh: "{time} 重置" },
+  "fleet.quotaResetMissing": { en: "reset time not reported", zh: "未上报重置时间" },
   "fleet.quotaUnavailable": { en: "{reason}", zh: "{reason}" },
   "fleet.budget.noCap": { en: "No spending cap", zh: "没有支出上限" },
   "fleet.failed": { en: "Fleet state could not be read: {reason}", zh: "无法读取集群状态：{reason}" },

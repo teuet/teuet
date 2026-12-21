@@ -93,6 +93,7 @@ func (s *Server) routes(transport TransportKind) router {
 
 	routes.reads()
 	routes.writes()
+	routes.l3Switch()
 	if !s.cfg.Demo {
 		// Demo mode never has a real node or run connecting to it (SPEC §14.4): these routes are
 		// simply absent rather than merely denied, so there is nothing here for a probe to find.
@@ -176,6 +177,7 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, HealthStatus{
 		OK: true, Mode: s.cfg.Mode, IsLeader: leader,
-		ContractVersion: domain.ReadContractVersion, AsOf: asOf, Build: webui.AssetsVersion(),
+		AcceptanceTarget: !s.cfg.Demo,
+		ContractVersion:  domain.ReadContractVersion, AsOf: asOf, Build: webui.AssetsVersion(),
 	})
 }

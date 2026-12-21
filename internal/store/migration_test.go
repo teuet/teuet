@@ -159,3 +159,50 @@ func TestFreshAndCurrentLedgersOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestL3SwitchMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			ctx := t.Context()
+			_, err = db.ExecContext(ctx, `
+				INSERT INTO nodes (id,rev,owner,token_hash,accept_from_json,repos_json,runtimes_json,capabilities_json,registered_at)
+					VALUES ('node-a',1,'alice','`+string(testHash("a"))+`','[]','[]','[]','[]',10),
+					       ('node-b',1,'bob','`+string(testHash("b"))+`','[]','[]','[]','[]',10);
+				INSERT INTO node_heartbeats (node_id,last_seen_at,instance)
+					VALUES ('node-a',100,'shared'), ('node-b',100,'worker');
+				INSERT INTO hosted_l3_leases VALUES ('alice','node-a',7,200,100)`)
+			must(t, err)
+			for _, name := range []string{"0004_instruction_drift.sql", "0005_l3_switch.sql"} {
+				script, err := scripts.ReadFile(dir + "/" + name)
+				must(t, err)
+				_, err = db.ExecContext(ctx, string(script))
+				must(t, err)
+			}
+			lease, err := scanHostedL3Lease(db.QueryRowContext(ctx, "SELECT "+hostedL3LeaseColumns+" FROM hosted_l3_leases"))
+			must(t, err)
+			var ambiguous, worker bool
+			must(t, db.QueryRowContext(ctx, `SELECT
+				(SELECT legacy_host FROM node_heartbeats WHERE node_id='node-a' AND instance='shared'),
+				(SELECT legacy_host FROM node_heartbeats WHERE node_id='node-b' AND instance='worker')`).Scan(&ambiguous, &worker))
+			if !ambiguous || worker {
+				t.Fatal("only a former hosting node can have an ambiguous instance")
+			}
+			var mode, digest string
+			must(t, db.QueryRowContext(ctx, "SELECT mode, proof_hash FROM hosted_l3_leases").Scan(&mode, &digest))
+			if lease.MemberID != "alice" || lease.NodeID != "node-a" || lease.Epoch != 7 || mode != "hosted" || digest != "" || lease.ExpiresAt.UnixMicro() != 200 {
+				t.Fatal("migration changed existing lease authority")
+			}
+			_, err = db.ExecContext(ctx, `UPDATE hosted_l3_leases SET mode='manual',node_id='',epoch=8 WHERE member_id='alice'`)
+			must(t, err)
+		})
+	}
+}

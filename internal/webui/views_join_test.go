@@ -70,6 +70,11 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	if !strings.Contains(text(), token) {
 		t.Fatal("switching platform tabs lost the invite token")
 	}
+	for _, request := range browser.NetworkRequests(t) {
+		if strings.HasPrefix(request.URL, srv.URL+"/api/") {
+			t.Errorf("public join page requested an API: %s", request.URL)
+		}
+	}
 
 	// The token travels only in the fragment: a plain GET of the page path never carries it.
 	resp, err := http.Get(srv.URL + "/join")
@@ -302,4 +307,8 @@ func TestJoinPageCopyButtonInsideCodeBlock(t *testing.T) {
 	if result != "ok" {
 		t.Errorf("copy button not inside its code block: %v", result)
 	}
+	browser.Eval(t, `navigator.clipboard.writeText = () => Promise.reject(new Error("Clipboard unavailable"))`)
+	browser.Click(t, `[data-panel] .code-block-copy`)
+	browser.Wait(t, `document.querySelector('[data-panel] .code-block-copy').textContent.includes("Copy failed")`)
+	browser.AssertClean(t)
 }

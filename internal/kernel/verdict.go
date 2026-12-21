@@ -47,7 +47,7 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 			return domain.Verdict{}, invalid("unknown verdict severity")
 		}
 	}
-	if !hasText(req.IdempotencyKey) || !validHash(req.ArtifactSHA256) {
+	if strings.HasPrefix(req.IdempotencyKey, dispatch.ReviewDispositionCode+":") || !hasText(req.IdempotencyKey) || !validHash(req.ArtifactSHA256) {
 		return domain.Verdict{}, invalid("verdict requires an idempotency key and artifact hash")
 	}
 	// Verify at most once even when the ledger retries a serializable write.
@@ -62,7 +62,7 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 		})
 		return verified
 	}
-	v, err := write(ctx, s, actor, func(c command) (domain.Verdict, error) {
+	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
 		return c.recordVerdict(req, verify)
 	})
 	if err == nil && v.ID == "" {
@@ -347,6 +347,12 @@ func (c command) mergedDelivery(d domain.Dossier) (bool, error) {
 // superseded by this verdict, and confirms through the same path (events/outbox) an ordinary
 // delivered confirm takes (K3).
 func (c command) confirmMergedRework(d domain.Dossier, v domain.Verdict) (domain.Dossier, error) {
+	if c.s.cfg.Dispatch != nil {
+		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+		if err != nil || !review.Cleared {
+			return d, err
+		}
+	}
 	if err := c.revokeRuns(d.ID, "confirmed"); err != nil {
 		return domain.Dossier{}, err
 	}
@@ -430,6 +436,7 @@ func verdictKeyConflict() error {
 }
 
 type acceptanceDecision struct {
+	review         dispatch.DeliveryReviewStatus
 	basis          domain.ConfirmBasis
 	failed         bool
 	blockingReview bool
@@ -471,10 +478,21 @@ type postMergeRegression struct {
 // Acceptance facts are read in durable event order, which also breaks ties when
 // several pieces of evidence share the same command timestamp.
 func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
-	verdicts, err := c.tx.Verdicts(c.ctx, d.ID)
+	var review dispatch.DeliveryReviewStatus
+	var err error
+	if c.s.cfg.Dispatch != nil {
+		review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
+	} else {
+		review.Verdicts, err = c.tx.Verdicts(c.ctx, d.ID)
+	}
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
+	return c.acceptanceWithReview(d, review)
+}
+
+func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.DeliveryReviewStatus) (acceptanceDecision, error) {
+	verdicts := review.Verdicts
 	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
 		return acceptanceDecision{}, err
@@ -527,8 +545,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					human = v
 				}
 			case domain.VerdictAgent:
-				if v.Decision == domain.DecisionReject && v.Severity != nil &&
-					(*v.Severity == domain.SeverityP0 || *v.Severity == domain.SeverityP1) && hasText(v.ProductionScenario) {
+				if dispatch.BlockingReviewFinding(v) {
 					blockingReview = v
 				}
 			}
@@ -548,6 +565,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		}
 	}
 	result := acceptanceDecision{
+		review:                review,
 		evidence:              domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}},
 		flakyReceipts:         make(map[domain.ID][]domain.ID),
 		samePublishedTreeSkip: samePublishedTree,
@@ -563,6 +581,10 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			result.blockingReview = true
 			result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, blockingReview.ID)
 		}
+		return result, nil
+	}
+	if review.Failed {
+		result.failed, result.blockingReview = true, true
 		return result, nil
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
@@ -671,6 +693,18 @@ func (c command) evaluateAcceptance(d domain.Dossier) (domain.Dossier, error) {
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	return c.applyAcceptance(d, result)
+}
+
+func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (domain.Dossier, error) {
+	var err error
+	ready := false
+	if !result.failed && result.basis != "" {
+		ready, err = c.confirmationReadyWithReview(d, result.basis, result.review)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+	}
 	if result.samePublishedTreeSkip {
 		if err := c.noteDecision(d, reasonPostMergeVerifierSkippedSameTree); err != nil {
 			return domain.Dossier{}, err
@@ -725,7 +759,7 @@ func (c command) evaluateAcceptance(d domain.Dossier) (domain.Dossier, error) {
 		if c.s.fleetMode() && c.s.cfg.Coord != nil {
 			switch {
 			case result.blockingReview:
-				if err := c.noteWakeTrigger(saved, domain.WakeReviewBlock, "blocking review rejection"); err != nil {
+				if err := c.noteWakeTrigger(saved, domain.WakeReviewBlock, "review round ended without publication approval"); err != nil {
 					return domain.Dossier{}, err
 				}
 			case result.probeFailed:
@@ -739,9 +773,8 @@ func (c command) evaluateAcceptance(d domain.Dossier) (domain.Dossier, error) {
 	if result.basis == "" {
 		return c.syncWait(d)
 	}
-	ready, err := c.confirmationReady(d, result.basis)
-	if err != nil || !ready {
-		return d, err
+	if !ready {
+		return d, nil
 	}
 	// Mark a flaky check only once the delivery is actually about to confirm: an open Ask before
 	// then would block reconcileDelivery's merge scheduling (waitingForAsk), stalling a delivery
@@ -951,12 +984,27 @@ func (c command) syncWait(d domain.Dossier) (domain.Dossier, error) {
 }
 
 func (c command) confirmationReady(d domain.Dossier, basis domain.ConfirmBasis) (bool, error) {
+	var review dispatch.DeliveryReviewStatus
 	if c.s.cfg.Dispatch != nil {
-		reviewed, published, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
+		var err error
+		review, err = dispatch.DeliveryReview(c.ctx, c.tx, d)
 		if err != nil {
 			return false, err
 		}
-		if !reviewed || !published {
+	}
+	return c.confirmationReadyWithReview(d, basis, review)
+}
+
+func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.ConfirmBasis, review dispatch.DeliveryReviewStatus) (bool, error) {
+	if c.s.cfg.Dispatch != nil {
+		if review.Failed {
+			return false, nil
+		}
+		published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
+		if err != nil {
+			return false, err
+		}
+		if !review.Cleared || !published {
 			// A human's own delivery is confirmed by their approval, whatever repository the dossier targets.
 			if basis != domain.ConfirmHuman {
 				return false, nil

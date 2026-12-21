@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -32,16 +33,65 @@ func (f *hostL3Fixture) registerNode(id string) domain.Node {
 	}))(f.t)
 }
 
+// Use the node wire format so the same probes run against the previous server.
+type HostPullForTest struct {
+	NodeID, MemberID  domain.ID
+	Runtime, Instance string
+	Acquire           bool
+	Epoch             int64
+	ProofHash         domain.Hash
+}
+
+func (r HostPullForTest) Request(t *testing.T) HostL3Request {
+	t.Helper()
+	var req HostL3Request
+	check(t, json.Unmarshal(unwrap(json.Marshal(r))(t), &req))
+	return req
+}
+
+func HostingForTest(t *testing.T, instance string) HeartbeatRequest {
+	t.Helper()
+	req := HeartbeatRequest{Instance: instance}
+	check(t, json.Unmarshal([]byte(`{"Hosting":true}`), &req))
+	return req
+}
+
+func RegistrationEpochForTest(t *testing.T, res HeartbeatResult) int64 {
+	t.Helper()
+	var reply struct{ L3Epoch int64 }
+	check(t, json.Unmarshal(unwrap(json.Marshal(res))(t), &reply))
+	return reply.L3Epoch
+}
+
 func (f *hostL3Fixture) requestHostL3(nodeID, memberID domain.ID) (domain.HostedL3Lease, error) {
 	f.t.Helper()
-	return f.svc.RequestHostL3(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
-		HostL3Request{NodeID: nodeID, MemberID: memberID})
+	actor := domain.Principal{ID: nodeID, Kind: domain.PrincipalNode}
+	reg := HostingForTest(f.t, string(nodeID))
+	reg.NodeID = nodeID
+	hb := unwrap(f.svc.Heartbeat(f.t.Context(), actor, reg))(f.t)
+	req := HostPullForTest{NodeID: nodeID, MemberID: memberID, Runtime: "alpha", Instance: reg.Instance,
+		Epoch: RegistrationEpochForTest(f.t, hb), Acquire: f.db.tx.hostedL3Leases[memberID].NodeID != nodeID, ProofHash: domain.SHA256Hex([]byte(nodeID))}
+	lease, err := f.svc.RequestHostL3(f.t.Context(), actor, req.Request(f.t))
+	if err == nil {
+		view := wire(f.t, lease)
+		sameOnWire(f.t, view, "mode", "hosted")
+		sameOnWire(f.t, view, "runtime", req.Runtime)
+	}
+	return lease, err
 }
 
 func (f *hostL3Fixture) heartbeatHostL3(nodeID domain.ID, report domain.HostedL3Report) error {
 	f.t.Helper()
+	// Simulate the ordinary renewals between sparse process reports.
+	lease := f.db.tx.hostedL3Leases[report.MemberID]
+	for !f.clock.at.Before(lease.ExpiresAt) {
+		at := f.clock.at
+		f.clock.at = lease.ExpiresAt.Add(-time.Minute)
+		lease = unwrap(f.requestHostL3(nodeID, report.MemberID))(f.t)
+		f.clock.at = at
+	}
 	_, err := f.svc.Heartbeat(f.t.Context(), domain.Principal{ID: nodeID, Kind: domain.PrincipalNode},
-		HeartbeatRequest{NodeID: nodeID, HostedL3: &report})
+		HeartbeatRequest{NodeID: nodeID, Instance: string(nodeID), HostedL3: &report})
 	return err
 }
 
@@ -62,7 +112,7 @@ func TestHostL3LeaseIsExclusivePerMember(t *testing.T) {
 	f := newHostL3Fixture(t)
 	nodeA := f.registerNode("node-a")
 	nodeB := f.registerNode("node-b")
-	member := domain.ID("member-1")
+	member := owner.ID
 
 	lease := unwrap(f.requestHostL3(nodeA.ID, member))(t)
 	equal(t, "lease.NodeID", lease.NodeID, nodeA.ID)
@@ -93,7 +143,7 @@ func TestHostL3LeaseIsExclusivePerMember(t *testing.T) {
 func TestHostedL3RestartsWithResumeAndBackoff(t *testing.T) {
 	f := newHostL3Fixture(t)
 	node := f.registerNode("node-a")
-	member := domain.ID("member-1")
+	member := owner.ID
 	_ = unwrap(f.requestHostL3(node.ID, member))(t)
 
 	// The session comes up clean first.
@@ -149,7 +199,7 @@ func TestHostedL3RestartsWithResumeAndBackoff(t *testing.T) {
 func TestHostedL3RepeatedFailureRaisesP0(t *testing.T) {
 	f := newHostL3Fixture(t)
 	node := f.registerNode("node-a")
-	member := domain.ID("member-1")
+	member := owner.ID
 	_ = unwrap(f.requestHostL3(node.ID, member))(t)
 
 	fail := func() {
@@ -197,7 +247,7 @@ func TestHostedL3RepeatedFailureRaisesP0(t *testing.T) {
 func TestRotationNotCountedAsFailure(t *testing.T) {
 	f := newHostL3Fixture(t)
 	node := f.registerNode("node-a")
-	member := domain.ID("member-1")
+	member := owner.ID
 	_ = unwrap(f.requestHostL3(node.ID, member))(t)
 
 	check(t, f.heartbeatHostL3(node.ID, domain.HostedL3Report{MemberID: member, Epoch: 1, SessionID: "sess-1"}))
@@ -220,4 +270,23 @@ func TestRotationNotCountedAsFailure(t *testing.T) {
 	hb := unwrap(f.db.tx.HostedL3Heartbeat(f.t.Context(), member))(f.t)
 	equal(t, "hb.RestartCount after three rotations", hb.RestartCount, 0)
 	equal(t, "hb.NextRestartAt after three rotations", hb.NextRestartAt, time.Time{})
+}
+
+func TestHostedReportRollsBackWithAlert(t *testing.T) {
+	f := newHostL3Fixture(t)
+	node := f.registerNode("node-a")
+	lease := unwrap(f.requestHostL3(node.ID, owner.ID))(t)
+	report := domain.HostedL3Report{MemberID: owner.ID, Epoch: lease.Epoch, RestartAttempted: true}
+	for range 2 {
+		check(t, f.heartbeatHostL3(node.ID, report))
+	}
+	prior := f.db.tx.hostedL3Heartbeats[owner.ID]
+	before := len(f.db.tx.events)
+	f.db.failOn = domain.EventAlertOpened
+	if err := f.heartbeatHostL3(node.ID, report); err == nil {
+		t.Fatal("expected alert failure")
+	}
+	equal(t, "heartbeat after rollback", f.db.tx.hostedL3Heartbeats[owner.ID], prior)
+	equal(t, "audit after rollback", len(f.db.tx.events), before)
+	equal(t, "alerts after rollback", len(f.db.tx.alerts), 0)
 }

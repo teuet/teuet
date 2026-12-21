@@ -31,7 +31,7 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 		return domain.Proposal{}, invalid("evolution engine is unavailable")
 	}
 	proposerActor := actor
-	proposal, err := write(ctx, s, actor, func(c command) (domain.Proposal, error) {
+	proposal, err := plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		draft := req.Draft
 		if req.RunID != nil {
 			run, err := c.submissionRun(*req.RunID)
@@ -84,7 +84,7 @@ func (s *service) RunProposalReplay(ctx context.Context, actor domain.Principal,
 	if s.cfg.Evolution == nil {
 		return domain.Proposal{}, invalid("evolution engine is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Proposal, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		if err := c.ensureGenome(); err != nil {
 			return domain.Proposal{}, err
 		}
@@ -161,7 +161,7 @@ func (s *service) StartExperiment(ctx context.Context, actor domain.Principal, r
 	if s.cfg.Evolution == nil {
 		return domain.Experiment{}, invalid("evolution engine is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Experiment, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Experiment, error) {
 		if err := c.ensureGenome(); err != nil {
 			return domain.Experiment{}, err
 		}
@@ -207,7 +207,7 @@ func (s *service) RejectProposal(ctx context.Context, actor domain.Principal, re
 	if s.cfg.Evolution == nil {
 		return domain.Proposal{}, invalid("evolution engine is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Proposal, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Proposal, error) {
 		return s.cfg.Evolution.RejectProposal(ctx, c.tx, actor, req.ProposalID, req.Reason, c.at)
 	})
 }

@@ -153,48 +153,6 @@ func latestWorkerRuntimeForRole(runs []domain.Run, intentRev domain.Revision, ro
 	return rt
 }
 
-func reviewRoundsCompleted(runs []domain.Run, intentRev domain.Revision, ignoreRunID domain.ID) int {
-	// Find latest succeeded worker run on this intent revision so rework attempts
-	// can still receive their 1 review round, while the same delivery never gets a 2nd round.
-	var latestWorkerEnd time.Time
-	for _, r := range runs {
-		if r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.IntentRev == intentRev &&
-			r.EndedAt != nil && r.Outcome != nil && *r.Outcome == domain.RunSucceeded {
-			if r.EndedAt.After(latestWorkerEnd) {
-				latestWorkerEnd = *r.EndedAt
-			}
-		}
-	}
-	count := 0
-	for _, r := range runs {
-		if r.Role != domain.RunReviewer || r.IntentRev != intentRev || r.ID == ignoreRunID {
-			continue
-		}
-		if !latestWorkerEnd.IsZero() && r.StartedAt.Before(latestWorkerEnd) {
-			continue
-		}
-		// Active reviewer or completed non-transient reviewer counts as a review round.
-		if r.EndedAt == nil {
-			count++
-			continue
-		}
-		if r.Outcome != nil && *r.Outcome == domain.RunSucceeded {
-			count++
-		}
-	}
-	return count
-}
-
-func isBlockingReviewVerdict(v domain.Verdict) bool {
-	if v.Decision != domain.DecisionReject || v.Severity == nil {
-		return false
-	}
-	if *v.Severity != domain.SeverityP0 && *v.Severity != domain.SeverityP1 {
-		return false
-	}
-	return strings.TrimSpace(v.ProductionScenario) != ""
-}
-
 type enqueueOptions struct {
 	ignoreRunID    domain.ID
 	avoidPoolID    domain.ID
@@ -383,6 +341,9 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 
 	avoidRuntime := strings.TrimSpace(req.AvoidRuntime)
 	if role == domain.RunReviewer && dossierPtr != nil {
+		if UnsupportedReview(*dossierPtr, role) {
+			return EnqueueResult{Cause: MultiRepoReviewUnsupported}, nil
+		}
 		if dossierPtr.Weight == domain.WeightLight {
 			return EnqueueResult{
 				Queued:     false,
@@ -401,12 +362,14 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 				Cause:      "delivery artifact required before review",
 			}, nil
 		}
-		if reviewRoundsCompleted(dossierRuns, dossierPtr.Intent.Rev, ignoreRunID) >= MaxReviewRounds {
-			return EnqueueResult{
-				Queued:     false,
-				WaitReason: domain.WaitNone,
-				Cause:      "max review rounds reached",
-			}, nil
+		if !isShadow {
+			review, err := DeliveryReview(ctx, tx, *dossierPtr)
+			if err != nil {
+				return EnqueueResult{}, err
+			}
+			if review.Cleared || review.Failed {
+				return EnqueueResult{Cause: "review already resolved for this delivery"}, nil
+			}
 		}
 		if avoidRuntime == "" {
 			avoidRuntime = latestWorkerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
@@ -415,21 +378,13 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		avoidRuntime = latestWorkerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
 	}
 
-	if role == domain.RunMerge && dossierPtr != nil && dossierPtr.Weight == domain.WeightStandard {
-		verdicts, err := tx.Verdicts(ctx, dossierPtr.ID)
+	if role == domain.RunMerge && dossierPtr != nil && req.ShadowProposalID == nil {
+		review, err := DeliveryReview(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		for _, v := range verdicts {
-			if v.IntentRev == dossierPtr.Intent.Rev && v.DeniedAt == nil && isBlockingReviewVerdict(v) {
-				if dossierPtr.Delivery == nil || v.ArtifactSHA256 == dossierPtr.Delivery.ArtifactSHA256 {
-					return EnqueueResult{
-						Queued:     false,
-						WaitReason: domain.WaitL2,
-						Cause:      "blocking review verdict unresolved",
-					}, nil
-				}
-			}
+		if dossierPtr.Delivery == nil || !review.Cleared {
+			return EnqueueResult{Cause: "delivery review has not cleared publication"}, nil
 		}
 	}
 
@@ -672,6 +627,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	inFlightByPool := countInFlight(allRuns)
 	var queued []domain.Run
 	for _, r := range allRuns {
+		if t := req.Target; t != nil && (r.Role != t.Role || r.ShadowProposalID != nil ||
+			r.DossierID == nil || *r.DossierID != t.DossierID || r.IntentRev != t.IntentRev) {
+			continue
+		}
 		if isQueued(r) {
 			queued = append(queued, r)
 		}
@@ -832,8 +791,16 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			if !ok {
 				continue
 			}
-			if d.Intent.Rev != run.IntentRev ||
+			if UnsupportedReview(d, run.Role) || d.Intent.Rev != run.IntentRev ||
 				(run.ShadowProposalID == nil && !roleEligibleForState(run.Role, d.State)) {
+				continue
+			}
+			// Check the live delivery before even the stranded-verifier repair can write.
+			if t := req.Target; t != nil && (d.Delivery == nil || d.Delivery.IntentRev != t.IntentRev ||
+				d.Delivery.ArtifactSHA256 != t.ArtifactSHA256) {
+				continue
+			}
+			if run.Role == domain.RunMerge && d.Delivery == nil {
 				continue
 			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
@@ -1143,6 +1110,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
+		var reviewArtifact domain.Hash
+		if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
+			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+		}
 		var wallCap *time.Duration
 		if dossierPtr != nil {
 			wallCap = dossierPtr.Budget.WallCap
@@ -1156,6 +1127,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
 			DeliverySHA256s: deliverySHA256s,
+			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
 		}, nil
@@ -1506,6 +1478,10 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 			}
 			if domain.TerminalState(d.State) {
 				out = append(out, Unleasable{Run: run, Reason: ReapDossierTerminal})
+				continue
+			}
+			if UnsupportedReview(d, run.Role) {
+				out = append(out, Unleasable{Run: run, Reason: MultiRepoReviewUnsupported})
 				continue
 			}
 			if dossierRuns, err = tx.Runs(ctx, &d.ID); err != nil {
@@ -2368,7 +2344,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 		}
 		b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
-			"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n")
+			"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
+			"Keep your review prose and findings. End with exactly one standalone final line: " +
+			"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
 	}
 	var shadowChecks []domain.Check
 	if shadow {
@@ -2515,18 +2493,22 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 		if row.EntityID != run.ID {
 			continue
 		}
+		lowest = lowest || queuedLowestEffort(row)
 		for _, change := range row.Detail.Changes {
 			switch {
 			case change.Field == "brief" && brief == "":
 				if err := json.Unmarshal(change.After, &brief); err != nil {
 					return "", false, err
 				}
-			case change.Field == lowestEffortField:
-				lowest = true
 			}
 		}
 	}
 	return brief, lowest || run.LowestEffort, nil
+}
+
+func queuedLowestEffort(row domain.AuditRow) bool {
+	return (row.Kind == domain.EventRunQueued || row.Kind == domain.EventRunFailover) &&
+		slices.ContainsFunc(row.Detail.Changes, func(c domain.FieldChange) bool { return c.Field == lowestEffortField })
 }
 
 // A queued coordinator pack is stored before its lease; the active policy's intent guidance is added at lease time.

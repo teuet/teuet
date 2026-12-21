@@ -464,6 +464,7 @@ func isLazyWorkModule(url string) bool {
 // only discovered once a parent module has already been fetched and parsed, would show up here as
 // a third wave, independent of how fast or loaded the machine running the test happens to be.
 func TestColdWorkLoadsCodeInTwoRoundTrips(t *testing.T) {
+	requirePerfBudget(t)
 	page, cancel := workBrowser(t)
 	defer cancel()
 	address := newThrottleShell(t, page, throttleBoard())

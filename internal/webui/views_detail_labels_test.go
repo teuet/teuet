@@ -36,7 +36,7 @@ func TestDetailStagesHumanLabelsNoDuplicates(t *testing.T) {
 	if got := text("audit"); got != "" {
 		t.Errorf("audit body = %q, want empty (the summary already says no findings)", got)
 	}
-	p.eq("work", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "2 runs · last: sonnet · node 4YYM ↗ succeeded")
+	p.eq("work", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "2 runs · last: sonnet · node 4YYM ↗ no transcript yet succeeded")
 	p.eq("evidence has an accessible name, no visible label", `document.querySelector('[data-stage="work"] [data-evidence]').getAttribute("aria-label")`, "Evidence")
 }
 
@@ -93,6 +93,6 @@ func TestDetailRunShowsEffort(t *testing.T) {
 	p.eq("work stage header shows model and effort", `String(document.querySelector('[data-stage="work"] .ip-meta').innerText.includes("gemini-4-neon · medium"))`, "true")
 	// A delivered item's run row also carries the delivery's own Evidence arrow (merged there instead
 	// of a second, bare arrow on its own line below -- L3 screenshot review #1).
-	p.eq("work stage run row shows model and effort", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "gemini-4-neon · medium · node 4YYM ↗ succeeded")
+	p.eq("work stage run row shows model and effort", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "gemini-4-neon · medium · node 4YYM ↗ no transcript yet succeeded")
 	p.eq("attempt row shows model and effort", `document.querySelector('.ip-attempt .ip-attempt-worker').textContent`, "gemini-4-neon · medium · node 4YYM")
 }

@@ -87,6 +87,14 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 			writeError(w, errForbidden)
 			return
 		}
+		if values := r.Header.Values(L3SessionHeader); len(values) > 0 {
+			epoch, hash, err := parseL3Session(values[0])
+			if len(values) != 1 || err != nil {
+				writeError(w, errBadRequest)
+				return
+			}
+			r = r.WithContext(kernel.WithL3Session(r.Context(), epoch, hash))
+		}
 		rt.slideSession(w, r)
 		if auth.Principal.Kind == domain.PrincipalViewer {
 			w = redactingWriter{w, rt.filter}

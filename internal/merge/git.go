@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // RunGit runs a local Git command with caller Git configuration isolated.
@@ -43,6 +45,19 @@ func runGitCommand(cmd *exec.Cmd, args []string) (string, error) {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return string(out), nil
+}
+
+// PatchIdentity identifies the complete tree delta by path, mode, and full object IDs.
+func PatchIdentity(ctx context.Context, root, base, tip string) domain.Hash {
+	if !domain.ValidOID(base) || !domain.ValidOID(tip) {
+		return ""
+	}
+	raw, err := RunGit(ctx, root, "--no-replace-objects", "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
+		"--no-ext-diff", "--no-relative", "--ignore-submodules=none", base, tip, "--")
+	if err != nil || raw == "" {
+		return ""
+	}
+	return domain.SHA256Hex([]byte(raw))
 }
 
 func gitCommonDir(ctx context.Context, root string) (string, error) {

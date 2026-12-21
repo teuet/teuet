@@ -24,12 +24,12 @@ func TestStaticAssetsImmutableAndCompressed(t *testing.T) {
 		return rec
 	}
 
-	versioned := get("/app.js?v="+AssetsVersion(), map[string]string{"Accept-Encoding": "gzip"})
+	versioned := get("/startup.js?v="+AssetsVersion(), map[string]string{"Accept-Encoding": "gzip"})
 	if got := versioned.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
-		t.Errorf("GET /app.js?v=<current> Cache-Control = %q, want public, max-age=31536000, immutable", got)
+		t.Errorf("GET /startup.js?v=<current> Cache-Control = %q, want public, max-age=31536000, immutable", got)
 	}
 	if got := versioned.Header().Get("Content-Encoding"); got != "gzip" {
-		t.Errorf("GET /app.js?v=<current> Content-Encoding = %q, want gzip", got)
+		t.Errorf("GET /startup.js?v=<current> Content-Encoding = %q, want gzip", got)
 	}
 	gz, err := gzip.NewReader(versioned.Body)
 	if err != nil {
@@ -40,18 +40,24 @@ func TestStaticAssetsImmutableAndCompressed(t *testing.T) {
 		t.Fatalf("reading gzip body: %v", err)
 	}
 	if len(plain) == 0 {
-		t.Errorf("decompressed /app.js body is empty")
+		t.Errorf("decompressed /startup.js body is empty")
 	}
 
 	// A stale or missing ?v= must keep revalidating: it must never be promised as immutable, since
 	// the same path can (and does, across a deploy) start answering with different bytes.
-	stale := get("/app.js?v=stale-deploy", nil)
+	stale := get("/startup.js?v=stale-deploy", nil)
 	if got := stale.Header().Get("Cache-Control"); got != "no-cache" {
-		t.Errorf("GET /app.js?v=stale-deploy Cache-Control = %q, want no-cache", got)
+		t.Errorf("GET /startup.js?v=stale-deploy Cache-Control = %q, want no-cache", got)
 	}
-	bare := get("/app.js", nil)
+	bare := get("/startup.js", nil)
 	if got := bare.Header().Get("Cache-Control"); got != "no-cache" {
-		t.Errorf("GET /app.js Cache-Control = %q, want no-cache", got)
+		t.Errorf("GET /startup.js Cache-Control = %q, want no-cache", got)
+	}
+	for _, url := range []string{"/views/fleet.js?bundle", "/views/fleet.js?v=stale-deploy&bundle"} {
+		rec := get(url, nil)
+		if cache := rec.Header().Get("Cache-Control"); rec.Code != http.StatusConflict || cache != "no-store" {
+			t.Errorf("GET %s: status %d, cache %q; want 409, no-store", url, rec.Code, cache)
+		}
 	}
 
 	// The shell document is never cached at all, versioned or not: it is what decides which build's
@@ -62,8 +68,8 @@ func TestStaticAssetsImmutableAndCompressed(t *testing.T) {
 	}
 
 	// A client that does not say it accepts gzip gets the plain body back uncompressed.
-	plainReq := get("/app.js?v="+AssetsVersion(), nil)
+	plainReq := get("/startup.js?v="+AssetsVersion(), nil)
 	if got := plainReq.Header().Get("Content-Encoding"); got != "" {
-		t.Errorf("GET /app.js without Accept-Encoding: gzip Content-Encoding = %q, want empty", got)
+		t.Errorf("GET /startup.js without Accept-Encoding: gzip Content-Encoding = %q, want empty", got)
 	}
 }

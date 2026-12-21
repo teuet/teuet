@@ -92,7 +92,7 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 func TestL3BriefJSONIncludesJournal(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
-	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, Content: "status: alice's rotation notes", Ready: true}))(t)
+	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, ExpectedVersion: ptr(0), Content: "status: alice's rotation notes", Ready: true}))(t)
 
 	data, err := json.Marshal(unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t))
 	if err != nil {
@@ -149,7 +149,7 @@ func TestL3BriefJSONWithin10KBLiveShape(t *testing.T) {
 			CreatedAt: f.clock.Now(), ExpiresAt: f.clock.Now().AddDate(1, 0, 0),
 		})
 	}
-	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, Content: strings.Repeat("状态、待办、决策和教训。", 300), Ready: true}))(t)
+	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, ExpectedVersion: ptr(0), Content: strings.Repeat("状态、待办、决策和教训。", 300), Ready: true}))(t)
 
 	brief := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t)
 	data, err := json.Marshal(brief)

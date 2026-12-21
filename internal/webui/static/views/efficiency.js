@@ -2,7 +2,7 @@
 // insights.js owns the page chrome (header, switch, window buttons, live morph); this module fetches and builds the body. Raw evidence opens in the drawer, never inline.
 import * as api from '../lib/api.js';
 import { t } from '../lib/i18n.js';
-import { snapshotTime, shortID, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum, fmtDurationSec } from '../lib/format.js';
+import { getSnapshotTime, shortID, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum, fmtDurationSec } from '../lib/format.js';
 import {
   el,
   dossierLink,
@@ -375,7 +375,7 @@ export async function loadGoals() {
 // Every preset (28d included) sends an explicit window so all presets are computed the same way.
 // The result is plain JSON so insights.js can cache it.
 export async function fetchData(days = DEFAULT_DAYS) {
-  const to = snapshotTime || new Date();
+  const to = getSnapshotTime() || new Date();
   const from = new Date(to.getTime() - days * 86400 * 1000);
   const [view, goals] = await Promise.all([api.getEfficiency({ from: from.toISOString(), to: to.toISOString() }), loadGoals()]);
   return { view, ...goals };

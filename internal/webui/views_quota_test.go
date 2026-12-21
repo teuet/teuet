@@ -1,0 +1,82 @@
+package webui_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/broker"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil/cdp"
+)
+
+func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
+	chrome := cdp.RequireChromium(t)
+	view := fleetFixture(true)
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	decider := broker.New(nil)
+	success := decider.ClassifyProbe(domain.PoolSnapshot{ID: "pool-codex", NodeID: "node-1", Runtime: "codex"}, broker.ProbeInput{
+		OK: true, RemainingUnits: new(1), CapacityUnits: new(1), At: view.AsOf,
+	}).Snapshot
+	failure := decider.ClassifyProbe(success, broker.ProbeInput{
+		ErrorClass: "environment", At: view.AsOf.Add(time.Second),
+	}).Snapshot
+	if failure.RemainingFraction.Value != nil || failure.RemainingFraction.Unavailable != "quota_probe_failed" {
+		t.Errorf("failed probe quota = %+v", failure.RemainingFraction)
+	}
+	var failed atomic.Bool
+	srv := fleetShell(t, &served, func(mux *http.ServeMux) {
+		mux.HandleFunc("/api/v1/views/now", func(w http.ResponseWriter, r *http.Request) {
+			var codex any = map[string]any{
+				"id": success.ID, "node_id": success.NodeID, "runtime": success.Runtime,
+				"probe_ok": success.ProbeOK, "remaining_fraction": success.RemainingFraction,
+				"window": "90m", "resets_at": view.AsOf.Add(90 * time.Minute),
+			}
+			if failed.Load() {
+				codex = failure
+			}
+			writeTestJSON(w, http.StatusOK, map[string]any{
+				"contract_version": view.ContractVersion, "as_of": view.AsOf, "nodes": view.Nodes,
+				"pools": map[string]any{"value": []any{
+					codex,
+					map[string]any{"id": "pool-claude", "node_id": "node-1", "runtime": "claude",
+						"remaining_fraction": domain.Unavailable[float64]("quota_source_unavailable", view.AsOf)},
+					map[string]any{"id": "pool-agy", "node_id": "node-1", "runtime": "agy",
+						"remaining_fraction": domain.Unavailable[float64]("quota_unexpected_shape", view.AsOf)},
+					map[string]any{"id": "pool-grok", "node_id": "node-1", "runtime": "grok",
+						"remaining_fraction": domain.Unavailable[float64]("probe_omitted_units", view.AsOf)},
+				}},
+			})
+		})
+	})
+	browser := cdp.Start(t, t.Context(), chrome)
+	browser.Navigate(t, srv.URL+"/#/fleet")
+	browser.WaitSelector(t, ".fleet-pool")
+	for selector, checks := range map[string][]string{
+		"pool-codex":  {"100.0%", "90m window", "resets"},
+		"pool-claude": {"quota source could not be read"},
+		"pool-agy":    {"quota source returned unrecognized data"},
+		"pool-grok":   {"this runtime has no read-only quota source"},
+	} {
+		row := browser.EvalString(t, `document.querySelector('[data-key="`+selector+`"]').textContent`)
+		for _, want := range checks {
+			if !strings.Contains(row, want) {
+				t.Errorf("%s row %q lacks %q", selector, row, want)
+			}
+		}
+	}
+	failed.Store(true)
+	browser.Eval(t, fmt.Sprintf(`(async () => {
+		await (await import(%q)).update(document.querySelector('.page[data-view="fleet"]'));
+	})()`, bundledModuleURL("/views/fleet.js")))
+	row := browser.EvalString(t, `document.querySelector('[data-key="pool-codex"]').textContent`)
+	if !strings.Contains(row, "the quota check failed") || strings.Contains(row, "100") || strings.Contains(row, "resets") || strings.Contains(row, "90m") {
+		t.Errorf("failed probe row retained quota or omitted the failure reason: %q", row)
+	}
+	browser.AssertClean(t)
+}

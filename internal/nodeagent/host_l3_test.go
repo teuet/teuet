@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -273,6 +274,24 @@ func (c *hostL3TestClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRe
 		}
 	}
 	return res, err
+}
+
+func TestRefusedHostRegistersOnce(t *testing.T) {
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}, hostL3Err: kernel.ErrHostL3LeaseHeld}
+	cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &HostL3Spec{Member: "alice", Runtime: "alpha"}, Stderr: new(bytes.Buffer)}
+	a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	for i := range 2 {
+		if err := a.sendHeartbeat(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(client.heartbeats[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(body, []byte(`"HostRuntime":"alpha"`)) || bytes.Contains(body, []byte(`"Hosting":true`)) != (i == 0) {
+			t.Fatalf("heartbeat %d must identify the runtime and register only on startup", i)
+		}
+	}
 }
 
 // TestHostedL3StartErrorIsLogged verifies that hosted-L3 tick errors (lease refused, brief

@@ -30,9 +30,87 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 		if err != nil {
 			return domain.GoalsView{}, err
 		}
+		var runs []domain.Run
+		if slices.ContainsFunc(dossiers, func(d domain.Dossier) bool {
+			return isRemainingDossier(d) && d.ComplexityTier != nil
+		}) {
+			runs, err = r.Runs(ctx, nil)
+			if err != nil {
+				return domain.GoalsView{}, err
+			}
+		}
+		populateKROutlook(&view, dossiers, runs)
 		trimGoalsView(&view, dossiers)
 		return view, nil
 	})
+}
+
+func isRemainingDossier(d domain.Dossier) bool {
+	return d.FoldedInto == nil && !domain.TerminalState(d.State)
+}
+
+func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, runs []domain.Run) {
+	remaining := make(map[domain.ID][]domain.Dossier)
+	for _, d := range dossiers {
+		if isRemainingDossier(d) {
+			remaining[d.KRID] = append(remaining[d.KRID], d)
+		}
+	}
+	at := view.AsOf
+	medians := make(map[domain.ComplexityTier]*float64)
+	if len(remaining) > 0 && len(runs) > 0 {
+		// An empty window ending at the snapshot time yields just the historical medians.
+		for _, stats := range metrics.TierPredictability(dossiers, runs, domain.TimeRange{From: at, To: at}, at) {
+			medians[stats.Tier] = stats.ExpectedWallSec.Value
+		}
+	}
+	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {
+		for _, objective := range group {
+			for i := range objective.KeyResults {
+				kr := &objective.KeyResults[i]
+				dossiers := remaining[kr.KeyResult.ID]
+				kr.Owner = krOwner(kr.KeyResult.CreatedBy.ID, dossiers)
+				kr.ETASeconds = krETA(dossiers, medians, at)
+			}
+		}
+	}
+}
+
+func krOwner(creator domain.ID, remaining []domain.Dossier) domain.ID {
+	owner, maxCount := creator, 0
+	counts := make(map[domain.ID]int)
+	for _, d := range remaining {
+		if d.Owner == "" {
+			continue
+		}
+		counts[d.Owner]++
+		switch n := counts[d.Owner]; {
+		case n > maxCount:
+			owner, maxCount = d.Owner, n
+		case n == maxCount:
+			owner = creator
+		}
+	}
+	return owner
+}
+
+func krETA(remaining []domain.Dossier, medians map[domain.ComplexityTier]*float64, at time.Time) domain.Reading[float64] {
+	if len(remaining) == 0 {
+		return domain.Unavailable[float64]("kr_eta_no_open_dossiers", at)
+	}
+	var seconds float64
+	for _, d := range remaining {
+		if d.ComplexityTier == nil {
+			return domain.Unavailable[float64]("kr_eta_missing_tier", at)
+		}
+		median := medians[*d.ComplexityTier]
+		if median == nil {
+			reason := metrics.ReasonCode("kr_eta_no_wall_history", map[string]any{"tier": *d.ComplexityTier})
+			return domain.Unavailable[float64](reason, at)
+		}
+		seconds += *median
+	}
+	return domain.Reading[float64]{Value: &seconds, Basis: new(domain.BasisEstimated), Freshness: &at}
 }
 
 // goalsDAGCap bounds how many terminal (confirmed or cancelled) dossiers the public Goals read
@@ -169,6 +247,9 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 			}
 			for _, d := range ds {
 				prog.DossierIDs = append(prog.DossierIDs, d.ID)
+				if isRemainingDossier(d) {
+					prog.Remaining++
+				}
 				switch d.State {
 				case domain.DossierOpen:
 					prog.OpenCount++
@@ -184,7 +265,6 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 					prog.CancelledCount++
 				}
 			}
-			prog.Remaining = prog.TotalDossiers - prog.ConfirmedCount - prog.CancelledCount
 			prog.Next = nextMilestone(ds, blockedBy)
 			if prog.TotalDossiers == 0 {
 				prog.ConfirmedRatio = domain.Unavailable[float64]("no_dossiers", asOf)

@@ -643,7 +643,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	}
 	hostedLease := make(map[domain.ID]domain.HostedL3Lease, len(hostedL3Leases))
 	for _, lease := range hostedL3Leases {
-		if at.Before(lease.ExpiresAt) {
+		if lease.NodeID != "" && at.Before(lease.ExpiresAt) {
 			hostedLease[lease.MemberID] = lease
 		}
 	}
@@ -693,7 +693,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 		}
 		if lease, ok := hostedLease[member.ID]; ok {
 			hosted := domain.HostedL3Status{NodeID: lease.NodeID}
-			if hb, ok := hostedHeartbeat[member.ID]; ok {
+			if hb, ok := hostedHeartbeat[member.ID]; ok && hb.Epoch == lease.Epoch {
 				hosted.SessionID, hosted.StartedAt, hosted.Restarts = hb.SessionID, hb.StartedAt, hb.RestartCount
 				hosted.ContextLeftPct, hosted.ContextUnavailable = hb.ContextLeftPct, hb.ContextUnavailableReason
 			}

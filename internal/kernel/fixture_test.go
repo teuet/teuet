@@ -115,10 +115,16 @@ func receipt(run domain.Run, a domain.Artifact) RunReceipt {
 
 func (f *fixture) deliver(d domain.Dossier) domain.Dossier {
 	f.t.Helper()
-	run := f.start(d, domain.RunWorker)
+	return DeliverForTest(f.t, f.svc, owner, d)
+}
+
+func DeliverForTest(t *testing.T, svc Service, actor domain.Principal, d domain.Dossier) domain.Dossier {
+	t.Helper()
+	ctx := t.Context()
+	run := unwrap(svc.StartRun(ctx, actor, StartRunRequest{d.ID, d.Rev, domain.RunWorker, 1}))(t)
 	req := receipt(run, artifact(domain.ArtifactDeployReceipt, string(run.ID)))
-	unwrap(f.svc.RecordReceipt(f.t.Context(), actorFor(run), req))(f.t)
-	return f.dossier(d.ID)
+	unwrap(svc.RecordReceipt(ctx, actorFor(run), req))(t)
+	return unwrap(svc.Dossier(ctx, d.ID))(t)
 }
 
 func verdict(d domain.Dossier, key string, decision domain.Decision) VerdictRequest {
@@ -185,13 +191,24 @@ func (s *testStore) View(_ context.Context, read func(store.Reader) error) error
 	return read(&s.tx)
 }
 
-func (s *testStore) RecordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+func (s *testStore) RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+	return s.recordHeartbeat(ctx, nodeID, build, instance, version, upgradePolicy, draining, at, leaseExpiresAt, leases, false)
+}
+
+func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
+	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true)
+}
+
+func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.tx.nodes[nodeID]; !ok {
 		return store.ErrNotFound
 	}
 	hb := s.tx.heartbeats[nodeID]
+	if observer && hb.Instance != "" {
+		return nil
+	}
 	hb.NodeID, hb.LastSeenAt = nodeID, at
 	if build != "" && build != hb.Build {
 		hb.Build, hb.BuildChangedAt = build, &at
@@ -242,16 +259,6 @@ func (s *testStore) RecordL3Heartbeat(_ context.Context, principalID, owner doma
 	}
 	hb.PrincipalID, hb.Owner, hb.LastSeenAt = principalID, owner, at
 	put(&s.tx.l3heartbeats, principalID, hb)
-	return nil
-}
-
-func (s *testStore) RecordHostedL3Heartbeat(_ context.Context, hb domain.HostedL3Heartbeat) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prior, ok := s.tx.hostedL3Heartbeats[hb.MemberID]; ok && prior.LastSeenAt.After(hb.LastSeenAt) {
-		hb.LastSeenAt = prior.LastSeenAt
-	}
-	put(&s.tx.hostedL3Heartbeats, hb.MemberID, hb)
 	return nil
 }
 
@@ -421,6 +428,14 @@ func (tx *testTx) Artifacts(context.Context) ([]domain.Artifact, error) {
 		out = append(out, tx.artifacts[sha])
 	}
 	return out, nil
+}
+
+func (tx *testTx) AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error) {
+	return slices.Clone(tx.links), nil
+}
+
+func (tx *testTx) AllProbeResults(context.Context) ([]domain.ProbeResult, error) {
+	return slices.Clone(tx.probes), nil
 }
 
 func (tx *testTx) ArtifactLinks(_ context.Context, id domain.ID) ([]domain.ArtifactLink, error) {
@@ -763,6 +778,16 @@ func (tx *testTx) HostedL3Heartbeats(context.Context) ([]domain.HostedL3Heartbea
 	return ordered(tx.hostedL3Heartbeats), nil
 }
 
+func (tx *testTx) RecordHostInstance(_ context.Context, hb domain.NodeHeartbeat) error {
+	tx.heartbeats[hb.NodeID] = hb
+	return nil
+}
+
+func (tx *testTx) RecordHostedL3Heartbeat(_ context.Context, hb domain.HostedL3Heartbeat) error {
+	put(&tx.hostedL3Heartbeats, hb.MemberID, hb)
+	return nil
+}
+
 func (tx *testTx) UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64, lease domain.HostedL3Lease, ev domain.AuditRow) error {
 	cur, ok := tx.hostedL3Leases[lease.MemberID]
 	if !ok && expectedEpoch != 0 {
@@ -1069,4 +1094,25 @@ func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domai
 
 func (t *testTx) DossierAssignments(context.Context, domain.ID) ([]domain.ExperimentAssignment, error) {
 	return nil, nil
+}
+
+// The narrow SQLite planning fixture starts with no managed members.
+func (sqlitePlanningTx) HostedL3Lease(context.Context, domain.ID) (domain.HostedL3Lease, error) {
+	return domain.HostedL3Lease{}, store.ErrNotFound
+}
+
+// Interleave a takeover after the command enters L0 but before it obtains
+// the writer lock. Checking only a preflight snapshot would accept the write.
+type switchBeforeWrite struct {
+	store.Store
+	before func()
+}
+
+func (s switchBeforeWrite) Update(ctx context.Context, apply func(store.Tx) error) error {
+	s.before()
+	return s.Store.Update(ctx, apply)
+}
+
+func BeforeWriteForTest(db store.Store, before func()) store.Store {
+	return switchBeforeWrite{db, before}
 }

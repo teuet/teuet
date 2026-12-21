@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 )
@@ -163,6 +164,9 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 				if w.ParkReason.ReactivateWhen != nil {
 					fmt.Fprintf(&b, "  reactivate %s", relativeTime(*w.ParkReason.ReactivateWhen, asOf))
 				}
+			} else if reviewUnsupported(&w.DossierWait) {
+				fmt.Fprintf(&b, "  reason=%s\n", w.Detail.Token)
+				continue
 			} else if w.ParkReasonUnavailable != "" {
 				fmt.Fprintf(&b, "  park_reason unavailable (%s)", w.ParkReasonUnavailable)
 			}
@@ -470,6 +474,10 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 	return b.String()
 }
 
+func reviewUnsupported(w *domain.DossierWait) bool {
+	return w != nil && w.Detail != nil && w.Detail.Token == dispatch.MultiRepoReviewUnsupported
+}
+
 func formatDossierView(view dossierJSON, now time.Time) string {
 	var b strings.Builder
 	asOf := view.AsOf
@@ -477,6 +485,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		asOf = now
 	}
 	b.WriteString(formatDossier(view.Dossier, asOf))
+	if reviewUnsupported(view.Wait) {
+		fmt.Fprintf(&b, "  Reason:     %s\n", view.Wait.Detail.Token)
+	}
 
 	if view.Cost.Value != nil {
 		fmt.Fprintf(&b, "  Cost:       $%.2f", *view.Cost.Value)

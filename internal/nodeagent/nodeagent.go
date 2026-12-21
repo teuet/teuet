@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
@@ -251,7 +252,7 @@ type Agent interface {
 	// RunOnce pulls and executes at most one leased run for deterministic tests (SPEC §4.1).
 	RunOnce(ctx context.Context) (worked bool, err error)
 	// RunUntilLeased polls at PollInterval for up to timeout for `node run --once` (SPEC §4.1).
-	RunUntilLeased(ctx context.Context, timeout time.Duration) (worked bool, err error)
+	RunUntilLeased(ctx context.Context, timeout time.Duration, target *dispatch.AcceptanceTarget) (worked bool, err error)
 	// Run executes the steady-state poll, probe, and heartbeat loops. When claimCtx is
 	// cancelled (SIGTERM/SIGINT), the node drains: it stops claiming new leases
 	// immediately but keeps heartbeating and lets runs already leased finish and

@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -69,7 +68,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 		// concurrently (dossier goal: review and the pre-merge verifier run concurrently).
 		wantVerifiers int
 	}{
-		{"same changed paths skips the reviewer", []string{"pkg/a.go"}, 0, 1},
+		{"same changed paths without content proof schedules the reviewer", []string{"pkg/a.go"}, 1, 1},
 		{"different changed paths schedules the reviewer", []string{"pkg/a.go", "pkg/b.go"}, 1, 1},
 	}
 	for _, tc := range cases {
@@ -95,39 +94,31 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
-			// The dossier already carries a delivery (as if reviewed and verified) that a merge run
-			// is now trying, and failing, to land.
-			d.State, d.WaitingOn = domain.DossierDelivered, domain.WaitL2
-			d.Delivery = &domain.Delivery{ArtifactSHA256: commitArtifact.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-			put(&ff.db.tx.dossiers, d.ID, d)
-
-			origRun := domain.Run{
-				ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", NodeID: ff.node.ID,
-				LeaseEpoch: 1, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: &ff.clock.at,
-				Outcome: ptr(domain.RunSucceeded),
-			}
-			put(&ff.db.tx.runs, origRun.ID, origRun)
-			origPaths, err := json.Marshal([]string{"pkg/a.go"})
-			check(t, err)
-			check(t, ff.db.tx.AppendEvent(ctx, domain.AuditRow{
-				EventID: ff.ids.NewID(), Kind: domain.EventRunCompleted, EntityKind: domain.EntityRun,
-				EntityID: origRun.ID, DossierID: &d.ID, Actor: l0, At: ff.clock.at,
-				Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: dispatch.ChangedPathsField, After: origPaths}}},
-			}))
-
-			// A merge run on this delivery hits a rebase conflict it could not resolve.
-			mergeRun := domain.Run{
-				ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
-				LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash("nonce-1"), RouterStateVer: dispatch.RouterStateVer,
-				PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
-			}
-			put(&ff.db.tx.runs, mergeRun.ID, mergeRun)
+			check(t, ff.svc.Sweep(ctx))
+			worker := pullReviewFixtureRole(t, ff, domain.RunWorker)
+			req := receipt(*worker.Run, commitArtifact)
+			req.ChangedPaths = []string{"pkg/a.go"}
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+			review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+			reviewReceipt := dispositionReceipt(t, *review.Run, commitArtifact.SHA256, domain.DecisionApprove)
+			reviewReceipt.Artifacts = []domain.Artifact{casArtifact(t, objects, domain.ArtifactLog, "pkg/a.go:1 reviewed")}
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
+			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+			evidence := casArtifact(t, objects, domain.ArtifactLog, "passed")
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+				RunID: probe.Run.ID, LeaseEpoch: probe.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+				Artifacts: []domain.Artifact{evidence},
+				Probes: []ProbeEvidence{{DeliverySHA256: commitArtifact.SHA256, CheckID: "probe-1",
+					EvidenceSHA256: evidence.SHA256, Result: domain.VerificationPass}},
+			}))(t)
+			mergeLease := pullReviewFixtureRole(t, ff, domain.RunMerge)
 			opID := domain.Hash(strings.Repeat("a", 64))
 			put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
-				OpID: opID, DossierID: d.ID, RunID: mergeRun.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+				OpID: opID, DossierID: d.ID, RunID: mergeLease.Run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
 				Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
-				RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: mergeRun.LeaseNonceHash, NodeID: ff.node.ID,
+				RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: mergeLease.Run.LeaseNonceHash, NodeID: ff.node.ID,
 			})
+
 			base := strings.Repeat("c", 40)
 			var briefs []string
 			plain := *ff.dispatch
@@ -136,7 +127,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 				return plain.Enqueue(ctx, tx, req)
 			}
 			unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
-				OpID: opID, RunID: mergeRun.ID, LeaseEpoch: 1, LeaseNonce: "nonce-1",
+				OpID: opID, RunID: mergeLease.Run.ID, LeaseEpoch: 1, LeaseNonce: mergeLease.LeaseNonce,
 				State: domain.SideEffectFenceRejected, ResultRef: base, Reason: merge.ReasonRebaseConflict,
 			}))(t)
 
@@ -170,7 +161,7 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			equal(t, "next lease is the rework worker", lease.Run.ID, reworkRun.ID)
 
 			reworkCommit := casArtifact(t, objects, domain.ArtifactCommit, "rebased-delivery")
-			req := receipt(*lease.Run, reworkCommit)
+			req = receipt(*lease.Run, reworkCommit)
 			req.ChangedPaths = tc.reworkPaths
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
@@ -179,8 +170,8 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			for _, run := range view.Runs {
 				counts[run.Role]++
 			}
-			equal(t, "reviewer scheduling", counts[domain.RunReviewer], tc.wantReviewers)
-			equal(t, "verifier scheduling", counts[domain.RunVerifier], tc.wantVerifiers)
+			equal(t, "reviewer scheduling", counts[domain.RunReviewer], 1+tc.wantReviewers)
+			equal(t, "verifier scheduling", counts[domain.RunVerifier], 1+tc.wantVerifiers)
 		})
 	}
 }

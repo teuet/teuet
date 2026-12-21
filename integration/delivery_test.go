@@ -225,11 +225,17 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	f.reportProbe(node.ID, "pool-multi-repo", 8, true, "", nil)
 	probe := domain.Check{ID: "both-repositories", Kind: domain.CheckProbe, Required: true,
 		Spec: "test -f " + string(a.ID) + "/delivery.txt && test -f " + string(b.ID) + "/delivery.txt"}
-	d := f.openDossier("Deliver across two repositories", []domain.Check{probe}, []domain.RepoTarget{{RepoID: b.ID}, {RepoID: a.ID}}, nil)
+	tier := domain.ComplexityS
+	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+		KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard, ComplexityTier: &tier,
+		Intent:      domain.IntentDraft{Goal: "Deliver across two repositories", Acceptance: []domain.Check{probe}},
+		RepoTargets: []domain.RepoTarget{{RepoID: b.ID}, {RepoID: a.ID}},
+	})
+	check(t, err)
 	f.sweep()
 	worker, _ := f.pullRole(node.ID, domain.RunWorker)
 	art := fixtureArtifact(domain.ArtifactCommit, "only the first repository")
-	_, err := f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
+	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,
 	})
@@ -249,10 +255,12 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{artA, artB, manifest}, DeliverySHA256: &manifest.SHA256, RepoDeliveries: repos,
+		FileStats: []domain.FileStat{
+			{Path: string(a.ID) + "/delivery.txt", Added: 1},
+			{Path: string(b.ID) + "/delivery.txt", Added: 1},
+		},
 	})
 	check(t, err)
-	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
-	f.succeed(node.ID, reviewer, nil, nil, nil, 0)
 	var expected []domain.ID
 	for _, repo := range repos {
 		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, merge.RepositoryTarget(repo.RepoID, "refs/heads/main"))
@@ -322,6 +330,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 		"TEUET_FAKE_REMAINING_UNITS=8",
 		"TEUET_FAKE_CAPACITY_UNITS=10",
 		"TEUET_FAKE_COST=0.05",
+		"TEUET_FAKE_OUTPUT=Reviewed delivery.txt:1.\nReview-Disposition: approve",
 	}, repo, g)
 
 	var succeeded m1Show

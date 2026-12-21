@@ -165,7 +165,7 @@ func (s *service) ApplyReclaim(ctx context.Context, actor domain.Principal, refs
 	if s.cfg.CAS == nil || s.cfg.Quarantine == nil {
 		return domain.ReclaimResult{}, invalid("quarantine store is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (domain.ReclaimResult, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.ReclaimResult, error) {
 		fresh, err := c.reclaimCandidates(nil)
 		if err != nil {
 			return domain.ReclaimResult{}, err
@@ -234,7 +234,7 @@ func (s *service) RestoreReclaimed(ctx context.Context, actor domain.Principal, 
 	if !canPlan(actor) {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		if _, err := c.heldReceipt(hash); err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func (s *service) PurgeQuarantined(ctx context.Context, actor domain.Principal, 
 	if !canPlan(actor) {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		receipt, err := c.heldReceipt(hash)
 		if err != nil {
 			return err

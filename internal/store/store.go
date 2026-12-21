@@ -76,11 +76,9 @@ type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error
 	RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error
+	// An observer may report node liveness only while no worker instance is present.
+	RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error
 	RecordL3Heartbeat(ctx context.Context, principalID domain.ID, owner domain.ID, at time.Time) error
-	// RecordHostedL3Heartbeat advances one member's hosted-L3 liveness facts (session id,
-	// restart count, next backoff deadline) the same unaudited way, from a hosting node's
-	// own heartbeat (SPEC §8.3).
-	RecordHostedL3Heartbeat(ctx context.Context, hb domain.HostedL3Heartbeat) error
 }
 
 // Database is an open ledger and its resource lifetime (SPEC §11.1).
@@ -119,7 +117,9 @@ type Reader interface {
 	Artifact(context.Context, domain.Hash) (domain.Artifact, error)
 	Artifacts(context.Context) ([]domain.Artifact, error)
 	ArtifactLinks(context.Context, domain.ID) ([]domain.ArtifactLink, error)
+	AllArtifactLinks(context.Context) ([]domain.ArtifactLink, error)
 	ProbeResults(context.Context, domain.ID) ([]domain.ProbeResult, error)
+	AllProbeResults(context.Context) ([]domain.ProbeResult, error)
 	Verdicts(context.Context, domain.ID) ([]domain.Verdict, error)
 	VerdictByKey(context.Context, domain.ID, string) (domain.Verdict, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
@@ -307,6 +307,9 @@ type Tx interface {
 	// UpsertHostedL3Lease grants or renews the per-member hosted-L3 lease; expectedEpoch
 	// follows the same CAS convention as UpsertShardLock (0 for initial insert).
 	UpsertHostedL3Lease(ctx context.Context, expectedEpoch int64, lease domain.HostedL3Lease, event domain.AuditRow) error
+	// Hosted liveness is unaudited but shares the lease check and alert or Ask transaction.
+	RecordHostInstance(ctx context.Context, hb domain.NodeHeartbeat) error
+	RecordHostedL3Heartbeat(ctx context.Context, hb domain.HostedL3Heartbeat) error
 	// InsertL3Journal appends the next version of a member's journal artifact (SPEC §8.3,
 	// requirement 1); versions are append-only, never edited in place.
 	InsertL3Journal(ctx context.Context, journal domain.L3Journal, event domain.AuditRow) error

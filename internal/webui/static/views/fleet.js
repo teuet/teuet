@@ -2,7 +2,7 @@
 // node (band: name/owner/runtimes/heartbeat; rows: its workers, then its pools), offline nodes collapsed to
 // one line, and repositories. update() patches in place; a surviving block/row keeps its node.
 import { getNow, getTeam } from "../lib/api.js";
-import { snapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec } from "../lib/format.js";
+import { getSnapshotTime, shortID, nodeDisplayID, fmtPct, fmtUSD, parseDate, fmtDurationSec, fmtTime } from "../lib/format.js";
 import { agoText, durationText } from "../lib/time.js";
 import { t } from "../lib/i18n.js";
 import { el, renderUnavailable, renderBarRow, renderTonePill, humanToken, block } from "../lib/components.js";
@@ -152,11 +152,8 @@ function poolModelsText(p) {
   }).join(", ");
 }
 
-// PROBE_OMITTED_UNITS is the reason a healthy, closed-circuit pool's remaining_fraction carries when
-// its runtime simply never reports unit counts -- not a gap, just a provider that never had the data.
-// Printing it anyway would repeat the same sentence on every such pool with no information in it;
-// a pool in that state shows nothing where its quota line would go.
 const PROBE_OMITTED_UNITS = "probe_omitted_units";
+const quotaRuntimes = new Set(["codex", "claude", "claude-code", "agy", "grok"]);
 // PROBE_STALE marks a pool whose quota reading is simply out of date. When every pool a node hosts
 // shares that one reason, repeating "last quota check is out of date" on each pool row says nothing
 // a reader doesn't already know from the first one: nodeQuotaStale lets the
@@ -173,17 +170,13 @@ function nodeQuotaStale(pools) {
 // variable list of flex siblings, is what lets the row-list grid line a pool row's tail up with
 // every run row's started-at time above it, whatever that pool's own reason or model list reads.
 const poolRow = () => el("div", { class: "fleet-row fleet-pool" }, el("span", { class: "fleet-pool-main" }), el("span", { class: "fleet-pool-tail" }));
-// A pool row's quota line carries information only when one of three things is true: a measured
-// remaining fraction, an open circuit (shown with its retry time when known), or an unavailable
-// reading whose reason says something (any reason but PROBE_OMITTED_UNITS on an otherwise healthy
-// pool, and not PROBE_STALE when the node header already said it once for every pool -- see
-// nodeQuotaStale). Anything else -- the common case of a healthy pool whose runtime never reports
-// units -- shows nothing at all rather than the dashed Unavailable box or a reason with no
-// information in it.
 function poolUpdate(row, p, hideStaleReason) {
   const [main, tail] = row.children;
   const label = `${p.runtime || ""} ${poolDisplayID(p.id)}`.trim();
-  const v = val(p.remaining_fraction);
+  const fraction = val(p.remaining_fraction);
+  const remaining = val(p.remaining_units);
+  const failed = p.probe_ok === false && fraction !== 0 && remaining !== 0;
+  const v = failed ? null : fraction;
   const modelsText = poolModelsText(p);
   const profile = p.profile;
   const success = val(profile?.success_rate);
@@ -193,14 +186,24 @@ function poolUpdate(row, p, hideStaleReason) {
     t("fleet.profileSuccess", { rate: fmtPct(success, 0) }),
     median == null ? '' : t("fleet.profileMedian", { time: fmtDurationSec(median) }),
   ].filter(Boolean).join(' · ');
-  const reason = p.remaining_fraction?.unavailable || null;
+  const realRuntime = quotaRuntimes.has(p.runtime);
+  const units = failed ? null : remaining;
+  const reportedReason = p.remaining_fraction?.unavailable;
+  const reason = failed && (!reportedReason || reportedReason === PROBE_OMITTED_UNITS)
+    ? "quota_probe_failed"
+    : realRuntime && reportedReason === PROBE_OMITTED_UNITS ? "quota_source_unsupported" : reportedReason;
   const staleShownOnHeader = Boolean(hideStaleReason) && reason === PROBE_STALE;
-  const sig = JSON.stringify([label, p.remaining_fraction, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
+  const sig = JSON.stringify([label, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.probe_ok, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
   if (row._sig === sig) return;
   row._sig = sig;
   const uninformative = v == null && p.circuit !== "open" && (reason === PROBE_OMITTED_UNITS || staleShownOnHeader);
   if (v != null) {
     main.replaceChildren(renderBarRow(label, p.remaining_fraction, fmtPct(v)));
+  } else if (units != null) {
+    main.replaceChildren(
+      el("span", { class: "fleet-pool-label mono" }, label),
+      el("span", { class: "fleet-pool-reason muted" }, t("fleet.quotaUnits", { n: units })),
+    );
   } else if (uninformative) {
     main.replaceChildren(el("span", { class: "fleet-pool-label mono" }, label));
   } else {
@@ -208,6 +211,15 @@ function poolUpdate(row, p, hideStaleReason) {
       el("span", { class: "fleet-pool-label mono" }, label),
       el("span", { class: "fleet-pool-reason muted" }, humanToken("reason", reason || t("common.unavailableReason"))),
     );
+  }
+  if (v != null || units != null) {
+    const reset = parseDate(p.resets_at);
+    const measured = realRuntime && (p.remaining_fraction?.basis === "measured" || p.remaining_units?.basis === "measured");
+    const detail = [
+      p.window ? t("fleet.quotaWindow", { window: p.window }) : measured && t("fleet.quotaWindowMissing"),
+      reset ? t("fleet.quotaReset", { time: fmtTime(reset) }) : measured && t("fleet.quotaResetMissing"),
+    ].filter(Boolean).join(" · ");
+    if (detail) main.append(el("span", { class: "fleet-pool-reason muted" }, detail));
   }
   if (headline) main.append(el("span", { class: "fleet-pool-profile small muted", title: headline }, headline));
   const tailChildren = [];
@@ -630,9 +642,9 @@ function patchBudget(node, view) {
 function patch(root, [view, team]) {
   const q = (name) => root.querySelector(`[data-section="${name}"]`);
   const wallTime = Date.now();
-  const now = parseDate(view.as_of) || snapshotTime || new Date(wallTime);
+  const now = parseDate(view.as_of) || getSnapshotTime() || new Date(wallTime);
   const skew = now.getTime() - wallTime;
-  root._now = snapshotTime ? () => now : () => new Date(Date.now() + skew);
+  root._now = getSnapshotTime() ? () => now : () => new Date(Date.now() + skew);
   patchSentence(root.querySelector(".fleet-sentence"), view);
   patchBudget(root.querySelector(".fleet-budget"), view);
   const retry = () => refresh(root);
@@ -685,7 +697,7 @@ async function refresh(root) {
 export async function render(root, ctx = {}) {
   build(root);
   const { stale, fresh } = readFleet();
-  if (!snapshotTime) startClock(root);
+  if (!getSnapshotTime()) startClock(root);
   pullToRefresh(root, () => refresh(root));
   const fail = (err) => {
     root.querySelector(".fleet-error")?.remove();

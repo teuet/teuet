@@ -9,18 +9,12 @@ import { createKeys } from "./lib/keys.js";
 import { frame, reduced, skeleton } from "./lib/motion.js";
 import { createPalette, initTheme, toggleTheme } from "./lib/palette.js";
 
-// Work's own loader is a static, literal import() specifier (never a computed path) so the
-// server's own build-version rewrite (webui.go's versionModules, which only rewrites import text
-// it can see in the source, never a runtime string) stamps it exactly like every other module
-// import -- the same URL its <link rel="modulepreload"> in index.html already asked for, so the
-// browser's preload actually gets reused instead of opening a second, unversioned request for the
-// same file. The other views are not preloaded, so a plain computed path costs them nothing.
 const VIEWS = {
-  work: { load: () => import("./views/work.js") },
-  now: { load: () => import("./views/now.js") },
-  activity: { module: "/views/activity.js" },
-  fleet: { module: "/views/fleet.js" },
-  insights: { module: "/views/insights.js" },
+  work: () => import("./views/work.js"),
+  now: () => import("./views/now.js"),
+  activity: () => import("./views/activity.js"),
+  fleet: () => import("./views/fleet.js"),
+  insights: () => import("./views/insights.js"),
 };
 
 const viewTitle = (view) => view === "now" ? "Now" : t(`shell.view.${VIEWS[view] ? view : "work"}`);
@@ -99,7 +93,8 @@ export function canonicalHash(rawHash) {
   const head = (segments[0] || "").toLowerCase();
   const rest = segments.slice(1);
   let path = ["work"];
-  if (head === "now" && new URLSearchParams(queryPart).has("ask")) path = ["now"];
+  const query = new URLSearchParams(queryPart);
+  if (head === "now" && (query.has("ask") || query.has("inbox"))) path = ["now"];
   else if (head !== "now" && VIEWS[head]) path = [head, ...rest];
   else if (LEGACY[head]) path = LEGACY[head].split("/").concat(head === "board" || head === "dossier" ? rest : []);
   if (path[0] === "insights") path[1] = path[1] === "evolution" ? "evolution" : "efficiency";
@@ -894,17 +889,21 @@ function connectSSE() {
 
 // --- Session, Health & View Rendering ---
 
-// A health response carrying a different build than the first one means the server was redeployed
-// and this page runs stale code: reload once (the guard makes a loop impossible).
-function checkBuild(health) {
+// Reload once for a build change, even if a stale shell comes back after the reload.
+export function checkBuild(health, previous = state.build) {
   const next = health?.build;
   if (!next) return;
-  if (!state.build) {
-    state.build = next;
-  } else if (next !== state.build && !state.reloading) {
-    state.reloading = true;
-    location.reload();
+  state.build ||= next;
+  if (!previous || previous === next || state.reloading) return;
+  try {
+    const change = `${previous}:${next}`;
+    if (sessionStorage.getItem("teuet.buildReload") === change) return;
+    sessionStorage.setItem("teuet.buildReload", change);
+  } catch {
+    // The page guard still applies when session storage is unavailable.
   }
+  state.reloading = true;
+  location.reload();
 }
 
 async function refreshHealth() {
@@ -946,7 +945,6 @@ async function startSession() {
   if (!state.me) return state.demoConfig ? showDemoLanding() : showSignInLanding();
   renderAuthBar();
   state.loaded = true;
-  mountActions();
   connectSSE();
   // Health/attention and the active route's own module+data load race each other (W70
   // requirement 1), not one after the other: the view module decides for itself what data it
@@ -959,6 +957,7 @@ async function startSession() {
   // demo session's health check coming back 401) is already handled by renderActiveRoute()'s own
   // renderSeq guard, the same one a live refresh or a second navigation relies on, so running the
   // two concurrently needs nothing new.
+  mountActions();
   await Promise.all([refreshHealth(), renderActiveRoute()]);
   return state.loaded;
 }
@@ -966,9 +965,12 @@ async function startSession() {
 // A signed-in human may act: show the intents whose result is unknown and check each once. Viewers get nothing.
 function mountActions() {
   if (!isHuman(state.me)) return;
-  import("./lib/action-sheet.js").then(async (sheet) => {
+  Promise.all([import("./lib/action-sheet.js"), import("./lib/actions.js")]).then(([sheet, actions]) => {
+    if (!state.loaded || !isHuman(state.me)) return;
     sheet.mountTray(buildContext(state.route || parseHash(window.location.hash)));
-    (await import("./lib/actions.js")).resume();
+    return actions.resume();
+  }).catch((err) => {
+    if (!state.reloading) console.error(err);
   });
 }
 
@@ -1060,7 +1062,7 @@ async function renderActiveRoute({ silent = false } = {}) {
   state.route = route;
   updateNavActive(route.view);
 
-  const meta = VIEWS[route.view];
+  const load = VIEWS[route.view];
   const title = viewTitle(route.view);
   if (!silent) {
     const sk = skeleton("table");
@@ -1071,7 +1073,7 @@ async function renderActiveRoute({ silent = false } = {}) {
   const ctx = buildContext(route);
 
   try {
-    const mod = await (meta.load ? meta.load() : import(meta.module));
+    const mod = await load();
     if (seq !== state.renderSeq) return;
     if (typeof mod?.render !== "function") {
       throw new Error(`View module for ${route.view} does not export render(root, ctx)`);
@@ -1224,12 +1226,4 @@ export async function start() {
 
   await loadDemoConfig();
   await startSession();
-}
-
-if (typeof document !== "undefined") {
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => { start(); }, { once: true });
-  } else {
-    start();
-  }
 }

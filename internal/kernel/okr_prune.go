@@ -42,7 +42,7 @@ func (s *service) OKRPrune(ctx context.Context, actor domain.Principal, apply bo
 		})
 	}
 	var report domain.OKRPruneReport
-	err := s.update(ctx, actor, func(c command) error {
+	err := s.plannerUpdate(ctx, actor, func(c command) error {
 		plan, err := okrPrunePlan(ctx, c.tx)
 		if err != nil {
 			return err

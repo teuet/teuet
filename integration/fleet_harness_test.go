@@ -322,6 +322,18 @@ func (f *fleet) succeed(node domain.ID, run domain.Run, artifacts []domain.Artif
 	})
 }
 
+func (f *fleet) approveReview(node domain.ID, run domain.Run, artifact domain.Hash, evidence []domain.Artifact) {
+	f.t.Helper()
+	cost, basis := measuredPtr(0)
+	if len(evidence) == 0 {
+		evidence = []domain.Artifact{fixtureArtifact(domain.ArtifactLog, "delivery.txt:1 reviewed")}
+	}
+	f.receipt(node, run, kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, Artifacts: evidence, Cost: cost, CostBasis: basis,
+		Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact, Decision: domain.DecisionApprove},
+	})
+}
+
 type kernelClient struct {
 	f    *fleet
 	node domain.Principal
@@ -419,7 +431,7 @@ func (f *fleet) deliverThroughMerge(node domain.ID, d domain.Dossier, workerCost
 	equal(f.t, "worker delivery", d.State, domain.DossierDelivered)
 	reviewer, held := f.pullRole(node, domain.RunReviewer)
 	note := fixtureArtifact(domain.ArtifactReview, "non-blocking review note "+string(d.ID))
-	f.succeed(node, reviewer, []domain.Artifact{note}, nil, nil, 0)
+	f.approveReview(node, reviewer, d.Delivery.ArtifactSHA256, []domain.Artifact{note})
 	if dispatch.VerifierBeforeMerge(f.dossier(d.ID)) {
 		f.passRequiredChecks(node, f.dossier(d.ID))
 	}

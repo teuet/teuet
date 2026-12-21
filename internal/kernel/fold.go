@@ -21,7 +21,7 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 	if !canPlan(actor) {
 		return domain.Dossier{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
 		child, err := c.tx.Dossier(ctx, childID)
 		if err != nil {
 			return domain.Dossier{}, err

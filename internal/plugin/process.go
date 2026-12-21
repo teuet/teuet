@@ -10,11 +10,15 @@ import (
 )
 
 type boundedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	onOutput func()
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if len(p) > 0 && b.onOutput != nil {
+		b.onOutput()
+	}
 	if rem := b.limit - b.buf.Len(); rem > 0 {
 		_, _ = b.buf.Write(p[:min(len(p), rem)])
 	}
@@ -102,6 +106,10 @@ type RunCommandResult struct {
 
 // RunDetachedCommand feeds stdinBytes to a detached subprocess and kills its process group on cancellation.
 func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, name string, args ...string) (RunCommandResult, error) {
+	return runDetachedCommand(ctx, dir, env, stdinBytes, maxOutputBytes, nil, name, args...)
+}
+
+func runDetachedCommand(ctx context.Context, dir string, env []string, stdinBytes []byte, maxOutputBytes int, onOutput func(), name string, args ...string) (RunCommandResult, error) {
 	if err := ctx.Err(); err != nil {
 		return RunCommandResult{ExitCode: -1}, err
 	}
@@ -109,7 +117,7 @@ func RunDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 		maxOutputBytes = 4 << 20
 	}
 	cmd := detachedCommand(dir, env, name, args...)
-	stdout, stderr := boundedBuffer{limit: maxOutputBytes}, boundedBuffer{limit: maxOutputBytes}
+	stdout, stderr := boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}, boundedBuffer{limit: maxOutputBytes, onOutput: onOutput}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdinBytes), &stdout, &stderr
 	p, err := startProcess(cmd)
 	if err != nil {

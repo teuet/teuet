@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-const usage = `Usage: teuet [--home DIR] [--server URL] [--token-file FILE] [--json|--text] <command> [options]
+const usage = `Usage: teuet [--home DIR] [--server URL] [--token-file FILE] [--l3-session FILE] [--json|--text] <command> [options]
 
 Commands:
   version                   Print the build version
@@ -78,7 +78,8 @@ Commands:
   member set|list           Manage team member profiles
   grant add|revoke          Manage L3 authorization grants
   l3 brief                  Read a member continuity brief
-  l3 journal set|show       Store or read a member's versioned continuity journal (--ready, < file)
+  l3 journal set|show       Store or read the continuity journal (set requires --expected-version and stdin)
+  l3 status|switch|pause|renew  Manage your planner lease (--expected-epoch N, --runtime NAME, --new-session FILE or --mode hosted)
   l3 attention              Read a hosted L3's pending-attention signal (--kind, --member)
   l3 wait                   Long-poll the outbox for the next item addressed to you (--cursor-file, --timeout, --dossier)
   snapshot export           Export an allowlisted external snapshot as JSON
@@ -105,6 +106,14 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 	home := root.String("home", os.Getenv("TEUET_HOME"), "private ledger directory")
 	server := root.String("server", "", "remote team server URL")
 	tokenFile := root.String("token-file", "", "path to a private bearer token file")
+	var session string
+	root.Func("l3-session", "private L3 session file", func(path string) error {
+		if path == "" || session != "" {
+			return errors.New("specify one session file")
+		}
+		session = path
+		return nil
+	})
 	rootJSON := root.Bool("json", false, "output raw JSON")
 	rootText := root.Bool("text", false, "output human-readable text")
 	if err := root.Parse(args); err != nil {
@@ -143,6 +152,9 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		target, err := resolveTarget(home, targetFlags, kind)
 		if err == nil {
 			err = target.check(home)
+		}
+		if err == nil && session != "" {
+			target.L3Session, err = readTokenFile(session)
 		}
 		return target, err
 	}
@@ -236,6 +248,24 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 				cfg.Addressee = target.profile.MemberID
 			}
 			return runDeadman(ctx, cfg, stdout, jsonOut, client, nil, wallClock{}, filepath.Join(home, deadmanStateFile))
+		}
+	case args[0] == "l3" && len(args) > 1 && slices.Contains([]string{"switch", "pause", "status", "renew"}, args[1]):
+		action := args[1]
+		req, mode, err := parseL3Control(action, args[2:])
+		if err != nil {
+			return optionResult(err, stdout, stderr)
+		}
+		subMode = mode
+		runOut = func(home string, jsonOut bool) error {
+			target, err := resolve(home, domain.PrincipalHuman)
+			if err != nil {
+				return err
+			}
+			res, err := l3Control(ctx, target, action, req)
+			if err != nil {
+				return err
+			}
+			return writeOperationOutput(stdout, res, jsonOut)
 		}
 	case args[0] == "l3" && len(args) > 1 && args[1] == "attention":
 		cfg, err := parseL3AttentionArgs(args[2:])
@@ -381,10 +411,11 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			if err != nil {
 				return err
 			}
-			if target.BaseURL != "" || target.Token != "" {
+			if target.BaseURL != "" || target.Token != "" || target.L3Session != "" && !parsed.localPlanner {
 				return runRemoteOperator(ctx, target, parsed, stdout, jsonOut, dial)
 			}
-			return call(ctx, home, args, stdout, jsonOut)
+			req := request{Args: args, session: target.L3Session, JournalContent: parsed.journalContent}
+			return callLocal(ctx, home, req, stdout, jsonOut)
 		}
 	}
 	if runOut != nil {

@@ -1184,7 +1184,7 @@ export const shortHash = (h) => {
   const s = String(h || '');
   return s.length > 12 ? s.slice(0, 12) : (s || '—');
 };
-export const snapshotTime = null;
+export const getSnapshotTime = () => null;
 export const zoneAbbr = () => 'UTC';
 export const fmtTime = (ts) => ts ? String(ts).replace('T', ' ').replace('Z', ' UTC') : '—';
 export const fmtRelative = (ts) => ts ? String(ts).slice(0, 16).replace('T', ' ') : '—';

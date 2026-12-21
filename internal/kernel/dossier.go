@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -123,24 +124,32 @@ func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
 
 // dependencyStatus distinguishes a blocked dossier from one waiting on active upstream work.
 func (c command) dependencyStatus(deps []domain.ID) (blocked, active bool, err error) {
+	wait, active, err := c.dependencyWait(deps)
+	return wait != domain.WaitNone, active, err
+}
+
+func (c command) dependencyWait(deps []domain.ID) (wait domain.WaitingOn, active bool, err error) {
+	wait = domain.WaitNone
 	for _, id := range deps {
 		dep, err := c.tx.Dossier(c.ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
-			blocked = true
+			if wait == domain.WaitNone {
+				wait = domain.WaitExternal
+			}
 			continue
 		}
 		if err != nil {
-			return false, false, err
+			return domain.WaitNone, false, err
 		}
 		switch dep.State {
 		case domain.DossierConfirmed:
 		case domain.DossierParked, domain.DossierCancelled:
-			blocked = true
+			wait = domain.WaitDeps
 		default:
-			blocked, active = true, true
+			wait, active = domain.WaitDeps, true
 		}
 	}
-	return blocked, active, nil
+	return wait, active, nil
 }
 
 func validDossierBudget(b domain.Budget) bool {
@@ -181,7 +190,7 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 	if !canPlan(actor) {
 		return domain.Dossier{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
 		return c.createDossier(draft)
 	})
 }
@@ -332,7 +341,7 @@ func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, i
 	if !canPlan(actor) {
 		return domain.Dossier{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
 			return domain.Dossier{}, err
@@ -359,8 +368,22 @@ func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, i
 	})
 }
 
+func parkWait(d domain.Dossier) (domain.WaitingOn, *domain.WaitDetail) {
+	if d.State == domain.DossierParked && d.ParkReason != nil {
+		r := d.ParkReason
+		if r.ReactivateWhen != nil {
+			return domain.WaitTime, &domain.WaitDetail{Token: r.Text + " until " + r.ReactivateWhen.UTC().Format(time.RFC3339Nano)}
+		}
+		if r.Kind == domain.ParkExternal {
+			return domain.WaitExternal, &domain.WaitDetail{Token: r.Text}
+		}
+	}
+	return domain.WaitNone, nil
+}
+
 func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
-	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+	parkedWait, _ := parkWait(d)
+	if domain.TerminalState(d.State) || (d.State == domain.DossierParked && parkedWait == domain.WaitNone) {
 		return domain.WaitNone, nil
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
@@ -370,12 +393,12 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	if waitingForAsk(asks) {
 		return domain.WaitHuman, nil
 	}
-	blocked, _, err := c.dependencyStatus(d.DependsOn)
+	depWait, _, err := c.dependencyWait(d.DependsOn)
 	if err != nil {
 		return "", err
 	}
-	if blocked {
-		return domain.WaitDeps, nil
+	if depWait == domain.WaitDeps {
+		return depWait, nil
 	}
 	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
 	if err != nil {
@@ -393,7 +416,11 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 			return domain.WaitBudget, nil
 		}
 	}
-	if d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
+		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
+		slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+			return check.Required && (check.Kind == domain.CheckHuman || check.Kind == domain.CheckSpotCheck)
+		}) {
 		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation only.
 		res, err := c.acceptance(d)
 		if err != nil {
@@ -403,7 +430,10 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 			return domain.WaitHuman, nil
 		}
 	}
-	return domain.WaitNone, nil
+	if parkedWait != domain.WaitNone {
+		return parkedWait, nil
+	}
+	return depWait, nil
 }
 
 func isFleetWait(w domain.WaitingOn) bool {
@@ -420,7 +450,12 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		return domain.Dossier{}, err
 	}
 	switch {
-	case domain.TerminalState(after.State) || after.State == domain.DossierParked:
+	case domain.TerminalState(after.State):
+		after.WaitingOn = domain.WaitNone
+	case (wait == domain.WaitExternal || wait == domain.WaitTime) &&
+		(after.WaitingOn == domain.WaitQuota || after.WaitingOn == domain.WaitL3):
+		// An outside wait is secondary to an existing quota or escalation hold.
+	case after.State == domain.DossierParked && wait == domain.WaitNone:
 		after.WaitingOn = domain.WaitNone
 	case wait != domain.WaitNone:
 		after.WaitingOn = wait

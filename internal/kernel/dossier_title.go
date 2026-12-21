@@ -27,7 +27,7 @@ func (s *service) RetitleDossier(ctx context.Context, actor domain.Principal, id
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
 			return domain.Dossier{}, err

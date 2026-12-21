@@ -28,6 +28,7 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		if err != nil {
 			return domain.BoardView{}, err
 		}
+		populateKROutlook(&goals, dossiers, runs)
 		facts, err := collectFacts(ctx, r, dossiers, runs)
 		if err != nil {
 			return domain.BoardView{}, err

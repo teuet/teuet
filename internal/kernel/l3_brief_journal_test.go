@@ -18,7 +18,7 @@ func TestL3BriefWithin10KBWithJournal(t *testing.T) {
 		unwrap(f.svc.CreateObjective(ctx, owner, "Extra objective with a longer title to pad the brief", 1))(t)
 	}
 	longContent := strings.Repeat("status line, todo item, decision, and a lesson learned. ", 400) // well over l3BriefJournalContentCap
-	journal := unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, Content: longContent, Ready: true}))(t)
+	journal := unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, ExpectedVersion: ptr(0), Content: longContent, Ready: true}))(t)
 
 	brief := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t)
 	if brief.Journal == nil {
@@ -44,7 +44,7 @@ func TestL3BriefJournalShowsStaleness(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, Content: "half-finished notes", Ready: false}))(t)
+	unwrap(f.svc.L3JournalSet(ctx, owner, L3JournalRequest{Owner: owner.ID, ExpectedVersion: ptr(0), Content: "half-finished notes", Ready: false}))(t)
 
 	brief := unwrap(f.svc.L3Brief(ctx, owner, owner.ID))(t)
 	if brief.Journal == nil {

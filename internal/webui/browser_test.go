@@ -286,7 +286,8 @@ export async function render(root, ctx) {
 `, viewName, artifactSHA)
 	})
 
-	// Real embedded web-shell handler serves /, /styles.css, /app.js, /lib/*
+	// Use the source entry with the synthetic view modules above.
+	mux.HandleFunc("/startup.js", serveSourceEntry)
 	mux.Handle("/", webui.Handler())
 
 	srv := httptest.NewServer(mux)
@@ -439,4 +440,14 @@ type recordedWrite struct {
 	Method string
 	Path   string
 	Body   map[string]any
+}
+
+// The synthetic view tests exercise the shell against view modules supplied by their mux.
+func serveSourceEntry(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	fmt.Fprintf(w, "import { start } from %q;\nstart();\n", "/app.js?v="+webui.AssetsVersion())
+}
+
+func bundledModuleURL(name string) string {
+	return name + "?v=" + webui.AssetsVersion() + "&bundle"
 }

@@ -1,0 +1,594 @@
+package kernel_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// Drive the real kernel through its authenticated wire contract, including
+// when the tests run against a server that predates member selection.
+type plannerFixture struct {
+	store.Database
+	t           *testing.T
+	path        string
+	at          time.Time
+	seq         int
+	beforeWrite func()
+	svc         kernel.Service
+	handler     http.Handler
+}
+
+func (f *plannerFixture) Now() time.Time { return f.at }
+
+func (f *plannerFixture) NewID() domain.ID {
+	f.seq++
+	return domain.ID(fmt.Sprintf("id-%04d", f.seq))
+}
+
+func require[T any](value T, err error) func(*testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+}
+
+var alice = domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+
+func newPlannerFixture(t *testing.T) *plannerFixture {
+	f := &plannerFixture{t: t, path: filepath.Join(t.TempDir(), "ledger.db"), at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+	f.restart()
+	t.Cleanup(func() { f.Close() })
+	for _, p := range []domain.Principal{alice, {ID: "bob", Kind: domain.PrincipalHuman}, {ID: "planner", Kind: domain.PrincipalL3}} {
+		member := p.ID
+		if p.Kind == domain.PrincipalL3 {
+			member = alice.ID
+		}
+		require(f.svc.IssueToken(t.Context(), alice, kernel.IssueTokenRequest{Principal: p, Owner: member, TokenHash: api.TokenHash(string(p.ID))}))(t)
+	}
+	return f
+}
+
+func (f *plannerFixture) restart() {
+	if f.Database != nil {
+		if err := f.Close(); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.Database = require(store.OpenSQLite(f.t.Context(), f.path))(f.t)
+	cfg := kernel.Config{LocalExecutor: &kernel.LocalExecutor{NodeID: "local", Runtime: "local", CostCap: 20}}
+	db := kernel.BeforeWriteForTest(f.Database, func() {
+		if before := f.beforeWrite; before != nil {
+			f.beforeWrite = nil
+			before()
+		}
+	})
+	f.svc = kernel.New(db, f, f, cfg, steer.New(f), nil)
+	f.handler = require(api.NewServer(api.Config{Service: f.svc}))(f.t).Handler(api.TransportHTTP)
+}
+
+type selection struct {
+	Epoch         int64
+	NodeID        domain.ID `json:"node_id"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	Mode, Runtime string
+	Code          string
+	ID            domain.ID
+}
+
+func (f *plannerFixture) call(token, session, path string, body any, want string) selection {
+	f.t.Helper()
+	method := "POST"
+	if body == nil {
+		method = "GET"
+	}
+	req := httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(require(json.Marshal(body))(f.t)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if session != "" {
+		req.Header.Set("X-Teuet-L3-Session", session)
+	}
+	res := httptest.NewRecorder()
+	f.handler.ServeHTTP(res, req)
+	var result selection
+	if json.Unmarshal(res.Body.Bytes(), &result) != nil || result.Code != want || (res.Code == 200) != (want == "") {
+		f.t.Fatalf("%s: status %d code %q, want %q", path, res.Code, result.Code, want)
+	}
+	return result
+}
+
+func choice(epoch int64, mode, runtime, proof string) map[string]any {
+	req := map[string]any{"expected_epoch": epoch, "mode": mode, "runtime": runtime}
+	if proof != "" {
+		req["proof_hash"] = api.TokenHash(proof)
+	}
+	return req
+}
+
+func (f *plannerFixture) pull(r kernel.HostPullForTest, want error) int64 {
+	f.t.Helper()
+	lease, err := f.svc.RequestHostL3(f.t.Context(), domain.Principal{ID: r.NodeID, Kind: domain.PrincipalNode}, r.Request(f.t))
+	if err != want {
+		f.t.Fatalf("pull at %d: %v, want %v", r.Epoch, err, want)
+	}
+	return lease.Epoch
+}
+
+func TestL3MemberSwitchFence(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	for _, id := range []domain.ID{"node-a", "node-b"} {
+		require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: id, TokenHash: api.TokenHash(string(id))}))(t)
+	}
+	beat := func(id domain.ID, instance string) {
+		req := kernel.HostingForTest(t, instance)
+		req.NodeID = id
+		require(f.svc.Heartbeat(ctx, domain.Principal{ID: id, Kind: domain.PrincipalNode}, req))(t)
+	}
+	selectMode := func(epoch int64, mode, runtime string) selection {
+		t.Helper()
+		l := f.call("alice", "", "l3/switch", choice(epoch, mode, runtime, ""), "")
+		if l.Epoch != epoch+1 || l.Mode != mode {
+			t.Fatal("wrong selection")
+		}
+		return l
+	}
+	first := strings.Repeat("a", 32)
+	a := kernel.HostPullForTest{Acquire: true, NodeID: "node-a", MemberID: alice.ID, Runtime: "alpha", Instance: "first", ProofHash: api.TokenHash(first)}
+	b := kernel.HostPullForTest{Acquire: true, NodeID: "node-b", MemberID: alice.ID, Runtime: "alpha", Instance: "second", ProofHash: api.TokenHash("second")}
+	f.pull(a, kernel.ErrStaleEpoch)
+	beat(a.NodeID, a.Instance)
+	beat(b.NodeID, b.Instance)
+	foreign := a
+	foreign.MemberID = "bob"
+	f.pull(foreign, kernel.ErrForbidden)
+	initial := a
+	a.Epoch, a.Acquire = f.pull(a, nil), false
+	if a.Epoch != 1 || f.pull(a, nil) != 1 {
+		t.Fatal("renewal changed epoch")
+	}
+	b.Epoch = a.Epoch
+	f.pull(b, kernel.ErrHostL3LeaseHeld)
+	impostor := a
+	impostor.ProofHash = b.ProofHash
+	f.pull(impostor, kernel.ErrStaleEpoch)
+	old := "1." + first
+	journal := kernel.L3JournalRequest{Content: "initial", ExpectedVersion: new(0)}
+	f.call("alice", old, "l3/journal", journal, "")
+	journal.Content, journal.ExpectedVersion = "stale", new(1)
+	beat(a.NodeID, "replacement")
+	f.pull(a, kernel.ErrStaleEpoch)
+	f.call("alice", old, "l3/journal", journal, "stale_epoch")
+	beat(a.NodeID, a.Instance)
+	f.pull(a, kernel.ErrStaleEpoch)
+	f.call("alice", old, "l3/journal", journal, "stale_epoch")
+	selectMode(2, "hosted", "beta")
+	f.pull(a, kernel.ErrHostL3LeaseHeld)
+	next := initial
+	next.Runtime, next.Epoch, next.ProofHash = "beta", 3, api.TokenHash("beta")
+	if f.pull(next, nil) != 4 {
+		t.Fatal("wrong beta epoch")
+	}
+	selectMode(4, "hosted", "alpha")
+	f.pull(a, kernel.ErrStaleEpoch)
+	f.pull(initial, kernel.ErrStaleEpoch)
+	f.pull(b, kernel.ErrStaleEpoch)
+	fresh := strings.Repeat("n", 32)
+	next.Runtime, next.Epoch, next.ProofHash = "alpha", 5, api.TokenHash(fresh)
+	next.Epoch, next.Acquire = f.pull(next, nil), false
+	f.pull(next, nil)
+	status := f.call("planner", "", "l3/status", nil, "")
+	f.call("planner", fmt.Sprintf("%d.%s", status.Epoch, first), "l3/journal", journal, "stale_epoch")
+	f.call("planner", fmt.Sprintf("%d.%s", status.Epoch, fresh), "l3/journal", journal, "")
+	journal.ExpectedVersion = new(2)
+	f.pull(a, kernel.ErrStaleEpoch)
+	a.Epoch = next.Epoch
+	f.pull(a, kernel.ErrStaleEpoch)
+	f.call("alice", old, "l3/journal", journal, "stale_epoch")
+	f.at = f.at.Add(dispatch.LeaseTTL)
+	beat(a.NodeID, a.Instance)
+	f.pull(next, kernel.ErrStaleEpoch)
+	f.pull(initial, kernel.ErrStaleEpoch)
+	next.Acquire, next.ProofHash = true, api.TokenHash("after expiry")
+	if f.pull(next, nil) != 7 {
+		t.Fatal("same-node acquisition reused epoch")
+	}
+
+	proof := strings.Repeat("m", 32)
+	results := make(chan int, 2)
+	body := require(json.Marshal(choice(7, "manual", "alpha", proof)))(t)
+	for range 2 {
+		go func() {
+			req := httptest.NewRequest("POST", "/api/v1/l3/switch", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer alice")
+			res := httptest.NewRecorder()
+			f.handler.ServeHTTP(res, req)
+			results <- res.Code
+		}()
+	}
+	x, y := <-results, <-results
+	if min(x, y) != 200 || max(x, y) != 409 {
+		t.Fatalf("concurrent switch: %d %d", x, y)
+	}
+	f.pull(next, kernel.ErrHostL3LeaseHeld)
+	f.restart()
+	f.at = f.at.Add(time.Minute)
+	renewed := f.call("planner", "8."+proof, "l3/renew", struct{}{}, "")
+	if renewed.NodeID != "" || renewed.Epoch != 8 || renewed.Mode != "manual" || renewed.ExpiresAt != f.at.Add(dispatch.LeaseTTL) {
+		t.Fatal("invalid manual renewal")
+	}
+	f.at = renewed.ExpiresAt
+	f.call("alice", "8."+proof, "l3/renew", struct{}{}, "stale_epoch")
+	beat(b.NodeID, b.Instance)
+	f.pull(b, kernel.ErrHostL3LeaseHeld)
+	paused := selectMode(8, "paused", "")
+	f.restart()
+	if paused.Runtime != "alpha" || f.call("alice", "", "l3/status", nil, "") != paused {
+		t.Fatal("selection lost on restart")
+	}
+	f.pull(b, kernel.ErrHostL3LeaseHeld)
+	if f.call("bob", "", "l3/status", nil, "").Epoch != 0 {
+		t.Fatal("another member affected")
+	}
+	f.call("planner", "", "l3/switch", choice(9, "paused", "", ""), "forbidden")
+}
+
+func TestStalePlannerCannotWrite(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	obj := require(f.svc.CreateObjective(ctx, alice, "Objective", 1))(t)
+	kr := require(f.svc.CreateKeyResult(ctx, alice, obj.ID, "Result"))(t)
+	draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}
+	create := func() domain.Dossier { return require(f.svc.CreateDossier(ctx, alice, draft))(t) }
+	d := create()
+	delivered := kernel.DeliverForTest(t, f.svc, alice, create())
+	ask := require(f.svc.OpenAsk(ctx, alice, kernel.AskRequest{Kind: domain.AskFieldAcceptance, Addressee: alice.ID, DossierIDs: []domain.ID{create().ID}, Question: "Ready?", Options: []string{"yes", "no"}}))(t)
+	first, second := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	old, active := "1."+first, "2."+second
+	takeover := func(epoch int64, proof string) {
+		f.call("alice", "", "l3/switch", choice(epoch, "manual", "alpha", proof), "")
+	}
+	takeover(0, first)
+	replay := kernel.VerdictRequest{DossierID: delivered.ID, ArtifactSHA256: delivered.Delivery.ArtifactSHA256, IntentRev: delivered.Intent.Rev,
+		Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "approved"}
+	recorded := f.call("alice", old, "verdicts", replay, "")
+	// Advance authority after authentication, before the mutation gets its writer lock.
+	f.beforeWrite = func() { takeover(1, second) }
+	f.call("planner", old, "dossiers", draft, "stale_epoch")
+	journal := kernel.L3JournalRequest{Content: "keep", ExpectedVersion: new(0)}
+	f.call("planner", active, "l3/journal", journal, "")
+	before := len(require(f.svc.Audit(ctx, store.AuditFilter{}))(t))
+	if recorded.ID == "" || f.call("alice", active, "verdicts", replay, "").ID != recorded.ID {
+		t.Fatal("active replay lost verdict")
+	}
+	f.call("alice", old, "verdicts", replay, "stale_epoch")
+	f.call("planner", active, "l3/journal", journal, "conflict")
+	journal.Content, journal.ExpectedVersion = "replace", new(1)
+	status := f.call("alice", "", "l3/status", nil, "")
+	for _, req := range []map[string]any{choice(status.Epoch, "paused", "", ""), choice(status.Epoch, "hosted", "beta", "")} {
+		f.call("alice", active, "l3/switch", req, "forbidden")
+		for _, proof := range []string{old, "2." + first} {
+			f.call("alice", proof, "l3/switch", req, "stale_epoch")
+		}
+	}
+	if f.call("alice", "", "l3/status", nil, "") != status {
+		t.Fatal("selection changed")
+	}
+	reject := func(actor, session string) {
+		t.Helper()
+		post := func(path string, body any) { t.Helper(); f.call(actor, session, path, body, "stale_epoch") }
+		v := replay
+		v.IdempotencyKey = "another"
+		if actor == "alice" {
+			post("objectives", map[string]any{"title": "new", "priority": 1})
+			post("key-results", map[string]any{"objective_id": obj.ID, "title": "new"})
+			post("objectives/"+string(obj.ID)+"/priority", map[string]int{"priority": 3})
+		} else {
+			v.Provenance = domain.VerdictL3Delegated
+		}
+		post("dossiers", draft)
+		post("dossiers/"+string(d.ID)+"/steer", steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
+		post("verdicts", v)
+		post("key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "change"})
+		post("dossiers/"+string(d.ID)+"/dependencies", map[string]any{"base_rev": d.Rev, "dependencies": []domain.ID{delivered.ID}})
+		post("l3/journal", journal)
+	}
+	for _, actor := range []string{"planner", "alice"} {
+		for _, session := range []string{"", old, "2." + first, "1." + second} {
+			reject(actor, session)
+		}
+	}
+	f.call("bob", active, "dossiers", draft, "stale_epoch")
+	f.at = f.at.Add(dispatch.LeaseTTL)
+	reject("alice", active)
+	if len(require(f.svc.Audit(ctx, store.AuditFilter{}))(t)) != before || len(require(f.svc.Outbox(ctx, 0, 100))(t)) != before {
+		t.Fatal("rejected writes changed audit or outbox")
+	}
+	if err := f.View(ctx, func(r store.Reader) error {
+		if len(require(r.Dossiers(ctx))(t)) != 3 || require(r.Dossier(ctx, d.ID))(t).Rev != d.Rev ||
+			require(r.KeyResult(ctx, kr.ID))(t).Title != kr.Title || require(r.LatestL3Journal(ctx, alice.ID))(t).Version != 1 {
+			t.Fatal("stale write changed planning state")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	require(f.svc.AnswerAsk(ctx, alice, kernel.AskAnswer{AskID: ask.ID, Option: "yes"}))(t)
+	f.call("bob", "", "dossiers", draft, "")
+}
+
+func TestHostRegistrationRacesSelection(t *testing.T) {
+	f := newPlannerFixture(t)
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(t.Context(), alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	register := func(instance, runtime string) int64 {
+		t.Helper()
+		req := kernel.HostingForTest(t, instance)
+		req.NodeID = node.ID
+		body := require(json.Marshal(map[string]string{"HostRuntime": runtime}))(t)
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		return kernel.RegistrationEpochForTest(t, require(f.svc.Heartbeat(t.Context(), node, req))(t))
+	}
+	host := kernel.HostPullForTest{Acquire: true, NodeID: node.ID, MemberID: alice.ID, Runtime: "beta", Instance: "selected", ProofHash: api.TokenHash("selected")}
+	// The owner selects and starts beta while alpha is waiting for the writer.
+	f.beforeWrite = func() {
+		f.call("alice", "", "l3/switch", choice(0, "hosted", host.Runtime, ""), "")
+		host.Epoch = register(host.Instance, host.Runtime)
+		host.Epoch, host.Acquire = f.pull(host, nil), false
+	}
+	if register("late", "alpha") != 0 || f.beforeWrite != nil {
+		t.Fatal("late registration ignored the new selection")
+	}
+	if register("empty", "") != 0 || f.pull(host, nil) != host.Epoch {
+		t.Fatal("late registration interrupted the selected host")
+	}
+	if register("replacement", host.Runtime) != host.Epoch+1 {
+		t.Fatal("selected replacement did not fence the previous grant")
+	}
+	f.pull(host, kernel.ErrStaleEpoch)
+}
+
+func TestDesktopHeartbeatAfterQualification(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	require(f.svc.Heartbeat(ctx, node, kernel.HeartbeatRequest{NodeID: node.ID, Instance: "qualification"}))(t)
+	f.at = f.at.Add(dispatch.LeaseTTL + time.Second)
+	require(f.svc.Heartbeat(ctx, node, kernel.HeartbeatRequest{NodeID: node.ID}))(t)
+	if err := f.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.View(ctx, func(r store.Reader) error {
+		hb := require(r.NodeHeartbeat(ctx, node.ID))(t)
+		if !hb.LastSeenAt.Equal(f.at) || require(r.Node(ctx, node.ID))(t).LostAt != nil {
+			t.Fatal("ordinary heartbeat without an instance failed to keep the node live")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHostedWorkerHeartbeats(t *testing.T) {
+	f := newPlannerFixture(t)
+	ctx := t.Context()
+	node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+	require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+	beat := func(req kernel.HeartbeatRequest) kernel.HeartbeatResult {
+		t.Helper()
+		req.NodeID = node.ID
+		return require(f.svc.Heartbeat(ctx, node, req))(t)
+	}
+	worker := kernel.HeartbeatRequest{Instance: "worker", Build: "worker-build"}
+	host := kernel.HostingForTest(t, "host")
+	proof := strings.Repeat("h", 32)
+	selected := f.call("alice", "", "l3/switch", choice(0, "hosted", "alpha", ""), "")
+	reg := kernel.RegistrationEpochForTest(t, beat(host))
+	if reg != selected.Epoch {
+		t.Fatal("registration did not observe selection")
+	}
+	beat(worker)
+	pull := kernel.HostPullForTest{Acquire: true, NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: host.Instance, Epoch: reg, ProofHash: api.TokenHash(proof)}
+	pull.Epoch, pull.Acquire = f.pull(pull, nil), false
+	host.HostedL3 = &domain.HostedL3Report{MemberID: alice.ID, Epoch: pull.Epoch, SessionID: "current"}
+	session := fmt.Sprintf("%d.%s", pull.Epoch, proof)
+	plan := func(want string) {
+		t.Helper()
+		f.call("alice", session, "objectives", map[string]any{"title": "Plan", "priority": 1}, want)
+	}
+	for range 12 {
+		f.at = f.at.Add(30 * time.Second)
+		if f.pull(pull, nil) != pull.Epoch {
+			t.Fatal("renewal changed epoch")
+		}
+		beat(host)
+		beat(worker)
+		plan("")
+	}
+	wrong := pull
+	wrong.Instance = worker.Instance
+	f.pull(wrong, kernel.ErrStaleEpoch)
+	beat(kernel.HeartbeatRequest{Instance: "old", HostedL3: host.HostedL3})
+	beat(worker)
+	plan("")
+	if err := f.View(ctx, func(r store.Reader) error {
+		hb := require(r.NodeHeartbeat(ctx, node.ID))(t)
+		report := require(r.HostedL3Heartbeat(ctx, alice.ID))(t)
+		if hb.Instance != worker.Instance || hb.SupersededInstance != "" || hb.Build != worker.Build || report.LastSeenAt != f.at || len(require(r.Alerts(ctx, nil))(t)) != 0 {
+			t.Fatal("shared service lost a heartbeat or raised a duplicate alert")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Genuine worker alternation still raises a P0 across hosted reports.
+	beat(host)
+	beat(kernel.HeartbeatRequest{Instance: "second-worker"})
+	beat(host)
+	beat(worker)
+	if err := f.View(ctx, func(r store.Reader) error {
+		alerts := require(r.Alerts(ctx, nil))(t)
+		if len(alerts) != 1 || alerts[0].Kind != domain.AlertNodeDuplicate || alerts[0].Tier != domain.InboxP0 {
+			t.Fatal("hosted reports masked alternating workers")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The grant can outlive the last hosted heartbeat. Worker activity cannot extend it.
+	f.at = f.at.Add(time.Minute)
+	beat(worker)
+	f.pull(pull, nil)
+	f.at = f.at.Add(time.Minute)
+	beat(worker)
+	f.pull(pull, kernel.ErrStaleEpoch)
+	plan("stale_epoch")
+	beat(host)
+	f.pull(pull, kernel.ErrStaleEpoch)
+	f.at = f.at.Add(time.Minute)
+	host.HostedL3 = nil
+	host.Instance = "replacement"
+	reg = kernel.RegistrationEpochForTest(t, beat(host))
+	old := pull
+	pull.Instance, pull.Epoch, pull.Acquire = host.Instance, reg, true
+	proof = strings.Repeat("r", 32)
+	pull.ProofHash = api.TokenHash(proof)
+	pull.Epoch, pull.Acquire = f.pull(pull, nil), false
+	f.pull(old, kernel.ErrStaleEpoch)
+	plan("stale_epoch")
+	session = fmt.Sprintf("%d.%s", pull.Epoch, proof)
+	plan("")
+	host.Draining = true
+	beat(host)
+	beat(worker)
+	f.pull(pull, kernel.ErrStaleEpoch)
+	plan("stale_epoch")
+	host.Draining = false
+	reg = kernel.RegistrationEpochForTest(t, beat(host))
+	f.pull(pull, kernel.ErrStaleEpoch)
+	plan("stale_epoch")
+	pull.Epoch, pull.Acquire, pull.ProofHash = reg, true, api.TokenHash("fresh")
+	if f.pull(pull, nil) != reg+1 {
+		t.Fatal("fresh grant after drain did not advance the epoch")
+	}
+}
+
+func TestHostedReportFence(t *testing.T) {
+	for _, scenario := range []string{"current", "pause", "switch", "expiry", "open", "close", "instance"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newPlannerFixture(t)
+			ctx := t.Context()
+			node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+			require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+			host := kernel.HostPullForTest{Acquire: true, NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: "first", ProofHash: api.TokenHash("first")}
+			beat := func(instance, build string, report *domain.HostedL3Report) {
+				t.Helper()
+				req := kernel.HostingForTest(t, instance)
+				req.NodeID, req.Build, req.HostedL3 = node.ID, build, report
+				if scenario == "current" {
+					req.Runtimes = []string{"alpha"} // Combined worker and host.
+				}
+				require(f.svc.Heartbeat(ctx, node, req))(t)
+			}
+			beat(host.Instance, "", nil)
+			host.Epoch, host.Acquire = f.pull(host, nil), false
+			report := domain.HostedL3Report{MemberID: alice.ID, Epoch: host.Epoch, SessionID: "original"}
+			if scenario == "open" || scenario == "close" {
+				report.AttentionKind = domain.L3AttentionAwaitingInput
+				beat(host.Instance, "", &report)
+				for range 5 {
+					f.at = f.at.Add(time.Minute)
+					beat(host.Instance, "", nil)
+					f.pull(host, nil)
+				}
+				if scenario == "close" {
+					beat(host.Instance, "", &report)
+					report.AttentionKind = ""
+				}
+			} else {
+				report.RestartAttempted = true
+				for range 2 {
+					beat(host.Instance, "", &report)
+				}
+			}
+			// Interleave just before the report obtains its writer transaction.
+			var prior domain.HostedL3Heartbeat
+			var cursor int64
+			f.beforeWrite = func() {
+				switch scenario {
+				case "expiry":
+					f.at = f.at.Add(dispatch.LeaseTTL)
+				case "instance":
+					beat("replacement", "", nil)
+				case "switch":
+					f.call("alice", "", "l3/switch", choice(host.Epoch, "hosted", "alpha", ""), "")
+					host.Acquire, host.Epoch, host.ProofHash = true, host.Epoch+1, api.TokenHash("next")
+					host.Epoch, host.Acquire = f.pull(host, nil), false
+					beat(host.Instance, "", &domain.HostedL3Report{MemberID: alice.ID, Epoch: host.Epoch, SessionID: "next"})
+				case "pause", "open", "close":
+					f.call("alice", "", "l3/switch", choice(host.Epoch, "paused", "", ""), "")
+				}
+				if err := f.View(ctx, func(r store.Reader) error {
+					prior = require(r.HostedL3Heartbeat(ctx, alice.ID))(t)
+					cursor = require(r.LatestCursor(ctx))(t)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report.SessionID = "late"
+			beat(host.Instance, "new-build", &report)
+			if f.beforeWrite != nil {
+				t.Fatal("report never entered the writer transaction")
+			}
+			if err := f.View(ctx, func(r store.Reader) error {
+				hb := require(r.HostedL3Heartbeat(ctx, alice.ID))(t)
+				alerts := require(r.Alerts(ctx, nil))(t)
+				if scenario == "current" {
+					if hb.SessionID != "late" || hb.RestartCount != 3 || len(alerts) != 1 || alerts[0].Kind != domain.AlertHostedL3Failed {
+						t.Fatal("valid third failure did not update liveness and raise P0")
+					}
+				} else if hb != prior || len(alerts) != 0 || require(r.LatestCursor(ctx))(t) != cursor {
+					t.Fatal("stale report changed liveness or emitted an event")
+				}
+				if scenario == "switch" && (hb.SessionID != "next" || hb.Epoch != host.Epoch || hb.RestartCount != 0) {
+					t.Fatal("replacement session inherited stale facts")
+				}
+				asks := require(r.Asks(ctx, nil))(t)
+				if scenario == "close" {
+					if len(asks) != 1 || asks[0].State != domain.AskOpen {
+						t.Fatal("stale activity closed attention Ask")
+					}
+				} else if len(asks) != 0 {
+					t.Fatal("unexpected attention Ask")
+				}
+				if nodeHB := require(r.NodeHeartbeat(ctx, node.ID))(t); nodeHB.Build != "new-build" || scenario == "current" && nodeHB.Instance != host.Instance {
+					t.Fatal("ordinary heartbeat dropped")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

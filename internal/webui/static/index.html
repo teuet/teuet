@@ -23,36 +23,6 @@
   <link rel="stylesheet" href="/css/fleet.css">
   <link rel="stylesheet" href="/css/insights.css">
   <link rel="stylesheet" href="/css/motion.css">
-  <!-- The shell (app.js) and the Work view (the landing route) between them statically import this whole
-       module graph; preloading it here lets the browser fetch every one of these in one round trip instead
-       of discovering each only as the module importing it finishes loading (W70 requirement 2). Modules
-       reached only through a dynamic import() at click/hover/panel-open time (item-detail.js, optimistic.js,
-       action-sheet.js, actions.js, and the non-Work view modules) are deliberately left out: they load lazily,
-       when that interaction actually happens, not on every first paint. -->
-  <link rel="modulepreload" href="/views/work.js">
-  <link rel="modulepreload" href="/lib/api.js">
-  <link rel="modulepreload" href="/lib/format.js">
-  <link rel="modulepreload" href="/lib/components.js">
-  <link rel="modulepreload" href="/lib/i18n.js">
-  <link rel="modulepreload" href="/lib/keys.js">
-  <link rel="modulepreload" href="/lib/motion.js">
-  <link rel="modulepreload" href="/lib/palette.js">
-  <link rel="modulepreload" href="/lib/swr.js">
-  <link rel="modulepreload" href="/lib/gesture.js">
-  <link rel="modulepreload" href="/lib/tree.js">
-  <link rel="modulepreload" href="/lib/messages/common.js">
-  <link rel="modulepreload" href="/lib/messages/shell.js">
-  <link rel="modulepreload" href="/lib/messages/now.js">
-  <link rel="modulepreload" href="/lib/messages/dossier.js">
-  <link rel="modulepreload" href="/lib/messages/activity.js">
-  <link rel="modulepreload" href="/lib/messages/efficiency.js">
-  <link rel="modulepreload" href="/lib/messages/evolution.js">
-  <link rel="modulepreload" href="/lib/messages/reasons.js">
-  <link rel="modulepreload" href="/lib/messages/actions.js">
-  <link rel="modulepreload" href="/lib/messages/attention.js">
-  <link rel="modulepreload" href="/lib/messages/work.js">
-  <link rel="modulepreload" href="/lib/messages/detail.js">
-  <link rel="modulepreload" href="/lib/messages/join.js">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -120,6 +90,6 @@
   <noscript>
     <div class="noscript-banner">teuet white-box visibility requires JavaScript ES modules enabled.</div>
   </noscript>
-  <script type="module" src="/app.js"></script>
+  <script id="app-entry" type="module" src="/startup.js"></script>
 </body>
 </html>

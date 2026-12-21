@@ -50,7 +50,8 @@ export function fmtTime(ts) {
 }
 
 // Demo health supplies a fixed reference for ages and reporting windows.
-export let snapshotTime;
+let snapshotTime;
+export const getSnapshotTime = () => snapshotTime;
 export function setSnapshotTime(ts) {
   snapshotTime = parseDate(ts);
 }

@@ -221,16 +221,33 @@ func TestShellSearchButtonActivityCountAndScrollRestore(t *testing.T) {
 	// The Activity tab shows 2 while something needs the owner.
 	browser.Wait(t, `document.querySelector('.nav-tab[data-view="activity"]').textContent.includes("2")`)
 
+	refresh := func() {
+		// Attention rewrites the title even when the count stays the same. Mark it after the
+		// click's synchronous route update so only the later attention render clears the marker.
+		browser.Eval(t, `(() => {
+			window.previousWork = document.querySelector('#view-root > [data-view="work"]');
+			document.getElementById("btn-refresh").click();
+			window.attentionMarker = document.querySelector("title").appendChild(document.createComment("attention refresh"));
+		})()`)
+		browser.Wait(t, `!window.attentionMarker.isConnected`)
+		// A new Work page can paint cached rows while its board request is still pending.
+		browser.Wait(t, `(() => {
+			const work = document.querySelector('#view-root > [data-view="work"]');
+			return work && work !== window.previousWork && !work.hasAttribute("data-updating") &&
+				!work.querySelector(".work-failed") && work.querySelectorAll(".w-row").length === 40;
+		})()`)
+	}
+
 	// With nothing needing the owner, the tab carries no count even while L3 is still holding items: the badge
 	// is the Needs-you read alone, never L3's own count.
 	owner.Store(0)
 	l3.Store(5)
-	browser.Eval(t, `document.getElementById("btn-refresh").click()`)
+	refresh()
 	browser.Wait(t, `document.querySelector('.nav-tab[data-view="activity"]').textContent.trim() === "Activity"`)
 
 	// With both at zero, the tab carries no count.
 	l3.Store(0)
-	browser.Eval(t, `document.getElementById("btn-refresh").click()`)
+	refresh()
 	browser.Wait(t, `document.querySelector('.nav-tab[data-view="activity"]').textContent.trim() === "Activity"`)
 
 	// Scroll Work to 1200px, move to Fleet (which starts at the top), then Back restores Work's 1200px.

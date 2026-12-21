@@ -1,5 +1,5 @@
 // Package webui embeds and serves the lightweight no-build white-box visibility SPA
-// (plain ES modules + HTML/CSS, zero bundler) over the kernel's read contract (SPEC §14).
+// (ES modules + HTML/CSS, no separate build) over the kernel's read contract (SPEC §14).
 package webui
 
 import (
@@ -20,6 +20,9 @@ import (
 
 //go:embed all:static
 var embeddedStatic embed.FS
+
+//go:embed bundle.go
+var bundleSource []byte
 
 const (
 	cspHeader          = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
@@ -49,6 +52,7 @@ func StaticFS() fs.FS {
 var assetsVersion = sync.OnceValue(func() string {
 	root := StaticFS()
 	h := sha256.New()
+	h.Write(bundleSource)
 	// WalkDir visits entries in lexical order, so the digest is deterministic.
 	_ = fs.WalkDir(root, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -67,8 +71,7 @@ var assetsVersion = sync.OnceValue(func() string {
 	return "dev"
 })
 
-// AssetsVersion identifies the embedded client assets: a short digest of every
-// file path and content, so it changes exactly when an open client must reload.
+// AssetsVersion identifies the embedded client files and bundle generator.
 // It needs no VCS metadata, so archive-based builds get it too.
 func AssetsVersion() string { return assetsVersion() }
 
@@ -85,6 +88,10 @@ func Handler() http.Handler {
 		}
 
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == startupAsset {
+			serveEmbeddedFile(w, r, root, clean, false)
+			return
+		}
 		if clean == "" || clean == "index.html" {
 			serveEmbeddedFile(w, r, root, "index.html", true)
 			return
@@ -161,12 +168,8 @@ func shouldNotFallback(clean string) bool {
 var (
 	// A relative .js specifier after `from`, a bare `import`, or `import(`.
 	jsSpecifier = regexp.MustCompile(`(\bfrom\s*|\bimport\s*\(\s*|(?m:^\s*)import\s*)(["'])(\.{1,2}/[^"'?#]*\.js)(["'])`)
-	entryModule = regexp.MustCompile(`(<script\b[^>]*\bsrc=")(/app\.js)(")`)
-	// .js here is every <link rel="modulepreload"> href (no other <link> in this shell points at a .js
-	// file): it must carry the same build-version query the jsSpecifier rewrite below stamps onto the
-	// matching import specifier, or the preload and the real import request are two different URLs and
-	// the preload fetch goes to waste.
-	assetLink = regexp.MustCompile(`(<link\b[^>]*\bhref="/[^"?]*\.(?:css|woff2|png|js))(")`)
+	entryModule = regexp.MustCompile(`(<script\b[^>]*\bsrc=")(/startup\.js)(")`)
+	assetLink   = regexp.MustCompile(`(<link\b[^>]*\bhref="/[^"?]*\.(?:css|woff2|png))(")`)
 )
 
 // versionModules stamps every local module URL with the build version, so a
@@ -184,19 +187,31 @@ func versionModules(name string, data []byte) []byte {
 	return data
 }
 
-// textExt is every extension versionModules/serveEmbeddedFile treat as text worth gzipping (W70
-// requirement 4's compression lever, applied to the whole no-bundler module graph the shell loads
-// on every first paint, not just /views/board): every ES module, every stylesheet, and the shell
-// document itself, all served uncompressed otherwise since they're plain files from an embed.FS.
+// Text assets are compressed when the client accepts gzip.
 var textExt = map[string]bool{".html": true, ".css": true, ".js": true, ".mjs": true, ".json": true}
 
 func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, shell bool) {
-	data, err := fs.ReadFile(root, name)
-	if err != nil {
-		http.NotFound(w, r)
+	deferred := path.Ext(name) == ".js" && r.URL.Query().Has("bundle")
+	if deferred && r.URL.Query().Get("v") != AssetsVersion() {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "asset version changed", http.StatusConflict)
 		return
 	}
-	data = versionModules(name, data)
+	var data []byte
+	if name != startupAsset {
+		var err error
+		data, err = fs.ReadFile(root, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	switch {
+	case name == startupAsset, deferred:
+		data = startupBundle().module(name, data)
+	default:
+		data = versionModules(name, data)
+	}
 	if ct, ok := mimeByExt[strings.ToLower(path.Ext(name))]; ok {
 		w.Header().Set("Content-Type", ct)
 	}

@@ -266,6 +266,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	if _, err := l0.RecordReceipt(ctx, nodeActor, kernel.RunReceipt{
 		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{note},
+		Review:    &kernel.ReviewDisposition{ArtifactSHA256: delivery.SHA256, Decision: domain.DecisionApprove},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -39,7 +39,7 @@ func TestActivityDayHeadersMatchTheirLines(t *testing.T) {
 
 	all := append([]domain.TeamDecision{mk("n1", at(15, 4, 0)), mk("n2", at(14, 23, 0)), mk("n3", at(14, 16, 0))}, base...)
 	served.Store(feedView(all...))
-	browser.Eval(t, `(async () => { const m = await import('/views/activity.js'); await m.update(document.querySelector('#view-root').firstElementChild, {}); return 'ok'; })()`)
+	refreshActivity(t, browser)
 	browser.WaitSelector(t, `[data-key="decision:n1"]`)
 
 	got := browser.EvalString(t, `JSON.stringify([...document.querySelectorAll('.feed > *')].map((n) => [

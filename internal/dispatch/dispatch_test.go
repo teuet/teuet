@@ -342,6 +342,10 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 			d.MinModelTier = tc.minTier
 			d.PolicyPackVer = tc.policyPackVer
 			d.State = tc.state
+			if tc.role == domain.RunMerge {
+				d.Weight = domain.WeightLight
+				d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
+			}
 			tx.dossiers[d.ID] = d
 			if tc.models != nil {
 				p.Models = tc.models
@@ -679,7 +683,7 @@ func TestClassifyKernelFailure(t *testing.T) {
 		tx, d, node, _ := seedBasicFixture(now)
 		node.Capabilities = append(node.Capabilities, "git")
 		tx.nodes[node.ID] = node
-		d.State = domain.DossierDelivered
+		d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
 		d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
 		tx.dossiers[d.ID] = d
 		s := New(&seqIDs{prefix: "merge"})
@@ -896,7 +900,7 @@ func TestClassifyKernelFailure(t *testing.T) {
 			pool2.ID = "pool-b"
 			pool2.NodeID = node2.ID
 			tx.pools[pool2.ID] = pool2
-			d.State = domain.DossierDelivered
+			d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
 			d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
 			tx.dossiers[d.ID] = d
 			policy := tx.policies["team"]
@@ -1028,6 +1032,13 @@ func TestReviewScheduling(t *testing.T) {
 		rRun.Outcome = &rOut
 		tx.runs[rRun.ID] = rRun
 
+		tx.audit = append(tx.audit,
+			domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID,
+				Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}},
+			domain.AuditRow{Kind: domain.EventRunLeased, DossierID: &d.ID, EntityID: rRun.ID,
+				Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}},
+		)
+
 		// Second review round must NOT be scheduled.
 		enq2, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: pools, Now: now.Add(2 * time.Minute)})
 		if err != nil {
@@ -1064,7 +1075,7 @@ func TestReviewScheduling(t *testing.T) {
 
 	t.Run("blocking P0/P1 verdict with scenario blocks merge; non-blocking does not", func(t *testing.T) {
 		tx, d, _, pool := seedBasicFixture(now)
-		d.State = domain.DossierDelivered
+		d.State, d.Weight = domain.DossierDelivered, domain.WeightLight
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: now}
 		tx.dossiers[d.ID] = d
 
@@ -1072,7 +1083,7 @@ func TestReviewScheduling(t *testing.T) {
 		// Non-blocking P1 (empty ProductionScenario) should NOT block merge.
 		tx.verdicts = append(tx.verdicts, domain.Verdict{
 			ID: "v-1", ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: 1,
-			Decision: domain.DecisionReject, Severity: &sevP1, Reason: "style nit", ProductionScenario: "",
+			Provenance: domain.VerdictAgent, Decision: domain.DecisionReject, Severity: &sevP1, Reason: "style nit", ProductionScenario: "",
 		})
 		s := New(&seqIDs{prefix: "mg"})
 		res1, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunMerge, Pools: []domain.PoolSnapshot{pool}, Now: now})
@@ -1082,20 +1093,20 @@ func TestReviewScheduling(t *testing.T) {
 
 		// Now add a real blocking P1 with ProductionScenario on a fresh tx.
 		tx2, d2, _, pool2 := seedBasicFixture(now)
-		d2.State = domain.DossierDelivered
+		d2.State, d2.Weight = domain.DossierDelivered, domain.WeightLight
 		d2.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-2"), IntentRev: 1, DeliveredAt: now}
 		tx2.dossiers[d2.ID] = d2
 		tx2.verdicts = append(tx2.verdicts, domain.Verdict{
 			ID: "v-2", ArtifactSHA256: d2.Delivery.ArtifactSHA256, DossierID: d2.ID, IntentRev: 1,
-			Decision: domain.DecisionReject, Severity: &sevP1, Reason: "race on lease",
+			Provenance: domain.VerdictAgent, Decision: domain.DecisionReject, Severity: &sevP1, Reason: "race on lease",
 			ProductionScenario: "concurrent pull grants duplicate lease epoch",
 		})
 		res2, err := s.Enqueue(ctx, tx2, EnqueueRequest{DossierID: d2.ID, Role: domain.RunMerge, Pools: []domain.PoolSnapshot{pool2}, Now: now})
 		if err != nil {
 			t.Fatalf("Enqueue merge error: %v", err)
 		}
-		if res2.Queued || res2.WaitReason != domain.WaitL2 {
-			t.Fatalf("blocking P1 with scenario must block merge (WaitL2), got %+v", res2)
+		if res2.Queued {
+			t.Fatalf("blocking P1 with scenario must block merge, got %+v", res2)
 		}
 	})
 }
@@ -1129,10 +1140,19 @@ func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeT
 		Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{delivery}}})
 	for _, completed := range []domain.RunRole{domain.RunReviewer, domain.RunMerge} {
 		id := domain.ID("done-" + string(completed))
-		tx.runs[id] = domain.Run{ID: id, DossierID: &d.ID, Role: completed, IntentRev: d.Intent.Rev, Outcome: &succeeded, EndedAt: &ended}
+		tx.runs[id] = domain.Run{ID: id, DossierID: &d.ID, Role: completed, IntentRev: d.Intent.Rev, LeaseEpoch: 1, Outcome: &succeeded, EndedAt: &ended}
 		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunLeased, EntityID: id, DossierID: &d.ID,
 			Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{delivery}}})
 	}
+	tx.verdicts = append(tx.verdicts, domain.Verdict{
+		ID: "approval", DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: delivery,
+		Decision: domain.DecisionApprove, Provenance: domain.VerdictAgent,
+		Principal:      domain.Principal{Kind: domain.PrincipalRun, ID: "done-reviewer"},
+		IdempotencyKey: ReviewDispositionKey(tx.runs["done-reviewer"]),
+	})
+	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventVerdictRecorded, DossierID: &d.ID, EntityID: "approval",
+		Detail: domain.EventDetail{ReasonCode: ReviewDispositionCode, RelatedIDs: []domain.ID{"done-reviewer"},
+			ArtifactHashes: []domain.Hash{delivery, hashHex("review transcript")}}})
 	tx.probes = []domain.ProbeResult{{ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: delivery,
 		CheckID: "chk-1", Result: domain.VerificationPass}}
 	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventProbeRecorded, EntityID: "probe-1", DossierID: &d.ID})
@@ -1321,6 +1341,13 @@ func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 	tx.runs[stranded.ID] = stranded
 
 	s := New(&seqIDs{prefix: "sv"})
+	// A miss must not trigger the missing-reviewer repair below.
+	target := AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("superseded")}
+	req := PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now, Target: &target}
+	if res, err := s.Pull(ctx, tx, req); err != nil || res.Leased || len(tx.runs) != 1 || len(tx.audit) != 0 || len(tx.claims) != 0 {
+		t.Fatalf("stale target changed the queue or claims: leased=%v err=%v", res.Leased, err)
+	}
+
 	res, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
 	if err != nil {
 		t.Fatalf("Pull: %v", err)

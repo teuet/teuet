@@ -95,12 +95,12 @@
 .kr-band { display: flex; align-items: center; width: 100%; min-height: var(--h-kr); background: var(--band); cursor: pointer; border-radius: var(--r-tag); }
 .blk[data-rail="ok"] .kr-band { background: var(--band-done); }
 .kr-band:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.kr-band-inner { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-width: 0; }
+.kr-band-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); width: 100%; min-width: 0; }
 .kr-handle { order: 0; flex: none; color: var(--ink-2); font-size: 12px; font-weight: 600; }
 /* A long title wraps to a second line (the band's height is a min-height, not fixed) before
    truncating, instead of cutting a single nowrap line short while the row still has vertical
    room to show more of it (desktop titles review). */
-.kr-title { order: 1; flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--t-kr); line-height: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.kr-title { order: 1; flex: 1 1 0%; min-width: 0; margin: 0; font-size: var(--t-kr); line-height: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
 .kr-stats { order: 2; flex: none; display: flex; align-items: center; gap: var(--space-3); }
 .chev { order: 3; flex: none; width: 7px; height: 7px; margin-left: 4px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-1px, -1px); transition: transform var(--dur-base) var(--ease-in-out); }
 .kr-figure, .kr-nowork { flex: none; font-size: 13px; font-weight: 500; }
@@ -113,6 +113,8 @@
 .kr-state { flex: none; width: var(--col-state); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .kr-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .kr-band[aria-expanded="false"] .chev { transform: rotate(-45deg) translate(-1px, -1px); }
+.kr-outlook { order: 4; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px var(--space-3); font-size: var(--t-meta); overflow-wrap: anywhere; padding-bottom: 4px; }
+.kr-outlook[hidden] { display: none; }
 .kr-rows[hidden] { display: none; }
 
 /* Cancelled fold (2.6): history, not progress, so it sits below the KR's own rows, collapsed,
@@ -245,7 +247,7 @@
   .o-stages .w-head::after { content: attr(data-short); font-size: var(--t-meta); }
 
   .kr-band { padding: 6px 0; }
-  .kr-band-inner { flex-wrap: wrap; row-gap: 4px; }
+  .kr-band-inner { row-gap: 4px; }
   /* flex-basis: 0 keeps the title's own (possibly long) nowrap text out of the wrap algorithm's line-breaking
      decision, which otherwise uses its full unshrunk width and pushes every item after it onto its own line:
      the chevron stays beside the title on line 1, top-right. */

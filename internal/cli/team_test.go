@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,21 +28,19 @@ import (
 
 type teamClientFake struct {
 	commandClient
-	join        func(kernel.JoinRequest) (kernel.JoinResult, error)
-	issue       kernel.IssueTokenRequest
-	deny        kernel.DenyVerdictRequest
-	member      kernel.UpsertMemberRequest
-	revoke      domain.ID
-	revoked     domain.ID
-	grant       kernel.CreateGrantRequest
-	team        kernel.TeamFilter
-	brief       domain.ID
-	journalSet  kernel.L3JournalRequest
-	journalShow domain.ID
-	snapshot    kernel.SnapshotRequest
-	verdict     kernel.VerdictRequest
-	steer       steer.Request
-	objective   string
+	join      func(kernel.JoinRequest) (kernel.JoinResult, error)
+	issue     kernel.IssueTokenRequest
+	deny      kernel.DenyVerdictRequest
+	member    kernel.UpsertMemberRequest
+	revoke    domain.ID
+	revoked   domain.ID
+	grant     kernel.CreateGrantRequest
+	team      kernel.TeamFilter
+	brief     domain.ID
+	snapshot  kernel.SnapshotRequest
+	verdict   kernel.VerdictRequest
+	steer     steer.Request
+	objective string
 }
 
 func (f *teamClientFake) Join(_ context.Context, req kernel.JoinRequest) (kernel.JoinResult, error) {
@@ -101,16 +101,6 @@ func (f *teamClientFake) DenyVerdict(_ context.Context, req kernel.DenyVerdictRe
 func (f *teamClientFake) L3Brief(_ context.Context, owner domain.ID) (domain.L3Brief, error) {
 	f.brief = owner
 	return domain.L3Brief{Owner: owner, AsOf: testTime, OpenAsks: []domain.Ask{{Question: "Resume the review"}}}, nil
-}
-
-func (f *teamClientFake) L3JournalSet(_ context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error) {
-	f.journalSet = req
-	return domain.L3Journal{MemberID: req.Owner, Version: 2, Content: req.Content, Ready: req.Ready, CreatedAt: testTime}, nil
-}
-
-func (f *teamClientFake) L3JournalShow(_ context.Context, owner domain.ID) (domain.L3Journal, error) {
-	f.journalShow = owner
-	return domain.L3Journal{MemberID: owner, Version: 2, Content: "status: on track", Ready: true, CreatedAt: testTime}, nil
 }
 
 func (f *teamClientFake) TeamView(_ context.Context, filter kernel.TeamFilter) (domain.TeamView, error) {
@@ -222,42 +212,88 @@ func withStdin(t *testing.T, content string) {
 	}
 	prior := os.Stdin
 	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = prior })
+	t.Cleanup(func() {
+		os.Stdin = prior
+		r.Close()
+	})
 }
 
-// TestL3JournalCLISetAndShow covers SPEC §8.3's requirement 1's CLI surface: `teuet l3
-// journal set [--ready] < file` sends stdin's content and the --ready flag through to L0, and
-// `teuet l3 journal show` prints the latest version's content.
-func TestL3JournalCLISetAndShow(t *testing.T) {
-	home := t.TempDir()
-	tokenPath := filepath.Join(home, "bearer.token")
-	if err := writePrivateLine(tokenPath, "bearer-fixture"); err != nil {
+func TestJournalVersionCLI(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "--expected-version is required"},
+		{[]string{"--expected-version", "-1"}, "--expected-version must be non-negative"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			withStdin(t, "Ready notes")
+			_, err := parseOperator(append([]string{"l3", "journal", "set", "--ready"}, tc.args...))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("set %v: got %v, want %s", tc.args, err, tc.want)
+			}
+		})
+	}
+
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
 		t.Fatal(err)
 	}
-	const url = "http://127.0.0.1:12345"
-	fake := &teamClientFake{}
-	dial := func(api.ClientConfig) (commandClient, error) { return fake, nil }
-	run := func(code int, out string, args ...string) []byte {
+	t.Cleanup(func() { db.Close() })
+	ids := &testIDs{remaining: []domain.ID{"journal-first", "journal-second"}}
+	svc := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
+	server, err := api.NewServer(api.Config{Service: svc, LocalOwner: &testActor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(server.Handler(api.TransportUnix))
+	defer httpServer.Close()
+	target := clientTarget{ClientConfig: api.ClientConfig{BaseURL: httpServer.URL}}
+
+	run := func(wantErr string, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
-		argv := append([]string{"--home", home, "--server", url, "--token-file", tokenPath}, args...)
-		status := runCLI(t.Context(), argv, &stdout, &stderr, dial, watchDeps{}, nil)
-		if status != code || !strings.Contains(stdout.String()+stderr.String(), out) {
-			t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", args, status, &stdout, &stderr)
+		op, err := parseOperator(append([]string{"l3"}, args...))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return stdout.Bytes()
+		var stdout bytes.Buffer
+		err = runRemoteOperator(ctx, target, op, &stdout, op.output == outputJSON, dialCommand)
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+			t.Fatalf("%v: got error %v, want %q", args, err, wantErr)
+		}
+		return stdout.String()
+	}
+	run("current version is 0", "journal", "show")
+	if out := run("", "brief"); !strings.Contains(out, "Journal v0") {
+		t.Fatalf("empty brief omitted base 0: %q", out)
 	}
 
-	withStdin(t, "status: on track\ntodos:\n- finish the draft\n")
-	run(0, "v2", "l3", "journal", "set", "--owner", "member-1", "--ready")
-	if fake.journalSet.Owner != "member-1" || !fake.journalSet.Ready ||
-		!strings.Contains(fake.journalSet.Content, "finish the draft") {
-		t.Fatalf("l3 journal set did not forward stdin content, owner, and --ready: %+v", fake.journalSet)
+	const draft = "status: on track\ntodos:\n- finish the draft\n"
+	withStdin(t, draft)
+	run("", "journal", "set", "--expected-version", "0")
+	var shown domain.L3Journal
+	out := run("", "journal", "show", "--json")
+	if err := json.Unmarshal([]byte(out), &shown); err != nil || shown.Version != 1 ||
+		shown.MemberID != testActor.ID || shown.Content != draft || shown.Ready {
+		t.Fatalf("first journal: got %s, decode error %v", out, err)
 	}
 
-	run(0, "status: on track", "l3", "journal", "show", "--owner", "member-1")
-	if fake.journalShow != "member-1" {
-		t.Fatalf("l3 journal show owner = %q, want member-1", fake.journalShow)
+	const ready = "status: draft finished\n"
+	withStdin(t, ready)
+	run("", "journal", "set", "--expected-version", strconv.Itoa(shown.Version), "--ready")
+
+	withStdin(t, "status: old draft\n")
+	run("current version is 2", "journal", "set", "--expected-version", strconv.Itoa(shown.Version), "--ready")
+
+	if out := run("", "journal", "show"); !strings.Contains(out, "v2") || !strings.Contains(out, ready) {
+		t.Fatalf("show lost the successor version or content: %q", out)
+	}
+	var brief domain.L3Brief
+	out = run("", "brief", "--json")
+	if err := json.Unmarshal([]byte(out), &brief); err != nil || brief.Journal == nil ||
+		brief.Journal.Version != 2 || !brief.Journal.Ready || brief.Journal.Body != ready {
+		t.Fatalf("brief lost the successor version, readiness, or content: %s, decode error %v", out, err)
 	}
 }
 

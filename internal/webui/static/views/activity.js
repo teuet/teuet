@@ -787,7 +787,7 @@ function decisionsBody(ctx, view) {
   const needsYou = el('section', { class: 'section stack', 'data-section': 'needs-you' },
     renderSectionHeader(t('activity.decisions.needsYou'), { subtitle: t('activity.decisions.needsYouSub') }));
   const host = el('div', { 'data-key': 'needs-you-host' });
-  needsYou.append(host);
+  needsYou.append(el('a', { href: "#/now?inbox", class: "link" }, t("inbox.title")), host);
   import('../lib/attention.js').then((m) => {
     host.replaceChildren(m.renderQueue(ctx, { items: owner, idle: owner.length ? null : { l3: l3.length } }));
   });

@@ -123,7 +123,7 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 	if !canPlan(actor) {
 		return domain.Dossier{}, ErrForbidden
 	}
-	return write(ctx, s, actor, func(c command) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
 			return domain.Dossier{}, err
@@ -168,7 +168,7 @@ func (s *service) RenumberObjectives(ctx context.Context, actor domain.Principal
 	if actor.Kind != domain.PrincipalHuman {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		objs, err := c.tx.Objectives(ctx)
 		if err != nil {
 			return err
@@ -210,7 +210,7 @@ func (s *service) restructure(ctx context.Context, actor domain.Principal, apply
 	if !canPlan(actor) {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, apply)
+	return s.plannerUpdate(ctx, actor, apply)
 }
 
 func requireTitle(title string) error {

@@ -20,7 +20,7 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 	if !canPlan(actor) {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		d, err := c.tx.Dossier(ctx, req.DossierID)
 		if err != nil {
 			return err
@@ -448,14 +448,18 @@ func (c command) sweepPostMergeInvariant() error {
 		}) {
 			continue
 		}
-		reviewed, published, err := dispatch.DeliveryProgress(c.ctx, c.tx, d)
+		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 		if err != nil {
 			return err
 		}
-		if !reviewed || !published {
+		published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
+		if err != nil {
+			return err
+		}
+		if !review.Cleared || !published {
 			continue
 		}
-		result, err := c.acceptance(d)
+		result, err := c.acceptanceWithReview(d, review)
 		if err != nil {
 			return err
 		}

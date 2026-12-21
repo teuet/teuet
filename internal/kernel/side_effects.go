@@ -2,10 +2,8 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +134,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 
 		// SPEC §4.4: auto-upgrade light dossier to standard when it requires an irreversible action.
-		if fenced && d.Weight == domain.WeightLight {
+		if reversibilityOf(req.Action, req.Target) == domain.Irreversible && d.Weight == domain.WeightLight {
 			if _, err := c.upgradeWeight(d, "irreversible_side_effect"); err != nil {
 				return CheckSideEffectResult{}, err
 			}
@@ -226,6 +224,23 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		return "dossier_cap_reached", "", nil
 	}
 	if req.Action == domain.ActionMerge {
+		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+		if err != nil {
+			return "", "", err
+		}
+		if d.Delivery == nil || !review.Cleared {
+			return "delivery_review_not_cleared", "", nil
+		}
+		if run.DossierID != nil && !review.Matches[run.ID] {
+			return "stale_delivery", "", nil
+		}
+		ready, err := dispatch.MutationAllowsMerge(c.ctx, c.tx, d)
+		if err != nil {
+			return "", "", err
+		}
+		if !ready {
+			return "delivery_checks_not_cleared", "", nil
+		}
 		if reason, err := c.invalidMergeTarget(d, run, req.Target); err != nil {
 			return "", "", err
 		} else if reason != "" {
@@ -699,6 +714,10 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	if prior >= maxMergeConflictReworks {
 		return c.setWaiting(d, domain.WaitHuman, "merge_conflict_rework_limit")
 	}
+	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
 	if d.State == domain.DossierDelivered {
 		if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
 			return d, err
@@ -710,6 +729,9 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
 	ev.Detail.ReasonCode = "merge_conflict"
 	ev.Detail.RelatedIDs = []domain.ID{se.RunID}
+	if review.Cleared && d.Delivery != nil && review.Matches[se.RunID] {
+		ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+	}
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return d, err
 	}
@@ -796,68 +818,4 @@ func (c command) previousDeliveryCommit(d domain.Dossier) (string, error) {
 		return "", nil
 	}
 	return oid, nil
-}
-
-// changedPathsByRun collects the changed-path set recorded on each run's completion for a
-// dossier, keyed by run ID, in the chronological order runs completed (SPEC §4.10, K7).
-func (c command) changedPathsByRun(dossierID domain.ID) ([]domain.ID, map[domain.ID][]string, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
-		DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventRunCompleted},
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	var order []domain.ID
-	byRun := make(map[domain.ID][]string)
-	for _, row := range rows {
-		for _, change := range row.Detail.Changes {
-			if change.Field != dispatch.ChangedPathsField {
-				continue
-			}
-			var paths []string
-			if err := json.Unmarshal(change.After, &paths); err != nil {
-				return nil, nil, err
-			}
-			order = append(order, row.EntityID)
-			byRun[row.EntityID] = paths
-		}
-	}
-	return order, byRun, nil
-}
-
-// reworkRebaseKeepsReviewer reports whether the delivery just produced needs a fresh reviewer:
-// it does unless that delivery's own run was itself a merge-conflict rebase rework whose
-// changed-path set is identical to the delivery it replaced, in which case the rebase changed
-// nothing outside the conflicting hunks and the review that already cleared those lines does not
-// need to run again. Verifier and auditor are unaffected: they still run regardless. The match
-// is on the run that produced the dossier's *current* delivery (the last
-// changed-paths entry), never on an earlier rebase rework from a prior delivery in this intent
-// rev: any later, ordinary rework (e.g. an L2-guided fix) that happens to reuse the same paths
-// must still get a reviewer, or acceptance waits on one that is never queued.
-func (c command) reworkRebaseKeepsReviewer(d domain.Dossier, runs []domain.Run) (bool, error) {
-	order, byRun, err := c.changedPathsByRun(d.ID)
-	if err != nil {
-		return true, err
-	}
-	if len(order) == 0 {
-		return true, nil
-	}
-	idx := len(order) - 1
-	lastRunID := order[idx]
-	var reworkRun *domain.Run
-	for i := range runs {
-		run := runs[i]
-		if run.ID == lastRunID && run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev &&
-			run.Provenance != nil && *run.Provenance == domain.RunFromRework &&
-			run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
-			reworkRun = &run
-		}
-	}
-	if reworkRun == nil || idx <= 0 {
-		return true, nil
-	}
-	newPaths, prevPaths := slices.Clone(byRun[order[idx]]), slices.Clone(byRun[order[idx-1]])
-	slices.Sort(newPaths)
-	slices.Sort(prevPaths)
-	return !slices.Equal(newPaths, prevPaths), nil
 }

@@ -430,7 +430,7 @@ func newWorkShell(t *testing.T, view domain.BoardView) *workHarness {
 // newWorkShellWith is newWorkShell with a choice of whether to stub out lib/item-detail.js and lib/optimistic.js
 // (true, the usual case: these tests pin the tree alone) or serve the real modules (false: a test that exercises
 // the item panel's own behavior through a real click on the tree, e.g. whether opening an item refetches the board).
-func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool) *workHarness {
+func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool, wrap ...func(http.Handler) http.Handler) *workHarness {
 	t.Helper()
 	h := &workHarness{events: make(chan struct{}, 8)}
 	h.board.Store(&view)
@@ -486,7 +486,11 @@ func newWorkShellWith(t *testing.T, view domain.BoardView, stubDetail bool) *wor
 		}
 	}
 	mux.Handle("/", webui.Handler())
-	h.srv = httptest.NewServer(mux)
+	var handler http.Handler = mux
+	for _, middleware := range wrap {
+		handler = middleware(handler)
+	}
+	h.srv = httptest.NewServer(handler)
 	t.Cleanup(h.srv.Close)
 	return h
 }
@@ -847,7 +851,8 @@ func assertRevealed(t *testing.T, browser *cdp.Page, handle string) {
 // (a)-(h) below — and checks both halves every time: the panel paints that item's stage timeline at once, and
 // the tree expands and scrolls to its row.
 func TestWorkItemOpensFromEveryEntryPoint(t *testing.T) {
-	h := newWorkShellWith(t, entryPointFixture(), false) // the real lib/item-detail.js and lib/optimistic.js: this pins their own wiring to the tree, not a stub of it
+	board := entryPointFixture()
+	h := newWorkShellWith(t, board, false) // the real lib/item-detail.js and lib/optimistic.js: this pins their own wiring to the tree, not a stub of it
 	browser, cancel := workBrowser(t)
 	defer cancel()
 	setViewport(t, browser, 1280, 800, false)
@@ -898,18 +903,18 @@ func TestWorkItemOpensFromEveryEntryPoint(t *testing.T) {
 	// (e) an Activity link: a silent history push (so the SPA router never tears the page down, same as
 	// activity.js's own gotoItem) followed by a direct openItem call with no known board lookup of its own,
 	// exactly as the Activity feed and the attention queue call it.
-	// A raw import() here must name the exact versioned module URL the app itself imports (app.js/webui.go
-	// stamp every static import specifier with the build version, so a plain "/lib/item-detail.js" would load
-	// a second, unrelated module instance with its own panel instead of reaching the one real singleton).
-	itemDetailURL := "/lib/item-detail.js?v=" + webui.AssetsVersion()
-	browser.Eval(t, fmt.Sprintf(`(() => { history.pushState(null, "", "#/work/O1.KR2.W2"); return import(%s).then((m) => m.openItem({}, "O1.KR2.W2")); })()`, fmt.Sprintf("%q", itemDetailURL)))
-	browser.Wait(t, `document.querySelector("[data-item-panel]")?.dataset.handle === "O1.KR2.W2" && !document.querySelector("[data-item-panel] [data-skeleton]")`)
+	// Share the panel instance the bundled startup loads.
+	itemDetailURL := bundledModuleURL("/lib/item-detail.js")
+	activityHandle := board.Lanes[0].KeyResults[1].Rows[1].Handle
+	activityRoute := "#/work/" + activityHandle
+	browser.Eval(t, fmt.Sprintf(`(() => { history.pushState(null, "", %q); return import(%q).then((m) => m.openItem({}, %q)); })()`, activityRoute, itemDetailURL, activityHandle))
+	browser.Wait(t, fmt.Sprintf(`document.querySelector("[data-item-panel]")?.dataset.handle === %q && !document.querySelector("[data-item-panel] [data-skeleton]")`, activityHandle))
 	// The address bar already names this item (the push was silent, never tearing the page down): a reader who
 	// later lands on the Work page at that address — the same way Back, a bookmark or a shared link would —
 	// must find it selected, its KR open and its row on screen, not just the bare tree Work always opens to.
-	browser.Navigate(t, h.srv.URL+"/#/work/O1.KR2.W2")
+	browser.Navigate(t, h.srv.URL+"/"+activityRoute)
 	browser.Wait(t, `document.querySelectorAll(".w-row").length === 5`)
-	assertRevealed(t, browser, "O1.KR2.W2")
+	assertRevealed(t, browser, activityHandle)
 
 	// (f) the detail panel's own prev/next stepping, then its KR breadcrumb after the reader folds that KR again.
 	browser.Eval(t, `document.querySelector('[data-item-panel] [data-step="prev"]').click()`)

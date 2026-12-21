@@ -142,12 +142,8 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		return brief, err
 	}
 	byID := make(map[domain.ID]domain.Dossier)
-	owned := []domain.Dossier{}
 	for _, d := range dossiers {
 		byID[d.ID] = d
-		if d.Owner == owner {
-			owned = append(owned, d)
-		}
 	}
 	goals, err := loadGoals(ctx, r, dossiers, nil, at)
 	if err != nil {
@@ -251,8 +247,8 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	if err != nil {
 		return brief, err
 	}
-	escalations := slices.DeleteFunc(dossierWaits(owned, rows, nil, nil, nil), func(w domain.DossierWait) bool {
-		return w.WaitingOn != domain.WaitL3
+	escalations := slices.DeleteFunc(dossierWaits(dossiers, rows, nil, nil, nil), func(w domain.DossierWait) bool {
+		return w.WaitingOn != domain.WaitL3 || byID[w.DossierID].Owner != owner
 	})
 	brief.Totals.Escalations = cappedCount(len(escalations), limit)
 	brief.Escalations = cappedList(escalations, limit)

@@ -16,7 +16,7 @@ func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, t
 	if strings.TrimSpace(title) == "" || priority < 0 {
 		return domain.Objective{}, invalid("objective requires a title and nonnegative priority")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Objective, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Objective, error) {
 		n, err := c.tx.NextOrdinal(ctx, domain.EntityObjective, "")
 		if err != nil {
 			return domain.Objective{}, err
@@ -34,7 +34,7 @@ func (s *service) SetObjectivePriority(ctx context.Context, actor domain.Princip
 	if priority < 0 {
 		return invalid("priority must be nonnegative")
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		o, err := c.tx.Objective(ctx, id)
 		if err != nil || o.Priority == priority {
 			return err
@@ -54,7 +54,7 @@ func (s *service) SetObjectiveEmergency(ctx context.Context, actor domain.Princi
 	if actor.Kind != domain.PrincipalHuman {
 		return ErrForbidden
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		o, err := c.tx.Objective(ctx, id)
 		if err != nil || o.Emergency == emergency {
 			return err
@@ -75,7 +75,7 @@ func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, o
 	if strings.TrimSpace(title) == "" {
 		return domain.KeyResult{}, invalid("key result requires a title")
 	}
-	return write(ctx, s, actor, func(c command) (domain.KeyResult, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.KeyResult, error) {
 		parent, err := c.tx.Objective(ctx, objectiveID)
 		if err != nil {
 			return domain.KeyResult{}, err
@@ -101,7 +101,7 @@ func (s *service) SetAlias(ctx context.Context, actor domain.Principal, kind dom
 	if alias != "" && !domain.ValidAlias(alias) {
 		return invalid("alias must be 2-32 lowercase letters, digits, or hyphens, starting with a letter, and not start with id-")
 	}
-	return s.update(ctx, actor, func(c command) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error {
 		current, taken, err := c.aliases(kind, id, alias)
 		if err != nil || current == alias {
 			return err

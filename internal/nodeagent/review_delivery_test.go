@@ -2,6 +2,9 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -9,11 +12,30 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-// TestReviewerWorkspaceAtDeliveryCommit covers the review rubber-stamp defect (dossier
-// id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer's worktree must be checked out at the exact
-// delivery commit, not left at the dossier's base/protected ref, or a reviewer sees a clean
-// checkout with none of the delivery's files and produces a review of nothing.
-func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
+func TestReviewerProducesBoundVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		decision     domain.Decision
+	}{
+		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", domain.DecisionApprove},
+		{"changes", "example.go:1 is wrong.\nReview-Disposition: request_changes", domain.DecisionReject},
+		{"contradictory", "Reviewed example.go:1.\nReview-Disposition: request_changes\nReview-Disposition: approve", ""},
+		{"contradictory bullet", "Reviewed example.go:1.\n- Review-Disposition: request_changes\nReview-Disposition: approve", ""},
+		{"malformed", "Reviewed example.go:1.\nReview-Disposition: approved", ""},
+		{"prose only", "Reviewed example.go:1 and approve.", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertReviewerReceipt(t, tc.output, tc.decision, true)
+		})
+	}
+}
+
+func TestReviewerRequiresCheckout(t *testing.T) {
+	assertReviewerReceipt(t, "Reviewed example.go:1.\nReview-Disposition: approve", "", false)
+}
+
+func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision, mapped bool) {
+	t.Helper()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
 	wm := NewGitWorktreeManager(t.TempDir())
@@ -24,7 +46,11 @@ func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare worker worktree: %v", err)
 	}
-	testGit(t, workerWT.Path, "commit", "--allow-empty", "-m", "the delivery")
+	if err := os.WriteFile(filepath.Join(workerWT.Path, "example.go"), []byte("package example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, workerWT.Path, "add", "example.go")
+	testGit(t, workerWT.Path, "commit", "-m", "the delivery")
 	deliveryOID := testGit(t, workerWT.Path, "rev-parse", "HEAD")
 	baseOID := testGit(t, repo, "rev-parse", "HEAD")
 	if deliveryOID == baseOID {
@@ -39,10 +65,17 @@ func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
 	}
 
 	var gotHEAD string
+	var started bool
 	rt := &fakeRuntime{
 		probeResp: plugin.ProbeResponse{OK: true},
 		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
-			gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+			started = true
+			if mapped {
+				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+			}
+			if err := emit(plugin.Event{Output: output}); err != nil {
+				return err
+			}
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 		},
 	}
@@ -51,14 +84,25 @@ func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
 	}
 	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
-	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
-		Leased: true, Run: &run, Brief: "review the delivery",
+	pull := kernel.PullLeaseResult{
+		Leased: true, Run: &run, Brief: "review the delivery", RepoIDs: []domain.ID{"repo"},
 		DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},
-	}}}
-	ag := New(Config{
-		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+		ChangedPaths:    []string{"example.go"},
+	}
+	if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(delivered.SHA256)+`"}`), &pull); err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull}}
+	cfg := Config{
+		NodeID: "node", CASRoot: casRoot,
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+	}
+	if mapped {
+		cfg.RepoRoots = map[domain.ID]string{"repo": repo}
+	} else {
+		run.WorktreePath = workerWT.Path
+	}
+	ag := New(cfg, client, host, nil, wm, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -67,12 +111,55 @@ func TestReviewerWorkspaceAtDeliveryCommit(t *testing.T) {
 	if !worked || err != nil {
 		t.Fatalf("RunOnce = (%v, %v)", worked, err)
 	}
+	if !mapped {
+		if started || len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed ||
+			client.receipts[0].ErrorClass != string(plugin.ErrorEnvironment) {
+			t.Fatalf("unmapped reviewer started = %t, receipts = %+v, want environment failure before start", started, client.receipts)
+		}
+		return
+	}
 	if gotHEAD != deliveryOID {
 		t.Fatalf("reviewer worktree HEAD = %q, want the delivery commit %q (base was %q)", gotHEAD, deliveryOID, baseOID)
 	}
 	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
 		t.Fatalf("receipts = %+v", client.receipts)
 	}
+	raw, err := json.Marshal(client.receipts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Review struct {
+			ArtifactSHA256 domain.Hash
+			Decision       domain.Decision
+		}
+		Artifacts []domain.Artifact
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Artifacts) == 0 {
+		t.Fatalf("missing review transcript: %s", raw)
+	}
+	if got.Review.Decision != decision || decision != "" && got.Review.ArtifactSHA256 != delivered.SHA256 {
+		t.Fatalf("unexpected bound decision: %s", raw)
+	}
+}
+
+func reviewCheckoutFixture(t *testing.T, pull *kernel.PullLeaseResult) (repo, casRoot, oid string) {
+	t.Helper()
+	repo, casRoot = testRepository(t), t.TempDir()
+	oid = testGit(t, repo, "rev-parse", "HEAD")
+	art, err := plugin.PutCommit(casRoot, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull.RepoIDs = []domain.ID{"repo-1"}
+	pull.DeliverySHA256s = map[domain.ID]domain.Hash{"repo-1": art.SHA256}
+	if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(art.SHA256)+`"}`), pull); err != nil {
+		t.Fatal(err)
+	}
+	return repo, casRoot, oid
 }
 
 // TestReviewWithoutChangedFileCitationFails covers requirement 2: a review result counts
@@ -98,11 +185,11 @@ func TestReviewWithoutChangedFileCitationFails(t *testing.T) {
 		Leased: true, Run: &run, Brief: "review the delivery",
 		ChangedPaths: []string{"internal/foo/bar.go"},
 	}}}
-	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/rev-1"}}
+	repo, casRoot, _ := reviewCheckoutFixture(t, &client.pulls[0])
 	ag := New(Config{
-		NodeID: "node", RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
+		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, &fakeKeystore{}, wt, nil, nil, fixedClock{baseTime})
+	}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)
@@ -144,11 +231,11 @@ func TestReviewSayingNoDeliveryIsEnvironmentFailure(t *testing.T) {
 		Leased: true, Run: &run, Brief: "review the delivery",
 		ChangedPaths: []string{"internal/foo/bar.go"},
 	}}}
-	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/rev-1"}}
+	repo, casRoot, _ := reviewCheckoutFixture(t, &client.pulls[0])
 	ag := New(Config{
-		NodeID: "node", RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
+		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
 		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
-	}, client, host, &fakeKeystore{}, wt, nil, nil, fixedClock{baseTime})
+	}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatalf("Qualify: %v", err)

@@ -13,7 +13,7 @@ import (
 
 func wallRun(t *testing.T, wall *time.Duration, handler func(context.Context, plugin.StartRequest, func(plugin.Event) error) error) (*fakeKernelClient, *agent, chan error) {
 	t.Helper()
-	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunReviewer, Runtime: "fake"}
+	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work", WallCap: wall}}}
 	ag := &agent{
 		cfg:          Config{HeartbeatInterval: 5 * time.Millisecond},

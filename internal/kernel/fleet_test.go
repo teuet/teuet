@@ -78,7 +78,7 @@ func (d *fakeDispatch) Enqueue(ctx context.Context, tx store.Tx, req dispatch.En
 	}
 	for _, run := range runs {
 		if run.Role == req.Role && run.IntentRev == dos.Intent.Rev &&
-			(run.EndedAt == nil || req.Role == domain.RunReviewer && run.Outcome != nil && *run.Outcome == domain.RunSucceeded) {
+			run.EndedAt == nil {
 			return dispatch.EnqueueResult{}, nil
 		}
 	}
@@ -93,6 +93,7 @@ func (d *fakeDispatch) Enqueue(ctx context.Context, tx store.Tx, req dispatch.En
 		PolicyPackVer:  dos.PolicyPackVer,
 		IntentRev:      dos.Intent.Rev,
 		ReservedCost:   1.0,
+		LowestEffort:   req.LowestEffort,
 		StartedAt:      req.Now,
 		FailoverFrom:   req.FailoverFrom,
 		Provenance:     &prov,
@@ -122,6 +123,19 @@ func (d *fakeDispatch) Pull(ctx context.Context, tx store.Tx, req dispatch.PullR
 			leased.LeaseExpiresAt = &exp
 			ev := processorEvent(d.ids, domain.EventRunLeased, domain.EntityRun, leased.ID, leased.DossierID, req.Now)
 			ev.Detail.RelatedIDs = []domain.ID{req.NodeID}
+			var reviewArtifact domain.Hash
+			if r.DossierID != nil {
+				dos, err := tx.Dossier(ctx, *r.DossierID)
+				if err != nil {
+					return dispatch.PullResult{}, err
+				}
+				if dos.Delivery != nil {
+					ev.Detail.ArtifactHashes = []domain.Hash{dos.Delivery.ArtifactSHA256}
+					if r.Role == domain.RunReviewer {
+						reviewArtifact = dos.Delivery.ArtifactSHA256
+					}
+				}
+			}
 			if err := tx.UpdateRun(ctx, r.LeaseEpoch, leased, ev); err != nil {
 				return dispatch.PullResult{}, err
 			}
@@ -148,7 +162,7 @@ func (d *fakeDispatch) Pull(ctx context.Context, tx store.Tx, req dispatch.PullR
 					claims = append(claims, claim)
 				}
 			}
-			return dispatch.PullResult{Leased: true, Run: &leased, LeaseNonce: nonce, Brief: "default deterministic brief", PathClaims: claims}, nil
+			return dispatch.PullResult{Leased: true, Run: &leased, LeaseNonce: nonce, Brief: "default deterministic brief", PathClaims: claims, ReviewArtifact: reviewArtifact}, nil
 		}
 	}
 	return dispatch.PullResult{Leased: false}, nil
@@ -794,6 +808,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			mergeRun.DossierID = &d.ID
 		}
 		put(&ff.db.tx.runs, mergeRun.ID, mergeRun)
+		ev := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, mergeRun.ID, &d.ID, ff.clock.at)
+		ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
+		check(t, ff.db.tx.AppendEvent(ctx, ev))
 		req := CheckSideEffectRequest{
 			OpID:       domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main"),
 			DossierID:  d.ID,
@@ -930,7 +947,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ff, d, run, req := setupMerge(t, domain.WeightStandard, false)
+			ff, d, run, req := setupMerge(t, domain.WeightLight, false)
 			tc.prepare(ff, d, run, &req)
 			res := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
 			equal(t, "allowed", res.Allowed, false)
@@ -956,7 +973,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "reviewer role", reviewer.Role, domain.RunReviewer)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Cost: ptr(0.49), CostBasis: ptr(domain.BasisMeasured),
+			Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+			Review:    &ReviewDisposition{ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove},
+			Cost:      ptr(0.49), CostBasis: ptr(domain.BasisMeasured),
 		}))(t)
 		d = ff.dossier(d.ID)
 		d.Budget.CostCap = ptr(0.10)
@@ -976,16 +995,16 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("a required human check does not hold the reversible merge", func(t *testing.T) {
-		ff, _, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, _, _, req := setupMerge(t, domain.WeightLight, false)
 		res := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
 		equal(t, "merge lands; the human verdict gates confirmation", res.Allowed, true)
 	})
 
 	t.Run("detail uncertainty proceeds, direction uncertainty holds and stays held", func(t *testing.T) {
-		ff, _, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, _, _, req := setupMerge(t, domain.WeightLight, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDetailNaming}
 		equal(t, "accepted detail class", unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t).Allowed, true)
-		ff, _, _, req = setupMerge(t, domain.WeightStandard, false)
+		ff, _, _, req = setupMerge(t, domain.WeightLight, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDetailNaming, domain.UncertaintyDirectionScope}
 		equal(t, "direction class holds", unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t).Reason, authorizationRequired)
 		req.Uncertainties = nil
@@ -997,7 +1016,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("merge requires operation authorization regardless of client flag", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
@@ -1011,10 +1030,12 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("merge authorization uses options and recovers verdict-only answers", func(t *testing.T) {
-		ff, d, run, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+		ff.db.tx.dossiers[d.ID] = d
+		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
-		check(t, ff.db.tx.AppendEvent(ctx, processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)))
 		asks := func() []domain.Ask { return unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) }
 		requestAuthorization := func() {
 			res := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
@@ -1067,7 +1088,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("timed-out merge authorization can be replaced", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ctx := t.Context()
 		deadline := ff.clock.at.Add(time.Second)
@@ -1090,7 +1111,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("stale check preserves the granted operation", func(t *testing.T) {
-		ff, _, run, req := setupMerge(t, domain.WeightStandard, false)
+		ff, _, run, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		equal(t, "human grants fence", first.Allowed, true)
@@ -1106,7 +1127,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("T5 prevents a leased merge from publishing rejected delivery", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(d, "reject-merge", domain.DecisionReject)))(t)
 		equal(t, "T5 moved to running", ff.dossier(d.ID).State, domain.DossierRunning)
@@ -1115,16 +1136,16 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	})
 
 	t.Run("new dependency holds an existing merge lease", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, []domain.ID{"upstream"}))(t)
-		equal(t, "dossier waits for upstream delivery", waiting.WaitingOn, domain.WaitDeps)
+		equal(t, "delivery decision takes precedence", waiting.WaitingOn, domain.WaitHuman)
 		res := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		equal(t, "dependent merge denied", res.Allowed, false)
 	})
 
 	t.Run("fault drill stale-epoch side-effect block", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightStandard, true)
+		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, true)
 		ctx := t.Context()
 		// First check passes.
 		first := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
@@ -1150,7 +1171,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 
 	// Fault drill (M1 §297): Multi-steer contest blocks CheckSideEffect, then resolution permits retry on same OpID.
 	t.Run("fault drill multi-steer contest hold and release", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		ff.db.tx.conflicts = append(ff.db.tx.conflicts, domain.SteerConflict{
 			ID: "contest-1", DossierID: d.ID, Owner: owner.ID, OpenedAt: ff.clock.at,
@@ -1171,6 +1192,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	t.Run("irreversible authorized upgrades light dossier", func(t *testing.T) {
 		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
+		req.Action, req.Target = domain.ActionDeploy, "release"
+		req.OpID = domain.SideEffectOpID(d.ID, d.Intent.Rev, req.Action, req.Target)
+
 		req.Uncertainties = []domain.UncertaintyClass{domain.UncertaintyDirectionIntent}
 		ask := unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
 			Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
@@ -1186,7 +1210,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 
 	// Outcome unknown opens irreversible_risk Ask, blocks further irreversible checks, and resolves cleanly.
 	t.Run("record outcome_unknown and resolve", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 
@@ -1234,7 +1258,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	// N5: answering the irreversible_risk Ask directly must resolve the side effect too
 	// (same path as `side-effect resolve`), not just record the answer and leave retry stuck.
 	t.Run("answering the irreversible_risk ask resolves the side effect and allows retry", func(t *testing.T) {
-		ff, d, mergeRun, req := setupMerge(t, domain.WeightStandard, false)
+		ff, d, mergeRun, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
@@ -1503,6 +1527,22 @@ func TestCodexUsageLimitHoldsPoolCircuitAcrossProbes(t *testing.T) {
 	if pool.RetryAt == nil || !pool.RetryAt.Equal(*rtErr.RetryAt) {
 		t.Fatalf("retry after probe = %v, want %v", pool.RetryAt, *rtErr.RetryAt)
 	}
+
+	// Measured exhaustion preserves the incident and the vendor window.
+	codexProbe.RemainingPercent = ptr(0.0)
+	codexProbe.QuotaWindow = domain.QuotaWindow{Window: "90m", ResetsAt: rtErr.RetryAt}
+	zero := unwrap(ff.svc.ReportProbe(ctx, codexNode, codexProbe))(t)
+	equal(t, "measured exhaustion keeps circuit open", zero.Circuit, domain.CircuitOpen)
+	equal(t, "same quota incident", zero.IncidentID, pool.IncidentID)
+	now := unwrap(ff.svc.Now(ctx))(t)
+	index := slices.IndexFunc(*now.Pools.Value, func(p domain.PoolSnapshot) bool { return p.ID == codexProbe.PoolID })
+	if index < 0 {
+		t.Fatal("Now omitted the exhausted pool")
+	}
+	snapshot := (*now.Pools.Value)[index]
+	equal(t, "remaining fraction", *snapshot.RemainingFraction.Value, 0)
+	equal(t, "observed window", snapshot.Window, "90m")
+	equal(t, "observed reset", *snapshot.ResetsAt, *rtErr.RetryAt)
 
 	// Worker: the failover run and a fresh dossier's worker never go to the codex pool.
 	ff.create()
@@ -2053,6 +2093,8 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 	}
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+		Review:    &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
 	}))(t)
 	check(t, ff.svc.Sweep(ctx))
 	mergeLease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -2480,7 +2522,8 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 
 			review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 			equal(t, "next lease is the reviewer", review.Run.Role, domain.RunReviewer)
-			reviewReceipt := RunReceipt{RunID: review.Run.ID, LeaseEpoch: review.Run.LeaseEpoch, Outcome: domain.RunSucceeded}
+			reviewReceipt := dispositionReceipt(t, *review.Run, commit.SHA256, domain.DecisionApprove)
+			reviewReceipt.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			runs = roles()
