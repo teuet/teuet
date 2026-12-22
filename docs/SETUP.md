@@ -32,7 +32,7 @@ github.com/teuet/teuet/cmd/teuet@latest` works as a fallback.
 teuet version
 ```
 
-Expected output: a version string (for example `v0.1.0` for an installed
+Expected output: a version string (for example `v0.2.0` for an installed
 release, or `dev` for a source build), not an error such as
 `command not found`.
 

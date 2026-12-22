@@ -11,7 +11,7 @@ The end state is the one in DESIGN §1–§3. In that state a team runs its real
 
 Each phase in DESIGN §15 has an exit criterion that can be checked. The end state is reached when all four exit criteria hold in real use, not only in tests.
 
-## Shipped through v0.1.0
+## Shipped through v0.2.0
 
 M0–M8.1 delivered the ledger, pull execution, protected merges, team mode,
 self-review, evolution and the portal. Delivery and fault drills passed (P1).

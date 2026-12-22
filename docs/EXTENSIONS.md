@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.1.0`.
+Unmarked contracts are tested against teuet `v0.2.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
@@ -29,8 +29,9 @@ event payloads, MCP tools, action tokens, and CAS backend behavior.
   `{"verified":true}` within five seconds and 4096 bytes. Steers omit the quote.
 - **Verifier script.** Run trusted checks via `sh -c` in the worktree. Read
   `TEUET_CHECK_ID` and `TEUET_DELIVERY_SHA256` for context. Exit zero for success.
-  Missing commands and empty Go test selections can be inconclusive. Results may
-  be reused by tree and command, so avoid mutable external inputs.
+  Missing commands and empty Go test selections can be inconclusive. Passing
+  results may be reused by tree and command (except the built-in scoped Go test
+  check), so avoid mutable external inputs.
 - **Policy pack.** Start with an export. Preserve lineage and provenance. Hash the
   compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go`.
   Import computes a proposed delta. Evaluation, human approval, forbidden fields
@@ -49,10 +50,15 @@ event payloads, MCP tools, action tokens, and CAS backend behavior.
   Save the cursor after processing, including skipped kinds. On reconnect,
   `Last-Event-ID` overrides `after`. Refresh projections because SQLite can resume
   silently at the oldest retained row (§11.2). Viewers get redacted SSE only.
+  Concurrent SSE streams are capped per credential (default 4, returning HTTP 429
+  with `Retry-After: 1`), and revoking a token closes its active streams.
 - **MCP.** Initialize over stdio, then use `tools/list` and `tools/call`.
-  The joined node uses `next_item`, `heartbeat` and `submit`. Select an operator
-  credential explicitly for `progress`, `findings`, `node_health`, `dispatch`,
-  `steer` or `answer`. Check each operation's authority: a listed tool never grants permission.
+  L0 scopes the available tools per credential via `GET /api/v1/views/mcp-tools`,
+  and calls to disallowed or unknown tools return JSON-RPC error `-32001`
+  (`permission denied`). The joined node uses `next_item`, `heartbeat` and
+  `submit`. Select an operator credential explicitly for `progress`, `attention`,
+  `findings`, `node_health`, `dispatch`, `steer` or `answer`. Check each
+  operation's authority: a listed tool never grants permission.
   To send a live message, call `steer` with arguments like
   `{"DossierID":"d1","Kind":"append_only","Scope":"info","Live":true,"Payload":{"note":"Check logs"}}`.
 - **Action tokens.** For steer, answer or finding decisions, use a fresh nonblank

@@ -6,26 +6,132 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- Experimental: `teuet repo add --publish-to <publisher>=<target>` publishes
-  reviewed deliveries to an external system and confirms them after the landed
-  content was compared.
-- Grant scope `acceptance` (with optional `except <name>,...`) lets a
-  supervising L3 satisfy required human and `spot_check` checks; any existing
-  grant already stored with scope text `acceptance` becomes effective with this
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- **External publishing (experimental).** `teuet repo add --publish-to <publisher>=<target>`
+  sends reviewed deliveries to an external `teuet-publisher-<name>` plugin
+  instead of merging locally. L0 tracks external submission state and confirms
+  the item once the observed external commit matches the delivered tree.
+- **Delegated acceptance grants.** Grant scope `acceptance` (with optional
+  `except <name>,...`) lets a supervising L3 satisfy required human and
+  `spot_check` checks and answer rework-cap or post-merge regression Asks. Any
+  existing grant already stored with scope `acceptance` becomes active with this
   release.
-- Runtime and notifier handshakes require exactly `1.0`. The Go HTTP client
-  requires `contract_version: 4` on versioned views.
-- Breaking: the unused per-run cost cap is removed. Runs no longer carry
-  `cost_cap_usd`, runtime `start` requests no longer send it, the Claude adapter
-  no longer passes `--max-budget-usd` or declares `provider_cost_cap`, and
-  receipts with error class `cost_cap` are rejected. Token and wall-time limits
-  and cost reporting are unchanged.
-- Breaking: `node.json` is the only place for the settings of a node. The setting
-  flags of `node run` and `node doctor`, their own `--server` and `--token-file`,
+- **Live `node.json` reload and node self-upgrade.** Nodes reload `node.json` on
+  every heartbeat, logging applied changes and refusing settings that require a
+  restart. After an upgrade, a node starts the new process before draining the
+  old one.
+- **Hosted L3 supervisor lifecycle.** Hosted L3 sessions resume after host
+  restarts, compact context before rotating, support custom wake commands, fence
+  planner writes across switches while preserving journal input, stop with
+  backoff on lease loss, and report setup faults.
+- **Per-item routing, capability, dependency, and tier steers.** Goal and
+  routing steers can set or clear minimum model tiers, replace dependencies,
+  require runtime capabilities, and exclude specific runtimes or models across
+  worker, coordinator, and proposer runs.
+- **Live quota visibility and per-runtime reserves.** Nodes report live quota
+  (including Codex app-server readings) and honor per-runtime quota reserves.
+  Exhausted pools are blocked, queued runs wait across short quota resets, and
+  qualification quota exhaustion is surfaced directly.
+- **Per-package scoped Go test judging.** The built-in scoped Go test check
+  compares failing packages against the merge base so delivery regressions are
+  separated from pre-existing base failures, opening a `base_broken` alert for
+  broken base packages.
+- **Richer operator visibility.** `teuet efficiency` adds `model_use`, Agy
+  cached tokens, and worker first-pass rates by complexity; Goals shows KR
+  owners and delivery estimates; the web UI links live run transcripts; urgent
+  Asks push immediately on open; and `teuet l3 wait` serializes cursors.
+
+### Changed
+
+- **Unified dispatch ordering and pool selection.** Dispatch orders queued runs
+  with one priority key that ranks continuing work, coordinator runs, and
+  item-scoped audits ahead of new items, and chooses the pool when a node pulls
+  work (with separate worker and merge polls). Tier floors and escalation are
+  scoped by role, and resumed sessions stay on their original runtime.
+- **Unmarked contract: MCP tools.** L0 now scopes MCP tools per credential via
+  `GET /api/v1/views/mcp-tools`, removes `ask` from node tools (nodes can no
+  longer open Asks), adds `attention` to operator tools, and returns JSON-RPC
+  error `-32001` (`permission denied`) for disallowed or unknown tools.
+- **Unmarked contract: event payloads and SSE streams.** `GET /api/v1/events/stream`
+  caps concurrent streams per credential (default 4, configurable via
+  `--sse-limit`, returning HTTP `429` with `Retry-After: 1`) and closes active
+  streams when their token is revoked. External publication adds the
+  `side_effect.submitted` event kind.
+- **Unmarked contract: verifier scripts.** Probe result reuse now caches only
+  passing results, and the built-in scoped Go test check never reuses cached
+  results because it re-runs failing packages against the base commit.
+- **Pool reconciliation and instruction-drift tracking.** Nodes reconcile
+  configured models and credential pools against owner-approved declarations and
+  score-derived tiers, reviewer independence compares pool vendor instead of
+  runtime name, and evolution tracks adapter instruction-surface drift against
+  pinned arms.
+- **Hold evaluation, goal edits, and rework accounting.** Items leaving a hold
+  are settled through one evaluation path, rework limits count per goal
+  revision, and goal steers release merge-stop holds and allow human edits
+  alongside a hosted supervisor or portal decisions. Publication approval binds
+  to the reviewed delivery, and approvals state why an item remains open.
+- **Runtime progress streaming and silent-run recovery.** Runtime adapters
+  separate live `progress` events from final `output` and honor local retry
+  clocks. Nodes end silent worker runs and continue in a fresh session while
+  distinguishing build output and provider waits from stalls.
+
+### Fixed
+
+- **Rework delivery replay and resumed-run commits.** Rework replays unmerged
+  deliveries onto a fresh worktree and carries rejection findings forward, while
+  resumed runs deliver an existing commit when `HEAD` differs from base. Goal
+  changes clear stale approaches, and no-commit exits report their reason to the
+  coordinator.
+- **Review recovery and citation parsing.** Inconclusive or missing-disposition
+  review runs retry once before escalating, repeated matching review
+  dispositions are accepted, `#L` line anchors in review citations are
+  recognized, and approving a review reopens it when required.
+- **Post-merge verification and hold cleanup.** Failed post-merge checks can
+  re-run against the head of `main`, rework-cap Asks withdraw when an item
+  resumes or finishes, external waits no longer obscure decision holds, and
+  L3-created items resolve ownership to the human token owner.
+- **Pool probing, duplicate-node grace, and run cleanup.** Periodic pool probes
+  run in short-lived adapters, returning pools stay held until probed, and
+  `node_duplicate` alerts require a five-minute overlap. Ended runs stop their
+  runtimes and remove read-only temp trees cleanly, and Claude context recovery
+  after compaction is recognized.
+- **Web UI accuracy, performance, and proxy safety.** Cold first-screen loads
+  are faster, Fleet costs and retry countdowns render accurately, inbox causes
+  and steer conflicts are clearer, and linked Ask items focus in Now. The entry
+  document sends `Cache-Control: no-transform` to prevent proxy rewrites.
+
+### Breaking
+
+- **Node settings live only in `node.json`.** The old setting flags on `node run`
+  and `node doctor`, their own `--server` and `--token-file`,
   `TEUET_NODE_TOKEN`, and `runtimes` and `repo_roots` in `remote.json` are
-  refused or ignored. `--host-l3` takes no value and reads `host_l3` from the
-  file, and its service is named `teuet-node-l3`. [docs/SETUP.md](docs/SETUP.md#move-old-flags-to-nodejson)
-  lists the one-time change.
+  refused or ignored; `--host-l3` takes no value and reads `host_l3` from
+  `node.json`, and its service is named `teuet-node-l3`. Move node settings and
+  `host_l3` into `node.json`, pass `--server` and `--token-file` as global
+  flags if needed, and reinstall any hosted-L3 service (see
+  [docs/SETUP.md](docs/SETUP.md#move-old-flags-to-nodejson)).
+- **Exact plugin handshake versions.** Runtime, notifier, and publisher
+  handshakes now require `contract_version` to be exactly `"1.0"` rather than
+  any `1.x` version. Update any custom adapter or notifier that sends a
+  handshake to emit `"contract_version":"1.0"`.
+- **Versioned HTTP views require `contract_version: 4`.** The Go HTTP client
+  rejects versioned view responses whose `contract_version` is not `4`. Upgrade
+  CLI binaries and custom Go HTTP clients together with the server.
+- **Removed per-run cost cap.** Runs no longer carry `cost_cap_usd`, runtime
+  `start` requests omit it, the Claude adapter drops `--max-budget-usd` and
+  `provider_cost_cap`, and receipts with error class `cost_cap` are rejected
+  (token and wall-time limits and cost reporting are unchanged). Remove
+  `cost_cap_usd`, `provider_cost_cap`, and `cost_cap` handling from custom
+  runtime adapters.
+- **One-way ledger migrations at startup.** Startup automatically applies
+  migrations `0004` through `0011` (SQLite and Postgres) and rejects
+  pre-baseline legacy migration histories; older binaries such as v0.1.0 refuse
+  to open a migrated ledger. Back up the ledger (`teuet ledger backup --to <dir>`
+  for SQLite or `pg_dump` for Postgres) before upgrading if you may need to roll
+  back.
 
 ## [0.1.0] - 2026-12-19
 
@@ -122,4 +228,6 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/teuet/teuet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/teuet/teuet/releases/tag/v0.1.0
