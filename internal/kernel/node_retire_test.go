@@ -73,9 +73,6 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 					t.Fatalf("drained node token authentication = %v, want ErrForbidden", err)
 				}
 			}
-			if _, err := ff.svc.AuthenticateNode(ctx, ff.node.TokenHash); !errors.Is(err, ErrForbidden) {
-				t.Fatalf("drained registration token authentication = %v, want ErrForbidden", err)
-			}
 			revocations := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventTokenRevoked}}))(t)
 			equal(t, "both tokens revoked through the ledger", len(revocations), 2)
 			extra.TokenHash = domain.SHA256Hex([]byte("replacement node credential"))

@@ -973,7 +973,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 
 	// Run-local scratch is removed after descendants have been stopped. It sits at a
 	// short path so unix sockets created under TMPDIR fit sun_path (see runTmpdir).
-	runID := sanitizePathSegment(string(run.ID))
+	runID := domain.FleetPathSegment(string(run.ID))
 	tmpDir, err := prepareRunTmpdir(runID)
 	if err != nil {
 		return environmentFailure("prepare run tmpdir: %v", err)
@@ -1530,7 +1530,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			if !domain.ValidOID(commits[id]) || a.cfg.RepoRoots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			if err := checkoutPublished(ctx, a.cfg.RepoRoots[id], filepath.Join(root, sanitizePathSegment(string(id))), commits[id]); err != nil {
+			if err := checkoutPublished(ctx, a.cfg.RepoRoots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
 				return environmentFailure("checkout published repository %q: %v", id, err)
 			}
 		}
@@ -1819,19 +1819,27 @@ func failCostCap(receipt *kernel.RunReceipt, cost, capUSD float64) {
 	failReceipt(receipt, plugin.ErrorCostCap, "run cost $%.4f crossed the run cap $%.4f", cost, capUSD)
 }
 
-// reviewDecision accepts one explicit final line in the reviewer output.
+// reviewDecision accepts matching dispositions ending the reviewer output.
 func reviewDecision(output string) (domain.Decision, string) {
-	output = strings.TrimSpace(output)
-	last := strings.LastIndexByte(output, '\n') + 1
-	if strings.Contains(strings.ToLower(output[:last]), "review-disposition") {
-		return "", ""
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	last := len(lines) - 1
+	final := strings.TrimSpace(lines[last])
+	start := 0
+	for i, line := range lines[:last] {
+		switch disposition := strings.TrimSpace(line); disposition {
+		case "Review-Disposition: approve", "Review-Disposition: request_changes":
+			if disposition != final {
+				return "", ""
+			}
+			start = i + 1
+		}
 	}
-	switch strings.TrimSpace(output[last:]) {
+	switch final {
 	case "Review-Disposition: approve":
 		return domain.DecisionApprove, ""
 	case "Review-Disposition: request_changes":
 		const reasonLimit = 4000
-		reason, _ := domain.RedactText(strings.TrimSpace(output[:last]))
+		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
 		if runes := []rune(reason); len(runes) > reasonLimit {
 			reason = string(runes[:reasonLimit])
 			// A newline immediately after the prefix also ends a complete line.
@@ -2507,7 +2515,7 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 	}
 	busy := make(map[domain.ID]bool)
 	for _, l := range a.snapshotLeases() {
-		busy[domain.ID(sanitizePathSegment(string(l.RunID)))] = true
+		busy[domain.ID(domain.FleetPathSegment(string(l.RunID)))] = true
 	}
 	for _, id := range terminal {
 		for _, runID := range m.reclaim(id, busy) {

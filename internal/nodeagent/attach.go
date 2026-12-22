@@ -124,7 +124,7 @@ func runStreamPath(stateDir string, runID domain.ID) string {
 	if stateDir == "" || runID == "" {
 		return ""
 	}
-	return filepath.Join(stateDir, runStreamDirName, sanitizePathSegment(string(runID))+".stream")
+	return filepath.Join(stateDir, runStreamDirName, domain.FleetPathSegment(string(runID))+".stream")
 }
 
 // runStream appends one active run's normalized event lines to its node-local stream

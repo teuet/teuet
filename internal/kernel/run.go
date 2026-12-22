@@ -207,7 +207,7 @@ type receiptEvidence struct {
 	hashes      []domain.Hash
 	paths       []string
 	fileStats   []domain.FileStat
-	fingerprint receiptFingerprint
+	fingerprint domain.Hash
 }
 
 func normalizeFileStats(raw []domain.FileStat) ([]domain.FileStat, error) {
@@ -363,7 +363,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if req.RetryAt != nil {
 		req.RetryAt = new(req.RetryAt.UTC())
 	}
-	evidence.fingerprint, err = fingerprintReceipt(req, run.EndedAt != nil)
+	evidence.fingerprint, err = fingerprintReceipt(req)
 	if err != nil {
 		return receiptEvidence{}, err
 	}
@@ -420,15 +420,12 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if err != nil {
 			return domain.Run{}, err
 		}
-		var completion domain.AuditRow
 		if run.EndedAt != nil {
-			completion, err = c.receiptCompletion(run)
+			completion, err := c.receiptCompletion(run)
 			if err != nil {
 				return domain.Run{}, err
 			}
-			if found, err := matchReceiptFingerprint(completion, evidence.fingerprint); found {
-				return run, err
-			}
+			return run, matchReceiptFingerprint(completion, evidence.fingerprint)
 		}
 		var d domain.Dossier
 		dossierless := run.DossierID == nil || run.ShadowProposalID != nil
@@ -458,12 +455,6 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if !isolated && d.Intent.Rev != run.IntentRev {
 				return domain.Run{}, store.ErrConflict
 			}
-		}
-		if run.EndedAt != nil {
-			if req.Review != nil || req.PatchIdentity != "" {
-				return run, store.ErrConflict
-			}
-			return run, c.replayLegacyReceipt(run, req, evidence, completion, isolated)
 		}
 		if s.cfg.CAS != nil {
 			for _, artifact := range req.Artifacts {
@@ -860,7 +851,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	run.InstructionSurfaceDigest = strings.TrimSpace(req.InstructionSurfaceDigest)
 	ev := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, run.DossierID)
 	ev.Detail.ReasonCode = req.ErrorClass
-	raw, _ := json.Marshal(evidence.fingerprint.v1)
+	raw, _ := json.Marshal(evidence.fingerprint)
 	version, _ := json.Marshal(receiptFingerprintVersion)
 	ev.Detail.Changes = []domain.FieldChange{
 		{Field: receiptFingerprintField, After: raw},
@@ -1418,78 +1409,6 @@ func sameOptional[T comparable](a, b *T) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-func (c command) replayLegacyReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence, completion domain.AuditRow, isolated bool) error {
-	if !sameOptional(run.Outcome, &req.Outcome) || !sameOptional(run.Tokens, req.Tokens) ||
-		!sameOptional(run.Cost, req.Cost) || !sameOptional(run.CostBasis, req.CostBasis) ||
-		(req.SessionID != "" && run.SessionID != req.SessionID) ||
-		(req.WorktreePath != "" && run.WorktreePath != req.WorktreePath) {
-		return store.ErrConflict
-	}
-	if !isolated {
-		var delivery []domain.Hash
-		if evidence.delivery != nil {
-			delivery = []domain.Hash{*evidence.delivery}
-		}
-		if completion.EventID == "" || !slices.Equal(completion.Detail.ArtifactHashes, delivery) {
-			return store.ErrConflict
-		}
-		links, err := c.tx.ArtifactLinks(c.ctx, *run.DossierID)
-		if err != nil {
-			return err
-		}
-		var hashes []domain.Hash
-		for _, link := range links {
-			if link.RunID != nil && *link.RunID == run.ID {
-				hashes = append(hashes, link.ArtifactSHA256)
-			}
-		}
-		slices.Sort(hashes)
-		if !slices.Equal(hashes, evidence.hashes) {
-			return store.ErrConflict
-		}
-	}
-	for _, hash := range evidence.hashes {
-		a, err := c.tx.Artifact(c.ctx, hash)
-		if err != nil {
-			return err
-		}
-		if a != evidence.artifacts[hash] {
-			return store.ErrConflict
-		}
-	}
-	if isolated {
-		return nil
-	}
-	probes, err := c.tx.ProbeResults(c.ctx, *run.DossierID)
-	if err != nil {
-		return err
-	}
-	byCheck := make(map[domain.ID]ProbeEvidence)
-	for _, p := range probes {
-		if p.RunID == run.ID {
-			byCheck[p.CheckID] = ProbeEvidence{
-				DeliverySHA256: p.DeliverySHA256, CheckID: p.CheckID,
-				EvidenceSHA256: p.EvidenceSHA256, Result: p.Result,
-			}
-		}
-	}
-	for _, p := range req.Probes {
-		// ReusedFrom is never persisted (it is a diagnostic of how this attempt at the
-		// probe obtained its result, not the result itself), so it is not part of the
-		// stored comparison: a replay that recomputes the same result by reuse where the
-		// original run executed the command, or the reverse, is still the same receipt.
-		p.ReusedFrom = ""
-		if prior, ok := byCheck[p.CheckID]; !ok || prior != p {
-			return store.ErrConflict
-		}
-		delete(byCheck, p.CheckID)
-	}
-	if len(byCheck) > 0 {
-		return store.ErrConflict
-	}
-	return nil
 }
 
 func (c command) revokeRuns(id domain.ID, reason string) error {

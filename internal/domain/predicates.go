@@ -18,6 +18,46 @@ func IsFleetBranch(ref string) bool {
 	return strings.HasPrefix(strings.TrimPrefix(ref, "refs/heads/"), "fleet/")
 }
 
+// FleetPathSegment makes an identifier safe for fleet branch and worktree paths.
+func FleetPathSegment(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := strings.Trim(b.String(), ".")
+	if s == "" {
+		return "item"
+	}
+	return s
+}
+
+// LatestWorkerRuntime returns the most recent eligible worker runtime.
+func LatestWorkerRuntime(runs []Run, intentRev *Revision) string {
+	var best *Run
+	for i := range runs {
+		r := &runs[i]
+		if r.Role != RunWorker || r.ShadowProposalID != nil || r.Runtime == "" ||
+			(intentRev != nil && r.IntentRev != *intentRev) {
+			continue
+		}
+		if r.Outcome != nil && *r.Outcome == RunLeaseLost {
+			continue
+		}
+		if best == nil || r.StartedAt.After(best.StartedAt) ||
+			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
+			best = r
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.Runtime
+}
+
 // UTC truncates t to UTC microseconds, the ledger clock (SPEC §1.3 K2).
 func UTC(t time.Time) time.Time {
 	return t.UTC().Truncate(time.Microsecond)

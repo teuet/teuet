@@ -20,8 +20,7 @@ func TestReviewerProducesBoundVerdict(t *testing.T) {
 	}{
 		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", domain.DecisionApprove},
 		{"changes", "example.go:1 is wrong.\nReview-Disposition: request_changes", domain.DecisionReject},
-		{"contradictory", "Reviewed example.go:1.\nReview-Disposition: request_changes\nReview-Disposition: approve", ""},
-		{"contradictory bullet", "Reviewed example.go:1.\n- Review-Disposition: request_changes\nReview-Disposition: approve", ""},
+		{"disposition in a bullet", "Reviewed example.go:1.\n- Review-Disposition: request_changes\nReview-Disposition: approve", domain.DecisionApprove},
 		{"malformed", "Reviewed example.go:1.\nReview-Disposition: approved", ""},
 		{"prose only", "Reviewed example.go:1 and approve.", ""},
 	} {
@@ -29,6 +28,28 @@ func TestReviewerProducesBoundVerdict(t *testing.T) {
 			if receipt := assertReviewerReceipt(t, tc.output, tc.decision, true); len(receipt.Artifacts) == 0 {
 				t.Fatal("missing review transcript")
 			}
+		})
+	}
+}
+
+func TestRepeatedReviewDispositionCounts(t *testing.T) {
+	const approval = "Reviewed example.go:1.\nReview-Disposition: approve"
+	assertReviewerReceipt(t, approval+"\n"+approval+"\n \n", domain.DecisionApprove, true)
+
+	const rejection = "\nReview-Disposition: request_changes"
+	const finding = "example.go:1 drops bob's input."
+	output := "example.go:2 changes alice's input." + rejection + "\n" + finding + rejection + "\n" + finding + rejection
+	receipt := assertReviewerReceipt(t, output, domain.DecisionReject, true)
+	if got := receipt.Review.Reason; got != finding {
+		t.Fatalf("reason = %q, want %q", got, finding)
+	}
+}
+
+func TestConflictingReviewDispositionsGiveNone(t *testing.T) {
+	const approval = "Reviewed example.go:1.\nReview-Disposition: approve"
+	for _, ending := range []string{"Review-Disposition: request_changes", "End of review."} {
+		t.Run(ending, func(t *testing.T) {
+			assertReviewerReceipt(t, approval+"\n"+approval+"\n"+ending, "", true)
 		})
 	}
 }

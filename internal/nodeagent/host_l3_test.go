@@ -123,30 +123,33 @@ func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe ho
 	return sup
 }
 
-// TestSoftRotationRequiresReadyHandshake covers SPEC §8.3's requirement 3's soft threshold:
-// crossing it while idle, past the minimum rotation interval since the session started, only
-// wakes the session with the fixed prepare-rotation message and does not rotate until its
-// journal is marked ready — at which point the very next tick rotates.
-func TestSoftRotationRequiresReadyHandshake(t *testing.T) {
-	pct := 30.0 // at or below the soft threshold (35), above the hard one (12)
+func TestHostedResumedSessionPreparesAtOnce(t *testing.T) {
+	pct := 21.0
 	var journal domain.L3JournalBrief
 	woken := 0
 	clock := &movingClock{at: baseTime}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
 		func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, "rotate")
-	sup.wakeOverride = func(context.Context, string) error { woken++; return nil }
-
-	// Still inside the minimum interval since the session started: neither a wake nor a
-	// rotation.
-	if _, _, rotated, err := sup.tick(t.Context()); err != nil {
-		t.Fatalf("tick: %v", err)
-	} else if rotated || woken != 0 {
-		t.Fatalf("tick within the minimum interval: rotated=%v woken=%d, want neither", rotated, woken)
+	sup.spec.ResumeArgs = []string{"--continue"}
+	sup.launchOverride = func(_ context.Context, command string) error {
+		if !strings.Contains(command, "--continue") {
+			t.Fatalf("expected resume arguments in %q", command)
+		}
+		return nil
+	}
+	if err := sup.start(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	sup.launchOverride = func(context.Context, string) error { return nil }
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		if message != contextPrepareMessage {
+			t.Fatalf("unexpected wake: %q", message)
+		}
+		woken++
+		return nil
 	}
 
-	// Past the minimum interval, journal not ready yet: woken, not rotated.
-	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval + time.Minute)
 	resumeBefore := sup.sessionID
 	_, _, rotated, err := sup.tick(t.Context())
 	if err != nil {
@@ -201,7 +204,6 @@ func TestHostedCompactIgnoresOlderReadyJournal(t *testing.T) {
 				}
 				return nil
 			}
-			clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
 			if _, _, rotated, err := sup.tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) || rotated {
 				t.Fatalf("failed wake: rotated=%t, err=%v", rotated, err)
 			}
@@ -251,7 +253,6 @@ func TestHostedSoftActionRechecksIdleAfterJournalRead(t *testing.T) {
 				messages = append(messages, message)
 				return nil
 			}
-			clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
 			if _, _, rotated, err := sup.tick(t.Context()); rotated || err != nil {
 				t.Fatalf("prepare: rotated=%t, err=%v", rotated, err)
 			}
@@ -288,7 +289,6 @@ func TestHostedJournalFreshnessIgnoresClockSkew(t *testing.T) {
 		}
 		messages = nil
 	}
-	clock.at = baseTime.Add(kernel.HostL3SoftRotateMinInterval)
 	tick(contextPrepareMessage)
 	tick() // The recorded version stays stale even when the kernel clock is ahead.
 	journal.Version++
@@ -298,8 +298,7 @@ func TestHostedJournalFreshnessIgnoresClockSkew(t *testing.T) {
 
 // TestHardRotationUsesLatestJournal covers SPEC §8.3's requirement 3's hard threshold: it
 // rotates at the very next idle tick even though the latest journal was never marked ready
-// (or none was ever set), and it never consults the journal readiness check or waits for the
-// soft threshold's minimum rotation interval to decide.
+// (or none was ever set).
 func TestHardRotationUsesLatestJournal(t *testing.T) {
 	pct := 8.0 // at or below the hard threshold (12)
 	journalCalls := 0
@@ -375,9 +374,6 @@ fi
 			t.Fatalf("tmux calls = %q, want %q", got, want.String())
 		}
 	}
-	clock.at = baseTime.Add(kernel.HostL3SoftRotateMinInterval - time.Second)
-	tick(false)
-	clock.at = clock.at.Add(time.Second)
 	idle = false
 	tick(false)
 	idle = true
@@ -441,7 +437,6 @@ func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
 			for range 2 {
 				pct = tc.pct
 				if tc.name == "soft" {
-					clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
 					tick(contextPrepareMessage)
 					journal.Version++
 					journal.Ready = true
@@ -450,9 +445,8 @@ func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
 				pct = 35
 				tick()
 				pct, idle = 36, false
-				tick()
-				idle = true
 				tick(compactRecoveryMessage)
+				idle = true
 				tick()
 			}
 		})
@@ -511,7 +505,6 @@ func TestHostedHardCompactSkipsPreparation(t *testing.T) {
 	clock.at = clock.at.Add(2*time.Minute - time.Second)
 	tick(3, 0, false)
 	pct, idle = 13, false
-	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
 	tick(3, 0, false)
 	idle = true
 	tick(3, 0, false)
@@ -1077,7 +1070,6 @@ func TestHostedFailedWakeIsRetried(t *testing.T) {
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
 		func(context.Context) (domain.L3JournalBrief, error) { return domain.L3JournalBrief{}, nil }, "")
-	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval + time.Second)
 	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `test -f ready`}
 	sup.spec.Dir = t.TempDir()
 	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || sup.softPrepared {
@@ -1102,5 +1094,78 @@ func TestHostedFailedHardCompactDoesNotRotate(t *testing.T) {
 			t.Fatalf("failed hard compact: rotated=%t, wake recorded=%t, err=%v", rotated, !sup.hardWokenAt.IsZero(), err)
 		}
 		clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
+	}
+}
+
+func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alice.jsonl")
+	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":840687}}}`+"\n"), 0o600)
+	clock := &movingClock{at: baseTime}
+	idle := true
+	sup := newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
+		pct, reason := claudeContextLeftPct(path, 900_000)
+		return pct, idle, reason
+	}, nil, HostL3ContextCompact)
+	var messages []string
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		messages = append(messages, message)
+		return nil
+	}
+	tick := func(want ...string) {
+		t.Helper()
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+		}
+		if !slices.Equal(messages, want) {
+			t.Fatalf("messages = %q, want %q", messages, want)
+		}
+		messages = nil
+	}
+	tick("/compact")
+	idle = false
+	transcript, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := transcript.WriteString(compactBoundaryFixture)
+	if err := transcript.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	tick(compactRecoveryMessage)
+	clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
+	tick()
+	idle = true
+	tick()
+}
+
+func TestHostedSessionWithoutTranscriptNeedsInput(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	var pct *float64
+	var reason string
+	sup := newTestHostL3SupervisorWithClock(t, clock, func(context.Context) (*float64, bool, string) {
+		return pct, false, reason
+	}, nil, "rotate")
+	tick := hostedRestartTicker(t, sup, clock)
+	left := 80.0
+	for _, step := range []struct {
+		after  time.Duration
+		pct    *float64
+		reason string
+		want   domain.L3AttentionKind
+	}{
+		{time.Minute, nil, "session_registration_unavailable", ""},
+		{time.Minute, nil, "session_registration_unavailable", domain.L3AttentionAwaitingInput},
+		{time.Second, nil, "transcript_unavailable", domain.L3AttentionAwaitingInput},
+		{time.Second, &left, "", ""},
+		{time.Second, nil, "transcript_unavailable", domain.L3AttentionAwaitingInput},
+		{time.Second, nil, "context_window_undeclared", ""},
+	} {
+		pct, reason = step.pct, step.reason
+		if got := tick(step.after).AttentionKind; got != step.want {
+			t.Fatalf("after %v with reason %q: attention = %q, want %q", clock.at.Sub(baseTime), reason, got, step.want)
+		}
 	}
 }

@@ -40,7 +40,6 @@ func (c *m2KernelClient) RepositoryIDs(context.Context) ([]domain.ID, error) {
 func TestRunOnceAuditAndEvolutionResults(t *testing.T) {
 	required := domain.Check{ID: "candidate", Kind: domain.CheckProbe, Spec: "printf 'key: value'\ntrue", Required: true}
 	optional := domain.Check{ID: "optional", Kind: domain.CheckProbe, Spec: "false"}
-	legacy := domain.Check{ID: "legacy", Kind: domain.CheckProbe, Spec: "false: reason", Required: true}
 	const prompt = "Verifier scripts:\n- prompt-only: false"
 	shadow := func(firstPass bool) kernel.RecordShadowResultRequest {
 		return kernel.RecordShadowResultRequest{RunID: "run", LeaseEpoch: 2, Result: evolution.ShadowObservationDraft{
@@ -77,9 +76,9 @@ func TestRunOnceAuditAndEvolutionResults(t *testing.T) {
 			wantRequest: shadow(true), wantChecks: []domain.Check{optional, required}, submitErrors: []error{nil},
 		},
 		{
-			name: "legacy shadow and permanent result rejection", role: domain.RunWorker,
-			brief:       "Acceptance checks:\n- [required] legacy (probe): false: reason\nVerifier scripts:\n- candidate: printf 'key: value'",
-			wantRequest: shadow(false), wantChecks: []domain.Check{legacy, {ID: "candidate", Kind: domain.CheckProbe, Spec: "printf 'key: value'", Required: true}},
+			name: "structured shadow with permanent result rejection", role: domain.RunWorker,
+			brief:       `{"checks":[{"ID":"failing","Kind":"probe","Spec":"false: reason","Required":true}]}`,
+			wantRequest: shadow(false), wantChecks: []domain.Check{{ID: "failing", Kind: domain.CheckProbe, Spec: "false: reason", Required: true}},
 			submitErrors: []error{wrongPair}, wantFailure: "record shadow result:",
 		},
 		{
@@ -113,7 +112,10 @@ func TestRunOnceAuditAndEvolutionResults(t *testing.T) {
 				}
 				return emit(plugin.Event{Output: tc.output})
 			}}
-			verifier := &fakeVerifier{results: map[domain.ID]plugin.VerifyResult{"candidate": {Result: domain.VerificationPass}}}
+			verifier := &fakeVerifier{results: map[domain.ID]plugin.VerifyResult{
+				"candidate": {Result: domain.VerificationPass},
+				"failing":   {Result: domain.VerificationFail},
+			}}
 			ag := &agent{client: client, runtimes: map[string]plugin.Runtime{"fake": runtime}, activeLeases: make(map[domain.ID]int64)}
 			if !tc.noVerifier {
 				ag.verifier = verifier

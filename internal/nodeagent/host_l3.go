@@ -207,7 +207,7 @@ type hostL3Supervisor struct {
 	softPrepared    bool
 	preparedVersion *int
 	softCompacted   bool
-	compactReminder bool // Pending until the session is idle above the soft threshold.
+	compactReminder bool // Pending until context recovers above the soft threshold.
 	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
 	hardWokenAt time.Time
 	// lastContextLeftPct and lastContextUnavailableReason are the most recent probe reading,
@@ -536,12 +536,12 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		h.hardWokenAt = time.Time{}
 	}
 	now := h.now()
-	soft := kernel.ShouldRotateHostedL3Soft(pct, idle, now.Sub(h.startedAt))
+	soft := kernel.ShouldRotateHostedL3Soft(pct, idle)
 	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
 
 	message := "/compact"
 	switch {
-	case recovered && idle && h.compactReminder:
+	case recovered && h.compactReminder:
 		message = compactRecoveryMessage
 	case hard && policy == HostL3ContextRotate:
 		return true, nil
@@ -559,7 +559,7 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 			return false, err
 		}
 		pct, idle, _ := h.probe(ctx)
-		if !kernel.ShouldRotateHostedL3Soft(pct, idle, now.Sub(h.startedAt)) {
+		if !kernel.ShouldRotateHostedL3Soft(pct, idle) {
 			return false, nil
 		}
 		if policy == HostL3ContextRotate {
@@ -615,8 +615,11 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			h.stable = true
 			h.restartCount = 0
 		}
+		var reason string
 		if h.probe != nil {
-			pct, idle, reason := h.probe(ctx)
+			var pct *float64
+			var idle bool
+			pct, idle, reason = h.probe(ctx)
 			h.mu.Lock()
 			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, reason
 			h.mu.Unlock()
@@ -628,6 +631,12 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 			}
 		}
 		att := h.sampleAttention(ctx)
+		if att == "" && h.spec.Runtime == "claude" && now.Sub(h.startedAt) >= 2*time.Minute {
+			switch reason {
+			case "session_registration_unavailable", "transcript_unavailable":
+				att = domain.L3AttentionAwaitingInput
+			}
+		}
 		h.mu.Lock()
 		h.attentionKind = att
 		h.mu.Unlock()

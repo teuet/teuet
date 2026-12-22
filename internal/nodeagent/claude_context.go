@@ -29,6 +29,11 @@ func (u claudeUsage) total() int {
 }
 
 type claudeTranscriptEntry struct {
+	Type            string `json:"type"`
+	Subtype         string `json:"subtype"`
+	CompactMetadata struct {
+		PostTokens int `json:"postTokens"`
+	} `json:"compactMetadata"`
 	Message *struct {
 		Usage *claudeUsage `json:"usage"`
 	} `json:"message"`
@@ -59,18 +64,16 @@ func claudeSessionID(root string, pids []int) string {
 	return ""
 }
 
-// lastClaudeUsage scans a Claude CLI transcript for the last recorded `message.usage`, the
-// runtime's own freshest token-usage snapshot for the session (SPEC §8.3,
-// requirement 4). Lines it cannot parse are skipped rather than failing the whole read: a
-// transcript may be mid-write on its last line.
-func lastClaudeUsage(path string) (claudeUsage, bool) {
+// lastClaudeContextTokens reads the latest usage or compaction boundary.
+// Unparseable lines are skipped because the transcript may be mid-write.
+func lastClaudeContextTokens(path string) (int, string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return claudeUsage{}, false
+		return 0, "transcript_unavailable"
 	}
 	defer f.Close()
-	var last claudeUsage
-	found := false
+	var tokens int
+	reason := "transcript_unavailable"
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
@@ -78,19 +81,25 @@ func lastClaudeUsage(path string) (claudeUsage, bool) {
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
 			continue
 		}
-		if entry.Message != nil && entry.Message.Usage != nil {
-			last, found = *entry.Message.Usage, true
+		switch {
+		case entry.Type == "system" && entry.Subtype == "compact_boundary":
+			tokens, reason = entry.CompactMetadata.PostTokens, ""
+			if tokens <= 0 {
+				reason = "compacted_usage_unavailable"
+			}
+		case entry.Message != nil && entry.Message.Usage != nil:
+			tokens, reason = entry.Message.Usage.total(), ""
 		}
 	}
-	return last, found
+	return tokens, reason
 }
 
 func claudeContextLeftPct(path string, window int) (*float64, string) {
-	usage, ok := lastClaudeUsage(path)
-	if !ok {
-		return nil, "transcript_unavailable"
+	tokens, reason := lastClaudeContextTokens(path)
+	if reason != "" {
+		return nil, reason
 	}
-	pct := 100 * (1 - float64(usage.total())/float64(window))
+	pct := 100 * (1 - float64(tokens)/float64(window))
 	pct = max(0, pct)
 	return &pct, ""
 }

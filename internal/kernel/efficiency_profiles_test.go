@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,11 +19,12 @@ func TestEfficiencyViewExposesProfiles(t *testing.T) {
 	for i := range 21 {
 		model := fmt.Sprintf("model-%02d", i)
 		run := scorecardRun(domain.ID(model), "build", "claude", model, "medium", domain.RunSucceeded, start)
+		run.Role = domain.RunReviewer
 		put(&f.db.tx.runs, run.ID, run)
 	}
 	reworked := scorecardRun("reworked", "review", "claude", "model-20", "medium", domain.RunFailed, start)
 	provenance := domain.RunFromRework
-	reworked.Provenance = &provenance
+	reworked.Provenance, reworked.Role = &provenance, domain.RunReviewer
 	put(&f.db.tx.runs, reworked.ID, reworked)
 	old := scorecardRun("old", "build", "claude", "older-model", "medium", domain.RunSucceeded, start.Add(-24*time.Hour))
 	put(&f.db.tx.runs, old.ID, old)
@@ -88,5 +90,191 @@ func TestNowViewProjectsLatestPoolProfile(t *testing.T) {
 	view = unwrap(f.svc.Now(t.Context()))(t)
 	if _, ok := view.PoolProfiles[pool.ID]; ok {
 		t.Errorf("latest routed profile has no history, got headline %+v", view.PoolProfiles[pool.ID])
+	}
+}
+
+func addProfileRun(f *fixture, d domain.Dossier, model string, offset time.Duration) domain.Run {
+	put(&f.db.tx.dossiers, d.ID, d)
+	run := scorecardRun(d.ID+"-"+domain.ID(model), d.ID, "fake", model, "medium", domain.RunSucceeded, f.clock.at.Add(offset))
+	run.IntentRev = d.Intent.Rev
+	put(&f.db.tx.runs, run.ID, run)
+	return run
+}
+
+func recordProfileDelivery(f *fixture, run domain.Run, confirm bool) domain.Hash {
+	hash := domain.Hash(run.ID)
+	delivery := &domain.Delivery{IntentRev: run.IntentRev, ArtifactSHA256: hash, DeliveredAt: *run.EndedAt}
+	changes := unwrap(fieldChange(nil, "delivery", nil, delivery))(f.t)
+	f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
+		Kind: domain.EventDossierStateChanged, DossierID: run.DossierID, At: *run.EndedAt,
+		Detail: domain.EventDetail{ReasonCode: "run_receipt", RelatedIDs: []domain.ID{run.ID}, ArtifactHashes: []domain.Hash{hash}, Changes: changes},
+	})
+	if confirm {
+		at := f.clock.at.Add(-time.Minute)
+		f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
+			Kind: domain.EventDossierStateChanged, DossierID: run.DossierID, At: at,
+			Detail: domain.EventDetail{ReasonCode: "acceptance_satisfied", ArtifactHashes: []domain.Hash{hash}},
+		})
+		d := f.db.tx.dossiers[*run.DossierID]
+		d.State, d.ConfirmedAt, d.Delivery = domain.DossierConfirmed, &at, delivery
+		put(&f.db.tx.dossiers, d.ID, d)
+		f.db.tx.verdicts = append(f.db.tx.verdicts, domain.Verdict{
+			DossierID: d.ID, IntentRev: run.IntentRev, ArtifactSHA256: hash, Decision: domain.DecisionApprove, CreatedAt: at,
+		})
+	}
+	return hash
+}
+
+func (f *fixture) completeProfileRun(run domain.Run, model string, deliver bool) {
+	run.Model = &model
+	put(&f.db.tx.runs, run.ID, run)
+	req := RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}
+	if deliver {
+		req = receipt(run, artifact(domain.ArtifactCommit, model))
+	}
+	unwrap(f.svc.RecordReceipt(f.t.Context(), actorFor(run), req))(f.t)
+}
+
+func TestFirstPassRateCountsRevisions(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wantAlice *float64
+		wantBob   *float64
+	}{
+		{"receipt without delivery", nil, ptr(1.0)},
+		{"replaced delivery", ptr(0.0), nil},
+		{"open revision", nil, nil},
+		{"rejection", ptr(0.0), nil},
+		{"failed check", ptr(0.0), nil},
+		{"rework run", ptr(0.0), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tc.name == "receipt without delivery" || tc.name == "replaced delivery" {
+				d := f.create()
+				alice := f.start(d, domain.RunWorker)
+				bob := f.start(f.dossier(d.ID), domain.RunWorker)
+				f.completeProfileRun(alice, "alice", tc.name == "replaced delivery")
+				f.completeProfileRun(bob, "bob", true)
+				req := verdict(f.dossier(d.ID), "approve", domain.DecisionApprove)
+				unwrap(f.svc.RecordVerdict(t.Context(), owner, req))(t)
+				f.clock.at = f.clock.at.Add(time.Minute)
+			} else {
+				size := domain.ComplexityS
+				d := domain.Dossier{ID: "build", ComplexityTier: &size, Intent: domain.Intent{Rev: 2}}
+				alice := addProfileRun(f, d, "alice", -10*time.Minute)
+				bob := addProfileRun(f, d, "bob", -5*time.Minute)
+				switch tc.name {
+				case "open revision":
+					recordProfileDelivery(f, alice, false)
+				default:
+					if tc.name == "rework run" {
+						bob.Provenance = ptr(domain.RunFromRework)
+						put(&f.db.tx.runs, bob.ID, bob)
+					}
+					hash := recordProfileDelivery(f, alice, true)
+					// Earlier intent evidence for the same artifact never affects the new revision.
+					f.db.tx.probes = append(f.db.tx.probes, domain.ProbeResult{
+						DossierID: d.ID, IntentRev: 1, DeliverySHA256: hash, Result: domain.VerificationFail, RecordedAt: *alice.EndedAt,
+					})
+					if tc.name == "rejection" {
+						f.db.tx.verdicts = append(f.db.tx.verdicts, domain.Verdict{
+							DossierID: d.ID, IntentRev: 2, ArtifactSHA256: hash, Decision: domain.DecisionReject, CreatedAt: *alice.EndedAt,
+						})
+					}
+					if tc.name == "failed check" {
+						f.db.tx.probes[0].IntentRev = 2
+					}
+				}
+			}
+			view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t)
+			if len(view.Profiles) != 2 {
+				t.Fatalf("profiles = %+v, want alice and bob", view.Profiles)
+			}
+			for i, want := range []*float64{tc.wantAlice, tc.wantBob} {
+				p := view.Profiles[i]
+				got := p.ByWorkType[0].SuccessRate
+				if !sameOptional(got.Value, want) || (want == nil && got.Unavailable == "") {
+					t.Errorf("%s first-pass rate = %+v, want %v", p.Model, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestProfilesSplitByComplexity(t *testing.T) {
+	f := newFixture(t)
+	sizes := []domain.ComplexityTier{domain.ComplexityS, domain.ComplexityM, domain.ComplexityL}
+	for _, size := range sizes {
+		d := domain.Dossier{ID: domain.ID(size), TaskType: "build", ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
+		run := addProfileRun(f, d, "alice", -5*time.Minute)
+		recordProfileDelivery(f, run, true)
+	}
+	view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t)
+	if len(view.Profiles) != 1 || len(view.Profiles[0].ByWorkType) != len(sizes) {
+		t.Fatalf("profiles = %+v, want one profile with three rows", view.Profiles)
+	}
+	for i, row := range view.Profiles[0].ByWorkType {
+		if !row.Worker || row.Complexity != sizes[i] || row.WorkType != "build" || row.Runs != 1 ||
+			!sameOptional(row.SuccessRate.Value, ptr(1.0)) {
+			t.Errorf("row %d = %+v, want one confirmed %s revision", i, row, sizes[i])
+		}
+	}
+}
+
+func TestProfileCostShareUsesDeclaredCost(t *testing.T) {
+	f := newFixture(t)
+	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
+		{Name: "alice", Cost: ptr(9.0), Efforts: []domain.EffortProfile{{Name: "medium", Cost: ptr(1.0)}}},
+		{Name: "bob", Cost: ptr(6.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+	}}
+	put(&f.db.tx.pools, pool.ID, pool)
+	for _, model := range []string{"alice", "bob", "unpriced"} {
+		addProfileRun(f, domain.Dossier{ID: "build"}, model, -5*time.Minute)
+	}
+	addProfileRun(f, domain.Dossier{ID: "docs"}, "alice", -5*time.Minute)
+	view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{}))(t)
+	if len(view.Profiles) != 3 {
+		t.Fatalf("profiles = %+v, want 3", view.Profiles)
+	}
+	for i, want := range []*float64{ptr(.25), ptr(.75), nil} {
+		p := view.Profiles[i]
+		if got := p.DeclaredCostShare; !sameOptional(got.Value, want) || (want == nil && got.Unavailable == "") {
+			t.Errorf("%s declared cost share = %+v, want %v", p.Model, got, want)
+		}
+	}
+}
+
+func TestAttentionSuggestsCheaperProfile(t *testing.T) {
+	f := newFixture(t)
+	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
+		{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+		{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+	}}
+	put(&f.db.tx.pools, pool.ID, pool)
+	a := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+	reminders := func() []string { return unwrap(f.svc.AttentionView(t.Context(), a, a.ID))(t).Reminders }
+	size := domain.ComplexityS
+	for i := range 40 {
+		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("bob-%d", i)), ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
+		if i < 20 {
+			addProfileRun(f, d, "alice", -10*time.Minute)
+		}
+		recordProfileDelivery(f, addProfileRun(f, d, "bob", -5*time.Minute), true)
+	}
+	if got := reminders(); len(got) != 0 {
+		t.Fatalf("receipt-only successes triggered a reminder: %v", got)
+	}
+	for i := range 20 {
+		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("alice-%d", i)), ComplexityTier: &size, Intent: domain.Intent{Rev: 1}}
+		recordProfileDelivery(f, addProfileRun(f, d, "alice", -5*time.Minute), true)
+		if i == 18 && len(reminders()) != 0 {
+			t.Fatal("reminder appeared with only 19 counted revisions")
+		}
+	}
+	got := reminders()
+	if len(got) != 1 || !strings.Contains(got[0], "fake/alice@medium for complexity S (100.0% first pass, declared cost 1)") ||
+		!strings.Contains(got[0], "fake/bob@medium (100.0% first pass, declared cost 4)") {
+		t.Fatalf("reminders = %v, want one comparison of alice and bob", got)
 	}
 }

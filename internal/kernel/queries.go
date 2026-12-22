@@ -29,15 +29,6 @@ func (s *service) Repositories(ctx context.Context) ([]domain.Repository, error)
 	return read(ctx, s.db, func(r store.Reader) ([]domain.Repository, error) { return r.Repositories(ctx) })
 }
 
-func (s *service) AuthenticateNode(ctx context.Context, tokenHash domain.Hash) (domain.Node, error) {
-	if !validHash(tokenHash) {
-		return domain.Node{}, invalid("invalid node token hash")
-	}
-	return read(ctx, s.db, func(r store.Reader) (domain.Node, error) {
-		return authenticateRegisteredNode(ctx, r, tokenHash, utc(s.clock.Now()))
-	})
-}
-
 func (s *service) Digests(ctx context.Context, kind string) ([]domain.Digest, error) {
 	if kind != "" && kind != "daily" && kind != "p1_batch" && kind != domain.DigestRelayedDaily {
 		return nil, invalid("unknown digest kind")
@@ -862,6 +853,11 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 	}
 	if kind == domain.WaitDeps || legacyTimedPark {
 		for _, id := range d.DependsOn {
+			if states[id] == domain.DossierCancelled {
+				return domain.WaitDeps, &domain.WaitDetail{Ref: id, Token: string(domain.DossierCancelled)}
+			}
+		}
+		for _, id := range d.DependsOn {
 			if st, ok := states[id]; ok && st != domain.DossierConfirmed {
 				return domain.WaitDeps, &domain.WaitDetail{Ref: id, Token: string(st)}
 			}
@@ -1127,8 +1123,16 @@ func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.Effic
 		if err != nil {
 			return err
 		}
-		samples := scorecardSamples(settled, indexDossiers(dossiers), false)
-		view.Profiles, view.ProfilesTotal = modelProfiles(samples, view.AsOf)
+		passes, err := workerFirstPass(ctx, r, runs, view.Window.To)
+		if err != nil {
+			return err
+		}
+		pools, err := r.Pools(ctx, nil)
+		if err != nil {
+			return err
+		}
+		samples := scorecardSamples(settled, indexDossiers(dossiers), passes)
+		view.Profiles, view.ProfilesTotal = modelProfiles(samples, profileDeclaredCosts(pools), view.AsOf)
 		return nil
 	})
 }

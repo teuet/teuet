@@ -60,18 +60,15 @@ func writeRPCError(w http.ResponseWriter, err error) {
 	writeResponse(w, http.StatusUnprocessableEntity, response{Error: err.Error()})
 }
 
-func (s *operator) authenticateNode(r *http.Request) (domain.Principal, bool) {
+func (s *operator) handleNode(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
 	if token = strings.TrimSpace(token); !ok || token == "" {
-		return domain.Principal{}, false
+		writeResponse(w, http.StatusUnauthorized, response{Error: "invalid or missing node token", Code: "unauthorized"})
+		return
 	}
-	node, err := s.local().AuthenticateNode(r.Context(), api.TokenHash(token))
-	return domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, err == nil && node.ID != ""
-}
-
-func (s *operator) handleNode(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.authenticateNode(r)
-	if !ok {
+	auth, err := s.local().AuthenticateToken(r.Context(), api.TokenHash(token))
+	principal := auth.Principal
+	if err != nil || principal.Kind != domain.PrincipalNode || principal.ID == "" {
 		writeResponse(w, http.StatusUnauthorized, response{Error: "invalid or missing node token", Code: "unauthorized"})
 		return
 	}

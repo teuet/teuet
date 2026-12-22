@@ -399,7 +399,11 @@ func formatBrief(b domain.L3Brief) string {
 		return fmt.Sprintf("%s %s", shortID(o.ID), o.Title)
 	})
 	text += formatRows("Escalations", b.Escalations, func(d domain.DossierWait) string {
-		return fmt.Sprintf("%s %s (%s)", shortID(d.DossierID), d.State, d.WaitingOn)
+		row := fmt.Sprintf("%s %s (%s)", shortID(d.DossierID), d.State, d.WaitingOn)
+		if d.CancelledDependency() {
+			row += fmt.Sprintf(" dependency %s is cancelled", shortID(d.Detail.Ref))
+		}
+		return row
 	})
 	text += formatRows("Open Asks", b.OpenAsks, func(a domain.Ask) string {
 		return fmt.Sprintf("%s %s", shortID(a.ID), a.Question)

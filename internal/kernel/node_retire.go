@@ -124,25 +124,6 @@ func (c command) trackLegacyNodeToken(node domain.Node) error {
 	return err
 }
 
-func authenticateRegisteredNode(ctx context.Context, r store.Reader, hash domain.Hash, at time.Time) (domain.Node, error) {
-	node, err := r.NodeByTokenHash(ctx, hash)
-	if err != nil {
-		return domain.Node{}, err
-	}
-	token, err := r.TokenByHash(ctx, hash)
-	if errors.Is(err, store.ErrNotFound) {
-		return node, nil
-	}
-	if err != nil {
-		return domain.Node{}, err
-	}
-	if token.Principal.Kind != domain.PrincipalNode || token.Principal.ID != node.ID || token.Owner != node.Owner ||
-		!credentialActive(token.CreatedAt, token.ExpiresAt, token.RevokedAt, at) {
-		return domain.Node{}, ErrForbidden
-	}
-	return node, nil
-}
-
 // The terminal event is the durable retirement record. Node rows and their
 // heartbeat, run, and pool history retain their original identities.
 func retiredNodes(ctx context.Context, r store.Reader) (map[domain.ID]*time.Time, error) {

@@ -14,21 +14,13 @@ const (
 	receiptFingerprintVersion      = 1
 )
 
-type receiptFingerprint struct {
-	v1     domain.Hash
-	legacy domain.Hash
-}
-
-// V1 freezes the hash payload across RPC changes. Unversioned receipts may use
-// PascalCase artifact keys. Keep that encoding for replay while an unversioned
-// run.completed fingerprint with artifacts can still be retried at its current
-// lease epoch. Completion preserves the epoch, and replay leaves the audit row intact.
+// V1 freezes the hash payload across RPC changes.
 type receiptFingerprintPayload struct {
 	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
 	Outcome        domain.RunOutcome
-	Artifacts      any // []receiptFingerprintArtifact or []legacyReceiptArtifact
+	Artifacts      []receiptFingerprintArtifact
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []receiptFingerprintDelivery `json:",omitempty"`
 	Probes         []receiptFingerprintProbe
@@ -56,16 +48,6 @@ type receiptFingerprintArtifact struct {
 	SecretScan     domain.SecretScan   `json:"secret_scan"`
 }
 
-type legacyReceiptArtifact struct {
-	SHA256         domain.Hash
-	Type           domain.ArtifactType
-	SchemaVer      int
-	CASRef         string
-	Size           int64
-	RetentionClass string
-	SecretScan     domain.SecretScan
-}
-
 type receiptFingerprintDelivery struct {
 	RepoID       domain.ID
 	CommitSHA256 domain.Hash
@@ -80,7 +62,7 @@ type receiptFingerprintProbe struct {
 }
 
 // fingerprintReceipt receives the validated, normalized receipt.
-func fingerprintReceipt(req RunReceipt, replay bool) (receiptFingerprint, error) {
+func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 	artifacts := make([]receiptFingerprintArtifact, len(req.Artifacts))
 	for i, artifact := range req.Artifacts {
 		artifacts[i] = receiptFingerprintArtifact(artifact)
@@ -103,48 +85,31 @@ func fingerprintReceipt(req RunReceipt, replay bool) (receiptFingerprint, error)
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return receiptFingerprint{}, invalid("receipt cannot be encoded")
+		return "", invalid("receipt cannot be encoded")
 	}
-	fingerprint := receiptFingerprint{v1: domain.SHA256Hex(raw)}
-	if replay && len(artifacts) > 0 {
-		legacy := make([]legacyReceiptArtifact, len(artifacts))
-		for i, artifact := range artifacts {
-			legacy[i] = legacyReceiptArtifact(artifact)
-		}
-		payload.Artifacts = legacy
-		raw, err = json.Marshal(payload)
-		if err != nil {
-			return receiptFingerprint{}, invalid("receipt cannot be encoded")
-		}
-		fingerprint.legacy = domain.SHA256Hex(raw)
-	}
-	return fingerprint, nil
+	return domain.SHA256Hex(raw), nil
 }
 
-func matchReceiptFingerprint(completion domain.AuditRow, fingerprint receiptFingerprint) (bool, error) {
+func matchReceiptFingerprint(completion domain.AuditRow, fingerprint domain.Hash) error {
 	var prior domain.Hash
-	found, unversioned := false, true
+	var found, versioned bool
 	for _, change := range completion.Detail.Changes {
 		switch change.Field {
 		case receiptFingerprintVersionField:
 			var version int
 			if err := json.Unmarshal(change.After, &version); err != nil || version != receiptFingerprintVersion {
-				return true, store.ErrConflict
+				return store.ErrConflict
 			}
-			unversioned = false
+			versioned = true
 		case receiptFingerprintField:
 			if err := json.Unmarshal(change.After, &prior); err != nil {
-				return true, store.ErrConflict
+				return store.ErrConflict
 			}
 			found = true
 		}
 	}
-	if !found && unversioned {
-		// Receipts from before fingerprints existed use the earlier replay checks.
-		return false, nil
+	if versioned && found && prior == fingerprint {
+		return nil
 	}
-	if found && (prior == fingerprint.v1 || (unversioned && fingerprint.legacy != "" && prior == fingerprint.legacy)) {
-		return true, nil
-	}
-	return true, store.ErrConflict
+	return store.ErrConflict
 }

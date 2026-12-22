@@ -3,7 +3,6 @@ package kernel
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
@@ -33,56 +32,6 @@ func TestBatchSuiteDue(t *testing.T) {
 				t.Fatalf("BatchSuiteDue(%+v, %v) = %v, want %v", tc.state, tc.now, got, tc.want)
 			}
 		})
-	}
-}
-
-// TestBatchSuiteRedBisectsToCulprit proves the full suite running red on main's head
-// bisects the batch's commits to the single earliest-failing commit, using O(log n)
-// probe calls rather than one per commit (SPEC §4, requirement 3).
-func TestBatchSuiteRedBisectsToCulprit(t *testing.T) {
-	commits := []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7"}
-	const culprit = "c4"
-	red := map[string]bool{"c4": true, "c5": true, "c6": true, "c7": true}
-
-	calls := 0
-	probe := func(commit string) (bool, error) {
-		calls++
-		return !red[commit], nil
-	}
-
-	got, err := BisectCulprit(commits, probe)
-	if err != nil {
-		t.Fatalf("BisectCulprit: %v", err)
-	}
-	if got != culprit {
-		t.Fatalf("culprit = %q, want %q", got, culprit)
-	}
-	// 7 commits bisect in at most ceil(log2(7))+1 probes; anything near one-per-commit
-	// would defeat the point of bisecting instead of testing every merge individually.
-	if calls > 4 {
-		t.Fatalf("bisect made %d probe calls for %d commits, want at most 4 (O(log n))", calls, len(commits))
-	}
-}
-
-func TestBisectCulpritAllGreenIsAnError(t *testing.T) {
-	commits := []string{"c1", "c2", "c3"}
-	_, err := BisectCulprit(commits, func(string) (bool, error) { return true, nil })
-	if err == nil {
-		t.Fatal("BisectCulprit must error when no commit is red")
-	}
-}
-
-func TestBisectCulpritPropagatesProbeError(t *testing.T) {
-	boom := errors.New("boom")
-	_, err := BisectCulprit([]string{"c1"}, func(string) (bool, error) { return false, boom })
-	if !errors.Is(err, boom) {
-		t.Fatalf("BisectCulprit error = %v, want it to wrap %v", err, boom)
-	}
-}
-
-func TestBisectCulpritRequiresCommits(t *testing.T) {
-	if _, err := BisectCulprit(nil, func(string) (bool, error) { return true, nil }); err == nil {
-		t.Fatal("BisectCulprit must error on an empty commit list")
 	}
 }
 

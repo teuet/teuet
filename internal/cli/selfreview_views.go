@@ -227,31 +227,6 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	return b.String()
 }
 
-func normalizeProposal(p domain.Proposal) domain.Proposal {
-	p.NamedFailures = domain.NonNilSlice(p.NamedFailures)
-	if p.ReplayReport != nil {
-		rr := *p.ReplayReport
-		rr.NamedCasesImproved = domain.NonNilSlice(rr.NamedCasesImproved)
-		rr.NamedCasesRegress = domain.NonNilSlice(rr.NamedCasesRegress)
-		p.ReplayReport = &rr
-	}
-	return p
-}
-
-// Preserve v3 arrays for legacy proposal reports and policy payloads.
-func encodeEvolution(view domain.EvolutionView) domain.EvolutionView {
-	view.Proposals = mapList(view.Proposals, normalizeProposal)
-	view.AntiPatterns = mapList(view.AntiPatterns, func(ap domain.AntiPattern) domain.AntiPattern {
-		ap.Tags = domain.NonNilSlice(ap.Tags)
-		return ap
-	})
-	view.VerifierScripts = mapList(view.VerifierScripts, func(vs domain.VerifierScript) domain.VerifierScript {
-		vs.Tags = domain.NonNilSlice(vs.Tags)
-		return vs
-	})
-	return view
-}
-
 func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	var b strings.Builder
 	asOf := view.AsOf

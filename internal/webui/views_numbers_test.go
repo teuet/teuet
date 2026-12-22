@@ -508,11 +508,11 @@ func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
 		at := view.AsOf
-		all := domain.ProfileWorkType{WorkType: "all", Runs: 50, SuccessRate: domain.Measured(.5, at), ReworkRate: domain.Measured(.5, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
-		bugfix := domain.ProfileWorkType{WorkType: "bugfix", Runs: 25, SuccessRate: domain.Measured(.92, at), ReworkRate: domain.Measured(.08, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
+		all := domain.ProfileWorkType{WorkType: "all", Worker: true, Complexity: domain.ComplexityS, Runs: 50, SuccessRate: domain.Measured(.5, at), ReworkRate: domain.Measured(.5, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
+		bugfix := domain.ProfileWorkType{WorkType: "bugfix", Worker: true, Complexity: domain.ComplexityS, Runs: 25, SuccessRate: domain.Measured(.92, at), ReworkRate: domain.Measured(.08, at), MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at)}
 		docs := bugfix
-		docs.WorkType = "docs"
-		view.Profiles = []domain.ModelProfile{{Runtime: "claude", Model: "sonnet", Effort: "medium", Runs: 50, ByWorkType: []domain.ProfileWorkType{all, bugfix, docs}}}
+		docs.WorkType, docs.Complexity = "docs", domain.ComplexityM
+		view.Profiles = []domain.ModelProfile{{Runtime: "claude", Model: "sonnet", Effort: "medium", Runs: 50, DeclaredCostShare: domain.Measured(.25, at), ByWorkType: []domain.ProfileWorkType{all, bugfix, docs}}}
 		view.ProfilesTotal = domain.ListCount{Total: 1}
 		return view
 	})
@@ -537,6 +537,13 @@ func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
 		if got := browser.EvalString(t, `document.querySelector('.profile-table tbody tr:first-child').textContent`); !strings.Contains(got, "All types") {
 			t.Errorf("at %dpx, first row = %q, want it labelled \"All types\"", tc.width, got)
 		}
+		if got := browser.EvalString(t, `document.querySelector('.profile-table tbody tr:nth-child(2) .profile-type').textContent`); got != "bugfix · S" {
+			t.Errorf("at %dpx, worker task label = %q, want bugfix · S", tc.width, got)
+		}
+		if got := browser.EvalString(t, `document.querySelector('.profile-table td[data-label="Declared cost share"]').textContent`); got != "25.0%" {
+			t.Errorf("at %dpx, declared cost share = %q, want 25.0%%", tc.width, got)
+		}
+		browser.WaitSelector(t, `.profile-table td[data-label="First pass"]`)
 		if tc.mobile {
 			if width := browser.EvalInt(t, `document.documentElement.scrollWidth`); width > tc.width {
 				t.Errorf("page overflows at %dpx: %d", tc.width, width)

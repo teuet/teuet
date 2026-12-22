@@ -77,8 +77,13 @@ type DossierWait struct {
 	Evidence          Evidence    `json:"evidence"`
 }
 
+// CancelledDependency reports whether the wait detail names a cancelled dependency.
+func (w DossierWait) CancelledDependency() bool {
+	return w.WaitingOn == WaitDeps && w.Detail != nil && w.Detail.Ref != "" && w.Detail.Token == string(DossierCancelled)
+}
+
 // WaitDetail is the derived source of a wait: the blocking ask or dependency (Ref) and its
-// kind, state, or recorded reason code (Token). It is display-only; nothing switches on it.
+// kind, state, or recorded reason code (Token). It describes the wait without changing dossier state.
 type WaitDetail struct {
 	Ref   ID     `json:"ref,omitempty"`
 	Token string `json:"token"`
@@ -644,6 +649,8 @@ type DossierCostRow struct {
 
 // ProfileWorkType reports completed-run measurements for one kind of work.
 type ProfileWorkType struct {
+	Worker                    bool             `json:"worker,omitempty"`
+	Complexity                ComplexityTier   `json:"complexity,omitempty"`
 	WorkType                  string           `json:"work_type"`
 	Runs                      int              `json:"runs"`
 	SuccessRate               Reading[float64] `json:"success_rate"`
@@ -653,11 +660,12 @@ type ProfileWorkType struct {
 }
 
 type ModelProfile struct {
-	Runtime    string            `json:"runtime"`
-	Model      string            `json:"model"`
-	Effort     string            `json:"effort,omitempty"`
-	Runs       int               `json:"runs"`
-	ByWorkType []ProfileWorkType `json:"by_work_type"`
+	DeclaredCostShare Reading[float64]  `json:"declared_cost_share"`
+	Runtime           string            `json:"runtime"`
+	Model             string            `json:"model"`
+	Effort            string            `json:"effort,omitempty"`
+	Runs              int               `json:"runs"`
+	ByWorkType        []ProfileWorkType `json:"by_work_type"`
 }
 
 type PoolProfileHeadline struct {
@@ -747,19 +755,6 @@ type BlockerTally struct {
 // ReclaimClass names the residue a reclaim candidate belongs to.
 type ReclaimClass string
 
-const (
-	ReclaimArtifact      ReclaimClass = "artifact"       // unreferenced CAS artifact
-	ReclaimRunDetritus   ReclaimClass = "run_detritus"   // terminal-dossier run logs past retention
-	ReclaimGenomeVersion ReclaimClass = "genome_version" // retired genome version past the window
-)
-
-// ReclaimCandidate is one proposed reclamation, computed purely from ledger facts.
-type ReclaimCandidate struct {
-	Class  ReclaimClass `json:"class"`
-	Ref    string       `json:"ref"` // artifact sha256, or "<track>/v<N>" for a genome version
-	Reason string       `json:"reason"`
-}
-
 // ReclaimReceipt records where a quarantined item went and how to restore it.
 type ReclaimReceipt struct {
 	Class         ReclaimClass `json:"class"`
@@ -770,28 +765,6 @@ type ReclaimReceipt struct {
 	Restore       string       `json:"restore"`
 	QuarantinedAt time.Time    `json:"quarantined_at"`
 	GraceUntil    time.Time    `json:"grace_until"`
-}
-
-// ReclaimSkip is a candidate that apply refused, with the precondition that failed.
-type ReclaimSkip struct {
-	Ref    string `json:"ref"`
-	Reason string `json:"reason"`
-}
-
-// ReclaimPlan is the read-only reclaim proposal plus what is currently quarantined (K7: an
-// unavailable quarantine area is named, not hidden).
-type ReclaimPlan struct {
-	At                    time.Time          `json:"at"`
-	GraceSeconds          int64              `json:"grace_seconds"`
-	Candidates            []ReclaimCandidate `json:"candidates"`
-	Quarantined           []ReclaimReceipt   `json:"quarantined"`
-	QuarantineUnavailable string             `json:"quarantine_unavailable,omitempty"`
-}
-
-// ReclaimResult reports what an apply quarantined and what it skipped.
-type ReclaimResult struct {
-	Quarantined []ReclaimReceipt `json:"quarantined"`
-	Skipped     []ReclaimSkip    `json:"skipped"`
 }
 
 // MineRow is one dossier on the operator's personal landing: the Goals-node facts a row needs plus why it is listed.

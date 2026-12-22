@@ -137,7 +137,11 @@ func (e *engine) RunOfflineReplay(ctx context.Context, tx store.Tx, proposalID d
 	if err != nil {
 		return p, err
 	}
-	report := domain.ReplayReport{EvaluatedAt: now}
+	report := domain.ReplayReport{
+		NamedCasesImproved: []domain.ID{},
+		NamedCasesRegress:  []domain.ID{},
+		EvaluatedAt:        now,
+	}
 	// Replay observes whether a curated case actually receives each policy's
 	// guardrails. The live shadow stage measures what those guardrails do.
 	// Audit proposals are judged on the auditor brief; other layers use the worker brief.

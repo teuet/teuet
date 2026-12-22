@@ -52,7 +52,7 @@ func (c doctorCheck) line() string {
 	if c.Detail != "" {
 		line += " " + c.Detail
 	}
-	if !c.OK && c.Hint != "" {
+	if c.Hint != "" {
 		line += " — fix: " + c.Hint
 	}
 	return line
@@ -80,6 +80,13 @@ func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) [
 		checks = append(checks, checkRepoRoot(id, cfg.RepoRoots[id], registered, regErr))
 	}
 	checks = append(checks, checkServerReachable(regErr))
+	if cfg.HostL3 != nil && cfg.Concurrency > 0 {
+		checks = append(checks, doctorCheck{
+			Name: "hosted L3", OK: true, Warning: true,
+			Detail: "replacing the supervisor drains workers",
+			Hint:   "run the host as its own process with --concurrency 0",
+		})
+	}
 	return checks
 }
 
@@ -208,12 +215,12 @@ func checkServerReachable(regErr error) doctorCheck {
 	return doctorCheck{Name: "server", OK: true, Detail: "reachable"}
 }
 
-// logDoctorWarnings runs the same checks `teuet node doctor` reports and logs a one-line
-// warning per failed check, without blocking `node run` (SPEC §9.3): a joining machine
+// logDoctorWarnings runs the same checks `teuet node doctor` reports and logs one
+// line per warning or failed check, without blocking `node run` (SPEC §9.3): a joining machine
 // should see its environment traps, not be refused work over them.
 func logDoctorWarnings(cfg nodeRunConfig, registered []domain.ID, regErr error, stderr io.Writer) {
 	for _, check := range nodeDoctorChecks(cfg, registered, regErr) {
-		if !check.OK {
+		if !check.OK || check.Warning {
 			fmt.Fprintf(stderr, "teuet node doctor: %s\n", check.line())
 		}
 	}
@@ -230,6 +237,8 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	server := p.String("server", "", "remote team server URL")
 	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
 	isolate := p.Bool("isolate-user-config", false, "check the node as if run with project-only runtime settings")
+	concurrency := p.Int("concurrency", 1, "worker slots used by node run")
+	hostL3 := optional(p, "host-l3", "hosted supervisor JSON used by node run", parseHostL3Spec)
 	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
 	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
 	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable); defaults to the joined node's repo roots", parseRepoMapping)
@@ -242,6 +251,8 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	}
 	return nodeDoctorConfig{viewerTokenFile: strings.TrimSpace(*viewerToken), nodeRunConfig: nodeRunConfig{
 		IsolateUserConfig: *isolate,
+		Concurrency:       *concurrency,
+		HostL3:            *hostL3,
 		NodeID:            domain.ID(strings.TrimSpace(*nodeID)),
 		Target:            targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
 		Runtimes:          *runtimes,

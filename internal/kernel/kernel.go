@@ -66,7 +66,6 @@ type Config struct {
 	Metrics   metrics.Reporter
 	// Team services.
 	ReadDB        store.Store       // optional read-replica store for views/metrics (SPEC §11.1); defaults to primary db
-	Quarantine    cas.Store         // optional quarantine area for reclaimed CAS bytes; reclaim is unavailable without it
 	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
 	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
 }
@@ -699,11 +698,6 @@ type Commands interface {
 	ClaimRef(context.Context, domain.Principal, work.ClaimRefRequest) (work.ClaimRefResult, error)
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
 	Sweep(context.Context) error
-	// State garbage collection: a read-only plan, then reversible quarantine with receipts.
-	ReclaimPlan(context.Context) (domain.ReclaimPlan, error)
-	ApplyReclaim(ctx context.Context, actor domain.Principal, refs []string) (domain.ReclaimResult, error)
-	RestoreReclaimed(ctx context.Context, actor domain.Principal, hash domain.Hash) error
-	PurgeQuarantined(ctx context.Context, actor domain.Principal, hash domain.Hash) error
 
 	// Fleet execution commands (SPEC §4, §7.4, §8, §9.1–§9.7, §10.1–§10.3).
 	SetRollingCap(context.Context, domain.Principal, SetRollingCapRequest) (domain.BudgetPolicy, error)
@@ -787,7 +781,6 @@ type Queries interface {
 	Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Repositories(context.Context) ([]domain.Repository, error)
-	AuthenticateNode(context.Context, domain.Hash) (domain.Node, error)
 	AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error)
 	Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error)
 	Members(context.Context) ([]domain.TeamMember, error)

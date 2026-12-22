@@ -184,3 +184,44 @@ func TestDoctorReportsModelTiers(t *testing.T) {
 		t.Errorf("best profile marked dominated: %s", lines[3])
 	}
 }
+
+func TestMixedHostAndWorkersWarns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"mixed", []string{"--host-l3", `{"member":"alice","runtime":"claude"}`}, true},
+		{"host only", []string{"--host-l3", `{"member":"alice","runtime":"claude"}`, "--concurrency", "0"}, false},
+		{"workers only", []string{"--concurrency", "2"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, err := parseNodeRunArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doctor, _, err := parseNodeDoctorArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			logDoctorWarnings(run, nil, nil, &stderr)
+			const hint = "run the host as its own process with --concurrency 0"
+			if strings.Contains(stderr.String(), hint) != tc.want {
+				t.Fatalf("node run report: %s", &stderr)
+			}
+			found := false
+			for _, check := range nodeDoctorChecks(doctor.nodeRunConfig, nil, nil) {
+				if check.Name == "hosted L3" {
+					found = true
+					if !check.OK || !check.Warning || !strings.Contains(check.line(), hint) {
+						t.Fatalf("unexpected doctor check: %+v", check)
+					}
+				}
+			}
+			if found != tc.want {
+				t.Fatalf("node doctor warning present = %t, want %t", found, tc.want)
+			}
+		})
+	}
+}

@@ -132,14 +132,16 @@ func (f *fleetKernelStub) RegisterNode(_ context.Context, actor domain.Principal
 	return node, nil
 }
 
-func (f *fleetKernelStub) AuthenticateNode(_ context.Context, tokenHash domain.Hash) (domain.Node, error) {
+func (f *fleetKernelStub) AuthenticateToken(_ context.Context, tokenHash domain.Hash) (domain.AuthenticatedPrincipal, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	node, ok := f.nodesByHash[tokenHash]
 	if !ok {
-		return domain.Node{}, store.ErrNotFound
+		return domain.AuthenticatedPrincipal{}, kernel.ErrForbidden
 	}
-	return node, nil
+	return domain.AuthenticatedPrincipal{
+		Principal: domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, Owner: node.Owner,
+	}, nil
 }
 
 func (f *fleetKernelStub) PullLease(_ context.Context, actor domain.Principal, _ kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {

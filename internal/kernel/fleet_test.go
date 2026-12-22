@@ -475,14 +475,14 @@ func TestNodeRegistrationAuthenticationAndDeclarationCAS(t *testing.T) {
 	ctx := t.Context()
 
 	equal(t, "default quota sharing", ff.node.QuotaSharing, domain.QuotaOwnOnly)
-	authed := unwrap(ff.svc.AuthenticateNode(ctx, ff.node.TokenHash))(t)
-	equal(t, "authenticated node ID", authed.ID, ff.node.ID)
+	authed := unwrap(ff.svc.AuthenticateToken(ctx, ff.node.TokenHash))(t)
+	equal(t, "authenticated node ID", authed.Principal.ID, ff.node.ID)
 
-	_, err := ff.svc.AuthenticateNode(ctx, domain.Hash("not-a-sha256"))
-	equal(t, "malformed hash rejected", errors.Is(err, ErrInvalid), true)
+	_, err := ff.svc.AuthenticateToken(ctx, domain.Hash("not-a-sha256"))
+	equal(t, "malformed hash rejected", errors.Is(err, ErrForbidden), true)
 
-	_, err = ff.svc.AuthenticateNode(ctx, domain.SHA256Hex([]byte("unknown")))
-	equal(t, "unknown hash not found", errors.Is(err, store.ErrNotFound), true)
+	_, err = ff.svc.AuthenticateToken(ctx, domain.SHA256Hex([]byte("unknown")))
+	equal(t, "unknown hash rejected", errors.Is(err, ErrForbidden), true)
 
 	// Duplicate token hash rejected.
 	_, err = ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{

@@ -1048,7 +1048,9 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		Proposals: []domain.Proposal{{
 			ID: propID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
 			Title: "Tighten verifier prompt", NamedFailures: []domain.ID{dos1ID, dos2ID}, State: domain.ProposalCanary,
-			ExpiresAt: testTime.Add(10 * 24 * time.Hour), ReplayReport: &domain.ReplayReport{Passed: true},
+			ExpiresAt: testTime.Add(10 * 24 * time.Hour), ReplayReport: &domain.ReplayReport{
+				Passed: true, NamedCasesImproved: []domain.ID{}, NamedCasesRegress: []domain.ID{},
+			},
 		}},
 		GlobalRules: []domain.GlobalRule{{
 			ID: ruleID, Text: "Always verify migration invariants", SourceProposalID: ptr(propID),

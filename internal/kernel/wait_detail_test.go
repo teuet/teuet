@@ -63,3 +63,30 @@ func TestWaitDetailLeavesParkedWaitNone(t *testing.T) {
 		t.Fatalf("parked row = %+v ok=%v", w, ok)
 	}
 }
+
+func TestCancelledDependencyIsNamed(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	active := f.create()
+	cancelled := f.create()
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	draft := f.draft(active.ID, cancelled.ID)
+	draft.Owner = alice.ID
+	blocked := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+	f.steer(cancelled, domain.SteerCancel, domain.SteerPayload{})
+
+	checkWait := func(w domain.DossierWait) {
+		t.Helper()
+		equal(t, "waiting dossier", w.DossierID, blocked.ID)
+		equal(t, "wait kind", w.WaitingOn, domain.WaitDeps)
+		if w.Detail == nil || w.Detail.Ref != cancelled.ID || w.Detail.Token != "cancelled" {
+			t.Fatalf("wait detail = %+v, want dependency %s cancelled", w.Detail, cancelled.ID)
+		}
+	}
+	w, ok := nowWait(t, f, blocked.ID)
+	equal(t, "Now has wait", ok, true)
+	checkWait(w)
+	brief := unwrap(f.svc.L3Brief(ctx, alice, alice.ID))(t)
+	equal(t, "brief escalation count", len(brief.Escalations), 1)
+	checkWait(brief.Escalations[0])
+}

@@ -189,6 +189,7 @@ If the new binary fails after installation, use
 the node.
 
 ## 6. Use teuet from your agent
+See [Run an L3 supervisor](L3.md) for hosted and standalone supervision.
 
 A desktop or IDE agent (Claude Code, Codex, Antigravity, or any MCP client)
 can act as this node directly, instead of `teuet node run` polling in the

@@ -44,6 +44,26 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		}
 		view := buildAttentionView(dossiers, krs, asks, findings, owner, at)
 		view.Reminders = modelCostReminders(pools, at)
+		costs := profileDeclaredCosts(pools)
+		priced := 0
+		for _, cost := range costs {
+			if cost != nil {
+				priced++
+			}
+		}
+		if priced >= 2 {
+			runs, err := r.Runs(ctx, nil)
+			if err != nil {
+				return domain.AttentionView{}, err
+			}
+			passes, err := workerFirstPass(ctx, r, runs, at)
+			if err != nil {
+				return domain.AttentionView{}, err
+			}
+			if reminder := cheaperProfileReminder(runs, indexDossiers(dossiers), passes, costs); reminder != "" {
+				view.Reminders = append(view.Reminders, reminder)
+			}
+		}
 		for i := range view.Items {
 			it := &view.Items[i]
 			if it.DossierID == "" {
@@ -232,6 +252,66 @@ func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, passes map[domain.ID]bool, costs map[ScorecardKey]*float64) string {
+	type profile struct {
+		key  ScorecardKey
+		size domain.ComplexityTier
+	}
+	counts := make(map[profile]domain.MetricRatio)
+	for _, run := range runs {
+		passed, counted := passes[run.ID]
+		if !counted {
+			continue
+		}
+		key := profileKey(run)
+		if costs[key] == nil {
+			continue
+		}
+		size := dossiers[*run.DossierID].ComplexityTier
+		if size == nil {
+			continue
+		}
+		p := profile{key, *size}
+		count := counts[p]
+		count.Denominator++
+		if passed {
+			count.Numerator++
+		}
+		counts[p] = count
+	}
+	var eligible []profile
+	for p, count := range counts {
+		if count.Denominator >= 20 {
+			eligible = append(eligible, p)
+		}
+	}
+	slices.SortFunc(eligible, func(a, b profile) int {
+		return cmp.Or(cmp.Compare(a.size, b.size), cmp.Compare(*costs[a.key], *costs[b.key]), compareScorecardKeys(a.key, b.key))
+	})
+	name := func(k ScorecardKey) string {
+		if k.Effort == "" {
+			return k.Runtime + "/" + k.Model
+		}
+		return k.Runtime + "/" + k.Model + "@" + k.Effort
+	}
+	for i, cheap := range eligible {
+		a := counts[cheap]
+		for _, expensive := range eligible[i+1:] {
+			if expensive.size != cheap.size {
+				break
+			}
+			b := counts[expensive]
+			c, e := *costs[cheap.key], *costs[expensive.key]
+			if c < e && a.Numerator*b.Denominator >= b.Numerator*a.Denominator {
+				return fmt.Sprintf("Consider %s for complexity %s (%.1f%% first pass, declared cost %g) over %s (%.1f%% first pass, declared cost %g)",
+					name(cheap.key), cheap.size, 100*float64(a.Numerator)/float64(a.Denominator),
+					c, name(expensive.key), 100*float64(b.Numerator)/float64(b.Denominator), e)
+			}
+		}
+	}
+	return ""
 }
 
 func firstLive(byID map[domain.ID]domain.Dossier, ids []domain.ID) (domain.Dossier, bool) {

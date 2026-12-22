@@ -122,32 +122,10 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 	return false, nil
 }
 
-func latestWorkerRuntime(runs []domain.Run, intentRev *domain.Revision) string {
-	var best *domain.Run
-	for i := range runs {
-		r := &runs[i]
-		if r.Role != domain.RunWorker || r.ShadowProposalID != nil || r.Runtime == "" ||
-			(intentRev != nil && r.IntentRev != *intentRev) {
-			continue
-		}
-		if r.Outcome != nil && *r.Outcome == domain.RunLeaseLost {
-			continue
-		}
-		if best == nil || r.StartedAt.After(best.StartedAt) ||
-			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
-			best = r
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return best.Runtime
-}
-
-func latestWorkerRuntimeForRole(runs []domain.Run, intentRev domain.Revision, role domain.RunRole) string {
-	rt := latestWorkerRuntime(runs, &intentRev)
+func workerRuntimeForRole(runs []domain.Run, intentRev domain.Revision, role domain.RunRole) string {
+	rt := domain.LatestWorkerRuntime(runs, &intentRev)
 	if rt == "" && role == domain.RunAuditor {
-		return latestWorkerRuntime(runs, nil)
+		return domain.LatestWorkerRuntime(runs, nil)
 	}
 	return rt
 }
@@ -370,10 +348,10 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			}
 		}
 		if avoidRuntime == "" {
-			avoidRuntime = latestWorkerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
+			avoidRuntime = workerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
 		}
 	} else if role == domain.RunAuditor && dossierPtr != nil && avoidRuntime == "" {
-		avoidRuntime = latestWorkerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
+		avoidRuntime = workerRuntimeForRole(dossierRuns, dossierPtr.Intent.Rev, role)
 	}
 
 	if role == domain.RunMerge && dossierPtr != nil && req.ShadowProposalID == nil {
@@ -907,7 +885,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				if err != nil {
 					return PullResult{}, err
 				}
-				workerRuntime = latestWorkerRuntimeForRole(dossierRuns, d.Intent.Rev, run.Role)
+				workerRuntime = workerRuntimeForRole(dossierRuns, d.Intent.Rev, run.Role)
 			}
 			dCopy := d
 			dossierPtr = &dCopy
@@ -1518,7 +1496,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if dossier != nil {
 			attemptNo = len(dossier.Attempts) + 1
 			if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-				workerRuntime = latestWorkerRuntimeForRole(dossierRuns, dossier.Intent.Rev, run.Role)
+				workerRuntime = workerRuntimeForRole(dossierRuns, dossier.Intent.Rev, run.Role)
 			}
 		}
 		ranked, err := s.selectScoredArms(ctx, tx, dossier, run.Role, attemptNo, workerRuntime, filtered.survivors,
@@ -2651,21 +2629,5 @@ func fleetWorkerBranch(dossierID, runID domain.ID) string {
 	if runID == "" {
 		return ""
 	}
-	return "fleet/" + fleetPathSegment(string(dossierID)) + "/" + fleetPathSegment(string(runID))
-}
-
-func fleetPathSegment(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	s := strings.Trim(b.String(), ".")
-	if s == "" {
-		return "item"
-	}
-	return s
+	return "fleet/" + domain.FleetPathSegment(string(dossierID)) + "/" + domain.FleetPathSegment(string(runID))
 }

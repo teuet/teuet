@@ -1087,3 +1087,40 @@ func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
 		})
 	}
 }
+
+func TestSteerDependsOnNeedsGoalScope(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		err  string
+		want *[]domain.ID
+	}{
+		{"--scope info --note revised --depends-on d-2", "different scope", nil},
+		{"--scope priority --base-rev 3 --priority 2 --depends-on none", "different scope", nil},
+		{"--scope goal_acceptance --base-rev 3 --depends-on none", "requires --goal", nil},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none --depends-on d-2", "must be used alone", nil},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on d-2 --depends-on d-3", "", ptr([]domain.ID{"d-2", "d-3"})},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --depends-on none", "", ptr([]domain.ID{})},
+		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			op, err := parseOperator(strings.Fields("steer --dossier d-1 " + tc.args))
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("parse error = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			l0 := new(routes)
+			if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
+				t.Fatal(err)
+			}
+			request := l0.invoked[len(l0.invoked)-1].(steer.Request)
+			if !reflect.DeepEqual(request.Payload.DependsOn, tc.want) {
+				t.Fatalf("dependencies = %v, want %v", request.Payload.DependsOn, tc.want)
+			}
+		})
+	}
+}

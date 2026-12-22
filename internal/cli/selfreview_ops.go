@@ -332,7 +332,7 @@ func proposalEvidenceOperation(p *options, args []string, canary bool) (parsedOp
 }
 
 func proposalResult(p domain.Proposal, now time.Time) opResult {
-	return opResult{data: normalizeProposal(p), text: formatProposal(p, now)}
+	return opResult{data: p, text: formatProposal(p, now)}
 }
 
 type proposalApprovalResult struct {
@@ -352,7 +352,7 @@ func approveProposalOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		res := proposalApprovalResult{Proposal: normalizeProposal(prop), GenomeVersion: gv}
+		res := proposalApprovalResult{Proposal: prop, GenomeVersion: gv}
 		return summary(res, "proposal %s approved; promoted %s v%d (%s)", shortID(prop.ID), gv.Track, gv.Version, gv.Label), nil
 	})
 }
@@ -367,7 +367,6 @@ func rejectProposalOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		prop = normalizeProposal(prop)
 		reasonSuffix := ""
 		if prop.DecisionReason != "" {
 			reasonSuffix = fmt.Sprintf(": %q", prop.DecisionReason)

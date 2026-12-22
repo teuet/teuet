@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -145,4 +146,66 @@ func TestCheckOnlySteerKeepsApproach(t *testing.T) {
 	after := f.dossier(d.ID)
 	equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
 	equal(t, "approach", after.Approach, approach)
+}
+
+func TestGoalSteerReplacesDependencies(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	ids := &sequentialIDs{}
+	svc := New(db, &manualClock{at: time.Unix(1, 0)}, ids, Config{}, steer.New(ids), nil)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	o := unwrap(svc.CreateObjective(ctx, alice, "Deliver a report", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, alice, o.ID, "Summarize results"))(t)
+	create := func(goal string, deps ...domain.ID) domain.Dossier {
+		return unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+			KRID: kr.ID, Owner: bob.ID, Intent: domain.IntentDraft{Goal: goal}, DependsOn: deps,
+		}))(t)
+	}
+	first := create("Gather results")
+	second := create("Review results")
+	for _, tc := range []struct {
+		name string
+		deps *[]domain.ID
+		want []domain.ID
+	}{
+		{"replace", ptr([]domain.ID{second.ID, second.ID}), []domain.ID{second.ID}},
+		{"clear", ptr([]domain.ID{}), []domain.ID{}},
+		{"keep", nil, []domain.ID{first.ID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := create("Write the report", first.ID)
+			goal := d.Intent.Goal
+			if tc.deps == nil {
+				goal = "Write the summary"
+			}
+			result := unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerGoalAcceptance, Kind: domain.SteerStateMutating, BaseRev: &d.Rev,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: goal}, DependsOn: tc.deps},
+			}))(t)
+			equal(t, "outcome", result.Outcome, steer.Applied)
+			after := unwrap(svc.Dossier(ctx, d.ID))(t)
+			equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
+			if !slices.Equal(after.DependsOn, tc.want) {
+				t.Fatalf("dependencies = %v, want %v", after.DependsOn, tc.want)
+			}
+			wait := domain.WaitDeps
+			if len(tc.want) == 0 {
+				wait = domain.WaitNone
+			}
+			equal(t, "wait", after.WaitingOn, wait)
+		})
+	}
+	downstream := create("Publish results", first.ID)
+	for _, id := range []domain.ID{first.ID, downstream.ID, "unknown"} {
+		_, err := svc.ApplySteer(ctx, bob, steer.Request{
+			DossierID: first.ID, Scope: domain.SteerGoalAcceptance, Kind: domain.SteerStateMutating, BaseRev: &first.Rev,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: first.Intent.Goal}, DependsOn: ptr([]domain.ID{id})},
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("dependency %s returned %v, want invalid", id, err)
+		}
+		equal(t, "revision after rejection", unwrap(svc.Dossier(ctx, first.ID))(t).Rev, first.Rev)
+	}
 }

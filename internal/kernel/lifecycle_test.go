@@ -1,9 +1,7 @@
 package kernel
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -355,46 +353,6 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 	deliver.DeliverySHA256 = nil
 	_, err = f.svc.RecordReceipt(ctx, actorFor(otherRun), deliver)
 	equal(t, "changed delivery selector is a collision", errors.Is(err, store.ErrConflict), true)
-}
-
-func TestReceiptReplayAcrossVersions(t *testing.T) {
-	for _, tc := range []struct {
-		release  string
-		artifact string
-	}{
-		{"M3", `{"SHA256":%q,"Type":"log","SchemaVer":1,"CASRef":%q,"Size":3,"RetentionClass":"evidence","SecretScan":"clean"}`},
-		{"M4", `{"sha256":%q,"type":"log","schema_ver":1,"cas_ref":%q,"size":3,"retention_class":"evidence","secret_scan":"clean"}`},
-	} {
-		t.Run(tc.release, func(t *testing.T) {
-			f := newFixture(t)
-			run := f.start(f.create(), domain.RunWorker)
-			actor := actorFor(run)
-			log := artifact(domain.ArtifactLog, "log")
-			req := RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed, Artifacts: []domain.Artifact{log}}
-			finished := unwrap(f.svc.RecordReceipt(t.Context(), actor, req))(t)
-
-			// Install the exact normalized JSON fingerprint written by the shipped watcher.
-			payload := fmt.Sprintf(`{"RunID":%q,"LeaseEpoch":%d,"Outcome":"failed","Artifacts":[%s],"DeliverySHA256":null,"Probes":[],"Tokens":null,"Cost":null,"CostBasis":null,"SessionID":"","WorktreePath":"","ChangedPaths":[],"ErrorClass":"","ErrorMessage":"","RetryAt":null}`,
-				run.ID, run.LeaseEpoch, fmt.Sprintf(tc.artifact, log.SHA256, log.CASRef))
-			hash := unwrap(json.Marshal(domain.SHA256Hex([]byte(payload))))(t)
-			for i := range f.db.tx.events {
-				ev := &f.db.tx.events[i]
-				if ev.Kind == domain.EventRunCompleted && ev.EntityID == run.ID {
-					ev.Detail.Changes = []domain.FieldChange{{Field: "receipt_sha256", After: hash}}
-				}
-			}
-
-			before := len(f.db.tx.events)
-			replayed := unwrap(f.svc.RecordReceipt(t.Context(), actor, req))(t)
-			equal(t, "replayed completion time", *replayed.EndedAt, *finished.EndedAt)
-			req.Artifacts[0].RetentionClass = "changed"
-			_, err := f.svc.RecordReceipt(t.Context(), actor, req)
-			if !errors.Is(err, store.ErrConflict) {
-				t.Fatalf("changed artifact replay = %v, want ErrConflict", err)
-			}
-			equal(t, "no new events", len(f.db.tx.events), before)
-		})
-	}
 }
 
 func TestSteerTransitionsAndFencing(t *testing.T) {

@@ -47,6 +47,9 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 	if payload.RepoTargets != nil && req.Scope != domain.SteerGoalAcceptance {
 		return fmt.Errorf("only a goal_acceptance steer can replace repository targets")
 	}
+	if payload.DependsOn != nil && req.Scope != domain.SteerGoalAcceptance {
+		return fmt.Errorf("only a goal_acceptance steer can replace dependencies")
+	}
 	if tier := payload.MinModelTier; tier != nil {
 		if req.Scope != domain.SteerGoalAcceptance {
 			return fmt.Errorf("only a goal_acceptance steer can change the minimum model tier")
@@ -146,6 +149,10 @@ func normalizePayload(payload domain.SteerPayload) domain.SteerPayload {
 			targets[i].PathsHint = append([]string{}, targets[i].PathsHint...)
 		}
 		payload.RepoTargets = &targets
+	}
+	if payload.DependsOn != nil {
+		deps := domain.OrderedIDs(*payload.DependsOn)
+		payload.DependsOn = &deps
 	}
 	if payload.Park != nil {
 		park := *payload.Park
@@ -248,6 +255,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 		intent := candidate.Payload.Intent
 		return intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance) ||
 			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
+			(candidate.Payload.DependsOn != nil && !slices.Equal(*candidate.Payload.DependsOn, dossier.DependsOn)) ||
 			(candidate.Payload.RepoTargets != nil && !domain.EqualRepoTargets(*candidate.Payload.RepoTargets, dossier.RepoTargets))
 	case domain.SteerPark:
 		return previous.Scope == domain.SteerReactivate && dossier.State == domain.DossierOpen
@@ -307,7 +315,8 @@ func reasserts(prior, candidate domain.Steer) bool {
 		a, b := prior.Payload.Intent, candidate.Payload.Intent
 		return a != nil && a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance) &&
 			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets) &&
-			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier)
+			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier) &&
+			reflect.DeepEqual(prior.Payload.DependsOn, candidate.Payload.DependsOn)
 	case domain.SteerPark:
 		return samePark(prior.Payload.Park, candidate.Payload.Park)
 	case domain.SteerReactivate:

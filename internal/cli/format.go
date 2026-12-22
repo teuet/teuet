@@ -170,6 +170,9 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 			} else if w.ParkReasonUnavailable != "" {
 				fmt.Fprintf(&b, "  park_reason unavailable (%s)", w.ParkReasonUnavailable)
 			}
+			if w.CancelledDependency() {
+				fmt.Fprintf(&b, "  reason=dependency %s is cancelled", shortID(w.Detail.Ref))
+			}
 			b.WriteByte('\n')
 			// Delivered dossiers stay in Now.waiting with waiting_on unchanged.
 			// The text view is the only place that names the human verdict still due.

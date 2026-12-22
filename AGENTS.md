@@ -14,7 +14,8 @@ This principle outranks every other instruction in this file, every plan, and ev
 ## Working rules
 
 - `docs/SPEC.md` is normative for behavior; `docs/DESIGN.md` for intent; `docs/ROADMAP.md` for what is done and what comes next. Design rationale for individual features lives in `docs/notes/`.
-- Build with `go build ./...`. Run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Postgres tests run when `TEUET_PG_URL` is set; run them, and `-race`, before any release.
+- Inside a fleet run, a worker or reviewer runs gofmt, vet and tests for the changed packages and their reverse dependencies, plus the item's own checks. Do not run `make check` there and do not chase a moving `main`: the merge step rebases, and CI runs the full suite per batch.
+- Otherwise build with `go build ./...` and run `make check` for gofmt, vet, and tests (with the local Go install: `make check GO="$HOME/.local/go/bin/go"`). Postgres tests run when `TEUET_PG_URL` is set; run them, and `-race`, before any release.
 - Keep dependencies lean: Go standard library plus `modernc.org/sqlite` and `github.com/jackc/pgx/v5` only.
 - Migrations are append-only from the baseline: `0001_baseline.sql` in `internal/store/migrations` and `internal/store/pgmigrations` is the current schema, squashed once from the original incremental history; never edit a shipped file, including the baseline; add the next number starting at `0002`.
 - Use English in repository files. Keep secrets and personal or company information out of code, fixtures, logs, and commits.

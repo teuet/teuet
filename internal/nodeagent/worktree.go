@@ -36,7 +36,7 @@ func NewGitWorktreeManager(baseDir string) WorktreeManager {
 // and repository: dossierID and runID alone decide it (SPEC K2), so a node can recompute it
 // from the ledger's IDs without L0 ever learning the node-local base directory.
 func worktreeDir(absBase, absRepo string, dossierID, runID domain.ID) string {
-	return filepath.Join(absBase, sanitizePathSegment(string(dossierID)), sanitizePathSegment(string(runID)),
+	return filepath.Join(absBase, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)),
 		fmt.Sprintf("%x", sha256.Sum256([]byte(absRepo))))
 }
 
@@ -130,7 +130,7 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 			return Worktree{}, fmt.Errorf("checkout isolated workspace: %w", err)
 		}
 	} else {
-		branch = fmt.Sprintf("fleet/%s/%s", sanitizePathSegment(string(dossierID)), sanitizePathSegment(string(runID)))
+		branch = fmt.Sprintf("fleet/%s/%s", domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)))
 		if !merge.IsFleetBranch(branch) {
 			return Worktree{}, fmt.Errorf("invalid worker branch %q", branch)
 		}
@@ -175,7 +175,7 @@ func (m *gitWorktreeManager) dossierDirs() []domain.ID {
 // the (sanitized) run ids whose worktree it removed, so the caller can also drop their
 // node-local stream files (SPEC; dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ).
 func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]bool) []domain.ID {
-	dir := filepath.Join(m.baseDir, sanitizePathSegment(string(dossierID)))
+	dir := filepath.Join(m.baseDir, domain.FleetPathSegment(string(dossierID)))
 	runs, _ := os.ReadDir(dir)
 	var removed []domain.ID
 	for _, r := range runs {
@@ -251,22 +251,6 @@ func (m *gitWorktreeManager) ChangedPaths(ctx context.Context, worktreePath stri
 	}
 
 	return slices.Sorted(maps.Keys(seen)), nil
-}
-
-func sanitizePathSegment(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	s := strings.Trim(b.String(), ".")
-	if s == "" {
-		return "item"
-	}
-	return s
 }
 
 // Worktree containment accepts relative paths, while CLI repository selection requires absolute paths.

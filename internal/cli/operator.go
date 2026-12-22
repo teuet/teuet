@@ -454,7 +454,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			return opResult{data: encodeEvolution(view), text: formatEvolutionView(view, s.now())}, nil
+			return opResult{data: view, text: formatEvolutionView(view, s.now())}, nil
 		}
 	case "metrics":
 		return localOperation(metricsOperation(p, rest))
@@ -967,6 +967,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		}
 		return tier, nil
 	})
+	deps := repeated(p, "depends-on", "replacement dependency dossier ID for scope goal_acceptance (repeatable, or none to clear)", nonempty[domain.ID])
 	acceptance := checks(p)
 	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given`, func(raw string) (domain.RepoTarget, error) {
 		return strictJSON[domain.RepoTarget](strings.NewReader(raw))
@@ -1030,6 +1031,19 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 			if *minTier != nil && *goal == nil {
 				return errors.New("--min-model-tier requires --goal")
 			}
+			if len(*deps) > 0 {
+				if *goal == nil {
+					return errors.New("--depends-on requires --goal")
+				}
+				list := *deps
+				if slices.Contains(list, "none") {
+					if len(list) != 1 {
+						return errors.New("--depends-on none must be used alone")
+					}
+					list = []domain.ID{}
+				}
+				payload.DependsOn = &list
+			}
 			payload.MinModelTier = *minTier
 			if *goal != nil {
 				intent := &domain.IntentDraft{Goal: **goal, Acceptance: *acceptance}
@@ -1078,6 +1092,13 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		}
 		if resolved.OnBehalfOf, err = resolveOptID(ctx, s, domain.EntityMember, req.OnBehalfOf); err != nil {
 			return opResult{}, err
+		}
+		if resolved.Payload.DependsOn != nil {
+			list, err := resolveIDs(ctx, s, domain.EntityDossier, *resolved.Payload.DependsOn)
+			if err != nil {
+				return opResult{}, err
+			}
+			resolved.Payload.DependsOn = &list
 		}
 		if resolved.Payload.RepoTargets != nil {
 			list := append([]domain.RepoTarget{}, (*resolved.Payload.RepoTargets)...)
@@ -1143,7 +1164,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 var steerPayloadScopes = map[string]domain.SteerScope{
 	"note": domain.SteerInfo, "goal": domain.SteerGoalAcceptance, "check": domain.SteerGoalAcceptance,
 	"title": domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance, "min-model-tier": domain.SteerGoalAcceptance,
-	"approach": domain.SteerApproach, "priority": domain.SteerPriority,
+	"depends-on": domain.SteerGoalAcceptance, "approach": domain.SteerApproach, "priority": domain.SteerPriority,
 	"reason": domain.SteerPark, "reactivate-at": domain.SteerPark,
 }
 

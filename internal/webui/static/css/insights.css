@@ -192,7 +192,7 @@ details.fold { display: block; width: auto; height: auto; }
 @media (min-width: 641px) {
   .profile-table {
     display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) repeat(5, minmax(0, 1fr));
   }
 }
 @media (max-width: 640px) {

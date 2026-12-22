@@ -85,7 +85,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) 
 }
 
 // dependencyDepth validates the proposed edges and finds the longest upstream chain.
-func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
+func (c command) dependencyDepth(id domain.ID, deps []domain.ID, requireKnown bool) (int, error) {
 	const visiting = -1
 	depths := make(map[domain.ID]int)
 	var visit func(domain.ID) (int, error)
@@ -102,6 +102,9 @@ func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
 				return 0, invalid("empty dependency ID")
 			}
 			d, err := c.tx.Dossier(c.ctx, current)
+			if errors.Is(err, store.ErrNotFound) && requireKnown && slices.Contains(deps, current) {
+				return 0, invalid(fmt.Sprintf("unknown dependency %s", current))
+			}
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return 0, err
 			}
@@ -283,7 +286,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
 	}
-	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
+	depth, err := c.dependencyDepth(d.ID, d.DependsOn, false)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
@@ -357,7 +360,7 @@ func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, i
 		if slices.Equal(d.DependsOn, next.DependsOn) {
 			return d, nil
 		}
-		if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
+		if _, err := c.dependencyDepth(id, next.DependsOn, false); err != nil {
 			return domain.Dossier{}, err
 		}
 		next, err = c.save(d, next, domain.EventDependencyChanged, domain.EventDetail{})

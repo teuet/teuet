@@ -216,70 +216,7 @@ func parseShadowBrief(brief string) (string, []domain.Check) {
 		}
 	}
 
-	// Older dispatchers and recoverable leases still use a prose brief.
-	var checks []domain.Check
-	section := ""
-	for line := range strings.SplitSeq(brief, "\n") {
-		t := strings.TrimSpace(line)
-		switch t {
-		case "Acceptance checks:":
-			section = "acceptance"
-			continue
-		case "Verifier scripts:":
-			section = "scripts"
-			continue
-		}
-		if section == "" {
-			continue
-		}
-		if !strings.HasPrefix(t, "- ") {
-			section = ""
-			continue
-		}
-		item := strings.TrimSpace(strings.TrimPrefix(t, "- "))
-		switch section {
-		case "acceptance":
-			if chk, ok := parseAcceptanceBullet(item); ok {
-				checks = append(checks, chk)
-			}
-		case "scripts":
-			if name, spec, ok := strings.Cut(item, ":"); ok {
-				name, spec = strings.TrimSpace(name), strings.TrimSpace(spec)
-				if name != "" && spec != "" {
-					checks = append(checks, domain.Check{ID: domain.ID(name), Kind: domain.CheckProbe, Spec: spec, Required: true})
-				}
-			}
-		}
-	}
-	return brief, filterProbeChecks(checks)
-}
-
-func parseAcceptanceBullet(item string) (domain.Check, bool) {
-	required := false
-	switch {
-	case strings.HasPrefix(item, "[required] "):
-		required = true
-		item = strings.TrimSpace(strings.TrimPrefix(item, "[required] "))
-	case strings.HasPrefix(item, "[optional] "):
-		item = strings.TrimSpace(strings.TrimPrefix(item, "[optional] "))
-	default:
-		return domain.Check{}, false
-	}
-	left, spec, ok := strings.Cut(item, "): ")
-	if !ok {
-		return domain.Check{}, false
-	}
-	idx := strings.LastIndex(left, " (")
-	if idx <= 0 {
-		return domain.Check{}, false
-	}
-	id := strings.TrimSpace(left[:idx])
-	kind := domain.CheckKind(strings.TrimSpace(left[idx+2:]))
-	spec = strings.TrimSpace(spec)
-	if id == "" || spec == "" {
-		return domain.Check{}, false
-	}
-	return domain.Check{ID: domain.ID(id), Kind: kind, Spec: spec, Required: required}, true
+	return brief, nil
 }
 
 func filterProbeChecks(checks []domain.Check) []domain.Check {

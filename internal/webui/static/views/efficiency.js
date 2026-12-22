@@ -438,25 +438,18 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
   return page;
 }
 
-// workTypeLabel names a by_work_type row's own task type once (never repeated under every metric
-// column): "all" is the all-types summary L0 computes alongside the per-type breakdown, "other" is
-// every dossier with no task_type set at all (L0 always lists it last), and everything else is the
-// task_type field verbatim -- grouping is by that one field only, never a routing context tag
-// (language, tier) a dossier also carries (SPEC §4.3).
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
 
-// One row per (profile, task type) -- a profile with runs across several task types is several
-// rows, not one row nesting every task type inside each of Success/Rework/Time/Cost (SPEC §4.3):
-// the task type prints once, in its own column, and the profile identity once per row beside it.
 function profilesSection(profiles, total) {
   const title = t('efficiency.profiles.title');
   if (!profiles.length) return section('model-profiles', title, null, renderEmptyState(t('efficiency.profiles.empty')));
 
   const columns = [
-    ['success', 'success_rate', fmtPct],
+    ['firstPassOrSuccess', 'success_rate', fmtPct],
     ['rework', 'rework_rate', fmtPct],
     ['time', 'median_dispatch_to_confirmed_seconds', fmtDurationSec],
     ['cost', 'cost_usd', fmtUSD],
+    ['costShare', 'declared_cost_share', fmtPct],
   ].map(([label, key, format]) => [t(`efficiency.profiles.${label}`), key, format]);
   const labels = [t('efficiency.profiles.profile'), t('efficiency.profiles.taskType'), ...columns.map(([label]) => label)];
   const head = el('thead', { class: 'rowgrid-contents' }, el('tr', { class: 'rowgrid-row' },
@@ -466,10 +459,13 @@ function profilesSection(profiles, total) {
     const identity = () => el('td', { class: 'profile-identity', 'data-label': labels[0] },
       el('span', { class: 'mono' }, name), ' ', el('span', { class: 'muted small' }, profile.runtime));
     return arr(profile.by_work_type).map((work) => el('tr', {
-      class: 'rowgrid-row', 'data-key': JSON.stringify([profile.runtime, profile.model, profile.effort, work.work_type]),
+      class: 'rowgrid-row', 'data-key': JSON.stringify([profile.runtime, profile.model, profile.effort, work.worker, work.complexity, work.work_type]),
     },
-      identity(), el('td', { class: 'profile-type', 'data-label': labels[1] }, workTypeLabel(work.work_type)),
-      ...columns.map(([label, key, format]) => el('td', { 'data-label': label }, renderReading(work[key], format)))));
+      identity(), el('td', { class: 'profile-type', 'data-label': labels[1] }, [workTypeLabel(work.work_type), work.complexity].filter(Boolean).join(' · ')),
+      ...columns.map(([label, key, format]) => {
+        const cellLabel = key === 'success_rate' ? t(work.worker ? 'efficiency.profiles.firstPass' : 'efficiency.profiles.success') : label;
+        return el('td', { 'data-label': cellLabel }, renderReading(key === 'declared_cost_share' ? profile[key] : work[key], format));
+      })));
   });
   return section('model-profiles', title, null,
     el('div', { class: 'table-wrap', 'data-key': 'rows' },

@@ -43,6 +43,11 @@ func TestMain(m *testing.M) {
 	// ambient umask, so a permissive CI umask (022) would create 0755 homes and fail that
 	// check. Pin a restrictive umask so private-home tests are environment-independent.
 	syscall.Umask(0o077)
+	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
+		if err := os.Unsetenv(key); err != nil {
+			log.Fatal(err)
+		}
+	}
 	var err error
 	binaryDir, err = os.MkdirTemp("", "teuet-integration-")
 	if err != nil {

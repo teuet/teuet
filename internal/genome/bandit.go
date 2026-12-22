@@ -137,7 +137,7 @@ func (m *manager) UpdateRouterState(ctx context.Context, tx store.Tx, in RouterU
 	}
 	if (in.Run.Role == domain.RunReviewer || in.Run.Role == domain.RunAuditor) && in.Dossier.ID != "" {
 		if runs, err := tx.Runs(ctx, &in.Dossier.ID); err == nil {
-			o.WorkerRuntime = latestWorkerRuntimeForIntent(runs, in.Dossier.Intent.Rev)
+			o.WorkerRuntime = domain.LatestWorkerRuntime(runs, &in.Dossier.Intent.Rev)
 		}
 	}
 	var dossierID *domain.ID
@@ -893,27 +893,6 @@ func stepCapWeight(oldWeight, target, stepCap, hours, minW, maxW float64) (weigh
 	lo := oldWeight * math.Pow(1.0-stepCap, hours)
 	stepped := clampFloat(target, lo, hi)
 	return clampFloat(stepped, minW, maxW), target
-}
-
-func latestWorkerRuntimeForIntent(runs []domain.Run, intentRev domain.Revision) string {
-	var best *domain.Run
-	for i := range runs {
-		r := &runs[i]
-		if r.Role != domain.RunWorker || r.ShadowProposalID != nil || r.IntentRev != intentRev || r.Runtime == "" {
-			continue
-		}
-		if r.Outcome != nil && *r.Outcome == domain.RunLeaseLost {
-			continue
-		}
-		if best == nil || r.StartedAt.After(best.StartedAt) ||
-			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
-			best = r
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return best.Runtime
 }
 
 func updateReviewerWeight(p *domain.RouterStatePayload, workerRuntime, reviewerRuntime string, reward, stepCap, hours float64) []RouterOverflowEvidence {

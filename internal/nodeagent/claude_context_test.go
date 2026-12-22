@@ -203,3 +203,37 @@ func TestContextLeftFromRealSessionTranscript(t *testing.T) {
 		t.Fatalf("reading = %v (%q), want %v%% from the fixture's last usage", pct, reason, want)
 	}
 }
+
+const compactBoundaryFixture = `{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":840687,"postTokens":17628}}` + "\n"
+
+func TestCompactBoundaryReplacesStaleUsage(t *testing.T) {
+	const stale = `{"message":{"usage":{"input_tokens":840687}}}` + "\n"
+	const missing = `{"type":"system","subtype":"compact_boundary","compactMetadata":{"preTokens":840687}}` + "\n"
+	const later = `{"message":{"usage":{"input_tokens":250000}}}` + "\n"
+	for _, tc := range []struct {
+		name, entries string
+		tokens        int
+		reason        string
+	}{
+		{name: "post tokens", entries: compactBoundaryFixture, tokens: 17628},
+		{name: "missing post tokens", entries: missing, reason: "compacted_usage_unavailable"},
+		{name: "later usage", entries: missing + later, tokens: 250000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "alice.jsonl")
+			writeContextFixture(t, path, []byte(stale+tc.entries), 0o600)
+			const window = 1_000_000
+			pct, reason := claudeContextLeftPct(path, window)
+			if tc.reason != "" {
+				if pct != nil || reason != tc.reason {
+					t.Fatalf("reading = %v (%q), want unknown (%q)", pct, reason, tc.reason)
+				}
+				return
+			}
+			want := 100 * (1 - float64(tc.tokens)/window)
+			if pct == nil || *pct != want || reason != "" {
+				t.Fatalf("reading = %v (%q), want %g%%", pct, reason, want)
+			}
+		})
+	}
+}

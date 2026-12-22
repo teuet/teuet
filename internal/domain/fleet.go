@@ -345,10 +345,7 @@ type HostedL3Heartbeat struct {
 	AttentionKind  L3AttentionKind `json:"attention_kind,omitempty"`
 	AttentionSince time.Time       `json:"attention_since,omitempty"`
 	// LastRotatedAt is the kernel-clock time of this session's most recent orderly context
-	// rotation (soft or hard), zero until the first one (SPEC §8.3, requirement 3): recorded
-	// here only for Fleet visibility. The node's own soft-rotation interval gate (at least
-	// HostL3SoftRotateMinInterval since the last rotation) tracks this locally, the same
-	// convention as RestartCount/NextRestartAt, so the decision never costs a round trip.
+	// rotation (soft or hard), zero until the first one (SPEC §8.3, requirement 3).
 	LastRotatedAt time.Time `json:"last_rotated_at,omitempty"`
 	// ContextLeftPct is the hosting node's latest self-reported context-left percentage
 	// (0-100) for this session, nil when unavailable (SPEC §8.3, requirement 4; K7: unavailable

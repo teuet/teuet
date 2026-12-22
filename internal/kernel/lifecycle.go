@@ -319,7 +319,14 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if len(detail.Changes) == 0 && intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) {
+		if event.Payload.DependsOn != nil {
+			next.DependsOn = *event.Payload.DependsOn
+			if _, err := c.dependencyDepth(d.ID, next.DependsOn, true); err != nil {
+				return domain.Dossier{}, err
+			}
+		}
+		if len(detail.Changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
+			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
 			return c.reaffirm(d, detail)
 		}
 		next.Intent = intent

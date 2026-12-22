@@ -48,21 +48,18 @@ const (
 	HostL3SoftRotateThresholdPct = 35.0
 	// HostL3HardRotateThresholdPct is the inclusive hard threshold for context left.
 	HostL3HardRotateThresholdPct = 12.0
-	// HostL3SoftRotateMinInterval is the time a fresh session gets before a soft wake.
-	HostL3SoftRotateMinInterval = 2 * time.Hour
 	// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
 	HostL3CompactFallbackDelay = 2 * time.Minute
 )
 
 // ShouldRotateHostedL3Soft reports whether a known context reading at an idle point
 // qualifies for soft context management. The hosting node applies its configured policy.
-func ShouldRotateHostedL3Soft(contextLeftPct *float64, idle bool, sinceLastRotation time.Duration) bool {
-	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3SoftRotateThresholdPct &&
-		sinceLastRotation >= HostL3SoftRotateMinInterval
+func ShouldRotateHostedL3Soft(contextLeftPct *float64, idle bool) bool {
+	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3SoftRotateThresholdPct
 }
 
 // ShouldRotateHostedL3Hard reports whether a known context reading at an idle point
-// qualifies for hard context management, regardless of session age.
+// qualifies for hard context management.
 func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {
 	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3HardRotateThresholdPct
 }
