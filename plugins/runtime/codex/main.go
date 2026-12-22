@@ -122,7 +122,7 @@ func codexInstructionSurfaceRoots(base string) []string {
 
 // codexRunEnv builds the merged process env for one codex invocation, isolating CODEX_HOME
 // to a private, project-only directory that still carries the real auth file when the node
-// asked for --isolate-user-config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
+// asked for isolate_user_config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
 // Isolation off returns env unchanged and a no-op cleanup; the caller always calls cleanup
 // once the command using env has exited.
 func codexRunEnv(req plugin.StartRequest) (env []string, cleanup func(), err error) {

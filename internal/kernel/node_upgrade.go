@@ -23,7 +23,7 @@ func nodeUpgradeAvailableRootCause(nodeID domain.ID) string {
 func nodeUpgradeAvailableQuestion(nodeID domain.ID, version string) string {
 	return fmt.Sprintf(
 		"Node %s has upgrade %s available but its policy is set to notify, not auto-upgrade. "+
-			"Run `teuet node upgrade --to %s` on that node, or change its --upgrade-policy to auto.",
+			"Run `teuet node upgrade --to %s` on that node, or set upgrade_policy to auto in its node.json.",
 		nodeID, version, version,
 	)
 }

@@ -792,7 +792,7 @@ func TestHostedL3ZeroConcurrencyTakesNoWorkerLeases(t *testing.T) {
 		t.Fatal("timed out waiting for Run to stop after cancel")
 	}
 	if got := client.pullCount.Load(); got != 0 {
-		t.Fatalf("PullLease calls = %d, want 0 for --concurrency 0 --host-l3", got)
+		t.Fatalf("PullLease calls = %d, want 0 for a hosting process", got)
 	}
 }
 

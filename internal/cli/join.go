@@ -26,6 +26,8 @@ import (
 
 type joinConfig struct {
 	profile      remoteProfile
+	runtimes     []nodeagent.RuntimeSpec
+	repoRoots    map[domain.ID]string
 	request      kernel.JoinRequest
 	token        string
 	tokenFile    string
@@ -108,9 +110,9 @@ func parseJoinArgs(args []string) (joinConfig, error) {
 	}
 	return joinConfig{
 		profile: remoteProfile{
-			Server: server, MemberID: id, NodeID: reg.ID, Runtimes: *runtimes,
-			RepoRoots: roots, BindL3: *bindL3, Notifier: strings.TrimSpace(*bindIM),
+			Server: server, MemberID: id, NodeID: reg.ID, BindL3: *bindL3, Notifier: strings.TrimSpace(*bindIM),
 		},
+		runtimes: *runtimes, repoRoots: roots,
 		request: kernel.JoinRequest{
 			MemberID: id, Timezone: *timezone, DeputyID: *deputy,
 			L3PrincipalID: cmp.Or(domain.ID(strings.TrimSpace(*l3ID)), id+"-l3"), HeadlessL3: *headless,
@@ -234,10 +236,14 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		return err
 	}
 	defer lock.Close()
+	settings, err := readNodeConfig(home)
+	if err != nil {
+		return err
+	}
 
 	if cfg.installHooks {
-		for _, id := range slices.Sorted(maps.Keys(cfg.profile.RepoRoots)) {
-			if err := merge.ProtectRepository(ctx, cfg.profile.RepoRoots[id]); err != nil {
+		for _, id := range slices.Sorted(maps.Keys(cfg.repoRoots)) {
+			if err := merge.ProtectRepository(ctx, cfg.repoRoots[id]); err != nil {
 				return fmt.Errorf("protect repository %s: %w", id, err)
 			}
 		}
@@ -246,21 +252,21 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	// Explicit --runtime always wins; with none given, declare whichever bundled adapters
 	// this machine's vendor CLIs qualify for.
 	var absent map[string]string
-	if len(cfg.profile.Runtimes) == 0 {
-		cfg.profile.Runtimes, absent = detectRuntimes()
+	if len(cfg.runtimes) == 0 {
+		cfg.runtimes, absent = detectRuntimes()
 	}
 	var discovered []nodeagent.DiscoveredRuntime
-	probed := len(cfg.profile.Runtimes) > 0
+	probed := len(cfg.runtimes) > 0
 	if probed {
-		discovered, err = discover(ctx, plugin.NewHost(), cfg.profile.Runtimes)
+		discovered, err = discover(ctx, plugin.NewHost(), cfg.runtimes)
 		if err != nil {
 			return fmt.Errorf("discover runtimes: %w", err)
 		}
 		// Only qualified adapters are declared and reused by node run.
-		cfg.profile.Runtimes = nil
+		cfg.runtimes = nil
 		for _, runtime := range discovered {
 			if runtime.Qualified {
-				cfg.profile.Runtimes = append(cfg.profile.Runtimes, runtime.Spec)
+				cfg.runtimes = append(cfg.runtimes, runtime.Spec)
 				node.Runtimes = append(node.Runtimes, runtime.Spec.Name)
 			}
 		}
@@ -335,6 +341,20 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	if result.Node == nil || result.Node.ID != node.ID || result.Member.ID != cfg.profile.MemberID || result.L3Token == nil {
 		return fmt.Errorf("incomplete join response (staged profile in %s)", dir)
 	}
+	// Declared runtimes stay: they carry models and costs that discovery cannot know.
+	if len(settings.Runtimes) == 0 {
+		settings.Runtimes = cfg.runtimes
+	}
+	if len(cfg.repoRoots) > 0 {
+		settings.RepoRoots = cfg.repoRoots
+	}
+	settingsJSON, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writePrivateLine(filepath.Join(home, nodeagent.NodeConfigName), string(settingsJSON)); err != nil {
+		return fmt.Errorf("save node settings: %w", err)
+	}
 	if err := writePrivateLine(filepath.Join(home, remoteName), string(profileJSON)); err != nil {
 		return fmt.Errorf("activate joined profile from %s: %w", dir, err)
 	}
@@ -346,9 +366,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		text += line + "\n"
 	}
 
-	// Run the same checks `teuet node doctor` would against the now-active profile: the
+	// Run the same checks `teuet node doctor` would against the settings now saved: the
 	// repos just accepted by this join are known locally, so this needs no extra round trip.
-	checks := nodeDoctorChecks(nodeRunConfig{Runtimes: cfg.profile.Runtimes, RepoRoots: cfg.profile.RepoRoots}, node.Repos, nil)
+	checks := nodeDoctorChecks(nodeRunConfig{NodeConfig: settings}, node.Repos, nil)
 	ok := true
 	for _, check := range checks {
 		text += "doctor: " + check.line() + "\n"

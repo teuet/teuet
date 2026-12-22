@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -333,5 +337,42 @@ func TestJoinSkipReasonTruncated(t *testing.T) {
 		if n := len([]rune(reason)); n > skipReasonMax {
 			t.Fatalf("skip reason is %d runes, want at most %d: %q", n, skipReasonMax, reason)
 		}
+	}
+}
+
+// Joining again discovers runtimes without their models. The declaration the owner wrote stays.
+func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
+	home := t.TempDir()
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+	join := func() {
+		t.Helper()
+		var stderr bytes.Buffer
+		if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice",
+			"--node", "alice-node", "--runtime", "grok=sh grok"}, io.Discard, &stderr, dial, watchDeps{}, discover); code != 0 {
+			t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+		}
+	}
+	join()
+	if err := os.WriteFile(filepath.Join(home, nodeagent.NodeConfigName), []byte(`{"concurrency":3,"runtimes":[`+grokDeclaration+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	join()
+	cfg, err := parseNodeRunArgs([]string{"--once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &configNodeClient{}
+	if err := runNodeAgent(t.Context(), home, cfg, io.Discard, configNodeDeps(&configHost{}, client)); !errors.Is(err, errStartupComplete) {
+		t.Fatalf("node run did not reach lease polling: %v", err)
+	}
+	if len(client.probes) != 1 || client.probes[0].PoolID != "alice-grok" || len(client.probes[0].ModelCapabilities) != 1 || client.probes[0].ModelCapabilities[0].Tier != domain.TierLow {
+		t.Fatalf("probes = %+v, want the declared pool and model", client.probes)
 	}
 }

@@ -38,21 +38,13 @@ teuet version
 Set `TEUET_HOME` to a new private directory for this desktop, `TEUET_SERVER`
 to the server URL, `TEUET_MEMBER` to your member ID, and `TEUET_INVITE_FILE`
 to a private file containing the invite. Set `TEUET_REPO` to the mapping
-in `repository_id=checkout_path` form. Set `TEUET_RUNTIME` to the adapter's
-runtime name and `TEUET_ADAPTER` to its command.
+in `repository_id=checkout_path` form. Set `TEUET_RUNTIME_SPEC` to one entry
+from the [runtime configuration example](../../SETUP.md#3-join-the-team) with
+the runtime's name, its adapter command, a unique pool ID, and models you can
+run. Join saves the runtime and the checkout in the new profile's `node.json`.
 
 ```sh
-teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME=$TEUET_ADAPTER" --repo "$TEUET_REPO" --text
-```
-
-Set `TEUET_RUNTIME_SPEC` to one entry from the [runtime configuration
-example](../../SETUP.md#3-join-the-team), using the same runtime and adapter,
-a unique pool ID, and models you can run. Save the declaration for the node
-runner in the new profile.
-
-```sh
-umask 077
-printf '{"runtimes":[%s]}\n' "$TEUET_RUNTIME_SPEC" > "$TEUET_HOME/node.json"
+teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --text
 ```
 
 Record the node ID in the `joined` line. Check local qualification and

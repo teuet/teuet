@@ -20,6 +20,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no longer passes `--max-budget-usd` or declares `provider_cost_cap`, and
   receipts with error class `cost_cap` are rejected. Token and wall-time limits
   and cost reporting are unchanged.
+- Breaking: `node.json` is the only place for the settings of a node. The setting
+  flags of `node run` and `node doctor`, their own `--server` and `--token-file`,
+  `TEUET_NODE_TOKEN`, and `runtimes` and `repo_roots` in `remote.json` are
+  refused or ignored. `--host-l3` takes no value and reads `host_l3` from the
+  file, and its service is named `teuet-node-l3`. [docs/SETUP.md](docs/SETUP.md#move-old-flags-to-nodejson)
+  lists the one-time change.
 
 ## [0.1.0] - 2026-12-19
 

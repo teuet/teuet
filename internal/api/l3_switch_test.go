@@ -91,7 +91,7 @@ func TestL3SessionHTTP(t *testing.T) {
 	pause := fmt.Sprintf(`{"mode":"paused","expected_epoch":%d}`, epoch)
 	host := fmt.Sprintf(`{"mode":"hosted","runtime":"alpha","expected_epoch":%d}`, epoch)
 	const objective = `{"title":"Deliver","priority":1}`
-	post("objectives", f.ownerRaw, objective, 409)
+	post("objectives", f.ownerRaw, objective, 200)
 	for _, stale := range []string{session, fmt.Sprintf("%d.%s", epoch, proof)} {
 		post("l3/switch", f.ownerRaw, pause, 409, stale)
 		post("l3/switch", f.ownerRaw, host, 409, stale)
@@ -102,7 +102,7 @@ func TestL3SessionHTTP(t *testing.T) {
 		}
 	}
 	status(bob, "bob", 0)
-	post("objectives", f.ownerRaw, objective, 200, "2."+next)
+	post("objectives", f.ownerRaw, `{"title":"Learn","priority":2}`, 200, "2."+next)
 	post("l3/switch", f.ownerRaw, pause, 200)
 	post("l3/switch", f.ownerRaw, pause, 409)
 	status(token, f.owner.ID, 3)
@@ -115,8 +115,8 @@ func TestL3SessionHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	audit, err := f.svc.Audit(ctx, store.AuditFilter{})
-	// Three credentials, three selections, one journal and one objective.
-	if err != nil || len(audit) != 8 || len(rows) != len(audit) {
+	// Three credentials, three selections, one journal and two objectives.
+	if err != nil || len(audit) != 9 || len(rows) != len(audit) {
 		t.Fatalf("audit=%d outbox=%d err=%v", len(audit), len(rows), err)
 	}
 	data, err := json.Marshal(rows)
@@ -161,7 +161,10 @@ func TestL3HostPullHTTP(t *testing.T) {
 	if _, err := pull(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := human.CreateObjective(ctx, "Plan", 1); !errors.Is(err, kernel.ErrStaleEpoch) {
+	if _, err := human.CreateObjective(ctx, "Plan", 1); err != nil {
+		t.Fatalf("person beside the host: %v", err)
+	}
+	if _, err := human.L3JournalSet(ctx, kernel.L3JournalRequest{Content: "Plan", ExpectedVersion: new(0)}); !errors.Is(err, kernel.ErrStaleEpoch) {
 		t.Fatalf("unbound human credential: %v", err)
 	}
 	plan := func(epoch int64, secret string, want int) {

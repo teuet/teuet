@@ -144,9 +144,9 @@ func (f *cliFixture) poll(description string, timeout time.Duration, attempt fun
 	}
 }
 
-func (f *cliFixture) start(interval string) func() {
+func (f *cliFixture) start(interval string, flags ...string) func() {
 	f.t.Helper()
-	watch := f.startProcess("watch", nil, "watch", "--interval", interval)
+	watch := f.startProcess("watch", nil, append([]string{"watch", "--interval", interval}, flags...)...)
 	f.watcherLog = watch.logPath
 	f.until("the watcher socket to serve Now", func() bool {
 		_, _, err := f.invoke("--json", "now")
@@ -204,10 +204,15 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 
 func (f *cliFixture) startNode(id, runtime, pool string, models []domain.ModelCapability, env []string, repo domain.ID, g gitRepo, flags ...string) testProcess {
 	f.t.Helper()
-	return f.startProcess(id, env, append([]string{"node", "run",
-		"--node", id, "--runtime", fakeRuntimeJSON(f.t, runtime, pool, models), "--repo", string(repo) + "=" + g.root,
+	f.writeNodeConfig(fmt.Sprintf(`{"runtimes":[%s],"repo_roots":{%q:%q}}`, fakeRuntimeJSON(f.t, runtime, pool, models), repo, g.root))
+	return f.startProcess(id, env, append([]string{"node", "run", "--node", id,
 		"--heartbeat-interval", "50ms", "--probe-interval", "50ms", "--poll-interval", "50ms",
 	}, flags...)...)
+}
+
+func (f *cliFixture) writeNodeConfig(content string) {
+	f.t.Helper()
+	check(f.t, os.WriteFile(filepath.Join(f.home, nodeagent.NodeConfigName), []byte(content), 0o600))
 }
 
 func fixtureModels(tiers ...domain.ModelTier) []domain.ModelCapability {

@@ -34,27 +34,20 @@ type UpgradePolicy struct {
 	Pinned string // set only when Mode == UpgradeModePinned
 }
 
-// ParseUpgradePolicy parses a node config knob's raw value: "auto", "notify", "" (defaults
-// to notify), or "pinned <version>".
-func ParseUpgradePolicy(raw string) (UpgradePolicy, error) {
-	raw = strings.TrimSpace(raw)
-	switch {
-	case raw == "" || raw == UpgradeModeNotify:
-		return UpgradePolicy{Mode: UpgradeModeNotify}, nil
-	case raw == UpgradeModeAuto:
-		return UpgradePolicy{Mode: UpgradeModeAuto}, nil
-	case strings.HasPrefix(raw, UpgradeModePinned+" "):
-		ver := strings.TrimSpace(strings.TrimPrefix(raw, UpgradeModePinned+" "))
-		if ver == "" {
-			return UpgradePolicy{}, errors.New("pinned upgrade policy requires a version")
-		}
-		return UpgradePolicy{Mode: UpgradeModePinned, Pinned: ver}, nil
-	default:
-		return UpgradePolicy{}, fmt.Errorf(`invalid upgrade policy %q (want "auto", "notify", or "pinned <version>")`, raw)
+// UnmarshalText parses the upgrade_policy of node.json: "auto", "notify" or "pinned <version>".
+func (p *UpgradePolicy) UnmarshalText(raw []byte) error {
+	mode, version, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	*p = UpgradePolicy{Mode: mode, Pinned: strings.TrimSpace(version)}
+	if known := mode == UpgradeModeAuto || mode == UpgradeModeNotify || mode == UpgradeModePinned; !known ||
+		(mode == UpgradeModePinned) != (p.Pinned != "") {
+		return fmt.Errorf(`invalid upgrade policy %q (want "auto", "notify", or "pinned <version>")`, raw)
 	}
+	return nil
 }
 
-// String renders the policy back in the same form ParseUpgradePolicy accepts.
+func (p UpgradePolicy) MarshalText() ([]byte, error) { return []byte(p.String()), nil }
+
+// String renders the policy back in the form UnmarshalText accepts.
 func (p UpgradePolicy) String() string {
 	if p.Mode == UpgradeModePinned {
 		return UpgradeModePinned + " " + p.Pinned

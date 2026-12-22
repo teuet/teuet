@@ -139,16 +139,16 @@ teuet token mint --invite --member alice
 teuet join https://fleet.example.com --token-file invite.token --member alice \
   --repo REPO_ID=/their/local/checkout \
   --runtime claude=/path/to/teuet-runtime-claude
-teuet node run --server https://fleet.example.com --node NODE_ID
+teuet node run
 ```
 
 Before (or instead of) `node run`, `teuet node doctor --node NODE_ID` checks
-this machine's own environment — PATH tools, a short-enough TMPDIR, each
-`--repo` checkout, and server reachability — and reports what will break
+this machine's own environment — `node.json`, PATH tools, a short-enough
+TMPDIR, each checkout in `repo_roots`, and server reachability — and reports what will break
 without taking any work; `node run` logs the same checks as warnings on
 startup but never blocks on them.
 
-`node run` qualifies every `--runtime` adapter before taking work, and starts
+`node run` qualifies every adapter in `node.json` before taking work, and starts
 as long as at least one qualifies; each runtime that fails (a wedged CLI, a
 vendor quota exhaustion, a failed live credential probe) is logged with its
 reason and reported as a failed probe for its pool, opening that pool's
@@ -169,8 +169,9 @@ register` declaring it (a node's declared repo set is fixed at registration).
 
 ### Upgrade a node
 
-Use `teuet node upgrade --to <version>` and restart the node, or run it with
-`--upgrade-policy auto` to follow the target advertised by the watcher. Both
+Use `teuet node upgrade --to <version>` and restart the node, or set
+`"upgrade_policy": "auto"` in its `node.json` to follow the target advertised
+by the watcher. Both
 paths verify the release checksum, run the candidate's `node doctor` against
 the node's ledger home and identity, and keep the previous binary when they
 swap in the new one. A checksum or doctor failure leaves the installation and

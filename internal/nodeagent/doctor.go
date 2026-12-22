@@ -17,5 +17,5 @@ func InstructionSurfaceWarning(quota domain.QuotaSharing, digest string) string 
 		return ""
 	}
 	return "this node's runtime adapters would load the owner's personal instructions, memory, skills, hooks, and MCP servers into team_pool runs; " +
-		"rerun `teuet node run --isolate-user-config`, or switch --quota-sharing to own_only"
+		"set `isolate_user_config` in node.json, or switch --quota-sharing to own_only"
 }

@@ -252,6 +252,7 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 	f := newPlannerFixture(t)
 	ctx := t.Context()
 	obj := require(f.svc.CreateObjective(ctx, alice, "Objective", 1))(t)
+	other := require(f.svc.CreateObjective(ctx, alice, "Other", 2))(t)
 	kr := require(f.svc.CreateKeyResult(ctx, alice, obj.ID, "Result"))(t)
 	draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}
 	create := func() domain.Dossier { return require(f.svc.CreateDossier(ctx, alice, draft))(t) }
@@ -294,17 +295,26 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 		post := func(path string, body any) { t.Helper(); f.call(actor, session, path, body, "stale_epoch") }
 		v := replay
 		v.IdempotencyKey = "another"
-		if actor == "alice" {
+		if actor != "alice" {
+			v.Provenance = domain.VerdictL3Delegated
+		}
+		// A person changes goals without a proof, but a stale one is still refused.
+		if actor == "alice" && session != "" {
 			post("objectives", map[string]any{"title": "new", "priority": 1})
 			post("key-results", map[string]any{"objective_id": obj.ID, "title": "new"})
 			post("objectives/"+string(obj.ID)+"/priority", map[string]int{"priority": 3})
-		} else {
-			v.Provenance = domain.VerdictL3Delegated
+		}
+		if actor != "alice" || session != "" {
+			post("objectives/"+string(obj.ID)+"/edit", map[string]string{"title": "change"})
+			post("objectives/"+string(obj.ID)+"/closed", map[string]bool{"closed": true})
+			post("key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "change"})
+			post("key-results/"+string(kr.ID)+"/closed", map[string]bool{"closed": true})
+			post("key-results/"+string(kr.ID)+"/move", map[string]any{"objective_id": other.ID})
+			post("aliases", map[string]any{"kind": domain.EntityKeyResult, "id": kr.ID, "alias": "change"})
 		}
 		post("dossiers", draft)
 		post("dossiers/"+string(d.ID)+"/steer", steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
 		post("verdicts", v)
-		post("key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "change"})
 		post("dossiers/"+string(d.ID)+"/dependencies", map[string]any{"base_rev": d.Rev, "dependencies": []domain.ID{delivered.ID}})
 		post("l3/journal", journal)
 	}
@@ -330,6 +340,79 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 	}
 	require(f.svc.AnswerAsk(ctx, alice, kernel.AskAnswer{AskID: ask.ID, Option: "yes"}))(t)
 	f.call("bob", "", "dossiers", draft, "")
+}
+
+// Goals belong to the person, so alice edits them without a session proof whatever the selected
+// writer. Dispatch stays with that writer, and her edits leave its lease alone.
+func TestPersonChangesGoalsBesideHostedSupervisor(t *testing.T) {
+	for _, mode := range []string{"hosted", "manual", "paused"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newPlannerFixture(t)
+			ctx := t.Context()
+			ok := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			proof := strings.Repeat("p", 32)
+			session := "1." + proof
+			switch mode {
+			case "manual":
+				f.call("alice", "", "l3/switch", choice(0, mode, "alpha", proof), "")
+			case "paused":
+				f.call("alice", "", "l3/switch", choice(0, mode, "", ""), "")
+			case "hosted":
+				node := domain.Principal{ID: "node", Kind: domain.PrincipalNode}
+				require(f.svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{ID: node.ID, TokenHash: api.TokenHash("node")}))(t)
+				host := kernel.HostingForTest(t, "host")
+				host.NodeID = node.ID
+				require(f.svc.Heartbeat(ctx, node, host))(t)
+				f.pull(kernel.HostPullForTest{Acquire: true, NodeID: node.ID, MemberID: alice.ID, Runtime: "alpha", Instance: "host", ProofHash: api.TokenHash(proof)}, nil)
+			}
+			before := f.call("alice", "", "l3/status", nil, "")
+			if before.Mode != mode || before.Epoch != 1 {
+				t.Fatalf("selection = %+v, want %s at epoch 1", before, mode)
+			}
+
+			o := require(f.svc.CreateObjective(ctx, alice, "Ship", 1))(t)
+			other := require(f.svc.CreateObjective(ctx, alice, "Learn", 2))(t)
+			kr := require(f.svc.CreateKeyResult(ctx, alice, o.ID, "Result"))(t)
+			ok(f.svc.EditObjective(ctx, alice, o.ID, "Ship it"))
+			ok(f.svc.SetObjectivePriority(ctx, alice, o.ID, 3))
+			ok(f.svc.SetObjectiveEmergency(ctx, alice, o.ID, true))
+			ok(f.svc.RenumberObjectives(ctx, alice))
+			ok(f.svc.EditKeyResult(ctx, alice, kr.ID, "Better result"))
+			ok(f.svc.MoveKeyResult(ctx, alice, kr.ID, other.ID))
+			ok(f.svc.SetAlias(ctx, alice, domain.EntityKeyResult, kr.ID, "result"))
+			for _, closed := range []bool{true, false} {
+				ok(f.svc.SetObjectiveClosed(ctx, alice, o.ID, closed))
+				ok(f.svc.SetKeyResultClosed(ctx, alice, kr.ID, closed))
+			}
+			require(f.svc.OKRPrune(ctx, alice, true))(t)
+			ok(f.View(ctx, func(r store.Reader) error {
+				gotO, gotKR := require(r.Objective(ctx, o.ID))(t), require(r.KeyResult(ctx, kr.ID))(t)
+				if gotO.Title != "Ship it" || gotO.Priority != 3 || !gotO.Emergency || gotO.Closed ||
+					gotKR.Title != "Better result" || gotKR.ObjectiveID != other.ID || gotKR.Alias != "result" || gotKR.Closed {
+					t.Fatalf("goals after edits: %+v %+v", gotO, gotKR)
+				}
+				return nil
+			}))
+
+			draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}
+			f.call("alice", "", "dossiers", draft, "stale_epoch")
+			f.call("planner", "", "key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "planner"}, "stale_epoch")
+			if f.call("alice", "", "l3/status", nil, "") != before {
+				t.Fatal("a goal edit changed the lease")
+			}
+			if mode != "paused" {
+				f.call("planner", session, "dossiers", draft, "")
+			}
+			// The replaced supervisor still sends its old session with alice's credential.
+			f.call("alice", "", "l3/switch", choice(1, "manual", "beta", strings.Repeat("q", 32)), "")
+			f.call("alice", session, "key-results/"+string(kr.ID)+"/edit", map[string]string{"title": "late"}, "stale_epoch")
+		})
+	}
 }
 
 func TestHostRegistrationRacesSelection(t *testing.T) {

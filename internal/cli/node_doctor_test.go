@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,20 +138,16 @@ func TestNodeDoctorSaysFailedRuntimeIsRetried(t *testing.T) {
 }
 
 func TestDoctorReportsModelTiers(t *testing.T) {
-	home, args := nodeConfigFixture(t, `{"runtimes":[{
+	home, cfg := nodeConfigFixture(t, `{"isolate_user_config":true,"runtimes":[{
 		"name":"test","command":"sh","args":["test"],"source":"Owner benchmark","date":"2025-12-01",
 		"tier_lines":{"low":10,"mid":20,"high":30,"strong":40},
 		"models":[{"name":"alice","cost":2,"efforts":[
 			{"name":"low","score":10},{"name":"medium","tier":"mid"},"high"
 		]},{"name":"bob","efforts":[{"name":"high","score":30,"cost":2}]}]
 	}]}`)
-	opts, _, err := parseNodeDoctorArgs(append(args, "--isolate-user-config"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	deps := configNodeDeps(&configHost{}, &configNodeClient{})
 	deps.clock = fixedClock{}
-	checks, err := runNodeDoctor(t.Context(), home, opts, deps)
+	checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,43 +183,18 @@ func TestDoctorReportsModelTiers(t *testing.T) {
 	}
 }
 
-func TestMixedHostAndWorkersWarns(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"mixed", []string{"--host-l3", `{"member":"alice","runtime":"claude"}`}, true},
-		{"host only", []string{"--host-l3", `{"member":"alice","runtime":"claude"}`, "--concurrency", "0"}, false},
-		{"workers only", []string{"--concurrency", "2"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			run, err := parseNodeRunArgs(tc.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			doctor, _, err := parseNodeDoctorArgs(tc.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var stderr bytes.Buffer
-			logDoctorWarnings(run, nil, nil, &stderr)
-			const hint = "run the host as its own process with --concurrency 0"
-			if strings.Contains(stderr.String(), hint) != tc.want {
-				t.Fatalf("node run report: %s", &stderr)
-			}
-			found := false
-			for _, check := range nodeDoctorChecks(doctor.nodeRunConfig, nil, nil) {
-				if check.Name == "hosted L3" {
-					found = true
-					if !check.OK || !check.Warning || !strings.Contains(check.line(), hint) {
-						t.Fatalf("unexpected doctor check: %+v", check)
-					}
-				}
-			}
-			if found != tc.want {
-				t.Fatalf("node doctor warning present = %t, want %t", found, tc.want)
-			}
-		})
+// The connection flags are global, so doctor checks the server and credential node run would use.
+func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"result":[]}`))
+	}))
+	defer server.Close()
+	home, cfg := nodeConfigFixture(t, "{}")
+	var out bytes.Buffer
+	if code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
+		nil, &out, &out); code != 0 || !strings.Contains(out.String(), "reachable") || authorization != "Bearer fixture-token" {
+		t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
 	}
 }

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -19,23 +18,8 @@ func TestL3DocsCommandsParse(t *testing.T) {
 			if parseErr != nil {
 				t.Fatalf("%s: %v", command, parseErr)
 			}
-			hostFlag := slices.Index(args, "--host-l3")
-			if cfg.HostL3 == nil || hostFlag < 0 {
-				t.Fatalf("missing host spec in %s", command)
-			}
-			raw := args[hostFlag+1]
-			// The CLI accepts unknown JSON keys. Catch misspelled fields in the example.
-			decoder := json.NewDecoder(strings.NewReader(raw))
-			decoder.DisallowUnknownFields()
-			err = decoder.Decode(new(nodeagent.HostL3Spec))
-			var fields map[string]json.RawMessage
-			if decodeErr := json.Unmarshal([]byte(raw), &fields); decodeErr != nil {
-				t.Fatal(decodeErr)
-			}
-			for _, key := range []string{"member", "runtime", "extra_args", "resume_args", "dir", "context_policy", "context_window", "wake_command"} {
-				if _, ok := fields[key]; !ok {
-					t.Errorf("host spec is missing %q", key)
-				}
+			if !cfg.Hosting {
+				t.Fatalf("%s does not host", command)
 			}
 		case "l3 status", "l3 switch", "l3 renew":
 			_, _, err = parseL3Control(strings.TrimPrefix(sub, "l3 "), args)
@@ -51,6 +35,20 @@ func TestL3DocsCommandsParse(t *testing.T) {
 		}
 		if err != nil {
 			t.Errorf("%s: %v", command, err)
+		}
+	}
+}
+
+func TestL3DocsHostExampleParses(t *testing.T) {
+	_, rest, _ := strings.Cut(readRepoFile(t, "docs/L3.md"), "```json\n")
+	example, _, ok := strings.Cut(rest, "```")
+	cfg, err := nodeagent.ParseNodeConfig([]byte(example))
+	if !ok || err != nil || cfg.HostL3 == nil {
+		t.Fatalf("host example = %+v, %v", cfg.HostL3, err)
+	}
+	for _, key := range []string{"member", "runtime", "extra_args", "resume_args", "dir", "context_policy", "context_window", "wake_command"} {
+		if !strings.Contains(example, `"`+key+`"`) {
+			t.Errorf("host example is missing %q", key)
 		}
 	}
 }

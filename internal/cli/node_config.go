@@ -12,25 +12,18 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
-// readNodeConfig reads and validates <home>/node.json. It returns exists=false when absent.
-func readNodeConfig(home string) (nodeagent.NodeConfig, bool, error) {
+// readNodeConfig reads and validates <home>/node.json. A missing file is an empty one.
+func readNodeConfig(home string) (nodeagent.NodeConfig, error) {
+	data := []byte("{}")
 	file, err := openPrivate(filepath.Join(home, nodeagent.NodeConfigName), os.O_RDONLY)
-	if errors.Is(err, os.ErrNotExist) {
-		return nodeagent.NodeConfig{}, false, nil
+	if err == nil {
+		defer file.Close()
+		data, err = io.ReadAll(file)
 	}
-	if err != nil {
-		return nodeagent.NodeConfig{}, false, fmt.Errorf("open %s: %w", nodeagent.NodeConfigName, err)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nodeagent.NodeConfig{}, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
 	}
-	defer file.Close()
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nodeagent.NodeConfig{}, false, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
-	}
-	cfg, err := nodeagent.ParseNodeConfig(data)
-	if err != nil {
-		return nodeagent.NodeConfig{}, false, err
-	}
-	return cfg, true, nil
+	return nodeagent.ParseNodeConfig(data)
 }
 
 func modelTierChecks(spec nodeagent.RuntimeSpec, now time.Time) []doctorCheck {

@@ -504,7 +504,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	g := newGitRepo(t)
 	baseRef := g.commit("anchor")
 	p := newCLI(t)
-	p.start("50ms")
+	p.start("50ms", "--listen", "127.0.0.1:0")
 	p.runJSON("budget", "set", "--scope", "team", "--daily-usd", "1000")
 
 	obj := decodeID(t, p.runJSON("objective", "add", "--title", "Phase 2 E2E", "--priority", "1"))
@@ -528,15 +528,32 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	))
 	p.authorizeMerge(d1, "refs/heads/main")
 
-	// Register nodes: exec-node serves low/mid/high; audit-node serves cross-vendor strong.
+	// exec-node serves low/mid/high; audit-node serves cross-vendor strong. The settings of a
+	// node belong to its home, so audit-node joins from its own.
 	p.runJSON("node", "register", "--id", "node-exec", "--runtime", "fake", "--repo", string(repo))
-	p.runJSON("node", "register", "--id", "node-audit", "--runtime", "fake-audit", "--repo", string(repo))
+	watchLog, err := os.ReadFile(p.watcherLog)
+	check(t, err)
+	_, address, ok := strings.Cut(string(watchLog), "watch.sock, ")
+	if !ok {
+		t.Fatalf("watcher printed no address: %s", watchLog)
+	}
+	address, _, _ = strings.Cut(address, "\n")
+	token, _, _ := strings.Cut(string(p.run("--text", "token", "mint", "--member", string(owner.ID))), "\n")
+	auditHome := &cliFixture{t: t, bin: p.bin, home: filepath.Join(t.TempDir(), "audit"), watcherLog: p.watcherLog}
+	auditHome.run("join", "http://"+address, "--member", string(owner.ID), "--token", token, "--node", "node-audit",
+		"--runtime", fakeRuntimeJSON(t, "fake-audit", "pool-audit", fixtureModels(domain.TierMid)), "--repo", string(repo)+"="+g.root)
 
 	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=10.0",
 	}, repo, g)
-	p.poll("d1 confirmed and d2 delivered on exec-node", m2Timeout(20*time.Second), func() bool {
-		return p.showFleetDossier(d1).Dossier.State == domain.DossierConfirmed && p.showFleetDossier(d2).Dossier.State == domain.DossierDelivered
+	// Only exec-node has the delivery in its store, so d2 must be merged before audit-node can lease.
+	p.poll("d1 confirmed and d2 merged on exec-node", m2Timeout(20*time.Second), func() bool {
+		d2View := p.showFleetDossier(d2)
+		merged := false
+		for _, r := range d2View.Runs {
+			merged = merged || r.Role == domain.RunMerge && r.Outcome != nil && *r.Outcome == domain.RunSucceeded
+		}
+		return merged && d2View.Dossier.State == domain.DossierDelivered && p.showFleetDossier(d1).Dossier.State == domain.DossierConfirmed
 	})
 	headBeforeShadow := g.run("rev-parse", "HEAD")
 	if headBeforeShadow == baseRef {
@@ -552,7 +569,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	}})
 	check(t, err)
 	check(t, os.WriteFile(outputFile, audPayload, 0o600))
-	auditNode := p.startNode("node-audit", "fake-audit", "pool-audit", fixtureModels(domain.TierMid), []string{
+	auditNode := auditHome.startNode("node-audit", "fake-audit", "pool-audit", fixtureModels(domain.TierMid), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=0.02",
 		"TEUET_FAKE_OUTPUT_FILE=" + outputFile,
 	}, repo, g)

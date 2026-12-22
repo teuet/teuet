@@ -16,8 +16,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 )
 
-// HostL3Spec is `teuet node run --host-l3`'s JSON argument (SPEC §8.3,
-// requirement 1): which member's L3 to host, which runtime adapter and model/effort to run
+// HostL3Spec is host_l3 in node.json (SPEC §8.3, requirement 1): which member's L3 to host, which runtime adapter and model/effort to run
 // it with, any extra CLI args that runtime needs (e.g. a remote-control flag), and the
 // working directory to start it in. Only the member and runtime name enter the lease request.
 type HostL3Spec struct {
@@ -52,7 +51,7 @@ func hasTmux() bool {
 	return err == nil
 }
 
-// hostL3Supervisor keeps one L3 agent session alive for the node's --host-l3 member: it
+// hostL3Supervisor keeps one L3 agent session alive for the member in host_l3: it
 // holds the hosted-L3 lease, starts the session in tmux (or a child process), and restarts
 // it with exponential backoff on repeated failures (SPEC §8.3,
 // requirements 1 and 3). L0 never pushes a restart command to it (K1, pull-only): it decides

@@ -5,7 +5,7 @@ package cli
 // attached — a systemd --user unit on Linux (including WSL once systemd is enabled
 // there), a launchd LaunchAgent on macOS, and a printed WSL instruction on native
 // Windows, which has neither. `--host-l3` installs a second, separate service (its own
-// unit/plist name) that runs `teuet node run --host-l3 JSON` instead, so a machine can
+// unit/plist name) that runs `teuet node run --host-l3` instead, so a machine can
 // deploy its worker and its one hosted L3 session independently of each other.
 //
 // Install/uninstall/status call out to the real service manager (systemctl, launchctl)
@@ -36,32 +36,25 @@ const nodeServiceLogDirName = "service-logs"
 
 type nodeServiceConfig struct {
 	Action string // "install", "uninstall", or "status"
-	HostL3 string // raw --host-l3 JSON; empty manages the plain worker service
+	HostL3 bool   // manage the hosted-L3 service instead of the worker service
 }
 
 func parseNodeServiceArgs(args []string) (nodeServiceConfig, error) {
 	p := newOptions("node service")
 	p.maxPositional = 1
 	p.positionalUsage = "install|uninstall|status"
-	hostL3 := p.String("host-l3", "",
-		`JSON {"member":"…","runtime":"…",...} (same shape as node run --host-l3): manage the separate hosted-L3 service for that member instead of the worker service`)
+	hostL3 := p.Bool("host-l3", false, "manage the separate service that hosts the L3 session of host_l3 in node.json")
 	if err := p.parse(args); err != nil {
 		return nodeServiceConfig{}, err
 	}
 	if len(p.positionals) != 1 {
-		return nodeServiceConfig{}, errors.New("usage: teuet node service install|uninstall|status [--host-l3 JSON]")
+		return nodeServiceConfig{}, errors.New("usage: teuet node service install|uninstall|status [--host-l3]")
 	}
 	action := p.positionals[0]
 	if action != "install" && action != "uninstall" && action != "status" {
 		return nodeServiceConfig{}, fmt.Errorf("unknown node service action %q; want install, uninstall, or status", action)
 	}
-	cfg := nodeServiceConfig{Action: action, HostL3: strings.TrimSpace(*hostL3)}
-	if cfg.HostL3 != "" {
-		if _, err := parseHostL3Spec(cfg.HostL3); err != nil {
-			return nodeServiceConfig{}, err
-		}
-	}
-	return cfg, nil
+	return nodeServiceConfig{Action: action, HostL3: *hostL3}, nil
 }
 
 // serviceSpec is everything install/uninstall/status need to name, render, and point at
@@ -69,29 +62,25 @@ func parseNodeServiceArgs(args []string) (nodeServiceConfig, error) {
 // the worker and hosted-L3 services distinct names (and so distinct unit/plist files),
 // which is what lets one be installed, started, or removed without touching the other.
 type serviceSpec struct {
-	Name        string // bare name, e.g. "teuet-node" or "teuet-node-l3-alice"
+	Name        string // bare name, "teuet-node" or "teuet-node-l3"
 	Description string
 	Args        []string // full argv; Args[0] is the resolved teuet binary's own path
 	Path        string   // the PATH value the unit/plist records, so adapters and go resolve
 	LogPath     string   // where stdout/stderr are appended
 }
 
-func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, logDir string) (serviceSpec, error) {
+func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, logDir string) serviceSpec {
 	spec := serviceSpec{
 		Name: "teuet-node", Description: "teuet pull-only worker node",
 		Args: []string{teuetPath, "node", "run"}, Path: path,
 	}
-	if cfg.HostL3 != "" {
-		hostL3, err := parseHostL3Spec(cfg.HostL3)
-		if err != nil {
-			return serviceSpec{}, err
-		}
-		spec.Name = "teuet-node-l3-" + sanitizeFileToken(string(hostL3.Member))
-		spec.Description = fmt.Sprintf("teuet hosted L3 session for %s", hostL3.Member)
-		spec.Args = append(spec.Args, "--host-l3", cfg.HostL3)
+	if cfg.HostL3 {
+		// A machine hosts one session, so the name does not depend on a member that can change.
+		spec.Name, spec.Description = "teuet-node-l3", "teuet hosted L3 session"
+		spec.Args = append(spec.Args, "--host-l3")
 	}
 	spec.LogPath = filepath.Join(logDir, spec.Name+".log")
-	return spec, nil
+	return spec
 }
 
 // quoteSystemdArg quotes an ExecStart argument the way systemd's own command-line
@@ -226,10 +215,7 @@ func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-	spec, err := buildServiceSpec(cfg, exe, os.Getenv("PATH"), filepath.Join(home, nodeServiceLogDirName))
-	if err != nil {
-		return err
-	}
+	spec := buildServiceSpec(cfg, exe, os.Getenv("PATH"), filepath.Join(home, nodeServiceLogDirName))
 	switch runtime.GOOS {
 	case "linux":
 		return runSystemdService(cfg.Action, spec, stdout)

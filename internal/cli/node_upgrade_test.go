@@ -82,7 +82,7 @@ func TestParseNodeUpgradeArgs(t *testing.T) {
 	if _, err := parseNodeUpgradeArgs([]string{"--to", "v0.2.0", "--rollback"}); err == nil {
 		t.Fatal("expected an error when --to and --rollback are combined")
 	}
-	cfg, err := parseNodeUpgradeArgs([]string{"--to", "v0.2.0", "--node", "bob", "--server", "https://l0.example.invalid"})
+	cfg, err := parseNodeUpgradeArgs([]string{"--to", "v0.2.0", "--node", "bob"})
 	if err != nil {
 		t.Fatalf("parseNodeUpgradeArgs: %v", err)
 	}
@@ -98,27 +98,24 @@ func TestNodeUpgradeDoctorArgumentsParse(t *testing.T) {
 	const version = "v0.2.0"
 	release := doctorArgumentRelease(t, version)
 	home := t.TempDir()
-	identity := []string{"--node", "bob", "--server", "https://example.invalid", "--token-file", "node.token"}
 	var stderr bytes.Buffer
-	status := Run(t.Context(), append([]string{"--home", home, "node", "upgrade", "--to", version, "--release-url", release.URL}, identity...), nil, io.Discard, &stderr)
+	status := Run(t.Context(), []string{"--home", home, "--server", "https://example.invalid", "--token-file", "node.token",
+		"node", "upgrade", "--to", version, "--release-url", release.URL, "--node", "bob"}, nil, io.Discard, &stderr)
 	// The candidate prints its argv and deliberately fails so the test binary is never replaced.
 	_, printed, ok := strings.Cut(strings.TrimSpace(stderr.String()), "exit status 1: ")
 	if status == 0 || !ok {
 		t.Fatalf("expected the candidate's argv in the doctor failure, got %s", &stderr)
 	}
 	root := flag.NewFlagSet("teuet", flag.ContinueOnError)
-	doctorHome := root.String("home", "", "")
+	doctorHome, server, token := root.String("home", "", ""), root.String("server", "", ""), root.String("token-file", "", "")
 	if err := root.Parse(strings.Split(printed, "\n")); err != nil {
 		t.Fatal(err)
 	}
 	args := root.Args()
-	if *doctorHome != home || len(args) < 2 || !slices.Equal(args[:2], []string{"node", "doctor"}) {
-		t.Fatalf("candidate command has home %q and args %q", *doctorHome, args)
+	if *doctorHome != home || *server != "https://example.invalid" || *token != "node.token" || len(args) < 2 || !slices.Equal(args[:2], []string{"node", "doctor"}) {
+		t.Fatalf("candidate command = %s", printed)
 	}
-	if !slices.Equal(args[2:], identity) {
-		t.Fatalf("candidate identity = %q, want %q", args[2:], identity)
-	}
-	if _, _, err := parseNodeDoctorArgs(args[2:]); err != nil {
-		t.Fatal(err)
+	if cfg, _, err := parseNodeDoctorArgs(args[2:]); err != nil || cfg.NodeID != "bob" {
+		t.Fatalf("candidate node = %q, %v", cfg.NodeID, err)
 	}
 }

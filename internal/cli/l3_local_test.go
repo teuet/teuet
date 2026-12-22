@@ -93,17 +93,19 @@ func TestLocalPlannerSession(t *testing.T) {
 	check(err)
 	commands := [][]string{renumber, prune, claim}
 	for _, argv := range commands {
-		run("stale", "", argv...)
 		run("stale", first, argv...)
 		run("invalid", bad, argv...)
 		run("local Unix socket", active, append([]string{"--server", "https://example.invalid", "--token-file", bad}, argv...)...)
 		run("local Unix socket", active, append([]string{"--token-file", bad}, argv...)...)
 	}
+	run("stale", "", claim...)
 	after, err := svc.Audit(ctx, store.AuditFilter{})
 	check(err)
 	if len(before) != len(after) {
 		t.Fatal("rejected commands wrote events")
 	}
+	run("", "", renumber...)
+	run("", "", prune...)
 	for _, argv := range commands {
 		run("", active, argv...)
 	}

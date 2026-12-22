@@ -75,10 +75,12 @@ adapter built or installed on this machine (for example
 itself, so point `--runtime` at the adapter binary, never the vendor CLI
 directly), so the node can take work right away.
 
-For per-model routing control, save a `node.json` file in this node's
-teuet home (the directory selected by `--home`). For example, a node
-joined as `alice` at `https://example.invalid` could use these declarations.
-Set the file mode to `0600` and use the pool IDs for this node.
+Join saves the runtimes and checkouts in `node.json` in this node's teuet home
+(the directory selected by `--home`), and keeps runtimes the file already
+declares. That file is the only place for the settings of a node: edit it for
+per-model routing control. For example, a node joined as `alice` at
+`https://example.invalid` could use these declarations. Keep the file mode
+`0600` and use the pool IDs for this node.
 
 ```json
 {
@@ -101,37 +103,43 @@ Set the file mode to `0600` and use the pool IDs for this node.
         {"name":"gpt-5","efforts":[{"name":"medium","tier":"mid"},{"name":"high","tier":"strong"}],"tags":["review"],"cost":2}
       ]
     }
-  ]
+  ],
+  "repo_roots": {"<REPO_ID>": "/path/to/checkout"},
+  "concurrency": 4
 }
 ```
 
-`teuet node run` reads `node.json` at startup and checks it on every heartbeat,
-applying changes without a restart. The file may also set `concurrency` and
-`verifier_concurrency` with the same rules as `--concurrency` and
-`--verifier-concurrency`; unknown fields are refused. A flag given on the
-command line (`--runtime`, `--concurrency`, or `--verifier-concurrency`) wins
-over the file and stays fixed until the next start, as do repositories, the
-node ID, credentials, and `--host-l3`. Changes apply as a whole: new or changed
+| Key | Meaning | Applies |
+|---|---|---|
+| `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
+| `concurrency` | runs executed at once, default 1 | next heartbeat |
+| `verifier_concurrency` | verifier runs at once, at most `concurrency`; `0` or omitted follows the CPU count | next heartbeat |
+| `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
+| `isolate_user_config` | `true` runs agents with project-only settings | next run |
+| `repo_roots` | absolute path of the checkout for each repository ID | restart |
+| `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
+| `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
+
+`teuet node run` reads `node.json` at startup and checks it on every heartbeat.
+Changes apply as a whole: new or changed
 runtimes qualify before taking work, updated models, tiers, costs, tags, and
 `reserve` apply from the next heartbeat and lease, removed runtimes stop taking
 new runs and retire their pools, lower concurrency stops new leases until enough
 runs end while higher concurrency applies at once, and runs in progress finish
-with the configuration and adapter they started with. An invalid file or failed
-qualification leaves the running configuration untouched, logs the reason to
+with the configuration and adapter they started with. An invalid file, an
+unknown key, a failed qualification or a change that needs a restart
+leaves the running configuration untouched, logs the reason to
 stderr once per change, and reports it on the heartbeat until repaired.
 Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet.
-Each model can be a name or an object with routing attributes. Repeat
-`--runtime` to override the file's entire runtime list for one invocation.
-If the file is absent, the runtime list saved by `teuet join` supplies the
-defaults.
+Each model can be a name or an object with routing attributes. Nodes that share
+one home share the file; a node with other settings joins from its own home.
 
 Model `tags` express preferences. Within the selected tier band, dispatch
 prefers a model whose tags match the work's tags or task type. When no model
 matches, any otherwise eligible model can take the work. A model tagged only
 `rebase` is reserved for mechanical rebase work.
 
-`teuet node doctor` checks `node.json` (including `concurrency` and
-`verifier_concurrency`) and qualification using locally available
+`teuet node doctor` checks `node.json` and qualification using locally available
 credentials. Qualification can run a model turn. If one runtime fails,
 `teuet node run` skips its pool until it qualifies and keeps serving work
 through healthy pools.
@@ -171,19 +179,18 @@ If you would rather not install a system service, run `teuet node run`
 instead, in a terminal or process supervisor of your own choosing, and keep
 it running.
 
-For a shared pool, start the node with `teuet node run --isolate-user-config`
+For a shared pool, set `"isolate_user_config": true` in `node.json`
 to use project-only settings on supported adapters while keeping credentials
 and tools available. `teuet node doctor` lists adapter-reported personal config
 files that shared runs would load. Use `--viewer-token-file` if doctor has no
-joined viewer credentials, and pass `--isolate-user-config` to doctor to check
-with isolation enabled.
+joined viewer credentials.
 
 ## 5. Stay current
 
 A release build of `teuet node run` checks the target version L0 advertises.
-The default `--upgrade-policy notify` raises an attention item when an upgrade
-is available. Use `--upgrade-policy auto` to install it automatically, or
-`--upgrade-policy 'pinned <version>'` to report only the pinned target.
+The default `upgrade_policy` of `notify` in `node.json` raises an attention
+item when an upgrade is available. Set `auto` to install it automatically, or
+`pinned <version>` to report only the pinned target.
 
 Both automatic and manual upgrades download the release, verify its checksum,
 run the candidate's `teuet node doctor`, and replace the installed binary
@@ -207,6 +214,30 @@ manager to restart the node after a clean exit.
 If the new binary fails after installation, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
 the node.
+
+### Move old flags to node.json
+
+Do this once on a node that was started with flags for its settings. It is the
+same for a service and for a node started by a script.
+
+1. Stop the node, also one that upgrades automatically: end the script's
+   process, or run `teuet node service uninstall`. Stop a hosted supervisor
+   too: with the old binary, `teuet node service uninstall --host-l3 '<old JSON>'`.
+2. Move `runtimes` and `repo_roots` from `remote.json` to `node.json` in the
+   node's teuet home. Keep `runtimes` if `node.json` already has them. Both keys
+   keep their form. Set the file mode to `0600`.
+3. Move each setting flag of `teuet node run` in the script to the `node.json`
+   key of the same name, with `_` for `-`. Each `--runtime` becomes an entry of
+   `runtimes` in the JSON form shown in step 3 of this page, and each `--repo ID=PATH` an entry of `repo_roots`. The JSON of
+   `--host-l3` becomes the value of `host_l3`, and the flag stays without a
+   value; that process needs no concurrency setting. Drop the drain
+   and worktree flags: they are fixed now.
+4. In the script, put `--server` and `--token-file` before `node run`, and use
+   `--token-file` instead of the variable `TEUET_NODE_TOKEN`.
+5. Install the new binary and run `teuet node doctor`. It checks the whole file
+   and names an unknown key.
+6. Start the script, or run `teuet node service install`, and
+   `teuet node service install --host-l3` for a supervisor.
 
 ## 6. Use teuet from your agent
 See [Run an L3 supervisor](L3.md) for hosted and standalone supervision.

@@ -19,7 +19,7 @@ import (
 )
 
 // TestIsolateUserConfigPassesProjectOnlyArgs verifies that with node run
-// --isolate-user-config (carried as a Start request env entry), the codex adapter's env
+// isolate_user_config (carried as a Start request env entry), the codex adapter's env
 // points CODEX_HOME at a private, project-only directory that excludes the node owner's
 // AGENTS.md, config.toml, prompts, and skills, while the real auth file is still present
 // there so credentials keep working (SPEC §9.3, §12.2; dossier
@@ -37,7 +37,7 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	}
 	defer plainCleanup()
 	if got := envValue(plainEnv, "CODEX_HOME"); got != realHome {
-		t.Fatalf("CODEX_HOME without --isolate-user-config = %q, want %q", got, realHome)
+		t.Fatalf("CODEX_HOME without isolate_user_config = %q, want %q", got, realHome)
 	}
 
 	isolatedEnv, cleanup, err := codexRunEnv(plugin.StartRequest{Env: map[string]string{
@@ -50,7 +50,7 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	defer cleanup()
 	privateHome := envValue(isolatedEnv, "CODEX_HOME")
 	if privateHome == "" || privateHome == realHome {
-		t.Fatalf("CODEX_HOME with --isolate-user-config = %q, want a private directory distinct from %q", privateHome, realHome)
+		t.Fatalf("CODEX_HOME with isolate_user_config = %q, want a private directory distinct from %q", privateHome, realHome)
 	}
 	got, err := os.ReadFile(filepath.Join(privateHome, "auth.json"))
 	if err != nil || string(got) != `{"token":"secret"}` {

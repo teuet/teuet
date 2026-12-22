@@ -316,12 +316,11 @@ func TestPublisherContract(t *testing.T) {
 			})
 		})
 	}
-	t.Run("client strips teuet credentials from publisher environment", func(t *testing.T) {
-		t.Setenv("TEUET_NODE_TOKEN", "token-alice-node-secret")
+	t.Run("client keeps the environment and never prompts", func(t *testing.T) {
 		t.Setenv("PUBLISHER_ORDINARY_VAR", "alice-ordinary")
 		envFile := filepath.Join(t.TempDir(), "env")
 		pub := NewCommandPublisher("sh", "-c",
-			`cat >/dev/null; printf 'token=%s\nordinary=%s\nprompt=%s\n' "$TEUET_NODE_TOKEN" "$PUBLISHER_ORDINARY_VAR" "$GIT_TERMINAL_PROMPT" >"$1"; printf '%s\n%s\n' '{"kind":"publisher","contract_version":"1.0","capabilities":["query"]}' '{"state":"unknown","reason":"env check"}'`,
+			`cat >/dev/null; printf 'ordinary=%s\nprompt=%s\n' "$PUBLISHER_ORDINARY_VAR" "$GIT_TERMINAL_PROMPT" >"$1"; printf '%s\n%s\n' '{"kind":"publisher","contract_version":"1.0","capabilities":["query"]}' '{"state":"unknown","reason":"env check"}'`,
 			"publisher", envFile)
 		if _, err := pub.Query(t.Context(), PublisherRequest{OpID: "op-alice-env", Target: pubTarget, Repository: t.TempDir()}); err != nil {
 			t.Fatalf("query: %v", err)
@@ -330,7 +329,7 @@ func TestPublisherContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "token=\nordinary=alice-ordinary\nprompt=0\n"
+		want := "ordinary=alice-ordinary\nprompt=0\n"
 		if string(raw) != want {
 			t.Fatalf("publisher saw env:\n%s\nwant:\n%s", raw, want)
 		}

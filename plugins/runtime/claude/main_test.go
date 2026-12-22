@@ -98,7 +98,7 @@ func TestClaudeArgvTemplates(t *testing.T) {
 }
 
 // TestIsolateUserConfigPassesProjectOnlyArgs verifies that with node run
-// --isolate-user-config (carried as a Start request env entry), the claude adapter's argv
+// isolate_user_config (carried as a Start request env entry), the claude adapter's argv
 // includes the restricted setting source that excludes the node owner's global
 // CLAUDE.md, memory, skills, hooks, and MCP servers from the run (SPEC §9.3, §12.2;
 // dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Without the flag, argv is unchanged.
@@ -107,7 +107,7 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 
 	plain := buildClaudeStartArgs(base, "11111111-2222-4333-8444-555555555555")
 	if slices.Contains(plain, "--setting-sources") {
-		t.Fatalf("argv without --isolate-user-config should not restrict settings: %q", plain)
+		t.Fatalf("argv without isolate_user_config should not restrict settings: %q", plain)
 	}
 
 	isolated := base
@@ -115,7 +115,7 @@ func TestIsolateUserConfigPassesProjectOnlyArgs(t *testing.T) {
 	gotArgs := buildClaudeStartArgs(isolated, "11111111-2222-4333-8444-555555555555")
 	idx := slices.Index(gotArgs, "--setting-sources")
 	if idx < 0 || idx+1 >= len(gotArgs) || gotArgs[idx+1] != "project" {
-		t.Fatalf("buildClaudeStartArgs() with --isolate-user-config = %q, want --setting-sources project", gotArgs)
+		t.Fatalf("buildClaudeStartArgs() with isolate_user_config = %q, want --setting-sources project", gotArgs)
 	}
 }
 

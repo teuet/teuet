@@ -21,15 +21,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestMergeEnvKeepsNodeTokenOutOfChildren(t *testing.T) {
-	env := MergeEnv([]string{"TEUET_NODE_TOKEN=test-fixture", "PATH=/bin"}, map[string]string{"ROLE": "worker"})
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "TEUET_NODE_TOKEN=") {
-			t.Fatal("child environment contains the node credential")
-		}
-	}
-}
-
 func TestRuntimeErrorRedactsCredentialLikeOutput(t *testing.T) {
 	const fixture = "sk-fixtureOnly0123456789abcdef"
 	result := ClassifyRuntimeError(1, "request failed: "+fixture, time.Unix(0, 0))

@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -81,13 +79,6 @@ func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) [
 		checks = append(checks, checkRepoRoot(id, cfg.RepoRoots[id], registered, regErr))
 	}
 	checks = append(checks, checkServerReachable(regErr))
-	if cfg.HostL3 != nil && cfg.Concurrency > 0 {
-		checks = append(checks, doctorCheck{
-			Name: "hosted L3", OK: true, Warning: true,
-			Detail: "replacing the supervisor drains workers",
-			Hint:   "run the host as its own process with --concurrency 0",
-		})
-	}
 	return checks
 }
 
@@ -126,7 +117,7 @@ func checkPathTool(name string) doctorCheck {
 	return doctorCheck{Name: "tool " + name, OK: true, Detail: path}
 }
 
-// anyGoModuleRepo reports whether any bound --repo root is itself a Go module (has a
+// anyGoModuleRepo reports whether any root in repo_roots is itself a Go module (has a
 // top-level go.mod); only then do acceptance probes need `go` on PATH.
 func anyGoModuleRepo(roots map[domain.ID]string) bool {
 	for _, root := range roots {
@@ -167,17 +158,17 @@ func checkTmpdir() doctorCheck {
 	return doctorCheck{Name: "tmpdir", OK: true, Detail: fmt.Sprintf("%s (%.1f GiB free)", dir, float64(free)/(1<<30))}
 }
 
-// checkRepoRoot verifies a --repo mapping is actually usable: a real git work tree with an
+// checkRepoRoot verifies a repo_roots entry is actually usable: a real git work tree with an
 // origin remote, registered under this repository ID, with room for a run's worktree and CAS
 // objects. It only needs local state and the registered list already fetched for every repo,
 // not a dedicated round trip per repo.
 func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr error) doctorCheck {
 	name := "repo " + string(id)
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return doctorCheck{Name: name, Detail: root, Hint: "the --repo path must be an existing directory"}
+		return doctorCheck{Name: name, Detail: root, Hint: "the repo_roots path must be an existing directory"}
 	}
 	if out, err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
-		return doctorCheck{Name: name, Detail: root, Hint: "the --repo path must be a git work tree (git clone or git worktree add it)"}
+		return doctorCheck{Name: name, Detail: root, Hint: "the repo_roots path must be a git work tree (git clone or git worktree add it)"}
 	}
 	// A missing origin remote is a warning, not a failure: plenty of bound repos are
 	// local-only or push through a different remote name, and a joining node still works
@@ -187,7 +178,7 @@ func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr err
 		originNote = "; no origin remote (add one with `git remote add origin <url>` if this repo pushes there)"
 	}
 	if regErr == nil && !slices.Contains(registered, id) {
-		return doctorCheck{Name: name, Detail: root, Hint: "run `teuet repo add` for this ID, or fix --repo's repository ID"}
+		return doctorCheck{Name: name, Detail: root, Hint: "run `teuet repo add` for this ID, or fix the repository ID in repo_roots"}
 	}
 	free, err := freeDiskBytes(root)
 	switch {
@@ -235,52 +226,9 @@ type nodeDoctorConfig struct {
 func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	p := newOperatorOptions("node doctor")
 	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
-	server := p.String("server", "", "remote team server URL")
-	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
-	isolate := p.Bool("isolate-user-config", false, "check the node as if run with project-only runtime settings")
-	concurrency := p.Int("concurrency", 1, "worker slots used by node run")
-	verifierConcurrency := p.Int("verifier-concurrency", 0, "verifier slots used by node run (0 uses default; must be between 0 and --concurrency)")
-	hostL3 := optional(p, "host-l3", "hosted supervisor JSON used by node run", parseHostL3Spec)
 	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
-	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
-	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable); defaults to the joined node's repo roots", parseRepoMapping)
-	if err := p.parse(args); err != nil {
-		return nodeDoctorConfig{}, outputAuto, err
-	}
-	if *concurrency < 0 || (*concurrency == 0 && *hostL3 == nil) {
-		return nodeDoctorConfig{}, outputAuto, errors.New("--concurrency must be at least 1 (or 0 with --host-l3)")
-	}
-	if *verifierConcurrency < 0 || *verifierConcurrency > *concurrency {
-		return nodeDoctorConfig{}, outputAuto, errors.New("--verifier-concurrency must be between 0 and --concurrency")
-	}
-	var runtimesFixed, concurrencyFixed, verifierConcurrencyFixed bool
-	p.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "runtime":
-			runtimesFixed = true
-		case "concurrency":
-			concurrencyFixed = true
-		case "verifier-concurrency":
-			verifierConcurrencyFixed = true
-		}
-	})
-	repoRoots := make(map[domain.ID]string, len(*repos))
-	for _, m := range *repos {
-		repoRoots[m.repoID] = m.root
-	}
-	return nodeDoctorConfig{viewerTokenFile: strings.TrimSpace(*viewerToken), nodeRunConfig: nodeRunConfig{
-		IsolateUserConfig:        *isolate,
-		Concurrency:              *concurrency,
-		VerifierConcurrency:      *verifierConcurrency,
-		RuntimesFixed:            runtimesFixed,
-		ConcurrencyFixed:         concurrencyFixed,
-		VerifierConcurrencyFixed: verifierConcurrencyFixed,
-		HostL3:                   *hostL3,
-		NodeID:                   domain.ID(strings.TrimSpace(*nodeID)),
-		Target:                   targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
-		Runtimes:                 *runtimes,
-		RepoRoots:                repoRoots,
-	}}, p.outputMode(), nil
+	err := p.parse(args)
+	return nodeDoctorConfig{nodeRunConfig{NodeID: domain.ID(strings.TrimSpace(*nodeID))}, strings.TrimSpace(*viewerToken)}, p.outputMode(), err
 }
 
 type nodeDoctorReport struct {
@@ -321,7 +269,7 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
 		checks = append(checks, doctorInstructionChecks(ctx, home, cfg, target, options.viewerTokenFile, deps.newHost)...)
 	}
-	report := nodeagent.InspectRoots(cmp.Or(cfg.WorktreeDir, filepath.Join(home, worktreeDir)), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
+	report := nodeagent.InspectRoots(filepath.Join(home, worktreeDir), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
 		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
 	}
@@ -383,7 +331,7 @@ func doctorInstructionChecks(ctx context.Context, home string, cfg nodeRunConfig
 		rt, err := host.StartRuntime(ctx, spec.Command, spec.Args...)
 		if err != nil {
 			checks = append(checks, doctorCheck{Name: "personal config " + spec.Name, OK: true, Warning: true,
-				Detail: "could not inspect adapter configuration; consider --isolate-user-config"})
+				Detail: "could not inspect adapter configuration; consider isolate_user_config in node.json"})
 			continue
 		}
 		hs := rt.Handshake()

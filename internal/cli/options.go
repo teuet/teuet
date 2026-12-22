@@ -48,17 +48,14 @@ type options struct {
 	positionals     []string
 	jsonFlag        *bool
 	textFlag        *bool
-	hidden          map[string]bool
+	hidden          []string
 }
 
-// hide keeps a flag out of --help: for a test hook (one no operator is meant to reach for),
+// hide keeps flags out of --help: for a test hook (one no operator is meant to reach for),
 // --help should show only the flags a real operator can use, not every escape hatch the test
 // suite needs. The flag still parses normally when passed explicitly.
-func (p *options) hide(name string) {
-	if p.hidden == nil {
-		p.hidden = make(map[string]bool)
-	}
-	p.hidden[name] = true
+func (p *options) hide(names ...string) {
+	p.hidden = append(p.hidden, names...)
 }
 
 // printDefaults is flag.FlagSet.PrintDefaults filtered to skip hidden flags, reusing the
@@ -68,7 +65,7 @@ func (p *options) printDefaults(w io.Writer) {
 	visible := flag.NewFlagSet(p.Name(), flag.ContinueOnError)
 	visible.SetOutput(w)
 	p.VisitAll(func(f *flag.Flag) {
-		if p.hidden[f.Name] {
+		if slices.Contains(p.hidden, f.Name) {
 			return
 		}
 		visible.Var(f.Value, f.Name, f.Usage)

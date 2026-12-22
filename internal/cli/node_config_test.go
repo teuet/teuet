@@ -72,19 +72,23 @@ func (h *configHost) QualifyRuntime(_ context.Context, rt plugin.Runtime, _ plug
 	return plugin.ProbeSuiteResult{Passed: true}, nil
 }
 
-func nodeConfigFixture(t *testing.T, content string) (string, []string) {
+func writeNodeConfig(t *testing.T, home, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(home, nodeagent.NodeConfigName), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nodeConfigFixture is alice's node at a team server, with content as its node.json.
+func nodeConfigFixture(t *testing.T, content string) (string, nodeRunConfig) {
 	t.Helper()
 	home := t.TempDir()
-	if content != "" {
-		if err := os.WriteFile(filepath.Join(home, "node.json"), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeNodeConfig(t, home, content)
 	token := filepath.Join(home, "node.token")
 	if err := writePrivateLine(token, "fixture-token"); err != nil {
 		t.Fatal(err)
 	}
-	return home, []string{"--node", "alice-node", "--server", "https://example.invalid", "--token-file", token}
+	return home, nodeRunConfig{NodeID: "alice-node", Target: targetOptions{"https://example.invalid", token}}
 }
 
 func configNodeDeps(host plugin.Host, client *configNodeClient) nodeRunDeps {
@@ -94,19 +98,16 @@ func configNodeDeps(host plugin.Host, client *configNodeClient) nodeRunDeps {
 	return deps
 }
 
-func runConfigNode(t *testing.T, home string, args []string, deps nodeRunDeps) {
+func runConfigNode(t *testing.T, home string, cfg nodeRunConfig, deps nodeRunDeps) {
 	t.Helper()
-	cfg, err := parseNodeRunArgs(append(slices.Clone(args), "--once"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.Once = true
 	if err := runNodeAgent(t.Context(), home, cfg, io.Discard, deps); !errors.Is(err, errStartupComplete) {
 		t.Fatalf("node run did not reach lease polling: %v", err)
 	}
 }
 
 func TestNodeRunLoadsDeclarationsFromConfig(t *testing.T) {
-	home, args := nodeConfigFixture(t, `{"runtimes":[`+codexDeclaration+","+grokDeclaration+`]}`)
+	home, cfg := nodeConfigFixture(t, "{}")
 	want := []nodeagent.RuntimeSpec{
 		{Name: "codex", Command: "sh", Args: []string{"codex"}, PoolID: "alice-codex",
 			Models: []string{"basic", "advanced"}, ModelCapabilities: []domain.ModelCapability{
@@ -117,13 +118,11 @@ func TestNodeRunLoadsDeclarationsFromConfig(t *testing.T) {
 				{Name: "fast", Tier: "low", Cost: ptr(0.0)},
 			}},
 	}
-	for _, declarations := range [][]nodeagent.RuntimeSpec{want, want, want[1:]} {
+	for i, content := range []string{codexDeclaration + "," + grokDeclaration, grokDeclaration} {
+		declarations := want[i:]
+		writeNodeConfig(t, home, `{"runtimes":[`+content+`]}`)
 		host, client := &configHost{}, &configNodeClient{}
-		runArgs := slices.Clone(args)
-		if len(declarations) == 1 {
-			runArgs = append(runArgs, "--runtime", grokDeclaration)
-		}
-		runConfigNode(t, home, runArgs, configNodeDeps(host, client))
+		runConfigNode(t, home, cfg, configNodeDeps(host, client))
 		if len(client.probes) != len(declarations) || len(host.started) != len(declarations) {
 			t.Fatalf("started %v, reported %d pools, want %d", host.started, len(client.probes), len(declarations))
 		}
@@ -139,20 +138,15 @@ func TestNodeRunLoadsDeclarationsFromConfig(t *testing.T) {
 }
 
 func TestFailedOptionalQualificationKeepsHealthyPools(t *testing.T) {
-	home, args := nodeConfigFixture(t, "")
-	args = append(args, "--runtime", grokDeclaration, "--runtime", codexDeclaration)
+	home, cfg := nodeConfigFixture(t, `{"isolate_user_config":true,"runtimes":[`+grokDeclaration+`,`+codexDeclaration+`]}`)
 	host, client := &configHost{fail: "grok"}, &configNodeClient{}
 	deps := configNodeDeps(host, client)
-	runConfigNode(t, home, args, deps)
+	runConfigNode(t, home, cfg, deps)
 	if len(client.probes) != 2 || client.probes[0].PoolID != "alice-grok" || client.probes[0].OK ||
 		client.probes[1].PoolID != "alice-codex" || !client.probes[1].OK {
 		t.Errorf("pool reports = %+v, want grok unavailable and codex healthy", client.probes)
 	}
-	cfg, _, err := parseNodeDoctorArgs(append(args, "--isolate-user-config"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checks, err := runNodeDoctor(t.Context(), home, cfg, deps)
+	checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,12 +169,8 @@ func TestSetupConfigExampleParses(t *testing.T) {
 	if !ok || !closed {
 		t.Fatal("SETUP.md is missing a fenced JSON node config example")
 	}
-	home, args := nodeConfigFixture(t, example)
-	cfg, err := parseNodeRunArgs(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _, err = resolveNodeRunTarget(home, cfg)
+	home, cfg := nodeConfigFixture(t, example)
+	cfg, _, err := resolveNodeRunTarget(home, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +193,7 @@ func TestNodeAcceptanceTarget(t *testing.T) {
 	for _, args := range [][]string{
 		{"--accept-only", raw},
 		{"--once", "--accept-only", raw, "--accept-only", raw},
-		{"--once", "--accept-only", raw, "--host-l3", `{"member":"alice","runtime":"fake"}`},
+		{"--once", "--accept-only", raw, "--host-l3"},
 		{"--once", "--accept-only", "null"},
 		{"--once", "--accept-only", strings.Replace(raw, "reviewer", "merge", 1)},
 		{"--once", "--accept-only", strings.Replace(raw, `"intent_rev":1`, `"intent_rev":2,"intent_rev":1`, 1)},
@@ -215,130 +205,59 @@ func TestNodeAcceptanceTarget(t *testing.T) {
 	}
 }
 
-func TestNodeRunVerifierConcurrency(t *testing.T) {
-	cfg, err := parseNodeRunArgs([]string{"--concurrency", "4", "--verifier-concurrency", "2"})
-	if err != nil || cfg.VerifierConcurrency != 2 {
-		t.Fatalf("set value: cfg.VerifierConcurrency=%d, err=%v; want 2, nil", cfg.VerifierConcurrency, err)
+func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
+	deps := configNodeDeps(&configHost{}, &configNodeClient{})
+	home, base := nodeConfigFixture(t, `{"concurrency":4,"verifier_concurrency":2,"isolate_user_config":true,"runtimes":[`+codexDeclaration+`]}`)
+	cfg, _, err := resolveNodeRunTarget(home, base)
+	if err != nil || cfg.Concurrency != 4 || cfg.VerifierConcurrency != 2 || !cfg.IsolateUserConfig || len(cfg.Runtimes) != 1 {
+		t.Fatalf("resolved = %+v, %v", cfg.NodeConfig, err)
 	}
-	def, err := parseNodeRunArgs(nil)
-	if err != nil || def.VerifierConcurrency != 0 {
-		t.Fatalf("default: cfg.VerifierConcurrency=%d, err=%v; want 0, nil", def.VerifierConcurrency, err)
+	checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: base}, deps)
+	if err != nil || !findDoctorCheck(t, checks, "runtime codex").OK {
+		t.Fatalf("doctor = %+v, %v", checks, err)
 	}
-	for _, args := range [][]string{
-		{"--verifier-concurrency", "-1"},
-		{"--concurrency", "2", "--verifier-concurrency", "3"},
-		{"--verifier-concurrency", "2"},
-	} {
-		if _, err := parseNodeRunArgs(args); err == nil {
-			t.Fatalf("accepted %q", args)
-		}
+
+	writeNodeConfig(t, home, `{"unknown_field":1}`)
+	if _, _, err := resolveNodeRunTarget(home, base); err == nil || !strings.Contains(err.Error(), "unknown_field") {
+		t.Fatalf("node run with an invalid file: %v", err)
+	}
+	if _, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: base}, deps); err == nil || !strings.Contains(err.Error(), "unknown_field") {
+		t.Fatalf("node doctor with an invalid file: %v", err)
+	}
+	if err := os.Remove(filepath.Join(home, nodeagent.NodeConfigName)); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := resolveNodeRunTarget(home, base); err != nil || cfg.Concurrency != 1 {
+		t.Fatalf("without a file: %+v, %v", cfg.NodeConfig, err)
 	}
 }
 
-func TestNodeRunConfigPrecedence(t *testing.T) {
-	fileContent := `{"concurrency":4,"verifier_concurrency":2,"runtimes":[` + codexDeclaration + `,` + grokDeclaration + `]}`
+// A host leaves work, runtimes and the dead-man check to the worker process that shares the file.
+func TestHostProcessTakesNoWorkerSettings(t *testing.T) {
+	home, cfg := nodeConfigFixture(t, `{"concurrency":4,"repo_roots":{"repo":"/repo"},"deadman_notifier":"notify","host_l3":{"member":"alice","runtime":"claude"},"runtimes":[`+codexDeclaration+`]}`)
+	if worker, _, err := resolveNodeRunTarget(home, cfg); err != nil || worker.HostL3 != nil || worker.Concurrency != 4 {
+		t.Fatalf("worker config = %+v, %v", worker.NodeConfig, err)
+	}
+	cfg.Hosting = true
+	if _, _, err := resolveNodeRunTarget(t.TempDir(), cfg); err == nil || !strings.Contains(err.Error(), "host_l3") {
+		t.Fatalf("host without a declared session: %v", err)
+	}
+	cfg, _, err := resolveNodeRunTarget(home, cfg)
+	if err != nil || cfg.HostL3 == nil || cfg.Concurrency != 0 || len(cfg.Runtimes)+len(cfg.RepoRoots) != 0 || cfg.DeadmanNotifier != "" {
+		t.Fatalf("host config = %+v, %v", cfg.NodeConfig, err)
+	}
+}
 
-	t.Run("file values apply when flags omitted", func(t *testing.T) {
-		home, args := nodeConfigFixture(t, fileContent)
-		cfg, err := parseNodeRunArgs(args)
-		if err != nil {
-			t.Fatal(err)
+// The settings of a node live in node.json, so none of the old flags is accepted.
+func TestRemovedNodeFlagsAreRefused(t *testing.T) {
+	for _, flag := range []string{"runtime", "repo", "concurrency", "verifier-concurrency", "upgrade-policy", "isolate-user-config",
+		"deadman-notifier", "drain-timeout", "worktree-dir", "server", "token-file"} {
+		for _, sub := range []string{"run", "doctor", "upgrade"} {
+			var stderr strings.Builder
+			if code := Run(t.Context(), []string{"--home", t.TempDir(), "node", sub, "--" + flag, "1"}, nil, io.Discard, &stderr); code != 2 ||
+				!strings.Contains(stderr.String(), "--"+flag) {
+				t.Errorf("node %s --%s = %d, %s", sub, flag, code, &stderr)
+			}
 		}
-		cfg, _, err = resolveNodeRunTarget(home, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.Concurrency != 4 || cfg.VerifierConcurrency != 2 || len(cfg.Runtimes) != 2 {
-			t.Fatalf("resolved = (%d, %d, %d runtimes), want (4, 2, 2)", cfg.Concurrency, cfg.VerifierConcurrency, len(cfg.Runtimes))
-		}
-		if cfg.RuntimesFixed || cfg.ConcurrencyFixed || cfg.VerifierConcurrencyFixed {
-			t.Fatalf("fixed flags should be false when omitted: %+v", cfg)
-		}
-	})
-
-	t.Run("flags win over file and stay fixed", func(t *testing.T) {
-		home, baseArgs := nodeConfigFixture(t, fileContent)
-		args := append(slices.Clone(baseArgs), "--runtime", grokDeclaration, "--concurrency", "3", "--verifier-concurrency", "1")
-		cfg, err := parseNodeRunArgs(args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg, _, err = resolveNodeRunTarget(home, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.Concurrency != 3 || cfg.VerifierConcurrency != 1 || len(cfg.Runtimes) != 1 || cfg.Runtimes[0].Name != "grok" {
-			t.Fatalf("resolved = (%d, %d, %+v), want (3, 1, [grok])", cfg.Concurrency, cfg.VerifierConcurrency, cfg.Runtimes)
-		}
-		if !cfg.RuntimesFixed || !cfg.ConcurrencyFixed || !cfg.VerifierConcurrencyFixed {
-			t.Fatalf("fixed flags should be true when passed: %+v", cfg)
-		}
-	})
-
-	t.Run("partial flag keeps other file fields", func(t *testing.T) {
-		home, baseArgs := nodeConfigFixture(t, fileContent)
-		args := append(slices.Clone(baseArgs), "--concurrency", "5")
-		cfg, err := parseNodeRunArgs(args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg, _, err = resolveNodeRunTarget(home, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.Concurrency != 5 || cfg.VerifierConcurrency != 2 || len(cfg.Runtimes) != 2 {
-			t.Fatalf("resolved = (%d, %d, %d runtimes), want (5, 2, 2)", cfg.Concurrency, cfg.VerifierConcurrency, len(cfg.Runtimes))
-		}
-		if !cfg.ConcurrencyFixed || cfg.VerifierConcurrencyFixed || cfg.RuntimesFixed {
-			t.Fatalf("unexpected fixed flags: conc=%t vconc=%t rt=%t", cfg.ConcurrencyFixed, cfg.VerifierConcurrencyFixed, cfg.RuntimesFixed)
-		}
-	})
-
-	t.Run("invalid file fields and flag conflict refused by run and doctor", func(t *testing.T) {
-		cases := []struct {
-			name    string
-			content string
-			extra   []string
-		}{
-			{"unknown field", `{"unknown_field":1,"runtimes":[` + grokDeclaration + `]}`, nil},
-			{"zero concurrency without host-l3", `{"concurrency":0}`, nil},
-			{"verifier above file concurrency", `{"concurrency":2,"verifier_concurrency":3}`, nil},
-			{"verifier above flag concurrency", `{"concurrency":4,"verifier_concurrency":3}`, []string{"--concurrency", "2"}},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				home, baseArgs := nodeConfigFixture(t, tc.content)
-				args := append(slices.Clone(baseArgs), tc.extra...)
-				cfg, err := parseNodeRunArgs(args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := resolveNodeRunTarget(home, cfg); err == nil {
-					t.Fatalf("node run accepted invalid config %s", tc.content)
-				}
-				docCfg, _, err := parseNodeDoctorArgs(args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := runNodeDoctor(t.Context(), home, docCfg, configNodeDeps(&configHost{}, &configNodeClient{})); err == nil {
-					t.Fatalf("node doctor accepted invalid config %s", tc.content)
-				}
-			})
-		}
-	})
-
-	t.Run("node doctor accepts valid file with concurrency", func(t *testing.T) {
-		home, args := nodeConfigFixture(t, fileContent)
-		docCfg, _, err := parseNodeDoctorArgs(append(slices.Clone(args), "--isolate-user-config"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		checks, err := runNodeDoctor(t.Context(), home, docCfg, configNodeDeps(&configHost{}, &configNodeClient{}))
-		if err != nil {
-			t.Fatalf("runNodeDoctor = %v", err)
-		}
-		if check := findDoctorCheck(t, checks, "runtime codex"); !check.OK {
-			t.Fatalf("codex check = %+v, want ok", check)
-		}
-	})
+	}
 }

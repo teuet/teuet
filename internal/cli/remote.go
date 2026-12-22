@@ -14,7 +14,6 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
@@ -23,14 +22,12 @@ import (
 const remoteName = "remote.json"
 
 type remoteProfile struct {
-	Server    string                  `json:"server"`
-	MemberID  domain.ID               `json:"member_id"`
-	NodeID    domain.ID               `json:"node_id"`
-	TokenDir  string                  `json:"token_dir"`
-	Runtimes  []nodeagent.RuntimeSpec `json:"runtimes,omitempty"`
-	RepoRoots map[domain.ID]string    `json:"repo_roots,omitempty"`
-	BindL3    bool                    `json:"bind_l3,omitempty"`
-	Notifier  string                  `json:"notifier,omitempty"`
+	Server   string    `json:"server"`
+	MemberID domain.ID `json:"member_id"`
+	NodeID   domain.ID `json:"node_id"`
+	TokenDir string    `json:"token_dir"`
+	BindL3   bool      `json:"bind_l3,omitempty"`
+	Notifier string    `json:"notifier,omitempty"`
 }
 
 type targetOptions struct {

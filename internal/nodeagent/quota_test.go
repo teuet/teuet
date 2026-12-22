@@ -26,7 +26,7 @@ func (c quotaProbeClient) ReportProbe(ctx context.Context, req kernel.ReportProb
 
 func TestReserveIsSubtractedFromProbe(t *testing.T) {
 	var spec RuntimeSpec
-	if err := json.Unmarshal([]byte(`{"name":"fake","pool_id":"pool-alice","models":["fake-mid"],"reserve":10}`), &spec); err != nil {
+	if err := json.Unmarshal([]byte(`{"name":"fake","command":"fake","pool_id":"pool-alice","models":["fake-mid"],"reserve":10}`), &spec); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := json.Marshal(spec)

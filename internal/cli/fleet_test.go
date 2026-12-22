@@ -694,14 +694,8 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 		Brief: "ship it",
 	}
 
-	cfg, err := parseNodeRunArgs([]string{
-		"--node", "node-run-1",
-		"--runtime", `{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}`,
-		"--once",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := nodeRunConfig{NodeID: "node-run-1", Once: true}
+	writeNodeConfig(t, home, `{"runtimes":[{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}]}`)
 	deps := nodeRunDeps{
 		newClient: func(cfg api.ClientConfig) (nodeagent.KernelClient, error) {
 			return newSocketKernelClient(filepath.Dir(cfg.UnixSocket), cfg.Token), nil
@@ -730,7 +724,7 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 	}
 }
 
-// N7: `node run --repo <id>=<path>` must reject an id that was never `repo add`ed,
+// N7: `node run` must reject an id in repo_roots that was never `repo add`ed,
 // not silently accept it and run against a local path the kernel never heard of.
 func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 	home := t.TempDir()
@@ -742,15 +736,8 @@ func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 	}
 
 	repoDir := t.TempDir()
-	cfg, err := parseNodeRunArgs([]string{
-		"--node", "node-run-2",
-		"--runtime", `{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}`,
-		"--repo", "wrong-id=" + repoDir,
-		"--once",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := nodeRunConfig{NodeID: "node-run-2", Once: true}
+	writeNodeConfig(t, home, `{"repo_roots":{"wrong-id":"`+repoDir+`"},"runtimes":[{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}]}`)
 	deps := nodeRunDeps{
 		newClient: func(cfg api.ClientConfig) (nodeagent.KernelClient, error) {
 			return newSocketKernelClient(filepath.Dir(cfg.UnixSocket), cfg.Token), nil
@@ -762,13 +749,13 @@ func TestNodeRunRejectsUnregisteredRepoID(t *testing.T) {
 		newVerifier:  func(string) plugin.Verifier { return stubVerifier{} },
 		clock:        fixedClock{},
 	}
-	err = runNodeAgent(t.Context(), home, cfg, io.Discard, deps)
+	err := runNodeAgent(t.Context(), home, cfg, io.Discard, deps)
 	if err == nil || !strings.Contains(err.Error(), "wrong-id") || !strings.Contains(err.Error(), "not registered") {
 		t.Fatalf("runNodeAgent err = %v, want a clear rejection naming the unregistered repo id", err)
 	}
 }
 
-// TestNodeRunRepoAcceptsShortID: `node run --repo` must accept the same short ID
+// TestNodeRunRepoAcceptsShortID: `node run` must accept in repo_roots the same short ID
 // `node register --repo` does, matching it against the registered list before the
 // membership check, not reject it as unregistered.
 func TestNodeRunRepoAcceptsShortID(t *testing.T) {
@@ -793,15 +780,8 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 	if _, err := merge.RunGit(t.Context(), repoDir, "init", "--quiet"); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := parseNodeRunArgs([]string{
-		"--node", "node-run-short",
-		"--runtime", `{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}`,
-		"--repo", "aaaa1111=" + repoDir,
-		"--once",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := nodeRunConfig{NodeID: "node-run-short", Once: true}
+	writeNodeConfig(t, home, `{"repo_roots":{"aaaa1111":"`+repoDir+`"},"runtimes":[{"name":"fake","command":"/bin/fake-adapter","pool_id":"pool-1","models":["m1"]}]}`)
 	deps := nodeRunDeps{
 		newClient: func(cfg api.ClientConfig) (nodeagent.KernelClient, error) {
 			return newSocketKernelClient(filepath.Dir(cfg.UnixSocket), cfg.Token), nil
@@ -820,17 +800,7 @@ func TestNodeRunRepoAcceptsShortID(t *testing.T) {
 		clock:        fixedClock{},
 	}
 	if err := runNodeAgent(t.Context(), home, cfg, io.Discard, deps); err != nil {
-		t.Fatalf("runNodeAgent with a short --repo id = %v, want it accepted like `node register --repo` does", err)
-	}
-}
-
-// `node run --concurrency N` sets the node's worker slots; without it the node runs one.
-func TestNodeRunConcurrencyFlag(t *testing.T) {
-	for args, want := range map[string]int{"": 1, "--concurrency 3": 3} {
-		cfg, err := parseNodeRunArgs(strings.Fields(args))
-		if err != nil || cfg.Concurrency != want {
-			t.Fatalf("parseNodeRunArgs(%q) = (concurrency %d, %v), want %d", args, cfg.Concurrency, err, want)
-		}
+		t.Fatalf("runNodeAgent with a short repo_roots id = %v, want it accepted like `node register --repo` does", err)
 	}
 }
 
@@ -851,13 +821,9 @@ func TestNodeRunWithRepoAgainstOldWatcher(t *testing.T) {
 	if err := writePrivateLine(tokenFile, "node-fixture"); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := parseNodeRunArgs([]string{
-		"--node", "node-1", "--server", server.URL, "--token-file", tokenFile, "--repo", "repo-1=" + repo, "--once",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
+	writeNodeConfig(t, home, `{"repo_roots":{"repo-1":"`+repo+`"}}`)
+	cfg := nodeRunConfig{NodeID: "node-1", Target: targetOptions{server.URL, tokenFile}, Once: true}
+	err := runNodeAgent(t.Context(), home, cfg, io.Discard, defaultNodeRunDeps())
 	if !errors.Is(err, kernel.ErrStaleEpoch) {
 		t.Fatalf("runNodeAgent = %v, want the watcher response from pull-lease", err)
 	}

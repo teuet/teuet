@@ -152,7 +152,8 @@ func TestSetupSkillCommandsExist(t *testing.T) {
 	}
 	bin := buildTeuetBinary(t, repoRoot)
 	for _, line := range lines {
-		fields := strings.Fields(line)
+		// --runtime is parsed before --help, so its variable needs a value of the documented form.
+		fields := strings.Fields(strings.ReplaceAll(line, `"$TEUET_RUNTIME_SPEC"`, `{"name":"claude","command":"teuet-runtime-claude"}`))
 		args := fields[1:] // drop the leading "teuet"
 		t.Run(line, func(t *testing.T) {
 			if len(args) == 1 && args[0] == "mcp" {

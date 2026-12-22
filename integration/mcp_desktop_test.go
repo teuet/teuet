@@ -64,7 +64,6 @@ func newDesktop(t *testing.T) desktopFixture {
 
 	bin, err := buildTeuet()
 	check(t, err)
-	adapter := fakeBinary(t)
 	tools := filepath.Join(root, "bin")
 	check(t, os.Mkdir(tools, 0o700))
 	check(t, os.Symlink(bin, filepath.Join(tools, "teuet")))
@@ -79,14 +78,11 @@ func newDesktop(t *testing.T) desktopFixture {
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("HOME", root)
 	t.Setenv("TEUET_HOME", home)
-	t.Setenv("TEUET_NODE_TOKEN", "")
 	t.Setenv("TEUET_PG", "")
 	t.Setenv("TEUET_PG_REPLICA", "")
 	t.Setenv("TEUET_SERVER", server.URL)
 	t.Setenv("TEUET_MEMBER", "alice")
 	t.Setenv("TEUET_INVITE_FILE", invite)
-	t.Setenv("TEUET_RUNTIME", m1Runtime)
-	t.Setenv("TEUET_ADAPTER", adapter)
 	t.Setenv("TEUET_RUNTIME_SPEC", fakeRuntimeJSON(t, m1Runtime, "desktop-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)))
 	t.Setenv("TEUET_REPO", string(repo.ID)+"="+g.root)
 	return desktopFixture{
@@ -140,11 +136,6 @@ func (f desktopFixture) guideCommand(words ...string) string {
 			}
 			if fields[0] == "teuet" {
 				fields = append([]string{"teuet"}, guideCLIArgs(fields[1:])...)
-			}
-			if fields[0] == "printf" && !slices.ContainsFunc(fields[1:], func(arg string) bool {
-				return strings.Trim(arg, `"`) == "$TEUET_RUNTIME_SPEC"
-			}) {
-				continue
 			}
 			if len(fields) >= len(words) && slices.Equal(fields[:len(words)], words) {
 				return block
@@ -209,7 +200,6 @@ func (f desktopFixture) joinFromGuide() domain.ID {
 	join := strings.NewReplacer("<server>", `"$TEUET_SERVER"`, "<member>", `"$TEUET_MEMBER"`).Replace(f.guideCommand("teuet", "join"))
 	f.runGuideCommand(join)
 	equal(f.t, "join does not report a pool", len(f.pools()), 0)
-	f.runGuideCommand(f.guideCommand("printf"))
 	doctor := f.runGuideCommand(f.guideCommand("teuet", "node", "doctor"))
 	if !strings.Contains(strings.Join(strings.Fields(string(doctor)), " "), "server ok reachable") {
 		f.t.Fatalf("guide's node doctor produced no successful server diagnostic: %q", doctor)
@@ -230,10 +220,8 @@ func (f desktopFixture) joinRecoveryFixture() {
 	f.t.Helper()
 	f.issueInvite()
 	f.cli.run("join", f.server.URL, "--member", "alice",
-		"--token-file", f.invite, "--runtime", m1Runtime+"="+os.Getenv("TEUET_ADAPTER"), "--repo", os.Getenv("TEUET_REPO"))
+		"--token-file", f.invite, "--runtime", os.Getenv("TEUET_RUNTIME_SPEC"), "--repo", os.Getenv("TEUET_REPO"))
 	equal(f.t, "join does not report a pool", len(f.pools()), 0)
-	config := `{"runtimes":[` + os.Getenv("TEUET_RUNTIME_SPEC") + `]}`
-	check(f.t, os.WriteFile(filepath.Join(f.cli.home, "node.json"), []byte(config), 0o600))
 	f.qualify(f.cli.bin, "--home", f.cli.home, "node", "run")
 }
 

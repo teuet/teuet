@@ -57,7 +57,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	home := filepath.Join(testutil.SocketDir(t), "home")
 	cmd := func(args ...string) *exec.Cmd {
 		c := exec.CommandContext(t.Context(), installed, args...)
-		c.Env = append(os.Environ(), "PATH="+toolDir, "TEUET_HOME="+home, "TEUET_NODE_TOKEN=")
+		c.Env = append(os.Environ(), "PATH="+toolDir, "TEUET_HOME="+home)
 		return c
 	}
 	run := func(args ...string) string {
@@ -89,16 +89,17 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	corrupt.Store(true)
 	fail(upgrade, "checksum mismatch")
 	corrupt.Store(false)
-	fail(append(append([]string{}, upgrade...), "--token-file", filepath.Join(home, "missing.token")), "doctor failed on candidate")
+	fail(append([]string{"--token-file", filepath.Join(home, "missing.token")}, upgrade...), "doctor failed on candidate")
 	run(upgrade...) // Resolve the joined profile through TEUET_HOME.
 	version(newVersion)
 	run("node", "upgrade", "--rollback")
 	version(oldVersion)
 
 	poll := &cliFixture{t: t, bin: installed, home: home}
+	poll.writeNodeConfig(`{"upgrade_policy":"auto"}`)
 	startAuto := func() (*exec.Cmd, func()) {
 		t.Helper()
-		c := cmd("node", "run", "--upgrade-policy", "auto", "--release-url", release.URL, "--heartbeat-interval", "50ms")
+		c := cmd("node", "run", "--release-url", release.URL, "--heartbeat-interval", "50ms")
 		logFile, err := os.CreateTemp(dir, "node-*.log")
 		check(t, err)
 		c.Stdout, c.Stderr = logFile, logFile

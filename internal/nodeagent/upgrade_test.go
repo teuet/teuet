@@ -86,37 +86,6 @@ func newTestUpgrader(t *testing.T, releaseURL string) (*Upgrader, string) {
 	return u, binPath
 }
 
-func TestParseUpgradePolicy(t *testing.T) {
-	cases := []struct {
-		raw     string
-		want    UpgradePolicy
-		wantErr bool
-	}{
-		{raw: "", want: UpgradePolicy{Mode: UpgradeModeNotify}},
-		{raw: "notify", want: UpgradePolicy{Mode: UpgradeModeNotify}},
-		{raw: "auto", want: UpgradePolicy{Mode: UpgradeModeAuto}},
-		{raw: "pinned v1.2.3", want: UpgradePolicy{Mode: UpgradeModePinned, Pinned: "v1.2.3"}},
-		{raw: "pinned ", wantErr: true},
-		{raw: "bogus", wantErr: true},
-	}
-	for _, c := range cases {
-		got, err := ParseUpgradePolicy(c.raw)
-		if c.wantErr {
-			if err == nil {
-				t.Errorf("ParseUpgradePolicy(%q): expected an error", c.raw)
-			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("ParseUpgradePolicy(%q): %v", c.raw, err)
-			continue
-		}
-		if got != c.want {
-			t.Errorf("ParseUpgradePolicy(%q) = %+v, want %+v", c.raw, got, c.want)
-		}
-	}
-}
-
 func TestRollbackRestoresPreviousBinary(t *testing.T) {
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "teuet")

@@ -346,8 +346,12 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	profile, err := readRemote(home)
-	if err != nil || profile.Notifier != "notifier" || profile.RepoRoots["repo-1"] != home || len(profile.Runtimes) != 1 {
+	if err != nil || profile.Notifier != "notifier" {
 		t.Fatalf("profile=%+v err=%v", profile, err)
+	}
+	settings, err := readNodeConfig(home)
+	if err != nil || settings.RepoRoots["repo-1"] != home || len(settings.Runtimes) != 1 {
+		t.Fatalf("settings=%+v err=%v", settings, err)
 	}
 	for kind, hash := range map[domain.PrincipalKind]domain.Hash{
 		domain.PrincipalHuman: received.HumanTokenHash, domain.PrincipalL3: *received.L3TokenHash, domain.PrincipalNode: received.Node.TokenHash,

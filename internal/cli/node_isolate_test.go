@@ -33,14 +33,10 @@ func (r *instructionRuntime) Start(ctx context.Context, req plugin.StartRequest,
 	return r.stubPluginRT.Start(ctx, req, emit)
 }
 
-func TestNodeRunIsolateUserConfigFlag(t *testing.T) {
-	cfg, err := parseNodeRunArgs([]string{"--node", "node-test", "--runtime",
-		`{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}`,
-		"--once", "--isolate-user-config"})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestNodeRunIsolatesUserConfig(t *testing.T) {
+	cfg := nodeRunConfig{NodeID: "node-test", Once: true}
 	home := t.TempDir()
+	writeNodeConfig(t, home, `{"isolate_user_config":true,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`)
 	k := newFleetKernelStub()
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 	if status := Run(t.Context(), []string{"--home", home, "node", "register", "--id", "node-test", "--runtime", "fake"}, nil, io.Discard, io.Discard); status != 0 {
@@ -89,14 +85,8 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 			if err := writePrivateLine(token, "test-token"); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"--node", "node-test", "--server", server.URL, "--token-file", token, "--viewer-token-file", token, "--runtime", "fake=sh"}
-			if tc.isolate {
-				args = append(args, "--isolate-user-config")
-			}
-			cfg, _, err := parseNodeDoctorArgs(args)
-			if err != nil {
-				t.Fatal(err)
-			}
+			writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"runtimes":[{"name":"fake","command":"sh"}]}`, tc.isolate))
+			cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
 			deps := defaultNodeRunDeps()
 			deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }
 			checks, err := runNodeDoctor(t.Context(), home, cfg, deps)
@@ -107,7 +97,7 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 			if err := writeDoctorOutput(&out, checks, false); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"warn", "AGENTS.md", "--isolate-user-config"} {
+			for _, want := range []string{"warn", "AGENTS.md", "isolate_user_config"} {
 				if strings.Contains(out.String(), want) != tc.warn {
 					t.Errorf("doctor output contains %q, want %t: %s", want, tc.warn, &out)
 				}

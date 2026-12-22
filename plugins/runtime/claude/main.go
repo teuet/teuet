@@ -89,7 +89,7 @@ func buildClaudeResumeArgs(req plugin.StartRequest) ([]string, error) {
 func appendClaudeArgs(args []string, req plugin.StartRequest) []string {
 	args = append(args, "--effort", claudeEffort(req), "--permission-mode", "bypassPermissions")
 	if runtimecli.IsolateUserConfig(req.Env) {
-		// --isolate-user-config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN):
+		// isolate_user_config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN):
 		// load only project settings, excluding the node owner's global CLAUDE.md, memory,
 		// skills, hooks, and MCP servers from this run.
 		args = append(args, "--setting-sources", "project")

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// IsolateUserConfigEnv carries `node run --isolate-user-config` (SPEC §9.3, §12.2; dossier
+// IsolateUserConfigEnv carries `isolate_user_config in node.json` (SPEC §9.3, §12.2; dossier
 // id-CL3YPEOZX3ADR7KV5NA67HHPIN) to an adapter as a Start/Resume request env entry: the
 // plugin protocol has no bespoke StartRequest field for it, and Env already exists for
 // exactly this purpose. "1" means isolate; any other value (including absent) means not.
@@ -49,7 +49,7 @@ func CodexHome(env map[string]string) string {
 }
 
 // IsolatedCodexHome creates a private, project-only CODEX_HOME directory carrying a copy of
-// realHome's auth.json, so --isolate-user-config excludes the node owner's AGENTS.md,
+// realHome's auth.json, so isolate_user_config excludes the node owner's AGENTS.md,
 // config.toml, prompts, and skills without losing credentials ("don't cripple the worker";
 // dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). realHome missing an auth.json (not yet
 // authenticated) is not an error: the private home is simply unauthenticated too. The

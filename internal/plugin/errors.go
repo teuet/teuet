@@ -24,7 +24,6 @@ func MergeEnv(baseEnv []string, extra map[string]string) []string {
 		}
 	}
 	maps.Copy(merged, extra)
-	delete(merged, "TEUET_NODE_TOKEN")
 	merged["GIT_TERMINAL_PROMPT"] = "0"
 	out := make([]string, 0, len(merged))
 	for _, k := range slices.Sorted(maps.Keys(merged)) {

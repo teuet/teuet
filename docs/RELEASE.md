@@ -73,16 +73,15 @@ review.
    [scripts/install.sh](../scripts/install.sh) (`README.md` Install) for a
    one-line install of `teuet` and the adapters into `~/.local/bin`; an
    operator who wants a single adapter elsewhere can still extract the
-   tarball by hand and pass its path directly:
+   tarball by hand and pass its path when joining:
 
    ```sh
-   teuet node run --runtime claude=/path/to/teuet-runtime-claude ...
+   teuet join <server> --runtime claude=/path/to/teuet-runtime-claude ...
    ```
 
-   (repeat `--runtime` once per adapter the node should offer; see
-   `teuet node run --help` and `plugins/runtime/README.md` for the full
-   `--runtime` spec, including JSON form for extra options like `pool_id` or
-   `models`).
+   (repeat `--runtime` once per adapter the node should offer, or edit
+   `runtimes` in `node.json`; see `plugins/runtime/README.md` for the full
+   declaration, including options like `pool_id` or `models`).
 
 ## After release
 

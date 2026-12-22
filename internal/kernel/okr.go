@@ -172,7 +172,7 @@ func (s *service) RenumberObjectives(ctx context.Context, actor domain.Principal
 	if actor.Kind != domain.PrincipalHuman {
 		return ErrForbidden
 	}
-	return s.plannerUpdate(ctx, actor, func(c command) error {
+	return s.restructure(ctx, actor, func(c command) error {
 		objs, err := c.tx.Objectives(ctx)
 		if err != nil {
 			return err
@@ -210,11 +210,14 @@ func (c command) renumber(objs []domain.Objective, marker string) error {
 	return nil
 }
 
+// restructure applies a goal edit. Only an L3 credential needs a session proof for it: a person
+// changes goals beside any supervisor, and a supplied proof is still checked (SPEC §8.3).
 func (s *service) restructure(ctx context.Context, actor domain.Principal, apply func(command) error) error {
 	if !canPlan(actor) {
 		return ErrForbidden
 	}
-	return s.plannerUpdate(ctx, actor, apply)
+	_, err := mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) (struct{}, error) { return struct{}{}, apply(c) })
+	return err
 }
 
 func requireTitle(title string) error {

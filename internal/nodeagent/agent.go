@@ -155,23 +155,22 @@ type agent struct {
 	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
-	concurrency                   int
-	configuredVerifierConcurrency int
-	verifierLimit                 int
-	inFlightWorkers               int
-	activeVerifiers               int
-	workerNotify                  chan struct{}
-	verifierNotify                chan struct{}
-	runSlots                      *sync.WaitGroup
-	runClaimCtx                   context.Context
-	runRunCtx                     context.Context
-	spawnedWorkers                int
-	mergeSpawned                  bool
-	slotsClosed                   bool
+	concurrency     int
+	verifierLimit   int
+	inFlightWorkers int
+	activeVerifiers int
+	workerNotify    chan struct{}
+	verifierNotify  chan struct{}
+	runSlots        *sync.WaitGroup
+	runClaimCtx     context.Context
+	runRunCtx       context.Context
+	spawnedWorkers  int
+	mergeSpawned    bool
+	slotsClosed     bool
 
 	// Live node.json watch state: reloadMu serializes heartbeat reloads; configError is
 	// guarded by mu so sendHeartbeat reads it race-free.
-	initialRuntimes  []RuntimeSpec
+	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	lastConfigBytes  []byte
 	lastConfigExists bool
@@ -253,11 +252,6 @@ func New(
 	if cfg.Concurrency < 0 || (cfg.Concurrency == 0 && cfg.HostL3 == nil) {
 		cfg.Concurrency = 1
 	}
-	configuredVerifier := cfg.VerifierConcurrency
-	if configuredVerifier < 0 {
-		configuredVerifier = 0
-	}
-	verifierLimit := effectiveVerifierLimit(configuredVerifier)
 	if cfg.MergeConcurrency < 0 {
 		cfg.MergeConcurrency = 0
 	}
@@ -272,35 +266,33 @@ func New(
 		specs[spec.Name] = spec
 	}
 	a := &agent{
-		cfg:                           cfg,
-		client:                        client,
-		host:                          host,
-		keystore:                      keystore,
-		worktrees:                     worktrees,
-		mergeRunner:                   mergeRunner,
-		verifier:                      verifier,
-		clock:                         clock,
-		scanContent:                   cas.ScanContent,
-		specs:                         specs,
-		runtimes:                      make(map[string]plugin.Runtime),
-		inUse:                         make(map[plugin.Runtime]int),
-		retired:                       make(map[plugin.Runtime]bool),
-		activeAdapter:                 make(map[domain.ID]plugin.Runtime),
-		activeLeases:                  make(map[domain.ID]int64),
-		lastEvent:                     make(map[domain.ID]time.Time),
-		failed:                        make(map[string]*failedRuntime),
-		concurrency:                   cfg.Concurrency,
-		configuredVerifierConcurrency: configuredVerifier,
-		verifierLimit:                 verifierLimit,
-		workerNotify:                  make(chan struct{}),
-		verifierNotify:                make(chan struct{}),
-		probeSync:                     make(chan struct{}, 1),
-		initialRuntimes:               slices.Clone(cfg.Runtimes),
-		registry:                      newProcessRegistry(cfg.StateDir),
-		activeRuns:                    newActiveRunRegistry(cfg.StateDir),
-		instance:                      rand.Text(),
-		idle:                          newIdlePoll(),
-		mergeIdle:                     newIdlePoll(),
+		cfg:            cfg,
+		client:         client,
+		host:           host,
+		keystore:       keystore,
+		worktrees:      worktrees,
+		mergeRunner:    mergeRunner,
+		verifier:       verifier,
+		clock:          clock,
+		scanContent:    cas.ScanContent,
+		specs:          specs,
+		runtimes:       make(map[string]plugin.Runtime),
+		inUse:          make(map[plugin.Runtime]int),
+		retired:        make(map[plugin.Runtime]bool),
+		activeAdapter:  make(map[domain.ID]plugin.Runtime),
+		activeLeases:   make(map[domain.ID]int64),
+		lastEvent:      make(map[domain.ID]time.Time),
+		failed:         make(map[string]*failedRuntime),
+		concurrency:    cfg.Concurrency,
+		verifierLimit:  effectiveVerifierLimit(cfg.VerifierConcurrency),
+		workerNotify:   make(chan struct{}),
+		verifierNotify: make(chan struct{}),
+		probeSync:      make(chan struct{}, 1),
+		registry:       newProcessRegistry(cfg.StateDir),
+		activeRuns:     newActiveRunRegistry(cfg.StateDir),
+		instance:       rand.Text(),
+		idle:           newIdlePoll(),
+		mergeIdle:      newIdlePoll(),
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
@@ -1409,8 +1401,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	env["GOTMPDIR"] = tmpDir
 	maps.Copy(env, a.cpuEnv())
 	setDefaultEnv(env, "GIT_TERMINAL_PROMPT", "0")
-	if a.cfg.IsolateUserConfig {
-		// node run --isolate-user-config (SPEC §9.3, §12.2; dossier
+	a.mu.Lock()
+	isolate := a.cfg.IsolateUserConfig
+	a.mu.Unlock()
+	if isolate {
+		// isolate_user_config (SPEC §9.3, §12.2; dossier
 		// id-CL3YPEOZX3ADR7KV5NA67HHPIN): carried as an env entry since adapters already
 		// read per-run config out of Env, and this keeps the plugin protocol itself
 		// unchanged.
@@ -2728,8 +2723,8 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if a.cfg.Version == "" || ctx.Err() != nil {
 		return false
 	}
-	policy := a.cfg.UpgradePolicy
 	a.mu.Lock()
+	policy := a.cfg.UpgradePolicy
 	target := a.targetVersion
 	if target == a.cfg.Version || !policy.AllowsTarget(target) {
 		target = ""

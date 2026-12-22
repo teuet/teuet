@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -21,17 +23,28 @@ import (
 // NodeConfigName is the live configuration file in the node home directory (SPEC §9.3).
 const NodeConfigName = "node.json"
 
-// NodeConfig is the parsed contents of node.json. Nil fields were omitted from the file.
+// NodeConfig is node.json, the only place for the settings of a node (SPEC §9.3).
 type NodeConfig struct {
-	Runtimes            []RuntimeSpec
-	Concurrency         *int
-	VerifierConcurrency *int
-}
-
-type rawNodeConfig struct {
-	Runtimes            []json.RawMessage `json:"runtimes"`
-	Concurrency         *int              `json:"concurrency"`
-	VerifierConcurrency *int              `json:"verifier_concurrency"`
+	Runtimes []RuntimeSpec `json:"runtimes,omitempty"`
+	// RepoRoots maps repository IDs to local checkouts.
+	RepoRoots map[domain.ID]string `json:"repo_roots,omitempty"`
+	// Concurrency is the number of worker slots in Run. Omitted means 1; a process that hosts a
+	// supervisor has 0.
+	Concurrency int `json:"concurrency"`
+	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node executes at
+	// once, within Concurrency (SPEC §4). 0 means max(1, runtime.NumCPU()/8): a node that let
+	// every slot run a full suite at once is the load problem this cap exists to bound.
+	VerifierConcurrency int `json:"verifier_concurrency,omitzero"`
+	// UpgradePolicy is this node's self-upgrade posture; omitted means notify.
+	UpgradePolicy UpgradePolicy `json:"upgrade_policy,omitzero"`
+	// IsolateUserConfig makes every runtime adapter run with project-only settings: the node
+	// owner's global instructions, memory, skills, hooks, and MCP servers are excluded, while
+	// credentials and tools stay available (SPEC §12.2).
+	IsolateUserConfig bool `json:"isolate_user_config,omitzero"`
+	// DeadmanNotifier runs the `teuet deadman` check inside the worker process (SPEC §7.4).
+	DeadmanNotifier string `json:"deadman_notifier,omitzero"`
+	// HostL3 is the L3 session `node run --host-l3` keeps alive (SPEC §8.3).
+	HostL3 *HostL3Spec `json:"host_l3,omitzero"`
 }
 
 // ParseRuntimeSpec decodes one runtime declaration from JSON or name[:pool_id]=command [args...].
@@ -44,10 +57,6 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 		var s RuntimeSpec
 		if err := json.Unmarshal([]byte(trimmed), &s); err != nil {
 			return RuntimeSpec{}, fmt.Errorf("invalid runtime JSON: %w", err)
-		}
-		s.Name, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Command)
-		if s.Name == "" || s.Command == "" {
-			return RuntimeSpec{}, errors.New("runtime JSON requires name and command")
 		}
 		return s, nil
 	}
@@ -66,90 +75,74 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 	}, nil
 }
 
-// ParseNodeConfig decodes node.json, refusing unknown fields and duplicate runtime names.
+// ParseNodeConfig decodes and validates node.json, refusing unknown keys.
 func ParseNodeConfig(data []byte) (NodeConfig, error) {
-	var raw rawNodeConfig
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
-		return NodeConfig{}, fmt.Errorf("read %s: %w", NodeConfigName, err)
+	c := NodeConfig{Concurrency: 1}
+	err := jsonv2.Unmarshal(data, &c, jsonv2.RejectUnknownMembers(true))
+	if err == nil {
+		err = c.validate()
 	}
-	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
-		return NodeConfig{}, fmt.Errorf("read %s: expected exactly one JSON value", NodeConfigName)
+	if err != nil {
+		return NodeConfig{}, fmt.Errorf("%s: %w", NodeConfigName, err)
 	}
-	out := NodeConfig{
-		Concurrency:         raw.Concurrency,
-		VerifierConcurrency: raw.VerifierConcurrency,
-	}
-	if raw.Runtimes != nil {
-		runtimes := make([]RuntimeSpec, 0, len(raw.Runtimes))
-		seen := make(map[string]bool, len(raw.Runtimes))
-		for i, elem := range raw.Runtimes {
-			spec, err := ParseRuntimeSpec(string(elem))
-			if err != nil {
-				return NodeConfig{}, fmt.Errorf("%s runtimes[%d]: %w", NodeConfigName, i, err)
-			}
-			if seen[spec.Name] {
-				return NodeConfig{}, fmt.Errorf("%s runtimes[%d]: duplicate runtime %q", NodeConfigName, i, spec.Name)
-			}
-			seen[spec.Name] = true
-			runtimes = append(runtimes, spec)
-		}
-		out.Runtimes = runtimes
-	}
-	return out, nil
+	return c, nil
 }
 
-// ValidateConcurrency checks concurrency and verifier_concurrency against the flag rules (SPEC §4, §9.3).
-func ValidateConcurrency(concurrency, verifierConcurrency int, hasHostL3 bool) error {
-	if concurrency < 0 || (concurrency == 0 && !hasHostL3) {
-		return errors.New("concurrency must be at least 1 (or 0 with --host-l3)")
+func (c NodeConfig) validate() error {
+	seen := make(map[string]bool, len(c.Runtimes))
+	for _, spec := range c.Runtimes {
+		if seen[spec.Name] {
+			return fmt.Errorf("duplicate runtime %q", spec.Name)
+		}
+		seen[spec.Name] = true
 	}
-	if verifierConcurrency < 0 || verifierConcurrency > concurrency {
+	for id, root := range c.RepoRoots {
+		if id == "" || !filepath.IsAbs(root) {
+			return fmt.Errorf("repo_roots %q: %q must be an absolute path", id, root)
+		}
+	}
+	if c.Concurrency < 1 {
+		return errors.New("concurrency must be at least 1")
+	}
+	if c.VerifierConcurrency < 0 || c.VerifierConcurrency > c.Concurrency {
 		return errors.New("verifier_concurrency must be between 0 and concurrency")
+	}
+	if h := c.HostL3; h != nil {
+		if strings.TrimSpace(string(h.Member)) == "" || strings.TrimSpace(h.Runtime) == "" {
+			return errors.New("host_l3 requires a member and a runtime")
+		}
+		if h.ContextPolicy != "" && h.ContextPolicy != HostL3ContextCompact && h.ContextPolicy != HostL3ContextRotate && h.ContextPolicy != HostL3ContextOff {
+			return fmt.Errorf("host_l3 context_policy %q: want compact, rotate, or off", h.ContextPolicy)
+		}
 	}
 	return nil
 }
 
-// ResolveNodeConfig merges file settings with startup defaults and flag-fixed overrides.
-func ResolveNodeConfig(
-	nc NodeConfig,
-	hasHostL3 bool,
-	defaultRuntimes []RuntimeSpec,
-	fixedRuntimes bool,
-	concurrency int,
-	fixedConcurrency bool,
-	verifierConcurrency int,
-	fixedVerifierConcurrency bool,
-) ([]RuntimeSpec, int, int, error) {
-	if nc.Concurrency != nil && (*nc.Concurrency < 0 || (*nc.Concurrency == 0 && !hasHostL3)) {
-		return nil, 0, 0, fmt.Errorf("%s: concurrency must be at least 1 (or 0 with --host-l3)", NodeConfigName)
+// ForProcess keeps the part of the file one process uses. The process that hosts a supervisor
+// takes no worker leases and leaves runtimes, upgrading and the dead-man check to the workers. It
+// keeps the policy so that it does not report an upgrade the workers would not.
+func (c NodeConfig) ForProcess(hosting bool) (NodeConfig, error) {
+	if !hosting {
+		c.HostL3 = nil
+		return c, nil
 	}
-	if nc.VerifierConcurrency != nil && *nc.VerifierConcurrency < 0 {
-		return nil, 0, 0, fmt.Errorf("%s: verifier_concurrency must be non-negative", NodeConfigName)
+	if c.HostL3 == nil {
+		return NodeConfig{}, fmt.Errorf("%s declares no host_l3", NodeConfigName)
 	}
-	runtimes := defaultRuntimes
-	if !fixedRuntimes && nc.Runtimes != nil {
-		runtimes = nc.Runtimes
+	return NodeConfig{HostL3: c.HostL3, UpgradePolicy: c.UpgradePolicy}, nil
+}
+
+// needsRestart names a changed setting that a running process cannot apply (SPEC §9.3).
+func (c NodeConfig) needsRestart(next NodeConfig) error {
+	switch {
+	case !maps.Equal(c.RepoRoots, next.RepoRoots):
+		return errors.New("a changed repo_roots needs a restart")
+	case c.DeadmanNotifier != next.DeadmanNotifier:
+		return errors.New("a changed deadman_notifier needs a restart")
+	case c.HostL3 != nil && (c.HostL3.Member != next.HostL3.Member || c.HostL3.Runtime != next.HostL3.Runtime):
+		return errors.New("a changed member or runtime in host_l3 needs a restart")
 	}
-	if !fixedConcurrency {
-		if nc.Concurrency != nil {
-			concurrency = *nc.Concurrency
-		} else {
-			concurrency = 1
-		}
-	}
-	if !fixedVerifierConcurrency {
-		if nc.VerifierConcurrency != nil {
-			verifierConcurrency = *nc.VerifierConcurrency
-		} else {
-			verifierConcurrency = 0
-		}
-	}
-	if err := ValidateConcurrency(concurrency, verifierConcurrency, hasHostL3); err != nil {
-		return nil, 0, 0, fmt.Errorf("%s: %w", NodeConfigName, err)
-	}
-	return runtimes, concurrency, verifierConcurrency, nil
+	return nil
 }
 
 func effectiveVerifierLimit(configured int) int {
@@ -191,6 +184,9 @@ func (a *agent) initConfigWatch() {
 	if err == nil {
 		a.lastConfigBytes = data
 		a.lastConfigExists = true
+		if start, err := ParseNodeConfig(data); err == nil {
+			a.startConfig, _ = start.ForProcess(a.cfg.HostL3 != nil)
+		}
 	}
 }
 
@@ -217,27 +213,13 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		return
 	}
 
-	nc, err := ParseNodeConfig(data)
-	if err != nil {
-		a.recordConfigError(data, true, err)
-		return
+	next, err := ParseNodeConfig(data)
+	if err == nil {
+		next, err = next.ForProcess(a.cfg.HostL3 != nil)
 	}
-
-	a.mu.Lock()
-	curConc := a.concurrency
-	curVConc := a.configuredVerifierConcurrency
-	a.mu.Unlock()
-
-	newRuntimes, newConc, newVConc, err := ResolveNodeConfig(
-		nc,
-		a.cfg.HostL3 != nil,
-		a.initialRuntimes,
-		a.cfg.FixedRuntimes,
-		curConc,
-		a.cfg.FixedConcurrency,
-		curVConc,
-		a.cfg.FixedVerifierConcurrency,
-	)
+	if err == nil {
+		err = a.startConfig.needsRestart(next)
+	}
 	if err != nil {
 		a.recordConfigError(data, true, err)
 		return
@@ -245,49 +227,46 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	var staged map[string]plugin.Runtime
 	var needQualify, needReprobe []RuntimeSpec
-	var runtimesChanged bool
-	if !a.cfg.FixedRuntimes {
-		a.mu.Lock()
-		oldSpecs := maps.Clone(a.specs)
-		oldRuntimes := maps.Clone(a.runtimes)
-		a.mu.Unlock()
+	a.mu.Lock()
+	oldSpecs := maps.Clone(a.specs)
+	oldRuntimes := maps.Clone(a.runtimes)
+	a.mu.Unlock()
 
-		newNames := make([]string, 0, len(newRuntimes))
-		for _, spec := range newRuntimes {
-			newNames = append(newNames, spec.Name)
-			old, existed := oldSpecs[spec.Name]
-			if !existed || oldRuntimes[spec.Name] == nil || !sameAdapterIdentity(old, spec) {
-				needQualify = append(needQualify, spec)
-			} else if !sameRuntimeMetadata(old, spec) && spec.PoolID != "" {
-				needReprobe = append(needReprobe, spec)
-			}
+	newNames := make([]string, 0, len(next.Runtimes))
+	for _, spec := range next.Runtimes {
+		newNames = append(newNames, spec.Name)
+		old, existed := oldSpecs[spec.Name]
+		if !existed || oldRuntimes[spec.Name] == nil || !sameAdapterIdentity(old, spec) {
+			needQualify = append(needQualify, spec)
+		} else if !sameRuntimeMetadata(old, spec) && spec.PoolID != "" {
+			needReprobe = append(needReprobe, spec)
 		}
-		oldNames := slices.Sorted(maps.Keys(oldSpecs))
-		slices.Sort(newNames)
-		runtimesChanged = !slices.Equal(oldNames, newNames)
+	}
+	oldNames := slices.Sorted(maps.Keys(oldSpecs))
+	slices.Sort(newNames)
+	runtimesChanged := !slices.Equal(oldNames, newNames)
 
-		if len(needQualify) > 0 {
-			if a.host == nil {
-				a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
+	if len(needQualify) > 0 {
+		if a.host == nil {
+			a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
+			return
+		}
+		staged = make(map[string]plugin.Runtime, len(needQualify))
+		for _, spec := range needQualify {
+			rt, qerr := a.qualifyCandidate(ctx, spec)
+			if qerr != nil {
+				for _, s := range staged {
+					_ = s.Close()
+				}
+				a.recordConfigError(data, true, fmt.Errorf("runtime %q: %w", spec.Name, qerr))
 				return
 			}
-			staged = make(map[string]plugin.Runtime, len(needQualify))
-			for _, spec := range needQualify {
-				rt, qerr := a.qualifyCandidate(ctx, spec)
-				if qerr != nil {
-					for _, s := range staged {
-						_ = s.Close()
-					}
-					a.recordConfigError(data, true, fmt.Errorf("runtime %q: %w", spec.Name, qerr))
-					return
-				}
-				staged[spec.Name] = rt
-			}
-			// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
-			for _, spec := range needQualify {
-				if a.client != nil && spec.PoolID != "" {
-					_, _ = a.probeSpec(ctx, spec, staged[spec.Name], true, nil)
-				}
+			staged[spec.Name] = rt
+		}
+		// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
+		for _, spec := range needQualify {
+			if a.client != nil && spec.PoolID != "" {
+				_, _ = a.probeSpec(ctx, spec, staged[spec.Name], true, nil)
 			}
 		}
 	}
@@ -295,40 +274,38 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	// Commit the entire configuration atomically under a.mu.
 	var toClose []plugin.Runtime
 	var concIncreased, verifierIncreased bool
-	newVLimit := effectiveVerifierLimit(newVConc)
+	newVLimit := effectiveVerifierLimit(next.VerifierConcurrency)
 
 	a.mu.Lock()
-	if !a.cfg.FixedRuntimes {
-		nextSpecs := make(map[string]RuntimeSpec, len(newRuntimes))
-		for _, spec := range newRuntimes {
-			nextSpecs[spec.Name] = spec
-		}
-		for name, oldRT := range a.runtimes {
-			_, kept := nextSpecs[name]
-			_, replaced := staged[name]
-			if !kept || replaced {
-				if c := a.retireAdapterLocked(oldRT); c != nil {
-					toClose = append(toClose, c)
-				}
-				if !kept {
-					delete(a.runtimes, name)
-					delete(a.failed, name)
-				}
+	nextSpecs := make(map[string]RuntimeSpec, len(next.Runtimes))
+	for _, spec := range next.Runtimes {
+		nextSpecs[spec.Name] = spec
+	}
+	for name, oldRT := range a.runtimes {
+		_, kept := nextSpecs[name]
+		_, replaced := staged[name]
+		if !kept || replaced {
+			if c := a.retireAdapterLocked(oldRT); c != nil {
+				toClose = append(toClose, c)
+			}
+			if !kept {
+				delete(a.runtimes, name)
+				delete(a.failed, name)
 			}
 		}
-		for name, rt := range staged {
-			a.runtimes[name] = rt
-			delete(a.failed, name)
-		}
-		a.specs = nextSpecs
 	}
+	for name, rt := range staged {
+		a.runtimes[name] = rt
+		delete(a.failed, name)
+	}
+	a.specs = nextSpecs
 
 	oldConc := a.concurrency
 	oldVLimit := a.verifierLimit
-	a.concurrency = newConc
-	a.configuredVerifierConcurrency = newVConc
+	a.concurrency = next.Concurrency
+	a.cfg.UpgradePolicy, a.cfg.IsolateUserConfig = next.UpgradePolicy, next.IsolateUserConfig
 	a.verifierLimit = newVLimit
-	if newConc > oldConc {
+	if next.Concurrency > oldConc {
 		concIncreased = true
 		a.spawnWorkerSlotsLocked()
 		a.notifyWorkersLocked()
@@ -339,6 +316,11 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	}
 	a.configError = ""
 	a.mu.Unlock()
+	if a.hostL3 != nil {
+		// The heartbeats of a host run one at a time, so no tick reads the spec now. The live session keeps
+		// running; its launch settings apply when it next starts.
+		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3)
+	}
 
 	a.lastConfigBytes = bytes.Clone(data)
 	a.lastConfigExists = true
@@ -347,9 +329,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	for _, rt := range toClose {
 		_ = rt.Close()
 	}
-	if !a.cfg.FixedRuntimes {
-		a.notifyProbeLoops()
-	}
+	a.notifyProbeLoops()
 	if concIncreased || verifierIncreased || len(needQualify) > 0 || len(needReprobe) > 0 || runtimesChanged {
 		a.resetLeasePolls()
 	}

@@ -33,7 +33,7 @@ Commands:
   node upgrade              Fetch, verify, and swap this node's binary (--to VER, --rollback)
   node runs                 List this node's active runs (dossier, role, runtime, age)
   node attach <run>         Follow a run's live event stream (--tmux, or --all --tmux)
-  node service              Install, remove, or check a per-user background service running node run (--host-l3 JSON for a separate hosted-L3 service)
+  node service              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)
   mcp                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node
   deadman                   Check daily digest liveness and alert if missing
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)
@@ -204,7 +204,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			if err != nil {
 				return optionResult(err, stdout, stderr)
 			}
-			cfg.Target = targetFlags.withOverrides(cfg.Target)
+			cfg.Target = targetFlags
 			run = func(home string) error { return runNodeAgent(ctx, home, cfg, stderr, defaultNodeRunDeps()) }
 		}
 	case args[0] == "join":
@@ -343,7 +343,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}
-		subMode = mode
+		cfg.Target, subMode = targetFlags, mode
 		runOut = func(home string, jsonOut bool) error {
 			checks, err := runNodeDoctor(ctx, home, cfg, defaultNodeRunDeps())
 			if err != nil {
@@ -359,7 +359,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}
-		cfg.Target = targetFlags.withOverrides(cfg.Target)
+		cfg.Target = targetFlags
 		run = func(home string) error {
 			return runNodeUpgrade(ctx, home, cfg, stdout)
 		}

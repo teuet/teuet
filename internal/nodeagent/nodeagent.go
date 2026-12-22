@@ -72,7 +72,7 @@ type KernelClient interface {
 	SubmitAuditFindings(ctx context.Context, req kernel.SubmitAuditFindingsRequest) ([]domain.AuditFinding, error)
 	SubmitProposal(ctx context.Context, req kernel.SubmitProposalRequest) (domain.Proposal, error)
 	RecordShadowResult(ctx context.Context, req kernel.RecordShadowResultRequest) (domain.ShadowObservation, error)
-	// RepositoryIDs lets `node run --repo` validate repository registrations.
+	// RepositoryIDs lets `node run` validate repository registrations.
 	RepositoryIDs(ctx context.Context) ([]domain.ID, error)
 }
 
@@ -185,6 +185,10 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 			s.profiles = append(s.profiles, model.profiles...)
 		}
 	}
+	s.Name, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Command)
+	if s.Name == "" || s.Command == "" {
+		return errors.New("runtime JSON requires name and command")
+	}
 	return nil
 }
 
@@ -269,6 +273,7 @@ func (s RuntimeSpec) resolveModel(data []byte) (domain.ModelCapability, []ModelP
 
 // Config configures one pull-only node agent process (SPEC §4.1, §8.1, §8.3, §9.3–§9.4).
 type Config struct {
+	NodeConfig        // what the process started with, except the live settings a reload replaces under agent.mu
 	NodeID            domain.ID
 	CASRoot           string
 	CASPresigner      CASPresigner // optional team-mode presigned direct-upload client (SPEC §4.1, §11.3)
@@ -276,21 +281,12 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	ProbeInterval     time.Duration
 	PollInterval      time.Duration
-	Concurrency       int // worker slots in Run; values below 1 mean 1, except 0 with HostL3 (L3-only host)
-	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node
-	// executes at once, independent of Concurrency's worker slots (SPEC §4,
-	// requirement 4: verification that scales). Values below 1 default to
-	// max(1, runtime.NumCPU()/8): a node that let every slot run a full suite at once
-	// is the load problem this cap exists to bound.
-	VerifierConcurrency int
 	// MergeConcurrency is the number of slots Run keeps dedicated to merge leases, on
 	// top of Concurrency's worker slots (SPEC §4, requirement 6): merge runs are
 	// short and deterministic and must never wait for a model slot. 0 (the default)
 	// adds none -- merge leases are claimed through the ordinary worker slots, same
 	// as before this existed; `node run` sets it for a real deployment.
 	MergeConcurrency int
-	Runtimes         []RuntimeSpec
-	RepoRoots        map[domain.ID]string
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the
 	// lease_lost path). Values at or below zero use a 20-minute default.
@@ -301,16 +297,6 @@ type Config struct {
 	// the registry and the startup reap; L0 never kills anything, and the node touches
 	// only processes it recorded itself (K1).
 	StateDir string
-	// IsolateUserConfig makes every runtime adapter run with project-only settings
-	// (`node run --isolate-user-config`): the node owner's global instructions, memory,
-	// skills, hooks, and MCP servers are excluded, while credentials and tools stay
-	// available (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN).
-	IsolateUserConfig bool
-	// HostL3 makes `node run` keep one L3 agent session alive for the named member, in a
-	// tmux window (or a plain child process when tmux is absent from PATH), started with
-	// the L3 brief and instructed to loop on `teuet l3 wait` (SPEC §8.3,
-	// requirement 1). nil (the default) hosts nothing.
-	HostL3 *HostL3Spec
 	// Stderr receives operator-facing warnings (such as hosted-L3 startup errors); defaults to os.Stderr.
 	Stderr io.Writer
 	// Version is this node's own currently running release version (SPEC requirement 1-4),
@@ -318,9 +304,6 @@ type Config struct {
 	// every self-upgrade check below: a node built without a release version only ever
 	// upgrades manually, via `teuet node upgrade`.
 	Version string
-	// UpgradePolicy is this node's self-upgrade posture (SPEC requirement 2); the zero
-	// value behaves as UpgradeModeNotify, matching ParseUpgradePolicy's own default.
-	UpgradePolicy UpgradePolicy
 	// Upgrader drives an auto-policy node's actual upgrade attempt (SPEC requirement 2-3).
 	// Nil makes an auto policy a no-op (there is nothing configured to upgrade with), the
 	// same as if it were notify.
@@ -334,11 +317,6 @@ type Config struct {
 	// ConfigFile is the node home config file (node.json) watched on every heartbeat for
 	// live runtime and concurrency changes without restarting (SPEC §9.3). Empty disables reload.
 	ConfigFile string
-	// FixedRuntimes, FixedConcurrency, and FixedVerifierConcurrency mark settings supplied
-	// by CLI flags so they stay fixed until the next start even when ConfigFile changes.
-	FixedRuntimes            bool
-	FixedConcurrency         bool
-	FixedVerifierConcurrency bool
 }
 
 // Agent runs the pull-only node execution lifecycle (SPEC §4.1, §8.1, §8.3, §9.4, §12.2).

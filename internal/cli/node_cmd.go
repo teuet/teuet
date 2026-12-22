@@ -3,10 +3,8 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -29,8 +27,8 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-// deadmanNodeCheckInterval is how often `node run --deadman-notifier` repeats the check: it is
-// not a flag because the node's own liveness, not a human schedule, is what it watches.
+// deadmanNodeCheckInterval is how often `node run` repeats the check for deadman_notifier: it is
+// not a setting because the node's own liveness, not a human schedule, is what it watches.
 const deadmanNodeCheckInterval = time.Minute
 
 var errNodeIDRequired = errors.New("--node is required without a joined profile or remote server")
@@ -119,133 +117,50 @@ func defaultNodeRunDeps() nodeRunDeps {
 	}
 }
 
+// nodeRunConfig is node.json plus what identifies this process and its run.
 type nodeRunConfig struct {
-	NodeID                   domain.ID
-	Target                   targetOptions
-	Runtimes                 []nodeagent.RuntimeSpec
-	RepoRoots                map[domain.ID]string
-	WorktreeDir              string
-	HeartbeatInterval        time.Duration
-	ProbeInterval            time.Duration
-	PollInterval             time.Duration
-	Concurrency              int
-	VerifierConcurrency      int
-	RuntimesFixed            bool
-	ConcurrencyFixed         bool
-	VerifierConcurrencyFixed bool
-	Once                     bool
-	Acceptance               *dispatch.AcceptanceTarget
-	IsolateUserConfig        bool
-	DrainTimeout             time.Duration
-
-	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
-	// inside this node process: pull-only nodes already poll L0, so no new server or entity
-	// is needed for every node to watch it (complements the human-run `teuet deadman`).
-	DeadmanNotifier string
-	// HostL3 makes this node keep one L3 agent session alive for a member (SPEC §8.3, requirement 1); nil hosts nothing.
-	HostL3 *nodeagent.HostL3Spec
-	// UpgradePolicy is this node's self-upgrade posture (SPEC requirement 2): auto, notify
-	// (the default), or pinned to a version. The target version itself is never set here; the
-	// node only ever learns it from L0's heartbeat response.
-	UpgradePolicy nodeagent.UpgradePolicy
-	// ReleaseURL is the base URL an auto-policy node fetches release artifacts from (SPEC
-	// requirement 2), the same shape `node upgrade` and install.sh use.
+	nodeagent.NodeConfig
+	NodeID            domain.ID
+	Target            targetOptions
+	HeartbeatInterval time.Duration
+	ProbeInterval     time.Duration
+	PollInterval      time.Duration
+	Hosting           bool // this process hosts the L3 session and takes no work
+	Once              bool
+	Acceptance        *dispatch.AcceptanceTarget
+	// ReleaseURL is where an auto-policy node fetches release artifacts from (SPEC §8.3).
 	ReleaseURL string
 }
 
 func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
+	var cfg nodeRunConfig
 	p := newOptions("node run")
 	nodeID := p.String("node", "", "registered node ID (defaults to the joined node)")
-	server := p.String("server", "", "remote team server URL")
-	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
-	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
-	repos := repeated(p, "repo", "repository mapping as repo_id=/abs/path (repeatable)", parseRepoMapping)
-	wtDir := p.String("worktree-dir", "", "base directory for isolated worktrees (defaults to <home>/worktrees)")
-	hb := p.Duration("heartbeat-interval", 30*time.Second, "node and lease heartbeat interval")
-	probe := p.Duration("probe-interval", 10*time.Minute, "live credential pool probe interval")
-	poll := p.Duration("poll-interval", 1*time.Second, "lease pull polling interval")
-	concurrency := p.Int("concurrency", 1, "worker slots: leased runs executed at once, each in its own worktree and adapter process (--once runs one; 0 is allowed with --host-l3 for an L3-only host)")
-	verifierConcurrency := p.Int("verifier-concurrency", 0, "verifier slots: max verifier runs executed at once (defaults to max(1, CPUs/8); must be between 0 and --concurrency)")
-	isolate := p.Bool("isolate-user-config", false, "use project-only runtime settings while retaining credentials and tools")
-	var accept *dispatch.AcceptanceTarget
+	p.DurationVar(&cfg.HeartbeatInterval, "heartbeat-interval", 30*time.Second, "node and lease heartbeat interval (test hook)")
+	p.DurationVar(&cfg.ProbeInterval, "probe-interval", 10*time.Minute, "live credential pool probe interval (test hook)")
+	p.DurationVar(&cfg.PollInterval, "poll-interval", time.Second, "lease pull polling interval (test hook)")
+	releaseURL := p.releaseURL()
+	p.hide("heartbeat-interval", "probe-interval", "poll-interval")
 	p.Func("accept-only", "with --once, restrict the pull to one role, dossier_id, intent_rev and artifact_sha256 (JSON)", func(raw string) error {
-		if accept != nil {
+		if cfg.Acceptance != nil {
 			return errors.New("only one acceptance target is allowed")
 		}
-		accept = new(dispatch.AcceptanceTarget)
-		return jsonv2.Unmarshal([]byte(raw), accept, jsonv2.RejectUnknownMembers(true))
+		cfg.Acceptance = new(dispatch.AcceptanceTarget)
+		return jsonv2.Unmarshal([]byte(raw), cfg.Acceptance, jsonv2.RejectUnknownMembers(true))
 	})
-	once := p.Bool("once", false, "qualify runtimes and execute at most one leased run, then exit")
-	drainTimeout := p.Duration("drain-timeout", 20*time.Minute, "on the first SIGTERM/SIGINT, how long to let in-flight runs finish before cancelling them like a lost lease; a second signal cancels them immediately")
-	deadmanNotifier := p.String("deadman-notifier", "", "run the same teuet deadman check inside this node process, pushing through this local notifier command")
-	hostL3 := optional(p, "host-l3",
-		`JSON {"member":"…","runtime":"…","model":"…","effort":"…","extra_args":["…"],"wake_command":["…"],"dir":"…","context_policy":"compact","context_window":…} to keep one L3 agent session alive on this node, in a tmux window named teuet-l3-<member> (falls back to a plain child process without tmux); member is required and context_window optionally declares the model window in tokens`,
-		parseHostL3Spec)
-	upgradePolicy := p.String("upgrade-policy", "", `self-upgrade posture (SPEC requirement 2): "auto", "notify" (default), or "pinned <version>"; the target version itself always comes from L0's heartbeat response, never a flag`)
-	releaseURL := p.String("release-url", defaultReleaseURL, "release artifacts base URL for an auto-policy self-upgrade (same shape install.sh and node upgrade use)")
+	p.BoolVar(&cfg.Once, "once", false, "qualify runtimes and execute at most one leased run, then exit")
+	p.BoolVar(&cfg.Hosting, "host-l3", false, "keep the L3 session of host_l3 in node.json alive, in a tmux window named teuet-l3-<member> (a plain child process without tmux), and take no worker leases")
 	if err := p.parse(args); err != nil {
 		return nodeRunConfig{}, err
 	}
-	if accept != nil && (!*once || *hostL3 != nil || !accept.Valid()) {
+	if cfg.Acceptance != nil && (!cfg.Once || cfg.Hosting || !cfg.Acceptance.Valid()) {
 		return nodeRunConfig{}, errors.New("--accept-only requires --once, no hosted agent, and a complete reviewer or verifier target")
 	}
-	if *hb <= 0 || *probe <= 0 || *poll <= 0 || *drainTimeout <= 0 {
-		return nodeRunConfig{}, errors.New("--heartbeat-interval, --probe-interval, --poll-interval, and --drain-timeout must be positive")
+	if cfg.HeartbeatInterval <= 0 || cfg.ProbeInterval <= 0 || cfg.PollInterval <= 0 {
+		return nodeRunConfig{}, errors.New("--heartbeat-interval, --probe-interval, and --poll-interval must be positive")
 	}
-	policy, err := nodeagent.ParseUpgradePolicy(*upgradePolicy)
-	if err != nil {
-		return nodeRunConfig{}, fmt.Errorf("--upgrade-policy: %w", err)
-	}
-	if *concurrency < 0 || (*concurrency == 0 && *hostL3 == nil) {
-		return nodeRunConfig{}, errors.New("--concurrency must be at least 1 (or 0 with --host-l3)")
-	}
-	if *verifierConcurrency < 0 || *verifierConcurrency > *concurrency {
-		return nodeRunConfig{}, errors.New("--verifier-concurrency must be between 0 and --concurrency")
-	}
-	var runtimesFixed, concurrencyFixed, verifierConcurrencyFixed bool
-	p.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "runtime":
-			runtimesFixed = true
-		case "concurrency":
-			concurrencyFixed = true
-		case "verifier-concurrency":
-			verifierConcurrencyFixed = true
-		}
-	})
-	repoRoots := make(map[domain.ID]string, len(*repos))
-	for _, m := range *repos {
-		repoRoots[m.repoID] = m.root
-	}
-	return nodeRunConfig{
-		NodeID: domain.ID(strings.TrimSpace(*nodeID)), Target: targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
-		Runtimes: *runtimes, RepoRoots: repoRoots, WorktreeDir: strings.TrimSpace(*wtDir),
-		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll,
-		Concurrency: *concurrency, VerifierConcurrency: *verifierConcurrency,
-		RuntimesFixed: runtimesFixed, ConcurrencyFixed: concurrencyFixed, VerifierConcurrencyFixed: verifierConcurrencyFixed,
-		Once: *once, Acceptance: accept,
-		DrainTimeout: *drainTimeout, DeadmanNotifier: strings.TrimSpace(*deadmanNotifier), HostL3: *hostL3,
-		IsolateUserConfig: *isolate, UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
-	}, nil
-}
-
-// parseHostL3Spec decodes `node run --host-l3`'s JSON argument (SPEC §8.3,
-// requirement 1) and validates the member and local context policy.
-func parseHostL3Spec(raw string) (nodeagent.HostL3Spec, error) {
-	var spec nodeagent.HostL3Spec
-	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
-		return nodeagent.HostL3Spec{}, fmt.Errorf("invalid --host-l3 JSON: %w", err)
-	}
-	spec.Member = domain.ID(strings.TrimSpace(string(spec.Member)))
-	if spec.Member == "" {
-		return nodeagent.HostL3Spec{}, errors.New("--host-l3 requires a member")
-	}
-	switch spec.ContextPolicy {
-	case "", nodeagent.HostL3ContextCompact, nodeagent.HostL3ContextRotate, nodeagent.HostL3ContextOff:
-	default:
-		return nodeagent.HostL3Spec{}, fmt.Errorf("invalid --host-l3 context_policy %q: expected compact, rotate, or off", spec.ContextPolicy)
-	}
-	return spec, nil
+	cfg.NodeID, cfg.ReleaseURL = domain.ID(strings.TrimSpace(*nodeID)), *releaseURL
+	return cfg, nil
 }
 
 type repoMapping struct {
@@ -267,8 +182,7 @@ func parseRuntimeSpec(raw string) (nodeagent.RuntimeSpec, error) {
 	return nodeagent.ParseRuntimeSpec(raw)
 }
 
-// resolveNodeRunTarget loads the dialing target and node defaults shared by run and doctor.
-// Runtime flags override the node home config, which overrides the joined profile.
+// resolveNodeRunTarget loads the dialing target and node.json, shared by run and doctor.
 func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, clientTarget, error) {
 	target, err := resolveTarget(home, cfg.Target, domain.PrincipalNode)
 	if err != nil {
@@ -291,45 +205,18 @@ func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, client
 		return cfg, target, errors.New("--node differs from the joined node; supply its --token-file")
 	}
 	if target.Token == "" {
-		target.Token, err = loadNodeToken(home, cfg.NodeID)
-		if err != nil {
+		if target.Token, err = readTokenFile(defaultNodeTokenPath(home, cfg.NodeID)); err != nil {
 			return cfg, target, err
 		}
 	}
-	runtimesFixed := cfg.RuntimesFixed || len(cfg.Runtimes) > 0
-	nc, exists, err := readNodeConfig(home)
-	if err != nil {
-		return cfg, target, err
+	file, err := readNodeConfig(home)
+	if err == nil {
+		cfg.NodeConfig, err = file.ForProcess(cfg.Hosting)
 	}
-	if exists {
-		runtimes, conc, vconc, err := nodeagent.ResolveNodeConfig(
-			nc,
-			cfg.HostL3 != nil,
-			target.profile.Runtimes,
-			runtimesFixed,
-			cfg.Concurrency,
-			cfg.ConcurrencyFixed,
-			cfg.VerifierConcurrency,
-			cfg.VerifierConcurrencyFixed,
-		)
-		if err != nil {
-			return cfg, target, err
-		}
-		if !runtimesFixed {
-			cfg.Runtimes = runtimes
-		}
-		cfg.Concurrency = conc
-		cfg.VerifierConcurrency = vconc
-	} else if !runtimesFixed {
-		cfg.Runtimes = target.profile.Runtimes
-	}
-	if len(cfg.RepoRoots) == 0 {
-		cfg.RepoRoots = target.profile.RepoRoots
-	}
-	return cfg, target, nil
+	return cfg, target, err
 }
 
-// resolveRepoRoots accepts a short repository ID in --repo exactly as `node register
+// resolveRepoRoots accepts a short repository ID in repo_roots exactly as `node register
 // --repo` does (matchID), resolving each key against the server's registered list before
 // `node run`/`node doctor` check or use it. A nil registered list (the server was
 // unreachable) leaves roots as given; the caller's own reachability check surfaces that.
@@ -388,7 +275,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}
 		for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
 			if registered != nil && !slices.Contains(registered, id) {
-				return fmt.Errorf("--repo %s=%s: repository %q is not registered; run `teuet repo add` first", id, cfg.RepoRoots[id], id)
+				return fmt.Errorf("repo_roots %s=%s: repository %q is not registered; run `teuet repo add` first", id, cfg.RepoRoots[id], id)
 			}
 		}
 	}
@@ -426,33 +313,26 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			return fmt.Errorf("protect repository %s: %w", id, err)
 		}
 	}
-	wtDir := cmp.Or(cfg.WorktreeDir, filepath.Join(home, worktreeDir))
 	var buildVersion string
 	var upgrader *nodeagent.Upgrader
 	if Version != "" && Version != "dev" {
 		buildVersion = Version
-		if cfg.UpgradePolicy.Mode == nodeagent.UpgradeModeAuto {
-			if exe, err := os.Executable(); err == nil {
-				upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, nodeIdentityArgs(string(cfg.NodeID), cfg.Target.server, cfg.Target.tokenFile))
-				upgrader.Start = startNodeProcess
-			}
+		// The policy can change to auto while the node runs. Only the workers replace the binary
+		// both processes share: a second swap would lose the previous one that --rollback needs.
+		if exe, err := os.Executable(); err == nil && !cfg.Hosting {
+			upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, cfg.NodeID, cfg.Target)
+			upgrader.Start = startNodeProcess
 		}
 	}
 	ag := nodeagent.New(
 		nodeagent.Config{
-			NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
+			NodeConfig: cfg.NodeConfig, NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
-			Concurrency: cfg.Concurrency, VerifierConcurrency: cfg.VerifierConcurrency, MergeConcurrency: 1,
-			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
-			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
-			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,
-			ConfigFile:               filepath.Join(home, nodeagent.NodeConfigName),
-			FixedRuntimes:            cfg.RuntimesFixed,
-			FixedConcurrency:         cfg.ConcurrencyFixed,
-			FixedVerifierConcurrency: cfg.VerifierConcurrencyFixed,
+			MergeConcurrency: 1, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
+			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
 		},
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),
-		deps.newWorktrees(wtDir), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
+		deps.newWorktrees(filepath.Join(home, worktreeDir)), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
 	)
 	// A runtime that fails qualification does not abort the node: it is logged, reported
 	// as a failed probe for its pool (opening the circuit as today), and retried in the
@@ -520,13 +400,6 @@ func nodeDrainContexts(ctx context.Context) (claimCtx, runCtx context.Context, s
 		cancelClaim()
 		cancelRun()
 	}
-}
-
-func loadNodeToken(home string, nodeID domain.ID) (string, error) {
-	if envToken := strings.TrimSpace(os.Getenv("TEUET_NODE_TOKEN")); envToken != "" {
-		return envToken, nil
-	}
-	return readTokenFile(defaultNodeTokenPath(home, nodeID))
 }
 
 // nodeRegistration contains the operator's declaration and a token hash.

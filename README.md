@@ -110,11 +110,14 @@ teuet dossier add --kr <KR_ID> --goal "Write a file and merge it" --weight stand
   --check '{"id":"probe-1","kind":"probe","spec":"true","required":true}' \
   --repo-target '{"repo_id":"<REPO_ID>","paths_hint":["delivery.txt"]}'
 teuet node register --id local --runtime fake --repo <REPO_ID>
-teuet node run --node local --repo <REPO_ID>=$(pwd) \
-  --runtime "{\"name\":\"fake\",\"command\":\"$FAKE\",\"pool_id\":\"local\",\"models\":[\"low\",\"mid\",\"high\"]}"
+(umask 077; cat > "${TEUET_HOME:-$HOME/.teuet}/node.json") <<EOF
+{"repo_roots": {"<REPO_ID>": "$(pwd)"},
+ "runtimes": [{"name": "fake", "command": "$FAKE", "pool_id": "local", "models": ["low", "mid", "high"]}]}
+EOF
+teuet node run --node local
 ```
 
-`command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped even at `--weight standard` ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
+`node.json` in the ledger home holds the node's settings ([docs/SETUP.md](docs/SETUP.md#3-join-the-team)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped even at `--weight standard` ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet node run` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -139,16 +142,22 @@ itself accepts — the adapter passes `models` straight through as a CLI flag
 
 ```sh
 teuet node register --id local --runtime claude --repo <REPO_ID>
-teuet node run --node local --repo <REPO_ID>=$(pwd) \
-  --runtime "{\"name\":\"claude\",\"command\":\"$(pwd)/bin/teuet-runtime-claude\",\"pool_id\":\"local\",\"models\":[\"sonnet\",\"opus\"]}"
+(umask 077; cat > "${TEUET_HOME:-$HOME/.teuet}/node.json") <<EOF
+{"repo_roots": {"<REPO_ID>": "$(pwd)"},
+ "runtimes": [{"name": "claude", "command": "$(pwd)/bin/teuet-runtime-claude", "pool_id": "local", "models": ["sonnet", "opus"]}]}
+EOF
+teuet node run --node local
 ```
 
 For codex, use a model name your installed `codex` CLI accepts in place of
 `<codex-model>` (for example a specific Codex model id):
 
 ```sh
-teuet node run --node local --repo <REPO_ID>=$(pwd) \
-  --runtime "{\"name\":\"codex\",\"command\":\"$(pwd)/bin/teuet-runtime-codex\",\"pool_id\":\"local\",\"models\":[\"<codex-model>\"]}"
+(umask 077; cat > "${TEUET_HOME:-$HOME/.teuet}/node.json") <<EOF
+{"repo_roots": {"<REPO_ID>": "$(pwd)"},
+ "runtimes": [{"name": "codex", "command": "$(pwd)/bin/teuet-runtime-codex", "pool_id": "local", "models": ["<codex-model>"]}]}
+EOF
+teuet node run --node local
 ```
 
 Unless you declare a tier, teuet infers one from tokens
@@ -195,7 +204,7 @@ teuet join http://server.example.com:8080 --member guest --token-file invite.tok
 teuet node run
 ```
 
-`teuet join` already registers a node. To register another node from the server instead, run `teuet node register [--id ID] [--repo REPO_ID] [--runtime NAME] [--token-file PATH]` there (at least one `--repo` or `--runtime`). It writes a private node token file (default `<home>/nodes/<node>.token`) and prints the node. Start the agent with `teuet node run --server http://server.example.com:8080 --node <NODE_ID> --token-file <PATH>`.
+`teuet join` already registers a node. To register another node from the server instead, run `teuet node register [--id ID] [--repo REPO_ID] [--runtime NAME] [--token-file PATH]` there (at least one `--repo` or `--runtime`). It writes a private node token file (default `<home>/nodes/<node>.token`) and prints the node. Start the agent with `teuet --server http://server.example.com:8080 --token-file <PATH> node run --node <NODE_ID>`.
 
 Open `http://server.example.com:8080/` in a browser and paste the human token from step 4 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 
