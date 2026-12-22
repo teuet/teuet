@@ -11,6 +11,7 @@ import (
 // queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Objective and
 // item priorities are nonnegative, so -1 sorts ahead of every stored one.
 type queueKey struct {
+	sample    int // 1 for a blind-sample review, which follows all other queued work
 	objective int // -1 for an emergency Objective, MaxInt without one
 	item      int // -1 for a coordinator run, MaxInt without an item priority
 	rank      int // 0 finishes started work, 1 starts an item, 2 is everything else
@@ -19,7 +20,7 @@ type queueKey struct {
 }
 
 func (k queueKey) compare(o queueKey) int {
-	return cmp.Or(cmp.Compare(k.objective, o.objective), cmp.Compare(k.item, o.item), cmp.Compare(k.rank, o.rank),
+	return cmp.Or(cmp.Compare(k.sample, o.sample), cmp.Compare(k.objective, o.objective), cmp.Compare(k.item, o.item), cmp.Compare(k.rank, o.rank),
 		k.queuedAt.Compare(o.queuedAt), cmp.Compare(k.id, o.id))
 }
 
@@ -30,6 +31,9 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started bool) 
 		key.item = -1
 	} else if d.Priority != nil {
 		key.item = *d.Priority
+	}
+	if run.SampleReview() {
+		key.sample = 1
 	}
 	switch {
 	case run.ShadowProposalID != nil:

@@ -352,7 +352,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		var d domain.Dossier
 		dossierless := run.DossierID == nil || run.ShadowProposalID != nil
-		isolated := dossierless || run.Role == domain.RunAuditor
+		isolated := dossierless || run.Role == domain.RunAuditor || run.SampleReview()
 		// batchSuite is the one dossierless run that does carry probes: the full suite
 		// against main, with no dossier delivery to tie them to (SPEC §4, requirement 3).
 		batchSuite := run.DossierID == nil && run.ShadowProposalID == nil && run.Role == domain.RunVerifier
@@ -401,6 +401,11 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			if dossierless {
 				return saved, nil
+			}
+			if saved.SampleReview() {
+				if err := c.recordSampleReview(saved, req); err != nil {
+					return domain.Run{}, err
+				}
 			}
 			if err := c.observeReceipt(d, saved, req.ErrorClass); err != nil {
 				return domain.Run{}, err
@@ -814,7 +819,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		raw, _ := json.Marshal(message)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ReceiptErrorMessageField, After: raw})
 	}
-	if run.DossierID == nil || run.Role == domain.RunAuditor {
+	if run.DossierID == nil || run.Role == domain.RunAuditor || run.SampleReview() {
 		ev.Detail.ArtifactHashes = evidence.hashes
 	} else if evidence.delivery != nil {
 		ev.Detail.ArtifactHashes = []domain.Hash{*evidence.delivery}

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -74,6 +75,15 @@ func auditHealthMetrics(
 	window domain.TimeRange,
 	asOf time.Time,
 ) (domain.AuditHealthReading, domain.Evidence) {
+	// Findings of sample review runs say how the sample was judged, not how the auditors did.
+	sampleRun := make(map[domain.ID]bool)
+	for _, s := range samples {
+		if s.Reviewer != nil && s.Reviewer.Kind == domain.PrincipalRun {
+			sampleRun[s.Reviewer.ID] = true
+		}
+	}
+	allFindings := findings
+	findings = slices.DeleteFunc(slices.Clone(findings), func(f domain.AuditFinding) bool { return sampleRun[f.AuditorRunID] })
 	var windowFindings []domain.AuditFinding
 	var allFindingEv cohort
 	var l3Prov, humanVerb, expiredCount int
@@ -153,35 +163,14 @@ func auditHealthMetrics(
 		findingsPer100 = domain.Measured(100.0*float64(len(windowFindings))/float64(confirmed.count), asOf)
 	}
 
-	var missed, reviewed cohort
-	for _, s := range samples {
-		if (s.State != domain.BlindSampleReviewedClean && s.State != domain.BlindSampleMissedDrift) ||
-			s.ReviewedAt == nil || !InWindow(*s.ReviewedAt, window) {
-			continue
-		}
-		reviewed.count++
-		if s.DossierID != "" {
-			reviewed.dossiers = append(reviewed.dossiers, s.DossierID)
-		}
-		addBlindSampleEvidence(s.ID, evidence, &reviewed)
-		if s.State == domain.BlindSampleMissedDrift {
-			missed.count++
-			if s.DossierID != "" {
-				missed.dossiers = append(missed.dossiers, s.DossierID)
-			}
-			addBlindSampleEvidence(s.ID, evidence, &missed)
-		}
-	}
-	missRate := toMetricReading(
-		rate(BlindSampleMissRate, missed, reviewed, asOf, "no reviewed blind samples in the window"),
-		"diagnostic",
-	)
+	wrong, missRate := wrongShare(samples, allFindings, evidence, window, asOf)
 
 	health := domain.AuditHealthReading{
 		Precision:               prec,
 		CatchRate:               catchRate,
 		FindingsPer100Dossiers:  findingsPer100,
 		BlindSampleMissRate:     missRate,
+		WrongShare:              wrong,
 		L3ProvisionalDismissals: l3Prov,
 		HumanVerbatimDismissals: humanVerb,
 		ExpiredFindings:         expiredCount,
@@ -196,4 +185,63 @@ func addFindingEvidence(id domain.ID, evidence evidenceIndex, c *cohort) {
 
 func addBlindSampleEvidence(id domain.ID, evidence evidenceIndex, c *cohort) {
 	evidence.add(c, id, domain.EventBlindSampleSelected, domain.EventBlindSampleReviewed)
+}
+
+// wilsonZ is the normal quantile of a two-sided 95 percent interval.
+const wilsonZ = 1.959964
+
+// wilson is the 95 percent Wilson score interval of k wrong in n.
+func wilson(k, n int) (low, high float64) {
+	p, nn, z2 := float64(k)/float64(n), float64(n), wilsonZ*wilsonZ
+	centre := (p + z2/(2*nn)) / (1 + z2/nn)
+	half := wilsonZ * math.Sqrt(p*(1-p)/nn+z2/(4*nn*nn)) / (1 + z2/nn)
+	return max(0, centre-half), min(1, centre+half)
+}
+
+// wrongShare counts the samples reviewed in the window: n reviewed, k judged wrong, m of those
+// whose finding the L3 dismissed. The interval is shown for any n, it says how uncertain the
+// share is, so the small-sample rule of SPEC §13.4 does not apply; m is never subtracted.
+func wrongShare(samples []domain.BlindSample, findings []domain.AuditFinding, evidence evidenceIndex, window domain.TimeRange, asOf time.Time) (domain.WrongShare, domain.MetricReading) {
+	dismissed := make(map[domain.ID]bool)
+	for _, f := range findings {
+		if f.State == domain.FindingDismissed && f.DecisionBy != nil && f.DecisionBy.Kind == domain.PrincipalL3 {
+			dismissed[f.AuditorRunID] = true
+		}
+	}
+	var wrong, reviewed cohort
+	var m int
+	for _, s := range samples {
+		if (s.State != domain.BlindSampleReviewedClean && s.State != domain.BlindSampleMissedDrift) ||
+			s.ReviewedAt == nil || !InWindow(*s.ReviewedAt, window) {
+			continue
+		}
+		reviewed.count++
+		if s.DossierID != "" {
+			reviewed.dossiers = append(reviewed.dossiers, s.DossierID)
+		}
+		addBlindSampleEvidence(s.ID, evidence, &reviewed)
+		if s.State == domain.BlindSampleMissedDrift {
+			wrong.count++
+			if s.DossierID != "" {
+				wrong.dossiers = append(wrong.dossiers, s.DossierID)
+			}
+			addBlindSampleEvidence(s.ID, evidence, &wrong)
+			if s.Reviewer != nil && dismissed[s.Reviewer.ID] {
+				m++
+			}
+		}
+	}
+	const unavailable = "no reviewed blind samples in the window"
+	out := domain.WrongShare{
+		Reviewed: reviewed.count, Wrong: wrong.count, Dismissed: m,
+		Share:         domain.Unavailable[float64](unavailable, asOf),
+		NamedDossiers: slices.Compact(slices.Sorted(slices.Values(wrong.dossiers))),
+		Evidence:      mergeEvidence(reviewed.evidence),
+	}
+	if reviewed.count > 0 {
+		low, high := wilson(wrong.count, reviewed.count)
+		out.Share = domain.Measured(float64(wrong.count)/float64(reviewed.count), asOf)
+		out.Low, out.High = &low, &high
+	}
+	return out, toMetricReading(rate(BlindSampleMissRate, wrong, reviewed, asOf, unavailable), "diagnostic")
 }

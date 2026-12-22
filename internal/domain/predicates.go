@@ -158,6 +158,12 @@ func MetaRole(role RunRole) bool {
 	return role == RunCoordinator || role == RunAuditor || role == RunProposer
 }
 
+// SampleReview reports the reviewer run of a blind sample. It never belongs to the item's own
+// review, budget or attempts.
+func (r Run) SampleReview() bool {
+	return r.Role == RunReviewer && r.TriggerKind == string(TriggerRandomSample)
+}
+
 // SuspendedBindings returns the suspended bindings, sorted by ref.
 // Each result has its own SuspendedAt. The input is not modified.
 // The result is a non-nil empty slice when none are suspended.

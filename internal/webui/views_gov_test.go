@@ -542,7 +542,7 @@ func newGovMockState() *govMockState {
 				Evidence:      domain.Evidence{EventIDs: []domain.ID{"ev-aud-2"}, ArtifactHashes: []domain.Hash{}},
 			},
 			FindingsPer100Dossiers:  domain.Measured(18.5, now),
-			BlindSampleMissRate:     domain.MetricReading{Name: "blind_sample_miss_rate", Reading: domain.Unavailable[float64]("no reviewed blind samples in the window", now), Evidence: domain.EmptyEvidence()},
+			WrongShare:              domain.WrongShare{Share: domain.Unavailable[float64]("no reviewed blind samples in the window", now), Evidence: domain.EmptyEvidence()},
 			L3ProvisionalDismissals: 2,
 			HumanVerbatimDismissals: 1,
 			ExpiredFindings:         3,

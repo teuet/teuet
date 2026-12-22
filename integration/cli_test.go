@@ -194,12 +194,42 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 			if killErr == nil && waitErr == nil {
 				f.t.Errorf("%s exited successfully after SIGKILL", name)
 			}
+			if name == "watch" {
+				waitWriterLock(f.t, f.home)
+			}
 		case <-time.After(3 * time.Second):
 			f.t.Errorf("%s did not exit", name)
 		}
 	})
 	f.t.Cleanup(stop)
 	return testProcess{done: done, logPath: log.Name(), stop: stop}
+}
+
+func waitWriterLock(t *testing.T, home string) {
+	t.Helper()
+	lock, err := os.Open(filepath.Join(home, "writer.lock"))
+	if err != nil {
+		t.Errorf("open writer.lock: %v", err)
+		return
+	}
+	defer func() {
+		if err := lock.Close(); err != nil {
+			t.Errorf("close writer.lock: %v", err)
+		}
+	}()
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if err != syscall.EINTR {
+			t.Errorf("lock writer.lock: %v", err)
+			return
+		}
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Errorf("unlock writer.lock: %v", err)
+	}
 }
 
 func (f *cliFixture) startNode(id, runtime, pool string, models []domain.ModelCapability, env []string, repo domain.ID, g gitRepo, flags ...string) testProcess {

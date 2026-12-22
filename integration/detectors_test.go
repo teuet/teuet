@@ -155,7 +155,7 @@ func (f *m2Fleet) detectorAlerts() []domain.Alert {
 }
 
 func TestM2BlindSampling(t *testing.T) {
-	for _, tc := range []struct{ eligible, selected int }{{1, 1}, {30, 2}} {
+	for _, tc := range []struct{ eligible, selected int }{{0, 1}, {29, 2}} {
 		t.Run(fmt.Sprint(tc.eligible), func(t *testing.T) {
 			f := newM2Fleet(t, t.TempDir())
 			flagged := f.delivered(f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Already audited"}}), domain.DossierConfirmed)
@@ -164,6 +164,14 @@ func TestM2BlindSampling(t *testing.T) {
 				f.delivered(f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: fmt.Sprintf("Unflagged case %d", i)}}), domain.DossierConfirmed)
 			}
 
+			window := m2Window(f.clock.Now())
+			f.advance(7 * 24 * time.Hour)
+			efficiency := func() domain.EfficiencyView {
+				window.To = m2Window(f.clock.Now()).To
+				view, err := f.l0.EfficiencyView(f.ctx(), window)
+				check(t, err)
+				return view
+			}
 			selectSamples := func() []domain.BlindSample {
 				f.sweep()
 				var selected []domain.BlindSample
@@ -176,24 +184,28 @@ func TestM2BlindSampling(t *testing.T) {
 			selected := selectSamples()
 			equal(t, "weekly sample size", len(selected), tc.selected)
 			for _, sample := range selected {
-				equal(t, "sample excludes flagged dossier", sample.DossierID == flagged.ID, false)
 				equal(t, "selected dossier is confirmed", f.dossier(sample.DossierID).State, domain.DossierConfirmed)
 			}
 			equal(t, "same-week repeat selects no duplicates", len(selectSamples()), len(selected))
 			corrections := func() domain.MetricReading {
-				return metricByName(t, f.efficiency().Primary, metrics.ActiveCorrections)
+				return metricByName(t, efficiency().Primary, metrics.ActiveCorrections)
 			}
 			checkMetricRatio(t, corrections(), 0, tc.eligible+1, "")
 			f.advance(time.Minute)
 			sample, err := f.l0.ReviewBlindSample(f.ctx(), owner, kernel.ReviewBlindSampleRequest{
 				SampleID: selected[0].ID, Result: domain.BlindSampleMissedDrift,
-				MissedCategory: new(domain.AuditOverBuilding), Notes: "Scope expanded in an unflagged case",
-				EvidenceRefs: []string{"replay:unflagged-scope-expansion"},
+				MissedCategory: new(domain.AuditOverBuilding), Notes: "Scope expanded in a confirmed item",
+				EvidenceRefs: []string{"replay:scope-expansion"},
 			})
 			check(t, err)
 			equal(t, "review result", sample.State, domain.BlindSampleMissedDrift)
 			checkMetricRatio(t, corrections(), 0, tc.eligible+1, "")
-			checkMetricRatio(t, f.efficiency().AuditHealth.BlindSampleMissRate, 1, 1, sample.DossierID)
+			health := efficiency().AuditHealth
+			checkMetricRatio(t, health.BlindSampleMissRate, 1, 1, sample.DossierID)
+			wrong := health.WrongShare
+			equal(t, "reviewed", wrong.Reviewed, 1)
+			equal(t, "judged wrong", wrong.Wrong, 1)
+			equal(t, "wrong item", wrong.NamedDossiers[0], sample.DossierID)
 			var clusters []evolution.SignalCluster
 			f.view(func(r store.Reader) (err error) {
 				clusters, err = evolution.New(f.ids, f.genome).CollectSignals(f.ctx(), r, m2Window(f.clock.Now()), f.clock.Now())

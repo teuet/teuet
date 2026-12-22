@@ -546,9 +546,9 @@ func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 
 func TestBlindSamplesAndColdStartEval(t *testing.T) {
 	f := newAuditFixture(t)
-	// Insert 2 confirmed dossiers in current week; flag one with a finding so only the other is eligible.
+	// The flagged item participates in the draw; the clean item is confirmed the following week.
 	f.insertDossier(domain.Dossier{ID: "d-flagged", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime)})
-	f.insertDossier(domain.Dossier{ID: "d-clean", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime)})
+	f.insertDossier(domain.Dossier{ID: "d-clean", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime.AddDate(0, 0, 7))})
 	audRun := domain.Run{ID: "run-a", Role: domain.RunAuditor, NodeID: "node-1", LeaseEpoch: 1, StartedAt: baseTime}
 	f.insertRun(audRun)
 
@@ -561,11 +561,11 @@ func TestBlindSamplesAndColdStartEval(t *testing.T) {
 			return err
 		}
 		var err error
-		samples, err = f.eng.SelectBlindSamples(t.Context(), tx, baseTime)
+		samples, err = f.eng.SelectBlindSamples(t.Context(), tx, baseTime.AddDate(0, 0, 7))
 		return err
 	})
-	if len(samples) != 1 || samples[0].DossierID != "d-clean" {
-		t.Fatalf("blind samples = %+v, want single sample for d-clean", samples)
+	if len(samples) != 1 || samples[0].DossierID != "d-flagged" {
+		t.Fatalf("blind samples = %+v, want single sample for d-flagged", samples)
 	}
 
 	// Reviewing blind sample sets ActiveCorrection=false on audit row.
@@ -573,7 +573,7 @@ func TestBlindSamplesAndColdStartEval(t *testing.T) {
 		missed := domain.AuditIntentDeviation
 		rev, err := f.eng.ReviewBlindSample(t.Context(), tx, human, audit.BlindSampleReview{
 			SampleID: samples[0].ID, Result: domain.BlindSampleMissedDrift, MissedCategory: &missed, Notes: "Missed scope check",
-		}, baseTime.Add(time.Hour))
+		}, baseTime.AddDate(0, 0, 7).Add(time.Hour))
 		if err != nil || rev.State != domain.BlindSampleMissedDrift {
 			return fmt.Errorf("ReviewBlindSample: %+v %v", rev, err)
 		}

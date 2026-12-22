@@ -32,8 +32,7 @@ type NodeConfig struct {
 	// supervisor has 0.
 	Concurrency int `json:"concurrency"`
 	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node executes at
-	// once, within Concurrency (SPEC §4). 0 means max(1, runtime.NumCPU()/8): a node that let
-	// every slot run a full suite at once is the load problem this cap exists to bound.
+	// once in dedicated slots, on top of Concurrency (SPEC §4.11). 0 means max(1, runtime.NumCPU()/8).
 	VerifierConcurrency int `json:"verifier_concurrency,omitzero"`
 	// UpgradePolicy is this node's self-upgrade posture; omitted means notify.
 	UpgradePolicy UpgradePolicy `json:"upgrade_policy,omitzero"`
@@ -104,8 +103,8 @@ func (c NodeConfig) validate() error {
 	if c.Concurrency < 1 {
 		return errors.New("concurrency must be at least 1")
 	}
-	if c.VerifierConcurrency < 0 || c.VerifierConcurrency > c.Concurrency {
-		return errors.New("verifier_concurrency must be between 0 and concurrency")
+	if c.VerifierConcurrency < 0 {
+		return errors.New("verifier_concurrency must not be negative")
 	}
 	if h := c.HostL3; h != nil {
 		if strings.TrimSpace(string(h.Member)) == "" || strings.TrimSpace(h.Runtime) == "" {
@@ -309,11 +308,12 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	if next.Concurrency > oldConc {
 		concIncreased = true
 		a.spawnWorkerSlotsLocked()
-		a.notifyWorkersLocked()
+		notifySlotLocked(&a.workerNotify)
 	}
 	if newVLimit > oldVLimit {
 		verifierIncreased = true
-		a.notifyVerifiersLocked()
+		a.spawnWorkerSlotsLocked()
+		notifySlotLocked(&a.verifierNotify)
 	}
 	a.configError = ""
 	a.mu.Unlock()

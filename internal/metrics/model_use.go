@@ -211,7 +211,7 @@ func ModelUse(dossiers []domain.Dossier, runs []domain.Run, passes map[domain.ID
 			}
 		}
 
-		if run.DossierID != nil && confirmedInWindow[*run.DossierID] {
+		if !run.SampleReview() && run.DossierID != nil && confirmedInWindow[*run.DossierID] {
 			cs := confByKey[key]
 			if cs == nil {
 				cs = &confirmedStats{dossiers: make(map[domain.ID]bool)}

@@ -352,7 +352,7 @@ func TestInsightsUnavailableIsPlainMutedLine(t *testing.T) {
 	for _, sel := range []string{
 		`[data-verdict="post_confirmation_defect_rate"] .reading-unavail`,
 		`[data-metric="post_confirmation_defect_rate"] .reading-unavail`,
-		`[data-metric="blind_sample_miss_rate"] .reading-unavail`,
+		`[data-metric="wrong_share"] .reading-unavail`,
 	} {
 		if got := js(`return getComputedStyle(document.querySelector('` + sel + `')).borderTopWidth`); got != "0px" {
 			t.Errorf("%s: border-top-width = %s, want 0px (one muted line, no dashed box)", sel, got)

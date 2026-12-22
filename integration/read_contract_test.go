@@ -71,7 +71,7 @@ func TestM2CLIReadContract(t *testing.T) {
 			}), true)
 		}},
 		{"efficiency", []string{"efficiency", "--from", window.From.Format(time.RFC3339), "--to", window.To.Format(time.RFC3339)},
-			[]string{"Audit health (paired)", "precision:", "catch_rate:", "findings_per_100:", "blind_sample_miss_rate:", "1/1 (small sample)", string(d.ID), "unavailable ("},
+			[]string{"Audit health (paired)", "precision:", "catch_rate:", "findings_per_100:", "wrong_share:", "1/1 (small sample)", string(d.ID), "unavailable ("},
 			func(t *testing.T, raw []byte) {
 				view := decodeJSON[domain.EfficiencyView](t, raw)
 				for _, row := range []domain.MetricReading{view.AuditHealth.Precision, view.AuditHealth.CatchRate} {

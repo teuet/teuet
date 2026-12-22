@@ -41,7 +41,7 @@ func TestNodeConfigFile(t *testing.T) {
 		{name: "relative checkout", file: `{"repo_roots":{"repo":"checkout"}}`, err: "repo_roots"},
 		{name: "no workers", file: `{"concurrency":0}`, err: "concurrency"},
 		{name: "negative verifiers", file: `{"verifier_concurrency":-1}`, err: "verifier_concurrency"},
-		{name: "more verifiers than workers", file: `{"concurrency":2,"verifier_concurrency":3}`, err: "verifier_concurrency"},
+		{name: "more verifiers than workers", file: `{"concurrency":2,"verifier_concurrency":3}`, want: NodeConfig{Concurrency: 2, VerifierConcurrency: 3}},
 		{name: "empty policy", file: `{"upgrade_policy":""}`, err: "invalid upgrade policy"},
 		{name: "unknown policy", file: `{"upgrade_policy":"always"}`, err: "invalid upgrade policy"},
 		{name: "auto with a version", file: `{"upgrade_policy":"auto v0.9.0"}`, err: "invalid upgrade policy"},

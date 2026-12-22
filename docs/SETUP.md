@@ -113,7 +113,7 @@ per-model routing control. For example, a node joined as `alice` at
 |---|---|---|
 | `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
 | `concurrency` | runs executed at once, default 1 | next heartbeat |
-| `verifier_concurrency` | verifier runs at once, at most `concurrency`; `0` or omitted follows the CPU count | next heartbeat |
+| `verifier_concurrency` | dedicated verifier runs at once on top of `concurrency` (total load is the sum of both numbers); `0` or omitted follows the CPU count | next heartbeat |
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID | restart |

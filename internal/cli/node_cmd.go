@@ -334,17 +334,17 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),
 		deps.newWorktrees(filepath.Join(home, worktreeDir)), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
 	)
-	// A runtime that fails qualification does not abort the node: it is logged, reported
-	// as a failed probe for its pool (opening the circuit as today), and retried in the
-	// background. The node only refuses to start when none of its declared runtimes
-	// qualified, since a node with zero qualified runtimes can never lease any work.
-	if err := ag.Qualify(ctx); err != nil {
-		if len(ag.QualifiedRuntimes()) == 0 {
-			return err
-		}
-		fmt.Fprintf(stderr, "teuet node run: %s\n", redactedError(err))
-	}
 	if cfg.Once {
+		// A runtime that fails qualification does not abort the node: it is logged, reported
+		// as a failed probe for its pool (opening the circuit as today), and retried in the
+		// background. The node only refuses to start when none of its declared runtimes
+		// qualified, since a node with zero qualified runtimes can never lease any work.
+		if err := ag.Qualify(ctx); err != nil {
+			if len(ag.QualifiedRuntimes()) == 0 {
+				return err
+			}
+			fmt.Fprintf(stderr, "teuet node run: %s\n", redactedError(err))
+		}
 		worked, err := ag.RunUntilLeased(ctx, dispatch.LeaseTTL, cfg.Acceptance)
 		if err != nil {
 			return err

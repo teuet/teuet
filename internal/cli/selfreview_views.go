@@ -202,7 +202,7 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "  precision:               %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.Precision), ah.Precision.SampleSize, formatBasis(ah.Precision.Reading.Basis))
 	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading.Basis))
 	fmt.Fprintf(&b, "  findings_per_100:        %s\n", formatReadingFloat(ah.FindingsPer100Dossiers, "%.2f"))
-	fmt.Fprintf(&b, "  blind_sample_miss_rate:  %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.BlindSampleMissRate), ah.BlindSampleMissRate.SampleSize, formatBasis(ah.BlindSampleMissRate.Reading.Basis))
+	fmt.Fprintf(&b, "  wrong_share:             %s\n", formatWrongShare(ah.WrongShare))
 	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d, expired=%d\n",
 		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.ExpiredFindings)
 	if ah.ColdStartEval != nil {
@@ -425,4 +425,18 @@ func formatProposal(p domain.Proposal, now time.Time) string {
 			cr.DefectTest.NonInferior, cr.CorrectionTest.NonInferior, cr.StopLossTripped)
 	}
 	return b.String()
+}
+
+// formatWrongShare is the one line of the blind-sample number (SPEC §5.6): reviewed n, judged
+// wrong k, of these m dismissed by the L3, the share k/n and its 95 percent Wilson interval.
+func formatWrongShare(w domain.WrongShare) string {
+	share := "unavailable (" + w.Share.Unavailable + ")"
+	if w.Share.Value != nil && w.Low != nil && w.High != nil {
+		share = fmt.Sprintf("%.0f%% (95%% interval %.0f%%-%.0f%%)", 100**w.Share.Value, 100**w.Low, 100**w.High)
+	}
+	line := fmt.Sprintf("reviewed=%d, wrong=%d, dismissed_by_l3=%d, share=%s", w.Reviewed, w.Wrong, w.Dismissed, share)
+	if len(w.NamedDossiers) > 0 {
+		line += " [" + strings.Join(mapList(w.NamedDossiers, func(id domain.ID) string { return shortID(id) }), ",") + "]"
+	}
+	return line
 }

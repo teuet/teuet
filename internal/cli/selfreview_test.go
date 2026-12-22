@@ -995,13 +995,9 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 				Evidence:      domain.EmptyEvidence(),
 			},
 			FindingsPer100Dossiers: measured(12.5),
-			BlindSampleMissRate: domain.MetricReading{
-				Name: string(metrics.BlindSampleMissRate), Category: "diagnostic",
-				Reading:       domain.Reading[float64]{Basis: ptr(domain.BasisMeasured), Freshness: ptr(testTime)},
-				Ratio:         &domain.MetricRatio{Numerator: 0, Denominator: 2},
-				SampleSize:    2,
-				NamedDossiers: []domain.ID{dos2ID},
-				Evidence:      domain.EmptyEvidence(),
+			WrongShare: domain.WrongShare{
+				Reviewed: 5, Wrong: 1, Dismissed: 1, Share: measured(0.2), Low: ptr(0.036), High: ptr(0.624),
+				NamedDossiers: []domain.ID{dos2ID}, Evidence: domain.EmptyEvidence(),
 			},
 			L3ProvisionalDismissals: 1,
 			HumanVerbatimDismissals: 2,
@@ -1148,7 +1144,8 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("small sample catch rate should keep raw ratio: %+v", gotEff.AuditHealth.CatchRate)
 	}
 	effText := runRenderCommand(t, home, "efficiency", "--text")
-	if strings.Contains(effText, "%") {
+	// Only the wrong share shows a percentage: its interval says how uncertain a small n is.
+	if strings.Contains(strings.ReplaceAll(effText, "share=20% (95% interval 4%-62%)", ""), "%") {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
@@ -1160,7 +1157,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"precision:               0.85 (17/20)",
 		"catch_rate:              2/3 (small sample) [3333cccc]",
 		"findings_per_100:        12.50 (measured)",
-		"blind_sample_miss_rate:  0/2 (small sample) [4444dddd]",
+		"wrong_share:             reviewed=5, wrong=1, dismissed_by_l3=1, share=20% (95% interval 4%-62%) [4444dddd]",
 		"l3_provisional=1, human_verbatim=2, expired=1",
 		"cold_start_eval:         policy-v1 passed (held_out=10, precision=0.90 (measured), catch_rate=0.80 (measured))",
 		"tier=M  n=12  wall_med=1.05 (measured)",

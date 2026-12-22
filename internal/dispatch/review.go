@@ -42,6 +42,7 @@ type DeliveryReviewStatus struct {
 	ExplicitRejection bool
 	Inconclusive      int
 	Small             bool
+	Approvers         []domain.ID
 	Verdicts          []domain.Verdict
 	Runs              []domain.Run
 	Matches           map[domain.ID]bool
@@ -72,14 +73,16 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	f := collectReviewFacts(d, runs, history, verdicts)
 	current := d.Delivery.ArtifactSHA256
 	roundMatches := reviewRoundMatches(history, current)
-	result.Cleared, result.Failed, result.ExplicitRejection, result.Inconclusive = f.review(current, matches, roundMatches)
+	result.Approvers, result.Failed, result.ExplicitRejection, result.Inconclusive = f.review(current, matches, roundMatches)
 	if result.Failed {
 		return result, nil
 	}
 	result.Small, err = smallDeliverySkipsReviewer(d, deliveryChangeFromHistory(history, current, FileStatsField))
 	// A previous one-checkout approval is not proof for the other repositories.
-	result.Cleared = (result.Cleared && !UnsupportedReview(d, domain.RunReviewer)) || result.Small || d.Weight != domain.WeightStandard ||
-		(len(d.RepoTargets) == 1 && f.rebasePreservesReview(history, current))
+	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
+		result.Approvers = f.retainedApprovers(history, current)
+	}
+	result.Cleared = (len(result.Approvers) > 0 && !UnsupportedReview(d, domain.RunReviewer)) || result.Small || d.Weight != domain.WeightStandard
 	return result, err
 }
 
@@ -105,7 +108,7 @@ func collectReviewFacts(d domain.Dossier, runs []domain.Run, history []domain.Au
 		verdicts: make(map[domain.Hash][]domain.Verdict),
 	}
 	for _, run := range runs {
-		if run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil {
+		if run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
 			f.runs[run.ID] = run
 		}
 	}
@@ -149,11 +152,11 @@ func reviewReopenedEvent(row domain.AuditRow) bool {
 		len(row.Detail.ArtifactHashes) == 1
 }
 
-func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[domain.ID]bool) (reviewed, failed, explicitReject bool, inconclusive int) {
+func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[domain.ID]bool) (reviewed []domain.ID, failed, explicitReject bool, inconclusive int) {
 	approvals := make(map[domain.ID]int)
 	for _, v := range f.verdicts[artifact] {
 		if BlockingReviewFinding(v) {
-			return false, true, true, 0
+			return nil, true, true, 0
 		}
 		id := v.Principal.ID
 		run := f.runs[id]
@@ -162,7 +165,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 		}
 		// A final change request is independent of both the approval receipt and advisory findings.
 		if v.Decision == domain.DecisionModify && v.DeniedAt == nil {
-			return false, true, true, 0
+			return nil, true, true, 0
 		}
 		row, recorded := f.dispositions[v.ID]
 		keyMatches := v.IdempotencyKey == ReviewDispositionKey(run)
@@ -172,7 +175,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 		if !recorded || !keyMatches || len(row.Detail.RelatedIDs) != 1 || row.Detail.RelatedIDs[0] != id ||
 			v.DeniedAt != nil || v.Decision != domain.DecisionApprove ||
 			len(row.Detail.ArtifactHashes) < 2 || row.Detail.ArtifactHashes[0] != artifact {
-			return false, true, true, 0
+			return nil, true, true, 0
 		}
 		approvals[id]++
 	}
@@ -192,18 +195,18 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 			case 0:
 				missing++
 			case 1:
-				reviewed = true
+				reviewed = append(reviewed, id)
 			default:
-				return false, true, true, 0
+				return nil, true, true, 0
 			}
 		}
 	}
-	return reviewed, !reviewed && missing >= 2, false, missing
+	return slices.Sorted(slices.Values(reviewed)), len(reviewed) == 0 && missing >= 2, false, missing
 }
 
-// rebasePreservesReview follows only conflict reworks with identical file transitions
+// retainedApprovers follows only conflict reworks with identical file transitions
 // back to the approval they inherited. It uses the enqueue event even after a store reload.
-func (f reviewFacts) rebasePreservesReview(history []domain.AuditRow, artifact domain.Hash) bool {
+func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) []domain.ID {
 	var currentPatch domain.Hash
 	var cleared []domain.Hash
 	var end int
@@ -211,7 +214,7 @@ func (f reviewFacts) rebasePreservesReview(history []domain.AuditRow, artifact d
 		if !deliveryEvent(row) {
 			if end > 0 && row.Kind == domain.EventReworkDecided && row.Detail.ReasonCode == "merge_conflict" && cleared == nil {
 				if len(row.Detail.ArtifactHashes) == 0 {
-					return false
+					return nil
 				}
 				cleared = row.Detail.ArtifactHashes
 			}
@@ -221,22 +224,22 @@ func (f reviewFacts) rebasePreservesReview(history []domain.AuditRow, artifact d
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
 			if patch != currentPatch || !slices.Contains(cleared, previous) {
-				return false
+				return nil
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)
 			reviewed, failed, _, _ := f.review(previous, prevMatches, reviewRoundMatches(history[i:end], previous))
-			if reviewed || failed {
+			if len(reviewed) > 0 || failed {
 				return reviewed
 			}
 		} else if row.Detail.ArtifactHashes[0] != artifact {
-			return false
+			return nil
 		}
 		if patch == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
-			return false
+			return nil
 		}
 		currentPatch, end, cleared = patch, i, nil
 	}
-	return false
+	return nil
 }
 
 func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run) {
@@ -290,7 +293,7 @@ func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs
 	}
 	reviewerRuns := make(map[domain.ID]bool)
 	for _, run := range runs {
-		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil {
+		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && !run.SampleReview() {
 			reviewerRuns[run.ID] = true
 		}
 	}

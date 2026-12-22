@@ -151,10 +151,10 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 	return domain.WaitNone, "", nil
 }
 
-// routeRun ranks the arms a queued run may use. author is the pool of the work it reviews
-// or audits, resumed the run it continues. Every input is the run's or the ledger's, so all
+// routeRun ranks the arms a queued run may use. avoid is the pool whose vendor it prefers
+// to avoid, resumed the run it continues. Every input is the run's or the ledger's, so all
 // nodes that ask for the run see one ranking.
-func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, author domain.PoolSnapshot, resumed domain.Run, arms []armCandidate) ([]armCandidate, error) {
+func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, avoid domain.PoolSnapshot, resumed domain.Run, arms []armCandidate) ([]armCandidate, error) {
 	var failed domain.Run
 	if run.FailoverFrom != nil {
 		var err error
@@ -163,10 +163,10 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 		}
 	}
 	candidates := make([]genome.ArmCandidate, len(arms))
-	authorKnown := domain.PoolVendor(author) != ""
+	vendorKnown := domain.PoolVendor(avoid) != ""
 	for i := range arms {
 		arm := &arms[i]
-		arm.otherVendor = authorKnown && !domain.SamePoolVendor(author, arm.pool)
+		arm.otherVendor = vendorKnown && !domain.SamePoolVendor(avoid, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
 			if run.SessionID != "" && arm.pool.Runtime == resumed.Runtime {
@@ -183,7 +183,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	static := true
 	if s.genome != nil && !isDeterministicRole(run.Role) {
 		scored, err := s.genome.ScoreArms(ctx, r, genome.ScoreRequest{
-			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: author.Runtime, WorkerVendor: author.Vendor, Candidates: candidates, Now: run.StartedAt,
+			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: avoid.Runtime, WorkerVendor: avoid.Vendor, Candidates: candidates, Now: run.StartedAt,
 		})
 		if err != nil {
 			return nil, err
@@ -216,6 +216,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	shadowProposalID := normalizeIDPtr(req.ShadowProposalID)
 	shadowOfRunID := normalizeIDPtr(req.ShadowOfRunID)
 	isShadow := shadowProposalID != nil
+	isSample := (domain.Run{Role: role, TriggerKind: req.TriggerKind}).SampleReview()
 
 	replaces := func(id domain.ID) bool { return req.FailoverFrom != nil && *req.FailoverFrom == id }
 
@@ -246,7 +247,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if wait, cause, err := itemHold(ctx, tx, d, kr, role, isShadow); err != nil || cause != "" {
+		if wait, cause, err := itemHold(ctx, tx, d, kr, role, isShadow || isSample); err != nil || cause != "" {
 			return EnqueueResult{WaitReason: wait, Cause: cause}, err
 		}
 
@@ -285,7 +286,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if UnsupportedReview(*dossierPtr, role) {
 			return EnqueueResult{Cause: MultiRepoReviewUnsupported}, nil
 		}
-		if dossierPtr.Weight == domain.WeightLight {
+		if dossierPtr.Weight == domain.WeightLight && !isSample {
 			return EnqueueResult{
 				Queued:     false,
 				WaitReason: domain.WaitNone,
@@ -303,7 +304,22 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 				Cause:      "delivery artifact required before review",
 			}, nil
 		}
-		if !isShadow {
+		if isSample {
+			for _, run := range dossierRuns {
+				if run.SampleReview() && run.EndedAt != nil &&
+					now.Before(run.EndedAt.Add(6*time.Hour)) {
+					return EnqueueResult{Cause: "sample review retry backoff"}, nil
+				}
+			}
+			_, refs, commits, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return EnqueueResult{}, err
+			}
+			if len(commits) != 1 || len(refs) != 1 {
+				return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
+			}
+		}
+		if !isShadow && !isSample {
 			review, err := DeliveryReview(ctx, tx, *dossierPtr)
 			if err != nil {
 				return EnqueueResult{}, err
@@ -345,14 +361,20 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
+	if isSample {
+		if pools, err = sampleReviewPools(ctx, tx, dossierRuns, pools); err != nil {
+			return EnqueueResult{}, err
+		}
+	}
+
 	// The quota circuit counts leased runs exactly as Pull does: without them a pool whose
 	// remaining units are already taken would pass here and be rejected at lease time.
 	active, err := tx.ActiveRuns(ctx)
 	if err != nil {
 		return EnqueueResult{}, err
 	}
-	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow), countInFlight(active), now, nil, nil)
-	if len(filtered.survivors) == 0 {
+	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, nil, nil)
+	if len(filtered.survivors) == 0 && !(isSample && filtered.waitReason == domain.WaitQuota) {
 		return EnqueueResult{
 			Queued:     false,
 			WaitReason: filtered.waitReason,
@@ -610,15 +632,17 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			continue
 		}
 		var dossierPtr *domain.Dossier
-		var authorPool domain.PoolSnapshot
+		var avoidPool domain.PoolSnapshot
+		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
-			if !ok && run.ShadowProposalID != nil {
+			if !ok && (run.ShadowProposalID != nil || run.SampleReview()) {
 				// A shadow run deliberately targets its dossier regardless of terminal
-				// state (SPEC §6.3: a replay can shadow an already-confirmed dossier), so
-				// it is not in the live set above; fetch it directly, by id, instead.
+				// state (SPEC §6.3: a replay can shadow an already-confirmed dossier), and
+				// so does a sample review (SPEC §5.6), so it is not in the live set above;
+				// fetch it directly, by id, instead.
 				var derr error
 				d, derr = tx.Dossier(ctx, *run.DossierID)
 				if errors.Is(derr, store.ErrNotFound) {
@@ -635,7 +659,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			if UnsupportedReview(d, run.Role) || d.Intent.Rev != run.IntentRev {
 				continue
 			}
-			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.ShadowProposalID != nil); err != nil {
+			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.ShadowProposalID != nil || run.SampleReview()); err != nil {
 				return PullResult{}, err
 			} else if cause != "" {
 				continue
@@ -734,8 +758,19 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 					continue
 				}
 			}
-			if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-				authorPool, err = genome.AuthorPool(ctx, tx, d, run.Role)
+			if run.SampleReview() {
+				review, err := DeliveryReview(ctx, tx, d)
+				if err != nil {
+					return PullResult{}, err
+				}
+				if runPools, err = sampleReviewPools(ctx, tx, review.Runs, allPools); err != nil {
+					return PullResult{}, err
+				}
+				if avoidPool, err = sampleApproverPool(ctx, tx, review); err != nil {
+					return PullResult{}, err
+				}
+			} else if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
+				avoidPool, err = genome.AuthorPool(ctx, tx, d, run.Role)
 				if err != nil {
 					return PullResult{}, err
 				}
@@ -768,7 +803,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				}
 				budget = NewBudgetFacts([]domain.Dossier{dossier}, dossierRuns, now, run.ID)
 			}
-			if budget.capReached(dossier, run.Role, isShadow) != "" {
+			if budget.capReached(dossier, run.Role, isShadow || run.SampleReview()) != "" {
 				continue
 			}
 		}
@@ -776,7 +811,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
-		filtered := filterArms(fleetNodes, allPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
 		if !slices.ContainsFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID == node.ID }) {
 			continue
 		}
@@ -786,7 +821,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
-		ranked, err := s.routeRun(ctx, tx, dossier, run, authorPool, resumed, filtered.survivors)
+		ranked, err := s.routeRun(ctx, tx, dossier, run, avoidPool, resumed, filtered.survivors)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -826,7 +861,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			leased.SessionID = ""
 		}
 		if leased.Role == domain.RunReviewer || leased.Role == domain.RunAuditor {
-			if selected.otherVendor {
+			if leased.SampleReview() || selected.otherVendor {
 				leased.ReviewerIndependence = domain.ReviewerCrossVendor
 			} else {
 				leased.ReviewerIndependence = domain.ReviewerSessionOnly
@@ -1084,7 +1119,7 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		var requeued *domain.Run
 		var openPoolID *domain.ID
 		var leaseLossStop string
-		if lost.DossierID != nil && lost.ShadowProposalID == nil && lost.Role != domain.RunAuditor {
+		if lost.DossierID != nil && lost.ShadowProposalID == nil && lost.Role != domain.RunAuditor && !lost.SampleReview() {
 			d, err := tx.Dossier(ctx, *lost.DossierID)
 			if err != nil {
 				return nil, err
@@ -1258,7 +1293,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 	inFlight := countInFlight(active)
 	var out []Unleasable
 	for _, run := range active {
-		if !isQueued(run) || run.ShadowProposalID != nil || run.Role == domain.RunCoordinator {
+		if !isQueued(run) || run.ShadowProposalID != nil || run.SampleReview() || run.Role == domain.RunCoordinator {
 			continue
 		}
 		var dossier *domain.Dossier
@@ -1888,6 +1923,9 @@ func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
+	if run.SampleReview() && d != nil {
+		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths)
+	}
 	var payload any
 	switch run.Role {
 	case domain.RunVerifier:

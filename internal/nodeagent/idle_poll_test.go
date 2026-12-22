@@ -99,8 +99,8 @@ func TestIdleSlotsBackOffAndCoalescePolls(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("Run = %v", err)
 		}
-		if got := client.pulls.Load(); got != 1 {
-			t.Fatalf("PullLease called %d times across 10 idle slots in one round, want 1", got)
+		if got := client.pulls.Load(); got != 2 {
+			t.Fatalf("PullLease called %d times across 10 ordinary and verifier idle slots in one round, want 2 (one per slot class)", got)
 		}
 	})
 }

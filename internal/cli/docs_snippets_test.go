@@ -463,7 +463,7 @@ func TestDocsMetricsNamesMatchOutput(t *testing.T) {
 		metrics.ExpiredRate, metrics.CostPerConfirmed, metrics.MetaOverheadShare, metrics.CoreObjectCount,
 	}
 	printedByEfficiencyOnly := []metrics.Name{
-		metrics.AuditPrecision, metrics.AuditCatchRate, metrics.FindingsPer100Dossiers, metrics.BlindSampleMissRate,
+		metrics.AuditPrecision, metrics.AuditCatchRate, metrics.FindingsPer100Dossiers,
 	}
 
 	readme := readRepoFile(t, "README.md")

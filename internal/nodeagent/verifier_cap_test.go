@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,5 +149,188 @@ func TestReceiptCarriesPackagesBrokenOnBase(t *testing.T) {
 				t.Fatalf("outcome %v packages %v, want %v", receipt.Outcome, receipt.PackagesBrokenOnBase, tc.want)
 			}
 		})
+	}
+}
+
+type slotInspectClient struct {
+	*fakeKernelClient
+	ordinaryEmpty      chan struct{}
+	receipts           chan domain.ID
+	heartbeats         chan struct{}
+	ordinaryMissedExcl atomic.Bool
+}
+
+func (c *slotInspectClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	ordinary := len(req.OnlyRoles) == 0
+	if ordinary && !slices.Contains(req.ExcludeRoles, domain.RunVerifier) {
+		c.ordinaryMissedExcl.Store(true)
+	}
+	res, err := c.fakeKernelClient.PullLease(ctx, req)
+	if ordinary && !res.Leased {
+		select {
+		case c.ordinaryEmpty <- struct{}{}:
+		default:
+		}
+	}
+	return res, err
+}
+
+func (c *slotInspectClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	run, err := c.fakeKernelClient.RecordReceipt(ctx, req)
+	c.receipts <- req.RunID
+	return run, err
+}
+
+func (c *slotInspectClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	res, err := c.fakeKernelClient.Heartbeat(ctx, req)
+	select {
+	case c.heartbeats <- struct{}{}:
+	default:
+	}
+	return res, err
+}
+
+// TestVerifierHasItsOwnSlots proves verifier runs execute in dedicated slots on top of
+// ordinary concurrency, an ordinary slot never claims a verifier, a second verifier waits
+// at limit 1, and live changes to verifier_concurrency apply in both directions (SPEC §4.11).
+func TestVerifierHasItsOwnSlots(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, NodeConfigName)
+	const rtJSON = `{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}`
+	writeConfigFile(t, cfgPath, `{"concurrency":1,"verifier_concurrency":1,"runtimes":[`+rtJSON+`]}`)
+
+	workerStarted := make(chan struct{})
+	workerRelease := make(chan struct{})
+	workerRun := domain.Run{ID: "worker-alice", DossierID: ptr(domain.ID("d-alice")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			close(workerStarted)
+			select {
+			case <-workerRelease:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd-alice": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}},
+	}
+
+	gate := newPerRunGate("v-alice", "v-bob", "v-alice-2")
+	t.Cleanup(gate.releaseAll)
+	verifier := &gatedVerifier{gate: gate}
+
+	client := &slotInspectClient{
+		fakeKernelClient: &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &workerRun},
+			gatedVerifierPull(t, "v-alice"),
+			gatedVerifierPull(t, "v-bob"),
+			gatedVerifierPull(t, "v-alice-2"),
+		}},
+		ordinaryEmpty: make(chan struct{}, 1),
+		receipts:      make(chan domain.ID, 8),
+		heartbeats:    make(chan struct{}, 1),
+	}
+
+	ag := New(Config{
+		NodeConfig: NodeConfig{
+			Concurrency:         1,
+			VerifierConcurrency: 1,
+			Runtimes:            []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
+		},
+		NodeID: "node-alice", ConfigFile: cfgPath,
+		HeartbeatInterval: 5 * time.Millisecond, PollInterval: 2 * time.Millisecond,
+	}, client, host, &fakeKeystore{}, nil, nil, verifier, fixedClock{baseTime}).(*agent)
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx, ctx) }()
+	t.Cleanup(func() {
+		select {
+		case <-workerRelease:
+		default:
+			close(workerRelease)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	})
+
+	// With concurrency 1, the model run and first verifier run execute at the same time.
+	<-workerStarted
+	v1 := <-gate.started
+
+	// Finish the model run so the ordinary slot is free and polls while two verifiers remain queued.
+	close(workerRelease)
+	if id := <-client.receipts; id != workerRun.ID {
+		t.Fatalf("first receipt = %s, want %s", id, workerRun.ID)
+	}
+	<-client.ordinaryEmpty
+	if gate.activeCount() != 1 {
+		t.Fatalf("active verifiers = %d at limit 1, want 1", gate.activeCount())
+	}
+	select {
+	case id := <-gate.started:
+		t.Fatalf("second verifier %s started while limit was 1", id)
+	default:
+	}
+
+	// Raise verifier_concurrency to 2 (above concurrency 1): second verifier starts immediately.
+	writeConfigFile(t, cfgPath, `{"concurrency":1,"verifier_concurrency":2,"runtimes":[`+rtJSON+`]}`)
+	v2 := <-gate.started
+
+	// Lower verifier_concurrency back to 1 while both verifiers are running.
+	writeConfigFile(t, cfgPath, `{"concurrency":1,"verifier_concurrency":1,"runtimes":[`+rtJSON+`]}`)
+	for {
+		<-client.heartbeats
+		ag.mu.Lock()
+		limit := ag.verifierLimit
+		ag.mu.Unlock()
+		if limit == 1 {
+			break
+		}
+	}
+
+	// Finishing v1 leaves v2 running (1 >= 1), so v3 must wait until v2 ends.
+	gate.release(v1)
+	if id := <-client.receipts; id != v1 {
+		t.Fatalf("receipt = %s, want %s", id, v1)
+	}
+	for {
+		<-client.heartbeats
+		ag.mu.Lock()
+		active := ag.activeVerifiers
+		ag.mu.Unlock()
+		if active == 1 {
+			break
+		}
+	}
+	<-client.heartbeats
+	select {
+	case id := <-gate.started:
+		t.Fatalf("third verifier %s started while limit was lowered to 1", id)
+	default:
+	}
+
+	// Finishing v2 frees the sole verifier slot for v3.
+	gate.release(v2)
+	if id := <-client.receipts; id != v2 {
+		t.Fatalf("receipt = %s, want %s", id, v2)
+	}
+	v3 := <-gate.started
+	gate.release(v3)
+	if id := <-client.receipts; id != v3 {
+		t.Fatalf("receipt = %s, want %s", id, v3)
+	}
+
+	if client.ordinaryMissedExcl.Load() {
+		t.Fatal("ordinary slot issued PullLease without excluding RunVerifier")
 	}
 }

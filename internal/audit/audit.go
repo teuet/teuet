@@ -181,6 +181,8 @@ type BlindSampleReview struct {
 	MissedCategory *domain.AuditCategory
 	Notes          string
 	EvidenceRefs   []string
+	// OpenFinding also opens one P1 finding with Notes for the L3 (a missed_drift of a sample review run).
+	OpenFinding bool
 }
 
 // ColdStartEvalRequest supplies out-of-process auditor predictions over human-curated eval_cases
@@ -208,7 +210,7 @@ type Engine interface {
 	DecideFinding(ctx context.Context, tx store.Tx, actor domain.Principal, dec FindingDecision, now time.Time) (domain.AuditFinding, error)
 	// ExpireFindings expires open/acknowledged findings past finding_ttl (72h); expired findings count as false positives (SPEC §5.3).
 	ExpireFindings(ctx context.Context, tx store.Tx, now time.Time) ([]domain.AuditFinding, error)
-	// SelectBlindSamples deterministically selects 5% (min 1) of unflagged confirmed dossiers per ISO week (SPEC §5.6).
+	// SelectBlindSamples deterministically selects 5% (min 1) of the dossiers confirmed in the last complete ISO week (SPEC §5.6).
 	SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error)
 	// ReviewBlindSample records human or cross-vendor review of a weekly blind sample (SPEC §5.6).
 	ReviewBlindSample(ctx context.Context, tx store.Tx, actor domain.Principal, rev BlindSampleReview, now time.Time) (domain.BlindSample, error)

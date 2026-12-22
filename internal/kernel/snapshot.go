@@ -102,6 +102,8 @@ func (s *service) ExternalSnapshot(ctx context.Context, req SnapshotRequest) (do
 		out.AuditHealth.Precision = snapshotMetric(out.AuditHealth.Precision)
 		out.AuditHealth.CatchRate = snapshotMetric(out.AuditHealth.CatchRate)
 		out.AuditHealth.BlindSampleMissRate = snapshotMetric(out.AuditHealth.BlindSampleMissRate)
+		out.AuditHealth.WrongShare.NamedDossiers = nil
+		out.AuditHealth.WrongShare.Evidence = domain.EmptyEvidence()
 		return out, nil
 	})
 }
