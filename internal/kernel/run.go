@@ -895,7 +895,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						merge.IsCombinedFailure(se.Reason))
+						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}
@@ -1063,7 +1063,8 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-		return se.State == domain.SideEffectOutcomeUnknown
+		// An unknown external change of an earlier goal holds the publication, not the review.
+		return se.State == domain.SideEffectOutcomeUnknown && (!merge.IsExternal(se) || se.IntentRev == d.Intent.Rev)
 	}) {
 		return d, err
 	}
@@ -1139,7 +1140,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			// immediately otherwise. Queuing it here, alongside the reviewer queued above
 			// when review is also outstanding, is what makes the two run concurrently.
 			roles = append(roles, domain.RunVerifier)
-		} else if reviewed {
+		} else if reviewed && !externalHoldsMerge(d, effects, matches) {
 			roles = append(roles, domain.RunMerge)
 		}
 		if len(roles) > 1 {

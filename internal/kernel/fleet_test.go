@@ -946,23 +946,49 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			reason: "authorization_required",
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ff, d, run, req := setupMerge(t, domain.WeightLight, false)
-			tc.prepare(ff, d, run, &req)
-			res := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
-			equal(t, "allowed", res.Allowed, false)
-			equal(t, "reason", res.Reason, tc.reason)
-			equal(t, "persisted state", res.SideEffect.State, domain.SideEffectFenceRejected)
-			rows := unwrap(ff.svc.Audit(t.Context(), store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}}))(t)
-			equal(t, "fence_rejected audit row", len(rows), 1)
-			if tc.reason == authorizationRequired {
-				w, _ := nowWait(t, ff.fixture, d.ID)
-				if w.Detail == nil || !strings.HasPrefix(w.Detail.Token, "held: predicate ") || !strings.HasSuffix(w.Detail.Token, " unmet") {
-					t.Fatalf("held wait detail = %+v", w.Detail)
+		// One gate guards a local and an external publication.
+		for _, publishTo := range []string{"", "fake=example.invalid/alice/project:main"} {
+			t.Run(tc.name+" "+publishTo, func(t *testing.T) {
+				ff, d, run, req := setupMerge(t, domain.WeightLight, false)
+				if publishTo != "" {
+					ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", PublishTo: publishTo}}
+					req.Target = "example.invalid/alice/project:main"
+					req.OpID = domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, req.Target)
 				}
-			}
-		})
+				tc.prepare(ff, d, run, &req)
+				res := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, req))(t)
+				equal(t, "allowed", res.Allowed, false)
+				equal(t, "reason", res.Reason, tc.reason)
+				equal(t, "persisted state", res.SideEffect.State, domain.SideEffectFenceRejected)
+				rows := unwrap(ff.svc.Audit(t.Context(), store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventSideEffectFenceRejected}}))(t)
+				equal(t, "fence_rejected audit row", len(rows), 1)
+				if tc.reason == authorizationRequired {
+					w, _ := nowWait(t, ff.fixture, d.ID)
+					if w.Detail == nil || !strings.HasPrefix(w.Detail.Token, "held: predicate ") || !strings.HasSuffix(w.Detail.Token, " unmet") {
+						t.Fatalf("held wait detail = %+v", w.Detail)
+					}
+				}
+			})
+		}
 	}
+
+	t.Run("a bound repository refuses its local branch and several repositories", func(t *testing.T) {
+		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
+		ctx := t.Context()
+		const external = "example.invalid/alice/project:main"
+		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", PublishTo: "fake=" + external}, {ID: "repo-2"}}
+		refused := func(target string) bool {
+			req.Target, req.OpID = target, domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, target)
+			return unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Reason == "invalid_merge_target"
+		}
+		equal(t, "local branch refused", refused("refs/heads/main"), true)
+		equal(t, "external target refused", refused(external), false)
+		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
+		ff.db.tx.dossiers[d.ID] = d
+		for _, target := range []string{external, "repo-1:refs/heads/main", "repo-1:" + external} {
+			equal(t, "several repositories refuse "+target, refused(target), true)
+		}
+	})
 
 	// Cost is observed, never a fence (SPEC §10.1): recorded spend past the dossier
 	// cost cap and the team rolling cap does not block an authorized merge.

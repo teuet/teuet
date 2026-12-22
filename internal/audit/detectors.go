@@ -184,6 +184,10 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 
 	for _, d := range orderedDossiers {
 		active := !domain.TerminalState(d.State) && d.State != domain.DossierParked
+		// A delivered item that waits outside without an unknown dependency waits for an external
+		// change (SPEC §4.10). People decide when that ends; its deadline is a question of L0.
+		external := d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitExternal &&
+			!slices.ContainsFunc(d.DependsOn, func(id domain.ID) bool { return dossierByID[id].ID == "" })
 		if active {
 			// 1. idle_wait (SPEC §5.1)
 			if msg, ok := checkIdleWait(d, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at); ok {
@@ -210,7 +214,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			}
 
 			// 4. delivered_unconfirmed (SPEC §5.1)
-			if d.State == domain.DossierDelivered {
+			if d.State == domain.DossierDelivered && !external {
 				deliveredAt := d.LastEventAt
 				if d.Delivery != nil && !d.Delivery.DeliveredAt.IsZero() {
 					deliveredAt = d.Delivery.DeliveredAt
@@ -228,7 +232,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			}
 
 			// 5. zombie (SPEC §3.3, §5.1)
-			if deadline, ok := inactivity.InactivityDeadline(d, dossierByID, len(openAsksByDossier[d.ID]) > 0); ok &&
+			if deadline, ok := inactivity.InactivityDeadline(d, dossierByID, len(openAsksByDossier[d.ID]) > 0 || external); ok &&
 				!at.Before(laterTime(d.LastEventAt, deadline.Add(-ZombieLeadTime))) {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertZombie,

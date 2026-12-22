@@ -527,6 +527,8 @@ const (
 	SideEffectFenceRejected  SideEffectState = "fence_rejected"
 	SideEffectCommitted      SideEffectState = "committed"
 	SideEffectOutcomeUnknown SideEffectState = "outcome_unknown"
+	// SideEffectSubmitted is an external change that waits for people. ResultRef holds its reference.
+	SideEffectSubmitted SideEffectState = "submitted"
 )
 
 // SideEffect is a fenced external operation keyed by its deterministic OpID (SPEC §4.10, §8.6, §9.7).

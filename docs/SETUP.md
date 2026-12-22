@@ -244,3 +244,19 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 Tell the person who invited you: the `<NODE_ID>` from step 3, and the full
 output of every verify command above. They can confirm you joined with
 `teuet team --member <member>` from the server.
+
+## Publish to an external system
+
+When deliveries are reviewed and merged elsewhere, bind the repository to a
+[publisher](EXTENSIONS.md#publisher-experimental) on the machine that holds the
+ledger:
+
+```sh
+teuet repo add --path /path/to/checkout --publish-to "fake=example.invalid/alice/project:main"
+```
+
+Put `teuet-publisher-<name>` (here `teuet-publisher-fake`) on the `PATH` of
+every node that serves the repository. The publisher keeps its own credentials.
+Reviewed deliveries then go to the external target, and the local branch follows
+only after the landed content was compared. `--publish-to ""` returns to local
+merges once no external change is open.

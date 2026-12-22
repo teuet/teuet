@@ -386,6 +386,8 @@ type HeartbeatResult struct {
 	L3Epoch       int64
 	TargetVersion string
 	Instance      string `json:"instance,omitempty"`
+	// External lists the open external changes this node has to ask about (SPEC §4.10).
+	External []ExternalChange `json:"external,omitempty"`
 }
 
 // LiveMessagesRequest is a node's pull for its active leases' pending `teuet say` notes,
@@ -457,8 +459,10 @@ type RecordSideEffectRequest struct {
 }
 
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
+// A node uses it to report an external change, naming the run it asked for (RunID).
 type ResolveSideEffectRequest struct {
 	OpID      domain.Hash
+	RunID     domain.ID `json:",omitempty"`
 	State     domain.SideEffectState
 	ResultRef string
 	Reason    string

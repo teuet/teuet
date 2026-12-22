@@ -830,7 +830,14 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		}
 		res.L3Epoch = epoch
 	}
-	return res, nil
+	if observer || drainingSuperseded {
+		return res, nil
+	}
+	var err error
+	res.External, err = read(ctx, s.db, func(r store.Reader) ([]ExternalChange, error) {
+		return externalChanges(ctx, r, req.NodeID)
+	})
+	return res, err
 }
 
 // Only registration returns the selection epoch. A report can refresh its

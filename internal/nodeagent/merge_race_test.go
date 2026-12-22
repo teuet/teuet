@@ -127,15 +127,35 @@ func (g *lateUnreadable) QueryOpID(ctx context.Context, root, ref string, op dom
 // KernelClient method falls back to the embedded fake, since Execute never calls them.
 type kernelForwardingClient struct {
 	*fakeKernelClient
-	l0    kernel.Service
-	actor domain.Principal
+	l0        kernel.Service
+	actor     domain.Principal
+	recordErr error // loses every recorded publication, as a node that dies after publishing
+}
+
+func (c *kernelForwardingClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	return c.l0.Heartbeat(ctx, c.actor, req)
+}
+
+func (c *kernelForwardingClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	return c.l0.PullLease(ctx, c.actor, req)
+}
+
+func (c *kernelForwardingClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	return c.l0.RecordReceipt(ctx, c.actor, req)
 }
 
 func (c *kernelForwardingClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
 	return c.l0.CheckSideEffect(ctx, c.actor, req)
 }
 
+func (c *kernelForwardingClient) ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return c.l0.ResolveSideEffect(ctx, c.actor, req)
+}
+
 func (c *kernelForwardingClient) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
+	if c.recordErr != nil {
+		return domain.SideEffect{}, c.recordErr
+	}
 	return c.l0.RecordSideEffect(ctx, c.actor, req)
 }
 

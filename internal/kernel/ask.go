@@ -110,6 +110,7 @@ var reservedAskRootCausePrefixes = []string{
 	domain.EscalateIntentAskPrefix,
 	domain.FixForwardNoNewTestAskPrefix,
 	domain.PostMergeRegressionAskPrefix,
+	domain.ExternalChangeAskPrefix,
 	outcomeUnknownAskPrefix,
 	loginAskRootCausePrefix,
 	nodeUpgradeAvailableAskPrefix,
@@ -627,12 +628,16 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 // (SPEC §4.5). Every other Ask only records its answer.
 func (c command) applyAnswer(ask domain.Ask, option string) error {
 	checkID, sha, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
-	if len(ask.DossierIDs) != 1 || (!regression && !domain.HoldAsk(ask)) {
+	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !domain.HoldAsk(ask)) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	switch {
 	case err != nil || (!regression && domain.TerminalState(d.State)):
+	case external && option == "acknowledge":
+	case option == "park":
+		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "External change withdrawn by the owner"}, domain.EventDetail{ReasonCode: "ask_answered:park"})
 	case regression && option == postMergeRerunOption:
 		// No disposition: a pass confirms the item, another failure opens a new Ask.
 		err = c.scheduleProbeRetry(d)

@@ -366,6 +366,10 @@ func (c kernelClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) 
 func (c kernelClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
 	return c.f.l0.CheckSideEffect(ctx, c.node, req)
 }
+func (c kernelClient) ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return c.f.l0.ResolveSideEffect(ctx, c.node, req)
+}
+
 func (c kernelClient) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
 	return c.f.l0.RecordSideEffect(ctx, c.node, req)
 }

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -158,6 +159,14 @@ type Repository struct {
 	RegisteredAt time.Time    `json:"registered_at"`
 	LastScanAt   *time.Time   `json:"last_scan_at,omitempty"`
 	RetroSince   *time.Time   `json:"retro_since,omitempty"`
+	// PublishTo is "<publisher>=<external target>"; empty means deliveries merge locally (SPEC §4.10).
+	PublishTo string `json:"publish_to,omitempty"`
+}
+
+// PublishesTo reports whether target is the external target of r or that target for one delivery.
+func (r Repository) PublishesTo(target string) bool {
+	_, external, bound := strings.Cut(r.PublishTo, "=")
+	return bound && (target == external || strings.HasPrefix(target, external+"@"))
 }
 
 // Observation is one distinct Git commit in a registered repository (SPEC §4.7, §13.3).
@@ -358,6 +367,7 @@ const (
 	EventSideEffectFenceRejected  EventKind = "side_effect.fence_rejected"
 	EventSideEffectCommitted      EventKind = "side_effect.committed"
 	EventSideEffectOutcomeUnknown EventKind = "side_effect.outcome_unknown"
+	EventSideEffectSubmitted      EventKind = "side_effect.submitted"
 	EventPathClaimed              EventKind = "path_claim.claimed"
 	EventPathReleased             EventKind = "path_claim.released"
 	EventShardLocked              EventKind = "shard.locked"

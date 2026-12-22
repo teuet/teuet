@@ -2355,6 +2355,7 @@ func gateQueuedAuditBrief(ctx context.Context, r store.Reader, brief string) (st
 type leaseMergeBatch struct {
 	merge.Batch
 	DeliverySHA256 domain.Hash `json:"delivery_sha256,omitempty"`
+	PublishTo      string      `json:"publish_to,omitempty"`
 }
 
 func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (any, error) {
@@ -2367,8 +2368,10 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 	}
 	build := func(repoID domain.ID, delivery domain.Hash) (leaseMergeBatch, error) {
 		ref := "refs/heads/main"
+		var repo domain.Repository
 		if repoID != "" {
-			repo, err := tx.Repository(ctx, repoID)
+			var err error
+			repo, err = tx.Repository(ctx, repoID)
 			if err != nil {
 				return leaseMergeBatch{}, err
 			}
@@ -2381,7 +2384,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
 			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
 		}
-		target, err := PublicationTarget(ctx, tx, *d, repoID, ref)
+		target, err := PublicationTarget(ctx, tx, *d, repo, ref)
 		if err != nil {
 			return leaseMergeBatch{}, err
 		}
@@ -2390,7 +2393,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		return leaseMergeBatch{
 			Batch:          merge.Batch{RepoID: repoID, TargetRef: ref, Candidates: []merge.Candidate{candidate}},
-			DeliverySHA256: delivery,
+			DeliverySHA256: delivery, PublishTo: repo.PublishTo,
 		}, nil
 	}
 	if len(d.RepoTargets) <= 1 {

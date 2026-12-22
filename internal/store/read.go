@@ -369,11 +369,11 @@ func (r *ledgerReader) Conflicts(ctx context.Context, dossier *domain.ID) ([]dom
 	return readFilteredList(ctx, r.tx, scanConflict, "SELECT "+conflictColumns+" FROM steer_conflicts", "dossier_id = ?", "id", dossier)
 }
 
-const repositoryColumns = "id, root, rev, ref_tips_json, bindings_json, registered_at, last_scan_at, retro_since"
+const repositoryColumns = "id, root, rev, ref_tips_json, bindings_json, registered_at, last_scan_at, retro_since, publish_to"
 
 func scanRepository(row scanner) (domain.Repository, error) {
 	var d domain.Repository
-	err := row.Scan(&d.ID, &d.Root, &d.Rev, jsonColumn{value: &d.RefTips}, jsonColumn{value: &d.Bindings}, timestampColumn{&d.RegisteredAt}, timestampColumn{&d.LastScanAt}, timestampColumn{&d.RetroSince})
+	err := row.Scan(&d.ID, &d.Root, &d.Rev, jsonColumn{value: &d.RefTips}, jsonColumn{value: &d.Bindings}, timestampColumn{&d.RegisteredAt}, timestampColumn{&d.LastScanAt}, timestampColumn{&d.RetroSince}, textColumn(&d.PublishTo))
 	return d, err
 }
 

@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Experimental: `teuet repo add --publish-to <publisher>=<target>` publishes
+  reviewed deliveries to an external system and confirms them after the landed
+  content was compared.
 - Grant scope `acceptance` (with optional `except <name>,...`) lets a
   supervising L3 satisfy required human and `spot_check` checks; any existing
   grant already stored with scope text `acceptance` becomes effective with this

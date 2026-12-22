@@ -251,3 +251,86 @@ func TestAlertKindNeedsNoMigration(t *testing.T) {
 		})
 	}
 }
+
+// TestExternalPublicationMigration: 0009 opens the side-effect states and adds the binding,
+// and keeps every recorded publication with its indexes and references.
+func TestExternalPublicationMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			ctx := t.Context()
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			run := func(statement string) error {
+				_, err := db.ExecContext(ctx, statement)
+				return err
+			}
+			for _, name := range []string{"0004_instruction_drift", "0005_l3_switch", "0006_dossier_waits", "0007_pool_declarations", "0008_alert_kind_open"} {
+				script, err := scripts.ReadFile(dir + "/" + name + ".sql")
+				must(t, err)
+				must(t, run(string(script)))
+			}
+			// The rows are written without their items and runs; the references are checked below.
+			if backend == "postgres" {
+				must(t, run("SET session_replication_role = replica"))
+			} else {
+				must(t, run("PRAGMA foreign_keys = OFF"))
+			}
+			row := func(op, target, state string) string {
+				return `INSERT INTO side_effects (op_id,dossier_id,run_id,lease_epoch,intent_rev,action,target,irreversible,state,
+					result_ref,reason,requested_at,updated_at,lease_nonce_hash,node_id,held_predicate)
+					VALUES ('` + strings.Repeat(op, 64) + `','item','run',3,2,'merge','` + target + `','1','` + state + `','ref','why',10,20,'nonce','node','held')`
+			}
+			read := func() string {
+				rows, err := db.QueryContext(ctx, "SELECT * FROM side_effects WHERE op_id = '"+strings.Repeat("a", 64)+"'")
+				must(t, err)
+				defer rows.Close()
+				columns, err := rows.Columns()
+				must(t, err)
+				values := make([]any, len(columns))
+				for i := range values {
+					values[i] = new(any)
+				}
+				if !rows.Next() {
+					t.Fatal("the publication is gone")
+				}
+				must(t, rows.Scan(values...))
+				var out strings.Builder
+				for i, name := range columns {
+					fmt.Fprintf(&out, "%s=%v ", name, *values[i].(*any))
+				}
+				return out.String()
+			}
+			must(t, run(row("a", "refs/heads/main", "outcome_unknown")))
+			before := read()
+			script, err := scripts.ReadFile(dir + "/0009_external_publication.sql")
+			must(t, err)
+			must(t, run(string(script)))
+			equal(t, read(), before)
+			must(t, run(row("b", "example.invalid/alice/project:main", "submitted")))
+			if run(row("c", "other", "")) == nil {
+				t.Fatal("an empty state must stay rejected")
+			}
+			must(t, run("UPDATE repositories SET publish_to = NULL"))
+
+			count := func(query string) (n int) {
+				must(t, db.QueryRowContext(ctx, query).Scan(&n))
+				return n
+			}
+			indexes, references := "SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='side_effects' AND name IN ('side_effects_dossier','side_effects_run')",
+				"SELECT count(*) FROM pragma_foreign_key_list('side_effects') WHERE \"table\" IN ('dossiers','runs')"
+			if backend == "postgres" {
+				indexes = "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname IN ('side_effects_dossier','side_effects_run')"
+				references = "SELECT count(*) FROM pg_constraint WHERE conrelid='side_effects'::regclass AND contype='f'"
+			}
+			equal(t, count(indexes), 2)
+			equal(t, count(references), 2)
+		})
+	}
+}

@@ -48,6 +48,10 @@ func (c directKernelClient) RecordReceipt(ctx context.Context, req kernel.RunRec
 func (c directKernelClient) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffectRequest) (kernel.CheckSideEffectResult, error) {
 	return c.svc.CheckSideEffect(ctx, c.actor, req)
 }
+func (c directKernelClient) ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return c.svc.ResolveSideEffect(ctx, c.actor, req)
+}
+
 func (c directKernelClient) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
 	return c.svc.RecordSideEffect(ctx, c.actor, req)
 }

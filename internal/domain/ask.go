@@ -26,6 +26,9 @@ const (
 	// PostMergeRegressionAskPrefix keys an Ask about a check that keeps failing after its
 	// delivery merged.
 	PostMergeRegressionAskPrefix = "post_merge_regression:"
+
+	// ExternalChangeAskPrefix keys what L0 tells the owner about an external change (SPEC §4.10).
+	ExternalChangeAskPrefix = "external_change:"
 )
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when
@@ -44,7 +47,7 @@ func HoldAsk(ask Ask) bool {
 // from being enqueued or leased. Informational asks do not: they tell an owner why something
 // already happened, and answering them is not a precondition for the dossier to keep moving.
 func AskBlocksWork(ask Ask) bool {
-	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ConsolidateIntentAskPrefix)
+	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ConsolidateIntentAskPrefix, ExternalChangeAskPrefix)
 }
 
 func hasAnyPrefix(ask Ask, prefixes ...string) bool {

@@ -424,6 +424,10 @@ func (c *Client) CheckSideEffect(ctx context.Context, req kernel.CheckSideEffect
 	return send[kernel.CheckSideEffectResult](ctx, c, "/node/check-side-effect", req)
 }
 
+func (c *Client) ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return send[domain.SideEffect](ctx, c, "/node/resolve-side-effect", req)
+}
+
 func (c *Client) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
 	return send[domain.SideEffect](ctx, c, "/node/record-side-effect", req)
 }

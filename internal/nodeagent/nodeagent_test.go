@@ -158,6 +158,10 @@ func (c *fakeKernelClient) CheckSideEffect(_ context.Context, req kernel.CheckSi
 	return c.checkResult, nil
 }
 
+func (c *fakeKernelClient) ResolveSideEffect(_ context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return domain.SideEffect{OpID: req.OpID, State: req.State}, nil
+}
+
 func (c *fakeKernelClient) RecordSideEffect(_ context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

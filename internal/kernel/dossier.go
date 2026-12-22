@@ -459,6 +459,12 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	if parkedWait != domain.WaitNone {
 		return parkedWait, nil
 	}
+	if d.State == domain.DossierDelivered && !isFleetWait(d.WaitingOn) {
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil || submittedChange(effects, d.ID) != nil {
+			return domain.WaitExternal, err
+		}
+	}
 	return depWait, nil
 }
 

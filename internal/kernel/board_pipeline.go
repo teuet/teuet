@@ -626,7 +626,7 @@ func mergeStep(f *dossierFacts) domain.PipelineStep {
 		switch e.State {
 		case domain.SideEffectCommitted:
 			st.Status, st.EndedAt = domain.PipelinePassed, &e.UpdatedAt
-		case domain.SideEffectRequested:
+		case domain.SideEffectRequested, domain.SideEffectSubmitted:
 			st.Status = domain.PipelineRunning
 		default: // fence_rejected, outcome_unknown
 			st.Status, st.EndedAt = domain.PipelineFailed, &e.UpdatedAt

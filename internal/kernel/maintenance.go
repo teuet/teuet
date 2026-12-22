@@ -638,7 +638,21 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 			}
 		}
 	}
+	effects, err := c.tx.SideEffects(c.ctx, nil)
+	if err != nil {
+		return err
+	}
 	for _, d := range dossiers {
+		if change := submittedChange(effects, d.ID); change != nil && d.State == domain.DossierDelivered {
+			// People outside decide when this wait ends, so the owner is asked instead of parking.
+			if !c.at.Before(change.RequestedAt.AddDate(0, 0, policy.Days(d))) {
+				if err := c.askExternal(d, *change, "deadline", fmt.Sprintf("The external change %s on %s has been open for %d days. Keep waiting, or park or cancel the item to withdraw it?",
+					change.ResultRef, change.Target, policy.Days(d)), "acknowledge", "park", "cancel"); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		deadline, eligible := policy.InactivityDeadline(d, byID, open[d.ID])
 		if !eligible || c.at.Before(deadline) {
 			continue

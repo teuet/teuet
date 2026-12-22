@@ -585,6 +585,8 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 	path := p.String("path", ".", "path inside a local Git checkout")
 	since := optional(p, "since", "retro-registration window as duration (e.g. 7d, 48h) or UTC date (YYYY-MM-DD or RFC3339); default 7d", parseRetroSince)
 	all := p.Bool("all", false, "include all historical commits as unclaimed work (no retro-registration cutoff)")
+	publishTo := optional(p, "publish-to", `publish deliveries through "<publisher>=<external target>" instead of merging locally; "" merges locally again`,
+		func(raw string) (string, error) { return raw, nil })
 	return p.build(args, func() error {
 		if *since != nil && *all {
 			return errors.New("--since and --all cannot be used together")
@@ -600,8 +602,8 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		var repo domain.Repository
-		if *since != nil || *all {
-			req := work.RegisterRequest{Root: canonical, All: *all}
+		if *since != nil || *all || *publishTo != nil {
+			req := work.RegisterRequest{Root: canonical, All: *all, PublishTo: *publishTo}
 			if *since != nil {
 				req.Since, req.SinceDuration = (*since).at, (*since).dur
 			}

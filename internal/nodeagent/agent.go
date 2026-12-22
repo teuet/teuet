@@ -138,8 +138,10 @@ type agent struct {
 	// this heartbeat (SPEC requirement 2): recomputed on every upgrade check, so it clears
 	// again once the node catches up.
 	upgradeAvailable string
-	upgradeFailure   *string // A pending failure, cleared only when that report is acknowledged.
-	observedInstance string  // current worker instance reported by L0 in the last heartbeat
+	upgradeFailure   *string                                 // A pending failure, cleared only when that report is acknowledged.
+	observedInstance string                                  // current worker instance reported by L0 in the last heartbeat
+	external         []kernel.ExternalChange                 // open external changes listed by the last heartbeat
+	externalWatches  map[kernel.ExternalChange]externalWatch // owned by askExternal
 	// failed holds runtimes that did not qualify, scheduled for a background
 	// requalification attempt (SPEC §4.3, §8.1, §8.3): a quota failure schedules
 	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
@@ -2231,6 +2233,7 @@ func checkoutPublished(ctx context.Context, source, path, oid string) error {
 type mergeBatchInput struct {
 	merge.Batch
 	DeliverySHA256 domain.Hash `json:"delivery_sha256"`
+	PublishTo      string      `json:"publish_to"`
 }
 
 func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief string) kernel.RunReceipt {
@@ -2282,6 +2285,10 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	}
 	if repoRoot == "" {
 		return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
+	}
+
+	if payload.PublishTo != "" {
+		return a.publishExternal(ctx, run, payload, repoRoot)
 	}
 
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch)
@@ -2670,6 +2677,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.targetVersion = res.TargetVersion
 	a.observedInstance = res.Instance
+	a.external = res.External
 	if a.upgradeFailure == failure {
 		a.upgradeFailure = nil
 	}
@@ -2965,6 +2973,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		_ = a.deliverLiveMessages(runCtx)
 		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages)
 	})
+	wg.Go(func() { runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.askExternal) })
 	wg.Go(func() { a.runProbeLoops(runCtx) })
 	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
 	var upgraded bool

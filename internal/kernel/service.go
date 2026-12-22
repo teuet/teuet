@@ -198,7 +198,11 @@ func (s *service) RegisterRepositoryWithOptions(ctx context.Context, actor domai
 		if s.intake == nil {
 			return domain.Repository{}, invalid("repository intake is unavailable")
 		}
-		return s.intake.RegisterWithOptions(ctx, c.tx, actor, req, c.at)
+		repo, err := s.intake.RegisterWithOptions(ctx, c.tx, actor, req, c.at)
+		if err != nil || req.PublishTo == nil || *req.PublishTo == repo.PublishTo {
+			return repo, err
+		}
+		return c.bindPublisher(repo, *req.PublishTo)
 	})
 }
 

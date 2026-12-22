@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -256,7 +257,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 			if se.State == domain.SideEffectOutcomeUnknown {
 				return "prior_outcome_unknown", "", nil
 			}
-			if se.Irreversible && se.OpID != req.OpID && se.State == domain.SideEffectRequested {
+			if se.OpID != req.OpID && (se.Irreversible && se.State == domain.SideEffectRequested || merge.ExternalOpen(se)) {
 				return "prior_outcome_requested", "", nil
 			}
 		}
@@ -413,7 +414,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	ev.Detail.Decision = decision
 
 	// A denied check records the denial without erasing a grant whose outcome may still arrive.
-	if existing != nil && state == domain.SideEffectFenceRejected && (existing.State == domain.SideEffectRequested || reason == staleLeaseEpoch) {
+	if existing != nil && state == domain.SideEffectFenceRejected && (existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
 		return *existing, c.tx.AppendEvent(c.ctx, ev)
 	}
 
@@ -442,6 +443,9 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 
 	next.UpdatedAt = later(c.at, existing.UpdatedAt)
 	next.RequestedAt = next.UpdatedAt
+	if merge.ExternalOpen(*existing) {
+		next.ResultRef = existing.ResultRef
+	}
 	if state == domain.SideEffectFenceRejected {
 		next.RequestedAt = existing.RequestedAt
 	}
@@ -458,8 +462,8 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 	if !validHash(req.OpID) || !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {
 		return domain.SideEffect{}, invalid("side-effect outcome requires op_id, run ID, and positive lease epoch")
 	}
-	if req.State != domain.SideEffectCommitted && req.State != domain.SideEffectOutcomeUnknown && req.State != domain.SideEffectFenceRejected {
-		return domain.SideEffect{}, invalid("side-effect outcome must be committed, outcome_unknown or fence_rejected")
+	if req.State != domain.SideEffectCommitted && req.State != domain.SideEffectOutcomeUnknown && req.State != domain.SideEffectFenceRejected && req.State != domain.SideEffectSubmitted {
+		return domain.SideEffect{}, invalid("side-effect outcome must be committed, submitted, outcome_unknown or fence_rejected")
 	}
 	return write(ctx, s, actor, func(c command) (domain.SideEffect, error) {
 		run, err := c.submissionRun(req.RunID)
@@ -479,7 +483,8 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		if !sameSideEffectLease(se, run) {
 			return domain.SideEffect{}, ErrStaleEpoch
 		}
-		if req.State == domain.SideEffectFenceRejected && (se.Action != domain.ActionMerge || run.Role != domain.RunMerge) {
+		if req.State == domain.SideEffectFenceRejected && (se.Action != domain.ActionMerge || run.Role != domain.RunMerge) ||
+			req.State == domain.SideEffectSubmitted && !merge.IsExternal(se) {
 			return domain.SideEffect{}, ErrForbidden
 		}
 		if se.State == req.State && se.ResultRef == req.ResultRef && (se.Reason == req.Reason || se.State == domain.SideEffectCommitted) {
@@ -498,16 +503,25 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 }
 
 func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEffectState, ref, reason string, conflict bool, changes ...domain.FieldChange) (domain.SideEffect, error) {
+	if merge.IsExternal(se) {
+		reason, _ = domain.RedactText(reason) // it can carry text from outside
+	}
 	next := se
 	next.State = state
 	next.ResultRef = ref
+	if ref == "" {
+		next.ResultRef = se.ResultRef // the reference of an external change outlives a call that learned nothing
+	}
 	next.Reason = reason
 	next.UpdatedAt = later(c.at, se.RequestedAt)
 	kind := domain.EventSideEffectCommitted
-	if state == domain.SideEffectOutcomeUnknown {
+	switch state {
+	case domain.SideEffectOutcomeUnknown:
 		kind = domain.EventSideEffectOutcomeUnknown
-	} else if state == domain.SideEffectFenceRejected {
+	case domain.SideEffectFenceRejected:
 		kind = domain.EventSideEffectFenceRejected
+	case domain.SideEffectSubmitted:
+		kind = domain.EventSideEffectSubmitted
 	}
 	ev := c.event(kind, domain.EntitySideEffect, domain.ID(next.OpID), &next.DossierID)
 	ev.Detail.RelatedIDs = []domain.ID{se.RunID}
@@ -539,14 +553,29 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 			return domain.SideEffect{}, err
 		}
 	}
-	if state == domain.SideEffectOutcomeUnknown && !domain.TerminalState(d.State) {
+	// The external system turned down the delivery the item still offers.
+	if merge.NeedsNewDelivery(next) && d.State == domain.DossierDelivered && next.IntentRev == d.Intent.Rev {
+		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
+		if err == nil && matches[next.RunID] {
+			d, err = c.reworkMergeConflict(d, next)
+		}
+		if err != nil {
+			return domain.SideEffect{}, err
+		}
+	}
+	options, asked := []string{"resolved_committed", "resolved_not_applied", "park"}, !domain.TerminalState(d.State)
+	if merge.IsExternal(next) {
+		// Only a compared commit confirms, so nobody is offered to declare the change landed.
+		options, asked = options[1:], externalWanted(d, next)
+	}
+	if state == domain.SideEffectOutcomeUnknown && asked {
 		ask := domain.Ask{
 			Kind:           domain.AskIrreversibleRisk,
 			Addressee:      d.Owner,
 			DossierIDs:     []domain.ID{d.ID},
 			RootCauseKey:   outcomeUnknownAskPrefix + string(next.OpID),
 			Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", next.Action, next.Target, next.OpID),
-			Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
+			Options:        options,
 			Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
 			TimeoutDefault: domain.TimeoutKeepWaiting,
 			Tier:           domain.InboxP0,
@@ -584,7 +613,8 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 	if !validHash(req.OpID) {
 		return domain.SideEffect{}, invalid("resolve side effect requires a valid op_id")
 	}
-	if req.State != domain.SideEffectCommitted && req.State != domain.SideEffectFenceRejected {
+	pending := req.State == domain.SideEffectSubmitted || req.State == domain.SideEffectOutcomeUnknown
+	if req.State != domain.SideEffectCommitted && req.State != domain.SideEffectFenceRejected && (!pending || actor.Kind != domain.PrincipalNode) {
 		return domain.SideEffect{}, invalid("side-effect resolution must be committed or fence_rejected")
 	}
 	return write(ctx, s, actor, func(c command) (domain.SideEffect, error) {
@@ -593,11 +623,14 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 			if err != nil {
 				return domain.SideEffect{}, err
 			}
+			if merge.IsExternal(se) {
+				return c.reportExternal(se, req)
+			}
 			run, err := c.tx.Run(ctx, se.RunID)
 			if err != nil {
 				return domain.SideEffect{}, err
 			}
-			if run.NodeID != actor.ID {
+			if run.NodeID != actor.ID || pending {
 				return domain.SideEffect{}, ErrForbidden
 			}
 		}
@@ -607,19 +640,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 
 		// Close any open outcome_unknown Ask now that external state has been resolved.
-		rootKey := outcomeUnknownAskPrefix + string(next.OpID)
-		asks, err := c.tx.Asks(ctx, &next.DossierID)
-		if err != nil {
-			return domain.SideEffect{}, err
-		}
-		for _, ask := range asks {
-			if (ask.State == domain.AskOpen || ask.State == domain.AskTimedOut) && ask.RootCauseKey == rootKey {
-				if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, ""); err != nil {
-					return domain.SideEffect{}, err
-				}
-			}
-		}
-		return next, nil
+		return next, c.withdrawEffectAsks(next, outcomeUnknownAskPrefix)
 	})
 }
 
@@ -649,7 +670,7 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	}
 	next := se
 	next.State = state
-	next.ResultRef = resultRef
+	next.ResultRef = cmp.Or(resultRef, se.ResultRef)
 	next.Reason = reason
 	next.UpdatedAt = later(c.at, se.RequestedAt)
 
@@ -714,7 +735,11 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 			predecessor = &runs[i]
 		}
 	}
+	external := merge.NeedsNewDelivery(se)
 	if prior >= maxMergeConflictReworks {
+		if external {
+			return d, c.openMergeStopAsk(d, dispatch.MergeRetryLimit)
+		}
 		return c.setWaiting(d, domain.WaitHuman, "merge_conflict_rework_limit")
 	}
 	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
@@ -784,6 +809,9 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 				"failing tests, and commit the result.",
 			prevCommit, tip, failures, base)
 		lowest = false
+	}
+	if external {
+		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and commit the result.", false
 	}
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools,

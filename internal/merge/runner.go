@@ -70,8 +70,8 @@ var (
 // as-is. Matched case-insensitively so "Fixup!" or "wip" are caught too.
 var forbiddenMessagePattern = regexp.MustCompile(`(?i)\bwip\b|\bO\d+\.KR\d+\.W\d+\b|fixup!|squash!`)
 
-// forbiddenCommitMessage reports whether msg must never be published on main.
-func forbiddenCommitMessage(msg string) bool {
+// ForbiddenCommitMessage reports whether msg must never be published on main.
+func ForbiddenCommitMessage(msg string) bool {
 	return forbiddenMessagePattern.MatchString(msg)
 }
 
@@ -146,7 +146,7 @@ func (r *runner) partition(ctx context.Context, repoRoot string, mergeRunID doma
 	pending := make([]Candidate, 0, len(candidates))
 	sawUnknown := false
 	for _, c := range candidates {
-		state, err := r.preflight(ctx, repoRoot, fenceRequest(mergeRunID, leaseEpoch, c), c, &acc)
+		state, err := r.preflight(ctx, repoRoot, FenceRequest(mergeRunID, leaseEpoch, c), c, &acc)
 		if err != nil {
 			return nil, acc, false, err
 		}
@@ -208,7 +208,7 @@ func (r *runner) bisect(ctx context.Context, repoRoot string, mergeRunID domain.
 // or a probe failing is reported back as a rejection; a clean auto-rebase publishes and
 // never surfaces as a failed merge (SPEC §4.9).
 func (r *runner) landOne(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, c Candidate, acc RunResult) (RunResult, error) {
-	req := fenceRequest(mergeRunID, leaseEpoch, c)
+	req := FenceRequest(mergeRunID, leaseEpoch, c)
 	state, err := r.preflight(ctx, repoRoot, req, c, &acc)
 	if state == domain.SideEffectOutcomeUnknown {
 		return acc, errors.Join(ErrOutcomeUnknown, err)
@@ -456,7 +456,7 @@ func (r *runner) buildTemp(ctx context.Context, repoRoot, target string, candida
 			r.deleteTemp(ctx, repoRoot, temp)
 			return "", "", fmt.Errorf("merge: read commit message for %s: %w", c.DossierID, err)
 		}
-		if forbiddenCommitMessage(msg) {
+		if ForbiddenCommitMessage(msg) {
 			r.deleteTemp(ctx, repoRoot, temp)
 			return "", "", ErrForbiddenCommitMessage
 		}
@@ -519,7 +519,8 @@ func (r *runner) deleteTemp(ctx context.Context, repoRoot, temp string) {
 	_ = r.git.DeleteTempRef(ctx, repoRoot, temp)
 }
 
-func fenceRequest(mergeRunID domain.ID, leaseEpoch int64, c Candidate) FenceCheckRequest {
+// FenceRequest names the operation of candidate c to the fence.
+func FenceRequest(mergeRunID domain.ID, leaseEpoch int64, c Candidate) FenceCheckRequest {
 	target := c.OperationTarget
 	if target == "" {
 		target = c.TargetRef

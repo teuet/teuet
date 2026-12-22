@@ -224,11 +224,14 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	return false, nil
 }
 
-// PublicationTarget identifies a protected ref within a delivery. Rework on
-// the same intent gets a new operation only when a previous delivery landed.
-func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repoID domain.ID, ref string) (string, error) {
+// PublicationTarget identifies a protected ref, or the external target of a bound repository,
+// within a delivery. Rework on the same intent gets a new operation only when a previous
+// delivery landed or its external change was closed.
+func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo domain.Repository, ref string) (string, error) {
 	if len(d.RepoTargets) > 1 {
-		ref = merge.RepositoryTarget(repoID, ref)
+		ref = merge.RepositoryTarget(repo.ID, ref)
+	} else if _, external, bound := strings.Cut(repo.PublishTo, "="); bound {
+		return externalTarget(ctx, tx, d, repo, external)
 	}
 	base := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 	prior, err := tx.SideEffect(ctx, base)
@@ -246,6 +249,29 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 		return ref + "@" + string(d.Delivery.ArtifactSHA256), nil
 	}
 	return ref, nil
+}
+
+// externalTarget keeps the operation of an external change until the change ends (SPEC §4.10).
+func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo domain.Repository, target string) (string, error) {
+	effects, err := tx.SideEffects(ctx, &d.ID)
+	if err != nil {
+		return "", err
+	}
+	matches, err := DeliveryRuns(ctx, tx, d)
+	if err != nil || d.Delivery == nil {
+		return target, err
+	}
+	next := target
+	for _, se := range effects {
+		if se.Action != domain.ActionMerge || se.IntentRev != d.Intent.Rev || !repo.PublishesTo(se.Target) {
+			continue
+		}
+		if !merge.ExternalClosed(se) && (se.State != domain.SideEffectCommitted || matches[se.RunID]) {
+			return se.Target, nil
+		}
+		next = target + "@" + string(d.Delivery.ArtifactSHA256)
+	}
+	return next, nil
 }
 
 // ProtectedRef derives the node lease and target proxy's common publication ref:
@@ -293,7 +319,7 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 		if err != nil {
 			return nil, err
 		}
-		ref, err := PublicationTarget(ctx, tx, d, repo.ID, protected)
+		ref, err := PublicationTarget(ctx, tx, d, repo, protected)
 		if err != nil {
 			return nil, err
 		}

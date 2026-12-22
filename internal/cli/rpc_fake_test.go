@@ -267,6 +267,10 @@ func (c *socketKernelClient) CheckSideEffect(ctx context.Context, req kernel.Che
 	return socketResult[kernel.CheckSideEffectResult](ctx, c, "/node/check-side-effect", req)
 }
 
+func (c *socketKernelClient) ResolveSideEffect(ctx context.Context, req kernel.ResolveSideEffectRequest) (domain.SideEffect, error) {
+	return socketResult[domain.SideEffect](ctx, c, "/node/resolve-side-effect", req)
+}
+
 func (c *socketKernelClient) RecordSideEffect(ctx context.Context, req kernel.RecordSideEffectRequest) (domain.SideEffect, error) {
 	return socketResult[domain.SideEffect](ctx, c, "/node/record-side-effect", req)
 }

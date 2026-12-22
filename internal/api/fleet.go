@@ -51,6 +51,7 @@ func (rt router) fleet() {
 	post(rt, "POST /node/receipt", node|run, rt.recordReceipt)
 	command(rt, "POST /node/check-side-effect", node, optionalCommand(svc, sideEffectCommand.CheckSideEffect), nil)
 	command(rt, "POST /node/record-side-effect", node, svc.RecordSideEffect, nil)
+	command(rt, "POST /node/resolve-side-effect", node, svc.ResolveSideEffect, nil)
 	command(rt, "POST /node/coordinator-decision", node, svc.ApplyCoordinatorDecision, nil)
 	command(rt, "POST /node/audit-findings", node, func(ctx context.Context, actor domain.Principal, req kernel.SubmitAuditFindingsRequest) ([]domain.AuditFinding, error) {
 		rows, err := svc.SubmitAuditFindings(ctx, actor, req)

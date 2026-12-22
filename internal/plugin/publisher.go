@@ -29,6 +29,9 @@ const (
 // ErrBadPublisherReply marks a reply that breaks the contract. Nothing was learned.
 var ErrBadPublisherReply = errors.New("invalid publisher reply")
 
+// ErrPublisherUnsupported marks an operation the publisher does not list.
+var ErrPublisherUnsupported = fmt.Errorf("%w: operation is not listed", ErrBadHandshake)
+
 var (
 	commitIDPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	sha256Pattern   = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -93,7 +96,7 @@ func (p *CommandPublisher) Query(ctx context.Context, req PublisherRequest) (Pub
 	return p.call(ctx, req)
 }
 
-// Withdraw fails with ErrBadHandshake when the publisher does not list the operation.
+// Withdraw fails with ErrPublisherUnsupported when the publisher does not list the operation.
 func (p *CommandPublisher) Withdraw(ctx context.Context, req PublisherRequest) (PublisherReply, error) {
 	req.Op = PublisherWithdraw
 	return p.call(ctx, req)
@@ -170,7 +173,7 @@ func parsePublisherOutput(op, stdout string) (PublisherReply, error) {
 		return PublisherReply{}, err
 	}
 	if !slices.Contains(hs.Capabilities, op) {
-		return PublisherReply{}, fmt.Errorf("%w: operation %q is not listed", ErrBadHandshake, op)
+		return PublisherReply{}, fmt.Errorf("%w: %s", ErrPublisherUnsupported, op)
 	}
 	if len(lines) != 2 {
 		return PublisherReply{}, fmt.Errorf("%w: want one reply line, got %d", ErrBadPublisherReply, len(lines)-1)

@@ -976,6 +976,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 				}
 			}
 		}
+		if change := submittedChange(sideEffects, d.ID); change != nil && outside == nil && d.State == domain.DossierDelivered {
+			outsideWait, outside = domain.WaitExternal, &domain.WaitDetail{Token: change.ResultRef}
+		}
 		// Timed parks written before the outside wait values could store none.
 		legacyTimedPark := outsideWait == domain.WaitTime && d.WaitingOn == domain.WaitNone
 		switch {
