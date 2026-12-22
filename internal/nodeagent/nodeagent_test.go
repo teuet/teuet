@@ -799,9 +799,10 @@ func TestFailedRuntimeRequalifiesAndRejoins(t *testing.T) {
 
 	// A lease for fake-bad is now actually attempted instead of being refused.
 	client.pulls = []kernel.PullLeaseResult{{
-		Leased: true,
-		Run:    &domain.Run{ID: "run-ok", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake-bad", LeaseEpoch: 1},
-		Brief:  "work",
+		Leased:  true,
+		Run:     &domain.Run{ID: "run-ok", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake-bad", LeaseEpoch: 1},
+		RepoIDs: []domain.ID{"repo"},
+		Brief:   "work",
 	}}
 	worked, err := ag.RunOnce(t.Context())
 	if !worked || err != nil {
@@ -1253,9 +1254,10 @@ func TestAgentRunHeartbeatAndProbeLoop(t *testing.T) {
 	}
 	client := &fakeKernelClient{
 		pulls: []kernel.PullLeaseResult{{
-			Leased: true,
-			Run:    &domain.Run{ID: "run-hb", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 5},
-			Brief:  "work",
+			Leased:  true,
+			Run:     &domain.Run{ID: "run-hb", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 5},
+			RepoIDs: []domain.ID{"repo"},
+			Brief:   "work",
 		}},
 	}
 	ag := New(Config{

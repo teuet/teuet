@@ -725,7 +725,7 @@ func repositoryValues(d domain.Repository) []any {
 			bindings[i].SuspendedAt = &at
 		}
 	}
-	return []any{d.ID, d.Root, d.Rev, jsonArray(d.RefTips), jsonArray(bindings), d.RegisteredAt.UnixMicro(), unixMicro(d.LastScanAt), unixMicro(d.RetroSince), nullString(d.PublishTo)}
+	return []any{d.ID, d.Root, d.Rev, jsonArray(d.RefTips), jsonArray(bindings), d.RegisteredAt.UnixMicro(), unixMicro(d.LastScanAt), unixMicro(d.RetroSince), jsonArray(d.Targets)}
 }
 
 func (t *ledgerTx) InsertRepository(ctx context.Context, d domain.Repository, e domain.AuditRow) error {

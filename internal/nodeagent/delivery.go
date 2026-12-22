@@ -9,13 +9,13 @@ import (
 
 func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
 	claims := pull.PathClaims
-	if len(claims) <= 1 {
-		return a.executeRuntimeRun(ctx, run, pull)
-	}
 	for _, claim := range claims {
 		if a.cfg.RepoRoots[claim.RepoID] == "" {
 			return environmentFailure("repository %q is not configured on node %s", claim.RepoID, a.cfg.NodeID)
 		}
+	}
+	if len(claims) <= 1 {
+		return a.executeRuntimeRun(ctx, run, pull)
 	}
 	run.SessionID = ""
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}

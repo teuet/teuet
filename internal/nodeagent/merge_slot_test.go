@@ -47,8 +47,8 @@ func TestMergeRunLeasesWhenAllSlotsBusy(t *testing.T) {
 	}
 
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
-		{Leased: true, Run: &run1},
-		{Leased: true, Run: &run2},
+		{Leased: true, Run: &run1, RepoIDs: []domain.ID{"repo"}},
+		{Leased: true, Run: &run2, RepoIDs: []domain.ID{"repo"}},
 		{Leased: true, Run: &mergeRun, LeaseNonce: "lease-nonce", Brief: string(batchJSON)},
 	}}
 	var calls atomic.Int64

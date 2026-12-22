@@ -99,9 +99,10 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// pre-merge tree re-verified post-merge, or a re-verify after a no-op rebase.
 	// Mutation and fail_on_base checks run two legs against two different trees and
 	// are not covered.
-	// The scoped check is judged by re-running, so it never reuses a recorded result.
+	// The scoped check is judged by re-running, so it never reuses a recorded result. A
+	// bundle has no Git tree of its own: a .git directory in it says nothing about its files.
 	isPlainProbe := req.Unavailable == "" && req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase) &&
-		req.Check.ID != domain.ScopedCheckID
+		req.Check.ID != domain.ScopedCheckID && !req.Bundle
 	var probeTree string
 	if isPlainProbe {
 		probeTree = probeTreeSHA(ctx, req.Worktree)

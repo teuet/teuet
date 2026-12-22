@@ -224,14 +224,14 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	return false, nil
 }
 
-// PublicationTarget identifies a protected ref, or the external target of a bound repository,
+// PublicationTarget identifies a protected ref, or the external target of its branch,
 // within a delivery. Rework on the same intent gets a new operation only when a previous
 // delivery landed or its external change was closed.
 func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo domain.Repository, ref string) (string, error) {
 	if len(d.RepoTargets) > 1 {
 		ref = merge.RepositoryTarget(repo.ID, ref)
-	} else if _, external, bound := strings.Cut(repo.PublishTo, "="); bound {
-		return externalTarget(ctx, tx, d, repo, external)
+	} else if entry, _ := repo.Target(ref); entry.PublishTo != "" { // the fence refuses an unlisted branch
+		return externalTarget(ctx, tx, d, entry)
 	}
 	base := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 	prior, err := tx.SideEffect(ctx, base)
@@ -252,7 +252,8 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 }
 
 // externalTarget keeps the operation of an external change until the change ends (SPEC §4.10).
-func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo domain.Repository, target string) (string, error) {
+func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, entry domain.PublicationTarget) (string, error) {
+	target := entry.External()
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
 		return "", err
@@ -263,7 +264,7 @@ func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo
 	}
 	next := target
 	for _, se := range effects {
-		if se.Action != domain.ActionMerge || se.IntentRev != d.Intent.Rev || !repo.PublishesTo(se.Target) {
+		if se.Action != domain.ActionMerge || se.IntentRev != d.Intent.Rev || !entry.PublishesTo(se.Target) {
 			continue
 		}
 		if !merge.ExternalClosed(se) && (se.State != domain.SideEffectCommitted || matches[se.RunID]) {
@@ -280,17 +281,22 @@ func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo
 // been scanned and has no "main" branch, it fails clearly instead of guessing a
 // target and letting the pipeline run to a confusing merge-time ask.
 func ProtectedRef(repo domain.Repository, dossierID domain.ID) (string, error) {
-	for _, binding := range repo.Bindings {
-		if binding.DossierID == dossierID && !binding.Suspended() && binding.Ref != "" && !domain.IsFleetBranch(binding.Ref) {
-			return binding.Ref, nil
-		}
-	}
-	const ref = "refs/heads/main"
-	if len(repo.RefTips) > 0 && !slices.ContainsFunc(repo.RefTips, func(t domain.GitTip) bool { return t.Ref == ref }) {
+	ref, bound := ItemBranch(repo, dossierID)
+	if !bound && len(repo.RefTips) > 0 && !slices.ContainsFunc(repo.RefTips, func(t domain.GitTip) bool { return t.Ref == ref }) {
 		return "", fmt.Errorf("repository %s has no %q branch and dossier %s has no bound merge target; run `teuet repo bind`",
 			repo.ID, ref, dossierID)
 	}
 	return ref, nil
+}
+
+// ItemBranch is the branch an item selects, by its ref binding or by default.
+func ItemBranch(repo domain.Repository, dossierID domain.ID) (ref string, bound bool) {
+	for _, binding := range repo.Bindings {
+		if binding.DossierID == dossierID && !binding.Suspended() && binding.Ref != "" && !domain.IsFleetBranch(binding.Ref) {
+			return binding.Ref, true
+		}
+	}
+	return "refs/heads/main", false
 }
 
 // PublishedTargets maps every published repository to its protected commit for this delivery.

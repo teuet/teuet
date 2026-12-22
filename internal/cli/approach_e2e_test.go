@@ -139,7 +139,7 @@ func TestWorkerApproachEndToEndFakeRuntime(t *testing.T) {
 	ag := nodeagent.New(nodeagent.Config{
 		NodeID:   node.ID,
 		Runtimes: []nodeagent.RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-approach", Models: []string{"fake-model"}}},
-	}, client, host, stubKeystore{}, nil, stubMergeRunner{}, stubVerifier{}, clock)
+	}, client, host, stubKeystore{}, nodeagent.NewGitWorktreeManager(t.TempDir()), stubMergeRunner{}, stubVerifier{}, clock)
 
 	if err := ag.Qualify(ctx); err != nil {
 		t.Fatalf("qualify: %v", err)

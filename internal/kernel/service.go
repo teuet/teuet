@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -199,10 +200,10 @@ func (s *service) RegisterRepositoryWithOptions(ctx context.Context, actor domai
 			return domain.Repository{}, invalid("repository intake is unavailable")
 		}
 		repo, err := s.intake.RegisterWithOptions(ctx, c.tx, actor, req, c.at)
-		if err != nil || req.PublishTo == nil || *req.PublishTo == repo.PublishTo {
+		if err != nil || req.Targets == nil || slices.Equal(req.Targets, repo.Targets) {
 			return repo, err
 		}
-		return c.bindPublisher(repo, *req.PublishTo)
+		return c.setTargets(repo, req.Targets)
 	})
 }
 
@@ -214,7 +215,15 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 		if s.intake == nil {
 			return domain.Repository{}, invalid("repository intake is unavailable")
 		}
-		return s.intake.Bind(ctx, c.tx, actor, req, c.at)
+		before, err := c.tx.Repository(ctx, req.RepoID)
+		if err != nil {
+			return domain.Repository{}, err
+		}
+		after, err := s.intake.Bind(ctx, c.tx, actor, req, c.at)
+		if err != nil {
+			return domain.Repository{}, err
+		}
+		return after, c.checkBind(before, after, req.Ref)
 	})
 }
 

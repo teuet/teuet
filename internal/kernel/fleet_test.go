@@ -951,7 +951,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			t.Run(tc.name+" "+publishTo, func(t *testing.T) {
 				ff, d, run, req := setupMerge(t, domain.WeightLight, false)
 				if publishTo != "" {
-					ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", PublishTo: publishTo}}
+					ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: publishTo}}}}
 					req.Target = "example.invalid/alice/project:main"
 					req.OpID = domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, req.Target)
 				}
@@ -976,7 +976,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff, d, _, req := setupMerge(t, domain.WeightLight, false)
 		ctx := t.Context()
 		const external = "example.invalid/alice/project:main"
-		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", PublishTo: "fake=" + external}, {ID: "repo-2"}}
+		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + external}}}, {ID: "repo-2"}}
 		refused := func(target string) bool {
 			req.Target, req.OpID = target, domain.SideEffectOpID(d.ID, req.IntentRev, req.Action, target)
 			return unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t).Reason == "invalid_merge_target"

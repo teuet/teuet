@@ -225,7 +225,7 @@ func TestVerifierHasItsOwnSlots(t *testing.T) {
 
 	client := &slotInspectClient{
 		fakeKernelClient: &fakeKernelClient{pulls: []kernel.PullLeaseResult{
-			{Leased: true, Run: &workerRun},
+			{Leased: true, Run: &workerRun, RepoIDs: []domain.ID{"repo"}},
 			gatedVerifierPull(t, "v-alice"),
 			gatedVerifierPull(t, "v-bob"),
 			gatedVerifierPull(t, "v-alice-2"),

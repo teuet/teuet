@@ -1,6 +1,10 @@
 package kernel
 
-import "github.com/teuet/teuet/internal/domain"
+import (
+	"strings"
+
+	"github.com/teuet/teuet/internal/domain"
+)
 
 // coverageGaps aggregates the readings already computed in the Now view that are unavailable or
 // stale, grouped by area (K7). It only reads them: nothing is re-measured, defaulted, or filled in.
@@ -28,6 +32,9 @@ func coverageGaps(v domain.NowView) []domain.CoverageGap {
 	}
 	if repos := v.Repositories.Value; repos != nil {
 		for _, r := range *repos {
+			if strings.HasPrefix(r.Name, domain.ExternalRootPrefix) {
+				continue // nothing to scan
+			}
 			add("repositories", "last_scan", string(r.RepoID), r.LastSuccess.Value != nil, r.LastSuccess.Stale, r.LastSuccess.Unavailable)
 		}
 	}

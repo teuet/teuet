@@ -27,7 +27,6 @@ func TestSteerRevisedRunResumesPriorSessionOnSameNode(t *testing.T) {
 		{name: "full large change", baseRef: "refs/heads/main", priorLines: 250, wantLines: 251},
 		{name: "full small change", baseRef: "refs/heads/main", priorLines: 1, wantLines: 2},
 		{name: "absent base", priorLines: 250},
-		{name: "unresolvable base", baseRef: "refs/heads/missing", priorLines: 250},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkResumedDelivery(t, tc.baseRef, tc.priorLines, tc.wantLines)
@@ -133,6 +132,118 @@ func checkResumedDelivery(t *testing.T, baseRef string, priorLines, wantLines in
 	}
 	if lines != wantLines || patch != (wantLines > 0) || receipt.PatchIdentity != proof {
 		t.Fatalf("delivery has %d changed lines, patch=%t, proof=%q; want %d lines, proof=%q", lines, patch, receipt.PatchIdentity, wantLines, proof)
+	}
+}
+
+// runResumeHint runs one worker lease on refs/heads/main that hints at run-A's session and worktree.
+func runResumeHint(t *testing.T, repo string, wm WorktreeManager, work func(plugin.StartRequest)) *fakeRuntime {
+	t.Helper()
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			work(req)
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	dossierID := domain.ID("d-1")
+	run := domain.Run{
+		ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+		SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Rebase the delivery.",
+	}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+		Leased: true, BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, Run: &run,
+		Brief: "the full original brief", PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+	}}}
+	ag := New(Config{
+		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo-1": repo},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v, want one success", client.receipts)
+	}
+	return rt
+}
+
+// A resumed worktree can read and rebase onto a target that moved after it was cloned, and
+// its refs, index and uncommitted files are as the predecessor left them (SPEC §8.7).
+func TestResumedWorktreeHasTheCurrentTarget(t *testing.T) {
+	repo := testRepository(t)
+	wm := NewGitWorktreeManager(t.TempDir())
+	predecessor, err := wm.Prepare(t.Context(), repo, "d-1", "run-A", false, "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, predecessor.Path, "commit", "--allow-empty", "-m", "alice's delivery")
+	for _, name := range []string{"staged.txt", "draft.txt"} {
+		if err := os.WriteFile(filepath.Join(predecessor.Path, name), []byte("alice\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testGit(t, predecessor.Path, "add", "staged.txt")
+	state := func() string {
+		return strings.Join([]string{
+			testGit(t, predecessor.Path, "symbolic-ref", "HEAD"),
+			testGit(t, predecessor.Path, "for-each-ref"),
+			testGit(t, predecessor.Path, "status", "--porcelain"),
+			testGit(t, predecessor.Path, "remote"),
+		}, "\n")
+	}
+	before := state()
+
+	testGit(t, repo, "checkout", "main")
+	testGit(t, repo, "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "bob moves the target")
+	target := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+	rt := runResumeHint(t, repo, wm, func(req plugin.StartRequest) {
+		if after := state(); after != before {
+			t.Errorf("worktree changed on resume:\n%s\nwant:\n%s", after, before)
+		}
+		if draft, err := os.ReadFile(filepath.Join(req.CWD, "draft.txt")); err != nil || string(draft) != "alice\n" {
+			t.Errorf("uncommitted file = %q, %v", draft, err)
+		}
+		testGit(t, req.CWD, "cat-file", "-e", target+"^{commit}")
+		testGit(t, req.CWD, "commit", "-m", "alice's fix")
+		testGit(t, req.CWD, "rebase", target)
+		testGit(t, req.CWD, "merge-base", "--is-ancestor", target, "HEAD")
+	})
+	if len(rt.resumeReqs) != 1 || len(rt.startReqs) != 0 || rt.resumeReqs[0].CWD != predecessor.Path {
+		t.Fatalf("resumes = %+v, starts = %+v, want one resume in %s", rt.resumeReqs, rt.startReqs, predecessor.Path)
+	}
+}
+
+// A worktree that cannot fetch the target is treated like a reclaimed one (SPEC §8.7).
+func TestResumeFallsBackWhenTheTargetCannotBeFetched(t *testing.T) {
+	repo := testRepository(t)
+	wm := NewGitWorktreeManager(t.TempDir())
+	predecessor, err := wm.Prepare(t.Context(), repo, "d-1", "run-A", false, "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An invalid fetch setting breaks fetching into the clone and nothing else.
+	testGit(t, predecessor.Path, "config", "fetch.fsckObjects", "invalid")
+	testGit(t, predecessor.Path, "status")
+	testGit(t, repo, "checkout", "main")
+	testGit(t, repo, "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "bob moves the target")
+	target := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+	rt := runResumeHint(t, repo, wm, func(req plugin.StartRequest) {
+		if head := testGit(t, req.CWD, "rev-parse", "HEAD"); head != target {
+			t.Errorf("fresh worktree HEAD = %s, want the target %s", head, target)
+		}
+		testGit(t, req.CWD, "commit", "--allow-empty", "-m", "alice starts again")
+	})
+	if len(rt.startReqs) != 1 || len(rt.resumeReqs) != 0 || rt.startReqs[0].CWD == predecessor.Path {
+		t.Fatalf("starts = %+v, resumes = %+v, want one start in a fresh worktree", rt.startReqs, rt.resumeReqs)
 	}
 }
 

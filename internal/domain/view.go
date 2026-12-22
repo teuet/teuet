@@ -131,7 +131,9 @@ const ScanStaleIntervals = 3
 // scan interval. A non-positive interval means no bound is known and the reading never goes stale.
 func (r Repository) ScanStatus(asOf time.Time, scanInterval time.Duration) RepositoryStatus {
 	last := Unavailable[time.Time]("no successful repository scan", asOf)
-	if r.LastScanAt != nil {
+	if r.External() {
+		last = Unavailable[time.Time](r.Root+" is never scanned", asOf)
+	} else if r.LastScanAt != nil {
 		scanned := r.LastScanAt.UTC()
 		last = MeasuredAt(scanned, scanned, asOf, ScanStaleIntervals*scanInterval)
 	}

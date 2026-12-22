@@ -17,7 +17,7 @@ import (
 func TestNodeReceiptCarriesRuntimeApproach(t *testing.T) {
 	t.Run("approach text rides onto the receipt", func(t *testing.T) {
 		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", DossierID: ptr(domain.ID("dossier"))}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "do the work"}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "do the work"}}}
 		runtime := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 			if err := emit(plugin.Event{Output: "done", Approach: "Mapped requirement 1 by X and requirement 2 by Y."}); err != nil {
 				return err
@@ -41,7 +41,7 @@ func TestNodeReceiptCarriesRuntimeApproach(t *testing.T) {
 
 	t.Run("approach is redacted and bounded to domain.MaxApproachBytes", func(t *testing.T) {
 		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", DossierID: ptr(domain.ID("dossier"))}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "do the work"}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "do the work"}}}
 		secret := "sk-ant-abcdefghijklmnop"
 		longApproach := "token=" + secret + " " + strings.Repeat("x", domain.MaxApproachBytes+1000)
 		runtime := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {

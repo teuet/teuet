@@ -298,7 +298,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		targets := d.RepoTargets
 		if event.Payload.RepoTargets != nil {
 			var err error
-			if targets, err = c.repoTargets(*event.Payload.RepoTargets); err != nil {
+			if targets, err = c.repoTargets(*event.Payload.RepoTargets, d.ID); err != nil {
 				return domain.Dossier{}, err
 			}
 		}

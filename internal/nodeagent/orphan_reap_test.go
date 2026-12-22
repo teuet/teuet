@@ -145,7 +145,7 @@ func TestRegistryRowRemovedOnNormalRunEnd(t *testing.T) {
 		Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
 	}
 	client := &fakeKernelClient{
-		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review"}},
+		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "review"}},
 	}
 	stateDir := t.TempDir()
 	ag := New(Config{

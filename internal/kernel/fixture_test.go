@@ -891,6 +891,21 @@ func (tx *testTx) ReleasePathClaim(ctx context.Context, id domain.ID, releasedAt
 	return tx.AppendEvent(ctx, ev)
 }
 
+func (tx *testTx) InsertRepository(ctx context.Context, repo domain.Repository, ev domain.AuditRow) error {
+	tx.repositories = append(slices.Clone(tx.repositories), repo)
+	return tx.AppendEvent(ctx, ev)
+}
+
+func (tx *testTx) UpdateRepository(ctx context.Context, base domain.Revision, repo domain.Repository, ev domain.AuditRow) error {
+	i := slices.IndexFunc(tx.repositories, func(r domain.Repository) bool { return r.ID == repo.ID && r.Rev == base })
+	if i < 0 {
+		return store.ErrConflict
+	}
+	tx.repositories = slices.Clone(tx.repositories)
+	tx.repositories[i] = repo
+	return tx.AppendEvent(ctx, ev)
+}
+
 func (tx *testTx) InsertSideEffect(ctx context.Context, row domain.SideEffect, ev domain.AuditRow) error {
 	if _, exists := tx.sideEffects[row.OpID]; exists {
 		tx.err = store.ErrConflict

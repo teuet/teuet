@@ -57,7 +57,7 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 	if err != nil {
 		return nil, nil, 0, "", nil, fmt.Errorf("read registered repositories: %w", err)
 	}
-	orderedRepos := slices.Clone(repos)
+	orderedRepos := slices.DeleteFunc(slices.Clone(repos), domain.Repository.External)
 	slices.SortFunc(orderedRepos, func(a, b domain.Repository) int { return cmp.Compare(a.ID, b.ID) })
 	repoIDs := make([]domain.ID, 0, len(orderedRepos))
 	statuses := make([]domain.RepositoryStatus, 0, len(orderedRepos))

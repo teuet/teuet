@@ -21,7 +21,7 @@ type RegisterRequest struct {
 	Since         *time.Time
 	SinceDuration *time.Duration
 	All           bool
-	PublishTo     *string // set by the kernel: "<publisher>=<external target>", "" for local merges
+	Targets       []domain.PublicationTarget // set by the kernel: nil keeps the list, empty clears it
 }
 
 // BindRequest authorizes post-anchor commits on a ref to attach to the dossier's current intent.

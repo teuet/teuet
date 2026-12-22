@@ -56,7 +56,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	hash := domain.Hash(strings.Repeat("b", 64))
 	artifact := domain.Artifact{SHA256: hash, Type: domain.ArtifactCommit, SchemaVer: 1,
 		CASRef: "cas:sha256:" + string(hash), Size: 41, RetentionClass: "delivery", SecretScan: domain.ScanRedacted}
-	repo := domain.Repository{ID: "repo-b", Root: "/example/repository", Rev: 1, RegisteredAt: earlier,
+	repo := domain.Repository{ID: "repo-b", Root: "/example/repository", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=example.invalid/alice"}}, RegisteredAt: earlier,
 		RefTips: []domain.GitTip{}, Bindings: []domain.RefBinding{}}
 	obs := domain.Observation{ID: "obs-b", RepoID: repo.ID, Ref: "refs/heads/example", GitOID: oid, ArtifactSHA256: artifact.SHA256, ObservedAt: testTime}
 	unclaimed := domain.UnclaimedWork{ID: "unclaimed-b", ObservationID: obs.ID, State: domain.UnclaimedOpen, ExpiresAt: later}

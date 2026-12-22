@@ -2427,9 +2427,11 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		if target != ref {
 			candidate.OperationTarget = target
 		}
+		// An unlisted branch is refused at the fence. An error here would stop every lease of the node.
+		entry, _ := repo.Target(ref)
 		return leaseMergeBatch{
 			Batch:          merge.Batch{RepoID: repoID, TargetRef: ref, Candidates: []merge.Candidate{candidate}},
-			DeliverySHA256: delivery, PublishTo: repo.PublishTo,
+			DeliverySHA256: delivery, PublishTo: entry.PublishTo,
 		}, nil
 	}
 	if len(d.RepoTargets) <= 1 {

@@ -26,7 +26,7 @@ const NodeConfigName = "node.json"
 // NodeConfig is node.json, the only place for the settings of a node (SPEC §9.3).
 type NodeConfig struct {
 	Runtimes []RuntimeSpec `json:"runtimes,omitempty"`
-	// RepoRoots maps repository IDs to local checkouts.
+	// RepoRoots maps repository IDs to local checkouts, and external places to "".
 	RepoRoots map[domain.ID]string `json:"repo_roots,omitempty"`
 	// Concurrency is the number of worker slots in Run. Omitted means 1; a process that hosts a
 	// supervisor has 0.
@@ -96,8 +96,8 @@ func (c NodeConfig) validate() error {
 		seen[spec.Name] = true
 	}
 	for id, root := range c.RepoRoots {
-		if id == "" || !filepath.IsAbs(root) {
-			return fmt.Errorf("repo_roots %q: %q must be an absolute path", id, root)
+		if id == "" || root != "" && !filepath.IsAbs(root) {
+			return fmt.Errorf("repo_roots %q: %q must be an absolute path, or empty for an external place", id, root)
 		}
 	}
 	if c.Concurrency < 1 {

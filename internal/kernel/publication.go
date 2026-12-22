@@ -37,8 +37,8 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 		return merge.ErrPushRejected
 	}
 	repo := repos[idx]
-	if repo.PublishTo != "" {
-		// A bound repository publishes through its publisher, never into its local branch.
+	if _, external := repo.ExternalTarget(req.Target); external {
+		// This branch is published through its publisher, never merged locally.
 		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
 	}
 	if len(d.RepoTargets) > 1 {
@@ -75,21 +75,20 @@ func (c command) publicationMatch(d domain.Dossier, run domain.Run, target strin
 		return "", 0, false, err
 	}
 	for _, repo := range considered {
-		if repo.PublishTo != "" {
-			hasProtectedRef = true
-			if len(d.RepoTargets) > 1 {
-				continue // the publisher contract covers one repository per item
-			}
-		}
+		hasProtectedRef = hasProtectedRef || len(repo.Targets) > 0
 		ref, err := dispatch.ProtectedRef(repo, d.ID)
 		if err != nil {
 			continue
+		}
+		hasProtectedRef = true
+		entry, err := repo.Target(ref)
+		if err != nil || entry.PublishTo != "" && len(d.RepoTargets) > 1 {
+			continue // an unlisted branch, or a publisher: its contract covers one repository per item
 		}
 		scoped, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
 		if err != nil {
 			return "", 0, false, err
 		}
-		hasProtectedRef = true
 		if scoped == target {
 			matches++
 			id = repo.ID
@@ -165,7 +164,7 @@ func (c command) invalidMergeTarget(d domain.Dossier, run domain.Run, target str
 	if err != nil {
 		return "", err
 	}
-	external := slices.ContainsFunc(repos, func(repo domain.Repository) bool { return repo.PublishesTo(target) })
+	external := slices.ContainsFunc(repos, func(repo domain.Repository) bool { _, ok := repo.ExternalTarget(target); return ok })
 	if !external && (!strings.HasPrefix(ref, "refs/heads/") || domain.IsFleetBranch(ref)) {
 		return "invalid_merge_target", nil
 	}

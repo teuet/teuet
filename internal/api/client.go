@@ -33,8 +33,9 @@ type Client struct {
 }
 
 var (
-	_ nodeagent.KernelClient = (*Client)(nil)
-	_ nodeagent.CASPresigner = (*Client)(nil)
+	_ nodeagent.KernelClient    = (*Client)(nil)
+	_ nodeagent.CASPresigner    = (*Client)(nil)
+	_ nodeagent.ArtifactFetcher = (*Client)(nil)
 )
 
 // NewClient constructs an authenticated API client for either a network URL or a local Unix socket.
@@ -189,7 +190,16 @@ func (c *Client) ExternalSnapshot(ctx context.Context, req kernel.SnapshotReques
 }
 
 func (c *Client) ArtifactContent(ctx context.Context, sha256 domain.Hash) ([]byte, error) {
-	res, err := c.request(ctx, http.MethodGet, idPath("/api/v1/artifacts/", sha256, ""), nil, nil, nil)
+	return c.content(ctx, idPath("/api/v1/artifacts/", sha256, ""))
+}
+
+// NodeArtifact reads an artifact linked to an item the calling node holds a live lease on.
+func (c *Client) NodeArtifact(ctx context.Context, sha256 domain.Hash) ([]byte, error) {
+	return c.content(ctx, idPath("/node/artifacts/", sha256, ""))
+}
+
+func (c *Client) content(ctx context.Context, path string) ([]byte, error) {
+	res, err := c.request(ctx, http.MethodGet, path, nil, nil, nil)
 	if err != nil {
 		return nil, err
 	}

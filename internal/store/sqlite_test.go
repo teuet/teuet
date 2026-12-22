@@ -455,7 +455,7 @@ func TestSQLiteRetroSinceAndBaselineRoundTrip(t *testing.T) {
 	cutoff := testTime.Add(-7 * 24 * time.Hour)
 	hash := domain.Hash(strings.Repeat("a", 64))
 	repo := domain.Repository{
-		ID: "repo-retro", Root: "/tmp/retro", Rev: 1,
+		ID: "repo-retro", Root: "/tmp/retro", Rev: 1, Targets: []domain.PublicationTarget{},
 		RefTips: []domain.GitTip{}, Bindings: []domain.RefBinding{},
 		RegisteredAt: testTime, RetroSince: &cutoff,
 	}
