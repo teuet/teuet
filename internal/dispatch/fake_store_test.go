@@ -48,6 +48,7 @@ type fakeTx struct {
 	audit        []domain.AuditRow
 	probes       []domain.ProbeResult
 	steers       []domain.Steer
+	triggers     []domain.WakeTrigger
 }
 
 func newFakeTx() *fakeTx {
@@ -495,4 +496,14 @@ func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, doma
 
 func (f *fakeTx) DossierAssignments(context.Context, domain.ID) ([]domain.ExperimentAssignment, error) {
 	return nil, nil
+}
+
+func (f *fakeTx) WakeTriggers(_ context.Context, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error) {
+	var out []domain.WakeTrigger
+	for _, t := range f.triggers {
+		if t.ShardKey == shardKey && (!pendingOnly || t.ConsumedByRunID == nil) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }

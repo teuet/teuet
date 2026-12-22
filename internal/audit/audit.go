@@ -51,6 +51,9 @@ const (
 	// NodeFlappingWindow is flapping, not a single grace-period wait.
 	NodeFlappingWindow    = time.Hour
 	NodeFlappingThreshold = 3
+	// BaseBrokenWindow is how long a verifier receipt's report of packages failing on the
+	// base keeps the base_broken alert open (SPEC §5.1).
+	BaseBrokenWindow = 24 * time.Hour
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
 	// zone), it is an operator flag, so it is a var (RunSilentAfter), not a const.

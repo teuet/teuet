@@ -3,6 +3,7 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -120,6 +121,28 @@ func currentProbes(ctx context.Context, r store.Reader, d domain.Dossier, probes
 	}
 	slices.SortFunc(out, func(a, b domain.ProbeResult) int { return cmp.Compare(a.CheckID, b.CheckID) })
 	return out, nil
+}
+
+// auditTestedCommit returns the commit recorded on a probe result's audit event, or "".
+func auditTestedCommit(row domain.AuditRow) string {
+	for _, change := range row.Detail.Changes {
+		var oid string
+		if change.Field == domain.TestedCommitField && json.Unmarshal(change.After, &oid) == nil {
+			return oid
+		}
+	}
+	return ""
+}
+
+// probeCommits maps each probe result to the commit it was tested on, where one was recorded.
+func probeCommits(rows []domain.AuditRow) map[domain.ID]string {
+	out := map[domain.ID]string{}
+	for _, row := range rows {
+		if oid := auditTestedCommit(row); oid != "" && row.Kind == domain.EventProbeRecorded {
+			out[row.EntityID] = oid
+		}
+	}
+	return out
 }
 
 func compareProbeRecency(a, b domain.ProbeResult) int {

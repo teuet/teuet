@@ -92,6 +92,9 @@ type ProbeEvidence struct {
 	// reused instead of re-running the command, keyed by (tree, command) (SPEC §4,
 	// requirement 2: verification that scales). Empty means the command ran.
 	ReusedFrom domain.Hash `json:",omitempty"`
+	// TestedCommit is the commit the check ran on when the node chose it instead of the
+	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
+	TestedCommit string `json:",omitempty"`
 }
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
@@ -111,19 +114,22 @@ type RunReceipt struct {
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
 	Probes         []ProbeEvidence
-	Approach       string // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
-	Tokens         *int64
-	Cost           *float64
-	CostBasis      *domain.Basis
-	SessionID      string
-	WorktreePath   string
-	ChangedPaths   []string
-	FileStats      []domain.FileStat `json:"file_stats,omitempty"`
-	PatchIdentity  domain.Hash       `json:"patch_identity,omitempty"`
-	PatchWithheld  string            `json:"patch_withheld,omitempty"`
-	ErrorClass     string
-	ErrorMessage   string
-	RetryAt        *time.Time
+	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
+	// packages its scoped check skipped because they also fail on the base commit.
+	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
+	Approach             string   // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
+	Tokens               *int64
+	Cost                 *float64
+	CostBasis            *domain.Basis
+	SessionID            string
+	WorktreePath         string
+	ChangedPaths         []string
+	FileStats            []domain.FileStat `json:"file_stats,omitempty"`
+	PatchIdentity        domain.Hash       `json:"patch_identity,omitempty"`
+	PatchWithheld        string            `json:"patch_withheld,omitempty"`
+	ErrorClass           string
+	ErrorMessage         string
+	RetryAt              *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
@@ -167,9 +173,11 @@ type AskRequest struct {
 
 // AskAnswer selects an option, optionally anchored to a verdict (SPEC §2.5, §9.2).
 type AskAnswer struct {
-	AskID       domain.ID
-	Option      string
-	VerdictID   *domain.ID
+	AskID     domain.ID
+	Option    string
+	VerdictID *domain.ID
+	// Reason is required from an L3 that answers on a grant (SPEC §4.5); a person may omit it.
+	Reason      string
 	ActionToken string
 }
 

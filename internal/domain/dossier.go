@@ -141,6 +141,10 @@ func (k CheckKind) IsCommand() bool {
 	return k == CheckProbe || k == CheckMutation
 }
 
+// ScopedCheckID names the verifier's own scoped go test check (SPEC §4.11). It is not a
+// declared acceptance check: L0 accepts it in a receipt only as a failed probe.
+const ScopedCheckID ID = "scoped-go-test"
+
 // Check is one acceptance criterion in an intent revision (SPEC §2.1).
 type Check struct {
 	ID       ID        `json:"id"`

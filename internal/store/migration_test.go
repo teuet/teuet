@@ -206,3 +206,48 @@ func TestL3SwitchMigration(t *testing.T) {
 		})
 	}
 }
+
+// TestAlertKindNeedsNoMigration: the alert kinds live in internal/domain, so a new kind
+// needs no schema change. Migration 0008 drops the list but keeps rows and indexes.
+func TestAlertKindNeedsNoMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			ctx := t.Context()
+			apply := func(names ...string) {
+				for _, name := range names {
+					script, err := scripts.ReadFile(dir + "/" + name)
+					must(t, err)
+					_, err = db.ExecContext(ctx, string(script))
+					must(t, err)
+				}
+			}
+			apply("0004_instruction_drift.sql", "0005_l3_switch.sql", "0006_dossier_waits.sql", "0007_pool_declarations.sql")
+			insert := `INSERT INTO alerts (id,kind,root_cause_key,addressee,tier,message,state,opened_at) VALUES `
+			_, err = db.ExecContext(ctx, insert+`('a1','run_silent','run_silent:pool-1','alice','P1','quiet','open',10)`)
+			must(t, err)
+			apply("0008_alert_kind_open.sql")
+			var kind string
+			must(t, db.QueryRowContext(ctx, `SELECT kind FROM alerts WHERE id='a1'`).Scan(&kind))
+			equal(t, kind, "run_silent")
+			_, err = db.ExecContext(ctx, insert+`('a2','base_broken','base_broken:repo-1','bob','FYI','broken','open',20)`)
+			must(t, err)
+			_, err = db.ExecContext(ctx, insert+`('a3','','x','bob','FYI','m','open',20)`)
+			if err == nil {
+				t.Fatal("an empty kind must stay rejected")
+			}
+			_, err = db.ExecContext(ctx, insert+`('a4','run_silent','run_silent:pool-1','bob','FYI','m','open',20)`)
+			if err == nil {
+				t.Fatal("the open root-cause index must survive the migration")
+			}
+		})
+	}
+}

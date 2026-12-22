@@ -76,7 +76,7 @@ func TestRoutingAndGenomeTierAgree(t *testing.T) {
 		d.ComplexityTier = complexity
 		for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunAuditor, domain.RunCoordinator, domain.RunProposer} {
 			want := genome.RequestedTier(d, role)
-			result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, want, "", nil, now, false)
+			result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, want, "", nil, now, false, nil)
 			if len(result.survivors) == 0 {
 				t.Fatalf("%s: no routing candidates: %+v", role, result)
 			}

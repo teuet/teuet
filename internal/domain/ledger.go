@@ -445,6 +445,17 @@ const (
 )
 
 // EventDetail is the version 1 payload shared by audit, outbox and metrics (SPEC §7.1, §11.2, §13).
+// PackagesBrokenOnBaseField names the run.completed change that records the packages a
+// verifier receipt reported as failing on the base commit (SPEC §4.11, requirement 1).
+const PackagesBrokenOnBaseField = "packages_broken_on_base"
+
+// MaxPackagesBrokenOnBase bounds that list.
+const MaxPackagesBrokenOnBase = 20
+
+// TestedCommitField names the audit change that records the commit a probe result was run on
+// when that is not the merged commit of the item (SPEC §4.5).
+const TestedCommitField = "tested_commit"
+
 type EventDetail struct {
 	Changes           []FieldChange      `json:"changes,omitempty"`
 	RelatedIDs        []ID               `json:"related_ids,omitempty"`

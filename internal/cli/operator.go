@@ -339,6 +339,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		id := p.text("ask", "Ask ID")
 		option := p.text("option", "selected option")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
+		reason := p.String("reason", "", "why an L3 answers under its grant (required for an L3)")
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
@@ -349,7 +350,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, Option: *option, VerdictID: verdictID, ActionToken: strings.TrimSpace(*token)})
+			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
 			if err != nil {
 				return opResult{}, err
 			}
@@ -963,14 +964,14 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
-	minTier := optional(p, "min-model-tier", "minimum model tier for scope goal_acceptance (low, mid, high, strong, or none to clear)", func(raw string) (domain.ModelTier, error) {
+	minTier := optional(p, "min-model-tier", "minimum model tier for scope goal_acceptance (low, mid, high, strong, or none to clear); without --goal the goal and checks stay as they are", func(raw string) (domain.ModelTier, error) {
 		tier := domain.ModelTier(raw)
 		if !tier.Valid() && tier != domain.SteerClearModelTier {
 			return "", errors.New("--min-model-tier must be low, mid, high, strong, or none")
 		}
 		return tier, nil
 	})
-	caps := repeated(p, "capability", "replacement required capability for scope goal_acceptance (repeatable, or none to clear)", nonempty[string])
+	caps := repeated(p, "capability", "replacement required capability for scope goal_acceptance (repeatable, or none to clear): a node capability, a runtime (codex) or runtime/model (codex/gpt-6.2-sol) that restricts worker runs, or not:<runtime> / not:<runtime>/<model> that keeps every model run off it; a runtime is not a vendor, so exclude each runtime of a vendor; without --goal the goal and checks stay as they are", nonempty[string])
 	deps := repeated(p, "depends-on", "replacement dependency dossier ID for scope goal_acceptance (repeatable, or none to clear)", nonempty[domain.ID])
 	acceptance := checks(p)
 	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given`, func(raw string) (domain.RepoTarget, error) {
@@ -1032,13 +1033,15 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		case domain.SteerInfo:
 			payload.Note = *note
 		case domain.SteerGoalAcceptance:
-			if *minTier != nil && *goal == nil {
-				return errors.New("--min-model-tier requires --goal")
+			if *goal == nil && (*minTier != nil || len(*caps) > 0) {
+				if titleGiven {
+					return errors.New("--title requires --goal")
+				}
+				if len(*acceptance) > 0 {
+					return errors.New("--check requires --goal")
+				}
 			}
 			if len(*caps) > 0 {
-				if *goal == nil {
-					return errors.New("--capability requires --goal")
-				}
 				list := *caps
 				if slices.Contains(list, "none") {
 					if len(list) != 1 {

@@ -36,14 +36,16 @@ type clusterKey struct {
 
 type clusterBuilder struct {
 	clusters map[clusterKey]*SignalCluster
+	// left out names the items whose signals do not count (see collectSignals).
+	leftOut map[domain.ID]bool
 }
 
 func newClusterBuilder() *clusterBuilder {
-	return &clusterBuilder{clusters: make(map[clusterKey]*SignalCluster)}
+	return &clusterBuilder{clusters: make(map[clusterKey]*SignalCluster), leftOut: make(map[domain.ID]bool)}
 }
 
 func (b *clusterBuilder) add(kind SignalKind, patternKey string, weight float64, dossierID domain.ID, refs ...string) {
-	if weight <= 0 || patternKey == "" {
+	if weight <= 0 || patternKey == "" || b.leftOut[dossierID] {
 		return
 	}
 	k := clusterKey{kind: kind, patternKey: patternKey}
@@ -113,7 +115,12 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 		runAt[run.ID] = at
 	}
 
+	// A proposer run belongs to no item, so it cannot honor an item's runtime exclusion:
+	// the evidence leaves those items out (SPEC §4.3).
 	cb := newClusterBuilder()
+	for _, d := range dossiers {
+		cb.leftOut[d.ID] = domain.ExcludesRuntime(d.RequiredCapabilities)
+	}
 	verdictsByID := make(map[domain.ID]domain.Verdict)
 	steersByID := make(map[domain.ID]domain.Steer)
 

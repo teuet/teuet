@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 // CreateDossier) purely so EventDefectReported rows have a dossier row to satisfy the audit
 // table's foreign key. Cancelled is terminal, so it never attracts a worker dispatch and cannot
 // interfere with the proposer runs this test leases.
-func insertCancelledDossier(t *testing.T, db store.Database, ids domain.IDGenerator, krID domain.ID, at time.Time) domain.ID {
+func insertCancelledDossier(t *testing.T, db store.Database, ids domain.IDGenerator, krID domain.ID, at time.Time, required ...string) domain.ID {
 	t.Helper()
 	id := ids.NewID()
 	d := domain.Dossier{
@@ -22,7 +23,7 @@ func insertCancelledDossier(t *testing.T, db store.Database, ids domain.IDGenera
 			Rev: 1, SHA256: domain.Hash(strings.Repeat("a", 64)),
 			IntentDraft: domain.IntentDraft{Goal: "Deliver " + string(id)},
 		},
-		State: domain.DossierCancelled, WaitingOn: domain.WaitNone,
+		State: domain.DossierCancelled, WaitingOn: domain.WaitNone, RequiredCapabilities: required,
 		CreatedBy: owner, CreatedAt: at, LastEventAt: at,
 	}
 	check(t, db.Update(t.Context(), func(tx store.Tx) error {
@@ -139,4 +140,44 @@ func countProposerRuns(t *testing.T, db store.Database) int {
 		return nil
 	}))
 	return n
+}
+
+// A proposer run belongs to no item, so an item that excludes a runtime stays out of its
+// evidence (SPEC §4.3).
+func TestProposerEvidenceLeavesOutExcludingItems(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
+	ids := &sequentialIDs{}
+	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+
+	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "node-1", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("node-secret")),
+		AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{"fake"},
+	}))(t)
+	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
+	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
+		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
+	}))(t)
+
+	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "KR"))(t)
+	excluding := insertCancelledDossier(t, db, ids, kr.ID, clock.at, "not:codex")
+	alice := insertCancelledDossier(t, db, ids, kr.ID, clock.at)
+	bob := insertCancelledDossier(t, db, ids, kr.ID, clock.at)
+	for _, id := range []domain.ID{excluding, alice, bob, alice, excluding} {
+		reportEscapedDefect(t, db, ids, id, clock.at.Add(-time.Minute))
+	}
+
+	check(t, svc.Sweep(ctx))
+	leased := unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: node.ID}))(t)
+	if !leased.Leased || leased.Run.Role != domain.RunProposer {
+		t.Fatalf("expected a queued proposer run, got %+v", leased)
+	}
+	_, dossiers, _ := strings.Cut(leased.Brief, "dossiers=[")
+	dossiers, _, _ = strings.Cut(dossiers, "]")
+	if got := strings.Split(dossiers, ","); !slices.Equal(got, []string{string(alice), string(bob)}) {
+		t.Fatalf("evidence dossiers = %v, want only %s and %s (not %s)", got, alice, bob, excluding)
+	}
 }

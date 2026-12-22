@@ -1185,7 +1185,7 @@ func TestDossierShow(t *testing.T) {
 	for _, want := range []string{
 		"Dossier cccc3333 (rev 5)",
 		"MinTier: high",
-		"Caps: gpu",
+		"Routing: needs: gpu",
 		"Cost:       $1.25 (measured)",
 		"Intent history (2):",
 		"Attempts (1):",

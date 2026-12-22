@@ -320,6 +320,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),
 			CurrentProbes:   domain.NonNilSlice(current),
+			ProbeCommits:    probeCommits(rows),
 			Verdicts:        domain.NonNilSlice(verdicts),
 			Risk:            domain.DeriveRisk(d, hasIrreversibleEffect(sideEffects)),
 			SideEffects:     domain.NonNilSlice(sideEffects),

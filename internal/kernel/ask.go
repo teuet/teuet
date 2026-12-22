@@ -349,7 +349,7 @@ func authorizationAskVerdictError(id domain.ID) error {
 }
 
 func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req AskAnswer) (domain.Ask, error) {
-	if actor.Kind != domain.PrincipalHuman {
+	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3 {
 		return domain.Ask{}, ErrForbidden
 	}
 	token := req.ActionToken
@@ -363,13 +363,15 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if err != nil {
 			return domain.Ask{}, err
 		}
-		if actor.ID != ask.Addressee {
-			return domain.Ask{}, ErrForbidden
+		grant, err := c.requireAnswerer(ask, req)
+		if err != nil {
+			return domain.Ask{}, err
 		}
 		if prior, err := c.priorAction(mark); prior != nil || err != nil {
 			return ask, err
 		}
 		c.mark = mark
+		c.answer = grant
 		var option *string
 		if req.Option != "" {
 			option = &req.Option
@@ -408,7 +410,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		// Resume and steer reactivate share reactivate: a retained delivery is
 		// re-evaluated there even over the cap, and a new run is still refused.
-		closed, err := c.closeAsk(ask, domain.AskAnswered, option, req.VerdictID, req.VerdictID == nil, "")
+		closed, err := c.closeAsk(ask, domain.AskAnswered, option, req.VerdictID, req.VerdictID == nil && grant == nil, "")
 		if err != nil {
 			return domain.Ask{}, err
 		}
@@ -476,6 +478,75 @@ func (s *service) WithdrawAsk(ctx context.Context, actor domain.Principal, id do
 		}
 		return c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, "")
 	})
+}
+
+// delegatedAnswerCode marks an ask.answered event an L3 recorded under an acceptance grant.
+const delegatedAnswerCode = "l3_delegated_answer"
+
+type delegatedAnswer struct {
+	grant  domain.ID
+	reason string
+}
+
+// requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
+// rerun_check on a post-merge regression Ask: that runs the check again and decides nothing.
+// It may choose the other options only under an acceptance grant that would let its approval
+// confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
+func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
+	if c.actor.Kind == domain.PrincipalHuman {
+		if c.actor.ID != ask.Addressee {
+			return nil, ErrForbidden
+		}
+		return nil, nil
+	}
+	owner, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
+	if err != nil {
+		return nil, err
+	}
+	if owner != ask.Addressee || req.VerdictID != nil || !strings.HasPrefix(ask.RootCauseKey, postMergeRegressionRootCause) {
+		return nil, ErrForbidden
+	}
+	if req.Option == postMergeRerunOption {
+		return nil, nil
+	}
+	grant, err := c.answeringGrant(ask)
+	if err != nil {
+		return nil, err
+	}
+	if grant == "" {
+		return nil, ErrForbidden
+	}
+	if !hasText(req.Reason) {
+		return nil, invalid("an L3 answering under a grant must give a reason")
+	}
+	return &delegatedAnswer{grant: grant, reason: strings.TrimSpace(req.Reason)}, nil
+}
+
+// answeringGrant finds, among the acting L3's own grants, one that would let its approval
+// confirm the Ask's item; "" when there is none.
+func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
+	if len(ask.DossierIDs) != 1 {
+		return "", nil
+	}
+	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
+	if err != nil {
+		return "", err
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return "", err
+	}
+	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
+	grants, err := c.tx.Grants(c.ctx, &c.actor.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, grant := range grants {
+		if ok, err := c.grantAccepts(grant, c.actor.ID, d, risk, c.at); err != nil || ok {
+			return grant.ID, err
+		}
+	}
+	return "", nil
 }
 
 // answerL3Hold applies the dossier-level consequence of answering a rework-cap, wake-budget,
@@ -560,6 +631,10 @@ func (c command) cancelReworkCapDossier(d domain.Dossier, askID domain.ID) error
 }
 
 func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, skip domain.ID) (domain.Ask, error) {
+	return c.closeAskWithReason(ask, state, option, verdict, humanAction, skip, "")
+}
+
+func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, skip domain.ID, reason string) (domain.Ask, error) {
 	previous := ask.State
 	ask.State, ask.AnswerOption, ask.AnswerVerdict = state, option, verdict
 	at := later(c.at, ask.OpenedAt)
@@ -568,9 +643,14 @@ func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string,
 	if state == domain.AskWithdrawn {
 		kind = domain.EventAskWithdrawn
 	}
-	ev := c.askEvent(ask, kind, "")
+	ev := c.askEvent(ask, kind, reason)
 	ev.Detail.HumanIntervention = humanAction
 	ev.Detail.Action = c.mark
+	if c.answer != nil {
+		ev.Detail.ReasonCode = delegatedAnswerCode
+		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, c.answer.grant)
+		ev.Detail.Changes, _ = fieldChange[any](nil, "reason", nil, c.answer.reason)
+	}
 	if verdict != nil {
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *verdict)
 	}
@@ -578,4 +658,23 @@ func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string,
 		return domain.Ask{}, err
 	}
 	return ask, c.refreshAskDossiers(ask, skip)
+}
+
+// withdrawReworkCapAsk withdraws any open or timed-out rework-cap Ask on dossierID with
+// reason once the hold is resolved or the item is confirmed, cancelled, or folded (SPEC §4.5).
+func (c command) withdrawReworkCapAsk(dossierID domain.ID, reason string) error {
+	asks, err := c.tx.Asks(c.ctx, &dossierID)
+	if err != nil {
+		return err
+	}
+	for _, ask := range asks {
+		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) ||
+			!strings.HasPrefix(ask.RootCauseKey, reworkCapAskPrefix) {
+			continue
+		}
+		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, dossierID, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

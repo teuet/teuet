@@ -287,12 +287,13 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 	next := d
 	switch event.Scope {
 	case domain.SteerGoalAcceptance:
-		if event.Payload.Intent == nil {
-			return domain.Dossier{}, invalid("intent steer lacks intent")
-		}
-		draft := *event.Payload.Intent
-		if draft.Title == "" {
-			draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
+		// Without a new goal the steer changes routing fields only (SPEC §2.1).
+		draft := d.Intent.IntentDraft
+		if event.Payload.Intent != nil {
+			draft = *event.Payload.Intent
+			if draft.Title == "" {
+				draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
+			}
 		}
 		// A goal_acceptance steer may also replace the dossier's repository targets and path
 		// claims in the same revision, so a scope correction never needs a new dossier (SPEC §2.1, §2.7).
@@ -316,7 +317,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			if len(*event.Payload.RequiredCapabilities) == 0 {
 				next.RequiredCapabilities = nil
 			} else {
-				next.RequiredCapabilities, err = orderedStrings(*event.Payload.RequiredCapabilities)
+				next.RequiredCapabilities, err = orderedRouting(*event.Payload.RequiredCapabilities)
 				if err != nil {
 					return domain.Dossier{}, err
 				}
@@ -335,6 +336,9 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if len(detail.Changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
 			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
 			return c.reaffirm(d, detail)
+		}
+		if intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
+			return c.reroute(d, next, detail)
 		}
 		next.Intent = intent
 		if intent.Goal != d.Intent.Goal {
@@ -367,6 +371,11 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		}
 		if noNewTest {
 			return c.openFixForwardFinding(saved)
+		}
+		if saved.State != domain.DossierParked {
+			if err := c.withdrawReworkCapAsk(saved.ID, "obsolete"); err != nil {
+				return domain.Dossier{}, err
+			}
 		}
 		return saved, nil
 	case domain.SteerApproach:
@@ -457,6 +466,9 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.withdrawReworkCapAsk(saved.ID, "obsolete"); err != nil {
+			return domain.Dossier{}, err
+		}
 		if err := c.withdrawAsksOutlivedByCancel(saved.ID, ""); err != nil {
 			return domain.Dossier{}, err
 		}
@@ -465,6 +477,45 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		return domain.Dossier{}, invalid("unknown steer effect")
 	}
 	return c.save(d, next, domain.EventDossierSteered, detail)
+}
+
+// reroute saves a routing-only steer: the intent revision, the delivery and its evidence
+// stay. Queued and running model runs the new rule forbids are cancelled and queued
+// again in the same role, without a session to resume (SPEC §4.3).
+func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
+	saved, err := c.save(d, next, domain.EventDossierSteered, detail)
+	if err != nil || c.s.cfg.Dispatch == nil {
+		return saved, err
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	forbidden := map[domain.ID]bool{}
+	var replaced []domain.Run
+	for _, run := range runs {
+		if run.EndedAt == nil && dispatch.RunForbidden(saved, run, pools) {
+			forbidden[run.ID] = true
+			replaced = append(replaced, run)
+		}
+	}
+	if err := c.revokeRunsWhere(d.ID, "routing_revised", func(run domain.Run) bool { return !forbidden[run.ID] }); err != nil {
+		return domain.Dossier{}, err
+	}
+	for _, run := range replaced {
+		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
+			DossierID: d.ID, Role: run.Role, Provenance: domain.RunFromSteer, Pools: pools,
+			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
+			LowestEffort: run.LowestEffort,
+		}); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
 }
 
 // activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any:

@@ -284,6 +284,9 @@ type VerifyRequest struct {
 	Check          domain.Check    `json:"check"`
 	Worktree       string          `json:"worktree"`
 	BaseOID        string          `json:"base_oid,omitempty"`
+	// Unavailable, when set, says why the check could not be run at all: the result is
+	// inconclusive and the command never starts.
+	Unavailable string `json:"unavailable,omitempty"`
 	// Env carries the node's per-run environment (CPU cap) onto the check's process.
 	Env map[string]string `json:"env,omitempty"`
 	// OnOutput reports child stdout or stderr activity. It may be called concurrently.
@@ -299,6 +302,12 @@ type VerifyResult struct {
 	// scales). Set only when the check's (tree, command) pair matched a cached result;
 	// empty means the command actually ran this time.
 	ReusedFrom domain.Hash `json:"reused_from,omitempty"`
+	// Regression is set only on the scoped go test check: a package failed twice on the
+	// delivery and passes on the base (SPEC §4.11, requirement 1).
+	Regression bool `json:"regression,omitempty"`
+	// BrokenOnBase lists the packages the scoped check skipped because they also fail on
+	// the base commit (SPEC §4.11, requirement 1).
+	BrokenOnBase []string `json:"broken_on_base,omitempty"`
 }
 
 // Verifier runs one deterministic acceptance check out of process (SPEC §12.1–§12.2).

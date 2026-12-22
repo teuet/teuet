@@ -1052,6 +1052,30 @@ func TestResolveHandleAndAlias(t *testing.T) {
 	}
 }
 
+func TestSteerCapabilityWithoutGoal(t *testing.T) {
+	op, err := parseOperator(strings.Fields("steer --dossier d-1 --scope goal_acceptance --base-rev 3 --capability not:agy --capability codex/gpt-6.2-sol --min-model-tier high"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l0 := new(routes)
+	if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
+		t.Fatal(err)
+	}
+	payload := l0.invoked[len(l0.invoked)-1].(steer.Request).Payload
+	if payload.Intent != nil || !reflect.DeepEqual(payload.RequiredCapabilities, ptr([]string{"not:agy", "codex/gpt-6.2-sol"})) ||
+		payload.MinModelTier == nil || *payload.MinModelTier != domain.TierHigh {
+		t.Fatalf("payload = %+v, want routing fields without an intent", payload)
+	}
+	if _, err := parseOperator(strings.Fields("steer --dossier d-1 --scope goal_acceptance --base-rev 3 --depends-on d-2")); err == nil {
+		t.Fatal("--depends-on still requires --goal")
+	}
+	for _, flags := range []string{"--title x", `--check {"id":"c","kind":"human","spec":"s","required":true}`} {
+		if _, err := parseOperator(strings.Fields("steer --dossier d-1 --scope goal_acceptance --base-rev 3 --min-model-tier low " + flags)); err == nil || !strings.Contains(err.Error(), "requires --goal") {
+			t.Fatalf("%s without --goal: error = %v, want a usage error", flags, err)
+		}
+	}
+}
+
 func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
 	for _, tc := range []struct {
 		args string
@@ -1061,6 +1085,7 @@ func TestSteerMinModelTierNeedsGoalScope(t *testing.T) {
 		{"--scope info --note revised --min-model-tier low", "different scope", nil},
 		{"--scope priority --base-rev 3 --priority 2 --min-model-tier none", "different scope", nil},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier ultra", "must be low", nil},
+		{"--scope goal_acceptance --base-rev 3 --min-model-tier low", "", ptr(domain.TierLow)},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier low", "", ptr(domain.TierLow)},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --min-model-tier none", "", ptr(domain.SteerClearModelTier)},
 		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
@@ -1133,7 +1158,7 @@ func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
 	}{
 		{"--scope info --note revised --capability bob-rt", "different scope", nil},
 		{"--scope priority --base-rev 3 --priority 2 --capability none", "different scope", nil},
-		{"--scope goal_acceptance --base-rev 3 --capability none", "requires --goal", nil},
+		{"--scope goal_acceptance --base-rev 3 --capability none", "", ptr([]string{})},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none --capability bob-rt", "must be used alone", nil},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --capability bob-rt --capability gpu", "", ptr([]string{"bob-rt", "gpu"})},
 		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none", "", ptr([]string{})},

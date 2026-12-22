@@ -271,19 +271,87 @@ func nodeAcceptsDossier(node domain.Node, dossier *domain.Dossier, runtime strin
 	return true
 }
 
-func armHasCapabilities(arm armCandidate, required []string, role domain.RunRole, fleetRuntimes map[string]bool) bool {
-	for _, cap := range required {
-		if fleetRuntimes[cap] {
-			if role == domain.RunWorker && arm.pool.Runtime != cap {
+// routingEntries parses a dossier's required_capabilities. A list that no longer parses
+// cannot have been stored; its entries then count as plain names.
+func routingEntries(required []string) []domain.RoutingEntry {
+	entries, err := domain.RoutingEntries(required)
+	if err != nil {
+		entries = entries[:0]
+		for _, name := range required {
+			entries = append(entries, domain.RoutingEntry{Runtime: name})
+		}
+	}
+	return entries
+}
+
+// runtimeAllowed applies the runtime part of the routing entries (SPEC §4.3): a runtime
+// name restricts worker runs, a leading not: keeps every model run off the runtime.
+func runtimeAllowed(entries []domain.RoutingEntry, role domain.RunRole, runtime string, fleetRuntimes map[string]bool) bool {
+	for _, e := range entries {
+		switch {
+		case e.Not:
+			if e.Model == "" && e.Runtime == runtime && !isDeterministicRole(role) {
 				return false
 			}
-			continue
-		}
-		if !slices.Contains(arm.node.Capabilities, cap) {
+		case e.Plain() && !fleetRuntimes[e.Runtime]:
+		case role == domain.RunWorker && e.Runtime != runtime:
 			return false
 		}
 	}
 	return true
+}
+
+// modelAllowed applies the model part of the routing entries to one model of a pool.
+func modelAllowed(entries []domain.RoutingEntry, role domain.RunRole, runtime, model string) bool {
+	if isDeterministicRole(role) {
+		return true
+	}
+	for _, e := range entries {
+		switch {
+		case e.Model == "":
+		case e.Not && e.Covers(runtime, model):
+			return false
+		case !e.Not && role == domain.RunWorker && e.Runtime == runtime && e.Model != model:
+			return false
+		}
+	}
+	return true
+}
+
+func armHasCapabilities(arm armCandidate, required []string, role domain.RunRole, fleetRuntimes map[string]bool) bool {
+	entries := routingEntries(required)
+	for _, e := range entries {
+		if e.Plain() && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
+			return false
+		}
+	}
+	if !runtimeAllowed(entries, role, arm.pool.Runtime, fleetRuntimes) {
+		return false
+	}
+	// A model-scoped entry must leave the pool at least one model to run.
+	if isDeterministicRole(role) || !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool { return e.Model != "" }) {
+		return true
+	}
+	choices := modelArms(arm, 0, len(modelTiers)-1, nil, nil, false)
+	return len(choices) == 0 || slices.ContainsFunc(choices, func(c armCandidate) bool {
+		return modelAllowed(entries, role, arm.pool.Runtime, modelName(c.model))
+	})
+}
+
+// RunForbidden reports whether the dossier's routing entries no longer allow a model run
+// that is queued or running, so a routing steer can replace it.
+func RunForbidden(d domain.Dossier, run domain.Run, pools []domain.PoolSnapshot) bool {
+	fleet := map[string]bool{}
+	for _, p := range pools {
+		fleet[p.Runtime] = true
+	}
+	entries := routingEntries(d.RequiredCapabilities)
+	if !runtimeAllowed(entries, run.Role, run.Runtime, fleet) ||
+		!modelAllowed(entries, run.Role, run.Runtime, modelName(run.Model)) {
+		return true
+	}
+	return !isDeterministicRole(run.Role) && d.MinModelTier != nil && run.ModelTier != nil &&
+		tierRank(domain.ModelTier(*run.ModelTier)) < tierRank(*d.MinModelTier)
 }
 
 func poolCircuitEligible(pool domain.PoolSnapshot, inFlight int, now time.Time) bool {
@@ -300,7 +368,8 @@ func poolCircuitEligible(pool domain.PoolSnapshot, inFlight int, now time.Time) 
 // filterArms applies the five SPEC §4.3 hard filters strictly in order:
 // (1) data policy, (2) node acceptance declarations, (3) required capabilities,
 // (4) quota circuit / remaining units, (5) the dossier's token/wall caps and model tier.
-// capReason is non-empty when the dossier's own cap holds the run back.
+// capReason is non-empty when the dossier's own cap holds the run back. exclude adds not:
+// entries from items the run reads without belonging to one (a coordinator run).
 func filterArms(
 	nodes []domain.Node,
 	pools []domain.PoolSnapshot,
@@ -311,6 +380,7 @@ func filterArms(
 	inFlightByPool map[domain.ID]int,
 	now time.Time,
 	lowestEffort bool,
+	exclude []string,
 ) filterOutcome {
 	fleetRuntimes := make(map[string]bool)
 	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
@@ -354,6 +424,7 @@ func filterArms(
 	if dossier != nil {
 		targets, capabilities = dossier.RepoTargets, dossier.RequiredCapabilities
 	}
+	capabilities = slices.Concat(capabilities, exclude)
 	for _, stage := range []struct {
 		rejection Rejection
 		wait      domain.WaitingOn
@@ -385,10 +456,14 @@ func filterArms(
 	}
 	desired, workTags := desiredTags(dossier, role, rebase), desiredTags(dossier, "", rebase)
 
+	routing := routingEntries(capabilities)
 	var step5 []armCandidate
 	bestBand := -1
 	for _, arm := range candidates {
 		for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
+			if !modelAllowed(routing, role, arm.pool.Runtime, modelName(choice.model)) {
+				continue
+			}
 			band := min(tierRank(choice.tier), target)
 			if band < bestBand {
 				continue
@@ -401,10 +476,18 @@ func filterArms(
 	}
 	if len(step5) == 0 {
 		var offered []string
+		excluded := false
 		for _, arm := range candidates {
 			for _, choice := range modelArms(arm, 0, len(modelTiers)-1, nil, nil, rebase) {
+				if !modelAllowed(routing, role, arm.pool.Runtime, modelName(choice.model)) {
+					excluded = true
+					continue
+				}
 				offered = append(offered, fmt.Sprintf("%s (%s)", modelName(choice.model), choice.tier))
 			}
+		}
+		if excluded && len(offered) == 0 {
+			return filterOutcome{waitReason: domain.WaitNode, rejection: RejectCapabilities, cause: string(RejectCapabilities)}
 		}
 		slices.Sort(offered)
 		models := cmp.Or(strings.Join(slices.Compact(offered), ", "), "none")
@@ -418,7 +501,7 @@ func filterArms(
 // WorkerEligibility explains enqueue-time eligibility from the same snapshot used for admission.
 func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, budget BudgetFacts, now time.Time) Rejection {
 	const role = domain.RunWorker
-	return filterArms(nodes, pools, &d, role, genome.RequestedTier(d, role), budget.capReached(d, role, false), nil, now, false).rejection
+	return filterArms(nodes, pools, &d, role, genome.RequestedTier(d, role), budget.capReached(d, role, false), nil, now, false, nil).rejection
 }
 
 // WorkerStateReady is the state and coordination check shared by the sweep and detector.

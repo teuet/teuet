@@ -12,6 +12,8 @@ export const messages = {
   "detail.needsYou": { en: "Needs you", zh: "待你处理" },
   "detail.landed": { en: "landed", zh: "已落地" },
   "detail.goal": { en: "Goal", zh: "目标" },
+  "detail.routing": { en: "Routing: {words}", zh: "路由：{words}" },
+  "detail.sameVendor": { en: "same vendor as the author", zh: "与作者同一供应商" },
   "detail.goal.more": { en: "Show full goal", zh: "显示完整目标" },
   "detail.goal.less": { en: "Show less", zh: "收起" },
   "detail.change.title": { en: "What it did", zh: "做了什么" },

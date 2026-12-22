@@ -22,6 +22,17 @@ type runner struct {
 
 type publicationKey struct{}
 
+// testedKey carries, through one landOne call, the protected tip the candidate last passed
+// the combined test on, so a rebuild after main moved retests only what the move affects.
+type testedKey struct{}
+
+// Tested returns the tip the candidate was last tested against in this landing, or nil
+// outside one. The Git adapter reads and sets it.
+func Tested(ctx context.Context) *string {
+	p, _ := ctx.Value(testedKey{}).(*string)
+	return p
+}
+
 // Publication returns the operation token attached to a protected Git update by the runner.
 func Publication(ctx context.Context) (FenceCheckRequest, domain.ID) {
 	p, _ := ctx.Value(publicationKey{}).(publication)
@@ -206,6 +217,7 @@ func (r *runner) landOne(ctx context.Context, repoRoot string, mergeRunID domain
 		return acc, err
 	}
 
+	ctx = context.WithValue(ctx, testedKey{}, new(string))
 	rebased := false
 	conflictRetried := false
 	for attempt := 0; ; attempt++ {
@@ -241,6 +253,11 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 		if errors.Is(err, ErrForbiddenCommitMessage) {
 			acc.Rejected = append(acc.Rejected, c)
 			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, ReasonForbiddenCommitMessage)
+		}
+		var combined *CombinedFailure
+		if errors.As(err, &combined) {
+			acc.Rejected = append(acc.Rejected, c)
+			return false, false, r.recordNotApplied(ctx, repoRoot, req, c.TargetRef, combined.Reason())
 		}
 		if errors.Is(err, ErrTextConflict) && !rebased && !conflictRetried {
 			return true, true, nil
@@ -444,8 +461,16 @@ func (r *runner) buildTemp(ctx context.Context, repoRoot, target string, candida
 			return "", "", ErrForbiddenCommitMessage
 		}
 	}
-	if err := r.git.VerifyTempRef(ctx, repoRoot, temp); err != nil {
+	var tested Candidate
+	if len(candidates) == 1 {
+		tested = candidates[0]
+	}
+	if err := r.git.VerifyTempRef(ctx, repoRoot, temp, base, tested); err != nil {
 		r.deleteTemp(ctx, repoRoot, temp)
+		var combined *CombinedFailure
+		if errors.As(err, &combined) {
+			return "", "", err
+		}
 		if errors.Is(err, ErrVerifyFailed) {
 			return "", "", ErrVerifyFailed
 		}

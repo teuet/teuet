@@ -19,6 +19,10 @@ const (
 	// proved against that merged commit: the owner is told why rework would prove nothing,
 	// not asked a question that blocks it.
 	FixForwardNoNewTestAskPrefix = "fix_forward_no_new_test:"
+
+	// PostMergeRegressionAskPrefix keys an Ask about a check that keeps failing after its
+	// delivery merged.
+	PostMergeRegressionAskPrefix = "post_merge_regression:"
 )
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when
@@ -38,6 +42,17 @@ func AskBlocksWork(ask Ask) bool {
 		!strings.HasPrefix(ask.RootCauseKey, L2WakeBudgetAskPrefix) &&
 		!strings.HasPrefix(ask.RootCauseKey, EscalateIntentAskPrefix) &&
 		!strings.HasPrefix(ask.RootCauseKey, FixForwardNoNewTestAskPrefix)
+}
+
+// AskBlocksRun reports whether ask keeps a run of role from starting on d. A post-merge
+// regression Ask asks about a finished merge, so it must not hold the verifier that can answer
+// it; it holds every other role as before.
+func AskBlocksRun(ask Ask, role RunRole, d Dossier) bool {
+	if role == RunVerifier && d.State == DossierDelivered &&
+		strings.HasPrefix(ask.RootCauseKey, PostMergeRegressionAskPrefix) {
+		return false
+	}
+	return AskBlocksWork(ask)
 }
 
 // Rank orders InboxTiers by urgency: P0 (0) < P1 (1) < FYI (2) < unknown (3).

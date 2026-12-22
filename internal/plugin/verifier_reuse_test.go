@@ -114,3 +114,41 @@ func TestProbeResultReusedForSameTreeAndCommand(t *testing.T) {
 		t.Fatalf("different-command probe ran %d times, want 1", got)
 	}
 }
+
+// TestFailedProbeIsNotReused proves a failed probe runs again on the same tree and command,
+// so the one retry L0 grants a failed check can see a repaired script outside the tree, and
+// that the pass which follows is reused.
+func TestFailedProbeIsNotReused(t *testing.T) {
+	repo := setupReuseRepo(t)
+	outside := t.TempDir()
+	counter := filepath.Join(outside, "counter")
+	script := filepath.Join(outside, "check.sh")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("#!/bin/sh\necho run >> " + counter + "\nexit 1\n")
+	verifier := NewCommandVerifier(t.TempDir())
+	req := VerifyRequest{
+		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: script},
+		Worktree: repo,
+	}
+	verify := func(want domain.VerificationResult, runs int, reused bool) {
+		t.Helper()
+		res, err := verifier.Verify(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Result != want || (res.ReusedFrom != "") != reused || readCounter(t, counter) != runs {
+			t.Fatalf("result %v reused %q runs %d, want %v reused %v runs %d",
+				res.Result, res.ReusedFrom, readCounter(t, counter), want, reused, runs)
+		}
+	}
+	verify(domain.VerificationFail, 1, false)
+	verify(domain.VerificationFail, 2, false)
+	write("#!/bin/sh\necho run >> " + counter + "\nexit 0\n")
+	verify(domain.VerificationPass, 3, false)
+	verify(domain.VerificationPass, 3, true)
+}

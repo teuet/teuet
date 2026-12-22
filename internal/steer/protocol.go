@@ -62,10 +62,8 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 		if req.Scope != domain.SteerGoalAcceptance {
 			return fmt.Errorf("only a goal_acceptance steer can change required capabilities")
 		}
-		for _, cap := range *payload.RequiredCapabilities {
-			if strings.TrimSpace(cap) == "" {
-				return fmt.Errorf("required capability must not be empty")
-			}
+		if _, err := domain.RoutingEntries(*payload.RequiredCapabilities); err != nil {
+			return err
 		}
 	}
 	fields := 0
@@ -80,6 +78,11 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			return nil
 		}
 	case domain.SteerGoalAcceptance:
+		routingOnly := fields == 0 && payload.RepoTargets == nil && payload.DependsOn == nil &&
+			(payload.RequiredCapabilities != nil || payload.MinModelTier != nil)
+		if routingOnly {
+			return nil
+		}
 		if fields == 1 && payload.Intent != nil {
 			if err := validateIntent(*payload.Intent); err != nil {
 				return err
@@ -272,7 +275,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 		return dossier.Priority == nil || *candidate.Payload.Priority != *dossier.Priority
 	case domain.SteerGoalAcceptance:
 		intent := candidate.Payload.Intent
-		return intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance) ||
+		return (intent != nil && (intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance))) ||
 			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
 			(candidate.Payload.RequiredCapabilities != nil && !slices.Equal(*candidate.Payload.RequiredCapabilities, dossier.RequiredCapabilities)) ||
 			(candidate.Payload.DependsOn != nil && !slices.Equal(*candidate.Payload.DependsOn, dossier.DependsOn)) ||
@@ -333,7 +336,7 @@ func reasserts(prior, candidate domain.Steer) bool {
 		return prior.Payload.Priority != nil && *prior.Payload.Priority == *candidate.Payload.Priority
 	case domain.SteerGoalAcceptance:
 		a, b := prior.Payload.Intent, candidate.Payload.Intent
-		return a != nil && a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance) &&
+		return (a == nil) == (b == nil) && (a == nil || a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance)) &&
 			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets) &&
 			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier) &&
 			reflect.DeepEqual(prior.Payload.RequiredCapabilities, candidate.Payload.RequiredCapabilities) &&

@@ -75,7 +75,7 @@ func TestGoalSteerChangesMinModelTier(t *testing.T) {
 		want *domain.ModelTier
 		diff []domain.FieldChange
 	}{
-		{"set", "Write a report", ptr(domain.TierLow), ptr(domain.TierLow), []domain.FieldChange{
+		{"set", "Write a longer report", ptr(domain.TierLow), ptr(domain.TierLow), []domain.FieldChange{
 			{Field: "min_model_tier", Before: []byte(`"high"`), After: []byte(`"low"`)},
 		}},
 		{"remove", "Write a summary", ptr(domain.SteerClearModelTier), nil, []domain.FieldChange{
@@ -128,10 +128,10 @@ func TestSteerChangesRequiredCapabilities(t *testing.T) {
 		want []string
 		diff []domain.FieldChange
 	}{
-		{"replace", "Write a report", ptr([]string{"bob-rt"}), []string{"bob-rt"}, []domain.FieldChange{
+		{"replace", "Write a longer report", ptr([]string{"bob-rt"}), []string{"bob-rt"}, []domain.FieldChange{
 			{Field: "required_capabilities", Before: []byte(`["alice-rt","gpu"]`), After: []byte(`["bob-rt"]`)},
 		}},
-		{"clear", "Write a report", ptr([]string{}), nil, []domain.FieldChange{
+		{"clear", "Write a longer report", ptr([]string{}), nil, []domain.FieldChange{
 			{Field: "required_capabilities", Before: []byte(`["alice-rt","gpu"]`), After: []byte(`null`)},
 		}},
 		{"keep", "Write a summary", nil, []string{"alice-rt", "gpu"}, nil},

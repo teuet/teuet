@@ -1356,7 +1356,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
-			failReceipt(&receipt, plugin.ErrorFailure, "worker run exited cleanly but produced no new commit")
+			failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitReasonMessage(output))
 		case err != nil:
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
@@ -1383,6 +1383,30 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 // errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5
 // requires a deliverable, so this must not be reported as a successful delivery.
 var errNoNewCommit = errors.New("worker run made no new commit")
+
+const (
+	noCommitMessage        = "worker run exited cleanly but produced no new commit"
+	maxNoCommitAnswerBytes = 1500
+)
+
+func noCommitReasonMessage(output string) string {
+	tail := tailUTF8(strings.TrimSpace(output), maxNoCommitAnswerBytes)
+	if tail == "" {
+		return noCommitMessage
+	}
+	return noCommitMessage + ": " + tail
+}
+
+func tailUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
 
 // maxPatchBytes caps the delivery diff uploaded to CAS so oversized generated files
 // cannot inflate storage or viewer payloads.
@@ -1541,6 +1565,8 @@ type verifyBriefPayload struct {
 	Published      map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef        string                    `json:"base_ref,omitempty"`
+	// MainHead runs the checks on the head of main instead of the merged commit (SPEC §4.5).
+	MainHead bool `json:"main_head,omitempty"`
 }
 
 func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim) kernel.RunReceipt {
@@ -1582,7 +1608,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		return 0
 	})
 
-	var baseOID string
+	var baseOID, testedCommit, unavailable string
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
@@ -1603,6 +1629,17 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		defer os.RemoveAll(root)
 		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, root); err != nil {
 			return environmentFailure("checkout main for batch suite: %v", err)
+		}
+	} else if payload.MainHead && len(commits) == 1 {
+		root, err := os.MkdirTemp("", "teuet-verify-*")
+		if err != nil {
+			return environmentFailure("prepare verifier workspace: %v", err)
+		}
+		defer os.RemoveAll(root)
+		// A head that cannot be resolved, or that does not contain the merged commit, proves
+		// nothing about the item: the checks report inconclusive without running.
+		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, root); err != nil {
+			unavailable = err.Error()
 		}
 	} else if len(commits) > 1 {
 		root, err := os.MkdirTemp("", "teuet-verify-*")
@@ -1680,6 +1717,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 	var artifacts []domain.Artifact
 	probes := make([]kernel.ProbeEvidence, 0, len(checks))
 	probesPassed := true
+	var brokenOnBase []string
 	for _, check := range checks {
 		if check.Kind == domain.CheckMutation && !probesPassed {
 			break
@@ -1694,6 +1732,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			Worktree:       worktreePath,
 			BaseOID:        baseOID,
 			Env:            a.cpuEnv(),
+			Unavailable:    unavailable,
 			OnOutput: func() {
 				a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 			},
@@ -1701,6 +1740,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		if err != nil {
 			return environmentFailure("verify check %s: %v", check.ID, err)
 		}
+		brokenOnBase = append(brokenOnBase, res.BrokenOnBase...)
 		if check.Kind != domain.CheckMutation && check.Required && res.Result != domain.VerificationPass {
 			probesPassed = false
 		}
@@ -1714,12 +1754,11 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 				artifacts = append(artifacts, art)
 			}
 		}
-		if check.ID == scopedGoTestID {
-			// The scoped check is the verifier's own addition, not one of the dossier's
-			// declared acceptance checks (SPEC §4, requirement 1): its evidence is still
-			// uploaded above, but it is not reported as a probe, which the kernel
-			// validates against the dossier's current intent (K7) and would otherwise
-			// reject as unknown.
+		if check.ID == domain.ScopedCheckID && !reportsRegression(check, res) {
+			// The scoped check is the verifier's own addition, not a declared acceptance
+			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, but only
+			// a regression is reported as a failed probe; L0 rejects any other receipt
+			// for an undeclared check.
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
@@ -1728,33 +1767,53 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			EvidenceSHA256: evidenceHash,
 			Result:         res.Result,
 			ReusedFrom:     res.ReusedFrom,
+			TestedCommit:   testedCommit,
 		})
 	}
 
-	return kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, WorktreePath: worktreePath}
+	slices.Sort(brokenOnBase)
+	brokenOnBase = slices.Compact(brokenOnBase)
+	brokenOnBase = brokenOnBase[:min(len(brokenOnBase), domain.MaxPackagesBrokenOnBase)]
+	return kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: artifacts, Probes: probes, PackagesBrokenOnBase: brokenOnBase, WorktreePath: worktreePath}
 }
 
 // checkoutMainHead clones the batch-suite repository into a scratch directory under
 // root, detached at the head of main (the brief's base ref when it names one), and
 // returns the checkout's path. The repository is the brief's, or the node's only one.
 func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, root string) (string, error) {
+	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, root)
+	return path, err
+}
+
+// checkoutMainContaining is checkoutMainHead that also returns the head it checked out and,
+// when merged is not empty, requires merged to be an ancestor of that head.
+func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, root string) (string, string, error) {
 	repoID, repoRoot := payload.RepoID, a.cfg.RepoRoots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = a.resolveRepo(claims, nil)
 	}
 	if repoRoot == "" {
-		return "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
+		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
 	}
 	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
-	oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", ref, err)
+		return "", "", fmt.Errorf("resolve %s: %w", ref, err)
+	}
+	oid := strings.TrimSpace(out)
+	if payload.MainHead {
+		if !domain.ValidOID(merged) {
+			return "", "", errors.New("the merged commit is unknown")
+		}
+		if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, oid); err != nil {
+			return "", "", fmt.Errorf("merged commit %s is not an ancestor of %s", merged, oid)
+		}
 	}
 	path := filepath.Join(root, "main")
-	if err := checkoutPublished(ctx, repoRoot, path, strings.TrimSpace(oid)); err != nil {
-		return "", err
+	if err := checkoutPublished(ctx, repoRoot, path, oid); err != nil {
+		return "", "", err
 	}
-	return path, nil
+	return path, oid, nil
 }
 
 func checkoutPublished(ctx context.Context, source, path, oid string) error {

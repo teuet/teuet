@@ -9,6 +9,7 @@ import (
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -342,4 +343,142 @@ func TestEscalateIntentAskRetryClearsHold(t *testing.T) {
 	// instead of immediately re-escalating to L3.
 	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
 	equal(t, "waiting on l2 for a fresh wake, not re-escalated", d.WaitingOn, domain.WaitL2)
+}
+
+func TestReworkBudgetAskClosesWhenObsolete(t *testing.T) {
+	assertWithdrawnObsolete := func(t *testing.T, ff *fleetFixture, askID domain.ID) {
+		t.Helper()
+		ctx := ff.t.Context()
+		closed := unwrap(ff.svc.Ask(ctx, askID))(t)
+		equal(t, "ask withdrawn", closed.State, domain.AskWithdrawn)
+		if closed.AnswerOption != nil || closed.AnswerVerdict != nil {
+			t.Fatalf("expected no answer on obsolete close, got option=%v verdict=%v", closed.AnswerOption, closed.AnswerVerdict)
+		}
+		rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t)
+		found := false
+		for _, row := range rows {
+			if row.EntityID != askID {
+				continue
+			}
+			found = true
+			equal(t, "withdrawn reason code", row.Detail.ReasonCode, "obsolete")
+			equal(t, "not counted as human intervention", row.Detail.HumanIntervention, false)
+		}
+		if !found {
+			t.Fatalf("expected ask.withdrawn audit row for %s", askID)
+		}
+	}
+
+	escalate := func(t *testing.T, ff *fleetFixture, d domain.Dossier) (domain.Dossier, domain.Ask) {
+		t.Helper()
+		ctx := ff.t.Context()
+		_, err := write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) {
+			return struct{}{}, c.escalateReworkCap(d, "alice exhausted rework budget")
+		})
+		check(t, err)
+		return ff.dossier(d.ID), openAskFor(t, ff.svc, ctx, d.ID)
+	}
+
+	t.Run("goal_acceptance steer closes rework-cap Ask and leaves other Asks open", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := ff.t.Context()
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		d, ask := escalate(t, ff, d)
+
+		// An unrelated open Ask on the same item must not be closed.
+		other, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Ask, error) {
+			return c.openAsk(domain.Ask{
+				Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+				RootCauseKey: domain.ConsolidateIntentAskPrefix + string(d.ID), Question: "Keep this open for bob?",
+				Options: []string{"yes", "no"}, Deadline: c.at.Add(24 * time.Hour),
+				TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+			})
+		})
+		check(t, err)
+
+		ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{
+			Intent: &domain.IntentDraft{Goal: "Revised goal for alice"},
+		})
+		resumed := ff.dossier(d.ID)
+		equal(t, "resumed wait cleared", resumed.WaitingOn, domain.WaitNone)
+		assertWithdrawnObsolete(t, ff, ask.ID)
+		equal(t, "unrelated ask stays open", unwrap(ff.svc.Ask(ctx, other.ID))(t).State, domain.AskOpen)
+	})
+
+	t.Run("approach steer and info note leave rework-cap Ask open", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := ff.t.Context()
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		d, ask := escalate(t, ff, d)
+
+		approach := "Try a different approach for bob"
+		ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
+		d = ff.dossier(d.ID)
+		equal(t, "still waiting on l3 after approach steer", d.WaitingOn, domain.WaitL3)
+		equal(t, "ask stays open after approach steer", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskOpen)
+
+		note := "Note from alice"
+		unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+			Payload: domain.SteerPayload{Note: &note},
+		}))(t)
+		equal(t, "ask stays open after info note", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskOpen)
+	})
+
+	t.Run("confirmation closes rework-cap Ask", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := ff.t.Context()
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		check(t, ff.svc.Sweep(ctx))
+		pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		commit := artifact(domain.ArtifactCommit, "alice-work")
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*pull.Run, commit)))(t)
+		d, ask := escalate(t, ff, ff.dossier(d.ID))
+
+		confirmed, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Dossier, error) {
+			return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{ArtifactHashes: []domain.Hash{commit.SHA256}})
+		})
+		check(t, err)
+		equal(t, "dossier confirmed", confirmed.State, domain.DossierConfirmed)
+		assertWithdrawnObsolete(t, ff, ask.ID)
+	})
+
+	t.Run("cancellation closes rework-cap Ask", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := ff.t.Context()
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		d, ask := escalate(t, ff, d)
+
+		ff.steer(d, domain.SteerCancel, domain.SteerPayload{})
+		cancelled := ff.dossier(d.ID)
+		equal(t, "dossier cancelled", cancelled.State, domain.DossierCancelled)
+		assertWithdrawnObsolete(t, ff, ask.ID)
+	})
+
+	t.Run("fold closes rework-cap Ask", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := ff.t.Context()
+		parent := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		child := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: parent.KRID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Duplicate item for bob"},
+		}))(t)
+		ff.steer(child, domain.SteerCancel, domain.SteerPayload{})
+		child = ff.dossier(child.ID)
+		// Simulate a rework-cap Ask still open on the terminal child before folding.
+		ask, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Ask, error) {
+			return c.openAsk(domain.Ask{
+				Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{child.ID},
+				RootCauseKey: reworkCapAskPrefix + string(child.ID), Question: "Rework budget exhausted.",
+				Options: []string{"retry", "cancel"}, Deadline: c.at.Add(24 * time.Hour),
+				TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+			})
+		})
+		check(t, err)
+
+		folded := unwrap(ff.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
+		if folded.FoldedInto == nil || *folded.FoldedInto != parent.ID {
+			t.Fatalf("expected child folded into %s, got %+v", parent.ID, folded.FoldedInto)
+		}
+		assertWithdrawnObsolete(t, ff, ask.ID)
+	})
 }

@@ -607,6 +607,9 @@ const (
 	// attempts on a hosted L3 session: the node could not bring a fresh session back up
 	// (SPEC §8.3). Resolves once a restart succeeds or the session reports alive again.
 	AlertHostedL3Failed AlertKind = "hosted_l3_failed"
+	// AlertBaseBroken fires per repository while a verifier receipt of the last 24 hours
+	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
+	AlertBaseBroken AlertKind = "base_broken"
 
 	// AlertBudgetStop is no longer raised: cost is observe-only and token/wall caps only
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized

@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // ScopedTestPackages computes the Go package set a scoped verifier run tests for a
@@ -121,9 +122,20 @@ func goList(ctx context.Context, dir string, args ...string) ([]string, error) {
 	return lines, nil
 }
 
-// scopedGoTestID names the synthetic check ScopedVerifyCheck appends: distinct from
-// any id a dossier's own acceptance list could plausibly use.
-const scopedGoTestID = domain.ID("scoped-go-test")
+// changedFiles lists the paths that differ between two commits of dir's repository.
+func changedFiles(ctx context.Context, dir, from, to string) ([]string, error) {
+	diff, err := merge.RunGit(ctx, dir, "diff", "--name-only", "--no-renames", "-z", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
 
 // ScopedVerifyCheck builds the additional probe a scoped verifier run adds on top of
 // the dossier's own required checks: `go test` over the packages the delivery
@@ -139,15 +151,9 @@ func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.C
 	if _, err := os.Stat(filepath.Join(worktree, "go.mod")); err != nil {
 		return nil, nil
 	}
-	diff, err := merge.RunGit(ctx, worktree, "diff", "--name-only", "--no-renames", "-z", baseOID, "HEAD", "--")
+	changed, err := changedFiles(ctx, worktree, baseOID, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("read delivery diff for scoped verify: %w", err)
-	}
-	var changed []string
-	for _, f := range strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00") {
-		if f != "" {
-			changed = append(changed, f)
-		}
 	}
 	pkgs, err := ScopedTestPackages(ctx, worktree, changed)
 	if err != nil {
@@ -157,9 +163,15 @@ func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.C
 		return nil, nil
 	}
 	return &domain.Check{
-		ID:       scopedGoTestID,
+		ID:       domain.ScopedCheckID,
 		Kind:     domain.CheckProbe,
 		Required: true,
 		Spec:     "go test " + strings.Join(pkgs, " "),
 	}, nil
+}
+
+// reportsRegression says whether a check's result goes into the receipt as a probe
+// although the item does not declare it: only the scoped check, only a regression.
+func reportsRegression(check domain.Check, res plugin.VerifyResult) bool {
+	return check.ID == domain.ScopedCheckID && res.Regression
 }

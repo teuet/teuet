@@ -116,6 +116,12 @@ func (f *testKernel) ExternalSnapshot(context.Context, kernel.SnapshotRequest) (
 }
 
 func (f *testKernel) AnswerAsk(_ context.Context, actor domain.Principal, req kernel.AskAnswer) (domain.Ask, error) {
+	if actor.Kind == domain.PrincipalL3 && req.Option != "rerun_check" {
+		return domain.Ask{}, kernel.ErrForbidden
+	}
+	if actor.Kind == domain.PrincipalL3 {
+		return domain.Ask{ID: req.AskID}, nil
+	}
 	if actor.Kind != domain.PrincipalHuman || req.Option != "yes" {
 		return domain.Ask{}, kernel.ErrInvalid
 	}
@@ -300,6 +306,7 @@ func TestCredentialMatrix(t *testing.T) {
 		{"l3 cannot write a human verdict", "l3-secret", "POST", "/api/v1/verdicts", `{"provenance":"human"}`, 403},
 		{"l3 can relay verdict", "l3-secret", "POST", "/api/v1/verdicts", `{"provenance":"human-relayed"}`, 200},
 		{"l3 cannot answer Ask", "l3-secret", "POST", "/api/v1/asks/one/answer", `{"option":"yes"}`, 403},
+		{"l3 can rerun a check", "l3-secret", "POST", "/api/v1/asks/one/answer", `{"option":"rerun_check"}`, 200},
 		{"path binds omitted ID", "human-secret", "POST", "/api/v1/asks/one/answer", `{"option":"yes"}`, 200},
 		{"path ID mismatch", "human-secret", "POST", "/api/v1/asks/one/answer", `{"ask_id":"two","option":"yes"}`, 400},
 		{"duplicate JSON aliases rejected", "human-secret", "POST", "/api/v1/asks/one/answer", `{"AskID":"one","ask_id":"one","option":"yes"}`, 400},

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -141,4 +142,76 @@ func TestPostMergeRegressionAnswerAudited(t *testing.T) {
 			answeredAt.At, disposedAt.At)
 	}
 	equal(t, "both committed at the new clock time", answeredAt.At.Equal(ff.clock.at), true)
+}
+
+// TestPostMergeRegressionCanBeRerun proves rerun_check records no disposition and queues a
+// verification of the merged delivery: a pass confirms the item, another failure opens a new
+// Ask. The owner's L3 may choose it with its own token, and nothing else.
+func TestPostMergeRegressionCanBeRerun(t *testing.T) {
+	rerun := func(t *testing.T, result domain.VerificationResult) (*fleetFixture, domain.Dossier, domain.Ask) {
+		ff, d, commit, ask := regressedPostMergeFixture(t)
+		ctx := ff.t.Context()
+		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "rerun_check"}))(t)
+		rows := unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{
+			DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventPostMergeRegressionDisposed},
+		}))(t)
+		equal(t, "rerun_check records no disposition", len(rows), 0)
+		equal(t, "the item stays delivered until the rerun reports", ff.dossier(d.ID).State, domain.DossierDelivered)
+
+		lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
+		evidence := artifact(domain.ArtifactLog, "post-merge-regression-rerun-"+string(result))
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(lease, commit, evidence, result)))(t)
+		return ff, ff.dossier(d.ID), ask
+	}
+
+	t.Run("pass confirms the item", func(t *testing.T) {
+		_, d, _ := rerun(t, domain.VerificationPass)
+		equal(t, "a passing rerun confirms the item", d.State, domain.DossierConfirmed)
+	})
+
+	t.Run("failure opens a new Ask", func(t *testing.T) {
+		ff, d, first := rerun(t, domain.VerificationFail)
+		equal(t, "a failing rerun keeps the item delivered", d.State, domain.DossierDelivered)
+		var open []domain.Ask
+		for _, ask := range unwrap(ff.db.tx.Asks(ff.t.Context(), &d.ID))(t) {
+			if strings.HasPrefix(ask.RootCauseKey, "post_merge_regression:") && ask.State == domain.AskOpen {
+				open = append(open, ask)
+			}
+		}
+		equal(t, "one new open regression Ask", len(open), 1)
+		if open[0].ID == first.ID || open[0].RootCauseKey == first.RootCauseKey {
+			t.Fatalf("new Ask %+v repeats the answered one %+v", open[0], first)
+		}
+		equal(t, "rerun_check is the first option", open[0].Options[0], "rerun_check")
+	})
+
+	t.Run("owner L3 may only rerun", func(t *testing.T) {
+		ff, d, _, ask := regressedPostMergeFixture(t)
+		ctx := ff.t.Context()
+		aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+		bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+		put(&ff.db.tx.tokens, "tok-alice", domain.PrincipalToken{ID: "tok-alice", Principal: aliceL3, Owner: owner.ID, CreatedAt: ff.clock.at})
+		put(&ff.db.tx.tokens, "tok-bob", domain.PrincipalToken{ID: "tok-bob", Principal: bobL3, Owner: "bob", CreatedAt: ff.clock.at})
+		other := domain.Ask{
+			ID: "ask-other", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+			RootCauseKey: "other", Question: "q", Options: []string{"rerun_check", "no_action"},
+			Deadline: ff.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: ff.clock.at,
+		}
+		put(&ff.db.tx.asks, other.ID, other)
+
+		refused := func(actor domain.Principal, id domain.ID, option string) {
+			t.Helper()
+			_, err := ff.svc.AnswerAsk(ctx, actor, AskAnswer{AskID: id, Option: option})
+			if !errors.Is(err, ErrForbidden) {
+				t.Fatalf("%s answering %s with %s: err = %v, want forbidden", actor.ID, id, option, err)
+			}
+		}
+		refused(aliceL3, ask.ID, "no_action")
+		refused(aliceL3, ask.ID, "file_fix_forward")
+		refused(aliceL3, other.ID, "rerun_check")
+		refused(bobL3, ask.ID, "rerun_check")
+
+		answered := unwrap(ff.svc.AnswerAsk(ctx, aliceL3, AskAnswer{AskID: ask.ID, Option: "rerun_check"}))(t)
+		equal(t, "ask answered by the owner's L3", answered.State, domain.AskAnswered)
+	})
 }

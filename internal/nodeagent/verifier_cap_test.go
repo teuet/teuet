@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -118,5 +119,33 @@ func TestNodeCapsConcurrentVerifiers(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("receipts = %d, want %d", n, queued)
 		}
+	}
+}
+
+// brokenBaseVerifier reports the same skipped packages on every check, out of order.
+type brokenBaseVerifier struct{ packages []string }
+
+func (v brokenBaseVerifier) Verify(context.Context, plugin.VerifyRequest) (plugin.VerifyResult, error) {
+	return plugin.VerifyResult{Result: domain.VerificationPass, BrokenOnBase: v.packages}, nil
+}
+
+func TestReceiptCarriesPackagesBrokenOnBase(t *testing.T) {
+	var many []string
+	for i := 29; i >= 0; i-- {
+		many = append(many, fmt.Sprintf("example.invalid/alice/p%02d", i))
+	}
+	for name, tc := range map[string]struct{ reported, want []string }{
+		"none":       {nil, nil},
+		"sorted":     {[]string{"example.invalid/bob", "example.invalid/alice", "example.invalid/bob"}, []string{"example.invalid/alice", "example.invalid/bob"}},
+		"at most 20": {many, slices.Sorted(slices.Values(many))[:domain.MaxPackagesBrokenOnBase]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pull := verifierRunPull(t, "v-alice")
+			ag := New(Config{NodeID: "node-1"}, &fakeKernelClient{}, nil, nil, nil, nil, brokenBaseVerifier{tc.reported}, fixedClock{baseTime}).(*agent)
+			receipt := ag.executeVerifierRun(t.Context(), *pull.Run, pull.Brief, nil)
+			if receipt.Outcome != domain.RunSucceeded || !slices.Equal(receipt.PackagesBrokenOnBase, tc.want) {
+				t.Fatalf("outcome %v packages %v, want %v", receipt.Outcome, receipt.PackagesBrokenOnBase, tc.want)
+			}
+		})
 	}
 }

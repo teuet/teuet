@@ -91,6 +91,27 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	return true, nil
 }
 
+// repeatsPostMergeCheck reports whether a post-merge verifier already failed a check on d's
+// current delivery, so the next run is a repetition (SPEC §4.5). It covers the automatic
+// retry and rerun_check alike; the first run after the merge is not a repetition.
+func repeatsPostMergeCheck(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	if len(d.RepoTargets) != 1 || d.Delivery == nil {
+		return false, nil
+	}
+	runs, err := PublishedVerifierRuns(ctx, tx, d)
+	if err != nil || len(runs) == 0 {
+		return false, err
+	}
+	probes, err := tx.ProbeResults(ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
+		return p.Result == domain.VerificationFail && runs[p.RunID] && p.IntentRev == d.Intent.Rev &&
+			p.DeliverySHA256 == d.Delivery.ArtifactSHA256
+	}), nil
+}
+
 const verifierPublishedOID = "verifier_published_oid"
 
 // PublishedMarker identifies the protected commits a verifier checked: the

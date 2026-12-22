@@ -214,3 +214,23 @@ func TestNodeAcceptanceTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeRunVerifierConcurrency(t *testing.T) {
+	cfg, err := parseNodeRunArgs([]string{"--concurrency", "4", "--verifier-concurrency", "2"})
+	if err != nil || cfg.VerifierConcurrency != 2 {
+		t.Fatalf("set value: cfg.VerifierConcurrency=%d, err=%v; want 2, nil", cfg.VerifierConcurrency, err)
+	}
+	def, err := parseNodeRunArgs(nil)
+	if err != nil || def.VerifierConcurrency != 0 {
+		t.Fatalf("default: cfg.VerifierConcurrency=%d, err=%v; want 0, nil", def.VerifierConcurrency, err)
+	}
+	for _, args := range [][]string{
+		{"--verifier-concurrency", "-1"},
+		{"--concurrency", "2", "--verifier-concurrency", "3"},
+		{"--verifier-concurrency", "2"},
+	} {
+		if _, err := parseNodeRunArgs(args); err == nil {
+			t.Fatalf("accepted %q", args)
+		}
+	}
+}

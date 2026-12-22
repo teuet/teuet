@@ -532,7 +532,8 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 	// requirement 1. Everything else keeps the exponential backoff, the per-hour streak limit
 	// staying as the only safety net for a race that never actually clears (requirement 2).
 	if state == domain.SideEffectFenceRejected && next.Action == domain.ActionMerge &&
-		(reason == merge.ReasonRebaseConflict || (reason == merge.ReasonSpeculativeRejected && conflict)) {
+		(reason == merge.ReasonRebaseConflict || merge.IsCombinedFailure(reason) ||
+			(reason == merge.ReasonSpeculativeRejected && conflict)) {
 		d, err = c.reworkMergeConflict(d, next)
 		if err != nil {
 			return domain.SideEffect{}, err
@@ -767,12 +768,25 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 			"moved at %s; do not re-derive or redesign the change, and re-implement from scratch only if "+
 			"the cherry-pick is impossible. 3) Run the named acceptance checks. 4) Commit the result.",
 		prevCommit, base, strings.Join(paths, ", "), base)
+	// A mechanical rebase is cheap to run compared to the original attempt it is patching:
+	// no new design or implementation decisions are needed (dossier goal).
+	lowest := true
+	if tip, failures, combined := merge.ParseCombinedFailure(se.Reason); combined {
+		// The change passed alone and fails together with main: it has to be adapted, so
+		// it keeps the item's normal tier.
+		finding = fmt.Sprintf(
+			"Combined failure, not a mechanical rebase. The previous delivery commit %s passed its checks "+
+				"alone and fails together with main at %s. Failing packages and tests: %s. "+
+				"Adapt the change on the current main (%s): keep its intent, and change the code, the tests "+
+				"or both so they work with what main now has. Then run the named acceptance checks and the "+
+				"failing tests, and commit the result.",
+			prevCommit, tip, failures, base)
+		lowest = false
+	}
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,
-		// A mechanical rebase is cheap to run compared to the original attempt it is
-		// patching: no new design or implementation decisions are needed (dossier goal).
-		LowestEffort: true,
+		LowestEffort:  lowest,
 	}
 	if predecessor != nil && predecessor.SessionID != "" && predecessor.NodeID != "" {
 		// Copy the delivering worker's session and node forward as a resume hint (SPEC

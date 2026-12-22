@@ -13,7 +13,7 @@ func (c command) sweepRelayedDigests() error {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
-			domain.EventVerdictRecorded, domain.EventSteerApplied, domain.EventSteerDissentRecorded,
+			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied, domain.EventSteerDissentRecorded,
 			domain.EventDigestRelayedSent,
 		},
 	})
@@ -60,6 +60,15 @@ func (c command) sweepRelayedDigests() error {
 					items[human] = append(items[human], item{v.ID, fmt.Sprintf("Verdict %s on dossier %s (%s)", v.ID, dossierID, v.Decision)})
 				}
 			}
+		case domain.EventAskAnswered:
+			if row.Detail.ReasonCode != delegatedAnswerCode || len(row.Detail.RelatedIDs) == 0 {
+				continue
+			}
+			grant, err := c.tx.Grant(c.ctx, row.Detail.RelatedIDs[len(row.Detail.RelatedIDs)-1])
+			if err != nil {
+				return err
+			}
+			items[grant.HumanID] = append(items[grant.HumanID], item{row.EntityID, fmt.Sprintf("Ask %s on dossier %s answered by L3 under grant %s", row.EntityID, dossierID, grant.ID)})
 		case domain.EventSteerApplied, domain.EventSteerDissentRecorded:
 			if _, ok := steers[dossierID]; !ok {
 				steers[dossierID], err = c.tx.Steers(c.ctx, dossierID)

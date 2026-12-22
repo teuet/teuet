@@ -1,0 +1,255 @@
+package nodeagent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+)
+
+// combinedModule is a repository holding a small Go module: package b depends on a, c is
+// independent. Every package test appends a line to marker when it runs, so a test counts
+// how many times the node ran go test.
+type combinedModule struct {
+	repo, marker string
+}
+
+func newCombinedModule(t *testing.T) combinedModule {
+	t.Helper()
+	m := combinedModule{repo: testRepository(t), marker: filepath.Join(t.TempDir(), "runs")}
+	testFile := func(pkg, body string) string {
+		return fmt.Sprintf(`package %s
+
+import (
+	"os"
+	"testing"
+)
+
+func init() {
+	f, _ := os.OpenFile(%q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f.WriteString("run\n")
+	f.Close()
+}
+
+%s
+`, pkg, m.marker, body)
+	}
+	writeFiles(t, m.repo, map[string]string{
+		"go.mod":      "module example.invalid/m\n\ngo 1.21\n",
+		"a/a.go":      "package a\n\nfunc Limit() int { return 10 }\n",
+		"b/b.go":      "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return 2 * a.Limit() }\n",
+		"b/b_test.go": testFile("b", "func TestDouble(t *testing.T) {\n\tif Double() != 20 {\n\t\tt.Fatal(Double())\n\t}\n}"),
+		"c/c.go":      "package c\n\nfunc One() int { return 1 }\n",
+		"c/c_test.go": testFile("c", "func TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(One())\n\t}\n}"),
+	})
+	testGit(t, m.repo, "add", ".")
+	testGit(t, m.repo, "commit", "-m", "module")
+	return m
+}
+
+func (m combinedModule) runs(t *testing.T) int {
+	t.Helper()
+	raw, err := os.ReadFile(m.marker)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), "run\n")
+}
+
+// commit writes files and commits them on the checked out branch.
+func (m combinedModule) commit(t *testing.T, msg string, files map[string]string) string {
+	t.Helper()
+	writeFiles(t, m.repo, files)
+	testGit(t, m.repo, "add", ".")
+	testGit(t, m.repo, "commit", "-m", msg)
+	return testGit(t, m.repo, "rev-parse", "HEAD")
+}
+
+// branch commits files on a new fleet branch cut from main and returns to main.
+func (m combinedModule) branch(t *testing.T, name, msg string, files map[string]string) string {
+	t.Helper()
+	testGit(t, m.repo, "checkout", "-b", "fleet/"+name, "main")
+	oid := m.commit(t, msg, files)
+	testGit(t, m.repo, "checkout", "main")
+	return oid
+}
+
+// land runs one merge of the fleet branch, with its Git backend wrapped by wrap if set.
+func (m combinedModule) land(t *testing.T, name, oid string, wrap func(merge.Git) merge.Git) (merge.RunResult, *fakeKernelClient) {
+	t.Helper()
+	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
+	git := NewLocalGit(client)
+	if wrap != nil {
+		git = wrap(git)
+	}
+	batch := merge.Batch{TargetRef: "refs/heads/main", Candidates: []merge.Candidate{{
+		DossierID: domain.ID(name), RunID: "worker", IntentRev: 1, Branch: "fleet/" + name, CommitOID: oid,
+	}}}
+	res, err := merge.NewRunner(merge.NewPlanner(), git, NewFence(client)).Execute(t.Context(), m.repo, "merge-1", 1, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, client
+}
+
+// Item A changes how b computes Double and updates its test; item B, built on the commit
+// before A, adds a test of the old behavior. Each passes alone; together they fail.
+func (m combinedModule) timeline(t *testing.T) (a, b string) {
+	t.Helper()
+	b = m.branch(t, "bob", "add old behavior test", map[string]string{
+		"b/extra_test.go": "package b\n\nimport (\n\t\"testing\"\n\n\t\"example.invalid/m/a\"\n)\n\nfunc TestDoubleIsTwice(t *testing.T) {\n\tif Double() != 2*a.Limit() {\n\t\tt.Fatal(Double())\n\t}\n}\n",
+	})
+	a = m.commit(t, "triple", map[string]string{
+		"b/b.go":      "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return 3 * a.Limit() }\n",
+		"b/b_test.go": strings.Replace(readFile(t, m.repo, "b/b_test.go"), "!= 20", "!= 30", 1),
+	})
+	return a, b
+}
+
+func readFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestReplayedOverlapIsTestedBeforePublish(t *testing.T) {
+	m := newCombinedModule(t)
+	a, b := m.timeline(t)
+
+	res, client := m.land(t, "bob", b, nil)
+	if len(res.Committed) != 0 || len(res.Rejected) != 1 {
+		t.Fatalf("result = %+v, want B rejected", res)
+	}
+	if got := testGit(t, m.repo, "rev-parse", "main"); got != a {
+		t.Fatalf("main = %s, want it to stay at A (%s)", got, a)
+	}
+	last := client.recordSideEffect[len(client.recordSideEffect)-1]
+	tip, failures, ok := merge.ParseCombinedFailure(last.Reason)
+	if last.State != domain.SideEffectFenceRejected || !ok || tip != a ||
+		!strings.Contains(failures, "example.invalid/m/b: TestDoubleIsTwice") {
+		t.Fatalf("recorded = %+v, want fence_rejected combined_failure at %s naming b and its test", last, a)
+	}
+	if m.runs(t) == 0 {
+		t.Fatal("no go test ran")
+	}
+}
+
+func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
+	t.Run("fast-forward", func(t *testing.T) {
+		m := newCombinedModule(t)
+		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
+		res, _ := m.land(t, "bob", b, nil)
+		if len(res.Committed) != 1 || m.runs(t) != 0 {
+			t.Fatalf("committed %d, go test runs %d; want a fast-forward and no test", len(res.Committed), m.runs(t))
+		}
+	})
+	t.Run("disjoint packages", func(t *testing.T) {
+		m := newCombinedModule(t)
+		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
+		m.commit(t, "touch c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 1 + 0 }\n"})
+		res, _ := m.land(t, "bob", b, nil)
+		if len(res.Committed) != 1 || m.runs(t) != 0 {
+			t.Fatalf("committed %d, go test runs %d; want a replay and no test", len(res.Committed), m.runs(t))
+		}
+	})
+	t.Run("main moved without Go files", func(t *testing.T) {
+		m := newCombinedModule(t)
+		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
+		m.commit(t, "notes", map[string]string{"README.md": "notes\n"})
+		res, _ := m.land(t, "bob", b, nil)
+		if len(res.Committed) != 1 || m.runs(t) != 0 {
+			t.Fatalf("committed %d, go test runs %d; want a replay and no test", len(res.Committed), m.runs(t))
+		}
+	})
+	t.Run("no module at the root", func(t *testing.T) {
+		repo := testRepository(t)
+		oid := deliver(t, repo, "fleet/bob", "main", "b/b.go", "package b\n", "A <a@example.invalid>")
+		testGit(t, repo, "checkout", "main")
+		deliver(t, repo, "fleet/alice", "main", "b/c.go", "package b\n", "B <b@example.invalid>")
+		testGit(t, repo, "checkout", "main")
+		testGit(t, repo, "merge", "--ff-only", "fleet/alice")
+		res, _ := combinedModule{repo: repo}.land(t, "bob", oid, nil)
+		if len(res.Committed) != 1 {
+			t.Fatalf("result = %+v, want a plain replay", res)
+		}
+	})
+}
+
+// movingGit advances main right after a passing VerifyTempRef, as if another item merged
+// while go test ran.
+type movingGit struct {
+	merge.Git
+	advance func(call int)
+	calls   int
+}
+
+func (g *movingGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, c merge.Candidate) error {
+	if err := g.Git.VerifyTempRef(ctx, repoRoot, tempRef, tip, c); err != nil {
+		return err
+	}
+	g.calls++
+	g.advance(g.calls)
+	return nil
+}
+
+func TestMainMovingDuringCombinedTest(t *testing.T) {
+	// B touches b; A (already on main) touches b too, so B overlaps and is tested.
+	setup := func(t *testing.T) (combinedModule, string) {
+		m := newCombinedModule(t)
+		b := m.branch(t, "bob", "add test", map[string]string{"b/extra_test.go": "package b\n\nimport \"testing\"\n\nfunc TestExtra(t *testing.T) {}\n"})
+		m.commit(t, "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
+		return m, b
+	}
+	move := func(m combinedModule, file, body string) func(int) {
+		return func(call int) {
+			m.commit(t, fmt.Sprintf("move %d", call), map[string]string{file: fmt.Sprintf("%s// %d\n", body, call)})
+		}
+	}
+	bBody := "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"
+	cBody := "package c\n\nfunc One() int { return 1 }\n"
+
+	t.Run("overlapping commit", func(t *testing.T) {
+		m, b := setup(t)
+		git := &movingGit{}
+		git.advance = func(call int) {
+			if call == 1 {
+				move(m, "b/b.go", bBody)(call)
+			}
+		}
+		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
+		if len(res.Committed) != 1 || m.runs(t) != 2 {
+			t.Fatalf("committed %d, go test runs %d; want a retest after the overlapping move", len(res.Committed), m.runs(t))
+		}
+	})
+	t.Run("unrelated commit", func(t *testing.T) {
+		m, b := setup(t)
+		git := &movingGit{}
+		git.advance = func(call int) {
+			if call == 1 {
+				move(m, "c/c.go", cBody)(call)
+			}
+		}
+		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
+		if len(res.Committed) != 1 || m.runs(t) != 1 {
+			t.Fatalf("committed %d, go test runs %d; want no retest after an unrelated move", len(res.Committed), m.runs(t))
+		}
+	})
+	t.Run("limit", func(t *testing.T) {
+		m, b := setup(t)
+		git := &movingGit{}
+		git.advance = func(call int) { move(m, "b/b.go", bBody)(call) }
+		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
+		if len(res.Committed) != 0 || len(res.StaleBase) != 1 || m.runs(t) != git.calls || git.calls < 2 {
+			t.Fatalf("result = %+v, go test runs %d, builds %d; want a stale base after every overlapping move was retested", res, m.runs(t), git.calls)
+		}
+	})
+}

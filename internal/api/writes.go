@@ -98,7 +98,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,
 		func(req *kernel.DenyVerdictRequest) *domain.ID { return &req.VerdictID })
 	post(rt, "POST /api/v1/asks", viewers|run, rt.openAsk)
-	command(rt, "POST /api/v1/asks/{id}/answer", human, svc.AnswerAsk,
+	command(rt, "POST /api/v1/asks/{id}/answer", planners, svc.AnswerAsk,
 		func(req *kernel.AskAnswer) *domain.ID { return &req.AskID })
 	action(rt, "POST /api/v1/asks/{id}/withdraw", optionalCommand(svc, withdrawCommand.WithdrawAsk))
 	command(rt, "POST /api/v1/unclaimed/{id}/claim", planners, optionalCommand(svc, claimCommand.Claim),

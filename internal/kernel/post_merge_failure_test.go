@@ -15,13 +15,21 @@ import (
 // the published (post-merge) verifier only.
 func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
+	return postMergeFixtureChecks(t, "probe-1")
+}
+
+// postMergeFixtureChecks is postMergeFixture with one required probe check per id.
+func postMergeFixtureChecks(t *testing.T, ids ...domain.ID) (*fleetFixture, domain.Dossier, domain.Artifact) {
+	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-1"})
 
 	draft := ff.draft()
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
-	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
+	for _, id := range ids {
+		draft.Intent.Acceptance = append(draft.Intent.Acceptance, domain.Check{ID: id, Kind: domain.CheckProbe, Spec: "go test ./...", Required: true})
+	}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
 	check(t, ff.svc.Sweep(ctx))
@@ -43,9 +51,7 @@ func postMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artif
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: verifier1.Run.ID, LeaseEpoch: verifier1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{evidence1},
-		Probes: []ProbeEvidence{{
-			DeliverySHA256: commit.SHA256, CheckID: "probe-1", EvidenceSHA256: evidence1.SHA256, Result: domain.VerificationPass,
-		}},
+		Probes:    probesFor(commit, evidence1, domain.VerificationPass, ids...),
 	}))(t)
 
 	merge := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
@@ -92,6 +98,14 @@ func (ff *fleetFixture) leasePublishedVerifier(oid string) PullLeaseResult {
 	equal(ff.t, "a post-merge verifier is queued", lease.Run.Role, domain.RunVerifier)
 	ff.markPublished(*lease.Run, oid)
 	return lease
+}
+
+func probesFor(commit, evidence domain.Artifact, result domain.VerificationResult, ids ...domain.ID) []ProbeEvidence {
+	var probes []ProbeEvidence
+	for _, id := range ids {
+		probes = append(probes, ProbeEvidence{DeliverySHA256: commit.SHA256, CheckID: id, EvidenceSHA256: evidence.SHA256, Result: result})
+	}
+	return probes
 }
 
 func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifact, result domain.VerificationResult) RunReceipt {

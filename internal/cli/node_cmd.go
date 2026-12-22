@@ -119,19 +119,20 @@ func defaultNodeRunDeps() nodeRunDeps {
 }
 
 type nodeRunConfig struct {
-	NodeID            domain.ID
-	Target            targetOptions
-	Runtimes          []nodeagent.RuntimeSpec
-	RepoRoots         map[domain.ID]string
-	WorktreeDir       string
-	HeartbeatInterval time.Duration
-	ProbeInterval     time.Duration
-	PollInterval      time.Duration
-	Concurrency       int
-	Once              bool
-	Acceptance        *dispatch.AcceptanceTarget
-	IsolateUserConfig bool
-	DrainTimeout      time.Duration
+	NodeID              domain.ID
+	Target              targetOptions
+	Runtimes            []nodeagent.RuntimeSpec
+	RepoRoots           map[domain.ID]string
+	WorktreeDir         string
+	HeartbeatInterval   time.Duration
+	ProbeInterval       time.Duration
+	PollInterval        time.Duration
+	Concurrency         int
+	VerifierConcurrency int
+	Once                bool
+	Acceptance          *dispatch.AcceptanceTarget
+	IsolateUserConfig   bool
+	DrainTimeout        time.Duration
 
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
 	// inside this node process: pull-only nodes already poll L0, so no new server or entity
@@ -160,6 +161,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	probe := p.Duration("probe-interval", 10*time.Minute, "live credential pool probe interval")
 	poll := p.Duration("poll-interval", 1*time.Second, "lease pull polling interval")
 	concurrency := p.Int("concurrency", 1, "worker slots: leased runs executed at once, each in its own worktree and adapter process (--once runs one; 0 is allowed with --host-l3 for an L3-only host)")
+	verifierConcurrency := p.Int("verifier-concurrency", 0, "verifier slots: max verifier runs executed at once (defaults to max(1, CPUs/8); must be between 0 and --concurrency)")
 	isolate := p.Bool("isolate-user-config", false, "use project-only runtime settings while retaining credentials and tools")
 	var accept *dispatch.AcceptanceTarget
 	p.Func("accept-only", "with --once, restrict the pull to one role, dossier_id, intent_rev and artifact_sha256 (JSON)", func(raw string) error {
@@ -193,6 +195,9 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	if *concurrency < 0 || (*concurrency == 0 && *hostL3 == nil) {
 		return nodeRunConfig{}, errors.New("--concurrency must be at least 1 (or 0 with --host-l3)")
 	}
+	if *verifierConcurrency < 0 || *verifierConcurrency > *concurrency {
+		return nodeRunConfig{}, errors.New("--verifier-concurrency must be between 0 and --concurrency")
+	}
 	repoRoots := make(map[domain.ID]string, len(*repos))
 	for _, m := range *repos {
 		repoRoots[m.repoID] = m.root
@@ -200,7 +205,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	return nodeRunConfig{
 		NodeID: domain.ID(strings.TrimSpace(*nodeID)), Target: targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
 		Runtimes: *runtimes, RepoRoots: repoRoots, WorktreeDir: strings.TrimSpace(*wtDir),
-		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, Once: *once, Acceptance: accept,
+		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, VerifierConcurrency: *verifierConcurrency, Once: *once, Acceptance: accept,
 		DrainTimeout: *drainTimeout, DeadmanNotifier: strings.TrimSpace(*deadmanNotifier), HostL3: *hostL3,
 		IsolateUserConfig: *isolate, UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
 	}, nil
@@ -435,7 +440,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		nodeagent.Config{
 			NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
-			Concurrency: cfg.Concurrency, MergeConcurrency: mergeConcurrency,
+			Concurrency: cfg.Concurrency, VerifierConcurrency: cfg.VerifierConcurrency, MergeConcurrency: mergeConcurrency,
 			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
 			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
 			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,

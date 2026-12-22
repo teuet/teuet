@@ -89,6 +89,7 @@ func TestL2WakeBudgetGrantsOneAutomaticRetry(t *testing.T) {
 func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 	// One distinctive phrase per numbered intent-writing rule in the default coordinator template.
 	rules := []string{
+		"contradicts itself, the repository rules, or the existing schema, use escalate_intent",
 		"Every numbered requirement in an intent needs its own required check",
 		"include a real captured output sample",
 		"Batch related fixes in the same files",
@@ -146,5 +147,48 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 		if !strings.Contains(pack.IntentGuidance, rule) {
 			t.Errorf("leased coordinator brief missing %q", rule)
 		}
+	}
+}
+
+func TestCoordinatorSeesWhyTheWorkerStopped(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	svc := ff.svc.(*service)
+	svc.cfg.Dispatch = dispatch.New(ff.ids)
+	svc.cfg.Coord = coord.New(ff.ids)
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake",
+		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
+	}))(t)
+	ff.create()
+	check(t, ff.svc.Sweep(ctx))
+
+	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	if !worker.Leased || worker.Run == nil || worker.Run.Role != domain.RunWorker {
+		t.Fatalf("expected worker lease, got %+v", worker)
+	}
+
+	reason := "alice noted goal contradicts existing schema: " + strings.Repeat("detail ", 180) + "end-marker"
+	errMsg := "worker run exited cleanly but produced no new commit: " + reason
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+		ErrorClass: "failure", ErrorMessage: errMsg,
+		Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
+	}))(t)
+
+	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
+	check(t, ff.svc.Sweep(ctx))
+
+	coordinator := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	if !coordinator.Leased || coordinator.Run == nil || coordinator.Run.Role != domain.RunCoordinator {
+		t.Fatalf("expected coordinator lease, got %+v", coordinator)
+	}
+	var pack coord.ContextPack
+	check(t, json.Unmarshal([]byte(coordinator.Brief), &pack))
+	if len(pack.Triggers) != 1 {
+		t.Fatalf("triggers = %+v, want 1", pack.Triggers)
+	}
+	if pack.Triggers[0].Detail != errMsg {
+		t.Fatalf("trigger detail = %q, want %q", pack.Triggers[0].Detail, errMsg)
 	}
 }

@@ -252,7 +252,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	var reqCaps []string
 	if len(draft.RequiredCapabilities) > 0 {
 		var err error
-		reqCaps, err = orderedStrings(draft.RequiredCapabilities)
+		reqCaps, err = orderedRouting(draft.RequiredCapabilities)
 		if err != nil {
 			return domain.Dossier{}, err
 		}

@@ -116,6 +116,7 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 	}
 	page.Wait(t, l3Held(1))                                                                  // L3 already holds the seeded Ask's item
 	page.Wait(t, `!document.querySelector('.nav-tab[data-view="activity"] .nav-tab-count')`) // nothing needs the owner yet
+	page.Wait(t, fmt.Sprintf(`document.querySelector('[data-key="w:%s"]')`, f.waiter.ID))
 	// Stamp the item's row and scroll, so the update below can prove it patched in place.
 	page.Eval(t, fmt.Sprintf(`(() => {
 		document.querySelector('#view-root').style.paddingBottom = '3000px';

@@ -380,7 +380,7 @@ func dossierFlags(p *options, allowWeight bool) dossierOptions {
 			}
 			return tier, nil
 		}),
-		capabilities: repeated(p, "capability", "required runtime/host capability (repeatable)", nonempty[string]),
+		capabilities: repeated(p, "capability", "required capability (repeatable): a node capability, a runtime (codex) or runtime/model (codex/gpt-6.2-sol) that restricts worker runs, or not:<runtime> / not:<runtime>/<model> that keeps every model run off it; a runtime is not a vendor, so exclude each runtime of a vendor", nonempty[string]),
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -83,6 +84,50 @@ const ReasonForbiddenCommitMessage = "forbidden_commit_message"
 // ReasonRebaseConflict identifies a confirmed replay conflict.
 const ReasonRebaseConflict = "rebase_conflict"
 
+// ReasonCombinedFailure is the stable ledger reason of a candidate whose replayed tree fails
+// tests that pass on the candidate alone and on the protected tip (SPEC §4.9). The reason
+// continues with the tested tip and the failures, see CombinedFailure.Reason.
+const ReasonCombinedFailure = "combined_failure"
+
+// CombinedFailure is returned by Git.VerifyTempRef when the replayed delivery fails packages
+// that pass on the tip: the delivery and main each pass alone and fail together.
+type CombinedFailure struct {
+	Tip      string   // protected tip the replayed tree was tested against
+	Failures []string // one entry per failing package: "pkg: TestA, TestB"
+}
+
+func (e *CombinedFailure) Error() string {
+	return "merge: replayed tree fails tests that pass on the protected tip"
+}
+
+// Reason is the ledger reason: ReasonCombinedFailure, the tip, then the failures.
+func (e *CombinedFailure) Reason() string {
+	detail := []rune(strings.Join(e.Failures, "; "))
+	if len(detail) > 1000 {
+		detail = detail[:1000]
+	}
+	return ReasonCombinedFailure + " tip=" + e.Tip + " " + string(detail)
+}
+
+// IsCombinedFailure reports whether a ledger reason was written by CombinedFailure.Reason.
+func IsCombinedFailure(reason string) bool {
+	_, _, ok := ParseCombinedFailure(reason)
+	return ok
+}
+
+// ParseCombinedFailure splits a ledger reason written by CombinedFailure.Reason.
+func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
+	rest, ok := strings.CutPrefix(reason, ReasonCombinedFailure)
+	if !ok {
+		return "", "", false
+	}
+	if rest != "" && rest[0] != ' ' {
+		return "", "", false
+	}
+	tip, failures, _ = strings.Cut(strings.TrimSpace(rest), " ")
+	return strings.TrimPrefix(tip, "tip="), failures, true
+}
+
 // maxAutoRebase bounds how many times the runner rebuilds and re-publishes a candidate
 // after a stale-base push before giving up and surfacing the rejection like any other
 // (SPEC §4.9: "a tip that advances after the replay is a stale base"). A clean auto-rebase
@@ -137,7 +182,11 @@ type Git interface {
 	// oid, so the runner's commit-message guard can inspect it before anything is
 	// pushed (AGENTS.md "Commits and history").
 	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
-	VerifyTempRef(ctx context.Context, repoRoot, tempRef string) error
+	// VerifyTempRef checks tempRef holds a commit. For a single candidate replayed onto tip it
+	// also tests the combination: it returns a *CombinedFailure when the delivery and the
+	// commits on tip each pass alone and fail together (SPEC §4.9). A zero candidate, used
+	// for a speculative batch that is landed one candidate at a time, skips the test.
+	VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate Candidate) error
 	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
 	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
 	QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (committed bool, known bool, publishedOID string, err error)

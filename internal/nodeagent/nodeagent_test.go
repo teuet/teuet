@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
@@ -1515,6 +1516,96 @@ func TestWorkerRunWithNoNewCommitFails(t *testing.T) {
 	}
 }
 
+func TestRunWithoutCommitReportsTheReason(t *testing.T) {
+	runNoCommit := func(t *testing.T, output string) kernel.RunReceipt {
+		t.Helper()
+		repo := testRepository(t)
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				if output != "" {
+					if err := emit(plugin.Event{Output: output}); err != nil {
+						return err
+					}
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: "worker", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", PoolID: "pool", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
+		}}}
+		keystore := broker.NewLocalKeystore(&testIDs{})
+		clock := fixedClock{baseTime}
+		if err := broker.SetKeystoreClock(keystore, clock); err != nil {
+			t.Fatal(err)
+		}
+		ag := New(Config{
+			NodeID: "node", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{"repo": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool"}},
+		}, client, host, keystore, NewGitWorktreeManager(t.TempDir()), nil, nil, clock)
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatalf("Qualify: %v", err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 1 {
+			t.Fatalf("worked=%v, receipts=%+v, err=%v", worked, client.receipts, err)
+		}
+		return client.receipts[0]
+	}
+
+	t.Run("answer", func(t *testing.T) {
+		reason := "alice and bob cannot both own the schema migration"
+		receipt := runNoCommit(t, reason)
+		if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) {
+			t.Fatalf("unexpected outcome/class: %+v", receipt)
+		}
+		want := noCommitMessage + ": " + reason
+		if receipt.ErrorMessage != want {
+			t.Fatalf("ErrorMessage = %q, want %q", receipt.ErrorMessage, want)
+		}
+	})
+
+	t.Run("long answer", func(t *testing.T) {
+		// Place a multi-byte rune across the 1500-byte tail cut so the boundary check is exercised.
+		prefix := "HEAD-ONLY " + strings.Repeat("a", 200)
+		tail := strings.Repeat("é", 750) + " tail-reason"
+		receipt := runNoCommit(t, prefix+tail)
+		if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) {
+			t.Fatalf("unexpected outcome/class: %+v", receipt)
+		}
+		sep := noCommitMessage + ": "
+		if !strings.HasPrefix(receipt.ErrorMessage, sep) {
+			t.Fatalf("ErrorMessage missing prefix %q: %q", sep, receipt.ErrorMessage)
+		}
+		gotTail := strings.TrimPrefix(receipt.ErrorMessage, sep)
+		if len(gotTail) > maxNoCommitAnswerBytes {
+			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), maxNoCommitAnswerBytes)
+		}
+		if !utf8.ValidString(gotTail) {
+			t.Fatalf("appended answer is not valid UTF-8: %q", gotTail)
+		}
+		if strings.Contains(gotTail, "HEAD-ONLY") || !strings.HasSuffix(gotTail, "tail-reason") {
+			t.Fatalf("expected last %d bytes of answer, got %q", maxNoCommitAnswerBytes, gotTail)
+		}
+	})
+
+	t.Run("no answer", func(t *testing.T) {
+		for _, empty := range []string{"", "   \n\t  "} {
+			receipt := runNoCommit(t, empty)
+			if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) {
+				t.Fatalf("unexpected outcome/class: %+v", receipt)
+			}
+			if receipt.ErrorMessage != noCommitMessage {
+				t.Fatalf("ErrorMessage = %q, want %q", receipt.ErrorMessage, noCommitMessage)
+			}
+		}
+	})
+}
+
 func TestVerifierChecksTheDeliveredCommit(t *testing.T) {
 	repo := testRepository(t)
 	casRoot := t.TempDir()
@@ -1650,7 +1741,7 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if err != nil || newOID != commitOID {
 		t.Fatalf("ApplyCandidate = (%q, %v), want %q", newOID, err, commitOID)
 	}
-	if err := mg.VerifyTempRef(t.Context(), repo, tempRef); err != nil {
+	if err := mg.VerifyTempRef(t.Context(), repo, tempRef, "", merge.Candidate{}); err != nil {
 		t.Fatal(err)
 	}
 	opID := domain.SideEffectOpID("dos-1", 1, domain.ActionMerge, "refs/heads/main")

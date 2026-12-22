@@ -46,6 +46,7 @@ type verifyEvidenceEnvelope struct {
 	*commandEvidence
 	Mutation   *mutationEvidence   `json:"mutation,omitempty"`
 	FailOnBase *failOnBaseEvidence `json:"fail_on_base,omitempty"`
+	Scoped     *scopedEvidence     `json:"scoped,omitempty"`
 }
 
 // failOnBaseEvidence records a probe's run on the dossier's base commit and on the delivery,
@@ -98,7 +99,9 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	// pre-merge tree re-verified post-merge, or a re-verify after a no-op rebase.
 	// Mutation and fail_on_base checks run two legs against two different trees and
 	// are not covered.
-	isPlainProbe := req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase)
+	// The scoped check is judged by re-running, so it never reuses a recorded result.
+	isPlainProbe := req.Unavailable == "" && req.Check.Kind != domain.CheckMutation && !(req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase) &&
+		req.Check.ID != domain.ScopedCheckID
 	var probeTree string
 	if isPlainProbe {
 		probeTree = probeTreeSHA(ctx, req.Worktree)
@@ -106,7 +109,11 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 			return cached, nil
 		}
 	}
+	regression := false
 	switch {
+	case req.Unavailable != "":
+		evidence.Result = domain.VerificationInconclusive
+		evidence.commandEvidence = &commandEvidence{Error: req.Unavailable, FailureClass: domain.FailureEnvironment}
 	case req.Check.Kind == domain.CheckMutation:
 		evidence.Result, evidence.Mutation = v.verifyMutation(ctx, req, env)
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:
@@ -137,6 +144,9 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 				evidence.commandEvidence.FailureClass = domain.FailureVerificationDefect
 			}
 		}
+		if req.Check.ID == domain.ScopedCheckID && evidence.Result == domain.VerificationFail {
+			evidence.Scoped, regression = v.judgeScoped(ctx, req, env, cmdRes)
+		}
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
@@ -151,13 +161,17 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	if err != nil {
 		return VerifyResult{}, fmt.Errorf("store verifier evidence: %w", err)
 	}
-	// Inconclusive is never cached: it is usually a transient environment or check
-	// defect, a property of this run rather than of the tree, so the next verify on
-	// the same tree must still get a fresh attempt instead of replaying it forever.
-	if isPlainProbe && probeTree != "" && evidence.Result != domain.VerificationInconclusive {
+	// Only a pass is cached. A failure or an inconclusive run may come from the check
+	// script, which can live outside the tree and be repaired later, so the retry that
+	// L0 grants a failed check must run the command again.
+	if isPlainProbe && probeTree != "" && evidence.Result == domain.VerificationPass {
 		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, evidence.Result, art)
 	}
-	return VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}}, nil
+	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression}
+	if evidence.Scoped != nil {
+		result.BrokenOnBase = evidence.Scoped.SkippedBrokenBase
+	}
+	return result, nil
 }
 
 // PutCommit stores the sanitized commit envelope used by repository observation.
@@ -456,7 +470,9 @@ func probeTreeSHA(ctx context.Context, worktree string) string {
 // reusedProbeResult looks up a prior result for this exact (tree, command) pair. A
 // hit returns the originally recorded evidence artifact with ReusedFrom set to its
 // hash, so the receipt records the reuse (SPEC §4, requirement 2) without the
-// command running again.
+// command running again. Only a pass is reused: a failure may be a script defect
+// that has since been repaired, so entries stored as failures by earlier versions
+// are ignored.
 func reusedProbeResult(casRoot, tree, spec string) (VerifyResult, bool) {
 	if casRoot == "" || tree == "" {
 		return VerifyResult{}, false
@@ -466,7 +482,7 @@ func reusedProbeResult(casRoot, tree, spec string) (VerifyResult, bool) {
 		return VerifyResult{}, false
 	}
 	var entry probeCacheEntry
-	if json.Unmarshal(raw, &entry) != nil || entry.Artifact.SHA256 == "" {
+	if json.Unmarshal(raw, &entry) != nil || entry.Artifact.SHA256 == "" || entry.Result != domain.VerificationPass {
 		return VerifyResult{}, false
 	}
 	return VerifyResult{
@@ -495,6 +511,28 @@ func recordProbeResult(casRoot, tree, spec string, result domain.VerificationRes
 }
 
 const failOnBaseTimeout = 5 * time.Minute
+
+// checkoutBase adds a detached scratch worktree of req.BaseOID beside req.Worktree and
+// returns its path and a cleanup that removes it.
+func checkoutBase(ctx context.Context, req VerifyRequest) (string, func(), error) {
+	root, err := os.MkdirTemp("", "teuet-failonbase-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create fail_on_base workspace: %w", err)
+	}
+	scratch := filepath.Join(root, "base")
+	cleanup := func() {
+		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = merge.RunGit(c, req.Worktree, "worktree", "remove", "--force", scratch)
+		_ = os.RemoveAll(root)
+	}
+	noHooks := "core.hooksPath=" + os.DevNull
+	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, req.BaseOID); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("checkout base commit: %w", err)
+	}
+	return scratch, cleanup, nil
+}
 
 // verifyFailOnBase runs a probe on the dossier's base commit and on the delivery worktree.
 // Pass requires the base run to fail and the delivery run to pass, so the receipt proves the
@@ -534,21 +572,11 @@ func (v *commandVerifier) verifyFailOnBase(ctx context.Context, req VerifyReques
 	if !domain.ValidOID(req.BaseOID) {
 		return v.verifyFailOnBaseDeliveryOnly(ctx, req, env, e)
 	}
-	root, err := os.MkdirTemp("", "teuet-failonbase-*")
+	scratch, cleanup, err := checkoutBase(ctx, req)
 	if err != nil {
-		return unavailable("create fail_on_base workspace: " + err.Error())
+		return unavailable(err.Error())
 	}
-	defer os.RemoveAll(root)
-	scratch := filepath.Join(root, "base")
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_, _ = merge.RunGit(cleanup, req.Worktree, "worktree", "remove", "--force", scratch)
-	}()
-	noHooks := "core.hooksPath=" + os.DevNull
-	if _, err := merge.RunGit(ctx, req.Worktree, "-c", noHooks, "worktree", "add", "--detach", scratch, req.BaseOID); err != nil {
-		return unavailable("checkout base commit: " + err.Error())
-	}
+	defer cleanup()
 	delivery, err := merge.RunGit(ctx, req.Worktree, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return unavailable("resolve delivered checkout: " + err.Error())

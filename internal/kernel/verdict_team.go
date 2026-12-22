@@ -92,9 +92,6 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier, ris
 	if v.Provenance != domain.VerdictL3Delegated || v.Decision != domain.DecisionApprove || !hasText(v.GrantRef) {
 		return false, nil
 	}
-	if risk.Class == domain.RiskIrreversible {
-		return false, nil
-	}
 	grant, err := c.tx.Grant(c.ctx, domain.ID(v.GrantRef))
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -102,12 +99,22 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier, ris
 	if err != nil {
 		return false, err
 	}
+	return c.grantAccepts(grant, v.Principal.ID, d, risk, v.CreatedAt)
+}
+
+// grantAccepts holds the one set of conditions under which an acceptance grant lets its
+// grantee's approval confirm item d at time at (SPEC §7.5): grantee, owner, repositories,
+// expiry, revocation, exclusions, no irreversible item, no open owner-only Ask.
+func (c command) grantAccepts(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, risk domain.Risk, at time.Time) (bool, error) {
+	if risk.Class == domain.RiskIrreversible {
+		return false, nil
+	}
 	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
 	if err != nil || !isAcceptance {
 		return false, nil
 	}
-	if grant.GranteeID != v.Principal.ID || !grantCoversOwner(grant, d.Owner) ||
-		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, v.CreatedAt) ||
+	if grant.GranteeID != grantee || !grantCoversOwner(grant, d.Owner) ||
+		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) ||
 		!grantCoversRepos(grant, d) || domain.AcceptanceGrantExcludes(excluded, d) {
 		return false, nil
 	}

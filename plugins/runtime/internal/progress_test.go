@@ -9,31 +9,42 @@ import (
 )
 
 func TestOpenCommandKeepsReportingProgress(t *testing.T) {
-	var got []string
+	events := make(chan string, 8)
 	tick := make(chan time.Time)
 	p := NewProgress(func(ev plugin.Event) error {
-		got = append(got, ev.Progress)
+		events <- ev.Progress
 		return nil
 	}, tick)
-	// An unbuffered send returns once the loop is idle again, so two sends
-	// guarantee the first tick was handled.
-	fire := func() { tick <- time.Time{}; tick <- time.Time{} }
-
-	fire()
-	if len(got) != 0 {
+	tick <- time.Time{}
+	p.Close()
+	close(events)
+	for got := range events {
 		t.Fatalf("progress with nothing open: %q", got)
 	}
+
+	events = make(chan string, 8)
+	tick = make(chan time.Time)
+	p = NewProgress(func(ev plugin.Event) error {
+		events <- ev.Progress
+		return nil
+	}, tick)
 	_ = p.Row("item.started command_execution: make", []string{"c1"}, nil)
-	fire()
-	if n := len(got); n != 3 || !strings.HasPrefix(got[1], "still running") {
+	if got := <-events; got != "item.started command_execution: make" {
+		t.Fatalf("first event = %q, want item.started", got)
+	}
+	tick <- time.Time{}
+	if got := <-events; !strings.HasPrefix(got, "still running") {
 		t.Fatalf("progress while open = %q", got)
 	}
 	_ = p.Row("item.completed command_execution: make", nil, []string{"c1"})
-	before := len(got)
-	fire()
+	if got := <-events; got != "item.completed command_execution: make" {
+		t.Fatalf("completion event = %q, want item.completed", got)
+	}
+	tick <- time.Time{}
 	p.Close()
-	if len(got) != before {
-		t.Fatalf("progress after completion: %q", got[before:])
+	close(events)
+	for got := range events {
+		t.Fatalf("progress after completion: %q", got)
 	}
 }
 

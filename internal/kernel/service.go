@@ -68,6 +68,7 @@ type command struct {
 	at      time.Time
 	planner *domain.HostedL3Lease // validated for this transaction only
 	mark    *domain.ActionMark    // operator action token stamped on the command's primary event
+	answer  *delegatedAnswer      // set when an L3 answers an Ask under a grant
 	retired *retiredNodesCache    // shared across every copy of this command within one transaction
 }
 

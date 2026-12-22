@@ -51,6 +51,19 @@ func orderedStrings(items []string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
+// orderedRouting orders required_capabilities and refuses an empty part or a list that
+// contradicts itself.
+func orderedRouting(items []string) ([]string, error) {
+	out, err := orderedStrings(items)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := domain.RoutingEntries(out); err != nil {
+		return nil, invalid(err.Error())
+	}
+	return out, nil
+}
+
 func validateNonEmptyIDs(ids []domain.ID) ([]domain.ID, error) {
 	for _, id := range ids {
 		if !hasText(string(id)) {
@@ -1648,6 +1661,10 @@ func deriveAttemptVerification(checks []domain.Check, probes []domain.ProbeResul
 		default:
 			allPass = false
 		}
+	}
+	if p, ok := byCheck[domain.ScopedCheckID]; ok && p.Result == domain.VerificationFail {
+		refs = append(refs, string(p.ID))
+		failed, allPass = true, false
 	}
 	switch {
 	case failed:

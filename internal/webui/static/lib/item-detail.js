@@ -1000,7 +1000,8 @@ function paintContent(entry, { quiet = false } = {}) {
   const goal = $(".ip-goal");
   delete goal.dataset.skeleton;
   goal.replaceChildren(el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || ""),
-    checks.length ? el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })) : null);
+    checks.length ? el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })) : null,
+    d.required_capabilities?.length ? el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })) : null);
   const messagesSec = renderMessagesSection(view);
   const existingMessages = $(".ip-messages");
   if (messagesSec) {
@@ -1051,6 +1052,14 @@ function plainGoal(src) {
 }
 
 // goalBlocks shows the first paragraph clamped to four lines; the toggle expands the whole goal in place.
+// routingWords states required_capabilities in words, as domain.RoutingWords does:
+// "worker: codex/gpt-6.2-sol, never: agy, needs: gpu".
+const routingWords = (list) => list.map((raw) => {
+  const never = raw.trim().startsWith("not:");
+  const name = raw.trim().replace(/^not:\s*/, "");
+  return `${never ? "never" : name.includes("/") ? "worker" : "needs"}: ${name}`;
+}).join(", ");
+
 function goalBlocks(src) {
   const [first, ...rest] = plainGoal(src).split(/\n\s*\n/);
   const text = el("p", { class: "ip-goal-text", dataset: { clamped: "" } }, first || "");

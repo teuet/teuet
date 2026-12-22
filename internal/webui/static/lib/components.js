@@ -628,7 +628,7 @@ export function outputRows(view, rel, wrap = (row) => row) {
       key: `run:${r.id}`,
       handle: shortID(r.id),
       status: r.outcome || "active",
-      summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${r.model_tier ? ` (${r.model_tier})` : ""}`,
+      summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${r.model_tier ? ` (${r.model_tier})` : ""}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
       meta: [r.started_at ? `${rel(r.started_at)} (${secs})` : secs, el("span", { class: "num" }, tokens), el("span", { class: "num" }, cost)],
       detail: renderEvidenceInset(record({ id: r.id, node: `${r.node_id || "-"} · e${r.lease_epoch ?? 0}`, provenance: r.provenance, reviewer_independence: r.reviewer_independence, tokens, cost })),
     });

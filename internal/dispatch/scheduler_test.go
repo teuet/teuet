@@ -639,3 +639,128 @@ func TestStartedItemsFinishFirst(t *testing.T) {
 		}
 	})
 }
+
+func TestOldRunsAreServedWhileNewOnesArrive(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 16, 10, 0, 0, time.UTC)
+
+	intPtr := func(v int) *int { return &v }
+	pullNext := func(t *testing.T, s Scheduler, tx *fakeTx, nodeID domain.ID, at time.Time) domain.Run {
+		t.Helper()
+		res, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeID, Now: at})
+		if err != nil {
+			t.Fatalf("Pull: %v", err)
+		}
+		if !res.Leased || res.Run == nil {
+			t.Fatalf("Pull did not lease: %+v", res)
+		}
+		return *res.Run
+	}
+	seedFixture := func() (*fakeTx, domain.Dossier, domain.Node) {
+		tx, d, node, _ := seedBasicFixture(now)
+		node.AcceptFrom = []domain.ID{"alice", "bob"}
+		node.QuotaSharing = domain.QuotaTeamPool
+		tx.nodes[node.ID] = node
+		return tx, d, node
+	}
+	seedDelivered := func(tx *fakeTx, base domain.Dossier, id, owner string, prio *int) domain.Dossier {
+		d := base
+		d.ID = domain.ID(id)
+		d.Owner = domain.ID(owner)
+		d.State = domain.DossierDelivered
+		d.Priority = prio
+		sha := hashHex("del-" + id)
+		tx.artifacts[sha] = domain.Artifact{
+			SHA256: sha,
+			Type:   domain.ArtifactCommit,
+		}
+		d.Delivery = &domain.Delivery{
+			ArtifactSHA256: sha,
+			IntentRev:      d.Intent.Rev,
+			DeliveredAt:    now,
+		}
+		tx.dossiers[d.ID] = d
+		return d
+	}
+
+	t.Run("old late-ID review is served before newer early-ID reviews", func(t *testing.T) {
+		tx, base, node := seedFixture()
+		s := New(&seqIDs{prefix: "fair"})
+
+		dosZ := seedDelivered(tx, base, "dos-z", "alice", nil)
+		tx.runs["run-old"] = domain.Run{
+			ID: "run-old", DossierID: &dosZ.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now,
+		}
+
+		dosA := seedDelivered(tx, base, "dos-a", "bob", nil)
+		tx.runs["run-new-1"] = domain.Run{
+			ID: "run-new-1", DossierID: &dosA.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now.Add(time.Second),
+		}
+		got1 := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		if got1.ID != "run-old" {
+			t.Fatalf("first Pull = %s, want run-old", got1.ID)
+		}
+
+		dosB := seedDelivered(tx, base, "dos-b", "alice", nil)
+		tx.runs["run-new-2"] = domain.Run{
+			ID: "run-new-2", DossierID: &dosB.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now.Add(3 * time.Second),
+		}
+		got2 := pullNext(t, s, tx, node.ID, now.Add(4*time.Second))
+		got3 := pullNext(t, s, tx, node.ID, now.Add(5*time.Second))
+		if got2.ID != "run-new-1" || got3.ID != "run-new-2" {
+			t.Fatalf("next Pulls = [%s, %s], want [run-new-1, run-new-2]", got2.ID, got3.ID)
+		}
+	})
+
+	t.Run("rank wins over older queue time", func(t *testing.T) {
+		tx, base, node := seedFixture()
+		s := New(&seqIDs{prefix: "rank-fair"})
+
+		dosA := base
+		dosA.ID = "dos-a"
+		dosA.Owner = "alice"
+		tx.dossiers[dosA.ID] = dosA
+		dosZ := seedDelivered(tx, base, "dos-z", "bob", nil)
+
+		tx.runs["run-first"] = domain.Run{
+			ID: "run-first", DossierID: &dosA.ID, Role: domain.RunWorker,
+			IntentRev: 1, StartedAt: now,
+		}
+		tx.runs["run-rev"] = domain.Run{
+			ID: "run-rev", DossierID: &dosZ.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now.Add(time.Second),
+		}
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if first.ID != "run-rev" || second.ID != "run-first" {
+			t.Fatalf("pull order = [%s, %s], want [run-rev, run-first]", first.ID, second.ID)
+		}
+	})
+
+	t.Run("item priority wins over older queue time", func(t *testing.T) {
+		tx, base, node := seedFixture()
+		s := New(&seqIDs{prefix: "prio-fair"})
+
+		dosA := seedDelivered(tx, base, "dos-a", "alice", intPtr(2))
+		dosZ := seedDelivered(tx, base, "dos-z", "bob", intPtr(1))
+
+		tx.runs["run-low-prio"] = domain.Run{
+			ID: "run-low-prio", DossierID: &dosA.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now,
+		}
+		tx.runs["run-high-prio"] = domain.Run{
+			ID: "run-high-prio", DossierID: &dosZ.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now.Add(time.Second),
+		}
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if first.ID != "run-high-prio" || second.ID != "run-low-prio" {
+			t.Fatalf("pull order = [%s, %s], want [run-high-prio, run-low-prio]", first.ID, second.ID)
+		}
+	})
+}

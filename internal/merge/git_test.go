@@ -73,7 +73,7 @@ func (g *localGit) CommitMessage(ctx context.Context, repoRoot, oid string) (str
 	return gitOut(ctx, repoRoot, "log", "-1", "--format=%B", "--end-of-options", oid)
 }
 
-func (g *localGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef string) error {
+func (g *localGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, _ string, _ Candidate) error {
 	kind, err := gitOut(ctx, repoRoot, "cat-file", "-t", "--end-of-options", tempRef)
 	if err != nil || kind != "commit" {
 		return ErrVerifyFailed

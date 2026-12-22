@@ -196,7 +196,7 @@ func (g *gitFake) CommitMessage(_ context.Context, _, oid string) (string, error
 	return g.oidMessage[oid], nil
 }
 
-func (g *gitFake) VerifyTempRef(_ context.Context, _, tempRef string) error {
+func (g *gitFake) VerifyTempRef(_ context.Context, _, tempRef, _ string, _ Candidate) error {
 	g.tr.add("verify %s", tempRef)
 	if g.failTogether && len(g.applied[tempRef]) > 1 {
 		return ErrVerifyFailed

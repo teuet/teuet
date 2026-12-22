@@ -402,7 +402,7 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 		meta = append(meta, "MinTier: "+string(*d.MinModelTier))
 	}
 	if len(d.RequiredCapabilities) > 0 {
-		meta = append(meta, "Caps: "+strings.Join(d.RequiredCapabilities, ","))
+		meta = append(meta, "Routing: "+domain.RoutingWords(d.RequiredCapabilities))
 	}
 	if d.TaskType != "" {
 		meta = append(meta, "TaskType: "+d.TaskType)
@@ -549,6 +549,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		if r.ModelTier != nil && *r.ModelTier != "" {
 			fmt.Fprintf(&b, "  tier=%s", *r.ModelTier)
 		}
+		if r.ReviewerIndependence == domain.ReviewerSessionOnly {
+			b.WriteString("  same vendor as the author")
+		}
 		if r.Cost.Value != nil {
 			fmt.Fprintf(&b, "  cost=$%.2f", *r.Cost.Value)
 		}
@@ -564,8 +567,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		fmt.Fprintf(&b, "    - %s  type=%s  size=%d  scan=%s\n", shortHash(a.SHA256), a.Type, a.Size, a.SecretScan)
 	})
 	dossierSection(&b, "Probes", view.ProbeResults, func(p domain.ProbeResult) {
-		fmt.Fprintf(&b, "    - check=%s  result=%s  delivery=%s  evidence=%s\n",
+		fmt.Fprintf(&b, "    - check=%s  result=%s  delivery=%s  evidence=%s",
 			p.CheckID, p.Result, shortHash(p.DeliverySHA256), shortHash(p.EvidenceSHA256))
+		if oid := view.ProbeCommits[p.ID]; oid != "" {
+			fmt.Fprintf(&b, "  tested=%s", shortHash(domain.Hash(oid)))
+		}
+		b.WriteByte('\n')
 	})
 	dossierSection(&b, "Verdicts", view.Verdicts, func(v domain.Verdict) {
 		fmt.Fprintf(&b, "    - %s  %s  provenance=%s", shortID(v.ID), v.Decision, v.Provenance)

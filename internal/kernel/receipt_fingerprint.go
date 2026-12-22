@@ -59,6 +59,7 @@ type receiptFingerprintProbe struct {
 	EvidenceSHA256 domain.Hash
 	Result         domain.VerificationResult
 	ReusedFrom     domain.Hash
+	TestedCommit   string `json:",omitempty"`
 }
 
 // fingerprintReceipt receives the validated, normalized receipt.

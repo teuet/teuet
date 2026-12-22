@@ -71,9 +71,9 @@ func roleEligibleForState(role domain.RunRole, state domain.DossierState) bool {
 // informational ask (domain.AskBlocksWork) loops a human in without needing an answer, so it
 // does not keep work from being enqueued or leased -- the same exemption kernel.waitingForAsk
 // applies.
-func hasOpenAsk(asks []domain.Ask) bool {
+func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
 	for _, a := range asks {
-		if a.State == domain.AskOpen && domain.AskBlocksWork(a) {
+		if a.State == domain.AskOpen && domain.AskBlocksRun(a, role, d) {
 			return true
 		}
 	}
@@ -250,7 +250,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			if err != nil {
 				return EnqueueResult{}, err
 			}
-			if hasOpenAsk(asks) {
+			if hasOpenAsk(asks, role, d) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitHuman,
@@ -389,7 +389,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, err
 	}
 	inFlight := countInFlight(active)
-	filtered := filterArms(nodes, pools, dossierPtr, role, reqTier, budget.capReached(dossierVal, role, isShadow), inFlight, now, req.LowestEffort)
+	filtered := filterArms(nodes, pools, dossierPtr, role, reqTier, budget.capReached(dossierVal, role, isShadow), inFlight, now, req.LowestEffort, nil)
 	if len(filtered.survivors) == 0 {
 		return EnqueueResult{
 			Queued:     false,
@@ -755,8 +755,8 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 
 	// Dispatch order: emergency Objectives first, then Objective priority ascending, then coordinator runs ahead
 	// of dossier work (and other runs without a dossier behind it), then item priority ascending (items without
-	// a priority after items that have one), then started-work rank ascending, then dossier ID ascending, then
-	// run StartedAt and ID ascending (SPEC §4.3, §7.3).
+	// a priority after items that have one), then started-work rank ascending, then run StartedAt ascending,
+	// then dossier ID ascending, then run ID ascending (SPEC §4.3, §7.3).
 	slices.SortFunc(queued, func(a, b domain.Run) int {
 		pa, pb := runPriority(a), runPriority(b)
 		if pa != pb {
@@ -793,6 +793,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			}
 			return 1
 		}
+		if !a.StartedAt.Equal(b.StartedAt) {
+			if a.StartedAt.Before(b.StartedAt) {
+				return -1
+			}
+			return 1
+		}
 		var da, db string
 		if a.DossierID != nil {
 			da = string(*a.DossierID)
@@ -808,12 +814,6 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return -1
 			}
 			return strings.Compare(da, db)
-		}
-		if !a.StartedAt.Equal(b.StartedAt) {
-			if a.StartedAt.Before(b.StartedAt) {
-				return -1
-			}
-			return 1
 		}
 		return strings.Compare(string(a.ID), string(b.ID))
 	})
@@ -945,7 +945,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				if err != nil {
 					return PullResult{}, err
 				}
-				if hasOpenAsk(asks) {
+				if hasOpenAsk(asks, run.Role, d) {
 					continue
 				}
 			}
@@ -1015,8 +1015,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
+		exclude, err := triggeredExclusions(ctx, tx, run)
+		if err != nil {
+			return PullResult{}, err
+		}
 		filtered := filterArms(fleetNodes, allPools, dossierPtr, run.Role,
-			tier, "", inFlightByPool, now, run.LowestEffort)
+			tier, "", inFlightByPool, now, run.LowestEffort, exclude)
 		filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool {
 			return c.node.ID != node.ID
 		})
@@ -1567,7 +1571,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 			return nil, err
 		}
 		tier := leaseTier(dossier, run)
-		filtered := filterArms(nodes, pools, dossier, run.Role, tier, "", inFlight, now, run.LowestEffort)
+		filtered := filterArms(nodes, pools, dossier, run.Role, tier, "", inFlight, now, run.LowestEffort, nil)
 		if _, ok := preserveQueuedArm(filtered.survivors, run); ok {
 			continue
 		}
@@ -2239,6 +2243,8 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Published      map[domain.ID]string      `json:"published,omitempty"`
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
+			// MainHead tells the node to run a repeated post-merge check on the head of main.
+			MainHead bool `json:"main_head,omitempty"`
 		}
 		if d != nil {
 			mutationOnWorker := VerifierBeforeMerge(*d)
@@ -2305,11 +2311,18 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				// delivery replayed onto the target is still one of the delivery's own commits
 				// (SPEC §3.4, K7). Left empty when no base was recorded: the verifier plugin
 				// reports fail_on_base inconclusive rather than guess one.
-				base, err := MergeBaseOID(ctx, tx, d.ID)
-				if err != nil {
+				//
+				// A repetition of a failed post-merge check runs on main's head instead and
+				// needs no base (SPEC §4.5).
+				var err error
+				if verifier.MainHead, err = repeatsPostMergeCheck(ctx, tx, *d); err != nil {
 					return "", err
 				}
-				verifier.BaseRef = base
+				if !verifier.MainHead {
+					if verifier.BaseRef, err = MergeBaseOID(ctx, tx, d.ID); err != nil {
+						return "", err
+					}
+				}
 			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
 				verifier.Checks = d.Intent.Acceptance
@@ -2581,6 +2594,39 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 func queuedLowestEffort(row domain.AuditRow) bool {
 	return (row.Kind == domain.EventRunQueued || row.Kind == domain.EventRunFailover) &&
 		slices.ContainsFunc(row.Detail.Changes, func(c domain.FieldChange) bool { return c.Field == lowestEffortField })
+}
+
+// triggeredExclusions is the union of the not: entries of the items whose triggers built
+// a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
+// Every consumed trigger counts, even if its item has since started waiting on a human.
+func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run) ([]string, error) {
+	if run.Role != domain.RunCoordinator {
+		return nil, nil
+	}
+	triggers, err := r.WakeTriggers(ctx, run.ShardKey, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range triggers {
+		if t.ConsumedByRunID == nil || *t.ConsumedByRunID != run.ID {
+			continue
+		}
+		d, err := r.Dossier(ctx, t.DossierID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range routingEntries(d.RequiredCapabilities) {
+			if e.Not {
+				out = append(out, e.String())
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // A queued coordinator pack is stored before its lease; the active policy's intent guidance is added at lease time.

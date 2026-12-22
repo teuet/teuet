@@ -12,12 +12,13 @@ import (
 // carries it through worker delivery. With no repository target, VerifierBeforeMerge is false
 // (SPEC §3.4), so there is no merge to gate and dispatch.PublishedVerifierRuns always reports
 // nil: every probe result recorded from here on is judged on the pre-merge leg.
-func preMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
+func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
 	draft := ff.draft()
+	draft.RepoTargets = append(draft.RepoTargets, targets...)
 	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 

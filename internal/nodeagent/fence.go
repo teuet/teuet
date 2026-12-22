@@ -124,12 +124,9 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 	if err != nil {
 		return "", err
 	}
-	commitOID := candidate.CommitOID
-	if commitOID == "" && candidate.Branch != "" {
-		commitOID, err = g.FetchRef(ctx, repoRoot, candidate.Branch)
-		if err != nil {
-			return "", err
-		}
+	commitOID, err := g.candidateCommit(ctx, repoRoot, candidate)
+	if err != nil {
+		return "", err
 	}
 	if commitOID == "" {
 		return "", errors.New("merge candidate lacks commit oid and branch")
@@ -159,6 +156,55 @@ func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef st
 	return newOID, nil
 }
 
+// scratchWorktree checks oid out, detached, in a fresh linked worktree of repoRoot and
+// returns its path and a function that removes it. Removal is not cancelled with ctx: the
+// directory is ours until remove returns, including when worktree add never registered it.
+func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() error, error) {
+	scratch, err := os.MkdirTemp("", "teuet-replay-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create scratch worktree directory: %w", err)
+	}
+	added := false
+	remove := func() error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		var cleanupErr error
+		if added {
+			if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "remove", "--force", scratch); e != nil {
+				cleanupErr = errors.Join(cleanupErr, e)
+			}
+		}
+		if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "prune"); e != nil {
+			cleanupErr = errors.Join(cleanupErr, e)
+		}
+		if e := os.RemoveAll(scratch); e != nil {
+			cleanupErr = errors.Join(cleanupErr, e)
+		}
+		if cleanupErr != nil {
+			return fmt.Errorf("clean scratch worktree: %w", cleanupErr)
+		}
+		return nil
+	}
+	// `git worktree add` creates the directory itself and refuses a pre-existing one, so
+	// free the path MkdirTemp reserved and let Git recreate it.
+	if err := os.Remove(scratch); err != nil {
+		return "", nil, errors.Join(fmt.Errorf("reserve scratch worktree path: %w", err), remove())
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "worktree", "add", "--detach", scratch, oid); err != nil {
+		return "", nil, errors.Join(fmt.Errorf("worktree add: %w", err), remove())
+	}
+	added = true
+	return scratch, remove, nil
+}
+
+// candidateCommit is the delivery commit of candidate, or "" for a zero candidate.
+func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, candidate merge.Candidate) (string, error) {
+	if candidate.CommitOID == "" && candidate.Branch != "" {
+		return g.FetchRef(ctx, repoRoot, candidate.Branch)
+	}
+	return candidate.CommitOID, nil
+}
+
 // replay cherry-picks the delivery commits in baseOID..commitOID, oldest first, onto
 // baseOID in a scratch, detached linked worktree, then discards it. Each commit keeps
 // its author, committer identity, and message byte for byte, trailers included; only
@@ -183,41 +229,15 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 		return "", fmt.Errorf("list delivery commits: %w", err)
 	}
 	lines := strings.Split(strings.TrimSuffix(listed, "\n"), "\n")
-	scratch, err := os.MkdirTemp("", "teuet-replay-*")
+	scratch, remove, err := scratchWorktree(ctx, repoRoot, baseOID)
 	if err != nil {
-		return "", fmt.Errorf("create scratch worktree directory: %w", err)
+		return "", err
 	}
-	added := false
 	defer func() {
-		// Cancellation of the replay must not cancel removal. The scratch directory
-		// is ours until this returns, including when worktree add never registered it.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		var cleanupErr error
-		if added {
-			if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "remove", "--force", scratch); e != nil {
-				cleanupErr = errors.Join(cleanupErr, e)
-			}
-		}
-		if _, e := merge.RunGit(cleanup, repoRoot, "worktree", "prune"); e != nil {
-			cleanupErr = errors.Join(cleanupErr, e)
-		}
-		if e := os.RemoveAll(scratch); e != nil {
-			cleanupErr = errors.Join(cleanupErr, e)
-		}
-		if cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("clean replay worktree: %w", cleanupErr))
+		if e := remove(); e != nil {
+			err = errors.Join(err, e)
 		}
 	}()
-	// `git worktree add` creates the directory itself and refuses a pre-existing one, so
-	// free the path MkdirTemp reserved and let Git recreate it.
-	if err = os.Remove(scratch); err != nil {
-		return "", fmt.Errorf("reserve scratch worktree path: %w", err)
-	}
-	if _, addErr := merge.RunGit(ctx, repoRoot, "worktree", "add", "--detach", scratch, baseOID); addErr != nil {
-		return "", fmt.Errorf("worktree add: %w", addErr)
-	}
-	added = true
 
 	for i := 0; i+2 < len(lines); i += 3 {
 		oid := strings.TrimPrefix(lines[i], "commit ")
@@ -251,9 +271,21 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 	return merge.RunGit(ctx, repoRoot, "log", "-1", "--format=%B", oid)
 }
 
-func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef string) error {
-	_, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}")
-	return err
+// VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
+// a moved tip (testCombined). A delivery that descends from the tip, or a zero candidate,
+// runs nothing.
+func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
+	if _, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}"); err != nil {
+		return err
+	}
+	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
+	if err != nil || commit == "" || tip == "" {
+		return err
+	}
+	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil {
+		return nil
+	}
+	return g.testCombined(ctx, repoRoot, tempRef, tip, commit)
 }
 
 func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (string, error) {

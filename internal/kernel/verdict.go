@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -700,6 +701,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	probe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedFails := make(map[domain.ID]int)
+	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
 	for _, ev := range rows {
 		if v, ok := verdictByID[ev.EntityID]; ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode != spotCheckConfirmed &&
@@ -732,6 +734,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 			}
 		}
 		if p, ok := probeByID[ev.EntityID]; ev.Kind == domain.EventProbeRecorded && ok {
+			testedCommit[p.ID] = auditTestedCommit(ev)
 			if publishedRuns[p.RunID] {
 				publishedProbe[p.CheckID] = p
 				if p.Result == domain.VerificationFail {
@@ -798,6 +801,10 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 			if p.ID != "" {
 				result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, p.ID)
 				result.evidence.ArtifactHashes = append(result.evidence.ArtifactHashes, p.EvidenceSHA256)
+				if oid := testedCommit[p.ID]; oid != "" && p.Result == domain.VerificationPass {
+					raw, _ := json.Marshal(oid)
+					result.evidence.Changes = append(result.evidence.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
+				}
 			}
 			disposedRegression := false
 			switch {
@@ -847,6 +854,13 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 			pending = true
 			miss("required check " + string(check.ID))
 		}
+	}
+	// A scoped regression (SPEC §4.11) already failed twice on the delivery and passed on the
+	// base, so like a failed required check it reworks the item without another re-run.
+	if p := probe[domain.ScopedCheckID]; p.Result == domain.VerificationFail {
+		result.failed, result.probeFailed = true, true
+		result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, p.ID)
+		result.evidence.ArtifactHashes = append(result.evidence.ArtifactHashes, p.EvidenceSHA256)
 	}
 	// The risk floor: fleet work on code, config, or anything irreversible owes a passing required
 	// command check; weight and declared checks can raise the evidence required, never lower it.
@@ -1001,7 +1015,12 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	return c.confirmDelivery(d, result.basis, result.evidence)
 }
 
-const postMergeRegressionRootCause = "post_merge_regression:"
+const (
+	postMergeRegressionRootCause = domain.PostMergeRegressionAskPrefix
+	// postMergeRerunOption queues one more verification of the merged delivery and decides
+	// nothing, so the owner's L3 may choose it (AnswerAsk).
+	postMergeRerunOption = "rerun_check"
+)
 
 // notePostMergeRegressions opens one Ask per check that failed twice in a row after its delivery
 // already merged (SPEC §4.5): the merge stands, the item stays delivered, and it is L3
@@ -1026,13 +1045,13 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 		}
 		question := fmt.Sprintf(
 			"Required check %s failed again on the merged delivery after one retry. The merge "+
-				"already landed and stays; this dossier stays delivered. File a fix-forward item?",
+				"already landed and stays; this dossier stays delivered. Run the check again, or file a fix-forward item?",
 			reg.CheckID)
 		prev := c.actor
 		c.actor = l0
 		_, err := c.openAsk(domain.Ask{
 			Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: key, Question: question, Options: []string{"file_fix_forward", "no_action"},
+			RootCauseKey: key, Question: question, Options: []string{postMergeRerunOption, "file_fix_forward", "no_action"},
 			Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
 			Tier: tier, State: domain.AskOpen, OpenedAt: c.at,
 		})
@@ -1042,6 +1061,25 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 		}
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+// withdrawRegressionAsks closes every open post_merge_regression Ask of d for checkID as
+// obsolete once that check passes: the system withdraws them, the owner answered nothing.
+func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) error {
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil {
+		return err
+	}
+	for _, ask := range asks {
+		id, _, _, ok := parsePostMergeRegressionKey(ask.RootCauseKey)
+		if !ok || id != checkID || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+			continue
+		}
+		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, d.ID, "obsolete"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // postMergeRegressionKey identifies one post_merge_regression Ask and its disposition: the
@@ -1086,7 +1124,8 @@ func (c command) disposedPostMergeRegressions(d domain.Dossier) (map[domain.ID]b
 }
 
 // answerPostMergeRegression applies the owner's answer to a post_merge_regression Ask (SPEC
-// §4.5). Either option, no_action or file_fix_forward, records an audited
+// §4.5). rerun_check records nothing and only queues a verification of the merged delivery.
+// Either other option, no_action or file_fix_forward, records an audited
 // disposition of the failed post-merge evidence (K3: same transaction as the Ask's own
 // answered state change) so acceptance stops treating that check as pending and the merged
 // delivery can reach confirmed on its other evidence; the merge itself never reopens.
@@ -1102,6 +1141,11 @@ func (c command) answerPostMergeRegression(ask domain.Ask, option string) error 
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	if err != nil {
 		return err
+	}
+	if option == postMergeRerunOption {
+		// No disposition: a pass confirms the item as usual, another failure opens a new
+		// Ask keyed by the new probe receipt.
+		return c.scheduleProbeRetry(d)
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventPostMergeRegressionDisposed},
@@ -1249,6 +1293,9 @@ func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, ev
 	}
 	next, err := c.save(d, next, domain.EventDossierStateChanged, evidence)
 	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if err := c.withdrawReworkCapAsk(next.ID, "obsolete"); err != nil {
 		return domain.Dossier{}, err
 	}
 	return next, c.reconcileDependents(d.ID)

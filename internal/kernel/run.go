@@ -265,6 +265,10 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit || len(req.RepoDeliveries) > 0) {
 		return receiptEvidence{}, invalid("patch identity requires a single worker commit")
 	}
+	if len(req.PackagesBrokenOnBase) > domain.MaxPackagesBrokenOnBase ||
+		(len(req.PackagesBrokenOnBase) > 0 && run.Role != domain.RunVerifier) {
+		return receiptEvidence{}, invalid("packages broken on base need a verifier receipt of at most 20 packages")
+	}
 	if len(req.Probes) > 0 && (run.Role != domain.RunVerifier || req.Outcome != domain.RunSucceeded) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
@@ -474,15 +478,20 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if _, ok := evidence.artifacts[p.EvidenceSHA256]; !ok {
 			return invalid("probe evidence is missing from the receipt")
 		}
-		if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		declared := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.ID == p.CheckID && check.Kind.IsCommand()
-		}) {
+		})
+		// The scoped regression report (SPEC §4.11) is the one undeclared check L0 accepts.
+		if !declared && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationFail) {
 			return invalid("probe check is absent from the current intent")
 		}
 		switch p.Result {
 		case domain.VerificationPass, domain.VerificationFail, domain.VerificationInconclusive:
 		default:
 			return invalid("invalid probe result")
+		}
+		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
+			return invalid("probe tested commit is not a commit ID")
 		}
 		seen[p.CheckID] = true
 	}
@@ -535,8 +544,19 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// audit event instead (SPEC §4, requirement 2): the receipt still shows it.
 			ev.Detail.ReasonCode = "reused_from:" + string(input.ReusedFrom)
 		}
+		if input.TestedCommit != "" {
+			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
+			raw, _ := json.Marshal(input.TestedCommit)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
+		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
+		}
+		if p.Result == domain.VerificationPass {
+			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
+			if err := c.withdrawRegressionAsks(d, p.CheckID); err != nil {
+				return domain.Run{}, err
+			}
 		}
 	}
 	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
@@ -563,6 +583,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if !recorded {
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
+	}
+	if len(d.RepoTargets) != 1 {
+		req.PackagesBrokenOnBase = nil // an item with several repositories records nothing
 	}
 	run, err = c.settleReceipt(run, req, evidence)
 	if err != nil {
@@ -758,6 +781,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 			return domain.Run{}, err
 		}
 	}
+	req.PackagesBrokenOnBase = nil // a run without an item has no repository to blame
 	run, err := c.settleReceipt(run, req, evidence)
 	if err != nil {
 		return domain.Run{}, err
@@ -821,6 +845,10 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		}
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: patchWithheldField, After: raw})
 	}
+	if len(req.PackagesBrokenOnBase) > 0 {
+		raw, _ := json.Marshal(req.PackagesBrokenOnBase)
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.PackagesBrokenOnBaseField, After: raw})
+	}
 	if len(req.RepoDeliveries) > 0 {
 		raw, err := json.Marshal(req.RepoDeliveries)
 		if err != nil {
@@ -870,7 +898,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			// backoff -- is not an acceptance failure, so it does not wake L2.
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
-					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected)
+					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
+						merge.IsCombinedFailure(se.Reason))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}

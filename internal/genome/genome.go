@@ -549,6 +549,7 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			domain.RunWorker:   defaultWorkerMethodDirective,
 			domain.RunReviewer: "Review the latest delivery for P0/P1 defects with concrete production failure scenarios.",
 			domain.RunCoordinator: "Decide patch, redesign, escalate_intent, or stop from scoped dossier evidence. " +
+				"When a worker stopped because the goal contradicts itself, the repository rules, or the existing schema, use escalate_intent to escalate to the supervisor with the worker's reason instead of ordering the same work again. " +
 				"Every numbered requirement in an intent needs its own required check: a probe, or kind human for docs or visuals; a check already passing on main is a guard, not fail-on-base. " +
 				"For external CLI or API requirements, include a real captured output sample in the intent; workers must not invent interfaces. " +
 				"Batch related fixes in the same files into one item. " +
