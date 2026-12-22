@@ -72,8 +72,9 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectFenceRejected, Reason: merge.ReasonPublishRefused}
 		} else if answer, err = a.externalOutcome(ctx, root, kernel.ExternalChange{
 			LocalRef: batch.TargetRef, OpID: req.OpID, DeliverySHA256: batch.DeliverySHA256,
-		}, reply); err != nil {
-			// It landed but was not compared. As submitted it stays on the list this node asks about.
+		}, reply); err != nil || answer.ObservedArtifact != nil {
+			// It was not compared, or holds other content, which only a report can carry. As
+			// submitted it stays on the list this node asks about.
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectSubmitted, ResultRef: reply.ExternalRef}
 		}
 		if err := fence.RecordOutcome(ctx, req.OpID, run.ID, run.LeaseEpoch, answer.State, answer.ResultRef, answer.Reason); err != nil {
@@ -153,28 +154,36 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 	return answer, reply.RetryAfterSeconds, err
 }
 
-// externalOutcome turns a publisher reply into the outcome L0 records. A landed commit counts
-// as committed only after its content was compared and the local branch contains it.
+// externalOutcome turns a publisher reply into the outcome L0 records. An observed commit is
+// compared with the delivery, and other content comes back as an artifact to review. A landed
+// commit counts as committed only once the local branch contains it.
 func (a *agent) externalOutcome(ctx context.Context, root string, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
 	out := kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
+	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
+		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
+		if err != nil {
+			return out, err
+		}
+		same, err := sameContent(ctx, root, reply.ObservedCommit, delivery)
+		if err != nil {
+			return out, err
+		}
+		if !same {
+			content, err := plugin.PutCommit(a.cfg.CASRoot, reply.ObservedCommit)
+			if err != nil {
+				return out, err
+			}
+			out.ObservedArtifact = &content
+		}
+	}
 	switch reply.State {
 	case plugin.PublisherSubmitted:
 		out.State, out.Reason = domain.SideEffectSubmitted, ""
 	case plugin.PublisherRejected:
 		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonExternalClosed+": "+reply.Reason
 	case plugin.PublisherCommitted:
-		landed := reply.ObservedCommit
-		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
-		if err != nil {
-			return out, err
-		}
-		same, err := sameContent(ctx, root, landed, delivery)
-		if err == nil && same {
-			out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, landed, "external content compared"
-			return out, containLanded(ctx, root, change.LocalRef, landed, change.OpID)
-		}
-		out.State, out.ResultRef, out.Reason = domain.SideEffectFenceRejected, landed, merge.ReasonExternalMismatch
-		return out, err
+		out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ObservedCommit, "external content compared"
+		return out, containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
 	}
 	return out, nil
 }
@@ -203,8 +212,15 @@ func sameContent(ctx context.Context, root, landed, delivery string) (bool, erro
 	if err != nil || parent == "" {
 		return false, err
 	}
-	want, replayErr := replayedTrees(ctx, root, parent, delivery)
 	tree, treeErr := gitLine(ctx, root, "rev-parse", landed+"^{tree}")
+	// A delivery that contains what landed before it needs no replay, which would drop the
+	// conflicts its merge commits solved.
+	if _, err := merge.RunGit(ctx, root, "merge-base", "--is-ancestor", parent, delivery); err == nil && treeErr == nil {
+		if want, err := gitLine(ctx, root, "rev-parse", delivery+"^{tree}"); err != nil || want == tree {
+			return err == nil, err
+		}
+	}
+	want, replayErr := replayedTrees(ctx, root, parent, delivery)
 	if err := errors.Join(replayErr, treeErr); err != nil {
 		return false, err
 	}

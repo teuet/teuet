@@ -8,11 +8,10 @@ import (
 
 // Ledger reasons of an external publication (SPEC §4.10).
 const (
-	ReasonExternalMismatch    = "external_content_mismatch" // the landed content is not the reviewed delivery
-	ReasonExternalClosed      = "external_closed"           // closed outside; the text from there follows
-	ReasonExternalWithdrawn   = "external_withdrawn"        // closed after the item no longer wanted it
-	ReasonPublishRefused      = "publish_refused"           // a publish call that learned nothing
-	ReasonWithdrawUnsupported = "withdraw_unsupported"      // comes with an open change nobody can withdraw
+	ReasonExternalClosed      = "external_closed"      // closed outside; the text from there follows
+	ReasonExternalWithdrawn   = "external_withdrawn"   // closed after the item no longer wanted it
+	ReasonPublishRefused      = "publish_refused"      // a publish call that learned nothing
+	ReasonWithdrawUnsupported = "withdraw_unsupported" // comes with an open change nobody can withdraw
 )
 
 // IsExternal reports whether se publishes to an external system. Every local target names a
@@ -38,8 +37,7 @@ func ExternalClosed(se domain.SideEffect) bool {
 
 // NeedsNewDelivery reports whether the external system turned the delivery of se down.
 func NeedsNewDelivery(se domain.SideEffect) bool {
-	reason := externalRejection(se)
-	return reason == ReasonExternalClosed || reason == ReasonExternalMismatch
+	return externalRejection(se) == ReasonExternalClosed
 }
 
 // ExternalOpen reports whether the external change of se can still land. A refused update

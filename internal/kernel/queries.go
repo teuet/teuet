@@ -353,6 +353,10 @@ func deriveDossierChange(
 	links []domain.ArtifactLink,
 	rows []domain.AuditRow,
 ) (*domain.ChangeSummary, error) {
+	if dispatch.DeliveredOutside(rows) {
+		// The summary, files and patch on record describe the worker's delivery, not this one.
+		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: "Changed on the external system"}}, nil
+	}
 	var closeout *domain.ApproachCloseout
 	for _, a := range slices.Backward(attempts) {
 		if a.IntentRev != d.Intent.Rev {

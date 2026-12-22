@@ -6,6 +6,7 @@
 // network on the external side:
 //
 //	fake merge unchanged|squash <target> <op_id>    (squash changes a commit only)
+//	fake push <commit> <target> <op_id>    (the change holds this commit from now on)
 //	fake edit <file> <target> <op_id>    (overwrites one published file)
 //	fake reject <reason> <target> <op_id>
 //	fake unknown <target> <op_id>
@@ -160,7 +161,7 @@ func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error
 					return plugin.PublisherReply{}, err
 				}
 			}
-			c.Delivery = *req.Delivery
+			c.Delivery, c.Observed = *req.Delivery, ""
 			c.Updates++
 		}
 	case plugin.PublisherQuery:
@@ -218,7 +219,7 @@ func (s store) describe(c *change) (plugin.PublisherReply, error) {
 	case "unknown":
 		return plugin.PublisherReply{State: plugin.PublisherUnknown, ExternalRef: c.Ref, Reason: "fate cannot be determined"}, nil
 	}
-	return plugin.PublisherReply{State: plugin.PublisherSubmitted, ExternalRef: c.Ref}, nil
+	return plugin.PublisherReply{State: plugin.PublisherSubmitted, ExternalRef: c.Ref, ObservedCommit: c.Observed}, nil
 }
 
 func gitOut(repo string, args ...string) (string, error) {
@@ -248,6 +249,8 @@ func (s store) control(args []string) error {
 	switch {
 	case verb == "merge" && len(rest) == 3 && (rest[0] == "unchanged" || rest[0] == "squash"):
 		c.Status, c.Merge = "merged", rest[0]
+	case verb == "push" && len(rest) == 3 && c.Delivery.Commit != nil:
+		c.Observed = rest[0]
 	case verb == "edit" && len(rest) == 3 && c.Delivery.Files != nil:
 		c.Edits++
 		if err := os.WriteFile(s.path("content", c.Ref, rest[0]), []byte("edited outside\n"), 0o644); err != nil {

@@ -1118,7 +1118,12 @@ func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, ev
 
 // ownDelivery reports whether the current delivery is a human's own commit: one observed on an
 // ordinary branch rather than produced by a fleet run, so no worker wrote it and no verifier ran it.
+// Content changed on the external system is nobody's own commit, wherever it was observed since.
 func (c command) ownDelivery(d domain.Dossier) (bool, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil || dispatch.DeliveredOutside(rows) {
+		return false, err
+	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
 		return false, err

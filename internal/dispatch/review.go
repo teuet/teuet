@@ -134,7 +134,7 @@ func reviewRoundMatches(rows []domain.AuditRow, artifact domain.Hash) map[domain
 	matches := make(map[domain.ID]bool)
 	seenDelivery := false
 	for _, ev := range rows {
-		if deliveryEvent(ev) || reviewReopenedEvent(ev) {
+		if DeliveryEvent(ev) || reviewReopenedEvent(ev) {
 			clear(matches)
 			seenDelivery = ev.Detail.ArtifactHashes[0] == artifact
 		}
@@ -211,7 +211,7 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 	var cleared []domain.Hash
 	var end int
 	for i, row := range slices.Backward(history) {
-		if !deliveryEvent(row) {
+		if !DeliveryEvent(row) {
 			if end > 0 && row.Kind == domain.EventReworkDecided && row.Detail.ReasonCode == "merge_conflict" && cleared == nil {
 				if len(row.Detail.ArtifactHashes) == 0 {
 					return nil

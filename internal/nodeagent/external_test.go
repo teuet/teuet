@@ -45,6 +45,25 @@ var fakePublisherBin = sync.OnceValues(func() (string, error) {
 	return dir, os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755)
 })
 
+// emptyLedger is one migrated ledger file. Every drill starts from a copy, because the
+// migrations are the slowest part of a drill under the race detector.
+var emptyLedger = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "teuet-ledger-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "ledger.sqlite")
+	db, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 type drillClock struct{ at time.Time }
 
 func (c *drillClock) Now() time.Time { return c.at }
@@ -77,7 +96,11 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 		t: t, ctx: t.Context(), root: testRepository(t), fake: filepath.Join(bin, "teuet-publisher-fake"),
 		clock: &drillClock{baseTime}, owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 	}
-	x.db, err = store.OpenSQLite(x.ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	ledger, err := emptyLedger()
+	x.ok(err)
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	x.ok(os.WriteFile(path, ledger, 0o600))
+	x.db, err = store.OpenSQLite(x.ctx, path)
 	x.ok(err)
 	t.Cleanup(func() { _ = x.db.Close() })
 	ids := &testIDs{}
@@ -325,15 +348,13 @@ func (x *externalDrill) outside(se domain.SideEffect, verb ...string) {
 func (x *externalDrill) land(se domain.SideEffect, commit string) {
 	x.t.Helper()
 	x.outside(se, "merge", "unchanged")
-	path := filepath.Join(os.Getenv("TEUET_FAKE_PUBLISHER_DIR"), "changes", se.ResultRef+".json")
-	raw, err := os.ReadFile(path)
-	x.ok(err)
-	var change map[string]any
-	x.ok(json.Unmarshal(raw, &change))
-	change["observed"] = commit
-	raw, err = json.Marshal(change)
-	x.ok(err)
-	x.ok(os.WriteFile(path, raw, 0o644))
+	x.observe(se, commit)
+}
+
+// observe makes commit the content the change of se holds.
+func (x *externalDrill) observe(se domain.SideEffect, commit string) {
+	x.t.Helper()
+	x.outside(se, "push", commit)
 }
 
 func (x *externalDrill) change(se domain.SideEffect) (status string) {
@@ -483,34 +504,102 @@ func TestExternalReworkWhileWaiting(t *testing.T) {
 	x.equal("local branch", x.main(), second)
 }
 
-func TestExternalMismatchNeedsReview(t *testing.T) {
+// reviewed lets a reviewer approve the content that came from outside. No worker is asked.
+func (x *externalDrill) reviewed(commit string) {
+	x.t.Helper()
+	x.idle(domain.RunWorker)
+	artifact, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
+	x.ok(err)
+	x.finish(x.pull(domain.RunReviewer).Run, kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{fixtureKernelArtifact(domain.ArtifactReview, "reviewed "+commit)},
+		Review: &kernel.ReviewDisposition{ArtifactSHA256: artifact.SHA256, Decision: domain.DecisionApprove},
+	})
+	x.idle(domain.RunReviewer)
+}
+
+// approve records alice's verdict on the current delivery.
+func (x *externalDrill) approve(d domain.Dossier) {
+	x.t.Helper()
+	d = x.dossier(d)
+	_, err := x.l0.RecordVerdict(x.ctx, x.owner, kernel.VerdictRequest{
+		DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256, Decision: domain.DecisionApprove,
+		Provenance: domain.VerdictHuman, IdempotencyKey: string(d.Delivery.ArtifactSHA256) + string(d.ID),
+	})
+	x.ok(err)
+}
+
+func TestExternalOtherContentLands(t *testing.T) {
 	x := newExternalDrill(t, "fake")
 	base := x.main()
 	d := x.submitted(x.commit(base, "a.txt=1"))
 	landed := x.commit(base, "a.txt=other")
 	x.land(x.effect(d), landed)
 	x.pass(x.node, askDue)
-	x.expect(d, domain.DossierRunning, domain.WaitNone, domain.SideEffectFenceRejected)
-	x.equal("reason", x.effect(d).Reason, merge.ReasonExternalMismatch)
-	x.equal("local branch", x.main(), base)
-
-	// Another delivery that is not the landed content does not confirm either.
-	x.deliver(x.commit(base, "a.txt=3"))
-	_, receipt := x.merge()
-	x.equal("second mismatch", receipt.ErrorMessage, merge.ReasonExternalMismatch)
-
-	worker := x.pull(domain.RunWorker)
-	if !strings.Contains(worker.Brief, "Deliver exactly the content of "+landed) || worker.Run.LowestEffort {
-		t.Fatalf("rework lowest=%v brief: %s", worker.Run.LowestEffort, worker.Brief)
-	}
-	x.finish(worker.Run, kernel.RunReceipt{Outcome: domain.RunCancelled})
-	x.ok(x.l0.Sweep(x.ctx))
-	x.deliver(x.commit(base, "a.txt=other"))
-	_, receipt = x.merge()
-	x.equal("reviewed landed content", receipt.Outcome, domain.RunSucceeded)
-	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+	x.equal("item", x.dossier(d).State, domain.DossierDelivered)
+	x.equal("publication", x.effect(d).State, domain.SideEffectCommitted)
 	x.equal("local branch", x.main(), landed)
+	x.approve(d)
+	x.equal("item without the review", x.dossier(d).State, domain.DossierDelivered)
+	x.reviewed(landed)
+	x.idle(domain.RunMerge)
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
 	x.equal("operations", len(x.effects(d)), 1)
+}
+
+// TestOpenChangeWithNewCommitBecomesTheDelivery: bob merges main with a conflict into the open
+// change. The result is reviewed, and its squash is recognized when it lands.
+func TestOpenChangeWithNewCommitBecomesTheDelivery(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	base := x.main()
+	delivery := x.commit(base, "a.txt=1")
+	d := x.submitted(delivery)
+	other := x.commit(base, "a.txt=2")
+	tree := testGit(t, x.root, "rev-parse", x.commit(delivery, "a.txt=1 and 2", "b.txt=bob")+"^{tree}")
+	merged := testGit(t, x.root, "commit-tree", tree, "-p", delivery, "-p", other, "-m", "merge main")
+
+	x.observe(x.effect(d), merged)
+	x.pass(x.node, askDue)
+	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+	content, err := plugin.PutCommit(x.node.cfg.CASRoot, merged)
+	x.ok(err)
+	x.equal("delivery", x.dossier(d).Delivery.ArtifactSHA256, content.SHA256)
+	x.equal("local branch", x.main(), base)
+	x.ok(x.node.sendHeartbeat(x.ctx))
+	x.equal("expected content", x.node.external[0].DeliverySHA256, content.SHA256)
+	before := x.audit()
+	x.ok(x.node.askExternal(x.ctx))
+	x.equal("events after an unchanged answer", x.audit(), before)
+
+	x.reviewed(merged)
+	x.approve(d)
+	x.idle(domain.RunMerge)
+	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+
+	squash := testGit(t, x.root, "commit-tree", tree, "-p", other, "-m", "squashed")
+	x.land(x.effect(d), squash)
+	x.pass(x.node, askDue)
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+	x.equal("local branch", x.main(), squash)
+}
+
+// TestExternalCommitDuringRework: a commit from outside replaces the rejected delivery and ends
+// the worker run that was correcting it.
+func TestExternalCommitDuringRework(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	base := x.main()
+	d := x.submitted(x.commit(base, "a.txt=1"))
+	x.rework(d)
+	worker := x.pull(domain.RunWorker).Run
+	fixed := x.commit(base, "a.txt=2")
+	x.observe(x.effect(d), fixed)
+	x.pass(x.node, askDue)
+	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+	x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+		run, err := r.Run(x.ctx, worker.ID)
+		x.equal("worker run has ended", run.EndedAt != nil, true)
+		return err
+	}))
+	x.reviewed(fixed)
 }
 
 func TestExternalLostReceiptAndRepeat(t *testing.T) {
@@ -793,8 +882,9 @@ func TestExternalContainedCommitIsCompared(t *testing.T) {
 	testGit(t, x.root, "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "other work")
 	x.land(x.effect(d), x.main())
 	x.pass(x.node, askDue)
-	x.equal("reason", x.effect(d).Reason, merge.ReasonExternalMismatch)
-	x.equal("item", x.dossier(d).State, domain.DossierRunning)
+	artifact, err := plugin.PutCommit(x.node.cfg.CASRoot, x.main())
+	x.ok(err)
+	x.equal("delivery to review", x.dossier(d).Delivery.ArtifactSHA256, artifact.SHA256)
 }
 
 func TestExternalDivergedLocalBranch(t *testing.T) {
