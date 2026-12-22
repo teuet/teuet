@@ -3,7 +3,6 @@ package nodeagent
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,9 +15,10 @@ import (
 // It runs go test for the packages the delivery affects, on the replayed tree, but only
 // when main's own commits since the merge base affect one of them too: two changes that
 // share no package cannot fail together through a test. A failure is judged like a scoped
-// verifier run (plugin.JudgeScoped): only a package that fails twice here and passes on the
-// tip rejects the delivery, with *merge.CombinedFailure. A repository without a go.mod at
-// its root, and a delivery or tip without Go changes, run nothing.
+// verifier run (plugin.JudgeScoped): only a package that fails twice here in the same test,
+// or without naming one, and passes on the tip rejects the delivery, with
+// *merge.CombinedFailure. A repository without a go.mod at its root, and a delivery or tip
+// without Go changes, run nothing.
 func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip, commit string) error {
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", tempRef+":go.mod"); err != nil {
 		return nil
@@ -100,7 +100,7 @@ func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip
 	if len(regressions) == 0 {
 		return nil
 	}
-	tests := failingTests(res.Stdout + res.Stderr)
+	tests := plugin.FailingTests(res.Stdout + res.Stderr)
 	failures := make([]string, 0, len(regressions))
 	for _, pkg := range regressions {
 		if names := tests[pkg]; len(names) > 0 {
@@ -120,25 +120,4 @@ func verifierEnv() []string {
 
 func hasGoFile(files []string) bool {
 	return slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") })
-}
-
-var (
-	failedTestLine = regexp.MustCompile(`^--- FAIL: (\S+)`)
-	packageResult  = regexp.MustCompile(`^(?:FAIL|ok)\s+(\S+)`)
-)
-
-// failingTests maps each package to the top-level tests `go test` printed as failed. The
-// output of one package is printed together and ends with its FAIL or ok line.
-func failingTests(output string) map[string][]string {
-	byPkg := map[string][]string{}
-	var pending []string
-	for line := range strings.SplitSeq(output, "\n") {
-		if m := failedTestLine.FindStringSubmatch(line); m != nil {
-			pending = append(pending, m[1])
-		} else if m := packageResult.FindStringSubmatch(line); m != nil {
-			byPkg[m[1]] = pending
-			pending = nil
-		}
-	}
-	return byPkg
 }
