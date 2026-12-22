@@ -121,14 +121,16 @@ experimental until two independent publishers run on it.
 
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
 that serves the repository, and give a branch of the repository the target
-`<name>=<target>` (see [Setup](SETUP.md)). `target` in a request is the external
-target of the item's branch. How teuet uses the replies is in [SPEC §4.10](SPEC.md).
+`<name>=<target>` (see [Setup](SETUP.md)). A branch sends commits. A place
+without a checkout, registered with `teuet repo add --external`, sends files.
+`target` in a request is the external target of the item's branch or place. How
+teuet uses the replies is in [SPEC §4.10](SPEC.md).
 
 | Request | Fields |
 |---|---|
 | `publish` | `op, op_id, target, delivery`. Create or update the external change and return without waiting for people. `delivery` is `{sha256, commit: {repository, id, base}}` or `{sha256, files: {path}}`, exactly one of the two. `repository` is a local path the node owns, and `id` and `base` are commit IDs in it. `path` is a directory with the delivered files, read-only for the publisher. |
 | `query` | `op, op_id, target, external_ref`, and `repository` for a commit or `observe_path` for files. Read the current state. `observe_path` is an empty directory the node owns. `external_ref` is optional: the publisher finds the change from `op_id` and `target` alone, so `publish` writes `op_id` into the external change. |
-| `withdraw` | `op, op_id, target, external_ref`. Close the external change if it is still open. |
+| `withdraw` | `op, op_id, target, external_ref`, and `repository` or `observe_path` as for `query`. Close the external change if it is still open. The reply `rejected`, or `committed` for a commit, is final; after any other a `query` follows. |
 
 A reply is `{state, external_ref, observed_commit, result_ref, reason,
 retry_after_seconds}`. `state` is `submitted`, `committed`, `rejected` or
@@ -158,6 +160,11 @@ Rules, enforced by `TestPublisherContract`:
   `observe_path`, including changes other people made. The node hashes that
   directory itself; the publisher reports no hash. A publish that is committed
   at once is followed by a query, so only `query` fills `observe_path`.
+- Write exactly the published files into `observe_path`: the same relative paths
+  and bytes, regular files only, and nothing of your own. An item is confirmed
+  only when the directory has the hash of the delivery. Anything else, also an
+  empty directory, sends the item back to a worker. When you could not read the
+  target, reply with an error instead of `committed`.
 - The publisher holds its own credentials, gets none from teuet and never
   prints them.
 - `reason` and error messages are untrusted text. The client redacts and bounds
@@ -166,8 +173,8 @@ Rules, enforced by `TestPublisherContract`:
 The client (`NewCommandPublisher` in `internal/plugin`) runs each call under a
 deadline, checks the handshake and version, limits the output to 64 KiB, and
 rejects unknown states, missing fields and an `observed_commit` that is not a
-commit ID. The node sends commits only so far; several repositories per item
-are not covered. Exit status is not part of the contract; the reply is.
+commit ID. Several repositories per item are not covered. Exit status is not
+part of the contract; the reply is.
 
 ```json
 {

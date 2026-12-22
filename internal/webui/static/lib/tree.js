@@ -203,7 +203,7 @@ export function headlineKind(c) {
 export function phrase(c) {
   const kind = headlineKind(c);
   const h = c.headline || {};
-  const stage = stageName(h.stage || "work");
+  const stage = stageName(h.name || h.stage || "work");
   switch (kind) {
     case "landed":
       return "";
@@ -234,7 +234,7 @@ export function phrase(c) {
 
 function cellLabel(c, stage) {
   const p = step(c, stage);
-  return t("work.cell", { handle: c.handle || c.label, stage: stageName(stage), status: statusName(p.status) });
+  return t("work.cell", { handle: c.handle || c.label, stage: stageName(p.name || stage), status: statusName(p.status) });
 }
 
 function stageCell(stage) {

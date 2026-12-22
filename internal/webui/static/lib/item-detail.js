@@ -203,7 +203,9 @@ function summaryText(view, stage, cell) {
     }
     case "merge": {
       const s = latestSideEffect(view.side_effects || []);
-      return s ? `${s.action} ${s.state === "committed" && s.result_ref ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
+      const landed = s?.state === "committed" && s.result_ref;
+      if (view.merge_name) return s ? (landed ? oneLine(s.result_ref, 40) : s.state) : t("detail.merge.none");
+      return s ? `${s.action} ${landed ? shortHash(s.result_ref).slice(0, 7) : s.state}` : t("detail.merge.none");
     }
     default: {
       const v = last(humanVerdicts(view));
@@ -233,7 +235,7 @@ const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { 
 function phraseOf(cell) {
   const h = cell?.headline;
   if (!h?.stage) return "";
-  const label = cell.state === "confirmed" ? [t(`detail.stage.${h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
+  const label = cell.state === "confirmed" ? [t(`detail.stage.${h.name || h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
   return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
 }
 
@@ -403,8 +405,9 @@ function stageBody(ctx, item, stage, cell) {
     const current = latestSideEffect(effects);
     rows = effects.map((s) => {
       const done = s.state === "committed", bad = s.state === "fence_rejected" || s.state === "outcome_unknown";
-      const line = done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
-      return row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
+      const line = view.merge_name ? (done ? t("detail.publish.done", { target: oneLine(s.target, 60), version: oneLine(s.result_ref, 40) }) : oneLine(s.target, 60))
+        : done && s.action === "merge" && s.result_ref ? t(s === current ? "detail.merge.target" : "detail.merge.done", { target: oneLine(s.target, 60), sha: shortHash(s.result_ref).slice(0, 7) }) : `${s.action} ${oneLine(s.target, 60)}`;
+      return row([line, allowed].filter(Boolean).join(" · "), done ? "" : tone(s.state, bad ? "danger" : "warn"), s.irreversible && !view.merge_name ? (bad ? tone("irreversible", "danger") : tone(t("detail.merge.push", { target: oneLine(s.target, 60) }), "muted")) : "");
     });
   } else {
     // Verdict lines read newest first, each with its own time, so a rejected-then-approved item never reads
@@ -1076,6 +1079,7 @@ function paintContent(entry, { quiet = false } = {}) {
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
   const merge = $('[data-stage="merge"]');
   merge.hidden = Boolean(view.no_target || view.operation);
+  merge.querySelector(".ip-word").textContent = t(`detail.stage.${view.merge_name || "merge"}`);
   $("[data-operation]")?.remove();
   if (view.operation) $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: view.operation.state } },
     t("detail.operation", { place: view.operation.place, state: t(`detail.operation.${view.operation.state}`) })));

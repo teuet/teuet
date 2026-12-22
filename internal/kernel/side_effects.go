@@ -601,10 +601,9 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 
 // openOutcomeAsk asks the owner of a live item whether the unknown effect se happened.
 func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
-	options, asked := []string{"resolved_committed", "resolved_not_applied", "park"}, !domain.TerminalState(d.State)
+	asked := !domain.TerminalState(d.State)
 	if merge.IsExternal(se) {
-		// Only a compared commit confirms, so nobody is offered to declare the change landed.
-		options, asked = options[1:], externalWanted(d, se)
+		asked = externalWanted(d, se)
 	}
 	if !asked {
 		return nil
@@ -615,7 +614,7 @@ func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
 		DossierIDs:     []domain.ID{d.ID},
 		RootCauseKey:   outcomeUnknownAskPrefix + string(se.OpID),
 		Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID),
-		Options:        options,
+		Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
 		TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier:           domain.InboxP0,
@@ -681,6 +680,8 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 // mutation shared by `teuet side-effect resolve` and answering its matching outcome_unknown
 // irreversible_risk Ask directly (N5; SPEC §4.10, §8.6). It does not close any Ask; callers
 // that are not themselves answering one close the matching outcome_unknown Ask afterward.
+// Only compared content confirms an external publication, so "it landed" sends a node to ask the
+// publisher and settles nothing.
 func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectState, resultRef, reason string) (domain.SideEffect, error) {
 	se, err := c.tx.SideEffect(c.ctx, opID)
 	if err != nil {
@@ -705,11 +706,17 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	next.State = state
 	next.ResultRef = cmp.Or(resultRef, se.ResultRef)
 	next.Reason = reason
+	if merge.IsExternal(se) && state == domain.SideEffectCommitted {
+		next.State, next.ResultRef, next.Reason = domain.SideEffectSubmitted, se.ResultRef, merge.ReasonSaidCommitted
+	}
 	next.UpdatedAt = later(c.at, se.RequestedAt)
 
 	kind := domain.EventSideEffectCommitted
-	if state == domain.SideEffectFenceRejected {
+	switch next.State {
+	case domain.SideEffectFenceRejected:
 		kind = domain.EventSideEffectFenceRejected
+	case domain.SideEffectSubmitted:
+		kind = domain.EventSideEffectSubmitted
 	}
 	ev := c.event(kind, domain.EntitySideEffect, domain.ID(next.OpID), &next.DossierID)
 	ev.Detail.ReasonCode = reason
@@ -844,7 +851,11 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 		lowest = false
 	}
 	if external {
-		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and commit the result.", false
+		handIn := "commit the result"
+		if d.Bundled() && d.Delivery != nil {
+			prevCommit, handIn = string(d.Delivery.ArtifactSHA256), "leave the result in the given directory"
+		}
+		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and "+handIn+".", false
 	}
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools,

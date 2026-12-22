@@ -933,6 +933,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
+		if len(repoIDs) == 0 {
+			claims = nil // the claim on an external place only keeps its runs apart
+		}
 		var reviewChangedPaths []string
 		if dossierPtr != nil && leased.Role == domain.RunReviewer {
 			if reviewChangedPaths, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
@@ -970,7 +973,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
-			Place:           dossier.Place(),
+			Place:           dossier.Operation(),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
@@ -1809,12 +1812,15 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	if d == nil {
 		return nil, nil, nil, nil
 	}
+	if d.Bundled() {
+		return nil, nil, nil, nil // the lease names repositories to check out only
+	}
 	var ids []domain.ID
 	for _, t := range d.RepoTargets {
 		ids = append(ids, t.RepoID)
 	}
 	slices.Sort(ids)
-	if d.Bundled() || run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		return ids, nil, nil, nil
 	}
 	refs := map[domain.ID]string{}
@@ -2086,9 +2092,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
 	}
-	if place := d.Place(); place != "" {
+	if place := d.Operation(); place != "" {
 		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
-	} else if len(d.RepoTargets) > 0 {
+	} else if !d.Bundled() {
 		b.WriteString("Repo targets:\n")
 		targets := slices.Clone(d.RepoTargets)
 		slices.SortFunc(targets, func(x, y domain.RepoTarget) int {
@@ -2108,7 +2114,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
 	if run.Role == domain.RunReviewer {
-		if place := d.Place(); place != "" {
+		if place := d.Operation(); place != "" {
 			fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
 		} else if d.Bundled() {
 			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
@@ -2207,7 +2213,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
 		}
-		if place := d.Place(); place != "" {
+		if place := d.Operation(); place != "" {
 			done, err := OperationDone(ctx, tx, *d)
 			if err != nil {
 				return "", err

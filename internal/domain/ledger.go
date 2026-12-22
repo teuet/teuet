@@ -192,9 +192,17 @@ func (t PublicationTarget) PublishesTo(target string) bool {
 	return external != "" && (target == external || strings.HasPrefix(target, external+"@"))
 }
 
-// Target returns the setting for branch. A branch missing from a non-empty list is an error.
+// Target returns the setting for branch, "" for an external place. A branch missing from a
+// non-empty list is an error.
 func (r Repository) Target(branch string) (PublicationTarget, error) {
 	if r.External() {
+		if branch == "" && len(r.Targets) == 1 {
+			return r.Targets[0], nil
+		}
+		if branch == "" {
+			name := strings.TrimPrefix(r.Root, ExternalRootPrefix)
+			return PublicationTarget{}, fmt.Errorf("external place %s has no target; set it with: teuet repo add --external %s --target \"<publisher>=<external target>\"", name, name)
+		}
 		return PublicationTarget{}, fmt.Errorf("repository %s (%s) is an external place and has no branch %s", r.ID, r.Root, branch)
 	}
 	if len(r.Targets) == 0 {

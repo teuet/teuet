@@ -24,6 +24,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for a vendor other than the author's. `other_vendor_wait_minutes` moved from the
   policy thresholds to the autonomy policy, which only a person changes.
 - `teuet repo add --external <name>` registers a place without a checkout.
+- An item for an external place with a publisher delivers files. They are published
+  after review and checks, and confirmed when the node has compared what the place
+  holds. A person who says that an unknown publication landed no longer settles it
+  without that comparison.
 - Content changed on the external system becomes a delivery of the item and is
   reviewed directly, without a worker run. A publisher can report a commit added
   to an open change as `observed_commit` with `submitted`.

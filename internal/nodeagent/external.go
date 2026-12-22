@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,28 +29,65 @@ type externalWatch struct {
 }
 
 // publisherFor finds teuet-publisher-<name> on the node's own path for "<name>=<target>" and
-// starts the request a query needs.
-func publisherFor(publishTo, root string, opID domain.Hash) (*plugin.CommandPublisher, plugin.PublisherRequest, error) {
+// starts the request a query needs. A place without a branch ref takes files: a query writes what
+// it holds into observe, an empty directory.
+func publisherFor(publishTo, ref, root, observe string, opID domain.Hash) (*plugin.CommandPublisher, plugin.PublisherRequest, error) {
 	name, target, _ := strings.Cut(publishTo, "=")
 	path, err := exec.LookPath("teuet-publisher-" + name)
-	return plugin.NewCommandPublisher(path), plugin.PublisherRequest{OpID: string(opID), Target: target, Repository: root}, err
+	call := plugin.PublisherRequest{OpID: string(opID), Target: target}
+	if ref == "" {
+		call.ObservePath = observe
+	} else {
+		call.Repository = root
+	}
+	return plugin.NewCommandPublisher(path), call, err
+}
+
+var errForbiddenMessage = errors.New(merge.ReasonForbiddenCommitMessage)
+
+// publisherDelivery is the reviewed delivery in the form its target takes. The files of a bundle
+// are unpacked into dir, read-only.
+func (a *agent) publisherDelivery(ctx context.Context, batch mergeBatchInput, root, dir string) (*plugin.PublisherDelivery, error) {
+	out := &plugin.PublisherDelivery{SHA256: string(batch.DeliverySHA256)}
+	if batch.TargetRef == "" {
+		out.Files = &plugin.PublisherFiles{Path: dir}
+		if _, err := a.unpackBundle(ctx, batch.DeliverySHA256, dir); err != nil {
+			return nil, err
+		}
+		return out, makeReadOnly(dir)
+	}
+	commit := batch.Candidates[0].CommitOID
+	message, messageErr := merge.RunGit(ctx, root, "log", "-1", "--format=%B", commit)
+	base, baseErr := gitLine(ctx, root, "merge-base", batch.TargetRef, commit)
+	if err := errors.Join(messageErr, baseErr); err != nil {
+		return nil, err
+	}
+	if merge.ForbiddenCommitMessage(message) {
+		return nil, errForbiddenMessage
+	}
+	out.Commit = &plugin.PublisherCommit{Repository: root, ID: commit, Base: base}
+	return out, nil
 }
 
 // publishExternal hands the reviewed delivery to the publisher under the fence of a merge run
 // and records the reply. It never waits for people (SPEC §4.10).
 func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch mergeBatchInput, root string) kernel.RunReceipt {
-	delivery := batch.Candidates[0].CommitOID
-	req := merge.FenceRequest(run.ID, run.LeaseEpoch, batch.Candidates[0])
-	publisher, call, lookErr := publisherFor(batch.PublishTo, root, req.OpID)
-	message, messageErr := merge.RunGit(ctx, root, "log", "-1", "--format=%B", delivery)
-	base, baseErr := gitLine(ctx, root, "merge-base", batch.TargetRef, delivery)
-	if err := errors.Join(lookErr, messageErr, baseErr); err != nil {
+	scratch, err := os.MkdirTemp("", "teuet-publish-*")
+	if err != nil {
 		return environmentFailure("prepare publication: %v", err)
 	}
+	defer removeTree(scratch)
+	observe := filepath.Join(scratch, "observed")
+	req := merge.FenceRequest(run.ID, run.LeaseEpoch, batch.Candidates[0])
+	publisher, call, lookErr := publisherFor(batch.PublishTo, batch.TargetRef, root, observe, req.OpID)
+	delivery, err := a.publisherDelivery(ctx, batch, root, filepath.Join(scratch, "delivery"))
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
-	if merge.ForbiddenCommitMessage(message) {
-		failReceipt(&receipt, plugin.ErrorFailure, merge.ReasonForbiddenCommitMessage)
+	if errors.Is(err, errForbiddenMessage) {
+		failReceipt(&receipt, plugin.ErrorFailure, "%v", err)
 		return receipt
+	}
+	if err := errors.Join(lookErr, err, os.Mkdir(observe, 0o700)); err != nil {
+		return environmentFailure("prepare publication: %v", err)
 	}
 	fence := NewFence(a.client)
 	check, err := fence.Check(ctx, req)
@@ -57,10 +96,10 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 	}
 	answer := kernel.ResolveSideEffectRequest{State: check.State, Reason: check.Reason}
 	if check.Allowed {
-		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: &plugin.PublisherDelivery{
-			SHA256: string(batch.DeliverySHA256),
-			Commit: &plugin.PublisherCommit{Repository: root, ID: delivery, Base: base},
-		}})
+		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery})
+		if delivery.Files != nil && reply.State == plugin.PublisherCommitted {
+			reply.State = plugin.PublisherSubmitted // only a query shows what the place holds; it follows
+		}
 		var refused *plugin.PublisherError
 		if err != nil && !errors.As(err, &refused) {
 			// The change may exist: ask once, and never publish blindly again.
@@ -70,7 +109,7 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 		}
 		if refused != nil {
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectFenceRejected, Reason: merge.ReasonPublishRefused}
-		} else if answer, err = a.externalOutcome(ctx, root, kernel.ExternalChange{
+		} else if answer, err = a.externalOutcome(ctx, call, kernel.ExternalChange{
 			LocalRef: batch.TargetRef, OpID: req.OpID, DeliverySHA256: batch.DeliverySHA256,
 		}, reply); err != nil || answer.ObservedArtifact != nil {
 			// It was not compared, or holds other content, which only a report can carry. As
@@ -124,21 +163,27 @@ func (a *agent) askExternal(ctx context.Context) error {
 	return nil
 }
 
-// askPublisher withdraws an unwanted change and reads its state. It also returns the seconds
+// askPublisher withdraws an unwanted change and reads its state. A withdrawal that names the end
+// of the change needs no query, except that only a query fills the directory of landed files. It also returns the seconds
 // the publisher wants to be left alone.
 func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) (answer kernel.ResolveSideEffectRequest, seconds int, err error) {
-	root := a.cfg.RepoRoots[change.RepoID]
-	publisher, call, err := publisherFor(change.PublishTo, root, change.OpID)
+	observe, err := os.MkdirTemp("", "teuet-observed-*")
+	if err != nil {
+		return answer, 0, err
+	}
+	defer removeTree(observe)
+	publisher, call, err := publisherFor(change.PublishTo, change.LocalRef, a.cfg.RepoRoots[change.RepoID], observe, change.OpID)
 	if err != nil {
 		return answer, 0, err
 	}
 	call.ExternalRef = change.ExternalRef
+	var reply plugin.PublisherReply
 	if change.Withdraw && change.ExternalRef != "" {
-		_, err = publisher.Withdraw(ctx, call)
+		reply, err = publisher.Withdraw(ctx, call)
 	}
 	unsupported := errors.Is(err, plugin.ErrPublisherUnsupported)
-	var reply plugin.PublisherReply
-	if err == nil || unsupported {
+	ended := reply.State == plugin.PublisherRejected || reply.State == plugin.PublisherCommitted && call.ObservePath == ""
+	if err == nil && !ended || unsupported {
 		reply, err = publisher.Query(ctx, call)
 	}
 	var refused *plugin.PublisherError
@@ -146,7 +191,7 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 		return answer, refused.RetryAfterSeconds, err
 	}
 	if err == nil {
-		answer, err = a.externalOutcome(ctx, root, change, reply)
+		answer, err = a.externalOutcome(ctx, call, change, reply)
 	}
 	if unsupported && answer.State == domain.SideEffectSubmitted {
 		answer.Reason = merge.ReasonWithdrawUnsupported
@@ -156,8 +201,10 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 
 // externalOutcome turns a publisher reply into the outcome L0 records. An observed commit is
 // compared with the delivery, and other content comes back as an artifact to review. A landed
-// commit counts as committed only once the local branch contains it.
-func (a *agent) externalOutcome(ctx context.Context, root string, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
+// commit counts as committed only once the local branch contains it, and files only when the
+// directory the query filled has the hash of the delivery.
+func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherRequest, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
+	root := call.Repository
 	out := kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
 	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
 		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
@@ -182,6 +229,17 @@ func (a *agent) externalOutcome(ctx context.Context, root string, change kernel.
 	case plugin.PublisherRejected:
 		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonExternalClosed+": "+reply.Reason
 	case plugin.PublisherCommitted:
+		if call.ObservePath != "" {
+			held, _, err := plugin.HashDir(call.ObservePath)
+			if err != nil && !errors.Is(err, domain.ErrEmptyBundle) {
+				return out, err
+			}
+			out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ResultRef, "external content compared"
+			if held != change.DeliverySHA256 {
+				out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonContentMismatch
+			}
+			return out, nil
+		}
 		out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ObservedCommit, "external content compared"
 		return out, containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
 	}

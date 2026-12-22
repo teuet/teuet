@@ -298,6 +298,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				return domain.DossierView{}, err
 			}
 		}
+		if wait != nil {
+			if err := markNoAsker(ctx, r, wait, sideEffects); err != nil {
+				return domain.DossierView{}, err
+			}
+		}
 		folded, foldedRuns, err := foldedAttempts(ctx, r, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -314,6 +319,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Dossier:         d,
 			NoTarget:        len(d.RepoTargets) == 0,
 			Operation:       operationStatus(d, sideEffects, asks),
+			MergeName:       d.MergeName(),
 			Wait:            wait,
 			IntentHistory:   history,
 			Moves:           moves,
@@ -984,7 +990,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		if change := submittedChange(sideEffects, d.ID); change != nil && outside == nil && d.State == domain.DossierDelivered {
-			outsideWait, outside = domain.WaitExternal, &domain.WaitDetail{Token: change.ResultRef}
+			outsideWait, outside = domain.WaitExternal, &domain.WaitDetail{Token: cmp.Or(change.ResultRef, string(change.OpID))}
 		}
 		// Timed parks written before the outside wait values could store none.
 		legacyTimedPark := outsideWait == domain.WaitTime && d.WaitingOn == domain.WaitNone

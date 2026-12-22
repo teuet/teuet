@@ -242,6 +242,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			note := ""
 			if len(d.RepoTargets) == 0 {
 				note = ". " + noTargetText
+			} else if d.Place() != "" {
+				note = ". Outside target: " + d.Place()
 			}
 			return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
 		}
@@ -336,6 +338,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			})
 			if err != nil {
 				return opResult{}, err
+			}
+			if resolved.State == domain.SideEffectSubmitted {
+				return summary(resolved, "side effect %s is not settled yet: a node asks the publisher and compares what landed", resolved.OpID), nil
 			}
 			return summary(resolved, "side effect %s resolved as %s", resolved.OpID, *outcome), nil
 		}

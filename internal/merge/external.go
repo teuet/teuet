@@ -8,10 +8,12 @@ import (
 
 // Ledger reasons of an external publication (SPEC §4.10).
 const (
-	ReasonExternalClosed      = "external_closed"      // closed outside; the text from there follows
-	ReasonExternalWithdrawn   = "external_withdrawn"   // closed after the item no longer wanted it
-	ReasonPublishRefused      = "publish_refused"      // a publish call that learned nothing
-	ReasonWithdrawUnsupported = "withdraw_unsupported" // comes with an open change nobody can withdraw
+	ReasonExternalClosed      = "external_closed"           // closed outside; the text from there follows
+	ReasonExternalWithdrawn   = "external_withdrawn"        // closed after the item no longer wanted it
+	ReasonContentMismatch     = "external_content_mismatch" // the external place holds other files than the delivery
+	ReasonSaidCommitted       = "said_committed"            // a person says it landed; a node compares before it counts
+	ReasonPublishRefused      = "publish_refused"           // a publish call that learned nothing
+	ReasonWithdrawUnsupported = "withdraw_unsupported"      // comes with an open change nobody can withdraw
 )
 
 // IsExternal reports whether se publishes to an external system. Every local target names a
@@ -29,15 +31,17 @@ func externalRejection(se domain.SideEffect) string {
 	return reason
 }
 
-// ExternalClosed reports whether the external change of se ended without landing.
+// ExternalClosed reports whether the external change of se ended without landing the delivery.
 func ExternalClosed(se domain.SideEffect) bool {
 	reason := externalRejection(se)
-	return reason == ReasonExternalClosed || reason == ReasonExternalWithdrawn
+	return reason == ReasonExternalClosed || reason == ReasonExternalWithdrawn || reason == ReasonContentMismatch
 }
 
-// NeedsNewDelivery reports whether the external system turned the delivery of se down.
+// NeedsNewDelivery reports whether the external system turned the delivery of se down or holds
+// other files than it.
 func NeedsNewDelivery(se domain.SideEffect) bool {
-	return externalRejection(se) == ReasonExternalClosed
+	reason := externalRejection(se)
+	return reason == ReasonExternalClosed || reason == ReasonContentMismatch
 }
 
 // ExternalOpen reports whether the external change of se can still land. A refused update

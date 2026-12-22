@@ -126,7 +126,7 @@ function tipLines(c, stage, asOf) {
   const h = c.headline || {};
   const since = p.ended_at || (h.stage === stage ? h.since : "");
   return [
-    el("div", { class: "tip-head" }, `${stageName(stage)} · ${statusName(p.status)}`),
+    el("div", { class: "tip-head" }, `${stageName(p.name || stage)} · ${statusName(p.status)}`),
     since ? el("div", { class: "tip-line" }, t("work.tip.when", { status: statusName(p.status), when: fmtRelative(since, asOf) })) : null,
     w ? el("div", { class: "tip-line mono" }, [w.role, w.runtime, w.model || w.model_tier, w.node_id].filter(Boolean).join(" · ")) : null,
     p.attempts > 1 ? el("div", { class: "tip-line" }, t("work.tip.reruns", { n: p.attempts })) : null,

@@ -326,5 +326,17 @@ A place without a checkout is registered by name:
 teuet repo add --external notes --target "fake=example.invalid/alice/notes"
 ```
 
-A node serves it with an empty path in `repo_roots`: `{"<REPO_ID>": ""}`. Items
-cannot target such a place yet.
+A node serves it with an empty path in `repo_roots`: `{"<REPO_ID>": ""}`. Put
+`teuet-publisher-<name>` on the `PATH` of that node; its handshake has to list
+`files`. The node needs no Git repository for the place.
+
+With a target, the place takes published files. Without one, an item for it is
+an operation ([SPEC §4.10](SPEC.md)).
+
+Create an item with the place as its only target,
+`--repo-target '{"repo_id":"<REPO_ID>"}'`. The answer ends with
+`Outside target: notes`. The worker delivers files, and after their review and
+checks the node publishes them. The item is confirmed when the node has read the
+files back from the place and they are the reviewed ones.
+Otherwise a worker gets the item again. If you say yourself that a publication
+with an unknown outcome landed, the node still reads the files back first.

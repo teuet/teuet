@@ -38,7 +38,7 @@ func (s *service) TryDeliverObserved(ctx context.Context, tx store.Tx, actor dom
 }
 
 func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (domain.Dossier, error) {
-	if len(d.RepoTargets) != 1 {
+	if d.Bundled() || len(d.RepoTargets) != 1 {
 		return d, nil
 	}
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
@@ -159,7 +159,7 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 // Select a pending observation by link-event order. In particular, a dependency
 // change or a sweep must not redeliver the same commit after T5.
 func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, error) {
-	if len(d.RepoTargets) != 1 {
+	if d.Bundled() || len(d.RepoTargets) != 1 {
 		return nil, nil // deliverObserved takes a commit for one repository only
 	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)

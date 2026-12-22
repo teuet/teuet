@@ -1263,7 +1263,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != ""
 	resumed := false
 
-	// An item without a repository, or on an outside place, delivers a bundle instead of a commit.
+	// An operation, or a lease that names no repository to check out, delivers a bundle instead of a commit.
 	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
 	reviewsCommit := liveReview && !bundled
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
@@ -2375,7 +2375,8 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 		batches = []mergeBatchInput{payload.mergeBatchInput}
 	}
 	for _, batch := range batches {
-		if batch.RepoID != "" && a.cfg.RepoRoots[batch.RepoID] == "" {
+		// An external place has no branch and no checkout, only an entry.
+		if root, served := a.cfg.RepoRoots[batch.RepoID]; batch.RepoID != "" && (!served || root == "" && batch.TargetRef != "") {
 			return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
 		}
 	}
@@ -2392,6 +2393,9 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	if payload.DeliverySHA256 != "" {
 		if len(batch.Candidates) != 1 {
 			return environmentFailure("merge delivery hash requires one candidate")
+		}
+		if payload.PublishTo != "" && batch.TargetRef == "" {
+			return a.publishExternal(ctx, run, payload, "")
 		}
 		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.DeliverySHA256)
 		if err != nil {

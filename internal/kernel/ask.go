@@ -657,8 +657,8 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 	switch {
 	case err != nil || (!regression && domain.TerminalState(d.State)):
 	case stopped:
-		if d.Place() != "" && d.State != domain.DossierParked {
-			_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "The owner stopped the operation on " + d.Place()}, domain.EventDetail{ReasonCode: "ask_answered:" + option})
+		if d.Operation() != "" && d.State != domain.DossierParked {
+			_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "The owner stopped the operation on " + d.Operation()}, domain.EventDetail{ReasonCode: "ask_answered:" + option})
 		}
 	case external && option == "acknowledge":
 	case option == "park":
