@@ -20,7 +20,8 @@ import (
 // registers /api/v1/auth/demo/config, so GET returns 404 and the client runs the ordinary
 // token-login path rather than the demo-landing path.
 type signedOutFixture struct {
-	early atomic.Int32 // protected reads served while unauthenticated
+	early      atomic.Int32  // protected reads served while unauthenticated
+	holdHealth chan struct{} // the signed-in health read answers once this is closed
 }
 
 const (
@@ -51,6 +52,11 @@ func (f *signedOutFixture) start(t *testing.T) *httptest.Server {
 
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if !f.protect(w, r) {
+			return
+		}
+		select {
+		case <-f.holdHealth:
+		case <-r.Context().Done():
 			return
 		}
 		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": 3, "as_of": fleetFixture(true).AsOf, "build": "x"})
@@ -128,7 +134,7 @@ func (f *signedOutFixture) start(t *testing.T) *httptest.Server {
 func TestSignedOutShowsNoErrorsBehindLogin(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
-	f := &signedOutFixture{}
+	f := &signedOutFixture{holdHealth: make(chan struct{})}
 	srv := f.start(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -161,11 +167,22 @@ func TestSignedOutShowsNoErrorsBehindLogin(t *testing.T) {
 	b.Eval(t, fmt.Sprintf(`(() => {
 		const inp = document.getElementById('login-token-input');
 		inp.value = %q;
+		window.__submit = inp.form.querySelector('[type="submit"]');
 		inp.form.requestSubmit();
 	})()`, signedOutToken))
 	b.Wait(t, `document.querySelector('[data-principal-id="alice"]') !== null`)
 	b.WaitSelector(t, ".work-tree")
-	if got := b.EvalString(t, `String(document.getElementById("health-banner").hidden)`); got != "true" {
-		t.Errorf("health banner hidden after sign-in = %q, want true", got)
+	bannerHidden := func(when string) {
+		t.Helper()
+		if got := b.EvalString(t, `String(document.getElementById("health-banner").hidden)`); got != "true" {
+			t.Errorf("health banner hidden %s = %q, want true", when, got)
+		}
 	}
+	// The live stream reports before health has answered: an unanswered read is not an unreachable endpoint.
+	b.WaitSelector(t, "#sse-dot.pulse-live")
+	bannerHidden("while the health read is open")
+	// The form enables its button again only once the first health read and render are both done.
+	close(f.holdHealth)
+	b.Wait(t, `!window.__submit.disabled`)
+	bannerHidden("after sign-in")
 }

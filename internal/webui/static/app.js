@@ -22,7 +22,7 @@ const viewTitle = (view) => view === "now" ? "Now" : t(`shell.view.${VIEWS[view]
 const state = {
   started: false,
   me: null,
-  health: null,
+  health: undefined, // until the first read answers; null once a read failed
   route: null,
   renderSeq: 0,
   sse: null,
@@ -209,8 +209,8 @@ function renderHealthBar() {
   const h = state.health;
   let message = "";
   if (!state.loaded) message = "";
-  else if (!h) message = t("shell.healthUnreachable");
-  else if (!h.ok) message = t("shell.degradedBanner");
+  else if (h === null) message = t("shell.healthUnreachable");
+  else if (h && !h.ok) message = t("shell.degradedBanner");
   else if (state.sseStatus === "reconnecting") message = t("shell.staleBanner");
   dom.healthBanner.textContent = message;
   dom.healthBanner.hidden = !message;

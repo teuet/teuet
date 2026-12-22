@@ -43,14 +43,18 @@ func liveBoards() (before, after domain.BoardView) {
 }
 
 // recorder samples every frame: the durations animating on the changed cell and on the new row, every value the counter shows,
-// and any transform animation anywhere.
+// and any transform animation anywhere. It also owns the page's clock, 16ms a frame, so a counter passes through its intermediate
+// values however long a frame really takes.
 const liveRecorder = `
+let clock = performance.now();
+performance.now = () => clock;
 window.__rec = { cell: [], row: [], seq: [], transform: 0 };
 new MutationObserver(() => {
   const n = document.querySelector('[data-key="kr:kr-2-1"] .kr-figure .n-a');
   if (n && window.__rec.seq[window.__rec.seq.length - 1] !== n.textContent) window.__rec.seq.push(n.textContent);
 }).observe(document, { childList: true, subtree: true, characterData: true });
 const sample = () => {
+  clock += 16;
   const cell = document.querySelector('[data-key="w:d-O2.KR1.W5"] .cell[data-stage="verify"]');
   const row = document.querySelector('[data-key="w:d-O2.KR1.W4"]');
   for (const a of cell ? cell.getAnimations() : []) window.__rec.cell.push(a.effect.getTiming().duration);
@@ -82,9 +86,9 @@ func runLiveUpdate(t *testing.T, reduce bool) {
 	})()`)
 	// Scrolling is clamped until layout is tall enough, so keep asking until it sticks.
 	browser.Wait(t, `(window.scrollTo(0, 1500), window.scrollY === 1500)`)
-	// The Objective header's sticky-compact IntersectionObserver settles asynchronously after the scroll; wait
-	// it out before recording the anchor baseline, or its own first firing reads as a false "the page moved".
-	time.Sleep(300 * time.Millisecond)
+	// The Objective header's sticky-compact IntersectionObserver fires after the scroll; wait for the compact header before
+	// recording the anchor baseline, or its first firing reads as a false "the page moved".
+	browser.Wait(t, `document.querySelector(".o-block.is-compact > .o-head")?.getBoundingClientRect().height === 48`)
 	// The anchor is measured from the tree's own top, not the viewport: the Now strip above it is allowed to
 	// change height as what's in flight changes (that is its whole job); the tree below it must not jump.
 	browser.Eval(t, `(() => {
