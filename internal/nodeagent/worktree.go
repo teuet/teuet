@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -43,9 +44,11 @@ func worktreeDir(absBase, absRepo string, dossierID, runID domain.ID) string {
 // resume reports whether the worktree a predecessor run prepared for dossierID is still
 // present on this node, and if so returns it ready to reuse in place (no clone, no
 // checkout): the adapter session being resumed is tied to that working directory, so a
-// fresh worktree would not let it resume anything. False means the directory was reclaimed
-// or never existed here; the caller falls back to a fresh Prepare (SPEC §8.7).
-func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID) (Worktree, bool) {
+// fresh worktree would not let it resume anything. The clone has no remote and may predate
+// the target's current commit, so resume fetches baseRef's objects from repoRoot without
+// touching refs, index or files. False means the directory was reclaimed, never existed
+// here, or could not fetch the target; the caller falls back to a fresh Prepare (SPEC §8.7).
+func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID, baseRef string) (Worktree, bool) {
 	absRepo, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return Worktree{}, false
@@ -69,6 +72,10 @@ func (m *gitWorktreeManager) resume(ctx context.Context, repoRoot string, dossie
 	commonDir := strings.TrimSpace(commonRaw)
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(wtDir, commonDir)
+	}
+	target := cmp.Or(strings.TrimSpace(baseRef), "HEAD")
+	if _, err := merge.RunGit(ctx, wtDir, "fetch", "--no-tags", "--no-write-fetch-head", "--", absRepo, target); err != nil {
+		return Worktree{}, false
 	}
 	var branch string
 	if ref, err := merge.RunGit(ctx, wtDir, "symbolic-ref", "--quiet", "HEAD"); err == nil {
@@ -101,10 +108,7 @@ func (m *gitWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossi
 	}
 
 	// A worktree based on the dossier's merge target can fast-forward that target.
-	resolveFrom := strings.TrimSpace(baseRef)
-	if resolveFrom == "" {
-		resolveFrom = "HEAD"
-	}
+	resolveFrom := cmp.Or(strings.TrimSpace(baseRef), "HEAD")
 	baseOID, err := merge.RunGit(ctx, absRepo, "rev-parse", "--verify", "--end-of-options", resolveFrom)
 	if err != nil {
 		return Worktree{}, fmt.Errorf("resolve repository base ref %q: %w", resolveFrom, err)

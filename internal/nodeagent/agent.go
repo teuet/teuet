@@ -1308,6 +1308,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if run.DossierID != nil {
 			dossierID = *run.DossierID
 		}
+		baseRef := cmp.Or(reviewOID, pull.BaseRefs[repoID])
 		if resumeEligible {
 			a.mu.Lock()
 			prior, active := a.activeRuntimes[run.ResumeRunID]
@@ -1322,12 +1323,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					return environmentFailure("wait for predecessor cleanup: %v", ctx.Err())
 				}
 			}
-			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID); ok {
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID, baseRef); ok {
 				wt, resumed = prepared, true
 			}
 		}
 		if !resumed {
-			baseRef := cmp.Or(reviewOID, pull.BaseRefs[repoID])
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
 			if err != nil {
 				return environmentFailure("prepare worktree: %v", err)
@@ -2561,12 +2561,12 @@ func (a *agent) resolveRepo(claims []domain.PathClaim, repoIDs []domain.ID) (dom
 // same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
 // the real git worktree manager; any other WorktreeManager (including every test fake) has
 // no node-local directory to resume, so the caller falls back to a fresh Prepare.
-func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID) (Worktree, bool) {
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID, baseRef string) (Worktree, bool) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	if !ok {
 		return Worktree{}, false
 	}
-	return m.resume(ctx, repoRoot, dossierID, priorRunID)
+	return m.resume(ctx, repoRoot, dossierID, priorRunID, baseRef)
 }
 
 func (a *agent) trackLease(run domain.Run) func() {
