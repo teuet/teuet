@@ -1890,6 +1890,10 @@ const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grep
 	"sections you need, never load either whole. Run the named tests first with -run, then the " +
 	"full suite once. Pipe long command output through tail.\n"
 
+// reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
+// result and verify that production code writes every value the change depends on.
+const reviewRealPathNote = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met.\n"
+
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
 // baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
@@ -2125,6 +2129,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
 			"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
+			reviewRealPathNote +
 			"Keep your review prose and findings. End with exactly one standalone final line: " +
 			"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
 	}
