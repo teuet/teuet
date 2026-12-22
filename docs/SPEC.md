@@ -277,7 +277,7 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
 | T2 | open | running | Kernel dispatch | All `depends_on` are `confirmed`; the dossier's token and wall-time caps have headroom (§10.1); at least one eligible node/runtime (§4.3); KR/shard not paused. |
 | T3 | running | delivered | Delivery observed | A `commit` or `deploy_receipt` recorded by a run with a valid lease epoch, or an observed `commit` that is claimed. A stale epoch is rejected. |
 | T4 | delivered | confirmed | Acceptance satisfied | Required `probe` and `mutation` checks pass on the current `intent_rev` (verifier evidence). A required `human` or `spot_check` check, or a delivery with no required check, needs a `human` or `human-relayed` approve on the delivery artifact, or an `l3-delegated` approve under a valid `acceptance` grant covering the item (not excluded, not `irreversible`, and with no open `authorization` or `irreversible_risk` Ask). Eligible deliveries without required `human` checks may use batch approval (§3.4). An `l3-delegated` approve under `verdict` or `verdict:<decision>` does not confirm. |
-| T5 | delivered | running | Acceptance failed | A required `probe` or `mutation` fails, a `human` / `human-relayed` / `l3-delegated` reject, or an agent `P0`/`P1` reject with `production_scenario` (§4.4). Enters rework (§4.5). An inconclusive probe stays `delivered` and wakes L2 (§4.2). |
+| T5 | delivered | running | Acceptance failed | Before the merge, a required `probe` or `mutation` fails a second time on the delivery (the first failure only queues one more verification) or a scoped regression (§4.11); a `human` / `human-relayed` / `l3-delegated` reject; or an agent `P0`/`P1` reject with `production_scenario` (§4.4). Enters rework (§4.5, which also covers failures and rejects after the merge). An inconclusive probe stays `delivered` and wakes L2 (§4.2). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); environment circuit breaker (§4.5) | `park_reason` recorded. Active leases revoked (epoch++). |
 | T7 | parked | open | `reactivate` steer, or `reactivate_when` condition met | Re-enters dispatch evaluation. |
 | T8 | open, running, delivered, parked | cancelled | `cancel` steer (state-mutating, CAS), or `cancel` answered on a hold Ask (§4.5) | Active leases revoked. A later side-effect check rejects a parked, cancelled, or confirmed dossier (§4.10). |
@@ -895,7 +895,7 @@ A required `human` or `spot_check` acceptance check is a declared key decision: 
 
 **Recovery before escalation.** A failed check, probe, or run triggers autonomous recovery first: the existing iteration, routing, and L2 paths (§4.2, §4.5). A failure MUST NOT by itself produce an Ask or a hold. Only a failure that leaves case (a) or (b) true does.
 
-**Authority envelope.** At OKR time the human delegates an envelope, recorded on the Objective: the acceptable uncertainty classes, the irreversible-action budget, and the irreversibility tolerance. The policy function MUST read the envelope as input. The evolution loop MAY tune policy parameters only inside the envelope and MUST NOT widen it, so it can never raise its own ceiling. Only a human changes the envelope. The envelope and the policy-writing path belong to the forbidden zone (§6.10): no automated actor (proposer, auditor, router, L2, L3, or the circuit-breaker) writes policy or envelope data.
+**Authority envelope.** The envelope holds the acceptable uncertainty classes, the irreversible-action budget, and the irreversibility tolerance. It is stored in the `policy_pack` and applies to the whole team, not to one Objective. The policy function MUST read the envelope as input. The evolution loop MAY tune policy parameters only inside the envelope and MUST NOT widen it, so it can never raise its own ceiling. Only a human changes the envelope, with `teuet autonomy set` or by approving a proposal that carries the change (§6.7). Either creates a new pack version; existing items keep their pinned one (§6.6). The envelope and the policy-writing path belong to the forbidden zone (§6.10): no automated actor (proposer, auditor, router, L2, L3, or the circuit-breaker) writes policy or envelope data.
 
 **Damage floor.**
 - Prefer `reversible` or `staged-reversible` forms with automatic revert when one exists.
@@ -911,7 +911,7 @@ A required `human` or `spot_check` acceptance check is a declared key decision: 
 - There is no `awaiting_human` dossier state. A held effect is a dossier with an unmet `held_predicate`, shown through `waiting_on` (§2.1).
 - No retry count, vote count, reviewer-round, or similar threshold is compiled in as a constant; such values are policy data.
 - The policy is versioned data. A new version takes effect only through the evolution promotion path (§6.7) or a human edit, and is stamped on everything it decides.
-- Every disposition, `proceed` included, MUST be logged in the same transaction as its effect (K3) with the `policy_version`, the effect-facts that produced it, the envelope version, and, for `hold`, the reason and held-predicate. This log is the white-box record of autonomy and the input to metrics on human involvement.
+- Every disposition, `proceed` included, MUST be logged in the same transaction as its effect (K3) with the `policy_version` (which also identifies the envelope), the effect-facts that produced it, and, for `hold`, the reason and held-predicate. This log is the white-box record of autonomy and the input to metrics on human involvement.
 - Human involvement is expected to fall toward zero by policy and data changes as model quality improves, with no kernel code change.
 
 ### 9.11 Orphan adapter process reaping
@@ -1177,7 +1177,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | `min_runs_for_auto_routing` | 30 per bucket | Avoid noise-driven routing | Pol |
 | `router_step_cap` | ≤10% relative / hour | Smooth online updates | Pol |
 | `router_rollback_trigger` | >2× baseline, 7 d, n≥10 | Catch delayed regressions | Pol |
-| Start tier / escalation | All model roles start at mid, or low for complexity S and mechanical rebase-only rework; the dossier minimum raises the floor. Workers and reviewers step up one tier per current-intent `capability` failure, capped at strong. Fixed code default | Avoid top-tier by default | Pol |
+| Start tier / escalation | Per role (§4.3) | Avoid top-tier by default | — (fixed in code) |
 | `review_rounds_max` | 1 | Review loops are costly | Pol |
 | Review default | off (light), on (standard) | Proportionality | Pol |
 | Blocking severities | P0, P1 with production scenario | Prevent nitpick loops | Pol |
@@ -1208,7 +1208,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Rule expiry | 30 d unmatched | Subtract, not accumulate | Pol |
 | Steer rate limit | 2 corrective steers / 30 min / author / dossier. Refusal records `steer.rate_limited` and asks the author to consolidate the intent revision (§7.1) | Repeated corrections mean the intent is wrong | Op |
 | Ping-pong contest trigger | 2 reversals / 30 min | Escalate to owner | Op |
-| P1 digest interval | 4 h UTC | Fewer interruptions | H (visibility) |
+| P1 digest interval | 4 h in the addressee's timezone (§7.4) | Fewer interruptions | H (visibility) |
 | Ask deadlines | auth 24 h; irreversible 24 h; tradeoff 48 h; acceptance 72 h | Bounded waiting | H (visibility) |
 | Relayed deny window | 7 d | Correct misattribution | Op |
 | Relayed spot-check / weight | 10% / 0.5 | Limit unverified signal | Pol |
@@ -1225,7 +1225,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Metric window W / defect window D | 28 d / 30 d | Stable reporting | H |
 | Min sample for ratios | 10 | No small-n count rates (§13.4) | H |
 
-These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, `merge_batch_size`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the ping-pong trigger, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier, the light/standard review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
+These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, `merge_batch_size`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the ping-pong trigger, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the light/standard review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
 
 ### Calibration
 
