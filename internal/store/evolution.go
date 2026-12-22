@@ -234,7 +234,7 @@ func (r *ledgerReader) GenomeVersions(ctx context.Context, track domain.GenomeTr
 const proposalColumns = `id, track, layer, ladder_rung, skip_justification, title, diff_json, named_failures_json,
 	replace_rule_id, deletes_rule_id, proposer_run_id, created_by, created_by_kind, base_genome_ver,
 	promoted_genome_ver, replay_report_json, shadow_report_json, canary_report_json,
-	state, decision_reason, created_at, expires_at, updated_at`
+	state, decision_reason, created_at, expires_at, updated_at, source_citation, source_date`
 
 func scanProposal(row scanner) (domain.Proposal, error) {
 	var d domain.Proposal
@@ -246,7 +246,8 @@ func scanProposal(row scanner) (domain.Proposal, error) {
 		jsonColumn{value: &d.ShadowReport, nullable: true},
 		jsonColumn{value: &d.CanaryReport, nullable: true},
 		&d.State, &d.DecisionReason,
-		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt})
+		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt},
+		&d.SourceCitation, timestampColumn{&d.SourceDate})
 	return d, err
 }
 
@@ -259,7 +260,7 @@ func proposalValues(d domain.Proposal) []any {
 		jsonColumn{value: normalizeShadowReport(d.ShadowReport), nullable: true},
 		jsonColumn{value: normalizeCanaryReport(d.CanaryReport), nullable: true},
 		d.State, d.DecisionReason,
-		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro()}
+		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro(), d.SourceCitation, unixMicro(d.SourceDate)}
 }
 
 func (r *ledgerReader) Proposal(ctx context.Context, id domain.ID) (domain.Proposal, error) {

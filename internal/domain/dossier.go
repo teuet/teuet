@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -332,16 +333,14 @@ const (
 	FailureOther              FailureClass = "other"
 )
 
-// Valid reports whether c belongs to the fixed eight-class failure taxonomy (SPEC §4.6, §6.10).
-func (c FailureClass) Valid() bool {
-	switch c {
-	case FailureIntentUnclear, FailureWrongApproach, FailureCapability, FailureVerificationDefect,
-		FailureDependency, FailureEnvironment, FailureQuota, FailureOther:
-		return true
-	default:
-		return false
-	}
+// FailureClasses returns the fixed failure taxonomy.
+func FailureClasses() []FailureClass {
+	return []FailureClass{FailureIntentUnclear, FailureWrongApproach, FailureCapability, FailureVerificationDefect,
+		FailureDependency, FailureEnvironment, FailureQuota, FailureOther}
 }
+
+// Valid reports whether c belongs to the fixed eight-class failure taxonomy (SPEC §4.6, §6.10).
+func (c FailureClass) Valid() bool { return slices.Contains(FailureClasses(), c) }
 
 // ConsumesBudget reports whether a failure of class c increments rework_count (SPEC §4.5–§4.6).
 func (c FailureClass) ConsumesBudget() bool {

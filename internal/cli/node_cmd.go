@@ -133,6 +133,10 @@ type nodeRunConfig struct {
 	Acceptance        *dispatch.AcceptanceTarget
 	IsolateUserConfig bool
 	DrainTimeout      time.Duration
+
+	runtimesFromFile    bool
+	runtimesFromProfile bool
+
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
 	// inside this node process: pull-only nodes already poll L0, so no new server or entity
 	// is needed for every node to watch it (complements the human-run `teuet deadman`).
@@ -173,7 +177,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	drainTimeout := p.Duration("drain-timeout", 20*time.Minute, "on the first SIGTERM/SIGINT, how long to let in-flight runs finish before cancelling them like a lost lease; a second signal cancels them immediately")
 	deadmanNotifier := p.String("deadman-notifier", "", "run the same teuet deadman check inside this node process, pushing through this local notifier command")
 	hostL3 := optional(p, "host-l3",
-		`JSON {"member":"…","runtime":"…","model":"…","effort":"…","extra_args":["…"],"dir":"…"} to keep one L3 agent session alive on this node, in a tmux window named teuet-l3-<member> (falls back to a plain child process without tmux); member is required`,
+		`JSON {"member":"…","runtime":"…","model":"…","effort":"…","extra_args":["…"],"dir":"…","context_policy":"compact","context_window":…} to keep one L3 agent session alive on this node, in a tmux window named teuet-l3-<member> (falls back to a plain child process without tmux); member is required and context_window optionally declares the model window in tokens`,
 		parseHostL3Spec)
 	upgradePolicy := p.String("upgrade-policy", "", `self-upgrade posture (SPEC requirement 2): "auto", "notify" (default), or "pinned <version>"; the target version itself always comes from L0's heartbeat response, never a flag`)
 	releaseURL := p.String("release-url", defaultReleaseURL, "release artifacts base URL for an auto-policy self-upgrade (same shape install.sh and node upgrade use)")
@@ -207,8 +211,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 }
 
 // parseHostL3Spec decodes `node run --host-l3`'s JSON argument (SPEC §8.3,
-// requirement 1): member is required, everything else is passed through to the node's
-// local launcher untouched (none of it reaches L0, K5).
+// requirement 1) and validates the member and local context policy.
 func parseHostL3Spec(raw string) (nodeagent.HostL3Spec, error) {
 	var spec nodeagent.HostL3Spec
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
@@ -217,6 +220,11 @@ func parseHostL3Spec(raw string) (nodeagent.HostL3Spec, error) {
 	spec.Member = domain.ID(strings.TrimSpace(string(spec.Member)))
 	if spec.Member == "" {
 		return nodeagent.HostL3Spec{}, errors.New("--host-l3 requires a member")
+	}
+	switch spec.ContextPolicy {
+	case "", nodeagent.HostL3ContextCompact, nodeagent.HostL3ContextRotate, nodeagent.HostL3ContextOff:
+	default:
+		return nodeagent.HostL3Spec{}, fmt.Errorf("invalid --host-l3 context_policy %q: expected compact, rotate, or off", spec.ContextPolicy)
 	}
 	return spec, nil
 }
@@ -301,8 +309,10 @@ func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, client
 		if err != nil {
 			return cfg, target, err
 		}
-		if cfg.Runtimes == nil {
+		cfg.runtimesFromFile = cfg.Runtimes != nil
+		if !cfg.runtimesFromFile {
 			cfg.Runtimes = target.profile.Runtimes
+			cfg.runtimesFromProfile = len(cfg.Runtimes) > 0
 		}
 	}
 	if len(cfg.RepoRoots) == 0 {
@@ -425,12 +435,23 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	if cfg.Concurrency > 0 {
 		mergeConcurrency = 1
 	}
+	var saveDeclarations func(nodeagent.RuntimeSpec, []domain.DeclarationChange) error
+	switch {
+	case cfg.runtimesFromFile:
+		saveDeclarations = func(spec nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
+			return saveApprovedDeclarations(home, spec, changes)
+		}
+	case cfg.runtimesFromProfile && cfg.NodeID == target.profile.NodeID:
+		saveDeclarations = func(spec nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
+			return saveJoinedDeclarations(home, target.profile.TokenDir, spec, changes)
+		}
+	}
 	ag := nodeagent.New(
 		nodeagent.Config{
 			NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			Concurrency: cfg.Concurrency, MergeConcurrency: mergeConcurrency,
-			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
+			Runtimes: cfg.Runtimes, SaveDeclarations: saveDeclarations, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
 			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
 			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,
 		},

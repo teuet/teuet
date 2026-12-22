@@ -39,6 +39,7 @@ const (
 var (
 	// ErrProposalThrottled means weekly proposal cap, recurrence threshold, or 50-confirmed rule gate blocked creation (SPEC §6.3, §6.11).
 	ErrProposalThrottled = errors.New("proposal generation throttled")
+	ErrDeclarationOwner  = errors.New("declaration approval requires the pool owner")
 	// ErrExperimentConflict means an active experiment already occupies the layer or would co-evolve execution and audit (SPEC §6.5).
 	ErrExperimentConflict = errors.New("experiment isolation conflict")
 	// ErrEvidenceGateUnmet means a proposal has not passed the required evidence funnel before promotion (SPEC §6.4, §6.7).

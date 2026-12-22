@@ -136,3 +136,14 @@ func TestParseNodeServiceArgs(t *testing.T) {
 		t.Fatal("parseNodeServiceArgs accepted --host-l3 with no member")
 	}
 }
+
+func TestParseHostL3SpecContextPolicy(t *testing.T) {
+	for _, policy := range []string{"compact", "rotate", "off", "unknown"} {
+		t.Run(policy, func(t *testing.T) {
+			_, err := parseHostL3Spec(`{"member":"alice","context_policy":"` + policy + `"}`)
+			if (err != nil) != (policy == "unknown") {
+				t.Fatalf("parse context policy %q: %v", policy, err)
+			}
+		})
+	}
+}

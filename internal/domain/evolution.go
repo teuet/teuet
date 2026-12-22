@@ -242,8 +242,7 @@ type PolicyDiff struct {
 	Autonomy                *AutonomyPolicy          `json:"autonomy,omitempty"` // full replacement
 	RouterOverrides         *RouterStatePayload      `json:"router_overrides,omitempty"`
 	RouterWeightAdjustments []RouterWeightAdjustment `json:"router_weight_adjustments,omitempty"`
-	// DeclarationChanges edits a pool owner's declared model tier/cost/tags (evaluation
-	// requirement 4): a routing-layer proposal, never auto-applied, same funnel as any other.
+	// DeclarationChanges edits model tiers, costs, or tags after pool owner approval.
 	DeclarationChanges []DeclarationChange `json:"declaration_changes,omitempty"`
 }
 

@@ -303,6 +303,7 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		IntentRev: 0, ReservedCost: 0.1, StartedAt: now, TriggerKind: "signal_cluster",
 	}
 	propA := makeProposal("prop-a", d1.ID, now)
+	propA.SourceCitation, propA.SourceDate = "https://example.invalid/pricing", &now
 	propA.ProposerRunID = &proposerRun.ID
 	propA.ReplaceRuleID = ptr(domain.ID("rule-old"))
 	propA.DeletesRuleID = ptr(domain.ID("rule-stale"))

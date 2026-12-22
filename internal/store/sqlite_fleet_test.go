@@ -102,13 +102,15 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 	node2Want.QuotaSharing = domain.QuotaOwnOnly
 
 	pool1 := domain.PoolSnapshot{
-		QuotaWindow:  domain.QuotaWindow{Window: "90m", ResetsAt: &later},
-		ID:           "pool-b",
-		NodeID:       node1.ID,
-		Runtime:      "codex",
-		Models:       []string{"model-mid", "model-high"},
-		AllowedRepos: []domain.ID{repo.ID},
-		Circuit:      domain.CircuitClosed,
+		DeclarationsAt:       &now,
+		ApprovedDeclarations: []domain.DeclarationChange{{PoolID: "pool-b", Model: "model-mid", Cost: ptr(1.0)}},
+		QuotaWindow:          domain.QuotaWindow{Window: "90m", ResetsAt: &later},
+		ID:                   "pool-b",
+		NodeID:               node1.ID,
+		Runtime:              "codex",
+		Models:               []string{"model-mid", "model-high"},
+		AllowedRepos:         []domain.ID{repo.ID},
+		Circuit:              domain.CircuitClosed,
 		RemainingUnits: domain.Reading[int]{
 			Value:     ptr(12),
 			Freshness: &unrounded,

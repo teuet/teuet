@@ -1,13 +1,228 @@
 package nodeagent
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 )
+
+func TestCancelledRunStopsRuntime(t *testing.T) {
+	alice := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
+	bob := domain.Run{ID: "bob", Role: domain.RunWorker, Runtime: "bob", LeaseEpoch: 1}
+	client := &fakeKernelClient{
+		pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &alice}, {Leased: true, Run: &bob}},
+		liveResult: kernel.LiveMessagesResult{EndedRunIDs: []domain.ID{alice.ID}},
+	}
+	aliceStarted, bobStarted := make(chan context.Context, 1), make(chan context.Context, 1)
+	bobFinish := make(chan struct{})
+	aliceRuntime := &fakeRuntime{
+		hs: plugin.Handshake{Capabilities: []string{plugin.CapabilityLogin}},
+		loginResp: plugin.LoginResponse{
+			DeviceURL: "https://login.example.invalid/device", ExpiresAt: ptr(baseTime),
+		},
+		startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			aliceStarted <- ctx
+			<-ctx.Done()
+			_ = emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorAuth}})
+			return ctx.Err()
+		},
+	}
+	a := &agent{
+		client:       client,
+		activeLeases: make(map[domain.ID]int64),
+		runtimes: map[string]plugin.Runtime{
+			"alice": aliceRuntime,
+			"bob": &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+				bobStarted <- ctx
+				select {
+				case <-bobFinish:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}},
+		},
+	}
+	runOnce := func() <-chan error {
+		done := make(chan error, 1)
+		go func() { _, err := a.RunOnce(t.Context()); done <- err }()
+		return done
+	}
+	aliceDone := runOnce()
+	aliceCtx := <-aliceStarted
+	bobDone := runOnce()
+	bobCtx := <-bobStarted
+
+	if err := a.deliverLiveMessages(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if aliceCtx.Err() != context.Canceled || bobCtx.Err() != nil {
+		t.Fatalf("alice runtime = %v, bob runtime = %v, want only alice cancelled", aliceCtx.Err(), bobCtx.Err())
+	}
+	if err := <-aliceDone; err != nil {
+		t.Fatalf("revoked run returned an error: %v", err)
+	}
+	close(bobFinish)
+	if err := <-bobDone; err != nil {
+		t.Fatal(err)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].RunID != bob.ID || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v, want only bob's success", client.receipts)
+	}
+	if len(aliceRuntime.loginReqs) != 0 || len(client.loginChallenges) != 0 {
+		t.Fatalf("unexpected login challenges: %+v", client.loginChallenges)
+	}
+}
+
+type delayedLiveMessagesClient struct {
+	*fakeKernelClient
+	polled        chan kernel.LiveMessagesRequest
+	deliver       chan struct{}
+	submitting    chan context.Context
+	finishReceipt chan struct{}
+}
+
+func (c *delayedLiveMessagesClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
+	c.polled <- req
+	<-c.deliver
+	return c.fakeKernelClient.LiveMessages(ctx, req)
+}
+
+func (c *delayedLiveMessagesClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	c.submitting <- ctx
+	<-c.finishReceipt
+	if err := ctx.Err(); err != nil {
+		return domain.Run{}, err
+	}
+	return c.fakeKernelClient.RecordReceipt(ctx, req)
+}
+
+func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
+	repo := testRepository(t)
+	worktrees := NewGitWorktreeManager(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		dossier := domain.ID("dossier")
+		alice := domain.Run{ID: "alice", DossierID: &dossier, Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
+		bob := domain.Run{
+			ID: "bob", DossierID: &dossier, Role: domain.RunWorker, Runtime: "bob", LeaseEpoch: 1,
+			ResumeRunID: alice.ID, ResumeNodeID: "node", SessionID: "session",
+		}
+		started := make(chan plugin.StartRequest, 1)
+		resumed := make(chan plugin.StartRequest, 1)
+		finish := make(chan struct{})
+		var stopCause error
+		a := &agent{
+			cfg:          Config{NodeID: "node", RepoRoots: map[domain.ID]string{"repo": repo}},
+			worktrees:    worktrees,
+			activeLeases: make(map[domain.ID]int64),
+			runtimes: map[string]plugin.Runtime{
+				"alice": &fakeRuntime{startHandler: func(ctx context.Context, req plugin.StartRequest, _ func(plugin.Event) error) error {
+					started <- req
+					<-ctx.Done()
+					stopCause = context.Cause(ctx)
+					<-finish
+					return ctx.Err()
+				}},
+				"bob": &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, _ func(plugin.Event) error) error {
+					resumed <- req
+					return nil
+				}},
+			},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		aliceDone, bobDone := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := a.runLeasedRun(ctx, alice, kernel.PullLeaseResult{}); aliceDone <- err }()
+		synctest.Wait()
+		if len(started) == 0 {
+			t.Fatal("predecessor did not start")
+		}
+		original := <-started
+		go func() { _, err := a.runLeasedRun(ctx, bob, kernel.PullLeaseResult{}); bobDone <- err }()
+		synctest.Wait()
+		if stopCause != errRunEnded {
+			t.Errorf("predecessor cancellation cause = %v, want %v", stopCause, errRunEnded)
+		}
+		if len(resumed) != 0 {
+			t.Error("replacement entered the worktree before predecessor cleanup")
+		}
+		close(finish)
+		if err := <-aliceDone; !errors.Is(err, errRunEnded) {
+			t.Errorf("predecessor ended with %v, want %v", err, errRunEnded)
+		}
+		if err := <-bobDone; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case req := <-resumed:
+			if req.CWD != original.CWD || req.SessionID != bob.SessionID {
+				t.Errorf("replacement started in %q with session %q, want %q and %q", req.CWD, req.SessionID, original.CWD, bob.SessionID)
+			}
+		default:
+			t.Error("replacement did not resume after predecessor cleanup")
+		}
+	})
+}
+
+func TestEndedRunDoesNotInterruptReceipt(t *testing.T) {
+	run := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
+	client := &delayedLiveMessagesClient{
+		fakeKernelClient: &fakeKernelClient{
+			pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &run}},
+			liveResult: kernel.LiveMessagesResult{EndedRunIDs: []domain.ID{run.ID}},
+		},
+		polled: make(chan kernel.LiveMessagesRequest), deliver: make(chan struct{}),
+		submitting: make(chan context.Context), finishReceipt: make(chan struct{}),
+	}
+	started, finish := make(chan struct{}), make(chan struct{})
+	a := &agent{
+		client:       client,
+		activeLeases: make(map[domain.ID]int64),
+		runtimes: map[string]plugin.Runtime{
+			"alice": &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+				close(started)
+				select {
+				case <-finish:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}},
+		},
+	}
+	done := make(chan error, 1)
+	go func() { _, err := a.RunOnce(t.Context()); done <- err }()
+	<-started
+	pollDone := make(chan error, 1)
+	go func() { pollDone <- a.deliverLiveMessages(t.Context()) }()
+	req := <-client.polled
+	close(finish)
+	var receiptCtx context.Context
+	select {
+	case receiptCtx = <-client.submitting:
+	case err := <-done:
+		close(client.deliver)
+		<-pollDone
+		t.Fatalf("run returned before submitting its receipt: %v", err)
+	}
+	close(client.deliver)
+	pollErr := <-pollDone
+	receiptErr := receiptCtx.Err()
+	close(client.finishReceipt)
+	runErr := <-done
+	if !slices.Equal(req.RunIDs, []domain.ID{run.ID}) || pollErr != nil {
+		t.Fatalf("poll of %v failed: %v", req.RunIDs, pollErr)
+	}
+	if receiptErr != nil || runErr != nil || len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipt context = %v, run error = %v, receipts = %+v, want a submitted success", receiptErr, runErr, client.receipts)
+	}
+}
 
 // TestNodeInjectsLiveMessageIntoSupportingRuntime covers requirement 2 of SPEC §2.7 (`teuet say`): a node whose runtime adapter declared
 // CapabilityInject hands a pending live message straight to the adapter's active run

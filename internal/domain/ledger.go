@@ -362,6 +362,7 @@ const (
 	EventNodeLost               EventKind = "node.lost"
 	EventNodeRecovered          EventKind = "node.recovered"
 	EventPoolProbeRecorded      EventKind = "pool.probe_recorded"
+	EventPoolDeclarationChanged EventKind = "pool.declaration_changed"
 	EventPoolCircuitOpened      EventKind = "pool.circuit_opened"
 	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
 	EventPoolUnavailable        EventKind = "pool.unavailable"

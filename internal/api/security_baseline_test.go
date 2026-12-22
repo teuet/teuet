@@ -144,7 +144,7 @@ func newBaselineFixture(t *testing.T) *baselineFixture {
 	cfg := kernel.Config{LocalExecutor: &kernel.LocalExecutor{NodeID: "baseline-node", Runtime: "local", CostCap: 20}}
 	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
 
-	owner := domain.Principal{ID: "owner-1", Kind: domain.PrincipalHuman}
+	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	raw, hash, err := GenerateToken()
 	if err != nil {
 		t.Fatalf("generate owner token: %v", err)

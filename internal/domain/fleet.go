@@ -202,15 +202,39 @@ func NormalizeModelCapability(c ModelCapability) (ModelCapability, error) {
 }
 
 // DeclarationChange proposes an owner's edit to one declared model's tier, cost, or tags
-// (SPEC §4.3, evaluation requirement 4). An L3 proposes it through the existing proposal funnel
-// (replay/shadow/canary, SPEC §6.3-§6.8) under the routing layer; the pool's owner approves it
-// like any other promotion. Fields left nil/empty leave that part of the declaration unchanged.
+// (SPEC §4.3). The pool owner approves the cited edit. Omitted fields preserve their values.
 type DeclarationChange struct {
 	PoolID ID        `json:"pool_id"`
 	Model  string    `json:"model"`
 	Tier   ModelTier `json:"tier,omitempty"`
 	Cost   *float64  `json:"cost,omitempty"`
 	Tags   []string  `json:"tags,omitempty"`
+}
+
+// ApplyDeclarationChanges updates the named models while preserving their other capabilities.
+func ApplyDeclarationChanges(caps []ModelCapability, models []string, changes []DeclarationChange) []ModelCapability {
+	out := slices.Clone(caps)
+	for _, change := range changes {
+		i := slices.IndexFunc(out, func(c ModelCapability) bool { return c.Name == change.Model })
+		if i < 0 {
+			if !slices.Contains(models, change.Model) {
+				continue
+			}
+			i = len(out)
+			out = append(out, ModelCapability{Name: change.Model})
+		}
+		c := &out[i]
+		if change.Tier != "" {
+			c.Tier = change.Tier
+		}
+		if change.Cost != nil {
+			c.Cost = change.Cost
+		}
+		if len(change.Tags) > 0 {
+			c.Tags = change.Tags
+		}
+	}
+	return out
 }
 
 // QuotaSharing declares whether a node's credentials serve only its owner or a shared team pool (SPEC §9.3).
@@ -487,13 +511,13 @@ type PoolSnapshot struct {
 	// personal config drift is visible next to the pool's other reported facts without the
 	// node ever uploading file contents (SPEC §8.1, §9.1, §12.2; dossier
 	// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the adapter reported none.
-	InstructionSurfaceDigest string `json:"instruction_surface_digest,omitempty"`
+	InstructionSurfaceDigest string     `json:"instruction_surface_digest,omitempty"`
+	DeclarationsAt           *time.Time `json:"declarations_at,omitempty"`
+	// ApprovedDeclarations are owner-approved edits awaiting a matching node report.
+	ApprovedDeclarations []DeclarationChange `json:"approved_declarations,omitempty"`
 }
 
-// ModelCostsIncomplete reports whether this pool's owner declared a cost (SPEC §4.3) for some
-// but not all of its models: a declaration left half-finished, which routing can't use as a
-// comparison (selectModels only sorts by cost when every candidate declares one) and the
-// attention view reminds the owner to finish.
+// ModelCostsIncomplete reports whether any model lacks a declared cost.
 func (p PoolSnapshot) ModelCostsIncomplete() bool {
 	names := make(map[string]struct{}, len(p.Models))
 	for _, m := range p.Models {
@@ -512,7 +536,7 @@ func (p PoolSnapshot) ModelCostsIncomplete() bool {
 			costed[name] = struct{}{}
 		}
 	}
-	return len(costed) > 0 && len(costed) < len(names)
+	return len(costed) < len(names)
 }
 
 // PoolUnavailableRuntimeNotServed marks a pool whose node heartbeated a live runtime

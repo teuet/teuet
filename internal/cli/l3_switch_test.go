@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -97,4 +98,36 @@ func TestL3ManualSwitchCLI(t *testing.T) {
 	status(3, "paused")
 	run(1, "second", "l3", "renew")
 	run(1, "second", dispatch...)
+}
+
+func TestL3SessionDefaultsFromEnvironment(t *testing.T) {
+	home := t.TempDir()
+	token := filepath.Join(home, "token")
+	if err := writePrivateLine(token, "fixture-token"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alice", "bob"} {
+		session := "1." + strings.Repeat(name, 12)
+		file := filepath.Join(home, name)
+		if err := writePrivateLine(file, session); err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(api.L3SessionHeader) != session {
+				t.Error("wrong session header")
+			}
+			fmt.Fprint(w, "{}")
+		}))
+		defer ts.Close()
+		args := []string{"--home", home, "--server", ts.URL, "--token-file", token}
+		if name == "alice" {
+			t.Setenv("TEUET_L3_SESSION", file)
+		} else {
+			args = append(args, "--l3-session", file)
+		}
+		var out, stderr bytes.Buffer
+		if Run(t.Context(), append(args, "l3", "renew"), nil, &out, &stderr) != 0 || strings.Contains(out.String()+stderr.String(), session) {
+			t.Fatalf("renew failed or exposed %s's proof", name)
+		}
+	}
 }

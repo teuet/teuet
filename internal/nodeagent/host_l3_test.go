@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,21 +24,7 @@ import (
 // running, alive" state, matching a hosted L3 idling in `teuet l3 wait` mid-run.
 func newTestHostL3Supervisor(t *testing.T, probe hostL3ContextProbe) *hostL3Supervisor {
 	t.Helper()
-	spec := HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}
-	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: t.TempDir()}, spec, &fakeKernelClient{},
-		fixedClock{at: baseTime}, func(context.Context) (string, error) { return "BRIEF", nil },
-		func(context.Context) (bool, error) { return false, nil }, probe)
-	launches := 0
-	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
-	alive := true
-	sup.aliveOverride = func() bool { return alive }
-	t.Cleanup(func() { _ = launches })
-	// Bring the session up once, as the node's very first tick would.
-	if _, _, _, err := sup.tick(t.Context()); err != nil {
-		t.Fatalf("initial tick: %v", err)
-	}
-	launches = 0
-	return sup
+	return newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, probe, nil, "rotate")
 }
 
 // TestHostedL3RotatesFreshAtLowContextWhenIdle covers SPEC §8.3's requirement 3's hard
@@ -114,11 +103,18 @@ func (c *movingClock) Now() time.Time { return c.at }
 
 // newTestHostL3SupervisorWithClock is newTestHostL3Supervisor's variant for the soft-rotation
 // handshake tests, which need to control the clock and the journal-ready probe directly.
-func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe hostL3ContextProbe, journalReady func(context.Context) (bool, error)) *hostL3Supervisor {
+func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe hostL3ContextProbe, journal func(context.Context) (domain.L3JournalBrief, error), policy string) *hostL3Supervisor {
 	t.Helper()
-	spec := HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}
+	var spec HostL3Spec
+	raw := `{"member":"alice","runtime":"claude"}`
+	if policy != "" {
+		raw = `{"member":"alice","runtime":"claude","context_policy":"` + policy + `"}`
+	}
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatal(err)
+	}
 	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: t.TempDir()}, spec, &fakeKernelClient{},
-		clock, func(context.Context) (string, error) { return "BRIEF", nil }, journalReady, probe)
+		clock, func(context.Context) (string, error) { return "BRIEF", nil }, journal, probe)
 	sup.launchOverride = func(context.Context, string) error { return nil }
 	sup.aliveOverride = func() bool { return true }
 	if _, _, _, err := sup.tick(t.Context()); err != nil {
@@ -133,12 +129,12 @@ func newTestHostL3SupervisorWithClock(t *testing.T, clock *movingClock, probe ho
 // journal is marked ready — at which point the very next tick rotates.
 func TestSoftRotationRequiresReadyHandshake(t *testing.T) {
 	pct := 30.0 // at or below the soft threshold (35), above the hard one (12)
-	ready := false
+	var journal domain.L3JournalBrief
 	woken := 0
 	clock := &movingClock{at: baseTime}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (bool, error) { return ready, nil })
+		func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, "rotate")
 	sup.wakeOverride = func(context.Context, string) error { woken++; return nil }
 
 	// Still inside the minimum interval since the session started: neither a wake nor a
@@ -172,7 +168,7 @@ func TestSoftRotationRequiresReadyHandshake(t *testing.T) {
 	}
 
 	// The journal is marked ready: the very next tick rotates.
-	ready = true
+	journal = domain.L3JournalBrief{Version: 1, Ready: true}
 	_, _, rotated, err = sup.tick(t.Context())
 	if err != nil {
 		t.Fatalf("tick: %v", err)
@@ -185,41 +181,119 @@ func TestSoftRotationRequiresReadyHandshake(t *testing.T) {
 	}
 }
 
-// TestSoftRotationStaleReadyJournalStillWaitsForWake covers the gap the ready-from-the-start
-// case in TestSoftRotationRequiresReadyHandshake leaves open: a journal already marked ready
-// from a prior session (never cleared) must not let the very first idle tick past the soft
-// threshold rotate immediately — the prepare-rotation wake still has to happen at least once
-// per crossing before a ready journal completes it.
-func TestSoftRotationStaleReadyJournalStillWaitsForWake(t *testing.T) {
-	pct := 30.0 // at or below the soft threshold (35), above the hard one (12)
-	woken := 0
+func TestHostedCompactIgnoresOlderReadyJournal(t *testing.T) {
+	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+		t.Run(policy, func(t *testing.T) {
+			pct := 30.0
+			clock := &movingClock{at: baseTime}
+			journal := domain.L3JournalBrief{Version: 2, Ready: true}
+			sup := newTestHostL3SupervisorWithClock(t, clock,
+				func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+				func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, policy)
+			var messages []string
+			sup.wakeOverride = func(_ context.Context, message string) error {
+				messages = append(messages, message)
+				if len(messages) == 1 {
+					return context.DeadlineExceeded
+				}
+				if message == contextPrepareMessage {
+					journal.Version++ // A concurrent write just before the send completes.
+				}
+				return nil
+			}
+			clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
+			if _, _, rotated, err := sup.tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) || rotated {
+				t.Fatalf("failed wake: rotated=%t, err=%v", rotated, err)
+			}
+			tick := func(wantRotate bool) {
+				t.Helper()
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated != wantRotate {
+					t.Fatalf("tick: rotated=%t, want %t, err=%v", rotated, wantRotate, err)
+				}
+			}
+			tick(false) // Retry preparation while the stored version advances.
+			tick(false) // A ready journal from before preparation cannot complete it.
+			journal.Version--
+			tick(false) // A lower version is also insufficient.
+			want := []string{contextPrepareMessage, contextPrepareMessage}
+			if !slices.Equal(messages, want) {
+				t.Fatalf("messages = %q, want %q", messages, want)
+			}
+
+			journal.Version = 4
+			tick(policy == HostL3ContextRotate)
+			if policy == HostL3ContextCompact {
+				want = append(want, "/compact")
+			}
+			if !slices.Equal(messages, want) {
+				t.Fatalf("messages = %q, want %q", messages, want)
+			}
+		})
+	}
+}
+
+func TestHostedSoftActionRechecksIdleAfterJournalRead(t *testing.T) {
+	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+		t.Run(policy, func(t *testing.T) {
+			clock := &movingClock{at: baseTime}
+			pct, idle := 30.0, true
+			var journal domain.L3JournalBrief
+			sup := newTestHostL3SupervisorWithClock(t, clock,
+				func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+				func(context.Context) (domain.L3JournalBrief, error) {
+					if journal.Ready {
+						idle = false
+					}
+					return journal, nil
+				}, policy)
+			var messages []string
+			sup.wakeOverride = func(_ context.Context, message string) error {
+				messages = append(messages, message)
+				return nil
+			}
+			clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
+			if _, _, rotated, err := sup.tick(t.Context()); rotated || err != nil {
+				t.Fatalf("prepare: rotated=%t, err=%v", rotated, err)
+			}
+			journal = domain.L3JournalBrief{Version: 1, Ready: true}
+			if _, _, rotated, err := sup.tick(t.Context()); rotated || err != nil {
+				t.Fatalf("session became busy during journal read: rotated=%t, err=%v", rotated, err)
+			}
+			if !slices.Equal(messages, []string{contextPrepareMessage}) {
+				t.Fatalf("messages = %q, want preparation only", messages)
+			}
+		})
+	}
+}
+
+func TestHostedJournalFreshnessIgnoresClockSkew(t *testing.T) {
 	clock := &movingClock{at: baseTime}
+	pct := 30.0
+	journal := domain.L3JournalBrief{Version: 4, Ready: true, At: baseTime.Add(24 * time.Hour)}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (bool, error) { return true, nil }) // already ready, stale
-	sup.wakeOverride = func(context.Context, string) error { woken++; return nil }
-	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval + time.Minute)
-
-	resumeBefore := sup.sessionID
-	if _, _, rotated, err := sup.tick(t.Context()); err != nil {
-		t.Fatalf("tick: %v", err)
-	} else if rotated {
-		t.Fatal("tick rotated on a stale ready journal without ever sending the prepare-rotation wake")
-	} else if woken != 1 {
-		t.Fatalf("woken = %d, want 1: the handshake wake must still happen once per crossing", woken)
+		func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, HostL3ContextCompact)
+	var messages []string
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		messages = append(messages, message)
+		return nil
 	}
-
-	// The next idle tick, now that the wake has happened, rotates on the still-ready journal.
-	_, _, rotated, err := sup.tick(t.Context())
-	if err != nil {
-		t.Fatalf("tick: %v", err)
+	tick := func(want ...string) {
+		t.Helper()
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+		}
+		if !slices.Equal(messages, want) {
+			t.Fatalf("messages = %q, want %q", messages, want)
+		}
+		messages = nil
 	}
-	if !rotated {
-		t.Fatal("tick did not rotate once the wake had happened and the journal was ready")
-	}
-	if sup.sessionID != resumeBefore {
-		t.Fatalf("rotated session id = %q, want %q", sup.sessionID, resumeBefore)
-	}
+	clock.at = baseTime.Add(kernel.HostL3SoftRotateMinInterval)
+	tick(contextPrepareMessage)
+	tick() // The recorded version stays stale even when the kernel clock is ahead.
+	journal.Version++
+	journal.At = baseTime.Add(-24 * time.Hour)
+	tick("/compact") // The new version qualifies even when the kernel clock is behind.
 }
 
 // TestHardRotationUsesLatestJournal covers SPEC §8.3's requirement 3's hard threshold: it
@@ -232,7 +306,10 @@ func TestHardRotationUsesLatestJournal(t *testing.T) {
 	clock := &movingClock{at: baseTime}
 	sup := newTestHostL3SupervisorWithClock(t, clock,
 		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
-		func(context.Context) (bool, error) { journalCalls++; return false, nil })
+		func(context.Context) (domain.L3JournalBrief, error) {
+			journalCalls++
+			return domain.L3JournalBrief{}, nil
+		}, "rotate")
 
 	_, _, rotated, err := sup.tick(t.Context())
 	if err != nil {
@@ -246,14 +323,310 @@ func TestHardRotationUsesLatestJournal(t *testing.T) {
 	}
 }
 
+func TestHostedCompactWaitsForFreshJournal(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct, idle := 35.0, true
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+		readL3Journal, "")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "teuet"), []byte(`#!/bin/sh
+[ "$*" = "l3 brief --json" ] && printf '%s' "$TEUET_TEST_JOURNAL"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "tmux.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+if [ "$TMUX_TEST_FAIL" = 1 ]; then
+	exit 1
+fi
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("TEUET_TEST_JOURNAL", "{}")
+	t.Setenv("TMUX_TEST_LOG", log)
+	t.Setenv("TMUX_TEST_FAIL", "1")
+	sup.useTmux = true
+	launches := 0
+	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
+
+	tick := func(wantErr bool, messages ...string) {
+		t.Helper()
+		_, _, rotated, err := sup.tick(t.Context())
+		if (err != nil) != wantErr || rotated || launches != 0 {
+			t.Fatalf("tick: rotated=%t, launches=%d, err=%v (want error=%t)", rotated, launches, err, wantErr)
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want strings.Builder
+		for _, message := range messages {
+			want.WriteString("send-keys -t =teuet-l3-alice: C-u ; send-keys -t =teuet-l3-alice: -l " +
+				message + " ; send-keys -t =teuet-l3-alice: Enter\n")
+		}
+		if string(got) != want.String() {
+			t.Fatalf("tmux calls = %q, want %q", got, want.String())
+		}
+	}
+	clock.at = baseTime.Add(kernel.HostL3SoftRotateMinInterval - time.Second)
+	tick(false)
+	clock.at = clock.at.Add(time.Second)
+	idle = false
+	tick(false)
+	idle = true
+	tick(true, contextPrepareMessage)
+	t.Setenv("TMUX_TEST_FAIL", "0")
+	t.Setenv("TEUET_TEST_JOURNAL", "invalid JSON")
+	tick(true, contextPrepareMessage, contextPrepareMessage)
+	t.Setenv("TEUET_TEST_JOURNAL", "{}")
+	tick(false, contextPrepareMessage, contextPrepareMessage) // Retry the baseline read.
+
+	journal := domain.L3JournalBrief{Author: "alice", Version: 1}
+	storeJournal := func() {
+		t.Helper()
+		data, err := json.Marshal(domain.L3Brief{Journal: &journal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEUET_TEST_JOURNAL", string(data))
+	}
+	storeJournal()
+	tick(false, contextPrepareMessage, contextPrepareMessage) // Fresh draft.
+	journal.Version, journal.Ready = 2, true
+	storeJournal()
+	idle = false
+	tick(false, contextPrepareMessage, contextPrepareMessage)
+	idle = true
+	tick(false, contextPrepareMessage, contextPrepareMessage, "/compact")
+	tick(false, contextPrepareMessage, contextPrepareMessage, "/compact")
+}
+
+func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pct  float64
+	}{
+		{name: "soft", pct: 35},
+		{name: "hard", pct: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &movingClock{at: baseTime}
+			pct, idle := tc.pct, true
+			var journal domain.L3JournalBrief
+			sup := newTestHostL3SupervisorWithClock(t, clock,
+				func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+				func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, HostL3ContextCompact)
+			var messages []string
+			sup.wakeOverride = func(_ context.Context, message string) error {
+				messages = append(messages, message)
+				return nil
+			}
+			tick := func(want ...string) {
+				t.Helper()
+				if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+					t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+				}
+				if !slices.Equal(messages, want) {
+					t.Fatalf("messages = %q, want %q", messages, want)
+				}
+				messages = nil
+			}
+			for range 2 {
+				pct = tc.pct
+				if tc.name == "soft" {
+					clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
+					tick(contextPrepareMessage)
+					journal.Version++
+					journal.Ready = true
+				}
+				tick("/compact")
+				pct = 35
+				tick()
+				pct, idle = 36, false
+				tick()
+				idle = true
+				tick(compactRecoveryMessage)
+				tick()
+			}
+		})
+	}
+}
+
+func TestHostedHardCompactSkipsPreparation(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct, idle, known := 12.0, false, true
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) {
+			if !known {
+				return nil, idle, "unavailable"
+			}
+			return &pct, idle, ""
+		}, func(context.Context) (domain.L3JournalBrief, error) {
+			t.Fatal("hard compaction checked the journal")
+			return domain.L3JournalBrief{}, nil
+		}, "")
+	launches, wakes := 0, 0
+	sup.launchOverride = func(context.Context, string) error { launches++; return nil }
+	var attention domain.L3AttentionKind
+	sup.attentionProbe = func(context.Context) domain.L3AttentionKind { return attention }
+	var wakeErr error
+	tick := func(wantWakes, wantLaunches int, wantErr bool) {
+		t.Helper()
+		_, _, rotated, err := sup.tick(t.Context())
+		if (err != nil) != wantErr || (wakeErr != nil && !errors.Is(err, wakeErr)) ||
+			rotated != (wantLaunches > 0) || launches != wantLaunches || wakes != wantWakes {
+			t.Fatalf("tick: rotated=%t, launches=%d (want %d), wakes=%d (want %d), err=%v (want error=%t)", rotated, launches, wantLaunches, wakes, wantWakes, err, wantErr)
+		}
+	}
+	tick(0, 0, false)
+	idle, known = true, false
+	tick(0, 0, false)
+	known = true
+	tick(0, 0, true) // No tmux session.
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		wakes++
+		if message != "/compact" {
+			t.Errorf("unexpected compact command: %q", message)
+		}
+		clock.at = clock.at.Add(30 * time.Second)
+		return wakeErr
+	}
+	wakeErr = context.DeadlineExceeded
+	attention = domain.L3AttentionAwaitingInput
+	tick(1, 0, true)
+	if got := sup.report(false, false, false).AttentionKind; got != domain.L3AttentionAwaitingInput {
+		t.Fatalf("attention after delivery error = %q", got)
+	}
+	clock.at = clock.at.Add(3 * time.Minute)
+	tick(2, 0, true)
+	wakeErr = nil
+	tick(3, 0, false)
+	clock.at = clock.at.Add(2*time.Minute - time.Second)
+	tick(3, 0, false)
+	pct, idle = 13, false
+	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval)
+	tick(3, 0, false)
+	idle = true
+	tick(3, 0, false)
+	pct = 12
+	tick(4, 0, false)
+	clock.at = clock.at.Add(2*time.Minute - time.Second)
+	tick(4, 0, false)
+	clock.at = clock.at.Add(time.Second)
+	idle = false
+	tick(4, 0, false)
+	idle, known = true, false
+	tick(4, 0, false)
+	known = true
+	tick(4, 1, false)
+
+	t.Run("clears partial tmux input", func(t *testing.T) {
+		if !hasTmux() {
+			t.Skip("tmux not on PATH")
+		}
+		// Keep the socket under the Unix socket path length limit.
+		dir, err := os.MkdirTemp("/tmp", "teuet-tmux-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		prior := tmuxSocketArgs
+		tmuxSocketArgs = func() []string { return []string{"-S", filepath.Join(dir, "s")} }
+		t.Cleanup(func() {
+			_ = tmuxCommand(context.Background(), "kill-server").Run()
+			tmuxSocketArgs = prior
+		})
+
+		sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime},
+			func(context.Context) (*float64, bool, string) { return &pct, true, "" }, nil, "")
+		sup.useTmux = true
+		name := tmuxWindowName(sup.spec.Member)
+		run := func(args ...string) string {
+			t.Helper()
+			out, err := tmuxCommand(t.Context(), args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("tmux %v: %v: %s", args, err, out)
+			}
+			return string(out)
+		}
+		run("-f", "/dev/null", "new-session", "-d", "-s", name, "sh", "-c",
+			`stty icanon echo kill '^U' && printf 'ready\n' && IFS= read -r line && printf 'submitted <%s>\n' "$line" && exec sleep 60`)
+		capture := func() string { return run("capture-pane", "-p", "-t", name) }
+		waitFor(t, "pane ready for input", func() bool { return strings.Contains(capture(), "ready\n") })
+		run("send-keys", "-t", name, "-l", "/compact")
+		waitFor(t, "partial input in pane", func() bool { return strings.Contains(capture(), "/compact") })
+
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+			t.Fatalf("hard compact tick: rotated=%t, err=%v", rotated, err)
+		}
+		var pane string
+		waitFor(t, "submitted line", func() bool {
+			pane = capture()
+			return strings.Contains(pane, "submitted <")
+		})
+		if !strings.Contains(pane, "\nsubmitted </compact>\n") {
+			t.Fatalf("pane did not receive the exact /compact line: %q", pane)
+		}
+	})
+}
+
+func TestHostedL3ContextPolicyModes(t *testing.T) {
+	for _, tc := range []struct {
+		policy string
+		wakes  int
+		rotate bool
+	}{
+		{policy: "compact", wakes: 1},
+		{policy: "rotate", rotate: true},
+		{policy: "off"},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			clock := &movingClock{at: baseTime}
+			pct := 12.0
+			sup := newTestHostL3SupervisorWithClock(t, clock,
+				func(context.Context) (*float64, bool, string) { return &pct, true, "" }, nil, tc.policy)
+			wakes := 0
+			sup.wakeOverride = func(context.Context, string) error { wakes++; return nil }
+			live := true
+			sup.aliveOverride = func() bool { return live }
+			sup.launchOverride = func(context.Context, string) error { live = true; return nil }
+			_, _, rotated, err := sup.tick(t.Context())
+			if err != nil || rotated != tc.rotate || wakes != tc.wakes {
+				t.Fatalf("tick: rotated=%t (want %t), wakes=%d (want %d), err=%v", rotated, tc.rotate, wakes, tc.wakes, err)
+			}
+			if got := sup.report(false, false, rotated).ContextLeftPct; got == nil || *got != pct {
+				t.Fatalf("expected reported context of %g%%, got %v", pct, got)
+			}
+			clock.at = clock.at.Add(10 * time.Minute)
+			pct = 100
+			if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+				t.Fatalf("stable tick: rotated=%t, err=%v", rotated, err)
+			}
+			live = false
+			if attempted, ok, rotated, err := sup.tick(t.Context()); !attempted || !ok || rotated || err != nil {
+				t.Fatalf("crash tick: attempted=%t, ok=%t, rotated=%t, err=%v", attempted, ok, rotated, err)
+			}
+		})
+	}
+}
+
 type hostL3TestClient struct {
 	*fakeKernelClient
-	hostL3Err error
-	pullCount atomic.Int64
-	hbCh      chan struct{}
+	hostL3Err    error
+	hostRequests int
+	pullCount    atomic.Int64
+	hbCh         chan struct{}
 }
 
 func (c *hostL3TestClient) RequestHostL3(ctx context.Context, req kernel.HostL3Request) (domain.HostedL3Lease, error) {
+	c.hostRequests++
 	if c.hostL3Err != nil {
 		return domain.HostedL3Lease{}, c.hostL3Err
 	}
@@ -408,4 +781,275 @@ func nonEmptyLines(s string) []string {
 		}
 	}
 	return out
+}
+
+func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(bash, filepath.Join(bin, "bash")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, loss := range []error{kernel.ErrStaleEpoch, kernel.ErrHostL3LeaseHeld, kernel.ErrForbidden} {
+		t.Run(loss.Error(), func(t *testing.T) {
+			var log bytes.Buffer
+			client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
+			spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", "exec /bin/sleep 60"}}
+			cfg := Config{NodeID: "node", StateDir: t.TempDir(), HostL3: &spec, Stderr: &log}
+			a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+			h := a.hostL3
+			h.brief = nil
+			beat := func(err error) *domain.HostedL3Report {
+				t.Helper()
+				client.hostL3Err = err
+				if err := a.sendHeartbeat(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return client.heartbeats[len(client.heartbeats)-1].HostedL3
+			}
+			beat(nil)
+			if h.cmd == nil {
+				t.Fatalf("start failed: %s", &log)
+			}
+			child := h.cmd.Process
+			defer child.Kill()
+			if beat(context.DeadlineExceeded) == nil || !h.alive() || beat(nil) == nil {
+				t.Fatal("transient error interrupted hosting")
+			}
+			if beat(loss) != nil || beat(loss) != nil || beat(nil) != nil || client.hostRequests != 4 {
+				t.Fatal("continued reporting or requesting a lost lease")
+			}
+			if strings.Count(log.String(), loss.Error()) != 1 {
+				t.Fatalf("lease loss log: %s", &log)
+			}
+			if !errors.Is(child.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+				t.Fatal("child still running after lease loss")
+			}
+		})
+	}
+}
+
+func hostedRestartTicker(t *testing.T, h *hostL3Supervisor, clock *movingClock) func(time.Duration) domain.HostedL3Report {
+	return func(after time.Duration) domain.HostedL3Report {
+		t.Helper()
+		clock.at = clock.at.Add(after)
+		attempt, ok, rotated, err := h.tick(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.report(attempt, ok, rotated)
+	}
+}
+
+func TestHostedShortLivedSessionBacksOff(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	h := newTestHostL3SupervisorWithClock(t, clock, nil, nil, "off")
+	live, launches := true, 0
+	h.aliveOverride = func() bool { return live }
+	h.launchOverride = func(context.Context, string) error { live = true; launches++; return nil }
+	tick := hostedRestartTicker(t, h, clock)
+	for i, delay := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
+		live = false
+		if r := tick(time.Minute); !r.RestartAttempted || r.RestartOK || !r.Exited || launches != i {
+			t.Fatalf("early exit %d: %+v, launches=%d", i+1, r, launches)
+		}
+		if r := tick(delay - time.Second); r.RestartAttempted || !r.Exited || launches != i {
+			t.Fatalf("counted the same failure twice or launched early: %+v", r)
+		}
+		for _, after := range []time.Duration{time.Second, time.Minute} {
+			if r := tick(after); !r.Exited || r.RestartAttempted || launches != i+1 {
+				t.Fatalf("premature recovery or extra failure: %+v, launches=%d", r, launches)
+			}
+		}
+	}
+	if r := tick(9 * time.Minute); r.Exited {
+		t.Fatal("still unavailable at ten minutes")
+	}
+	live = false
+	if r := tick(0); !r.RestartOK || launches != 4 {
+		t.Fatal("stable session did not restart immediately")
+	}
+	live = false
+	tick(time.Minute)
+	tick(5 * time.Minute)
+	if launches != 5 {
+		t.Fatal("stable session did not reset backoff")
+	}
+}
+
+func TestHostedUnobservedUptimeIsNotStable(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	h := newTestHostL3SupervisorWithClock(t, clock, nil, nil, "off")
+	live := true
+	h.aliveOverride = func() bool { return live }
+	h.launchOverride = func(context.Context, string) error { live = true; return nil }
+	tick := hostedRestartTicker(t, h, clock)
+	for _, delay := range []time.Duration{5 * time.Minute, 10 * time.Minute} {
+		tick(9*time.Minute + 30*time.Second)
+		live = false
+		if r := tick(30 * time.Second); live || !r.Exited || !r.RestartAttempted || r.RestartOK {
+			t.Fatalf("exit before the ten-minute observation: %+v", r)
+		}
+		tick(delay - time.Second)
+		if live {
+			t.Fatalf("restarted before %v backoff elapsed", delay)
+		}
+		tick(time.Second)
+		if !live {
+			t.Fatalf("did not restart after %v", delay)
+		}
+	}
+}
+
+func TestHostedRestartUsesResumeArgs(t *testing.T) {
+	var spec HostL3Spec
+	if err := json.Unmarshal([]byte(`{"member":"bob","runtime":"alpha","extra_args":["--fresh"],"resume_args":["--continue"],"context_policy":"rotate"}`), &spec); err != nil {
+		t.Fatal(err)
+	}
+	clock := &movingClock{at: baseTime}
+	h := newHostL3Supervisor(Config{StateDir: t.TempDir()}, spec, &fakeKernelClient{}, clock, nil, nil, nil)
+	live := false
+	h.aliveOverride = func() bool { return live }
+	var line string
+	h.launchOverride = func(_ context.Context, cmd string) error { live = true; line = cmd; return nil }
+	check := func(resume bool) {
+		t.Helper()
+		line = ""
+		if _, _, _, err := h.tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(line, "--continue") != resume || strings.Contains(line, "--fresh") == resume {
+			t.Fatalf("wrong launch arguments for resume=%t: %s", resume, line)
+		}
+	}
+	check(false)
+	clock.at = clock.at.Add(10 * time.Minute)
+	if _, _, _, err := h.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	live = false
+	check(true)
+	pct := 10.0
+	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+	check(false)
+}
+
+func TestHostedRejectsAmbiguousMemberName(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("TMUX_TEST_LOG", filepath.Join(dir, "tmux.log"))
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\necho called >> \"$TMUX_TEST_LOG\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []domain.ID{"alice.0", "bob:0"} {
+		spec := HostL3Spec{Member: member, Runtime: "alpha"}
+		h := newHostL3Supervisor(Config{StateDir: dir}, spec, &fakeKernelClient{}, fixedClock{at: baseTime}, nil, nil, nil)
+		if _, _, _, err := h.tick(t.Context()); err == nil || !strings.Contains(err.Error(), "member") || !strings.Contains(err.Error(), "tmux") {
+			t.Errorf("expected a tmux member name error for %q, got %v", member, err)
+		}
+	}
+	if _, err := os.Stat(os.Getenv("TMUX_TEST_LOG")); !os.IsNotExist(err) {
+		t.Fatal("tmux ran for an ambiguous member name")
+	}
+}
+
+func TestHostedTmuxTargetIsExact(t *testing.T) {
+	if !hasTmux() {
+		t.Skip("tmux not on PATH")
+	}
+	dir, err := os.MkdirTemp("/tmp", "teuet-tmux-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("TMUX_TMPDIR", dir)
+	t.Setenv("TMUX", "")
+	defer tmuxCommand(context.Background(), "kill-server").Run()
+	h := newTestHostL3Supervisor(t, nil)
+	h.useTmux, h.aliveOverride = true, nil
+	name := tmuxWindowName(h.spec.Member)
+	if err := tmuxCommand(t.Context(), "-f", "/dev/null", "new-session", "-d", "-s", name+"2", "sleep", "60").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if h.alive() || h.wakeForContext(t.Context(), "/compact") == nil {
+		t.Fatal("matched a longer session name")
+	}
+	has := func(s string) bool { return tmuxCommand(t.Context(), "has-session", "-t", "="+s).Run() == nil }
+	h.spec.Runtime = "/bin/sh"
+	h.spec.ExtraArgs = []string{"-c", "exec /bin/sleep 60"}
+	// The server created the session but the launch reply was lost.
+	h.launchOverride = func(ctx context.Context, line string) error {
+		if err := tmuxCommand(ctx, "new-session", "-d", "-s", name, "sh", "-c", line).Run(); err != nil {
+			t.Fatal(err)
+		}
+		return context.DeadlineExceeded
+	}
+	if err := h.start(t.Context(), false); !errors.Is(err, context.DeadlineExceeded) || has(name) {
+		t.Fatal("ambiguous launch left a live session")
+	}
+	h.launchOverride = nil
+	if err := h.start(t.Context(), false); err != nil || !h.alive() {
+		t.Fatalf("start: %v", err)
+	}
+	h.client = &hostL3TestClient{hostL3Err: kernel.ErrStaleEpoch}
+	h.tick(t.Context())
+	if has(name) || !has(name+"2") {
+		t.Fatal("expected only the longer session to survive")
+	}
+}
+
+func TestHostedSessionReceivesAuthorityFile(t *testing.T) {
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
+	spec := HostL3Spec{Member: "alice", Runtime: "/bin/sh", ExtraArgs: []string{"-c", `printf '%s' "$TEUET_HOST_L3_MEMBER:$TEUET_L3_SESSION"`}}
+	cfg := Config{NodeID: "node", StateDir: filepath.Join(t.TempDir(), "alice's state"), HostL3: &spec}
+	h := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent).hostL3
+	h.brief = nil
+	var path string
+	ambiguous := errors.New("launch interrupted")
+	h.launchOverride = func(ctx context.Context, cmd string) error {
+		if strings.Contains(cmd, h.proof) {
+			t.Fatal("proof in command")
+		}
+		out, err := exec.CommandContext(ctx, "sh", "-c", cmd).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, file, ok := strings.Cut(string(out), ":")
+		if !ok || name != "alice" || filepath.Dir(file) != cfg.StateDir {
+			t.Fatal("missing member or session path")
+		}
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("missing private file")
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != "1."+h.proof {
+			t.Fatal("wrong epoch or proof")
+		}
+		if path == "" {
+			path = file
+			return ambiguous
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("prior launch still has authority")
+		}
+		path = file
+		return nil
+	}
+	for _, want := range []error{ambiguous, nil, kernel.ErrForbidden} {
+		if want == kernel.ErrForbidden {
+			client.hostL3Err = want
+		}
+		if _, _, _, err := h.tick(t.Context()); !errors.Is(err, want) {
+			t.Fatal("unexpected launch or renewal result")
+		}
+		if want != nil {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("authority file survived stop")
+			}
+		}
+	}
 }

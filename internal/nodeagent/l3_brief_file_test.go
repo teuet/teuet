@@ -28,7 +28,7 @@ func TestHostedL3BriefFileHasJournal(t *testing.T) {
 	stateDir := t.TempDir()
 	spec := HostL3Spec{Member: domain.ID("alice"), Runtime: "claude"}
 	sup := newHostL3Supervisor(Config{NodeID: domain.ID("node-a"), StateDir: stateDir}, spec, &fakeKernelClient{},
-		fixedClock{at: baseTime}, renderL3Brief, func(context.Context) (bool, error) { return true, nil }, nil)
+		fixedClock{at: baseTime}, renderL3Brief, nil, nil)
 	var cmdline string
 	sup.launchOverride = func(_ context.Context, c string) error { cmdline = c; return nil }
 

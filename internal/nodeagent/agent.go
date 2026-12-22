@@ -91,10 +91,12 @@ type agent struct {
 	clock       domain.Clock
 	scanContent func([]byte) ([]byte, domain.SecretScan)
 
-	mu           sync.Mutex
-	specs        map[string]RuntimeSpec
-	runtimes     map[string]plugin.Runtime
-	activeLeases map[domain.ID]int64
+	probeReports   sync.Mutex
+	mu             sync.Mutex
+	specs          map[string]RuntimeSpec
+	runtimes       map[string]plugin.Runtime
+	activeLeases   map[domain.ID]int64
+	activeRuntimes map[domain.ID]activeRuntime
 	// lastEvent is the node-clock time of each active lease's last adapter stream
 	// event (SPEC §5.1 run_silent, §8.3), seeded at lease start so a run that never
 	// streams an event still ages toward the threshold.
@@ -245,7 +247,7 @@ func New(
 		verifierCap:  make(chan struct{}, cfg.VerifierConcurrency),
 	}
 	if cfg.HostL3 != nil {
-		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, renderL3JournalReady, claudeContextProbe(cfg.HostL3.Runtime, cfg.HostL3.Member, cfg.HostL3.Dir))
+		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, claudeContextProbe(*cfg.HostL3))
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
@@ -263,20 +265,20 @@ func renderL3Brief(ctx context.Context) (string, error) {
 	return string(out), nil
 }
 
-// renderL3JournalReady shells out to this node's own `teuet l3 journal show --json` and
-// reports whether the member's latest stored journal artifact is marked ready (SPEC §8.3,
-// requirement 3), the soft-rotation handshake's gate. An error — including "no journal has
-// ever been set" — is treated by the caller as not ready, never as a reason to rotate anyway.
-func renderL3JournalReady(ctx context.Context) (bool, error) {
-	out, err := exec.CommandContext(ctx, "teuet", "l3", "journal", "show", "--json").Output()
+// readL3Journal uses the brief's journal metadata, with version 0 for an omitted journal.
+func readL3Journal(ctx context.Context) (domain.L3JournalBrief, error) {
+	out, err := renderL3Brief(ctx)
 	if err != nil {
-		return false, err
+		return domain.L3JournalBrief{}, err
 	}
-	var h domain.L3Journal
-	if err := json.Unmarshal(out, &h); err != nil {
-		return false, err
+	var brief domain.L3Brief
+	if err := json.Unmarshal([]byte(out), &brief); err != nil {
+		return domain.L3JournalBrief{}, err
 	}
-	return h.Ready, nil
+	if brief.Journal == nil {
+		return domain.L3JournalBrief{}, nil
+	}
+	return *brief.Journal, nil
 }
 
 // Qualify starts each declared runtime adapter, runs the out-of-process qualification probe suite,
@@ -478,6 +480,13 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 	} else {
 		probeErr = errors.New("adapter unavailable")
 	}
+	a.probeReports.Lock()
+	defer a.probeReports.Unlock()
+	if a.cfg.SaveDeclarations != nil {
+		a.mu.Lock()
+		spec = a.specs[spec.Name]
+		a.mu.Unlock()
+	}
 	req := kernel.ReportProbeRequest{
 		PoolID:            spec.PoolID,
 		NodeID:            a.cfg.NodeID,
@@ -509,6 +518,19 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 	snapshot, err := a.client.ReportProbe(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if len(snapshot.ApprovedDeclarations) > 0 {
+		changes := snapshot.ApprovedDeclarations
+		spec.DeclarationsAt = snapshot.DeclarationsAt
+		if a.cfg.SaveDeclarations != nil {
+			if err := a.cfg.SaveDeclarations(spec, changes); err != nil {
+				return snapshot.RetryAt, fmt.Errorf("save approved model declarations: %w", err)
+			}
+		}
+		spec.ModelCapabilities = domain.ApplyDeclarationChanges(spec.ModelCapabilities, spec.Models, changes)
+		a.mu.Lock()
+		a.specs[spec.Name] = spec
+		a.mu.Unlock()
 	}
 	return snapshot.RetryAt, nil
 }
@@ -604,10 +626,20 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		return false, nil
 	}
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
+	if errors.Is(err, errRunEnded) {
+		return true, nil
+	}
 	if err != nil {
 		return true, err
 	}
 	return true, a.recordReceipt(ctx, receipt)
+}
+
+var errRunEnded = errors.New("run ended in the ledger")
+
+type activeRuntime struct {
+	stop context.CancelCauseFunc
+	done chan struct{}
 }
 
 // runLeasedRun executes one already-leased run to a receipt. ctx bounds the run
@@ -621,10 +653,29 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 
 	var receipt kernel.RunReceipt
 	switch run.Role {
-	case domain.RunWorker:
-		receipt = a.executeWorkerRun(ctx, run, pull)
-	case domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
-		receipt = a.executeRuntimeRun(ctx, run, pull, 0)
+	case domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
+		runtimeCtx, stop := context.WithCancelCause(ctx)
+		active := activeRuntime{stop: stop, done: make(chan struct{})}
+		a.mu.Lock()
+		if a.activeRuntimes == nil {
+			a.activeRuntimes = make(map[domain.ID]activeRuntime)
+		}
+		a.activeRuntimes[run.ID] = active
+		a.mu.Unlock()
+		if run.Role == domain.RunWorker {
+			receipt = a.executeWorkerRun(runtimeCtx, run, pull)
+		} else {
+			receipt = a.executeRuntimeRun(runtimeCtx, run, pull, 0)
+		}
+		// A live-message response can arrive while the receipt is being prepared or sent.
+		a.mu.Lock()
+		delete(a.activeRuntimes, run.ID)
+		close(active.done)
+		a.mu.Unlock()
+		stop(nil)
+		if context.Cause(runtimeCtx) == errRunEnded {
+			return kernel.RunReceipt{}, errRunEnded
+		}
 	case domain.RunVerifier:
 		// Node-level cap on concurrent heavy verifier/probe runs (SPEC §4, requirement
 		// 4): claimLease already excludes RunVerifier once this cap is full, so
@@ -891,6 +942,19 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			dossierID = *run.DossierID
 		}
 		if resumeEligible {
+			a.mu.Lock()
+			prior, active := a.activeRuntimes[run.ResumeRunID]
+			if active {
+				prior.stop(errRunEnded)
+			}
+			a.mu.Unlock()
+			if active {
+				select {
+				case <-prior.done:
+				case <-ctx.Done():
+					return environmentFailure("wait for predecessor cleanup: %v", ctx.Err())
+				}
+			}
 			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID); ok {
 				wt, resumed = prepared, true
 			}
@@ -1106,12 +1170,18 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	execute := func(req plugin.StartRequest) error {
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
 		if req.SessionID != "" {
 			return rt.Resume(runCtx, req, onEvent)
 		}
 		return rt.Start(runCtx, req, onEvent)
 	}
 	execErr := execute(startReq)
+	if context.Cause(ctx) == errRunEnded {
+		return kernel.RunReceipt{Outcome: domain.RunCancelled}
+	}
 
 	commitRoot, commitRef := wt.Path, "HEAD"
 	if !readOnly && a.worktrees != nil && wt.Path != "" {
@@ -1175,7 +1245,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		outputChunks, exitCode, rtErr = nil, 0, nil
 		tee.writeLine("teuet: output did not decode; asking once for only the JSON")
 		stream.writeLine("teuet: output did not decode; asking once for only the JSON")
-		settle(execute(retry))
+		execErr = execute(retry)
+		if context.Cause(ctx) == errRunEnded {
+			return kernel.RunReceipt{Outcome: domain.RunCancelled}
+		}
+		settle(execErr)
 		output = strings.Join(outputChunks, "\n")
 	}
 	if receipt.ErrorMessage != "" {
@@ -2136,6 +2210,13 @@ func (a *agent) deliverLiveMessages(ctx context.Context) error {
 		a.mu.Unlock()
 		return err
 	}
+	a.mu.Lock()
+	for _, id := range res.EndedRunIDs {
+		if active, ok := a.activeRuntimes[id]; ok {
+			active.stop(errRunEnded)
+		}
+	}
+	a.mu.Unlock()
 	var delivered []domain.ID
 	for runID, messages := range res.Messages {
 		a.mu.Lock()

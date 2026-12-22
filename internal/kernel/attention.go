@@ -43,7 +43,7 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 			return domain.AttentionView{}, err
 		}
 		view := buildAttentionView(dossiers, krs, asks, findings, owner, at)
-		view.Reminders = modelCostReminders(pools)
+		view.Reminders = modelCostReminders(pools, at)
 		for i := range view.Items {
 			it := &view.Items[i]
 			if it.DossierID == "" {
@@ -217,14 +217,17 @@ func krLandedItems(krs []domain.KeyResult, dossiers []domain.Dossier) []domain.A
 	return out
 }
 
-// modelCostReminders lists, in pool-ID order, one reminder per pool whose owner declared a cost
-// (SPEC §4.3) for some but not all of its models: half a declaration, which selectModels can't
-// use for a cost comparison and L0 never fetches a price to complete on the owner's behalf.
-func modelCostReminders(pools []domain.PoolSnapshot) []string {
+func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 	var out []string
 	for _, p := range pools {
-		if p.ModelCostsIncomplete() {
+		if p.Unavailable == poolRetired {
+			continue
+		}
+		switch {
+		case p.ModelCostsIncomplete():
 			out = append(out, fmt.Sprintf("model costs incomplete on %s", p.ID))
+		case p.DeclarationsAt != nil && at.Sub(*p.DeclarationsAt) > 30*24*time.Hour:
+			out = append(out, fmt.Sprintf("model declarations are stale on %s", p.ID))
 		}
 	}
 	slices.Sort(out)

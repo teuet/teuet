@@ -436,6 +436,8 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 		switch mode {
 		case "refuse":
 			writeTestJSON(w, 422, map[string]any{"error": "the delivery changed under you"})
+		case "stale_epoch":
+			writeTestJSON(w, 409, map[string]any{"code": "stale_epoch", "error": "stale lease epoch"})
 		case "hang":
 			<-r.Context().Done()
 		default:
@@ -491,6 +493,21 @@ func (p *detailPage) open(handle, stage string) {
 
 func (p *detailPage) pressEscape() {
 	p.Eval(p.t, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`)
+}
+
+func TestPortalActionShowsStaleLeaseEpoch(t *testing.T) {
+	f := newDetailFixture()
+	f.mode = "stale_epoch"
+	p := openDetailPage(t, f, "#/work", 800)
+	p.Eval(t, `(async () => {
+  const { openSteerSheet } = await import("/lib/action-sheet.js");
+  const sheet = openSteerSheet(window.__ctx, { dossier_id: "d-w8" }, {}, "info");
+  sheet.reason.value = "Keep going";
+  sheet.reason.dispatchEvent(new Event("input"));
+  sheet.body.querySelector("[data-confirm]").click();
+})()`)
+	p.Wait(t, `document.querySelector('[data-sheet-status]:is([data-phase="changed"], [data-phase="refused"])')`)
+	p.eq("lease conflict", `document.querySelector("[data-sheet-status]").firstElementChild.textContent`, "Refused: stale lease epoch")
 }
 
 // inBody reports whether a stage section's top sits inside the visible part of the panel body.

@@ -44,44 +44,25 @@ func HostL3Backoff(n int) time.Duration {
 }
 
 const (
-	// HostL3SoftRotateThresholdPct is the context-left percentage (0-100), inclusive, at or
-	// below which an idle hosted L3 session is woken to prepare a journal before it rotates
-	// (SPEC §8.3, context rotation, requirement 3): the node waits for
-	// `teuet l3 journal set --ready` before actually ending the session, so a rotation it can
-	// still plan for never catches it mid-thought.
+	// HostL3SoftRotateThresholdPct is the inclusive soft threshold for context left.
 	HostL3SoftRotateThresholdPct = 35.0
-	// HostL3HardRotateThresholdPct is the context-left percentage at or below which an idle
-	// hosted L3 session rotates unconditionally at its next idle point, using the latest
-	// stored journal even if it was never marked ready (SPEC §8.3, context
-	// rotation, requirement 3): running out of context outweighs an imperfect journal.
+	// HostL3HardRotateThresholdPct is the inclusive hard threshold for context left.
 	HostL3HardRotateThresholdPct = 12.0
-	// HostL3SoftRotateMinInterval is how long a soft rotation waits after the session's last
-	// rotation (soft or hard) before offering to rotate again (SPEC §8.3, context
-	// rotation, requirement 3): a session just started fresh is never immediately
-	// nudged to hand off again.
+	// HostL3SoftRotateMinInterval is the time a fresh session gets before a soft wake.
 	HostL3SoftRotateMinInterval = 2 * time.Hour
+	// HostL3CompactFallbackDelay gives a hard-threshold compact wake time to take effect.
+	HostL3CompactFallbackDelay = 2 * time.Minute
 )
 
-// ShouldRotateHostedL3Soft reports whether a node should offer to end an idle hosted L3
-// session and start a fresh one in its place, from facts the node observes locally: the
-// adapter's reported context-left percentage (nil when the model's context window is
-// unknown, so the session is never rotated on a guess, K7), whether the session is currently
-// idle in `teuet l3 wait` (never mid-turn), and how long it has been since the session's last
-// rotation. This only reports the soft condition for preparing a journal; the caller still
-// requires `teuet l3 journal set --ready` before actually ending the session (SPEC §8.3, requirement 3). Exported so the node's own local check — the decision itself is
-// the node's, made on its own clock; L0 never pushes it (K1) — uses the identical
-// deterministic rule (K2) a reviewer can read in one place, the same convention as
-// HostL3Backoff above.
+// ShouldRotateHostedL3Soft reports whether a known context reading at an idle point
+// qualifies for soft context management. The hosting node applies its configured policy.
 func ShouldRotateHostedL3Soft(contextLeftPct *float64, idle bool, sinceLastRotation time.Duration) bool {
 	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3SoftRotateThresholdPct &&
 		sinceLastRotation >= HostL3SoftRotateMinInterval
 }
 
-// ShouldRotateHostedL3Hard reports whether a node should end an idle hosted L3 session and
-// start a fresh one immediately, regardless of journal readiness or how recently it last
-// rotated (SPEC §8.3, context rotation, requirement 3): context-left at or
-// below the hard threshold and idle in `teuet l3 wait` (never mid-turn), with a known context
-// window (K7).
+// ShouldRotateHostedL3Hard reports whether a known context reading at an idle point
+// qualifies for hard context management, regardless of session age.
 func ShouldRotateHostedL3Hard(contextLeftPct *float64, idle bool) bool {
 	return idle && contextLeftPct != nil && *contextLeftPct <= HostL3HardRotateThresholdPct
 }
@@ -95,6 +76,13 @@ type l3Session struct {
 // separate from the principal, which is copied into audit rows and work records.
 func WithL3Session(ctx context.Context, epoch int64, hash domain.Hash) context.Context {
 	return context.WithValue(ctx, l3Session{}, l3Session{epoch, hash})
+}
+
+type browserHumanKey struct{}
+
+// WithBrowserHuman marks a human authenticated by the portal session.
+func WithBrowserHuman(ctx context.Context) context.Context {
+	return context.WithValue(ctx, browserHumanKey{}, true)
 }
 
 func l3Lease(ctx context.Context, r store.Reader, member domain.ID) (domain.HostedL3Lease, error) {
@@ -188,6 +176,10 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 	proof, supplied := c.ctx.Value(l3Session{}).(l3Session)
 	if !canPlan(c.actor) || !planning && !supplied {
 		return nil, nil
+	}
+	if !supplied && c.actor.Kind == domain.PrincipalHuman && c.ctx.Value(browserHumanKey{}) == true {
+		// Keep the member for journal ownership without granting a lease to renew.
+		return &domain.HostedL3Lease{MemberID: c.actor.ID}, nil
 	}
 	member, err := resolveL3Owner(c.ctx, c.tx, c.actor, "", c.at)
 	if err != nil {

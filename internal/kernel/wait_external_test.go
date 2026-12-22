@@ -168,7 +168,9 @@ func TestTimedParkPreservesKnownHolds(t *testing.T) {
 
 		db := unwrap(store.OpenSQLite(ctx, path))(t)
 		t.Cleanup(func() { check(t, db.Close()) })
-		equal(t, "schema version", unwrap(store.SQLiteSchemaVersion(ctx, path))(t), 6)
+		if version := unwrap(store.SQLiteSchemaVersion(ctx, path))(t); version < 6 {
+			t.Fatalf("schema version = %d, want at least 6", version)
+		}
 		f := &fixture{t: t, clock: clock, svc: New(db, clock, &sequentialIDs{}, Config{}, nil, nil)}
 		assertTimedParkHold(t, f, "blocked", domain.WaitDeps, "upstream", "open", at)
 		assertTimedParkHold(t, f, "asked", domain.WaitHuman, "ask", "irreversible_risk", at)

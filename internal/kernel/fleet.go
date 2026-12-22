@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -366,6 +367,9 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		if err != nil {
 			return domain.PoolSnapshot{}, err
 		}
+		if actor.Kind == domain.PrincipalHuman && actor.ID != node.Owner {
+			return domain.PoolSnapshot{}, ErrForbidden
+		}
 		current, err := c.tx.Pool(ctx, req.PoolID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -383,7 +387,29 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		if current.Unavailable == poolRetired {
 			return current, nil
 		}
-		current.Runtime = strings.TrimSpace(req.Runtime)
+		runtime := strings.TrimSpace(req.Runtime)
+		if len(current.ApprovedDeclarations) > 0 && runtime == current.Runtime {
+			pending := make([]domain.DeclarationChange, 0, len(current.ApprovedDeclarations))
+			for _, change := range current.ApprovedDeclarations {
+				effective := domain.ApplyDeclarationChanges(modelCaps, models, []domain.DeclarationChange{change})
+				if actor.Kind != domain.PrincipalNode || !slices.Contains(models, change.Model) || !reflect.DeepEqual(modelCaps, effective) {
+					pending = append(pending, change)
+				}
+				modelCaps = effective
+			}
+			current.ApprovedDeclarations = pending
+			modelCaps, _, err = normalizePoolModelCapabilities(modelCaps, models)
+			if err != nil {
+				return domain.PoolSnapshot{}, err
+			}
+		} else if runtime != current.Runtime {
+			current.ApprovedDeclarations = nil
+		}
+		if current.DeclarationsAt == nil || runtime != current.Runtime || !slices.Equal(current.Models, models) ||
+			!reflect.DeepEqual(current.ModelCapabilities, modelCaps) {
+			current.DeclarationsAt = &c.at
+		}
+		current.Runtime = runtime
 		current.Models = models
 		current.ModelCapabilities = modelCaps
 		current.AllowedRepos = allowedRepos
@@ -487,6 +513,8 @@ func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) dom
 		snap.ModelCapabilities = fallback.ModelCapabilities
 	}
 	snap.ModelCapabilities = domain.CloneModelCapabilities(snap.ModelCapabilities)
+	snap.DeclarationsAt = cloneTimePtr(fallback.DeclarationsAt)
+	snap.ApprovedDeclarations = fallback.ApprovedDeclarations
 	if snap.AllowedRepos == nil {
 		snap.AllowedRepos = fallback.AllowedRepos
 	}
@@ -913,6 +941,11 @@ func (s *service) LiveMessages(ctx context.Context, actor domain.Principal, req 
 				continue
 			case err != nil:
 				return err
+			case run.EndedAt != nil:
+				if run.NodeID == req.NodeID {
+					result.EndedRunIDs = append(result.EndedRunIDs, runID)
+				}
+				continue
 			case run.DossierID == nil:
 				continue
 			}

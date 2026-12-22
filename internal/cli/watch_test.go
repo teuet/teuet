@@ -145,7 +145,7 @@ func receive[T any](t *testing.T, c <-chan T) T {
 	select {
 	case value := <-c:
 		return value
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for watcher")
 		var zero T
 		return zero

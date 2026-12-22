@@ -83,7 +83,8 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 			writeError(w, err)
 			return
 		}
-		if permitted&role(auth) == 0 {
+		actorRole := role(auth)
+		if permitted&actorRole == 0 {
 			writeError(w, errForbidden)
 			return
 		}
@@ -94,6 +95,9 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 				return
 			}
 			r = r.WithContext(kernel.WithL3Session(r.Context(), epoch, hash))
+		} else if rt.transport == TransportHTTP && actorRole == human && len(r.Header.Values("Authorization")) == 0 {
+			// On HTTP, a human authenticated without Authorization used a browser session.
+			r = r.WithContext(kernel.WithBrowserHuman(r.Context()))
 		}
 		rt.slideSession(w, r)
 		if auth.Principal.Kind == domain.PrincipalViewer {

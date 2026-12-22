@@ -36,6 +36,19 @@ On takeover or restart, read this file in full from the current base. Check the 
 
 Before transferring control, record the decision, rationale, evidence, remaining risks and conditions for resuming in the journal. Keep transient state there. When a correction applies to future changes, update the relevant instruction or specification and add a regression check where practical.
 
+**Keep one session.** In routine operation a supervisor compacts and does not rotate. At a natural boundary, or when about a third of the context is left, review progress against the goals, update the journal and any lasting rule, compact, then reread this file and the journal before acting. A fresh session is the fallback for a broken one. Rotation loses judgment, and compaction loses whatever was not written down first.
+
+## Convergence
+
+Most waste here has come from work that kept growing, not from work that was missing.
+
+- **Two rejections mean the design is wrong.** After a second rejection for related reasons, stop patching. Find the shared cause, cut the scope and restate the item. A fix that grows each round is the signal.
+- **One goal, one item.** Rework stays on the same item so its history and rejection count stay visible. Do not cancel and recreate to get a fresh start.
+- **Accept narrow risks in writing.** State which rare case is left open instead of adding machinery for it.
+- **A blocked item blocks only itself** and what depends on it. Before waiting, check what else can move.
+- **Keep records short.** State lives in the ledger. A handover is one page, rewritten in place: what is true, what is blocked, what comes next.
+- **Find out why something was stopped before restarting it.** Look for the decision, not only the process.
+
 ## Commits and history
 
 `main` is linear and stays publishable as-is: it is never squashed or rewritten after the fact, so every commit that lands has to already be the record we want.

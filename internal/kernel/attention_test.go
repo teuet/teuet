@@ -10,9 +10,6 @@ import (
 
 func costPtr(c float64) *float64 { return &c }
 
-// A pool whose owner declared a cost (SPEC §4.3) for some but not all of its models gets a
-// standalone reminder in the attention view; a pool with no cost declared at all, or with every
-// model costed, gets none (dossier goal O7.KR1).
 func TestAttentionRemindsIncompleteModelCosts(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
@@ -45,8 +42,9 @@ func TestAttentionRemindsIncompleteModelCosts(t *testing.T) {
 
 	view := unwrap(f.svc.AttentionView(ctx, owner, owner.ID))(t)
 
-	equal(t, "one reminder, for the incomplete pool only", len(view.Reminders), 1)
+	equal(t, "one reminder for each pool missing costs", len(view.Reminders), 2)
 	equal(t, "reminder names the pool", view.Reminders[0], "model costs incomplete on pool-incomplete")
+	equal(t, "all models uncosted", view.Reminders[1], "model costs incomplete on pool-uncosted")
 }
 
 func TestAttentionListsEachHumanWaitOnceInStableOrder(t *testing.T) {

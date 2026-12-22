@@ -4,21 +4,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
-
-// claudeContextWindowTokens is the Claude CLI's context window, used to convert a session
-// transcript's own reported token usage into a context-left percentage (SPEC §8.3, requirement
-// 4). It is the one number this probe assumes rather than reads; everything
-// else comes from the runtime's own transcript.
-const claudeContextWindowTokens = 200_000
 
 // claudeUsage is the subset of a Claude CLI transcript entry's `message.usage` object this
 // probe reads (SPEC §8.3, requirement 4): the same fields the runtime itself
@@ -40,62 +34,29 @@ type claudeTranscriptEntry struct {
 	} `json:"message"`
 }
 
-// errNoClaudeTranscript reports that no Claude CLI session transcript could be found for the
-// current working directory (SPEC §8.3, requirement 4): a fresh session that
-// has not yet written one, or a HOME/working directory this probe cannot map to a transcript
-// path.
-var errNoClaudeTranscript = errors.New("no claude session transcript found")
-
-// claudeProjectsDir is the Claude CLI's own transcript root, overridable in tests so they
-// never touch a real $HOME.
-var claudeProjectsDir = func() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".claude", "projects"), nil
+type claudeSessionRegistration struct {
+	SessionID string `json:"sessionId"`
+	ProcStart string `json:"procStart"`
 }
 
-// claudeEncodedCwd mirrors the Claude CLI's own project-directory naming: the working
-// directory's path with every path separator replaced by "-" (SPEC §8.3,
-// requirement 4), the same convention visible in the CLI's own `~/.claude/projects/<encoded>`
-// layout.
-func claudeEncodedCwd(cwd string) string {
-	return strings.ReplaceAll(cwd, string(filepath.Separator), "-")
-}
-
-// latestClaudeTranscript returns the most recently modified `*.jsonl` transcript file under
-// this working directory's Claude CLI project directory — the current session's own
-// transcript, the same file the CLI itself just appended to (SPEC §8.3,
-// requirement 4).
-func latestClaudeTranscript(cwd string) (string, error) {
-	root, err := claudeProjectsDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(root, claudeEncodedCwd(cwd))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	var latest string
-	var latestMod int64
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		info, err := e.Info()
+func claudeSessionID(root string, pids []int) string {
+	for _, pid := range pids {
+		data, err := os.ReadFile(filepath.Join(root, "sessions", strconv.Itoa(pid)+".json"))
 		if err != nil {
 			continue
 		}
-		if mod := info.ModTime().UnixNano(); latest == "" || mod > latestMod {
-			latest, latestMod = filepath.Join(dir, e.Name()), mod
+		var session claudeSessionRegistration
+		if json.Unmarshal(data, &session) != nil ||
+			!filepath.IsLocal(session.SessionID) || filepath.Base(session.SessionID) != session.SessionID {
+			continue
 		}
+		start, ok := processStartTime(pid)
+		if !ok || session.ProcStart != strconv.FormatUint(start, 10) {
+			continue
+		}
+		return session.SessionID
 	}
-	if latest == "" {
-		return "", errNoClaudeTranscript
-	}
-	return latest, nil
+	return ""
 }
 
 // lastClaudeUsage scans a Claude CLI transcript for the last recorded `message.usage`, the
@@ -124,33 +85,16 @@ func lastClaudeUsage(path string) (claudeUsage, bool) {
 	return last, found
 }
 
-// claudeContextLeftPct reports the current Claude CLI session's context-left percentage from
-// its own transcript's last reported usage, or nil with a reason when none is available (SPEC
-// §8.3, requirement 4; K7: unavailable with a reason, never a guess).
-func claudeContextLeftPct(cwd string) (*float64, string) {
-	path, err := latestClaudeTranscript(cwd)
-	if err != nil {
-		return nil, "transcript_unavailable"
-	}
+func claudeContextLeftPct(path string, window int) (*float64, string) {
 	usage, ok := lastClaudeUsage(path)
 	if !ok {
 		return nil, "transcript_unavailable"
 	}
-	used := usage.total()
-	pct := 100 * (1 - float64(used)/float64(claudeContextWindowTokens))
-	if pct < 0 {
-		pct = 0
-	}
+	pct := 100 * (1 - float64(usage.total())/float64(window))
+	pct = max(0, pct)
 	return &pct, ""
 }
 
-// isTeuetWaitRunning reports whether the hosted session's tmux pane is currently idle in
-// `teuet l3 wait` (SPEC §8.3, requirement 1): the one moment a hosted session
-// is reliably idle rather than mid-turn inside its runtime adapter. The pane's own foreground
-// process is the runtime (the session starts with `bash -lc '<runtime> ...'`, and a CLI agent
-// like `claude` stays the foreground process for the tty even while it shells out to run
-// `teuet l3 wait` as a tool call), so pane_current_command alone can never show "teuet"; this
-// instead walks the pane's process tree for a running `teuet l3 wait` descendant.
 // tmuxSocketArgs lets a test point every tmux invocation this file makes at a private,
 // disposable server instead of the ambient one (SPEC §8.3, requirement 7); nil
 // in production, which always talks to the node's one ambient tmux server.
@@ -160,27 +104,21 @@ func tmuxCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "tmux", append(tmuxSocketArgs(), args...)...)
 }
 
-func isTeuetWaitRunning(ctx context.Context, member domain.ID) bool {
-	out, err := tmuxCommand(ctx, "display-message", "-p", "-t", tmuxWindowName(member), "#{pane_pid}").Output()
+// paneProcesses returns the exact tmux pane PID and its descendants in breadth-first
+// order. /proc provides the parent PID for each live process on the node.
+func paneProcesses(ctx context.Context, member domain.ID) []int {
+	out, err := tmuxCommand(ctx, "display-message", "-p", "-t", "="+tmuxWindowName(member)+":", "#{pane_pid}").Output()
 	if err != nil {
-		return false
+		return nil
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		return false
+	if err != nil || pid <= 0 {
+		return nil
 	}
-	return anyDescendantRunsL3Wait(pid)
-}
-
-// anyDescendantRunsL3Wait reports whether pid or any of its descendants (read from /proc,
-// Linux-only — the nodes this runs on all have /proc) is running `teuet l3 wait`: its argv
-// contains "teuet", "l3", and "wait" as separate tokens, the same split a shell gives the
-// literal command this ritual's fixed prompts instruct a session to run.
-func anyDescendantRunsL3Wait(pid int) bool {
 	tree := map[int][]int{}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return false
+		return nil
 	}
 	for _, e := range entries {
 		childPID, err := strconv.Atoi(e.Name())
@@ -207,21 +145,17 @@ func anyDescendantRunsL3Wait(pid int) bool {
 		}
 		tree[ppid] = append(tree[ppid], childPID)
 	}
-	queue := []int{pid}
-	seen := map[int]bool{}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if seen[cur] {
-			continue
+	pids := []int{pid}
+	seen := map[int]bool{pid: true}
+	for i := 0; i < len(pids); i++ {
+		for _, child := range tree[pids[i]] {
+			if !seen[child] {
+				pids = append(pids, child)
+				seen[child] = true
+			}
 		}
-		seen[cur] = true
-		if runsL3Wait(cur) {
-			return true
-		}
-		queue = append(queue, tree[cur]...)
 	}
-	return false
+	return pids
 }
 
 // runsL3Wait reports whether pid's own argv (not its descendants') is a `teuet l3 wait`
@@ -246,28 +180,32 @@ func runsL3Wait(pid int) bool {
 	return hasTeuet && hasL3 && hasWait
 }
 
-// claudeContextProbe builds the hostL3ContextProbe a node wires for a hosted Claude CLI
-// session (SPEC §8.3, requirement 4): context-left from the session's own
-// transcript usage, idle from its tmux pane's process tree. For any other runtime it returns
-// nil — no transcript to read, so the session is never rotated on a guess (K7). dir is the
-// hosted L3's own working directory (HostL3Spec.Dir): the probe must read that session's own
-// transcript, never whichever session under the node process's current working directory
-// happens to have the newest `*.jsonl` — a human's session, or an unrelated one, in the same
-// repository would otherwise supply the percentage Fleet shows and rotation fires on.
-func claudeContextProbe(runtime string, member domain.ID, dir string) hostL3ContextProbe {
-	if runtime != "claude" {
-		return nil
-	}
+// claudeContextProbe uses process registrations to identify the hosted session,
+// including when its runtime command is a launcher.
+func claudeContextProbe(spec HostL3Spec) hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
-		cwd := dir
-		if cwd == "" {
-			wd, err := os.Getwd()
-			if err != nil {
-				return nil, false, "transcript_unavailable"
-			}
-			cwd = wd
+		if spec.ContextWindow <= 0 {
+			return nil, false, "context_window_undeclared"
 		}
-		pct, reason := claudeContextLeftPct(cwd)
-		return pct, isTeuetWaitRunning(ctx, member), reason
+		pids := paneProcesses(ctx, spec.Member)
+		if len(pids) == 0 {
+			return nil, false, "pane_process_unavailable"
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, false, "session_registration_unavailable"
+		}
+		root := filepath.Join(home, ".claude")
+		sessionID := claudeSessionID(root, pids)
+		if sessionID == "" {
+			return nil, false, "session_registration_unavailable"
+		}
+		escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+		matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(sessionID)+".jsonl"))
+		if err != nil || len(matches) != 1 {
+			return nil, false, "transcript_unavailable"
+		}
+		pct, reason := claudeContextLeftPct(matches[0], spec.ContextWindow)
+		return pct, slices.ContainsFunc(pids, runsL3Wait), reason
 	}
 }

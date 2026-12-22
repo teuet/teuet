@@ -5,12 +5,41 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
+
+func isTeuetWaitRunning(ctx context.Context, member domain.ID) bool {
+	return slices.ContainsFunc(paneProcesses(ctx, member), runsL3Wait)
+}
+
+func TestHostedIdleProbeTargetIsExact(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "tmux.args")
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$TMUX_TEST_LOG"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("TMUX_TEST_LOG", log)
+
+	if isTeuetWaitRunning(t.Context(), "alice") {
+		t.Fatal("probe reported idle without a pane PID")
+	}
+	args, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "display-message\n-p\n-t\n=teuet-l3-alice:\n#{pane_pid}\n"
+	if string(args) != want {
+		t.Fatalf("tmux arguments = %q, want %q", args, want)
+	}
+}
 
 // TestHostedL3IdleDetectionRealTmux exercises isTeuetWaitRunning (SPEC §8.3,
 // requirement 7) against a real tmux server on a private socket, never an injected double: a

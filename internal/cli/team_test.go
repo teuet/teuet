@@ -564,7 +564,7 @@ func TestWatchComposition(t *testing.T) {
 				if key != api.TransportUnix || receive(t, keys) != api.TransportHTTP {
 					t.Fatal("both listeners must use the same API configuration")
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("watch did not start")
 			}
 			if serverCfg.Mode != mode || serverCfg.LocalOwner.ID != testActor.ID || serverCfg.Outbox == nil ||

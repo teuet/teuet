@@ -299,23 +299,29 @@ func (e *engine) CheckProposerTriggers(ctx context.Context, r store.Reader, now 
 	return triggers, err
 }
 
+func recentProposalCount(proposals []domain.Proposal, now time.Time) int {
+	cutoff := now.Add(-proposalThrottleWindow)
+	count := 0
+	for _, p := range proposals {
+		if !p.CreatedAt.Before(cutoff) && !p.CreatedAt.After(now) {
+			count++
+		}
+	}
+	return count
+}
+
 func (e *engine) proposerTriggers(ctx context.Context, r store.Reader, now time.Time, th resolvedThresholds) ([]ProposerTrigger, bool, error) {
 	proposals, err := r.Proposals(ctx, nil)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, false, fmt.Errorf("read proposals: %w", err)
 	}
-	recentCutoff := now.Add(-proposalThrottleWindow)
-	recentCount := 0
 	activeDeletes := make(map[domain.ID]bool)
 	for _, p := range proposals {
-		if !p.CreatedAt.Before(recentCutoff) && !p.CreatedAt.After(now) {
-			recentCount++
-		}
 		if !isTerminalProposal(p.State) && p.DeletesRuleID != nil {
 			activeDeletes[*p.DeletesRuleID] = true
 		}
 	}
-	remaining := th.weeklyCap - recentCount
+	remaining := th.weeklyCap - recentProposalCount(proposals, now)
 	if remaining <= 0 {
 		return []ProposerTrigger{}, false, nil
 	}

@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,41 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 )
+
+func TestLiveMessagesReportsEndedRuns(t *testing.T) {
+	ctx := t.Context()
+	svc, _, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC))
+	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the feature"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	first := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "first lease", first.Leased, true)
+	req := LiveMessagesRequest{NodeID: node.ID, RunIDs: []domain.ID{first.Run.ID}}
+	active := unwrap(svc.LiveMessages(ctx, nodeActor, req))(t)
+	wire := unwrap(json.Marshal(active))(t)
+	if len(active.EndedRunIDs) != 0 || strings.Contains(string(wire), "ended_run_ids") {
+		t.Fatalf("live-only response = %s, want ended run IDs omitted", wire)
+	}
+
+	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	unwrap(svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+		Payload: domain.SteerPayload{Approach: ptr("Take a different approach")},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	next := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "next lease", next.Leased, true)
+	req.RunIDs = append(req.RunIDs, next.Run.ID, "missing")
+	ended := unwrap(svc.LiveMessages(ctx, nodeActor, req))(t)
+	if !slices.Equal(ended.EndedRunIDs, []domain.ID{first.Run.ID}) {
+		t.Fatalf("ended run IDs = %v, want [%s]", ended.EndedRunIDs, first.Run.ID)
+	}
+	bob := domain.Principal{Kind: domain.PrincipalNode, ID: "bob"}
+	req.NodeID = bob.ID
+	other := unwrap(svc.LiveMessages(ctx, bob, req))(t)
+	equal(t, "ended runs visible to another node", len(other.EndedRunIDs), 0)
+}
 
 // TestSayRecordsLiveSteerAndHandsItToNode covers SPEC §2.7: `teuet say` (ApplySteer with Live set) records an append-only info
 // steer targeted at the dossier's active worker run, attributed and audited exactly like

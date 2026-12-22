@@ -98,6 +98,7 @@ type RuntimeSpec struct {
 	PoolID            domain.ID                `json:"pool_id"`
 	Models            []string                 `json:"models"`
 	ModelCapabilities []domain.ModelCapability `json:"model_capabilities,omitempty"`
+	DeclarationsAt    *time.Time               `json:"declarations_at,omitempty"`
 }
 
 // UnmarshalJSON decodes a RuntimeSpec whose "models" array may mix plain model names and capability objects.
@@ -109,6 +110,7 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 		PoolID            domain.ID                `json:"pool_id"`
 		Models            []json.RawMessage        `json:"models"`
 		ModelCapabilities []domain.ModelCapability `json:"model_capabilities"`
+		DeclarationsAt    *time.Time               `json:"declarations_at"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -117,6 +119,7 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 	s.Command = raw.Command
 	s.Args = raw.Args
 	s.PoolID = raw.PoolID
+	s.DeclarationsAt = raw.DeclarationsAt
 	s.Models = nil
 	s.ModelCapabilities = nil
 
@@ -195,6 +198,8 @@ type Config struct {
 	// as before this existed; `node run` sets it for a real deployment.
 	MergeConcurrency int
 	Runtimes         []RuntimeSpec
+	// SaveDeclarations persists owner-approved edits when the runtime config is writable.
+	SaveDeclarations func(RuntimeSpec, []domain.DeclarationChange) error
 	RepoRoots        map[domain.ID]string
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the

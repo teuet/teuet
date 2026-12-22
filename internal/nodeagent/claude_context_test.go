@@ -3,129 +3,203 @@ package nodeagent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
-
-	"github.com/teuet/teuet/internal/domain"
 )
 
-// withClaudeProjectsDir points claudeProjectsDir at a temp directory for the duration of the
-// test, so it never touches a real $HOME (SPEC §8.3, requirement 4).
-func withClaudeProjectsDir(t *testing.T, dir string) {
+func hostedContextFixture(t *testing.T, panePID int) string {
 	t.Helper()
-	prior := claudeProjectsDir
-	claudeProjectsDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { claudeProjectsDir = prior })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	writeContextFixture(t, filepath.Join(bin, "tmux"), []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %d\n", panePID)), 0o700)
+	return filepath.Join(home, ".claude")
 }
 
-func writeClaudeTranscript(t *testing.T, root, cwd, name string, usages ...claudeUsage) {
+func writeContextFixture(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
-	dir := filepath.Join(root, claudeEncodedCwd(cwd))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var data []byte
-	for _, u := range usages {
-		entry := claudeTranscriptEntry{Message: &struct {
-			Usage *claudeUsage `json:"usage"`
-		}{Usage: &u}}
-		line, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data = append(data, line...)
-		data = append(data, '\n')
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, mode); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestHostedL3ReportsContextLeftOrUnavailable covers SPEC §8.3's requirement 4: the hosted
-// Claude adapter reports context-left derived from the runtime's own session transcript usage
-// when a transcript exists, and reports it as unavailable with a reason — never a guess — when
-// none can be found (K7).
-func TestHostedL3ReportsContextLeftOrUnavailable(t *testing.T) {
-	cwd, err := os.Getwd()
+func registerClaudeSession(t *testing.T, root, cwd, session string, pid int) {
+	t.Helper()
+	start, ok := processStartTime(pid)
+	if !ok {
+		t.Fatalf("cannot read process start time for PID %d", pid)
+	}
+	writeClaudeRegistration(t, root, cwd, session, pid, strconv.FormatUint(start, 10))
+}
+
+func writeClaudeRegistration(t *testing.T, root, cwd, session string, pid int, procStart string) {
+	t.Helper()
+	registration := map[string]string{"sessionId": session}
+	if procStart != "" {
+		registration["procStart"] = procStart
+	}
+	if cwd != "" {
+		registration["cwd"] = cwd
+	}
+	data, err := json.Marshal(registration)
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeContextFixture(t, filepath.Join(root, "sessions", fmt.Sprintf("%d.json", pid)), data, 0o600)
+}
 
-	t.Run("available", func(t *testing.T) {
-		root := t.TempDir()
-		withClaudeProjectsDir(t, root)
-		writeClaudeTranscript(t, root, cwd, "session.jsonl",
-			claudeUsage{InputTokens: 1000, OutputTokens: 500},
-			claudeUsage{InputTokens: 2000, CacheReadInputTokens: 1000, OutputTokens: 1000})
-		probe := claudeContextProbe("claude", domain.ID("alice"), cwd)
-		pct, _, reason := probe(context.Background())
-		if reason != "" {
-			t.Fatalf("reason = %q, want none when a transcript exists", reason)
-		}
-		if pct == nil {
-			t.Fatal("pct = nil, want a reading from the transcript's own usage")
-		}
-		used := 2000 + 1000 + 1000
-		want := 100 * (1 - float64(used)/float64(claudeContextWindowTokens))
-		if *pct != want {
-			t.Fatalf("pct = %v, want %v (from the transcript's last reported usage)", *pct, want)
-		}
+func TestHostedContextReadsOwnSession(t *testing.T) {
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	registerClaudeSession(t, root, "/srv/.alice", "alice", pid)
+	alice := filepath.Join(root, "projects", "-srv--alice", "alice.jsonl")
+	bob := filepath.Join(root, "projects", "-srv--alice", "bob.jsonl")
+	writeContextFixture(t, alice, []byte(`{"message":{"usage":{"input_tokens":100000}}}
+{"message":{"usage":{"input_tokens":300000,"cache_read_input_tokens":100000}}}
+`), 0o600)
+	writeContextFixture(t, bob, []byte(`{"message":{"usage":{"input_tokens":950000}}}`), 0o600)
+	// Give Bob's transcript the later mtime without depending on clock resolution.
+	bobInfo, err := os.Stat(bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := bobInfo.ModTime()
+	older := newer.AddDate(0, 0, -1)
+	if err := os.Chtimes(alice, older, older); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := HostL3Spec{Member: "alice", Runtime: "claude", Dir: "/bob", ContextWindow: 1_000_000}
+	pct, _, reason := claudeContextProbe(spec)(t.Context())
+	if pct == nil || *pct != 60 || reason != "" {
+		t.Fatalf("reading = %v (%q), want 60%% from Alice's latest usage", pct, reason)
+	}
+}
+
+func TestHostedContextWorksThroughLauncher(t *testing.T) {
+	_, probe := hostedContextLauncherFixture(t)
+	checkHostedLauncherContext(t, probe)
+}
+
+func TestHostedContextIgnoresStaleRegistration(t *testing.T) {
+	root, probe := hostedContextLauncherFixture(t)
+	pid := os.Getpid()
+	start, ok := processStartTime(pid)
+	if !ok {
+		t.Fatalf("cannot read process start time for PID %d", pid)
+	}
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-bob", "bob.jsonl"), []byte(`{"message":{"usage":{"input_tokens":950000}}}`), 0o600)
+	t.Run("mismatched", func(t *testing.T) {
+		writeClaudeRegistration(t, root, "/srv/bob", "bob", pid, strconv.FormatUint(start+1, 10))
+		checkHostedLauncherContext(t, probe)
 	})
-
-	t.Run("unavailable_no_transcript", func(t *testing.T) {
-		withClaudeProjectsDir(t, t.TempDir())
-		probe := claudeContextProbe("claude", domain.ID("alice"), t.TempDir())
-		pct, _, reason := probe(context.Background())
-		if pct != nil {
-			t.Fatalf("pct = %v, want nil when no transcript exists", *pct)
-		}
-		if reason == "" {
-			t.Fatal("reason = \"\", want a reason when no transcript exists (K7)")
-		}
-	})
-
-	t.Run("unavailable_other_runtime", func(t *testing.T) {
-		if probe := claudeContextProbe("hapi", domain.ID("alice"), cwd); probe != nil {
-			t.Fatal("claudeContextProbe for a non-claude runtime must be nil: no transcript to read")
-		}
+	t.Run("missing", func(t *testing.T) {
+		writeClaudeRegistration(t, root, "/srv/bob", "bob", pid, "")
+		checkHostedLauncherContext(t, probe)
 	})
 }
 
-// TestContextLeftFromRealSessionTranscript covers SPEC §8.3's requirement 4 against a real,
-// sanitized Claude CLI transcript fixture (testdata/claude_transcript_sanitized.jsonl, captured
-// from a real hosted session with every message content field removed and only the
-// `message.usage` records kept), read through the real session-directory scoping code
-// (claudeEncodedCwd + latestClaudeTranscript), not an injected double for either.
-func TestContextLeftFromRealSessionTranscript(t *testing.T) {
-	root := t.TempDir()
-	withClaudeProjectsDir(t, root)
-	cwd := "/work/hosted-l3-session"
-	dir := filepath.Join(root, claudeEncodedCwd(cwd))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile("testdata/claude_transcript_sanitized.jsonl")
+func hostedContextLauncherFixture(t *testing.T) (string, hostL3ContextProbe) {
+	t.Helper()
+	// The pane PID is the launcher. Its child stays alive on an open pipe until cleanup.
+	child := exec.Command("/bin/cat")
+	stdin, err := child.StdinPipe()
 	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "session.jsonl"), fixture, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	pct, reason := claudeContextLeftPct(cwd)
-	if reason != "" {
-		t.Fatalf("reason = %q, want none for a real transcript with usage records", reason)
+	if err := child.Start(); err != nil {
+		_ = stdin.Close()
+		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = child.Wait()
+	})
+	root := hostedContextFixture(t, os.Getpid())
+	registerClaudeSession(t, root, "", "alice", child.Process.Pid)
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":250000}}}`), 0o600)
+
+	return root, claudeContextProbe(HostL3Spec{Member: "alice", Runtime: "launcher", ContextWindow: 1_000_000})
+}
+
+func checkHostedLauncherContext(t *testing.T, probe hostL3ContextProbe) {
+	t.Helper()
+	pct, _, reason := probe(t.Context())
 	if pct == nil {
-		t.Fatal("pct = nil, want a reading from the fixture's last recorded usage")
+		t.Fatalf("reading unavailable (%q), want 75%% from Alice", reason)
 	}
-	// The fixture's last usage line (input+cache_creation+cache_read+output =
-	// 2+2952+29638+105 = 32697 tokens) is the one lastClaudeUsage must pick: the trailing
-	// user-turn line with no usage field must be skipped rather than overriding it.
+	if *pct != 75 || reason != "" {
+		t.Fatalf("reading = %g%% (%q), want 75%% from Alice", *pct, reason)
+	}
+}
+
+func TestHostedContextNeedsDeclaredWindow(t *testing.T) {
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	registerClaudeSession(t, root, "/srv/alice", "alice", pid)
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":950000}}}`), 0o600)
+
+	for _, policy := range []string{HostL3ContextCompact, HostL3ContextRotate} {
+		t.Run(policy, func(t *testing.T) {
+			sup := newTestHostL3SupervisorWithClock(t, &movingClock{at: baseTime}, nil, nil, policy)
+			sup.probe = claudeContextProbe(sup.spec)
+			sup.wakeOverride = func(_ context.Context, message string) error {
+				t.Fatalf("unexpected context wake %q", message)
+				return nil
+			}
+			_, _, rotated, err := sup.tick(t.Context())
+			if err != nil || rotated {
+				t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+			}
+			report := sup.report(false, false, rotated)
+			if report.ContextLeftPct != nil || report.ContextUnavailableReason != "context_window_undeclared" {
+				t.Fatalf("report = %+v, want unavailable with reason context_window_undeclared", report)
+			}
+		})
+	}
+}
+
+func TestHostedContextReportsUnavailableReason(t *testing.T) {
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	usage := []byte(`{"message":{"usage":{"input_tokens":950000}}}`)
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "bob.jsonl"), usage, 0o600)
+	sup := newTestHostL3Supervisor(t, claudeContextProbe(HostL3Spec{Member: "alice", ContextWindow: 1_000_000}))
+	check := func(want string) {
+		t.Helper()
+		_, _, rotated, err := sup.tick(t.Context())
+		if err != nil || rotated {
+			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+		}
+		report := sup.report(false, false, rotated)
+		if report.ContextLeftPct != nil || report.ContextUnavailableReason != want {
+			t.Fatalf("report = %+v, want unavailable with reason %q", report, want)
+		}
+	}
+	check("session_registration_unavailable")
+	registerClaudeSession(t, root, "/srv/alice", "alice", pid)
+	check("transcript_unavailable")
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), usage, 0o600)
+	writeContextFixture(t, filepath.Join(root, "projects", "-srv-bob", "alice.jsonl"), usage, 0o600)
+	check("transcript_unavailable")
+}
+
+// The sanitized fixture retains the real CLI's usage records and a trailing user turn.
+func TestContextLeftFromRealSessionTranscript(t *testing.T) {
+	const window = 1_000_000
 	const used = 2 + 2952 + 29638 + 105
-	want := 100 * (1 - float64(used)/float64(claudeContextWindowTokens))
-	if *pct != want {
-		t.Fatalf("pct = %v, want %v (from the fixture's last recorded usage, %d tokens)", *pct, want, used)
+	pct, reason := claudeContextLeftPct("testdata/claude_transcript_sanitized.jsonl", window)
+	tokens := float64(used)
+	want := 100 * (1 - tokens/window)
+	if pct == nil || *pct != want || reason != "" {
+		t.Fatalf("reading = %v (%q), want %v%% from the fixture's last usage", pct, reason, want)
 	}
 }

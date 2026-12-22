@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,13 +21,22 @@ import (
 // it with, any extra CLI args that runtime needs (e.g. a remote-control flag), and the
 // working directory to start it in. Only the member and runtime name enter the lease request.
 type HostL3Spec struct {
-	Member    domain.ID `json:"member"`
-	Runtime   string    `json:"runtime"`
-	Model     string    `json:"model,omitempty"`
-	Effort    string    `json:"effort,omitempty"`
-	ExtraArgs []string  `json:"extra_args,omitempty"`
-	Dir       string    `json:"dir,omitempty"`
+	Member        domain.ID `json:"member"`
+	Runtime       string    `json:"runtime"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
+	ExtraArgs     []string  `json:"extra_args,omitempty"`
+	ResumeArgs    []string  `json:"resume_args,omitempty"`
+	Dir           string    `json:"dir,omitempty"`
+	ContextPolicy string    `json:"context_policy,omitempty"`
+	ContextWindow int       `json:"context_window,omitempty"` // Model context window in tokens.
 }
+
+const (
+	HostL3ContextCompact = "compact"
+	HostL3ContextRotate  = "rotate"
+	HostL3ContextOff     = "off"
+)
 
 // tmuxWindowName is the tmux session a hosted L3 runs in (SPEC §8.3,
 // requirement 1): a human attaches to it directly with `tmux attach -t <name>`.
@@ -43,7 +53,7 @@ func hasTmux() bool {
 
 // hostL3Supervisor keeps one L3 agent session alive for the node's --host-l3 member: it
 // holds the hosted-L3 lease, starts the session in tmux (or a child process), and restarts
-// it as a fresh session with exponential backoff when it exits or goes silent (SPEC §8.3,
+// it with exponential backoff on repeated failures (SPEC §8.3,
 // requirements 1 and 3). L0 never pushes a restart command to it (K1, pull-only): it decides
 // locally, on its own clock, and simply reports the outcome on the node's next heartbeat.
 // hostL3ContextProbe reports the hosted session's current context-left percentage (0-100) as
@@ -59,11 +69,8 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 // human approval or input, or "" when active (SPEC §8.3, attention signal).
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
-// softRotationPrepareMessage is the fixed message a node sends into an idle hosted session
-// once the soft rotation threshold is crossed (SPEC §8.3, requirement 3): always
-// the same text, never model-generated, so the ritual is the same for every member and every
-// run.
-const softRotationPrepareMessage = "Your context is running low; prepare to rotate. Use the journal version from your brief or from `teuet l3 journal show` (0 if none) as the base for your update. Run `teuet l3 journal set --expected-version <version> --ready` with your status vs goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const contextPrepareMessage = "Your context is running low. Review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
+const compactRecoveryMessage = "Reread the project guidance and the journal (`teuet l3 journal show`), then continue."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
@@ -174,20 +181,20 @@ type hostL3Supervisor struct {
 	brief          func(ctx context.Context) (string, error)
 	probe          hostL3ContextProbe
 	attentionProbe hostL3AttentionProbe
-	// journalReady reports whether the member's latest stored journal artifact is marked
-	// ready (SPEC §8.3, requirement 3): the soft-rotation handshake's gate. A nil
-	// journalReady (the default when no real check is wired) always reports not ready, so a
-	// soft rotation never completes without one; the hard threshold still rotates regardless.
-	journalReady func(ctx context.Context) (bool, error)
+	journal        func(ctx context.Context) (domain.L3JournalBrief, error)
 
 	instance       string
 	selectionEpoch int64
 	proof          string
 
 	mu            sync.Mutex
+	stopped       bool
 	leaseEpoch    int64
+	sessionPath   string
+	cancelCleanup func() bool
 	sessionID     string
 	startedAt     time.Time
+	stable        bool
 	restartCount  int
 	nextRestartAt time.Time
 	attentionKind domain.L3AttentionKind
@@ -195,19 +202,19 @@ type hostL3Supervisor struct {
 	cmd           *exec.Cmd
 	lastCmdline   string
 	lastErr       string
-	// lastRotatedAt is this session's most recent orderly context rotation, tracked locally
-	// (SPEC §8.3, requirement 3): the soft-rotation interval gate reads it
-	// directly rather than round-tripping to L0, the same convention as nextRestartAt.
-	lastRotatedAt time.Time
-	// softWoken marks that this session has already been sent softRotationPrepareMessage
-	// since the soft threshold was last crossed (requirement 3), so the fixed
-	// wake message is sent once per crossing rather than on every tick.
-	softWoken bool
+
+	softPrepared    bool
+	preparedVersion *int
+	softCompacted   bool
+	compactReminder bool // Pending until the session is idle above the soft threshold.
+	// hardWokenAt starts the settle interval for the current hard-threshold crossing.
+	hardWokenAt time.Time
 	// lastContextLeftPct and lastContextUnavailableReason are the most recent probe reading,
 	// carried into the next heartbeat's HostedL3Report (SPEC §8.3, requirement 4).
 	lastContextLeftPct           *float64
 	lastContextUnavailableReason string
 
+	wait   sync.WaitGroup
 	exited atomic.Bool
 
 	// Test-only seams (nil in production): a real `start`/`alive` spawns and inspects tmux
@@ -215,13 +222,12 @@ type hostL3Supervisor struct {
 	// decision logic deterministically.
 	launchOverride func(ctx context.Context, cmdline string) error
 	aliveOverride  func() bool
-	// wakeOverride replaces sending softRotationPrepareMessage into a real tmux session
-	// (requirement 3); nil in production.
+	// wakeOverride replaces sending the context wake into tmux.
 	wakeOverride func(ctx context.Context, message string) error
 }
 
-func newHostL3Supervisor(cfg Config, spec HostL3Spec, client KernelClient, clock domain.Clock, brief func(context.Context) (string, error), journalReady func(context.Context) (bool, error), probe hostL3ContextProbe) *hostL3Supervisor {
-	return &hostL3Supervisor{cfg: cfg, spec: spec, client: client, clock: clock, brief: brief, journalReady: journalReady, probe: probe}
+func newHostL3Supervisor(cfg Config, spec HostL3Spec, client KernelClient, clock domain.Clock, brief func(context.Context) (string, error), journal func(context.Context) (domain.L3JournalBrief, error), probe hostL3ContextProbe) *hostL3Supervisor {
+	return &hostL3Supervisor{cfg: cfg, spec: spec, client: client, clock: clock, brief: brief, journal: journal, probe: probe}
 }
 
 func (h *hostL3Supervisor) now() time.Time {
@@ -264,13 +270,13 @@ func (h *hostL3Supervisor) alive() bool {
 	}
 	h.mu.Lock()
 	useTmux := h.useTmux
-	started := !h.startedAt.IsZero()
+	started := h.sessionPath != ""
 	h.mu.Unlock()
 	if !started {
 		return false
 	}
 	if useTmux {
-		return exec.Command("tmux", "has-session", "-t", tmuxWindowName(h.spec.Member)).Run() == nil
+		return tmuxCommand(context.Background(), "has-session", "-t", "="+tmuxWindowName(h.spec.Member)).Run() == nil
 	}
 	return !h.exited.Load()
 }
@@ -285,7 +291,11 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 	if h.spec.Effort != "" {
 		args = append(args, "--effort", h.spec.Effort)
 	}
-	args = append(args, h.spec.ExtraArgs...)
+	extra := h.spec.ExtraArgs
+	if !rotating && !h.startedAt.IsZero() && h.spec.ResumeArgs != nil {
+		extra = h.spec.ResumeArgs
+	}
+	args = append(args, extra...)
 	guidance := filepath.Join(filepath.Dir(briefPath), "l3-guidance-"+string(h.spec.Member)+".md")
 	read := "Read the brief including its journal."
 	if rotating {
@@ -298,7 +308,8 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		" Dispatch only when authorized and unpaused. When idle, loop on `teuet l3 wait`."
 	cmd := shellQuoteAll(args)
 	envPrefix := "TEUET_HOST_L3_MEMBER=" + domain.ShellQuote(string(h.spec.Member)) + " "
-	return envPrefix + cmd + " " + domain.ShellQuote(prompt)
+	envPrefix += "TEUET_L3_SESSION=" + domain.ShellQuote(h.sessionPath) + " "
+	return envPrefix + "exec " + cmd + " " + domain.ShellQuote(prompt)
 }
 
 // Hosted tmux commands use POSIX shell quoting, while ExecStart arguments use systemd quoting.
@@ -310,11 +321,27 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// start launches a fresh hosted session with the latest L3 brief, killing any stale tmux
-// session of the same name first so a restart is idempotent (SPEC §8.3). Both crash
-// restarts and context rotations start a fresh session (durable memory lives in the ledger's
-// L3 brief); rotating only changes the rendered prompt's closing instruction (commandLine).
-func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) error {
+// Retire the old path before another launch, including after an ambiguous start.
+func (h *hostL3Supervisor) stopSession() error {
+	if h.sessionPath == "" {
+		return nil
+	}
+	h.cancelCleanup()
+	if h.useTmux {
+		_ = tmuxCommand(context.Background(), "kill-session", "-t", "="+tmuxWindowName(h.spec.Member)).Run()
+	} else if h.cmd != nil {
+		_ = h.cmd.Process.Kill()
+		h.wait.Wait()
+		h.cmd = nil
+	}
+	if err := os.Remove(h.sessionPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	h.sessionPath = ""
+	return nil
+}
+
+func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error) {
 	brief := ""
 	if h.brief != nil {
 		b, err := h.brief(ctx)
@@ -329,6 +356,25 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) error {
 	}
 	if err := os.WriteFile(briefPath, []byte(brief), 0o600); err != nil {
 		return fmt.Errorf("write l3 brief: %w", err)
+	}
+	if err := h.stopSession(); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(h.cfg.StateDir, "l3-session-*")
+	if err != nil {
+		return err
+	}
+	path := file.Name()
+	h.sessionPath = path
+	h.cancelCleanup = context.AfterFunc(ctx, func() { _ = os.Remove(path) })
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, h.stopSession())
+		}
+	}()
+	_, err = fmt.Fprintf(file, "%d.%s", h.leaseEpoch, h.proof)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
 	}
 	cmdline := h.commandLine(briefPath, rotating)
 	name := tmuxWindowName(h.spec.Member)
@@ -345,13 +391,15 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) error {
 		h.useTmux = useTmux
 		h.mu.Unlock()
 		if useTmux {
-			_ = exec.Command("tmux", "kill-session", "-t", name).Run()
+			if h.startedAt.IsZero() {
+				_ = tmuxCommand(context.Background(), "kill-session", "-t", "="+name).Run()
+			}
 			args := []string{"new-session", "-d", "-s", name}
 			if h.spec.Dir != "" {
 				args = append(args, "-c", h.spec.Dir)
 			}
 			args = append(args, "bash", "-lc", cmdline)
-			if err := exec.CommandContext(ctx, "tmux", args...).Run(); err != nil {
+			if err := tmuxCommand(ctx, args...).Run(); err != nil {
 				return fmt.Errorf("start tmux session %s: %w", name, err)
 			}
 		} else {
@@ -362,24 +410,20 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) error {
 				return fmt.Errorf("start hosted l3 process: %w", err)
 			}
 			h.exited.Store(false)
-			h.mu.Lock()
 			h.cmd = cmd
-			h.mu.Unlock()
-			go func() {
+			h.wait.Go(func() {
 				_ = cmd.Wait()
 				h.exited.Store(true)
-			}()
+			})
 		}
 	}
 	h.mu.Lock()
 	h.startedAt = h.now()
+	h.stable = false
 	h.attentionKind = ""
 	h.sessionID = name
-	// Every fresh session — the first-ever start and every later rotation alike — resets the
-	// soft-rotation interval clock (SPEC §8.3, requirement 3): a session just
-	// started is never immediately nudged to hand off again. rotateFresh additionally resets
-	// softWoken on an actual rotation.
-	h.lastRotatedAt = h.now()
+	h.softPrepared, h.softCompacted, h.compactReminder, h.preparedVersion = false, false, false, nil
+	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
 	return nil
@@ -425,135 +469,172 @@ func (h *hostL3Supervisor) sampleAttention(ctx context.Context) domain.L3Attenti
 	if !useTmux || h.spec.Runtime == "claude" {
 		return ""
 	}
-	out, err := exec.CommandContext(ctx, "tmux", "capture-pane", "-p", "-t", tmuxWindowName(h.spec.Member), "-S", fmt.Sprintf("-%d", paneTailRecentLines)).Output()
+	out, err := tmuxCommand(ctx, "capture-pane", "-p", "-t", "="+tmuxWindowName(h.spec.Member)+":", "-S", fmt.Sprintf("-%d", paneTailRecentLines)).Output()
 	if err != nil {
 		return ""
 	}
 	return ClassifyPaneTailAttention(strings.Split(string(out), "\n"))
 }
 
-// wakeForRotation sends the fixed softRotationPrepareMessage into the still-active, idle
-// session once per soft-threshold crossing (SPEC §8.3, requirement 3): a tmux
-// send-keys for a tmux-hosted session, or wakeOverride in a test. It never fires more than
-// once per crossing (softWoken), and never while the session is not idle — tick only calls it
-// once ShouldRotateHostedL3Soft has already required idle.
-func (h *hostL3Supervisor) wakeForRotation(ctx context.Context) {
-	h.mu.Lock()
-	if h.softWoken {
-		h.mu.Unlock()
-		return
+// wakeForContext sends a fixed message to the idle session through its tmux pane.
+func (h *hostL3Supervisor) wakeForContext(ctx context.Context, message string) error {
+	if h.wakeOverride != nil {
+		return h.wakeOverride(ctx, message)
 	}
-	h.softWoken = true
+	h.mu.Lock()
 	useTmux := h.useTmux
 	h.mu.Unlock()
-	if h.wakeOverride != nil {
-		_ = h.wakeOverride(ctx, softRotationPrepareMessage)
-		return
-	}
 	if !useTmux {
-		return
+		return fmt.Errorf("context wake requires a tmux session")
 	}
-	name := tmuxWindowName(h.spec.Member)
-	_ = exec.CommandContext(ctx, "tmux", "send-keys", "-t", name, softRotationPrepareMessage, "Enter").Run()
+	name := "=" + tmuxWindowName(h.spec.Member) + ":"
+	if err := tmuxCommand(ctx, "send-keys", "-t", name, "C-u", ";", "send-keys", "-t", name, "-l", message, ";", "send-keys", "-t", name, "Enter").Run(); err != nil {
+		return fmt.Errorf("send context wake: %w", err)
+	}
+	return nil
 }
 
-// rotateFresh ends the current session and starts a fresh one carrying the latest brief and
-// journal. start() itself records the fresh session's start as this session's most recent
-// rotation for the soft-rotation interval gate (SPEC §8.3, requirement 3);
-// rotateFresh only resets softWoken for the next crossing.
+// rotateFresh starts a fresh session carrying the latest brief and journal.
 func (h *hostL3Supervisor) rotateFresh(ctx context.Context) error {
-	err := h.start(ctx, true)
-	h.mu.Lock()
-	h.softWoken = false
-	h.mu.Unlock()
-	return err
+	return h.start(ctx, true)
 }
 
-// checkJournalReady reports whether the member's latest stored journal is marked ready (SPEC
-// §8.3, requirement 3), treating any error (including none ever set) as not
-// ready: a soft rotation's handshake only completes on a positive answer.
-func (h *hostL3Supervisor) checkJournalReady(ctx context.Context) bool {
-	if h.journalReady == nil {
-		return false
+func (h *hostL3Supervisor) readContextJournal(ctx context.Context) (bool, error) {
+	journal, err := h.journal(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read hosted journal: %w", err)
 	}
-	ready, err := h.journalReady(ctx)
-	return err == nil && ready
+	if h.preparedVersion == nil {
+		h.preparedVersion = &journal.Version
+		return false, nil
+	}
+	return journal.Ready && journal.Version > *h.preparedVersion, nil
 }
 
-// tick is the per-heartbeat-cycle check: acquire/renew the lease, start the session if it has
-// never run, restart it as a fresh session with the latest L3 brief once it has exited and the
-// local backoff deadline has passed, or — while it is still alive and idle in `teuet l3 wait`
-// — apply the context rotation ritual (SPEC §8.3, requirements 1 and 3): at or
-// below the hard threshold, rotate immediately using the latest journal whether or not it was
-// ever marked ready; at or below the soft threshold (and at least HostL3SoftRotateMinInterval
-// since the session's last rotation), wake the session with the fixed prepare-rotation message
-// and only actually rotate once its latest journal is ready. Neither ever fires mid-turn or on
-// an unknown context window (K7). restartAttempted/restartOK/rotated, when true, feed the
-// node's next heartbeat report; L0 is never consulted before attempting either (K1) — the node
-// decides on its own clock using kernel.ShouldRotateHostedL3Soft/Hard, the same pure rules L0
-// would apply.
+// shouldRotate applies the configured context policy to a live session. Wake state
+// resets on a known recovery, even when the session is busy.
+func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle bool) (bool, error) {
+	policy := h.spec.ContextPolicy
+	if pct == nil || policy == HostL3ContextOff {
+		return false, nil
+	}
+	recovered := *pct > kernel.HostL3SoftRotateThresholdPct
+	if recovered {
+		h.softPrepared, h.softCompacted, h.preparedVersion = false, false, nil
+	}
+	if *pct > kernel.HostL3HardRotateThresholdPct {
+		h.hardWokenAt = time.Time{}
+	}
+	now := h.now()
+	soft := kernel.ShouldRotateHostedL3Soft(pct, idle, now.Sub(h.startedAt))
+	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
+
+	message := "/compact"
+	switch {
+	case recovered && idle && h.compactReminder:
+		message = compactRecoveryMessage
+	case hard && policy == HostL3ContextRotate:
+		return true, nil
+	case hard && !h.hardWokenAt.IsZero():
+		return now.Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
+	case hard:
+		// The hard threshold gets its own compact attempt.
+	case !soft || h.softCompacted || h.journal == nil:
+		return false, nil
+	case !h.softPrepared:
+		message = contextPrepareMessage
+	default:
+		ready, err := h.readContextJournal(ctx)
+		if err != nil || !ready {
+			return false, err
+		}
+		pct, idle, _ := h.probe(ctx)
+		if !kernel.ShouldRotateHostedL3Soft(pct, idle, now.Sub(h.startedAt)) {
+			return false, nil
+		}
+		if policy == HostL3ContextRotate {
+			return true, nil
+		}
+	}
+	if err := h.wakeForContext(ctx, message); err != nil {
+		return false, err
+	}
+	switch message {
+	case contextPrepareMessage:
+		h.softPrepared = true
+		// Sample after delivery so a concurrent pre-send write cannot qualify.
+		_, err := h.readContextJournal(ctx)
+		return false, err
+	case compactRecoveryMessage:
+		h.compactReminder = false
+	case "/compact":
+		h.softCompacted, h.compactReminder = true, true
+		if hard {
+			h.hardWokenAt = h.now()
+		}
+	}
+	return false, nil
+}
+
+// tick renews the lease, keeps the session running, and applies the context policy
+// to each live probe reading. The next heartbeat reports restarts and rotations.
 func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartOK, rotated bool, err error) {
+	if h.stopped {
+		return false, false, false, nil
+	}
+	if strings.ContainsAny(string(h.spec.Member), ".:") {
+		return false, false, false, fmt.Errorf("hosted L3 member %q cannot contain tmux target separators '.' or ':'", h.spec.Member)
+	}
 	if err := h.acquireLease(ctx); err != nil {
+		if h.leaseEpoch > 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) || errors.Is(err, kernel.ErrForbidden)) {
+			h.stopped, h.leaseEpoch = true, 0
+			return false, false, false, fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
+		}
 		return false, false, false, err
 	}
-	h.mu.Lock()
-	never := h.startedAt.IsZero()
-	h.mu.Unlock()
-	if never {
+	if h.startedAt.IsZero() {
 		return false, false, false, h.start(ctx, false)
 	}
-	if h.alive() {
+	now := h.now()
+	if now.Before(h.nextRestartAt) {
+		return false, false, false, nil
+	}
+	waiting := !h.nextRestartAt.IsZero()
+	if !waiting && h.alive() {
+		if now.Sub(h.startedAt) >= 10*time.Minute {
+			h.stable = true
+			h.restartCount = 0
+		}
 		if h.probe != nil {
 			pct, idle, reason := h.probe(ctx)
 			h.mu.Lock()
 			h.lastContextLeftPct, h.lastContextUnavailableReason = pct, reason
 			h.mu.Unlock()
-			if kernel.ShouldRotateHostedL3Hard(pct, idle) {
+			var rotate bool
+			rotate, err = h.shouldRotate(ctx, pct, idle)
+			if rotate {
 				startErr := h.rotateFresh(ctx)
 				return false, false, startErr == nil, startErr
-			}
-			h.mu.Lock()
-			since := h.now().Sub(h.lastRotatedAt)
-			h.mu.Unlock()
-			if kernel.ShouldRotateHostedL3Soft(pct, idle, since) {
-				h.mu.Lock()
-				woken := h.softWoken
-				h.mu.Unlock()
-				// The prepare-rotation wake must actually have happened for this crossing
-				// before a ready journal completes the rotation (SPEC §8.3, requirement 3):
-				// otherwise a journal left ready from a prior session would rotate this one
-				// the instant the threshold is crossed, skipping the handshake entirely.
-				if woken && h.checkJournalReady(ctx) {
-					startErr := h.rotateFresh(ctx)
-					return false, false, startErr == nil, startErr
-				}
-				h.wakeForRotation(ctx)
 			}
 		}
 		att := h.sampleAttention(ctx)
 		h.mu.Lock()
 		h.attentionKind = att
 		h.mu.Unlock()
-		return false, false, false, nil
+		return false, false, false, err
 	}
-	h.mu.Lock()
 	h.attentionKind = ""
-	due := h.nextRestartAt.IsZero() || !h.now().Before(h.nextRestartAt)
-	h.mu.Unlock()
-	if !due {
-		return false, false, false, nil
+	if h.stable || waiting {
+		h.nextRestartAt = time.Time{}
+		err = h.start(ctx, false)
+		if err == nil && h.alive() {
+			return !waiting, !waiting, false, nil
+		}
 	}
-	startErr := h.start(ctx, false)
-	ok := startErr == nil && h.alive()
-	h.mu.Lock()
-	if ok {
-		h.restartCount, h.nextRestartAt = 0, time.Time{}
-	} else {
-		h.restartCount++
-		h.nextRestartAt = h.now().Add(kernel.HostL3Backoff(h.restartCount))
-	}
-	h.mu.Unlock()
-	return true, ok, false, startErr
+	err = errors.Join(err, h.stopSession())
+	h.restartCount++
+	h.nextRestartAt = h.now().Add(kernel.HostL3Backoff(h.restartCount))
+	return true, false, false, err
 }
 
 // report builds this heartbeat's HostedL3Report for the node's ordinary Heartbeat call
@@ -565,9 +646,12 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 	sessionID, epoch, attention := h.sessionID, h.leaseEpoch, h.attentionKind
 	pct, reason := h.lastContextLeftPct, h.lastContextUnavailableReason
 	h.mu.Unlock()
+	// L0 clears the streak on any healthy report. Keep reporting unavailable
+	// during backoff and until the replacement has stayed up for ten minutes.
+	recovering := h.restartCount > 0
 	return domain.HostedL3Report{
-		MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: !h.alive(),
-		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated,
+		MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: recovering || !h.alive(),
+		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
 	}
 }

@@ -123,6 +123,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		}
 		return printError(stderr, err, 2)
 	}
+	session = cmp.Or(session, os.Getenv("TEUET_L3_SESSION"))
 	if *rootJSON && *rootText {
 		return printError(stderr, errors.New("--json and --text cannot be used together"), 2)
 	}

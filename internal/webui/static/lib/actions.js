@@ -111,6 +111,7 @@ function classify(status, data) {
   const message = (data && typeof data === "object" && (data.error || data.message)) || "";
   if (status >= 200 && status < 300) return outcome("done", "", data);
   if (status === 401) return outcome("auth", message);
+  if (status === 409 && data?.code === "stale_epoch") return outcome("refused", message, data);
   if (status === 404 || status === 409) return outcome("changed", message, data);
   if (status >= 400 && status < 500) return outcome("refused", message, data);
   return outcome("unknown", message);

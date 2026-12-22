@@ -393,10 +393,11 @@ type LiveMessagesRequest struct {
 	Ack    []domain.ID
 }
 
-// LiveMessagesResult carries each requested run's still-undelivered live steer notes,
-// in send order, keyed by run ID.
+// LiveMessagesResult carries undelivered live steer notes in send order by run ID,
+// and the requested IDs of runs that have ended on this node.
 type LiveMessagesResult struct {
-	Messages map[domain.ID][]domain.Steer
+	Messages    map[domain.ID][]domain.Steer
+	EndedRunIDs []domain.ID `json:"ended_run_ids,omitempty"`
 }
 
 // CheckSideEffectRequest validates lease ownership and final irreversible-action constraints before publish (SPEC §4.10, §9.7).

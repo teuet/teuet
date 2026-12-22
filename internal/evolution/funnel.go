@@ -66,6 +66,9 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 			}
 		}
 	}
+	if len(p.Diff.DeclarationChanges) > 0 {
+		return e.createDeclarationProposal(ctx, tx, p, th)
+	}
 	triggers, rulesEnabled, err := e.proposerTriggers(ctx, tx, now, th)
 	if err != nil {
 		return domain.Proposal{}, err
@@ -339,6 +342,10 @@ func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.
 	}
 	p, err := tx.Proposal(ctx, req.ProposalID)
 	if err != nil {
+		return p, domain.GenomeVersion{}, err
+	}
+	if len(p.Diff.DeclarationChanges) > 0 {
+		p, err = e.approveDeclarationProposal(ctx, tx, actor, p, now)
 		return p, domain.GenomeVersion{}, err
 	}
 	if p.State == domain.ProposalPromoted && p.PromotedGenomeVer != nil {
