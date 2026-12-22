@@ -87,7 +87,7 @@ func newDesktop(t *testing.T) desktopFixture {
 	t.Setenv("TEUET_INVITE_FILE", invite)
 	t.Setenv("TEUET_RUNTIME", m1Runtime)
 	t.Setenv("TEUET_ADAPTER", adapter)
-	t.Setenv("TEUET_RUNTIME_SPEC", fakeRuntimeJSON(t, m1Runtime, "desktop-pool", []string{"low", "mid", "high"}))
+	t.Setenv("TEUET_RUNTIME_SPEC", fakeRuntimeJSON(t, m1Runtime, "desktop-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)))
 	t.Setenv("TEUET_REPO", string(repo.ID)+"="+g.root)
 	return desktopFixture{
 		fleet: f.fleet, cli: &cliFixture{t: t, bin: bin, home: home},

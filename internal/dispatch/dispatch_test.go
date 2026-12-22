@@ -156,7 +156,7 @@ func TestHardFilterOrder(t *testing.T) {
 		{
 			name: "filter 5 model tier rejects pool without a model at the requested tier",
 			mutate: func(_ *fakeTx, _ *domain.Dossier, _ *domain.Node, p *domain.PoolSnapshot) {
-				p.Models = []string{"codex-low"}
+				p.Models, p.ModelCapabilities = p.Models[:1], p.ModelCapabilities[:1]
 			},
 			wantQueued: false,
 			wantWait:   domain.WaitBudget,
@@ -209,6 +209,7 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 		policyPackVer string
 		role          domain.RunRole
 		models        []string
+		caps          []domain.ModelCapability
 		state         domain.DossierState
 		wantTier      string
 		wantModel     string
@@ -225,15 +226,15 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 			wantPolicyVer: PolicyPackVer,
 		},
 		{
-			name: "first recognized token classifies a model",
+			name: "model name tokens leave tier at mid",
 			role: domain.RunWorker, state: domain.DossierOpen,
 			models:   []string{"base-high.mid", "  base:SONNET/pro  "},
-			wantTier: string(domain.TierMid), wantModel: "base:SONNET/pro", wantPolicyVer: PolicyPackVer,
+			wantTier: string(domain.TierMid), wantModel: "base-high.mid", wantPolicyVer: PolicyPackVer,
 		},
 		{
 			name: "closest higher tier wins without an exact match",
 			role: domain.RunWorker, state: domain.DossierOpen,
-			models:   []string{"base-strong", "generic", "base-high"},
+			caps:     []domain.ModelCapability{{Name: "base-strong", Tier: domain.TierStrong}, {Name: "base-high", Tier: domain.TierHigh}},
 			wantTier: string(domain.TierHigh), wantModel: "base-high", wantPolicyVer: PolicyPackVer,
 		},
 		{
@@ -347,8 +348,8 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 				d.Delivery = &domain.Delivery{IntentRev: d.Intent.Rev, ArtifactSHA256: hashHex("delivery")}
 			}
 			tx.dossiers[d.ID] = d
-			if tc.models != nil {
-				p.Models = tc.models
+			if tc.models != nil || tc.caps != nil {
+				p.Models, p.ModelCapabilities = tc.models, tc.caps
 			}
 
 			s := New(&seqIDs{prefix: "r"})
@@ -528,7 +529,7 @@ func TestPullLeaseBriefAndCapacityPacedFailover(t *testing.T) {
 		ID:             "pool-b",
 		NodeID:         node.ID,
 		Runtime:        "claude",
-		Models:         []string{"claude-haiku", "claude-sonnet", "claude-opus"},
+		Models:         []string{"claude-sonnet"},
 		AllowedRepos:   []domain.ID{"repo-1"},
 		Circuit:        domain.CircuitClosed,
 		RemainingUnits: intReading(1), // only 1 remaining unit on fallback pool B!
@@ -994,7 +995,7 @@ func TestReviewScheduling(t *testing.T) {
 		tx, d, node, poolCodex := seedBasicFixture(now)
 		poolClaude := domain.PoolSnapshot{
 			ID: "pool-claude", NodeID: node.ID, Runtime: "claude",
-			Models: []string{"claude-haiku", "claude-sonnet", "claude-opus"}, AllowedRepos: []domain.ID{"repo-1"},
+			Models: []string{"claude-sonnet"}, AllowedRepos: []domain.ID{"repo-1"},
 			Circuit: domain.CircuitClosed, RemainingUnits: intReading(10), LastProbeAt: &now, ProbeOK: boolPtr(true), UpdatedAt: now,
 		}
 		tx.pools[poolClaude.ID] = poolClaude

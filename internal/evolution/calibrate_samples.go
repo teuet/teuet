@@ -165,7 +165,7 @@ func calibrationFollowup(events []domain.AuditRow, dossiers []domain.Dossier, w 
 	return claims, defects
 }
 
-func calibrationCoordination(triggers []domain.WakeTrigger, runs []domain.Run, w domain.TimeRange) (coalesced, revisionWakes, shardWakes []float64) {
+func calibrationCoordination(triggers []domain.WakeTrigger, w domain.TimeRange) (coalesced, revisionWakes []float64) {
 	type revision struct {
 		dossier domain.ID
 		rev     domain.Revision
@@ -206,24 +206,7 @@ func calibrationCoordination(triggers []domain.WakeTrigger, runs []domain.Run, w
 	for _, wakes := range byRevision {
 		revisionWakes = append(revisionWakes, float64(len(wakes)))
 	}
-	type hour struct {
-		shard string
-		start time.Time
-	}
-	wakesByHour := make(map[hour]int)
-	for _, run := range runs {
-		if run.Role != domain.RunCoordinator || run.ShardKey == "" {
-			continue
-		}
-		start := run.StartedAt.UTC().Truncate(time.Hour)
-		if !start.Before(w.From) && !start.Add(time.Hour).After(w.To) {
-			wakesByHour[hour{run.ShardKey, start}]++
-		}
-	}
-	for _, wakes := range wakesByHour {
-		shardWakes = append(shardWakes, float64(wakes))
-	}
-	return coalesced, revisionWakes, shardWakes
+	return coalesced, revisionWakes
 }
 
 func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain.TimeRange) (

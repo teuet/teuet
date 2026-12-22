@@ -65,7 +65,7 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)

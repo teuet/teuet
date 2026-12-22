@@ -107,6 +107,7 @@ type ProbeEvidence struct {
 type ReviewDisposition struct {
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
+	Reason         string `json:",omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.

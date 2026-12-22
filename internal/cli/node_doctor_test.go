@@ -134,3 +134,53 @@ func TestNodeDoctorSaysFailedRuntimeIsRetried(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorReportsModelTiers(t *testing.T) {
+	home, args := nodeConfigFixture(t, `{"runtimes":[{
+		"name":"test","command":"sh","args":["test"],"source":"Owner benchmark","date":"2025-12-01",
+		"tier_lines":{"low":10,"mid":20,"high":30,"strong":40},
+		"models":[{"name":"alice","cost":2,"efforts":[
+			{"name":"low","score":10},{"name":"medium","tier":"mid"},"high"
+		]},{"name":"bob","efforts":[{"name":"high","score":30,"cost":2}]}]
+	}]}`)
+	opts, _, err := parseNodeDoctorArgs(append(args, "--isolate-user-config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := configNodeDeps(&configHost{}, &configNodeClient{})
+	deps.clock = fixedClock{}
+	checks, err := runNodeDoctor(t.Context(), home, opts, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profiles []doctorCheck
+	for _, c := range checks {
+		if strings.HasPrefix(c.Name, "test ") {
+			profiles = append(profiles, c)
+		}
+	}
+	var out bytes.Buffer
+	if err := writeDoctorOutput(&out, profiles, false); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	want := [][]string{
+		{"alice@low", "score=10 cost=2 tier=low (derived)", "dominated by bob@high"},
+		{"alice@medium", "score=missing cost=2 tier=mid (hand-set)"},
+		{"alice@high", "score=missing cost=2 tier=low (missing)"},
+		{"bob@high", "score=30 cost=2 tier=high (derived)"},
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("doctor output = %s", &out)
+	}
+	for i, parts := range want {
+		for _, part := range append(parts, "older than 30 days", "date=2025-12-01", `source="Owner benchmark"`) {
+			if !strings.Contains(lines[i], part) {
+				t.Errorf("line %q missing %q", lines[i], part)
+			}
+		}
+	}
+	if strings.Contains(lines[3], "dominated") {
+		t.Errorf("best profile marked dominated: %s", lines[3])
+	}
+}

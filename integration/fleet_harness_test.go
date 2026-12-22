@@ -156,7 +156,7 @@ func (f *fleet) reportProbe(node domain.ID, pool string, remaining int, ok bool,
 	})
 	req := kernel.ReportProbeRequest{
 		PoolID: domain.ID(pool), NodeID: node, Runtime: m1Runtime,
-		Models: []string{"low", "mid", "high"}, AllowedRepos: repos,
+		ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh), AllowedRepos: repos,
 		OK: ok, ErrorClass: class, RetryAt: retry,
 		RemainingUnits: &rem, CapacityUnits: &capn,
 	}

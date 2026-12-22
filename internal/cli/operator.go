@@ -960,6 +960,13 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
+	minTier := optional(p, "min-model-tier", "minimum model tier for scope goal_acceptance (low, mid, high, strong, or none to clear)", func(raw string) (domain.ModelTier, error) {
+		tier := domain.ModelTier(raw)
+		if !tier.Valid() && tier != domain.SteerClearModelTier {
+			return "", errors.New("--min-model-tier must be low, mid, high, strong, or none")
+		}
+		return tier, nil
+	})
 	acceptance := checks(p)
 	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given`, func(raw string) (domain.RepoTarget, error) {
 		return strictJSON[domain.RepoTarget](strings.NewReader(raw))
@@ -1020,6 +1027,10 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		case domain.SteerInfo:
 			payload.Note = *note
 		case domain.SteerGoalAcceptance:
+			if *minTier != nil && *goal == nil {
+				return errors.New("--min-model-tier requires --goal")
+			}
+			payload.MinModelTier = *minTier
 			if *goal != nil {
 				intent := &domain.IntentDraft{Goal: **goal, Acceptance: *acceptance}
 				if titleGiven {
@@ -1131,7 +1142,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 
 var steerPayloadScopes = map[string]domain.SteerScope{
 	"note": domain.SteerInfo, "goal": domain.SteerGoalAcceptance, "check": domain.SteerGoalAcceptance,
-	"title": domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance,
+	"title": domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance, "min-model-tier": domain.SteerGoalAcceptance,
 	"approach": domain.SteerApproach, "priority": domain.SteerPriority,
 	"reason": domain.SteerPark, "reactivate-at": domain.SteerPark,
 }

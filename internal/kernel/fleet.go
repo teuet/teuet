@@ -388,23 +388,6 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			return current, nil
 		}
 		runtime := strings.TrimSpace(req.Runtime)
-		if len(current.ApprovedDeclarations) > 0 && runtime == current.Runtime {
-			pending := make([]domain.DeclarationChange, 0, len(current.ApprovedDeclarations))
-			for _, change := range current.ApprovedDeclarations {
-				effective := domain.ApplyDeclarationChanges(modelCaps, models, []domain.DeclarationChange{change})
-				if actor.Kind != domain.PrincipalNode || !slices.Contains(models, change.Model) || !reflect.DeepEqual(modelCaps, effective) {
-					pending = append(pending, change)
-				}
-				modelCaps = effective
-			}
-			current.ApprovedDeclarations = pending
-			modelCaps, _, err = normalizePoolModelCapabilities(modelCaps, models)
-			if err != nil {
-				return domain.PoolSnapshot{}, err
-			}
-		} else if runtime != current.Runtime {
-			current.ApprovedDeclarations = nil
-		}
 		if current.DeclarationsAt == nil || runtime != current.Runtime || !slices.Equal(current.Models, models) ||
 			!reflect.DeepEqual(current.ModelCapabilities, modelCaps) {
 			current.DeclarationsAt = &c.at
@@ -440,7 +423,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		probeEv := c.event(domain.EventPoolProbeRecorded, domain.EntityPool, snap.ID, nil)
 		probeEv.Detail.RelatedIDs = []domain.ID{snap.NodeID}
 		probeEv.Detail.ReasonCode = req.ErrorClass
-		if req.OK && decision.CircuitOpened {
+		if req.OK && decision.RaiseAlertKind != nil && *decision.RaiseAlertKind == domain.AlertFailover {
 			probeEv.Detail.ReasonCode = "quota"
 		}
 		if err := c.tx.UpsertPool(ctx, snap, probeEv); err != nil {
@@ -471,7 +454,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 				return domain.PoolSnapshot{}, err
 			}
 		}
-		recovered := snap.ProbeOK != nil && *snap.ProbeOK && current.ProbeOK != nil && !*current.ProbeOK
+		recovered := snap.Circuit != domain.CircuitOpen && snap.ProbeOK != nil && *snap.ProbeOK && current.ProbeOK != nil && !*current.ProbeOK
 		if decision.ResolveAlert || recovered {
 			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return domain.PoolSnapshot{}, err
@@ -480,6 +463,10 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			// §8.1): the Ask closes as answered here, with no human action, same as the
 			// credential_invalid alert it shares a root cause key with.
 			if err := c.closeLoginAsks(snap.ID); err != nil {
+				return domain.PoolSnapshot{}, err
+			}
+		} else if req.OK || broker.IsQuotaClass(probeEv.Detail.ReasonCode) {
+			if err := c.resolvePoolAlerts(snap.ID, "pool_credentials_confirmed"); err != nil {
 				return domain.PoolSnapshot{}, err
 			}
 		}
@@ -514,7 +501,6 @@ func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) dom
 	}
 	snap.ModelCapabilities = domain.CloneModelCapabilities(snap.ModelCapabilities)
 	snap.DeclarationsAt = cloneTimePtr(fallback.DeclarationsAt)
-	snap.ApprovedDeclarations = fallback.ApprovedDeclarations
 	if snap.AllowedRepos == nil {
 		snap.AllowedRepos = fallback.AllowedRepos
 	}
@@ -833,7 +819,7 @@ func (s *service) targetVersion() string {
 
 // recordNodeUpgradeReport opens the owner-facing attention items a node's self-upgrade
 // report calls for (SPEC requirement 2, 4): an upgrade available under a notify policy, or
-// an auto-upgrade attempt that just rolled back. Both dedupe on the node's own root cause key,
+// an auto-upgrade attempt that failed. Both dedupe on the node's own root cause key,
 // so a node that keeps reporting the same still-open fact every heartbeat never piles up asks.
 func (s *service) recordNodeUpgradeReport(ctx context.Context, node domain.Node, report domain.NodeUpgradeReport) error {
 	if report.Available == "" && report.RollbackReason == "" {
@@ -1465,6 +1451,9 @@ func (c command) resolvePoolAlerts(poolID domain.ID, reason string) error {
 	}
 	for _, a := range alerts {
 		if a.PoolID == nil || *a.PoolID != poolID {
+			continue
+		}
+		if reason == "pool_credentials_confirmed" && a.Kind != domain.AlertCredentialInvalid {
 			continue
 		}
 		if reason != poolRetired && a.Kind != domain.AlertCredentialInvalid && a.Kind != domain.AlertFailover {

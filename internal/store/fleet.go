@@ -186,7 +186,7 @@ func (r *ledgerReader) NodeHeartbeats(ctx context.Context) ([]domain.NodeHeartbe
 }
 
 const poolColumns = `id, node_id, runtime, models_json, model_capabilities_json, allowed_repos_json, circuit, incident_id, retry_at,
-	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable, instruction_surface_digest, declarations_at, approved_declarations_json`
+	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable, instruction_surface_digest, declarations_at`
 
 // Keep the window with its fraction in the existing reading document.
 type poolFraction struct {
@@ -199,13 +199,10 @@ func scanPool(row scanner) (domain.PoolSnapshot, error) {
 	var fraction poolFraction
 	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
 		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &fraction},
-		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest), timestampColumn{&d.DeclarationsAt}, jsonColumn{value: &d.ApprovedDeclarations})
+		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest), timestampColumn{&d.DeclarationsAt})
 	d.RemainingFraction, d.QuotaWindow = fraction.Reading, fraction.QuotaWindow
 	if len(d.ModelCapabilities) == 0 {
 		d.ModelCapabilities = nil
-	}
-	if len(d.ApprovedDeclarations) == 0 {
-		d.ApprovedDeclarations = nil
 	}
 	return d, err
 }
@@ -214,7 +211,7 @@ func poolValues(d domain.PoolSnapshot) []any {
 	return []any{d.ID, d.NodeID, d.Runtime, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
 		d.Circuit, nullString(string(d.IncidentID)), unixMicro(d.RetryAt),
 		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: poolFraction{normalizeReading(d.RemainingFraction), d.QuotaWindow}},
-		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest), unixMicro(d.DeclarationsAt), jsonArray(d.ApprovedDeclarations)}
+		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest), unixMicro(d.DeclarationsAt)}
 }
 
 func (r *ledgerReader) Pool(ctx context.Context, id domain.ID) (domain.PoolSnapshot, error) {
@@ -526,6 +523,13 @@ func (t *ledgerTx) ConsumeWakeTriggers(ctx context.Context, triggerIDs []domain.
 			err = ErrConflict
 		}
 		return false, err
+	})
+}
+
+func (t *ledgerTx) ResolvePendingWakeTriggers(ctx context.Context, dossierID domain.ID, e domain.AuditRow) error {
+	return t.change(ctx, e, domain.EntityDossier, dossierID, nil, func() (bool, error) {
+		_, err := t.tx.ExecContext(ctx, "DELETE FROM wake_triggers WHERE dossier_id = ? AND consumed_by_run_id IS NULL", dossierID)
+		return true, err // The decision is recorded even if L2 already took every trigger.
 	})
 }
 

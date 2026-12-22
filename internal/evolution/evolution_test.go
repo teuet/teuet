@@ -26,7 +26,7 @@ func (s *seqIDs) NewID() domain.ID {
 var (
 	baseTime = time.Date(2026, 2, 10, 12, 0, 0, 0, time.UTC)
 	l0Actor  = domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel}
-	human    = domain.Principal{ID: "human-1", Kind: domain.PrincipalHuman}
+	human    = domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	l3Actor  = domain.Principal{ID: "l3-1", Kind: domain.PrincipalL3}
 	proposer = domain.Principal{ID: "run-proposer", Kind: domain.PrincipalRun}
 	artHash  = domain.Hash(strings.Repeat("b", 64))
@@ -735,25 +735,36 @@ func TestCanaryIsolationITTStopLossAndWindowExpiry(t *testing.T) {
 // deviated pin so the candidate was never actually in force. That is not a measured tie; it
 // is uninformative, and it must not promote (SPEC §6.6).
 func TestCanaryUninformativeWhenCandidateNeverInForce(t *testing.T) {
+	testCanaryExposure(t, true, false)
+}
+
+func TestCanaryPassesWithoutInstructionDigests(t *testing.T) {
+	testCanaryExposure(t, false, false)
+}
+
+func TestCanaryBlocksWhenPoolDigestChanges(t *testing.T) {
+	testCanaryExposure(t, false, true)
+}
+
+func testCanaryExposure(t *testing.T, policyDeviation, instructionDrift bool) {
+	t.Helper()
 	f := newEvoFixture(t)
 	now := baseTime.Add(time.Hour)
 	f.insertDossier(domain.Dossier{ID: "d-seed-1", State: domain.DossierRunning})
 	f.insertDossier(domain.Dossier{ID: "d-seed-2", State: domain.DossierRunning})
 	f.seedSignalCluster("d-seed-1", "d-seed-2", now)
 
-	prop := f.readyShadowProposal(domain.LayerPolicy, "Deviated canary", now)
+	prop := f.readyShadowProposal(domain.LayerPolicy, "Canary exposure", now)
 	var exp domain.Experiment
 	f.update(func(tx store.Tx) error {
 		var err error
 		exp, err = f.eng.StartExperiment(t.Context(), tx, human, evolution.StartExperimentRequest{
-			ProposalID: prop.ID, ControlInstructionDigest: "fixture", TreatmentInstructionDigest: "fixture", CanaryShare: 0.5, MinMeaningfulEffect: 0.05, StopLossLine: 0.2, ObservationWindow: 24 * time.Hour,
+			ProposalID: prop.ID, CanaryShare: 0.5, MinMeaningfulEffect: 0.05, StopLossLine: 0.2, ObservationWindow: 24 * time.Hour,
 		}, now.Add(10*time.Minute))
 		return err
 	})
 
-	// Enroll across distinct clusters until both arms are sample-sufficient. Every confirmed
-	// dossier gets a real worker run, but the treatment arm's runs carry a pin that differs
-	// from the one they were assigned, so the candidate was never in force on them.
+	// Each dossier has its own assignment cluster. Control receives defects and corrections.
 	enrolled := map[domain.ExperimentArm]int{}
 	for i := 0; i < 80 && (enrolled[domain.ArmControl] < 12 || enrolled[domain.ArmTreatment] < 12); i++ {
 		krID := domain.ID(fmt.Sprintf("kr-dev-%02d", i))
@@ -779,14 +790,37 @@ func TestCanaryUninformativeWhenCandidateNeverInForce(t *testing.T) {
 				return err
 			}
 			enrolled[assign.Arm]++
-			// Control runs under its assigned pin (activated); treatment deviates (not in force).
 			pin, cost := assign.AssignedPolicyVer, 2.0
-			if assign.Arm == domain.ArmTreatment {
-				pin, cost = "policy-vDEVIATED", 1.0
+			if assign.Arm == domain.ArmControl {
+				ev := f.ev(domain.EventDefectReported, domain.EntityDossier, dID, &dID, confirmedAt)
+				ev.Detail.ActiveCorrection = true
+				if err := tx.AppendEvent(t.Context(), ev); err != nil {
+					return err
+				}
+			} else {
+				cost = 1.0
+				if policyDeviation {
+					pin = "policy-vDEVIATED"
+				}
+			}
+			pool, digest, started := domain.ID("alice"), "", assignedAt
+			if instructionDrift {
+				digest = string(assign.Arm)
+				if assign.Arm == domain.ArmTreatment {
+					switch enrolled[assign.Arm] {
+					case 1:
+						// This run is inserted first but starts later.
+						digest, started = "changed", assignedAt.Add(time.Minute)
+					case 2:
+						pool, digest = "bob", "other pool"
+					case 3:
+						digest = ""
+					}
+				}
 			}
 			run := domain.Run{
 				ID: f.ids.NewID(), DossierID: ptr(dID), Role: domain.RunWorker, Runtime: "fake", NodeID: "n1",
-				LeaseEpoch: 1, IntentRev: 1, PolicyPackVer: pin, InstructionSurfaceDigest: "fixture", StartedAt: assignedAt,
+				PoolID: pool, LeaseEpoch: 1, IntentRev: 1, PolicyPackVer: pin, InstructionSurfaceDigest: digest, StartedAt: started,
 				EndedAt: ptr(confirmedAt), Cost: ptr(cost), CostBasis: ptr(domain.BasisMeasured), Outcome: ptr(domain.RunSucceeded),
 			}
 			return tx.InsertRun(t.Context(), run, f.ev(domain.EventRunStarted, domain.EntityRun, run.ID, &dID, assignedAt))
@@ -802,6 +836,18 @@ func TestCanaryUninformativeWhenCandidateNeverInForce(t *testing.T) {
 			return fmt.Errorf("evaluate: reports=%+v err=%v", reports, err)
 		}
 		r := reports[0]
+		if !policyDeviation {
+			drift, unavailable := 0, enrolled[domain.ArmTreatment]
+			if instructionDrift {
+				drift, unavailable = 1, 1
+			}
+			if r.Passed == instructionDrift || r.InsufficientSample != instructionDrift ||
+				r.Control.InstructionDeviationCount != 0 || r.Treatment.InstructionDeviationCount != drift ||
+				r.Treatment.InstructionUnavailableCount != unavailable {
+				return fmt.Errorf("unexpected canary report: %+v", r)
+			}
+			return nil
+		}
 		if r.Summary != "uninformative" {
 			return fmt.Errorf("summary = %q, want uninformative (report=%+v)", r.Summary, r)
 		}

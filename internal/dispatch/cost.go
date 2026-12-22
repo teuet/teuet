@@ -59,11 +59,12 @@ func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier dom
 	if rank < 0 {
 		rank = tierRank(domain.TierMid)
 	}
-	row := modelTiers[rank]
+	reserve := [...]float64{0.05, 0.10, 0.25, 0.50}
+	scale := [...]float64{0.5, 1, 2, 3}
 	if median := b.Dossier(d).median; median != nil && *median > 0 {
-		return roundUSD(*median * row.scale)
+		return roundUSD(*median * scale[rank])
 	}
-	return roundUSD(row.reserve)
+	return roundUSD(reserve[rank])
 }
 
 // capReached names the dossier cap that holds a candidate run back, or "" when it may

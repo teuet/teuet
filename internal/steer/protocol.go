@@ -3,6 +3,7 @@ package steer
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -45,6 +46,14 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 	}
 	if payload.RepoTargets != nil && req.Scope != domain.SteerGoalAcceptance {
 		return fmt.Errorf("only a goal_acceptance steer can replace repository targets")
+	}
+	if tier := payload.MinModelTier; tier != nil {
+		if req.Scope != domain.SteerGoalAcceptance {
+			return fmt.Errorf("only a goal_acceptance steer can change the minimum model tier")
+		}
+		if !tier.Valid() && *tier != domain.SteerClearModelTier {
+			return fmt.Errorf("invalid minimum model tier %q", *tier)
+		}
 	}
 	fields := 0
 	for _, present := range []bool{payload.Note != nil, payload.Intent != nil, payload.Approach != nil, payload.Priority != nil, payload.Park != nil} {
@@ -238,6 +247,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 	case domain.SteerGoalAcceptance:
 		intent := candidate.Payload.Intent
 		return intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance) ||
+			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
 			(candidate.Payload.RepoTargets != nil && !domain.EqualRepoTargets(*candidate.Payload.RepoTargets, dossier.RepoTargets))
 	case domain.SteerPark:
 		return previous.Scope == domain.SteerReactivate && dossier.State == domain.DossierOpen
@@ -296,7 +306,8 @@ func reasserts(prior, candidate domain.Steer) bool {
 	case domain.SteerGoalAcceptance:
 		a, b := prior.Payload.Intent, candidate.Payload.Intent
 		return a != nil && a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance) &&
-			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets)
+			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets) &&
+			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier)
 	case domain.SteerPark:
 		return samePark(prior.Payload.Park, candidate.Payload.Park)
 	case domain.SteerReactivate:

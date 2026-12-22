@@ -70,6 +70,8 @@ func TestPullKeepsQueuedExplorationOrRecordsFreshSelection(t *testing.T) {
 		t.Run(map[bool]string{false: "queued arm remains eligible", true: "queued arm withdrawn"}[changed], func(t *testing.T) {
 			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 			tx, d, node, pool := seedBasicFixture(now)
+			d.ComplexityTier = new(domain.ComplexityS)
+			tx.dossiers[d.ID] = d
 			scorer := &fixedScorer{version: "router-v1"}
 			s := NewWithGenome(&seqIDs{}, scorer)
 			enq, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
@@ -79,7 +81,7 @@ func TestPullKeepsQueuedExplorationOrRecordsFreshSelection(t *testing.T) {
 			scorer.version = "router-v2"
 			wantModel, wantVersion, wantCalls, wantReservation := "codex-low", "router-v1", 1, 0.05
 			if changed {
-				pool.Models = []string{"codex-mid"}
+				pool.Models, pool.ModelCapabilities = pool.Models[1:2], pool.ModelCapabilities[1:2]
 				wantModel, wantVersion, wantCalls, wantReservation = "codex-mid", "router-v2", 2, 0.10
 			}
 			pull, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})

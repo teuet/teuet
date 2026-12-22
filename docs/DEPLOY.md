@@ -166,6 +166,23 @@ pull-only: it reaches out, leases work, and never accepts inbound connections.
 To add a repository to a node that already exists, re-run `join`/`node
 register` declaring it (a node's declared repo set is fixed at registration).
 
+### Upgrade a node
+
+Use `teuet node upgrade --to <version>` and restart the node, or run it with
+`--upgrade-policy auto` to follow the target advertised by the watcher. Both
+paths verify the release checksum, run the candidate's `node doctor` against
+the node's ledger home and identity, and keep the previous binary when they
+swap in the new one. A checksum or doctor failure leaves the installation and
+running node untouched. Auto sends the failure to the node owner's attention
+inbox.
+
+After installing, auto drains active runs and replaces the node process using
+the same arguments and environment. Where process replacement is unavailable,
+the node exits after draining and the service manager must restart it on a
+clean exit. The service manager or operator handles failures after the swap.
+Use `teuet node upgrade --rollback` to restore the previous binary and restart
+the node.
+
 ### How a node lands a merge
 
 L0 authorizes a protected merge from ledger state alone, resolving the target

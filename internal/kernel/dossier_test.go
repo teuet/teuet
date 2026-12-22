@@ -51,7 +51,7 @@ func TestDossierComplexityBasisAndRouting(t *testing.T) {
 			}))(t)
 			nodeActor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 			unwrap(svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{
-				NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: []string{"test-mid", "test-high"},
+				NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true, ModelCapabilities: []domain.ModelCapability{{Name: "test-mid", Tier: domain.TierMid}, {Name: "test-high", Tier: domain.TierHigh}},
 			}))(t)
 			unwrap(svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
 

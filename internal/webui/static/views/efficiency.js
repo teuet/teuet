@@ -464,10 +464,7 @@ function profilesSection(profiles, total) {
   const rows = profiles.flatMap((profile) => {
     const name = [profile.model, profile.effort].filter(Boolean).join('@');
     const identity = () => el('td', { class: 'profile-identity', 'data-label': labels[0] },
-      el('span', { class: 'mono' }, name), ' ', el('span', { class: 'muted small' }, profile.runtime),
-      ...arr(profile.pending_proposals).map((proposal) => el('div', { class: 'profile-proposal', 'data-key': proposal.id },
-        renderChip(t('efficiency.profiles.pending')),
-        el('span', { class: 'muted small' }, [proposal.source_citation, proposal.source_date?.slice(0, 10)].filter(Boolean).join(' · ')))));
+      el('span', { class: 'mono' }, name), ' ', el('span', { class: 'muted small' }, profile.runtime));
     return arr(profile.by_work_type).map((work) => el('tr', {
       class: 'rowgrid-row', 'data-key': JSON.stringify([profile.runtime, profile.model, profile.effort, work.work_type]),
     },

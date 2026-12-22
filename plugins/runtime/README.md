@@ -8,33 +8,33 @@ select an executable.
 
 ## Model capability declarations
 
-A node's `--runtime` JSON spec accepts plain model names in `models` (which keep
-name-token tier inference) alongside per-model capability objects:
+A node's `--runtime` JSON spec accepts names and capability objects in `models`.
+Plain names default to mid tier. See [the routing specification](../../docs/SPEC.md#43-routing).
 
 ```json
 {
   "name": "codex",
   "command": "teuet-runtime-codex",
-  "pool_id": "pool-codex",
+  "pool_id": "alice-codex",
+  "tier_lines": {"low": 10, "mid": 20, "high": 30, "strong": 40},
+  "source": "Owner benchmark",
+  "date": "2026-05-01",
   "models": [
-    "gpt-5-mid",
-    {"name": "gpt-6.3-astra", "tier": "strong", "efforts": ["medium", "high", "xhigh"], "tags": ["code", "review"]}
+    {"name": "alice", "efforts": [{"name": "medium", "score": 24, "cost": 1}], "tags": ["code"]},
+    {"name": "bob", "efforts": [{"name": "high", "tier": "high", "cost": 2}], "tags": ["review"]}
   ]
 }
 ```
 
-- `tier` (`low`, `mid`, `high`, `strong`) overrides name-token inference.
-- `efforts` lists the reasoning effort levels supported by the model. Each entry is a
-  name or an object with `name` and optional `tier` and `cost`. Tier defaults to
-  the effort's ladder position and cost defaults to the model's cost. Dispatch orders profiles by tier, cost and effort strength, picks the
-  first meeting the role's tier floor (or the last if none does), escalates effort on `capability`
-  failures before switching to a stronger model, records the chosen effort on the run,
-  and sends it in `start.effort`. Adapters map `start.effort` (falling back to `tier`
-  when empty) to their CLI: `claude --effort`, `codex -c model_reasoning_effort=...`,
-  `grok --effort`, and `agy` selects the `<model>-<effort>` variant.
-- When both sides have tags, model `tags` must overlap the dossier's work tags
-  (including task type). Untagged models remain eligible. Dossier and role tag
-  matches also influence ranking.
+The node resolves effort tiers from the supplied scores. An effort can instead
+declare a tier directly. An effort with neither field defaults to low. Scores below
+the low line are excluded from registration. A model with only below-line efforts
+registers as low and serves mechanical rebases. Use `teuet node doctor` to inspect
+the resolved tiers.
+
+Adapters receive the selected effort in `start.effort` and use the tier when
+the effort is empty. Codex maps it to `model_reasoning_effort`. Claude and Grok
+use `--effort`. Antigravity selects the `<model>-<effort>` variant.
 
 ## CLI arguments
 

@@ -145,8 +145,8 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 		t.Helper()
 		run := domain.Run{
 			ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: runtime, Model: new("sonnet"),
-			PinnedInstructionSurfaceDigest: "fixture", InstructionSurfaceDigest: "fixture",
-			PolicyPackVer: d.PolicyPackVer, RouterStateVer: "router-v1", IntentRev: d.Intent.Rev,
+			InstructionSurfaceDigest: "fixture",
+			PolicyPackVer:            d.PolicyPackVer, RouterStateVer: "router-v1", IntentRev: d.Intent.Rev,
 			LeaseEpoch: 1, StartedAt: at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Cost: &cost, CostBasis: new(domain.BasisMeasured),
 		}
 		f.update(func(tx store.Tx) error {

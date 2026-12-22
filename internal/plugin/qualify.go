@@ -190,6 +190,7 @@ func qualifyInWorktree(ctx context.Context, rt Runtime, wtPath, mainRepo, common
 		reasons = append(reasons, fmt.Sprintf("start error: %v", startErr))
 	}
 	if rtErr != nil {
+		res.RuntimeError = rtErr
 		reasons = append(reasons, fmt.Sprintf("runtime error (%s): %s", rtErr.Class, rtErr.Message))
 	}
 	add(!res.SessionCaptured, "missing session_id")

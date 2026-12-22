@@ -566,7 +566,6 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			AutoParkDays:              7,
 			SpotCheckRate:             DefaultSpotCheckRate,
 			L2WakesPerDossierRev:      2,
-			L2WakesPerShardHour:       6,
 			L2ContextCapTokens:        64000,
 			CapabilityHalfLifeDays:    capabilityHalfLifeDays,
 			MinRunsForAutoRouting:     MinRunsForAutoRouting,

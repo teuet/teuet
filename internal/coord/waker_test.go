@@ -648,23 +648,6 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 		t.Fatalf("huge tokens = %d %d", hugeClose.Packs[0].EstimatedTokens, hugeClose.Packs[1].EstimatedTokens)
 	}
 
-	againAt := epoch.Add(time.Hour)
-	for i, run := range split.QueuedRuns {
-		h.decide(&recordingLife{}, run, decisionFor(split.Packs[i].Triggered[0].Dossier, domain.CoordPatch), againAt)
-		h.finishRun(run, againAt)
-	}
-	againLeft := h.note(left.ID, domain.WakeAcceptanceFailure, "again left", againAt)
-	againRight := h.note(right.ID, domain.WakeAcceptanceFailure, "again right", againAt)
-	h.seedRuns("KR:kr-size", repeatAt(againAt, 5)...)
-	partialAt := againAt.Add(CoalesceWindow)
-	partial := h.close("KR:kr-size", partialAt)
-	if len(partial.Packs) != 1 || len(partial.QueuedRuns) != 1 || partial.Packs[0].Triggered[0].Dossier.ID != left.ID {
-		t.Fatalf("partial = %+v", partial)
-	}
-	pending := h.triggers("KR:kr-size", true)
-	if len(pending) != 1 || pending[0].ID != againRight.Trigger.ID || againLeft.Trigger == nil {
-		t.Fatalf("leftover = %+v", pending)
-	}
 }
 
 func repeatAt(at time.Time, n int) []time.Time {
@@ -765,7 +748,7 @@ func TestWakeBudget(t *testing.T) {
 	// The extra wake is now also spent: the next would-be wake escalates to L3.
 	blockedAt := epoch.Add(3 * time.Hour)
 	blocked := h.note(primary.ID, domain.WakeAcceptanceFailure, "fourth wake", blockedAt)
-	if !blocked.EscalatedToL3 || blocked.Reason != ReasonWakeBudget || blocked.Trigger != nil || blocked.ShardRateLimited {
+	if !blocked.EscalatedToL3 || blocked.Reason != ReasonWakeBudget || blocked.Trigger != nil {
 		t.Fatalf("escalation = %+v", blocked)
 	}
 	if len(h.triggers("", true)) != 0 {
@@ -835,148 +818,22 @@ func TestWakeBudget(t *testing.T) {
 	}
 }
 
-func TestShardHourlyBudget(t *testing.T) {
-	t.Run("exact hour boundary", func(t *testing.T) {
-		h := newHarness(t)
-		dossier := testDossier("d-1", "kr-1")
-		h.save(dossier)
-		now := epoch
-		starts := []time.Time{now.Add(-time.Hour)}
-		for i := 0; i < MaxWakesPerShardHour-1; i++ {
-			starts = append(starts, now.Add(-30*time.Minute))
-		}
-		h.seedRuns("KR:kr-1", starts...)
-		noted := h.note(dossier.ID, domain.WakeAcceptanceFailure, "inside", now)
-		if noted.ShardRateLimited || noted.Trigger == nil {
-			t.Fatalf("boundary note = %+v", noted)
-		}
-		h.do(func(tx *ledgerTx) error {
-			return seedCoordinatorRun(h.ctx(), tx, "seed-inside", "KR:kr-1", now.Add(-time.Minute))
-		})
-		limited := h.note(dossier.ID, domain.WakeAcceptanceFailure, "limited", now)
-		if !limited.ShardRateLimited || limited.Reason != ReasonShardHourlyBudget || limited.Trigger == nil || limited.EscalatedToL3 {
-			t.Fatalf("limited note = %+v", limited)
-		}
-		if countKind(h.events(), domain.EventL2BudgetExhausted) != 0 {
-			t.Fatal("note emitted budget exhaustion")
-		}
-		closed := h.close("KR:kr-1", now.Add(CoalesceWindow))
-		if !closed.Deferred || closed.Reason != ReasonShardHourlyBudget || len(closed.Packs) != 0 {
-			t.Fatalf("exhausted close = %+v", closed)
-		}
-		if countKind(h.events(), domain.EventL2BudgetExhausted) != 1 {
-			t.Fatal("close did not emit one budget event")
-		}
-		again := h.close("KR:kr-1", now.Add(CoalesceWindow+time.Second))
-		if !again.Deferred || countKind(h.events(), domain.EventL2BudgetExhausted) != 2 {
-			t.Fatalf("repeat close = %+v events = %d", again, countKind(h.events(), domain.EventL2BudgetExhausted))
-		}
-		pending := h.triggers("KR:kr-1", true)
-		if len(pending) != 2 {
-			t.Fatalf("pending = %d", len(pending))
-		}
-	})
-
-	t.Run("budget frees after an hour", func(t *testing.T) {
-		h := newHarness(t)
-		dossier := testDossier("d-1", "kr-1")
-		h.save(dossier)
-		var starts []time.Time
-		for i := 0; i < MaxWakesPerShardHour; i++ {
-			starts = append(starts, epoch.Add(time.Duration(i)*time.Minute))
-		}
-		h.seedRuns("KR:kr-1", starts...)
-		noted := h.note(dossier.ID, domain.WakeAcceptanceFailure, "queued while full", epoch.Add(6*time.Minute))
-		if !noted.ShardRateLimited {
-			t.Fatal("expected the hourly limit")
-		}
-		freeAt := starts[len(starts)-1].Add(time.Hour)
-		closed := h.close("KR:kr-1", freeAt)
-		if closed.Deferred || len(closed.QueuedRuns) != 1 || closed.QueuedRuns[0].StartedAt != freeAt {
-			t.Fatalf("freed close = %+v", closed)
-		}
-	})
-
-	t.Run("buckets have independent budgets", func(t *testing.T) {
-		h := newHarness(t)
-		zero, one := distinctBuckets(t, 2)
-		dossiers := make([]domain.Dossier, HotShardActiveLimit+1)
-		dossiers[0] = testDossier(string(zero), "kr-hot")
-		dossiers[1] = testDossier(string(one), "kr-hot")
-		for i := 2; i < len(dossiers); i++ {
-			dossiers[i] = testDossier(fmt.Sprintf("fill-%02d", i), "kr-hot")
-		}
-		h.save(dossiers...)
-		first := h.note(zero, domain.WakeCoordination, "bucket zero", epoch)
-		second := h.note(one, domain.WakeCoordination, "bucket one", epoch)
-		if first.ShardKey == second.ShardKey || !strings.Contains(first.ShardKey, "#") || !strings.Contains(second.ShardKey, "#") {
-			t.Fatalf("bucket keys = %s %s", first.ShardKey, second.ShardKey)
-		}
-		h.seedRuns(first.ShardKey, repeatAt(epoch.Add(time.Minute), MaxWakesPerShardHour)...)
-		limited := h.note(zero, domain.WakeCoordination, "zero again", epoch.Add(2*time.Minute))
-		open := h.note(one, domain.WakeCoordination, "one again", epoch.Add(2*time.Minute))
-		if !limited.ShardRateLimited || open.ShardRateLimited || open.Trigger == nil {
-			t.Fatalf("limited = %+v open = %+v", limited, open)
-		}
-	})
-
-	t.Run("escalation wins over the hourly limit", func(t *testing.T) {
-		h := newHarness(t)
-		dossier := testDossier("d-1", "kr-1")
-		h.save(dossier)
-		h.do(func(tx *ledgerTx) error {
-			for i := 0; i < MaxWakesPerShardHour; i++ {
-				runID := domain.ID(fmt.Sprintf("budget-run-%d", i))
-				if err := seedCoordinatorRun(h.ctx(), tx, runID, "KR:kr-1", epoch); err != nil {
-					return err
-				}
-				if i < MaxWakesPerDossierRev {
-					if err := seedConsumed(h.ctx(), tx, fmt.Sprintf("budget-trigger-%d", i), "KR:kr-1", dossier.ID, dossier.Intent.Rev, runID, epoch); err != nil {
-						return err
-					}
-				}
-			}
-			// The automatic extra wake for this intent_rev is already spent, so the next
-			// would-be wake escalates rather than granting another one.
-			grant := domain.AuditRow{
-				EventID: "budget-grant", Kind: domain.EventL2WakeBudgetAutoRetried, EntityKind: domain.EntityDossier,
-				EntityID: dossier.ID, DossierID: &dossier.ID, At: epoch,
-				Actor:  domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel},
-				Detail: domain.EventDetail{ReasonCode: autoWakeRetryReason(dossier.Intent.Rev)},
-			}
-			return tx.AppendEvent(h.ctx(), grant)
-		})
-		before := len(h.triggers("", false))
-		noted := h.note(dossier.ID, domain.WakeL3Request, "over both caps", epoch.Add(time.Minute))
-		if !noted.EscalatedToL3 || noted.ShardRateLimited || noted.Trigger != nil || noted.Reason != ReasonWakeBudget {
-			t.Fatalf("note = %+v", noted)
-		}
-		if len(h.triggers("", false)) != before || countKind(h.events(), domain.EventL2BudgetExhausted) != 0 {
-			t.Fatal("escalation wrote a rate-limit trigger")
-		}
-	})
-}
-
-func distinctBuckets(t *testing.T, n int) (domain.ID, domain.ID) {
-	t.Helper()
-	var zero, one domain.ID
-	for i := 0; i < 1000 && (zero == "" || one == ""); i++ {
-		id := domain.ID(fmt.Sprintf("b-%04d", i))
-		switch bucketIndex(id, n) {
-		case 0:
-			if zero == "" {
-				zero = id
-			}
-		case 1:
-			if one == "" {
-				one = id
-			}
-		}
+func TestShardWakesHaveNoHourlyCap(t *testing.T) {
+	h := newHarness(t)
+	alice := testDossier("alice", "kr-1")
+	h.save(alice)
+	h.seedRuns("KR:kr-1", repeatAt(epoch.Add(-time.Minute), 6)...)
+	noted := h.note(alice.ID, domain.WakeAcceptanceFailure, "rejected", epoch)
+	if noted.Trigger == nil || noted.EscalatedToL3 || noted.Reason != "" {
+		t.Fatalf("note = %+v", noted)
 	}
-	if zero == "" || one == "" {
-		t.Fatal("did not find two bucket indexes")
+	closed := h.close(noted.ShardKey, epoch.Add(CoalesceWindow))
+	if closed.Deferred || len(closed.QueuedRuns) != 1 || len(h.triggers(noted.ShardKey, true)) != 0 {
+		t.Fatalf("seventh wake = %+v", closed)
 	}
-	return zero, one
+	if countKind(h.events(), domain.EventL2BudgetExhausted) != 0 {
+		t.Fatal("shard emitted a wake budget event")
+	}
 }
 
 func TestHotShardSplitAndMerge(t *testing.T) {

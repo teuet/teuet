@@ -281,6 +281,9 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 			}
 		}
 	}
+	for _, spec := range cfg.Runtimes {
+		checks = append(checks, modelTierChecks(spec, deps.clock.Now())...)
+	}
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
 		checks = append(checks, doctorInstructionChecks(ctx, home, cfg, target, options.viewerTokenFile, deps.newHost)...)
 	}

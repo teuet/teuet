@@ -3,9 +3,11 @@ package nodeagent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -184,7 +186,7 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	// service()/newLedger() do, then deliver and review a dossier targeting this repo so its
 	// merge run is auto-queued and leasable, exactly as nodeagent would see it in production.
 	ctx := t.Context()
-	owner := domain.Principal{ID: "owner", Kind: domain.PrincipalHuman}
+	owner := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -226,15 +228,11 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 		t.Fatal(err)
 	}
 	remaining, capacity := 8, 8
-	models := []string{"low", "mid", "high"}
-	if caps != nil {
-		models = nil
-		for _, c := range caps {
-			models = append(models, c.Name)
-		}
+	if caps == nil {
+		caps = []domain.ModelCapability{{Name: "low", Tier: domain.TierLow}, {Name: "mid", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh}}
 	}
 	if _, err := l0.ReportProbe(ctx, nodeActor, kernel.ReportProbeRequest{
-		PoolID: "pool-1", NodeID: nodeID, Runtime: "fake", Models: models, ModelCapabilities: caps,
+		PoolID: "pool-1", NodeID: nodeID, Runtime: "fake", ModelCapabilities: caps,
 		AllowedRepos: []domain.ID{repo.ID}, OK: true, RemainingUnits: &remaining, CapacityUnits: &capacity,
 	}); err != nil {
 		t.Fatal(err)
@@ -381,7 +379,7 @@ func TestConflictingMergeQueuesOneRebaseOnlyRework(t *testing.T) {
 	ctx := t.Context()
 	caps := []domain.ModelCapability{
 		{Name: "small", Tier: domain.TierLow, Efforts: []domain.EffortProfile{{Name: "low"}, {Name: "medium"}}},
-		{Name: "big", Tier: domain.TierMid, Efforts: []domain.EffortProfile{{Name: "low"}, {Name: "medium"}, {Name: "high"}}},
+		{Name: "big", Tier: domain.TierMid, Efforts: []domain.EffortProfile{{Name: "medium", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh}}},
 	}
 	l0, db, d, nodeActor, nodeID := rejectedConflictingMerge(t, caps)
 
@@ -445,5 +443,87 @@ func TestConflictingMergeQueuesOneRebaseOnlyRework(t *testing.T) {
 		if strings.Contains(lease.Brief, full) {
 			t.Fatalf("rework brief carries the full worker brief (%q):\n%s", full, lease.Brief)
 		}
+	}
+}
+
+func TestTiersDerivedFromScores(t *testing.T) {
+	const declaration = `{
+		"name":"fake", "command":"fake", "tier_lines":{"low":10,"mid":20,"high":30,"strong":40},
+		"source":"Owner benchmark", "date":"2026-05-01",
+		"models":[
+			{"name":"alice","efforts":[{"name":"low","score":9,"cost":0}]},
+			{"name":"bob","efforts":[
+				{"name":"low","score":10,"cost":3}, {"name":"medium","score":20,"cost":2},
+				{"name":"high","score":30,"cost":4}, {"name":"xhigh","score":40,"cost":5}
+			]}
+		]
+	}`
+	var spec RuntimeSpec
+	if err := json.Unmarshal([]byte(declaration), &spec); err != nil {
+		t.Fatal(err)
+	}
+	caps := spec.ModelCapabilities
+	if len(caps) != 2 || caps[0].Tier != domain.TierLow || len(caps[0].Efforts) != 0 ||
+		!reflect.DeepEqual(caps[0].Tags, []string{"rebase"}) || caps[1].Tier != domain.TierStrong {
+		t.Fatalf("model tiers = %+v", caps)
+	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var joined RuntimeSpec
+	if err := json.Unmarshal(data, &joined); err != nil || !reflect.DeepEqual(joined.ModelProfiles(), spec.ModelProfiles()) {
+		t.Fatalf("joined spec lost profile facts: %+v, %v", joined, err)
+	}
+
+	ctx := t.Context()
+	l0, _, original, node, nodeID := rejectedConflictingMerge(t, caps)
+	rebased, _ := pullKernelRole(t, ctx, l0, node, nodeID, domain.RunWorker)
+	if !rebased.LowestEffort || rebased.Model == nil || *rebased.Model != "alice" || rebased.ModelTier == nil ||
+		*rebased.ModelTier != string(domain.TierLow) {
+		t.Fatalf("rebase run = %+v, want alice at low tier", rebased)
+	}
+	owner := original.CreatedBy
+	for _, tt := range []struct {
+		floor, picked domain.ModelTier
+		effort        string
+	}{
+		{domain.TierLow, domain.TierMid, "medium"},
+		{domain.TierMid, domain.TierMid, "medium"},
+		{domain.TierHigh, domain.TierHigh, "high"},
+		{domain.TierStrong, domain.TierStrong, "xhigh"},
+	} {
+		t.Run(string(tt.floor), func(t *testing.T) {
+			size := domain.ComplexityS
+			var floor *domain.ModelTier
+			if tt.floor != domain.TierLow {
+				floor = &tt.floor
+			}
+			d, err := l0.CreateDossier(ctx, owner, domain.DossierDraft{
+				KRID: original.KRID, Owner: owner.ID, Weight: domain.WeightLight,
+				Intent:         domain.IntentDraft{Goal: "Check " + string(tt.floor) + " routing"},
+				ComplexityTier: &size, MinModelTier: floor,
+				RepoTargets: []domain.RepoTarget{{RepoID: original.RepoTargets[0].RepoID, PathsHint: []string{string(tt.floor) + ".txt"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l0.Sweep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run, _ := pullKernelRole(t, ctx, l0, node, nodeID, domain.RunWorker)
+			if run.DossierID == nil || *run.DossierID != d.ID || run.Model == nil || *run.Model != "bob" ||
+				run.ModelTier == nil || *run.ModelTier != string(tt.picked) || run.Effort != tt.effort {
+				t.Fatalf("run = %+v, want bob@%s at tier %s", run, tt.effort, tt.picked)
+			}
+		})
+	}
+}
+
+func TestScoreAndTierTogetherRejected(t *testing.T) {
+	var spec RuntimeSpec
+	err := json.Unmarshal([]byte(`{"models":[{"name":"alice","efforts":[{"name":"medium","score":0,"tier":"mid"}]}]}`), &spec)
+	if err == nil || !strings.Contains(err.Error(), `model "alice" effort "medium" declares both score and tier`) {
+		t.Fatalf("load error = %v", err)
 	}
 }

@@ -603,7 +603,7 @@ func runValues(d domain.Run) []any {
 		d.StartedAt.UnixMicro(), unixMicro(d.EndedAt), d.Outcome, d.FailoverFrom, d.Provenance,
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
-		nullString(d.InstructionSurfaceDigest), nullString(d.PinnedInstructionSurfaceDigest)}
+		nullString(d.InstructionSurfaceDigest)}
 }
 
 func (t *ledgerTx) InsertRun(ctx context.Context, d domain.Run, e domain.AuditRow) error {

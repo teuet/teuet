@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -32,10 +33,11 @@ func newSteerReachFixture(t *testing.T, at time.Time) (Service, store.Database, 
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Meet acceptance"))(t)
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("steer-reach-node-token")), Runtimes: []string{"test"},
+		QuotaSharing: domain.QuotaTeamPool, AcceptFrom: []domain.ID{"team"},
 	}))(t)
 	nodeActor := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{
-		NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: []string{"test-model"},
+		NodeID: node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: []string{"strong", "test-model"},
 	}))(t)
 	unwrap(svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
 	return svc, db, kr, node, nodeActor
@@ -50,6 +52,142 @@ func runsFor(t *testing.T, db store.Database, dossierID domain.ID) []domain.Run 
 		return err
 	}))
 	return out
+}
+
+func rejectWorkerForApproachSteer(t *testing.T, svc Service, kr domain.KeyResult, node domain.Principal, author domain.Principal) domain.Dossier {
+	t.Helper()
+	ctx := t.Context()
+	d := unwrap(svc.CreateDossier(ctx, author, domain.DossierDraft{
+		KRID: kr.ID, Owner: author.ID, Intent: domain.IntentDraft{Goal: "Fix a write path"},
+	}))(t)
+	return failWorkerForApproachSteer(t, svc, node, d)
+}
+
+func failWorkerForApproachSteer(t *testing.T, svc Service, node domain.Principal, d domain.Dossier) domain.Dossier {
+	t.Helper()
+	ctx := t.Context()
+	check(t, svc.Sweep(ctx))
+	worker := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "original worker leased", worker.Leased, true)
+	equal(t, "original role", worker.Run.Role, domain.RunWorker)
+	equal(t, "original dossier", *worker.Run.DossierID, d.ID)
+	unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
+		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+	}))(t)
+	d = unwrap(svc.Dossier(ctx, d.ID))(t)
+	equal(t, "waiting for L2", d.WaitingOn, domain.WaitL2)
+	return d
+}
+
+func pendingApproachWakes(t *testing.T, db store.Database) []domain.WakeTrigger {
+	t.Helper()
+	var triggers []domain.WakeTrigger
+	check(t, db.View(t.Context(), func(r store.Reader) error {
+		var err error
+		triggers, err = r.WakeTriggers(t.Context(), "", true)
+		return err
+	}))
+	return triggers
+}
+
+func TestApproachSteerReplacesPendingL2Wake(t *testing.T) {
+	for _, name := range []string{"pending", "leased", "revised_intent"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, db, kr, _, node := newSteerReachFixture(t, time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC))
+			alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+			d := rejectWorkerForApproachSteer(t, svc, kr, node, alice)
+			equal(t, "pending wake before steer", len(pendingApproachWakes(t, db)), 1)
+			baseRev := d.Rev
+			var coordinator PullLeaseResult
+			if name != "pending" {
+				clock := svc.(*service).clock.(*manualClock)
+				clock.at = clock.at.Add(coord.CoalesceWindow)
+				check(t, svc.Sweep(ctx))
+				coordinator = unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+				equal(t, "coordinator leased", coordinator.Leased, true)
+				equal(t, "coordinator role", coordinator.Run.Role, domain.RunCoordinator)
+			}
+			if name == "revised_intent" {
+				oldIntentRev := d.Intent.Rev
+				revised := unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+					DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+					Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Fix the write path and preserve existing reads"}},
+				}))(t)
+				equal(t, "intent steer applied", revised.Outcome, steer.Applied)
+				d = unwrap(svc.Dossier(ctx, d.ID))(t)
+				equal(t, "intent revised", d.Intent.Rev, oldIntentRev+1)
+				d = failWorkerForApproachSteer(t, svc, node, d)
+				pending := pendingApproachWakes(t, db)
+				equal(t, "new wake pending", len(pending), 1)
+				equal(t, "wake matches revised intent", pending[0].IntentRev, d.Intent.Rev)
+			}
+
+			const approach = "Replace the shared writer with a single transaction"
+			steered := unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+				DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+				Payload: domain.SteerPayload{Approach: ptr(approach)},
+			}))(t)
+			equal(t, "steer applied", steered.Outcome, steer.Applied)
+			got := unwrap(svc.Dossier(ctx, d.ID))(t)
+			equal(t, "waiting cleared", got.WaitingOn, domain.WaitNone)
+			equal(t, "approach saved", got.Approach, approach)
+			equal(t, "rework charged", got.ReworkCount, d.ReworkCount+1)
+			equal(t, "no pending wakes", len(pendingApproachWakes(t, db)), 0)
+
+			if coordinator.Leased {
+				result := unwrap(svc.ApplyCoordinatorDecision(ctx, node, ApplyCoordinatorDecisionRequest{
+					RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch,
+					Decision: domain.CoordinatorDecision{DossierID: d.ID, BaseRev: baseRev, Decision: domain.CoordRedesign, Brief: "Use a different approach"},
+				}))(t)
+				equal(t, "coordinator decision is stale", result.StaleBaseRev, true)
+				equal(t, "coordinator decision rejected", result.Applied, false)
+				equal(t, "stale reply creates no wake", len(pendingApproachWakes(t, db)), 0)
+				after := unwrap(svc.Dossier(ctx, d.ID))(t)
+				equal(t, "stale reply leaves approach in place", after.Approach, approach)
+				equal(t, "stale reply leaves wait cleared", after.WaitingOn, domain.WaitNone)
+				unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
+					RunID: coordinator.Run.ID, LeaseEpoch: coordinator.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+				}))(t)
+				equal(t, "resolved wake stays retired", len(pendingApproachWakes(t, db)), 0)
+			}
+
+			worker := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+			equal(t, "replacement worker leased without sweep", worker.Leased, true)
+			equal(t, "replacement worker role", worker.Run.Role, domain.RunWorker)
+			equal(t, "replacement provenance", *worker.Run.Provenance, domain.RunFromSteer)
+			if !strings.Contains(worker.Brief, approach) {
+				t.Fatalf("replacement brief missing steered approach: %q", worker.Brief)
+			}
+		})
+	}
+}
+
+func TestApproachSteerKeepsOtherShardTriggers(t *testing.T) {
+	ctx := t.Context()
+	svc, db, kr, _, node := newSteerReachFixture(t, time.Date(2030, 2, 1, 0, 0, 0, 0, time.UTC))
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	a := rejectWorkerForApproachSteer(t, svc, kr, node, alice)
+	b := rejectWorkerForApproachSteer(t, svc, kr, node, bob)
+	before := pendingApproachWakes(t, db)
+	equal(t, "both wakes pending", len(before), 2)
+	equal(t, "same shard", before[0].ShardKey, before[1].ShardKey)
+	for _, trigger := range before {
+		if trigger.DossierID == b.ID {
+			before = []domain.WakeTrigger{trigger}
+			break
+		}
+	}
+	result := unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+		DossierID: a.ID, BaseRev: &a.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+		Payload: domain.SteerPayload{Approach: ptr("Use a single transaction")},
+	}))(t)
+	equal(t, "steer applied", result.Outcome, steer.Applied)
+	after := pendingApproachWakes(t, db)
+	equal(t, "one wake remains", len(after), 1)
+	equal(t, "Bob's wake is unchanged", after[0], before[0])
+	equal(t, "Bob still waits on L2", unwrap(svc.Dossier(ctx, b.ID))(t).WaitingOn, domain.WaitL2)
 }
 
 // TestApproachSteerRevokesActiveWorkerRun proves an approach correction reaches the worker

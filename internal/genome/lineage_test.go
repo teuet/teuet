@@ -187,7 +187,7 @@ func TestReadPolicyUsesRecordedBase(t *testing.T) {
 	ctx := t.Context()
 	r := policyReadFixture{
 		active: domain.GenomeVersion{Version: 2, Label: "policy-v2", PayloadJSON: `{"thresholds":true}`},
-		base:   domain.GenomeVersion{Version: 1, Label: "policy-v1", PayloadJSON: `{"thresholds":{"auto_park_days":9}}`},
+		base:   domain.GenomeVersion{Version: 1, Label: "policy-v1", PayloadJSON: `{"thresholds":{"auto_park_days":9,"l2_wakes_per_shard_hour":6}}`},
 	}
 	if _, _, err := ReadPolicyPack(ctx, r, ""); err == nil || errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("active corrupt policy: %v", err)

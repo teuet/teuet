@@ -16,6 +16,17 @@ func TestCoordinatorPromptListsFailureClasses(t *testing.T) {
 	}
 }
 
+func TestCoordinatorPromptKeepsFindings(t *testing.T) {
+	for _, want := range []string{
+		"keep every review finding that still needs to be fixed in the brief, with its file and line",
+		"State the findings directly in the brief. Do not send the worker to look them up.",
+	} {
+		if !strings.Contains(coordinatorPrompt, want) {
+			t.Errorf("coordinator prompt missing %q", want)
+		}
+	}
+}
+
 func TestCoordinatorUnknownFailureClassBecomesOther(t *testing.T) {
 	client := &fakeKernelClient{}
 	a := &agent{client: client}

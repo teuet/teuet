@@ -118,7 +118,7 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake"},
 	}))(t)
 	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: "node-1", Runtime: "fake", Models: []string{"strong"}, OK: true,
+		PoolID: "pool-strong", NodeID: "node-1", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		tier := string(domain.BaseTier(nil, domain.RunCoordinator, false))

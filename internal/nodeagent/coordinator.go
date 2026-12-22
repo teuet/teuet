@@ -19,6 +19,8 @@ decision (patch, redesign, escalate_intent, or stop), brief, failure_class, and 
 Allowed failure_class values: %v.
 DirectDeps are context only. Do not decide on them or edit the dependency graph.
 Follow IntentGuidance when writing each brief.
+For rework, keep every review finding that still needs to be fixed in the brief, with its file and line.
+State the findings directly in the brief. Do not send the worker to look them up.
 Reply with only that JSON array: no markdown fences, no prose before or after it.
 
 `, domain.FailureClasses())

@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -178,11 +177,10 @@ func (s *scheduler) selectScoredArms(
 	avoidRuntime string,
 	survivors []armCandidate,
 	pref armPreferences,
-	effectiveTier domain.ModelTier,
 	now time.Time,
 ) ([]armCandidate, error) {
 	if s.genome == nil || isDeterministicRole(role) {
-		return rankArms(survivors, pref, true, ""), nil
+		return rankArms(survivors, pref, true), nil
 	}
 	candidates := make([]genome.ArmCandidate, 0, len(survivors))
 	for _, c := range survivors {
@@ -208,7 +206,7 @@ func (s *scheduler) selectScoredArms(
 	for i := range survivors {
 		survivors[i].score = scores[candidates[i]]
 	}
-	return rankArms(survivors, pref, static, effectiveTier), nil
+	return rankArms(survivors, pref, static || genome.CapabilityFailuresOnIntent(dossierVal, role) > 0), nil
 }
 
 func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req EnqueueRequest, opts enqueueOptions) (EnqueueResult, error) {
@@ -413,8 +411,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, err
 	}
 	inFlight := countInFlight(active)
-	expandBandit := s.genome != nil
-	filtered := filterArms(nodes, pools, dossierPtr, role, reqTier, budget.capReached(dossierVal, role, isShadow), inFlight, expandBandit, now, req.LowestEffort)
+	filtered := filterArms(nodes, pools, dossierPtr, role, reqTier, budget.capReached(dossierVal, role, isShadow), inFlight, now, req.LowestEffort)
 	if len(filtered.survivors) == 0 {
 		return EnqueueResult{
 			Queued:     false,
@@ -438,7 +435,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	ranked, err := s.selectScoredArms(
-		ctx, tx, dossierPtr, role, attemptNo, avoidRuntime, filtered.survivors, pref, reqTier, now,
+		ctx, tx, dossierPtr, role, attemptNo, avoidRuntime, filtered.survivors, pref, now,
 	)
 	if err != nil {
 		return EnqueueResult{}, err
@@ -507,39 +504,34 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		intentRev = dossierPtr.Intent.Rev
 	}
 
-	instructionPin, err := experimentInstructionPin(ctx, tx, req, now)
-	if err != nil {
-		return EnqueueResult{}, err
-	}
 	run := domain.Run{
-		ID:                             s.ids.NewID(),
-		DossierID:                      dossierIDPtr,
-		Role:                           role,
-		Runtime:                        selected.pool.Runtime,
-		Model:                          selected.model,
-		ModelTier:                      modelTier,
-		Effort:                         effort,
-		LowestEffort:                   req.LowestEffort,
-		NodeID:                         "",
-		LeaseEpoch:                     0,
-		LeaseExpiresAt:                 nil,
-		SessionID:                      req.ResumeSessionID,
-		PoolID:                         selected.pool.ID,
-		PinnedInstructionSurfaceDigest: instructionPin,
-		ReviewerIndependence:           independence,
-		RouterStateVer:                 routerVer,
-		PolicyPackVer:                  policyVer,
-		IntentRev:                      intentRev,
-		ReservedCost:                   budget.reservation(dossierVal, role, tier),
-		StartedAt:                      now,
-		FailoverFrom:                   failoverFrom,
-		Provenance:                     &prov,
-		ShadowProposalID:               shadowProposalID,
-		ShadowOfRunID:                  shadowOfRunID,
-		TriggerKind:                    triggerKind,
-		ResumeNodeID:                   req.ResumeNodeID,
-		ResumeRunID:                    req.ResumeRunID,
-		ResumeBriefDelta:               req.ResumeBriefDelta,
+		ID:                   s.ids.NewID(),
+		DossierID:            dossierIDPtr,
+		Role:                 role,
+		Runtime:              selected.pool.Runtime,
+		Model:                selected.model,
+		ModelTier:            modelTier,
+		Effort:               effort,
+		LowestEffort:         req.LowestEffort,
+		NodeID:               "",
+		LeaseEpoch:           0,
+		LeaseExpiresAt:       nil,
+		SessionID:            req.ResumeSessionID,
+		PoolID:               selected.pool.ID,
+		ReviewerIndependence: independence,
+		RouterStateVer:       routerVer,
+		PolicyPackVer:        policyVer,
+		IntentRev:            intentRev,
+		ReservedCost:         budget.reservation(dossierVal, role, tier),
+		StartedAt:            now,
+		FailoverFrom:         failoverFrom,
+		Provenance:           &prov,
+		ShadowProposalID:     shadowProposalID,
+		ShadowOfRunID:        shadowOfRunID,
+		TriggerKind:          triggerKind,
+		ResumeNodeID:         req.ResumeNodeID,
+		ResumeRunID:          req.ResumeRunID,
+		ResumeBriefDelta:     req.ResumeBriefDelta,
 	}
 
 	eventKind := domain.EventRunQueued
@@ -757,6 +749,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		return strings.Compare(string(a.ID), string(b.ID))
 	})
 
+	var fleetNodes []domain.Node
 	for _, run := range queued {
 		// Node-side scheduling filters (SPEC §4, requirements 4 and 6): a merge-priority
 		// slot asking OnlyRoles=[merge] never claims a model run in its place, and a node
@@ -948,7 +941,21 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			}
 		}
 		filtered := filterArms([]domain.Node{node}, nodePools, dossierPtr, run.Role,
-			tier, "", inFlightByPool, s.genome != nil, now, run.LowestEffort)
+			tier, "", inFlightByPool, now, run.LowestEffort)
+		if len(filtered.survivors) > 0 && filtered.survivors[0].tier != "" &&
+			tierRank(filtered.survivors[0].tier) < tierRank(tier) {
+			// A local fallback is eligible only if the fleet has no stronger tier.
+			if fleetNodes == nil {
+				fleetNodes, err = tx.Nodes(ctx)
+				if err != nil {
+					return PullResult{}, err
+				}
+			}
+			filtered = filterArms(fleetNodes, allPools, dossierPtr, run.Role, tier, "", inFlightByPool, now, run.LowestEffort)
+			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool {
+				return c.node.ID != node.ID
+			})
+		}
 		pref := armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlightByPool}
 		selected, preserved := preserveQueuedArm(filtered.survivors, run)
 		if !preserved {
@@ -962,7 +969,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				}
 			}
 			ranked, err := s.selectScoredArms(ctx, tx, dossierPtr, run.Role, attemptNo, workerRuntime,
-				filtered.survivors, pref, tier, now)
+				filtered.survivors, pref, now)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -1496,7 +1503,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 			return nil, err
 		}
 		tier := leaseTier(dossier, run)
-		filtered := filterArms(nodes, pools, dossier, run.Role, tier, "", inFlight, s.genome != nil, now, run.LowestEffort)
+		filtered := filterArms(nodes, pools, dossier, run.Role, tier, "", inFlight, now, run.LowestEffort)
 		if _, ok := preserveQueuedArm(filtered.survivors, run); ok {
 			continue
 		}
@@ -1515,7 +1522,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 			}
 		}
 		ranked, err := s.selectScoredArms(ctx, tx, dossier, run.Role, attemptNo, workerRuntime, filtered.survivors,
-			armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlight}, tier, now)
+			armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlight}, now)
 		if err != nil {
 			return nil, err
 		}
@@ -2661,29 +2668,4 @@ func fleetPathSegment(raw string) string {
 		return "item"
 	}
 	return s
-}
-
-// experimentInstructionPin resolves the enrolled exposure independently of pool selection.
-func experimentInstructionPin(ctx context.Context, tx store.Tx, req EnqueueRequest, now time.Time) (string, error) {
-	if req.ShadowOfRunID != nil {
-		baseline, err := tx.Run(ctx, *req.ShadowOfRunID)
-		return cmp.Or(baseline.PinnedInstructionSurfaceDigest, baseline.InstructionSurfaceDigest), err
-	}
-	if req.DossierID == "" || req.Role == domain.RunMerge || req.Role == domain.RunVerifier {
-		return "", nil
-	}
-	assignments, err := tx.DossierAssignments(ctx, req.DossierID)
-	if err != nil {
-		return "", err
-	}
-	for _, a := range assignments {
-		experiment, err := tx.Experiment(ctx, a.ExperimentID)
-		if err != nil {
-			return "", err
-		}
-		if experiment.State == domain.ExperimentActive && !now.Before(a.AssignedAt) && now.Before(experiment.WindowEndsAt) {
-			return experiment.InstructionDigest(a.Arm), nil
-		}
-	}
-	return "", nil
 }

@@ -264,6 +264,7 @@ type ProbeSuiteResult struct {
 	ReceiptDelivery bool
 	SessionCaptured bool
 	FailureReason   string
+	RuntimeError    *RuntimeError
 }
 
 // Host supervises out-of-process plugins over stdio JSON lines and runs the runtime probe suite (SPEC §12.2).

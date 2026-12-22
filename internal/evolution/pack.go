@@ -85,7 +85,7 @@ func policyDiff(diff domain.PolicyDiff, current domain.PolicyPackPayload) bool {
 }
 
 func routingDiff(diff domain.PolicyDiff) bool {
-	if diff.RouterOverrides != nil || len(diff.RouterWeightAdjustments) > 0 || len(diff.DeclarationChanges) > 0 {
+	if diff.RouterOverrides != nil || len(diff.RouterWeightAdjustments) > 0 {
 		return true
 	}
 	_, routing := splitThresholds(diff.Thresholds)

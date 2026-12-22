@@ -21,7 +21,6 @@ const ShardLeaseTTL = 120 * time.Second
 const (
 	coordinatorRouter = "phase1-static"
 	coordinatorPolicy = "phase1-v1"
-	shardBudgetWindow = time.Hour
 	outboxPage        = 256
 )
 
@@ -73,11 +72,6 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 		return NoteResult{ShardKey: key, EscalatedToL3: true, Reason: ReasonWakeBudget}, nil
 	}
 
-	used, err := shardWakesInHour(ctx, tx, key, now)
-	if err != nil {
-		return NoteResult{}, err
-	}
-	limited := used >= MaxWakesPerShardHour
 	trigger := domain.WakeTrigger{
 		ID: w.ids.NewID(), ShardKey: key, DossierID: dossier.ID, IntentRev: dossier.Intent.Rev,
 		Cause: req.Cause, Detail: req.Detail, CreatedAt: now,
@@ -85,17 +79,10 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	event := w.event(now, domain.EventL2WakeRequested, domain.EntityWakeTrigger, trigger.ID)
 	event.DossierID = &dossier.ID
 	event.Detail.ReasonCode = string(req.Cause)
-	if limited {
-		event.Detail.ReasonCode = ReasonShardHourlyBudget
-	}
 	if err := tx.InsertWakeTrigger(ctx, trigger, event); err != nil {
 		return NoteResult{}, err
 	}
-	result := NoteResult{ShardKey: key, Trigger: &trigger, ShardRateLimited: limited}
-	if limited {
-		result.Reason = ReasonShardHourlyBudget
-	}
-	return result, nil
+	return NoteResult{ShardKey: key, Trigger: &trigger}, nil
 }
 
 // wakeBudgetDecision reports whether dossier's per-rev wake budget (MaxWakesPerDossierRev,
@@ -210,20 +197,6 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now t
 		return result, nil
 	}
 
-	used, err := shardWakesInHour(ctx, tx, shardKey, now)
-	if err != nil {
-		return CloseWindowResult{}, err
-	}
-	remaining := MaxWakesPerShardHour - used
-	if remaining <= 0 {
-		if err := w.noteBudgetExhausted(ctx, tx, shardKey, pending, now); err != nil {
-			return CloseWindowResult{}, err
-		}
-		result.Deferred = true
-		result.Reason = ReasonShardHourlyBudget
-		return result, nil
-	}
-
 	units, err := w.loadUnits(ctx, tx, pending)
 	if err != nil || len(units) == 0 {
 		return CloseWindowResult{}, err
@@ -235,9 +208,6 @@ func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now t
 	packs, err := splitPacks(shardKey, units)
 	if err != nil {
 		return CloseWindowResult{}, err
-	}
-	if len(packs) > remaining {
-		packs = packs[:remaining]
 	}
 	epoch := lock.Epoch + 1
 	runs := make([]domain.Run, 0, len(packs))
@@ -307,13 +277,6 @@ func (w waker) enqueuePack(ctx context.Context, tx store.Tx, pack *ContextPack, 
 	return run, nil
 }
 
-func (w waker) noteBudgetExhausted(ctx context.Context, tx store.Tx, shardKey string, pending []domain.WakeTrigger, now time.Time) error {
-	event := w.event(now, domain.EventL2BudgetExhausted, domain.EntityShardLock, domain.ID(shardKey))
-	event.Detail.ReasonCode = ReasonShardHourlyBudget
-	event.Detail.RelatedIDs = triggerDossiers(pending)
-	return tx.AppendEvent(ctx, event)
-}
-
 func (w waker) event(at time.Time, kind domain.EventKind, entity domain.EntityKind, id domain.ID) domain.AuditRow {
 	return domain.AuditRow{
 		EventID: w.ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id,
@@ -352,12 +315,4 @@ func runIDs(runs []domain.Run) []domain.ID {
 		ids[i] = runs[i].ID
 	}
 	return ids
-}
-
-func triggerDossiers(triggers []domain.WakeTrigger) []domain.ID {
-	ids := make([]domain.ID, 0, len(triggers))
-	for _, trigger := range triggers {
-		ids = append(ids, trigger.DossierID)
-	}
-	return domain.OrderedIDs(ids)
 }

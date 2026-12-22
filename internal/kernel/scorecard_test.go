@@ -32,7 +32,7 @@ func TestScorecardKeyedByRuntimeModelEffortBucket(t *testing.T) {
 		scorecardRun("r2", d.ID, "claude", "sonnet", "high", domain.RunFailed, now),
 	}
 
-	entries := BuildScorecard(runs, dossiers, nil, now)
+	entries := BuildScorecard(runs, dossiers, now)
 	if len(entries) != 2 {
 		t.Fatalf("got %d scorecard entries, want 2 (one per effort), entries=%+v", len(entries), entries)
 	}
@@ -50,35 +50,5 @@ func TestScorecardKeyedByRuntimeModelEffortBucket(t *testing.T) {
 	high, ok := byEffort["high"]
 	if !ok || len(high.ByWorkType) != 1 || high.ByWorkType[0].SuccessRate.Value == nil || *high.ByWorkType[0].SuccessRate.Value != 0.0 {
 		t.Fatalf("high effort entry = %+v, want success rate 0.0", high)
-	}
-}
-
-// TestScorecardShowsEvidenceBesideProposal verifies evaluation requirement 5: a model's
-// scorecard entry names any pending declaration-change proposal for that same model, so the
-// live evidence renders beside it; a terminal proposal (already decided) is not named.
-func TestScorecardShowsEvidenceBesideProposal(t *testing.T) {
-	now := time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC)
-	confirmed := now.Add(time.Hour)
-	d := domain.Dossier{ID: "d1", ConfirmedAt: &confirmed}
-	dossiers := map[domain.ID]domain.Dossier{d.ID: d}
-	runs := []domain.Run{scorecardRun("r1", d.ID, "claude", "sonnet", "", domain.RunSucceeded, now)}
-
-	cost := 3.0
-	pending := domain.Proposal{
-		ID: "p1", State: domain.ProposalAwaitingApproval,
-		Diff: domain.PolicyDiff{DeclarationChanges: []domain.DeclarationChange{{Model: "sonnet", Tier: domain.TierHigh, Cost: &cost}}},
-	}
-	decided := domain.Proposal{
-		ID: "p2", State: domain.ProposalPromoted,
-		Diff: domain.PolicyDiff{DeclarationChanges: []domain.DeclarationChange{{Model: "sonnet", Tier: domain.TierHigh}}},
-	}
-	unrelated := domain.Proposal{ID: "p3", State: domain.ProposalDraft}
-
-	entries := BuildScorecard(runs, dossiers, []domain.Proposal{pending, decided, unrelated}, now)
-	if len(entries) != 1 {
-		t.Fatalf("got %d entries, want 1", len(entries))
-	}
-	if got := entries[0].PendingProposals; len(got) != 1 || got[0] != "p1" {
-		t.Fatalf("pending proposals = %v, want [p1]", got)
 	}
 }

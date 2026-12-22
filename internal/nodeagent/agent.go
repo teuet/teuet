@@ -91,7 +91,6 @@ type agent struct {
 	clock       domain.Clock
 	scanContent func([]byte) ([]byte, domain.SecretScan)
 
-	probeReports   sync.Mutex
 	mu             sync.Mutex
 	specs          map[string]RuntimeSpec
 	runtimes       map[string]plugin.Runtime
@@ -120,10 +119,7 @@ type agent struct {
 	// this heartbeat (SPEC requirement 2): recomputed on every upgrade check, so it clears
 	// again once the node catches up.
 	upgradeAvailable string
-	// upgradeRollback is the reason an auto policy's last upgrade attempt rolled back (SPEC
-	// requirement 3-4), reported once on the next heartbeat and then cleared: it names an
-	// event, not an ongoing state.
-	upgradeRollback string
+	upgradeFailure   *string // A pending failure, cleared only when that report is acknowledged.
 	// failed holds runtimes that did not qualify, scheduled for a background
 	// requalification attempt (SPEC §4.3, §8.1, §8.3): a quota failure schedules
 	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
@@ -331,7 +327,7 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
 	if err != nil {
 		if a.client != nil && spec.PoolID != "" {
-			if _, perr := a.probeSpec(ctx, spec, nil, false); perr != nil {
+			if _, perr := a.probeSpec(ctx, spec, nil, false, nil); perr != nil {
 				err = errors.Join(err, perr)
 			}
 		}
@@ -344,13 +340,13 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 		a.scheduleRequalify(spec, nil)
 		return fmt.Errorf("mint probe credentials: %w", err)
 	}
-	_, qualifyErr := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
+	result, qualifyErr := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
 	revoke()
 	if qualifyErr != nil {
 		var retryAt *time.Time
 		if a.client != nil && spec.PoolID != "" {
 			var perr error
-			if retryAt, perr = a.probeSpec(ctx, spec, rt, false); perr != nil {
+			if retryAt, perr = a.probeSpec(ctx, spec, rt, false, result.RuntimeError); perr != nil {
 				qualifyErr = errors.Join(qualifyErr, perr)
 			}
 		}
@@ -368,7 +364,7 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	a.mu.Unlock()
 
 	if a.client != nil && spec.PoolID != "" {
-		if _, err := a.probeSpec(ctx, spec, rt, true); err != nil {
+		if _, err := a.probeSpec(ctx, spec, rt, true, nil); err != nil {
 			return err
 		}
 	}
@@ -445,7 +441,7 @@ func (a *agent) probeAll(ctx context.Context) error {
 
 	var errs []error
 	for _, t := range targets {
-		if _, err := a.probeSpec(ctx, t.spec, t.rt, true); err != nil {
+		if _, err := a.probeSpec(ctx, t.spec, t.rt, true, nil); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -457,7 +453,7 @@ func (a *agent) probeAll(ctx context.Context) error {
 // the response snapshot. rt is nil when the runtime's adapter process never started
 // (e.g. qualification failed before or during StartRuntime); that is reported as an
 // environment failure without attempting a live probe.
-func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool) (*time.Time, error) {
+func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool, failure *plugin.RuntimeError) (*time.Time, error) {
 	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
 	if err != nil {
 		return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
@@ -466,7 +462,9 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 
 	var resp plugin.ProbeResponse
 	var probeErr error
-	if rt != nil {
+	if failure != nil && failure.Class == plugin.ErrorQuota {
+		resp = plugin.ProbeResponse{Error: failure, RemainingPercent: new(0.0), ResetsAt: failure.RetryAt}
+	} else if rt != nil {
 		probe := spec.probeRequest(env)
 		resp, probeErr = rt.Probe(ctx, probe)
 		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
@@ -479,13 +477,6 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 		}
 	} else {
 		probeErr = errors.New("adapter unavailable")
-	}
-	a.probeReports.Lock()
-	defer a.probeReports.Unlock()
-	if a.cfg.SaveDeclarations != nil {
-		a.mu.Lock()
-		spec = a.specs[spec.Name]
-		a.mu.Unlock()
 	}
 	req := kernel.ReportProbeRequest{
 		PoolID:            spec.PoolID,
@@ -518,19 +509,6 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 	snapshot, err := a.client.ReportProbe(ctx, req)
 	if err != nil {
 		return nil, err
-	}
-	if len(snapshot.ApprovedDeclarations) > 0 {
-		changes := snapshot.ApprovedDeclarations
-		spec.DeclarationsAt = snapshot.DeclarationsAt
-		if a.cfg.SaveDeclarations != nil {
-			if err := a.cfg.SaveDeclarations(spec, changes); err != nil {
-				return snapshot.RetryAt, fmt.Errorf("save approved model declarations: %w", err)
-			}
-		}
-		spec.ModelCapabilities = domain.ApplyDeclarationChanges(spec.ModelCapabilities, spec.Models, changes)
-		a.mu.Lock()
-		a.specs[spec.Name] = spec
-		a.mu.Unlock()
 	}
 	return snapshot.RetryAt, nil
 }
@@ -1274,8 +1252,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case !reviewCitesChangedFile(output, pull.ChangedPaths):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
-			if decision := reviewDecision(output); decision != "" && pull.ReviewArtifact != "" {
-				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision}
+			if decision, reason := reviewDecision(strings.ReplaceAll(output, wt.Path+"/", "")); decision != "" && pull.ReviewArtifact != "" {
+				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision, Reason: reason}
 			}
 		}
 	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
@@ -1842,19 +1820,28 @@ func failCostCap(receipt *kernel.RunReceipt, cost, capUSD float64) {
 }
 
 // reviewDecision accepts one explicit final line in the reviewer output.
-func reviewDecision(output string) domain.Decision {
+func reviewDecision(output string) (domain.Decision, string) {
 	output = strings.TrimSpace(output)
 	last := strings.LastIndexByte(output, '\n') + 1
 	if strings.Contains(strings.ToLower(output[:last]), "review-disposition") {
-		return ""
+		return "", ""
 	}
 	switch strings.TrimSpace(output[last:]) {
 	case "Review-Disposition: approve":
-		return domain.DecisionApprove
+		return domain.DecisionApprove, ""
 	case "Review-Disposition: request_changes":
-		return domain.DecisionReject
+		const reasonLimit = 4000
+		reason, _ := domain.RedactText(strings.TrimSpace(output[:last]))
+		if runes := []rune(reason); len(runes) > reasonLimit {
+			reason = string(runes[:reasonLimit])
+			// A newline immediately after the prefix also ends a complete line.
+			if cut := strings.LastIndexByte(reason, '\n'); runes[reasonLimit] != '\n' && cut >= 0 {
+				reason = strings.TrimSpace(reason[:cut])
+			}
+		}
+		return domain.DecisionReject, reason
 	default:
-		return ""
+		return "", ""
 	}
 }
 
@@ -2090,6 +2077,18 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		// The separate hosted service cannot declare the worker's pools unavailable.
 		poolIDs, runtimes = nil, nil
 	}
+	a.mu.Lock()
+	failure := a.upgradeFailure
+	var upgrade *domain.NodeUpgradeReport
+	if a.cfg.Version != "" {
+		upgrade = &domain.NodeUpgradeReport{
+			Version: a.cfg.Version, Policy: a.cfg.UpgradePolicy.String(), Available: a.upgradeAvailable,
+		}
+		if failure != nil {
+			upgrade.RollbackReason = *failure
+		}
+	}
+	a.mu.Unlock()
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
 		NodeID:      a.cfg.NodeID,
@@ -2103,7 +2102,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		HostRuntime: hostRuntime,
 		HostedL3:    hostedL3,
 		Roots:       a.rootReport(),
-		Upgrade:     a.upgradeReport(),
+		Upgrade:     upgrade,
 	})
 	if err != nil {
 		return err
@@ -2116,72 +2115,52 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.targetVersion = res.TargetVersion
-	a.upgradeRollback = "" // reported above; it names an event, not an ongoing state
+	if a.upgradeFailure == failure {
+		a.upgradeFailure = nil
+	}
 	a.mu.Unlock()
 	return nil
 }
 
-// upgradeReport builds this heartbeat's self-upgrade facts (SPEC requirement 1-4), or nil on
-// a node built without a release version: such a node only ever upgrades manually.
-func (a *agent) upgradeReport() *domain.NodeUpgradeReport {
-	if a.cfg.Version == "" {
-		return nil
+// checkUpgrade reports availability or installs the advertised release.
+// A successful install asks Run to drain before returning to the CLI.
+func (a *agent) checkUpgrade(ctx context.Context) bool {
+	if a.cfg.Version == "" || ctx.Err() != nil {
+		return false
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return &domain.NodeUpgradeReport{
-		Version:        a.cfg.Version,
-		Policy:         a.cfg.UpgradePolicy.String(),
-		Available:      a.upgradeAvailable,
-		RollbackReason: a.upgradeRollback,
-	}
-}
-
-// checkUpgrade applies this node's self-upgrade policy to the target version its last
-// heartbeat advertised (SPEC requirement 1-4), on its own clock independent of the
-// heartbeat loop (upgradeCheckLoop). A pinned node never moves past its pin; a notify node
-// only recomputes whether it is behind target, reported on the next heartbeat; an auto node
-// with an Upgrader configured drives the actual fetch/verify/swap, recording any rollback the
-// same way.
-func (a *agent) checkUpgrade(ctx context.Context) {
-	if a.cfg.Version == "" {
-		return
-	}
+	policy := a.cfg.UpgradePolicy
 	a.mu.Lock()
 	target := a.targetVersion
-	a.mu.Unlock()
-	policy := a.cfg.UpgradePolicy
-	if target == "" || target == a.cfg.Version || !policy.AllowsTarget(target) {
-		a.mu.Lock()
-		a.upgradeAvailable = ""
-		a.mu.Unlock()
-		return
+	if target == a.cfg.Version || !policy.AllowsTarget(target) {
+		target = ""
 	}
 	if policy.Mode != UpgradeModeAuto {
-		// notify (including the zero value, SPEC requirement 2): surface the fact on the
-		// next heartbeat; L0 raises the owner-facing attention item.
-		a.mu.Lock()
 		a.upgradeAvailable = target
-		a.mu.Unlock()
-		return
 	}
-	if a.cfg.Upgrader == nil {
-		return
+	a.mu.Unlock()
+	if target == "" || policy.Mode != UpgradeModeAuto || a.cfg.Upgrader == nil {
+		return false
 	}
-	u := *a.cfg.Upgrader
-	u.OnRollback = func(reason string) {
-		if a.cfg.Upgrader.OnRollback != nil {
-			a.cfg.Upgrader.OnRollback(reason)
+	upgraded, err := a.cfg.Upgrader.Upgrade(ctx, a.cfg.Version, target)
+	if err != nil && ctx.Err() == nil {
+		if a.cfg.Stderr != nil {
+			fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
 		}
-		a.mu.Lock()
-		a.upgradeRollback = reason
-		a.mu.Unlock()
+		// Doctor output and transport errors may contain local paths or credentials.
+		var reason string
+		switch {
+		case errors.Is(err, errUpgradeChecksum):
+			reason = errUpgradeChecksum.Error()
+		case errors.Is(err, errUpgradeDoctor):
+			reason = errUpgradeDoctor.Error()
+		}
+		if reason != "" {
+			a.mu.Lock()
+			a.upgradeFailure = &reason
+			a.mu.Unlock()
+		}
 	}
-	res, err := u.Upgrade(ctx, a.cfg.Version, target)
-	if err != nil && a.cfg.Stderr != nil {
-		fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
-	}
-	_ = res
+	return upgraded
 }
 
 // deliverLiveMessages pulls pending `teuet say` notes for the node's active leases and
@@ -2282,6 +2261,9 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 	}
 }
 
+// ErrUpgraded signals that the node installed an upgrade and drained its runs.
+var ErrUpgraded = errors.New("node upgraded")
+
 // Run executes the steady-state poll, probe, and heartbeat loops. Cancelling claimCtx
 // (the node's first SIGTERM/SIGINT) starts draining: every worker slot stops claiming
 // new leases immediately, while the heartbeat, probe, and worktree-GC loops and any
@@ -2307,8 +2289,12 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		a.mu.Unlock()
 	}()
 
+	claimCtx, cancelClaim := context.WithCancel(claimCtx)
+	defer cancelClaim()
 	runCtx, cancelRun := context.WithCancel(runCtx)
 	defer cancelRun()
+	stopClaimOnExit := context.AfterFunc(runCtx, cancelClaim)
+	defer stopClaimOnExit()
 
 	var slots sync.WaitGroup
 	for range a.cfg.Concurrency {
@@ -2352,8 +2338,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	}()
 
 	var wg sync.WaitGroup
+	firstHeartbeat := make(chan struct{})
 	wg.Go(func() {
 		_ = a.sendHeartbeat(runCtx)
+		close(firstHeartbeat)
 		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
 	})
 	wg.Go(func() {
@@ -2362,13 +2350,27 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	})
 	wg.Go(func() { runPeriodic(runCtx, a.cfg.ProbeInterval, a.probeAll) })
 	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
-	wg.Go(func() { a.upgradeCheckLoop(runCtx) })
+	var upgraded bool
+	wg.Go(func() {
+		select {
+		case <-firstHeartbeat:
+		case <-claimCtx.Done():
+			return
+		}
+		upgraded = a.upgradeCheckLoop(claimCtx)
+		if upgraded {
+			cancelClaim()
+		}
+	})
 	wg.Go(func() {
 		_ = a.reclaimWorktrees(runCtx)
 		runPeriodic(runCtx, worktreeGCInterval, a.reclaimWorktrees)
 	})
 	slots.Wait()
 	wg.Wait()
+	if upgraded {
+		return ErrUpgraded
+	}
 	return nil
 }
 
@@ -2413,12 +2415,12 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 			claimed = pull
 			return pull != nil, nil
 		})
-		if claimCtx.Err() != nil {
-			return
-		}
-		if claimed != nil {
+		if claimed != nil && runCtx.Err() == nil {
 			a.runClaimedLease(runCtx, *claimed)
 			continue // more work may be queued; try again immediately
+		}
+		if claimCtx.Err() != nil {
+			return
 		}
 		if err != nil {
 			leased = false // a transient claim error is not "nothing queued", but still waits
@@ -2520,17 +2522,17 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 // independent of the heartbeat loop that merely learns the target version: checking a
 // locally-held value is free, but an auto policy's check can download a release tarball, so
 // a whole fleet restarted together must not do that in lockstep.
-func (a *agent) upgradeCheckLoop(ctx context.Context) {
-	for {
+func (a *agent) upgradeCheckLoop(ctx context.Context) bool {
+	for !a.checkUpgrade(ctx) {
 		timer := time.NewTimer(jitter(a.cfg.UpgradeCheckInterval))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return false
 		case <-timer.C:
 		}
-		a.checkUpgrade(ctx)
 	}
+	return true
 }
 
 func runPeriodic(ctx context.Context, interval time.Duration, run func(context.Context) error) {

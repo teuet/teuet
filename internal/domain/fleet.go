@@ -21,22 +21,17 @@ const (
 	TierStrong ModelTier = "strong"
 )
 
-// Valid reports whether t is one of the four declared model tiers.
-func (t ModelTier) Valid() bool {
-	switch t {
-	case TierLow, TierMid, TierHigh, TierStrong:
-		return true
-	default:
-		return false
-	}
+// RoutingTiers returns the four tier floors, from lowest to highest.
+func RoutingTiers() [4]ModelTier {
+	return [...]ModelTier{TierLow, TierMid, TierHigh, TierStrong}
 }
 
-// EffortProfile declares one named effort step a model serves. Tier and Cost, when set,
-// override the owning ModelCapability's own Tier/Cost for runs dispatched at this specific
-// effort (SPEC §4.3 requirement 1): tier and cost can differ per effort, e.g. a model may
-// declare a medium effort at tier high for less than its own high effort costs. A profile
-// that sets neither falls back to the capability's Tier/Cost, the same meaning a plain effort
-// name always had.
+func (t ModelTier) Valid() bool {
+	tiers := RoutingTiers()
+	return slices.Contains(tiers[:], t)
+}
+
+// EffortProfile declares a named effort with its own tier and optional cost.
 type EffortProfile struct {
 	Name string    `json:"name"`
 	Tier ModelTier `json:"tier,omitempty"`
@@ -71,21 +66,8 @@ func (p *EffortProfile) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// PlainEfforts builds effort profiles from plain names, with no per-effort tier/cost override:
-// a convenience for declaring (or testing) a capability the old, string-only way.
-func PlainEfforts(names ...string) []EffortProfile {
-	if len(names) == 0 {
-		return nil
-	}
-	out := make([]EffortProfile, len(names))
-	for i, n := range names {
-		out[i] = EffortProfile{Name: n}
-	}
-	return out
-}
-
 // ModelCapability declares the routing capabilities of one model served by a pool (SPEC §4.3, §8.1).
-// Fields other than Name are optional: an empty Tier falls back to name-token inference. Cost is
+// Fields other than Name are optional: an empty Tier defaults to mid. Cost is
 // the owner's own relative scale for this model — a subscription drain multiplier or an API
 // price, the owner's choice — carried through to L0 unchanged; the harness never looks up or
 // compares it against any built-in price (SPEC §4.3).
@@ -97,15 +79,14 @@ type ModelCapability struct {
 	Cost    *float64        `json:"cost,omitempty"`
 }
 
-// EffortTierCost resolves one of this capability's declared effort profiles: Tier is the
-// profile's own override, or "" when it declares none (an unset effort tier conventionally
-// means "follow this effort's own position on the low/medium/high/xhigh ladder," not the
-// capability's single base Tier, so routing resolves that fallback itself). Cost falls back to
-// the capability's own Cost when the profile declares none (SPEC §4.3 requirement 1).
+// EffortTierCost resolves the effort tier and falls back to the model's cost.
 func (c ModelCapability) EffortTierCost(p EffortProfile) (ModelTier, *float64) {
 	cost := p.Cost
 	if cost == nil {
 		cost = c.Cost
+	}
+	if p.Tier == "" {
+		return TierLow, cost
 	}
 	return p.Tier, cost
 }
@@ -201,42 +182,6 @@ func NormalizeModelCapability(c ModelCapability) (ModelCapability, error) {
 	return c, nil
 }
 
-// DeclarationChange proposes an owner's edit to one declared model's tier, cost, or tags
-// (SPEC §4.3). The pool owner approves the cited edit. Omitted fields preserve their values.
-type DeclarationChange struct {
-	PoolID ID        `json:"pool_id"`
-	Model  string    `json:"model"`
-	Tier   ModelTier `json:"tier,omitempty"`
-	Cost   *float64  `json:"cost,omitempty"`
-	Tags   []string  `json:"tags,omitempty"`
-}
-
-// ApplyDeclarationChanges updates the named models while preserving their other capabilities.
-func ApplyDeclarationChanges(caps []ModelCapability, models []string, changes []DeclarationChange) []ModelCapability {
-	out := slices.Clone(caps)
-	for _, change := range changes {
-		i := slices.IndexFunc(out, func(c ModelCapability) bool { return c.Name == change.Model })
-		if i < 0 {
-			if !slices.Contains(models, change.Model) {
-				continue
-			}
-			i = len(out)
-			out = append(out, ModelCapability{Name: change.Model})
-		}
-		c := &out[i]
-		if change.Tier != "" {
-			c.Tier = change.Tier
-		}
-		if change.Cost != nil {
-			c.Cost = change.Cost
-		}
-		if len(change.Tags) > 0 {
-			c.Tags = change.Tags
-		}
-	}
-	return out
-}
-
 // QuotaSharing declares whether a node's credentials serve only its owner or a shared team pool (SPEC §9.3).
 type QuotaSharing string
 
@@ -299,7 +244,7 @@ type NodeHeartbeat struct {
 
 // NodeUpgradeReport carries one heartbeat's self-upgrade facts for a node (SPEC requirement
 // 1-4): its own running version and policy, and, at most once per event, that an upgrade is
-// available under a notify policy or that an attempted auto-upgrade just rolled back.
+// available under a notify policy or that an attempted auto-upgrade failed.
 type NodeUpgradeReport struct {
 	// Version is this node's own currently running release version.
 	Version string `json:"version"`
@@ -309,8 +254,7 @@ type NodeUpgradeReport struct {
 	// Available is set to the target version when, under a notify policy, this node is
 	// behind it this heartbeat (requirement 2): L0 raises an owner-facing attention item.
 	Available string `json:"available,omitempty"`
-	// RollbackReason is set once, on the heartbeat right after an auto-upgrade attempt rolled
-	// back (requirement 3, 4): L0 opens an owner-facing Ask with it.
+	// RollbackReason carries a safe failure reason for the existing owner attention item.
 	RollbackReason string `json:"rollback_reason,omitempty"`
 }
 
@@ -513,8 +457,6 @@ type PoolSnapshot struct {
 	// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the adapter reported none.
 	InstructionSurfaceDigest string     `json:"instruction_surface_digest,omitempty"`
 	DeclarationsAt           *time.Time `json:"declarations_at,omitempty"`
-	// ApprovedDeclarations are owner-approved edits awaiting a matching node report.
-	ApprovedDeclarations []DeclarationChange `json:"approved_declarations,omitempty"`
 }
 
 // ModelCostsIncomplete reports whether any model lacks a declared cost.

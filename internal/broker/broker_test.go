@@ -66,8 +66,11 @@ func TestClassifyProbeCircuitOncePerIncident(t *testing.T) {
 	second := New(ids).ClassifyProbe(first.Snapshot, ProbeInput{
 		PoolID: "pool-a", OK: false, ErrorClass: " quota ", At: testNow.Add(time.Minute),
 	})
-	if second.CircuitOpened || second.RaiseAlertKind != nil || second.CircuitClosed {
-		t.Fatalf("repeat failure opened another circuit: %+v", second)
+	if second.CircuitOpened || second.CircuitClosed {
+		t.Fatalf("quota failure changed circuit state: %+v", second)
+	}
+	if second.RaiseAlertKind == nil || *second.RaiseAlertKind != domain.AlertFailover {
+		t.Fatalf("quota failure did not request failover: %+v", second)
 	}
 	if second.Snapshot.IncidentID != first.Snapshot.IncidentID || second.Snapshot.Circuit != domain.CircuitOpen {
 		t.Fatalf("incident changed: %+v", second.Snapshot)

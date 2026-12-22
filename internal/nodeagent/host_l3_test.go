@@ -1053,3 +1053,54 @@ func TestHostedSessionReceivesAuthorityFile(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedWakeCommandReceivesMessage(t *testing.T) {
+	sup := newTestHostL3Supervisor(t, nil)
+	sup.spec.Dir = t.TempDir()
+	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `printf '%s\n' "$TEUET_HOST_L3_MEMBER" "$TEUET_L3_SESSION" "$#" "$@" > received`, "bob", "fixed"}
+	if err := sup.wakeForContext(t.Context(), contextPrepareMessage); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(sup.spec.Dir, "received"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{"alice", sup.sessionPath, "2", "fixed", contextPrepareMessage, ""}, "\n")
+	if string(got) != want {
+		t.Fatalf("wake command received unexpected environment or arguments: %q", got)
+	}
+}
+
+func TestHostedFailedWakeIsRetried(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct := 30.0
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) { return &pct, true, "" },
+		func(context.Context) (domain.L3JournalBrief, error) { return domain.L3JournalBrief{}, nil }, "")
+	clock.at = clock.at.Add(kernel.HostL3SoftRotateMinInterval + time.Second)
+	sup.spec.WakeCommand = []string{"/bin/sh", "-c", `test -f ready`}
+	sup.spec.Dir = t.TempDir()
+	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || sup.softPrepared {
+		t.Fatalf("failed wake: rotated=%t, prepared=%t, err=%v", rotated, sup.softPrepared, err)
+	}
+	if err := os.WriteFile(filepath.Join(sup.spec.Dir, "ready"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated || !sup.softPrepared {
+		t.Fatalf("retried wake: rotated=%t, prepared=%t, err=%v", rotated, sup.softPrepared, err)
+	}
+}
+
+func TestHostedFailedHardCompactDoesNotRotate(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct := 12.0
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) { return &pct, true, "" }, nil, "")
+	sup.spec.WakeCommand = []string{"/bin/sh", "-c", "exit 1"}
+	for range 2 {
+		if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated || !sup.hardWokenAt.IsZero() {
+			t.Fatalf("failed hard compact: rotated=%t, wake recorded=%t, err=%v", rotated, !sup.hardWokenAt.IsZero(), err)
+		}
+		clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
+	}
+}

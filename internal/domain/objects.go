@@ -83,16 +83,11 @@ type Run struct {
 	ReviewerIndependence ReviewerIndependence `json:"reviewer_independence,omitempty"`
 	RouterStateVer       string               `json:"router_state_ver,omitempty"`
 	PolicyPackVer        string               `json:"policy_pack_ver,omitempty"`
-	// InstructionSurfaceDigest is the adapter's own reported digest (plugin.Handshake) of
-	// the node owner's user-level instruction surface at the time of this run, recorded
-	// next to PolicyPackVer so an unpinned personal-config drift is as visible as a policy
-	// pin deviation (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means unreported.
-	InstructionSurfaceDigest string `json:"instruction_surface_digest,omitempty"`
-	// PinnedInstructionSurfaceDigest is the experiment arm’s frozen instruction surface.
-	PinnedInstructionSurfaceDigest string   `json:"pinned_instruction_surface_digest,omitempty"`
-	IntentRev                      Revision `json:"intent_rev"`
-	Tokens                         *int64   `json:"tokens,omitempty"`
-	ReservedCost                   float64  `json:"reserved_cost"`
+	// InstructionSurfaceDigest is the adapter-reported execution digest. Empty means unreported.
+	InstructionSurfaceDigest string   `json:"instruction_surface_digest,omitempty"`
+	IntentRev                Revision `json:"intent_rev"`
+	Tokens                   *int64   `json:"tokens,omitempty"`
+	ReservedCost             float64  `json:"reserved_cost"`
 	// CostCapUSD is the run hard cap (SPEC §10.1): the node stops the runtime and
 	// fails the run once measured spend crosses it. Nil means no cap is known.
 	CostCapUSD       *float64       `json:"cost_cap_usd,omitempty"`

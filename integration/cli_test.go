@@ -197,7 +197,7 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 	return testProcess{done: done, logPath: log.Name(), stop: stop}
 }
 
-func (f *cliFixture) startNode(id, runtime, pool string, models, env []string, repo domain.ID, g gitRepo, flags ...string) testProcess {
+func (f *cliFixture) startNode(id, runtime, pool string, models []domain.ModelCapability, env []string, repo domain.ID, g gitRepo, flags ...string) testProcess {
 	f.t.Helper()
 	return f.startProcess(id, env, append([]string{"node", "run",
 		"--node", id, "--runtime", fakeRuntimeJSON(f.t, runtime, pool, models), "--repo", string(repo) + "=" + g.root,
@@ -205,10 +205,18 @@ func (f *cliFixture) startNode(id, runtime, pool string, models, env []string, r
 	}, flags...)...)
 }
 
-func fakeRuntimeJSON(t *testing.T, runtime, pool string, models []string) string {
+func fixtureModels(tiers ...domain.ModelTier) []domain.ModelCapability {
+	models := make([]domain.ModelCapability, 0, len(tiers))
+	for _, tier := range tiers {
+		models = append(models, domain.ModelCapability{Name: string(tier), Tier: tier})
+	}
+	return models
+}
+
+func fakeRuntimeJSON(t *testing.T, runtime, pool string, models []domain.ModelCapability) string {
 	t.Helper()
 	spec, err := json.Marshal(nodeagent.RuntimeSpec{
-		Name: runtime, Command: fakeBinary(t), PoolID: domain.ID(pool), Models: models,
+		Name: runtime, Command: fakeBinary(t), PoolID: domain.ID(pool), ModelCapabilities: models,
 	})
 	check(t, err)
 	return string(spec)

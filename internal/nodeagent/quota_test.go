@@ -46,17 +46,17 @@ func TestDepletedPoolFailsOverWithoutTurn(t *testing.T) {
 	agent := New(Config{NodeID: node.ID}, client, nil, nil, nil, nil, nil, clock).(*agent)
 	spec := RuntimeSpec{Name: "fake", PoolID: "pool-a", Models: []string{"fake-mid"}}
 	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true, RemainingUnits: ptr(10), CapacityUnits: ptr(10)}}
-	_, err = agent.probeSpec(ctx, spec, rt, true)
+	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
 	check(err)
 	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingPercent: ptr(0.0)}
-	retry, err := agent.probeSpec(ctx, spec, rt, true)
+	retry, err := agent.probeSpec(ctx, spec, rt, true, nil)
 	check(err)
 	if retry == nil {
 		t.Fatal("measured exhaustion did not open the quota circuit")
 	}
 	spec.PoolID = "pool-b"
 	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingUnits: ptr(1), CapacityUnits: ptr(1)}
-	_, err = agent.probeSpec(ctx, spec, rt, true)
+	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
 	check(err)
 	if len(rt.startReqs)+len(rt.resumeReqs) != 0 {
 		t.Fatal("quota probes spent a model turn")
@@ -86,12 +86,37 @@ func TestDepletedPoolFailsOverWithoutTurn(t *testing.T) {
 		t.Fatalf("leased a second dossier without quota recovery: %+v", second)
 	}
 	spec.PoolID = "pool-a"
-	_, err = agent.probeSpec(ctx, spec, rt, true)
+	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
 	check(err)
 	check(svc.Sweep(ctx))
 	recovered, err := svc.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
 	check(err)
 	if !recovered.Leased || recovered.Run.PoolID != spec.PoolID {
 		t.Fatalf("expected a lease after a positive probe, got %+v", recovered)
+	}
+}
+
+func TestQualificationQuotaFailureIsNotCredentialFailure(t *testing.T) {
+	reset := baseTime.Add(time.Hour)
+	spec := RuntimeSpec{Name: "fake", Command: "fake", PoolID: "pool-a"}
+	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+	host := &fakeHost{
+		runtimes: map[string]*fakeRuntime{spec.Command: rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{spec.Command: {
+			RuntimeError: &plugin.RuntimeError{Class: plugin.ErrorQuota, RetryAt: &reset},
+		}},
+	}
+	client := &fakeKernelClient{}
+	ag := New(Config{NodeID: "node-a", Runtimes: []RuntimeSpec{spec}}, client, host, nil, nil, nil, nil, fixedClock{baseTime})
+	if err := ag.Qualify(t.Context()); err == nil {
+		t.Fatal("quota-exhausted runtime qualified")
+	}
+	if len(client.probes) != 1 {
+		t.Fatalf("expected one pool report, got %d", len(client.probes))
+	}
+	report := client.probes[0]
+	if report.OK || report.ErrorClass != "quota" || report.RemainingPercent == nil || *report.RemainingPercent != 0 ||
+		report.RetryAt == nil || !report.RetryAt.Equal(reset) || report.ResetsAt == nil || !report.ResetsAt.Equal(reset) {
+		t.Fatalf("expected quota exhaustion with vendor reset, got %+v", report)
 	}
 }

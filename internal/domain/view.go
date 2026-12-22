@@ -652,19 +652,12 @@ type ProfileWorkType struct {
 	Cost                      Reading[float64] `json:"cost_usd"`
 }
 
-type ProfileProposal struct {
-	ID             ID         `json:"id"`
-	SourceCitation string     `json:"source_citation"`
-	SourceDate     *time.Time `json:"source_date,omitempty"`
-}
-
 type ModelProfile struct {
-	Runtime          string            `json:"runtime"`
-	Model            string            `json:"model"`
-	Effort           string            `json:"effort,omitempty"`
-	Runs             int               `json:"runs"`
-	ByWorkType       []ProfileWorkType `json:"by_work_type"`
-	PendingProposals []ProfileProposal `json:"pending_proposals,omitempty"`
+	Runtime    string            `json:"runtime"`
+	Model      string            `json:"model"`
+	Effort     string            `json:"effort,omitempty"`
+	Runs       int               `json:"runs"`
+	ByWorkType []ProfileWorkType `json:"by_work_type"`
 }
 
 type PoolProfileHeadline struct {

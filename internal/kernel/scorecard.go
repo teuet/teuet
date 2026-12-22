@@ -26,23 +26,10 @@ type ScorecardKey struct {
 // support it (K7) rather than a misleading zero.
 type ScorecardByWorkType = domain.ProfileWorkType
 
-// ScorecardEntry is one (runtime, model, effort, bucket) profile's measured history, broken
-// down by work type (SPEC §4.3, evaluation requirement 3), plus the live evidence for any
-// pending declaration-change proposal naming the same model (evaluation requirement 5): the
-// Evolution/Insights and Fleet views show that evidence beside the proposal it would decide.
+// ScorecardEntry contains measured history for a routing profile, grouped by work type.
 type ScorecardEntry struct {
-	Key              ScorecardKey          `json:"key"`
-	ByWorkType       []ScorecardByWorkType `json:"by_work_type"`
-	PendingProposals []domain.ID           `json:"pending_proposals,omitempty"`
-}
-
-func scorecardTerminal(state domain.ProposalState) bool {
-	switch state {
-	case domain.ProposalPromoted, domain.ProposalRejected, domain.ProposalExpired, domain.ProposalRolledBack:
-		return true
-	default:
-		return false
-	}
+	Key        ScorecardKey          `json:"key"`
+	ByWorkType []ScorecardByWorkType `json:"by_work_type"`
 }
 
 type scorecardSample struct {
@@ -54,11 +41,7 @@ type scorecardSample struct {
 	cost        float64
 }
 
-// BuildScorecard computes per-profile headline numbers from completed runs, grouped by work
-// type, and attaches any pending declaration-change proposal naming the same model (SPEC §4.3,
-// evaluation requirements 3 and 5). It is pure and deterministic (K2): the caller supplies every
-// run and dossier already read.
-func BuildScorecard(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, proposals []domain.Proposal, asOf time.Time) []ScorecardEntry {
+func BuildScorecard(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, asOf time.Time) []ScorecardEntry {
 	byKey := scorecardSamples(runs, dossiers, true)
 	order := make([]ScorecardKey, 0, len(byKey))
 	for key := range byKey {
@@ -70,7 +53,6 @@ func BuildScorecard(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, pr
 	for _, key := range order {
 		entries = append(entries, ScorecardEntry{
 			Key: key, ByWorkType: scorecardRows(byKey[key], asOf),
-			PendingProposals: pendingDeclarationProposals(key.Model, proposals),
 		})
 	}
 	return entries
@@ -157,7 +139,7 @@ func scorecardRows(byWorkType map[string][]scorecardSample, asOf time.Time) []Sc
 	return rows
 }
 
-func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, proposals []domain.Proposal, asOf time.Time) ([]domain.ModelProfile, domain.ListCount) {
+func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, asOf time.Time) ([]domain.ModelProfile, domain.ListCount) {
 	type rankedProfile struct {
 		key  ScorecardKey
 		runs int
@@ -178,10 +160,6 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, propos
 	})
 	const limit = 20
 	count := domain.ListCount{Total: len(ranked), HasMore: len(ranked) > limit}
-	citations := make(map[domain.ID]domain.ProfileProposal)
-	for _, p := range proposals {
-		citations[p.ID] = domain.ProfileProposal{ID: p.ID, SourceCitation: p.SourceCitation, SourceDate: p.SourceDate}
-	}
 	shown := min(len(ranked), limit)
 	profiles := make([]domain.ModelProfile, 0, shown)
 	for _, rank := range ranked[:shown] {
@@ -189,9 +167,6 @@ func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, propos
 		profile := domain.ModelProfile{
 			Runtime: key.Runtime, Model: key.Model, Effort: key.Effort, Runs: rank.runs,
 			ByWorkType: scorecardRows(samples[key], asOf),
-		}
-		for _, id := range pendingDeclarationProposals(key.Model, proposals) {
-			profile.PendingProposals = append(profile.PendingProposals, citations[id])
 		}
 		profiles = append(profiles, profile)
 	}
@@ -293,26 +268,6 @@ func median(vs []float64) float64 {
 		return sorted[n/2]
 	}
 	return (sorted[n/2-1] + sorted[n/2]) / 2
-}
-
-// pendingDeclarationProposals names every non-terminal proposal that would change this model's
-// declared tier/cost/tags (SPEC §4.3, evaluation requirement 5): the live evidence this
-// scorecard entry carries sits beside those same proposals in the Evolution/Insights and Fleet
-// views.
-func pendingDeclarationProposals(model string, proposals []domain.Proposal) []domain.ID {
-	var out []domain.ID
-	for _, p := range proposals {
-		if scorecardTerminal(p.State) {
-			continue
-		}
-		for _, change := range p.Diff.DeclarationChanges {
-			if change.Model == model {
-				out = append(out, p.ID)
-				break
-			}
-		}
-	}
-	return out
 }
 
 func compareScorecardKeys(a, b ScorecardKey) int {

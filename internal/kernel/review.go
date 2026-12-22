@@ -37,6 +37,9 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, req R
 		Principal:      domain.Principal{Kind: domain.PrincipalRun, ID: run.ID},
 		IdempotencyKey: dispatch.ReviewDispositionKey(run), Unsolicited: true, CreatedAt: c.at,
 	}
+	if r.Decision == domain.DecisionReject {
+		v.Reason = redact(r.Reason)
+	}
 	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID)
 	ev.Detail.ReasonCode = dispatch.ReviewDispositionCode
 	ev.Detail.RelatedIDs = []domain.ID{run.ID}

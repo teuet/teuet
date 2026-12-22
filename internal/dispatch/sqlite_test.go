@@ -28,6 +28,9 @@ func sqliteFleet(t *testing.T) (store.Database, *seqIDs, time.Time, domain.Dossi
 	poolB := poolA
 	poolB.ID, poolB.Runtime, poolB.NodeID = "pool-b", "claude", node2.ID
 	poolB.Models = []string{"claude-haiku", "claude-sonnet", "claude-opus"}
+	poolB.ModelCapabilities = []domain.ModelCapability{
+		{Name: "claude-haiku", Tier: domain.TierLow}, {Name: "claude-sonnet", Tier: domain.TierMid}, {Name: "claude-opus", Tier: domain.TierStrong},
+	}
 
 	event := func(kind domain.EventKind, entity domain.EntityKind, id domain.ID) domain.AuditRow {
 		return domain.AuditRow{EventID: ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id, Actor: dos.CreatedBy, At: now}

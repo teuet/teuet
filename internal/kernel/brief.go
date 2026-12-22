@@ -68,12 +68,12 @@ func capBytes(s string, limit int) (string, bool) {
 	return s[:cut], true
 }
 
-// humanRejectReworkNote composes the note a rework brief carries after a human reject
-// verdict: the reject reason and verdict text up front, plus an explicit statement that
-// the previously delivered artifact already landed on main so the next attempt changes
-// behaviour instead of repeating the same delivery unchanged.
-func humanRejectReworkNote(v domain.Verdict, delivered domain.Hash) string {
+// rejectReworkNote carries the reject reason into the next brief.
+func rejectReworkNote(v domain.Verdict, delivered domain.Hash) string {
 	reason := strings.TrimSpace(v.Reason)
+	if v.Provenance == domain.VerdictAgent {
+		return "Reviewer requested changes:\n" + reason
+	}
 	if reason == "" {
 		reason = "no reason text recorded"
 	}

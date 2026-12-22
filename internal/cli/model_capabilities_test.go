@@ -69,8 +69,8 @@ func TestDispatchChoosesEffortAndAdapterReceivesIt(t *testing.T) {
 		"command":"codex-adapter",
 		"pool_id":"pool-codex",
 		"models":[
-			{"name":"astra-mid","tier":"mid","efforts":["low","medium","high"],"tags":["code"]},
-			{"name":"astra-strong","tier":"strong","efforts":["medium","high","xhigh"],"tags":["code","review"]}
+			{"name":"astra-mid","tier":"mid","efforts":["low",{"name":"medium","tier":"mid"},{"name":"high","tier":"high"}],"tags":["code"]},
+			{"name":"astra-strong","tier":"strong","efforts":[{"name":"medium","tier":"mid"},{"name":"high","tier":"high"},{"name":"xhigh","tier":"strong"}],"tags":["code","review"]}
 		]
 	}`)
 	if err != nil {

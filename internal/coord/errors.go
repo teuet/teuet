@@ -4,11 +4,10 @@ import "errors"
 
 // Stable Reason strings on NoteResult, CloseWindowResult, and audit details (SPEC §4.2).
 const (
-	ReasonWakeBudget        = "wake_budget"
-	ReasonShardHourlyBudget = "shard_hourly_budget"
-	ReasonCoalesceWindow    = "coalesce_window"
-	ReasonShardLocked       = "shard_locked"
-	ReasonStaleBaseRev      = "stale_base_rev"
+	ReasonWakeBudget     = "wake_budget"
+	ReasonCoalesceWindow = "coalesce_window"
+	ReasonShardLocked    = "shard_locked"
+	ReasonStaleBaseRev   = "stale_base_rev"
 )
 
 var (

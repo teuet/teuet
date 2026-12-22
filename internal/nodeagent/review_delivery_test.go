@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -25,7 +26,9 @@ func TestReviewerProducesBoundVerdict(t *testing.T) {
 		{"prose only", "Reviewed example.go:1 and approve.", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertReviewerReceipt(t, tc.output, tc.decision, true)
+			if receipt := assertReviewerReceipt(t, tc.output, tc.decision, true); len(receipt.Artifacts) == 0 {
+				t.Fatal("missing review transcript")
+			}
 		})
 	}
 }
@@ -34,7 +37,36 @@ func TestReviewerRequiresCheckout(t *testing.T) {
 	assertReviewerReceipt(t, "Reviewed example.go:1.\nReview-Disposition: approve", "", false)
 }
 
-func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision, mapped bool) {
+func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
+	const finding = "example.go:1 drops bob's input.\n"
+	const reject = "\nReview-Disposition: request_changes"
+	const keyFinding = "example.go:2 logs alice's private key:\n"
+	key := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("synthetic-test-key-data\n", 200) + "-----END PRIVATE KEY-----"
+	full := finding + strings.Repeat("界", 4000-len(finding))
+	single := "example.go:1 " + strings.Repeat("界", 4000-len("example.go:1 "))
+	for _, tc := range []struct {
+		name, output, want string
+		decision           domain.Decision
+	}{
+		{"short", finding + "Review-Disposition: request_changes", strings.TrimSpace(finding), domain.DecisionReject},
+		{"absolute citations", "$CHECKOUT/example.go:1 drops bob's input. See /home/alice/other.go:2" + reject, "example.go:1 drops bob's input. See [REDACTED_PATH]", domain.DecisionReject},
+		{"bounded", full + "\nexample.go:2 truncates data.\nReview-Disposition: request_changes", full, domain.DecisionReject},
+		{"partial line", finding + strings.Repeat("x", 4000) + "\nReview-Disposition: request_changes", strings.TrimSpace(finding), domain.DecisionReject},
+		{"quoted password", `example.go:1 logs password="synthetic-alice-password".` + reject, "example.go:1 logs [REDACTED_CREDENTIAL].", domain.DecisionReject},
+		{"private key crosses limit", finding + keyFinding + key + "\nexample.go:3 repeats the log." + reject, finding + keyFinding + "[REDACTED_KEY]\nexample.go:3 repeats the log.", domain.DecisionReject},
+		{"overlong single line", single + "extra" + reject, single, domain.DecisionReject},
+		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", "", domain.DecisionApprove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := assertReviewerReceipt(t, tc.output, tc.decision, true)
+			if got := receipt.Review.Reason; got != tc.want {
+				t.Fatalf("reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision, mapped bool) kernel.RunReceipt {
 	t.Helper()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
@@ -73,7 +105,7 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 			if mapped {
 				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
 			}
-			if err := emit(plugin.Event{Output: output}); err != nil {
+			if err := emit(plugin.Event{Output: strings.ReplaceAll(output, "$CHECKOUT", req.CWD)}); err != nil {
 				return err
 			}
 			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
@@ -116,7 +148,7 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 			client.receipts[0].ErrorClass != string(plugin.ErrorEnvironment) {
 			t.Fatalf("unmapped reviewer started = %t, receipts = %+v, want environment failure before start", started, client.receipts)
 		}
-		return
+		return client.receipts[0]
 	}
 	if gotHEAD != deliveryOID {
 		t.Fatalf("reviewer worktree HEAD = %q, want the delivery commit %q (base was %q)", gotHEAD, deliveryOID, baseOID)
@@ -124,26 +156,12 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
 		t.Fatalf("receipts = %+v", client.receipts)
 	}
-	raw, err := json.Marshal(client.receipts[0])
-	if err != nil {
-		t.Fatal(err)
+	receipt := client.receipts[0]
+	if decision == "" && receipt.Review != nil || decision != "" &&
+		(receipt.Review == nil || receipt.Review.Decision != decision || receipt.Review.ArtifactSHA256 != delivered.SHA256) {
+		t.Fatalf("unexpected bound decision: %+v", receipt.Review)
 	}
-	var got struct {
-		Review struct {
-			ArtifactSHA256 domain.Hash
-			Decision       domain.Decision
-		}
-		Artifacts []domain.Artifact
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Artifacts) == 0 {
-		t.Fatalf("missing review transcript: %s", raw)
-	}
-	if got.Review.Decision != decision || decision != "" && got.Review.ArtifactSHA256 != delivered.SHA256 {
-		t.Fatalf("unexpected bound decision: %s", raw)
-	}
+	return receipt
 }
 
 func reviewCheckoutFixture(t *testing.T, pull *kernel.PullLeaseResult) (repo, casRoot, oid string) {

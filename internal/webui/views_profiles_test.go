@@ -16,7 +16,6 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
 		at := view.AsOf
-		sourceDate := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 		all := domain.ProfileWorkType{
 			WorkType: "all", Runs: 50, SuccessRate: domain.Measured(.5, at), ReworkRate: domain.Measured(.5, at),
 			MedianDispatchToConfirmed: domain.Measured(840.0, at), Cost: domain.Measured(1.5, at),
@@ -30,7 +29,6 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 		review.Cost = domain.Unavailable[float64]("no_cost_in_sample", at)
 		view.Profiles = []domain.ModelProfile{{
 			Runtime: "claude", Model: "sonnet", Effort: "medium", ByWorkType: []domain.ProfileWorkType{all, work, review},
-			PendingProposals: []domain.ProfileProposal{{ID: "proposal", SourceCitation: "Public benchmark", SourceDate: &sourceDate}},
 		}}
 		view.ProfilesTotal = domain.ListCount{Total: 21, HasMore: true}
 		return view
@@ -57,7 +55,7 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 			t.Errorf("at %d px, \"build\" appears in %d rows, want exactly 1 (no longer repeated per metric cell)", tc.width, got)
 		}
 		got := browser.EvalString(t, `document.querySelector('[data-section="model-profiles"]').textContent`)
-		for _, want := range []string{"Model profiles", "claude", "sonnet@medium", "All types", "92", "8", "14m", "$1.50", "build", "review", "no measured cost", "Pending proposal", "Public benchmark", "2026-12-15", "21"} {
+		for _, want := range []string{"Model profiles", "claude", "sonnet@medium", "All types", "92", "8", "14m", "$1.50", "build", "review", "no measured cost", "21"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("at %d px, missing %q in %q", tc.width, want, got)
 			}

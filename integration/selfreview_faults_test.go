@@ -44,7 +44,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	f.registerRuntime("audit-node", auditRuntime, repo.ID)
 	_, err := f.l0.ReportProbe(f.ctx(), nodePrincipal("audit-node"), kernel.ReportProbeRequest{
 		PoolID: "audit-pool", NodeID: "audit-node", Runtime: auditRuntime, InstructionSurfaceDigest: instructionDigest,
-		Models: []string{"low", "mid", "high", "strong"}, AllowedRepos: []domain.ID{repo.ID},
+		ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh, domain.TierStrong), AllowedRepos: []domain.ID{repo.ID},
 		OK: true, RemainingUnits: new(50), CapacityUnits: new(50),
 	})
 	check(t, err)
@@ -532,7 +532,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	p.runJSON("node", "register", "--id", "node-exec", "--runtime", "fake", "--repo", string(repo))
 	p.runJSON("node", "register", "--id", "node-audit", "--runtime", "fake-audit", "--repo", string(repo))
 
-	execNode := p.startNode("node-exec", "fake", "pool-exec", []string{"low"}, []string{
+	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=10.0",
 	}, repo, g)
 	p.poll("d1 confirmed and d2 delivered on exec-node", m2Timeout(20*time.Second), func() bool {
@@ -552,7 +552,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	}})
 	check(t, err)
 	check(t, os.WriteFile(outputFile, audPayload, 0o600))
-	auditNode := p.startNode("node-audit", "fake-audit", "pool-audit", []string{"mid"}, []string{
+	auditNode := p.startNode("node-audit", "fake-audit", "pool-audit", fixtureModels(domain.TierMid), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=0.02",
 		"TEUET_FAKE_OUTPUT_FILE=" + outputFile,
 	}, repo, g)
@@ -693,11 +693,11 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	equal(t, "replayed proposal state", replayed.State, domain.ProposalShadowing)
 	p.runJSON("dossier", "add", "--kr", string(kr), "--goal", "Live scoped feature",
 		"--weight", "standard", "--tag", "service", "--repo-target", targetJSON, "--complexity", "S")
-	baseline := p.startNode("node-exec", "fake", "pool-exec", []string{"low"}, []string{
+	baseline := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=0", "TEUET_FAKE_MODE=noop",
 	}, repo, g, "--once")
 	<-baseline.done
-	p.startNode("node-exec", "fake", "pool-exec", []string{"low"}, []string{
+	p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=5.0",
 	}, repo, g)
 

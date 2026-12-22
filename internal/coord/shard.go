@@ -297,24 +297,6 @@ func latestWakeBudgetResetAt(ctx context.Context, tx store.Tx, dossierID domain.
 	return latest, nil
 }
 
-func shardWakesInHour(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (int, error) {
-	runs, err := tx.Runs(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("coord: list runs: %w", err)
-	}
-	cutoff := now.Add(-shardBudgetWindow)
-	n := 0
-	for _, run := range runs {
-		if run.Role != domain.RunCoordinator || run.ShardKey != shardKey {
-			continue
-		}
-		if run.StartedAt.After(cutoff) && !run.StartedAt.After(now) {
-			n++
-		}
-	}
-	return n, nil
-}
-
 func loadTriggers(ctx context.Context, tx store.Tx, shardKey string, pendingOnly bool) ([]domain.WakeTrigger, error) {
 	triggers, err := tx.WakeTriggers(ctx, shardKey, pendingOnly)
 	if err != nil {

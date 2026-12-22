@@ -76,14 +76,12 @@ func TestRoutingAndGenomeTierAgree(t *testing.T) {
 		d.ComplexityTier = complexity
 		for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunAuditor, domain.RunCoordinator, domain.RunProposer} {
 			want := genome.RequestedTier(d, role)
-			result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, want, "", nil, false, now, false)
+			result := filterArms([]domain.Node{node}, []domain.PoolSnapshot{pool}, &d, role, want, "", nil, now, false)
 			if len(result.survivors) == 0 {
 				t.Fatalf("%s: no routing candidates: %+v", role, result)
 			}
-			for _, candidate := range result.survivors {
-				if candidate.targetTier != want {
-					t.Errorf("%s: routing target %s, genome %s", role, candidate.targetTier, want)
-				}
+			if got := rankArms(result.survivors, armPreferences{}, true)[0].tier; got != want {
+				t.Errorf("%s: picked tier %s, genome target %s", role, got, want)
 			}
 		}
 	}
@@ -91,12 +89,9 @@ func TestRoutingAndGenomeTierAgree(t *testing.T) {
 
 func TestRebaseRespectsMinimumTier(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
+	tx, d, _, _ := seedBasicFixture(now)
 	d.MinModelTier = tierPtr(domain.TierHigh)
 	tx.dossiers[d.ID] = d
-	pool.Models = []string{"codex-low", "codex-mid", "codex-high", "codex-strong"}
-	pool.ModelCapabilities = nil
-	tx.pools[pool.ID] = pool
 	res, err := New(&seqIDs{}).Enqueue(context.Background(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now, LowestEffort: true})
 	if err != nil || !res.Queued || res.Run.ModelTier == nil || *res.Run.ModelTier != string(domain.TierHigh) {
 		t.Fatalf("result = %+v, error = %v", res, err)

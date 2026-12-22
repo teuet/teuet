@@ -111,7 +111,7 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	p := &cliFixture{t: t, bin: bin, home: filepath.Join(t.TempDir(), "joined-home")}
 	invitePath := filepath.Join(t.TempDir(), "invite.token")
 	check(t, os.WriteFile(invitePath, []byte(inviteRaw+"\n"), 0o600))
-	runtime := fakeRuntimeJSON(t, m1Runtime, "joined-pool", []string{"low", "mid", "high"})
+	runtime := fakeRuntimeJSON(t, m1Runtime, "joined-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh))
 	joinedJSON := p.runJSON("join", server.URL, "--token-file", invitePath, "--member", string(member),
 		"--node", string(nodeID), "--runtime", runtime, "--repo", string(repo.ID)+"="+g.root, "--bind-l3")
 	joined := decodeJSON[kernel.JoinResult](t, joinedJSON)

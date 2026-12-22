@@ -38,15 +38,11 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if err := ProposalLayerError(draft.Layer, draft.Diff, payload); err != nil {
 		return domain.Proposal{}, err
 	}
-	if err := genome.ValidateDeclarationProposal(domain.Proposal{Diff: draft.Diff, SourceCitation: draft.SourceCitation, SourceDate: draft.SourceDate}); err != nil {
-		return domain.Proposal{}, err
-	}
 	th := thresholds(payload.Thresholds)
 	now = domain.UTC(now)
 	p := domain.Proposal{
 		ID: e.ids.NewID(), Track: draft.Track, Layer: draft.Layer, LadderRung: draft.LadderRung,
 		SkipJustification: draft.SkipJustification, Title: strings.TrimSpace(draft.Title), Diff: draft.Diff,
-		SourceCitation: strings.TrimSpace(draft.SourceCitation), SourceDate: draft.SourceDate,
 		NamedFailures: domain.OrderedIDs(draft.NamedFailures), ReplaceRuleID: draft.ReplaceRuleID,
 		DeletesRuleID: draft.DeletesRuleID, ProposerRunID: draft.ProposerRunID, CreatedBy: actor,
 		BaseGenomeVer: base.Version, State: domain.ProposalDraft, CreatedAt: now, UpdatedAt: now,
@@ -65,9 +61,6 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 				return old, nil
 			}
 		}
-	}
-	if len(p.Diff.DeclarationChanges) > 0 {
-		return e.createDeclarationProposal(ctx, tx, p, th)
 	}
 	triggers, rulesEnabled, err := e.proposerTriggers(ctx, tx, now, th)
 	if err != nil {
@@ -297,9 +290,7 @@ func shadowReport(rows []domain.ShadowObservation, now time.Time) domain.ShadowR
 	for _, row := range rows {
 		if row.InstructionPinDeviation.Value == nil {
 			r.UnavailablePairs++
-			continue
-		}
-		if *row.InstructionPinDeviation.Value {
+		} else if *row.InstructionPinDeviation.Value {
 			r.DeviatedPairs++
 			continue
 		}
@@ -320,7 +311,7 @@ func shadowReport(rows []domain.ShadowObservation, now time.Time) domain.ShadowR
 	}
 	r.BaselineMeanCost = mean(baseline, costPairs, "no_paired_costs", now)
 	r.CandidateMeanCost = mean(candidate, costPairs, "no_paired_costs", now)
-	r.Passed = r.CandidateFirstPass >= r.BaselineFirstPass && r.CandidateBlocking01 <= r.BaselineBlockingP01 &&
+	r.Passed = r.DeviatedPairs == 0 && r.CandidateFirstPass >= r.BaselineFirstPass && r.CandidateBlocking01 <= r.BaselineBlockingP01 &&
 		(r.CandidateFirstPass > r.BaselineFirstPass || r.CandidateBlocking01 < r.BaselineBlockingP01 || candidate < baseline)
 	r.Summary = "shadow_improvement_unproven"
 	if r.Passed {
@@ -342,10 +333,6 @@ func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.
 	}
 	p, err := tx.Proposal(ctx, req.ProposalID)
 	if err != nil {
-		return p, domain.GenomeVersion{}, err
-	}
-	if len(p.Diff.DeclarationChanges) > 0 {
-		p, err = e.approveDeclarationProposal(ctx, tx, actor, p, now)
 		return p, domain.GenomeVersion{}, err
 	}
 	if p.State == domain.ProposalPromoted && p.PromotedGenomeVer != nil {

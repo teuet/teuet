@@ -35,7 +35,7 @@ func newShadowFixture(t *testing.T, at time.Time) (Service, store.Database, *seq
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
 	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 	return svc, db, ids, clock
 }
@@ -536,6 +536,6 @@ func TestShadowReportUsesCappedPairs(t *testing.T) {
 			t.Fatalf("expected a shadow report once one observation was recorded, got nil")
 		}
 		equal(t, "one recorded observation lacks instruction data", got.ShadowReport.UnavailablePairs, 1)
-		equal(t, "no clean pairs", got.ShadowReport.PairedCount, 0)
+		equal(t, "paired count includes unreported digests", got.ShadowReport.PairedCount, 1)
 	}
 }

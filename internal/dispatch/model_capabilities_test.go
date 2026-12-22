@@ -8,14 +8,14 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestDeclaredModelTierOverridesNameInference(t *testing.T) {
+func TestDeclaredModelTiersSetRoutingFloors(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 
 	t.Run("unclassified name with declared strong tier serves coordinator and strong worker", func(t *testing.T) {
 		tx, d, node, pool := seedBasicFixture(now)
 		pool.Models = []string{"gpt-5-mid", "gpt-6.3-astra"}
 		pool.ModelCapabilities = []domain.ModelCapability{
-			{Name: "gpt-6.3-astra", Tier: domain.TierStrong, Efforts: domain.PlainEfforts("medium", "high", "xhigh")},
+			{Name: "gpt-6.3-astra", Tier: domain.TierStrong, Efforts: []domain.EffortProfile{{Name: "medium", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh}, {Name: "xhigh", Tier: domain.TierStrong}}},
 		}
 		tx.pools[pool.ID] = pool
 
@@ -23,7 +23,7 @@ func TestDeclaredModelTierOverridesNameInference(t *testing.T) {
 			t.Fatal("CoordinatorPoolConfigured = false, want true for declared strong model")
 		}
 
-		// The inferred mid-tier model also serves the coordinator without the declaration.
+		// An undeclared mid-tier model also serves the coordinator without the declaration.
 		plainPool := pool
 		plainPool.ModelCapabilities = nil
 		if !CoordinatorPoolConfigured([]domain.Node{node}, []domain.PoolSnapshot{plainPool}) {
@@ -51,9 +51,8 @@ func TestDeclaredModelTierOverridesNameInference(t *testing.T) {
 		}
 	})
 
-	t.Run("declared tier overrides conflicting name token", func(t *testing.T) {
+	t.Run("declared tier controls the model floor", func(t *testing.T) {
 		tx, d, _, pool := seedBasicFixture(now)
-		// "mini" would normally infer TierLow, and "opus" would normally infer TierStrong.
 		pool.Models = []string{"custom-mini-alpha", "legacy-opus"}
 		pool.ModelCapabilities = []domain.ModelCapability{
 			{Name: "custom-mini-alpha", Tier: domain.TierStrong},
@@ -82,7 +81,7 @@ func TestDeclaredModelTierOverridesNameInference(t *testing.T) {
 		}
 	})
 
-	t.Run("plain model names keep name-token inference unchanged", func(t *testing.T) {
+	t.Run("plain model names use the default mid tier", func(t *testing.T) {
 		tx, d, _, pool := seedBasicFixture(now)
 		pool.Runtime = "claude"
 		pool.Models = []string{"claude-haiku", "claude-sonnet", "claude-opus"}
@@ -96,8 +95,8 @@ func TestDeclaredModelTierOverridesNameInference(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Enqueue error: %v", err)
 		}
-		if !res.Queued || modelName(res.Run.Model) != "claude-sonnet" || res.Run.Effort != "" {
-			t.Fatalf("got model=%q effort=%q, want claude-sonnet with empty effort", modelName(res.Run.Model), res.Run.Effort)
+		if !res.Queued || modelName(res.Run.Model) != "claude-haiku" || res.Run.Effort != "" {
+			t.Fatalf("got model=%q effort=%q, want claude-haiku with empty effort", modelName(res.Run.Model), res.Run.Effort)
 		}
 	})
 }
@@ -219,7 +218,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 
 	t.Run("lowest effort request picks the model's cheapest declared effort", func(t *testing.T) {
 		caps := []domain.ModelCapability{
-			{Name: "gpt-6.3-astra", Tier: domain.TierMid, Efforts: domain.PlainEfforts("low", "medium", "high")},
+			{Name: "gpt-6.3-astra", Tier: domain.TierMid, Efforts: []domain.EffortProfile{{Name: "low"}, {Name: "medium", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh}}},
 		}
 
 		tx, d, _, pool := seedBasicFixture(now)
@@ -257,51 +256,76 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		if !low.Run.LowestEffort {
 			t.Fatal("queued run must record that it asked for the lowest declared effort")
 		}
-		if low.Run.ModelTier == nil || *low.Run.ModelTier != string(domain.TierMid) {
-			t.Fatalf("lowest effort must not change the selected model tier, got %v", low.Run.ModelTier)
+		if low.Run.ModelTier == nil || *low.Run.ModelTier != string(domain.TierLow) {
+			t.Fatalf("lowest effort must report low, got %v", low.Run.ModelTier)
 		}
 	})
 }
 
-// TestEscalationPicksNextEffortProfile locks the capability-failure step to the next
-// declared (model, effort) profile. Cost order across pools must not jump to a higher
-// tier whose effort is empty while a model that still meets the floor has a higher
-// declared effort left.
-func TestEscalationPicksNextEffortProfile(t *testing.T) {
+func TestRetryAcceptsUntriedHigherProfile(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	fc := domain.FailureCapability
-	d.Attempts = []domain.Attempt{{
-		AttemptNo: 1, IntentRev: d.Intent.Rev, FailureClass: &fc, CountsAgainstBudget: true,
-	}}
-	tx.dossiers[d.ID] = d
-
-	pool.ID = "pool-cheap"
-	pool.Runtime = "codex"
-	pool.Models = []string{"plain-high"}
-	pool.ModelCapabilities = []domain.ModelCapability{
-		{Name: "plain-high", Tier: domain.TierHigh, Cost: costPtr(0.1)},
-	}
-	ladder := pool
-	ladder.ID = "pool-ladder"
-	ladder.Runtime = "claude"
-	ladder.Models = []string{"astra-mid", "astra-strong"}
-	ladder.ModelCapabilities = []domain.ModelCapability{
-		{Name: "astra-mid", Tier: domain.TierMid, Efforts: domain.PlainEfforts("low", "medium", "high"), Cost: costPtr(1)},
-		{Name: "astra-strong", Tier: domain.TierStrong, Efforts: domain.PlainEfforts("medium", "high", "xhigh"), Cost: costPtr(2)},
-	}
-	tx.pools = map[domain.ID]domain.PoolSnapshot{pool.ID: pool, ladder.ID: ladder}
-
-	res, err := New(&seqIDs{}).Enqueue(context.Background(), tx, EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Now: now,
-	})
-	if err != nil {
-		t.Fatalf("Enqueue error: %v", err)
-	}
-	if !res.Queued || res.Run == nil {
-		t.Fatalf("expected queued run, got %+v", res)
-	}
-	if modelName(res.Run.Model) != "astra-mid" || res.Run.Effort != "high" {
-		t.Fatalf("1st capability failure selected model=%s effort=%q, want astra-mid / high", modelName(res.Run.Model), res.Run.Effort)
+	failure := domain.FailureCapability
+	for _, tc := range []struct {
+		name string
+		caps []domain.ModelCapability
+		want []string
+	}{
+		{
+			name: "untried high and fallback",
+			caps: []domain.ModelCapability{
+				{Name: "alice", Tier: domain.TierMid, Cost: costPtr(1), Efforts: []domain.EffortProfile{{Name: "medium", Tier: domain.TierMid}}},
+				{Name: "bob", Tier: domain.TierHigh, Cost: costPtr(2), Efforts: []domain.EffortProfile{{Name: "high", Tier: domain.TierHigh}}},
+			},
+			want: []string{"alice@medium", "bob@high", "bob@high"},
+		},
+		{
+			name: "GPT profiles",
+			caps: []domain.ModelCapability{
+				{Name: "sol", Tier: domain.TierHigh, Efforts: []domain.EffortProfile{
+					{Name: "medium", Tier: domain.TierMid, Cost: costPtr(1)},
+					{Name: "xhigh", Tier: domain.TierHigh, Cost: costPtr(2)},
+				}},
+				{Name: "astra", Tier: domain.TierStrong, Cost: costPtr(3), Efforts: []domain.EffortProfile{{Name: "high", Tier: domain.TierStrong}}},
+			},
+			want: []string{"sol@medium", "sol@xhigh", "astra@high", "astra@high"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for failures, want := range tc.want {
+				tx, d, first, pool := seedBasicFixture(now)
+				second := first
+				second.ID = "node-2"
+				tx.nodes[second.ID] = second
+				pool.Models, pool.ModelCapabilities = nil, tc.caps[:1]
+				tx.pools[pool.ID] = pool
+				pool.ID, pool.NodeID, pool.ModelCapabilities = "pool-b", second.ID, tc.caps[1:]
+				tx.pools[pool.ID] = pool
+				for range failures {
+					d.Attempts = append(d.Attempts, domain.Attempt{IntentRev: d.Intent.Rev, FailureClass: &failure})
+				}
+				tx.dossiers[d.ID] = d
+				sched := New(&seqIDs{})
+				res, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{
+					DossierID: d.ID, Role: domain.RunWorker, Now: now,
+				})
+				if err != nil || !res.Queued || res.Run == nil {
+					t.Fatalf("%d failures: enqueue = %+v, %v", failures, res, err)
+				}
+				if got := modelName(res.Run.Model) + "@" + res.Run.Effort; got != want {
+					t.Errorf("%d failures: picked %s, want %s", failures, got, want)
+				}
+				pickedNode := tx.pools[res.Run.PoolID].NodeID
+				if pickedNode == second.ID && failures > 0 {
+					lease, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: first.ID, Now: now})
+					if err != nil || lease.Leased {
+						t.Fatalf("%d failures: weaker node pull = %+v, %v", failures, lease, err)
+					}
+				}
+				lease, err := sched.Pull(t.Context(), tx, PullRequest{NodeID: pickedNode, Now: now})
+				if err != nil || !lease.Leased || modelName(lease.Run.Model)+"@"+lease.Run.Effort != want {
+					t.Fatalf("%d failures: eligible node pull = %+v, %v", failures, lease, err)
+				}
+			}
+		})
 	}
 }

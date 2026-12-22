@@ -53,12 +53,15 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	if decided[decision.DossierID] {
-		return ApplyResult{}, store.ErrConflict
-	}
 	dossier, err := tx.Dossier(ctx, decision.DossierID)
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("coord: load dossier %s: %w", decision.DossierID, err)
+	}
+	switch decided[decision.DossierID] {
+	case domain.EventReworkDecided:
+		return ApplyResult{StaleBaseRev: true, CurrentRev: dossier.Rev}, nil
+	case domain.EventL2Decision:
+		return ApplyResult{}, store.ErrConflict
 	}
 	if decision.BaseRev != dossier.Rev {
 		return w.rejectStale(ctx, tx, run, dossier, consumed, at)
@@ -103,6 +106,12 @@ func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dos
 }
 
 func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, triggers []domain.WakeTrigger, runID domain.ID, now time.Time, reason string) (bool, error) {
+	triggers = slices.DeleteFunc(triggers, func(trigger domain.WakeTrigger) bool {
+		return trigger.IntentRev != d.Intent.Rev
+	})
+	if len(triggers) == 0 {
+		return false, nil
+	}
 	escalate, err := w.wakeBudgetDecision(ctx, tx, d, now)
 	if err != nil {
 		return false, err
@@ -137,15 +146,18 @@ func (w waker) requeueTriggers(ctx context.Context, tx store.Tx, dossier domain.
 	return nil
 }
 
-func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map[domain.ID]bool, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL2Decision}})
+func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map[domain.ID]domain.EventKind, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL2Decision, domain.EventReworkDecided}})
 	if err != nil {
 		return nil, err
 	}
-	decided := make(map[domain.ID]bool)
+	decided := make(map[domain.ID]domain.EventKind)
 	for _, ev := range rows {
+		if ev.Kind == domain.EventReworkDecided && ev.Detail.ReasonCode != string(domain.SteerApproach) {
+			continue
+		}
 		if ev.DossierID != nil && slices.Contains(ev.Detail.RelatedIDs, runID) {
-			decided[*ev.DossierID] = true
+			decided[*ev.DossierID] = ev.Kind
 		}
 	}
 	return decided, nil
@@ -166,7 +178,7 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 	byDossier := make(map[domain.ID][]domain.WakeTrigger)
 	var dossierIDs []domain.ID
 	for _, trigger := range triggers {
-		if trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID || decided[trigger.DossierID] {
+		if trigger.ConsumedByRunID == nil || *trigger.ConsumedByRunID != run.ID || decided[trigger.DossierID] != "" {
 			continue
 		}
 		if len(byDossier[trigger.DossierID]) == 0 {
@@ -183,13 +195,7 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 			continue
 		}
-		triggers := slices.DeleteFunc(byDossier[id], func(trigger domain.WakeTrigger) bool {
-			return trigger.IntentRev != d.Intent.Rev
-		})
-		if len(triggers) == 0 {
-			continue
-		}
-		exhausted, err := w.retryWake(ctx, tx, d, triggers, run.ID, now, reason)
+		exhausted, err := w.retryWake(ctx, tx, d, byDossier[id], run.ID, now, reason)
 		if err != nil {
 			return nil, err
 		}

@@ -955,6 +955,15 @@ func (tx *testTx) ConsumeWakeTriggers(ctx context.Context, triggerIDs []domain.I
 	return tx.AppendEvent(ctx, ev)
 }
 
+func (tx *testTx) ResolvePendingWakeTriggers(ctx context.Context, dossierID domain.ID, ev domain.AuditRow) error {
+	for id, trigger := range tx.wakeTriggers {
+		if trigger.DossierID == dossierID && trigger.ConsumedByRunID == nil {
+			delete(tx.wakeTriggers, id)
+		}
+	}
+	return tx.AppendEvent(ctx, ev)
+}
+
 func (tx *testTx) UpsertShardLock(ctx context.Context, expectedEpoch int64, lock domain.ShardLock, ev domain.AuditRow) error {
 	cur, ok := tx.shardLocks[lock.ShardKey]
 	if !ok && expectedEpoch != 0 {

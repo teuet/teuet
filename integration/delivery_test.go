@@ -123,10 +123,10 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 			f.setCap(1000)
 			node := f.registerNode("node-low", nil)
 			pool := kernel.ReportProbeRequest{
-				PoolID: "pool-low", NodeID: node.ID, Runtime: m1Runtime, Models: []string{"low"}, OK: true,
+				PoolID: "pool-low", NodeID: node.ID, Runtime: m1Runtime, ModelCapabilities: fixtureModels(domain.TierLow), OK: true,
 			}
 			if queued {
-				pool.Models = append(pool.Models, "mid")
+				pool.ModelCapabilities = fixtureModels(domain.TierLow, domain.TierMid)
 			}
 			_, err := f.l0.ReportProbe(f.ctx(), nodePrincipal(node.ID), pool)
 			check(t, err)
@@ -159,7 +159,7 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 				if coordinator == "" {
 					t.Fatal("coordinator was not queued before removing its tier")
 				}
-				pool.Models = []string{"low"}
+				pool.ModelCapabilities = fixtureModels(domain.TierLow)
 				_, err = f.l0.ReportProbe(f.ctx(), nodePrincipal(node.ID), pool)
 				check(t, err)
 			}
@@ -326,7 +326,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	p.authorizeMerge(dossierID, "refs/heads/main")
 	p.runJSON("node", "register", "--id", "node-proc", "--runtime", "fake", "--repo", string(repo))
 
-	node := p.startNode("node-proc", "fake", "pool-proc", []string{"low", "mid", "high"}, []string{
+	node := p.startNode("node-proc", "fake", "pool-proc", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh), []string{
 		"TEUET_FAKE_REMAINING_UNITS=8",
 		"TEUET_FAKE_CAPACITY_UNITS=10",
 		"TEUET_FAKE_COST=0.05",

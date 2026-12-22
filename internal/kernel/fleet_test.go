@@ -2287,7 +2287,7 @@ func TestCoordinatorWakeIgnoresMetaSpend(t *testing.T) {
 	svc.cfg.Dispatch = dispatch.New(ff.ids)
 	svc.cfg.Coord = coord.New(ff.ids)
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 	d := ff.create()
 	pull := func() PullLeaseResult {
@@ -2328,7 +2328,7 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 			ff := newFleetFixture(t)
 			ctx := t.Context()
 			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 			}))(t)
 			d := ff.create()
 			stored := ff.db.tx.dossiers[d.ID]
@@ -2403,7 +2403,7 @@ func TestCoalescePreservesCoordWakeEpoch(t *testing.T) {
 	ctx := t.Context()
 	shard := "KR:" + string(ff.kr.ID)
 	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
 	}))(t)
 	runA := coordRun(ff, ff.ids.NewID(), shard)
 	runB := coordRun(ff, ff.ids.NewID(), shard)
@@ -2614,5 +2614,37 @@ func TestEnvironmentCircuitBreakerParks(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected an open loop alert for the environment stall, got %+v", alerts)
+	}
+}
+
+func TestQuotaReportResolvesCredentialAlert(t *testing.T) {
+	for _, class := range []string{"quota", ""} {
+		t.Run("report_"+class, func(t *testing.T) {
+			ff := newFleetFixture(t)
+			ctx := t.Context()
+			req := ReportProbeRequest{PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", ErrorClass: "auth"}
+			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, req))(t)
+			alerts := unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t)
+			equal(t, "open alerts before report", len(alerts), 1)
+			equal(t, "initial alert kind", alerts[0].Kind, domain.AlertCredentialInvalid)
+
+			ff.clock.at = ff.clock.at.Add(time.Second)
+			req.ErrorClass, req.OK = class, class == ""
+			if !req.OK {
+				req.RemainingPercent = ptr(0.0)
+				req.ResetsAt = ptr(ff.clock.at.Add(time.Hour))
+			}
+			snap := unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, req))(t)
+			check(t, ff.svc.Sweep(ctx))
+			alerts = unwrap(ff.db.tx.Alerts(ctx, ptr(domain.AlertOpen)))(t)
+			if req.OK {
+				equal(t, "open alerts after recovery", len(alerts), 0)
+				return
+			}
+			equal(t, "quota circuit open", snap.Circuit, domain.CircuitOpen)
+			equal(t, "vendor reset used for retry", snap.RetryAt != nil && snap.RetryAt.Equal(*req.ResetsAt), true)
+			equal(t, "open alerts after quota report", len(alerts), 1)
+			equal(t, "quota alert kind", alerts[0].Kind, domain.AlertFailover)
+		})
 	}
 }

@@ -188,7 +188,6 @@ details.fold { display: block; width: auto; height: auto; }
 }
 
 .profile-table td { min-width: 0; overflow-wrap: anywhere; }
-.profile-proposal { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 
 @media (min-width: 641px) {
   .profile-table {

@@ -129,18 +129,18 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 			}
 			return c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery")
 		}
-		if decision.humanReject != nil {
+		if decision.rejection != nil {
 			// reactivate() already left d.State outside Delivered (it reset to Open before
 			// calling reconcile), so evaluateAcceptance's own carry-the-reason step below never
 			// runs: it only fires from a Delivered dossier. Without this, a reject recorded
 			// while the dossier was parked would lose its reason text and hand the next worker
-			// a bare "acceptance_failed" code instead of what the human actually objected to.
-			note := humanRejectReworkNote(*decision.humanReject, d.Delivery.ArtifactSHA256)
+			// a bare "acceptance_failed" code instead of the reason for rejection.
+			note := rejectReworkNote(*decision.rejection, d.Delivery.ArtifactSHA256)
 			if d.Approach != note {
 				next := d
 				next.Approach = note
 				d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{
-					ReasonCode: "acceptance_failed", RelatedIDs: []domain.ID{decision.humanReject.ID},
+					ReasonCode: "acceptance_failed", RelatedIDs: []domain.ID{decision.rejection.ID},
 					ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
 				})
 				if err != nil {
@@ -314,10 +314,18 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) {
+		next.MinModelTier = event.Payload.ModelTierAfter(d.MinModelTier)
+		detail.Changes, err = fieldChange(detail.Changes, "min_model_tier", d.MinModelTier, next.MinModelTier)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if len(detail.Changes) == 0 && intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) {
 			return c.reaffirm(d, detail)
 		}
 		next.Intent = intent
+		if intent.Goal != d.Intent.Goal {
+			next.Approach = ""
+		}
 		next.RepoTargets = targets
 		next.WaitingOn = domain.WaitNone
 		// A goal_acceptance steer on a delivery that already merged, which does not add any
@@ -368,9 +376,11 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 				return domain.Dossier{}, err
 			}
 			detail.RelatedIDs = append(detail.RelatedIDs, stale...)
-		case next.Approach == d.Approach:
+		case next.Approach == d.Approach && d.WaitingOn != domain.WaitL2:
 			return c.reaffirm(d, detail)
-		default:
+		}
+		var prior *domain.Run
+		if len(event.Payload.Invalidates) == 0 {
 			// No caller names the runs an approach correction makes stale (Invalidates is never
 			// set from the CLI or portal), so without this the active worker run would keep
 			// executing on the stale approach text until it ends on its own. Revoke it so the
@@ -380,16 +390,31 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			if err != nil {
 				return domain.Dossier{}, err
 			}
-			prior := activeWorkerRun(runs, d.Intent.Rev)
+			prior = activeWorkerRun(runs, d.Intent.Rev)
 			if err := c.revokeRunsWhere(d.ID, "approach_revised", func(run domain.Run) bool { return run.Role != domain.RunWorker }); err != nil {
 				return domain.Dossier{}, err
 			}
-			saved, err := c.save(d, next, domain.EventDossierSteered, detail)
+		}
+		if d.WaitingOn == domain.WaitL2 {
+			next.WaitingOn = domain.WaitNone
+			if d.State == domain.DossierDelivered {
+				next.State = domain.DossierRunning
+			}
+		}
+		saved, err := c.save(d, next, domain.EventDossierSteered, detail)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if d.WaitingOn == domain.WaitL2 {
+			saved, err = c.resolveWakeWithApproach(d, saved)
 			if err != nil {
 				return domain.Dossier{}, err
 			}
-			return c.resumeWorkerAfterApproachSteer(saved, prior, *event.Payload.Approach)
 		}
+		if prior != nil || d.WaitingOn == domain.WaitL2 {
+			return c.resumeWorkerAfterApproachSteer(saved, prior)
+		}
+		return saved, nil
 	case domain.SteerPriority:
 		if event.Payload.Priority == nil || *event.Payload.Priority < 0 {
 			return domain.Dossier{}, invalid("priority steer requires a nonnegative priority")
@@ -440,13 +465,33 @@ func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
 	return nil
 }
 
-// resumeWorkerAfterApproachSteer immediately queues the worker an approach steer just
-// revoked rather than waiting for the maintenance sweep to notice (SPEC §8.7):
-// provenance steer, carrying the revoked run's session and node forward as a resume hint
-// and the new approach text as the resume delta. Without a prior active worker, or without
-// a configured scheduler, this is a no-op: the ordinary dispatch path picks the dossier up.
-func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.Run, approach string) (domain.Dossier, error) {
-	if prior == nil || c.s.cfg.Dispatch == nil {
+func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.Dossier, error) {
+	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, saved.ID, &saved.ID)
+	ev.Detail.ReasonCode = string(domain.SteerApproach)
+	for _, trigger := range triggers {
+		if trigger.DossierID == saved.ID && trigger.IntentRev == saved.Intent.Rev && trigger.ConsumedByRunID != nil {
+			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *trigger.ConsumedByRunID)
+		}
+	}
+	ev.Detail.RelatedIDs = domain.OrderedIDs(ev.Detail.RelatedIDs)
+	if err := c.tx.ResolvePendingWakeTriggers(c.ctx, saved.ID, ev); err != nil {
+		return domain.Dossier{}, err
+	}
+	failure := domain.FailureOther
+	return c.appendAttempt(saved, domain.Attempt{
+		Approach: before.Approach, FailureClass: &failure, DecidedBy: c.actor,
+		Verification:        domain.Verification{Result: domain.VerificationFail},
+		CountsAgainstBudget: failure.ConsumesBudget(), RouterStateVer: dispatch.RouterStateVer,
+	}, string(domain.SteerApproach))
+}
+
+// Queue the revised approach immediately, resuming the prior worker's session when available.
+func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.Run) (domain.Dossier, error) {
+	if c.s.cfg.Dispatch == nil {
 		return d, nil
 	}
 	pools, err := c.currentPools()
@@ -455,11 +500,11 @@ func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.
 	}
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer, Pools: pools,
-		BriefOverride: approach,
+		BriefOverride: d.Approach,
 	}
-	if prior.SessionID != "" && prior.NodeID != "" {
+	if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, approach)
+		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err

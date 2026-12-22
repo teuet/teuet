@@ -69,31 +69,11 @@ func (e *engine) StartExperiment(ctx context.Context, tx store.Tx, actor domain.
 	}
 	x := domain.Experiment{
 		ID: e.ids.NewID(), ProposalID: p.ID, Layer: p.Layer, State: domain.ExperimentActive,
-		ControlInstructionDigest: strings.TrimSpace(req.ControlInstructionDigest), TreatmentInstructionDigest: strings.TrimSpace(req.TreatmentInstructionDigest),
 		ControlVer: control.Label, TreatmentVer: "proposal:" + string(p.ID),
 		FrozenMetricDefVer: metrics.DefinitionVersion, FrozenOpposingVer: control.Label,
 		CanaryShare: share, MinMeaningfulEffect: req.MinMeaningfulEffect, ObservationWindow: window,
 		StopLossLine: req.StopLossLine, DefectMarginPP: DefaultDefectMarginPP, CorrectionMarginRel: DefaultCorrectionMarginRel,
 		Alpha: DefaultAlpha, StartedAt: now, WindowEndsAt: now.Add(window),
-	}
-	if x.ControlInstructionDigest == "" || x.TreatmentInstructionDigest == "" {
-		pools, err := tx.Pools(ctx, nil)
-		if err != nil {
-			return domain.Experiment{}, err
-		}
-		var digest string
-		for _, pool := range pools {
-			if pool.InstructionSurfaceDigest == "" {
-				continue
-			}
-			if digest != "" && digest != pool.InstructionSurfaceDigest {
-				digest = ""
-				break
-			}
-			digest = pool.InstructionSurfaceDigest
-		}
-		x.ControlInstructionDigest = cmp.Or(x.ControlInstructionDigest, digest)
-		x.TreatmentInstructionDigest = cmp.Or(x.TreatmentInstructionDigest, digest)
 	}
 	ev := e.newEvent(domain.EventExperimentStarted, domain.EntityExperiment, x.ID, nil, actor, now, domain.EventDetail{RelatedIDs: []domain.ID{p.ID}})
 	if err := tx.InsertExperiment(ctx, x, ev); err != nil {
@@ -278,7 +258,6 @@ func (a *armOutcomes) add(other *armOutcomes) {
 	a.EscapedDefects += other.EscapedDefects
 	a.ActiveCorrections += other.ActiveCorrections
 	a.PinDeviationCount += other.PinDeviationCount
-	a.InstructionDeviationCount += other.InstructionDeviationCount
 	a.InstructionUnavailableCount += other.InstructionUnavailableCount
 	a.NamedDossiers = append(a.NamedDossiers, other.NamedDossiers...)
 	a.totalCost += other.totalCost
@@ -303,6 +282,7 @@ func evaluateCanary(ctx context.Context, r store.Reader, x domain.Experiment, si
 	}
 	totals := newCanaryArms()
 	slots := make(map[time.Duration]canaryArms)
+	runs := make(map[domain.ExperimentArm][]domain.Run)
 	for _, a := range assignments {
 		if a.AssignedAt.After(cutoff) {
 			continue
@@ -313,9 +293,11 @@ func evaluateCanary(ctx context.Context, r store.Reader, x domain.Experiment, si
 		if slots[slot] == nil {
 			slots[slot] = newCanaryArms()
 		}
-		if err := measureDossier(ctx, r, a, slots[slot][a.Arm], x.InstructionDigest(a.Arm), cutoff); err != nil {
+		armRuns := runs[a.Arm]
+		if err := measureDossier(ctx, r, a, slots[slot][a.Arm], &armRuns, cutoff); err != nil {
 			return domain.CanaryReport{}, err
 		}
+		runs[a.Arm] = armRuns
 	}
 	report := compareCanary(x, newCanaryArms(), simpler, now)
 	for i, slot := range slices.Sorted(maps.Keys(slots)) {
@@ -336,9 +318,33 @@ func evaluateCanary(ctx context.Context, r store.Reader, x domain.Experiment, si
 		report.CostLowerOrSimpler = report.CostLowerOrSimpler && within.CostLowerOrSimpler
 		report.StopLossTripped = report.StopLossTripped || within.StopLossTripped
 	}
+	for arm, total := range totals {
+		drift := instructionDriftCount(runs[arm])
+		total.InstructionDeviationCount = drift
+		total.PinDeviationCount += drift
+		report.InsufficientSample = report.InsufficientSample || drift > 0
+	}
 	report.Control = totals[domain.ArmControl].summarize(now)
 	report.Treatment = totals[domain.ArmTreatment].summarize(now)
 	return report, nil
+}
+
+// instructionDriftCount compares each reporting run with its pool's first reporting run.
+func instructionDriftCount(runs []domain.Run) int {
+	slices.SortFunc(runs, func(a, b domain.Run) int {
+		return cmp.Or(cmp.Compare(a.PoolID, b.PoolID), cmp.Compare(a.Runtime, b.Runtime),
+			a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID))
+	})
+	var first domain.Run
+	var drift int
+	for _, run := range runs {
+		if !sameInstructionPool(first, run) {
+			first = run
+		} else if first.InstructionSurfaceDigest != run.InstructionSurfaceDigest {
+			drift++
+		}
+	}
+	return drift
 }
 
 func strictestTest(result *domain.SequentialTestResult, within domain.SequentialTestResult) {
@@ -369,8 +375,7 @@ func compareCanary(x domain.Experiment, arms canaryArms, simpler bool, now time.
 	c.ArmITTStats, t.ArmITTStats = c.summarize(now), t.summarize(now)
 	report := domain.CanaryReport{ExperimentID: x.ID, EvaluatedAt: now}
 	report.InsufficientSample = min(c.ConfirmedWithinWindow, t.ConfirmedWithinWindow) < minCanarySamplePerArm ||
-		min(len(c.clusterConfirmations), len(t.clusterConfirmations)) < 2 ||
-		c.InstructionDeviationCount+t.InstructionDeviationCount+c.InstructionUnavailableCount+t.InstructionUnavailableCount > 0
+		min(len(c.clusterConfirmations), len(t.clusterConfirmations)) < 2
 	report.DefectTest = defectTest(x, &c, &t, report.InsufficientSample)
 	report.CorrectionTest = correctionTest(x, &c, &t, report.InsufficientSample)
 	if simpler {
@@ -389,7 +394,7 @@ func compareCanary(x domain.Experiment, arms canaryArms, simpler bool, now time.
 	return report
 }
 
-func measureDossier(ctx context.Context, r store.Reader, a domain.ExperimentAssignment, arm *armOutcomes, instructionPin string, cutoff time.Time) error {
+func measureDossier(ctx context.Context, r store.Reader, a domain.ExperimentAssignment, arm *armOutcomes, instructionRuns *[]domain.Run, cutoff time.Time) error {
 	d, err := r.Dossier(ctx, a.DossierID)
 	if err != nil {
 		return err
@@ -443,16 +448,12 @@ func measureDossier(ctx context.Context, r store.Reader, a domain.ExperimentAssi
 		// pin it was assigned. A run that deviated to another pin leaves it enrolled but
 		// unactivated, so a comparison built on it is uninformative, not a measured tie.
 		if run.Role != domain.RunMerge && run.Role != domain.RunVerifier && run.EndedAt != nil && !run.EndedAt.After(cutoff) {
-			deviation := InstructionPinDeviation(instructionPin, run.InstructionSurfaceDigest, cutoff)
-			switch {
-			case deviation.Value == nil:
+			if run.InstructionSurfaceDigest == "" {
 				arm.InstructionUnavailableCount++
-			case *deviation.Value:
-				arm.InstructionDeviationCount++
-				arm.PinDeviationCount++
-			case run.PolicyPackVer == a.AssignedPolicyVer:
-				activated = true
+			} else if run.PoolID != "" {
+				*instructionRuns = append(*instructionRuns, run)
 			}
+			activated = activated || run.PolicyPackVer == a.AssignedPolicyVer
 		}
 		switch {
 		case run.EndedAt != nil && !run.EndedAt.After(cutoff) && run.Cost != nil:

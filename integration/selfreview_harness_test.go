@@ -142,7 +142,7 @@ func (f *m2Fleet) agent(id domain.ID, runtime string, roots map[domain.ID]string
 	fake := fakeBinary(f.t)
 	a := nodeagent.New(nodeagent.Config{
 		NodeID: id, CASRoot: f.t.TempDir(), RepoRoots: roots,
-		Runtimes: []nodeagent.RuntimeSpec{{Name: runtime, PoolID: id + "-pool", Command: fake, Models: []string{"strong"}}},
+		Runtimes: []nodeagent.RuntimeSpec{{Name: runtime, PoolID: id + "-pool", Command: fake, ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}}},
 	}, kernelClient{f: f.fleet, node: nodePrincipal(id)}, host, nil, nodeagent.NewGitWorktreeManager(f.t.TempDir()), nil, nil, f.clock)
 	check(f.t, a.Qualify(f.ctx()))
 	return a

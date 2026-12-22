@@ -14,7 +14,6 @@ import (
 const (
 	CoalesceWindow          = 60 * time.Second
 	MaxWakesPerDossierRev   = 2
-	MaxWakesPerShardHour    = 6
 	DefaultContextCapTokens = 64000
 	HotShardActiveLimit     = 15
 	HotShardMergeBelow      = 5
@@ -29,14 +28,12 @@ type TriggerRequest struct {
 	Now       time.Time
 }
 
-// NoteResult reports whether a trigger was queued, deferred by hourly shard budget,
-// or escalated to L3 because the per-dossier wake cap was reached (SPEC §4.2).
+// NoteResult reports whether a trigger was queued or escalated to L3 because the per-dossier wake cap was reached (SPEC §4.2).
 type NoteResult struct {
-	ShardKey         string
-	Trigger          *domain.WakeTrigger
-	EscalatedToL3    bool
-	ShardRateLimited bool
-	Reason           string
+	ShardKey      string
+	Trigger       *domain.WakeTrigger
+	EscalatedToL3 bool
+	Reason        string
 }
 
 // DossierContext carries one triggered dossier and its open steers inside an L2 context pack (SPEC §1.4, §4.2).

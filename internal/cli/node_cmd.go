@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -134,9 +133,6 @@ type nodeRunConfig struct {
 	IsolateUserConfig bool
 	DrainTimeout      time.Duration
 
-	runtimesFromFile    bool
-	runtimesFromProfile bool
-
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
 	// inside this node process: pull-only nodes already poll L0, so no new server or entity
 	// is needed for every node to watch it (complements the human-run `teuet deadman`).
@@ -177,7 +173,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	drainTimeout := p.Duration("drain-timeout", 20*time.Minute, "on the first SIGTERM/SIGINT, how long to let in-flight runs finish before cancelling them like a lost lease; a second signal cancels them immediately")
 	deadmanNotifier := p.String("deadman-notifier", "", "run the same teuet deadman check inside this node process, pushing through this local notifier command")
 	hostL3 := optional(p, "host-l3",
-		`JSON {"member":"…","runtime":"…","model":"…","effort":"…","extra_args":["…"],"dir":"…","context_policy":"compact","context_window":…} to keep one L3 agent session alive on this node, in a tmux window named teuet-l3-<member> (falls back to a plain child process without tmux); member is required and context_window optionally declares the model window in tokens`,
+		`JSON {"member":"…","runtime":"…","model":"…","effort":"…","extra_args":["…"],"wake_command":["…"],"dir":"…","context_policy":"compact","context_window":…} to keep one L3 agent session alive on this node, in a tmux window named teuet-l3-<member> (falls back to a plain child process without tmux); member is required and context_window optionally declares the model window in tokens`,
 		parseHostL3Spec)
 	upgradePolicy := p.String("upgrade-policy", "", `self-upgrade posture (SPEC requirement 2): "auto", "notify" (default), or "pinned <version>"; the target version itself always comes from L0's heartbeat response, never a flag`)
 	releaseURL := p.String("release-url", defaultReleaseURL, "release artifacts base URL for an auto-policy self-upgrade (same shape install.sh and node upgrade use)")
@@ -309,10 +305,8 @@ func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, client
 		if err != nil {
 			return cfg, target, err
 		}
-		cfg.runtimesFromFile = cfg.Runtimes != nil
-		if !cfg.runtimesFromFile {
+		if cfg.Runtimes == nil {
 			cfg.Runtimes = target.profile.Runtimes
-			cfg.runtimesFromProfile = len(cfg.Runtimes) > 0
 		}
 	}
 	if len(cfg.RepoRoots) == 0 {
@@ -419,14 +413,16 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}
 	}
 	wtDir := cmp.Or(cfg.WorktreeDir, filepath.Join(home, worktreeDir))
-	// buildVersion is this node's own running release version (SPEC requirement 1-4): "dev"
-	// (an unstamped build, cli.version.go) means no version, so it never self-upgrades.
 	var buildVersion string
-	if Version != "dev" {
+	var upgrader *nodeagent.Upgrader
+	if Version != "" && Version != "dev" {
 		buildVersion = Version
+		if cfg.UpgradePolicy.Mode == nodeagent.UpgradeModeAuto {
+			if exe, err := os.Executable(); err == nil {
+				upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, nodeIdentityArgs(string(cfg.NodeID), cfg.Target.server, cfg.Target.tokenFile))
+			}
+		}
 	}
-	drainNow := make(chan struct{}, 1)
-	upgrader := buildNodeUpgrader(cfg, target, buildVersion, drainNow)
 	// A node that executes any work at all keeps one slot dedicated to merge leases
 	// (SPEC §4, requirement 6): merge runs are short and deterministic and must never
 	// queue behind a busy model slot. An L3-only host (Concurrency 0) claims no run
@@ -435,23 +431,12 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	if cfg.Concurrency > 0 {
 		mergeConcurrency = 1
 	}
-	var saveDeclarations func(nodeagent.RuntimeSpec, []domain.DeclarationChange) error
-	switch {
-	case cfg.runtimesFromFile:
-		saveDeclarations = func(spec nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
-			return saveApprovedDeclarations(home, spec, changes)
-		}
-	case cfg.runtimesFromProfile && cfg.NodeID == target.profile.NodeID:
-		saveDeclarations = func(spec nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
-			return saveJoinedDeclarations(home, target.profile.TokenDir, spec, changes)
-		}
-	}
 	ag := nodeagent.New(
 		nodeagent.Config{
 			NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			Concurrency: cfg.Concurrency, MergeConcurrency: mergeConcurrency,
-			Runtimes: cfg.Runtimes, SaveDeclarations: saveDeclarations, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
+			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
 			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
 			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,
 		},
@@ -480,108 +465,23 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}
 		return nil
 	}
-	claimCtx, runCtx, stopSignals := nodeDrainContexts(ctx, drainNow)
-	defer stopSignals()
-	return ag.Run(claimCtx, runCtx)
-}
-
-// buildNodeUpgrader wires an auto-policy node's actual self-upgrade attempt (SPEC
-// requirement 2-3), sharing the fetch/verify/swap mechanics `node upgrade` already drives
-// (internal/cli/node_upgrade.go): the same Target and identity Args (used by the default
-// doctor check, which needs only `--node`/`--server`/`--token-file`, SPEC requirement 2), but
-// its own Launch (the candidate needs the full "node run" invocation, not just identity
-// flags) and Self (so a successful swap drains this old instance the same way a first
-// SIGTERM does, before its next heartbeat, SPEC requirement 2). nil (this binary's own path
-// cannot be resolved) disables self-upgrade; `node upgrade` run manually still works.
-func buildNodeUpgrader(cfg nodeRunConfig, target clientTarget, buildVersion string, drainNow chan struct{}) *nodeagent.Upgrader {
-	if buildVersion == "" {
-		return nil
+	claimCtx, runCtx, stopSignals := nodeDrainContexts(ctx)
+	err = ag.Run(claimCtx, runCtx)
+	stopSignals()
+	if errors.Is(err, nodeagent.ErrUpgraded) {
+		return replaceNodeProcess(upgrader.Target.BinaryPath)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	return &nodeagent.Upgrader{
-		Target:  nodeagent.UpgradeTarget{BinaryPath: exe, AdapterDir: filepath.Dir(exe)},
-		Fetcher: nodeagent.ReleaseFetcher{ReleaseURL: cfg.ReleaseURL},
-		Policy:  cfg.UpgradePolicy,
-		Args:    nodeIdentityArgs(string(cfg.NodeID), cfg.Target.server, cfg.Target.tokenFile),
-		Launch: func(ctx context.Context, binaryPath string, _ []string) (nodeagent.Instance, error) {
-			return launchNodeOverlap(binaryPath, os.Args[1:])
-		},
-		Self: drainSelfInstance{drain: drainNow},
-	}
-}
-
-// launchNodeOverlap starts binaryPath as a second "node run" instance alongside this one
-// (SPEC requirement 2 overlap), with this process's own full command line (starting "node
-// run", unlike the shorter identity args the doctor check uses) and environment, so it
-// authenticates and resolves paths exactly as the running node does.
-// Automatic upgrades use a two-second settle delay and SIGTERM for the candidate's drain.
-func launchNodeOverlap(binaryPath string, args []string) (nodeagent.Instance, error) {
-	cmd := exec.Command(binaryPath, args...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	cmd.Env = os.Environ()
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return &overlapInstance{cmd: cmd}, nil
-}
-
-// overlapInstance is the candidate "node run" process an auto-policy upgrade launches
-// (SPEC requirement 2). There is no shared heartbeat channel at this layer to watch, so
-// Healthy reports healthy once the process is still alive after a short settle delay, the
-// same heuristic nodeagent's own default Launch uses for the manual `node upgrade` path.
-type overlapInstance struct{ cmd *exec.Cmd }
-
-func (o *overlapInstance) Healthy(ctx context.Context, grace time.Duration) bool {
-	settle := time.NewTimer(2 * time.Second)
-	defer settle.Stop()
-	select {
-	case <-settle.C:
-	case <-ctx.Done():
-		return false
-	}
-	return o.cmd.Process != nil && o.cmd.ProcessState == nil
-}
-
-// Stop signals the candidate the same way a lost lease or operator Ctrl-C would: SIGTERM
-// starts its own drain (graceful), SIGKILL ends it immediately (a failed health check).
-func (o *overlapInstance) Stop(_ context.Context, graceful bool) error {
-	if o.cmd.Process == nil {
-		return nil
-	}
-	if graceful {
-		return o.cmd.Process.Signal(syscall.SIGTERM)
-	}
-	return o.cmd.Process.Kill()
-}
-
-// drainSelfInstance is the Upgrader.Self for `node run --upgrade-policy auto`'s own running
-// instance (SPEC requirement 2): once the new candidate is confirmed healthy, Stop enters
-// this old process into the same drain a first SIGTERM/SIGINT would (nodeDrainContexts),
-// before its next heartbeat, so L0 never sees two instances both still claiming.
-type drainSelfInstance struct{ drain chan<- struct{} }
-
-func (drainSelfInstance) Healthy(context.Context, time.Duration) bool { return true }
-
-func (d drainSelfInstance) Stop(context.Context, bool) error {
-	select {
-	case d.drain <- struct{}{}:
-	default:
-	}
-	return nil
+	return err
 }
 
 // nodeDrainContexts gives the node's steady-state Run loop its claim and run
-// lifetimes (SPEC §8.1): the first SIGINT/SIGTERM, or a successful auto-policy self-upgrade
-// swap signalling on drainNow (SPEC requirement 2), cancels claimCtx so the node stops
+// lifetimes (SPEC §8.1): the first SIGINT/SIGTERM cancels claimCtx so the node stops
 // leasing new runs immediately but keeps heartbeating and lets runs already leased finish
 // normally, bounded by Config.DrainTimeout; a second signal cancels runCtx too, cancelling
 // any run still in flight exactly like a lost lease. cmd/teuet/main.go leaves ctx itself
 // uncancelled by signals for `node run` so those two stages are independent of its
 // single-stage signal.NotifyContext.
-func nodeDrainContexts(ctx context.Context, drainNow <-chan struct{}) (claimCtx, runCtx context.Context, stop func()) {
+func nodeDrainContexts(ctx context.Context) (claimCtx, runCtx context.Context, stop func()) {
 	claimCtx, cancelClaim := context.WithCancel(ctx)
 	runCtx, cancelRun := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -589,7 +489,6 @@ func nodeDrainContexts(ctx context.Context, drainNow <-chan struct{}) (claimCtx,
 		first, stopFirst := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		select {
 		case <-first.Done():
-		case <-drainNow:
 		case <-done:
 			stopFirst()
 			return

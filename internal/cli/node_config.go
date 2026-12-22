@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
+	"strconv"
+	"time"
 
-	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
@@ -18,30 +18,22 @@ type nodeConfig struct {
 	Runtimes []json.RawMessage `json:"runtimes"`
 }
 
-func readNodeConfig(home string) (nodeConfig, error) {
+// readNodeRuntimes returns nil when the node has no local declarations file.
+func readNodeRuntimes(home string) ([]nodeagent.RuntimeSpec, error) {
 	file, err := openPrivate(filepath.Join(home, nodeConfigName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		return nodeConfig{}, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nodeConfig{}, fmt.Errorf("open %s: %w", nodeConfigName, err)
+		return nil, fmt.Errorf("open %s: %w", nodeConfigName, err)
 	}
 	defer file.Close()
 	cfg, err := strictJSON[nodeConfig](file)
 	if err != nil {
-		return nodeConfig{}, fmt.Errorf("read %s: %w", nodeConfigName, err)
+		return nil, fmt.Errorf("read %s: %w", nodeConfigName, err)
 	}
 	if cfg.Runtimes == nil {
-		return nodeConfig{}, fmt.Errorf("%s requires a runtimes array", nodeConfigName)
-	}
-	return cfg, nil
-}
-
-// readNodeRuntimes returns nil when the node has no local declarations file.
-func readNodeRuntimes(home string) ([]nodeagent.RuntimeSpec, error) {
-	cfg, err := readNodeConfig(home)
-	if err != nil || cfg.Runtimes == nil {
-		return nil, err
+		return nil, fmt.Errorf("%s requires a runtimes array", nodeConfigName)
 	}
 	runtimes := make([]nodeagent.RuntimeSpec, 0, len(cfg.Runtimes))
 	for i, raw := range cfg.Runtimes {
@@ -54,66 +46,45 @@ func readNodeRuntimes(home string) ([]nodeagent.RuntimeSpec, error) {
 	return runtimes, nil
 }
 
-func saveApprovedDeclarations(home string, current nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
-	cfg, err := readNodeConfig(home)
-	if err != nil {
-		return err
+func modelTierChecks(spec nodeagent.RuntimeSpec, now time.Time) []doctorCheck {
+	date, _ := time.Parse(time.DateOnly, spec.Date) // validated when the spec loads
+	stale := !date.IsZero() && now.Sub(date) > 30*24*time.Hour
+	profiles := spec.ModelProfiles()
+	checks := make([]doctorCheck, 0, len(profiles))
+	for i, profile := range profiles {
+		tier := string(profile.Tier)
+		if tier == "" {
+			tier = "below low"
+		}
+		detail := fmt.Sprintf("score=%s cost=%s tier=%s (%s)", profileValue(profile.Score),
+			profileValue(profile.Cost), tier, profile.Basis)
+		if spec.Source != "" {
+			detail += fmt.Sprintf(" source=%q", spec.Source)
+		}
+		if spec.Date != "" {
+			detail += " date=" + spec.Date
+		}
+		if stale {
+			detail += " (older than 30 days)"
+		}
+		dominated := false
+		for j, other := range profiles {
+			if i != j && profile.Score != nil && other.Score != nil && *other.Score >= *profile.Score &&
+				profile.Cost != nil && other.Cost != nil && *other.Cost <= *profile.Cost {
+				dominated = true
+				detail += " dominated by " + other.Model + "@" + other.Effort
+				break
+			}
+		}
+		checks = append(checks, doctorCheck{Name: spec.Name + " " + profile.Model + "@" + profile.Effort,
+			OK: true, Warning: stale || dominated, Detail: detail})
 	}
-	for i, raw := range cfg.Runtimes {
-		spec, err := parseRuntimeSpec(string(raw))
-		if err != nil {
-			return err
-		}
-		if spec.Name != current.Name || spec.PoolID != current.PoolID {
-			continue
-		}
-		if !applyApprovedDeclarations(&spec, changes) {
-			return nil
-		}
-		cfg.Runtimes[i], err = json.Marshal(spec)
-		if err != nil {
-			return err
-		}
-		data, err := json.MarshalIndent(cfg, "", "  ")
-		if err != nil {
-			return err
-		}
-		return writePrivateLine(filepath.Join(home, nodeConfigName), string(data))
-	}
-	return fmt.Errorf("%s no longer declares pool %s", nodeConfigName, current.PoolID)
+	return checks
 }
 
-func saveJoinedDeclarations(home, tokenDir string, current nodeagent.RuntimeSpec, changes []domain.DeclarationChange) error {
-	profile, err := readRemote(home)
-	if err != nil {
-		return err
+func profileValue(value *float64) string {
+	if value == nil {
+		return "missing"
 	}
-	if profile.TokenDir != tokenDir {
-		return errors.New("joined profile changed since node startup")
-	}
-	for i := range profile.Runtimes {
-		spec := &profile.Runtimes[i]
-		if spec.Name != current.Name || spec.PoolID != current.PoolID {
-			continue
-		}
-		if !applyApprovedDeclarations(spec, changes) && reflect.DeepEqual(spec.DeclarationsAt, current.DeclarationsAt) {
-			return nil
-		}
-		spec.DeclarationsAt = current.DeclarationsAt
-		data, err := json.Marshal(profile)
-		if err != nil {
-			return err
-		}
-		return writePrivateLine(filepath.Join(home, remoteName), string(data))
-	}
-	return fmt.Errorf("joined profile no longer declares pool %s", current.PoolID)
-}
-
-func applyApprovedDeclarations(spec *nodeagent.RuntimeSpec, changes []domain.DeclarationChange) bool {
-	caps := domain.ApplyDeclarationChanges(spec.ModelCapabilities, spec.Models, changes)
-	if reflect.DeepEqual(caps, spec.ModelCapabilities) {
-		return false
-	}
-	spec.ModelCapabilities = caps
-	return true
+	return strconv.FormatFloat(*value, 'g', -1, 64)
 }

@@ -443,9 +443,7 @@ type acceptanceDecision struct {
 	probeFailed    bool
 	humanOwed      bool // a required human check has no approving decision
 	evidence       domain.EventDetail
-	// humanReject is set when a human verdict decision is the reject cause: the rework
-	// brief must carry its reason text, not just a generic "acceptance_failed" code.
-	humanReject *domain.Verdict
+	rejection      *domain.Verdict // rejection to carry into the rework brief
 	// retryChecks lists required post-merge probe checks whose latest result is their first
 	// failure since the delivery merged: L0 owes them one flake-check retry, not rework.
 	retryChecks []domain.ID
@@ -529,6 +527,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	}
 	var human domain.Verdict
 	var blockingReview domain.Verdict
+	var reviewReject *domain.Verdict
 	probe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedFails := make(map[domain.ID]int)
@@ -548,6 +547,10 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 				if dispatch.BlockingReviewFinding(v) {
 					blockingReview = v
 				}
+				if ev.Detail.ReasonCode == dispatch.ReviewDispositionCode && review.Matches[v.Principal.ID] &&
+					v.Decision == domain.DecisionReject && hasText(v.Reason) {
+					reviewReject = &v
+				}
 			}
 		}
 		if p, ok := probeByID[ev.EntityID]; ev.Kind == domain.EventProbeRecorded && ok {
@@ -566,6 +569,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	}
 	result := acceptanceDecision{
 		review:                review,
+		rejection:             reviewReject,
 		evidence:              domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}},
 		flakyReceipts:         make(map[domain.ID][]domain.ID),
 		samePublishedTreeSkip: samePublishedTree,
@@ -574,8 +578,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 		result.failed = true
 		if human.Decision == domain.DecisionReject {
 			result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, human.ID)
-			rejected := human
-			result.humanReject = &rejected
+			result.rejection = &human
 		}
 		if blockingReview.ID != "" {
 			result.blockingReview = true
@@ -722,7 +725,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	}
 	next := d
 	if result.failed {
-		if result.humanReject != nil {
+		if result.rejection != nil && result.rejection.Provenance != domain.VerdictAgent {
 			// A plain human reject carries no intent change, so the acceptance it is rejected
 			// against is exactly what already passed to get this delivery merged: another
 			// rework cannot be proven by it, the same required checks would just pass again
@@ -737,13 +740,8 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 			}
 		}
 		next.State = domain.DossierRunning
-		if result.humanReject != nil {
-			// Carry the reject reason into the rework: Approach is the first thing every
-			// subsequent lease brief renders (worker, coordinator, reviewer), so the next
-			// attempt sees why the last one failed instead of repeating it unchanged. This
-			// folds into the same acceptance_failed revision so a later verdict denial can
-			// still reverse the failure cleanly (no separate attempt or state event).
-			next.Approach = humanRejectReworkNote(*result.humanReject, d.Delivery.ArtifactSHA256)
+		if result.rejection != nil {
+			next.Approach = rejectReworkNote(*result.rejection, d.Delivery.ArtifactSHA256)
 		}
 		if err := c.observeAcceptance(d, false); err != nil {
 			return domain.Dossier{}, err

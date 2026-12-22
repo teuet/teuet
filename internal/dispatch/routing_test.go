@@ -16,12 +16,7 @@ import (
 // mid-tier default, even when that model has no per-model effort ladder of its own.
 func TestRebaseReworkPrefersLowestTierModel(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	// Name-token inference only: no ModelCapability declares an effort ladder for any of
-	// these, matching a plain {"name":"haiku","tier":"low"} style declaration.
-	pool.Models = []string{"codex-low", "codex-mid", "codex-high", "codex-strong"}
-	pool.ModelCapabilities = nil
-	tx.pools[pool.ID] = pool
+	tx, d, _, _ := seedBasicFixture(now)
 
 	sched := New(&seqIDs{})
 	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
@@ -51,8 +46,8 @@ func TestRebaseReworkFallsBackWhenNoLowTier(t *testing.T) {
 	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
 	tx, d, _, pool := seedBasicFixture(now)
 	// No low-tier model exists, and the dossier minimum permits mid-tier models.
-	pool.Models = []string{"codex-mid", "codex-high", "codex-strong"}
-	pool.ModelCapabilities = nil
+	pool.Models = pool.Models[1:]
+	pool.ModelCapabilities = pool.ModelCapabilities[1:]
 	tx.pools[pool.ID] = pool
 	d.MinModelTier = tierPtr(domain.TierMid)
 	tx.dossiers[d.ID] = d
@@ -272,5 +267,51 @@ func TestCostDoesNotOutrankFailoverAvoidance(t *testing.T) {
 	}
 	if got := res.Run.PoolID; got != "a" {
 		t.Fatalf("pool = %s, want a (failover avoidance over cost)", got)
+	}
+}
+
+func TestUndeclaredModelIsMid(t *testing.T) {
+	for _, name := range []string{"alice-mini", "bob-opus", "alice"} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+			tx, d, _, pool := seedBasicFixture(now)
+			pool.Models, pool.ModelCapabilities = []string{name}, nil
+			tx.pools[pool.ID] = pool
+			s := New(&seqIDs{})
+			res, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+			if err != nil || !res.Queued || modelName(res.Run.Model) != name ||
+				res.Run.ModelTier == nil || *res.Run.ModelTier != string(domain.TierMid) {
+				t.Fatalf("mid run = %+v, %v", res, err)
+			}
+			d.MinModelTier = tierPtr(domain.TierHigh)
+			tx.dossiers[d.ID] = d
+			if got := WorkerEligibility(d, []domain.Node{tx.nodes[pool.NodeID]}, []domain.PoolSnapshot{pool}, BudgetFacts{}, now); got != RejectBudget {
+				t.Errorf("high-floor eligibility rejection = %q, want %q", got, RejectBudget)
+			}
+		})
+	}
+}
+
+func TestRunRecordsPickedEffortTier(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	tx, d, node, pool := seedBasicFixture(now)
+	pool.Models = []string{"alice"}
+	pool.ModelCapabilities = []domain.ModelCapability{{Name: "alice", Tier: domain.TierHigh, Efforts: []domain.EffortProfile{
+		{Name: "medium", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh},
+	}}}
+	tx.pools[pool.ID] = pool
+	s := New(&seqIDs{})
+	res, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+	if err != nil || !res.Queued {
+		t.Fatalf("enqueue = %+v, %v", res, err)
+	}
+	lease, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Now: now})
+	if err != nil || !lease.Leased {
+		t.Fatalf("pull = %+v, %v", lease, err)
+	}
+	for _, run := range []*domain.Run{res.Run, lease.Run} {
+		if run.Effort != "medium" || run.ModelTier == nil || *run.ModelTier != string(domain.TierMid) {
+			t.Errorf("run = %+v, want medium at mid tier", run)
+		}
 	}
 }

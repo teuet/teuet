@@ -164,7 +164,6 @@ type PolicyThresholds struct {
 	AutoParkDays              int     `json:"auto_park_days,omitempty"`
 	SpotCheckRate             float64 `json:"spot_check_rate,omitempty"`
 	L2WakesPerDossierRev      int     `json:"l2_wakes_per_dossier_rev,omitempty"`
-	L2WakesPerShardHour       int     `json:"l2_wakes_per_shard_hour,omitempty"`
 	L2ContextCapTokens        int     `json:"l2_context_cap_tokens,omitempty"`
 	CapabilityHalfLifeDays    float64 `json:"capability_half_life_days,omitempty"`
 	MinRunsForAutoRouting     int     `json:"min_runs_for_auto_routing,omitempty"`
@@ -242,8 +241,6 @@ type PolicyDiff struct {
 	Autonomy                *AutonomyPolicy          `json:"autonomy,omitempty"` // full replacement
 	RouterOverrides         *RouterStatePayload      `json:"router_overrides,omitempty"`
 	RouterWeightAdjustments []RouterWeightAdjustment `json:"router_weight_adjustments,omitempty"`
-	// DeclarationChanges edits model tiers, costs, or tags after pool owner approval.
-	DeclarationChanges []DeclarationChange `json:"declaration_changes,omitempty"`
 }
 
 // ReplayReport summarizes stage-1 offline replay against the human-curated evaluation set (SPEC §6.4).
@@ -344,58 +341,43 @@ type Proposal struct {
 	Title             string         `json:"title"`
 	Diff              PolicyDiff     `json:"diff"`
 	NamedFailures     []ID           `json:"named_failures"`
-	// SourceCitation and SourceDate name the public evidence (e.g. a named benchmark index or a
-	// vendor price page, with the date it was read) behind a declaration-change proposal
-	// (evaluation requirement 4). A declaration-change proposal is rejected without both.
-	SourceCitation    string        `json:"source_citation,omitempty"`
-	SourceDate        *time.Time    `json:"source_date,omitempty"`
-	ReplaceRuleID     *ID           `json:"replace_rule_id,omitempty"`
-	DeletesRuleID     *ID           `json:"deletes_rule_id,omitempty"`
-	ProposerRunID     *ID           `json:"proposer_run_id,omitempty"`
-	CreatedBy         Principal     `json:"created_by"`
-	BaseGenomeVer     int64         `json:"base_genome_ver"`
-	PromotedGenomeVer *int64        `json:"promoted_genome_ver,omitempty"`
-	ReplayReport      *ReplayReport `json:"replay_report,omitempty"`
-	ShadowReport      *ShadowReport `json:"shadow_report,omitempty"`
-	CanaryReport      *CanaryReport `json:"canary_report,omitempty"`
-	State             ProposalState `json:"state"`
-	DecisionReason    string        `json:"decision_reason,omitempty"`
-	CreatedAt         time.Time     `json:"created_at"`
-	ExpiresAt         time.Time     `json:"expires_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	ReplaceRuleID     *ID            `json:"replace_rule_id,omitempty"`
+	DeletesRuleID     *ID            `json:"deletes_rule_id,omitempty"`
+	ProposerRunID     *ID            `json:"proposer_run_id,omitempty"`
+	CreatedBy         Principal      `json:"created_by"`
+	BaseGenomeVer     int64          `json:"base_genome_ver"`
+	PromotedGenomeVer *int64         `json:"promoted_genome_ver,omitempty"`
+	ReplayReport      *ReplayReport  `json:"replay_report,omitempty"`
+	ShadowReport      *ShadowReport  `json:"shadow_report,omitempty"`
+	CanaryReport      *CanaryReport  `json:"canary_report,omitempty"`
+	State             ProposalState  `json:"state"`
+	DecisionReason    string         `json:"decision_reason,omitempty"`
+	CreatedAt         time.Time      `json:"created_at"`
+	ExpiresAt         time.Time      `json:"expires_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 // Experiment records a pre-registered online canary experiment isolated by layer (SPEC §6.5–§6.6).
 type Experiment struct {
-	ControlInstructionDigest   string          `json:"control_instruction_digest,omitempty"`
-	TreatmentInstructionDigest string          `json:"treatment_instruction_digest,omitempty"`
-	ID                         ID              `json:"id"`
-	ProposalID                 ID              `json:"proposal_id"`
-	Layer                      EvolutionLayer  `json:"layer"`
-	State                      ExperimentState `json:"state"`
-	ControlVer                 string          `json:"control_ver"`
-	TreatmentVer               string          `json:"treatment_ver"`
-	FrozenMetricDefVer         int             `json:"frozen_metric_def_ver"`
-	FrozenOpposingVer          string          `json:"frozen_opposing_ver"`
-	CanaryShare                float64         `json:"canary_share"`
-	MinMeaningfulEffect        float64         `json:"min_meaningful_effect"`
-	ObservationWindow          time.Duration   `json:"observation_window"`
-	StopLossLine               float64         `json:"stop_loss_line"`
-	DefectMarginPP             float64         `json:"defect_margin_pp"`
-	CorrectionMarginRel        float64         `json:"correction_margin_rel"`
-	Alpha                      float64         `json:"alpha"`
-	StartedAt                  time.Time       `json:"started_at"`
-	WindowEndsAt               time.Time       `json:"window_ends_at"`
-	EndedAt                    *time.Time      `json:"ended_at,omitempty"`
-	StopReason                 string          `json:"stop_reason,omitempty"`
-}
-
-// InstructionDigest returns the frozen instruction surface for an arm.
-func (e Experiment) InstructionDigest(arm ExperimentArm) string {
-	if arm == ArmTreatment {
-		return e.TreatmentInstructionDigest
-	}
-	return e.ControlInstructionDigest
+	ID                  ID              `json:"id"`
+	ProposalID          ID              `json:"proposal_id"`
+	Layer               EvolutionLayer  `json:"layer"`
+	State               ExperimentState `json:"state"`
+	ControlVer          string          `json:"control_ver"`
+	TreatmentVer        string          `json:"treatment_ver"`
+	FrozenMetricDefVer  int             `json:"frozen_metric_def_ver"`
+	FrozenOpposingVer   string          `json:"frozen_opposing_ver"`
+	CanaryShare         float64         `json:"canary_share"`
+	MinMeaningfulEffect float64         `json:"min_meaningful_effect"`
+	ObservationWindow   time.Duration   `json:"observation_window"`
+	StopLossLine        float64         `json:"stop_loss_line"`
+	DefectMarginPP      float64         `json:"defect_margin_pp"`
+	CorrectionMarginRel float64         `json:"correction_margin_rel"`
+	Alpha               float64         `json:"alpha"`
+	StartedAt           time.Time       `json:"started_at"`
+	WindowEndsAt        time.Time       `json:"window_ends_at"`
+	EndedAt             *time.Time      `json:"ended_at,omitempty"`
+	StopReason          string          `json:"stop_reason,omitempty"`
 }
 
 // ExperimentAssignment pins one dossier's initial cluster-randomized arm for ITT analysis (SPEC §6.6).

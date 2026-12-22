@@ -15,7 +15,6 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
@@ -859,7 +858,6 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		run.WorktreePath = req.WorktreePath
 	}
 	run.InstructionSurfaceDigest = strings.TrimSpace(req.InstructionSurfaceDigest)
-	deviation, _ := json.Marshal(evolution.InstructionPinDeviation(run.PinnedInstructionSurfaceDigest, run.InstructionSurfaceDigest, c.at))
 	ev := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, run.DossierID)
 	ev.Detail.ReasonCode = req.ErrorClass
 	raw, _ := json.Marshal(evidence.fingerprint.v1)
@@ -867,7 +865,6 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	ev.Detail.Changes = []domain.FieldChange{
 		{Field: receiptFingerprintField, After: raw},
 		{Field: receiptFingerprintVersionField, After: version},
-		{Field: "instruction_pin_deviation", After: deviation},
 	}
 	if req.ErrorMessage != "" {
 		message, _ := domain.RedactText(req.ErrorMessage)

@@ -98,7 +98,7 @@ Set the file mode to `0600` and use the pool IDs for this node.
       "command": "teuet-runtime-codex",
       "pool_id": "alice-codex",
       "models": [
-        {"name":"gpt-5","tier":"strong","efforts":["medium","high"],"tags":["review"],"cost":2}
+        {"name":"gpt-5","efforts":[{"name":"medium","tier":"mid"},{"name":"high","tier":"strong"}],"tags":["review"],"cost":2}
       ]
     }
   ]
@@ -160,28 +160,33 @@ with isolation enabled.
 
 ## 5. Stay current
 
-A release build of `teuet node run` checks its own target version on its own clock; L0 only ever
-advertises one, it never pushes anything. The node's `--upgrade-policy`
-(`auto`, `notify`, or `pinned <version>`; default `notify`) decides what it
-does when its target moves: `auto` fetches the new release, verifies its
-checksum, runs `teuet node doctor` against it, then installs and starts the
-new instance. The old instance drains after the startup check passes. `notify`
-only surfaces an attention item instead. `pinned <version>` only reports
-that target and never installs it automatically.
+A release build of `teuet node run` checks the target version L0 advertises.
+The default `--upgrade-policy notify` raises an attention item when an upgrade
+is available. Use `--upgrade-policy auto` to install it automatically, or
+`--upgrade-policy 'pinned <version>'` to report only the pinned target.
 
-To upgrade by hand, overriding the running node's policy (including a pin):
+Both automatic and manual upgrades download the release, verify its checksum,
+run the candidate's `teuet node doctor`, and replace the installed binary
+while keeping the previous one. Doctor uses the current ledger home and node
+identity, including settings from a joined profile. A checksum or doctor
+failure leaves the installed binary and running node untouched. Manual
+upgrades print the failure, and automatic upgrades raise an owner attention
+item.
+
+To override policy and upgrade by hand:
 
 ```sh
 teuet node upgrade --to <version>
 ```
 
-**Verify:** the command's own output reports either `upgraded ... from
-... to ...; restart the node to run it` or `no upgrade: already at target version`. A failed
-checksum or a failed `node doctor` check leaves the installed binary
-unchanged and prints why.
+Restart the node after a manual upgrade. Auto drains in-flight work after
+installing the binary, then replaces its process with the same arguments and
+environment. On systems without process replacement, configure the service
+manager to restart the node after a clean exit.
 
-If an upgrade ever leaves this machine on a binary it should not be running,
-`teuet node upgrade --rollback` restores the one it replaced.
+If the new binary fails after installation, use
+`teuet node upgrade --rollback` to restore the previous binary, then restart
+the node.
 
 ## 6. Use teuet from your agent
 

@@ -27,15 +27,6 @@ func TestEfficiencyViewExposesProfiles(t *testing.T) {
 	old := scorecardRun("old", "build", "claude", "older-model", "medium", domain.RunSucceeded, start.Add(-24*time.Hour))
 	put(&f.db.tx.runs, old.ID, old)
 
-	proposal := domain.Proposal{
-		ID: "pending", State: domain.ProposalAwaitingApproval,
-		SourceCitation: "Public benchmark", SourceDate: &now,
-		Diff: domain.PolicyDiff{DeclarationChanges: []domain.DeclarationChange{{Model: "model-20", Tier: domain.TierHigh}}},
-	}
-	promoted := proposal
-	promoted.ID, promoted.State = "promoted", domain.ProposalPromoted
-	f.db.tx.proposals = []domain.Proposal{proposal, promoted}
-
 	view := unwrap(f.svc.EfficiencyView(t.Context(), domain.TimeRange{From: now.Add(-time.Hour), To: now}))(t)
 	if len(view.Profiles) != 20 || view.ProfilesTotal.Total != 21 || !view.ProfilesTotal.HasMore {
 		t.Fatalf("profiles = %d of %+v, want 20 of 21", len(view.Profiles), view.ProfilesTotal)
@@ -59,11 +50,6 @@ func TestEfficiencyViewExposesProfiles(t *testing.T) {
 		if check.reading.Value == nil || *check.reading.Value != check.want {
 			t.Errorf("reading = %+v, want %v", check.reading, check.want)
 		}
-	}
-	pending := p.PendingProposals
-	if len(pending) != 1 || pending[0].ID != proposal.ID || pending[0].SourceCitation != proposal.SourceCitation ||
-		pending[0].SourceDate == nil || !pending[0].SourceDate.Equal(now) {
-		t.Errorf("pending proposal = %+v, want citation and date for %s", pending, proposal.ID)
 	}
 	if size := gzipSize(t, view); size > goalsPayloadBudgetGzipBytes {
 		t.Errorf("efficiency gzip payload = %d, want at most %d bytes", size, goalsPayloadBudgetGzipBytes)

@@ -100,12 +100,12 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 	}
 	if input.OK && exhausted {
 		input.OK, input.ErrorClass = false, "quota"
-		if input.RetryAt == nil {
-			input.RetryAt = input.ResetsAt
-		}
 	}
 	next.ProbeOK = &input.OK
 	kind := circuitAlert(strings.ToLower(strings.TrimSpace(input.ErrorClass)))
+	if kind == domain.AlertFailover && input.RetryAt == nil {
+		input.RetryAt = input.ResetsAt
+	}
 	if !input.OK && kind == "" {
 		reason := input.QuotaUnavailable
 		if reason == "" {
@@ -131,9 +131,7 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		!positive {
 		// A passing probe without a measured positive quota reading (codex's login
 		// check) proves only that the credential works, not that the vendor's stated
-		// quota window is over: the circuit stays open until RetryAt (SPEC §8.5) and
-		// ProbeOK keeps the failure, so the incident and its alert stay open too.
-		next.ProbeOK = copyPtr(current.ProbeOK)
+		// quota window is over: the circuit and its failover alert stay open until recovery (SPEC §8.5).
 		return decision
 	}
 	if input.OK {
@@ -149,8 +147,10 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		next.Circuit = domain.CircuitOpen
 		next.IncidentID = incidentID(next.ID, at, d.ids)
 		decision.CircuitOpened = true
-		decision.RaiseAlertKind = &kind
 		next.RetryAt = nil
+	}
+	if decision.CircuitOpened || kind == domain.AlertFailover {
+		decision.RaiseAlertKind = &kind
 	}
 	next.RetryAt = resolveRetry(next.ID, next.IncidentID, at, input.RetryAt, next.RetryAt)
 	return decision

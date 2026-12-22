@@ -27,6 +27,7 @@ type HostL3Spec struct {
 	Effort        string    `json:"effort,omitempty"`
 	ExtraArgs     []string  `json:"extra_args,omitempty"`
 	ResumeArgs    []string  `json:"resume_args,omitempty"`
+	WakeCommand   []string  `json:"wake_command,omitempty"`
 	Dir           string    `json:"dir,omitempty"`
 	ContextPolicy string    `json:"context_policy,omitempty"`
 	ContextWindow int       `json:"context_window,omitempty"` // Model context window in tokens.
@@ -476,10 +477,19 @@ func (h *hostL3Supervisor) sampleAttention(ctx context.Context) domain.L3Attenti
 	return ClassifyPaneTailAttention(strings.Split(string(out), "\n"))
 }
 
-// wakeForContext sends a fixed message to the idle session through its tmux pane.
+// wakeForContext sends a fixed message to the idle session.
 func (h *hostL3Supervisor) wakeForContext(ctx context.Context, message string) error {
 	if h.wakeOverride != nil {
 		return h.wakeOverride(ctx, message)
+	}
+	if wake := h.spec.WakeCommand; len(wake) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		args := append(append([]string(nil), wake[1:]...), message)
+		cmd := exec.CommandContext(ctx, wake[0], args...)
+		cmd.Dir = h.spec.Dir
+		cmd.Env = append(cmd.Environ(), "TEUET_HOST_L3_MEMBER="+string(h.spec.Member), "TEUET_L3_SESSION="+h.sessionPath)
+		return cmd.Run()
 	}
 	h.mu.Lock()
 	useTmux := h.useTmux

@@ -359,7 +359,10 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}
-		run = func(home string) error { return runNodeUpgrade(ctx, cfg, defaultNodeUpgradeDeps(), stdout) }
+		cfg.Target = targetFlags.withOverrides(cfg.Target)
+		run = func(home string) error {
+			return runNodeUpgrade(ctx, home, cfg, stdout)
+		}
 	case args[0] == "node" && args[1] == "register":
 		cfg, err := parseNodeRegisterArgs(args[2:])
 		if err != nil {

@@ -184,23 +184,11 @@ func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, r
 		version  domain.GenomeVersion
 	)
 	err := s.update(ctx, actor, func(c command) error {
-		if c.planner != nil {
-			p, err := c.tx.Proposal(ctx, req.ProposalID)
-			if err != nil {
-				return err
-			}
-			if len(p.Diff.DeclarationChanges) > 0 {
-				return ErrForbidden
-			}
-		}
 		if err := c.ensureGenome(); err != nil {
 			return err
 		}
 		var err error
 		proposal, version, err = s.cfg.Evolution.ApproveProposal(ctx, c.tx, actor, req, c.at)
-		if errors.Is(err, evolution.ErrDeclarationOwner) {
-			return ErrForbidden
-		}
 		return err
 	})
 	if err != nil {

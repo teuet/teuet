@@ -1127,12 +1127,8 @@ func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.Effic
 		if err != nil {
 			return err
 		}
-		proposals, err := r.Proposals(ctx, nil)
-		if err != nil {
-			return err
-		}
 		samples := scorecardSamples(settled, indexDossiers(dossiers), false)
-		view.Profiles, view.ProfilesTotal = modelProfiles(samples, proposals, view.AsOf)
+		view.Profiles, view.ProfilesTotal = modelProfiles(samples, view.AsOf)
 		return nil
 	})
 }

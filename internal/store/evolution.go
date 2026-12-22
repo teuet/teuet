@@ -234,7 +234,7 @@ func (r *ledgerReader) GenomeVersions(ctx context.Context, track domain.GenomeTr
 const proposalColumns = `id, track, layer, ladder_rung, skip_justification, title, diff_json, named_failures_json,
 	replace_rule_id, deletes_rule_id, proposer_run_id, created_by, created_by_kind, base_genome_ver,
 	promoted_genome_ver, replay_report_json, shadow_report_json, canary_report_json,
-	state, decision_reason, created_at, expires_at, updated_at, source_citation, source_date`
+	state, decision_reason, created_at, expires_at, updated_at`
 
 func scanProposal(row scanner) (domain.Proposal, error) {
 	var d domain.Proposal
@@ -246,8 +246,7 @@ func scanProposal(row scanner) (domain.Proposal, error) {
 		jsonColumn{value: &d.ShadowReport, nullable: true},
 		jsonColumn{value: &d.CanaryReport, nullable: true},
 		&d.State, &d.DecisionReason,
-		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt},
-		&d.SourceCitation, timestampColumn{&d.SourceDate})
+		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt})
 	return d, err
 }
 
@@ -260,7 +259,7 @@ func proposalValues(d domain.Proposal) []any {
 		jsonColumn{value: normalizeShadowReport(d.ShadowReport), nullable: true},
 		jsonColumn{value: normalizeCanaryReport(d.CanaryReport), nullable: true},
 		d.State, d.DecisionReason,
-		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro(), d.SourceCitation, unixMicro(d.SourceDate)}
+		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro()}
 }
 
 func (r *ledgerReader) Proposal(ctx context.Context, id domain.ID) (domain.Proposal, error) {
@@ -274,14 +273,14 @@ func (r *ledgerReader) Proposals(ctx context.Context, state *domain.ProposalStat
 const experimentColumns = `id, proposal_id, layer, state, control_ver, treatment_ver,
 	frozen_metric_def_ver, frozen_opposing_ver, canary_share, min_meaningful_effect,
 	observation_window_ns, stop_loss_line, defect_margin_pp, correction_margin_rel, alpha,
-	started_at, window_ends_at, ended_at, stop_reason, control_instruction_digest, treatment_instruction_digest`
+	started_at, window_ends_at, ended_at, stop_reason`
 
 func scanExperiment(row scanner) (domain.Experiment, error) {
 	var d domain.Experiment
 	err := row.Scan(&d.ID, &d.ProposalID, &d.Layer, &d.State, &d.ControlVer, &d.TreatmentVer,
 		&d.FrozenMetricDefVer, &d.FrozenOpposingVer, &d.CanaryShare, &d.MinMeaningfulEffect,
 		&d.ObservationWindow, &d.StopLossLine, &d.DefectMarginPP, &d.CorrectionMarginRel, &d.Alpha,
-		timestampColumn{&d.StartedAt}, timestampColumn{&d.WindowEndsAt}, timestampColumn{&d.EndedAt}, &d.StopReason, &d.ControlInstructionDigest, &d.TreatmentInstructionDigest)
+		timestampColumn{&d.StartedAt}, timestampColumn{&d.WindowEndsAt}, timestampColumn{&d.EndedAt}, &d.StopReason)
 	return d, err
 }
 
@@ -289,7 +288,7 @@ func experimentValues(d domain.Experiment) []any {
 	return []any{d.ID, d.ProposalID, d.Layer, d.State, d.ControlVer, d.TreatmentVer,
 		d.FrozenMetricDefVer, d.FrozenOpposingVer, d.CanaryShare, d.MinMeaningfulEffect,
 		d.ObservationWindow, d.StopLossLine, d.DefectMarginPP, d.CorrectionMarginRel, d.Alpha,
-		d.StartedAt.UnixMicro(), d.WindowEndsAt.UnixMicro(), unixMicro(d.EndedAt), d.StopReason, d.ControlInstructionDigest, d.TreatmentInstructionDigest}
+		d.StartedAt.UnixMicro(), d.WindowEndsAt.UnixMicro(), unixMicro(d.EndedAt), d.StopReason}
 }
 
 func (r *ledgerReader) Experiment(ctx context.Context, id domain.ID) (domain.Experiment, error) {

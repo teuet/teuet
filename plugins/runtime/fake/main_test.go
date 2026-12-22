@@ -15,6 +15,7 @@ import (
 )
 
 func TestFakeAdapterBinaryEndToEnd(t *testing.T) {
+	t.Setenv("TEUET_RUN_ROLE", "")
 	bin := filepath.Join(t.TempDir(), "fake-adapter")
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -155,9 +156,9 @@ func initTempGitRepo(t *testing.T) string {
 	run := func(args ...string) {
 		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 		cmd.Env = plugin.MergeEnv(nil, map[string]string{
-			"GIT_AUTHOR_NAME":     "teuet-test",
+			"GIT_AUTHOR_NAME":     "alice",
 			"GIT_AUTHOR_EMAIL":    "test@example.invalid",
-			"GIT_COMMITTER_NAME":  "teuet-test",
+			"GIT_COMMITTER_NAME":  "bob",
 			"GIT_COMMITTER_EMAIL": "test@example.invalid",
 		})
 		if out, err := cmd.CombinedOutput(); err != nil {

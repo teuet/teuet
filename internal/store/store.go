@@ -303,6 +303,7 @@ type Tx interface {
 	UpdateDigestDelivery(context.Context, domain.ID, bool, string, domain.AuditRow) error
 	InsertWakeTrigger(context.Context, domain.WakeTrigger, domain.AuditRow) error
 	ConsumeWakeTriggers(ctx context.Context, triggerIDs []domain.ID, runID domain.ID, consumedAt time.Time, event domain.AuditRow) error
+	ResolvePendingWakeTriggers(ctx context.Context, dossierID domain.ID, event domain.AuditRow) error
 	UpsertShardLock(ctx context.Context, expectedEpoch int64, lock domain.ShardLock, event domain.AuditRow) error
 	// UpsertHostedL3Lease grants or renews the per-member hosted-L3 lease; expectedEpoch
 	// follows the same CAS convention as UpsertShardLock (0 for initial insert).

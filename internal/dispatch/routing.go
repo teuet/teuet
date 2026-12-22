@@ -13,34 +13,10 @@ import (
 	"github.com/teuet/teuet/internal/genome"
 )
 
-// The table is ordered from lowest to highest. Aliases are matched in model-name
-// token order, so the first recognized token selects the tier.
-var modelTiers = [...]struct {
-	tier    domain.ModelTier
-	aliases []string
-	reserve float64
-	scale   float64
-}{
-	{domain.TierLow, []string{"low", "mini", "haiku", "flash", "nano", "small", "lite"}, 0.05, 0.5},
-	{domain.TierMid, []string{"mid", "sonnet", "medium", "standard"}, 0.10, 1.0},
-	{domain.TierHigh, []string{"high", "large", "reasoning"}, 0.25, 2.0},
-	{domain.TierStrong, []string{"strong", "opus", "o1", "o3", "pro", "max"}, 0.50, 3.0},
-}
+var modelTiers = domain.RoutingTiers()
 
 func tierRank(tier domain.ModelTier) int {
-	for rank, row := range modelTiers {
-		if tier == row.tier {
-			return rank
-		}
-	}
-	return -1
-}
-
-func minTierRank(tier *domain.ModelTier) int {
-	if tier == nil {
-		return -1
-	}
-	return tierRank(*tier)
+	return slices.Index(modelTiers[:], tier)
 }
 
 func isDeterministicRole(role domain.RunRole) bool {
@@ -55,20 +31,6 @@ func validRunRole(role domain.RunRole) bool {
 	default:
 		return false
 	}
-}
-
-func modelRank(model string) int {
-	tokens := strings.FieldsFunc(strings.ToLower(model), func(r rune) bool {
-		return strings.ContainsRune("-_:/ .", r)
-	})
-	for _, token := range tokens {
-		for rank, row := range modelTiers {
-			if slices.Contains(row.aliases, token) {
-				return rank
-			}
-		}
-	}
-	return -1
 }
 
 func effortRank(effort string) int {
@@ -86,61 +48,37 @@ func effortRank(effort string) int {
 	}
 }
 
-// effortProfileCandidate is one (model, effort) profile considered during escalation, carrying
-// the tier and cost it actually resolves to (the profile's own override, else the capability's)
-// and its name-ladder strength, so candidates can be compared the same way regardless of which
-// pool or model declared them (SPEC §4.3 requirement 1).
-type effortProfileCandidate struct {
-	profile  domain.EffortProfile
-	tier     domain.ModelTier
-	rank     int
-	cost     *float64
-	strength int
-}
-
-func effortProfileCandidates(cap domain.ModelCapability) []effortProfileCandidate {
-	if len(cap.Efforts) == 0 {
-		return nil
+// pickProfile uses the shared target, or the highest tier below it if necessary.
+func pickProfile(cap domain.ModelCapability, floor, target int) (domain.EffortProfile, bool) {
+	var choices []domain.EffortProfile
+	bestBand := -1
+	priced := true
+	for _, profile := range cap.Efforts {
+		profile.Tier, profile.Cost = cap.EffortTierCost(profile)
+		rank := tierRank(profile.Tier)
+		band := min(rank, target)
+		if rank < floor || band < bestBand {
+			continue
+		}
+		if band > bestBand {
+			choices, bestBand, priced = choices[:0], band, true
+		}
+		choices = append(choices, profile)
+		priced = priced && profile.Cost != nil
 	}
-	out := make([]effortProfileCandidate, len(cap.Efforts))
-	for i, p := range cap.Efforts {
-		tier, cost := cap.EffortTierCost(p)
-		strength := effortRank(p.Name)
-		rank := strength
-		if tier != "" {
-			rank = tierRank(tier)
-		}
-		out[i] = effortProfileCandidate{profile: p, tier: tier, rank: rank, cost: cost, strength: strength}
+	if len(choices) == 0 {
+		return domain.EffortProfile{}, false
 	}
-	return out
-}
-
-// orderEffortProfiles sorts (model, effort) profiles by tier floor ascending, then declared
-// cost ascending (a profile with no resolved cost sorts after every costed one, since it can't
-// be compared), then by strength (the effort's own name-ladder rank) ascending, then by name for
-// a deterministic tie-break (K2). This is the cross-pool ordering escalation steps over (SPEC
-// §4.3 requirement 1), on top of the existing cross-pool cost ordering among whole models.
-func orderEffortProfiles(cands []effortProfileCandidate) []effortProfileCandidate {
-	out := slices.Clone(cands)
-	slices.SortStableFunc(out, func(a, b effortProfileCandidate) int {
-		if a.rank != b.rank {
-			return cmp.Compare(a.rank, b.rank)
+	best := slices.MinFunc(choices, func(a, b domain.EffortProfile) int {
+		if priced {
+			if order := cmp.Compare(*a.Cost, *b.Cost); order != 0 {
+				return order
+			}
 		}
-		switch {
-		case a.cost == nil && b.cost == nil:
-		case a.cost == nil:
-			return 1
-		case b.cost == nil:
-			return -1
-		case *a.cost != *b.cost:
-			return cmp.Compare(*a.cost, *b.cost)
-		}
-		if a.strength != b.strength {
-			return cmp.Compare(a.strength, b.strength)
-		}
-		return strings.Compare(a.profile.Name, b.profile.Name)
+		return cmp.Or(cmp.Compare(tierRank(a.Tier), tierRank(b.Tier)),
+			cmp.Compare(effortRank(a.Name), effortRank(b.Name)), strings.Compare(a.Name, b.Name))
 	})
-	return out
+	return best, true
 }
 
 func desiredTags(dossier *domain.Dossier, role domain.RunRole) []string {
@@ -226,231 +164,53 @@ func countTagMatches(modelTags, desired []string) int {
 	return n
 }
 
-type modelChoice struct {
-	name       string
-	tier       domain.ModelTier
-	targetTier domain.ModelTier
-	effort     string
-	exact      bool
-	classified bool
-	tagMatches int
-	// cost is the owner's declared relative cost for this model (SPEC §4.3), carried through
-	// from domain.ModelCapability.Cost unchanged. Nil means the owner declared none.
-	cost *float64
-	// coversEscalation is set when capability failures were absorbed by this model's
-	// declared effort ladder. A model with no ladder matches the escalated tier with an
-	// empty effort; cost order must not prefer that over a real effort step (SPEC §4.3).
-	coversEscalation bool
-}
-
-// selectModels applies declared model capabilities (falling back to name-token inference),
-// tier floors, effort selection/escalation, and soft tag matching.
-// For a model with declared efforts, default effort is the lowest effort meeting the role's
-// base tier floor, and capability failures raise effort before escalating to a stronger model.
-func selectModels(
-	pool domain.PoolSnapshot,
-	effectiveTier domain.ModelTier,
-	baseTier domain.ModelTier,
-	minTier *domain.ModelTier,
-	role domain.RunRole,
-	capFailures int,
-	desired []string,
-	suitable []string,
-	expand bool,
-	lowestEffort bool,
-	retainAll bool,
-) []modelChoice {
-	if baseTier == "" {
-		baseTier = effectiveTier
+func modelArms(arm armCandidate, floor, target int, desired, suitable []string, rebase bool) []armCandidate {
+	caps := make(map[string]domain.ModelCapability, len(arm.pool.ModelCapabilities))
+	models := slices.Clone(arm.pool.Models)
+	for _, cap := range arm.pool.ModelCapabilities {
+		name := strings.TrimSpace(cap.Name)
+		caps[name] = cap
+		models = append(models, name)
 	}
-	floorRank := tierRank(baseTier)
-	effectiveRank := tierRank(effectiveTier)
-	minRank := max(0, minTierRank(minTier))
-	if effectiveRank < minRank {
-		return nil
-	}
-	maxRank := len(modelTiers) - 1
-
-	capByName := make(map[string]domain.ModelCapability, len(pool.ModelCapabilities))
-	for _, c := range pool.ModelCapabilities {
-		if name := strings.TrimSpace(c.Name); name != "" {
-			capByName[name] = c
-		}
-	}
-
-	rawModels := make([]string, 0, len(pool.Models)+len(pool.ModelCapabilities))
-	rawModels = append(rawModels, pool.Models...)
-	for _, c := range pool.ModelCapabilities {
-		rawModels = append(rawModels, c.Name)
-	}
-
-	seen := make(map[string]struct{}, len(rawModels))
-	var out []modelChoice
-	var unclassified string
-	hasClassified := false
-	for _, raw := range rawModels {
+	seen := make(map[string]bool, len(models))
+	var out []armCandidate
+	for _, raw := range models {
 		model := strings.TrimSpace(raw)
-		if model == "" {
+		if model == "" || seen[model] {
 			continue
 		}
-		if _, dup := seen[model]; dup {
+		seen[model] = true
+		cap := caps[model]
+		rebaseOnly := len(cap.Tags) == 1 && cap.Tags[0] == "rebase"
+		if (rebaseOnly && !rebase) || !tagsIntersect(cap.Tags, suitable) {
 			continue
 		}
-		seen[model] = struct{}{}
-
-		cap, hasCap := capByName[model]
-		// Suitability (SPEC §4.3 requirement 2): a model that declares tags is eligible only for
-		// work whose tags intersect them; an untagged model stays eligible for everything.
-		if hasCap && !tagsIntersect(cap.Tags, suitable) {
-			continue
-		}
-		rank := -1
-		if hasCap && cap.Tier != "" {
-			rank = tierRank(cap.Tier)
-		} else {
-			rank = modelRank(model)
-		}
-		if rank < 0 {
-			if unclassified == "" {
-				unclassified = model
+		choice := arm
+		choice.model, choice.tier, choice.cost = &model, cmp.Or(cap.Tier, domain.TierMid), cap.Cost
+		if len(cap.Efforts) > 0 {
+			profile, ok := pickProfile(cap, floor, target)
+			if !ok {
+				continue
 			}
-			continue
+			choice.effort, choice.tier, choice.cost = profile.Name, profile.Tier, profile.Cost
 		}
-		hasClassified = true
-
-		profiles := orderEffortProfiles(effortProfileCandidates(cap))
-		targetRank := effectiveRank
-		effort := ""
-		effortCost := cap.Cost
-		if len(profiles) > 0 {
-			baseIdx := len(profiles) - 1
-			for i, p := range profiles {
-				if p.rank >= floorRank {
-					baseIdx = i
-					break
-				}
-			}
-			extraSteps := (len(profiles) - 1) - baseIdx
-			if capFailures <= extraSteps {
-				// Absorbed by this model's own ladder: the model still sits at the role's
-				// floor tier (it only raised its declared effort), so the hard reqMin check
-				// below must not demand the stronger tier the chosen profile's rank implies,
-				// or a model whose own ladder covers the failure would be excluded outright
-				// before ever reaching tier-order ranking (the escalate-before-switch rule
-				// 6148918 fixed).
-				chosen := profiles[baseIdx+capFailures]
-				effort, effortCost = chosen.profile.Name, chosen.cost
-				targetRank = floorRank
-			} else {
-				chosen := profiles[len(profiles)-1]
-				effort, effortCost = chosen.profile.Name, chosen.cost
-				targetRank = min(floorRank+(capFailures-extraSteps), maxRank)
-			}
-		} else if lowestEffort {
-			// A rebase-only rework wants the fleet's lowest declared tier, not just the
-			// lowest effort step of whichever model already met the role's usual floor. A
-			// model with no declared effort ladder (e.g. a plain {"name":"haiku","tier":
-			// "low"}) has no per-model steps to pick from, but it still belongs at the
-			// rebase's floor tier when it has no capability failures to escalate past.
-			targetRank = min(floorRank+capFailures, maxRank)
+		if tierRank(choice.tier) >= floor {
+			choice.tagMatches = countTagMatches(cap.Tags, desired)
+			out = append(out, choice)
 		}
-
-		reqMin := minRank
-		if !expand || domain.MetaRole(role) || capFailures > 0 {
-			reqMin = max(reqMin, targetRank)
-		}
-		if rank >= reqMin && rank <= maxRank {
-			out = append(out, modelChoice{
-				name:             model,
-				tier:             modelTiers[rank].tier,
-				targetTier:       modelTiers[targetRank].tier,
-				effort:           effort,
-				exact:            rank == targetRank,
-				classified:       true,
-				tagMatches:       countTagMatches(cap.Tags, desired),
-				cost:             effortCost,
-				coversEscalation: capFailures > 0 && effort != "",
-			})
-		}
-	}
-	if !hasClassified && unclassified != "" {
-		cap := capByName[unclassified]
-		out = append(out, modelChoice{
-			name:       unclassified,
-			tier:       effectiveTier,
-			targetTier: effectiveTier,
-			exact:      false,
-			classified: false,
-			tagMatches: countTagMatches(cap.Tags, desired),
-		})
-	}
-	if !expand && !retainAll && len(out) > 1 {
-		better := betterStaticModelChoice
-		if everyChoiceDeclaresCost(out) {
-			better = betterCostModelChoice
-		}
-		best := out[0]
-		for _, choice := range out[1:] {
-			if better(choice, best) {
-				best = choice
-			}
-		}
-		out[0] = best
-		out = out[:1]
 	}
 	return out
 }
 
-func everyChoiceDeclaresCost(choices []modelChoice) bool {
-	for _, c := range choices {
-		if c.cost == nil {
-			return false
-		}
-	}
-	return true
-}
-
-func betterStaticModelChoice(a, b modelChoice) bool {
-	if a.coversEscalation != b.coversEscalation {
-		return a.coversEscalation
-	}
-	if a.exact != b.exact {
-		return a.exact
-	}
-	if ra, rb := tierRank(a.tier), tierRank(b.tier); ra != rb {
-		return ra < rb
-	}
-	return a.tagMatches > b.tagMatches
-}
-
-// betterCostModelChoice orders candidates whose tier already meets the role's floor by the
-// owner's own declared relative cost (SPEC §4.3): cheapest first, the stronger tier breaking a
-// tie on equal cost, and declaration order (the stable iteration a already preserves) breaking
-// any further tie. A model that is both costlier and weaker than another candidate never wins:
-// it loses on the cost key when strictly costlier, or on the tier key when tied on cost.
-func betterCostModelChoice(a, b modelChoice) bool {
-	if a.coversEscalation != b.coversEscalation {
-		return a.coversEscalation
-	}
-	if *a.cost != *b.cost {
-		return *a.cost < *b.cost
-	}
-	return tierRank(a.tier) > tierRank(b.tier)
-}
-
 type armCandidate struct {
-	node             domain.Node
-	pool             domain.PoolSnapshot
-	model            *string
-	tier             domain.ModelTier
-	targetTier       domain.ModelTier
-	effort           string
-	exactModel       bool
-	classifiedModel  bool
-	tagMatches       int
-	cost             *float64
-	coversEscalation bool
-	score            *genome.ScoredArm
+	node       domain.Node
+	pool       domain.PoolSnapshot
+	model      *string
+	tier       domain.ModelTier
+	effort     string
+	tagMatches int
+	cost       *float64
+	score      *genome.ScoredArm
 }
 
 func (c armCandidate) scoringInput() genome.ArmCandidate {
@@ -580,7 +340,6 @@ func filterArms(
 	effectiveTier domain.ModelTier,
 	capReason string,
 	inFlightByPool map[domain.ID]int,
-	expandBandit bool,
 	now time.Time,
 	lowestEffort bool,
 ) filterOutcome {
@@ -640,33 +399,29 @@ func filterArms(
 	if isDeterministicRole(role) {
 		return filterOutcome{survivors: candidates, waitReason: domain.WaitNone}
 	}
-	var minTier *domain.ModelTier
-	capFailures := 0
-	if dossier != nil {
-		minTier = dossier.MinModelTier
-		capFailures = genome.CapabilityFailuresOnIntent(*dossier, role)
+	rebase := role == domain.RunWorker && lowestEffort
+	target := tierRank(effectiveTier)
+	floor := tierRank(domain.BaseTier(dossier, role, rebase))
+	if dossier == nil || genome.CapabilityFailuresOnIntent(*dossier, role) == 0 {
+		floor = max(floor, target)
 	}
-	baseTier := domain.BaseTier(dossier, role, lowestEffort)
-	desired := desiredTags(dossier, role)
-	suitable := suitabilityTags(dossier)
-	allPriced := true
-	for _, c := range candidates {
-		choices := selectModels(c.pool, effectiveTier, baseTier, minTier, role, capFailures, desired, suitable, false, lowestEffort, true)
-		if !everyChoiceDeclaresCost(choices) {
-			allPriced = false
-		}
+	desired, suitable := desiredTags(dossier, role), suitabilityTags(dossier)
+	if rebase {
+		suitable = append(suitable, "rebase")
 	}
-	step5 := make([]armCandidate, 0, len(candidates))
-	for _, c := range candidates {
-		for _, ch := range selectModels(c.pool, effectiveTier, baseTier, minTier, role, capFailures, desired, suitable, expandBandit, lowestEffort, allPriced) {
-			name := ch.name
-			c.model, c.tier, c.targetTier, c.effort = &name, ch.tier, ch.targetTier, ch.effort
-			c.exactModel, c.classifiedModel, c.tagMatches = ch.exact, ch.classified, ch.tagMatches
-			c.coversEscalation = ch.coversEscalation
-			if allPriced {
-				c.cost = ch.cost
+
+	var step5 []armCandidate
+	bestBand := -1
+	for _, arm := range candidates {
+		for _, choice := range modelArms(arm, floor, target, desired, suitable, rebase) {
+			band := min(tierRank(choice.tier), target)
+			if band < bestBand {
+				continue
 			}
-			step5 = append(step5, c)
+			if band > bestBand {
+				step5, bestBand = step5[:0], band
+			}
+			step5 = append(step5, choice)
 		}
 	}
 	if len(step5) == 0 {
@@ -679,7 +434,7 @@ func filterArms(
 // WorkerEligibility explains enqueue-time eligibility from the same snapshot used for admission.
 func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, budget BudgetFacts, now time.Time) Rejection {
 	const role = domain.RunWorker
-	return filterArms(nodes, pools, &d, role, genome.RequestedTier(d, role), budget.capReached(d, role, false), nil, true, now, false).rejection
+	return filterArms(nodes, pools, &d, role, genome.RequestedTier(d, role), budget.capReached(d, role, false), nil, now, false).rejection
 }
 
 // WorkerStateReady is the state and coordination check shared by the sweep and detector.
@@ -696,8 +451,8 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot)
 		}) {
 			continue
 		}
-		tier := domain.BaseTier(nil, domain.RunCoordinator, false)
-		if len(selectModels(pool, tier, tier, nil, domain.RunCoordinator, 0, desiredTags(nil, domain.RunCoordinator), suitabilityTags(nil), false, false, false)) > 0 {
+		mid := tierRank(domain.TierMid)
+		if len(modelArms(armCandidate{pool: pool}, mid, mid, nil, nil, false)) > 0 {
 			return true
 		}
 	}
@@ -741,7 +496,7 @@ func preserveQueuedArm(candidates []armCandidate, run domain.Run) (armCandidate,
 }
 
 // tierOr is the model tier the arm actually runs at, or fallback when the arm does not
-// classify one (deterministic roles, unclassified models).
+// classify one (deterministic roles).
 func (c armCandidate) tierOr(fallback domain.ModelTier) domain.ModelTier {
 	if c.tier != "" {
 		return c.tier
@@ -757,32 +512,16 @@ func rankArms(
 	survivors []armCandidate,
 	pref armPreferences,
 	staticMode bool,
-	effectiveTier domain.ModelTier,
 ) []armCandidate {
-	pool := survivors
-	if staticMode && effectiveTier != "" {
-		defaultTarget := tierRank(effectiveTier)
-		filtered := make([]armCandidate, 0, len(survivors))
-		for _, c := range survivors {
-			target := defaultTarget
-			if c.targetTier != "" {
-				target = tierRank(c.targetTier)
-			}
-			if !c.classifiedModel || tierRank(c.tier) >= target {
-				filtered = append(filtered, c)
-			}
-		}
-		pool = filtered
-	}
 	byCost := staticMode
-	for _, c := range pool {
+	for _, c := range survivors {
 		if c.cost == nil {
 			byCost = false
 			break
 		}
 	}
-	sorted := slices.Clone(pool)
-	slices.SortFunc(sorted, func(a, b armCandidate) int {
+	sorted := slices.Clone(survivors)
+	slices.SortStableFunc(sorted, func(a, b armCandidate) int {
 		// 1. Resume hint: prefer the predecessor run's node (SPEC §8.7).
 		if pref.preferNodeID != "" {
 			aPref := a.node.ID == pref.preferNodeID
@@ -834,15 +573,6 @@ func rankArms(
 				return -1
 			}
 		}
-		// 4. A capability failure raises a declared effort before cost order may move
-		// to a stronger model that has no effort ladder (SPEC §4.3). At zero failures
-		// every candidate has coversEscalation false, so cheapest-meeting-floor is unchanged.
-		if a.coversEscalation != b.coversEscalation {
-			if a.coversEscalation {
-				return -1
-			}
-			return 1
-		}
 		if byCost {
 			// 4a. Cost order (KR goal): among models meeting the tier floor, cheapest
 			// first, then by tier descending, instead of the usual nearest-tier
@@ -854,26 +584,8 @@ func rankArms(
 				return cmp.Compare(rb, ra)
 			}
 		} else if staticMode {
-			// 4a. Static fallback: exact tier match over higher-tier fallback, then nearest higher tier.
-			if a.exactModel != b.exactModel {
-				if a.exactModel {
-					return -1
-				}
-				return 1
-			}
-			if a.classifiedModel != b.classifiedModel {
-				if a.classifiedModel {
-					return -1
-				}
-				return 1
-			}
-			if a.classifiedModel && b.classifiedModel {
-				if ra, rb := tierRank(a.tier), tierRank(b.tier); ra != rb {
-					if ra < rb {
-						return -1
-					}
-					return 1
-				}
+			if ra, rb := tierRank(a.tier), tierRank(b.tier); ra != rb {
+				return cmp.Compare(ra, rb)
 			}
 		}
 		// 3b. Proactive health: a pool near its quota floor or recovering loses to a healthy one.
@@ -926,6 +638,9 @@ func rankArms(
 		}
 		if c := strings.Compare(string(a.node.ID), string(b.node.ID)); c != 0 {
 			return c
+		}
+		if staticMode && !byCost {
+			return 0 // preserve model declaration order with incomplete costs
 		}
 		return strings.Compare(modelName(a.model), modelName(b.model))
 	})

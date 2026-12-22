@@ -134,8 +134,8 @@ func (f *m2Fleet) completedWorker(d domain.Dossier, router, runtime string, pass
 	}
 	return f.insertRun(domain.Run{
 		DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunWorker, Runtime: runtime,
-		PinnedInstructionSurfaceDigest: f.instructionDigest, InstructionSurfaceDigest: f.instructionDigest,
-		NodeID: "worker-node", LeaseEpoch: 1, Model: new("mid"), ModelTier: new(string(domain.TierMid)),
+		InstructionSurfaceDigest: f.instructionDigest,
+		NodeID:                   "worker-node", LeaseEpoch: 1, Model: new("mid"), ModelTier: new(string(domain.TierMid)),
 		RouterStateVer: router, PolicyPackVer: d.PolicyPackVer,
 		Cost: &cost, CostBasis: new(domain.BasisMeasured), Outcome: &outcome, EndedAt: new(f.clock.Now()),
 	})

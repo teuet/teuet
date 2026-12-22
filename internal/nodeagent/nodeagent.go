@@ -88,91 +88,177 @@ type WorktreeManager interface {
 	ChangedPaths(ctx context.Context, worktreePath string) ([]string, error)
 }
 
-// RuntimeSpec binds a declared runtime name to its out-of-process adapter command and pool (SPEC §12.2).
-// In JSON, "models" accepts plain model names, capability declaration objects
-// ({"name":"…","tier":"…","efforts":[…],"tags":[…]}), or a mix of both.
+// RuntimeSpec binds an adapter command to a pool and its resolved model capabilities.
 type RuntimeSpec struct {
-	Name              string                   `json:"name"`
-	Command           string                   `json:"command"`
-	Args              []string                 `json:"args"`
-	PoolID            domain.ID                `json:"pool_id"`
-	Models            []string                 `json:"models"`
-	ModelCapabilities []domain.ModelCapability `json:"model_capabilities,omitempty"`
-	DeclarationsAt    *time.Time               `json:"declarations_at,omitempty"`
+	Name              string                       `json:"name"`
+	Command           string                       `json:"command"`
+	Args              []string                     `json:"args"`
+	PoolID            domain.ID                    `json:"pool_id"`
+	Models            []string                     `json:"models"`
+	ModelCapabilities []domain.ModelCapability     `json:"model_capabilities,omitempty"`
+	TierLines         map[domain.ModelTier]float64 `json:"tier_lines,omitempty"`
+	Source            string                       `json:"source,omitempty"`
+	Date              string                       `json:"date,omitempty"`
+
+	declarations *runtimeJSON
+	profiles     []ModelProfile
 }
 
-// UnmarshalJSON decodes a RuntimeSpec whose "models" array may mix plain model names and capability objects.
-func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		Name              string                   `json:"name"`
-		Command           string                   `json:"command"`
-		Args              []string                 `json:"args"`
-		PoolID            domain.ID                `json:"pool_id"`
-		Models            []json.RawMessage        `json:"models"`
-		ModelCapabilities []domain.ModelCapability `json:"model_capabilities"`
-		DeclarationsAt    *time.Time               `json:"declarations_at"`
+type runtimeSpecFields RuntimeSpec
+
+type runtimeJSON struct {
+	runtimeSpecFields
+	Models       []json.RawMessage `json:"models"`
+	Capabilities []json.RawMessage `json:"model_capabilities,omitempty"`
+}
+
+// Keep the owner's facts when saving a joined profile.
+func (s RuntimeSpec) MarshalJSON() ([]byte, error) {
+	if s.declarations == nil {
+		return json.Marshal(runtimeSpecFields(s))
 	}
+	raw := *s.declarations
+	raw.runtimeSpecFields = runtimeSpecFields(s)
+	return json.Marshal(raw)
+}
+
+func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
+	var raw runtimeJSON
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	s.Name = raw.Name
-	s.Command = raw.Command
-	s.Args = raw.Args
-	s.PoolID = raw.PoolID
-	s.DeclarationsAt = raw.DeclarationsAt
-	s.Models = nil
-	s.ModelCapabilities = nil
-
-	capsByName := make(map[string]domain.ModelCapability)
-	addModel := func(name string) {
-		if name != "" && !slices.Contains(s.Models, name) {
-			s.Models = append(s.Models, name)
+	*s = RuntimeSpec(raw.runtimeSpecFields)
+	s.declarations = &raw
+	if s.Date != "" {
+		if _, err := time.Parse(time.DateOnly, s.Date); err != nil {
+			return fmt.Errorf("invalid declaration date %q: %w", s.Date, err)
 		}
 	}
-	for _, elem := range raw.Models {
-		trimmed := bytes.TrimSpace(elem)
-		if len(trimmed) == 0 {
-			continue
+	tiers := domain.RoutingTiers()
+	if s.TierLines != nil {
+		for i, tier := range tiers {
+			line, ok := s.TierLines[tier]
+			if !ok || len(s.TierLines) != len(tiers) || (i > 0 && line <= s.TierLines[tiers[i-1]]) {
+				return errors.New("tier_lines requires increasing low, mid, high and strong scores")
+			}
 		}
-		if trimmed[0] == '"' {
+	}
+
+	type modelDeclaration struct {
+		capability domain.ModelCapability
+		profiles   []ModelProfile
+	}
+	declared := make(map[string]modelDeclaration)
+	for _, elem := range slices.Concat(raw.Models, raw.Capabilities) {
+		if bytes.HasPrefix(bytes.TrimSpace(elem), []byte{'"'}) {
 			var name string
-			if err := json.Unmarshal(trimmed, &name); err != nil {
+			if err := json.Unmarshal(elem, &name); err != nil {
 				return fmt.Errorf("invalid model name: %w", err)
 			}
 			name = strings.TrimSpace(name)
 			if name == "" {
 				return errors.New("model name must not be empty")
 			}
-			addModel(name)
+			if !slices.Contains(s.Models, name) {
+				s.Models = append(s.Models, name)
+			}
 			continue
 		}
-		var cap domain.ModelCapability
-		if err := json.Unmarshal(trimmed, &cap); err != nil {
-			return fmt.Errorf("invalid model capability: %w", err)
-		}
-		norm, err := domain.NormalizeModelCapability(cap)
+		cap, profiles, err := s.resolveModel(elem)
 		if err != nil {
 			return err
 		}
-		addModel(norm.Name)
-		capsByName[norm.Name] = norm
-	}
-	for _, cap := range raw.ModelCapabilities {
-		norm, err := domain.NormalizeModelCapability(cap)
-		if err != nil {
-			return err
+		if !slices.Contains(s.Models, cap.Name) {
+			s.Models = append(s.Models, cap.Name)
 		}
-		addModel(norm.Name)
-		capsByName[norm.Name] = norm
+		declared[cap.Name] = modelDeclaration{cap, profiles}
 	}
-	if len(capsByName) > 0 {
-		for _, name := range s.Models {
-			if cap, ok := capsByName[name]; ok {
-				s.ModelCapabilities = append(s.ModelCapabilities, cap)
-			}
+	for _, name := range s.Models {
+		if model, ok := declared[name]; ok {
+			s.ModelCapabilities = append(s.ModelCapabilities, model.capability)
+			s.profiles = append(s.profiles, model.profiles...)
 		}
 	}
 	return nil
+}
+
+// ModelProfile describes the local facts and resolved tier displayed by node doctor.
+type ModelProfile struct {
+	Model, Effort, Basis string
+	Tier                 domain.ModelTier
+	Score, Cost          *float64
+}
+
+func (s RuntimeSpec) ModelProfiles() []ModelProfile { return s.profiles }
+
+func (s RuntimeSpec) resolveModel(data []byte) (domain.ModelCapability, []ModelProfile, error) {
+	var raw struct {
+		domain.ModelCapability
+		Efforts []json.RawMessage `json:"efforts"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return domain.ModelCapability{}, nil, fmt.Errorf("invalid model capability: %w", err)
+	}
+	var profiles []ModelProfile
+	seen := map[string]bool{}
+	tiers := domain.RoutingTiers()
+	ceiling := -1
+	for _, elem := range raw.Efforts {
+		var effort domain.EffortProfile
+		if err := json.Unmarshal(elem, &effort); err != nil {
+			return domain.ModelCapability{}, nil, err
+		}
+		var facts struct {
+			Score *float64 `json:"score"`
+		}
+		if bytes.HasPrefix(bytes.TrimSpace(elem), []byte{'{'}) {
+			if err := json.Unmarshal(elem, &facts); err != nil {
+				return domain.ModelCapability{}, nil, fmt.Errorf("model %q effort %q: %w", raw.Name, effort.Name, err)
+			}
+		}
+		if facts.Score != nil && effort.Tier != "" {
+			return domain.ModelCapability{}, nil, fmt.Errorf("model %q effort %q declares both score and tier", raw.Name, effort.Name)
+		}
+		effort.Name = strings.ToLower(strings.TrimSpace(effort.Name))
+		effort.Tier = domain.ModelTier(strings.ToLower(strings.TrimSpace(string(effort.Tier))))
+		basis := "hand-set"
+		switch {
+		case facts.Score != nil:
+			if s.TierLines == nil {
+				return domain.ModelCapability{}, nil, fmt.Errorf("model %q effort %q has a score without tier_lines", raw.Name, effort.Name)
+			}
+			basis = "derived"
+			for _, tier := range tiers {
+				if *facts.Score >= s.TierLines[tier] {
+					effort.Tier = tier
+				}
+			}
+		case effort.Tier == "":
+			basis, effort.Tier = "missing", domain.TierLow
+		case !effort.Tier.Valid():
+			return domain.ModelCapability{}, nil, fmt.Errorf("model %q effort %q has unknown tier %q", raw.Name, effort.Name, effort.Tier)
+		}
+		if seen[effort.Name] {
+			continue
+		}
+		seen[effort.Name] = true
+		ceiling = max(ceiling, slices.Index(tiers[:], effort.Tier))
+		if effort.Name == "" || (effort.Cost != nil && *effort.Cost < 0) {
+			return domain.ModelCapability{}, nil, fmt.Errorf("model %q has invalid effort %q", raw.Name, effort.Name)
+		}
+		if effort.Tier != "" {
+			raw.ModelCapability.Efforts = append(raw.ModelCapability.Efforts, effort)
+		}
+		_, cost := raw.ModelCapability.EffortTierCost(effort)
+		profiles = append(profiles, ModelProfile{strings.TrimSpace(raw.Name), effort.Name, basis, effort.Tier, facts.Score, cost})
+	}
+	cap, err := domain.NormalizeModelCapability(raw.ModelCapability)
+	if ceiling >= 0 {
+		cap.Tier = tiers[ceiling]
+	} else if len(profiles) != 0 {
+		cap.Tier, cap.Tags = domain.TierLow, []string{"rebase"}
+	}
+	return cap, profiles, err
 }
 
 // Config configures one pull-only node agent process (SPEC §4.1, §8.1, §8.3, §9.3–§9.4).
@@ -198,8 +284,6 @@ type Config struct {
 	// as before this existed; `node run` sets it for a real deployment.
 	MergeConcurrency int
 	Runtimes         []RuntimeSpec
-	// SaveDeclarations persists owner-approved edits when the runtime config is writable.
-	SaveDeclarations func(RuntimeSpec, []domain.DeclarationChange) error
 	RepoRoots        map[domain.ID]string
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the

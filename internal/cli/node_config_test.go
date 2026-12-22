@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
@@ -20,8 +18,8 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
-const codexDeclaration = `{"name":"codex","command":"sh","args":["codex"],"pool_id":"alice-codex","models":[
-	"basic",{"name":"advanced","tier":"strong","efforts":["high"],"tags":["review"],"cost":1.5}
+const codexDeclaration = `{"name":"codex","command":"sh","args":["codex"],"pool_id":"alice-codex","tier_lines":{"low":10,"mid":20,"high":30,"strong":40},"models":[
+	"basic",{"name":"advanced","efforts":[{"name":"high","score":40}],"tags":["review"],"cost":1.5}
 ]}`
 
 const grokDeclaration = `{"name":"grok","command":"sh","args":["grok"],"pool_id":"alice-grok","models":[
@@ -32,9 +30,7 @@ var errStartupComplete = errors.New("startup reached lease polling")
 
 type configNodeClient struct {
 	nodeagent.KernelClient
-	probes         []kernel.ReportProbeRequest
-	approved       []domain.DeclarationChange
-	declarationsAt *time.Time
+	probes []kernel.ReportProbeRequest
 }
 
 func (c *configNodeClient) RepositoryIDs(context.Context) ([]domain.ID, error) {
@@ -47,13 +43,7 @@ func (c *configNodeClient) SyncNodeRuntimes(context.Context, kernel.SyncNodeRunt
 
 func (c *configNodeClient) ReportProbe(_ context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
 	c.probes = append(c.probes, req)
-	var changes []domain.DeclarationChange
-	for _, change := range c.approved {
-		if req.PoolID == change.PoolID {
-			changes = append(changes, change)
-		}
-	}
-	return domain.PoolSnapshot{ApprovedDeclarations: changes, DeclarationsAt: c.declarationsAt}, nil
+	return domain.PoolSnapshot{}, nil
 }
 
 func (c *configNodeClient) PullLease(context.Context, kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
@@ -120,7 +110,7 @@ func TestNodeRunLoadsDeclarationsFromConfig(t *testing.T) {
 	want := []nodeagent.RuntimeSpec{
 		{Name: "codex", Command: "sh", Args: []string{"codex"}, PoolID: "alice-codex",
 			Models: []string{"basic", "advanced"}, ModelCapabilities: []domain.ModelCapability{
-				{Name: "advanced", Tier: "strong", Efforts: []domain.EffortProfile{{Name: "high"}}, Tags: []string{"review"}, Cost: ptr(1.5)},
+				{Name: "advanced", Tier: "strong", Efforts: []domain.EffortProfile{{Name: "high", Tier: domain.TierStrong}}, Tags: []string{"review"}, Cost: ptr(1.5)},
 			}},
 		{Name: "grok", Command: "sh", Args: []string{"grok"}, PoolID: "alice-grok",
 			Models: []string{"fast"}, ModelCapabilities: []domain.ModelCapability{
@@ -145,110 +135,6 @@ func TestNodeRunLoadsDeclarationsFromConfig(t *testing.T) {
 				t.Fatalf("startup declaration = %+v, command %q, want %+v", got, host.started[i], want)
 			}
 		}
-	}
-}
-
-func TestNodeRunSavesApprovedDeclarations(t *testing.T) {
-	home, args := nodeConfigFixture(t, `{"runtimes":[`+codexDeclaration+","+grokDeclaration+`]}`)
-	client := &configNodeClient{approved: []domain.DeclarationChange{
-		{PoolID: "alice-codex", Model: "advanced", Cost: ptr(2.0)},
-	}}
-	runConfigNode(t, home, args, configNodeDeps(&configHost{}, client))
-	client = &configNodeClient{}
-	runConfigNode(t, home, args, configNodeDeps(&configHost{}, client))
-	want, err := parseRuntimeSpec(codexDeclaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want.ModelCapabilities[0].Cost = ptr(2.0)
-	got := client.probes[0]
-	if !reflect.DeepEqual(got.ModelCapabilities, want.ModelCapabilities) || !slices.Equal(got.Models, want.Models) {
-		t.Fatalf("saved declarations = %+v, want %+v", got, want)
-	}
-	cfg, err := readNodeConfig(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var original, saved any
-	if err := errors.Join(json.Unmarshal([]byte(grokDeclaration), &original), json.Unmarshal(cfg.Runtimes[1], &saved)); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(original, saved) {
-		t.Fatal("approval changed an unrelated runtime")
-	}
-}
-
-func TestNodeRunSavesApprovedDeclarationsInJoinedProfile(t *testing.T) {
-	home := t.TempDir()
-	if err := os.Chmod(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	codex, err := parseRuntimeSpec(codexDeclaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grok, err := parseRuntimeSpec(grokDeclaration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	approvedAt := time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC)
-	previousAt := approvedAt.AddDate(0, 0, -1)
-	codex.DeclarationsAt = &previousAt
-	profile := remoteProfile{
-		Server: "https://example.invalid", MemberID: "alice", NodeID: "alice-node",
-		TokenDir: "join-alice", Runtimes: []nodeagent.RuntimeSpec{codex, grok},
-		BindL3: true, Notifier: "notify",
-	}
-	path := filepath.Join(home, remoteName)
-	data, err := json.Marshal(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writePrivateLine(path, string(data)); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePrivateLine(joinedTokenPath(home, profile.TokenDir, domain.PrincipalNode), "fixture-token"); err != nil {
-		t.Fatal(err)
-	}
-
-	client := &configNodeClient{
-		approved:       []domain.DeclarationChange{{PoolID: "alice-codex", Model: "advanced", Cost: ptr(2.0)}},
-		declarationsAt: &approvedAt,
-	}
-	runConfigNode(t, home, nil, configNodeDeps(&configHost{}, client))
-	checkCost := func(client *configNodeClient, want float64) {
-		t.Helper()
-		if len(client.probes) != 2 || client.probes[0].PoolID != codex.PoolID {
-			t.Fatalf("unexpected startup probes: %+v", client.probes)
-		}
-		caps := client.probes[0].ModelCapabilities
-		if len(caps) != 1 || caps[0].Cost == nil {
-			t.Fatalf("first probe missing declared cost: %+v", caps)
-		}
-		if got := *caps[0].Cost; got != want {
-			t.Fatalf("first probe reported cost %g, want %g", got, want)
-		}
-	}
-	checkCost(client, 1.5)
-	restarted := &configNodeClient{}
-	runConfigNode(t, home, nil, configNodeDeps(&configHost{}, restarted))
-	checkCost(restarted, 2.0)
-
-	saved, err := readRemote(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile.Runtimes[0].ModelCapabilities[0].Cost = ptr(2.0)
-	profile.Runtimes[0].DeclarationsAt = &approvedAt
-	if !reflect.DeepEqual(saved, profile) {
-		t.Fatal("joined profile differs from the expected approved update")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("joined profile mode = %o, want 0600", info.Mode().Perm())
 	}
 }
 

@@ -39,7 +39,6 @@ const (
 var (
 	// ErrProposalThrottled means weekly proposal cap, recurrence threshold, or 50-confirmed rule gate blocked creation (SPEC §6.3, §6.11).
 	ErrProposalThrottled = errors.New("proposal generation throttled")
-	ErrDeclarationOwner  = errors.New("declaration approval requires the pool owner")
 	// ErrExperimentConflict means an active experiment already occupies the layer or would co-evolve execution and audit (SPEC §6.5).
 	ErrExperimentConflict = errors.New("experiment isolation conflict")
 	// ErrEvidenceGateUnmet means a proposal has not passed the required evidence funnel before promotion (SPEC §6.4, §6.7).
@@ -98,41 +97,23 @@ type ProposalDraft struct {
 	Title             string                `json:"title"`
 	Diff              domain.PolicyDiff     `json:"diff"`
 	NamedFailures     []domain.ID           `json:"named_failures"`
-	// SourceCitation and SourceDate name the public evidence behind a DeclarationChanges diff
-	// (evaluation requirement 4); required only when the diff carries one.
-	SourceCitation    string          `json:"source_citation,omitempty"`
-	SourceDate        *time.Time      `json:"source_date,omitempty"`
-	ReplaceRuleID     *domain.ID      `json:"replace_rule_id,omitempty"`
-	DeletesRuleID     *domain.ID      `json:"deletes_rule_id,omitempty"`
-	ProposerRunID     *domain.ID      `json:"proposer_run_id,omitempty"`
-	PolicyPackArchive json.RawMessage `json:"policy_pack_archive,omitempty"`
+	ReplaceRuleID     *domain.ID            `json:"replace_rule_id,omitempty"`
+	DeletesRuleID     *domain.ID            `json:"deletes_rule_id,omitempty"`
+	ProposerRunID     *domain.ID            `json:"proposer_run_id,omitempty"`
+	PolicyPackArchive json.RawMessage       `json:"policy_pack_archive,omitempty"`
 }
 
-// InstructionPinDeviation compares a reported digest with its frozen exposure.
-func InstructionPinDeviation(pinned, actual string, now time.Time) domain.Reading[bool] {
-	if actual == "" {
+// ShadowInstructionPinDeviation compares the two executions within a pool.
+func ShadowInstructionPinDeviation(baseline, shadow domain.Run, now time.Time) domain.Reading[bool] {
+	if baseline.InstructionSurfaceDigest == "" || shadow.InstructionSurfaceDigest == "" {
 		return domain.Unavailable[bool]("instruction_digest_unreported", now)
 	}
-	if pinned == "" {
-		return domain.Unavailable[bool]("instruction_digest_unpinned", now)
-	}
-	return domain.Measured(pinned != actual, now)
+	return domain.Measured(sameInstructionPool(baseline, shadow) &&
+		baseline.InstructionSurfaceDigest != shadow.InstructionSurfaceDigest, now)
 }
 
-// ShadowInstructionPinDeviation reports drift if either arm deviated.
-func ShadowInstructionPinDeviation(baseline, shadow domain.Run, now time.Time) domain.Reading[bool] {
-	controlPin := baseline.PinnedInstructionSurfaceDigest
-	if controlPin == "" {
-		controlPin = shadow.PinnedInstructionSurfaceDigest
-	}
-	control := InstructionPinDeviation(controlPin, baseline.InstructionSurfaceDigest, now)
-	candidate := InstructionPinDeviation(shadow.PinnedInstructionSurfaceDigest, shadow.InstructionSurfaceDigest, now)
-	if candidate.Value == nil || *candidate.Value {
-		if control.Value == nil || !*control.Value {
-			return candidate
-		}
-	}
-	return control
+func sameInstructionPool(a, b domain.Run) bool {
+	return a.PoolID != "" && a.PoolID == b.PoolID && a.Runtime == b.Runtime
 }
 
 // ShadowObservationDraft records paired proximal metrics from a baseline run and its shadow run (SPEC §6.4).
@@ -153,16 +134,14 @@ type ShadowObservationDraft struct {
 
 // StartExperimentRequest pre-registers a stage-3 online canary experiment (SPEC §6.5–§6.6).
 type StartExperimentRequest struct {
-	ControlInstructionDigest   string `json:"control_instruction_digest,omitempty"`
-	TreatmentInstructionDigest string `json:"treatment_instruction_digest,omitempty"`
-	ProposalID                 domain.ID
-	CanaryShare                float64
-	MinMeaningfulEffect        float64
-	ObservationWindow          time.Duration
-	StopLossLine               float64
-	DefectMarginPP             float64
-	CorrectionMarginRel        float64
-	Alpha                      float64
+	ProposalID          domain.ID
+	CanaryShare         float64
+	MinMeaningfulEffect float64
+	ObservationWindow   time.Duration
+	StopLossLine        float64
+	DefectMarginPP      float64
+	CorrectionMarginRel float64
+	Alpha               float64
 }
 
 // ApproveRequest authorizes promoting a policy_pack proposal (SPEC §6.7).

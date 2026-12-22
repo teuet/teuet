@@ -40,6 +40,21 @@ type SteerPayload struct {
 	// repository targets and path claims in the same revision as the goal/checks correction. Nil
 	// means the current targets are kept; a non-nil slice (possibly empty) replaces them (SPEC §2.1, §2.7).
 	RepoTargets *[]RepoTarget `json:"repo_targets,omitempty"`
+	// MinModelTier is optional on a goal_acceptance steer. "none" clears the floor.
+	MinModelTier *ModelTier `json:"min_model_tier,omitempty"`
+}
+
+const SteerClearModelTier ModelTier = "none"
+
+// ModelTierAfter returns the floor after applying the optional steer field.
+func (p SteerPayload) ModelTierAfter(current *ModelTier) *ModelTier {
+	if p.MinModelTier == nil {
+		return current
+	}
+	if *p.MinModelTier == SteerClearModelTier {
+		return nil
+	}
+	return p.MinModelTier
 }
 
 // SteerDisposition records whether a submitted position took effect (SPEC §7.1).
@@ -362,7 +377,6 @@ const (
 	EventNodeLost               EventKind = "node.lost"
 	EventNodeRecovered          EventKind = "node.recovered"
 	EventPoolProbeRecorded      EventKind = "pool.probe_recorded"
-	EventPoolDeclarationChanged EventKind = "pool.declaration_changed"
 	EventPoolCircuitOpened      EventKind = "pool.circuit_opened"
 	EventPoolCircuitClosed      EventKind = "pool.circuit_closed"
 	EventPoolUnavailable        EventKind = "pool.unavailable"

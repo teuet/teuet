@@ -4,9 +4,11 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // TestGoalSteerCanChangeRepoTargetsAndChecksInPlace verifies that a goal_acceptance steer can
@@ -54,4 +56,93 @@ func TestGoalSteerCanChangeRepoTargetsAndChecksInPlace(t *testing.T) {
 	if !reflect.DeepEqual(after.Attempts, wantAttempts) {
 		t.Fatalf("attempts = %+v, want %+v (attempt history must be kept)", after.Attempts, wantAttempts)
 	}
+}
+
+func TestGoalSteerChangesMinModelTier(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	ids := &sequentialIDs{}
+	svc := New(db, &manualClock{at: time.Unix(1, 0)}, ids, Config{}, steer.New(ids), nil)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	objective := unwrap(svc.CreateObjective(ctx, alice, "Deliver a report", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, alice, objective.ID, "Summarize results"))(t)
+	for _, tc := range []struct {
+		name string
+		goal string
+		tier *domain.ModelTier
+		want *domain.ModelTier
+		diff []domain.FieldChange
+	}{
+		{"set", "Write a report", ptr(domain.TierLow), ptr(domain.TierLow), []domain.FieldChange{
+			{Field: "min_model_tier", Before: []byte(`"high"`), After: []byte(`"low"`)},
+		}},
+		{"remove", "Write a summary", ptr(domain.SteerClearModelTier), nil, []domain.FieldChange{
+			{Field: "min_model_tier", Before: []byte(`"high"`), After: []byte(`null`)},
+		}},
+		{"keep", "Write a summary", nil, ptr(domain.TierHigh), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+				KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Write a report"}, MinModelTier: ptr(domain.TierHigh),
+			}))(t)
+			result := unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerGoalAcceptance, Kind: domain.SteerStateMutating, BaseRev: &d.Rev,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: tc.goal}, MinModelTier: tc.tier},
+			}))(t)
+			equal(t, "outcome", result.Outcome, steer.Applied)
+			after := unwrap(svc.Dossier(ctx, d.ID))(t)
+			if !reflect.DeepEqual(after.MinModelTier, tc.want) {
+				t.Fatalf("minimum model tier = %v, want %v", after.MinModelTier, tc.want)
+			}
+			equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
+			rows := unwrap(svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}}))(t)
+			equal(t, "intent revision events", len(rows), 1)
+			var diff []domain.FieldChange
+			for _, change := range rows[0].Detail.Changes {
+				if change.Field == "min_model_tier" {
+					diff = append(diff, change)
+				}
+			}
+			if !reflect.DeepEqual(diff, tc.diff) {
+				t.Fatalf("minimum model tier audit changes = %+v, want %+v", diff, tc.diff)
+			}
+		})
+	}
+}
+
+func TestGoalSteerClearsStaleApproach(t *testing.T) {
+	f := newFixture(t)
+	d := f.create()
+	f.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Deliver unchanged")})
+	d = f.dossier(d.ID)
+	equal(t, "old approach", d.Approach, "Deliver unchanged")
+
+	f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{
+		Intent: &domain.IntentDraft{Goal: "Amend the report"},
+	})
+	after := f.dossier(d.ID)
+	equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
+	equal(t, "goal", after.Intent.Goal, "Amend the report")
+	equal(t, "approach", after.Approach, "")
+
+	f.steer(after, domain.SteerApproach, domain.SteerPayload{Approach: ptr("Revise the summary")})
+	equal(t, "new approach", f.dossier(d.ID).Approach, "Revise the summary")
+}
+
+func TestCheckOnlySteerKeepsApproach(t *testing.T) {
+	f := newFixture(t)
+	d := f.create()
+	approach := "Deliver unchanged"
+	f.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
+	d = f.dossier(d.ID)
+
+	f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{
+		Intent: &domain.IntentDraft{Goal: d.Intent.Goal, Acceptance: []domain.Check{
+			{ID: "c1", Kind: domain.CheckHuman, Spec: "Review the summary", Required: true},
+		}},
+	})
+	after := f.dossier(d.ID)
+	equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
+	equal(t, "approach", after.Approach, approach)
 }

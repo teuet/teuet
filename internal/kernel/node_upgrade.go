@@ -67,12 +67,11 @@ func nodeUpgradeRollbackRootCause(nodeID domain.ID) string {
 }
 
 func nodeUpgradeRollbackQuestion(nodeID domain.ID, reason string) string {
-	return fmt.Sprintf("Node %s's self-upgrade rolled back: %s", nodeID, reason)
+	return fmt.Sprintf("Node %s's self-upgrade failed: %s", nodeID, reason)
 }
 
 // openNodeUpgradeRollbackAsk opens one P1 Ask to an auto-policy node's owner once it reports a
-// rolled-back upgrade attempt (SPEC requirement 3, 4), carrying the doctor or heartbeat
-// failure reason verbatim, deduped on any already-open Ask with root cause
+// failed upgrade attempt, deduped on any already-open Ask with root cause
 // upgrade_rollback:<nodeID>.
 func (c command) openNodeUpgradeRollbackAsk(nodeID, owner domain.ID, reason string) (domain.Ask, error) {
 	key := nodeUpgradeRollbackRootCause(nodeID)

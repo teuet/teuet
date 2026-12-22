@@ -463,10 +463,14 @@ func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, doma
 	tx.nodes[node.ID] = node
 
 	pool := domain.PoolSnapshot{
-		ID:             "pool-a",
-		NodeID:         "node-1",
-		Runtime:        "codex",
-		Models:         []string{"codex-low", "codex-mid", "codex-high", "codex-strong"},
+		ID:      "pool-a",
+		NodeID:  "node-1",
+		Runtime: "codex",
+		Models:  []string{"codex-low", "codex-mid", "codex-high", "codex-strong"},
+		ModelCapabilities: []domain.ModelCapability{
+			{Name: "codex-low", Tier: domain.TierLow}, {Name: "codex-mid", Tier: domain.TierMid},
+			{Name: "codex-high", Tier: domain.TierHigh}, {Name: "codex-strong", Tier: domain.TierStrong},
+		},
 		AllowedRepos:   []domain.ID{"repo-1"},
 		Circuit:        domain.CircuitClosed,
 		RemainingUnits: intReading(10),

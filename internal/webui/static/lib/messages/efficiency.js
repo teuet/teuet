@@ -121,7 +121,6 @@ export const messages = {
   "efficiency.profiles.rework": { en: "Rework", zh: "返工率" },
   "efficiency.profiles.time": { en: "Median time", zh: "用时中位数" },
   "efficiency.profiles.cost": { en: "Cost", zh: "成本" },
-  "efficiency.profiles.pending": { en: "Pending proposal", zh: "待处理提案" },
   "efficiency.profiles.count": { en: "Showing {shown} of {total} profiles", zh: "显示 {total} 个配置中的 {shown} 个" },
   "efficiency.historySince": { en: "Data since {date}", zh: "数据起始于 {date}" },
   "efficiency.windowBeyondHistory": { en: "Reaches further back than the recorded history; shows the same data as a shorter window", zh: "超出已记录的历史范围；与更短窗口显示相同数据" },

@@ -353,9 +353,6 @@ func approveProposalOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		res := proposalApprovalResult{Proposal: normalizeProposal(prop), GenomeVersion: gv}
-		if len(prop.Diff.DeclarationChanges) > 0 {
-			return summary(res, "proposal %s approved; model declarations updated", shortID(prop.ID)), nil
-		}
 		return summary(res, "proposal %s approved; promoted %s v%d (%s)", shortID(prop.ID), gv.Track, gv.Version, gv.Label), nil
 	})
 }
