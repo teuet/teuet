@@ -204,15 +204,11 @@ moving the ref, like any other failed merge.
 
 ## 5. Landing confirmed work upstream
 
-teuet's merge runner fast-forwards a **local** protected `main` under the kernel
-fence; it does not push to a Git remote. Choose how confirmed deliveries reach
-your upstream:
-
-- **Direct push (small teams / solo):** after a dossier confirms, push the
-  node checkout's `main` to your remote. Automate it with a watcher once you
-  trust the loop.
-- **Pull request (multi-person):** push the delivered `fleet/*` branch to the
-  remote and open a PR for human review instead of advancing `main` directly.
+A reviewed branch merges into the node checkout's **local** `main`, or goes
+through a publisher when the repository is bound to one, for example to a review
+system; see [Setup](SETUP.md#publish-to-an-external-system). teuet itself never
+pushes to a Git remote. Without a publisher, the simple alternative is a script
+that pushes the local `main` to your remote after an item confirms.
 
 ## 6. Security checklist
 

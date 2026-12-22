@@ -1,2 +1,2 @@
 {"control":["arm","rate-limit"]}
-{"in":{"op":"publish","op_id":"op-alice-3","target":"example.invalid/alice/project:main","repository":"$REPO","commit":"$COMMIT","base":"$BASE","delivery_sha256":"b4af39d5b65a14849e885a9d65f0efe4f4e689989689c28c16cfcb3a6e78db5a"},"out":{"error":{"class":"transient","message":"rate limited"},"retry_after_seconds":30}}
+{"in":{"op":"publish","op_id":"op-alice-3","target":"example.invalid/alice/project:main","delivery":{"sha256":"b4af39d5b65a14849e885a9d65f0efe4f4e689989689c28c16cfcb3a6e78db5a","commit":{"repository":"$REPO","id":"$COMMIT","base":"$BASE"}}},"out":{"error":{"class":"transient","message":"rate limited"},"retry_after_seconds":30}}

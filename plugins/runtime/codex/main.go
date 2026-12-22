@@ -258,7 +258,7 @@ func applyCodexUsage(ctx context.Context, dir, bin string, env []string, resp *p
 	ctx, cancel := context.WithTimeout(ctx, codexQuotaTimeout)
 	defer cancel()
 	var result json.RawMessage
-	err := plugin.ExchangeDetachedCommand(ctx, dir, env, func(stdin io.Writer, stdout io.Reader) error {
+	err := plugin.ExchangeDetachedCommand(ctx, dir, env, func(stdin io.WriteCloser, stdout io.Reader) error {
 		lines := bufio.NewScanner(stdout)
 		if _, err := io.WriteString(stdin, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"teuet","version":"1.0"}}}`+"\n"); err != nil {
 			return err

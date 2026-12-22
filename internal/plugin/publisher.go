@@ -1,10 +1,12 @@
 package plugin
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +18,10 @@ const (
 	PublisherPublish  = "publish"
 	PublisherQuery    = "query"
 	PublisherWithdraw = "withdraw"
+
+	// DeliveryCommit and DeliveryFiles are the entries of Handshake.Deliveries.
+	DeliveryCommit = "commit"
+	DeliveryFiles  = "files"
 
 	PublisherSubmitted PublisherState = "submitted"
 	PublisherCommitted PublisherState = "committed"
@@ -40,16 +46,46 @@ var (
 // PublisherState is what the external system says about a change.
 type PublisherState string
 
-// PublisherRequest is the one request line. Which fields apply depends on Op.
+// PublisherRequest is the one request line. Which fields apply depends on Op. A query names
+// Repository for a commit, or ObservePath, an empty directory the publisher fills, for files.
 type PublisherRequest struct {
-	Op             string `json:"op"`
-	OpID           string `json:"op_id"`
-	Target         string `json:"target"`
-	Repository     string `json:"repository,omitempty"`
-	Commit         string `json:"commit,omitempty"`
-	Base           string `json:"base,omitempty"`
-	DeliverySHA256 string `json:"delivery_sha256,omitempty"`
-	ExternalRef    string `json:"external_ref,omitempty"`
+	Op          string             `json:"op"`
+	OpID        string             `json:"op_id"`
+	Target      string             `json:"target"`
+	Delivery    *PublisherDelivery `json:"delivery,omitempty"`
+	Repository  string             `json:"repository,omitempty"`
+	ObservePath string             `json:"observe_path,omitempty"`
+	ExternalRef string             `json:"external_ref,omitempty"`
+}
+
+// PublisherDelivery is the finished work: exactly one of Commit and Files.
+type PublisherDelivery struct {
+	SHA256 string           `json:"sha256"`
+	Commit *PublisherCommit `json:"commit,omitempty"`
+	Files  *PublisherFiles  `json:"files,omitempty"`
+}
+
+// PublisherCommit is a commit in a local repository the node owns.
+type PublisherCommit struct {
+	Repository string `json:"repository"`
+	ID         string `json:"id"`
+	Base       string `json:"base"`
+}
+
+// PublisherFiles is a directory with the delivered files, read-only for the publisher.
+type PublisherFiles struct {
+	Path string `json:"path"`
+}
+
+// form is the delivery form the request needs, or "" when it names none.
+func (r PublisherRequest) form() string {
+	switch {
+	case r.ObservePath != "" || r.Delivery != nil && r.Delivery.Files != nil:
+		return DeliveryFiles
+	case r.Repository != "" || r.Delivery != nil && r.Delivery.Commit != nil:
+		return DeliveryCommit
+	}
+	return ""
 }
 
 // PublisherReply is the one reply line: a state, or an Error and nothing else.
@@ -118,14 +154,30 @@ func (p *CommandPublisher) call(ctx context.Context, req PublisherRequest) (Publ
 		ctx, cancel = context.WithTimeout(ctx, publisherDeadline)
 		defer cancel()
 	}
-	res, runErr := RunDetachedCommand(ctx, "", MergeEnv(nil, nil), append(payload, '\n'), publisherReplyLimit+1, p.command, p.args...)
-	if ctx.Err() != nil {
-		return PublisherReply{}, fmt.Errorf("publisher %s: %w", req.Op, ctx.Err())
+	var reply PublisherReply
+	err = ExchangeDetachedCommand(ctx, "", MergeEnv(nil, nil), func(stdin io.WriteCloser, stdout io.Reader) error {
+		out := bufio.NewReader(io.LimitReader(stdout, publisherReplyLimit+1))
+		handshake, _ := out.ReadString('\n')
+		if err := checkPublisherHandshake(req, handshake); err != nil {
+			return err
+		}
+		// A failed write shows as a missing reply.
+		_, _ = stdin.Write(append(payload, '\n'))
+		_ = stdin.Close()
+		rest, err := io.ReadAll(out)
+		if err != nil {
+			return err
+		}
+		if len(handshake)+len(rest) > publisherReplyLimit {
+			return fmt.Errorf("%w: output exceeds %d bytes", ErrBadPublisherReply, publisherReplyLimit)
+		}
+		reply, err = parsePublisherReply(req, string(rest))
+		return err
+	}, p.command, p.args...)
+	if err != nil {
+		return PublisherReply{}, fmt.Errorf("publisher %s: %w", req.Op, err)
 	}
-	if runErr != nil && res.Stdout == "" {
-		return PublisherReply{}, fmt.Errorf("publisher %s: %w", req.Op, runErr)
-	}
-	return parsePublisherOutput(req.Op, res.Stdout)
+	return reply, nil
 }
 
 func validatePublisherRequest(req PublisherRequest) error {
@@ -135,12 +187,19 @@ func validatePublisherRequest(req PublisherRequest) error {
 	}
 	switch req.Op {
 	case PublisherPublish:
-		if req.Repository == "" || !commitIDPattern.MatchString(req.Commit) || !commitIDPattern.MatchString(req.Base) || !sha256Pattern.MatchString(req.DeliverySHA256) {
-			return bad("repository, commit, base and delivery_sha256 must be valid")
+		d := req.Delivery
+		if d == nil || !sha256Pattern.MatchString(d.SHA256) || (d.Commit == nil) == (d.Files == nil) {
+			return bad("delivery needs a sha256 and exactly one of commit and files")
+		}
+		if c := d.Commit; c != nil && (c.Repository == "" || !commitIDPattern.MatchString(c.ID) || !commitIDPattern.MatchString(c.Base)) {
+			return bad("commit repository, id and base must be valid")
+		}
+		if d.Files != nil && d.Files.Path == "" {
+			return bad("files path is required")
 		}
 	case PublisherQuery:
-		if req.Repository == "" {
-			return bad("repository is required")
+		if (req.Repository == "") == (req.ObservePath == "") {
+			return bad("exactly one of repository and observe_path is required")
 		}
 	case PublisherWithdraw:
 		if req.ExternalRef == "" {
@@ -152,40 +211,33 @@ func validatePublisherRequest(req PublisherRequest) error {
 	return nil
 }
 
-func parsePublisherOutput(op, stdout string) (PublisherReply, error) {
-	if len(stdout) > publisherReplyLimit {
-		return PublisherReply{}, fmt.Errorf("%w: output exceeds %d bytes", ErrBadPublisherReply, publisherReplyLimit)
-	}
-	var lines []string
-	for line := range strings.SplitSeq(stdout, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) == 0 {
-		return PublisherReply{}, fmt.Errorf("%w: no handshake", ErrBadHandshake)
-	}
+// checkPublisherHandshake refuses a request the publisher does not list, before it is sent.
+func checkPublisherHandshake(req PublisherRequest, line string) error {
 	var hs Handshake
-	if err := json.Unmarshal([]byte(lines[0]), &hs); err != nil {
-		return PublisherReply{}, fmt.Errorf("%w: %v", ErrBadHandshake, err)
+	if err := json.Unmarshal([]byte(line), &hs); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadHandshake, err)
 	}
 	if err := ValidateHandshake(hs, KindPublisher); err != nil {
-		return PublisherReply{}, err
+		return err
 	}
-	if !slices.Contains(hs.Capabilities, op) {
-		return PublisherReply{}, fmt.Errorf("%w: %s", ErrPublisherUnsupported, op)
+	if !slices.Contains(hs.Capabilities, req.Op) {
+		return fmt.Errorf("%w: %s", ErrPublisherUnsupported, req.Op)
 	}
-	if len(lines) != 2 {
-		return PublisherReply{}, fmt.Errorf("%w: want one reply line, got %d", ErrBadPublisherReply, len(lines)-1)
+	if form := req.form(); form != "" && !slices.Contains(hs.Deliveries, form) {
+		return &PublisherError{Class: "invalid", Message: "publisher does not take " + form + " deliveries"}
 	}
-	var reply PublisherReply
-	if err := json.Unmarshal([]byte(lines[1]), &reply); err != nil {
-		return PublisherReply{}, fmt.Errorf("%w: %v", ErrBadPublisherReply, err)
-	}
-	return checkPublisherReply(reply)
+	return nil
 }
 
-func checkPublisherReply(r PublisherReply) (PublisherReply, error) {
+func parsePublisherReply(req PublisherRequest, line string) (PublisherReply, error) {
+	var reply PublisherReply
+	if err := json.Unmarshal([]byte(line), &reply); err != nil {
+		return PublisherReply{}, fmt.Errorf("%w: want one reply line: %v", ErrBadPublisherReply, err)
+	}
+	return checkPublisherReply(req.form(), reply)
+}
+
+func checkPublisherReply(form string, r PublisherReply) (PublisherReply, error) {
 	bad := func(msg string) (PublisherReply, error) {
 		return PublisherReply{}, fmt.Errorf("%w: %s", ErrBadPublisherReply, msg)
 	}
@@ -204,8 +256,14 @@ func checkPublisherReply(r PublisherReply) (PublisherReply, error) {
 	if (r.State == PublisherSubmitted || r.State == PublisherCommitted) && r.ExternalRef == "" {
 		return bad("missing external_ref")
 	}
-	if r.State == PublisherCommitted && r.ObservedCommit == "" {
+	if r.State == PublisherCommitted && r.ResultRef == "" {
+		return bad("committed without result_ref")
+	}
+	if r.State == PublisherCommitted && form == DeliveryCommit && r.ObservedCommit == "" {
 		return bad("committed without observed_commit")
+	}
+	if form == DeliveryFiles && r.ObservedCommit != "" {
+		return bad("observed_commit for files")
 	}
 	if r.ObservedCommit != "" && !commitIDPattern.MatchString(r.ObservedCommit) {
 		return bad("observed_commit is not a commit ID")

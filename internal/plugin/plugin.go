@@ -36,6 +36,8 @@ type Handshake struct {
 	Kind            Kind     `json:"kind"`
 	ContractVersion string   `json:"contract_version"`
 	Capabilities    []string `json:"capabilities"`
+	// Deliveries lists the forms of finished work a publisher takes: commit, files or both.
+	Deliveries []string `json:"deliveries,omitempty"`
 	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed
 	// once at adapter startup from local process state only (never a request field), of the
 	// digest and file list — never contents — of the node owner's user-level instructions,
