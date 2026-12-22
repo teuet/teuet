@@ -276,6 +276,23 @@ Tell the person who invited you: the `<NODE_ID>` from step 3, and the full
 output of every verify command above. They can confirm you joined with
 `teuet team --member <member>` from the server.
 
+## Require a reviewer of another vendor
+
+By default a review waits 30 minutes for a vendor other than the author's, then
+the author's vendor may take it. To let it wait without end, first declare a
+`vendor` for every runtime in the `node.json` of every node (for example
+`"vendor": "example"`), with the same word for runtimes of one vendor. A runtime
+without one takes no review while the wait has no end. Then the owner sets it on the
+team server:
+
+```sh
+teuet autonomy set --other-vendor-wait -1
+teuet autonomy show
+```
+
+The change applies at once, also to queued reviews. A number sets the wait in
+minutes, and `0` returns to the default.
+
 ## Publish to an external system
 
 When deliveries are reviewed and merged elsewhere, bind the repository to a

@@ -142,8 +142,12 @@ func (m *manager) auditForbiddenZone(ctx context.Context, tx store.Tx, actor dom
 }
 
 // validateAutonomy applies the §9.10 forbidden zone to an autonomy edit: only a human may edit
-// the taxonomy or widen the envelope; automated actors may tune Params and may narrow the envelope.
+// the taxonomy, the merge gating or the vendor wait, or widen the envelope; automated actors may
+// tune Params and may narrow the envelope.
 func validateAutonomy(cur domain.AutonomyPolicy, actor domain.Principal, next domain.AutonomyPolicy) error {
+	if next.OtherVendorWaitMinutes < -1 {
+		return errors.New("other_vendor_wait_minutes must be -1 or more")
+	}
 	if actor.Kind == domain.PrincipalHuman {
 		return nil
 	}
@@ -152,6 +156,9 @@ func validateAutonomy(cur domain.AutonomyPolicy, actor domain.Principal, next do
 	}
 	if cur.HumanChecksGateMerge != next.HumanChecksGateMerge {
 		return fmt.Errorf("%w: autonomy_gating", ErrForbiddenZone)
+	}
+	if cur.OtherVendorWaitMinutes != next.OtherVendorWaitMinutes {
+		return fmt.Errorf("%w: autonomy_vendor_wait", ErrForbiddenZone)
 	}
 	if cur.Envelope.Widens(next.Envelope) {
 		return fmt.Errorf("%w: autonomy_envelope", ErrForbiddenZone)
@@ -687,9 +694,8 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 		delta.ProposalMinOccurrences < 0 || delta.ProposalMinDossiers < 0 ||
 		delta.RuleProposalMinConfirmed < 0 || delta.ProposalWeeklyCap < 0 ||
 		delta.ProposalExpiryDays < 0 || delta.ObservationWindowDays < 0 ||
-		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 ||
-		delta.OtherVendorWaitMinutes < -1 {
-		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative (other_vendor_wait_minutes also allows -1) and within valid bounds")
+		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 {
+		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative and within valid bounds")
 	}
 	if delta.L2ContextCapTokens > 0 && (delta.L2ContextCapTokens < 16000 || delta.L2ContextCapTokens > 128000) {
 		return domain.PolicyThresholds{}, errors.New("l2_context_cap_tokens must be between 16000 and 128000")
@@ -712,7 +718,6 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 	cur.ObservationWindowDays = overrideThreshold(cur.ObservationWindowDays, delta.ObservationWindowDays)
 	cur.PromotionCooldownDays = overrideThreshold(cur.PromotionCooldownDays, delta.PromotionCooldownDays)
 	cur.RuleExpiryDays = overrideThreshold(cur.RuleExpiryDays, delta.RuleExpiryDays)
-	cur.OtherVendorWaitMinutes = cmp.Or(delta.OtherVendorWaitMinutes, cur.OtherVendorWaitMinutes)
 	return cur, nil
 }
 

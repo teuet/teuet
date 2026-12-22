@@ -593,11 +593,11 @@ func authorVendorRule(ctx context.Context, r store.Reader, d domain.Dossier, rol
 	if err != nil || domain.PoolVendor(author) == "" {
 		return vendorRule{}, err
 	}
-	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
+	_, autonomy, err := genome.ReadAutonomyPolicy(ctx, r, "")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return vendorRule{}, err
 	}
-	return vendorRule{author, cmp.Or(policy.Thresholds.OtherVendorWaitMinutes, defaultVendorWaitMinutes)}, nil
+	return vendorRule{author, cmp.Or(autonomy.OtherVendorWaitMinutes, defaultVendorWaitMinutes)}, nil
 }
 
 // hold returns the arms a run queued for age may use and whether it holds others back. A

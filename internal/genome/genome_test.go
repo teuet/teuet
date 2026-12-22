@@ -898,26 +898,6 @@ func TestValidatePolicyDiffLadderAndRuleCap(t *testing.T) {
 			},
 			anyErr: true,
 		},
-		{
-			name:  "endless wait for another vendor accepted",
-			actor: humanActor,
-			req: PromotePolicyRequest{
-				Layer:      domain.LayerPolicy,
-				LadderRung: domain.LadderProbe,
-				Diff:       domain.PolicyDiff{Thresholds: &domain.PolicyThresholds{OtherVendorWaitMinutes: -1}},
-			},
-			wantLen: len(cur.GlobalRules),
-		},
-		{
-			name:  "other negative wait for another vendor rejected",
-			actor: humanActor,
-			req: PromotePolicyRequest{
-				Layer:      domain.LayerPolicy,
-				LadderRung: domain.LadderProbe,
-				Diff:       domain.PolicyDiff{Thresholds: &domain.PolicyThresholds{OtherVendorWaitMinutes: -2}},
-			},
-			anyErr: true,
-		},
 	}
 
 	for _, tc := range cases {
@@ -1136,10 +1116,11 @@ func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 		a.Envelope.AcceptableUncertainties = append(a.Envelope.AcceptableUncertainties, domain.UncertaintyDirectionScope)
 	}
 	taxonomy := func(a *domain.AutonomyPolicy) { a.Taxonomy[domain.UncertaintyDirectionIntent] = true }
+	vendorWait := func(a *domain.AutonomyPolicy) { a.OtherVendorWaitMinutes = -1 }
 	params := func(a *domain.AutonomyPolicy) { a.Params.MaxRecoveryAttempts++ }
 
 	for name, mut := range map[string]func(*domain.AutonomyPolicy){
-		"raise budget": budget, "raise tolerance": tolerance, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy,
+		"raise budget": budget, "raise tolerance": tolerance, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy, "vendor wait": vendorWait,
 	} {
 		for _, actor := range []domain.Principal{l3Actor, runActor, nodeActor, kernelActor} {
 			if _, err := mgr.ValidatePolicyDiff(cur, actor, req(mut)); !errors.Is(err, ErrForbiddenZone) {
@@ -1153,6 +1134,10 @@ func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 		if reflect.DeepEqual(next.Autonomy, cur.Autonomy) {
 			t.Fatalf("%s by human not applied", name)
 		}
+	}
+
+	if _, err := mgr.ValidatePolicyDiff(cur, humanActor, req(func(a *domain.AutonomyPolicy) { a.OtherVendorWaitMinutes = -2 })); err == nil {
+		t.Fatal("a vendor wait below -1 was accepted")
 	}
 
 	// Automated actors may tune parameters inside the envelope.

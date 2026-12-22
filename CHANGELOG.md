@@ -20,6 +20,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An item that targets only an external place without a publisher is one operation
   on it. It waits for its owner's authorization when the policy holds it, and an
   operation with an unknown outcome is not repeated before a person answers.
+- `teuet autonomy set --other-vendor-wait <minutes|-1>` sets how long a review waits
+  for a vendor other than the author's. `other_vendor_wait_minutes` moved from the
+  policy thresholds to the autonomy policy, which only a person changes.
 - `teuet repo add --external <name>` registers a place without a checkout.
 - Content changed on the external system becomes a delivery of the item and is
   reviewed directly, without a worker run. A publisher can report a commit added

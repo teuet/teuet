@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
@@ -43,7 +47,20 @@ func formatAutonomy(label string, a domain.AutonomyPolicy) string {
 	}
 	budget := a.Envelope.IrreversibleActionBudget
 	fmt.Fprintf(&b, "\n  irreversible-action budget: %d per %ds\n  irreversibility tolerance: %s\n", budget.MaxActions, budget.WindowSeconds, a.Envelope.IrreversibilityTolerance)
+	wait := "without end"
+	if a.OtherVendorWaitMinutes >= 0 {
+		wait = fmt.Sprintf("%d min", cmp.Or(a.OtherVendorWaitMinutes, int(dispatch.QuotaWaitWindow/time.Minute)))
+	}
+	fmt.Fprintf(&b, "  a review waits for another vendor: %s\n", wait)
 	return b.String()
+}
+
+func vendorWait(raw string) (int, error) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < -1 {
+		return 0, errors.New("value must be a number of minutes, 0 for the default or -1 for no end")
+	}
+	return n, nil
 }
 
 func autonomyShowOperation(p *options, args []string) (parsedOp, error) {
@@ -65,6 +82,7 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 	budget := optional(p, "max-irreversible", "irreversible actions allowed per window", positiveInt64)
 	window := optional(p, "window-hours", "irreversible-action budget window in hours", positiveInt64)
 	tolerance := p.String("tolerance", "", "least reversible effect allowed: reversible, staged-reversible, or irreversible")
+	wait := optional(p, "other-vendor-wait", "minutes a review waits for a vendor other than the author's (0 for the default, -1 without end)", vendorWait)
 	var next domain.AutonomyPolicy
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		_, current, err := activeAutonomy(ctx, s)
@@ -74,8 +92,8 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 		next = current
 		set := map[string]bool{}
 		p.Visit(func(f *flag.Flag) { set[f.Name] = true })
-		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || set["tolerance"]) {
-			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --tolerance")
+		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || set["tolerance"] || *wait != nil) {
+			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --tolerance, --other-vendor-wait")
 		}
 		if set["accept"] {
 			if next.Envelope.AcceptableUncertainties, next.Taxonomy, err = parseAccept(*accept); err != nil {
@@ -94,6 +112,9 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 				return opResult{}, fmt.Errorf("--tolerance must be reversible, staged-reversible, or irreversible")
 			}
 			next.Envelope.IrreversibilityTolerance = t
+		}
+		if *wait != nil {
+			next.OtherVendorWaitMinutes = **wait
 		}
 		gv, err := s.l0.SetAutonomy(ctx, s.actor, next)
 		if err != nil {
