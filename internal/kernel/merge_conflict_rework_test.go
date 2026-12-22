@@ -77,6 +77,65 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	equal(t, "no third rework", reworkRuns(), 2)
 	equal(t, "third conflict holds the dossier", d.State, domain.DossierDelivered)
 	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
-	rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged}}))(t)
-	equal(t, "hold reason recorded", rows[len(rows)-1].Detail.ReasonCode, "merge_conflict_rework_limit")
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "one hold ask recorded", len(asks), 1)
+	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
+		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
+	}
+}
+
+func TestMergeConflictLimitAsks(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	draft := ff.draft()
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	base := strings.Repeat("c", 40)
+
+	conflict := func(round int) {
+		t.Helper()
+		d = ff.dossier(d.ID)
+		d.State, d.WaitingOn = domain.DossierDelivered, domain.WaitL2
+		put(&ff.db.tx.dossiers, d.ID, d)
+		nonce := string(ff.ids.NewID())
+		run := domain.Run{
+			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
+			LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
+			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		}
+		put(&ff.db.tx.runs, run.ID, run)
+		opID := domain.Hash(strings.Repeat(string(rune('a'+round)), 64))
+		put(&ff.db.tx.sideEffects, opID, domain.SideEffect{
+			OpID: opID, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+			Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectRequested,
+			RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at, LeaseNonceHash: run.LeaseNonceHash, NodeID: ff.node.ID,
+		})
+		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
+			OpID: opID, RunID: run.ID, LeaseEpoch: 1, LeaseNonce: nonce,
+			State: domain.SideEffectFenceRejected, ResultRef: base, Reason: merge.ReasonRebaseConflict,
+		}))(t)
+		d = ff.dossier(d.ID)
+	}
+
+	for round := range 2 {
+		conflict(round)
+	}
+	conflict(2)
+
+	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "one question is open", len(asks), 1)
+	equal(t, "question state is open", asks[0].State, domain.AskOpen)
+	equal(t, "addressed to item owner", asks[0].Addressee, d.Owner)
+	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
+		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
+	}
+
+	check(t, ff.svc.Sweep(ctx))
+	d = ff.dossier(d.ID)
+	equal(t, "sweep keeps the wait", d.WaitingOn, domain.WaitHuman)
+
+	conflict(3)
+	asks = unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "second conflict opens no second question", len(asks), 1)
 }

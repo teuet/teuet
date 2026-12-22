@@ -737,10 +737,10 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	}
 	external := merge.NeedsNewDelivery(se)
 	if prior >= maxMergeConflictReworks {
-		if external {
-			return d, c.openMergeStopAsk(d, dispatch.MergeRetryLimit)
+		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
+			return d, err
 		}
-		return c.setWaiting(d, domain.WaitHuman, "merge_conflict_rework_limit")
+		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {
