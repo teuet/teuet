@@ -1264,7 +1264,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	resumed := false
 
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
-	var reviewOID string
+	var reviewOID, mergeTargetRef, mergeTargetOID string
 	if liveReview {
 		if len(pull.DeliverySHA256s) != 1 || len(pull.RepoIDs) > 1 || pull.ReviewArtifact == "" {
 			return environmentFailure("reviewer lease requires a single repository delivery")
@@ -1282,6 +1282,12 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		reviewOID, err = plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact)
 		if err != nil {
 			return environmentFailure("read reviewer delivery commit: %v", err)
+		}
+		if targetRef := strings.TrimSpace(pull.BaseRefs[repoID]); targetRef != "" {
+			mergeTargetRef, mergeTargetOID, err = resolveMergeTarget(ctx, repoRoot, targetRef)
+			if err != nil {
+				return environmentFailure("resolve merge target %q: %v", targetRef, err)
+			}
 		}
 	}
 	var wt Worktree
@@ -1345,6 +1351,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if liveReview {
 		if wt.Path == "" {
 			return environmentFailure("prepared reviewer checkout has no path")
+		}
+		if mergeTargetRef != "" {
+			if _, err := merge.RunGit(ctx, wt.Path, "update-ref", mergeTargetRef, mergeTargetOID); err != nil {
+				return environmentFailure("create merge target ref %q: %v", mergeTargetRef, err)
+			}
 		}
 		head, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD")
 		if err != nil || strings.TrimSpace(head) != reviewOID {
@@ -3420,4 +3431,22 @@ func (a *agent) rootReport() RootReport {
 	a.rootCache = InspectRoots(wt, runs, a.cfg.CASRoot)
 	a.rootCacheAt = now
 	return a.rootCache
+}
+
+// resolveMergeTarget resolves a brief's merge target ref in the source repository so the
+// reviewer's isolated clone can expose that ref without adding a remote or fetching again.
+func resolveMergeTarget(ctx context.Context, repoRoot, targetRef string) (refName, oid string, err error) {
+	oid, err = merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", targetRef+"^{commit}")
+	if err != nil {
+		return "", "", err
+	}
+	fullRef, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", targetRef)
+	if err != nil {
+		return "", "", err
+	}
+	fullRef = strings.TrimSpace(fullRef)
+	if !strings.HasPrefix(fullRef, "refs/") {
+		return "", strings.TrimSpace(oid), nil
+	}
+	return fullRef, strings.TrimSpace(oid), nil
 }

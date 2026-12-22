@@ -35,6 +35,7 @@ Independent authors can test a release and connect existing apps safely.
 - Pin watch replay and redaction, runtime and notifier transcripts, and policy and CAS digest examples.
 - Match MCP tools to permissions, deny node Asks at HTTP, expose operator attention and open the requested Ask on phones.
 - Publish an owner-maintained extension index and four tested recipes.
+- Before a push channel is relied on, a failed urgent push must be recorded and counted, which `flushNotifications` does not do today.
 
 **Exit** — Offline conformance passes, wrong identities cannot act, a duplicate tap applies once and entries failing the current release are marked stale.
 
@@ -63,6 +64,7 @@ Operators can spot a blocker quickly and small changes land with little overhead
 - Render all four cold views in under two seconds on a throttled 390 px phone and show Fleet cost on first paint.
 - Show ownership, estimates, wait causes, coverage gaps and complete delivery evidence. Bound concurrent streams.
 - Measure and reduce delays from dispatch through confirmation.
+- Before a ledger grows to ten times today's size of about 7000 runs, a lease must stop reading the whole history (`PullLease` reads all path claims).
 
 **Exit** — All four views meet the budget, a small item's median delivery time is at most 25 minutes and review, verification and audit consume at most 15% of fleet time.
 
@@ -90,6 +92,9 @@ Prove shared operation across machines and repositories when the workload warran
 
 - Onboard a teammate on another machine, exercise remote publication and test Postgres failover with shared CAS.
 - Move existing workloads individually with owner approval if the trial succeeds.
+- Before several owners share a fleet, a login or quota failure of a pool must notify the owner of the node, while today it notifies the owner of the item (`openPoolCircuitForError`).
+- Before items span several repositories, how such an item is reviewed and confirmed must be checked, which has not been done.
+- Before a held deploy, publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
 
 **Exit** — Two machines deliver across two repositories on a shared genome, and failover preserves one writer and rejects stale publishes.
 

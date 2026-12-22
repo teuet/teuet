@@ -24,6 +24,11 @@ func validSideEffectAction(action domain.SideEffectAction) bool {
 	}
 }
 
+// A held effect of these actions opens no authorization Ask yet, so it is refused up front (SPEC §4.10).
+func unavailableWhenHeld(action domain.SideEffectAction) bool {
+	return action != domain.ActionMerge && action != domain.ActionPush
+}
+
 func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
 	if actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
 		return CheckSideEffectResult{}, ErrForbidden
@@ -55,7 +60,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 		ctx = context.WithoutCancel(ctx)
 	}
-	return write(ctx, s, actor, func(c command) (CheckSideEffectResult, error) {
+	result, err := write(ctx, s, actor, func(c command) (CheckSideEffectResult, error) {
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return CheckSideEffectResult{}, err
@@ -121,6 +126,10 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if err != nil {
 			return CheckSideEffectResult{}, err
 		}
+		if rejectReason == authorizationRequired && unavailableWhenHeld(req.Action) {
+			// Commit the declared uncertainties, so a retry that omits them is still held.
+			return CheckSideEffectResult{Reason: rejectReason}, nil
+		}
 		if rejectReason != "" {
 			se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, rejectReason, held, decision)
 			if err != nil {
@@ -160,6 +169,10 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		}
 		return CheckSideEffectResult{Allowed: true, SideEffect: se}, nil
 	})
+	if err == nil && result.Reason == authorizationRequired && unavailableWhenHeld(req.Action) {
+		return CheckSideEffectResult{}, invalid(fmt.Sprintf("%s effects are not available yet: a held one cannot be put to a person, see docs/ROADMAP.md", req.Action))
+	}
+	return result, err
 }
 
 // sideEffectGuardFailure reports why req is rejected, if at all. held is set only alongside
@@ -737,10 +750,10 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	}
 	external := merge.NeedsNewDelivery(se)
 	if prior >= maxMergeConflictReworks {
-		if external {
-			return d, c.openMergeStopAsk(d, dispatch.MergeRetryLimit)
+		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
+			return d, err
 		}
-		return c.setWaiting(d, domain.WaitHuman, "merge_conflict_rework_limit")
+		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
 	if err != nil {

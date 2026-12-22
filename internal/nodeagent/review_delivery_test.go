@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -356,4 +357,135 @@ func TestReviewCitationAcceptsLineAnchors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewerSeesMergeTarget(t *testing.T) {
+	repo := testRepository(t)
+	casRoot := t.TempDir()
+	wm := NewGitWorktreeManager(t.TempDir())
+
+	// Worker delivers a commit based on the initial main.
+	workerWT, err := wm.Prepare(t.Context(), repo, "dossier", "worker", false, "refs/heads/main")
+	if err != nil {
+		t.Fatalf("prepare worker worktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(workerWT.Path, "alice.txt"), []byte("alice delivery\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, workerWT.Path, "add", "alice.txt")
+	testGit(t, workerWT.Path, "commit", "-m", "alice delivery")
+	deliveryOID := testGit(t, workerWT.Path, "rev-parse", "HEAD")
+	if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, workerWT); err != nil {
+		t.Fatalf("publish worker commit: %v", err)
+	}
+	delivered, err := plugin.PutCommit(casRoot, deliveryOID)
+	if err != nil {
+		t.Fatalf("put delivery commit artifact: %v", err)
+	}
+
+	// main moves on after the delivery, and the source repository switches away from main so
+	// cloneWorkspace + remote remove origin would drop refs/heads/main without explicit ref setup.
+	if err := os.WriteFile(filepath.Join(repo, "alice.txt"), []byte("bob updated main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, repo, "add", "alice.txt")
+	testGit(t, repo, "-c", "core.hooksPath=/dev/null", "commit", "-m", "bob moves main")
+	movedMainOID := testGit(t, repo, "rev-parse", "refs/heads/main")
+	testGit(t, repo, "-c", "core.hooksPath=/dev/null", "checkout", "-b", "other")
+	refsBefore := testGit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)")
+
+	var gotHEAD, gotMainOID, gotShow, gotRemotes string
+	var headDetached bool
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			gotHEAD = testGit(t, req.CWD, "rev-parse", "--verify", "HEAD")
+			if out, err := exec.CommandContext(t.Context(), "git", "-C", req.CWD, "symbolic-ref", "--quiet", "HEAD").CombinedOutput(); err != nil {
+				headDetached = true
+			} else {
+				t.Errorf("reviewer HEAD is symbolic (%s), want detached at delivery", strings.TrimSpace(string(out)))
+			}
+			gotMainOID = testGit(t, req.CWD, "rev-parse", "--verify", "refs/heads/main")
+			gotShow = testGit(t, req.CWD, "show", "refs/heads/main:alice.txt")
+			gotRemotes = testGit(t, req.CWD, "remote")
+			if err := emit(plugin.Event{Output: "Reviewed alice.txt:1.\nReview-Disposition: approve"}); err != nil {
+				return err
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+	pull := kernel.PullLeaseResult{
+		Leased: true, Run: &run, Brief: "review the delivery",
+		RepoIDs:         []domain.ID{"repo"},
+		BaseRefs:        map[domain.ID]string{"repo": "refs/heads/main"},
+		DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},
+		ChangedPaths:    []string{"alice.txt"},
+	}
+	if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(delivered.SHA256)+`"}`), &pull); err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull}}
+	ag := New(Config{
+		NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+	}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatalf("Qualify: %v", err)
+	}
+	if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v", client.receipts)
+	}
+	if !headDetached || gotHEAD != deliveryOID {
+		t.Fatalf("reviewer HEAD = %q (detached=%t), want detached at delivery %q", gotHEAD, headDetached, deliveryOID)
+	}
+	if gotMainOID != movedMainOID {
+		t.Fatalf("reviewer refs/heads/main = %q, want %q", gotMainOID, movedMainOID)
+	}
+	if gotShow != "bob updated main" {
+		t.Fatalf("git show refs/heads/main:alice.txt = %q, want %q", gotShow, "bob updated main")
+	}
+	if gotRemotes != "" {
+		t.Fatalf("reviewer clone remotes = %q, want none", gotRemotes)
+	}
+	if refsAfter := testGit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)"); refsAfter != refsBefore {
+		t.Fatalf("source repository refs changed:\nbefore:\n%s\nafter:\n%s", refsBefore, refsAfter)
+	}
+
+	t.Run("missing target ref fails as environment failure", func(t *testing.T) {
+		runMissing := domain.Run{ID: "rev-missing", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+		pullMissing := kernel.PullLeaseResult{
+			Leased: true, Run: &runMissing, Brief: "review the delivery",
+			RepoIDs:         []domain.ID{"repo"},
+			BaseRefs:        map[domain.ID]string{"repo": "refs/heads/missing"},
+			DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},
+			ChangedPaths:    []string{"alice.txt"},
+		}
+		if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(delivered.SHA256)+`"}`), &pullMissing); err != nil {
+			t.Fatal(err)
+		}
+		clientMissing := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pullMissing}}
+		agMissing := New(Config{
+			NodeID: "node", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+		}, clientMissing, host, nil, wm, nil, nil, fixedClock{baseTime})
+		if err := agMissing.Qualify(t.Context()); err != nil {
+			t.Fatalf("Qualify: %v", err)
+		}
+		if worked, err := agMissing.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(clientMissing.receipts) != 1 || clientMissing.receipts[0].Outcome != domain.RunFailed ||
+			clientMissing.receipts[0].ErrorClass != string(plugin.ErrorEnvironment) {
+			t.Fatalf("missing target receipt = %+v, want RunFailed/environment", clientMissing.receipts)
+		}
+	})
 }

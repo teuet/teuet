@@ -21,17 +21,16 @@ func TestMain(m *testing.M) {
 		}
 	}
 
-	// Reuse the environment's module cache before overriding HOME so Go invocations in
-	// tests do not populate a new read-only cache inside the temporary home.
-	if os.Getenv("GOMODCACHE") == "" {
-		if out, err := exec.Command("go", "env", "GOMODCACHE").Output(); err == nil {
+	// Reuse the environment's build and module caches before overriding HOME so Go
+	// invocations in tests do not populate empty caches inside the temporary home.
+	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
+		if os.Getenv(key) != "" {
+			continue
+		}
+		if out, err := exec.Command("go", "env", key).Output(); err == nil {
 			if cache := strings.TrimSpace(string(out)); cache != "" {
-				_ = os.Setenv("GOMODCACHE", cache)
+				_ = os.Setenv(key, cache)
 			}
-		} else if gopath := os.Getenv("GOPATH"); gopath != "" {
-			_ = os.Setenv("GOMODCACHE", filepath.Join(filepath.SplitList(gopath)[0], "pkg", "mod"))
-		} else if origHome := os.Getenv("HOME"); origHome != "" {
-			_ = os.Setenv("GOMODCACHE", filepath.Join(origHome, "go", "pkg", "mod"))
 		}
 	}
 
@@ -46,4 +45,25 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)
+}
+
+func TestGoCachesSurviveTheTestHome(t *testing.T) {
+	home := filepath.Clean(os.Getenv("HOME"))
+	if home == "" || home == "." {
+		t.Fatalf("HOME is unset or empty: %q", home)
+	}
+	for _, key := range []string{"GOCACHE", "GOMODCACHE"} {
+		out, err := exec.CommandContext(t.Context(), "go", "env", key).Output()
+		if err != nil {
+			t.Fatalf("go env %s: %v", key, err)
+		}
+		cache := filepath.Clean(strings.TrimSpace(string(out)))
+		if cache == "" || cache == "." {
+			t.Fatalf("go env %s is empty", key)
+		}
+		rel, err := filepath.Rel(home, cache)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			t.Fatalf("go env %s = %q lies inside test HOME %q", key, cache, home)
+		}
+	}
 }

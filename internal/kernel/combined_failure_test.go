@@ -79,6 +79,9 @@ func TestCombinedFailureReturnsToWorker(t *testing.T) {
 	equal(t, "no third rework", reworks(), 2)
 	equal(t, "third rejection holds the dossier", d.State, domain.DossierDelivered)
 	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
-	rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierWaitingChanged}}))(t)
-	equal(t, "hold reason recorded", rows[len(rows)-1].Detail.ReasonCode, "merge_conflict_rework_limit")
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "one hold ask recorded", len(asks), 1)
+	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
+		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
+	}
 }

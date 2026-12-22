@@ -87,7 +87,23 @@ func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {
 func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) (domain.Verdict, error) {
 	existing, err := c.tx.VerdictByKey(c.ctx, c.actor.ID, req.IdempotencyKey)
 	if err == nil {
-		return existing, c.replayVerdict(existing, req)
+		spotCheck, err := c.replayVerdict(existing, req)
+		if err != nil {
+			return existing, err
+		}
+		if existing.Decision == domain.DecisionApprove && !spotCheck {
+			d, err := c.tx.Dossier(c.ctx, existing.DossierID)
+			if err != nil {
+				return domain.Verdict{}, err
+			}
+			if existing.IntentRev == d.Intent.Rev &&
+				(d.Delivery == nil || (d.Delivery.IntentRev == existing.IntentRev && d.Delivery.ArtifactSHA256 == existing.ArtifactSHA256)) {
+				if existing.OpenReason, err = c.openReason(d); err != nil {
+					return domain.Verdict{}, err
+				}
+			}
+		}
+		return existing, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return domain.Verdict{}, err
@@ -383,26 +399,26 @@ func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownAr
 	return nil
 }
 
-func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) error {
+func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) (spotCheck bool, err error) {
 	if v.Principal != c.actor || v.DossierID != req.DossierID || v.IntentRev != req.IntentRev ||
 		v.ArtifactSHA256 != req.ArtifactSHA256 || v.Decision != req.Decision || !sameOptional(v.Severity, req.Severity) ||
 		v.Reason != req.Reason || v.ProductionScenario != req.ProductionScenario || v.Provenance != req.Provenance ||
 		(req.Provenance != domain.VerdictL3Delegated || req.OnBehalfOf != nil) && !sameOptional(v.OnBehalfOf, req.OnBehalfOf) ||
 		v.SourceMsgID != req.SourceMsgID || v.Quote != req.Quote || v.GrantRef != req.GrantRef {
-		return verdictKeyConflict()
+		return false, verdictKeyConflict()
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &v.DossierID, Kinds: []domain.EventKind{domain.EventVerdictRecorded}})
 	if err != nil {
-		return err
+		return false, err
 	}
 	code, refs := verdictReferences(req)
 	for _, ev := range rows {
 		if ev.EntityID == v.ID && strings.TrimPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval) == code &&
 			slices.Equal(ev.Detail.RelatedIDs, refs) {
-			return nil
+			return strings.HasPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval), nil
 		}
 	}
-	return verdictKeyConflict()
+	return false, verdictKeyConflict()
 }
 
 func verdictKeyConflict() error {
@@ -739,6 +755,9 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 		return "", err
 	}
 	if acc.missing == "" {
+		if len(d.RepoTargets) > 0 && !acc.merged {
+			return "waiting for the merge", nil
+		}
 		return "the delivery is not yet ready to close", nil
 	}
 	return "waiting for " + acc.missing, nil

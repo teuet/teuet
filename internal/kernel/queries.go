@@ -1105,6 +1105,11 @@ func (s *service) cachedEfficiencyView(ctx context.Context, window domain.TimeRa
 	if s.effCache == nil {
 		s.effCache = make(map[effCacheKey]effCacheEntry)
 	}
+	for k, e := range s.effCache {
+		if now.Sub(e.computedAt) > effRecomputeInterval {
+			delete(s.effCache, k)
+		}
+	}
 	s.effCache[key] = effCacheEntry{cursor: cursor, computedAt: now, view: view}
 	s.effCacheMu.Unlock()
 	return view, nil
