@@ -3,8 +3,10 @@ package kernel
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // An approval that leaves the item open says why in its response (SPEC §4.5).
@@ -79,5 +81,157 @@ func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 		v := unwrap(f.svc.RecordVerdict(ctx, alice, verdict(d, "approve", domain.DecisionApprove)))(t)
 		equal(t, "state", f.dossier(d.ID).State, domain.DossierConfirmed)
 		equal(t, "reason", v.OpenReason, "")
+	})
+}
+
+func TestApprovalNamesTheMerge(t *testing.T) {
+	ctx := t.Context()
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+		RunID:      review.Run.ID,
+		LeaseEpoch: review.Run.LeaseEpoch,
+		Outcome:    domain.RunSucceeded,
+		Artifacts:  []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+		Review:     &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
+	}))(t)
+
+	v := unwrap(ff.svc.RecordVerdict(ctx, owner, verdict(ff.dossier(d.ID), "approve-before-merge", domain.DecisionApprove)))(t)
+	equal(t, "open reason", v.OpenReason, "waiting for the merge")
+	equal(t, "still delivered", ff.dossier(d.ID).State, domain.DossierDelivered)
+}
+
+func TestReplayedApprovalKeepsOpenReason(t *testing.T) {
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	ctx := t.Context()
+
+	t.Run("replay updates reason and writes nothing", func(t *testing.T) {
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		req := verdict(ff.dossier(d.ID), "replay-open", domain.DecisionApprove)
+		v := unwrap(ff.svc.RecordVerdict(ctx, owner, req))(t)
+		equal(t, "initial reason", v.OpenReason, "waiting for the review")
+
+		review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
+		probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+		completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID:      review.Run.ID,
+			LeaseEpoch: review.Run.LeaseEpoch,
+			Outcome:    domain.RunSucceeded,
+			Artifacts:  []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")},
+			Review:     &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove},
+		}))(t)
+
+		verdictCount := len(ff.db.tx.verdicts)
+		auditCount := len(unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{}))(t))
+		replayed := unwrap(ff.svc.RecordVerdict(ctx, owner, req))(t)
+		equal(t, "same verdict", replayed.ID, v.ID)
+		equal(t, "updated reason", replayed.OpenReason, "waiting for the merge")
+		equal(t, "no verdicts written", len(ff.db.tx.verdicts), verdictCount)
+		equal(t, "no audit written", len(unwrap(ff.db.tx.Audit(ctx, store.AuditFilter{}))(t)), auditCount)
+	})
+
+	t.Run("confirmed item clears reason on replay", func(t *testing.T) {
+		f := newFixture(t)
+		d := deliverWithDraft(f, domain.DossierDraft{
+			Owner: alice.ID,
+			Intent: domain.IntentDraft{
+				Goal: "Needs probe",
+				Acceptance: []domain.Check{
+					{ID: "unit", Kind: domain.CheckProbe, Spec: "go test", Required: true},
+				},
+			},
+		})
+		req := verdict(d, "replay-confirm", domain.DecisionApprove)
+		v := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "initial reason", v.OpenReason, "waiting for required check unit")
+
+		confirmed := f.dossier(d.ID)
+		confirmed.State = domain.DossierConfirmed
+		put(&f.db.tx.dossiers, d.ID, confirmed)
+
+		replayed := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "same verdict", replayed.ID, v.ID)
+		equal(t, "confirmed reason empty", replayed.OpenReason, "")
+	})
+
+	t.Run("earlier delivery clears reason on replay", func(t *testing.T) {
+		f := newFixture(t)
+		d := deliverWithDraft(f, domain.DossierDraft{
+			Owner: alice.ID,
+			Intent: domain.IntentDraft{
+				Goal: "Reworked delivery",
+				Acceptance: []domain.Check{
+					{ID: "unit", Kind: domain.CheckProbe, Spec: "go test", Required: true},
+				},
+			},
+		})
+		req := verdict(d, "replay-earlier-delivery", domain.DecisionApprove)
+		v := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "initial reason", v.OpenReason, "waiting for required check unit")
+
+		f.clock.at = f.clock.at.Add(time.Second)
+		f.deliver(d)
+
+		replayed := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "same verdict", replayed.ID, v.ID)
+		equal(t, "earlier delivery reason empty", replayed.OpenReason, "")
+	})
+
+	t.Run("earlier goal revision clears reason on replay", func(t *testing.T) {
+		f := newFixture(t)
+		d := deliverWithDraft(f, domain.DossierDraft{
+			Owner: alice.ID,
+			Intent: domain.IntentDraft{
+				Goal: "Revised goal",
+				Acceptance: []domain.Check{
+					{ID: "unit", Kind: domain.CheckProbe, Spec: "go test", Required: true},
+				},
+			},
+		})
+		req := verdict(d, "replay-earlier-rev", domain.DecisionApprove)
+		v := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "initial reason", v.OpenReason, "waiting for required check unit")
+
+		revised := f.dossier(d.ID)
+		revised.Intent.Rev++
+		put(&f.db.tx.dossiers, d.ID, revised)
+
+		replayed := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
+		equal(t, "same verdict", replayed.ID, v.ID)
+		equal(t, "earlier rev reason empty", replayed.OpenReason, "")
+	})
+
+	t.Run("spot check round keeps empty reason on replay", func(t *testing.T) {
+		f, draft := spotCheckFixture(t, 0)
+		d := f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
+		f.clock.at = f.clock.at.Add(24 * time.Hour)
+		_ = f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
+		check(t, f.svc.Sweep(ctx))
+
+		rows := sampleRows(f, domain.EventSpotCheckBatchSampled)
+		equal(t, "sampled", len(rows), 1)
+		var askID domain.ID
+		var sampledID domain.ID
+		for _, m := range rows[0].Detail.SpotCheck.Members {
+			if m.AskID != "" {
+				askID = m.AskID
+				sampledID = m.DossierID
+				break
+			}
+		}
+		if askID == "" {
+			t.Fatalf("expected a sampled ask for %s", d.ID)
+		}
+		req := verdict(f.dossier(sampledID), "replay-spotcheck", domain.DecisionApprove)
+		req.AskID = &askID
+		v := unwrap(f.svc.RecordVerdict(ctx, owner, req))(t)
+		equal(t, "initial spot check reason empty", v.OpenReason, "")
+
+		replayed := unwrap(f.svc.RecordVerdict(ctx, owner, req))(t)
+		equal(t, "same verdict", replayed.ID, v.ID)
+		equal(t, "replayed spot check reason empty", replayed.OpenReason, "")
 	})
 }

@@ -385,7 +385,7 @@ After `min_runs_for_auto_routing` (default 30) per context bucket (complexity, t
 
 ### 4.5 Iteration decision rules
 
-A recorded approval that leaves the item open returns `open_reason`: the first thing acceptance still owes (the review, a named required check, or the human check), or the item's state and what it waits on when it is not delivered.
+A recorded approval that leaves the item open returns `open_reason`: the first thing acceptance still owes (the review, a named required check, the human check, or the merge), or the item's state and what it waits on when it is not delivered. A replayed approval returns the `open_reason` that holds at that moment, or empty if the item is confirmed, the approval was for an earlier delivery or goal revision, or it answered a spot check round.
 
 | Situation | Decided by | Action | Consumes rework budget |
 |---|---|---|---|
