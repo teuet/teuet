@@ -116,7 +116,7 @@ var reservedAskRootCausePrefixes = []string{
 	nodeUpgradeAvailableAskPrefix,
 	nodeUpgradeRollbackAskPrefix,
 	l3AttentionAskPrefix,
-	mergeScopeRootCause,
+	mergeScopeAskPrefix,
 	mergeRetryLimitAskPrefix,
 	l2UnavailableAskPrefix,
 }

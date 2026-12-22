@@ -239,7 +239,11 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			return summary(d, "dossier %s created (rev %d, %s): %q", shortID(d.ID), d.Rev, d.State, d.Intent.Goal), nil
+			note := ""
+			if len(d.RepoTargets) == 0 {
+				note = ". " + noTargetText
+			}
+			return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
 		}
 	case "dossier show":
 		dossierFlag := p.dossierArg()

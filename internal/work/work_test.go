@@ -379,6 +379,9 @@ func TestClaimNewDossier(t *testing.T) {
 				result.Item.ClaimedDossierID == nil || *result.Item.ClaimedDossierID != d.ID {
 				t.Fatalf("new claim = %+v", result)
 			}
+			if len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != repo.ID {
+				t.Fatalf("claim without targets = %+v, want the repository of its commit", d.RepoTargets)
+			}
 			if len(tc.deps) != 0 && (d.WaitingOn != domain.WaitDeps || d.Delivery != nil) {
 				t.Fatalf("blocked dossier = %+v", d)
 			}

@@ -19,13 +19,13 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "approach-pass-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "approach-pass-work")
 		req.Approach = "Mapped requirement 1 by adding X; verified with go test."
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+		ff.passReview()
 
 		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		suiteArtifact, suiteProbe := probeArtifactAndEvidence(commit.SHA256, "suite", domain.VerificationPass)
+		suiteArtifact, suiteProbe := probeArtifactAndEvidence(*req.DeliverySHA256, "suite", domain.VerificationPass)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 			Artifacts: []domain.Artifact{suiteArtifact}, Probes: []ProbeEvidence{suiteProbe},
@@ -46,13 +46,13 @@ func TestAttemptApproachRecordedFromWorkerReceipt(t *testing.T) {
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "approach-fail-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "approach-fail-work")
 		req.Approach = "Mapped requirement 1 by adding X; go test failed on Y."
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+		ff.passReview()
 
 		verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		suiteArtifact, suiteProbe := probeArtifactAndEvidence(commit.SHA256, "suite", domain.VerificationFail)
+		suiteArtifact, suiteProbe := probeArtifactAndEvidence(*req.DeliverySHA256, "suite", domain.VerificationFail)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: verifier.Run.ID, LeaseEpoch: verifier.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 			Artifacts: []domain.Artifact{suiteArtifact}, Probes: []ProbeEvidence{suiteProbe},

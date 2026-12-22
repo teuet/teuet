@@ -64,7 +64,7 @@ func (p processor) Claim(ctx context.Context, tx store.Tx, lifecycle Lifecycle, 
 		return ClaimResult{}, err
 	}
 
-	dossier, err := claimDossier(ctx, tx, lifecycle, actor, req.DossierID, req.BaseRev, req.NewDossier, now)
+	dossier, err := claimDossier(ctx, tx, lifecycle, actor, req.DossierID, req.BaseRev, req.NewDossier, observation.RepoID, now)
 	if err != nil {
 		return ClaimResult{}, err
 	}
@@ -177,7 +177,7 @@ func (p processor) ClaimRef(ctx context.Context, tx store.Tx, lifecycle Lifecycl
 		return cmp.Compare(a.item.ID, b.item.ID)
 	})
 
-	dossier, err := claimDossier(ctx, tx, lifecycle, actor, req.DossierID, req.BaseRev, req.NewDossier, now)
+	dossier, err := claimDossier(ctx, tx, lifecycle, actor, req.DossierID, req.BaseRev, req.NewDossier, matches[0].obs.RepoID, now)
 	if err != nil {
 		return ClaimRefResult{}, err
 	}
@@ -229,10 +229,13 @@ func claimDraft(dossierID *domain.ID, baseRev *domain.Revision, newDossier *doma
 	}
 }
 
-func claimDossier(ctx context.Context, tx store.Tx, lifecycle Lifecycle, actor domain.Principal, dossierID *domain.ID, baseRev *domain.Revision, draft *domain.DossierDraft, now time.Time) (domain.Dossier, error) {
+func claimDossier(ctx context.Context, tx store.Tx, lifecycle Lifecycle, actor domain.Principal, dossierID *domain.ID, baseRev *domain.Revision, draft *domain.DossierDraft, repoID domain.ID, now time.Time) (domain.Dossier, error) {
 	var dossier domain.Dossier
 	var err error
 	if draft != nil {
+		if draft.RepoTargets == nil {
+			draft.RepoTargets = []domain.RepoTarget{{RepoID: repoID}} // the claimed commit names it
+		}
 		dossier, err = lifecycle.CreateObservedDossier(ctx, tx, actor, *draft, now)
 	} else {
 		dossier, err = tx.Dossier(ctx, *dossierID)

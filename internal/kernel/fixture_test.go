@@ -123,6 +123,24 @@ func receipt(run domain.Run, a domain.Artifact) RunReceipt {
 		Artifacts: []domain.Artifact{a}, DeliverySHA256: &a.SHA256, Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
 }
 
+// bundleReceipt is a receipt that delivers a bundle of one file with content.
+func bundleReceipt(t *testing.T, run domain.Run, content string) RunReceipt {
+	t.Helper()
+	artifacts, files := testutil.Bundle(t, content)
+	req := receipt(run, artifacts[0])
+	req.Artifacts, req.BundleFiles, req.ChangedPaths = artifacts, files, []string{files[0].Path}
+	return req
+}
+
+// workReceipt delivers what an item of this kind owes: a commit, or a bundle without a repository.
+func workReceipt(t *testing.T, d domain.Dossier, run domain.Run, content string) RunReceipt {
+	t.Helper()
+	if len(d.RepoTargets) == 0 {
+		return bundleReceipt(t, run, content)
+	}
+	return receipt(run, artifact(domain.ArtifactCommit, content))
+}
+
 func (f *fixture) deliver(d domain.Dossier) domain.Dossier {
 	f.t.Helper()
 	return DeliverForTest(f.t, f.backingStore(), f.svc, d, f.clock.at)
@@ -132,7 +150,7 @@ func DeliverForTest(t *testing.T, db store.Store, svc Service, d domain.Dossier,
 	t.Helper()
 	ctx := t.Context()
 	run := testutil.SeedRun(t, db, d, domain.RunWorker, "node", at)
-	req := receipt(run, artifact(domain.ArtifactBundle, string(run.ID)))
+	req := workReceipt(t, d, run, string(run.ID))
 	unwrap(svc.RecordReceipt(ctx, actorFor(run), req))(t)
 	return unwrap(svc.Dossier(ctx, d.ID))(t)
 }
@@ -525,6 +543,15 @@ func (tx *testTx) Repository(_ context.Context, id domain.ID) (domain.Repository
 
 func (tx *testTx) Repositories(context.Context) ([]domain.Repository, error) {
 	return slices.Clone(tx.repositories), nil
+}
+
+func (tx *testTx) Observation(_ context.Context, id domain.ID) (domain.Observation, error) {
+	for _, obs := range tx.observations {
+		if obs.ID == id {
+			return obs, nil
+		}
+	}
+	return domain.Observation{}, store.ErrNotFound
 }
 
 func (tx *testTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Observation, error) {

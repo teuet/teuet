@@ -1798,21 +1798,11 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		ids = append(ids, t.RepoID)
 	}
 	slices.Sort(ids)
-	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+	if len(ids) == 0 || run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		return ids, nil, nil, nil
 	}
-	bases := ids
-	if len(bases) == 0 {
-		repos, err := tx.Repositories(ctx)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		for _, repo := range repos {
-			bases = append(bases, repo.ID)
-		}
-	}
 	refs := map[domain.ID]string{}
-	for _, id := range bases {
+	for _, id := range ids {
 		repo, err := tx.Repository(ctx, id)
 		if err != nil {
 			continue
@@ -1824,7 +1814,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	var deliveries map[domain.ID]domain.Hash
 	if run.Role == domain.RunReviewer && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		var err error
-		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, bases); err != nil {
+		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1914,6 +1904,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		var verifier struct {
 			DeliverySHA256 domain.Hash               `json:"delivery_sha256,omitempty"`
 			CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
+			BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
 			RepoID         domain.ID                 `json:"repo_id,omitempty"`
 			Checks         []domain.Check            `json:"checks,omitempty"`
 			Published      map[domain.ID]string      `json:"published,omitempty"`
@@ -1928,7 +1919,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 				verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
 				verifier.Published = published
-				if len(d.RepoTargets) == 1 {
+				if len(d.RepoTargets) == 0 {
+					verifier.BundleSHA256 = verifier.DeliverySHA256
+				} else if len(d.RepoTargets) == 1 {
 					verifier.RepoID = d.RepoTargets[0].RepoID
 					artifact, err := tx.Artifact(ctx, verifier.DeliverySHA256)
 					if err != nil {
@@ -2097,7 +2090,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
 	if run.Role == domain.RunReviewer {
-		b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
+		if len(d.RepoTargets) == 0 {
+			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+		} else {
+			b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
+		}
 		if len(reviewChangedPaths) > 0 {
 			b.WriteString("Changed files in this delivery:\n")
 			for _, p := range reviewChangedPaths {
@@ -2190,7 +2187,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
 		}
-		b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+		if len(d.RepoTargets) == 0 {
+			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+		} else {
+			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+		}
 		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
 		// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.

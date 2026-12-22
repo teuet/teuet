@@ -16,7 +16,7 @@ import (
 func unmergedFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact) {
 	t.Helper()
 	ff := newFleetFixture(t)
-	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.repoDraft()))(t)
 	check(t, ff.svc.Sweep(t.Context()))
 	commit := artifact(domain.ArtifactCommit, "unmerged-work")
 	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, receipt(*pullReviewFixtureRole(t, ff, domain.RunWorker).Run, commit)))(t)
@@ -200,7 +200,7 @@ func TestDecisionQueuesOwedWork(t *testing.T) {
 			d := f.createDossier(t)
 			check(t, f.svc.Sweep(f.ctx))
 			run := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t).Run
-			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, receipt(*run, artifact(domain.ArtifactCommit, "alice-work"))))(t)
+			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *run, "alice-work")))(t)
 			f.write(t, func(c command) error {
 				d, err := c.tx.Dossier(c.ctx, d.ID)
 				if err != nil {
@@ -242,7 +242,7 @@ func TestDismissedFindingReleasesHold(t *testing.T) {
 			d := f.createDossier(t)
 			check(t, f.svc.Sweep(f.ctx))
 			run := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t).Run
-			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, receipt(*run, artifact(domain.ArtifactCommit, "alice-work"))))(t)
+			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *run, "alice-work")))(t)
 			finding := domain.AuditFinding{
 				ID: "finding", DossierID: d.ID, AuditorRunID: run.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
 				EvidenceRefs: []string{"x"}, EvidenceHash: domain.SHA256Hex([]byte("x")), DedupeKey: "k", RecommendedAction: "Trim scope",
@@ -291,7 +291,7 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 			}))(t)
-			draft := ff.draft()
+			draft := ff.repoDraft()
 			draft.Weight = domain.WeightStandard
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 			check(t, ff.svc.Sweep(ctx))

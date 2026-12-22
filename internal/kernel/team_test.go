@@ -263,17 +263,19 @@ func TestKernelCASVerificationAndRedactedContent(t *testing.T) {
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
 	body := "Receipt from builder.internal in /home/example/repo"
-	art := artifact(domain.ArtifactBundle, body)
+	art := artifact(domain.ArtifactLog, body)
 	content, hash := cas.Envelope(art.Type, art.SchemaVer, []byte(body))
 	art.Size = int64(len(content))
+	req := receipt(run, art)
+	req.DeliverySHA256 = nil
 	equal(t, "canonical digest", hash, art.SHA256)
 	s.cfg.CAS = teamCAS{err: cas.ErrDigestMismatch}
-	_, err := f.svc.RecordReceipt(ctx, actorFor(run), receipt(run, art))
+	_, err := f.svc.RecordReceipt(ctx, actorFor(run), req)
 	wantTeamError(t, err, cas.ErrDigestMismatch)
 	equal(t, "failed CAS verification leaves run open", f.db.tx.runs[run.ID].EndedAt, nil)
 
 	s.cfg.CAS = teamCAS{body: content}
-	unwrap(f.svc.RecordReceipt(ctx, actorFor(run), receipt(run, art)))(t)
+	unwrap(f.svc.RecordReceipt(ctx, actorFor(run), req))(t)
 	got, raw, err := f.svc.ArtifactContent(ctx, art.SHA256)
 	check(t, err)
 	equal(t, "verified artifact metadata", got, art)

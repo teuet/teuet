@@ -1926,7 +1926,7 @@ func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 		question = fmt.Sprintf("%s Latest human reject reason: %s.", question, reason)
 	}
 	if sha != "" {
-		question = fmt.Sprintf("%s Previous delivery %s is already on main.", question, sha)
+		question = fmt.Sprintf("%s Previous delivery %s %s.", question, sha, deliveryPlace(d))
 	}
 	return c.openHoldAsk(d, domain.ReworkCapAskPrefix+string(d.ID), question, "retry", "cancel")
 }
@@ -2088,27 +2088,16 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 }
 
 const (
-	mergeScopeRootCause      = "merge_scope:"
+	mergeScopeAskPrefix      = dispatch.MergeScopeRejected + ":"
 	mergeRetryLimitAskPrefix = dispatch.MergeRetryLimit + ":"
 )
 
-// openMergeScopeAsk escalates once when a commit cannot be merged because the
-// dossier has no repository target. Answering it does not lease a merge.
-func (c command) openMergeScopeAsk(d domain.Dossier) error {
-	key := fmt.Sprintf("%s%s:%d", mergeScopeRootCause, d.ID, d.Intent.Rev)
-	question := "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
-	if len(d.RepoTargets) == 0 {
-		question = "This dossier delivered a commit and has no repository target, so a merge cannot be leased. Pick one registered repository or recreate the dossier with --repo-target."
-	}
-	return c.openMergeAsk(d, key, question)
-}
-
 func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
-	if reason != dispatch.MergeRetryLimit {
-		return c.openMergeScopeAsk(d)
+	question := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
+	if reason == dispatch.MergeScopeRejected {
+		question = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
 	}
-	key := fmt.Sprintf("%s%s:%d", mergeRetryLimitAskPrefix, d.ID, d.Intent.Rev)
-	return c.openMergeAsk(d, key, "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again.")
+	return c.openMergeAsk(d, fmt.Sprintf("%s:%s:%d", reason, d.ID, d.Intent.Rev), question)
 }
 
 func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
@@ -2122,7 +2111,7 @@ func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
 	return c.openHoldAsk(d, key, question, "acknowledge")
 }
 
-// withdrawMergeAsks closes the open merge_scope: and merge_retry_limit: questions of the
+// withdrawMergeAsks closes the open merge_scope_rejected: and merge_retry_limit: questions of the
 // item as obsolete: a goal change gives the merge a new intent revision to try.
 func (c command) withdrawMergeAsks(id domain.ID) error {
 	asks, err := c.tx.Asks(c.ctx, &id)
@@ -2130,7 +2119,7 @@ func (c command) withdrawMergeAsks(id domain.ID) error {
 		return err
 	}
 	for _, ask := range asks {
-		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeRootCause+string(id)) ||
+		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeAskPrefix+string(id)) ||
 			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id))
 		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue

@@ -30,7 +30,7 @@ func TestConfirmKeepsRunningDeliveryAuditor(t *testing.T) {
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
 
 	worker := testutil.SeedRun(t, db, d, domain.RunWorker, "node", clock.at)
-	req := receipt(worker, artifact(domain.ArtifactBundle, string(worker.ID)))
+	req := bundleReceipt(t, worker, string(worker.ID))
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), req))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "delivery starts unconfirmed", d.State, domain.DossierDelivered)

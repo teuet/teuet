@@ -246,14 +246,16 @@ type IntentRevision struct {
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
-	ContractVersion int              `json:"contract_version"`
-	AsOf            time.Time        `json:"as_of"`
-	Dossier         Dossier          `json:"dossier"`
-	Risk            Risk             `json:"risk"`
-	Wait            *DossierWait     `json:"wait,omitempty"`
-	IntentHistory   []IntentRevision `json:"intent_history"`
-	Moves           []DossierMove    `json:"moves"`
-	Attempts        []Attempt        `json:"attempts"`
+	ContractVersion int       `json:"contract_version"`
+	AsOf            time.Time `json:"as_of"`
+	Dossier         Dossier   `json:"dossier"`
+	// NoTarget reports an item without a repository: it ends with its review and checks.
+	NoTarget      bool             `json:"no_target"`
+	Risk          Risk             `json:"risk"`
+	Wait          *DossierWait     `json:"wait,omitempty"`
+	IntentHistory []IntentRevision `json:"intent_history"`
+	Moves         []DossierMove    `json:"moves"`
+	Attempts      []Attempt        `json:"attempts"`
 	// Deliveries and GoalRevisions are how often the item was delivered and its goal revised.
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`

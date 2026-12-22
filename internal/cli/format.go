@@ -439,6 +439,8 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 			return shortID(t.RepoID)
 		})
 		fmt.Fprintf(&b, "  Targets:    %s\n", strings.Join(targets, "; "))
+	} else {
+		fmt.Fprintf(&b, "  Targets:    %s\n", noTargetText)
 	}
 	var caps []string
 	if d.Budget.TokensCap != nil {
@@ -698,6 +700,9 @@ func formatMetrics(view metricView) string {
 	}
 	return b.String()
 }
+
+// noTargetText tells that an item has no repository (DossierView.NoTarget).
+const noTargetText = "No outside target: the item ends with its review and checks."
 
 func summary(data any, format string, args ...any) opResult {
 	return opResult{data: data, text: fmt.Sprintf(format, args...) + "\n"}

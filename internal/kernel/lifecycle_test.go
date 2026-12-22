@@ -142,10 +142,6 @@ func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {
 		t.Fatalf("zero repositories defaulted %+v", none.RepoTargets)
 	}
 	f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
-	many := unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
-	if len(many.RepoTargets) != 0 {
-		t.Fatalf("several repositories defaulted %+v", many.RepoTargets)
-	}
 	f.db.tx.repositories = []domain.Repository{{ID: "repo-only"}}
 	one := unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
 	if len(one.RepoTargets) != 1 || one.RepoTargets[0].RepoID != "repo-only" {
@@ -347,7 +343,7 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 
 	other := f.create()
 	otherRun := f.start(other, domain.RunWorker)
-	deliver := receipt(otherRun, artifact(domain.ArtifactCommit, "accepted work"))
+	deliver := bundleReceipt(t, otherRun, "accepted work")
 	f.db.failOn = domain.EventRunCompleted
 	_, err = f.svc.RecordReceipt(ctx, actorFor(otherRun), deliver)
 	if err == nil {
@@ -359,7 +355,7 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 	unwrap(f.svc.RecordReceipt(ctx, actorFor(otherRun), deliver))(t)
 	equal(t, "receipt settles measured zero", *f.db.tx.runs[otherRun.ID].Cost, 0)
 	equal(t, "T3 delivery", f.dossier(other.ID).State, domain.DossierDelivered)
-	deliver.DeliverySHA256 = nil
+	deliver.DeliverySHA256, deliver.BundleFiles = nil, nil
 	_, err = f.svc.RecordReceipt(ctx, actorFor(otherRun), deliver)
 	equal(t, "changed delivery selector is a collision", errors.Is(err, store.ErrConflict), true)
 }

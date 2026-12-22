@@ -24,8 +24,9 @@ func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture,
 
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "pre-merge-work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
+	req := workReceipt(t, d, *worker.Run, "pre-merge-work")
+	commit := req.Artifacts[0]
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
 	review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	equal(t, "reviewer leased before the pre-merge verifier", review.Run.Role, domain.RunReviewer)

@@ -279,7 +279,7 @@ func TestBlindSampleIsReviewed(t *testing.T) {
 				f.sweep()
 			}
 			f.sweep() // repeated sweeps before a lease must leave one review run.
-			draft := domain.DossierDraft{KRID: f.kr, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ordinary queued work"}}
+			draft := domain.DossierDraft{KRID: f.kr, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ordinary queued work"}, RepoTargets: []domain.RepoTarget{target}}
 			ordinary := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
 			f.sweep()
 			pull := f.pull()

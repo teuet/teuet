@@ -6,13 +6,13 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// riskDelivered creates a dossier from draft and delivers a commit through a worker receipt.
+// riskDelivered creates a dossier from draft and delivers it through a worker receipt.
 func riskDelivered(t *testing.T, f *fixture, draft domain.DossierDraft) domain.Dossier {
 	t.Helper()
 	ctx := t.Context()
 	d := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
 	worker := f.start(d, domain.RunWorker)
-	unwrap(f.svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactCommit, "change"))))(t)
+	unwrap(f.svc.RecordReceipt(ctx, actorFor(worker), workReceipt(t, d, worker, "change")))(t)
 	return f.dossier(d.ID)
 }
 

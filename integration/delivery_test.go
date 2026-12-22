@@ -14,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestM1DeliveryKernel walks objective → KR → dossier → lease → reviewer note →
@@ -201,8 +202,10 @@ func TestM1SweepRetriesReviewWhenPoolRecovers(t *testing.T) {
 	worker, _ := f.pullRole(node.ID, domain.RunWorker)
 	retryAt := f.clock.at.Add(time.Minute)
 	f.reportProbe(node.ID, "pool-review-recovery", 0, false, "quota", &retryAt)
-	art := fixtureArtifact(domain.ArtifactCommit, "review after recovery")
-	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0)
+	artifacts, files := testutil.Bundle(t, "review after recovery")
+	f.receipt(node.ID, worker, kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
+	})
 	equal(t, "delivery is durable", f.dossier(d.ID).State, domain.DossierDelivered)
 	equal(t, "review could not queue", len(f.runs(d.ID)), 1)
 

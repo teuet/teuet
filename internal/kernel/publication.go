@@ -1,7 +1,6 @@
 package kernel
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,7 +8,6 @@ import (
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/merge"
-	"github.com/teuet/teuet/internal/store"
 )
 
 // authorizePublish decides, from ledger state alone, whether a protected-ref
@@ -21,7 +19,7 @@ import (
 func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSideEffectRequest) error {
 	// Resolve the target repository by identity — the repository whose canonical
 	// publication target is req.Target — not by the node's checkout path.
-	id, ok, err := c.resolvePublicationRepo(d, run, req.Target)
+	id, ok, err := c.resolvePublicationRepo(d, req.Target)
 	if err != nil {
 		return err
 	}
@@ -59,7 +57,7 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 			}
 		}
 	}
-	if reason, err := c.invalidMergeTarget(d, run, req.Target); err != nil {
+	if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 		return err
 	} else if reason != "" {
 		return fmt.Errorf("%w: %s", merge.ErrPushRejected, reason)
@@ -69,12 +67,11 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 
 // publicationMatch counts canonical matches and reports whether any repository
 // could name a protected ref. Only a unique match binds the target to an ID.
-func (c command) publicationMatch(d domain.Dossier, run domain.Run, target string, repos []domain.Repository) (id domain.ID, matches int, hasProtectedRef bool, err error) {
-	considered, err := c.consideredPublicationRepos(d, run, repos)
-	if err != nil {
-		return "", 0, false, err
-	}
-	for _, repo := range considered {
+func (c command) publicationMatch(d domain.Dossier, target string, repos []domain.Repository) (id domain.ID, matches int, hasProtectedRef bool, err error) {
+	for _, repo := range repos {
+		if !slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
+			continue
+		}
 		hasProtectedRef = hasProtectedRef || len(repo.Targets) > 0
 		ref, err := dispatch.ProtectedRef(repo, d.ID)
 		if err != nil {
@@ -102,58 +99,25 @@ func (c command) publicationMatch(d domain.Dossier, run domain.Run, target strin
 
 // resolvePublicationRepo returns the single repository whose canonical publication
 // target is target. Zero or several matches are not a binding.
-func (c command) resolvePublicationRepo(d domain.Dossier, run domain.Run, target string) (domain.ID, bool, error) {
+func (c command) resolvePublicationRepo(d domain.Dossier, target string) (domain.ID, bool, error) {
 	repos, err := c.tx.Repositories(c.ctx)
 	if err != nil {
 		return "", false, err
 	}
-	id, matched, _, err := c.publicationMatch(d, run, target, repos)
+	id, matched, _, err := c.publicationMatch(d, target, repos)
 	if err != nil || matched != 1 {
 		return "", false, err
 	}
 	return id, true, nil
 }
 
-func (c command) consideredPublicationRepos(d domain.Dossier, run domain.Run, repos []domain.Repository) ([]domain.Repository, error) {
-	if len(d.RepoTargets) > 0 {
-		var out []domain.Repository
-		for _, repo := range repos {
-			if slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
-				out = append(out, repo)
-			}
-		}
-		return out, nil
-	}
-	if run.NodeID != "" {
-		node, err := c.tx.Node(c.ctx, run.NodeID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			var ids []domain.ID
-			for _, id := range node.Repos {
-				if id != "" && id != "*" {
-					ids = append(ids, id)
-				}
-			}
-			if len(ids) == 1 {
-				for _, repo := range repos {
-					if repo.ID == ids[0] {
-						return []domain.Repository{repo}, nil
-					}
-				}
-				return nil, nil
-			}
-		}
-	}
-	return repos, nil
-}
-
 // invalidMergeTarget rejects a merge target that publication would not accept,
-// before a grant or an authorization Ask is written. refs/heads/main with no
-// registered repository stays valid: existing grants authorize that name and
-// publication reports a missing main branch itself.
-func (c command) invalidMergeTarget(d domain.Dossier, run domain.Run, target string) (string, error) {
+// before a grant or an authorization Ask is written. An item without a repository
+// has none; publication reports a missing main branch itself.
+func (c command) invalidMergeTarget(d domain.Dossier, target string) (string, error) {
+	if len(d.RepoTargets) == 0 {
+		return "invalid_merge_target", nil
+	}
 	repo, suffix, split := strings.Cut(target, ":")
 	qualified := split && repo != "" && strings.HasPrefix(suffix, "refs/")
 	ref := target
@@ -168,13 +132,7 @@ func (c command) invalidMergeTarget(d domain.Dossier, run domain.Run, target str
 	if !external && (!strings.HasPrefix(ref, "refs/heads/") || domain.IsFleetBranch(ref)) {
 		return "invalid_merge_target", nil
 	}
-	if len(repos) == 0 && len(d.RepoTargets) == 0 {
-		if qualified {
-			return "invalid_merge_target", nil
-		}
-		return "", nil
-	}
-	_, matched, hasProtectedRef, err := c.publicationMatch(d, run, target, repos)
+	_, matched, hasProtectedRef, err := c.publicationMatch(d, target, repos)
 	if err != nil {
 		return "", err
 	}

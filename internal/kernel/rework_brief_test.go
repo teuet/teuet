@@ -12,7 +12,7 @@ import (
 // TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained proves two live-incident fixes:
 //
 //  1. once a human reject verdict sends a delivered dossier back to rework, the reject
-//     reason and a pointer at the delivered sha already on main ride along in the
+//     reason and a pointer at the delivered bundle ride along in the
 //     dossier's Approach, so the very next worker's rendered lease brief carries it
 //     (not just a generic "acceptance_failed" code the worker cannot act on).
 //  2. a rework run that burns through the rework cap without a confirmed delivery is not
@@ -47,8 +47,8 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	pull := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
 	equal(t, "first lease", pull.Leased, true)
 	run := *pull.Run
-	deliverable := artifact(domain.ArtifactBundle, string(run.ID))
-	unwrap(svc.RecordReceipt(ctx, actorFor(run), receipt(run, deliverable)))(t)
+	delivered := bundleReceipt(t, run, string(run.ID))
+	unwrap(svc.RecordReceipt(ctx, actorFor(run), delivered))(t)
 
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "delivered before reject", d.State, domain.DossierDelivered)
@@ -62,9 +62,9 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	if !strings.Contains(d.Approach, rejectReason) {
 		t.Fatalf("dossier approach missing reject reason; got %q", d.Approach)
 	}
-	deliveredSHA := string(deliverable.SHA256)
-	if !strings.Contains(d.Approach, deliveredSHA) || !strings.Contains(strings.ToLower(d.Approach), "already on main") {
-		t.Fatalf("dossier approach missing previous-delivery-on-main note; got %q", d.Approach)
+	deliveredSHA := string(*delivered.DeliverySHA256)
+	if !strings.Contains(d.Approach, deliveredSHA) || !strings.Contains(strings.ToLower(d.Approach), "reached no outside target") {
+		t.Fatalf("dossier approach missing previous-delivery note; got %q", d.Approach)
 	}
 
 	// The next worker's own rendered lease brief must carry that note, not just the
@@ -75,8 +75,8 @@ func TestReworkBriefCarriesRejectReasonAndNoCommitIsExplained(t *testing.T) {
 	if !strings.Contains(reworkPull.Brief, rejectReason) {
 		t.Fatalf("rework worker brief missing reject reason; got %q", reworkPull.Brief)
 	}
-	if !strings.Contains(reworkPull.Brief, deliveredSHA) || !strings.Contains(strings.ToLower(reworkPull.Brief), "already on main") {
-		t.Fatalf("rework worker brief missing previous-delivery-on-main note; got %q", reworkPull.Brief)
+	if !strings.Contains(reworkPull.Brief, deliveredSHA) || !strings.Contains(strings.ToLower(reworkPull.Brief), "reached no outside target") {
+		t.Fatalf("rework worker brief missing previous-delivery note; got %q", reworkPull.Brief)
 	}
 
 	// The rework run exits cleanly without a new commit, twice, and burns through the

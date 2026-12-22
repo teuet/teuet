@@ -272,18 +272,20 @@ type Delivery struct {
 // Tagged snake_case like every other wire type; internal/webui's claim form
 // (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
-	KRID                 ID              `json:"kr_id"`
-	Owner                ID              `json:"owner"`
-	Intent               IntentDraft     `json:"intent"`
-	Weight               Weight          `json:"weight"`
-	ComplexityTier       *ComplexityTier `json:"complexity_tier,omitempty"`
-	TaskType             string          `json:"task_type,omitempty"`
-	Tags                 []string        `json:"tags,omitempty"`
-	DependsOn            []ID            `json:"depends_on,omitempty"`
-	RepoTargets          []RepoTarget    `json:"repo_targets,omitempty"`
-	Budget               Budget          `json:"budget"`
-	MinModelTier         *ModelTier      `json:"min_model_tier,omitempty"`
-	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+	KRID           ID              `json:"kr_id"`
+	Owner          ID              `json:"owner"`
+	Intent         IntentDraft     `json:"intent"`
+	Weight         Weight          `json:"weight"`
+	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
+	TaskType       string          `json:"task_type,omitempty"`
+	Tags           []string        `json:"tags,omitempty"`
+	DependsOn      []ID            `json:"depends_on,omitempty"`
+	// RepoTargets nil means unstated (L0 fills in the only repository or refuses); an empty list
+	// means the item has no outside target.
+	RepoTargets          []RepoTarget `json:"repo_targets,omitzero"`
+	Budget               Budget       `json:"budget"`
+	MinModelTier         *ModelTier   `json:"min_model_tier,omitempty"`
+	RequiredCapabilities []string     `json:"required_capabilities,omitempty"`
 }
 
 // Dossier is the unit of work under one KR. Owner is a human principal ID (SPEC §2.1, §4.3, §6.6, §10.3).

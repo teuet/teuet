@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // wire serializes a view exactly as the API does (json.Marshal of the L0 view) and decodes it
@@ -71,10 +72,10 @@ func TestSurfacesRenderTheSameL0Values(t *testing.T) {
 	d1 := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 	check(t, ff.svc.Sweep(ctx))
 	pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	shipped := artifact(domain.ArtifactBundle, "work")
+	shipped, files := testutil.Bundle(t, "work")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{shipped}, DeliverySHA256: &shipped.SHA256,
+		Artifacts: shipped, BundleFiles: files, DeliverySHA256: &shipped[0].SHA256,
 		Cost: ptr(1.25), CostBasis: ptr(domain.BasisMeasured),
 	}))(t)
 	ask := unwrap(ff.svc.OpenAsk(ctx, owner, askRequest(d1)))(t)

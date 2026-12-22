@@ -58,7 +58,7 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 			}
 			worker := start(domain.RunWorker)
 			other := start(domain.RunWorker)
-			req := receipt(worker, artifact(domain.ArtifactCommit, "change"))
+			req := bundleReceipt(t, worker, "change")
 			req.Cost = new(2.0)
 			unwrap(svc.RecordReceipt(ctx, actorFor(worker), req))(t)
 			equal(t, "worker waits for acceptance", observations(worker.ID), 0)
@@ -269,7 +269,7 @@ func TestApprovalTargetsDeliveryRatherThanOtherCurrentEvidence(t *testing.T) {
 	f := newFixture(t)
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
-	req := receipt(run, artifact(domain.ArtifactCommit, "change"))
+	req := bundleReceipt(t, run, "change")
 	notes := artifact(domain.ArtifactLog, "run notes")
 	req.Artifacts = append(req.Artifacts, notes)
 	unwrap(f.svc.RecordReceipt(t.Context(), actorFor(run), req))(t)

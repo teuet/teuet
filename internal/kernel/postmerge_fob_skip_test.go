@@ -3,6 +3,7 @@ package kernel
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,30 +57,32 @@ func TestPostMergeVerifierRunsOnlyDeliveryLegOfFailOnBase(t *testing.T) {
 	}
 }
 
+// mergedWithoutBase is a merged item with a fail_on_base check whose merge recorded no base.
+func mergedWithoutBase(t *testing.T) (*fleetFixture, domain.Dossier) {
+	t.Helper()
+	ff, d, _ := postMergeFixtureChecks(t, "check")
+	d.Intent.Acceptance[0].FailOnBase = true
+	put(&ff.db.tx.dossiers, d.ID, d)
+	for id, run := range ff.db.tx.runs {
+		if run.EndedAt != nil { // everything before the merge started earlier than the open verifier
+			run.StartedAt = run.StartedAt.Add(-time.Minute)
+			ff.db.tx.runs[id] = run
+		}
+	}
+	return ff, d
+}
+
 // TestPostMergeMissingBaseNeverHoldsNode covers requirement 2 of the dossier goal: a post-merge
 // inconclusive caused only by a missing base never becomes an environment hold, and a dossier
 // already held for that reason releases on the next sweep and proceeds to confirmation once the
 // delivery leg passes.
 func TestPostMergeMissingBaseNeverHoldsNode(t *testing.T) {
 	t.Run("repeated inconclusive rounds never escalate to a node hold", func(t *testing.T) {
-		ff := newFleetFixture(t)
+		ff, d := mergedWithoutBase(t)
 		ctx := t.Context()
-		draft := ff.draft()
-		draft.Weight = domain.WeightLight
-		draft.Intent.Acceptance = []domain.Check{
-			{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true, FailOnBase: true},
-		}
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-		check(t, ff.svc.Sweep(ctx))
-		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, artifact(domain.ArtifactCommit, "work"))))(t)
-		for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-		}
 
 		inconclusive := func() {
-			lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-			equal(t, "leased role", lease.Run.Role, domain.RunVerifier)
+			lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(*lease.Run, ff.dossier(d.ID), domain.VerificationInconclusive)))(t)
 		}
 		advance := func(by time.Duration) {
@@ -108,37 +111,23 @@ func TestPostMergeMissingBaseNeverHoldsNode(t *testing.T) {
 		// TestNodeHoldReleasesOnNewBuildAndOnReactivate). A fourth and fifth round queue
 		// immediately, with no backoff and no hold, because the only cause on file is the
 		// missing base.
-		equal(t, "a fourth verifier queued immediately, no hold", verifiers(), 4)
+		equal(t, "a fourth verifier after the merge queued immediately, no hold", verifiers(), 1+4)
 		inconclusive()
 		equal(t, "still not held", ff.dossier(d.ID).WaitingOn == domain.WaitNode, false)
-		equal(t, "a fifth verifier queued immediately too", verifiers(), 5)
+		equal(t, "a fifth verifier queued immediately too", verifiers(), 1+5)
 
-		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "leased role", lease.Run.Role, domain.RunVerifier)
+		lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(*lease.Run, ff.dossier(d.ID), domain.VerificationPass)))(t)
 		equal(t, "proceeds to confirmation once the delivery leg passes", ff.dossier(d.ID).State, domain.DossierConfirmed)
 	})
 
 	t.Run("a hold already on file for that reason releases on the next sweep", func(t *testing.T) {
-		ff := newFleetFixture(t)
+		ff, d := mergedWithoutBase(t)
 		ctx := t.Context()
-		draft := ff.draft()
-		draft.Weight = domain.WeightLight
-		draft.Intent.Acceptance = []domain.Check{
-			{ID: "check", Kind: domain.CheckProbe, Spec: "go build ./...", Required: true, FailOnBase: true},
-		}
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-		check(t, ff.svc.Sweep(ctx))
-		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, artifact(domain.ArtifactCommit, "work"))))(t)
-		for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-			unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-		}
 		// The required probe's verifier is already auto-queued after the worker delivery; lease
 		// and complete it with the only result that fix-forward over 7b5f337 could ever produce
 		// for a fail_on_base check with no recorded merge base -- Inconclusive.
-		lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "leased role", lease.Run.Role, domain.RunVerifier)
+		lease := ff.leasePublishedVerifier(strings.Repeat("a", 40))
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(*lease.Run, ff.dossier(d.ID), domain.VerificationInconclusive)))(t)
 		d = ff.dossier(d.ID)
 
@@ -155,8 +144,7 @@ func TestPostMergeMissingBaseNeverHoldsNode(t *testing.T) {
 			t.Fatal("a hold caused only by a missing merge base must release on the very next sweep")
 		}
 
-		fresh := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		equal(t, "a fresh verifier was queued", fresh.Run.Role, domain.RunVerifier)
+		fresh := ff.leasePublishedVerifier(strings.Repeat("a", 40))
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, probeReceipt(*fresh.Run, after, domain.VerificationPass)))(t)
 		equal(t, "proceeds to confirmation once the delivery leg passes", ff.dossier(d.ID).State, domain.DossierConfirmed)
 	})

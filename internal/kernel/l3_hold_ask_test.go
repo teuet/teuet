@@ -450,7 +450,7 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"upgrade_available:",
 		"upgrade_rollback:",
 		"l3_attention:",
-		"merge_scope:",
+		"merge_scope_rejected:",
 		"merge_retry_limit:",
 		"l2_unavailable:",
 	}

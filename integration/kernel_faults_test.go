@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func TestM1NodeDrop(t *testing.T) {
@@ -455,8 +456,10 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 	// a merge run. The reviewer stays leased so reclaim can recover its grant.
 	f.sweep()
 	worker, _ := f.pullRole(node.ID, domain.RunWorker)
-	art := fixtureArtifact(domain.ArtifactBundle, "m1 deploy "+string(d.ID))
-	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0.05)
+	artifacts, files := testutil.Bundle(t, "m1 deploy "+string(d.ID))
+	f.receipt(node.ID, worker, kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
+	})
 	d = f.dossier(d.ID)
 	run, _ := f.pullRole(node.ID, domain.RunReviewer)
 	initial := kernel.CheckSideEffectRequest{

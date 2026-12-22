@@ -208,7 +208,7 @@ func TestBreakerDoesNotHoldUnrelatedMerge(t *testing.T) {
 // autonomy policy holds the merge (SPEC §9.10), the same way an unauthorized protected merge holds today.
 func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.Dossier, CheckSideEffectRequest) {
 	t.Helper()
-	d := ff.create()
+	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.repoDraft()))(t)
 	checkID := domain.ID("check-1")
 	d.Intent.Acceptance = []domain.Check{{ID: checkID, Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
 	artifact := domain.Hash(strings.Repeat("e", 64))
@@ -222,6 +222,7 @@ func setupGreenMerge(t *testing.T, ff *fleetFixture, authPrefs string) (domain.D
 		ID: "probe-1", DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: artifact,
 		CheckID: checkID, RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
 	})
+	check(t, ff.db.tx.AppendEvent(t.Context(), processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, "probe-1", &d.ID, ff.clock.at)))
 	if authPrefs != "" {
 		put(&ff.db.tx.members, d.Owner, domain.TeamMember{ID: d.Owner, AuthorizationPrefs: json.RawMessage(authPrefs)})
 	}

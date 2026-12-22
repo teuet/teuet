@@ -42,7 +42,7 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 			t.Fatalf("expected a worker lease, got %+v", pulled)
 		}
 		deliveries++
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*pulled.Run, artifact(domain.ArtifactCommit, fmt.Sprint("delivery-", deliveries)))))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *pulled.Run, fmt.Sprint("delivery-", deliveries))))(t)
 	}
 	reject := func() {
 		t.Helper()

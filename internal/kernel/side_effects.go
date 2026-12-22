@@ -255,7 +255,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		if !ready {
 			return "delivery_checks_not_cleared", "", nil
 		}
-		if reason, err := c.invalidMergeTarget(d, run, req.Target); err != nil {
+		if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 			return "", "", err
 		} else if reason != "" {
 			return reason, "", nil

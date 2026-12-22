@@ -48,6 +48,7 @@ func (rt router) fleet() {
 		func(req *kernel.ReportProbeRequest) *domain.ID { return &req.NodeID })
 	nodeCommand(rt, "POST /node/report-login-challenge", optionalCommand(svc, loginChallengeCommand.ReportLoginChallenge),
 		func(req *kernel.ReportLoginChallengeRequest) *domain.ID { return &req.NodeID })
+	rt.handle("GET /node/artifacts/{sha256}", node, rt.nodeArtifact)
 	post(rt, "POST /node/receipt", node|run, rt.recordReceipt)
 	command(rt, "POST /node/check-side-effect", node, optionalCommand(svc, sideEffectCommand.CheckSideEffect), nil)
 	command(rt, "POST /node/record-side-effect", node, svc.RecordSideEffect, nil)
@@ -196,6 +197,16 @@ func (s *Server) casObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) nodeArtifact(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
+	content, err := s.cfg.Service.NodeArtifact(r.Context(), auth.Principal, domain.Hash(r.PathValue("sha256")))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(content)
 }
 
 func (s *Server) artifact(w http.ResponseWriter, r *http.Request, _ domain.AuthenticatedPrincipal) {
