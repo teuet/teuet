@@ -178,15 +178,11 @@ func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
 	}
 	run := testutil.SeedRun(f.t, f.db, dossier, domain.RunWorker, "baseline-node", testTime)
 	content := "baseline receipt artifact " + string(run.ID)
-	hash := TokenHash(content)
-	artifact := domain.Artifact{
-		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactBundle,
-		SchemaVer: 1, Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean,
-	}
+	artifacts, files := testutil.Bundle(f.t, content)
 	actor := domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
 	_, err = f.svc.RecordReceipt(ctx, actor, kernel.RunReceipt{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256,
+		Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
 		Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured), ErrorMessage: errorMessage,
 	})
 	if err != nil {

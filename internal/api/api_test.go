@@ -777,6 +777,13 @@ func (f *evidenceKernel) ArtifactContent(_ context.Context, hash domain.Hash) (d
 	return f.artifact, []byte("safe evidence"), nil
 }
 
+func (f *evidenceKernel) NodeArtifact(_ context.Context, actor domain.Principal, hash domain.Hash) ([]byte, error) {
+	if actor.Kind != domain.PrincipalNode || hash != f.artifact.SHA256 {
+		return nil, kernel.ErrForbidden
+	}
+	return []byte("log\x001\x00safe evidence"), nil
+}
+
 func (f *evidenceKernel) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
 	f.filter = filter
 	return []domain.AuditRow{{EventID: "first"}, {EventID: "second"}}, nil
@@ -797,6 +804,14 @@ func TestCASAndEvidence(t *testing.T) {
 	}}
 	s := newTestServer(t, Config{Service: f, CAS: blob, SigningSecret: secret})
 	handler := s.Handler(TransportHTTP)
+	if res := hit(handler, "GET", "/node/artifacts/"+string(digest), "node-secret", ""); res.Code != 200 || res.Body.String() != string(content) {
+		t.Fatalf("node artifact = %d %q", res.Code, res.Body)
+	}
+	for _, path := range []string{"/node/artifacts/" + strings.Repeat("0", 64), "/node/artifacts/none"} {
+		if res := hit(handler, "GET", path, "node-secret", ""); res.Code != 403 {
+			t.Fatalf("GET %s = %d, want 403", path, res.Code)
+		}
+	}
 	path := "/api/v1/cas/objects/" + string(digest)
 	if res := hit(handler, "PUT", path, "node-secret", string(content)); res.Code != 403 {
 		t.Fatalf("unsigned object upload returned HTTP %d", res.Code)

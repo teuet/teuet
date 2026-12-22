@@ -39,14 +39,12 @@ func TestMultiRepoFailOnBaseNotSilentlyPassed(t *testing.T) {
 		}
 	})
 
-	t.Run("a dossier with no repository target is unaffected", func(t *testing.T) {
-		// A dossier with no merge target is always scored from the delivery leg alone, by
-		// design (verifyFailOnBaseDeliveryOnly); only the multi-repo case is rejected.
+	t.Run("rejected without a repository", func(t *testing.T) {
 		f := newFixture(t)
 		draft := f.draft()
 		draft.Intent.Acceptance = []domain.Check{failOnBase}
-		if _, err := f.svc.CreateDossier(f.t.Context(), owner, draft); err != nil {
-			t.Fatalf("a repo-less fail_on_base check must still be accepted: %v", err)
+		if _, err := f.svc.CreateDossier(f.t.Context(), owner, draft); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("a fail_on_base check without a repository: err = %v, want ErrInvalid", err)
 		}
 	})
 

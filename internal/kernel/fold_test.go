@@ -89,3 +89,47 @@ func TestFoldMovesRetryUnderParent(t *testing.T) {
 		}
 	})
 }
+
+func TestFoldedAttemptsCarryTheirRuns(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+
+	child := f.create()
+	childRun := f.start(child, domain.RunWorker)
+	unwrap(f.svc.RecordReceipt(ctx, actorFor(childRun), RunReceipt{
+		RunID: childRun.ID, LeaseEpoch: childRun.LeaseEpoch, Outcome: domain.RunFailed,
+		Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured),
+	}))(t)
+	child = f.dossier(child.ID)
+	f.steer(child, domain.SteerCancel, domain.SteerPayload{})
+	child = f.dossier(child.ID)
+
+	parent := f.create()
+	parent = f.deliver(parent)
+
+	unwrap(f.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
+
+	view := unwrap(f.svc.DossierView(ctx, parent.ID))(t)
+	inRuns := func(id domain.ID) bool {
+		return slices.ContainsFunc(view.Runs, func(r domain.Run) bool { return r.ID == id })
+	}
+	inFolded := func(id domain.ID) bool {
+		return slices.ContainsFunc(view.FoldedRuns, func(r domain.Run) bool { return r.ID == id })
+	}
+	if !inFolded(childRun.ID) {
+		t.Fatalf("folded run %s missing from folded_runs: %+v", childRun.ID, view.FoldedRuns)
+	}
+	if inRuns(childRun.ID) {
+		t.Fatalf("folded run %s leaked into runs: %+v", childRun.ID, view.Runs)
+	}
+	for _, a := range view.Attempts {
+		if len(a.RunIDs) == 0 {
+			t.Fatalf("attempt %d has no run_ids: %+v", a.AttemptNo, a)
+		}
+		for _, rid := range a.RunIDs {
+			if !inRuns(rid) && !inFolded(rid) {
+				t.Fatalf("attempt %d run %s not found in runs or folded_runs", a.AttemptNo, rid)
+			}
+		}
+	}
+}

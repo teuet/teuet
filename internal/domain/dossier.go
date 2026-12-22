@@ -211,6 +211,25 @@ type Intent struct {
 type RepoTarget struct {
 	RepoID    ID       `json:"repo_id"`
 	PathsHint []string `json:"paths_hint"`
+	// Place is set by L0 when the repository is an external place without a publisher: the item is
+	// one operation on the place it names (SPEC §4.10).
+	Place string `json:"place,omitempty"`
+}
+
+// Place names the outside system the item operates on, or is empty when the item is no operation.
+func (d Dossier) Place() string {
+	if len(d.RepoTargets) != 1 {
+		return ""
+	}
+	return d.RepoTargets[0].Place
+}
+
+// Bundled reports whether the item delivers a bundle of files instead of a commit.
+func (d Dossier) Bundled() bool { return len(d.RepoTargets) == 0 || d.Place() != "" }
+
+// OperationID identifies the one operation the current goal allows on Place.
+func (d Dossier) OperationID() Hash {
+	return SideEffectOpID(d.ID, d.Intent.Rev, ActionDeploy, d.Place())
 }
 
 // RepositoryDelivery pins the commit artifact produced for one repository target.
@@ -272,18 +291,20 @@ type Delivery struct {
 // Tagged snake_case like every other wire type; internal/webui's claim form
 // (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
-	KRID                 ID              `json:"kr_id"`
-	Owner                ID              `json:"owner"`
-	Intent               IntentDraft     `json:"intent"`
-	Weight               Weight          `json:"weight"`
-	ComplexityTier       *ComplexityTier `json:"complexity_tier,omitempty"`
-	TaskType             string          `json:"task_type,omitempty"`
-	Tags                 []string        `json:"tags,omitempty"`
-	DependsOn            []ID            `json:"depends_on,omitempty"`
-	RepoTargets          []RepoTarget    `json:"repo_targets,omitempty"`
-	Budget               Budget          `json:"budget"`
-	MinModelTier         *ModelTier      `json:"min_model_tier,omitempty"`
-	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+	KRID           ID              `json:"kr_id"`
+	Owner          ID              `json:"owner"`
+	Intent         IntentDraft     `json:"intent"`
+	Weight         Weight          `json:"weight"`
+	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
+	TaskType       string          `json:"task_type,omitempty"`
+	Tags           []string        `json:"tags,omitempty"`
+	DependsOn      []ID            `json:"depends_on,omitempty"`
+	// RepoTargets nil means unstated (L0 fills in the only repository or refuses); an empty list
+	// means the item has no outside target.
+	RepoTargets          []RepoTarget `json:"repo_targets,omitzero"`
+	Budget               Budget       `json:"budget"`
+	MinModelTier         *ModelTier   `json:"min_model_tier,omitempty"`
+	RequiredCapabilities []string     `json:"required_capabilities,omitempty"`
 }
 
 // Dossier is the unit of work under one KR. Owner is a human principal ID (SPEC §2.1, §4.3, §6.6, §10.3).

@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -395,6 +396,24 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 		domain.TrackPolicyPack: {Track: domain.TrackPolicyPack, Version: 1, Label: "phase1-v1", PayloadJSON: string(unwrap(json.Marshal(pack))(t))},
 	}
 	return ff
+}
+
+// repoDraft is a draft for an item that delivers commits to repo-1.
+func (ff *fleetFixture) repoDraft() domain.DossierDraft {
+	ff.t.Helper()
+	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
+	draft := ff.draft()
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+	return draft
+}
+
+// passReview leases the queued reviewer and approves its delivery.
+func (ff *fleetFixture) passReview() {
+	ff.t.Helper()
+	pull := pullReviewFixtureRole(ff.t, ff, domain.RunReviewer)
+	req := dispositionReceipt(ff.t, *pull.Run, pull.ReviewArtifact, domain.DecisionApprove)
+	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 "+string(pull.Run.ID))}
+	unwrap(ff.svc.RecordReceipt(ff.t.Context(), ff.nodeAct, req))(ff.t)
 }
 
 // --- Tests ---
@@ -776,21 +795,17 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		t.Helper()
 		ff := newFleetFixture(t)
 		ctx := t.Context()
-		draft := ff.draft()
+		draft := ff.repoDraft()
 		draft.Weight = weight
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		// Deliver via worker run so dossier is delivered.
 		check(t, ff.svc.Sweep(ctx))
 		pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		// A bundle delivers without a repository target, so it does not
-		// raise the missing-target merge ask these guards are not about.
-		shipped := artifact(domain.ArtifactBundle, "work")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{shipped}, DeliverySHA256: &shipped.SHA256,
-			Cost: ptr(1.0), CostBasis: ptr(domain.BasisMeasured),
-		}))(t)
+		req := receipt(*pulled.Run, artifact(domain.ArtifactCommit, "work"))
+		req.Cost = ptr(1.0)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		d = ff.dossier(d.ID)
+		d.Weight = weight // delivery made a light item standard; these guards start after the review
 		// Merge is reversible, so only a declared key decision (a required human check) holds it.
 		d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "human", Kind: domain.CheckHuman, Spec: "Approve the merge", Required: true})
 		ff.db.tx.dossiers[d.ID] = d
@@ -811,7 +826,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ev := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, mergeRun.ID, &d.ID, ff.clock.at)
 		ev.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
 		check(t, ff.db.tx.AppendEvent(ctx, ev))
-		req := CheckSideEffectRequest{
+		check := CheckSideEffectRequest{
 			OpID:       domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main"),
 			DossierID:  d.ID,
 			RunID:      mergeRun.ID,
@@ -821,7 +836,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			Action:     domain.ActionMerge,
 			Target:     "refs/heads/main",
 		}
-		return ff, d, mergeRun, req
+		return ff, d, mergeRun, check
 	}
 
 	t.Run("invalid merge target does not open authorization asks", func(t *testing.T) {
@@ -1317,9 +1332,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{
+		ff.db.tx.repositories = []domain.Repository{{
 			ID: "repo-1", Root: resolved, RefTips: []domain.GitTip{{Ref: "refs/heads/other", OID: strings.Repeat("a", 40)}},
-		})
+		}}
 		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: root, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
 
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: owner, at: ff.clock.at}
@@ -1354,10 +1369,10 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		// The merging node is remote: its checkout path does not exist on L0. L0 must
 		// still authorize by repo identity and must never apply the ref itself.
 		const remoteRoot = "/teuet-nonexistent-remote-checkout"
-		ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{
+		ff.db.tx.repositories = []domain.Repository{{
 			ID: "repo-1", Root: remoteRoot,
 			RefTips: []domain.GitTip{{Ref: "refs/heads/main", OID: strings.Repeat("a", 40)}},
-		})
+		}}
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 		put(&ff.db.tx.dossiers, d.ID, d)
 		req.Publish = &MergeRefUpdate{RepoID: "repo-1", Root: remoteRoot, OldOID: strings.Repeat("a", 40), NewOID: strings.Repeat("b", 40)}
@@ -1822,20 +1837,20 @@ func TestRetainedDeliveryConfirmsOnReactivate(t *testing.T) {
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		// A bundle is a delivery and does not need a merge, so acceptance
-		// can be re-read without leasing another run.
-		notes := artifact(domain.ArtifactBundle, "retained-notes")
+		// A bundle does not need a merge, so acceptance can be re-read without another run.
+		notes, files := testutil.Bundle(t, "retained-notes")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			Artifacts: []domain.Artifact{notes}, DeliverySHA256: &notes.SHA256,
+			Artifacts: notes, BundleFiles: files, DeliverySHA256: &notes[0].SHA256,
 		}))(t)
+		ff.passReview()
 		d = ff.dossier(d.ID)
 		equal(t, "delivered before the park", d.State, domain.DossierDelivered)
 		d.State = domain.DossierParked
 		d.ParkReason = &domain.ParkReason{Kind: domain.ParkSteer, Text: "held"}
 		ff.db.tx.dossiers[d.ID] = d
 		unwrap(ff.svc.RecordVerdict(ctx, owner, VerdictRequest{
-			DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: notes.SHA256,
+			DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: notes[0].SHA256,
 			Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "approve-retained",
 		}))(t)
 		equal(t, "approval while parked does not confirm", ff.dossier(d.ID).State, domain.DossierParked)
@@ -2080,7 +2095,7 @@ func TestMergeRetryEscalation(t *testing.T) {
 		class    string
 		rootKey  string
 	}{
-		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", mergeScopeRootCause},
+		{"credential scope", []string{"mint merge credentials: credential scope rejected: repository and action are required"}, "auth", mergeScopeAskPrefix},
 		{"varying failures", []string{"scratch disk unavailable", "worktree metadata unavailable"}, "environment", dispatch.MergeRetryLimit + ":"},
 	} {
 		t.Run(tt.name, func(t *testing.T) { testMergeRetryEscalation(t, tt.messages, tt.class, tt.rootKey) })
@@ -2238,10 +2253,10 @@ func TestNowV2AndDossierView(t *testing.T) {
 	d = ff.dossier(d.ID)
 	check(t, ff.svc.Sweep(ctx))
 	pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "final-commit")
+	work, files := testutil.Bundle(t, "final work")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256,
+		Artifacts: work, BundleFiles: files, DeliverySHA256: &work[0].SHA256,
 		Cost: ptr(20.0), CostBasis: ptr(domain.BasisMeasured),
 	}))(t)
 	// Also insert an active meta coordinator run ($10) — MUST NOT reduce execution rolling budget!
@@ -2275,10 +2290,10 @@ func TestNowV2AndDossierView(t *testing.T) {
 	equal(t, "rev 2 goal", dv.IntentHistory[1].Intent.Goal, "Revised goal")
 	equal(t, "attempts projected", len(dv.Attempts), 1)
 	equal(t, "runs projected", len(dv.Runs), 1)
-	equal(t, "artifacts projected", len(dv.Artifacts), 1)
+	equal(t, "artifacts projected", len(dv.Artifacts), 2)
 	equal(t, "settled cost", *dv.Cost.Value, 20.0)
 	equal(t, "settled cost basis", *dv.Cost.Basis, domain.BasisMeasured)
-	if len(dv.Evidence.EventIDs) == 0 || !slices.Contains(dv.Evidence.ArtifactHashes, commit.SHA256) {
+	if len(dv.Evidence.EventIDs) == 0 || !slices.Contains(dv.Evidence.ArtifactHashes, work[0].SHA256) {
 		t.Fatalf("dossier view evidence incomplete: %+v", dv.Evidence)
 	}
 
@@ -2502,7 +2517,7 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ff := newFleetFixture(t)
 			ctx := t.Context()
-			draft := ff.draft()
+			draft := ff.repoDraft()
 			draft.Weight = tc.weight
 			draft.Intent.Acceptance = []domain.Check{{
 				ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true,
@@ -2535,22 +2550,13 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 			}
 			equal(t, "delivery hash", ff.dossier(d.ID).Delivery.ArtifactSHA256, commit.SHA256)
 			runs := roles()
-			if tc.weight == domain.WeightLight {
-				equal(t, "one verifier for the required probe", runs[domain.RunVerifier], 1)
-				equal(t, "light delivery skips review", runs[domain.RunReviewer], 0)
-				equal(t, "light delivery does not lease a merge", runs[domain.RunMerge], 0)
-				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-				equal(t, "one ask to pick a repository", len(asks), 1)
-				equal(t, "ask names the missing repository", asks[0].Question, "This dossier delivered a commit and has no repository target, so a merge cannot be leased. Pick one registered repository or recreate the dossier with --repo-target.")
-				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[0].ID, Option: "acknowledge"}))(t)
-				check(t, ff.svc.Sweep(ctx))
-				equal(t, "acknowledging the ask does not lease a merge", roles()[domain.RunMerge], 0)
-				equal(t, "the ask is not opened again", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 1)
+			equal(t, "one verifier beside the review", runs[domain.RunVerifier], 1)
+			equal(t, "merge waits for review and checks", runs[domain.RunMerge], 0)
+			if tc.observed && tc.weight == domain.WeightLight {
+				equal(t, "light observed delivery skips review", runs[domain.RunReviewer], 0)
 				return
 			}
 			equal(t, "one reviewer before merge", runs[domain.RunReviewer], 1)
-			equal(t, "merge waits for the reviewer", runs[domain.RunMerge], 0)
-			equal(t, "verifier waits for the reviewer", runs[domain.RunVerifier], 0)
 
 			review := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 			equal(t, "next lease is the reviewer", review.Run.Role, domain.RunReviewer)
@@ -2559,15 +2565,16 @@ func TestDeliverySchedulesFollowupRuns(t *testing.T) {
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, reviewReceipt))(t)
 			runs = roles()
-			equal(t, "no merge without a repository target", runs[domain.RunMerge], 0)
-			equal(t, "one verifier after review of a non-repository delivery", runs[domain.RunVerifier], 1)
-			equal(t, "one ask to pick a repository", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 1)
+			equal(t, "merge still waits for the checks", runs[domain.RunMerge], 0)
+			equal(t, "still one verifier", runs[domain.RunVerifier], 1)
+			equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 		})
 	}
 }
 
 func (ff *fleetFixture) claimObservedCommit(d domain.Dossier, commit domain.Artifact) {
 	ff.t.Helper()
+	ff.db.tx.observations = []domain.Observation{{ID: "observation", RepoID: "repo-1", Ref: "refs/heads/alice"}}
 	svc := ff.svc.(*service)
 	svc.intake = testIntake{
 		expire: func(context.Context, store.Tx, time.Time) error { return nil },

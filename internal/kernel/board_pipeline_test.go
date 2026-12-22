@@ -165,7 +165,9 @@ func TestPipelineShowsEarlyStagesOnlyWhenTheyHappened(t *testing.T) {
 		links:     append([]domain.ArtifactLink{ownLink}, planLinks...),
 		events:    []domain.AuditRow{defectEvent},
 	}
-	for _, d := range dossiers {
+	for i := range dossiers {
+		dossiers[i].RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+		d := dossiers[i]
 		tx.dossiers[d.ID] = d
 	}
 

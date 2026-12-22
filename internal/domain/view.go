@@ -246,18 +246,23 @@ type IntentRevision struct {
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
-	ContractVersion int              `json:"contract_version"`
-	AsOf            time.Time        `json:"as_of"`
-	Dossier         Dossier          `json:"dossier"`
-	Risk            Risk             `json:"risk"`
-	Wait            *DossierWait     `json:"wait,omitempty"`
-	IntentHistory   []IntentRevision `json:"intent_history"`
-	Moves           []DossierMove    `json:"moves"`
-	Attempts        []Attempt        `json:"attempts"`
+	ContractVersion int       `json:"contract_version"`
+	AsOf            time.Time `json:"as_of"`
+	Dossier         Dossier   `json:"dossier"`
+	// NoTarget reports an item without a repository: it ends with its review and checks.
+	NoTarget bool `json:"no_target"`
+	// Operation is set for an item that is an operation on an outside place.
+	Operation     *OperationStatus `json:"operation,omitempty"`
+	Risk          Risk             `json:"risk"`
+	Wait          *DossierWait     `json:"wait,omitempty"`
+	IntentHistory []IntentRevision `json:"intent_history"`
+	Moves         []DossierMove    `json:"moves"`
+	Attempts      []Attempt        `json:"attempts"`
 	// Deliveries and GoalRevisions are how often the item was delivered and its goal revised.
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`
 	Runs          []Run          `json:"runs"`
+	FoldedRuns    []Run          `json:"folded_runs,omitempty"`
 	Artifacts     []Artifact     `json:"artifacts"`
 	ArtifactLinks []ArtifactLink `json:"artifact_links"`
 	ProbeResults  []ProbeResult  `json:"probe_results"`
@@ -281,6 +286,13 @@ type DossierView struct {
 	// produced them (SPEC §1.3 K4, §14.1): the detail panel lists each stage's evidence without
 	// deriving the run -> stage mapping itself.
 	StageArtifacts []StageArtifactGroup `json:"stage_artifacts"`
+}
+
+// OperationStatus names the state of an item's operation: not_started, authorization_required, or
+// the state of its side effect once a worker took the permission (SPEC §4.10).
+type OperationStatus struct {
+	Place string `json:"place"`
+	State string `json:"state"`
 }
 
 // StageArtifactGroup is one run's CAS artifacts under one pipeline stage, computed by L0 from the

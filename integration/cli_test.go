@@ -387,6 +387,7 @@ func TestCLIReleaseGate(t *testing.T) {
 		args := []string{"dossier", "add", "--kr", string(kr.ID), "--goal", goal}
 		return cliJSON[domain.Dossier](f, append(args, flags...)...)
 	}
+	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
 	target := add("Link evidence from the bound ref")
 	existing := add("Claim work from the independent ref")
 	waiting := add("Wait for a dependency", "--depends-on", string(target.ID))
@@ -405,7 +406,6 @@ func TestCLIReleaseGate(t *testing.T) {
 	askDossier := add("Review field acceptance")
 	ask := cliJSON[domain.Ask](f, "ask", "open", "--kind", "field_acceptance", "--dossier", string(askDossier.ID),
 		"--question", "Is the fixture ready?", "--option", "ready", "--option", "hold", "--tier", "P1", "--timeout", "keep_waiting")
-	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
 	f.until("registration-time history in Now", func() bool {
 		view := cliJSON[cliNow](f, "now")
 		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 1

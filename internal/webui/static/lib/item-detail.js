@@ -332,7 +332,7 @@ function stageBody(ctx, item, stage, cell) {
     // separate retry tally (goal item 4 is about the header's own ×N badge and summary agreeing with each
     // other, below and in summaryText — not about overruling what this view's own runs array holds).
     const n = runs.length;
-    const attempts = view.attempts || [];
+    const attempts = (view.attempts || []).filter((a) => !a.folded_from);
     const earlier = attempts.slice(0, -1); // the latest attempt is already the delivery/run line above; the rest fold
     // A delivered item's Build badge reflects the delivery, not whichever worker run happens to be last in time:
     // a superseded attempt can end `cancelled` after an earlier run already delivered, and that cancelled run
@@ -437,7 +437,9 @@ function stageBody(ctx, item, stage, cell) {
 const ATTEMPTS_COLLAPSED = 3;
 
 function attemptRun(a, view) {
-  return (view.runs || []).find((r) => (a.run_ids || []).includes(r.id));
+  const ids = a.run_ids || [];
+  return (view.runs || []).find((r) => ids.includes(r.id))
+    || (a.folded_from ? (view.folded_runs || []).find((r) => ids.includes(r.id)) : undefined);
 }
 
 function attemptWorker(a, view) {
@@ -1073,7 +1075,10 @@ function paintContent(entry, { quiet = false } = {}) {
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
   const merge = $('[data-stage="merge"]');
-  merge.hidden = Boolean(view.no_target);
+  merge.hidden = Boolean(view.no_target || view.operation);
+  $("[data-operation]")?.remove();
+  if (view.operation) $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: view.operation.state } },
+    t("detail.operation", { place: view.operation.place, state: t(`detail.operation.${view.operation.state}`) })));
   $("[data-no-target]")?.remove();
   if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
   paintShell(entry);

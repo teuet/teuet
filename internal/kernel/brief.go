@@ -69,7 +69,7 @@ func capBytes(s string, limit int) (string, bool) {
 }
 
 // rejectReworkNote carries the reject reason into the next brief.
-func rejectReworkNote(v domain.Verdict, delivered domain.Hash) string {
+func rejectReworkNote(v domain.Verdict, d domain.Dossier) string {
 	reason := strings.TrimSpace(v.Reason)
 	if v.Provenance == domain.VerdictAgent {
 		return "Reviewer requested changes:\n" + reason
@@ -78,9 +78,20 @@ func rejectReworkNote(v domain.Verdict, delivered domain.Hash) string {
 		reason = "no reason text recorded"
 	}
 	return fmt.Sprintf(
-		"Human reject verdict (decision=%s): %s. Your previous delivery %s is already on main; this rework must change behaviour as described.",
-		v.Decision, reason, delivered,
+		"Human reject verdict (decision=%s): %s. Your previous delivery %s %s; this rework must change behaviour as described.",
+		v.Decision, reason, d.Delivery.ArtifactSHA256, deliveryPlace(d),
 	)
+}
+
+// deliveryPlace says where a worker finds the previous delivery.
+func deliveryPlace(d domain.Dossier) string {
+	if place := d.Place(); place != "" {
+		return "is the evidence of the operation on " + place + ", which must not be repeated"
+	}
+	if d.Bundled() {
+		return "is a bundle that reached no outside target"
+	}
+	return "is already on main"
 }
 
 func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error) {

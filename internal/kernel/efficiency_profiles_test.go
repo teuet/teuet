@@ -130,7 +130,7 @@ func (f *fixture) completeProfileRun(run domain.Run, model string, deliver bool)
 	put(&f.db.tx.runs, run.ID, run)
 	req := RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}
 	if deliver {
-		req = receipt(run, artifact(domain.ArtifactCommit, model))
+		req = bundleReceipt(f.t, run, model)
 	}
 	unwrap(f.svc.RecordReceipt(f.t.Context(), actorFor(run), req))(f.t)
 }

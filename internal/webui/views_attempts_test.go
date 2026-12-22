@@ -56,6 +56,10 @@ func (f *attemptsFixture) view(id string) map[string]any {
 }
 
 func (f *attemptsFixture) start(t *testing.T) *httptest.Server {
+	return startAttemptsServer(t, f.board, f.view)
+}
+
+func startAttemptsServer(t *testing.T, board func() map[string]any, view func(string) map[string]any) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/h.html", func(w http.ResponseWriter, r *http.Request) {
@@ -72,9 +76,9 @@ func (f *attemptsFixture) start(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, 200, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": "human"}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
 	})
-	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, f.board()) })
+	mux.HandleFunc("/api/v1/views/board", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, board()) })
 	mux.HandleFunc("/api/v1/views/dossiers/", func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(w, 200, f.view(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
+		writeTestJSON(w, 200, view(strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")))
 	})
 	mux.HandleFunc("/api/v1/actions/", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"found": false}) })
 	mux.Handle("/", webui.Handler())
@@ -114,5 +118,54 @@ func TestDetailShowsAttemptsIncludingFolded(t *testing.T) {
 	row2 := b.EvalString(t, `document.querySelector('[data-section="attempts"] [data-attempt="2"]').textContent`)
 	if !strings.Contains(row2, "sonnet") || !strings.Contains(row2, "fail") || !strings.Contains(row2, "rev 1") {
 		t.Errorf("attempt 2 row = %q, want worker, outcome, and intent revision", row2)
+	}
+}
+
+type foldedOnlyFixture struct{ attemptsFixture }
+
+func (f *foldedOnlyFixture) board() map[string]any {
+	rows := []any{cellOf("d-a1", "O6.KR1.W4", "Item with folded retries only", "open", "work", "pending", false,
+		map[string]any{"stage": "work", "status": "pending", "attempts": 0}, step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0))}
+	return map[string]any{"contract_version": 1, "lanes": []any{map[string]any{"objective": map[string]any{"id": "o6", "title": "O6"}, "key_results": []any{map[string]any{"rows": rows}}}}}
+}
+
+func (f *foldedOnlyFixture) view(id string) map[string]any {
+	v := f.attemptsFixture.view(id)
+	allRuns := v["runs"].([]any)
+	v["runs"] = []any{}
+	v["folded_runs"] = allRuns[:2]
+	allAttempts := v["attempts"].([]any)
+	v["attempts"] = allAttempts[:2]
+	d := v["dossier"].(map[string]any)
+	d["state"] = "open"
+	d["waiting_on"] = ""
+	return v
+}
+
+func (f *foldedOnlyFixture) start(t *testing.T) *httptest.Server {
+	return startAttemptsServer(t, f.board, f.view)
+}
+
+func TestDetailFoldedRunsStayOutOfBuild(t *testing.T) {
+	t.Parallel()
+	f := &foldedOnlyFixture{}
+	srv := f.start(t)
+	chromeBin := cdp.RequireChromium(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	b := cdp.Start(t, ctx, chromeBin)
+	b.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false}, nil)
+	b.Navigate(t, srv.URL+"/h.html#/work/O6.KR1.W4?stage=work")
+	b.Wait(t, `document.querySelector('[data-section="attempts"] [data-attempt="2"]')`)
+
+	for _, n := range []string{"1", "2"} {
+		row := b.EvalString(t, `document.querySelector('[data-section="attempts"] [data-attempt="`+n+`"]').textContent`)
+		if !strings.Contains(row, "sonnet") || !strings.Contains(row, "ago") {
+			t.Errorf("attempt %s row = %q, want model and time", n, row)
+		}
+	}
+	build := b.EvalString(t, `document.querySelector('[data-stage="work"]').textContent`)
+	if strings.Contains(build, "sonnet") || strings.Contains(build, "ago") {
+		t.Errorf("Build stage = %q, must show neither model nor time from folded runs", build)
 	}
 }

@@ -54,11 +54,7 @@ func TestRetireNodeDrainsLeaseAndRevokesTokens(t *testing.T) {
 					Leases: []domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: run.LeaseEpoch}},
 				}))(t)
 				ff.clock.at = *run.LeaseExpiresAt
-				commit := artifact(domain.ArtifactCommit, "retiring node delivery")
-				finished := unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-					RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
-					Artifacts: []domain.Artifact{commit}, DeliverySHA256: &commit.SHA256,
-				}))(t)
+				finished := unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *run, "retiring node delivery")))(t)
 				equal(t, "lease completed at the original epoch", finished.LeaseEpoch, run.LeaseEpoch)
 				equal(t, "receipt succeeded", *finished.Outcome, domain.RunSucceeded)
 			} else {

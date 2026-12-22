@@ -297,8 +297,8 @@ func TestRejectWhileParkedCarriesReasonIntoReworkBrief(t *testing.T) {
 	pull := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
 	equal(t, "first lease", pull.Leased, true)
 	run := *pull.Run
-	deliverable := artifact(domain.ArtifactBundle, string(run.ID))
-	unwrap(svc.RecordReceipt(ctx, actorFor(run), receipt(run, deliverable)))(t)
+	delivered := bundleReceipt(t, run, string(run.ID))
+	unwrap(svc.RecordReceipt(ctx, actorFor(run), delivered))(t)
 
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "delivered before park", d.State, domain.DossierDelivered)

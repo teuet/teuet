@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/teuet/teuet/internal/cas"
@@ -25,6 +26,42 @@ func (c command) artifactEvent(kind domain.EventKind, hash domain.Hash, dossier 
 	ev := c.event(kind, domain.EntityArtifact, domain.ID(hash), dossier)
 	ev.Detail.ArtifactHashes = []domain.Hash{hash}
 	return c.tx.AppendEvent(c.ctx, ev)
+}
+
+func (s *service) NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error) {
+	if actor.Kind != domain.PrincipalNode {
+		return nil, ErrForbidden
+	}
+	if s.cfg.CAS == nil {
+		return nil, fmt.Errorf("%w: CAS is unavailable", cas.ErrNotFound)
+	}
+	leased, err := read(ctx, s.db, func(r store.Reader) (bool, error) {
+		runs, err := r.ActiveRuns(ctx)
+		if err != nil {
+			return false, err
+		}
+		at := s.clock.Now()
+		for _, run := range runs {
+			if run.NodeID != actor.ID || run.DossierID == nil || run.LeaseExpiresAt == nil || leaseExpired(run, at) {
+				continue
+			}
+			links, err := r.ArtifactLinks(ctx, *run.DossierID)
+			if err != nil {
+				return false, err
+			}
+			if slices.ContainsFunc(links, func(link domain.ArtifactLink) bool { return link.ArtifactSHA256 == sha256 }) {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !leased {
+		return nil, ErrForbidden
+	}
+	return s.cfg.CAS.Get(ctx, sha256)
 }
 
 func (s *service) ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error) {

@@ -19,7 +19,7 @@ func canPlan(actor domain.Principal) bool {
 	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalL3
 }
 
-func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) (domain.Intent, error) {
+func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.RepoTarget) (domain.Intent, error) {
 	if strings.TrimSpace(draft.Goal) == "" {
 		return domain.Intent{}, invalid("intent requires a goal")
 	}
@@ -40,6 +40,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) 
 		Acceptance []check `json:"acceptance"`
 	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance))}
 	seen := make(map[domain.ID]bool)
+	oneRepository := len(targets) == 1 && targets[0].Place == ""
 	for _, item := range draft.Acceptance {
 		if strings.TrimSpace(string(item.ID)) == "" || strings.TrimSpace(item.Spec) == "" || seen[item.ID] {
 			return domain.Intent{}, invalid("acceptance requires unique check IDs and a specification")
@@ -53,18 +54,13 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, repoTargets int) 
 				return domain.Intent{}, invalid("probe checks must be required: the verifier runs only required probes")
 			}
 			// fail_on_base compares the delivery against a single recorded base commit (SPEC
-			// §3.4). A dossier with no repository target (a design delivery) has nothing to
-			// merge and is always scored from the delivery leg alone, by design (verifyFail
-			// OnBaseDeliveryOnly). But a multi-repo dossier never sets a base at all
-			// (renderLeaseBrief only resolves one for len(RepoTargets)==1), so it would
-			// silently take that same delivery-leg-only path pre-merge too, never proving the
-			// check against base. Reject it outright instead.
-			if item.FailOnBase && repoTargets > 1 {
-				return domain.Intent{}, invalid("fail_on_base checks do not support multiple repository targets")
+			// §3.4), which only an item with exactly one repository has.
+			if item.FailOnBase && !oneRepository {
+				return domain.Intent{}, invalid("fail_on_base checks require a single repository")
 			}
 		case domain.CheckHuman, domain.CheckSpotCheck:
 		case domain.CheckMutation:
-			if repoTargets != 1 {
+			if !oneRepository {
 				return domain.Intent{}, invalid("mutation checks require a single repository")
 			}
 			if _, err := plugin.ParseMutationSpec(item.Spec); err != nil {
@@ -170,22 +166,34 @@ func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.
 		return nil, err
 	}
 	targets := append([]domain.RepoTarget{}, draft...)
-	if len(draft) == 0 {
+	if draft == nil {
 		checkouts := slices.DeleteFunc(slices.Clone(repos), domain.Repository.External)
-		if len(checkouts) == 1 {
-			targets = append(targets, domain.RepoTarget{RepoID: checkouts[0].ID})
+		if len(checkouts) > 1 {
+			return nil, invalid("several repositories are registered: name the target with --repo-target, or pass --no-repo (an empty repo_targets list) for an item without an outside target")
 		}
+		for _, repo := range checkouts {
+			targets = append(targets, domain.RepoTarget{RepoID: repo.ID})
+		}
+	}
+	for i := range targets {
+		targets[i].Place = "" // only L0 names a place
 	}
 	for _, repo := range repos {
-		if slices.ContainsFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
-			branch, _ := dispatch.ItemBranch(repo, id)
-			if _, err := repo.Target(branch); err != nil {
-				return nil, invalid(err.Error())
-			}
+		i := slices.IndexFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
+		if i < 0 {
+			continue
 		}
-	}
-	if len(draft) == 0 {
-		return targets, nil
+		if repo.External() && len(repo.Targets) == 0 {
+			if len(targets) > 1 {
+				return nil, invalid("an operation on " + repo.Root + " is an item of its own: name no other repository")
+			}
+			targets[i].Place = strings.TrimPrefix(repo.Root, domain.ExternalRootPrefix)
+			continue
+		}
+		branch, _ := dispatch.ItemBranch(repo, id)
+		if _, err := repo.Target(branch); err != nil {
+			return nil, invalid(err.Error())
+		}
 	}
 	seen := make(map[domain.ID]bool, len(targets))
 	for i := range targets {
@@ -273,9 +281,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		return domain.Dossier{}, invalid("invalid dossier budget")
 	}
 	// Resolve targets before the intent so a mutation check sees the defaulted
-	// repository. One registered repository is the quickstart case: the dossier
-	// names it. Zero or several stay empty, and a later merge escalates instead
-	// of leasing a scope the broker will reject.
+	// repository.
 	targets, err := c.repoTargets(draft.RepoTargets, "")
 	if err != nil {
 		return domain.Dossier{}, err
@@ -299,7 +305,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if requirements > required {
 		return domain.Dossier{}, invalid(fmt.Sprintf("goal has %d numbered requirements but %d required checks", requirements, required))
 	}
-	intent, err := makeIntent(draft.Intent, 1, len(targets))
+	intent, err := makeIntent(draft.Intent, 1, targets)
 	if err != nil {
 		return domain.Dossier{}, err
 	}

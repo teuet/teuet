@@ -284,8 +284,10 @@ func (f fakeReporter) Efficiency(context.Context, domain.TimeRange) (domain.Effi
 func TestOperatorRouting(t *testing.T) {
 	newDraft := domain.DossierDraft{
 		KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}},
-		Weight: domain.WeightLight, DependsOn: []domain.ID{}, RepoTargets: []domain.RepoTarget{},
+		Weight: domain.WeightLight, DependsOn: []domain.ID{},
 	}
+	noRepoDraft := newDraft
+	noRepoDraft.RepoTargets = []domain.RepoTarget{}
 	draft := newDraft
 	draft.Weight = domain.WeightStandard
 	draft.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckHuman, Spec: "inspected", Required: true}}
@@ -316,6 +318,8 @@ func TestOperatorRouting(t *testing.T) {
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
 		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
+		{args: "dossier add --kr kr-1 --goal Ship --weight light --no-repo", want: []any{"dossier add", testActor, noRepoDraft}},
+		{args: "dossier add --kr kr-1 --goal Ship --weight light", want: []any{"dossier add", testActor, newDraft}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},

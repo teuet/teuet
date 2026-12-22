@@ -36,11 +36,14 @@ func fixtureArtifact(kind domain.ArtifactType, content string) domain.Artifact {
 func (f *ledger) deliver(d domain.Dossier, label string) domain.Dossier {
 	f.t.Helper()
 	run := f.start(d, domain.RunWorker)
-	artifact := fixtureArtifact(domain.ArtifactBundle, label)
+	artifacts, files := testutil.Bundle(f.t, label)
+	if len(d.RepoTargets) > 0 {
+		artifacts, files = []domain.Artifact{fixtureArtifact(domain.ArtifactCommit, label)}, nil
+	}
 	cost, basis := 0.0, domain.BasisMeasured
 	finished, err := f.l0.RecordReceipt(f.t.Context(), runActor(run), kernel.RunReceipt{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256, Cost: &cost, CostBasis: &basis,
+		Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256, Cost: &cost, CostBasis: &basis,
 	})
 	check(f.t, err)
 	if finished.Cost == nil || finished.CostBasis == nil {
@@ -50,7 +53,7 @@ func (f *ledger) deliver(d domain.Dossier, label string) domain.Dossier {
 	equal(f.t, "disclosed cost basis", *finished.CostBasis, domain.BasisMeasured)
 	out := f.dossier(d.ID)
 	equal(f.t, "delivery before acceptance", out.State, domain.DossierDelivered)
-	if out.Delivery == nil || out.Delivery.ArtifactSHA256 != artifact.SHA256 || out.Delivery.IntentRev != out.Intent.Rev {
+	if out.Delivery == nil || out.Delivery.ArtifactSHA256 != artifacts[0].SHA256 || out.Delivery.IntentRev != out.Intent.Rev {
 		f.t.Fatalf("delivery is not anchored to current intent: %+v", out)
 	}
 	return out
@@ -223,10 +226,10 @@ func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
 			ctx := t.Context()
 			d := f.create(f.draft("Attempt a delivery"))
 			run := f.start(d, domain.RunWorker)
-			art := fixtureArtifact(domain.ArtifactBundle, tc.name)
+			artifacts, files := testutil.Bundle(t, tc.name)
 			req := kernel.RunReceipt{
 				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
-				Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,
+				Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
 			}
 			tc.prepare(f, f.dossier(d.ID), &req)
 			before := f.dossier(d.ID)
@@ -248,7 +251,7 @@ func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
 					return err
 				}
 				equal(t, "links from rejected receipt", len(links), 0)
-				if _, err := r.Artifact(ctx, art.SHA256); !errors.Is(err, store.ErrNotFound) {
+				if _, err := r.Artifact(ctx, artifacts[0].SHA256); !errors.Is(err, store.ErrNotFound) {
 					t.Fatalf("artifact lookup after rejected receipt = %v, want not found", err)
 				}
 				stored, err := r.Run(ctx, run.ID)

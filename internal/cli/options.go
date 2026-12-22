@@ -340,6 +340,7 @@ type dossierOptions struct {
 	tags         *[]string
 	dependsOn    *[]domain.ID
 	targets      *[]domain.RepoTarget
+	noRepo       *bool
 	tokens       **int64
 	cost         **float64
 	wall         **time.Duration
@@ -351,6 +352,10 @@ func dossierFlags(p *options, allowWeight bool) dossierOptions {
 	var weight *string
 	if allowWeight {
 		weight = p.String("weight", string(domain.WeightStandard), "review weight (light or standard)")
+	}
+	noRepo := new(bool) // a claim always has the repository of its commit
+	if allowWeight {
+		noRepo = p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks")
 	}
 	return dossierOptions{
 		kr:         p.String("kr", "", "Key Result ID (required for a new dossier)"),
@@ -365,6 +370,7 @@ func dossierFlags(p *options, allowWeight bool) dossierOptions {
 		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable)`, func(raw string) (domain.RepoTarget, error) {
 			return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 		}),
+		noRepo: noRepo,
 		tokens: optional(p, "tokens-cap", "dossier token cap", func(raw string) (int64, error) {
 			return strconv.ParseInt(raw, 10, 64)
 		}),
@@ -385,6 +391,9 @@ func (d dossierOptions) validate() error {
 	if strings.TrimSpace(*d.kr) == "" || strings.TrimSpace(*d.goal) == "" {
 		return errors.New("a new dossier requires --kr and --goal")
 	}
+	if *d.noRepo && len(*d.targets) > 0 {
+		return errors.New("--no-repo and --repo-target exclude each other")
+	}
 	return nil
 }
 
@@ -401,11 +410,15 @@ func (d dossierOptions) draft(owner domain.ID) domain.DossierDraft {
 	if d.tags != nil && len(*d.tags) > 0 {
 		tags = *d.tags
 	}
+	targets := *d.targets
+	if len(targets) == 0 && !*d.noRepo {
+		targets = nil // unstated: L0 fills in the only repository or refuses
+	}
 	return domain.DossierDraft{
 		KRID: domain.ID(*d.kr), Owner: owner,
 		Intent: domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance},
 		Weight: weight, ComplexityTier: *d.complexity, TaskType: strings.TrimSpace(*d.taskType), Tags: tags,
-		DependsOn: *d.dependsOn, RepoTargets: *d.targets,
+		DependsOn: *d.dependsOn, RepoTargets: targets,
 		Budget:       domain.Budget{TokensCap: *d.tokens, CostCap: *d.cost, WallCap: *d.wall},
 		MinModelTier: *d.minModelTier, RequiredCapabilities: caps,
 	}

@@ -375,16 +375,20 @@ func (tx sqliteTx) Audit(ctx context.Context, filter store.AuditFilter) ([]domai
 func (tx sqliteTx) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
 	row := tx.QueryRowContext(ctx, `SELECT id, kr_id, owner, rev, intent_rev, intent_goal, intent_sha256, weight, state,
 		waiting_on, policy_pack_ver, delivery_sha256, delivery_intent_rev, delivered_at, created_by,
-		created_by_kind, created_at, last_event_at FROM dossiers WHERE id = ?`, id)
+		created_by_kind, created_at, last_event_at, repo_targets_json FROM dossiers WHERE id = ?`, id)
 	return readOne(row, func(row scanner) (domain.Dossier, error) {
 		var d domain.Dossier
 		var created, updated int64
 		var delivered sql.NullInt64
 		var hash *domain.Hash
 		var intentRev *domain.Revision
+		var targets string
 		err := row.Scan(&d.ID, &d.KRID, &d.Owner, &d.Rev, &d.Intent.Rev, &d.Intent.Goal, &d.Intent.SHA256,
 			&d.Weight, &d.State, &d.WaitingOn, &d.PolicyPackVer, &hash, &intentRev, &delivered, &d.CreatedBy.ID,
-			&d.CreatedBy.Kind, &created, &updated)
+			&d.CreatedBy.Kind, &created, &updated, &targets)
+		if err == nil {
+			err = json.Unmarshal([]byte(targets), &d.RepoTargets)
+		}
 		d.CreatedAt, d.LastEventAt = time.UnixMicro(created).UTC(), time.UnixMicro(updated).UTC()
 		if delivered.Valid {
 			d.Delivery = &domain.Delivery{ArtifactSHA256: *hash, IntentRev: *intentRev, DeliveredAt: *dbTime(delivered)}
@@ -402,12 +406,16 @@ func (l testLifecycle) CreateObservedDossier(ctx context.Context, writer store.T
 	if len(draft.DependsOn) > 0 {
 		wait = domain.WaitDeps
 	}
+	targets, err := json.Marshal(domain.NonNilSlice(draft.RepoTargets))
+	if err != nil {
+		return domain.Dossier{}, err
+	}
 	e := l.dossierEvent(actor, id, 1, domain.EventDossierCreated, at)
-	err := tx.write(ctx, e, `INSERT INTO dossiers
+	err = tx.write(ctx, e, `INSERT INTO dossiers
 		(id, kr_id, owner, rev, intent_rev, intent_goal, intent_sha256, acceptance_json, weight, repo_targets_json,
 		state, waiting_on, attempts_json, rework_count, policy_pack_ver, approach, created_by, created_by_kind, created_at, last_event_at)
-		VALUES (?, ?, ?, 1, 1, ?, ?, '[]', ?, '[]', 'open', ?, '[]', 0, 'phase0-v1', '', ?, ?, ?, ?)`,
-		id, draft.KRID, draft.Owner, draft.Intent.Goal, strings.Repeat("0", 64), draft.Weight, wait,
+		VALUES (?, ?, ?, 1, 1, ?, ?, '[]', ?, ?, 'open', ?, '[]', 0, 'phase0-v1', '', ?, ?, ?, ?)`,
+		id, draft.KRID, draft.Owner, draft.Intent.Goal, strings.Repeat("0", 64), draft.Weight, string(targets), wait,
 		actor.ID, actor.Kind, at.UnixMicro(), at.UnixMicro())
 	if err != nil {
 		return domain.Dossier{}, err

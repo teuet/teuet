@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,10 @@ func TestSweepArtifactRetention(t *testing.T) {
 	deliver := func(evidence ...domain.Artifact) domain.Dossier {
 		d := f.create()
 		run := f.start(d, domain.RunWorker)
-		req := receipt(run, put(domain.ArtifactBundle, string(run.ID)))
+		req := bundleReceipt(t, run, string(run.ID))
+		put(domain.ArtifactOther, string(run.ID))
+		manifest := unwrap(domain.BundleManifest(req.BundleFiles))(t)
+		put(domain.ArtifactBundle, strings.TrimPrefix(string(manifest), "bundle\x001\x00"))
 		req.Artifacts = append(req.Artifacts, evidence...)
 		unwrap(f.svc.RecordReceipt(ctx, actorFor(run), req))(t)
 		return f.dossier(d.ID)

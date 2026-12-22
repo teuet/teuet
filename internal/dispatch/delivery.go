@@ -17,7 +17,7 @@ import (
 // mutation) gate the merge, for any number of repositories. The kernel and the
 // scheduler both use this one predicate.
 func VerifierBeforeMerge(d domain.Dossier) bool {
-	return len(d.RepoTargets) > 0 && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
+	return !d.Bundled() && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
 }
 
 // MutationAllowsMerge applies the pre-publication checks to the current delivery.
@@ -177,7 +177,7 @@ const SmallDeliveryMaxChangedLines = 200
 
 func smallDeliveryEligible(d domain.Dossier) bool {
 	return d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS &&
-		len(d.RepoTargets) > 0 && d.Intent.HasRequiredCommandCheck()
+		!d.Bundled() && d.Intent.HasRequiredCommandCheck()
 }
 
 func smallDeliverySkipsReviewer(d domain.Dossier, raw json.RawMessage) (bool, error) {
@@ -211,7 +211,10 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
 		return false, nil
 	}
-	if len(d.RepoTargets) == 0 {
+	if d.Place() != "" {
+		return OperationDone(ctx, tx, d)
+	}
+	if d.Bundled() {
 		return true, nil
 	}
 	for _, run := range review.Runs {
@@ -222,6 +225,15 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 		}
 	}
 	return false, nil
+}
+
+// OperationDone reports whether the operation of the current goal is known to have happened.
+func OperationDone(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
+	se, err := tx.SideEffect(ctx, d.OperationID())
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return se.State == domain.SideEffectCommitted, err
 }
 
 // PublicationTarget identifies a protected ref, or the external target of its branch,

@@ -279,6 +279,9 @@ if [ "$1" = "login" ] && [ "$2" = "status" ]; then
   echo "Logged in using ChatGPT" >&2
   exit 0
 fi
+if [ "$1" = "app-server" ]; then
+  exit 1
+fi
 printf '%%s\n' "$@" > %q
 cat > %q
 printf 'GIT_TERMINAL_PROMPT=%%s\n' "$GIT_TERMINAL_PROMPT" > %q
@@ -542,6 +545,9 @@ fi
 if [ "$1" = "login" ] && [ "$2" = "status" ]; then
   echo "Logged in using ChatGPT" >&2
   exit 0
+fi
+if [ "$1" = "app-server" ]; then
+  exit 1
 fi
 cat >/dev/null
 echo '{"type":"thread.started","thread_id":"thr-qualify-1"}'

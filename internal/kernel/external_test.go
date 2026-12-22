@@ -257,7 +257,7 @@ func TestUnlistedBranchIsRefused(t *testing.T) {
 	ff.db.tx.repositories[0].Bindings = nil
 	c := command{ctx: ctx, tx: &ff.db.tx}
 	for _, target := range []string{"refs/heads/main", "refs/heads/release/1"} {
-		equal(t, "merge into "+target, unwrap(c.invalidMergeTarget(d, domain.Run{}, target))(t), "invalid_merge_target")
+		equal(t, "merge into "+target, unwrap(c.invalidMergeTarget(d, target))(t), "invalid_merge_target")
 	}
 
 	check(t, ff.setTargets([]domain.PublicationTarget{}...))
@@ -302,7 +302,7 @@ func TestExternalPlace(t *testing.T) {
 	equal(t, "default repository", d.RepoTargets[0].RepoID, "repo-1")
 	d.RepoTargets = []domain.RepoTarget{{RepoID: place.ID}}
 	c := command{ctx: ctx, tx: &ff.db.tx}
-	equal(t, "merge into the place", unwrap(c.invalidMergeTarget(d, domain.Run{}, "refs/heads/main"))(t), "invalid_merge_target")
+	equal(t, "merge into the place", unwrap(c.invalidMergeTarget(d, "refs/heads/main"))(t), "invalid_merge_target")
 	draft := ff.draft()
 	draft.RepoTargets = d.RepoTargets
 	if _, err := ff.svc.CreateDossier(ctx, owner, draft); !errors.Is(err, ErrInvalid) {

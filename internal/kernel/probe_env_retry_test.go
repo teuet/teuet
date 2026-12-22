@@ -19,11 +19,8 @@ func TestEnvironmentInconclusiveProbeRetriesNotEscalates(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, artifact(domain.ArtifactCommit, "work"))))(t)
-	// A commit with no repository target opens one ask; acknowledging it lets follow-ups proceed.
-	for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-	}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *worker.Run, "work")))(t)
+	ff.passReview()
 
 	verifiers := func() int {
 		n := 0

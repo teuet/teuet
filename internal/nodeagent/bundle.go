@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -44,6 +45,26 @@ func (a *agent) workspace(run domain.Run) (string, error) {
 		return "", err
 	}
 	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// takeOperation takes the permission for the operation of run on place, right before the runtime
+// starts. An operation that already happened needs none: the run only corrects its evidence.
+func (a *agent) takeOperation(ctx context.Context, run domain.Run, place string) error {
+	if run.DossierID == nil {
+		return errors.New("an operation needs an item")
+	}
+	res, err := NewFence(a.client).Check(ctx, merge.FenceCheckRequest{
+		OpID:      domain.SideEffectOpID(*run.DossierID, run.IntentRev, domain.ActionDeploy, place),
+		DossierID: *run.DossierID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, IntentRev: run.IntentRev,
+		Action: domain.ActionDeploy, Target: place,
+	})
+	if err != nil {
+		return fmt.Errorf("ask for the operation on %s: %w", place, err)
+	}
+	if !res.Allowed && res.State != domain.SideEffectCommitted {
+		return fmt.Errorf("the operation on %s was refused: %s", place, res.Reason)
+	}
+	return nil
 }
 
 // unpackBundle writes the files of a bundle below dir and returns their paths. Content this

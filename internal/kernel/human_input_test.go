@@ -28,7 +28,7 @@ func TestCorrectionInvalidatesOnlyAffectedRuns(t *testing.T) {
 	equal(t, "parallel dossier's run", f.run(parallel.ID).EndedAt == nil, true)
 
 	// K6: the revoked run's late receipt and a steer on a stale base are both rejected.
-	late := receipt(affected, artifact(domain.ArtifactBundle, "late"))
+	late := bundleReceipt(t, affected, "late")
 	if _, err := f.svc.RecordReceipt(t.Context(), actorFor(affected), late); err == nil {
 		t.Fatal("a stale-epoch receipt must be rejected")
 	}

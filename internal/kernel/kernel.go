@@ -113,8 +113,9 @@ type RunReceipt struct {
 	Artifacts      []domain.Artifact
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
-	BundleFiles    []domain.BundleFile         `json:"bundle_files,omitempty"` // the files of a delivered bundle
-	Probes         []ProbeEvidence
+	// BundleFiles lists the files of a bundle delivery; DeliverySHA256 is the hash of its manifest.
+	BundleFiles []domain.BundleFile `json:"bundle_files,omitempty"`
+	Probes      []ProbeEvidence
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
 	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
@@ -286,6 +287,7 @@ type PullLeaseResult struct {
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
 	RepoIDs  []domain.ID          `json:",omitempty"`
 	BaseRefs map[domain.ID]string `json:",omitempty"`
+	Place    string               `json:",omitempty"`
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only, SPEC §4.3): the node resolves this hash's
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs
@@ -788,6 +790,8 @@ type Queries interface {
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
 	ExternalSnapshot(context.Context, SnapshotRequest) (domain.ExternalSnapshot, error)
 	ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error)
+	// NodeArtifact returns the stored bytes of an artifact linked to an item the node holds a live lease on.
+	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)
 	Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
 	Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)

@@ -107,15 +107,11 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 
 	worker := testutil.SeedRun(t, db, dossier, domain.RunWorker, "viewer-node", testTime)
 	content := "viewer redaction receipt " + string(worker.ID)
-	hash := TokenHash(content)
-	artifact := domain.Artifact{
-		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactBundle,
-		SchemaVer: 1, Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean,
-	}
+	artifacts, files := testutil.Bundle(t, content)
 	actor := domain.Principal{ID: worker.ID, Kind: domain.PrincipalRun}
 	if _, err := svc.RecordReceipt(ctx, actor, kernel.RunReceipt{
 		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
-		Artifacts: []domain.Artifact{artifact}, DeliverySHA256: &artifact.SHA256,
+		Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256,
 		Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured),
 		ErrorMessage: "delivery warning: notify " + plantedEmail,
 	}); err != nil {

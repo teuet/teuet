@@ -26,9 +26,10 @@ func twoProbeDossier(t *testing.T, ff *fleetFixture) (domain.Dossier, domain.Art
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	commit := artifact(domain.ArtifactCommit, "attempt-verification-work")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
-	return ff.dossier(d.ID), commit
+	req := bundleReceipt(t, *worker.Run, "attempt-verification-work")
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
+	ff.passReview()
+	return ff.dossier(d.ID), req.Artifacts[0]
 }
 
 // probeArtifactAndEvidence builds the evidence artifact and ProbeEvidence for one check result.
@@ -181,8 +182,7 @@ func TestAttemptApproachFromReceiptOrNotReported(t *testing.T) {
 		d := ff.create()
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "approach-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "approach-work")
 		req.Approach = "  Mapped requirement 1 by X and requirement 2 by Y.  "
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 		attempts := ff.dossier(d.ID).Attempts
@@ -196,8 +196,7 @@ func TestAttemptApproachFromReceiptOrNotReported(t *testing.T) {
 		d := ff.create()
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "no-approach-work")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *worker.Run, "no-approach-work")))(t)
 		attempts := ff.dossier(d.ID).Attempts
 		equal(t, "one attempt", len(attempts), 1)
 		equal(t, "not reported, never empty", attempts[0].Approach, domain.AttemptApproachNotReported)

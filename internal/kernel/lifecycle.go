@@ -38,7 +38,7 @@ func (s *service) TryDeliverObserved(ctx context.Context, tx store.Tx, actor dom
 }
 
 func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (domain.Dossier, error) {
-	if len(d.RepoTargets) > 1 {
+	if len(d.RepoTargets) != 1 {
 		return d, nil
 	}
 	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == link.ArtifactSHA256 {
@@ -79,7 +79,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs
 		d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == hash {
 		return d, nil
 	}
-	if c.s.cfg.Dispatch != nil && (reason == "run_receipt" || reason == dispatch.ExternalCommitCode) && len(d.RepoTargets) > 0 && d.Weight == domain.WeightLight {
+	if c.s.cfg.Dispatch != nil && (reason == "run_receipt" || reason == dispatch.ExternalCommitCode) && d.Weight == domain.WeightLight {
 		var err error
 		d, err = c.upgradeWeight(d, "irreversible_side_effect")
 		if err != nil {
@@ -135,7 +135,7 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 			// runs: it only fires from a Delivered dossier. Without this, a reject recorded
 			// while the dossier was parked would lose its reason text and hand the next worker
 			// a bare "acceptance_failed" code instead of the reason for rejection.
-			note := rejectReworkNote(*decision.rejection, d.Delivery.ArtifactSHA256)
+			note := rejectReworkNote(*decision.rejection, d)
 			if d.Approach != note {
 				next := d
 				next.Approach = note
@@ -159,6 +159,9 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 // Select a pending observation by link-event order. In particular, a dependency
 // change or a sweep must not redeliver the same commit after T5.
 func (c command) pendingObservation(d domain.Dossier) (*domain.ArtifactLink, error) {
+	if len(d.RepoTargets) != 1 {
+		return nil, nil // deliverObserved takes a commit for one repository only
+	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
 		return nil, err
@@ -302,7 +305,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 				return domain.Dossier{}, err
 			}
 		}
-		intent, err := makeIntent(draft, d.Intent.Rev+1, len(targets))
+		intent, err := makeIntent(draft, d.Intent.Rev+1, targets)
 		if err != nil {
 			return domain.Dossier{}, err
 		}

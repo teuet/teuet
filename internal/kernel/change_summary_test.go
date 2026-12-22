@@ -24,8 +24,7 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 
-		commit := artifact(domain.ArtifactCommit, "closeout-full-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "closeout-full-work")
 		req.Approach = strings.Join([]string{
 			"Changed: Added structured delivery change summaries to dossier detail.",
 			"Decision: Computed summaries in L0 from receipt numstat instead of running git in L0.",
@@ -54,8 +53,7 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 
-		commit := artifact(domain.ArtifactCommit, "closeout-partial-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "closeout-partial-work")
 		req.Approach = "- **Changed:** Wired patch upload on delivery.\n- **Evidence:** TestDeliveryChangeSummaryGroupsByComponent.\nDecision:   "
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
@@ -84,8 +82,7 @@ func TestApproachCloseoutParsedIntoFields(t *testing.T) {
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 
-		commit := artifact(domain.ArtifactCommit, "closeout-prose-work")
-		req := receipt(*worker.Run, commit)
+		req := bundleReceipt(t, *worker.Run, "closeout-prose-work")
 		req.Approach = "Mapped requirement 1 by editing scheduler.go and ran go test."
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 
@@ -108,7 +105,7 @@ func TestDeliveryChangeSummaryGroupsByComponent(t *testing.T) {
 	ff := newFleetFixture(t)
 	ff.svc.(*service).cfg.CAS = blob
 	ctx := ff.t.Context()
-	draft := ff.draft()
+	draft := ff.repoDraft()
 	draft.Weight = domain.WeightLight
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
@@ -212,14 +209,13 @@ func TestDeliveryChangeSummaryPatchWithheld(t *testing.T) {
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 
-	commit := artifact(domain.ArtifactCommit, "withheld-patch-work")
-	bad := receipt(*worker.Run, commit)
+	bad := bundleReceipt(t, *worker.Run, "withheld-patch-work")
 	bad.PatchWithheld = "arbitrary_reason"
 	if _, err := ff.svc.RecordReceipt(ctx, ff.nodeAct, bad); err == nil {
 		t.Fatal("expected unknown patch_withheld reason to be rejected")
 	}
 
-	req := receipt(*worker.Run, commit)
+	req := bundleReceipt(t, *worker.Run, "withheld-patch-work")
 	req.PatchWithheld = domain.PatchWithheldSecretScan
 	req.Approach = "Changed: Added redaction fixture test.\nEvidence: TestBlockedPatchWithholdsPatchButDelivers."
 	req.FileStats = []domain.FileStat{

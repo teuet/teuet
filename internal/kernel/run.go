@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -261,6 +262,9 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		!deliveryClass(evidence.artifacts[*req.DeliverySHA256].Type)) {
 		return receiptEvidence{}, invalid("delivery requires a successful worker and a delivery-class artifact")
 	}
+	if err := validateBundle(req, evidence); err != nil {
+		return receiptEvidence{}, err
+	}
 	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.ShadowProposalID != nil ||
 		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit || len(req.RepoDeliveries) > 0) {
 		return receiptEvidence{}, invalid("patch identity requires a single worker commit")
@@ -425,6 +429,9 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		if evidence.delivery != nil {
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence); err != nil {
+				return domain.Run{}, err
+			}
+			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
 				return domain.Run{}, err
 			}
 			ready, err := c.readyForDelivery(d)
@@ -593,6 +600,18 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
+	operationUnknown := false
+	if run.Role == domain.RunWorker && d.Place() != "" {
+		if operationUnknown, err = c.settleOperation(d, run, req); err != nil {
+			return domain.Run{}, err
+		}
+		if operationUnknown {
+			req.Outcome = domain.RunOutcomeUnknown
+		}
+		if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	if len(d.RepoTargets) != 1 {
 		req.PackagesBrokenOnBase = nil // an item with several repositories records nothing
 	}
@@ -610,7 +629,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 			return domain.Run{}, err
 		}
-		if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 {
+		if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 			merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
 			slices.Sort(merged)
 			merged = slices.Compact(merged)
@@ -704,6 +723,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				}
 			}
 		}
+		if operationUnknown && qualityReceipt(req.ErrorClass) {
+			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
+		}
 		if req.ErrorClass != "" {
 			d, err := c.handleFleetReceiptError(d, run, req, evidence)
 			if err != nil {
@@ -775,7 +797,64 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	return run, c.touch(d)
 }
 
+// validateBundle rebuilds the manifest of a bundle delivery from its files. The delivery hash
+// therefore pins the files, so the receipt fingerprint needs no field for them.
+func validateBundle(req RunReceipt, evidence receiptEvidence) error {
+	bundle := req.DeliverySHA256 != nil && evidence.artifacts[*req.DeliverySHA256].Type == domain.ArtifactBundle
+	if !bundle {
+		if len(req.BundleFiles) > 0 {
+			return invalid("bundle files require a bundle delivery")
+		}
+		return nil
+	}
+	hash, err := domain.BundleHash(req.BundleFiles)
+	if err != nil {
+		return invalid(err.Error())
+	}
+	if hash != *req.DeliverySHA256 {
+		return invalid("bundle files do not match the delivered manifest")
+	}
+	for _, file := range req.BundleFiles {
+		if evidence.artifacts[file.ArtifactSHA256].Type != domain.ArtifactOther {
+			return invalid(fmt.Sprintf("bundle file %q is missing from the receipt artifacts", file.Path))
+		}
+	}
+	return nil
+}
+
+// refuseRepeatedBundle keeps the verdicts and check results of an earlier delivery of this
+// goal revision from counting again for the same bundle.
+func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence) error {
+	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
+		return nil
+	}
+	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		if link.ArtifactSHA256 != *evidence.delivery || link.IntentRev != d.Intent.Rev || link.RunID == nil {
+			continue
+		}
+		run, err := c.tx.Run(c.ctx, *link.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Role == domain.RunWorker && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
+			return invalid("this bundle was already delivered for the current goal; change its files or the goal")
+		}
+	}
+	return nil
+}
+
 func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDelivery, evidence receiptEvidence) error {
+	bundle := evidence.artifacts[*evidence.delivery].Type == domain.ArtifactBundle
+	switch {
+	case d.Bundled() && !bundle:
+		return invalid("an item without a repository delivers a bundle, not a commit")
+	case !d.Bundled() && bundle:
+		return invalid("an item with a repository delivers a commit, not a bundle")
+	}
 	if len(d.RepoTargets) <= 1 && len(repos) == 0 {
 		return nil
 	}
@@ -1130,7 +1209,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	for _, se := range effects {
 		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
-				if err := c.openMergeAuthorizationAsk(d, se.OpID, se.Target); err != nil {
+				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target)); err != nil {
 					return d, err
 				}
 				return c.tx.Dossier(c.ctx, d.ID)
@@ -1142,23 +1221,15 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	active, succeeded := make(map[domain.RunRole]bool), make(map[domain.RunRole]bool)
-	var worked bool
+	active := make(map[domain.RunRole]bool)
 	for _, run := range runs {
 		if run.ShadowProposalID != nil || run.IntentRev != d.Intent.Rev {
 			continue
 		}
 		active[run.Role] = active[run.Role] || run.EndedAt == nil
-		worked = worked || (run.Role == domain.RunWorker && run.LeaseExpiresAt != nil &&
-			run.Outcome != nil && *run.Outcome == domain.RunSucceeded)
-		// Verifier completeness is judged per required check from its latest result
-		// (dispatch.RequiredCommandChecksPass), not from whether some one matching run as a
-		// whole completed: only Merge and Reviewer stay OR-over-runs here.
-		succeeded[run.Role] = succeeded[run.Role] ||
-			(matches[run.ID] && run.Outcome != nil && *run.Outcome == domain.RunSucceeded)
 	}
 	// The observer can see a worker commit before its receipt arrives.
-	if active[domain.RunWorker] || (len(d.RepoTargets) == 0 && !worked) {
+	if active[domain.RunWorker] {
 		return d, nil
 	}
 	reviewed := review.Cleared
@@ -1174,7 +1245,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 
 	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
-	var escalateMergeScope bool
 	// Review is queued unconditionally whenever it is still outstanding, whatever else is
 	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
 	// below decides the verifier/merge side independently, never gating this on it).
@@ -1206,18 +1276,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				return d, err
 			}
 		}
-	case reviewed:
-		// Both review and publication are settled: the only work left is the post-merge leg.
-		// No repository target means a merge lease would carry an empty RepoID
-		// and the broker would reject it on every retry. A commit still needs a
-		// repository: ask once and do not lease. Design deliveries do not.
-		if !succeeded[domain.RunMerge] && len(d.RepoTargets) == 0 {
-			needs, err := c.deliveryNeedsMerge(d)
-			if err != nil {
-				return d, err
-			}
-			escalateMergeScope = needs
-		}
+	case reviewed || d.Bundled():
+		// What is left are the checks: after the merge, or beside the review of an item
+		// without a repository, which has no merge to wait for.
 		if slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return (check.Kind == domain.CheckMutation && !beforeMerge) ||
 				(check.Required && (check.Kind == domain.CheckProbe || check.Kind == ""))
@@ -1296,15 +1357,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// Keep independent probes runnable, and expose the hold once on the normal wait view.
 	if unsupported && d.WaitingOn == domain.WaitNone {
 		return c.setWaiting(d, domain.WaitNode, dispatch.MultiRepoReviewUnsupported)
-	}
-	if escalateMergeScope {
-		if err := c.openMergeScopeAsk(d); err != nil {
-			return d, err
-		}
-		d, err = c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return d, err
-		}
 	}
 	return d, nil
 }
@@ -1402,20 +1454,6 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 		return true, nil, err
 	}
 	return c.at.Before(inconclusive[last.ID].Add(environmentRetryBackoff[n-1])), &last.ID, nil
-}
-
-func (c command) deliveryNeedsMerge(d domain.Dossier) (bool, error) {
-	if d.Delivery == nil || d.Delivery.ArtifactSHA256 == "" {
-		return false, nil
-	}
-	art, err := c.tx.Artifact(c.ctx, d.Delivery.ArtifactSHA256)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return art.Type == domain.ArtifactCommit, nil
 }
 
 func sameOptional[T comparable](a, b *T) bool {

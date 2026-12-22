@@ -26,7 +26,7 @@ func validSideEffectAction(action domain.SideEffectAction) bool {
 
 // A held effect of these actions opens no authorization Ask yet, so it is refused up front (SPEC §4.10).
 func unavailableWhenHeld(action domain.SideEffectAction) bool {
-	return action != domain.ActionMerge && action != domain.ActionPush
+	return action != domain.ActionMerge && action != domain.ActionPush && action != domain.ActionDeploy
 }
 
 func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, req CheckSideEffectRequest) (CheckSideEffectResult, error) {
@@ -135,8 +135,12 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			if err != nil {
 				return CheckSideEffectResult{}, err
 			}
-			if req.Action == domain.ActionMerge && rejectReason == authorizationRequired {
-				if err := c.openMergeAuthorizationAsk(d, req.OpID, req.Target); err != nil {
+			if rejectReason == authorizationRequired && req.Action != domain.ActionPush {
+				question := mergeQuestion(req.Target)
+				if req.Action == domain.ActionDeploy {
+					question = operationQuestion(d, req.Target)
+				}
+				if err := c.openAuthorizationAsk(d, req.OpID, question); err != nil {
 					return CheckSideEffectResult{}, err
 				}
 			}
@@ -255,7 +259,7 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		if !ready {
 			return "delivery_checks_not_cleared", "", nil
 		}
-		if reason, err := c.invalidMergeTarget(d, run, req.Target); err != nil {
+		if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 			return "", "", err
 		} else if reason != "" {
 			return reason, "", nil
@@ -341,11 +345,19 @@ func (c command) autoAuthorizeGreenMerge(d domain.Dossier, req CheckSideEffectRe
 	return true, nil
 }
 
-func (c command) openMergeAuthorizationAsk(d domain.Dossier, opID domain.Hash, target string) error {
+func mergeQuestion(target string) string {
+	return fmt.Sprintf("Authorize the protected merge to %s?", target)
+}
+
+func operationQuestion(d domain.Dossier, place string) string {
+	return fmt.Sprintf("Allow item %s (%q) to operate on %s once?", d.Handle.Handle, briefText(d.Intent.Goal), place)
+}
+
+func (c command) openAuthorizationAsk(d domain.Dossier, opID domain.Hash, question string) error {
 	c.actor = l0
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskAuthorization, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: sideEffectAuthorizationPrefix + string(opID), Question: fmt.Sprintf("Authorize the protected merge to %s?", target),
+		RootCauseKey: sideEffectAuthorizationPrefix + string(opID), Question: question,
 		Options: []string{"approve", "deny"}, Deadline: c.at.Add(askDuration(domain.AskAuthorization)),
 		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
@@ -576,26 +588,8 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 			return domain.SideEffect{}, err
 		}
 	}
-	options, asked := []string{"resolved_committed", "resolved_not_applied", "park"}, !domain.TerminalState(d.State)
-	if merge.IsExternal(next) {
-		// Only a compared commit confirms, so nobody is offered to declare the change landed.
-		options, asked = options[1:], externalWanted(d, next)
-	}
-	if state == domain.SideEffectOutcomeUnknown && asked {
-		ask := domain.Ask{
-			Kind:           domain.AskIrreversibleRisk,
-			Addressee:      d.Owner,
-			DossierIDs:     []domain.ID{d.ID},
-			RootCauseKey:   outcomeUnknownAskPrefix + string(next.OpID),
-			Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", next.Action, next.Target, next.OpID),
-			Options:        options,
-			Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
-			TimeoutDefault: domain.TimeoutKeepWaiting,
-			Tier:           domain.InboxP0,
-			State:          domain.AskOpen,
-			OpenedAt:       c.at,
-		}
-		if _, err := c.openAsk(ask); err != nil {
+	if state == domain.SideEffectOutcomeUnknown {
+		if err := c.openOutcomeAsk(d, next); err != nil {
 			return domain.SideEffect{}, err
 		}
 	}
@@ -603,6 +597,32 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 		return domain.SideEffect{}, err
 	}
 	return next, nil
+}
+
+// openOutcomeAsk asks the owner of a live item whether the unknown effect se happened.
+func (c command) openOutcomeAsk(d domain.Dossier, se domain.SideEffect) error {
+	options, asked := []string{"resolved_committed", "resolved_not_applied", "park"}, !domain.TerminalState(d.State)
+	if merge.IsExternal(se) {
+		// Only a compared commit confirms, so nobody is offered to declare the change landed.
+		options, asked = options[1:], externalWanted(d, se)
+	}
+	if !asked {
+		return nil
+	}
+	_, err := c.openAsk(domain.Ask{
+		Kind:           domain.AskIrreversibleRisk,
+		Addressee:      d.Owner,
+		DossierIDs:     []domain.ID{d.ID},
+		RootCauseKey:   outcomeUnknownAskPrefix + string(se.OpID),
+		Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", se.Action, se.Target, se.OpID),
+		Options:        options,
+		Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
+		TimeoutDefault: domain.TimeoutKeepWaiting,
+		Tier:           domain.InboxP0,
+		State:          domain.AskOpen,
+		OpenedAt:       c.at,
+	})
+	return err
 }
 
 func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEffect, error) {

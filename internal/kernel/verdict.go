@@ -755,7 +755,7 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 		return "", err
 	}
 	if acc.missing == "" {
-		if len(d.RepoTargets) > 0 && !acc.merged {
+		if !d.Bundled() && !acc.merged {
 			return "waiting for the merge", nil
 		}
 		return "the delivery is not yet ready to close", nil
@@ -867,7 +867,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		}
 		next.State = domain.DossierRunning
 		if result.rejection != nil {
-			next.Approach = rejectReworkNote(*result.rejection, d.Delivery.ArtifactSHA256)
+			next.Approach = rejectReworkNote(*result.rejection, d)
 		}
 		if err := c.observeAcceptance(d, false); err != nil {
 			return domain.Dossier{}, err
@@ -1008,7 +1008,7 @@ func (c command) fileFixForwardWorkItem(d domain.Dossier, checkID domain.ID, sha
 		"Fix forward: required check %s regressed on merged delivery %s (post-merge probe %s)",
 		checkID, sha, probeID)
 	return c.createDossier(domain.DossierDraft{
-		KRID: d.KRID, Owner: d.Owner, Intent: domain.IntentDraft{Goal: goal},
+		KRID: d.KRID, Owner: d.Owner, Intent: domain.IntentDraft{Goal: goal}, RepoTargets: d.RepoTargets,
 	})
 }
 

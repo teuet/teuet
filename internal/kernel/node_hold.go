@@ -106,10 +106,6 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 // file for it predates that fix, says nothing about the node, and must never count toward, or
 // extend, a node-environment hold.
 //
-// A dossier with no repository target has nothing to merge: renderLeaseBrief never resolves a
-// base for it (verifier.CommitSHA256 is only ever set for a single repo target) and every run of
-// it is scored from the delivery leg alone by design, so it always qualifies.
-//
 // A single-repo dossier's pre-merge run never qualifies: renderLeaseBrief always supplies a base
 // there (falling back to the protected ref), so a pre-merge Inconclusive on a fail_on_base check
 // is a real environment signal from the probe itself and must still go through the bounded
@@ -125,11 +121,9 @@ func (c command) failOnBaseMissingMergeBase(d domain.Dossier, runID domain.ID) (
 	if !hasFailOnBase {
 		return false, nil
 	}
-	if len(d.RepoTargets) > 0 {
-		published, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-		if err != nil || !published[runID] {
-			return false, err
-		}
+	published, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
+	if err != nil || !published[runID] {
+		return false, err
 	}
 	base, err := dispatch.MergeBaseOID(c.ctx, c.tx, d.ID)
 	return err == nil && base == "", err

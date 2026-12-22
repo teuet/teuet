@@ -17,10 +17,7 @@ func TestRejectClearsStaleHumanWaitAndSchedulesRework(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, artifact(domain.ArtifactCommit, "work"))))(t)
-	for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
-		unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-	}
+	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, bundleReceipt(t, *worker.Run, "work")))(t)
 	d = ff.dossier(d.ID)
 	equal(t, "delivered", d.State, domain.DossierDelivered)
 	d.WaitingOn = domain.WaitL3 // an inconclusive probe escalated

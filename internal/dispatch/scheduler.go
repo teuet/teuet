@@ -970,6 +970,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
+			Place:           dossier.Place(),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
@@ -1204,8 +1205,17 @@ func (s *scheduler) requeueAfterLeaseLoss(
 		}
 		openPoolID = &lost.PoolID
 	}
+	prov := domain.RunFromScheduled
+	if lost.Provenance != nil && *lost.Provenance != "" {
+		prov = *lost.Provenance
+	}
+	brief, lowest, err := queuedBrief(ctx, tx, lost)
+	if err != nil {
+		return nil, nil, "", err
+	}
 	req := hint
-	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, domain.RunFromScheduled, pools, now
+	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
+	req.BriefOverride, req.LowestEffort = brief, lowest
 	enq, err := s.enqueueInternal(ctx, tx, req, true)
 	if err != nil {
 		return nil, nil, "", err
@@ -1754,13 +1764,19 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
 		}
+		brief, lowest, err := queuedBrief(ctx, tx, req.Run)
+		if err != nil {
+			return KernelFailureResult{}, err
+		}
 		next := EnqueueRequest{
-			DossierID:    req.Dossier.ID,
-			Role:         req.Run.Role,
-			FailoverFrom: &req.Run.ID,
-			Provenance:   prov,
-			Pools:        pools,
-			Now:          now,
+			DossierID:     req.Dossier.ID,
+			Role:          req.Run.Role,
+			FailoverFrom:  &req.Run.ID,
+			Provenance:    prov,
+			BriefOverride: brief,
+			LowestEffort:  lowest,
+			Pools:         pools,
+			Now:           now,
 		}
 		if req.Silent && req.Run.NodeID != "" {
 			// The hung session would hang again: carry the node and predecessor for the
@@ -1798,21 +1814,11 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		ids = append(ids, t.RepoID)
 	}
 	slices.Sort(ids)
-	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+	if d.Bundled() || run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		return ids, nil, nil, nil
 	}
-	bases := ids
-	if len(bases) == 0 {
-		repos, err := tx.Repositories(ctx)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		for _, repo := range repos {
-			bases = append(bases, repo.ID)
-		}
-	}
 	refs := map[domain.ID]string{}
-	for _, id := range bases {
+	for _, id := range ids {
 		repo, err := tx.Repository(ctx, id)
 		if err != nil {
 			continue
@@ -1824,7 +1830,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	var deliveries map[domain.ID]domain.Hash
 	if run.Role == domain.RunReviewer && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		var err error
-		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, bases); err != nil {
+		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1914,6 +1920,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		var verifier struct {
 			DeliverySHA256 domain.Hash               `json:"delivery_sha256,omitempty"`
 			CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
+			BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
 			RepoID         domain.ID                 `json:"repo_id,omitempty"`
 			Checks         []domain.Check            `json:"checks,omitempty"`
 			Published      map[domain.ID]string      `json:"published,omitempty"`
@@ -1928,7 +1935,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 				verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
 				verifier.Published = published
-				if len(d.RepoTargets) == 1 {
+				if d.Bundled() {
+					verifier.BundleSHA256 = verifier.DeliverySHA256
+				} else if len(d.RepoTargets) == 1 {
 					verifier.RepoID = d.RepoTargets[0].RepoID
 					artifact, err := tx.Artifact(ctx, verifier.DeliverySHA256)
 					if err != nil {
@@ -2077,7 +2086,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
 	}
-	if len(d.RepoTargets) > 0 {
+	if place := d.Place(); place != "" {
+		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
+	} else if len(d.RepoTargets) > 0 {
 		b.WriteString("Repo targets:\n")
 		targets := slices.Clone(d.RepoTargets)
 		slices.SortFunc(targets, func(x, y domain.RepoTarget) int {
@@ -2097,7 +2108,13 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
 	if run.Role == domain.RunReviewer {
-		b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
+		if place := d.Place(); place != "" {
+			fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
+		} else if d.Bundled() {
+			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+		} else {
+			b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
+		}
 		if len(reviewChangedPaths) > 0 {
 			b.WriteString("Changed files in this delivery:\n")
 			for _, p := range reviewChangedPaths {
@@ -2190,7 +2207,22 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
 		}
-		b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+		if place := d.Place(); place != "" {
+			done, err := OperationDone(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if done {
+				fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
+			} else {
+				fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
+			}
+			b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
+		} else if d.Bundled() {
+			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+		} else {
+			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+		}
 		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
 		// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
@@ -2243,12 +2275,15 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 const lowestEffortField = "lowest_effort"
 
 // workerDeliveryArtifact returns the item's latest delivery hash when a worker lease
-// should replay that delivery onto its fresh worktree: non-shadow worker, same intent
-// revision, unmerged, and single repository.
+// should start from that delivery: non-shadow worker, same intent revision, and either a
+// bundle or an unmerged commit of a single repository.
 func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, error) {
 	if run.Role != domain.RunWorker || run.ShadowProposalID != nil ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) != 1 {
+		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) > 1 {
 		return "", nil
+	}
+	if d.Bundled() {
+		return d.Delivery.ArtifactSHA256, nil
 	}
 	_, published, err := DeliveryProgress(ctx, tx, d)
 	if err != nil || published {
