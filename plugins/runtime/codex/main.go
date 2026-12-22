@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,8 +31,9 @@ var requiredCodexExecFlags = []string{
 }
 
 type codexAdapter struct {
-	binary string
-	now    func() time.Time
+	binary       string
+	now          func() time.Time
+	quotaTimeout time.Duration // zero means codexQuotaTimeout
 }
 
 func newAdapter() plugin.RuntimeHandler {
@@ -220,7 +222,7 @@ func (a *codexAdapter) Probe(ctx context.Context, req plugin.ProbeRequest) (plug
 	}
 
 	resp := plugin.ProbeResponse{OK: true}
-	applyCodexUsage(ctx, tmpDir, bin, env, &resp)
+	a.applyCodexUsage(ctx, tmpDir, bin, env, &resp)
 	if ctx.Err() != nil {
 		return plugin.ProbeResponse{}, ctx.Err()
 	}
@@ -254,8 +256,8 @@ const codexQuotaTimeout = 5 * time.Second
 
 var errCodexQuotaShape = errors.New("unexpected Codex quota response")
 
-func applyCodexUsage(ctx context.Context, dir, bin string, env []string, resp *plugin.ProbeResponse) {
-	ctx, cancel := context.WithTimeout(ctx, codexQuotaTimeout)
+func (a *codexAdapter) applyCodexUsage(ctx context.Context, dir, bin string, env []string, resp *plugin.ProbeResponse) {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.quotaTimeout, codexQuotaTimeout))
 	defer cancel()
 	var result json.RawMessage
 	err := plugin.ExchangeDetachedCommand(ctx, dir, env, func(stdin io.WriteCloser, stdout io.Reader) error {

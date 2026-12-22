@@ -145,7 +145,12 @@ fi
 	// while this parent context is still active.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*codexQuotaTimeout)
 	defer cancel()
-	resp, err := (&codexAdapter{binary: bin}).Probe(ctx, plugin.ProbeRequest{Env: map[string]string{
+	adapter := &codexAdapter{binary: bin}
+	if mode == "stall" {
+		// Long enough for the script to record its PID before the timeout kills it.
+		adapter.quotaTimeout = time.Second
+	}
+	resp, err := adapter.Probe(ctx, plugin.ProbeRequest{Env: map[string]string{
 		"TEST_REPLY": strings.ReplaceAll(strings.TrimSpace(reply), "\n", " "), "TEST_MODE": mode,
 		"TEST_PID": pidFile, "TEST_VIOLATION": violations,
 	}})
