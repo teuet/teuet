@@ -1,0 +1,266 @@
+package nodeagent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// bundleClient is a ledger that serves the artifacts of its own CAS to the node.
+type bundleClient struct {
+	*fakeKernelClient
+	stored  string
+	fetched []domain.Hash
+	corrupt bool
+}
+
+func (c *bundleClient) NodeArtifact(_ context.Context, hash domain.Hash) ([]byte, error) {
+	c.fetched = append(c.fetched, hash)
+	content, err := os.ReadFile(filepath.Join(c.stored, string(hash)))
+	if c.corrupt {
+		content = append(content, '!')
+	}
+	return content, err
+}
+
+// bundleNode is a node with one configured repository, which no run here may use.
+type bundleNode struct {
+	cas    string
+	client *bundleClient
+	work   func(plugin.StartRequest) string // returns the final answer
+}
+
+func newBundleNode(t *testing.T) *bundleNode {
+	t.Helper()
+	return &bundleNode{cas: t.TempDir(), client: &bundleClient{fakeKernelClient: &fakeKernelClient{}, stored: t.TempDir()}}
+}
+
+func (n *bundleNode) run(t *testing.T, role domain.RunRole, pull kernel.PullLeaseResult) kernel.RunReceipt {
+	t.Helper()
+	rt := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		if answer := n.work(req); answer != "" {
+			if err := emit(plugin.Event{Output: answer}); err != nil {
+				return err
+			}
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+	}}
+	host := &fakeHost{
+		runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	pull.Leased = true
+	pull.Run = &domain.Run{ID: uniqueRunID(t), DossierID: ptr(domain.ID("dossier")), Role: role, Runtime: "fake", LeaseEpoch: 1}
+	n.client.pulls, n.client.receipts = []kernel.PullLeaseResult{pull}, nil
+	worktrees := NewGitWorktreeManager(t.TempDir())
+	t.Cleanup(func() { worktrees.(*gitWorktreeManager).reclaim("dossier", nil) })
+	ag := New(Config{
+		NodeID: "node", CASRoot: n.cas, RepoRoots: map[domain.ID]string{"repo": filepath.Join(t.TempDir(), "unused")},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+	}, n.client, host, nil, worktrees, nil, plugin.NewCommandVerifier(n.cas), fixedClock{baseTime})
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(n.client.receipts) != 1 {
+		t.Fatalf("RunOnce = %v, %v, receipts = %+v", worked, err, n.client.receipts)
+	}
+	return n.client.receipts[0]
+}
+
+// putBundle stores files, given as path and content, in a CAS and returns the bundle's hash.
+func putBundle(t *testing.T, casRoot string, files map[string]string) domain.Hash {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		writeOutput(t, dir, name, content)
+	}
+	manifest, _, _, err := plugin.PutBundle(casRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest.SHA256
+}
+
+func writeOutput(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Error(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWorkerDeliversABundle(t *testing.T) {
+	n := newBundleNode(t)
+	var workspace string
+	n.work = func(req plugin.StartRequest) string {
+		workspace = req.CWD
+		output := req.Env["TEUET_OUTPUT_DIR"]
+		if output != filepath.Join(req.CWD, "output") {
+			t.Errorf("TEUET_OUTPUT_DIR = %q in %q", output, req.CWD)
+		}
+		want := "Write every result of this item as a file below " + output + ". Only that directory is delivered. No commit is needed."
+		if !strings.HasPrefix(req.Prompt, want) || !strings.HasSuffix(req.Prompt, "write to bob") {
+			t.Errorf("prompt = %q", req.Prompt)
+		}
+		if entries, err := os.ReadDir(output); err != nil || len(entries) != 0 {
+			t.Errorf("output starts with %v, %v", entries, err)
+		}
+		writeOutput(t, req.CWD, "scratch.txt", "not delivered")
+		writeOutput(t, output, "letter.md", "Dear bob")
+		writeOutput(t, output, "data/list.csv", "alice,1")
+		return ""
+	}
+	receipt := n.run(t, domain.RunWorker, kernel.PullLeaseResult{Brief: "write to bob"})
+	if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
+		t.Fatalf("receipt = %+v", receipt)
+	}
+	if hash, err := domain.BundleHash(receipt.BundleFiles); err != nil || hash != *receipt.DeliverySHA256 {
+		t.Fatalf("delivery = %s, bundle hash = %s, %v", *receipt.DeliverySHA256, hash, err)
+	}
+	if want := []string{"data/list.csv", "letter.md"}; !reflect.DeepEqual(receipt.ChangedPaths, want) {
+		t.Fatalf("changed paths = %v, want %v", receipt.ChangedPaths, want)
+	}
+	types := map[domain.Hash]domain.ArtifactType{}
+	for _, art := range receipt.Artifacts {
+		types[art.SHA256] = art.Type
+	}
+	if types[*receipt.DeliverySHA256] != domain.ArtifactBundle {
+		t.Fatalf("artifacts = %v", types)
+	}
+	for _, f := range receipt.BundleFiles {
+		if types[f.ArtifactSHA256] != domain.ArtifactOther {
+			t.Fatalf("file %s is not an artifact of the receipt: %v", f.Path, types)
+		}
+	}
+	if dir := filepath.Dir(filepath.Dir(workspace)); filepath.Base(dir) != "dossier" {
+		t.Fatalf("workspace %s is not below the item's worktrees", workspace)
+	}
+
+	// Rework starts from the earlier bundle.
+	n.work = func(req plugin.StartRequest) string {
+		output := req.Env["TEUET_OUTPUT_DIR"]
+		if got, err := os.ReadFile(filepath.Join(output, "letter.md")); err != nil || string(got) != "Dear bob" {
+			t.Errorf("earlier letter = %q, %v", got, err)
+		}
+		writeOutput(t, output, "letter.md", "Dear bob, regards alice")
+		return ""
+	}
+	rework := n.run(t, domain.RunWorker, kernel.PullLeaseResult{ReviewArtifact: *receipt.DeliverySHA256})
+	if rework.Outcome != domain.RunSucceeded || rework.DeliverySHA256 == nil ||
+		*rework.DeliverySHA256 == *receipt.DeliverySHA256 || len(rework.BundleFiles) != 2 {
+		t.Fatalf("rework receipt = %+v", rework)
+	}
+
+	n.work = func(req plugin.StartRequest) string {
+		if err := os.Symlink("/etc/hostname", filepath.Join(req.Env["TEUET_OUTPUT_DIR"], "link")); err != nil {
+			t.Error(err)
+		}
+		return ""
+	}
+	refused := n.run(t, domain.RunWorker, kernel.PullLeaseResult{})
+	if refused.Outcome != domain.RunFailed || refused.ErrorClass != string(plugin.ErrorFailure) ||
+		!strings.Contains(refused.ErrorMessage, `"link" is not a regular file`) || refused.DeliverySHA256 != nil {
+		t.Fatalf("refused receipt = %+v", refused)
+	}
+}
+
+func TestEmptyOutputIsNotADelivery(t *testing.T) {
+	n := newBundleNode(t)
+	n.work = func(plugin.StartRequest) string { return "alice must decide" }
+	earlier := putBundle(t, n.cas, map[string]string{"letter.md": "Dear bob"})
+	for name, previous := range map[string]domain.Hash{"empty": "", "unchanged": earlier} {
+		t.Run(name, func(t *testing.T) {
+			receipt := n.run(t, domain.RunWorker, kernel.PullLeaseResult{ReviewArtifact: previous})
+			if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorFailure) ||
+				receipt.ErrorMessage != "worker run produced no new result: alice must decide" {
+				t.Fatalf("receipt = %+v", receipt)
+			}
+			if receipt.DeliverySHA256 != nil || receipt.BundleFiles != nil || receipt.ChangedPaths != nil {
+				t.Fatalf("a run without a result delivers %+v", receipt)
+			}
+		})
+	}
+}
+
+func TestReviewerAndVerifierSeeTheBundle(t *testing.T) {
+	n := newBundleNode(t)
+	hash := putBundle(t, n.cas, map[string]string{"letter.md": "Dear bob", "data/photo": "pixels"})
+	answer := "data/photo is fine.\nReview-Disposition: approve"
+	n.work = func(req plugin.StartRequest) string {
+		for name, want := range map[string]string{"letter.md": "Dear bob", "data/photo": "pixels"} {
+			path := filepath.Join(req.CWD, name)
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("%s = %q, %v", name, got, err)
+			}
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o400 {
+				t.Errorf("%s has mode %v, %v", name, info, err)
+			}
+		}
+		for _, dir := range []string{".", "data"} {
+			if info, err := os.Stat(filepath.Join(req.CWD, dir)); err != nil || info.Mode().Perm() != 0o500 {
+				t.Errorf("directory %s has mode %v, %v", dir, info, err)
+			}
+		}
+		return answer
+	}
+	review := kernel.PullLeaseResult{ReviewArtifact: hash, ChangedPaths: []string{"data/photo", "letter.md"}}
+	receipt := n.run(t, domain.RunReviewer, review)
+	if receipt.Outcome != domain.RunSucceeded || receipt.Review == nil ||
+		receipt.Review.ArtifactSHA256 != hash || receipt.Review.Decision != domain.DecisionApprove {
+		t.Fatalf("review receipt = %+v", receipt)
+	}
+	answer = "Looks fine.\nReview-Disposition: approve"
+	if receipt := n.run(t, domain.RunReviewer, review); receipt.Outcome != domain.RunFailed || receipt.Review != nil {
+		t.Fatalf("a review that cites no file = %+v", receipt)
+	}
+
+	brief := `{"delivery_sha256":"` + string(hash) + `","bundle_sha256":"` + string(hash) + `","checks":[` +
+		`{"id":"reads","kind":"probe","required":true,"spec":"grep -q bob letter.md"},` +
+		`{"id":"misses","kind":"probe","required":true,"spec":"grep -q carol letter.md"}]}`
+	receipt = n.run(t, domain.RunVerifier, kernel.PullLeaseResult{Brief: brief})
+	if receipt.Outcome != domain.RunSucceeded || len(receipt.Probes) != 2 {
+		t.Fatalf("verifier receipt = %+v", receipt)
+	}
+	for i, want := range []domain.VerificationResult{domain.VerificationPass, domain.VerificationFail} {
+		if p := receipt.Probes[i]; p.Result != want || p.DeliverySHA256 != hash {
+			t.Errorf("probe %s = %+v, want %s", p.CheckID, p, want)
+		}
+	}
+}
+
+func TestBundleIsFetchedFromTheLedger(t *testing.T) {
+	n := newBundleNode(t)
+	hash := putBundle(t, n.client.stored, map[string]string{"letter.md": "Dear bob"})
+	n.work = func(plugin.StartRequest) string { return "letter.md is fine.\nReview-Disposition: approve" }
+	pull := kernel.PullLeaseResult{ReviewArtifact: hash}
+
+	n.client.corrupt = true
+	receipt := n.run(t, domain.RunReviewer, pull)
+	if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorEnvironment) ||
+		!strings.Contains(receipt.ErrorMessage, "does not match its hash") {
+		t.Fatalf("corrupt receipt = %+v", receipt)
+	}
+
+	n.client.corrupt, n.client.fetched = false, nil
+	for range 2 { // the second run finds everything in the node's CAS
+		if receipt := n.run(t, domain.RunReviewer, pull); receipt.Outcome != domain.RunSucceeded || receipt.Review == nil {
+			t.Fatalf("receipt = %+v", receipt)
+		}
+	}
+	files, err := plugin.ReadBundle(n.cas, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []domain.Hash{hash, files[0].ArtifactSHA256}; !reflect.DeepEqual(n.client.fetched, want) {
+		t.Fatalf("fetched %v, want %v", n.client.fetched, want)
+	}
+}

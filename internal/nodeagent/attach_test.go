@@ -43,7 +43,7 @@ func (b *syncBuffer) String() string {
 func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 	stateDir := t.TempDir()
 	run := domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", StartedAt: baseTime}
-	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work"}}}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work"}}}
 	start := make(chan struct{})
 	finish := make(chan struct{})
 	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {

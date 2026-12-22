@@ -26,11 +26,14 @@ type BundleFile struct {
 	ArtifactSHA256 Hash   `json:"artifact_sha256"`
 }
 
+// ErrEmptyBundle refuses a bundle without files.
+var ErrEmptyBundle = errors.New("a bundle needs at least one file")
+
 // BundleManifest returns the canonical content of the manifest artifact: its frame and the
 // JSON of the list sorted by path.
 func BundleManifest(files []BundleFile) ([]byte, error) {
 	if len(files) == 0 {
-		return nil, errors.New("a bundle needs at least one file")
+		return nil, ErrEmptyBundle
 	}
 	sorted := slices.SortedFunc(slices.Values(files), func(a, b BundleFile) int { return cmp.Compare(a.Path, b.Path) })
 	for i, f := range sorted {

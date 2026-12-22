@@ -289,8 +289,9 @@ func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
 	// The old process keeps running and can still claim and finish work.
 	client.mu.Lock()
 	client.pulls = []kernel.PullLeaseResult{{
-		Leased: true,
-		Run:    &domain.Run{ID: "run-after-fail", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1},
+		Leased:  true,
+		Run:     &domain.Run{ID: "run-after-fail", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1},
+		RepoIDs: []domain.ID{"repo"},
 	}}
 	client.mu.Unlock()
 	worked, err := a.RunOnce(t.Context())

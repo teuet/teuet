@@ -1,0 +1,137 @@
+package nodeagent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// ArtifactFetcher reads the stored bytes of an artifact linked to an item this node holds a
+// lease on. A node that shares its CAS with the watcher needs none.
+type ArtifactFetcher interface {
+	NodeArtifact(ctx context.Context, sha256 domain.Hash) ([]byte, error)
+}
+
+const (
+	outputPrompt    = "Write every result of this item as a file below %s. Only that directory is delivered. No commit is needed.\n\n"
+	noResultMessage = "worker run produced no new result"
+)
+
+// workspace creates the empty directory of a run whose item names no repository. It lies where
+// a worktree of the run would, so it is reclaimed with the worktrees of the item.
+func (a *agent) workspace(run domain.Run) (string, error) {
+	m, ok := a.worktrees.(*gitWorktreeManager)
+	if !ok || m.baseDir == "" {
+		return "", errors.New("the node has no base directory for workspaces")
+	}
+	base, err := filepath.Abs(m.baseDir)
+	if err != nil {
+		return "", err
+	}
+	dossierID := run.ID
+	if run.DossierID != nil {
+		dossierID = *run.DossierID
+	}
+	dir := filepath.Join(base, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(run.ID)), "workspace")
+	if err := removeTree(dir); err != nil {
+		return "", err
+	}
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+// unpackBundle writes the files of a bundle below dir and returns their paths. Content this
+// node lacks is fetched from the ledger first.
+func (a *agent) unpackBundle(ctx context.Context, hash domain.Hash, dir string) ([]string, error) {
+	if err := a.fetchArtifact(ctx, hash); err != nil {
+		return nil, err
+	}
+	files, err := plugin.ReadBundle(a.cfg.CASRoot, hash)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		if err := a.fetchArtifact(ctx, f.ArtifactSHA256); err != nil {
+			return nil, err
+		}
+		paths[i] = f.Path
+	}
+	return paths, plugin.UnpackBundle(a.cfg.CASRoot, hash, dir)
+}
+
+func (a *agent) fetchArtifact(ctx context.Context, hash domain.Hash) error {
+	if a.cfg.CASRoot == "" || !domain.ValidDigest(hash) {
+		return fmt.Errorf("invalid artifact location %q", hash)
+	}
+	if _, err := os.Lstat(filepath.Join(a.cfg.CASRoot, string(hash))); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	client, ok := a.client.(ArtifactFetcher)
+	if !ok {
+		return fmt.Errorf("artifact %s is not on this node", hash)
+	}
+	content, err := client.NodeArtifact(ctx, hash)
+	if err != nil {
+		return fmt.Errorf("fetch artifact %s: %w", hash, err)
+	}
+	if domain.SHA256Hex(content) != hash {
+		return fmt.Errorf("fetched artifact %s does not match its hash", hash)
+	}
+	return stageCASBytes(a.cfg.CASRoot, hash, content)
+}
+
+// deliverBundle packs the output directory of a successful worker run into its receipt.
+func (a *agent) deliverBundle(dir string, previous domain.Hash, answer string, receipt *kernel.RunReceipt) {
+	if a.cfg.CASRoot == "" {
+		failReceipt(receipt, plugin.ErrorEnvironment, "CASRoot is required to stage worker artifacts")
+		return
+	}
+	manifest, files, list, err := plugin.PutBundle(a.cfg.CASRoot, dir)
+	switch {
+	case errors.Is(err, domain.ErrEmptyBundle), err == nil && manifest.SHA256 == previous:
+		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(noResultMessage, answer))
+	case err != nil:
+		failReceipt(receipt, plugin.ErrorFailure, "%v", err)
+	default:
+		receipt.Artifacts = append([]domain.Artifact{manifest}, files...)
+		receipt.DeliverySHA256 = &manifest.SHA256
+		receipt.BundleFiles = list
+		for _, f := range list {
+			receipt.ChangedPaths = append(receipt.ChangedPaths, f.Path)
+		}
+	}
+}
+
+// makeReadOnly removes the write permission from everything below dir and from dir.
+func makeReadOnly(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		mode := fs.FileMode(0o400)
+		if d.IsDir() {
+			mode = 0o500
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
+// removeTree removes dir even when it holds directories without write permission.
+func removeTree(dir string) error {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o200 == 0 {
+				_ = os.Chmod(path, info.Mode().Perm()|0o200)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
+}

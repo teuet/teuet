@@ -130,7 +130,7 @@ func TestProbeRunsWhileRuntimeIsBusy(t *testing.T) {
 				PoolID:     "pool-alice",
 				LeaseEpoch: 1,
 			},
-			Brief: "long-running work",
+			RepoIDs: []domain.ID{"repo"}, Brief: "long-running work",
 		}},
 	}
 	var qualifiedDone sync.Mutex

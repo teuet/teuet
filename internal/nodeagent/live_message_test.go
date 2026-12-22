@@ -16,7 +16,7 @@ func TestCancelledRunStopsRuntime(t *testing.T) {
 	alice := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
 	bob := domain.Run{ID: "bob", Role: domain.RunWorker, Runtime: "bob", LeaseEpoch: 1}
 	client := &fakeKernelClient{
-		pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &alice}, {Leased: true, Run: &bob}},
+		pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &alice, RepoIDs: []domain.ID{"repo"}}, {Leased: true, Run: &bob, RepoIDs: []domain.ID{"repo"}}},
 		liveResult: kernel.LiveMessagesResult{EndedRunIDs: []domain.ID{alice.ID}},
 	}
 	aliceStarted, bobStarted := make(chan context.Context, 1), make(chan context.Context, 1)
@@ -138,13 +138,19 @@ func TestResumeWaitsForEndedPredecessorCleanup(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		aliceDone, bobDone := make(chan error, 1), make(chan error, 1)
-		go func() { _, err := a.runLeasedRun(ctx, alice, kernel.PullLeaseResult{}); aliceDone <- err }()
+		go func() {
+			_, err := a.runLeasedRun(ctx, alice, kernel.PullLeaseResult{RepoIDs: []domain.ID{"repo"}})
+			aliceDone <- err
+		}()
 		synctest.Wait()
 		if len(started) == 0 {
 			t.Fatal("predecessor did not start")
 		}
 		original := <-started
-		go func() { _, err := a.runLeasedRun(ctx, bob, kernel.PullLeaseResult{}); bobDone <- err }()
+		go func() {
+			_, err := a.runLeasedRun(ctx, bob, kernel.PullLeaseResult{RepoIDs: []domain.ID{"repo"}})
+			bobDone <- err
+		}()
 		synctest.Wait()
 		if stopCause != errRunEnded {
 			t.Errorf("predecessor cancellation cause = %v, want %v", stopCause, errRunEnded)
@@ -174,7 +180,7 @@ func TestEndedRunDoesNotInterruptReceipt(t *testing.T) {
 	run := domain.Run{ID: "alice", Role: domain.RunWorker, Runtime: "alice", LeaseEpoch: 1}
 	client := &delayedLiveMessagesClient{
 		fakeKernelClient: &fakeKernelClient{
-			pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &run}},
+			pulls:      []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}}},
 			liveResult: kernel.LiveMessagesResult{EndedRunIDs: []domain.ID{run.ID}},
 		},
 		polled: make(chan kernel.LiveMessagesRequest), deliver: make(chan struct{}),

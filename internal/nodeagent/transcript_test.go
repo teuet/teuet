@@ -49,7 +49,7 @@ func logArtifact(t *testing.T, casRoot string, receipt kernel.RunReceipt) (domai
 func TestReceiptCarriesRunTranscriptLogArtifact(t *testing.T) {
 	casRoot := t.TempDir()
 	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
-	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review"}}}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "review"}}}
 	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 		for _, line := range []string{"first output line", "second output line", "third output line"} {
 			if err := emit(plugin.Event{Output: line}); err != nil {
@@ -97,7 +97,7 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 		casRoot := t.TempDir()
 		wall := 40 * time.Millisecond
 		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work", WallCap: &wall}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work", WallCap: &wall}}}
 		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
 			if err := emit(plugin.Event{Output: "working before the wall hits"}); err != nil {
 				return err
@@ -135,7 +135,7 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 func TestTranscriptOverCapKeepsTailAndMarksTruncation(t *testing.T) {
 	casRoot := t.TempDir()
 	run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake"}
-	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "review"}}}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "review"}}}
 	const lineLen = 2000
 	const lines = 200 // 400,000 bytes total, well over transcriptCap (256 KiB)
 	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {

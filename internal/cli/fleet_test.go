@@ -691,7 +691,7 @@ func TestNodeRunEndToEndOverSocket(t *testing.T) {
 			ID: "run-e2e-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker,
 			Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
 		},
-		Brief: "ship it",
+		RepoIDs: []domain.ID{"repo"}, Brief: "ship it",
 	}
 
 	cfg := nodeRunConfig{NodeID: "node-run-1", Once: true}

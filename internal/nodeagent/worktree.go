@@ -191,7 +191,7 @@ func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]boo
 		if procs, err := rootProcesses([]string{wtPath, runTmpdir(r.Name())}); err == nil && len(procs) > 0 {
 			continue
 		}
-		_ = os.RemoveAll(wtPath)
+		_ = removeTree(wtPath)
 		removed = append(removed, runID)
 	}
 	_ = os.Remove(dir) // only succeeds once empty

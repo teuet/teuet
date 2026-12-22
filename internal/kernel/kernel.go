@@ -113,6 +113,7 @@ type RunReceipt struct {
 	Artifacts      []domain.Artifact
 	DeliverySHA256 *domain.Hash
 	RepoDeliveries []domain.RepositoryDelivery `json:",omitempty"`
+	BundleFiles    []domain.BundleFile         `json:"bundle_files,omitempty"` // the files of a delivered bundle
 	Probes         []ProbeEvidence
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.

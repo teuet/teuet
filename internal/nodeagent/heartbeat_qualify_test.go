@@ -150,7 +150,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 		client := &queuedRoleClient{
 			fakeKernelClient: &fakeKernelClient{},
 			queue: []kernel.PullLeaseResult{
-				{Leased: true, Run: &workerRun, Brief: "worker brief"},
+				{Leased: true, Run: &workerRun, RepoIDs: []domain.ID{"repo"}, Brief: "worker brief"},
 				{Leased: true, Run: &verifierRun, Brief: `{"checks":[{"id":"chk-1","kind":"probe","command":"true","required":true}]}`},
 			},
 			heartbeatCh: make(chan kernel.HeartbeatRequest, 8),
@@ -232,7 +232,7 @@ func TestHeartbeatBeforeQualification(t *testing.T) {
 		}
 		client := &queuedRoleClient{
 			fakeKernelClient: &fakeKernelClient{},
-			queue:            []kernel.PullLeaseResult{{Leased: true, Run: &workerRun, Brief: "worker brief"}},
+			queue:            []kernel.PullLeaseResult{{Leased: true, Run: &workerRun, RepoIDs: []domain.ID{"repo"}, Brief: "worker brief"}},
 			heartbeatCh:      make(chan kernel.HeartbeatRequest, 8),
 		}
 		ag := New(Config{

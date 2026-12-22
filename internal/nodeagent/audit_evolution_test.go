@@ -96,7 +96,7 @@ func TestRunOnceAuditAndEvolutionResults(t *testing.T) {
 				run.DossierID, run.ShadowProposalID, run.ShadowOfRunID = ptr(domain.ID("dossier")), ptr(domain.ID("proposal")), ptr(domain.ID("baseline"))
 			}
 			client := &m2KernelClient{}
-			client.pulls = []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: tc.brief}}
+			client.pulls = []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: tc.brief}}
 			calls := 0
 			client.submit = func(req any) error {
 				if len(client.receipts) != 0 || !reflect.DeepEqual(req, tc.wantRequest) || calls >= len(tc.submitErrors) {

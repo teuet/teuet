@@ -1005,7 +1005,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 			receipt.Artifacts, receipt.Probes = nil, nil
 			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
 			receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil
-			receipt.FileStats, receipt.ChangedPaths = nil, nil
+			receipt.FileStats, receipt.ChangedPaths, receipt.BundleFiles = nil, nil, nil
 		}
 	}
 	receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
@@ -1263,9 +1263,12 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != ""
 	resumed := false
 
+	// An item that names no repository delivers a bundle instead of a commit.
+	bundled := len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
+	reviewsCommit := liveReview && !bundled
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
 	var reviewOID, mergeTargetRef, mergeTargetOID string
-	if liveReview {
+	if reviewsCommit {
 		if len(pull.DeliverySHA256s) != 1 || len(pull.RepoIDs) > 1 || pull.ReviewArtifact == "" {
 			return environmentFailure("reviewer lease requires a single repository delivery")
 		}
@@ -1291,7 +1294,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	var wt Worktree
-	var preparedBase, replayedOID string
+	var preparedBase, replayedOID, outputDir string
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
@@ -1303,6 +1306,26 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		defer os.RemoveAll(dir)
 		wt.Path = dir
+	} else if bundled {
+		dir, err := a.workspace(run)
+		if err != nil {
+			return environmentFailure("prepare workspace: %v", err)
+		}
+		wt.Path = dir
+		if liveReview {
+			// The review must cite one of the files in front of the reviewer.
+			if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
+				err = makeReadOnly(dir)
+			}
+		} else {
+			outputDir = filepath.Join(dir, "output")
+			if err = os.Mkdir(outputDir, 0o700); err == nil && pull.ReviewArtifact != "" {
+				_, err = a.unpackBundle(ctx, pull.ReviewArtifact, outputDir)
+			}
+		}
+		if err != nil {
+			return environmentFailure("prepare workspace: %v", err)
+		}
 	} else if a.worktrees != nil && repoRoot != "" {
 		dossierID := run.ID
 		if run.DossierID != nil {
@@ -1348,7 +1371,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	} else {
 		wt.Path = run.WorktreePath
 	}
-	if liveReview {
+	if reviewsCommit {
 		if wt.Path == "" {
 			return environmentFailure("prepared reviewer checkout has no path")
 		}
@@ -1416,7 +1439,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// exit with no new work is classified as a failure rather than re-delivering an
 	// unchanged or already-recorded commit.
 	var preHEAD, patchBase, priorDeliveryOID string
-	if !readOnly && wt.Path != "" {
+	if !readOnly && !bundled && wt.Path != "" {
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
 		}
@@ -1445,13 +1468,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	} else if run.Role == domain.RunWorker {
 		scope.BranchGlob = cmp.Or(wt.Branch, "fleet/*")
 	}
-	// A run with no repository does not guess one. resolveRepo already fills the
-	// sole checkout; minting repos[0] on a multi-repo node would authorize the
-	// wrong repository. An empty pool skips the broker (mintEnv).
+	// A run with no repository does not guess one: minting for any configured repository
+	// would authorize the wrong one. An empty pool skips the broker (mintEnv).
+	mintPool := poolID
 	if scope.RepoID == "" {
-		poolID = ""
+		mintPool = ""
 	}
-	env, revoke, err := a.mintEnv(ctx, poolID, scope)
+	env, revoke, err := a.mintEnv(ctx, mintPool, scope)
 	if err != nil {
 		return credentialFailure("run", err)
 	}
@@ -1476,6 +1499,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	setDefaultEnv(env, "TEUET_RUN_ROLE", string(run.Role))
 	if run.DossierID != nil {
 		setDefaultEnv(env, "TEUET_DOSSIER_ID", string(*run.DossierID))
+	}
+	if outputDir != "" {
+		env["TEUET_OUTPUT_DIR"] = outputDir
 	}
 	if isShadow {
 		setDefaultEnv(env, "TEUET_SHADOW_PROPOSAL_ID", string(*run.ShadowProposalID))
@@ -1502,6 +1528,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	if replayedOID != "" {
 		prompt = replayedDeliveryPrompt + prompt
+	}
+	if outputDir != "" {
+		prompt = fmt.Sprintf(outputPrompt, outputDir) + prompt
 	}
 	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
 	// fresh start with a delta gets the full brief followed by the delta (SPEC §8.7).
@@ -1648,7 +1677,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	commitRoot, commitRef := wt.Path, "HEAD"
-	if !readOnly && a.worktrees != nil && wt.Path != "" {
+	if !readOnly && !bundled && a.worktrees != nil && wt.Path != "" {
 		if paths, err := a.worktrees.ChangedPaths(ctx, wt.Path); err == nil {
 			receipt.ChangedPaths = paths
 		}
@@ -1725,7 +1754,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	switch {
 	case isShadow:
-		a.finishShadowRun(ctx, run, wt.Path, shadowChecks, &receipt)
+		a.finishShadowRun(ctx, run, cmp.Or(outputDir, wt.Path), shadowChecks, &receipt)
 	case run.Role == domain.RunCoordinator && receipt.Outcome == domain.RunSucceeded:
 		a.finishCoordinatorRun(ctx, run, brief, output, &receipt)
 	case run.Role == domain.RunAuditor && receipt.Outcome == domain.RunSucceeded:
@@ -1747,6 +1776,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
 		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
+		if bundled {
+			a.deliverBundle(outputDir, pull.ReviewArtifact, output, &receipt)
+			break
+		}
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
 		tip = strings.TrimSpace(tip)
 		if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
@@ -1761,7 +1794,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
-			failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitReasonMessage(output))
+			failReceipt(&receipt, plugin.ErrorFailure, "%s", withAnswer(noCommitMessage, output))
 		case err != nil:
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
@@ -1828,12 +1861,13 @@ const (
 	maxNoCommitAnswerBytes = 1500
 )
 
-func noCommitReasonMessage(output string) string {
+// withAnswer appends the end of the worker's answer, which often says why it stopped.
+func withAnswer(message, output string) string {
 	tail := tailUTF8(strings.TrimSpace(output), maxNoCommitAnswerBytes)
 	if tail == "" {
-		return noCommitMessage
+		return message
 	}
-	return noCommitMessage + ": " + tail
+	return message + ": " + tail
 }
 
 func tailUTF8(s string, maxBytes int) string {
@@ -1997,6 +2031,7 @@ func stageCASBytes(casRoot string, digest domain.Hash, data []byte) error {
 type verifyBriefPayload struct {
 	DeliverySHA256 domain.Hash               `json:"delivery_sha256"`
 	CommitSHA256   domain.Hash               `json:"commit_sha256,omitempty"`
+	BundleSHA256   domain.Hash               `json:"bundle_sha256,omitempty"`
 	RepoID         domain.ID                 `json:"repo_id,omitempty"`
 	Worktree       string                    `json:"worktree,omitempty"`
 	Check          *domain.Check             `json:"check,omitempty"`
@@ -2069,6 +2104,19 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, root); err != nil {
 			return environmentFailure("checkout main for batch suite: %v", err)
 		}
+	} else if payload.BundleSHA256 != "" {
+		if payload.BundleSHA256 != payload.DeliverySHA256 {
+			return environmentFailure("verifier bundle differs from its delivery")
+		}
+		root, err := os.MkdirTemp("", "teuet-verify-*")
+		if err != nil {
+			return environmentFailure("prepare verifier workspace: %v", err)
+		}
+		defer os.RemoveAll(root)
+		if _, err := a.unpackBundle(ctx, payload.BundleSHA256, root); err != nil {
+			return environmentFailure("unpack verifier bundle: %v", err)
+		}
+		worktreePath = root
 	} else if payload.MainHead && len(commits) == 1 {
 		root, err := os.MkdirTemp("", "teuet-verify-*")
 		if err != nil {
@@ -2132,7 +2180,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			return environmentFailure("checkout verifier delivery: %v", err)
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
-		if _, repoRoot := a.resolveRepo(claims, nil); repoRoot != "" {
+		if _, repoRoot := a.resolveRepo(claims, []domain.ID{payload.RepoID}); repoRoot != "" {
 			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, "")
 			if err != nil {
 				return environmentFailure("prepare verifier worktree: %v", err)
@@ -2195,6 +2243,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
 			Worktree:       worktreePath,
+			Bundle:         payload.BundleSHA256 != "",
 			BaseOID:        checkBaseOID,
 			Env:            a.cpuEnv(),
 			Unavailable:    unavailable,
@@ -2256,6 +2305,16 @@ func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefP
 	repoID, repoRoot := payload.RepoID, a.cfg.RepoRoots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = a.resolveRepo(claims, nil)
+	}
+	// The batch suite belongs to no item, so nothing else can name its repository.
+	if repoID == "" {
+		checkouts := maps.Clone(a.cfg.RepoRoots)
+		maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
+		if len(checkouts) == 1 {
+			for id, root := range checkouts {
+				repoID, repoRoot = id, root
+			}
+		}
 	}
 	if repoRoot == "" {
 		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
@@ -2338,9 +2397,6 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	repoRoot := a.cfg.RepoRoots[batch.RepoID]
 	if batch.RepoID == "" {
 		repoRoot = run.WorktreePath
-		if repoRoot == "" {
-			_, repoRoot = a.resolveRepo(nil, nil)
-		}
 	}
 	if repoRoot == "" {
 		return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
@@ -2534,17 +2590,11 @@ func boundApproachText(s string) string {
 	return truncated
 }
 
+// resolveRepo returns the first configured repository the run names, or none.
 func (a *agent) resolveRepo(claims []domain.PathClaim, repoIDs []domain.ID) (domain.ID, string) {
 	for _, claim := range claims {
 		if root, ok := a.cfg.RepoRoots[claim.RepoID]; ok && root != "" {
 			return claim.RepoID, root
-		}
-	}
-	checkouts := maps.Clone(a.cfg.RepoRoots)
-	maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
-	if len(checkouts) == 1 {
-		for id, root := range checkouts {
-			return id, root
 		}
 	}
 	for _, id := range repoIDs {
