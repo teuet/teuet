@@ -211,7 +211,9 @@ type agent struct {
 // InspectRoots is too expensive to run on every heartbeat.
 const rootCacheTTL = 5 * time.Minute
 
-// failedRuntime tracks one runtime spec that failed qualification and when to retry it.
+// failedRuntime tracks one runtime spec awaiting qualification or requalification.
+// backoff == 0 means the runtime has not been checked yet; backoff > 0 means it
+// failed at least once and is waiting for nextAt before retrying.
 type failedRuntime struct {
 	spec    RuntimeSpec
 	nextAt  time.Time
@@ -262,8 +264,10 @@ func New(
 		cfg.CASPresigner, _ = client.(CASPresigner)
 	}
 	specs := make(map[string]RuntimeSpec, len(cfg.Runtimes))
+	failed := make(map[string]*failedRuntime, len(cfg.Runtimes))
 	for _, spec := range cfg.Runtimes {
 		specs[spec.Name] = spec
+		failed[spec.Name] = &failedRuntime{spec: spec}
 	}
 	a := &agent{
 		cfg:            cfg,
@@ -282,7 +286,7 @@ func New(
 		activeAdapter:  make(map[domain.ID]plugin.Runtime),
 		activeLeases:   make(map[domain.ID]int64),
 		lastEvent:      make(map[domain.ID]time.Time),
-		failed:         make(map[string]*failedRuntime),
+		failed:         failed,
 		concurrency:    cfg.Concurrency,
 		verifierLimit:  effectiveVerifierLimit(cfg.VerifierConcurrency),
 		workerNotify:   make(chan struct{}),
@@ -374,6 +378,10 @@ func (a *agent) syncDeclaredRuntimes(ctx context.Context) error {
 }
 
 func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
+	if a.host == nil {
+		a.scheduleRequalify(spec, nil)
+		return errors.New("plugin host is required to qualify runtimes")
+	}
 	ctx, cancel := context.WithTimeout(ctx, qualifyTimeout)
 	defer cancel()
 	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
@@ -408,6 +416,11 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	}
 
 	a.mu.Lock()
+	if _, stillConfigured := a.specs[spec.Name]; !stillConfigured {
+		a.mu.Unlock()
+		_ = rt.Close()
+		return nil
+	}
 	toClose := a.retireAdapterLocked(a.runtimes[spec.Name])
 	a.runtimes[spec.Name] = rt
 	delete(a.failed, spec.Name)
@@ -431,6 +444,9 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if _, stillConfigured := a.specs[spec.Name]; !stillConfigured {
+		return
+	}
 	now := a.clock.Now()
 	backoff := defaultRequalifyBackoff
 	if prev, ok := a.failed[spec.Name]; ok && prev.backoff > 0 {
@@ -444,13 +460,28 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
 	a.failed[spec.Name] = &failedRuntime{spec: spec, nextAt: next, backoff: backoff}
 }
 
-// dueRequalifications snapshots the specs whose scheduled retry time has arrived.
+// hasUncheckedRuntimes reports whether any configured runtime has not finished
+// its first qualification check yet.
+func (a *agent) hasUncheckedRuntimes() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, fr := range a.failed {
+		if fr.backoff == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// dueRequalifications snapshots the specs whose scheduled retry time has arrived,
+// including configured runtimes that have not been checked yet.
 func (a *agent) dueRequalifications() []RuntimeSpec {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.clock.Now()
 	var due []RuntimeSpec
-	for _, fr := range a.failed {
+	for _, name := range slices.Sorted(maps.Keys(a.failed)) {
+		fr := a.failed[name]
 		if !fr.nextAt.After(now) {
 			due = append(due, fr.spec)
 		}
@@ -458,16 +489,27 @@ func (a *agent) dueRequalifications() []RuntimeSpec {
 	return due
 }
 
-// requalifyFailed retries, in the background, every runtime that failed qualification
-// and whose scheduled retry time has arrived. A runtime that qualifies now joins the
-// live set qualifyOne maintains, so the next heartbeat reports it and the next
-// ReportProbe call makes its pool available again (SPEC §4.3, §8.1, §8.3).
+// requalifyFailed qualifies unchecked runtimes and retries, in the background,
+// every runtime that failed qualification and whose scheduled retry time has
+// arrived. A runtime that qualifies now joins the live set qualifyOne maintains,
+// so the next heartbeat reports it and the next ReportProbe call makes its pool
+// available again (SPEC §4.3, §8.1, §8.3).
 func (a *agent) requalifyFailed(ctx context.Context) error {
+	due := a.dueRequalifications()
+	if len(due) == 0 {
+		return nil
+	}
 	var errs []error
-	for _, spec := range a.dueRequalifications() {
+	var qualifiedAny bool
+	for _, spec := range due {
 		if err := a.qualifyOne(ctx, spec); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("runtime %q: %w", spec.Name, err))
+			continue
 		}
+		qualifiedAny = true
+	}
+	if qualifiedAny {
+		a.resetLeasePolls()
 	}
 	return errors.Join(errs...)
 }
@@ -2605,6 +2647,28 @@ func (a *agent) qualifiedRuntimes() []string {
 	return names
 }
 
+// heartbeatRuntimes reports the runtimes advertised on the node's heartbeat:
+// every qualified runtime, plus any configured runtime still awaiting its first
+// qualification check so the first heartbeat reports configured runtimes and
+// never marks existing pools unavailable during a rolling restart (SPEC §8.1, §12.2).
+func (a *agent) heartbeatRuntimes() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	names := make([]string, 0, len(a.specs))
+	for name, rt := range a.runtimes {
+		if rt != nil {
+			names = append(names, name)
+		}
+	}
+	for name, fr := range a.failed {
+		if fr.backoff == 0 && a.runtimes[name] == nil {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // QualifiedRuntimes reports the runtime names this node can actually execute right
 // now. A caller (e.g. `teuet node run`) uses it after Qualify to judge whether enough
 // of a node's declared runtimes are usable to proceed: Qualify's own error return
@@ -2656,7 +2720,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	a.mu.Unlock()
-	runtimes := a.qualifiedRuntimes()
+	runtimes := a.heartbeatRuntimes()
 	if concZero {
 		// The separate hosted service cannot declare the worker's pools unavailable.
 		poolIDs, runtimes = nil, nil
@@ -2987,7 +3051,29 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	})
 	wg.Go(func() { runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.askExternal) })
 	wg.Go(func() { a.runProbeLoops(runCtx) })
-	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
+	var initialQualifyErr error
+	wg.Go(func() {
+		select {
+		case <-firstHeartbeat:
+		case <-runCtx.Done():
+			return
+		}
+		if a.hasUncheckedRuntimes() {
+			_ = a.syncDeclaredRuntimes(claimCtx)
+			err := a.requalifyFailed(claimCtx)
+			if err != nil && claimCtx.Err() == nil && runCtx.Err() == nil {
+				_ = a.sendHeartbeat(runCtx)
+				if len(a.qualifiedRuntimes()) == 0 {
+					initialQualifyErr = err
+					cancelClaim()
+					return
+				}
+				msg, _ := domain.RedactText(err.Error())
+				fmt.Fprintf(a.stderr(), "teuet node run: %s\n", msg)
+			}
+		}
+		runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed)
+	})
 	var upgraded bool
 	wg.Go(func() {
 		select {
@@ -3006,6 +3092,9 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	})
 	slots.Wait()
 	wg.Wait()
+	if initialQualifyErr != nil {
+		return initialQualifyErr
+	}
 	if upgraded {
 		return ErrUpgraded
 	}
@@ -3016,13 +3105,37 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 // for runs already in flight to finish (SPEC §8.1).
 func (a *agent) Draining() bool { return a.draining.Load() }
 
+// nonModelRoles are the run roles that need no runtime adapter and may run
+// before initial runtime qualification finishes (SPEC §8.1, §12.2).
+var nonModelRoles = []domain.RunRole{domain.RunVerifier, domain.RunMerge}
+
+// workerOnlyRoles restricts ordinary worker slots to merge and verifier runs
+// while any configured runtime is awaiting its first qualification check, or
+// when runtimes are configured and none are qualified yet (SPEC §8.1, §12.2).
+func (a *agent) workerOnlyRoles() []domain.RunRole {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.specs) == 0 {
+		return nil
+	}
+	if len(a.runtimes) == 0 {
+		return nonModelRoles
+	}
+	for _, fr := range a.failed {
+		if fr.backoff == 0 {
+			return nonModelRoles
+		}
+	}
+	return nil
+}
+
 // pollLeases is one worker slot: it executes one lease at a time, claimed on claimCtx
 // and run on runCtx, until claimCtx is cancelled. While idle, its PullLease attempts
 // share an exponential backoff with other ordinary slots (SPEC §4.1, §8.3).
 // It excludes RunVerifier once the node's local verifier cap is full (SPEC §4,
 // requirement 4); a merge lease is otherwise as eligible here as anywhere else.
 func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
-	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, nil, a.verifierExcludeRoles, true)
+	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, a.workerOnlyRoles, a.verifierExcludeRoles, true)
 }
 
 // pollMergeLeases is a slot dedicated to merge leases (SPEC §4, requirement 6): it
@@ -3031,13 +3144,13 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
 // lease is never left waiting behind a node's worker slots, all busy on model runs.
 func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context) {
 	only := []domain.RunRole{domain.RunMerge}
-	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, only, func() []domain.RunRole { return nil }, false)
+	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, func() []domain.RunRole { return only }, func() []domain.RunRole { return nil }, false)
 }
 
-// pollLeasesFiltered is pollLeases' shared loop, parameterized by onlyRoles (fixed
-// for the call's lifetime) and excludeRoles (recomputed before every claim, so a
-// worker slot's verifier exclusion can change as the node's own load changes).
-func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole, enforceWorkerCap bool) {
+// pollLeasesFiltered is pollLeases' shared loop, parameterized by onlyRoles and
+// excludeRoles (recomputed before every claim, so a worker slot's role filters
+// can change as runtimes qualify or the node's own verifier load changes).
+func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles, excludeRoles func() []domain.RunRole, enforceWorkerCap bool) {
 	// A merge-only pull can miss queued worker or verifier leases. Coalesce
 	// only within the same slot class, with independent idle backoff.
 	for {
@@ -3049,7 +3162,7 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 		}
 		var claimed *kernel.PullLeaseResult
 		leased, err := idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
-			pull, err := a.claimLease(ctx, onlyRoles, excludeRoles())
+			pull, err := a.claimLease(ctx, onlyRoles(), excludeRoles())
 			if err != nil {
 				return false, err
 			}
