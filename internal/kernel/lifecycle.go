@@ -305,7 +305,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 				return domain.Dossier{}, err
 			}
 		}
-		intent, err := makeIntent(draft, d.Intent.Rev+1, len(targets))
+		intent, err := makeIntent(draft, d.Intent.Rev+1, targets)
 		if err != nil {
 			return domain.Dossier{}, err
 		}

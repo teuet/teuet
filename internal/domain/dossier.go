@@ -211,6 +211,25 @@ type Intent struct {
 type RepoTarget struct {
 	RepoID    ID       `json:"repo_id"`
 	PathsHint []string `json:"paths_hint"`
+	// Place is set by L0 when the repository is an external place without a publisher: the item is
+	// one operation on the place it names (SPEC §4.10).
+	Place string `json:"place,omitempty"`
+}
+
+// Place names the outside system the item operates on, or is empty when the item is no operation.
+func (d Dossier) Place() string {
+	if len(d.RepoTargets) != 1 {
+		return ""
+	}
+	return d.RepoTargets[0].Place
+}
+
+// Bundled reports whether the item delivers a bundle of files instead of a commit.
+func (d Dossier) Bundled() bool { return len(d.RepoTargets) == 0 || d.Place() != "" }
+
+// OperationID identifies the one operation the current goal allows on Place.
+func (d Dossier) OperationID() Hash {
+	return SideEffectOpID(d.ID, d.Intent.Rev, ActionDeploy, d.Place())
 }
 
 // RepositoryDelivery pins the commit artifact produced for one repository target.

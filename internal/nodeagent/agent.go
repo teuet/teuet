@@ -1263,8 +1263,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != ""
 	resumed := false
 
-	// An item that names no repository delivers a bundle instead of a commit.
-	bundled := len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
+	// An item without a repository, or on an outside place, delivers a bundle instead of a commit.
+	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
 	reviewsCommit := liveReview && !bundled
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
 	var reviewOID, mergeTargetRef, mergeTargetOID string
@@ -1653,6 +1653,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			return rt.Resume(runCtx, req, onEvent)
 		}
 		return rt.Start(runCtx, req, onEvent)
+	}
+	if pull.Place != "" && run.Role == domain.RunWorker {
+		if err := a.takeOperation(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Place); err != nil {
+			return environmentFailure("the runtime was not started: %v", err)
+		}
 	}
 	execErr := execute(startReq)
 	// A resume that ended with an error before any Output, Progress or Usage event means the

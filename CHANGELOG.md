@@ -17,6 +17,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `publish_to`. Each branch has its own target, and a branch missing from a
   non-empty list is refused. An existing setting becomes the target of
   `refs/heads/main`; add a target for every other branch items are bound to.
+- An item that targets only an external place without a publisher is one operation
+  on it. It waits for its owner's authorization when the policy holds it, and an
+  operation with an unknown outcome is not repeated before a person answers.
 - `teuet repo add --external <name>` registers a place without a checkout.
 - Content changed on the external system becomes a delivery of the item and is
   reviewed directly, without a worker run. A publisher can report a commit added

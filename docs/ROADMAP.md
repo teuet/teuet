@@ -94,7 +94,7 @@ Prove shared operation across machines and repositories when the workload warran
 - Move existing workloads individually with owner approval if the trial succeeds.
 - Before several owners share a fleet, a login or quota failure of a pool must notify the owner of the node, while today it notifies the owner of the item (`openPoolCircuitForError`).
 - Before items span several repositories, how such an item is reviewed and confirmed must be checked, which has not been done.
-- Before a held deploy, publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
+- Before a held publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
 
 **Exit** — Two machines deliver across two repositories on a shared genome, and failover preserves one writer and rejects stale publishes.
 

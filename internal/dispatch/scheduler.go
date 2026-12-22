@@ -970,6 +970,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
+			Place:           dossier.Place(),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
@@ -1798,7 +1799,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		ids = append(ids, t.RepoID)
 	}
 	slices.Sort(ids)
-	if len(ids) == 0 || run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
+	if d.Bundled() || run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		return ids, nil, nil, nil
 	}
 	refs := map[domain.ID]string{}
@@ -1919,7 +1920,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 				verifier.DeliverySHA256 = d.Delivery.ArtifactSHA256
 				verifier.Published = published
-				if len(d.RepoTargets) == 0 {
+				if d.Bundled() {
 					verifier.BundleSHA256 = verifier.DeliverySHA256
 				} else if len(d.RepoTargets) == 1 {
 					verifier.RepoID = d.RepoTargets[0].RepoID
@@ -2070,7 +2071,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "- %s\n", note)
 		}
 	}
-	if len(d.RepoTargets) > 0 {
+	if place := d.Place(); place != "" {
+		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
+	} else if len(d.RepoTargets) > 0 {
 		b.WriteString("Repo targets:\n")
 		targets := slices.Clone(d.RepoTargets)
 		slices.SortFunc(targets, func(x, y domain.RepoTarget) int {
@@ -2090,7 +2093,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
 	if run.Role == domain.RunReviewer {
-		if len(d.RepoTargets) == 0 {
+		if place := d.Place(); place != "" {
+			fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
+		} else if d.Bundled() {
 			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
 		} else {
 			b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
@@ -2187,7 +2192,18 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
 		}
-		if len(d.RepoTargets) == 0 {
+		if place := d.Place(); place != "" {
+			done, err := OperationDone(ctx, tx, *d)
+			if err != nil {
+				return "", err
+			}
+			if done {
+				fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
+			} else {
+				fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
+			}
+			b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
+		} else if d.Bundled() {
 			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
 		} else {
 			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
@@ -2244,12 +2260,15 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 const lowestEffortField = "lowest_effort"
 
 // workerDeliveryArtifact returns the item's latest delivery hash when a worker lease
-// should replay that delivery onto its fresh worktree: non-shadow worker, same intent
-// revision, unmerged, and single repository.
+// should start from that delivery: non-shadow worker, same intent revision, and either a
+// bundle or an unmerged commit of a single repository.
 func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, error) {
 	if run.Role != domain.RunWorker || run.ShadowProposalID != nil ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) != 1 {
+		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) > 1 {
 		return "", nil
+	}
+	if d.Bundled() {
+		return d.Delivery.ArtifactSHA256, nil
 	}
 	_, published, err := DeliveryProgress(ctx, tx, d)
 	if err != nil || published {

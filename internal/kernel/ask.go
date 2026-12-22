@@ -643,17 +643,23 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 	return "", nil
 }
 
-// applyAnswer applies what an answered hold or post-merge regression Ask means for its item
-// (SPEC §4.5). Every other Ask only records its answer.
+// applyAnswer applies what an answered hold, operation or post-merge regression Ask means for
+// its item (SPEC §4.5, §4.10). Every other Ask only records its answer.
 func (c command) applyAnswer(ask domain.Ask, option string) error {
 	checkID, sha, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
 	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !domain.HoldAsk(ask)) {
+	stopped := option == "deny" && strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix) ||
+		option == "park" && strings.HasPrefix(ask.RootCauseKey, outcomeUnknownAskPrefix)
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !stopped && !domain.HoldAsk(ask)) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	switch {
 	case err != nil || (!regression && domain.TerminalState(d.State)):
+	case stopped:
+		if d.Place() != "" && d.State != domain.DossierParked {
+			_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "The owner stopped the operation on " + d.Place()}, domain.EventDetail{ReasonCode: "ask_answered:" + option})
+		}
 	case external && option == "acknowledge":
 	case option == "park":
 		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "External change withdrawn by the owner"}, domain.EventDetail{ReasonCode: "ask_answered:park"})

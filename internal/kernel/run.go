@@ -600,6 +600,18 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
+	operationUnknown := false
+	if run.Role == domain.RunWorker && d.Place() != "" {
+		if operationUnknown, err = c.settleOperation(d, run, req); err != nil {
+			return domain.Run{}, err
+		}
+		if operationUnknown {
+			req.Outcome = domain.RunOutcomeUnknown
+		}
+		if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	if len(d.RepoTargets) != 1 {
 		req.PackagesBrokenOnBase = nil // an item with several repositories records nothing
 	}
@@ -617,7 +629,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if err := c.releaseRunPathClaims(run.ID, "run_completed"); err != nil {
 			return domain.Run{}, err
 		}
-		if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 {
+		if len(evidence.paths) > 0 && len(d.RepoTargets) == 1 && !d.Bundled() {
 			merged := append(slices.Clone(d.RepoTargets[0].PathsHint), evidence.paths...)
 			slices.Sort(merged)
 			merged = slices.Compact(merged)
@@ -710,6 +722,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 					return domain.Run{}, err
 				}
 			}
+		}
+		if operationUnknown && qualityReceipt(req.ErrorClass) {
+			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
 		if req.ErrorClass != "" {
 			d, err := c.handleFleetReceiptError(d, run, req, evidence)
@@ -835,9 +850,9 @@ func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence
 func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDelivery, evidence receiptEvidence) error {
 	bundle := evidence.artifacts[*evidence.delivery].Type == domain.ArtifactBundle
 	switch {
-	case len(d.RepoTargets) == 0 && !bundle:
+	case d.Bundled() && !bundle:
 		return invalid("an item without a repository delivers a bundle, not a commit")
-	case len(d.RepoTargets) > 0 && bundle:
+	case !d.Bundled() && bundle:
 		return invalid("an item with a repository delivers a commit, not a bundle")
 	}
 	if len(d.RepoTargets) <= 1 && len(repos) == 0 {
@@ -1194,7 +1209,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	for _, se := range effects {
 		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
-				if err := c.openMergeAuthorizationAsk(d, se.OpID, se.Target); err != nil {
+				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target)); err != nil {
 					return d, err
 				}
 				return c.tx.Dossier(c.ctx, d.ID)
@@ -1261,7 +1276,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				return d, err
 			}
 		}
-	case reviewed || len(d.RepoTargets) == 0:
+	case reviewed || d.Bundled():
 		// What is left are the checks: after the merge, or beside the review of an item
 		// without a repository, which has no merge to wait for.
 		if slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {

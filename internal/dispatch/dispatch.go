@@ -119,6 +119,8 @@ type PullResult struct {
 	// resolves repo and worktree base from these, never from brief prose.
 	RepoIDs  []domain.ID
 	BaseRefs map[domain.ID]string
+	// Place is Dossier.Place: a worker takes the permission for its operation before it starts.
+	Place string
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only): the node checks the reviewer's worktree
 	// out at this exact commit instead of leaving it at BaseRefs, so review evidence is

@@ -1073,7 +1073,10 @@ function paintContent(entry, { quiet = false } = {}) {
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
   const merge = $('[data-stage="merge"]');
-  merge.hidden = Boolean(view.no_target);
+  merge.hidden = Boolean(view.no_target || view.operation);
+  $("[data-operation]")?.remove();
+  if (view.operation) $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: view.operation.state } },
+    t("detail.operation", { place: view.operation.place, state: t(`detail.operation.${view.operation.state}`) })));
   $("[data-no-target]")?.remove();
   if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
   paintShell(entry);

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/testutil/cdp"
@@ -52,12 +53,16 @@ func TestBundleFilesOpenInTheItemPage(t *testing.T) {
 
 	f := newChangeDetailFixture()
 	f.changeByID["d-w8"] = map[string]any{"closeout": map[string]any{"changed": "Wrote the report."}}
+	var operation atomic.Bool
 	f.viewOverride = func(v map[string]any) {
 		d := v["dossier"].(map[string]any)
 		if d["id"] != "d-w8" {
 			return
 		}
-		v["no_target"] = true
+		v["no_target"] = !operation.Load()
+		if operation.Load() {
+			v["operation"] = map[string]any{"place": "example.invalid/notes", "state": "outcome_unknown"}
+		}
 		d["delivery"].(map[string]any)["artifact_sha256"] = bundleSHA
 		v["artifacts"] = []any{stageArtifact(bundleSHA, "bundle", int64(len(list)))}
 	}
@@ -144,4 +149,13 @@ func TestBundleFilesOpenInTheItemPage(t *testing.T) {
 	b.Wait(t, `window.__detail`)
 	b.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W8")`)
 	b.Wait(t, `document.querySelector("[data-no-target]")?.textContent === "没有外部目标：该条目在评审和检查后结束。"`)
+
+	// An operation names its place and state right after the worker and has no merge stage.
+	operation.Store(true)
+	b.Eval(t, `localStorage.setItem("teuet.lang", "en")`)
+	b.Navigate(t, srv.URL+"/h.html?operation#/work")
+	b.Wait(t, `window.__detail`)
+	b.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W8")`)
+	b.Wait(t, `document.querySelector('[data-stage="work"] + [data-operation]')?.textContent === "Operation on example.invalid/notes: may have happened, needs your answer" &&
+		!document.querySelector('[data-stage="merge"]').checkVisibility() && !document.querySelector("[data-no-target]")`)
 }

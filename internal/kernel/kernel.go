@@ -287,6 +287,7 @@ type PullLeaseResult struct {
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
 	RepoIDs  []domain.ID          `json:",omitempty"`
 	BaseRefs map[domain.ID]string `json:",omitempty"`
+	Place    string               `json:",omitempty"`
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only, SPEC §4.3): the node resolves this hash's
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs

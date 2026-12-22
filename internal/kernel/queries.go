@@ -313,6 +313,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			AsOf:            asOf,
 			Dossier:         d,
 			NoTarget:        len(d.RepoTargets) == 0,
+			Operation:       operationStatus(d, sideEffects, asks),
 			Wait:            wait,
 			IntentHistory:   history,
 			Moves:           moves,

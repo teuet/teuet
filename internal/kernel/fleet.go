@@ -640,6 +640,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,
+			Place:           pulled.Place,
 			DeliverySHA256s: pulled.DeliverySHA256s,
 			ReviewArtifact:  pulled.ReviewArtifact,
 			ChangedPaths:    pulled.ChangedPaths,
@@ -2065,6 +2066,14 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	if c.s.cfg.Dispatch == nil {
 		return dispatch.EnqueueResult{}, nil
 	}
+	if dp != nil && dp.Place() != "" && req.Role == domain.RunWorker {
+		if req.ShadowProposalID != nil {
+			return dispatch.EnqueueResult{Cause: "an operation has no shadow run"}, nil
+		}
+		if held, err := c.holdOperation(*dp); held || err != nil {
+			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
+		}
+	}
 	req.Now = c.at
 	res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, req)
 	if err != nil || dp == nil || req.ShadowProposalID != nil || req.Role == domain.RunAuditor {
@@ -2111,8 +2120,9 @@ func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
 	return c.openHoldAsk(d, key, question, "acknowledge")
 }
 
-// withdrawMergeAsks closes the open merge_scope_rejected: and merge_retry_limit: questions of the
-// item as obsolete: a goal change gives the merge a new intent revision to try.
+// withdrawMergeAsks closes the open merge_scope_rejected:, merge_retry_limit: and
+// side_effect_authorization: questions of the item as obsolete: a goal change gives the merge or
+// operation a new intent revision to try.
 func (c command) withdrawMergeAsks(id domain.ID) error {
 	asks, err := c.tx.Asks(c.ctx, &id)
 	if err != nil {
@@ -2120,7 +2130,8 @@ func (c command) withdrawMergeAsks(id domain.ID) error {
 	}
 	for _, ask := range asks {
 		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeAskPrefix+string(id)) ||
-			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id))
+			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id)) ||
+			strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix)
 		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue
 		}
