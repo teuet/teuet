@@ -3,7 +3,7 @@
 // "Records" line that opens the evidence drawer. The sticky footer is the action bar, the one place actions live.
 // Selection is the URL: opening pushes one history entry, moving to another item replaces it, so Back closes.
 
-import { getBoard, getDossier, getArtifact, getPatchText, getAudit } from "./api.js";
+import { getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
 import { phrase, unfoldKR } from "./tree.js";
@@ -13,7 +13,7 @@ import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
 import { actionBar } from "./action-bar.js";
 import { act } from "./optimistic.js";
-import { parseUnifiedDiff, renderDiffViewer } from "./diff.js";
+import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
 
 export const STAGES = ["work", "verify", "review", "audit", "merge", "confirm"];
 // Requirement and Design sit before Work, Feedback after Confirm; each exists only when the item's pipeline
@@ -741,6 +741,8 @@ function stepItem(dir) {
 }
 
 const $ = (sel) => S.panel?.querySelector(sel);
+// shownStages leaves out the merge stage of an item without an outside target (paintContent hides it).
+const shownStages = () => STAGES.filter((s) => !$(`[data-stage="${s}"]`)?.hidden);
 
 function toggleStage(btn) {
   const open = btn.getAttribute("aria-expanded") !== "true";
@@ -796,10 +798,11 @@ function paintRail(cell) {
   const rail = $(".ip-rail");
   if (!rail) return;
   rail.replaceChildren();
-  const glyphs = STAGES.map((s) => $(`[data-stage="${s}"] .ip-glyph`)).filter(Boolean);
+  const stages = shownStages();
+  const glyphs = stages.map((s) => $(`[data-stage="${s}"] .ip-glyph`)).filter(Boolean);
   if (glyphs.length < 2) return;
   let through = 0;
-  for (const s of STAGES) {
+  for (const s of stages) {
     if ((cell?.pipeline?.find((p) => p.stage === s)?.status || "pending") !== "passed") break;
     through++;
   }
@@ -855,6 +858,90 @@ function skeletons() {
   goal.dataset.skeleton = "";
   goal.replaceChildren(skeleton("detail"));
   return () => {};
+}
+
+// ---- Files: what an item without a repository delivered, a bundle of untrusted files ------------------------------------
+
+const TEXT_MAX = 512 * 1024;
+const IMAGE_TYPES = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+const baseName = (path) => path.split("/").pop();
+
+// artifactBody reads an artifact without its "<type>\x001\x00" frame, which the artifact route may already have cut.
+async function artifactBody(sha256, type) {
+  const bytes = await getArtifactBytes(sha256);
+  const frame = new TextEncoder().encode(`${type}\x001\x00`);
+  return frame.every((b, i) => bytes[i] === b) ? bytes.subarray(frame.length) : bytes;
+}
+
+// filePreview is the node that shows a file in the page, or null when the file can only be downloaded.
+function filePreview(path, body) {
+  const ext = baseName(path).match(/\.([^.]+)$/)?.[1].toLowerCase() || "";
+  if (Object.hasOwn(IMAGE_TYPES, ext)) {
+    const url = URL.createObjectURL(new Blob([body], { type: IMAGE_TYPES[ext] }));
+    const done = () => URL.revokeObjectURL(url);
+    return el("img", { class: "ip-file-image", src: url, alt: path, onload: done, onerror: done });
+  }
+  if (/^(svg|html?|xhtml)$/.test(ext) || body.length > TEXT_MAX || body.includes(0)) return null;
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(body); } catch { return null; }
+  return ext === "md" ? renderMarkdown(text) : el("pre", { class: "ip-doc-pre mono" }, text);
+}
+
+function saveFile(path, body) {
+  const url = URL.createObjectURL(new Blob([body], { type: "application/octet-stream" }));
+  el("a", { href: url, download: baseName(path) }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// fileRow: the path opens the file in the page, or saves it when the page cannot show it.
+function fileRow(file) {
+  const view = el("div", { class: "ip-file-view", hidden: true });
+  const load = async (use) => {
+    try {
+      use(await artifactBody(file.artifact_sha256, "other"));
+    } catch {
+      view.replaceChildren(el("p", { class: "muted small" }, t("detail.files.unavailable")));
+      view.hidden = false;
+    }
+  };
+  const open = () => {
+    if (!view.hidden) {
+      view.hidden = true;
+      name.setAttribute("aria-expanded", "false");
+      return;
+    }
+    load((body) => {
+      const shown = filePreview(file.path, body);
+      if (!shown) return saveFile(file.path, body);
+      view.replaceChildren(shown);
+      view.hidden = false;
+      name.setAttribute("aria-expanded", "true");
+    });
+  };
+  const name = el("button", { type: "button", class: "ip-ev ip-file-path mono", "aria-expanded": "false", onclick: open }, file.path);
+  return el("li", { dataset: { file: file.path } },
+    el("div", { class: "ip-artifact" }, name, el("span", { class: "muted small tabular ip-file-size" }, fmtBytes(file.size)),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm ip-artifact-dl", onclick: () => load((body) => saveFile(file.path, body)) }, t("detail.artifacts.download"))),
+    view);
+}
+
+// syncFiles keeps the section of the current delivery across repaints, so a live update closes no open file.
+function syncFiles(ctx, view) {
+  const sha = view.dossier.delivery?.artifact_sha256;
+  const bundle = canReadArtifacts(ctx) && (view.artifacts || []).some((a) => a.sha256 === sha && a.type === "bundle");
+  const existing = $(".ip-files");
+  if (bundle && existing?.dataset.bundle === sha) return;
+  existing?.remove();
+  if (!bundle) return;
+  const list = el("ul", { class: "ip-file-list" });
+  const section = el("section", { class: "ip-files", dataset: { section: "files", bundle: sha } }, el("h3", { class: "ip-label" }, t("detail.files.title")), list);
+  $(".ip-intro").after(section);
+  artifactBody(sha, "bundle")
+    .then((body) => list.append(...JSON.parse(new TextDecoder().decode(body)).map(fileRow)))
+    .catch(() => {
+      delete section.dataset.bundle; // the next repaint tries again
+      list.replaceWith(el("p", { class: "muted small" }, t("detail.files.listUnavailable")));
+    });
 }
 
 // ---- What it did: structured delivery summary + on-demand diff / design reader ------------------------------------------
@@ -985,7 +1072,12 @@ function paintContent(entry, { quiet = false } = {}) {
   const { cell, view } = entry;
   const d = view.dossier;
   const item = { dossier_id: d.id, handle: S.handle, state: d.state, view };
+  const merge = $('[data-stage="merge"]');
+  merge.hidden = Boolean(view.no_target);
+  $("[data-no-target]")?.remove();
+  if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
   paintShell(entry);
+  syncFiles(ctx, view);
   const conflict = view.conflicts?.some(c => !c.resolved_at);
   $("[data-item-conflict]").replaceChildren(...(conflict ? [
     el("span", { class: "pill pill-warn", dataset: { steerConflict: "" } }, t("inbox.conflict")),
@@ -1094,6 +1186,7 @@ function paintError(err) {
   $(".ip-attempts")?.replaceChildren();
   $(".ip-records")?.replaceChildren();
   $(".ip-change")?.remove();
+  $(".ip-files")?.remove();
   S.bar?.remove();
   S.bar = null;
   // An unknown handle (goal item 1) has no cell to show a title, phrase or six-stage pipeline
@@ -1149,7 +1242,7 @@ export async function openItem(ctx, handle, stage = "", force = false, known = n
   // task so the new item never flashes at the previous item's offset while paintContent's own restore (below)
   // would otherwise keep it there (section 2.8).
   if (!first && !stage) $("[data-item-body]").scrollTop = 0;
-  if (!first) $(".ip-change")?.remove();
+  if (!first) for (const s of S.panel.querySelectorAll(".ip-change, .ip-files")) s.remove();
   if (known) partial.set(handle, known);
   paintShell(fresh(handle) || partial.get(handle));
   const ready = loadEntry(handle, (c) => seq === S.seq && paintShell(c), known);
@@ -1274,10 +1367,11 @@ function keydown(e) {
     return void stepItem(e.key === "j" ? 1 : -1);
   }
   if (e.key === "h" || e.key === "l") {
-    const at = STAGES.findIndex((s) => $(`[data-stage="${s}"]`)?.dataset.current === "true" || s === S.stage);
-    const next = STAGES[Math.min(5, Math.max(0, (at < 0 ? 0 : at) + (e.key === "l" ? 1 : -1)))];
+    const stages = shownStages();
+    const at = stages.findIndex((s) => $(`[data-stage="${s}"]`)?.dataset.current === "true" || s === S.stage);
+    const next = stages[Math.min(stages.length - 1, Math.max(0, (at < 0 ? 0 : at) + (e.key === "l" ? 1 : -1)))];
     S.stage = next;
-    for (const s of STAGES) $(`[data-stage="${s}"]`).dataset.current = String(s === next);
+    for (const s of stages) $(`[data-stage="${s}"]`).dataset.current = String(s === next);
     goStage(next);
     $(`[data-stage="${next}"] .ip-stage-head`).focus({ preventScroll: true });
   } else if ((e.key === "a" || e.key === "r") && S.entry?.view.dossier.state === "delivered" && S.bar) {

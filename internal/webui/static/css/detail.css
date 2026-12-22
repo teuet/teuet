@@ -42,7 +42,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-label { margin: 0 0 var(--space-1); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 
 /* What it did: lead sentence, decision/risk lines, evidence test chips, compact area bars, on-demand diff/design. */
-.ip-change { padding: var(--space-3) 0 var(--space-4); border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-change, .ip-files { padding: var(--space-3) 0 var(--space-4); border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: var(--space-2); }
 .ip-change-lead { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
 .ip-change-meta { margin: 0; font-size: 13px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
 .ip-change-k { font-weight: 600; color: var(--muted); margin-right: var(--space-1); }
@@ -128,6 +128,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-doc-code { padding: 1px 4px; border-radius: var(--r-tag); background: var(--code-bg); font-size: 12px; }
 .ip-doc-pre { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--r-ctl); background: var(--code-bg); overflow-x: auto; font-size: 12px; line-height: 1.45; }
 .ip-doc-quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--line); color: var(--muted); }
+.ip-doc-body .table-wrap { margin-bottom: var(--space-2); }
 .ip-doc-hr { border: 0; border-top: 1px solid var(--line-soft); margin: var(--space-3) 0; }
 
 .ip-goal { padding: var(--space-3) 0; border-top: 1px solid var(--line-soft); }
@@ -204,6 +205,14 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-artifact-run { margin: 0; }
 .ip-artifact { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .ip-artifact-label { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The files of a bundle: a long path wraps, a wide table or text scrolls inside its own box. */
+.ip-file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.ip-file-path { min-width: 0; flex: 1 1 auto; text-align: left; overflow-wrap: anywhere; }
+.ip-file-size { flex: none; }
+.ip-file-view { margin-top: var(--space-1); border: 1px solid var(--line); border-radius: var(--r-ctl); overflow: hidden; }
+.ip-file-view .ip-doc-pre { margin: 0; }
+.ip-file-image { display: block; max-width: 100%; height: auto; }
+.ip-no-target { position: relative; margin: 0; padding: var(--space-2) 0 var(--space-3) 32px; border-top: 1px solid var(--line-soft); }
 .ip-artifact-dl { flex: none; min-height: 28px; padding: 2px var(--space-2); }
 
 /* History: the dossier's audit trail, read lazily once opened; earlier events fold like attempts. */

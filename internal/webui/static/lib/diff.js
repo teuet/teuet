@@ -229,7 +229,12 @@ function renderInline(text) {
   return nodes;
 }
 
-// renderMarkdown converts markdown text into safe, structured DOM nodes for the inline design reader.
+// tableCells splits one "| a | b |" row; an escaped pipe stays inside its cell.
+const tableCells = (line) => line.trim().replace(/\\\|/g, "\0").replace(/^\||\|$/g, "").split("|").map((c) => c.trim().replaceAll("\0", "|"));
+const isTable = (lines, i) => lines[i].includes("|") && (lines[i + 1] || "").includes("|") &&
+  tableCells(lines[i + 1]).every((c) => /^:?-+:?$/.test(c)) && tableCells(lines[i]).length === tableCells(lines[i + 1]).length;
+
+// renderMarkdown converts markdown text into safe, structured DOM nodes for the item page's readers.
 export function renderMarkdown(md) {
   const root = el("div", { class: "ip-doc-body" });
   const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
@@ -297,13 +302,23 @@ export function renderMarkdown(md) {
       root.append(ol);
       continue;
     }
-    // Paragraph
+    // Table
+    if (isTable(lines, i)) {
+      const cols = tableCells(line);
+      const body = [];
+      for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes("|"); i++) body.push(tableCells(lines[i]));
+      root.append(el("div", { class: "table-wrap" }, el("table", { class: "table" },
+        el("thead", {}, el("tr", {}, cols.map((c) => el("th", {}, ...renderInline(c))))),
+        el("tbody", {}, body.map((cells) => el("tr", {}, cols.map((_, n) => el("td", {}, ...renderInline(cells[n] || "")))))))));
+      continue;
+    }
+    // Paragraph. It always takes the current line: one no block above accepted (an indented "# x") must not stall the loop.
     const pLines = [];
-    while (i < lines.length && lines[i].trim() && !/^\s*(?:```|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|(?:---+|\*\*\*+|___+)\s*$)/.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !(pLines.length && (isTable(lines, i) || /^\s*(?:```|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|(?:---+|\*\*\*+|___+)\s*$)/.test(lines[i])))) {
       pLines.push(lines[i].trim());
       i++;
     }
-    if (pLines.length) root.append(el("p", { class: "ip-doc-p" }, ...renderInline(pLines.join(" "))));
+    root.append(el("p", { class: "ip-doc-p" }, ...renderInline(pLines.join(" "))));
   }
   return root;
 }
