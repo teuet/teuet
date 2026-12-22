@@ -1205,8 +1205,17 @@ func (s *scheduler) requeueAfterLeaseLoss(
 		}
 		openPoolID = &lost.PoolID
 	}
+	prov := domain.RunFromScheduled
+	if lost.Provenance != nil && *lost.Provenance != "" {
+		prov = *lost.Provenance
+	}
+	brief, lowest, err := queuedBrief(ctx, tx, lost)
+	if err != nil {
+		return nil, nil, "", err
+	}
 	req := hint
-	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, domain.RunFromScheduled, pools, now
+	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
+	req.BriefOverride, req.LowestEffort = brief, lowest
 	enq, err := s.enqueueInternal(ctx, tx, req, true)
 	if err != nil {
 		return nil, nil, "", err
@@ -1755,13 +1764,19 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
 		}
+		brief, lowest, err := queuedBrief(ctx, tx, req.Run)
+		if err != nil {
+			return KernelFailureResult{}, err
+		}
 		next := EnqueueRequest{
-			DossierID:    req.Dossier.ID,
-			Role:         req.Run.Role,
-			FailoverFrom: &req.Run.ID,
-			Provenance:   prov,
-			Pools:        pools,
-			Now:          now,
+			DossierID:     req.Dossier.ID,
+			Role:          req.Run.Role,
+			FailoverFrom:  &req.Run.ID,
+			Provenance:    prov,
+			BriefOverride: brief,
+			LowestEffort:  lowest,
+			Pools:         pools,
+			Now:           now,
 		}
 		if req.Silent && req.Run.NodeID != "" {
 			// The hung session would hang again: carry the node and predecessor for the

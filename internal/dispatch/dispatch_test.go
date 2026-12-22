@@ -1304,3 +1304,130 @@ func TestSilentRunContinuesInFreshSession(t *testing.T) {
 		t.Fatalf("next run = %+v, want predecessor and node without session or delta", next)
 	}
 }
+
+func TestReplacementKeepsBriefAndEffort(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	const rebaseBrief = "Rebase onto main and resolve conflicts."
+
+	setupRebase := func(t *testing.T, withBrief bool) (*fakeTx, domain.Dossier, domain.Node, domain.PoolSnapshot, domain.Run, Scheduler) {
+		t.Helper()
+		tx, d, node, poolA := seedBasicFixture(now)
+		nodeB := node
+		nodeB.ID = "node-2"
+		nodeB.Owner = "alice"
+		poolB := poolA
+		poolB.ID = "pool-b"
+		poolB.NodeID = nodeB.ID
+		tx.pools[poolB.ID] = poolB
+		tx.nodes[nodeB.ID] = nodeB
+
+		req := EnqueueRequest{
+			DossierID:  d.ID,
+			Role:       domain.RunWorker,
+			Provenance: domain.RunFromRework,
+			Pools:      []domain.PoolSnapshot{poolA, poolB},
+			Now:        now,
+		}
+		if withBrief {
+			req.BriefOverride = rebaseBrief
+			req.LowestEffort = true
+		} else {
+			req.Provenance = domain.RunFromScheduled
+		}
+		s := New(&seqIDs{prefix: "rep"})
+		enq, err := s.Enqueue(ctx, tx, req)
+		if err != nil || !enq.Queued {
+			t.Fatalf("Enqueue failed: err=%v res=%+v", err, enq)
+		}
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{poolA, poolB}, Now: now})
+		if err != nil || !pull.Leased || pull.Run.ID != enq.Run.ID {
+			t.Fatalf("Pull failed: err=%v pull=%+v", err, pull)
+		}
+		return tx, d, nodeB, poolB, *pull.Run, s
+	}
+
+	assertReplacement := func(t *testing.T, tx *fakeTx, d domain.Dossier, rep *domain.Run, wantProv domain.RunProvenance, wantBrief string, wantLowest bool) {
+		t.Helper()
+		if rep == nil {
+			t.Fatal("expected replacement run, got nil")
+		}
+		if rep.Provenance == nil || *rep.Provenance != wantProv {
+			t.Fatalf("replacement provenance = %v, want %q", rep.Provenance, wantProv)
+		}
+		if rep.LowestEffort != wantLowest {
+			t.Fatalf("replacement LowestEffort = %v, want %v", rep.LowestEffort, wantLowest)
+		}
+		brief, lowest, err := queuedBrief(ctx, tx, *rep)
+		if err != nil {
+			t.Fatalf("queuedBrief error: %v", err)
+		}
+		if brief != wantBrief || lowest != wantLowest {
+			t.Fatalf("queuedBrief = (%q, %v), want (%q, %v)", brief, lowest, wantBrief, wantLowest)
+		}
+		// Simulate a store reload where LowestEffort is not persisted on the runs row.
+		reloaded := *rep
+		reloaded.LowestEffort = false
+		raised, err := tierFlag(ctx, tx, &d, reloaded, nil)
+		if err != nil {
+			t.Fatalf("tierFlag error: %v", err)
+		}
+		if raised != wantLowest {
+			t.Fatalf("tierFlag(reloaded) = %v, want %v", raised, wantLowest)
+		}
+	}
+
+	t.Run("rebase run ends by quota", func(t *testing.T) {
+		tx, d, nodeB, poolB, run, s := setupRebase(t, true)
+		poolA := tx.pools["pool-a"]
+		res, err := s.ClassifyKernelFailure(ctx, tx, KernelFailureRequest{
+			Run: run, Dossier: d, ErrorClass: "quota", Reason: "429 rate limited",
+			Pools: []domain.PoolSnapshot{poolA, poolB}, Now: now.Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("ClassifyKernelFailure error: %v", err)
+		}
+		assertReplacement(t, tx, d, res.RequeuedRun, domain.RunFromRework, rebaseBrief, true)
+
+		poolA.Circuit = domain.CircuitOpen
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeB.ID, Pools: []domain.PoolSnapshot{poolA, poolB}, Now: now.Add(2 * time.Minute)})
+		if err != nil || !pull.Leased || pull.Run.ID != res.RequeuedRun.ID {
+			t.Fatalf("Pull replacement failed: err=%v pull=%+v", err, pull)
+		}
+		if !pull.Run.LowestEffort || !strings.Contains(pull.Brief, rebaseBrief) {
+			t.Fatalf("leased replacement LowestEffort=%v Brief=%q, want lowest=true and brief containing %q", pull.Run.LowestEffort, pull.Brief, rebaseBrief)
+		}
+	})
+
+	t.Run("rebase run ends by lost lease", func(t *testing.T) {
+		tx, d, nodeB, poolB, run, s := setupRebase(t, true)
+		poolA := tx.pools["pool-a"]
+		expired, err := s.HeartbeatExpiry(ctx, tx, []domain.PoolSnapshot{poolA, poolB}, run.LeaseExpiresAt.Add(time.Second))
+		if err != nil || len(expired) != 1 {
+			t.Fatalf("HeartbeatExpiry = %+v, %v", expired, err)
+		}
+		rep := expired[0].RequeuedRun
+		assertReplacement(t, tx, d, rep, domain.RunFromRework, rebaseBrief, true)
+
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeB.ID, Pools: []domain.PoolSnapshot{poolA, poolB}, Now: run.LeaseExpiresAt.Add(2 * time.Second)})
+		if err != nil || !pull.Leased || pull.Run.ID != rep.ID {
+			t.Fatalf("Pull replacement failed: err=%v pull=%+v", err, pull)
+		}
+		if !pull.Run.LowestEffort || !strings.Contains(pull.Brief, rebaseBrief) {
+			t.Fatalf("leased replacement LowestEffort=%v Brief=%q, want lowest=true and brief containing %q", pull.Run.LowestEffort, pull.Brief, rebaseBrief)
+		}
+	})
+
+	t.Run("run without brief gets replacement without one", func(t *testing.T) {
+		tx, d, _, poolB, run, s := setupRebase(t, false)
+		poolA := tx.pools["pool-a"]
+		res, err := s.ClassifyKernelFailure(ctx, tx, KernelFailureRequest{
+			Run: run, Dossier: d, ErrorClass: "quota", Reason: "429 rate limited",
+			Pools: []domain.PoolSnapshot{poolA, poolB}, Now: now.Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("ClassifyKernelFailure error: %v", err)
+		}
+		assertReplacement(t, tx, d, res.RequeuedRun, domain.RunFromScheduled, "", false)
+	})
+}
