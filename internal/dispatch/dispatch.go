@@ -153,6 +153,9 @@ type KernelFailureRequest struct {
 	Evidence   []string
 	Pools      []domain.PoolSnapshot
 	Now        time.Time
+	// Silent marks a worker the node ended for silence: its replacement continues in the
+	// same worktree with a fresh session (SPEC §8.7).
+	Silent bool
 }
 
 // KernelFailureResult returns the attempt to persist and any replacement queued run (SPEC §4.5–§4.6).

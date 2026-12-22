@@ -153,7 +153,9 @@ func decisionsForRun(ctx context.Context, tx store.Reader, runID domain.ID) (map
 	}
 	decided := make(map[domain.ID]domain.EventKind)
 	for _, ev := range rows {
-		if ev.Kind == domain.EventReworkDecided && ev.Detail.ReasonCode != string(domain.SteerApproach) {
+		if ev.Kind == domain.EventReworkDecided &&
+			ev.Detail.ReasonCode != string(domain.SteerApproach) &&
+			ev.Detail.ReasonCode != "review_reopened" {
 			continue
 		}
 		if ev.DossierID != nil && slices.Contains(ev.Detail.RelatedIDs, runID) {

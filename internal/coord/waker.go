@@ -120,6 +120,9 @@ func (w waker) CloseWindow(ctx context.Context, tx store.Tx, shardKey string, no
 	if err != nil {
 		return CloseWindowResult{}, err
 	}
+	if err := w.rehomePending(ctx, tx, at); err != nil {
+		return CloseWindowResult{}, err
+	}
 	if shardKey != "" {
 		return w.closeOne(ctx, tx, shardKey, at)
 	}
@@ -168,6 +171,10 @@ func (w waker) closeReady(ctx context.Context, tx store.Tx, now time.Time) (Clos
 
 func (w waker) closeOne(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (CloseWindowResult, error) {
 	result := CloseWindowResult{ShardKey: shardKey}
+	// A closed key result or objective never gets a run; its triggers stay pending.
+	if closed, err := ShardClosed(ctx, tx, shardKey); err != nil || closed {
+		return result, err
+	}
 	pending, err := loadTriggers(ctx, tx, shardKey, true)
 	if err != nil {
 		return CloseWindowResult{}, err

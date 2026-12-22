@@ -569,6 +569,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	})
 	dossierSection(&b, "Verdicts", view.Verdicts, func(v domain.Verdict) {
 		fmt.Fprintf(&b, "    - %s  %s  provenance=%s", shortID(v.ID), v.Decision, v.Provenance)
+		if v.Provenance == domain.VerdictL3Delegated {
+			fmt.Fprintf(&b, "  by=%s", v.Principal.ID)
+			if v.GrantRef != "" {
+				fmt.Fprintf(&b, "  grant=%s", shortID(domain.ID(v.GrantRef)))
+			}
+		}
 		if v.Severity != nil {
 			fmt.Fprintf(&b, "  severity=%s", *v.Severity)
 		}

@@ -723,3 +723,12 @@ func TestSQLiteLedgerFile(t *testing.T) {
 		t.Fatal("shard lock accepted a lease without a holder")
 	}
 }
+
+// The harness keeps no goal rows: every key result and objective reads as open.
+func (l *ledgerTx) KeyResult(context.Context, domain.ID) (domain.KeyResult, error) {
+	return domain.KeyResult{}, store.ErrNotFound
+}
+
+func (l *ledgerTx) Objective(context.Context, domain.ID) (domain.Objective, error) {
+	return domain.Objective{}, store.ErrNotFound
+}

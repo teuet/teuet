@@ -508,6 +508,8 @@ func TestShadowReportUsesCappedPairs(t *testing.T) {
 	equal(t, "the sweep enqueues exactly one more pair, reaching the lifetime cap", len(shadowRunsFor(t, db, p.ID)), maxTotalShadowPairs)
 
 	nodeAct := domain.Principal{ID: shadowNodeID, Kind: domain.PrincipalNode}
+	// Lease the ordinary worker run first so the shadow run, which ranks behind it, is pulled next.
+	unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: shadowNodeID}))(t)
 	pulled := unwrap(svc.PullLease(ctx, nodeAct, PullLeaseRequest{NodeID: shadowNodeID}))(t)
 	if !pulled.Leased || pulled.Run == nil {
 		t.Fatalf("expected to lease the queued shadow run, got %+v", pulled)

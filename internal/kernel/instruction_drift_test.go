@@ -66,6 +66,8 @@ func TestShadowBlocksWhenPoolDigestChanges(t *testing.T) {
 	}))
 	p := insertShadowProposal(t, db, ids, domain.LayerPolicy, []domain.ID{d.ID}, at.Add(-time.Minute))
 	check(t, svc.Sweep(ctx))
+	// Lease the ordinary worker run first so the shadow run, which ranks behind it, is pulled next.
+	unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: shadowNodeID}))(t)
 	pulled := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: shadowNodeID}))(t)
 	if pulled.Run == nil || pulled.Run.ShadowProposalID == nil || *pulled.Run.ShadowProposalID != p.ID {
 		t.Fatalf("expected a paired shadow lease, got %+v", pulled.Run)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -151,6 +152,9 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 		next.Handle.Alias = d.Alias
 		next, err = c.save(d, next, domain.EventDossierMoved, domain.EventDetail{RelatedIDs: []domain.ID{d.KRID, krID}})
 		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := coord.RehomeDossier(ctx, c.tx, c.s.ids, next, c.at); err != nil {
 			return domain.Dossier{}, err
 		}
 		return next, c.tx.RememberHandle(ctx, domain.FormerHandle{Handle: d.Handle.Handle, Kind: domain.EntityDossier,

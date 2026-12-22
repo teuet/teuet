@@ -580,10 +580,12 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 		return now.Sub(h.hardWokenAt) >= kernel.HostL3CompactFallbackDelay, nil
 	case hard:
 		// The hard threshold gets its own compact attempt.
-	case !soft || h.softCompacted || h.journal == nil:
+	case recovered || h.softCompacted || h.journal == nil:
 		return false, nil
 	case !h.softPrepared:
 		message = contextPrepareMessage
+	case !soft:
+		return false, nil
 	default:
 		ready, err := h.readContextJournal(ctx)
 		if err != nil || !ready {

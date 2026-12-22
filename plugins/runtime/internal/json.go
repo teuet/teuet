@@ -121,3 +121,15 @@ func statusText(raw json.RawMessage) string {
 	}
 	return ""
 }
+
+// ToolCommand reads a tool input object's string "command" field, returning ""
+// when raw is empty, not an object, or "command" is not a string.
+func ToolCommand(raw json.RawMessage) string {
+	var input struct {
+		Command string `json:"command"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &input) != nil {
+		return ""
+	}
+	return input.Command
+}

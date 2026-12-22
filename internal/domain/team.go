@@ -2,6 +2,9 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -92,6 +95,62 @@ type AuthorizationGrant struct {
 	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+// ParseAcceptanceGrantScope parses an authorization grant scope for the "acceptance" family
+// (SPEC §2.4): either "acceptance" or "acceptance except <name>,<name>". Non-acceptance scopes
+// return (false, nil, nil). Malformed acceptance scopes (empty or malformed exclusion list)
+// return an error.
+func ParseAcceptanceGrantScope(scope string) (bool, []string, error) {
+	s := strings.TrimSpace(scope)
+	if s == "acceptance" {
+		return true, nil, nil
+	}
+	if !strings.HasPrefix(s, "acceptance") {
+		return false, nil, nil
+	}
+	rest, ok := strings.CutPrefix(s, "acceptance ")
+	if !ok {
+		return false, nil, fmt.Errorf("malformed acceptance grant scope %q", scope)
+	}
+	rest = strings.TrimSpace(rest)
+	afterExcept, ok := strings.CutPrefix(rest, "except")
+	if !ok || (afterExcept != "" && !strings.HasPrefix(afterExcept, " ") && !strings.HasPrefix(afterExcept, "\t")) {
+		return false, nil, fmt.Errorf("malformed acceptance grant scope %q", scope)
+	}
+	list := strings.TrimSpace(afterExcept)
+	if list == "" {
+		return false, nil, fmt.Errorf("acceptance grant exclusion list cannot be empty")
+	}
+	parts := strings.Split(list, ",")
+	excluded := make([]string, 0, len(parts))
+	for _, part := range parts {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" || strings.ContainsAny(name, " \t\n\r") {
+			return false, nil, fmt.Errorf("malformed acceptance grant exclusion list in %q", scope)
+		}
+		if !slices.Contains(excluded, name) {
+			excluded = append(excluded, name)
+		}
+	}
+	return true, excluded, nil
+}
+
+// AcceptanceGrantExcludes reports whether d's task type or any of its tags matches an excluded
+// name from an "acceptance except ..." grant scope (SPEC §2.4).
+func AcceptanceGrantExcludes(excluded []string, d Dossier) bool {
+	if len(excluded) == 0 {
+		return false
+	}
+	if taskType := strings.ToLower(strings.TrimSpace(d.TaskType)); taskType != "" && slices.Contains(excluded, taskType) {
+		return true
+	}
+	for _, tag := range d.Tags {
+		if norm := strings.ToLower(strings.TrimSpace(tag)); norm != "" && slices.Contains(excluded, norm) {
+			return true
+		}
+	}
+	return false
 }
 
 // TeamMemberStatus summarizes one teammate's profile and active fleet footprint in TeamView (SPEC §7.6, §14.1).

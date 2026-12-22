@@ -90,8 +90,13 @@ type Line struct {
 	Terminal  bool
 	Failure   string
 	Text      string
-	Output    string
-	Usage     plugin.Usage
+	// Progress is one short work line; Opened and Closed list the command or
+	// tool call ids the row started and completed.
+	Progress string
+	Opened   []string
+	Closed   []string
+	Output   string
+	Usage    plugin.Usage
 }
 
 // Run streams session capture and emits usage, structured output, any runtime failure, then the child exit.
@@ -102,11 +107,19 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 	var usage plugin.Usage
 	var totals CumulativeUsage
 	var emitErr error
+	tick, stopTick := Ticks()
+	defer stopTick()
+	progress := NewProgress(emit, tick)
+	defer progress.Close()
+	emit = progress.Emit
 	// Forward each new cumulative total while the child is still running.
 	// A later row replaces the previous total; the same total is not emitted twice.
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, WorkDir(req), plugin.MergeEnv(nil, req.Env), nil, func(raw []byte) error {
 		line := parse(raw)
+		if err := progress.Row(line.Progress, line.Opened, line.Closed); err != nil {
+			return err
+		}
 		terminal = terminal || line.Terminal
 		appendDiagnostic(&failures, line.Failure)
 		appendDiagnostic(&output, line.Text)

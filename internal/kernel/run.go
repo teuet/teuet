@@ -600,6 +600,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			if err != nil {
 				return domain.Run{}, err
 			}
+			d, err = c.reconcileDelivery(d, nil)
+			if err != nil {
+				return domain.Run{}, err
+			}
 			return run, c.touch(d)
 		}
 		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
@@ -908,6 +912,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		Evidence:   evidenceRefs,
 		Pools:      pools,
 		Now:        c.at,
+		Silent: run.Role == domain.RunWorker && class == plugin.ErrorEnvironment &&
+			strings.HasPrefix(req.ErrorMessage, domain.RunSilentPrefix),
 	})
 	if err != nil {
 		return domain.Dossier{}, err

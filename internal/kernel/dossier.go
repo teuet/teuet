@@ -198,7 +198,30 @@ func (s *service) CreateDossier(ctx context.Context, actor domain.Principal, dra
 	})
 }
 
+func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
+	if c.actor.Kind != domain.PrincipalL3 {
+		return fallback, nil
+	}
+	tokens, err := c.tx.Tokens(c.ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, token := range tokens {
+		if token.Principal == c.actor {
+			return token.Owner, nil
+		}
+	}
+	return fallback, nil
+}
+
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	if c.actor.Kind == domain.PrincipalL3 {
+		owner, err := c.l3TokenOwner(draft.Owner)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		draft.Owner = owner
+	}
 	if strings.TrimSpace(string(draft.KRID)) == "" || strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
 		return domain.Dossier{}, invalid("dossier requires a key result and human owner")
 	}

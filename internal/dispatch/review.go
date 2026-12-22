@@ -19,6 +19,7 @@ func UnsupportedReview(d domain.Dossier, role domain.RunRole) bool {
 }
 
 const ReviewDispositionCode = "review_disposition"
+const ReviewReopenedCode = "review_reopened"
 const PatchIdentityField = "patch_identity"
 
 // ReviewDispositionKey is reserved for verdicts written by the receipt transaction.
@@ -35,12 +36,14 @@ func BlockingReviewFinding(v domain.Verdict) bool {
 }
 
 type DeliveryReviewStatus struct {
-	Cleared  bool
-	Failed   bool
-	Small    bool
-	Verdicts []domain.Verdict
-	Runs     []domain.Run
-	Matches  map[domain.ID]bool
+	Cleared           bool
+	Failed            bool
+	ExplicitRejection bool
+	Inconclusive      int
+	Small             bool
+	Verdicts          []domain.Verdict
+	Runs              []domain.Run
+	Matches           map[domain.ID]bool
 }
 
 // DeliveryReview reads the current delivery's review and lease evidence together.
@@ -67,7 +70,8 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	result := DeliveryReviewStatus{Runs: runs, Matches: matches, Verdicts: verdicts}
 	f := collectReviewFacts(d, runs, history, verdicts)
 	current := d.Delivery.ArtifactSHA256
-	result.Cleared, result.Failed = f.review(current, matches)
+	roundMatches := reviewRoundMatches(history, current)
+	result.Cleared, result.Failed, result.ExplicitRejection, result.Inconclusive = f.review(current, matches, roundMatches)
 	if result.Failed {
 		return result, nil
 	}
@@ -122,11 +126,33 @@ func collectReviewFacts(d domain.Dossier, runs []domain.Run, history []domain.Au
 	return f
 }
 
-func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (reviewed, failed bool) {
+func reviewRoundMatches(rows []domain.AuditRow, artifact domain.Hash) map[domain.ID]bool {
+	matches := make(map[domain.ID]bool)
+	seenDelivery := false
+	for _, ev := range rows {
+		if deliveryEvent(ev) || reviewReopenedEvent(ev) {
+			clear(matches)
+			seenDelivery = ev.Detail.ArtifactHashes[0] == artifact
+		}
+		if ev.Kind == domain.EventRunLeased && seenDelivery &&
+			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || len(ev.Detail.ArtifactHashes) == 0) {
+			matches[ev.EntityID] = true
+		}
+	}
+	return matches
+}
+
+func reviewReopenedEvent(row domain.AuditRow) bool {
+	return row.Kind == domain.EventDossierStateChanged &&
+		row.Detail.ReasonCode == ReviewReopenedCode &&
+		len(row.Detail.ArtifactHashes) == 1
+}
+
+func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[domain.ID]bool) (reviewed, failed, explicitReject bool, inconclusive int) {
 	approvals := make(map[domain.ID]int)
 	for _, v := range f.verdicts[artifact] {
 		if BlockingReviewFinding(v) {
-			return false, true
+			return false, true, true, 0
 		}
 		id := v.Principal.ID
 		run := f.runs[id]
@@ -135,7 +161,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 		}
 		// A final change request is independent of both the approval receipt and advisory findings.
 		if v.Decision == domain.DecisionModify && v.DeniedAt == nil {
-			return false, true
+			return false, true, true, 0
 		}
 		row, recorded := f.dispositions[v.ID]
 		keyMatches := v.IdempotencyKey == ReviewDispositionKey(run)
@@ -145,12 +171,12 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 		if !recorded || !keyMatches || len(row.Detail.RelatedIDs) != 1 || row.Detail.RelatedIDs[0] != id ||
 			v.DeniedAt != nil || v.Decision != domain.DecisionApprove ||
 			len(row.Detail.ArtifactHashes) < 2 || row.Detail.ArtifactHashes[0] != artifact {
-			return false, true
+			return false, true, true, 0
 		}
 		approvals[id]++
 	}
 	missing := 0
-	for id := range matches {
+	for id := range roundMatches {
 		run := f.runs[id]
 		if run.Role != domain.RunReviewer || run.EndedAt == nil || run.Outcome == nil {
 			continue
@@ -158,7 +184,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 		switch *run.Outcome {
 		case domain.RunFailed:
 			if done, ok := f.completed[id]; ok && (done.Detail.ReasonCode == "failure" || done.Detail.ReasonCode == "") {
-				return false, true
+				missing++
 			}
 		case domain.RunSucceeded:
 			switch approvals[id] {
@@ -167,11 +193,11 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 			case 1:
 				reviewed = true
 			default:
-				return false, true
+				return false, true, true, 0
 			}
 		}
 	}
-	return reviewed, !reviewed && missing >= 2
+	return reviewed, !reviewed && missing >= 2, false, missing
 }
 
 // rebasePreservesReview follows only conflict reworks with identical file transitions
@@ -196,7 +222,8 @@ func (f reviewFacts) rebasePreservesReview(history []domain.AuditRow, artifact d
 			if patch != currentPatch || !slices.Contains(cleared, previous) {
 				return false
 			}
-			reviewed, failed := f.review(previous, deliveryRunMatches(history[i:end], previous, false))
+			prevMatches := deliveryRunMatches(history[i:end], previous, false)
+			reviewed, failed, _, _ := f.review(previous, prevMatches, reviewRoundMatches(history[i:end], previous))
 			if reviewed || failed {
 				return reviewed
 			}

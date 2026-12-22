@@ -87,6 +87,6 @@ Parallel work is split along these boundaries; a contributor owns the packages t
 - **K7** Represent missing measurements as unavailable with a reason.
 
 - Test runtime quota, usage, and stream parsers against sanitized captures from the real CLI, and keep their fixture references covered by the parser guard.
-- Give every numbered goal requirement a required acceptance check, including human checks when appropriate.
+- Give every numbered goal requirement a required acceptance check: use an executable check for everything that can be checked automatically, and add a human check only when the owner asked to judge the item.
 - Set `TEUET_NAME_DENYLIST_FILE` to an external denylist to check tracked files for private names.
 - No wall-clock assertions in the default suite; timing budgets run only under `TEUET_PERF=1` (deterministic proxies such as query counts, payload size and round trips stay in the default suite).

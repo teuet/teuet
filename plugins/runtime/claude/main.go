@@ -400,10 +400,21 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		return totals.Emit(usage, emit)
 	}
 
+	tick, stopTick := runtimecli.Ticks()
+	defer stopTick()
+	progress := runtimecli.NewProgress(emit, tick)
+	defer progress.Close()
+	emit = progress.Emit
+
 	onLine := func(line []byte) error {
 		var row claudeStreamRow
 		if err := json.Unmarshal(line, &row); err != nil {
 			return nil
+		}
+		if text, opened, closed := claudeProgress(row); text != "" {
+			if err := progress.Row(text, opened, closed); err != nil {
+				return err
+			}
 		}
 		switch row.Type {
 		case "assistant":
@@ -527,10 +538,42 @@ type claudeStreamRow struct {
 	Message      *struct {
 		Usage   *claudeUsage `json:"usage"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			ToolUseID string          `json:"tool_use_id"`
+			Input     json.RawMessage `json:"input"`
 		} `json:"content"`
 	} `json:"message"`
+}
+
+// claudeProgress names an assistant row (message or tool call) or a user row
+// that carries tool results. Other rows, including errors, report nothing. A
+// tool call is open until its result arrives.
+func claudeProgress(row claudeStreamRow) (text string, opened, closed []string) {
+	if row.Message == nil || (row.Type != "assistant" && row.Type != "user") {
+		return "", nil, nil
+	}
+	kind, detail := "", ""
+	for _, block := range row.Message.Content {
+		switch {
+		case row.Type == "assistant" && block.Type == "tool_use":
+			opened = append(opened, block.ID)
+			if kind != "tool_use" {
+				kind, detail = "tool_use", strings.TrimSpace(block.Name+" "+runtimecli.ToolCommand(block.Input))
+			}
+		case row.Type == "user" && block.Type == "tool_result":
+			closed = append(closed, block.ToolUseID)
+			kind = "tool_result"
+		case row.Type == "assistant" && kind == "":
+			kind = "assistant"
+		}
+	}
+	if kind == "" {
+		return "", nil, nil
+	}
+	return runtimecli.ProgressText(kind, detail), opened, closed
 }
 
 func extractClaudeError(line []byte) (string, bool) {

@@ -419,7 +419,13 @@ type Risk struct {
 }
 
 // irreversibleTaskTypes are structured task_type values that always reach outside the repository.
-var irreversibleTaskTypes = map[string]bool{"deploy": true, "migration": true, "release": true}
+var irreversibleTaskTypes = map[string]bool{
+	"deploy":    true,
+	"migration": true,
+	"release":   true,
+	"publish":   true,
+	"purchase":  true,
+}
 
 // DeriveRisk is a pure function of the dossier's facts. irreversibleEffect reports whether the
 // side-effect ledger holds an irreversible effect that was not fence-rejected. The intent text is

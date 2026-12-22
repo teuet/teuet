@@ -262,7 +262,7 @@ success. An unknown `op` yields `done` with an `error`. `progress` is optional
 and carries non-final status or streamed text fragments (such as init lines or
 tool updates): the node shows it in the live stream and counts it as activity
 for silent-run detection, but does not add it to the final `output` or parsed
-answer. An adapter that does not send `progress` stays valid. `output` carries
+answer. The codex, claude, grok and agy adapters send one short line per row that shows work (never command output, never error or retry rows); the first three also send one line a minute while a command or tool call is open. An adapter that does not send `progress` stays valid. `output` carries
 the final answer once (with optional `approach` alongside it). `usage` is
 `{tokens?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has

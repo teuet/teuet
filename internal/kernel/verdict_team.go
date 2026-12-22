@@ -27,35 +27,99 @@ func sampleRelayedVerdict(id domain.ID) bool {
 	return binary.BigEndian.Uint64(sum[:8]) <= ^uint64(0)/10
 }
 
-func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, error) {
+func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, bool, error) {
 	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil || req.ResolvesConflictID != nil {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
 	if req.Provenance == domain.VerdictHumanRelayed {
 		if req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID) ||
 			!hasText(req.Quote) || req.GrantRef != "" || !verify(c.at) {
-			return nil, ErrForbidden
+			return nil, false, ErrForbidden
 		}
-		return req.OnBehalfOf, nil
+		return req.OnBehalfOf, false, nil
 	}
 	if !hasText(req.GrantRef) || req.SourceMsgID != "" || req.Quote != "" {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
 	grant, err := c.tx.Grant(c.ctx, domain.ID(req.GrantRef))
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if grant.GranteeID != c.actor.ID || grant.HumanID != d.Owner ||
+	if grant.GranteeID != c.actor.ID || !grantCoversOwner(grant, d.Owner) ||
 		(req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID) ||
 		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, c.at) ||
-		(grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision)) ||
 		!grantCoversRepos(grant, d) {
-		return nil, ErrForbidden
+		return nil, false, ErrForbidden
 	}
-	return &grant.HumanID, nil
+	if grant.Scope == "verdict" || grant.Scope == "verdict:"+string(req.Decision) {
+		return &grant.HumanID, false, nil
+	}
+	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
+	if err != nil || !isAcceptance || req.Decision != domain.DecisionApprove || domain.AcceptanceGrantExcludes(excluded, d) {
+		return nil, false, ErrForbidden
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
+		return nil, false, ErrForbidden
+	}
+	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if ownerAsk {
+		return nil, false, ErrForbidden
+	}
+	return &grant.HumanID, true, nil
+}
+
+func (c command) hasOpenOwnerOnlyAsk(dossierID domain.ID) (bool, error) {
+	asks, err := c.tx.Asks(c.ctx, &dossierID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(asks, func(a domain.Ask) bool {
+		return a.State == domain.AskOpen && (a.Kind == domain.AskAuthorization || a.Kind == domain.AskIrreversibleRisk)
+	}), nil
+}
+
+func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier, risk domain.Risk) (bool, error) {
+	if v.Provenance != domain.VerdictL3Delegated || v.Decision != domain.DecisionApprove || !hasText(v.GrantRef) {
+		return false, nil
+	}
+	if risk.Class == domain.RiskIrreversible {
+		return false, nil
+	}
+	grant, err := c.tx.Grant(c.ctx, domain.ID(v.GrantRef))
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
+	if err != nil || !isAcceptance {
+		return false, nil
+	}
+	if grant.GranteeID != v.Principal.ID || !grantCoversOwner(grant, d.Owner) ||
+		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, v.CreatedAt) ||
+		!grantCoversRepos(grant, d) || domain.AcceptanceGrantExcludes(excluded, d) {
+		return false, nil
+	}
+	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
+	if err != nil || ownerAsk {
+		return false, err
+	}
+	return true, nil
+}
+
+func grantCoversOwner(grant domain.AuthorizationGrant, owner domain.ID) bool {
+	return owner == grant.HumanID || owner == grant.GranteeID
 }
 
 func grantCoversRepos(grant domain.AuthorizationGrant, d domain.Dossier) bool {

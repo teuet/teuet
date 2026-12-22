@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Grant scope `acceptance` (with optional `except <name>,...`) lets a
+  supervising L3 satisfy required human and `spot_check` checks; any existing
+  grant already stored with scope text `acceptance` becomes effective with this
+  release.
 - Runtime and notifier handshakes require exactly `1.0`. The Go HTTP client
   requires `contract_version: 4` on versioned views.
 - Breaking: the unused per-run cost cap is removed. Runs no longer carry

@@ -226,6 +226,8 @@ type Verdict struct {
 	Unsolicited        bool              `json:"unsolicited,omitempty"`
 	IdempotencyKey     string            `json:"idempotency_key,omitempty"`
 	CreatedAt          time.Time         `json:"created_at"`
+	// OpenReason is set on an approval's response, never stored: why the item is still open.
+	OpenReason string `json:"open_reason,omitempty"`
 }
 
 // AskKind is one of the four decisions requiring a human (SPEC §2.5).

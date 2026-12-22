@@ -109,6 +109,9 @@ func parseGrokLine(line []byte) runtimecli.Line {
 		StopReasonSnake   string           `json:"stop_reason"`
 		Message           json.RawMessage  `json:"message"`
 		Data              json.RawMessage  `json:"data"`
+		ToolCallID        string           `json:"toolCallId"`
+		ToolName          string           `json:"toolName"`
+		RawInput          json.RawMessage  `json:"rawInput"`
 		Error             json.RawMessage  `json:"error"`
 		Errors            json.RawMessage  `json:"errors"`
 		Usage             runtimecli.Spend `json:"usage"`
@@ -150,7 +153,28 @@ func parseGrokLine(line []byte) runtimecli.Line {
 			result.Usage.Cost, result.Usage.Basis = nil, nil
 		}
 	}
+	result.Progress, result.Opened, result.Closed = grokProgress(row.Type, row.Status, row.ToolCallID, row.ToolName, runtimecli.ToolCommand(row.RawInput))
+	if result.Failure != "" {
+		result.Progress = "" // an error row is not work
+	}
 	return result
+}
+
+// grokProgress names a text, thought or tool row. A tool call is open until an
+// update reports it completed, failed or cancelled.
+func grokProgress(kind, status, id, tool, command string) (text string, opened, closed []string) {
+	switch kind {
+	case "text", "thought":
+		return kind, nil, nil
+	case "tool_call":
+		return runtimecli.ProgressText(kind+" "+tool, command), []string{id}, nil
+	case "tool_call_update":
+		if status == "completed" || status == "failed" || status == "cancelled" {
+			closed = []string{id}
+		}
+		return kind, nil, closed
+	}
+	return "", nil, nil
 }
 
 func main() {

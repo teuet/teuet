@@ -296,6 +296,38 @@ func TestHostedJournalFreshnessIgnoresClockSkew(t *testing.T) {
 	tick("/compact") // The new version qualifies even when the kernel clock is behind.
 }
 
+func TestBusySessionIsPreparedAtSoftThreshold(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct, idle := 30.0, false
+	journal := domain.L3JournalBrief{Version: 1}
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+		func(context.Context) (domain.L3JournalBrief, error) { return journal, nil }, HostL3ContextCompact)
+	var messages []string
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		messages = append(messages, message)
+		return nil
+	}
+	tick := func(want ...string) {
+		t.Helper()
+		if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+			t.Fatalf("tick: rotated=%t, err=%v", rotated, err)
+		}
+		if !slices.Equal(messages, want) {
+			t.Fatalf("messages = %q, want %q", messages, want)
+		}
+		messages = nil
+	}
+
+	tick(contextPrepareMessage)
+	tick()
+	journal = domain.L3JournalBrief{Version: 2, Ready: true}
+	tick()
+	idle = true
+	tick("/compact")
+	tick()
+}
+
 // TestHardRotationUsesLatestJournal covers SPEC §8.3's requirement 3's hard threshold: it
 // rotates at the very next idle tick even though the latest journal was never marked ready
 // (or none was ever set).
@@ -375,9 +407,8 @@ fi
 		}
 	}
 	idle = false
-	tick(false)
-	idle = true
 	tick(true, contextPrepareMessage)
+	idle = true
 	t.Setenv("TMUX_TEST_FAIL", "0")
 	t.Setenv("TEUET_TEST_JOURNAL", "invalid JSON")
 	tick(true, contextPrepareMessage, contextPrepareMessage)
@@ -479,7 +510,6 @@ func TestHostedHardCompactSkipsPreparation(t *testing.T) {
 			t.Fatalf("tick: rotated=%t, launches=%d (want %d), wakes=%d (want %d), err=%v (want error=%t)", rotated, launches, wantLaunches, wakes, wantWakes, err, wantErr)
 		}
 	}
-	tick(0, 0, false)
 	idle, known = true, false
 	tick(0, 0, false)
 	known = true

@@ -692,9 +692,71 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		return math.MaxInt
 	}
 
+	itemPriority := func(r domain.Run) (int, bool) {
+		if r.DossierID == nil {
+			return 0, false
+		}
+		d, ok := dossierByID[*r.DossierID]
+		if !ok || d.Priority == nil {
+			return 0, false
+		}
+		return *d.Priority, true
+	}
+
+	hasEarlierLeasedWorker := make(map[domain.ID]bool)
+	for _, r := range queued {
+		if r.ShadowProposalID != nil || r.Role != domain.RunWorker || r.DossierID == nil {
+			continue
+		}
+		if _, seen := hasEarlierLeasedWorker[*r.DossierID]; seen {
+			continue
+		}
+		runs, err := loadDossierRuns(*r.DossierID)
+		if err != nil {
+			return PullResult{}, err
+		}
+		started := false
+		for _, prev := range runs {
+			if prev.Role == domain.RunWorker && prev.ShadowProposalID == nil && prev.LeaseEpoch > 0 {
+				started = true
+				break
+			}
+		}
+		hasEarlierLeasedWorker[*r.DossierID] = started
+	}
+
+	// Rank puts merge, verifier, reviewer, item-scoped auditor, and continuing worker runs (for an
+	// item with an earlier leased non-shadow worker run) at 0, an item's first worker run at 1, and
+	// everything else (including audits and proposals without an item, and every shadow run) at 2.
+	pullRank := func(r domain.Run) int {
+		if r.ShadowProposalID != nil {
+			return 2
+		}
+		switch r.Role {
+		case domain.RunMerge, domain.RunVerifier, domain.RunReviewer:
+			return 0
+		case domain.RunAuditor:
+			if r.DossierID != nil {
+				return 0
+			}
+			return 2
+		case domain.RunWorker:
+			if r.DossierID != nil && hasEarlierLeasedWorker[*r.DossierID] {
+				return 0
+			}
+			if r.DossierID != nil {
+				return 1
+			}
+			return 2
+		default:
+			return 2
+		}
+	}
+
 	// Dispatch order: emergency Objectives first, then Objective priority ascending, then coordinator runs ahead
-	// of dossier work (and other runs without a dossier behind it), then dossier ID ascending, then run
-	// StartedAt and ID ascending (SPEC §4.3, §7.3).
+	// of dossier work (and other runs without a dossier behind it), then item priority ascending (items without
+	// a priority after items that have one), then started-work rank ascending, then dossier ID ascending, then
+	// run StartedAt and ID ascending (SPEC §4.3, §7.3).
 	slices.SortFunc(queued, func(a, b domain.Run) int {
 		pa, pb := runPriority(a), runPriority(b)
 		if pa != pb {
@@ -706,6 +768,27 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		ca, cb := a.Role == domain.RunCoordinator, b.Role == domain.RunCoordinator
 		if ca != cb {
 			if ca {
+				return -1
+			}
+			return 1
+		}
+		ipa, hasA := itemPriority(a)
+		ipb, hasB := itemPriority(b)
+		if hasA != hasB {
+			if hasA {
+				return -1
+			}
+			return 1
+		}
+		if hasA && ipa != ipb {
+			if ipa < ipb {
+				return -1
+			}
+			return 1
+		}
+		ra, rb := pullRank(a), pullRank(b)
+		if ra != rb {
+			if ra < rb {
 				return -1
 			}
 			return 1
@@ -1998,14 +2081,20 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		} else {
 			opts.failoverOnDiff = &failoverFrom
 		}
-		enq, err := s.enqueueInternal(ctx, tx, EnqueueRequest{
+		next := EnqueueRequest{
 			DossierID:    req.Dossier.ID,
 			Role:         req.Run.Role,
 			FailoverFrom: reqFailover,
 			Provenance:   prov,
 			Pools:        pools,
 			Now:          now,
-		}, opts)
+		}
+		if req.Silent && req.Run.NodeID != "" {
+			// The hung session would hang again: carry the node and predecessor for the
+			// worktree, but no session and no brief delta.
+			next.ResumeNodeID, next.ResumeRunID = req.Run.NodeID, req.Run.ID
+		}
+		enq, err := s.enqueueInternal(ctx, tx, next, opts)
 		if err != nil {
 			return KernelFailureResult{}, err
 		}

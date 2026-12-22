@@ -887,6 +887,9 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 		if v.Reason != "" {
 			reasonSuffix = fmt.Sprintf(": %q", v.Reason)
 		}
+		if v.OpenReason != "" {
+			reasonSuffix += "; item stays open: " + v.OpenReason
+		}
 		return summary(v, "verdict %s %s on dossier %s (intent rev %d, artifact %s)%s",
 			shortID(v.ID), v.Decision, shortID(v.DossierID), v.IntentRev, shortHash(v.ArtifactSHA256), reasonSuffix), nil
 	})
@@ -974,7 +977,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 	})
 	approach := optional(p, "approach", "new approach for scope approach", nonempty[string])
-	priority := optional(p, "priority", "new priority rank for scope priority", integer)
+	priority := optional(p, "priority", "new priority rank for scope priority (lower numbers come first)", integer)
 	park := optional(p, "reason", "park reason for scope park", nonempty[string])
 	reactivate := optional(p, "reactivate-at", "optional RFC3339 reactivation time for scope park", date)
 	ask := optional(p, "ask", "related open Ask ID", nonempty[domain.ID])

@@ -335,3 +335,307 @@ func TestCoordinatorRunsAreNotStarved(t *testing.T) {
 		}
 	})
 }
+
+func TestItemPriorityOrdersQueuedRuns(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+
+	intPtr := func(v int) *int { return &v }
+
+	seedItem := func(tx *fakeTx, base domain.Dossier, id, krID, owner string, prio *int, at time.Time) domain.Run {
+		d := base
+		d.ID = domain.ID(id)
+		d.KRID = domain.ID(krID)
+		d.Owner = domain.ID(owner)
+		d.Priority = prio
+		tx.dossiers[d.ID] = d
+		r := domain.Run{
+			ID:        domain.ID("run-" + id),
+			DossierID: &d.ID,
+			Role:      domain.RunWorker,
+			IntentRev: d.Intent.Rev,
+			StartedAt: at,
+		}
+		tx.runs[r.ID] = r
+		return r
+	}
+
+	seedFixture := func() (*fakeTx, domain.Dossier, domain.Node) {
+		tx, d, node, _ := seedBasicFixture(now)
+		node.AcceptFrom = []domain.ID{"alice", "bob"}
+		node.QuotaSharing = domain.QuotaTeamPool
+		tx.nodes[node.ID] = node
+		return tx, d, node
+	}
+
+	pullNext := func(t *testing.T, s Scheduler, tx *fakeTx, nodeID domain.ID, at time.Time) domain.Run {
+		t.Helper()
+		res, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeID, Now: at})
+		if err != nil {
+			t.Fatalf("Pull: %v", err)
+		}
+		if !res.Leased || res.Run == nil {
+			t.Fatalf("Pull did not lease: %+v", res)
+		}
+		return *res.Run
+	}
+
+	t.Run("two items of one objective in both directions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			prioA   int
+			prioB   int
+			want1st domain.ID
+			want2nd domain.ID
+		}{
+			{name: "a lower number than b", prioA: 1, prioB: 2, want1st: "dos-a", want2nd: "dos-b"},
+			{name: "b lower number than a", prioA: 2, prioB: 1, want1st: "dos-b", want2nd: "dos-a"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, d, node := seedFixture()
+				s := New(&seqIDs{prefix: "dir"})
+				seedItem(tx, d, "dos-a", "kr-1", "alice", intPtr(tc.prioA), now)
+				seedItem(tx, d, "dos-b", "kr-1", "bob", intPtr(tc.prioB), now.Add(time.Second))
+
+				first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+				second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+				if *first.DossierID != tc.want1st || *second.DossierID != tc.want2nd {
+					t.Fatalf("pull order = [%s, %s], want [%s, %s]", *first.DossierID, *second.DossierID, tc.want1st, tc.want2nd)
+				}
+			})
+		}
+	})
+
+	t.Run("item without priority comes after items that have one", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "unset"})
+		seedItem(tx, d, "dos-a", "kr-1", "alice", nil, now)
+		seedItem(tx, d, "dos-b", "kr-1", "bob", intPtr(5), now.Add(time.Second))
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if *first.DossierID != "dos-b" || *second.DossierID != "dos-a" {
+			t.Fatalf("pull order = [%s, %s], want [dos-b, dos-a]", *first.DossierID, *second.DossierID)
+		}
+	})
+
+	t.Run("objective boundary is never crossed by item priority", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "obj"})
+		human := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+		tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Title: "Higher", Priority: 1, CreatedBy: human, CreatedAt: now}
+		tx.objectives["obj-2"] = domain.Objective{ID: "obj-2", Title: "Lower", Priority: 2, CreatedBy: human, CreatedAt: now}
+		tx.krs["kr-2"] = domain.KeyResult{ID: "kr-2", ObjectiveID: "obj-2", Title: "Lower KR", CreatedBy: human, CreatedAt: now}
+
+		seedItem(tx, d, "dos-high", "kr-1", "alice", nil, now.Add(time.Second))
+		seedItem(tx, d, "dos-low", "kr-2", "bob", intPtr(0), now)
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if *first.DossierID != "dos-high" || *second.DossierID != "dos-low" {
+			t.Fatalf("pull order = [%s, %s], want [dos-high, dos-low]", *first.DossierID, *second.DossierID)
+		}
+	})
+
+	t.Run("priority change while queued affects next pull and not running work", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "chg"})
+		running := seedItem(tx, d, "dos-running", "kr-1", "alice", intPtr(0), now)
+		seedItem(tx, d, "dos-a", "kr-1", "alice", intPtr(1), now.Add(time.Second))
+		seedItem(tx, d, "dos-b", "kr-1", "bob", intPtr(2), now.Add(2*time.Second))
+
+		leasedRunning := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if leasedRunning.ID != running.ID {
+			t.Fatalf("first Pull = %s, want %s", leasedRunning.ID, running.ID)
+		}
+
+		// Lower dos-b's priority number below dos-a while both are queued.
+		updated := tx.dossiers["dos-b"]
+		updated.Priority = intPtr(0)
+		tx.dossiers["dos-b"] = updated
+
+		// Running work is untouched; next pull sees the updated priority.
+		if tx.runs[running.ID].EndedAt != nil {
+			t.Fatalf("running run %s was unexpectedly ended", running.ID)
+		}
+		next := pullNext(t, s, tx, node.ID, now.Add(4*time.Second))
+		last := pullNext(t, s, tx, node.ID, now.Add(5*time.Second))
+		if *next.DossierID != "dos-b" || *last.DossierID != "dos-a" {
+			t.Fatalf("pull order after change = [%s, %s], want [dos-b, dos-a]", *next.DossierID, *last.DossierID)
+		}
+	})
+
+	t.Run("coordinator run still comes first", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "coord"})
+		seedItem(tx, d, "dos-a", "kr-1", "alice", intPtr(0), now)
+		coordRun := domain.Run{
+			ID:        "run-coord-1",
+			Role:      domain.RunCoordinator,
+			ShardKey:  "KR:kr-1",
+			StartedAt: now.Add(time.Second),
+		}
+		tx.runs[coordRun.ID] = coordRun
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if first.ID != coordRun.ID || *second.DossierID != "dos-a" {
+			t.Fatalf("pull order = [%s, %s], want [%s, dos-a]", first.ID, *second.DossierID, coordRun.ID)
+		}
+	})
+}
+
+func TestStartedItemsFinishFirst(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	intPtr := func(v int) *int { return &v }
+	pullNext := func(t *testing.T, s Scheduler, tx *fakeTx, nodeID domain.ID, at time.Time) domain.Run {
+		t.Helper()
+		res, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeID, Now: at})
+		if err != nil {
+			t.Fatalf("Pull: %v", err)
+		}
+		if !res.Leased || res.Run == nil {
+			t.Fatalf("Pull did not lease: %+v", res)
+		}
+		return *res.Run
+	}
+	seedFixture := func() (*fakeTx, domain.Dossier, domain.Node) {
+		tx, d, node, _ := seedBasicFixture(now)
+		node.AcceptFrom = []domain.ID{"alice", "bob"}
+		node.QuotaSharing = domain.QuotaTeamPool
+		tx.nodes[node.ID] = node
+		return tx, d, node
+	}
+	seedDossier := func(tx *fakeTx, base domain.Dossier, id, owner string, state domain.DossierState, prio *int) domain.Dossier {
+		d := base
+		d.ID = domain.ID(id)
+		d.Owner = domain.ID(owner)
+		d.State = state
+		d.Priority = prio
+		if state == domain.DossierDelivered {
+			sha := hashHex("del-" + id)
+			tx.artifacts[sha] = domain.Artifact{
+				SHA256: sha,
+				Type:   domain.ArtifactCommit,
+			}
+			d.Delivery = &domain.Delivery{
+				ArtifactSHA256: sha,
+				IntentRev:      d.Intent.Rev,
+				DeliveredAt:    now,
+			}
+		}
+		tx.dossiers[d.ID] = d
+		return d
+	}
+
+	t.Run("continuing work before first worker run and shadow run behind both", func(t *testing.T) {
+		tx, base, node := seedFixture()
+		s := New(&seqIDs{prefix: "rank"})
+
+		// Lowest item ID has a shadow run (rank 2) and an unleased first worker run? No,
+		// give dos-a a shadow run, dos-b a first worker run (and an earlier shadow run that
+		// must not count as starting the item), and dos-c a continuing worker run after an
+		// earlier leased worker run (even with an older intent revision).
+		dosA := seedDossier(tx, base, "dos-a", "alice", domain.DossierOpen, nil)
+		dosB := seedDossier(tx, base, "dos-b", "bob", domain.DossierOpen, nil)
+		dosC := seedDossier(tx, base, "dos-c", "alice", domain.DossierRunning, nil)
+		dosC.Intent.Rev = 2
+		tx.dossiers[dosC.ID] = dosC
+		dosD := seedDossier(tx, base, "dos-d", "bob", domain.DossierDelivered, nil)
+		dosE := seedDossier(tx, base, "dos-e", "alice", domain.DossierDelivered, nil)
+
+		ended := now.Add(-time.Minute)
+		failed := domain.RunFailed
+		succeeded := domain.RunSucceeded
+		propID := domain.ID("prop-1")
+		tx.proposals[propID] = domain.Proposal{
+			ID:        propID,
+			State:     domain.ProposalShadowing,
+			ExpiresAt: now.Add(time.Hour),
+		}
+
+		// Earlier shadow run on dos-b does not count as started.
+		tx.runs["run-b-shadow-prev"] = domain.Run{
+			ID: "run-b-shadow-prev", DossierID: &dosB.ID, Role: domain.RunWorker,
+			IntentRev: 1, LeaseEpoch: 1, StartedAt: now.Add(-2 * time.Minute),
+			EndedAt: &ended, Outcome: &succeeded, ShadowProposalID: &propID,
+		}
+		// Earlier leased worker run on dos-c (rev 1) makes dos-c's rev-2 worker run continuing work.
+		tx.runs["run-c-prev"] = domain.Run{
+			ID: "run-c-prev", DossierID: &dosC.ID, Role: domain.RunWorker,
+			IntentRev: 1, LeaseEpoch: 1, StartedAt: now.Add(-2 * time.Minute),
+			EndedAt: &ended, Outcome: &failed,
+		}
+
+		tx.runs["run-a-shadow"] = domain.Run{
+			ID: "run-a-shadow", DossierID: &dosA.ID, Role: domain.RunWorker,
+			IntentRev: 1, StartedAt: now, ShadowProposalID: &propID,
+		}
+		tx.runs["run-b-first"] = domain.Run{
+			ID: "run-b-first", DossierID: &dosB.ID, Role: domain.RunWorker,
+			IntentRev: 1, StartedAt: now.Add(time.Second),
+		}
+		tx.runs["run-c-cont"] = domain.Run{
+			ID: "run-c-cont", DossierID: &dosC.ID, Role: domain.RunWorker,
+			IntentRev: 2, StartedAt: now.Add(2 * time.Second),
+		}
+		tx.runs["run-d-rev"] = domain.Run{
+			ID: "run-d-rev", DossierID: &dosD.ID, Role: domain.RunReviewer,
+			IntentRev: 1, StartedAt: now.Add(3 * time.Second),
+		}
+		tx.runs["run-e-audit"] = domain.Run{
+			ID: "run-e-audit", DossierID: &dosE.ID, Role: domain.RunAuditor,
+			IntentRev: 1, StartedAt: now.Add(4 * time.Second),
+		}
+		tx.runs["run-f-audit-global"] = domain.Run{
+			ID: "run-f-audit-global", Role: domain.RunAuditor,
+			StartedAt: now.Add(5 * time.Second),
+		}
+
+		got1 := pullNext(t, s, tx, node.ID, now.Add(6*time.Second))
+		got2 := pullNext(t, s, tx, node.ID, now.Add(7*time.Second))
+		got3 := pullNext(t, s, tx, node.ID, now.Add(8*time.Second))
+		got4 := pullNext(t, s, tx, node.ID, now.Add(9*time.Second))
+		got5 := pullNext(t, s, tx, node.ID, now.Add(10*time.Second))
+		got6 := pullNext(t, s, tx, node.ID, now.Add(11*time.Second))
+		order := []domain.ID{got1.ID, got2.ID, got3.ID, got4.ID, got5.ID, got6.ID}
+		want := []domain.ID{"run-c-cont", "run-d-rev", "run-e-audit", "run-b-first", "run-a-shadow", "run-f-audit-global"}
+		for i := range want {
+			if order[i] != want[i] {
+				t.Fatalf("pull order = %v, want %v", order, want)
+			}
+		}
+	})
+
+	t.Run("item priority still wins over rank", func(t *testing.T) {
+		tx, base, node := seedFixture()
+		s := New(&seqIDs{prefix: "prio"})
+
+		dosA := seedDossier(tx, base, "dos-a", "alice", domain.DossierOpen, intPtr(1))
+		dosB := seedDossier(tx, base, "dos-b", "bob", domain.DossierRunning, intPtr(2))
+
+		ended := now.Add(-time.Minute)
+		failed := domain.RunFailed
+		tx.runs["run-b-prev"] = domain.Run{
+			ID: "run-b-prev", DossierID: &dosB.ID, Role: domain.RunWorker,
+			IntentRev: 1, LeaseEpoch: 1, StartedAt: now.Add(-2 * time.Minute),
+			EndedAt: &ended, Outcome: &failed,
+		}
+		tx.runs["run-a-first"] = domain.Run{
+			ID: "run-a-first", DossierID: &dosA.ID, Role: domain.RunWorker,
+			IntentRev: 1, StartedAt: now,
+		}
+		tx.runs["run-b-cont"] = domain.Run{
+			ID: "run-b-cont", DossierID: &dosB.ID, Role: domain.RunWorker,
+			IntentRev: 1, StartedAt: now.Add(time.Second),
+		}
+
+		first := pullNext(t, s, tx, node.ID, now.Add(2*time.Second))
+		second := pullNext(t, s, tx, node.ID, now.Add(3*time.Second))
+		if first.ID != "run-a-first" || second.ID != "run-b-cont" {
+			t.Fatalf("pull order = [%s, %s], want [run-a-first, run-b-cont]", first.ID, second.ID)
+		}
+	})
+}

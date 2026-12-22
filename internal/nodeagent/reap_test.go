@@ -198,3 +198,54 @@ func TestRootReportCachedWithinTTL(t *testing.T) {
 		t.Fatalf("expected recomputed report after TTL, got %+v", fresh)
 	}
 }
+
+func TestRunTmpdirWithReadOnlyTreeIsRemoved(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
+
+	const runID = "ro-tree"
+	dir := runTmpdir(runID)
+	nested := filepath.Join(dir, "pkg", "mod", "example.com@v1.0.0")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, runTmpdirOwnerFile), []byte(runID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "go.mod"), []byte("module example.com\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "outside-link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{nested, filepath.Dir(nested), filepath.Join(dir, "pkg"), dir} {
+		if err := os.Chmod(p, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removeRunTmpdir(runID)
+
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("run tmpdir survived removal: %v", err)
+	}
+	data, err := os.ReadFile(outsideFile)
+	if err != nil || string(data) != "keep" {
+		t.Fatalf("outside file altered: %q %v", data, err)
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 {
+		t.Fatalf("outside dir permissions altered: %v %v", info, err)
+	}
+	if info, err := os.Stat(outsideFile); err != nil || info.Mode().Perm() != 0o400 {
+		t.Fatalf("outside file permissions altered: %v %v", info, err)
+	}
+}

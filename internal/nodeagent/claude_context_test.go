@@ -237,3 +237,60 @@ func TestCompactBoundaryReplacesStaleUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{name: "idle", status: "idle", want: true},
+		{name: "busy", status: "busy", want: false},
+		{name: "missing", status: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := exec.Command("/bin/cat")
+			stdin, err := child.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				_ = stdin.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = stdin.Close()
+				_ = child.Wait()
+			})
+
+			pid := child.Process.Pid
+			root := hostedContextFixture(t, pid)
+			start, ok := processStartTime(pid)
+			if !ok {
+				t.Fatalf("cannot read process start time for PID %d", pid)
+			}
+			reg := map[string]string{
+				"sessionId": "alice",
+				"procStart": strconv.FormatUint(start, 10),
+			}
+			if tc.status != "" {
+				reg["status"] = tc.status
+			}
+			data, err := json.Marshal(reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeContextFixture(t, filepath.Join(root, "sessions", fmt.Sprintf("%d.json", pid)), data, 0o600)
+			writeContextFixture(t, filepath.Join(root, "projects", "-srv-alice", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":250000}}}`), 0o600)
+
+			spec := HostL3Spec{Member: "alice", Runtime: "claude", ContextWindow: 1_000_000}
+			pct, idle, reason := claudeContextProbe(spec)(t.Context())
+			if pct == nil || *pct != 75 || reason != "" {
+				t.Fatalf("reading = %v (%q), want 75%%", pct, reason)
+			}
+			if idle != tc.want {
+				t.Fatalf("idle = %t, want %t", idle, tc.want)
+			}
+		})
+	}
+}

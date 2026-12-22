@@ -42,9 +42,10 @@ type claudeTranscriptEntry struct {
 type claudeSessionRegistration struct {
 	SessionID string `json:"sessionId"`
 	ProcStart string `json:"procStart"`
+	Status    string `json:"status"`
 }
 
-func claudeSessionID(root string, pids []int) string {
+func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 	for _, pid := range pids {
 		data, err := os.ReadFile(filepath.Join(root, "sessions", strconv.Itoa(pid)+".json"))
 		if err != nil {
@@ -59,9 +60,9 @@ func claudeSessionID(root string, pids []int) string {
 		if !ok || session.ProcStart != strconv.FormatUint(start, 10) {
 			continue
 		}
-		return session.SessionID
+		return session, true
 	}
-	return ""
+	return claudeSessionRegistration{}, false
 }
 
 // lastClaudeContextTokens reads the latest usage or compaction boundary.
@@ -205,16 +206,16 @@ func claudeContextProbe(spec HostL3Spec) hostL3ContextProbe {
 			return nil, false, "session_registration_unavailable"
 		}
 		root := filepath.Join(home, ".claude")
-		sessionID := claudeSessionID(root, pids)
-		if sessionID == "" {
+		session, ok := claudeSession(root, pids)
+		if !ok {
 			return nil, false, "session_registration_unavailable"
 		}
 		escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
-		matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(sessionID)+".jsonl"))
+		matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(session.SessionID)+".jsonl"))
 		if err != nil || len(matches) != 1 {
 			return nil, false, "transcript_unavailable"
 		}
 		pct, reason := claudeContextLeftPct(matches[0], spec.ContextWindow)
-		return pct, slices.ContainsFunc(pids, runsL3Wait), reason
+		return pct, session.Status == "idle" || slices.ContainsFunc(pids, runsL3Wait), reason
 	}
 }

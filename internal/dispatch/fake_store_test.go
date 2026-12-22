@@ -42,6 +42,7 @@ type fakeTx struct {
 	pools        map[domain.ID]domain.PoolSnapshot
 	claims       map[domain.ID]domain.PathClaim
 	policies     map[string]domain.BudgetPolicy
+	proposals    map[domain.ID]domain.Proposal
 	observations []domain.Observation
 	sideEffects  []domain.SideEffect
 	audit        []domain.AuditRow
@@ -60,9 +61,10 @@ func newFakeTx() *fakeTx {
 		repos:      make(map[domain.ID]domain.Repository),
 		nodes:      make(map[domain.ID]domain.Node),
 
-		pools:    make(map[domain.ID]domain.PoolSnapshot),
-		claims:   make(map[domain.ID]domain.PathClaim),
-		policies: make(map[string]domain.BudgetPolicy),
+		pools:     make(map[domain.ID]domain.PoolSnapshot),
+		claims:    make(map[domain.ID]domain.PathClaim),
+		policies:  make(map[string]domain.BudgetPolicy),
+		proposals: make(map[domain.ID]domain.Proposal),
 	}
 }
 
@@ -168,6 +170,14 @@ func (f *fakeTx) Artifact(_ context.Context, h domain.Hash) (domain.Artifact, er
 		return domain.Artifact{}, store.ErrNotFound
 	}
 	return a, nil
+}
+
+func (f *fakeTx) Proposal(_ context.Context, id domain.ID) (domain.Proposal, error) {
+	p, ok := f.proposals[id]
+	if !ok {
+		return domain.Proposal{}, store.ErrNotFound
+	}
+	return p, nil
 }
 
 func (f *fakeTx) ArtifactLinks(_ context.Context, dossierID domain.ID) ([]domain.ArtifactLink, error) {

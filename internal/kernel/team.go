@@ -263,6 +263,10 @@ func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req C
 	if !memberID(req.GranteeID) || !hasText(req.Scope) {
 		return domain.AuthorizationGrant{}, invalid("grant requires an L3 grantee and a scope")
 	}
+	scope := strings.TrimSpace(req.Scope)
+	if _, _, err := domain.ParseAcceptanceGrantScope(scope); err != nil {
+		return domain.AuthorizationGrant{}, invalid(err.Error())
+	}
 	repos, err := validateNonEmptyIDs(req.Repos)
 	if err != nil {
 		return domain.AuthorizationGrant{}, err
@@ -272,7 +276,7 @@ func (s *service) CreateGrant(ctx context.Context, actor domain.Principal, req C
 			return domain.AuthorizationGrant{}, invalid("grant expiry must be in the future")
 		}
 		grant := domain.AuthorizationGrant{
-			ID: s.ids.NewID(), HumanID: actor.ID, GranteeID: req.GranteeID, Scope: strings.TrimSpace(req.Scope),
+			ID: s.ids.NewID(), HumanID: actor.ID, GranteeID: req.GranteeID, Scope: scope,
 			Repos: repos, CreatedAt: c.at, ExpiresAt: req.ExpiresAt,
 		}
 		return grant, c.tx.InsertGrant(ctx, grant, c.event(domain.EventGrantCreated, domain.EntityGrant, grant.ID, nil))

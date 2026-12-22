@@ -396,6 +396,12 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 	defer cleanupEnv()
 
+	tick, stopTick := runtimecli.Ticks()
+	defer stopTick()
+	progress := runtimecli.NewProgress(emit, tick)
+	defer progress.Close()
+	emit = progress.Emit
+
 	var (
 		sessionEmitted bool
 		totalTokens    int64
@@ -428,6 +434,11 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 
 	onLine := func(line []byte) error {
+		if text, opened, closed := codexProgress(line); text != "" {
+			if err := progress.Row(text, opened, closed); err != nil {
+				return err
+			}
+		}
 		if !sessionEmitted {
 			if tid := extractCodexThreadID(line); tid != "" {
 				sessionEmitted = true
@@ -516,6 +527,48 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 func isExitError(err error) bool {
 	var target interface{ ExitCode() int }
 	return errors.As(err, &target)
+}
+
+// codexProgress names a row that shows work: a turn or item that starts,
+// updates or completes. Error, retry and reconnect rows, and rows that do not
+// parse, report nothing. A command or tool call item is open until completed.
+func codexProgress(line []byte) (text string, opened, closed []string) {
+	var row struct {
+		Type string `json:"type"`
+		Item *struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Server  string `json:"server"`
+			Tool    string `json:"tool"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		return "", nil, nil
+	}
+	switch row.Type {
+	case "turn.started", "turn.completed":
+		return row.Type, nil, nil
+	case "item.started", "item.updated", "item.completed":
+	default:
+		return "", nil, nil
+	}
+	it := row.Item
+	if it == nil || it.Type == "" || it.Type == "error" {
+		return "", nil, nil
+	}
+	detail := it.Command
+	if it.Type == "mcp_tool_call" {
+		detail = strings.Trim(it.Server+"."+it.Tool, ".")
+	}
+	if it.Type == "command_execution" || it.Type == "mcp_tool_call" {
+		if row.Type == "item.started" {
+			opened = []string{it.ID}
+		} else if row.Type == "item.completed" {
+			closed = []string{it.ID}
+		}
+	}
+	return runtimecli.ProgressText(row.Type+" "+it.Type, detail), opened, closed
 }
 
 func extractCodexThreadID(line []byte) string {

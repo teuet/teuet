@@ -91,6 +91,27 @@ func TestM2EvidenceFunnel(t *testing.T) {
 	shadowAgent := f.agent("shadow-node", m1Runtime, map[domain.ID]string{repo.ID: git.root}, shadowHost)
 	before := f.viewDossier(d.ID)
 	f.sweep()
+	// End queued ordinary worker runs so the shadow run, which ranks behind ordinary work, is leased.
+	f.update(func(tx store.Tx) error {
+		runs, err := tx.Runs(f.ctx(), nil)
+		if err != nil {
+			return err
+		}
+		now := f.clock.Now()
+		outcome := domain.RunCancelled
+		for _, run := range runs {
+			if run.Role == domain.RunWorker && run.ShadowProposalID == nil && run.EndedAt == nil {
+				epoch := run.LeaseEpoch
+				run.EndedAt = &now
+				run.Outcome = &outcome
+				ev := f.event(domain.EventRunCompleted, domain.EntityRun, run.ID, nil)
+				if err := tx.UpdateRun(f.ctx(), epoch, run, ev); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 	shadow := f.queuedRun(&d.ID, domain.RunWorker, true)
 	equal(t, "paired baseline", *shadow.ShadowOfRunID, baseline.ID)
 	equal(t, "candidate exposure", shadow.PolicyPackVer, "proposal:"+string(proposal.ID))

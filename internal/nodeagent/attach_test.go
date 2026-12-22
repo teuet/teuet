@@ -201,6 +201,10 @@ func TestProgressCountsAsActivity(t *testing.T) {
 		t.Fatalf("leases after progress = %+v, want LastEventAt %v", leases, progressAt)
 	}
 
+	// Wait until the follower has attached and read the progress line before letting the run exit.
+	for !strings.Contains(buf.String(), "init agy-model") && t.Context().Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
 	close(finish)
 	if err := <-followDone; err != nil {
 		t.Fatalf("FollowRunStream = %v, want nil", err)

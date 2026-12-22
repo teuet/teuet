@@ -238,16 +238,9 @@ func (c command) askForConsolidatedIntent(req steer.Request) error {
 	if req.OnBehalfOf != nil {
 		addressee = *req.OnBehalfOf
 	} else if c.actor.Kind == domain.PrincipalL3 {
-		addressee = d.Owner
-		tokens, err := c.tx.Tokens(c.ctx, nil)
+		addressee, err = c.l3TokenOwner(d.Owner)
 		if err != nil {
 			return err
-		}
-		for _, token := range tokens {
-			if token.Principal == c.actor {
-				addressee = token.Owner
-				break
-			}
 		}
 	}
 	key := consolidateIntentPrefix + string(d.ID) + ":" + string(c.actor.ID)

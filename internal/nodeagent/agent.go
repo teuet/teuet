@@ -64,10 +64,24 @@ var requalifyCheckInterval = time.Minute
 // shorten it; there is no runtime knob.
 var qualifyTimeout = 5 * time.Minute
 
+// probeTimeout bounds one periodic probe pass (adapter start, probe, and any
+// non-interactive login attempt). It is a var so tests can shorten it.
+var probeTimeout = 2 * time.Minute
+
+// probeReportTimeout bounds sending a periodic probe's report to the kernel so
+// a hanging server cannot stop the pool's probe loop. It is a var so tests can
+// shorten it.
+var probeReportTimeout = 30 * time.Second
+
 // defaultRunWall bounds one runtime run when the dossier sets no wall cap, so a
 // wedged run cannot hold its lease (and be heartbeated) forever. It is a var so
 // tests can shorten it; there is no runtime knob.
 var defaultRunWall = 2 * time.Hour
+
+// runSilentLimit ends a worker run that has reported Progress and then emits no adapter
+// event for this long: a runtime retrying a dead request forever never returns on its own
+// (SPEC §8.3). A var so tests can shorten it; there is no runtime knob.
+var runSilentLimit = 20 * time.Minute
 
 // worktreeGCInterval is how often the node reclaims worktrees of terminal dossiers.
 const worktreeGCInterval = 10 * time.Minute
@@ -421,33 +435,33 @@ func (a *agent) requalifyFailed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (a *agent) probeAll(ctx context.Context) error {
-	if a.client == nil {
+// probePool runs one periodic probe pass for spec in its own short-lived adapter
+// process so an in-flight run on the qualified adapter never blocks quota readings
+// (SPEC §8.1, §12.2). One deadline (probeTimeout) covers start, probe, and any login
+// attempt; reporting uses its own short deadline (probeReportTimeout).
+func (a *agent) probePool(ctx context.Context, spec RuntimeSpec) error {
+	if a.client == nil || a.host == nil {
 		return nil
 	}
 	a.mu.Lock()
-	type target struct {
-		spec RuntimeSpec
-		rt   plugin.Runtime
-	}
-	var targets []target
-	for _, spec := range a.cfg.Runtimes {
-		if spec.PoolID == "" {
-			continue
-		}
-		if rt := a.runtimes[spec.Name]; rt != nil {
-			targets = append(targets, target{spec: spec, rt: rt})
-		}
-	}
+	qualified := a.runtimes[spec.Name] != nil
 	a.mu.Unlock()
-
-	var errs []error
-	for _, t := range targets {
-		if _, err := a.probeSpec(ctx, t.spec, t.rt, true, nil); err != nil {
-			errs = append(errs, err)
-		}
+	if !qualified {
+		return nil
 	}
-	return errors.Join(errs...)
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, probeTimeout)
+	defer cancelProbe()
+
+	rt, err := a.host.StartRuntime(probeCtx, spec.Command, spec.Args...)
+	if err == nil {
+		defer rt.Close()
+	} else if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	_, err = a.probeSpecCtx(probeCtx, ctx, spec, rt, true, nil)
+	return err
 }
 
 // probeSpec reports one live credential pool probe for spec through the kernel's
@@ -456,25 +470,35 @@ func (a *agent) probeAll(ctx context.Context) error {
 // (e.g. qualification failed before or during StartRuntime); that is reported as an
 // environment failure without attempting a live probe.
 func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool, failure *plugin.RuntimeError) (*time.Time, error) {
-	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
-	if err != nil {
-		return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
-	}
-	defer revoke()
+	return a.probeSpecCtx(ctx, ctx, spec, rt, qualified, failure)
+}
 
+func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSpec, rt plugin.Runtime, qualified bool, failure *plugin.RuntimeError) (*time.Time, error) {
 	var resp plugin.ProbeResponse
 	var probeErr error
 	if failure != nil && failure.Class == plugin.ErrorQuota {
 		resp = plugin.ProbeResponse{Error: failure, RemainingPercent: new(0.0), ResetsAt: failure.RetryAt}
 	} else if rt != nil {
-		probe := spec.probeRequest(env)
-		resp, probeErr = rt.Probe(ctx, probe)
-		if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
-			// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
-			// own non-interactive login. If it recovers on its own, re-probe and report
-			// that instead, so no device-login Ask is ever opened.
-			if a.recoverAuthFailure(ctx, rt, env, spec.PoolID) {
-				resp, probeErr = rt.Probe(ctx, probe)
+		env, revoke, err := a.mintProbeEnv(probeCtx, spec.PoolID)
+		if err != nil {
+			if probeCtx.Err() == nil {
+				return nil, fmt.Errorf("mint probe credentials for pool %s: %w", spec.PoolID, err)
+			}
+			probeErr = probeCtx.Err()
+		} else {
+			defer revoke()
+			probe := spec.probeRequest(env)
+			resp, probeErr = rt.Probe(probeCtx, probe)
+			if probeErr == nil && !resp.OK && resp.Error != nil && resp.Error.Class == plugin.ErrorAuth {
+				// SPEC §8.1: before the kernel ever sees this auth failure, try the adapter's
+				// own non-interactive login. If it recovers on its own, re-probe and report
+				// that instead, so no device-login Ask is ever opened.
+				if a.recoverAuthFailure(probeCtx, rt, env, spec.PoolID) {
+					resp, probeErr = rt.Probe(probeCtx, probe)
+				}
+			}
+			if probeCtx.Err() != nil {
+				probeErr = probeCtx.Err()
 			}
 		}
 	} else {
@@ -511,7 +535,15 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 			req.RetryAt = resp.Error.RetryAt
 		}
 	}
-	snapshot, err := a.client.ReportProbe(ctx, req)
+	if reportCtx != probeCtx {
+		if reportCtx.Err() != nil {
+			return nil, reportCtx.Err()
+		}
+		var cancel context.CancelFunc
+		reportCtx, cancel = context.WithTimeout(reportCtx, probeReportTimeout)
+		defer cancel()
+	}
+	snapshot, err := a.client.ReportProbe(reportCtx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -901,7 +933,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// when the predecessor's worktree is still there to resume into: otherwise the node
 	// starts fresh with the full brief and ignores the prefilled SessionID (SPEC §8.7). Meta roles and shadow runs never carry a hint (unchanged).
 	resumeEligible := run.Role == domain.RunWorker && !isShadow && run.ResumeNodeID != "" &&
-		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != "" && run.SessionID != ""
+		run.ResumeNodeID == a.cfg.NodeID && run.ResumeRunID != ""
 	resumed := false
 
 	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
@@ -1126,12 +1158,45 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		stopRun()
 	})
 	defer wallTimer.Stop()
+	// A worker that has reported Progress and then goes quiet is stopped the same way.
+	// Adapters that never report Progress cannot be judged by silence.
+	silentLimit := runSilentLimit
+	var silent atomic.Bool
+	var silentMu sync.Mutex
+	var silentTimer *time.Timer
+	defer func() {
+		silentMu.Lock()
+		defer silentMu.Unlock()
+		if silentTimer != nil {
+			silentTimer.Stop()
+		}
+	}()
+	watchSilence := func(ev plugin.Event) {
+		if run.Role != domain.RunWorker {
+			return
+		}
+		silentMu.Lock()
+		defer silentMu.Unlock()
+		if ev.Progress == "" && silentTimer == nil {
+			return
+		}
+		if silentTimer != nil {
+			silentTimer.Reset(silentLimit)
+			return
+		}
+		silentTimer = time.AfterFunc(silentLimit, func() {
+			silent.Store(true)
+			a.untrackLease(run.ID)
+			stopRun()
+		})
+	}
 	// tee bounds a node-local copy of the adapter's event stream — output text,
 	// tool-call summaries, and errors — for upload as a log artifact regardless of
 	// how the run ends (SPEC §9.1, §11.3).
 	tee := &transcriptTee{}
 	onEvent := func(ev plugin.Event) error {
 		a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
+		watchSilence(ev)
 		// Approach rides alongside its own Output event (plugin.Event), so it is read
 		// independently of the switch below rather than as one more exclusive case.
 		if ev.Approach != "" {
@@ -1200,6 +1265,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		switch {
 		case wallExceeded.Load():
 			failReceipt(&receipt, plugin.ErrorFailure, "run_wall_exceeded: run exceeded its %s wall budget and was terminated", wall)
+		case silent.Load():
+			failReceipt(&receipt, plugin.ErrorEnvironment, "%s: no adapter event for %s; run ended", domain.RunSilentPrefix, silentLimit)
 		case rtErr != nil:
 			receipt.Outcome = domain.RunFailed
 			receipt.ErrorClass = string(rtErr.Class)
@@ -2373,7 +2440,16 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		_ = a.deliverLiveMessages(runCtx)
 		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages)
 	})
-	wg.Go(func() { runPeriodic(runCtx, a.cfg.ProbeInterval, a.probeAll) })
+	for _, spec := range a.cfg.Runtimes {
+		if spec.PoolID == "" {
+			continue
+		}
+		wg.Go(func() {
+			runPeriodic(runCtx, a.cfg.ProbeInterval, func(ctx context.Context) error {
+				return a.probePool(ctx, spec)
+			})
+		})
+	}
 	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
 	var upgraded bool
 	wg.Go(func() {

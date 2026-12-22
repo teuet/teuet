@@ -1417,3 +1417,22 @@ func TestReviewerAndVerifierRunConcurrently(t *testing.T) {
 		t.Fatalf("reviewer outcome recorded = %+v, want the verifier leased before it", other.Outcome)
 	}
 }
+
+// A worker ended for silence is requeued with its node and run for the worktree, but
+// without the hung session or a brief delta.
+func TestSilentRunContinuesInFreshSession(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	tx, d, node, _ := seedBasicFixture(now)
+	failed := domain.RunFailed
+	run := domain.Run{ID: "w1", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed, SessionID: "sess-hung"}
+	tx.runs[run.ID] = run
+	req := KernelFailureRequest{Run: run, Dossier: d, ErrorClass: "environment", Silent: true, Now: now}
+	res, err := New(&seqIDs{prefix: "silent"}).ClassifyKernelFailure(t.Context(), tx, req)
+	if err != nil || res.RequeuedRun == nil {
+		t.Fatalf("ClassifyKernelFailure = %+v, %v", res, err)
+	}
+	next := res.RequeuedRun
+	if next.ResumeRunID != run.ID || next.ResumeNodeID != node.ID || next.SessionID != "" || next.ResumeBriefDelta != "" {
+		t.Fatalf("next run = %+v, want predecessor and node without session or delta", next)
+	}
+}

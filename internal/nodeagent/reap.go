@@ -2,6 +2,8 @@ package nodeagent
 
 import (
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -120,5 +122,15 @@ func removeRunTmpdir(id string) {
 		return
 	}
 	killRootProcesses(dir)
-	_ = os.RemoveAll(dir)
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o200 == 0 {
+				_ = os.Chmod(path, info.Mode().Perm()|0o200)
+			}
+		}
+		return nil
+	})
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("nodeagent: remove run tmpdir %s: %v", dir, err)
+	}
 }

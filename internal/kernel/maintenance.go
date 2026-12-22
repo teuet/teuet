@@ -360,6 +360,9 @@ func (c command) sweepCoalesce() error {
 	if c.s.cfg.Coord == nil {
 		return nil
 	}
+	if err := coord.CancelStrandedRuns(c.ctx, c.tx, c.s.ids, c.at); err != nil {
+		return err
+	}
 	if _, err := c.s.cfg.Coord.CloseWindow(c.ctx, c.tx, "", c.at); err != nil {
 		return err
 	}
