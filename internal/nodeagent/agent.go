@@ -958,7 +958,14 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 				return receipt, ctx.Err()
 			}
 			message, _ := domain.RedactText(err.Error())
-			failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
+			var withheld *evidenceWithheldError
+			if errors.As(err, &withheld) && (run.Role == domain.RunVerifier || withheld.checkID != "") {
+				receipt.Outcome = domain.RunFailed
+				receipt.ErrorClass = string(domain.FailureVerificationDefect)
+				receipt.ErrorMessage = message
+			} else {
+				failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
+			}
 			receipt.Artifacts, receipt.Probes = nil, nil
 			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
 			receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil

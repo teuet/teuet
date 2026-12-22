@@ -30,11 +30,43 @@ func UploadArtifactToPresignedURL(ctx context.Context, presigner CASPresigner, h
 	return putPresigned(ctx, presigner, httpClient, artifact, content)
 }
 
+type evidenceWithheldError struct {
+	checkID  domain.ID
+	ruleKind string
+	err      error
+}
+
+func (e *evidenceWithheldError) Error() string {
+	kind := e.ruleKind
+	if kind == "" {
+		kind = "secret"
+	}
+	if e.checkID != "" {
+		return fmt.Sprintf("evidence for check %s withheld by secret scan (%s)", e.checkID, kind)
+	}
+	return fmt.Sprintf("evidence withheld by secret scan (%s)", kind)
+}
+
+func (e *evidenceWithheldError) Unwrap() error { return e.err }
+
 func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunReceipt) error {
+	checkByEvidence := make(map[domain.Hash]domain.ID, len(receipt.Probes))
+	for _, p := range receipt.Probes {
+		if p.EvidenceSHA256 != "" && checkByEvidence[p.EvidenceSHA256] == "" {
+			checkByEvidence[p.EvidenceSHA256] = p.CheckID
+		}
+	}
 	readdressed := make(map[domain.Hash]domain.Hash)
 	for i, draft := range receipt.Artifacts {
 		artifact, content, err := prepareUpload(ctx, a.cfg.CASRoot, draft, a.scanContent, true)
 		if err != nil {
+			var withheld *evidenceWithheldError
+			if errors.As(err, &withheld) {
+				if checkID := checkByEvidence[draft.SHA256]; checkID != "" {
+					withheld.checkID = checkID
+				}
+				return withheld
+			}
 			return fmt.Errorf("artifact %d: %w", i+1, err)
 		}
 		if err := putPresigned(ctx, a.cfg.CASPresigner, a.cfg.HTTPClient, artifact, content); err != nil {
@@ -75,13 +107,17 @@ func prepareUpload(ctx context.Context, root string, artifact domain.Artifact,
 		prefix, _ := cas.Envelope(artifact.Type, artifact.SchemaVer, nil)
 		body, _ = bytes.CutPrefix(content, prefix)
 	}
+	isJSON := json.Valid(body)
 	sanitized, status := scan(body)
 	if status != domain.ScanClean && (status != domain.ScanRedacted || !canReaddress) {
+		if isJSON {
+			return domain.Artifact{}, nil, &evidenceWithheldError{ruleKind: cas.SecretRuleKind(body), err: cas.ErrSecretBlocked}
+		}
 		return domain.Artifact{}, nil, cas.ErrSecretBlocked
 	}
 	if status == domain.ScanRedacted {
-		if json.Valid(body) && !json.Valid(sanitized) {
-			return domain.Artifact{}, nil, fmt.Errorf("%w: redaction damaged JSON evidence", cas.ErrSecretBlocked)
+		if isJSON && !json.Valid(sanitized) {
+			return domain.Artifact{}, nil, &evidenceWithheldError{ruleKind: cas.SecretRuleKind(body), err: cas.ErrSecretBlocked}
 		}
 		artifact.SecretScan = status
 	} else if artifact.SecretScan == domain.ScanRedacted && !bytes.Contains(content, []byte("[REDACTED")) {

@@ -218,7 +218,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("unknown receipt outcome")
 	}
 	switch req.ErrorClass {
-	case "", "quota", "auth", "environment", "failure":
+	case "", "quota", "auth", "environment", "failure", string(domain.FailureVerificationDefect):
 	default:
 		return receiptEvidence{}, invalid("unknown receipt error class")
 	}
@@ -877,6 +877,35 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 	scopeRejected := dispatch.ScopeRejectedText(req.ErrorMessage)
 	if scopeRejected && req.ErrorClass != "failure" {
 		req.ErrorClass = string(plugin.ErrorEnvironment)
+	}
+	if req.ErrorClass == string(domain.FailureVerificationDefect) {
+		detail := "verification defect"
+		if msg := strings.TrimSpace(req.ErrorMessage); msg != "" {
+			redacted, _ := domain.RedactText(msg)
+			detail = redacted
+		}
+		fc := domain.FailureVerificationDefect
+		saved, err := c.appendAttempt(d, domain.Attempt{
+			IntentRev:           run.IntentRev,
+			Approach:            d.Approach,
+			RunIDs:              []domain.ID{run.ID},
+			ArtifactHashes:      slices.Clone(evidence.hashes),
+			Verification:        domain.Verification{Result: domain.VerificationFail},
+			FailureClass:        &fc,
+			RootCauseRef:        string(run.ID),
+			LearnedHypothesis:   detail,
+			CountsAgainstBudget: fc.ConsumesBudget(),
+			RouterStateVer:      run.RouterStateVer,
+			PolicyPackVer:       run.PolicyPackVer,
+			DecidedBy:           l0,
+		}, req.ErrorClass)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.noteWakeTrigger(saved, domain.WakeAcceptanceFailure, detail); err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.tx.Dossier(c.ctx, saved.ID)
 	}
 	if req.ErrorClass == "failure" {
 		if run.Role == domain.RunMerge {

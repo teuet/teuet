@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
 )
 
 type presignFunc func(context.Context, domain.Hash, int64) (cas.PresignedURL, error)
@@ -215,4 +218,222 @@ func TestRemoteVerifierReceiptUsesUploadedEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
+	runWithheldVerifier := func(t *testing.T, rawEvidence []byte) (kernel.Service, domain.Dossier) {
+		t.Helper()
+		ctx := t.Context()
+		db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+
+		clk := fixedClock{baseTime}
+		ids := &atomicIDs{}
+		svc := kernel.New(db, clk, ids, kernel.NewFleetConfig(db, clk, ids, nil, 0), nil, work.New(ids))
+
+		alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+		nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
+		repoDir := testRepository(t)
+		repo, err := svc.RegisterRepository(ctx, alice, repoDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+			ID: nodeActor.ID, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
+			AcceptFrom: []domain.ID{alice.ID}, Repos: []domain.ID{repo.ID}, Runtimes: []string{"fake"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		obj, err := svc.CreateObjective(ctx, alice, "Evidence upload", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Keep items unparked on withheld evidence")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+			KRID:  kr.ID,
+			Owner: alice.ID,
+			Intent: domain.IntentDraft{
+				Goal: "Verify evidence withholding",
+				Acceptance: []domain.Check{{
+					ID: "unit-check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true,
+				}},
+			},
+			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"alice.txt"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		casRoot := t.TempDir()
+		// Deliver a commit via a normal worker run so L0 schedules the real verifier run.
+		workerRT := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if err := os.WriteFile(filepath.Join(req.CWD, "alice.txt"), []byte("alice\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "alice.txt")
+				testGit(t, req.CWD, "commit", "-m", "alice delivery")
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"fake": workerRT},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}},
+		}
+		direct := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeActor}
+		workerAg := New(Config{
+			NodeID: nodeActor.ID, CASRoot: casRoot,
+			RepoRoots: map[domain.ID]string{repo.ID: repoDir},
+			Runtimes:  []RuntimeSpec{{Name: "fake", Command: "fake", PoolID: "pool-alice", Models: []string{"m-1"}}},
+		}, direct, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, clk)
+		if err := workerAg.Qualify(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := workerAg.RunOnce(ctx); !worked || err != nil {
+			t.Fatalf("worker RunOnce = %v, %v", worked, err)
+		}
+
+		art := stageTestArtifact(t, casRoot, domain.ArtifactAcceptanceReceipt, rawEvidence)
+
+		presignCalled := false
+		presigner := presignFunc(func(context.Context, domain.Hash, int64) (cas.PresignedURL, error) {
+			presignCalled = true
+			return cas.PresignedURL{}, errors.New("presigner must not be called for blocked evidence")
+		})
+		verifier := &fakeVerifier{results: map[domain.ID]plugin.VerifyResult{
+			"unit-check": {Result: domain.VerificationPass, Evidence: []domain.Artifact{art}},
+		}}
+
+		uploadClient := struct {
+			directLedgerClient
+			CASPresigner
+		}{
+			directLedgerClient: direct,
+			CASPresigner:       presigner,
+		}
+		verifierAg := New(Config{
+			NodeID: nodeActor.ID, CASRoot: casRoot, CASPresigner: presigner,
+			RepoRoots: map[domain.ID]string{repo.ID: repoDir},
+		}, uploadClient, nil, nil, NewGitWorktreeManager(t.TempDir()), nil, verifier, clk)
+
+		if worked, err := verifierAg.RunOnce(ctx); !worked || err != nil {
+			t.Fatalf("verifier RunOnce = %v, %v", worked, err)
+		}
+		if presignCalled {
+			t.Fatal("presigner was called for withheld evidence")
+		}
+		if err := svc.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return svc, d
+	}
+
+	t.Run("json evidence is verification_defect and not parked", func(t *testing.T) {
+		ctx := t.Context()
+		keyBody := "MIIEpAIBAAKCAQEA" + "withheldbody"
+		pem := "-----BEGIN " + "RSA PRIVATE KEY-----\n" + keyBody + "\n-----END " + "RSA PRIVATE KEY-----"
+		rawEvidence, err := json.Marshal(map[string]any{"stdout": pem, "exit_code": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		svc, d := runWithheldVerifier(t, rawEvidence)
+
+		view, err := svc.DossierView(ctx, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var openVerifiers int
+		for _, r := range view.Runs {
+			if r.Role == domain.RunVerifier && r.EndedAt == nil {
+				openVerifiers++
+			}
+		}
+		if openVerifiers != 0 {
+			t.Fatalf("expected 0 queued/running retry verifier runs, got %d", openVerifiers)
+		}
+
+		got, err := svc.Dossier(ctx, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State == domain.DossierParked {
+			t.Fatalf("dossier was parked (%+v) on withheld evidence", got.ParkReason)
+		}
+		if len(got.Attempts) == 0 {
+			t.Fatalf("expected recorded verification_defect attempt on dossier, got none")
+		}
+		last := got.Attempts[len(got.Attempts)-1]
+		if last.FailureClass == nil || *last.FailureClass != domain.FailureVerificationDefect {
+			t.Fatalf("attempt failure class = %v, want %q", last.FailureClass, domain.FailureVerificationDefect)
+		}
+		if !strings.Contains(last.LearnedHypothesis, "unit-check") {
+			t.Fatalf("attempt hypothesis %q does not name check unit-check", last.LearnedHypothesis)
+		}
+		if !strings.Contains(last.LearnedHypothesis, "private_key") {
+			t.Fatalf("attempt hypothesis %q does not name rule kind private_key", last.LearnedHypothesis)
+		}
+		if strings.Contains(last.LearnedHypothesis, keyBody) || strings.Contains(last.LearnedHypothesis, "BEGIN RSA") {
+			t.Fatalf("attempt hypothesis %q leaked matched secret text", last.LearnedHypothesis)
+		}
+	})
+
+	t.Run("non-json evidence keeps environment failure handling", func(t *testing.T) {
+		ctx := t.Context()
+		keyBody := "MIIEpAIBAAKCAQEA" + "nonjsonbody"
+		rawEvidence := []byte("plain log output\n-----BEGIN " + "RSA PRIVATE KEY-----\n" + keyBody + "\n-----END " + "RSA PRIVATE KEY-----\n")
+
+		svc, d := runWithheldVerifier(t, rawEvidence)
+
+		view, err := svc.DossierView(ctx, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failedVerifier *domain.Run
+		var openVerifiers int
+		for i := range view.Runs {
+			r := &view.Runs[i]
+			if r.Role != domain.RunVerifier {
+				continue
+			}
+			if r.EndedAt == nil {
+				openVerifiers++
+			} else if r.Outcome != nil && *r.Outcome == domain.RunFailed {
+				failedVerifier = r
+			}
+		}
+		if failedVerifier == nil {
+			t.Fatal("expected a failed verifier run for withheld non-JSON evidence")
+		}
+		if failedVerifier.ErrorClass != string(plugin.ErrorEnvironment) {
+			t.Fatalf("failed verifier error class = %q, want %q", failedVerifier.ErrorClass, plugin.ErrorEnvironment)
+		}
+		wantMsg := "upload receipt artifacts: artifact 1: artifact blocked by secret scan"
+		if failedVerifier.ErrorMessage != wantMsg {
+			t.Fatalf("failed verifier error message = %q, want %q", failedVerifier.ErrorMessage, wantMsg)
+		}
+		if openVerifiers != 1 {
+			t.Fatalf("expected 1 queued retry verifier run after environment failure, got %d", openVerifiers)
+		}
+		got, err := svc.Dossier(ctx, d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, att := range got.Attempts {
+			if att.FailureClass != nil && *att.FailureClass == domain.FailureVerificationDefect {
+				t.Fatalf("non-JSON withheld evidence must not record verification_defect attempt: %+v", att)
+			}
+		}
+	})
 }

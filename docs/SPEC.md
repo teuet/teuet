@@ -850,7 +850,7 @@ A worker runs with the node owner's own agent install by default: their global i
 Repository runs use Git worktrees. Operators MUST enforce filesystem isolation on the host (§12.2).
 
 ### 9.5 Secret scanning
-Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. Hits are redacted or blocked. L0 writes `artifact.scan_blocked` when the signed local upload, observer replication, or receipt verification path refuses bytes on scan. The event identifies the digest and carries no content.
+Artifacts and logs MUST be secret-scanned before CAS acknowledges storage. Hits are redacted or blocked. L0 writes `artifact.scan_blocked` when the signed local upload, observer replication, or receipt verification path refuses bytes on scan. The event identifies the digest and carries no content. When raw redaction invalidates a valid JSON body, redaction falls back to decoded string values and object keys, re-encodes the document, and runs a raw redaction pass; the result is accepted only if it is valid JSON and passes a further raw byte scan, or storage is refused. Refused JSON evidence is reported as `verification_defect` naming the check and rule kind (never the matched text), not as an environment failure, while non-JSON evidence keeps its existing handling.
 
 ### 9.6 Branch protections
 Worker credentials write only `fleet/*`; protected branches accept only merge-queue credentials.

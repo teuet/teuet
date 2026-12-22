@@ -9,10 +9,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -91,15 +93,155 @@ func Envelope(artifactType domain.ArtifactType, schemaVer int, body []byte) ([]b
 var privateKeyHeaderRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 
 // ScanContent scans artifact bytes for credentials and returns sanitized bytes plus the scan classification (SPEC §9.5).
+// Raw redaction runs first; only when it invalidates a valid JSON body does redaction fall back to
+// decoded string values and object keys, re-encode, and re-verify against the raw byte scan.
 func ScanContent(body []byte) ([]byte, domain.SecretScan) {
 	if privateKeyHeaderRe.Match(body) {
 		return nil, domain.ScanBlocked
 	}
 	redacted, count := domain.RedactText(string(body))
-	if count > 0 {
-		return []byte(redacted), domain.ScanRedacted
+	if count == 0 {
+		return bytes.Clone(body), domain.ScanClean
 	}
-	return bytes.Clone(body), domain.ScanClean
+	out := []byte(redacted)
+	if !json.Valid(body) || json.Valid(out) {
+		return out, domain.ScanRedacted
+	}
+	encoded, ok := redactJSON(body)
+	if !ok {
+		return nil, domain.ScanBlocked
+	}
+	return encoded, domain.ScanRedacted
+}
+
+// SecretRuleKind returns the kind of secret-scan rule that matches body, or "" when none matches.
+// It never returns matched text.
+func SecretRuleKind(body []byte) string {
+	if privateKeyHeaderRe.Match(body) {
+		return "private_key"
+	}
+	if kind := domain.RedactionRuleKind(string(body)); kind != "" {
+		return kind
+	}
+	if json.Valid(body) {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
+		var doc any
+		if dec.Decode(&doc) == nil {
+			return jsonRuleKind(doc)
+		}
+	}
+	return ""
+}
+
+func redactJSON(body []byte) ([]byte, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, false
+	}
+	redacted, ok := redactJSONValue(doc)
+	if !ok {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(redacted); err != nil {
+		return nil, false
+	}
+	encoded := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if privateKeyHeaderRe.Match(encoded) {
+		return nil, false
+	}
+	if raw, count := domain.RedactText(string(encoded)); count > 0 {
+		encoded = []byte(raw)
+	}
+	if !json.Valid(encoded) || privateKeyHeaderRe.Match(encoded) {
+		return nil, false
+	}
+	if _, remaining := domain.RedactText(string(encoded)); remaining > 0 {
+		return nil, false
+	}
+	return encoded, true
+}
+
+func redactJSONValue(v any) (any, bool) {
+	switch x := v.(type) {
+	case string:
+		if privateKeyHeaderRe.MatchString(x) {
+			return nil, false
+		}
+		out, _ := domain.RedactText(x)
+		return out, true
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			redacted, ok := redactJSONValue(elem)
+			if !ok {
+				return nil, false
+			}
+			out[i] = redacted
+		}
+		return out, true
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		out := make(map[string]any, len(x))
+		for _, k := range keys {
+			if privateKeyHeaderRe.MatchString(k) {
+				return nil, false
+			}
+			rk, _ := domain.RedactText(k)
+			if _, exists := out[rk]; exists {
+				for n := 2; ; n++ {
+					candidate := fmt.Sprintf("%s#%d", rk, n)
+					if _, taken := out[candidate]; !taken {
+						rk = candidate
+						break
+					}
+				}
+			}
+			rv, ok := redactJSONValue(x[k])
+			if !ok {
+				return nil, false
+			}
+			out[rk] = rv
+		}
+		return out, true
+	default:
+		return v, true
+	}
+}
+
+func jsonRuleKind(v any) string {
+	switch x := v.(type) {
+	case string:
+		if privateKeyHeaderRe.MatchString(x) {
+			return "private_key"
+		}
+		return domain.RedactionRuleKind(x)
+	case []any:
+		for _, elem := range x {
+			if kind := jsonRuleKind(elem); kind != "" {
+				return kind
+			}
+		}
+	case map[string]any:
+		for k, val := range x {
+			if kind := jsonRuleKind(k); kind != "" {
+				return kind
+			}
+			if kind := jsonRuleKind(val); kind != "" {
+				return kind
+			}
+		}
+	}
+	return ""
 }
 
 func casRef(digest domain.Hash) string {
