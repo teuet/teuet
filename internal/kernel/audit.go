@@ -162,7 +162,8 @@ func (c command) scheduleAuditRework(finding domain.AuditFinding) error {
 }
 
 func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal, req ReviewBlindSampleRequest) (domain.BlindSample, error) {
-	if actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalRun {
+	// The result of a sample is written by its reviewer run (recordSampleReview) or by a person.
+	if actor.Kind != domain.PrincipalHuman {
 		return domain.BlindSample{}, ErrForbidden
 	}
 	if !hasText(string(req.SampleID)) {
@@ -184,25 +185,28 @@ func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal,
 		return domain.BlindSample{}, invalid("audit engine is unavailable")
 	}
 	return write(ctx, s, actor, func(c command) (domain.BlindSample, error) {
-		if actor.Kind == domain.PrincipalRun {
-			run, err := c.tx.Run(ctx, actor.ID)
-			if errors.Is(err, store.ErrNotFound) {
-				return domain.BlindSample{}, ErrForbidden
-			}
-			if err != nil {
-				return domain.BlindSample{}, err
-			}
-			if run.Role != domain.RunAuditor && run.Role != domain.RunReviewer {
-				return domain.BlindSample{}, ErrForbidden
-			}
-		}
-		return s.cfg.Audit.ReviewBlindSample(ctx, c.tx, actor, audit.BlindSampleReview{
+		sample, err := s.cfg.Audit.ReviewBlindSample(ctx, c.tx, actor, audit.BlindSampleReview{
 			SampleID:       req.SampleID,
 			Result:         req.Result,
 			MissedCategory: req.MissedCategory,
 			Notes:          req.Notes,
 			EvidenceRefs:   req.EvidenceRefs,
 		}, c.at)
+		if err != nil {
+			return domain.BlindSample{}, err
+		}
+		runs, err := c.tx.Runs(ctx, &sample.DossierID)
+		if err != nil {
+			return domain.BlindSample{}, err
+		}
+		for _, run := range runs {
+			if run.SampleReview() && run.EndedAt == nil && run.LeaseEpoch == 0 {
+				if err := c.revokeRun(run, "sample_reviewed_by_person"); err != nil {
+					return domain.BlindSample{}, err
+				}
+			}
+		}
+		return sample, nil
 	})
 }
 
@@ -390,11 +394,88 @@ func (c command) sweepDetectors() error {
 	return nil
 }
 
+// sweepBlindSamples draws the samples of the last complete week and queues one reviewer run for
+// every open sample that has none live. Dispatch applies the retry delay and leaves quota waits
+// queued (SPEC §5.6).
 func (c command) sweepBlindSamples() error {
 	if c.s.cfg.Audit == nil {
 		return nil
 	}
-	_, err := c.s.cfg.Audit.SelectBlindSamples(c.ctx, c.tx, c.at)
+	if _, err := c.s.cfg.Audit.SelectBlindSamples(c.ctx, c.tx, c.at); err != nil {
+		return err
+	}
+	if c.s.cfg.Dispatch == nil {
+		return nil
+	}
+	samples, err := c.tx.BlindSamples(c.ctx, "")
+	if err != nil {
+		return err
+	}
+	active, err := c.tx.ActiveRuns(c.ctx)
+	if err != nil {
+		return err
+	}
+	live := make(map[domain.ID]bool)
+	for _, r := range active {
+		if r.SampleReview() && r.DossierID != nil {
+			live[*r.DossierID] = true
+		}
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	for _, s := range samples {
+		if s.State != domain.BlindSampleOpen || live[s.DossierID] {
+			continue
+		}
+		// Enqueued directly: the item is confirmed and keeps its wait state.
+		if _, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, dispatch.EnqueueRequest{
+			DossierID: s.DossierID, Role: domain.RunReviewer, Provenance: domain.RunFromScheduled,
+			Pools: pools, Now: c.at, TriggerKind: string(domain.TriggerRandomSample),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordSampleReview turns the receipt of a sample review run into the result of its sample:
+// approve is reviewed_clean, request_changes is missed_drift with one finding for the L3. The
+// item itself is not touched (SPEC §5.6). A sample a person has already reviewed stays as it is.
+func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
+	r := req.Review
+	if c.s.cfg.Audit == nil || req.Outcome != domain.RunSucceeded || r == nil || run.DossierID == nil {
+		return nil
+	}
+	d, err := c.tx.Dossier(c.ctx, *run.DossierID)
+	if err != nil || d.Delivery == nil || r.ArtifactSHA256 != d.Delivery.ArtifactSHA256 {
+		return err
+	}
+	samples, err := c.tx.BlindSamples(c.ctx, "")
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(samples, func(s domain.BlindSample) bool {
+		return s.DossierID == d.ID && s.State == domain.BlindSampleOpen
+	})
+	if i < 0 {
+		return nil
+	}
+	review := audit.BlindSampleReview{SampleID: samples[i].ID, Result: domain.BlindSampleReviewedClean}
+	switch r.Decision {
+	case domain.DecisionApprove:
+	case domain.DecisionReject:
+		review.Notes = strings.TrimSpace(redact(r.Reason))
+		if review.Notes == "" {
+			return nil
+		}
+		category := domain.AuditIntentDeviation
+		review.Result, review.MissedCategory, review.OpenFinding = domain.BlindSampleMissedDrift, &category, true
+	default:
+		return nil
+	}
+	_, err = c.s.cfg.Audit.ReviewBlindSample(c.ctx, c.tx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, review, c.at)
 	return err
 }
 

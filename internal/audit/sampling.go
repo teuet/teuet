@@ -15,8 +15,9 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// SelectBlindSamples deterministically selects 5% (min 1) of confirmed dossiers from the current
-// ISO week that had zero audit findings (SPEC §5.6).
+// SelectBlindSamples deterministically selects 5% (min 1) of the items confirmed in the last
+// complete ISO week, whether or not they had findings (SPEC §5.6). The population of a complete
+// week no longer changes, so the draw does not depend on when in the week an item was confirmed.
 func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -25,25 +26,16 @@ func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.T
 		return nil, err
 	}
 	at := domain.UTC(now)
-	year, week := at.ISOWeek()
+	year, week := at.AddDate(0, 0, -7).ISOWeek()
 	weekKey := fmt.Sprintf("%04d-W%02d", year, week)
 
 	dossiers, err := tx.Dossiers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("audit: read dossiers for blind sampling: %w", err)
 	}
-	findings, err := tx.AuditFindings(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("audit: read findings for blind sampling: %w", err)
-	}
 	existing, err := tx.BlindSamples(ctx, weekKey)
 	if err != nil {
 		return nil, fmt.Errorf("audit: read existing blind samples for %s: %w", weekKey, err)
-	}
-
-	hasFinding := make(map[domain.ID]bool, len(findings))
-	for _, f := range findings {
-		hasFinding[f.DossierID] = true
 	}
 	alreadySampled := make(map[domain.ID]bool, len(existing))
 	for _, s := range existing {
@@ -61,9 +53,6 @@ func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.T
 		}
 		dy, dw := d.ConfirmedAt.UTC().ISOWeek()
 		if dy != year || dw != week {
-			continue
-		}
-		if hasFinding[d.ID] {
 			continue
 		}
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|blind-sample", weekKey, d.ID)))
@@ -179,7 +168,46 @@ func (e *engine) ReviewBlindSample(ctx context.Context, tx store.Tx, actor domai
 	if err := tx.UpdateBlindSample(ctx, domain.BlindSampleOpen, updated, ev); err != nil {
 		return domain.BlindSample{}, fmt.Errorf("audit: update blind sample %s: %w", updated.ID, err)
 	}
+	if rev.OpenFinding {
+		if err := e.openSampleFinding(ctx, tx, actor, updated, reviewedAt); err != nil {
+			return domain.BlindSample{}, err
+		}
+	}
 	return updated, nil
+}
+
+// openSampleFinding gives the L3 the sample reviewer's reasoning as one ordinary P1 finding.
+// It skips the caps of SubmitFindings: a sample finding is rare and names one item.
+func (e *engine) openSampleFinding(ctx context.Context, tx store.Tx, actor domain.Principal, sample domain.BlindSample, at time.Time) error {
+	run, err := tx.Run(ctx, actor.ID)
+	if err != nil {
+		return fmt.Errorf("audit: read sample review run %s: %w", actor.ID, err)
+	}
+	d, err := tx.Dossier(ctx, sample.DossierID)
+	if err != nil {
+		return fmt.Errorf("audit: read dossier %s: %w", sample.DossierID, err)
+	}
+	refs := []string{"blind_sample:" + string(sample.ID)}
+	hash := domain.EvidenceSetHash(refs)
+	finding := domain.AuditFinding{
+		ID: e.ids.NewID(), DossierID: d.ID, Category: domain.AuditIntentDeviation, Severity: domain.SeverityP1,
+		EvidenceRefs: refs, EvidenceHash: hash, DedupeKey: domain.FindingDedupeKey(d.ID, domain.AuditIntentDeviation, hash),
+		RecommendedAction: sample.Notes, Addressee: normalizeAddressee(d.Owner), ShardKey: "KR:" + string(d.KRID),
+		AuditorRunID: run.ID, PolicyPackVer: run.PolicyPackVer, State: domain.FindingOpen,
+		CreatedAt: at, ExpiresAt: at.Add(FindingTTL),
+	}
+	if d.KRID == "" {
+		finding.ShardKey = "dossier:" + string(d.ID)
+	}
+	dID := d.ID
+	ev := e.event(domain.EventFindingOpened, domain.EntityFinding, finding.ID, &dID, actor, at)
+	ev.Detail.RelatedIDs = []domain.ID{run.ID}
+	ev.Detail.AuditCategory = finding.Category
+	ev.Detail.ReasonCode = string(finding.Severity)
+	if err := tx.InsertAuditFinding(ctx, finding, ev); err != nil {
+		return fmt.Errorf("audit: insert finding %s: %w", finding.ID, err)
+	}
+	return nil
 }
 
 // EvaluateColdStart scores out-of-process auditor predictions against human-curated eval_cases

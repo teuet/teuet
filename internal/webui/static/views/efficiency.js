@@ -47,7 +47,6 @@ const METRIC_META = {
   core_object_count: { better: 'lower', kind: 'count', capCount: 5 },
   audit_precision: { better: 'higher', kind: 'pct' },
   audit_catch_rate: { better: 'higher', kind: 'pct' },
-  blind_sample_miss_rate: { better: 'lower', kind: 'pct' },
 };
 
 function formatMetricScalar(value, kind) {
@@ -394,7 +393,7 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
   // data; when the whole system is younger than one window, say that once in the footer instead
   // of repeating "no prior data" on every tile and row (SPEC §4.3).
   const hasPrior = (m) => m?.prior && m.prior.value != null;
-  const anyPrior = [...all, ...auditPair, ah?.blind_sample_miss_rate].some(hasPrior);
+  const anyPrior = [...all, ...auditPair].some(hasPrior);
 
   const page = el('div', { class: 'view view-efficiency page', 'data-view': 'efficiency' });
 
@@ -511,6 +510,21 @@ function profilesSection(profiles, total) {
       t('efficiency.profiles.count', { shown: profiles.length, total: total.total })) : null);
 }
 
+// The blind-sample number (SPEC §5.6): reviewed n, judged wrong k, of these dismissed by the L3
+// m, and the share k/n with its 95 percent interval, which stands in for the small-sample rule.
+function wrongShareBlock(w, ctx, handles) {
+  const share = w?.reviewed
+    ? t('efficiency.wrong.share', { share: fmtPct(w.share?.value, 0), low: fmtPct(w.low, 0), high: fmtPct(w.high, 0) })
+    : renderUnavailable(w?.share?.unavailable || t('efficiency.audit.missing'));
+  const line = el('p', { class: 'wrong-share-line', 'data-key': 'line' },
+    t('efficiency.wrong.line', { n: w?.reviewed ?? 0, k: w?.wrong ?? 0, m: w?.dismissed ?? 0 }), ' ', share);
+  return el('div', { class: 'stack-sm', 'data-metric': 'wrong_share' },
+    el('h3', { class: 'metric-name' }, t('efficiency.wrong.title')),
+    line,
+    arr(w?.named_dossiers).length ? dossierChips(arr(w.named_dossiers), ctx, handles) : null,
+    el('p', { class: 'muted small' }, t('efficiency.wrong.note')));
+}
+
 // Secondary audit health behind the quality group: finding density, blind-sample misses, dismissals, cold-start eval.
 function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
   if (!ah) return section('audit-health', t('efficiency.audit.detail'), t('efficiency.audit.sub'), renderUnavailable(t('efficiency.audit.unavailable')));
@@ -523,10 +537,7 @@ function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
       { label: t('efficiency.audit.humanVerbatim'), value: String(ah.human_verbatim_dismissals ?? 0) },
       { label: t('efficiency.audit.expired'), value: String(ah.expired_findings ?? 0) },
     ]),
-    (() => {
-      const bsList = [ah.blind_sample_miss_rate || missing('blind_sample_miss_rate')];
-      return metricsTable(bsList, asOf, ctx, handles, days, hasDeltaFor(bsList, days, anyPrior), hasTargetFor(bsList));
-    })(),
+    wrongShareBlock(ah.wrong_share, ctx, handles),
   ];
   const cs = ah.cold_start_eval;
   if (cs) {

@@ -342,7 +342,7 @@ A queued run belongs to no pool and no node. When a node with a free slot asks f
 
 | Step | Rule, in order | If nothing is left |
 |---|---|---|
-| Next run | emergency Objective, Objective priority; coordinator runs, item priority, items without one; merge, verifier, reviewer, item audit and continued worker runs, then first worker runs, then the rest; queue time; run ID | |
+| Next run | other work before blind-sample reviews (§5.6); emergency Objective, Objective priority; coordinator runs, item priority, items without one; merge, verifier, reviewer, item audit and continued worker runs, then first worker runs, then the rest; queue time; run ID | |
 | Item filters | state; open Ask; unconfirmed dependency; paused Key Result | none, human, deps, L3 |
 | Pool filters | data policy; node acceptance (§9.3); capabilities and routing entries; quota circuit and capacity (§8.5) | node, node, node, quota |
 | Caps and floor | token and wall cap (§10.1); tier floor (§10.3) | budget, node |
@@ -558,7 +558,16 @@ A **hit** pairs one finding with one human active correction (§13.1) when all h
 - Catch rate is **diagnostic only** and MUST always be displayed paired with precision and findings per 100 dossiers. Neither is an optimization target for automated evolution.
 
 ### 5.6 Blind sampling for misses
-Each week the kernel samples `blind_sample_rate` (default **5%**, minimum 1) of confirmed dossiers that had no findings and routes them for human or cross-vendor review. Misses feed evolution signals (§6.2). They are not inserted as audit lenses or evaluation-set entries. Evaluation-set entries stay human-curated (forbidden zone).
+
+Each week L0 deterministically draws `blind_sample_rate` (default **5%**, minimum 1 when the population is nonempty) from all items confirmed in the last complete UTC ISO week, including items with findings. The draw is independent of confirmation order and time within the week.
+
+Each open sample, including previously drawn samples, can have one live reviewer run with trigger kind `random_sample`. The run uses the confirmed delivery's worktree and is last in the fleet queue (§4.3). Vendors with any succeeded worker run on the item are ineligible across all intent revisions, including runs that performed rebases. Among the remaining pools, the scheduler prefers a vendor other than the latest approving reviewer’s vendor, if there was an approval, using the normal eligibility and quota rules (§4.3). If no pool qualifies, the sample stays open. A run waiting for quota stays queued. Any ended sample run delays the next one by six hours, whatever its outcome. The single-repository reviewer limit (§4.4) still applies. A sampled delivery that the reviewer cannot check out, including a multi-repository delivery, stays open until a person records its result with `teuet blind-sample review`. L3 cannot record the result.
+
+The brief contains the goal, acceptance checks, changed files, and review rules. Earlier attempts, reviews, probe results, findings, notes, and the fact that this is a sample are omitted. The reviewer may request changes only for an unmet acceptance criterion, a wrong result in normal use, or a change to data that must stay unchanged. Style, naming, and rare edge cases do not qualify. A request for changes cites the file and line, gives a command or steps reproducing the error, and states in one sentence whether the current merge target still has it.
+
+An approval records `reviewed_clean`. A request for changes records `missed_drift` with category `intent_deviation`, saves the reasoning in the sample notes, and opens one ordinary P1 finding with the same reasoning for L3 to act on or dismiss with a reason. A defect fixed after the sampled delivery still counts. Sample reviews leave item state, verdicts, rework count, and holds unchanged and do not merge or rework the item. They are excluded from the item’s token, wall-time, tier, and first-pass measurements. Sample findings are excluded from audit precision, catch rate, and findings per 100 items. Misses feed evolution signals (§6.2). Audit lenses and human-curated evaluation sets remain separate.
+
+For samples reviewed in the reporting window, the efficiency view, page, and CLI report reviewed samples `n`, judged wrong `k`, L3 dismissals among those `m`, and `k/n` with a two-sided 95% Wilson interval. Only reviewed samples enter `n`. The report names and links the items judged wrong and keeps dismissals in `k`. The share and interval are available for any positive `n`. This number measures how often a reviewer of another vendor judges an item wrong. It gives no ground-truth determination.
 
 ### 5.7 Cold start
 `EvaluateAuditColdStart` scores externally produced predictions against human-curated historical cases recorded on or after the split. A human or L0 can supply a lens ID for a policy pack or proposal to record lens-specific evidence. An active audit lens enters a live brief only after its exact ID, name, category, and prompt pass held-out precision ≥0.8. New or edited lenses without passing evidence stay out of live briefs. The regular audit triggers still run.
@@ -1058,7 +1067,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 ### 13.2 Diagnostic metrics
 - **Predictability:** per complexity tier (S, M, L), the median and p95 of `actual / expected` for wall time and tokens. Expected is the historical median of confirmed dossiers in that tier whose confirmation is before `W.to`. Confirmed dossiers inside W are the sample. Shadow runs are excluded. A missing wall time or token total is unavailable. The creation audit records `complexity_basis` (`declared` or `derived`); the tier value is the dossier field.
 - **AI decision overturn rate:** human overturns / decisions, as a count rate (§13.4). The decisions are an L2 decision later followed by a human active correction; a non-human `router.updated` later rolled back by a human; an applied L3 state-mutating steer overturned by a human override, a later same-scope human steer, or an owner-resolved conflict whose effective steer is not that L3 steer; an L3-delegated or agent verdict denied, or overridden by a later disagreeing human or relayed verdict on the same intent and artifact; an auditor finding dismissed human-verbatim; an L3 provisional dismissal followed by a same-category correction inside the hit window.
-- **Audit precision and catch rate** (§5.5), always paired, plus findings per 100 confirmed dossiers (`100 × findings in W / confirmed in W`, unavailable when that count is 0) and blind-sample miss rate. Findings per 100 is a scaled count and stays numeric below n = 10.
+- **Audit precision and catch rate** (§5.5), always paired, plus findings per 100 confirmed dossiers (`100 × findings in W / confirmed in W`, unavailable when that count is 0) and the judged-wrong share with its Wilson interval (§5.6). Sample review findings are excluded from the three audit measures. Findings per 100 is a scaled count and stays numeric below n = 10.
 - **Ask response time:** median and p95 from open to answered or timed out. Withdrawn asks are excluded.
 - **Human interventions per confirmed dossier:** all human-originated writes (verdicts, Ask answers, steers, denials), counted, not timed.
 - **Controlled comparison** (OPTIONAL, not yet implemented): same-class dossiers alternately run direct vs. coordinated, to measure net benefit of coordination.
@@ -1070,7 +1079,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 
 ### 13.4 Statistical discipline
 - Missing data is unavailable with a reason, never zero (K7).
-- Count rates with n < **10** keep the numerator, the denominator, and named dossiers, and do not publish a percentage. That rule covers active corrections, the defect rate, human interventions, the bypass rates, audit precision, catch rate, blind-sample miss rate, and the AI overturn rate.
+- Count rates with n < **10** keep the numerator, the denominator, and named dossiers, and do not publish a percentage. That rule covers active corrections, the defect rate, human interventions, the bypass rates, audit precision, catch rate, and the AI overturn rate. The versioned efficiency view also retains the blind-sample miss rate from the same reviewed samples under this rule. The judged-wrong share (§5.6) reports a percentage and its Wilson interval for any positive n.
 - Cost per confirmed dossier, meta-overhead share, findings per 100 dossiers, and Ask median and p95 stay numeric below n = 10. Each reading is labelled `measured` or `estimated`.
 - `metric_def_ver` is frozen during experiments (forbidden zone).
 - No estimated human-time metric exists.

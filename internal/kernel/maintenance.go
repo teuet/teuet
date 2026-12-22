@@ -186,7 +186,7 @@ func (c command) sweepExpiry() error {
 					return err
 				}
 			}
-			if exp.LostRun.DossierID != nil && exp.LostRun.ShadowProposalID == nil && exp.LostRun.Role != domain.RunAuditor {
+			if exp.LostRun.DossierID != nil && exp.LostRun.ShadowProposalID == nil && exp.LostRun.Role != domain.RunAuditor && !exp.LostRun.SampleReview() {
 				d, err := c.tx.Dossier(c.ctx, *exp.LostRun.DossierID)
 				if err != nil {
 					return err

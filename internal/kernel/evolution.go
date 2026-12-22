@@ -550,7 +550,7 @@ func (c command) normalizedRunCost(d domain.Dossier, run domain.Run) float64 {
 }
 
 func (c command) observeReceipt(d domain.Dossier, run domain.Run, errClass string) error {
-	if c.s.cfg.Genome == nil || run.ShadowProposalID != nil || run.DossierID == nil {
+	if c.s.cfg.Genome == nil || run.ShadowProposalID != nil || run.SampleReview() || run.DossierID == nil {
 		return nil
 	}
 	if run.Role == domain.RunMerge || run.Role == domain.RunProposer {

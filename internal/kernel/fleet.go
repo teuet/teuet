@@ -617,7 +617,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 		}
 		run := pulled.Run
 		// Transition ready dossier open -> running on first worker lease grant (T2).
-		if run.DossierID != nil && run.ShadowProposalID == nil {
+		if run.DossierID != nil && run.ShadowProposalID == nil && !run.SampleReview() {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
 			if err != nil {
 				return PullLeaseResult{}, err

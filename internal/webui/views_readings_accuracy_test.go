@@ -264,3 +264,48 @@ func TestFleetHeadlineShowsUnavailableReasonAndStaleness(t *testing.T) {
 		}
 	})
 }
+
+func TestEfficiencyWrongShareAtDesktopAndPhoneWidths(t *testing.T) {
+	t.Parallel()
+	chromeBin := cdp.RequireChromium(t)
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		eff := newGovMockState().efficiency
+		eff.AuditHealth.WrongShare = domain.WrongShare{
+			Reviewed: 3, Wrong: 1, Dismissed: 1,
+			Share: domain.Measured(1.0/3, eff.AsOf), Low: ptrFloat(.061), High: ptrFloat(.792),
+			NamedDossiers: []domain.ID{"dos-1"},
+		}
+		return eff
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	page := cdp.Start(t, ctx, chromeBin)
+	for _, width := range []int{1280, 390} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			setViewport(t, page, width, 900, width == 390)
+			page.Navigate(t, srv.URL+"/#/insights/efficiency")
+			page.WaitSelector(t, ".wrong-share-line")
+			line := page.EvalString(t, `document.querySelector('.wrong-share-line').textContent`)
+			for _, want := range []string{"Reviewed 3", "judged wrong 1", "dismissed by the L3 1", "Share 33%", "95% interval 6% to 79%"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("line %q lacks %q", line, want)
+				}
+			}
+			link := page.EvalString(t, `(() => {
+				const a = document.querySelector('[data-metric="wrong_share"] a');
+				return a ? a.getAttribute('href') + ' ' + a.textContent : '';
+			})()`)
+			if link != "#/dossier/dos-1 dos-1" {
+				t.Errorf("wrong item link = %q", link)
+			}
+			layout := page.EvalString(t, `(() => {
+				const r = document.querySelector('.wrong-share-line').getBoundingClientRect();
+				return String(r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth);
+			})()`)
+			if layout != "true" {
+				t.Errorf("wrong-share line does not fit viewport: %q", layout)
+			}
+			page.AssertClean(t)
+		})
+	}
+}

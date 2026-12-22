@@ -619,12 +619,27 @@ type TierPredictability struct {
 	NamedDossiers     []ID             `json:"named_dossiers,omitempty"`
 }
 
-// AuditHealthReading ALWAYS pairs precision with catch rate, finding density, and blind-sample miss rate (SPEC §5.3, §5.5–§5.7, §13.2).
+// WrongShare is the share of reviewed confirmed items that a reviewer of another vendor judges
+// wrong, with its 95 percent Wilson interval (SPEC §5.6). Dismissed counts the wrong items whose
+// finding the L3 dismissed; it is never subtracted from Wrong.
+type WrongShare struct {
+	Reviewed      int              `json:"reviewed"`
+	Wrong         int              `json:"wrong"`
+	Dismissed     int              `json:"dismissed"`
+	Share         Reading[float64] `json:"share"`
+	Low           *float64         `json:"low,omitempty"`
+	High          *float64         `json:"high,omitempty"`
+	NamedDossiers []ID             `json:"named_dossiers,omitempty"`
+	Evidence      Evidence         `json:"evidence"`
+}
+
+// AuditHealthReading ALWAYS pairs precision with catch rate, finding density, and the blind-sample wrong share (SPEC §5.3, §5.5–§5.7, §13.2).
 type AuditHealthReading struct {
 	Precision               MetricReading        `json:"precision"`
 	CatchRate               MetricReading        `json:"catch_rate"`
 	FindingsPer100Dossiers  Reading[float64]     `json:"findings_per_100_dossiers"`
 	BlindSampleMissRate     MetricReading        `json:"blind_sample_miss_rate"`
+	WrongShare              WrongShare           `json:"wrong_share"`
 	L3ProvisionalDismissals int                  `json:"l3_provisional_dismissals"`
 	HumanVerbatimDismissals int                  `json:"human_verbatim_dismissals"`
 	ExpiredFindings         int                  `json:"expired_findings"`
