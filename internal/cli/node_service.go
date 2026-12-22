@@ -69,18 +69,22 @@ type serviceSpec struct {
 	LogPath     string   // where stdout/stderr are appended
 }
 
-func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, logDir string) serviceSpec {
+func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, home string) (serviceSpec, error) {
+	absHome, err := homePath(home)
+	if err != nil {
+		return serviceSpec{}, err
+	}
 	spec := serviceSpec{
 		Name: "teuet-node", Description: "teuet pull-only worker node",
-		Args: []string{teuetPath, "node", "run"}, Path: path,
+		Args: []string{teuetPath, "--home", absHome, "node", "run"}, Path: path,
 	}
 	if cfg.HostL3 {
 		// A machine hosts one session, so the name does not depend on a member that can change.
 		spec.Name, spec.Description = "teuet-node-l3", "teuet hosted L3 session"
 		spec.Args = append(spec.Args, "--host-l3")
 	}
-	spec.LogPath = filepath.Join(logDir, spec.Name+".log")
-	return spec
+	spec.LogPath = filepath.Join(absHome, nodeServiceLogDirName, spec.Name+".log")
+	return spec, nil
 }
 
 // quoteSystemdArg quotes an ExecStart argument the way systemd's own command-line
@@ -215,7 +219,10 @@ func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error 
 	if err != nil {
 		return err
 	}
-	spec := buildServiceSpec(cfg, exe, os.Getenv("PATH"), filepath.Join(home, nodeServiceLogDirName))
+	spec, err := buildServiceSpec(cfg, exe, os.Getenv("PATH"), home)
+	if err != nil {
+		return err
+	}
 	switch runtime.GOOS {
 	case "linux":
 		return runSystemdService(cfg.Action, spec, stdout)
@@ -252,10 +259,13 @@ func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error 
 		if out, err := exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl --user daemon-reload: %w: %s", err, out)
 		}
-		// enable --now is idempotent: a rerun on an already-enabled, already-running
-		// unit just reports it is already there.
-		if out, err := exec.Command("systemctl", "--user", "enable", "--now", unit).CombinedOutput(); err != nil {
-			return fmt.Errorf("systemctl --user enable --now %s: %w: %s", unit, err, out)
+		if out, err := exec.Command("systemctl", "--user", "enable", unit).CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl --user enable %s: %w: %s", unit, err, out)
+		}
+		// restart starts a stopped unit and picks up a rewritten unit on an active one
+		// (unlike enable --now, which leaves an already-active unit running the old process).
+		if out, err := exec.Command("systemctl", "--user", "restart", unit).CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl --user restart %s: %w: %s", unit, err, out)
 		}
 		fmt.Fprintf(stdout, "installed and started %s (%s)\n", spec.Name, path)
 		return nil

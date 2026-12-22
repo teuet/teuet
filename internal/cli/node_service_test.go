@@ -1,23 +1,30 @@
 package cli
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // TestNodeServiceRendersSystemdUnit covers `teuet node service install` on Linux
 // (SPEC §8.3, requirement 2): the rendered systemd --user unit runs `teuet node run`
-// with the resolved teuet binary's own path, records the current PATH so agent CLIs
-// and go are found, and restarts on failure. It never touches the real system: only
-// the text renderSystemdUnit produces is checked.
+// with the resolved home and teuet binary's own path, records the current PATH so
+// agent CLIs and go are found, and restarts on failure. It never touches the real
+// system: only the text renderSystemdUnit produces is checked.
 func TestNodeServiceRendersSystemdUnit(t *testing.T) {
-	unit := renderSystemdUnit(buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin:/opt/bin", "/home/alice/.teuet/service-logs"))
+	spec, err := buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin:/opt/bin", "/home/alice/.teuet")
+	if err != nil {
+		t.Fatalf("buildServiceSpec: %v", err)
+	}
+	unit := renderSystemdUnit(spec)
 
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
 		"[Install]",
-		"ExecStart=/opt/teuet/teuet node run",
+		"ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run",
 		`Environment="PATH=/usr/bin:/opt/bin"`,
 		"Restart=on-failure",
 		"WantedBy=default.target",
@@ -28,8 +35,11 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 	}
 
 	// The hosted-L3 service is a second unit that reads the same node.json.
-	host := buildServiceSpec(nodeServiceConfig{HostL3: true}, "/opt/teuet/teuet", "/usr/bin", "/home/alice/.teuet/service-logs")
-	if unit := renderSystemdUnit(host); host.Name != "teuet-node-l3" || !containsLine(unit, "ExecStart=/opt/teuet/teuet node run --host-l3\n") {
+	host, err := buildServiceSpec(nodeServiceConfig{HostL3: true}, "/opt/teuet/teuet", "/usr/bin", "/home/alice/.teuet")
+	if err != nil {
+		t.Fatalf("buildServiceSpec host-l3: %v", err)
+	}
+	if unit := renderSystemdUnit(host); host.Name != "teuet-node-l3" || !containsLine(unit, "ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run --host-l3\n") {
 		t.Errorf("hosted-L3 unit %s:\n%s", host.Name, unit)
 	}
 }
@@ -39,7 +49,11 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 // ProgramArguments entry per element, records PATH, and is kept alive. It never touches
 // the real system: only the text renderLaunchdPlist produces is checked.
 func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
-	plist := renderLaunchdPlist(buildServiceSpec(nodeServiceConfig{}, "/usr/local/bin/teuet", "/usr/bin:/opt/bin", "/Users/alice/.teuet/service-logs"))
+	spec, err := buildServiceSpec(nodeServiceConfig{}, "/usr/local/bin/teuet", "/usr/bin:/opt/bin", "/Users/alice/.teuet")
+	if err != nil {
+		t.Fatalf("buildServiceSpec: %v", err)
+	}
+	plist := renderLaunchdPlist(spec)
 
 	for _, want := range []string{
 		`<?xml version="1.0" encoding="UTF-8"?>`,
@@ -47,6 +61,8 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		"<string>space.teuet.teuet-node</string>",
 		"<key>ProgramArguments</key>",
 		"<string>/usr/local/bin/teuet</string>",
+		"<string>--home</string>",
+		"<string>/Users/alice/.teuet</string>",
 		"<string>node</string>",
 		"<string>run</string>",
 		"<key>PATH</key>",
@@ -59,11 +75,113 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		}
 	}
 
-	host := renderLaunchdPlist(buildServiceSpec(nodeServiceConfig{HostL3: true}, "/usr/local/bin/teuet", "/usr/bin", "/Users/alice/.teuet/service-logs"))
-	for _, want := range []string{"<string>space.teuet.teuet-node-l3</string>", "<string>--host-l3</string>"} {
+	hostSpec, err := buildServiceSpec(nodeServiceConfig{HostL3: true}, "/usr/local/bin/teuet", "/usr/bin", "/Users/alice/.teuet")
+	if err != nil {
+		t.Fatalf("buildServiceSpec host-l3: %v", err)
+	}
+	host := renderLaunchdPlist(hostSpec)
+	for _, want := range []string{"<string>space.teuet.teuet-node-l3</string>", "<string>--home</string>", "<string>/Users/alice/.teuet</string>", "<string>--host-l3</string>"} {
 		if !containsLine(host, want) {
 			t.Errorf("hosted-L3 plist missing %q; got:\n%s", want, host)
 		}
+	}
+}
+
+func TestNodeServiceReinstallRestarts(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "systemctl.log")
+	t.Setenv("TEUET_TEST_SYSTEMCTL_LOG", logPath)
+	fakeSystemctl := filepath.Join(binDir, "systemctl")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEUET_TEST_SYSTEMCTL_LOG\"\n"
+	if err := os.WriteFile(fakeSystemctl, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake systemctl: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	spec, err := buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin", filepath.Join(tempHome, "alice-teuet"))
+	if err != nil {
+		t.Fatalf("buildServiceSpec: %v", err)
+	}
+
+	for i := range 2 {
+		var out bytes.Buffer
+		if err := runSystemdService("install", spec, &out); err != nil {
+			t.Fatalf("install #%d: %v", i+1, err)
+		}
+		if !strings.Contains(out.String(), "installed and started teuet-node") {
+			t.Fatalf("install #%d output = %q", i+1, out.String())
+		}
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read systemctl log: %v", err)
+	}
+	got := strings.TrimSpace(string(raw))
+	want := strings.Join([]string{
+		"--user daemon-reload",
+		"--user enable teuet-node.service",
+		"--user restart teuet-node.service",
+		"--user daemon-reload",
+		"--user enable teuet-node.service",
+		"--user restart teuet-node.service",
+	}, "\n")
+	if got != want {
+		t.Fatalf("systemctl calls:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestNodeServiceKeepsHome(t *testing.T) {
+	absHome := filepath.Join(t.TempDir(), "alice-home")
+	for _, tc := range []struct {
+		name   string
+		hostL3 bool
+		suffix string
+	}{
+		{name: "worker", hostL3: false, suffix: ""},
+		{name: "host-l3", hostL3: true, suffix: " --host-l3"},
+	} {
+		t.Run("abs_"+tc.name, func(t *testing.T) {
+			spec, err := buildServiceSpec(nodeServiceConfig{HostL3: tc.hostL3}, "/opt/teuet/teuet", "/usr/bin", absHome)
+			if err != nil {
+				t.Fatalf("buildServiceSpec: %v", err)
+			}
+			unit := renderSystemdUnit(spec)
+			wantExec := "ExecStart=/opt/teuet/teuet --home " + absHome + " node run" + tc.suffix
+			if !containsLine(unit, wantExec) {
+				t.Errorf("unit missing %q; got:\n%s", wantExec, unit)
+			}
+			plist := renderLaunchdPlist(spec)
+			wantArgs := "\t\t<string>/opt/teuet/teuet</string>\n\t\t<string>--home</string>\n\t\t<string>" + absHome + "</string>\n\t\t<string>node</string>\n\t\t<string>run</string>\n"
+			if !containsLine(plist, wantArgs) {
+				t.Errorf("plist missing %q; got:\n%s", wantArgs, plist)
+			}
+		})
+	}
+
+	base := t.TempDir()
+	t.Chdir(base)
+	relHome := "bob-profile"
+	wantAbs, err := filepath.Abs(relHome)
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	spec, err := buildServiceSpec(nodeServiceConfig{}, "/opt/teuet/teuet", "/usr/bin", relHome)
+	if err != nil {
+		t.Fatalf("buildServiceSpec relative: %v", err)
+	}
+	unit := renderSystemdUnit(spec)
+	wantExec := "ExecStart=/opt/teuet/teuet --home " + wantAbs + " node run"
+	if !containsLine(unit, wantExec) {
+		t.Errorf("relative home unit missing %q; got:\n%s", wantExec, unit)
+	}
+	plist := renderLaunchdPlist(spec)
+	wantArgs := "\t\t<string>/opt/teuet/teuet</string>\n\t\t<string>--home</string>\n\t\t<string>" + wantAbs + "</string>\n\t\t<string>node</string>\n\t\t<string>run</string>\n"
+	if !containsLine(plist, wantArgs) {
+		t.Errorf("relative home plist missing %q; got:\n%s", wantArgs, plist)
 	}
 }
 
