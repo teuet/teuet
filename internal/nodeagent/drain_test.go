@@ -2,6 +2,10 @@ package nodeagent
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,6 +13,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
 )
 
 // countingPullClient counts PullLease calls so a test can assert the node stopped
@@ -102,4 +108,273 @@ func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
 	if got := client.pulls.Load(); got != pullsAtDrain {
 		t.Fatalf("PullLease called again during shutdown: %d -> %d", pullsAtDrain, got)
 	}
+}
+
+type directLedgerClient struct {
+	*fakeKernelClient
+	svc  kernel.Service
+	node domain.Principal
+}
+
+func (c directLedgerClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	return c.svc.PullLease(ctx, c.node, req)
+}
+
+func (c directLedgerClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	return c.svc.Heartbeat(ctx, c.node, req)
+}
+
+func (c directLedgerClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
+	return c.svc.LiveMessages(ctx, c.node, req)
+}
+
+func (c directLedgerClient) SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+	return c.svc.SyncNodeRuntimes(ctx, c.node, req)
+}
+
+func (c directLedgerClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+	return c.svc.ReportProbe(ctx, c.node, req)
+}
+
+func (c directLedgerClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	return c.svc.RecordReceipt(ctx, c.node, req)
+}
+
+func (c directLedgerClient) TerminalDossiers(ctx context.Context, ids []domain.ID) ([]domain.ID, error) {
+	var terminal []domain.ID
+	for _, id := range ids {
+		if d, err := c.svc.Dossier(ctx, id); err == nil && domain.TerminalState(d.State) {
+			terminal = append(terminal, id)
+		}
+	}
+	return terminal, nil
+}
+
+type atomicIDs struct{ next atomic.Int64 }
+
+func (ids *atomicIDs) NewID() domain.ID {
+	return domain.ID(fmt.Sprintf("id-%d", ids.next.Add(1)))
+}
+
+// TestNewProcessWorksWhileOldDrains runs two agents of one node against one ledger:
+// the old one finishes a long run and delivers it while the new one starts first,
+// takes another run, and finishes it without waiting for the old one to drain.
+func TestNewProcessWorksWhileOldDrains(t *testing.T) {
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	check(err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	clock := wallClock{}
+	ids := &atomicIDs{}
+	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
+
+	repoDir := testRepository(t)
+	repo, err := svc.RegisterRepository(ctx, alice, repoDir)
+	check(err)
+	_, err = svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+		ID: nodeActor.ID, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
+		AcceptFrom: []domain.ID{alice.ID}, Repos: []domain.ID{repo.ID}, Runtimes: []string{"fake"},
+	})
+	check(err)
+
+	obj, err := svc.CreateObjective(ctx, alice, "Rolling restart", 1)
+	check(err)
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Zero idle gap")
+	check(err)
+	dAlice, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID:        kr.ID,
+		Owner:       alice.ID,
+		Intent:      domain.IntentDraft{Goal: "Long run for alice"},
+		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"alice.txt"}}},
+	})
+	check(err)
+
+	stateDir := t.TempDir()
+	wtDir := t.TempDir()
+	casDir := t.TempDir()
+	client := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeActor}
+
+	oldStarted := make(chan domain.ID, 1)
+	releaseOld := make(chan struct{})
+	oldRT := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if err := os.WriteFile(filepath.Join(req.CWD, "alice.txt"), []byte("alice\n"), 0o600); err != nil {
+				return err
+			}
+			testGit(t, req.CWD, "add", "alice.txt")
+			testGit(t, req.CWD, "commit", "-m", "alice change")
+			oldStarted <- req.RunID
+			select {
+			case <-releaseOld:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	oldHost := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": oldRT},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	spec := RuntimeSpec{Name: "fake", Command: "cmd", PoolID: "pool-alice", Models: []string{"m-1"}}
+	oldAg := New(Config{
+		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
+		Concurrency: 1, HeartbeatInterval: 10 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
+	}, client, oldHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	check(oldAg.Qualify(ctx))
+	check(svc.Sweep(ctx))
+
+	oldClaimCtx, cancelOldClaim := context.WithCancel(ctx)
+	oldRunCtx, cancelOldRun := context.WithCancel(ctx)
+	t.Cleanup(cancelOldRun)
+	oldDone := make(chan error, 1)
+	go func() { oldDone <- oldAg.Run(oldClaimCtx, oldRunCtx) }()
+
+	var oldRunID domain.ID
+	select {
+	case oldRunID = <-oldStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for old agent to start long run")
+	}
+
+	// Queue a second dossier for bob before starting the new process.
+	dBob, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID:        kr.ID,
+		Owner:       alice.ID,
+		Intent:      domain.IntentDraft{Goal: "Second run for bob"},
+		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"bob.txt"}}},
+	})
+	check(err)
+	check(svc.Sweep(ctx))
+
+	newFinished := make(chan domain.ID, 1)
+	var newCommitted atomic.Bool
+	newRT := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if newCommitted.CompareAndSwap(false, true) {
+				if err := os.WriteFile(filepath.Join(req.CWD, "bob.txt"), []byte("bob\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "bob.txt")
+				testGit(t, req.CWD, "commit", "-m", "bob change")
+				newFinished <- req.RunID
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	newHost := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": newRT},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	newAg := New(Config{
+		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
+		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
+	}, client, newHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
+	check(newAg.Qualify(ctx))
+
+	// Start the new process FIRST, then immediately send drain (SIGTERM) to the old one.
+	newClaimCtx, cancelNewClaim := context.WithCancel(ctx)
+	newRunCtx, cancelNewRun := context.WithCancel(ctx)
+	t.Cleanup(cancelNewRun)
+	newDone := make(chan error, 1)
+	go func() { newDone <- newAg.Run(newClaimCtx, newRunCtx) }()
+
+	cancelOldClaim()
+
+	// Wait until the new process has reported its heartbeat and become current.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var inst string
+		_ = db.View(ctx, func(r store.Reader) error {
+			if hb, err := r.NodeHeartbeat(ctx, nodeActor.ID); err == nil {
+				inst = hb.Instance
+			}
+			return nil
+		})
+		if inst == newAg.instance {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("new agent never became current instance (got %q, want %q)", inst, newAg.instance)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// The new process must claim, execute, and deliver dBob while oldAg is still blocked.
+	select {
+	case <-newFinished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("new agent did not execute bob's run while old agent drained")
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		gotBob, err := svc.Dossier(ctx, dBob.ID)
+		check(err)
+		if gotBob.Delivery != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("bob's delivery was not recorded while old agent drained")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Old run must still be visible in active-runs.json while in flight.
+	active, err := ListActiveRuns(stateDir)
+	check(err)
+	if !slices.ContainsFunc(active, func(r ActiveRun) bool { return r.RunID == oldRunID }) {
+		t.Fatalf("active runs = %+v, want old run %s still present", active, oldRunID)
+	}
+
+	// Let the old agent finish its long run and deliver it.
+	close(releaseOld)
+	select {
+	case err := <-oldDone:
+		check(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for old agent to finish draining")
+	}
+
+	cancelNewClaim()
+	select {
+	case err := <-newDone:
+		check(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for new agent to stop")
+	}
+
+	gotAlice, err := svc.Dossier(ctx, dAlice.ID)
+	check(err)
+	if gotAlice.Delivery == nil {
+		t.Fatal("alice's delivery from draining old agent was not recorded")
+	}
+
+	check(db.View(ctx, func(r store.Reader) error {
+		open := domain.AlertOpen
+		alerts, err := r.Alerts(ctx, &open)
+		if err != nil {
+			return err
+		}
+		for _, a := range alerts {
+			if a.Kind == domain.AlertNodeDuplicate {
+				t.Fatalf("unexpected node_duplicate alert: %+v", a)
+			}
+		}
+		return nil
+	}))
 }

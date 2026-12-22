@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func newL3HoldFixture(t *testing.T) l3HoldFixture {
 	t.Cleanup(func() { check(t, db.Close()) })
 	clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
 	ids := &sequentialIDs{}
-	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), steer.New(ids), nil)
 
 	node := unwrap(svc.RegisterNode(ctx, owner, RegisterNodeRequest{
 		ID: "node", Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("fixture-node-token")), Runtimes: []string{"test"},
@@ -63,135 +65,11 @@ func openAskFor(t *testing.T, svc Service, ctx context.Context, id domain.ID) do
 	return domain.Ask{}
 }
 
-// TestReworkCapAskRetryReleasesL3Hold proves a live-incident fix: answering a rework-cap Ask's
-// "retry" option used to record the owner's choice and change nothing (fleet.go
-// escalateReworkCap opened the Ask, but no code in AnswerAsk read the chosen option, so the
-// dossier stayed on WaitL3 forever). Retry must clear the L3 wait (setWaiting none, reason
-// l3_retry) and schedule one more attempt on the existing approach.
-func TestReworkCapAskRetryReleasesL3Hold(t *testing.T) {
-	f := newL3HoldFixture(t)
-	d := f.createDossier(t)
-
-	noCommitMessage := "worker run exited cleanly but produced no new commit"
-	_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-		return struct{}{}, c.escalateReworkCap(d, noCommitMessage)
-	})
+// write runs one kernel command as L0.
+func (f l3HoldFixture) write(t *testing.T, apply func(c command) error) {
+	t.Helper()
+	_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) { return struct{}{}, apply(c) })
 	check(t, err)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l3 before retry", d.WaitingOn, domain.WaitL3)
-	ask := openAskFor(t, f.svc, f.ctx, d.ID)
-	if ask.Addressee != owner.ID {
-		t.Fatalf("rework-cap ask addressee = %q, want owner", ask.Addressee)
-	}
-	if !strings.Contains(ask.RootCauseKey, "rework_cap:") {
-		t.Fatalf("ask root cause = %q, want rework_cap prefix", ask.RootCauseKey)
-	}
-
-	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "l3 hold released after retry", d.WaitingOn, domain.WaitNone)
-
-	// The retry schedules a new attempt directly: it is leasable without another sweep.
-	pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-	equal(t, "rework lease after retry", pull.Leased, true)
-}
-
-// TestReworkCapAskCancelCancelsDossier proves the other half of the same live-incident fix:
-// a rework-cap Ask's "cancel" option goes through the normal cancel steer path (revoke runs,
-// move to cancelled, withdraw any Ask that only applied while the dossier was live) instead
-// of being recorded with no effect.
-func TestReworkCapAskCancelCancelsDossier(t *testing.T) {
-	f := newL3HoldFixture(t)
-	d := f.createDossier(t)
-
-	_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-		return struct{}{}, c.escalateReworkCap(d, "worker run exited cleanly but produced no new commit")
-	})
-	check(t, err)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	ask := openAskFor(t, f.svc, f.ctx, d.ID)
-
-	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "cancel"}))(t)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "dossier cancelled", d.State, domain.DossierCancelled)
-
-	answered := unwrap(f.svc.Ask(f.ctx, ask.ID))(t)
-	equal(t, "rework-cap ask answered", answered.State, domain.AskAnswered)
-}
-
-// TestWakeBudgetEscalationOpensOwnerAsk proves the second live-incident fix: an L2
-// wake-budget-exhausted hold and an escalate_intent hold both used to set waiting_on=l3
-// (fleet.go ApplyCoordinatorDecision, finishCoordinator, noteWakeTrigger, and the
-// CoordEscalateIntent branch of ApplyCoordinatorEffect) with no Ask at all, and a bare
-// park+reactivate would re-escalate immediately because the coordinator's wake count never
-// resets for the same intent_rev. Both now open an owner-facing Ask with a single "retry"
-// option; answering it clears the hold and dispatches a fresh attempt for the current rev.
-func TestWakeBudgetEscalationOpensOwnerAsk(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		prefix string
-		open   func(c command, d domain.Dossier) error
-	}{
-		{
-			name:   "wake budget exhausted",
-			prefix: l2WakeBudgetAskPrefix,
-			open: func(c command, d domain.Dossier) error {
-				d, err := c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
-				if err != nil {
-					return err
-				}
-				return c.openL3HoldAsk(d, l2WakeBudgetAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 wake budget exhausted"))
-			},
-		},
-		{
-			name:   "escalate intent",
-			prefix: escalateIntentAskPrefix,
-			open: func(c command, d domain.Dossier) error {
-				d, err := c.setWaiting(d, domain.WaitL3, "l2_escalate_intent")
-				if err != nil {
-					return err
-				}
-				return c.openL3HoldAsk(d, escalateIntentAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 escalated an ambiguous intent to L3"))
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newL3HoldFixture(t)
-			d := f.createDossier(t)
-
-			_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-				return struct{}{}, tc.open(c, d)
-			})
-			check(t, err)
-
-			d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-			equal(t, "waiting on l3 while ask is open", d.WaitingOn, domain.WaitL3)
-
-			ask := openAskFor(t, f.svc, f.ctx, d.ID)
-			if ask.Addressee != owner.ID {
-				t.Fatalf("ask addressee = %q, want owner", ask.Addressee)
-			}
-			if !strings.HasPrefix(ask.RootCauseKey, tc.prefix) {
-				t.Fatalf("ask root cause = %q, want prefix %q", ask.RootCauseKey, tc.prefix)
-			}
-			if len(ask.Options) != 1 || ask.Options[0] != "retry" {
-				t.Fatalf("ask options = %v, want [retry]", ask.Options)
-			}
-
-			unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
-
-			d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-			equal(t, "l3 hold released after retry", d.WaitingOn, domain.WaitNone)
-
-			// A fresh wake budget means the dossier is leasable again without another sweep.
-			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-			equal(t, "lease after retry", pull.Leased, true)
-		})
-	}
 }
 
 // spendWakeTriggers records n consumed wake triggers for d's current intent revision, each
@@ -226,259 +104,441 @@ func spendWakeTriggers(t *testing.T, f l3HoldFixture, d domain.Dossier, n, seq i
 	check(t, err)
 }
 
-// spendWakeBudget records MaxWakesPerDossierRev consumed wake triggers for d's current intent
-// revision, as coord's own CloseWindow would have, so the next trigger spends L0's one
-// automatic extra wake for the rev (coord.waker.wakeBudgetDecision) instead of waking L2 for
-// free (SPEC §4.2, coord.MaxWakesPerDossierRev).
-func spendWakeBudget(t *testing.T, f l3HoldFixture, d domain.Dossier) {
-	t.Helper()
-	spendWakeTriggers(t, f, d, coord.MaxWakesPerDossierRev, 0)
-}
-
-// TestWakeBudgetAskRetryClearsHoldAndGrantsFreshBudget proves the L3 steer follow-up to
-// TestWakeBudgetEscalationOpensOwnerAsk: answering a wake-budget-exhausted Ask's "retry" must
-// not just clear waiting_on (that part already passed); it must also grant a fresh wake budget
-// for the current intent_rev, so the very next L2 wake trigger wakes L2 again instead of
-// immediately re-escalating to L3 on the same spent budget (coord/shard.go dossierWakes).
-func TestWakeBudgetAskRetryClearsHoldAndGrantsFreshBudget(t *testing.T) {
-	f := newL3HoldFixture(t)
-	d := f.createDossier(t)
-	spendWakeBudget(t, f, d)
-
-	// The next wake trigger, with the budget already spent, spends L0's one automatic extra
-	// wake for this intent_rev instead of escalating (not a bare setWaiting: this goes through
-	// the real coordinator wake-budget check).
-	_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-		fresh, err := c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return struct{}{}, err
+// openEveryHoldAsk opens one Ask of each kind that explains an L3 hold.
+func openEveryHoldAsk(c command, d domain.Dossier) error {
+	for _, prefix := range []string{domain.ReworkCapAskPrefix, domain.L2WakeBudgetAskPrefix, domain.EscalateIntentAskPrefix, domain.FixForwardNoNewTestAskPrefix} {
+		if err := c.openHoldAsk(d, prefix+string(d.ID), "Why alice's item is held.", "retry", "cancel"); err != nil {
+			return err
 		}
-		return struct{}{}, c.noteWakeTrigger(fresh, domain.WakeAcceptanceFailure, "acceptance check failed")
-	})
-	check(t, err)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l2 for the automatic extra wake", d.WaitingOn, domain.WaitL2)
-
-	// Spend that extra wake too, as coord's own CloseWindow would: now the next trigger for the
-	// same intent_rev escalates to L3.
-	spendWakeTriggers(t, f, d, 1, coord.MaxWakesPerDossierRev)
-	_, err = write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-		fresh, err := c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, c.noteWakeTrigger(fresh, domain.WakeAcceptanceFailure, "acceptance check failed again")
-	})
-	check(t, err)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l3 once wake budget is spent", d.WaitingOn, domain.WaitL3)
-	ask := openAskFor(t, f.svc, f.ctx, d.ID)
-	if !strings.HasPrefix(ask.RootCauseKey, l2WakeBudgetAskPrefix) {
-		t.Fatalf("ask root cause = %q, want prefix %q", ask.RootCauseKey, l2WakeBudgetAskPrefix)
 	}
-
-	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "l3 hold released after retry", d.WaitingOn, domain.WaitNone)
-
-	// The dossier's one scheduled worker run from the retry needs to finish before another
-	// wake trigger can be noted against it (noteWakeTrigger only applies to a live dossier,
-	// and the retry already queued one); record it as failed so the next wake is legitimate.
-	pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-	equal(t, "retry lease", pull.Leased, true)
-	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
-		RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
-	}))(t)
-
-	// A fresh wake budget: the next L2 wake trigger for the same intent rev wakes L2 again
-	// instead of immediately re-escalating to L3.
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l2 for a fresh wake, not re-escalated", d.WaitingOn, domain.WaitL2)
+	return nil
 }
 
-// TestEscalateIntentAskRetryClearsHold is the escalate_intent counterpart to
-// TestWakeBudgetAskRetryClearsHoldAndGrantsFreshBudget: answering retry on an escalate_intent
-// Ask must also grant a fresh wake budget for the current intent_rev, not just clear the wait.
-func TestEscalateIntentAskRetryClearsHold(t *testing.T) {
-	f := newL3HoldFixture(t)
-	d := f.createDossier(t)
-	spendWakeBudget(t, f, d)
-
-	_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
-		fresh, err := c.tx.Dossier(c.ctx, d.ID)
-		if err != nil {
-			return struct{}{}, err
-		}
-		fresh, err = c.setWaiting(fresh, domain.WaitL3, "l2_escalate_intent")
-		if err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, c.openL3HoldAsk(fresh, escalateIntentAskPrefix+string(fresh.ID),
-			l3HoldAskQuestion(fresh, "L2 escalated an ambiguous intent to L3"))
-	})
-	check(t, err)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l3 while ask is open", d.WaitingOn, domain.WaitL3)
-	ask := openAskFor(t, f.svc, f.ctx, d.ID)
-	if !strings.HasPrefix(ask.RootCauseKey, escalateIntentAskPrefix) {
-		t.Fatalf("ask root cause = %q, want prefix %q", ask.RootCauseKey, escalateIntentAskPrefix)
-	}
-
-	unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: "retry"}))(t)
-
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "l3 hold released after retry", d.WaitingOn, domain.WaitNone)
-
-	pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-	equal(t, "retry lease", pull.Leased, true)
-	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
-		RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
-	}))(t)
-
-	// A fresh wake budget: the next L2 wake trigger for the same intent rev wakes L2 again
-	// instead of immediately re-escalating to L3.
-	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
-	equal(t, "waiting on l2 for a fresh wake, not re-escalated", d.WaitingOn, domain.WaitL2)
-}
-
-func TestReworkBudgetAskClosesWhenObsolete(t *testing.T) {
-	assertWithdrawnObsolete := func(t *testing.T, ff *fleetFixture, askID domain.ID) {
-		t.Helper()
-		ctx := ff.t.Context()
-		closed := unwrap(ff.svc.Ask(ctx, askID))(t)
-		equal(t, "ask withdrawn", closed.State, domain.AskWithdrawn)
-		if closed.AnswerOption != nil || closed.AnswerVerdict != nil {
-			t.Fatalf("expected no answer on obsolete close, got option=%v verdict=%v", closed.AnswerOption, closed.AnswerVerdict)
-		}
-		rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t)
-		found := false
-		for _, row := range rows {
-			if row.EntityID != askID {
-				continue
+// TestHoldAskRetry: every hold tells the owner why through one Ask that L0 opens. "retry" ends
+// the hold with all its Asks, queues a worker and grants a fresh wake budget.
+func TestHoldAskRetry(t *testing.T) {
+	const retry, retryOrCancel = "retry", "retry,cancel"
+	for _, tc := range []struct {
+		prefix, options string
+		hold            func(t *testing.T, f l3HoldFixture, d domain.Dossier)
+	}{
+		{domain.ReworkCapAskPrefix, retryOrCancel, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+			f.write(t, func(c command) error {
+				c.actor = f.nodeActor
+				return c.escalateReworkCap(d, "worker run exited cleanly but produced no new commit")
+			})
+		}},
+		{domain.L2WakeBudgetAskPrefix, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+			wake := func(want domain.WaitingOn) {
+				f.write(t, func(c command) error {
+					d, err := c.tx.Dossier(c.ctx, d.ID)
+					if err != nil {
+						return err
+					}
+					return c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "acceptance check failed")
+				})
+				equal(t, "waiting on", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, want)
 			}
-			found = true
-			equal(t, "withdrawn reason code", row.Detail.ReasonCode, "obsolete")
-			equal(t, "not counted as human intervention", row.Detail.HumanIntervention, false)
-		}
-		if !found {
-			t.Fatalf("expected ask.withdrawn audit row for %s", askID)
+			wake(domain.WaitL2) // L0's one automatic extra wake
+			spendWakeTriggers(t, f, d, 1, coord.MaxWakesPerDossierRev)
+			wake(domain.WaitL3)
+		}},
+		{domain.EscalateIntentAskPrefix, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
+			f.write(t, func(c command) error {
+				d, err := c.setWaiting(d, domain.WaitL3, "l2_escalate_intent")
+				if err != nil {
+					return err
+				}
+				return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 escalated an ambiguous intent to L3"), retry)
+			})
+		}},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			f := newL3HoldFixture(t)
+			d := f.createDossier(t)
+			spendWakeTriggers(t, f, d, coord.MaxWakesPerDossierRev, 0)
+			tc.hold(t, f, d)
+			d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
+			equal(t, "waiting on before retry", d.WaitingOn, domain.WaitL3)
+			ask := openAskFor(t, f.svc, f.ctx, d.ID)
+			equal(t, "root cause", ask.RootCauseKey, tc.prefix+string(d.ID))
+			equal(t, "addressee", ask.Addressee, owner.ID)
+			equal(t, "options", strings.Join(ask.Options, ","), tc.options)
+			for _, row := range unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}}))(t) {
+				equal(t, "opened by", row.Actor, l0)
+			}
+			f.write(t, func(c command) error {
+				return c.openHoldAsk(d, domain.FixForwardNoNewTestAskPrefix+string(d.ID), "Another reason.", "acknowledge")
+			})
+
+			unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: retry}))(t)
+			equal(t, "waiting on after retry", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
+			equal(t, "open Asks after retry", len(unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t).OpenAsks), 0)
+
+			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+			equal(t, "retry lease", pull.Leased, true)
+			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+				RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			}))(t)
+			equal(t, "next failure wakes L2 again", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitL2)
+		})
+	}
+}
+
+// TestHoldAsksCloseWithTheHold: whatever ends a hold withdraws every Ask that explains it, not as
+// an answer by the owner, and leaves the other Asks of the item open.
+func TestHoldAsksCloseWithTheHold(t *testing.T) {
+	answerCancel := func(ff *fleetFixture, d domain.Dossier) {
+		for _, ask := range unwrap(ff.db.tx.Asks(ff.t.Context(), &d.ID))(ff.t) {
+			if strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix) {
+				unwrap(ff.svc.AnswerAsk(ff.t.Context(), owner, AskAnswer{AskID: ask.ID, Option: "cancel"}))(ff.t)
+			}
 		}
 	}
+	cancel := func(ff *fleetFixture, d domain.Dossier) { ff.steer(d, domain.SteerCancel, domain.SteerPayload{}) }
+	for _, tc := range []struct {
+		name  string
+		from  domain.DossierState
+		end   func(ff *fleetFixture, d domain.Dossier)
+		state domain.DossierState
+	}{
+		{"goal steer", domain.DossierOpen, func(ff *fleetFixture, d domain.Dossier) {
+			ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal for alice"}})
+		}, domain.DossierOpen},
+		{"approach steer and note keep the hold", domain.DossierOpen, func(ff *fleetFixture, d domain.Dossier) {
+			text := "Try a different approach for bob"
+			ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &text})
+			d = ff.dossier(d.ID)
+			unwrap(ff.svc.ApplySteer(ff.t.Context(), owner, steer.Request{
+				DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &text},
+			}))(ff.t)
+		}, ""},
+		{"confirmation", domain.DossierDelivered, func(ff *fleetFixture, d domain.Dossier) {
+			unwrap(write(ff.t.Context(), ff.svc.(*service), l0, func(c command) (domain.Dossier, error) {
+				return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{})
+			}))(ff.t)
+		}, domain.DossierConfirmed},
+		{"cancel steer", domain.DossierOpen, cancel, domain.DossierCancelled},
+		{"cancel answer", domain.DossierOpen, answerCancel, domain.DossierCancelled},
+		{"cancel answer on a parked item", domain.DossierParked, answerCancel, domain.DossierCancelled},
+		{"fold", domain.DossierCancelled, func(ff *fleetFixture, d domain.Dossier) {
+			parent := unwrap(ff.svc.CreateDossier(ff.t.Context(), owner, ff.draft()))(ff.t)
+			unwrap(ff.svc.FoldDossier(ff.t.Context(), owner, d.ID, d.Rev, parent.ID))(ff.t)
+		}, domain.DossierCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			ff, d, _ := unmergedFixture(t)
+			d.State, d.WaitingOn = tc.from, domain.WaitL3
+			if tc.from == domain.DossierParked {
+				d.ParkReason = &domain.ParkReason{Kind: domain.ParkSteer, Text: "alice waits"}
+			}
+			put(&ff.db.tx.dossiers, d.ID, d)
+			unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) { return struct{}{}, openEveryHoldAsk(c, d) }))(t)
+			other := domain.Ask{
+				ID: "other", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+				RootCauseKey: domain.ConsolidateIntentAskPrefix + string(d.ID), Question: "Keep this open for bob?",
+				Options: []string{"yes"}, Deadline: ff.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: ff.clock.at,
+			}
+			put(&ff.db.tx.asks, other.ID, other)
 
-	escalate := func(t *testing.T, ff *fleetFixture, d domain.Dossier) (domain.Dossier, domain.Ask) {
+			tc.end(ff, ff.dossier(d.ID))
+			if tc.state != "" {
+				equal(t, "state", ff.dossier(d.ID).State, tc.state)
+			}
+			reasons := map[domain.ID]string{}
+			for _, row := range unwrap(ff.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t) {
+				equal(t, "human intervention", row.Detail.HumanIntervention, false)
+				reasons[row.EntityID] = row.Detail.ReasonCode
+			}
+			for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
+				switch {
+				case ask.ID == other.ID:
+					equal(t, "other Ask stays open", ask.State == domain.AskOpen, !(tc.state == domain.DossierCancelled && tc.from != tc.state))
+				case tc.state == "":
+					equal(t, "hold Ask stays open", ask.State, domain.AskOpen)
+				case ask.State == domain.AskWithdrawn:
+					equal(t, "withdrawn without an answer", ask.AnswerOption == nil && ask.AnswerVerdict == nil, true)
+					equal(t, "withdrawn reason", reasons[ask.ID], "obsolete")
+				default:
+					equal(t, "answered option", *ask.AnswerOption, "cancel")
+				}
+			}
+		})
+	}
+}
+
+func TestGrantedL3RetriesReworkBudget(t *testing.T) {
+	setup := func(t *testing.T, withGrant bool) (l3HoldFixture, domain.Dossier, domain.Principal, domain.ID) {
 		t.Helper()
-		ctx := ff.t.Context()
-		_, err := write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) {
-			return struct{}{}, c.escalateReworkCap(d, "alice exhausted rework budget")
+		f := newL3HoldFixture(t)
+		d := f.createDossier(t)
+		l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+		unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
+			Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
+		}))(t)
+		var grantID domain.ID
+		if withGrant {
+			grant := unwrap(f.svc.CreateGrant(f.ctx, owner, CreateGrantRequest{
+				GranteeID: l3.ID, Scope: "acceptance",
+			}))(t)
+			grantID = grant.ID
+		}
+		return f, d, l3, grantID
+	}
+	escalate := func(t *testing.T, f l3HoldFixture, id domain.ID) domain.Ask {
+		t.Helper()
+		_, err := write(f.ctx, f.svc.(*service), l0, func(c command) (struct{}, error) {
+			if err := c.revokeRuns(id, "failed"); err != nil {
+				return struct{}{}, err
+			}
+			d, err := c.tx.Dossier(c.ctx, id)
+			if err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, c.escalateReworkCap(d, "worker run exited cleanly but produced no new commit")
 		})
 		check(t, err)
-		return ff.dossier(d.ID), openAskFor(t, ff.svc, ctx, d.ID)
+		return openAskFor(t, f.svc, f.ctx, id)
 	}
 
-	t.Run("goal_acceptance steer closes rework-cap Ask and leaves other Asks open", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := ff.t.Context()
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		d, ask := escalate(t, ff, d)
+	t.Run("retry queues worker run, records grant and digest, refuses third, allows after goal revision and by person", func(t *testing.T) {
+		f, d, l3, grantID := setup(t, true)
 
-		// An unrelated open Ask on the same item must not be closed.
-		other, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Ask, error) {
+		// First retry succeeds, queues a worker run, records L3 + grant + reason, and enters the daily digest.
+		ask1 := escalate(t, f, d.ID)
+		f.write(t, func(c command) error {
+			return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), "Another reason.", "retry")
+		})
+		ans1 := unwrap(f.svc.AnswerAsk(f.ctx, l3, AskAnswer{
+			AskID: ask1.ID, Option: "retry", Reason: "transient failure, try again",
+		}))(t)
+		equal(t, "first retry answered", ans1.State, domain.AskAnswered)
+		equal(t, "first retry option", *ans1.AnswerOption, "retry")
+		equal(t, "wait cleared", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
+
+		pull1 := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "first retry queues a worker run", pull1.Leased, true)
+		equal(t, "first retry run role", pull1.Run.Role, domain.RunWorker)
+
+		var row domain.AuditRow
+		for _, r := range unwrap(f.svc.Audit(f.ctx, store.AuditFilter{
+			DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskAnswered},
+		}))(t) {
+			if r.EntityID == ask1.ID {
+				row = r
+			}
+		}
+		equal(t, "recorded as the L3", row.Actor, l3)
+		equal(t, "not a person", row.Detail.HumanIntervention, false)
+		equal(t, "grant recorded", slices.Contains(row.Detail.RelatedIDs, grantID), true)
+		equal(t, "reason recorded", len(row.Detail.Changes), 1)
+		withdrawn := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventAskWithdrawn}}))(t)
+		equal(t, "other hold Ask withdrawn", len(withdrawn), 1)
+		equal(t, "withdrawal is no delegated answer", withdrawn[0].Detail.ReasonCode, "obsolete")
+		equal(t, "withdrawal cites no grant", slices.Contains(withdrawn[0].Detail.RelatedIDs, grantID), false)
+
+		check(t, f.svc.Sweep(f.ctx))
+		digests := unwrap(f.svc.Digests(f.ctx, domain.DigestRelayedDaily))(t)
+		equal(t, "one daily digest", len(digests), 1)
+		equal(t, "digest addressee", digests[0].Addressee, owner.ID)
+		sent := unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDigestRelayedSent}}))(t)
+		equal(t, "digest cites the answered Ask", slices.Contains(sent[0].Detail.RelatedIDs, ask1.ID), true)
+
+		// Second retry in the same goal revision succeeds too.
+		ask2 := escalate(t, f, d.ID)
+		unwrap(f.svc.AnswerAsk(f.ctx, l3, AskAnswer{
+			AskID: ask2.ID, Option: "retry", Reason: "second attempt with clean state",
+		}))(t)
+		pull2 := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "second retry queues a worker run", pull2.Leased, true)
+
+		// Third retry in the same goal revision is refused.
+		ask3 := escalate(t, f, d.ID)
+		_, err := f.svc.AnswerAsk(f.ctx, l3, AskAnswer{
+			AskID: ask3.ID, Option: "retry", Reason: "third attempt",
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("third retry err = %v, want ErrInvalid", err)
+		}
+		if !strings.Contains(err.Error(), "person") || !strings.Contains(err.Error(), "goal") {
+			t.Fatalf("third retry err = %q, want message saying the person has to decide or the goal has to change", err.Error())
+		}
+		equal(t, "third ask stays open", unwrap(f.svc.Ask(f.ctx, ask3.ID))(t).State, domain.AskOpen)
+
+		// The person can still retry after the L3 limit.
+		ans3 := unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask3.ID, Option: "retry"}))(t)
+		equal(t, "person can retry after limit", ans3.State, domain.AskAnswered)
+		pull3 := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+		equal(t, "person retry queues a worker run", pull3.Leased, true)
+
+		// A new goal revision allows the L3 to retry again.
+		cur := unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating,
+			Scope:   domain.SteerGoalAcceptance,
+			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Ship the revised change"}},
+		}))(t)
+		ask4 := escalate(t, f, d.ID)
+		ans4 := unwrap(f.svc.AnswerAsk(f.ctx, l3, AskAnswer{
+			AskID: ask4.ID, Option: "retry", Reason: "new goal revision",
+		}))(t)
+		equal(t, "retry allowed after new goal revision", ans4.State, domain.AskAnswered)
+	})
+
+	t.Run("no grant", func(t *testing.T) {
+		f, d, l3, _ := setup(t, false)
+		ask := escalate(t, f, d.ID)
+		_, err := f.svc.AnswerAsk(f.ctx, l3, AskAnswer{AskID: ask.ID, Option: "retry", Reason: "no grant"})
+		if !errors.Is(err, ErrForbidden) {
+			t.Fatalf("no grant err = %v, want ErrForbidden", err)
+		}
+		equal(t, "ask stays open", unwrap(f.svc.Ask(f.ctx, ask.ID))(t).State, domain.AskOpen)
+	})
+
+	t.Run("missing reason", func(t *testing.T) {
+		f, d, l3, _ := setup(t, true)
+		ask := escalate(t, f, d.ID)
+		_, err := f.svc.AnswerAsk(f.ctx, l3, AskAnswer{AskID: ask.ID, Option: "retry", Reason: " "})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("missing reason err = %v, want ErrInvalid", err)
+		}
+		equal(t, "ask stays open", unwrap(f.svc.Ask(f.ctx, ask.ID))(t).State, domain.AskOpen)
+	})
+
+	t.Run("cancel refused", func(t *testing.T) {
+		f, d, l3, _ := setup(t, true)
+		ask := escalate(t, f, d.ID)
+		_, err := f.svc.AnswerAsk(f.ctx, l3, AskAnswer{AskID: ask.ID, Option: "cancel", Reason: "cannot fix"})
+		if !errors.Is(err, ErrForbidden) {
+			t.Fatalf("cancel err = %v, want ErrForbidden", err)
+		}
+		equal(t, "ask stays open", unwrap(f.svc.Ask(f.ctx, ask.ID))(t).State, domain.AskOpen)
+		if got := unwrap(f.svc.Dossier(f.ctx, d.ID))(t).State; got == domain.DossierCancelled {
+			t.Fatalf("dossier cancelled by L3")
+		}
+	})
+}
+
+func TestCallerCannotForgeKernelRootCause(t *testing.T) {
+	f := newL3HoldFixture(t)
+	d := f.createDossier(t)
+	l3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
+		Principal: l3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
+	}))(t)
+	unwrap(f.svc.CreateGrant(f.ctx, owner, CreateGrantRequest{
+		GranteeID: l3.ID, Scope: "acceptance",
+	}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+	equal(t, "leased run for OpenAsk", pull.Leased, true)
+	runActor := domain.Principal{ID: pull.Run.ID, Kind: domain.PrincipalRun}
+
+	expectedPrefixes := []string{
+		"relayed_spot_check:",
+		"delivery_spot_check:",
+		"consolidate_intent_revision:",
+		"rework_cap:",
+		"l2_wake_budget_exhausted:",
+		"escalate_intent:",
+		"fix_forward_no_new_test:",
+		"post_merge_regression:",
+		"outcome_unknown:",
+		"credential_invalid:",
+		"upgrade_available:",
+		"upgrade_rollback:",
+		"l3_attention:",
+		"merge_scope:",
+		"merge_retry_limit:",
+		"l2_unavailable:",
+	}
+	gotPrefixes := slices.Clone(reservedAskRootCausePrefixes)
+	wantSorted := slices.Clone(expectedPrefixes)
+	slices.Sort(gotPrefixes)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotPrefixes, wantSorted) {
+		t.Fatalf("reservedAskRootCausePrefixes = %v, want %v", gotPrefixes, wantSorted)
+	}
+
+	for _, prefix := range expectedPrefixes {
+		for _, tc := range []struct {
+			name  string
+			actor domain.Principal
+		}{
+			{name: "run", actor: runActor},
+			{name: "l3", actor: l3},
+		} {
+			_, err := f.svc.OpenAsk(f.ctx, tc.actor, AskRequest{
+				Kind:         domain.AskProductTradeoff,
+				DossierIDs:   []domain.ID{d.ID},
+				RootCauseKey: prefix + string(d.ID),
+				Question:     "Forged kernel Ask?",
+				Options:      []string{"retry", "cancel"},
+			})
+			if !errors.Is(err, ErrForbidden) {
+				t.Fatalf("%s with prefix %q err = %v, want ErrForbidden", tc.name, prefix, err)
+			}
+			if !strings.Contains(err.Error(), prefix) {
+				t.Fatalf("%s with prefix %q err = %q, want prefix named in error", tc.name, prefix, err.Error())
+			}
+		}
+
+		opened, err := write(f.ctx, f.svc.(*service), l0, func(c command) (domain.Ask, error) {
 			return c.openAsk(domain.Ask{
 				Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-				RootCauseKey: domain.ConsolidateIntentAskPrefix + string(d.ID), Question: "Keep this open for bob?",
-				Options: []string{"yes", "no"}, Deadline: c.at.Add(24 * time.Hour),
-				TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+				RootCauseKey: prefix + string(d.ID), Question: "Kernel Ask", Options: []string{"ok"},
+				Deadline: c.at.Add(24 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting,
+				Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 			})
 		})
 		check(t, err)
+		equal(t, "kernel opened prefix "+prefix, opened.RootCauseKey, prefix+string(d.ID))
+	}
 
-		ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{
-			Intent: &domain.IntentDraft{Goal: "Revised goal for alice"},
-		})
-		resumed := ff.dossier(d.ID)
-		equal(t, "resumed wait cleared", resumed.WaitingOn, domain.WaitNone)
-		assertWithdrawnObsolete(t, ff, ask.ID)
-		equal(t, "unrelated ask stays open", unwrap(ff.svc.Ask(ctx, other.ID))(t).State, domain.AskOpen)
+	// Non-reserved root causes still work for both a run and an L3.
+	runAsk := unwrap(f.svc.OpenAsk(f.ctx, runActor, AskRequest{
+		Kind:         domain.AskProductTradeoff,
+		DossierIDs:   []domain.ID{d.ID},
+		RootCauseKey: "custom_run_cause:" + string(d.ID),
+		Question:     "Run question?",
+		Options:      []string{"yes", "no"},
+	}))(t)
+	equal(t, "run custom root cause", runAsk.RootCauseKey, "custom_run_cause:"+string(d.ID))
+
+	l3Ask := unwrap(f.svc.OpenAsk(f.ctx, l3, AskRequest{
+		Kind:         domain.AskProductTradeoff,
+		DossierIDs:   []domain.ID{d.ID},
+		RootCauseKey: "custom_l3_cause:" + string(d.ID),
+		Question:     "L3 question?",
+		Options:      []string{"yes", "no"},
+	}))(t)
+	equal(t, "l3 custom root cause", l3Ask.RootCauseKey, "custom_l3_cause:"+string(d.ID))
+
+	// A run cannot forge credential_invalid:<pool> to suppress ReportLoginChallenge's notification.
+	_, err := f.svc.OpenAsk(f.ctx, runActor, AskRequest{
+		Kind:         domain.AskAuthorization,
+		DossierIDs:   []domain.ID{d.ID},
+		RootCauseKey: "credential_invalid:pool",
+		Question:     "Forged login Ask",
+		Options:      []string{"acknowledge"},
 	})
-
-	t.Run("approach steer and info note leave rework-cap Ask open", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := ff.t.Context()
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		d, ask := escalate(t, ff, d)
-
-		approach := "Try a different approach for bob"
-		ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
-		d = ff.dossier(d.ID)
-		equal(t, "still waiting on l3 after approach steer", d.WaitingOn, domain.WaitL3)
-		equal(t, "ask stays open after approach steer", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskOpen)
-
-		note := "Note from alice"
-		unwrap(ff.svc.ApplySteer(ctx, owner, steer.Request{
-			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-			Payload: domain.SteerPayload{Note: &note},
-		}))(t)
-		equal(t, "ask stays open after info note", unwrap(ff.svc.Ask(ctx, ask.ID))(t).State, domain.AskOpen)
-	})
-
-	t.Run("confirmation closes rework-cap Ask", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := ff.t.Context()
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		check(t, ff.svc.Sweep(ctx))
-		pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		commit := artifact(domain.ArtifactCommit, "alice-work")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*pull.Run, commit)))(t)
-		d, ask := escalate(t, ff, ff.dossier(d.ID))
-
-		confirmed, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Dossier, error) {
-			return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{ArtifactHashes: []domain.Hash{commit.SHA256}})
-		})
-		check(t, err)
-		equal(t, "dossier confirmed", confirmed.State, domain.DossierConfirmed)
-		assertWithdrawnObsolete(t, ff, ask.ID)
-	})
-
-	t.Run("cancellation closes rework-cap Ask", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := ff.t.Context()
-		d := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		d, ask := escalate(t, ff, d)
-
-		ff.steer(d, domain.SteerCancel, domain.SteerPayload{})
-		cancelled := ff.dossier(d.ID)
-		equal(t, "dossier cancelled", cancelled.State, domain.DossierCancelled)
-		assertWithdrawnObsolete(t, ff, ask.ID)
-	})
-
-	t.Run("fold closes rework-cap Ask", func(t *testing.T) {
-		ff := newFleetFixture(t)
-		ctx := ff.t.Context()
-		parent := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		child := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
-			KRID: parent.KRID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Duplicate item for bob"},
-		}))(t)
-		ff.steer(child, domain.SteerCancel, domain.SteerPayload{})
-		child = ff.dossier(child.ID)
-		// Simulate a rework-cap Ask still open on the terminal child before folding.
-		ask, err := write(ctx, ff.svc.(*service), l0, func(c command) (domain.Ask, error) {
-			return c.openAsk(domain.Ask{
-				Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{child.ID},
-				RootCauseKey: reworkCapAskPrefix + string(child.ID), Question: "Rework budget exhausted.",
-				Options: []string{"retry", "cancel"}, Deadline: c.at.Add(24 * time.Hour),
-				TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-			})
-		})
-		check(t, err)
-
-		folded := unwrap(ff.svc.FoldDossier(ctx, owner, child.ID, child.Rev, parent.ID))(t)
-		if folded.FoldedInto == nil || *folded.FoldedInto != parent.ID {
-			t.Fatalf("expected child folded into %s, got %+v", parent.ID, folded.FoldedInto)
-		}
-		assertWithdrawnObsolete(t, ff, ask.ID)
-	})
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("run with credential_invalid prefix err = %v, want ErrForbidden", err)
+	}
+	var pushed []string
+	svc := f.svc.(*service)
+	svc.cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+		pushed = append(pushed, text)
+		return true, "", nil
+	}
+	deviceURL := "https://login.example.invalid/device?code=REAL-CODE"
+	loginAsk := unwrap(f.svc.ReportLoginChallenge(f.ctx, f.nodeActor, ReportLoginChallengeRequest{
+		PoolID: "pool", NodeID: f.node.ID, DeviceURL: deviceURL, ExpiresAt: svc.clock.Now().Add(15 * time.Minute),
+	}))(t)
+	equal(t, "login ask root cause", loginAsk.RootCauseKey, "credential_invalid:pool")
+	equal(t, "notifier call count", len(pushed), 1)
+	if !strings.Contains(pushed[0], deviceURL) {
+		t.Fatalf("notifier text %q missing sign-in link %q", pushed[0], deviceURL)
+	}
 }

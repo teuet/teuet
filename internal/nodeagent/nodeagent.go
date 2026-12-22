@@ -329,6 +329,14 @@ type Config struct {
 	// version costs nothing, but an auto policy's check can download a release tarball, so
 	// it runs far less often than the heartbeat that merely learns the target.
 	UpgradeCheckInterval time.Duration
+	// ConfigFile is the node home config file (node.json) watched on every heartbeat for
+	// live runtime and concurrency changes without restarting (SPEC §9.3). Empty disables reload.
+	ConfigFile string
+	// FixedRuntimes, FixedConcurrency, and FixedVerifierConcurrency mark settings supplied
+	// by CLI flags so they stay fixed until the next start even when ConfigFile changes.
+	FixedRuntimes            bool
+	FixedConcurrency         bool
+	FixedVerifierConcurrency bool
 }
 
 // Agent runs the pull-only node execution lifecycle (SPEC §4.1, §8.1, §8.3, §9.4, §12.2).

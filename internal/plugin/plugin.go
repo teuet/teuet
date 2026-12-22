@@ -19,7 +19,7 @@ var (
 	ErrProbeFailed        = errors.New("runtime probe suite failed")
 )
 
-// Kind identifies one of the four out-of-process plugin categories (SPEC §12.1).
+// Kind identifies one of the five out-of-process plugin categories (SPEC §12.1).
 type Kind string
 
 const (
@@ -27,6 +27,8 @@ const (
 	KindObserver Kind = "observer"
 	KindNotifier Kind = "notifier"
 	KindVerifier Kind = "verifier"
+	// KindPublisher hands finished work to an external system (SPEC §12.3).
+	KindPublisher Kind = "publisher"
 )
 
 // Handshake is the opening JSON line emitted by a plugin on stdout over stdio (SPEC §12.2).

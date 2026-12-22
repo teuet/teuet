@@ -247,6 +247,10 @@ func (d *fakeDispatch) ReapUnleasableQueuedRuns(context.Context, store.Tx, []dom
 	return nil, nil
 }
 
+func (d *fakeDispatch) RechooseMovedRuns(context.Context, store.Tx, domain.ID, []domain.PoolSnapshot, time.Time) error {
+	return nil
+}
+
 func (d *fakeDispatch) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req dispatch.KernelFailureRequest) (dispatch.KernelFailureResult, error) {
 	fc := domain.FailureEnvironment
 	var openPool *domain.ID
@@ -1424,7 +1428,7 @@ func TestQuotaReceiptReroutesQueuedRun(t *testing.T) {
 			ff.clock.at = ff.clock.at.Add(time.Second)
 			receipt := RunReceipt{
 				RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunFailed,
-				ErrorClass: string(tc.class), RetryAt: ptr(ff.clock.at.Add(5 * time.Minute)),
+				ErrorClass: string(tc.class), RetryAt: ptr(ff.clock.at.Add(2 * time.Hour)),
 			}
 			stale := receipt
 			stale.LeaseEpoch++

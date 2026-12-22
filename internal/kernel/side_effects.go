@@ -544,7 +544,7 @@ func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEf
 			Kind:           domain.AskIrreversibleRisk,
 			Addressee:      d.Owner,
 			DossierIDs:     []domain.ID{d.ID},
-			RootCauseKey:   "outcome_unknown:" + string(next.OpID),
+			RootCauseKey:   outcomeUnknownAskPrefix + string(next.OpID),
 			Question:       fmt.Sprintf("Side effect %s on %s has unknown outcome (%s); query target before retry", next.Action, next.Target, next.OpID),
 			Options:        []string{"resolved_committed", "resolved_not_applied", "park"},
 			Deadline:       c.at.Add(askDuration(domain.AskIrreversibleRisk)),
@@ -607,7 +607,7 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 		}
 
 		// Close any open outcome_unknown Ask now that external state has been resolved.
-		rootKey := "outcome_unknown:" + string(next.OpID)
+		rootKey := outcomeUnknownAskPrefix + string(next.OpID)
 		asks, err := c.tx.Asks(ctx, &next.DossierID)
 		if err != nil {
 			return domain.SideEffect{}, err
@@ -665,11 +665,13 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	return next, nil
 }
 
+const outcomeUnknownAskPrefix = "outcome_unknown:"
+
 // irreversibleAskResolution maps an answered irreversible_risk Ask's option to the
 // side-effect outcome it resolves, so `ask answer` and `side-effect resolve` share one
 // resolution path instead of the ask-only recording that silently skipped retry (N5).
 func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, domain.SideEffectState, bool) {
-	opID, ok := strings.CutPrefix(ask.RootCauseKey, "outcome_unknown:")
+	opID, ok := strings.CutPrefix(ask.RootCauseKey, outcomeUnknownAskPrefix)
 	if ask.Kind != domain.AskIrreversibleRisk || !ok {
 		return "", "", false
 	}

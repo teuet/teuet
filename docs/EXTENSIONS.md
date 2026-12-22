@@ -100,6 +100,60 @@ is offline. The handshake is optional.
 }
 ```
 
+### Publisher (experimental)
+
+The node starts the publisher command once per call, writes one JSON request
+line to stdin and reads stdout: the handshake line, then one reply line. The
+handshake is `{"kind":"publisher","contract_version":"1.0","capabilities":[...]}`
+and lists the operations. `publish` and `query` are required. `withdraw` is
+optional. The publisher keeps no state in memory, because every call is a new
+process. The contract stays experimental until two independent publishers run
+on it.
+
+| Request | Fields |
+|---|---|
+| `publish` | `op, op_id, target, repository, commit, base, delivery_sha256`. Create or update the external change and return without waiting for people. `repository` is a local path the node owns. `commit` and `base` are commit IDs in it. |
+| `query` | `op, op_id, target, repository, external_ref`. Read the current state. `external_ref` is optional: the publisher finds the change from `op_id` and `target` alone, so `publish` writes `op_id` into the external change. |
+| `withdraw` | `op, op_id, target, external_ref`. Close the external change if it is still open. |
+
+A reply is `{state, external_ref, observed_commit, result_ref, reason,
+retry_after_seconds}`. `state` is `submitted`, `committed`, `rejected` or
+`unknown`. `submitted` and `committed` carry `external_ref`, and `committed`
+carries `observed_commit`. A call that could not reach the system, was rate
+limited or lacked credentials replies `{error: {class, message},
+retry_after_seconds}` instead, with class `transient`, `auth` or `invalid`.
+That means nothing was learned and the client never reads it as a state.
+
+Rules, enforced by `TestPublisherContract`:
+
+- The same `op_id` with the same commit takes effect once.
+- The same `op_id` with another commit updates the same external change.
+- `unknown` is only for a change whose fate cannot be determined, including an
+  `op_id` that was never published. It is not a rejection.
+- For `committed` the publisher has fetched `observed_commit` into `repository`,
+  because an external merge may rewrite the commit. The node compares content
+  itself.
+- The publisher holds its own credentials, gets none from teuet and never
+  prints them.
+- `reason` and error messages are untrusted text. The client redacts and bounds
+  them.
+
+The client (`NewCommandPublisher` in `internal/plugin`) runs each call under a
+deadline, checks the handshake and version, limits the output to 64 KiB, and
+rejects unknown states, missing fields and an `observed_commit` that is not a
+commit ID. Several repositories per item and artifacts other than commits are
+not covered. Exit status is not part of the contract; the reply is.
+
+```json
+{
+  "authority": "configured node agent",
+  "handshake": {"kind":"publisher","contract_version":"1.0","capabilities":["publish","query","withdraw"]},
+  "request": {"op":"publish","op_id":"op-alice-1","target":"example.invalid/alice/project:main","repository":"/var/lib/teuet/alice-project","commit":"<commit>","base":"<base>","delivery_sha256":"<sha256>"},
+  "reply": {"state":"submitted","external_ref":"change-1"},
+  "failure": {"error":{"class":"transient","message":"rate limited"},"retry_after_seconds":30}
+}
+```
+
 ### Message verifier and verifier scripts
 
 Both commands run under the account that configured the local integration and
@@ -223,7 +277,7 @@ Use the target tag's tests as examples. Under `internal/`, see
 `cli/team_test.go` (message verification), `evolution/pack_test.go`,
 `api/api_test.go` (including SSE), `mcp/{server,operator_tools}_test.go`,
 `kernel/action_token_test.go` and `cas/cas_test.go`.
-The standalone adapter check is planned for M12.
+The standalone adapter check is planned for M12. Run the publisher conformance cases against your command with `TEUET_TEST_PUBLISHER=/absolute/path/to/publisher go test ./internal/plugin -run '^TestPublisherContract$'`; rules that need the fake's controls are skipped. The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
 Portable vectors cover the [policy-pack archive](../internal/genome/testdata/policy-pack.json), [forbidden policy field](../internal/genome/testdata/policy-pack-forbidden.json), and [CAS artifact](../internal/cas/testdata/artifact.json).
 
 See [SETUP](SETUP.md) for MCP. The planned owner-maintained `teuet/extensions`

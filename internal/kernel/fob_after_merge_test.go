@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,114 +58,68 @@ func TestFailOnBaseAfterEarlierMergeUsesFirstMergeBase(t *testing.T) {
 	}
 }
 
-// fixForwardFixture delivers one dossier with a single required probe check and records a
-// committed merge side effect for that delivery, reproducing the dossier goal's live incident:
-// "the first delivery merged (d0b58e7) with its named tests".
-func fixForwardFixture(t *testing.T, acceptance []domain.Check) (*fixture, domain.Dossier) {
-	t.Helper()
-	f := newFixture(t)
-	draft := domain.DossierDraft{KRID: f.kr.ID, Owner: owner.ID,
-		Intent: domain.IntentDraft{Goal: "Ship the fix", Acceptance: acceptance}}
-	d := unwrap(f.svc.CreateDossier(f.t.Context(), owner, draft))(t)
-	d = f.deliver(d)
-
-	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-	put(&f.db.tx.sideEffects, opID, domain.SideEffect{
-		OpID: opID, DossierID: d.ID, RunID: "merge-run", IntentRev: d.Intent.Rev,
-		Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectCommitted,
-		ResultRef: strings.Repeat("c", 40),
-	})
-	return f, f.dossier(d.ID)
-}
-
-// openFixForwardAsk finds the fix-forward-no-new-test Ask for id among f's open asks, if any.
-func openFixForwardAsk(f *fixture, id domain.ID) *domain.Ask {
-	for _, a := range f.db.tx.asks {
-		if a.State != domain.AskOpen || !strings.HasPrefix(a.RootCauseKey, fixForwardNoNewTestAskPrefix) {
-			continue
-		}
-		for _, did := range a.DossierIDs {
-			if did == id {
-				found := a
-				return &found
-			}
+// openFixForwardAsk finds the one open "no new test" Ask of the item, if any.
+func openFixForwardAsk(ff *fleetFixture, id domain.ID) *domain.Ask {
+	ff.t.Helper()
+	var open []domain.Ask
+	for _, a := range unwrap(ff.db.tx.Asks(ff.t.Context(), &id))(ff.t) {
+		if a.State == domain.AskOpen && strings.HasPrefix(a.RootCauseKey, domain.FixForwardNoNewTestAskPrefix) {
+			open = append(open, a)
 		}
 	}
-	return nil
+	if len(open) == 0 {
+		return nil
+	}
+	equal(ff.t, "open fix-forward Asks", len(open), 1)
+	return &open[0]
 }
 
-// TestFixForwardWithoutNewTestRaisesFinding covers the live incident where an L3
-// reject on an already-merged delivery, whose acceptance
-// still names only the checks already proved against that merged commit, looped the item into
-// l2 then l3 with nothing wrong in the change -- because the rework's fail_on_base probe could
-// only ever find those named tests already passing on main. A reject that adds no new required
-// check must instead hold the dossier on WaitL3 behind a "fix-forward has no new failing test"
-// finding, never send it back into a rework the probe cannot meaningfully fail.
+// TestFixForwardWithoutNewTestRaisesFinding: a reject or goal steer on a merged delivery that adds
+// no required check cannot be proven by another rework, so the item stays delivered and is held
+// on L3 behind one Ask. Only a new check sends it back to rework.
 func TestFixForwardWithoutNewTestRaisesFinding(t *testing.T) {
-	landed := domain.Check{ID: "chk-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}
-
-	t.Run("plain reject on a merged delivery", func(t *testing.T) {
-		f, d := fixForwardFixture(t, []domain.Check{landed})
-
-		unwrap(f.svc.RecordVerdict(f.t.Context(), owner, verdict(d, "reject-1", domain.DecisionReject)))(t)
-
-		after := f.dossier(d.ID)
-		equal(t, "merge stands; dossier stays delivered", after.State, domain.DossierDelivered)
-		equal(t, "held on L3 instead of reworked", after.WaitingOn, domain.WaitL3)
-
-		ask := openFixForwardAsk(f, d.ID)
-		if ask == nil {
-			t.Fatal("expected an open fix-forward-no-new-test Ask")
+	reject := func(ff *fleetFixture, id domain.ID) { unwrap(ff.decide(ff.dossier(id), "reject"))(ff.t) }
+	steerGoal := func(added ...domain.Check) func(*fleetFixture, domain.ID) {
+		return func(ff *fleetFixture, id domain.ID) {
+			d := ff.dossier(id)
+			intent := domain.IntentDraft{Goal: d.Intent.Goal + " (reworded)", Acceptance: append(slices.Clone(d.Intent.Acceptance), added...)}
+			ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &intent})
 		}
-		equal(t, "ask addressee", ask.Addressee, owner.ID)
-		if !strings.Contains(ask.Question, "fix-forward has no new failing test") {
-			t.Fatalf("ask question = %q, want it to name the finding", ask.Question)
-		}
-	})
+	}
+	newCheck := domain.Check{ID: "chk-2", Kind: domain.CheckProbe, Spec: "go test ./internal/newfix -run TestNew", Required: true}
+	for _, tc := range []struct {
+		name          string
+		steps         []func(*fleetFixture, domain.ID)
+		held, approve bool // the item is held, and its Ask offers an approval
+	}{
+		{"reject", []func(*fleetFixture, domain.ID){reject}, true, true},
+		{"goal steer with the same checks", []func(*fleetFixture, domain.ID){steerGoal()}, true, false},
+		{"second goal steer with the same checks", []func(*fleetFixture, domain.ID){steerGoal(), steerGoal()}, true, false},
+		{"reject, then goal steer with the same checks", []func(*fleetFixture, domain.ID){reject, steerGoal()}, true, false},
+		{"goal steer with a new check", []func(*fleetFixture, domain.ID){steerGoal(newCheck)}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d, _ := postMergeFixture(t)
+			for _, step := range tc.steps {
+				step(ff, d.ID)
+			}
+			after := ff.dossier(d.ID)
+			ask := openFixForwardAsk(ff, d.ID)
+			if !tc.held {
+				equal(t, "state", after.State, domain.DossierRunning)
+				equal(t, "no Ask", ask == nil, true)
+				return
+			}
+			equal(t, "state", after.State, domain.DossierDelivered)
+			equal(t, "waiting on", after.WaitingOn, domain.WaitL3)
+			equal(t, "addressee", ask.Addressee, owner.ID)
+			equal(t, "names the finding", strings.Contains(ask.Question, "fix-forward has no new failing test"), true)
+			equal(t, "offers an approval", strings.Contains(ask.Question, "approve to accept"), tc.approve)
 
-	t.Run("goal_acceptance steer that repeats the same check holds instead of reworking", func(t *testing.T) {
-		f, d := fixForwardFixture(t, []domain.Check{landed})
-
-		// The goal text changes (so the steer is not a no-op reaffirm) but the acceptance
-		// check does not: still just the one already proved against the merged commit.
-		intent := domain.IntentDraft{Goal: d.Intent.Goal + " (reworded)", Acceptance: []domain.Check{landed}}
-		f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &intent})
-
-		after := f.dossier(d.ID)
-		equal(t, "merge stands; dossier stays delivered", after.State, domain.DossierDelivered)
-		equal(t, "held on L3 instead of reworked", after.WaitingOn, domain.WaitL3)
-		if openFixForwardAsk(f, d.ID) == nil {
-			t.Fatal("expected an open fix-forward-no-new-test Ask after the steer")
-		}
-	})
-
-	t.Run("goal_acceptance steer that adds a genuinely new check reworks as usual", func(t *testing.T) {
-		f, d := fixForwardFixture(t, []domain.Check{landed})
-
-		newCheck := domain.Check{ID: "chk-2", Kind: domain.CheckProbe, Spec: "go test ./internal/newfix -run TestNew", Required: true}
-		intent := domain.IntentDraft{Goal: d.Intent.Goal, Acceptance: []domain.Check{landed, newCheck}}
-		f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &intent})
-
-		after := f.dossier(d.ID)
-		equal(t, "sent back to rework", after.State, domain.DossierRunning)
-		if openFixForwardAsk(f, d.ID) != nil {
-			t.Fatal("expected no fix-forward finding: the steer added a genuinely new check")
-		}
-	})
-
-	t.Run("acknowledging the finding clears the L3 hold without rescheduling work", func(t *testing.T) {
-		f, d := fixForwardFixture(t, []domain.Check{landed})
-
-		unwrap(f.svc.RecordVerdict(f.t.Context(), owner, verdict(d, "reject-2", domain.DecisionReject)))(t)
-		ask := openFixForwardAsk(f, d.ID)
-		if ask == nil {
-			t.Fatal("expected an open fix-forward-no-new-test Ask")
-		}
-
-		unwrap(f.svc.AnswerAsk(f.t.Context(), owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-
-		after := f.dossier(d.ID)
-		equal(t, "hold cleared", after.WaitingOn, domain.WaitNone)
-		equal(t, "still delivered; nothing rescheduled", after.State, domain.DossierDelivered)
-	})
+			unwrap(ff.svc.AnswerAsk(t.Context(), owner, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
+			after = ff.dossier(d.ID)
+			equal(t, "state after acknowledging", after.State, domain.DossierDelivered)
+			equal(t, "waiting on after acknowledging", after.WaitingOn, domain.WaitNone)
+		})
+	}
 }

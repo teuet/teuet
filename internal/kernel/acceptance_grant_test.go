@@ -3,7 +3,6 @@ package kernel
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -89,55 +88,6 @@ func TestGrantedSupervisorClosesHumanCheck(t *testing.T) {
 
 		passProbe(f, d)
 		equal(t, "confirmed once probe passes", f.dossier(d.ID).State, domain.DossierConfirmed)
-	})
-
-	t.Run("acceptance grant on merged item on WaitL3 still requires published-tree check", func(t *testing.T) {
-		ff, d, commit := postMergeFixture(t)
-		oid := strings.Repeat("a", 40)
-		grant := unwrap(ff.svc.CreateGrant(ctx, owner, CreateGrantRequest{
-			GranteeID: aliceL3.ID, Scope: "acceptance",
-		}))(t)
-		stuck := d
-		stuck.Intent.Acceptance = append(slices.Clone(d.Intent.Acceptance),
-			domain.Check{ID: "h1", Kind: domain.CheckHuman, Spec: "owner sign-off", Required: true})
-		stuck.State, stuck.WaitingOn, stuck.ReworkCount = domain.DossierRunning, domain.WaitL3, 1
-		put(&ff.db.tx.dossiers, d.ID, stuck)
-		ask := reworkCapFixtureAsk(ff, d)
-		put(&ff.db.tx.asks, ask.ID, ask)
-
-		// Published-tree check is pending: delegated approval returns the item to delivered
-		// and satisfies the human check, but does not confirm before the probe runs.
-		v := unwrap(ff.svc.RecordVerdict(ctx, aliceL3, delegatedApprove(stuck, "approve-merged-l3", grant.ID)))(t)
-		after := ff.dossier(d.ID)
-		equal(t, "delivered while published-tree check pending", after.State, domain.DossierDelivered)
-		equal(t, "no longer waiting on l3", after.WaitingOn, domain.WaitNone)
-		equal(t, "rework-cap ask withdrawn", unwrap(ff.db.tx.Ask(ctx, ask.ID))(t).State, domain.AskWithdrawn)
-
-		// Published-tree check fails: item still does not confirm.
-		first := ff.leasePublishedVerifier(oid)
-		evFail := artifact(domain.ArtifactLog, "post-merge-probe-fail")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, evFail, domain.VerificationFail)))(t)
-		equal(t, "still delivered after failing published-tree check", ff.dossier(d.ID).State, domain.DossierDelivered)
-
-		// Published-tree check passes on retry: item confirms with the delegated approval
-		// standing in for the human check.
-		second := ff.leasePublishedVerifier(oid)
-		evPass := artifact(domain.ArtifactLog, "post-merge-probe-pass")
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(second, commit, evPass, domain.VerificationPass)))(t)
-		after = ff.dossier(d.ID)
-		equal(t, "confirmed once published-tree check passes", after.State, domain.DossierConfirmed)
-		if after.ConfirmBasis == nil || *after.ConfirmBasis != domain.ConfirmHuman {
-			t.Fatalf("confirm basis = %v, want human", after.ConfirmBasis)
-		}
-
-		rows := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}}))(t)
-		found := false
-		for _, row := range rows {
-			if row.Detail.ReasonCode == "acceptance_satisfied" {
-				found = slices.Contains(row.Detail.RelatedIDs, v.ID) && slices.Contains(row.Detail.RelatedIDs, grant.ID)
-			}
-		}
-		equal(t, "merged confirm evidence cites verdict and grant", found, true)
 	})
 
 	t.Run("without grant and non-human create grant rejected", func(t *testing.T) {

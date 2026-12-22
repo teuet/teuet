@@ -110,6 +110,9 @@ type agent struct {
 	mu             sync.Mutex
 	specs          map[string]RuntimeSpec
 	runtimes       map[string]plugin.Runtime
+	inUse          map[plugin.Runtime]int
+	retired        map[plugin.Runtime]bool
+	activeAdapter  map[domain.ID]plugin.Runtime
 	activeLeases   map[domain.ID]int64
 	activeRuntimes map[domain.ID]activeRuntime
 	// lastEvent is the node-clock time of each active lease's last adapter stream
@@ -136,14 +139,42 @@ type agent struct {
 	// again once the node catches up.
 	upgradeAvailable string
 	upgradeFailure   *string // A pending failure, cleared only when that report is acknowledged.
+	observedInstance string  // current worker instance reported by L0 in the last heartbeat
 	// failed holds runtimes that did not qualify, scheduled for a background
 	// requalification attempt (SPEC §4.3, §8.1, §8.3): a quota failure schedules
 	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
 	// exponential backoff on repeated failure.
 	failed map[string]*failedRuntime
+	// probeWakes tracks per-pool quota reset wakeups for probeLoop (SPEC §8.5).
+	probeWakes map[domain.ID]*poolProbeWake
+	probeSync  chan struct{}
 
-	busy     sync.Map // runtime name → its qualified adapter is executing a run
-	draining atomic.Bool
+	draining       atomic.Bool
+	upgradePending atomic.Bool
+
+	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
+	concurrency                   int
+	configuredVerifierConcurrency int
+	verifierLimit                 int
+	inFlightWorkers               int
+	activeVerifiers               int
+	workerNotify                  chan struct{}
+	verifierNotify                chan struct{}
+	runSlots                      *sync.WaitGroup
+	runClaimCtx                   context.Context
+	runRunCtx                     context.Context
+	spawnedWorkers                int
+	mergeSpawned                  bool
+	slotsClosed                   bool
+
+	// Live node.json watch state: reloadMu serializes heartbeat reloads; configError is
+	// guarded by mu so sendHeartbeat reads it race-free.
+	initialRuntimes  []RuntimeSpec
+	reloadMu         sync.Mutex
+	lastConfigBytes  []byte
+	lastConfigExists bool
+	lastConfigErrKey string
+	configError      string
 
 	// instance is a random id generated once for this `node run` process (SPEC §8.3, §9.3):
 	// it lets the kernel tell this instance from the one that ran before or after it on the
@@ -160,11 +191,6 @@ type agent struct {
 	// idle coordinates this node's Run worker slots' PullLease backoff and coalescing
 	// while idle (SPEC §4.1, §8.3); see idle_poll.go.
 	idle, mergeIdle *idlePoll
-
-	// verifierCap bounds how many verifier (heavy probe/suite) runs this node
-	// executes at once (SPEC §4, requirement 4), independent of the worker slots in
-	// Run: a buffered channel used as a semaphore, sized cfg.VerifierConcurrency.
-	verifierCap chan struct{}
 
 	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §8.3); see
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
@@ -189,6 +215,11 @@ type failedRuntime struct {
 	spec    RuntimeSpec
 	nextAt  time.Time
 	backoff time.Duration
+}
+
+type poolProbeWake struct {
+	resetAt time.Time
+	ch      chan struct{}
 }
 
 // New constructs a pull-only node agent over injected client, plugin host, keystore, worktree, merge, and verifier ports (SPEC §4.1, §12.2).
@@ -220,9 +251,11 @@ func New(
 	if cfg.Concurrency < 0 || (cfg.Concurrency == 0 && cfg.HostL3 == nil) {
 		cfg.Concurrency = 1
 	}
-	if cfg.VerifierConcurrency < 1 {
-		cfg.VerifierConcurrency = max(1, runtime.NumCPU()/8)
+	configuredVerifier := cfg.VerifierConcurrency
+	if configuredVerifier < 0 {
+		configuredVerifier = 0
 	}
+	verifierLimit := effectiveVerifierLimit(configuredVerifier)
 	if cfg.MergeConcurrency < 0 {
 		cfg.MergeConcurrency = 0
 	}
@@ -237,27 +270,37 @@ func New(
 		specs[spec.Name] = spec
 	}
 	a := &agent{
-		cfg:          cfg,
-		client:       client,
-		host:         host,
-		keystore:     keystore,
-		worktrees:    worktrees,
-		mergeRunner:  mergeRunner,
-		verifier:     verifier,
-		clock:        clock,
-		scanContent:  cas.ScanContent,
-		specs:        specs,
-		runtimes:     make(map[string]plugin.Runtime),
-		activeLeases: make(map[domain.ID]int64),
-		lastEvent:    make(map[domain.ID]time.Time),
-		failed:       make(map[string]*failedRuntime),
-		registry:     newProcessRegistry(cfg.StateDir),
-		activeRuns:   newActiveRunRegistry(cfg.StateDir),
-		instance:     rand.Text(),
-		idle:         newIdlePoll(),
-		mergeIdle:    newIdlePoll(),
-		verifierCap:  make(chan struct{}, cfg.VerifierConcurrency),
+		cfg:                           cfg,
+		client:                        client,
+		host:                          host,
+		keystore:                      keystore,
+		worktrees:                     worktrees,
+		mergeRunner:                   mergeRunner,
+		verifier:                      verifier,
+		clock:                         clock,
+		scanContent:                   cas.ScanContent,
+		specs:                         specs,
+		runtimes:                      make(map[string]plugin.Runtime),
+		inUse:                         make(map[plugin.Runtime]int),
+		retired:                       make(map[plugin.Runtime]bool),
+		activeAdapter:                 make(map[domain.ID]plugin.Runtime),
+		activeLeases:                  make(map[domain.ID]int64),
+		lastEvent:                     make(map[domain.ID]time.Time),
+		failed:                        make(map[string]*failedRuntime),
+		concurrency:                   cfg.Concurrency,
+		configuredVerifierConcurrency: configuredVerifier,
+		verifierLimit:                 verifierLimit,
+		workerNotify:                  make(chan struct{}),
+		verifierNotify:                make(chan struct{}),
+		probeSync:                     make(chan struct{}, 1),
+		initialRuntimes:               slices.Clone(cfg.Runtimes),
+		registry:                      newProcessRegistry(cfg.StateDir),
+		activeRuns:                    newActiveRunRegistry(cfg.StateDir),
+		instance:                      rand.Text(),
+		idle:                          newIdlePoll(),
+		mergeIdle:                     newIdlePoll(),
 	}
+	a.initConfigWatch()
 	if cfg.HostL3 != nil {
 		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, claudeContextProbe(*cfg.HostL3))
 		a.hostL3.proof = rand.Text() + rand.Text()
@@ -329,10 +372,9 @@ func (a *agent) syncDeclaredRuntimes(ctx context.Context) error {
 	if a.client == nil {
 		return nil
 	}
-	names := make([]string, 0, len(a.cfg.Runtimes))
-	for _, spec := range a.cfg.Runtimes {
-		names = append(names, spec.Name)
-	}
+	a.mu.Lock()
+	names := slices.Sorted(maps.Keys(a.specs))
+	a.mu.Unlock()
 	_, err := a.client.SyncNodeRuntimes(ctx, kernel.SyncNodeRuntimesRequest{NodeID: a.cfg.NodeID, Runtimes: names})
 	return err
 }
@@ -372,12 +414,13 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	}
 
 	a.mu.Lock()
-	if prev, ok := a.runtimes[spec.Name]; ok && prev != nil {
-		_ = prev.Close()
-	}
+	toClose := a.retireAdapterLocked(a.runtimes[spec.Name])
 	a.runtimes[spec.Name] = rt
 	delete(a.failed, spec.Name)
 	a.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
 
 	if a.client != nil && spec.PoolID != "" {
 		if _, err := a.probeSpec(ctx, spec, rt, true, nil); err != nil {
@@ -547,7 +590,194 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	if err != nil {
 		return nil, err
 	}
+	if reset := quotaResetFromProbe(req, snapshot); reset != nil {
+		a.noteQuotaReset(spec.PoolID, *reset)
+	}
 	return snapshot.RetryAt, nil
+}
+
+func quotaResetFromProbe(req kernel.ReportProbeRequest, snapshot domain.PoolSnapshot) *time.Time {
+	quotaExhausted := broker.IsQuotaClass(req.ErrorClass) ||
+		(req.RemainingPercent != nil && *req.RemainingPercent == 0) ||
+		(req.RemainingUnits != nil && *req.RemainingUnits == 0)
+	if snapshot.Circuit == domain.CircuitOpen {
+		if snapshot.ResetsAt != nil {
+			return snapshot.ResetsAt
+		}
+		if quotaExhausted && snapshot.RetryAt != nil {
+			return snapshot.RetryAt
+		}
+		return nil
+	}
+	if snapshot.Circuit == "" && quotaExhausted {
+		if snapshot.ResetsAt != nil {
+			return snapshot.ResetsAt
+		}
+		if req.ResetsAt != nil {
+			return req.ResetsAt
+		}
+		return snapshot.RetryAt
+	}
+	return nil
+}
+
+func (a *agent) poolProbeWakeLocked(poolID domain.ID) *poolProbeWake {
+	if a.probeWakes == nil {
+		a.probeWakes = make(map[domain.ID]*poolProbeWake)
+	}
+	w := a.probeWakes[poolID]
+	if w == nil {
+		w = &poolProbeWake{ch: make(chan struct{}, 1)}
+		a.probeWakes[poolID] = w
+	}
+	return w
+}
+
+func (a *agent) poolProbeWake(poolID domain.ID) <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.poolProbeWakeLocked(poolID).ch
+}
+
+func (a *agent) pendingQuotaReset(poolID domain.ID) time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w := a.probeWakes[poolID]; w != nil {
+		return w.resetAt
+	}
+	return time.Time{}
+}
+
+func (a *agent) clearQuotaReset(poolID domain.ID, resetAt time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w := a.probeWakes[poolID]; w != nil && w.resetAt.Equal(resetAt) {
+		w.resetAt = time.Time{}
+	}
+}
+
+func (a *agent) noteQuotaReset(poolID domain.ID, resetAt time.Time) {
+	if poolID == "" || resetAt.IsZero() {
+		return
+	}
+	resetAt = domain.UTC(resetAt)
+	a.mu.Lock()
+	w := a.poolProbeWakeLocked(poolID)
+	changed := !w.resetAt.Equal(resetAt)
+	if changed {
+		w.resetAt = resetAt
+	}
+	a.mu.Unlock()
+	if changed {
+		select {
+		case w.ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// probeLoop runs periodic probes for one pool and wakes once right at a known quota
+// reset time (learned from its own probes or from a quota-failed run) instead of
+// waiting for the next fixed interval (SPEC §8.5).
+func (a *agent) probeLoop(ctx context.Context, spec RuntimeSpec) {
+	interval := a.cfg.ProbeInterval
+	nextPeriodic := a.now().Add(interval)
+	var probedReset time.Time
+	wake := a.poolProbeWake(spec.PoolID)
+	for {
+		now := a.now()
+		resetAt := a.pendingQuotaReset(spec.PoolID)
+		target := nextPeriodic
+		forReset := false
+		if !resetAt.IsZero() && !resetAt.Equal(probedReset) && !resetAt.After(nextPeriodic) {
+			target = resetAt
+			forReset = true
+		}
+		delay := max(0, target.Sub(now))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-wake:
+			timer.Stop()
+			continue
+		case <-timer.C:
+		}
+		if forReset {
+			probedReset = resetAt
+			a.clearQuotaReset(spec.PoolID, resetAt)
+		}
+		current := spec
+		a.mu.Lock()
+		if s, ok := a.specs[spec.Name]; ok {
+			current = s
+		}
+		a.mu.Unlock()
+		_ = a.probePool(ctx, current)
+		nextPeriodic = a.now().Add(interval)
+	}
+}
+
+func (a *agent) notifyProbeLoops() {
+	if a.probeSync == nil {
+		return
+	}
+	select {
+	case a.probeSync <- struct{}{}:
+	default:
+	}
+}
+
+// runProbeLoops maintains one probeLoop per runtime spec with a pool, starting and
+// stopping loops as node.json reloads change a.specs (SPEC §8.5, §9.3).
+func (a *agent) runProbeLoops(ctx context.Context) {
+	type runningProbe struct {
+		poolID domain.ID
+		cancel context.CancelFunc
+	}
+	active := make(map[string]runningProbe)
+	var wg sync.WaitGroup
+	defer func() {
+		for _, lp := range active {
+			lp.cancel()
+		}
+		wg.Wait()
+	}()
+
+	reconcile := func() {
+		a.mu.Lock()
+		specs := maps.Clone(a.specs)
+		a.mu.Unlock()
+		for name, lp := range active {
+			if spec, ok := specs[name]; !ok || spec.PoolID == "" || spec.PoolID != lp.poolID {
+				lp.cancel()
+				delete(active, name)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(specs)) {
+			spec := specs[name]
+			if spec.PoolID == "" {
+				continue
+			}
+			if _, ok := active[name]; ok {
+				continue
+			}
+			loopCtx, cancel := context.WithCancel(ctx)
+			active[name] = runningProbe{poolID: spec.PoolID, cancel: cancel}
+			wg.Go(func() { a.probeLoop(loopCtx, spec) })
+		}
+	}
+
+	reconcile()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.probeSync:
+			reconcile()
+		}
+	}
 }
 
 func applyQuotaReserve(req *kernel.ReportProbeRequest, reserve float64) {
@@ -680,6 +910,7 @@ type activeRuntime struct {
 // aborts a run in progress.
 func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
 	defer a.trackLease(run)()
+	defer a.recordActiveRun(run)()
 
 	stopHB := a.maybeStartRunHeartbeat(ctx)
 	defer stopHB()
@@ -714,12 +945,10 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		// 4): claimLease already excludes RunVerifier once this cap is full, so
 		// blocking here (rather than failing) only ever waits out a lease this same
 		// node already held before the cap tightened or a race let one more through.
-		select {
-		case a.verifierCap <- struct{}{}:
-			defer func() { <-a.verifierCap }()
-		case <-ctx.Done():
+		if !a.acquireVerifierSlot(ctx) {
 			return environmentFailure("node verifier cap: %v", ctx.Err()), nil
 		}
+		defer a.releaseVerifierSlot()
 		receipt = a.executeVerifierRun(ctx, run, pull.Brief, pull.PathClaims)
 		setZeroCost(&receipt)
 	case domain.RunMerge:
@@ -742,7 +971,9 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		}
 	}
 	receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
-	receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
+	if receipt.InstructionSurfaceDigest == "" {
+		receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
+	}
 	return receipt, nil
 }
 
@@ -849,14 +1080,49 @@ func transientNetworkError(err error) bool {
 // operation at a time, so while another slot's run holds the qualified adapter this
 // run starts another process of the same qualified command, closed when it ends.
 func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
-	if _, busy := a.busy.LoadOrStore(name, true); !busy {
-		return qualified, func() { a.busy.Delete(name) }, nil
+	a.mu.Lock()
+	if qualified != nil && a.runtimes[name] == qualified && a.inUse[qualified] == 0 {
+		if a.inUse == nil {
+			a.inUse = make(map[plugin.Runtime]int)
+		}
+		a.inUse[qualified] = 1
+		a.mu.Unlock()
+		return qualified, func() { a.releaseQualifiedAdapter(qualified) }, nil
 	}
+	a.mu.Unlock()
 	rt, err := a.host.StartRuntime(ctx, spec.Command, spec.Args...)
 	if err != nil {
 		return nil, nil, err
 	}
 	return rt, func() { _ = rt.Close() }, nil
+}
+
+func (a *agent) releaseQualifiedAdapter(rt plugin.Runtime) {
+	a.mu.Lock()
+	delete(a.inUse, rt)
+	closeNow := a.retired[rt]
+	delete(a.retired, rt)
+	a.mu.Unlock()
+	if closeNow {
+		_ = rt.Close()
+	}
+}
+
+// retireAdapterLocked marks rt for closure. If a run currently holds it, closure is
+// deferred to releaseQualifiedAdapter so in-progress runs always finish on the adapter
+// process they started with; otherwise the caller closes the returned runtime after unlocking.
+func (a *agent) retireAdapterLocked(rt plugin.Runtime) plugin.Runtime {
+	if rt == nil {
+		return nil
+	}
+	if a.inUse[rt] > 0 {
+		if a.retired == nil {
+			a.retired = make(map[plugin.Runtime]bool)
+		}
+		a.retired[rt] = true
+		return nil
+	}
+	return rt
 }
 
 // recordAdapterRun registers run.ID in the node's adapter process registry against the
@@ -879,7 +1145,12 @@ func (a *agent) recordAdapterRun(rt plugin.Runtime, run domain.Run) func() {
 	if !ok {
 		return func() {}
 	}
-	row := registryRow{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, PGID: pid, PID: pid, StartTime: start}
+	nodePID := os.Getpid()
+	nodeStart, _ := processStartTime(nodePID)
+	row := registryRow{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, PGID: pid, PID: pid, StartTime: start,
+		NodePID: nodePID, NodeStartTime: nodeStart,
+	}
 	if err := a.registry.record(row); err != nil {
 		return func() {}
 	}
@@ -901,14 +1172,32 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	if run.DossierID != nil {
 		dossierID = *run.DossierID
 	}
-	row := ActiveRun{RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, StartedAt: run.StartedAt}
+	nodePID := os.Getpid()
+	nodeStart, _ := processStartTime(nodePID)
+	row := ActiveRun{
+		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, StartedAt: run.StartedAt,
+		NodePID: nodePID, NodeStartTime: nodeStart,
+	}
 	if err := a.activeRuns.record(row); err != nil {
 		return func() {}
 	}
 	return func() { _ = a.activeRuns.forget(run.ID) }
 }
 
-func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
+// resumePrompt decides the prompt for a worker run carrying a resume delta: only a real
+// resume (non-empty sessionID) gets the delta alone; any fresh start gets the full brief
+// followed by the delta (SPEC §8.7).
+func resumePrompt(brief, delta, sessionID string) string {
+	if delta == "" {
+		return brief
+	}
+	if sessionID != "" {
+		return delta
+	}
+	return brief + "\n\n" + delta
+}
+
+func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
 	brief, claims := pull.Brief, pull.PathClaims
 	a.mu.Lock()
 	rt := a.runtimes[run.Runtime]
@@ -1021,8 +1310,24 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
 	}
 	defer release()
+	digest := rt.Handshake().InstructionSurfaceDigest
+	defer func() {
+		if receipt.InstructionSurfaceDigest == "" {
+			receipt.InstructionSurfaceDigest = digest
+		}
+	}()
+	a.mu.Lock()
+	if a.activeAdapter == nil {
+		a.activeAdapter = make(map[domain.ID]plugin.Runtime)
+	}
+	a.activeAdapter[run.ID] = rt
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.activeAdapter, run.ID)
+		a.mu.Unlock()
+	}()
 	defer a.recordAdapterRun(rt, run)()
-	defer a.recordActiveRun(run)()
 	stream, _ := openRunStream(a.cfg.StateDir, run.ID)
 	defer stream.Close()
 
@@ -1127,17 +1432,24 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		// predecessor's worktree was reclaimed) starts fresh with the full brief, ignoring
 		// the prefilled session id (SPEC §8.7).
 		sessionID = ""
-	} else if resumed && run.ResumeBriefDelta != "" {
-		prompt = run.ResumeBriefDelta
 	}
+	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
+	// fresh start with a delta gets the full brief followed by the delta (SPEC §8.7).
+	delta := ""
+	if run.Role == domain.RunWorker && !isShadow {
+		delta = run.ResumeBriefDelta
+	}
+	freshPrompt := resumePrompt(prompt, delta, "")
+	prompt = resumePrompt(prompt, delta, sessionID)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
 
-	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
+	receipt = kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
 	var exitCode int
 	var rtErr *plugin.RuntimeError
+	var sawWork atomic.Bool // Output, Progress or Usage seen: the session was known
 	var outputChunks []string
 	// Usage events carry an invocation's cumulative total; an output-format follow-up
 	// (below) is a second invocation, whose totals add to the first one's.
@@ -1202,6 +1514,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if ev.Approach != "" {
 			receipt.Approach = boundApproachText(ev.Approach)
 		}
+		if ev.Output != "" || ev.Progress != "" || ev.Usage != nil {
+			sawWork.Store(true)
+		}
 		switch {
 		case ev.SessionID != "":
 			receipt.SessionID = ev.SessionID
@@ -1241,6 +1556,23 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		return rt.Start(runCtx, req, onEvent)
 	}
 	execErr := execute(startReq)
+	// A resume that ended with an error before any Output, Progress or Usage event means the
+	// vendor no longer knows the session: start a new one once, in the same run and
+	// worktree. Failing again is an environment failure, not rework (SPEC §8.7).
+	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !sawWork.Load() &&
+		runCtx.Err() == nil && context.Cause(ctx) != errRunEnded {
+		startReq.SessionID, startReq.Prompt = "", freshPrompt
+		receipt.SessionID, rtErr, exitCode = "", nil, 0
+		tee.writeLine("teuet: resume failed; starting a new session")
+		stream.writeLine("teuet: resume failed; starting a new session")
+		execErr = execute(startReq)
+		if rtErr != nil && execErr == nil {
+			execErr = fmt.Errorf("new session after failed resume: %s", rtErr.Message)
+		}
+		if execErr != nil {
+			rtErr = nil
+		}
+	}
 	if context.Cause(ctx) == errRunEnded {
 		return kernel.RunReceipt{Outcome: domain.RunCancelled}
 	}
@@ -1272,6 +1604,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			receipt.ErrorClass = string(rtErr.Class)
 			receipt.ErrorMessage = rtErr.Message
 			receipt.RetryAt = rtErr.RetryAt
+			if rtErr.Class == plugin.ErrorQuota && rtErr.RetryAt != nil {
+				a.noteQuotaReset(poolID, *rtErr.RetryAt)
+			}
 			// SPEC §8.1: a run's own auth failure gets the same non-interactive-login-first
 			// treatment as a pool probe's. This run has already failed and is reported as such
 			// either way; recovery (or a device-login challenge to L0) only affects the pool's
@@ -1608,7 +1943,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		return 0
 	})
 
-	var baseOID, testedCommit, unavailable string
+	var baseOID, protectedTipOID, testedCommit, unavailable string
 	worktreePath := cmp.Or(payload.Worktree, run.WorktreePath)
 	commits := payload.Published
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
@@ -1677,6 +2012,17 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 				return environmentFailure("resolve verifier base: %v", err)
 			}
 			baseOID = strings.TrimSpace(base)
+			if len(payload.Published) == 0 {
+				protectedRef := "refs/heads/main"
+				if !domain.ValidOID(payload.BaseRef) {
+					protectedRef = payload.BaseRef
+				}
+				tip, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", protectedRef+"^{commit}")
+				if err != nil {
+					return environmentFailure("resolve protected branch tip: %v", err)
+				}
+				protectedTipOID = strings.TrimSpace(tip)
+			}
 		}
 		if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
 			return environmentFailure("checkout verifier delivery: %v", err)
@@ -1691,12 +2037,23 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		}
 	}
 
-	// Scoped verify (SPEC §4, requirement 1): add go test over the packages the
+	// Scoped verify (SPEC §4.11, requirement 1): add go test over the packages the
 	// delivery touched and their reverse dependencies, on top of the dossier's own
 	// required probes, instead of relying on every dossier's acceptance list to name
-	// a whole-suite command. A worktree the node could not diff against a base (no
-	// Go module, or no recorded base) runs only the checks above, same as before.
-	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, baseOID); err != nil {
+	// a whole-suite command. Before the merge, the scoped check uses the merge base
+	// of the protected branch tip and HEAD (while fail_on_base checks keep baseOID,
+	// including the recorded base on fix-forward). After the merge, it keeps
+	// baseOID. A worktree with no Go module, no base, or no merge base runs only
+	// the checks above, same as before.
+	scopedBaseOID := baseOID
+	if len(payload.Published) == 0 {
+		var err error
+		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID)
+		if err != nil {
+			return environmentFailure("resolve scoped verify base: %v", err)
+		}
+	}
+	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, scopedBaseOID); err != nil {
 		return environmentFailure("compute scoped verify packages: %v", err)
 	} else if scoped != nil {
 		// Re-stabilize mutation-last order (checks was already sorted above): a
@@ -1722,6 +2079,10 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		if check.Kind == domain.CheckMutation && !probesPassed {
 			break
 		}
+		checkBaseOID := baseOID
+		if check.ID == domain.ScopedCheckID {
+			checkBaseOID = scopedBaseOID
+		}
 		res, err := a.verifier.Verify(ctx, plugin.VerifyRequest{
 			RunID:          run.ID,
 			LeaseEpoch:     run.LeaseEpoch,
@@ -1730,7 +2091,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			DeliverySHA256: payload.DeliverySHA256,
 			Check:          check,
 			Worktree:       worktreePath,
-			BaseOID:        baseOID,
+			BaseOID:        checkBaseOID,
 			Env:            a.cpuEnv(),
 			Unavailable:    unavailable,
 			OnOutput: func() {
@@ -2201,6 +2562,10 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.client == nil {
 		return nil
 	}
+	draining := a.Draining() || a.upgradePending.Load()
+	if !draining {
+		a.maybeReloadConfig(ctx)
+	}
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string
 	h := a.hostL3
@@ -2217,18 +2582,15 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			hostedL3 = &report
 		}
 	}
-	poolIDs := make([]domain.ID, 0, len(a.cfg.Runtimes))
-	for _, spec := range a.cfg.Runtimes {
-		if spec.PoolID != "" {
-			poolIDs = append(poolIDs, spec.PoolID)
+	a.mu.Lock()
+	poolIDs := make([]domain.ID, 0, len(a.specs))
+	for _, name := range slices.Sorted(maps.Keys(a.specs)) {
+		if id := a.specs[name].PoolID; id != "" {
+			poolIDs = append(poolIDs, id)
 		}
 	}
-	runtimes := a.qualifiedRuntimes()
-	if a.cfg.Concurrency == 0 {
-		// The separate hosted service cannot declare the worker's pools unavailable.
-		poolIDs, runtimes = nil, nil
-	}
-	a.mu.Lock()
+	concZero := a.concurrency == 0
+	configErr := a.configError
 	failure := a.upgradeFailure
 	var upgrade *domain.NodeUpgradeReport
 	if a.cfg.Version != "" {
@@ -2240,6 +2602,11 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	a.mu.Unlock()
+	runtimes := a.qualifiedRuntimes()
+	if concZero {
+		// The separate hosted service cannot declare the worker's pools unavailable.
+		poolIDs, runtimes = nil, nil
+	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
 		NodeID:      a.cfg.NodeID,
@@ -2248,12 +2615,13 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		NodeNow:     a.now(),
 		Runtimes:    runtimes,
 		Instance:    a.instance,
-		Draining:    a.Draining(),
+		Draining:    draining,
 		Hosting:     register,
 		HostRuntime: hostRuntime,
 		HostedL3:    hostedL3,
 		Roots:       a.rootReport(),
 		Upgrade:     upgrade,
+		ConfigError: configErr,
 	})
 	if err != nil {
 		return err
@@ -2266,6 +2634,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.targetVersion = res.TargetVersion
+	a.observedInstance = res.Instance
 	if a.upgradeFailure == failure {
 		a.upgradeFailure = nil
 	}
@@ -2273,8 +2642,45 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	return nil
 }
 
-// checkUpgrade reports availability or installs the advertised release.
-// A successful install asks Run to drain before returning to the CLI.
+func (a *agent) setUpgradeFailure(reason string) {
+	a.mu.Lock()
+	a.upgradeFailure = &reason
+	a.mu.Unlock()
+}
+
+func (a *agent) waitForNewProcessHeartbeat(ctx context.Context) bool {
+	deadline := a.now().Add(dispatch.LeaseTTL)
+	poll := a.cfg.PollInterval
+	if poll <= 0 {
+		poll = time.Second
+	}
+	for {
+		if err := a.sendHeartbeat(ctx); err == nil {
+			a.mu.Lock()
+			inst := a.observedInstance
+			a.mu.Unlock()
+			if inst != "" && inst != a.instance {
+				return true
+			}
+		}
+		if !a.now().Before(deadline) {
+			return false
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
+// checkUpgrade reports availability or installs the advertised release. Under auto policy
+// it starts the new process first, waits for it to report a heartbeat within one lease TTL,
+// and only then returns true so Run drains this old process. If the new process fails to
+// start or does not report a heartbeat in time, the old binary is restored and this process
+// keeps running.
 func (a *agent) checkUpgrade(ctx context.Context) bool {
 	if a.cfg.Version == "" || ctx.Err() != nil {
 		return false
@@ -2293,25 +2699,53 @@ func (a *agent) checkUpgrade(ctx context.Context) bool {
 		return false
 	}
 	upgraded, err := a.cfg.Upgrader.Upgrade(ctx, a.cfg.Version, target)
-	if err != nil && ctx.Err() == nil {
-		if a.cfg.Stderr != nil {
-			fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
+	if err != nil {
+		if ctx.Err() == nil {
+			if a.cfg.Stderr != nil {
+				fmt.Fprintf(a.cfg.Stderr, "node upgrade check to %s failed: %v\n", target, err)
+			}
+			// Doctor output and transport errors may contain local paths or credentials.
+			switch {
+			case errors.Is(err, errUpgradeChecksum):
+				a.setUpgradeFailure(errUpgradeChecksum.Error())
+			case errors.Is(err, errUpgradeDoctor):
+				a.setUpgradeFailure(errUpgradeDoctor.Error())
+			}
 		}
-		// Doctor output and transport errors may contain local paths or credentials.
-		var reason string
-		switch {
-		case errors.Is(err, errUpgradeChecksum):
-			reason = errUpgradeChecksum.Error()
-		case errors.Is(err, errUpgradeDoctor):
-			reason = errUpgradeDoctor.Error()
-		}
-		if reason != "" {
-			a.mu.Lock()
-			a.upgradeFailure = &reason
-			a.mu.Unlock()
-		}
+		return false
 	}
-	return upgraded
+	if !upgraded {
+		return false
+	}
+	if a.cfg.Upgrader.Start == nil {
+		_ = Rollback(a.cfg.Upgrader.Target)
+		a.setUpgradeFailure("new process failed to start")
+		return false
+	}
+	stopNew, err := a.cfg.Upgrader.Start(a.cfg.Upgrader.Target.BinaryPath)
+	if err != nil {
+		if a.cfg.Stderr != nil {
+			fmt.Fprintf(a.cfg.Stderr, "node upgrade start %s failed: %v\n", target, err)
+		}
+		_ = Rollback(a.cfg.Upgrader.Target)
+		a.setUpgradeFailure("new process failed to start")
+		return false
+	}
+	a.upgradePending.Store(true)
+	if a.waitForNewProcessHeartbeat(ctx) {
+		return true
+	}
+	a.upgradePending.Store(false)
+	if ctx.Err() != nil {
+		return false
+	}
+	if stopNew != nil {
+		stopNew()
+	}
+	_ = Rollback(a.cfg.Upgrader.Target)
+	a.setUpgradeFailure("new process did not report a heartbeat")
+	_ = a.sendHeartbeat(ctx)
+	return false
 }
 
 // deliverLiveMessages pulls pending `teuet say` notes for the node's active leases and
@@ -2350,8 +2784,10 @@ func (a *agent) deliverLiveMessages(ctx context.Context) error {
 	var delivered []domain.ID
 	for runID, messages := range res.Messages {
 		a.mu.Lock()
-		name := a.runtimeOf[runID]
-		rt := a.runtimes[name]
+		rt := a.activeAdapter[runID]
+		if rt == nil {
+			rt = a.runtimes[a.runtimeOf[runID]]
+		}
 		epoch := a.activeLeases[runID]
 		a.mu.Unlock()
 		if rt == nil || !slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityInject) {
@@ -2448,28 +2884,23 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	defer stopClaimOnExit()
 
 	var slots sync.WaitGroup
-	for range a.cfg.Concurrency {
-		slots.Go(func() { a.pollLeases(claimCtx, runCtx) })
-	}
-	if a.cfg.Concurrency > 0 {
-		for range a.cfg.MergeConcurrency {
-			slots.Go(func() { a.pollMergeLeases(claimCtx, runCtx) })
-		}
-	}
+	a.mu.Lock()
+	a.runSlots = &slots
+	a.runClaimCtx = claimCtx
+	a.runRunCtx = runCtx
+	a.spawnedWorkers = 0
+	a.mergeSpawned = false
+	a.slotsClosed = false
+	a.spawnWorkerSlotsLocked()
+	a.mu.Unlock()
 	go func() {
-		// Draining is complete once every slot has stopped claiming and finished
-		// whatever it had in flight (or runCtx was already cancelled). An L3-only
-		// node (Concurrency == 0) has no worker or merge slots and stays up until
-		// claimCtx or runCtx is cancelled. Either way, the periodic loops below can
-		// then stop too.
-		if a.cfg.Concurrency == 0 {
-			select {
-			case <-claimCtx.Done():
-			case <-runCtx.Done():
-			}
-		} else {
-			slots.Wait()
-		}
+		// Draining is complete once claimCtx is cancelled and every slot has stopped
+		// claiming and finished whatever it had in flight (or runCtx was already cancelled).
+		<-claimCtx.Done()
+		a.mu.Lock()
+		a.slotsClosed = true
+		a.mu.Unlock()
+		slots.Wait()
 		cancelRun()
 	}()
 	go func() {
@@ -2499,16 +2930,7 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		_ = a.deliverLiveMessages(runCtx)
 		runPeriodic(runCtx, a.cfg.HeartbeatInterval, a.deliverLiveMessages)
 	})
-	for _, spec := range a.cfg.Runtimes {
-		if spec.PoolID == "" {
-			continue
-		}
-		wg.Go(func() {
-			runPeriodic(runCtx, a.cfg.ProbeInterval, func(ctx context.Context) error {
-				return a.probePool(ctx, spec)
-			})
-		})
-	}
+	wg.Go(func() { a.runProbeLoops(runCtx) })
 	wg.Go(func() { runPeriodic(runCtx, requalifyCheckInterval, a.requalifyFailed) })
 	var upgraded bool
 	wg.Go(func() {
@@ -2544,7 +2966,7 @@ func (a *agent) Draining() bool { return a.draining.Load() }
 // It excludes RunVerifier once the node's local verifier cap is full (SPEC §4,
 // requirement 4); a merge lease is otherwise as eligible here as anywhere else.
 func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
-	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, nil, a.verifierExcludeRoles)
+	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, nil, a.verifierExcludeRoles, true)
 }
 
 // pollMergeLeases is a slot dedicated to merge leases (SPEC §4, requirement 6): it
@@ -2553,17 +2975,20 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
 // lease is never left waiting behind a node's worker slots, all busy on model runs.
 func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context) {
 	only := []domain.RunRole{domain.RunMerge}
-	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, only, func() []domain.RunRole { return nil })
+	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, only, func() []domain.RunRole { return nil }, false)
 }
 
 // pollLeasesFiltered is pollLeases' shared loop, parameterized by onlyRoles (fixed
 // for the call's lifetime) and excludeRoles (recomputed before every claim, so a
 // worker slot's verifier exclusion can change as the node's own load changes).
-func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole) {
+func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles []domain.RunRole, excludeRoles func() []domain.RunRole, enforceWorkerCap bool) {
 	// A merge-only pull can miss queued worker or verifier leases. Coalesce
 	// only within the same slot class, with independent idle backoff.
 	for {
 		if claimCtx.Err() != nil {
+			return
+		}
+		if enforceWorkerCap && !a.acquireWorkerSlot(claimCtx) {
 			return
 		}
 		var claimed *kernel.PullLeaseResult
@@ -2577,7 +3002,13 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 		})
 		if claimed != nil && runCtx.Err() == nil {
 			a.runClaimedLease(runCtx, *claimed)
+			if enforceWorkerCap {
+				a.releaseWorkerSlot()
+			}
 			continue // more work may be queued; try again immediately
+		}
+		if enforceWorkerCap {
+			a.releaseWorkerSlot()
 		}
 		if claimCtx.Err() != nil {
 			return
@@ -2596,6 +3027,88 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 			timer.Stop()
 		}
 	}
+}
+
+func (a *agent) spawnWorkerSlotsLocked() {
+	if a.slotsClosed || a.runSlots == nil || a.runClaimCtx == nil || a.runClaimCtx.Err() != nil {
+		return
+	}
+	for a.spawnedWorkers < a.concurrency {
+		a.spawnedWorkers++
+		claimCtx, runCtx := a.runClaimCtx, a.runRunCtx
+		a.runSlots.Go(func() { a.pollLeases(claimCtx, runCtx) })
+	}
+	if a.concurrency > 0 && a.cfg.MergeConcurrency > 0 && !a.mergeSpawned {
+		a.mergeSpawned = true
+		claimCtx, runCtx := a.runClaimCtx, a.runRunCtx
+		for range a.cfg.MergeConcurrency {
+			a.runSlots.Go(func() { a.pollMergeLeases(claimCtx, runCtx) })
+		}
+	}
+}
+
+func (a *agent) acquireWorkerSlot(ctx context.Context) bool {
+	for {
+		a.mu.Lock()
+		if a.inFlightWorkers < a.concurrency {
+			a.inFlightWorkers++
+			a.mu.Unlock()
+			return true
+		}
+		ch := a.workerNotify
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ch:
+		}
+	}
+}
+
+func (a *agent) releaseWorkerSlot() {
+	a.mu.Lock()
+	a.inFlightWorkers--
+	a.notifyWorkersLocked()
+	a.mu.Unlock()
+}
+
+func (a *agent) notifyWorkersLocked() {
+	if a.workerNotify != nil {
+		close(a.workerNotify)
+	}
+	a.workerNotify = make(chan struct{})
+}
+
+func (a *agent) acquireVerifierSlot(ctx context.Context) bool {
+	for {
+		a.mu.Lock()
+		if a.activeVerifiers < a.verifierLimit {
+			a.activeVerifiers++
+			a.mu.Unlock()
+			return true
+		}
+		ch := a.verifierNotify
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ch:
+		}
+	}
+}
+
+func (a *agent) releaseVerifierSlot() {
+	a.mu.Lock()
+	a.activeVerifiers--
+	a.notifyVerifiersLocked()
+	a.mu.Unlock()
+}
+
+func (a *agent) notifyVerifiersLocked() {
+	if a.verifierNotify != nil {
+		close(a.verifierNotify)
+	}
+	a.verifierNotify = make(chan struct{})
 }
 
 // claimLease issues one PullLease RPC, reporting the grant only to its own caller:
@@ -2627,7 +3140,10 @@ func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain
 // of that work than it can run right now -- the rest queue on the node (held by the
 // kernel, not claimed) instead of sitting on an idle lease.
 func (a *agent) verifierExcludeRoles() []domain.RunRole {
-	if len(a.verifierCap) >= cap(a.verifierCap) {
+	a.mu.Lock()
+	full := a.activeVerifiers >= a.verifierLimit
+	a.mu.Unlock()
+	if full {
 		return []domain.RunRole{domain.RunVerifier}
 	}
 	return nil
@@ -2668,6 +3184,20 @@ func (a *agent) reclaimWorktrees(ctx context.Context) error {
 	busy := make(map[domain.ID]bool)
 	for _, l := range a.snapshotLeases() {
 		busy[domain.ID(domain.FleetPathSegment(string(l.RunID)))] = true
+	}
+	if rows, err := a.activeRuns.load(); err == nil {
+		for _, r := range rows {
+			if activeRunAlive(r) {
+				busy[domain.ID(domain.FleetPathSegment(string(r.RunID)))] = true
+			}
+		}
+	}
+	if rows, err := a.registry.load(); err == nil {
+		for _, r := range rows {
+			if rowNodeAlive(r) || rowAdapterAlive(r) {
+				busy[domain.ID(domain.FleetPathSegment(string(r.RunID)))] = true
+			}
+		}
 	}
 	for _, id := range terminal {
 		for _, runID := range m.reclaim(id, busy) {
@@ -2710,21 +3240,27 @@ func runPeriodic(ctx context.Context, interval time.Duration, run func(context.C
 
 func (a *agent) closeRuntimes() {
 	a.mu.Lock()
-	runtimes := a.runtimes
-	a.runtimes = make(map[string]plugin.Runtime)
-	a.mu.Unlock()
-	for _, rt := range runtimes {
-		if rt != nil {
-			_ = rt.Close()
+	var toClose []plugin.Runtime
+	for name, rt := range a.runtimes {
+		if c := a.retireAdapterLocked(rt); c != nil {
+			toClose = append(toClose, c)
 		}
+		delete(a.runtimes, name)
+	}
+	a.mu.Unlock()
+	for _, rt := range toClose {
+		_ = rt.Close()
 	}
 }
 
 // cpuEnv is the per-run CPU cap for this node's concurrency (plugin.CapCPU), applied to worker
 // runs and verifier checks alike.
 func (a *agent) cpuEnv() map[string]string {
+	a.mu.Lock()
+	conc := a.concurrency
+	a.mu.Unlock()
 	env := map[string]string{}
-	plugin.CapCPU(env, runtime.NumCPU(), a.cfg.Concurrency)
+	plugin.CapCPU(env, runtime.NumCPU(), conc)
 	return env
 }
 

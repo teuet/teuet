@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,41 +15,53 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
+// A review that fails or ends without a conclusion is repeated once before it costs a rework.
 func TestReviewWithoutConclusionIsRepeatedOnce(t *testing.T) {
-	for _, approve := range []bool{true, false} {
-		name := "second missing conclusion"
-		if approve {
-			name = "approval"
-		}
-		t.Run(name, func(t *testing.T) {
+	noConclusion := func(run domain.Run) RunReceipt {
+		return RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}
+	}
+	failed := func(run domain.Run) RunReceipt {
+		return RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure"}
+	}
+	for _, tc := range []struct {
+		name    string
+		receipt func(domain.Run) RunReceipt
+		approve bool
+	}{
+		{"no conclusion then approval", noConclusion, true},
+		{"no conclusion twice", noConclusion, false},
+		{"failure then approval", failed, true},
+		{"failure twice", failed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
 			ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
 			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
-			}))(t)
-			got := ff.dossier(d.ID)
-			equal(t, "state", got.State, domain.DossierDelivered)
-			equal(t, "rework count", got.ReworkCount, d.ReworkCount)
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, tc.receipt(*first.Run)))(t)
+			equal(t, "state", ff.dossier(d.ID).State, domain.DossierDelivered)
 			equal(t, "no wake", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
 			assertOneQueuedReview(t, &ff.db.tx, d)
 
 			second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			req := RunReceipt{RunID: second.Run.ID, LeaseEpoch: second.Run.LeaseEpoch, Outcome: domain.RunSucceeded}
-			if approve {
-				req.Review = &ReviewDisposition{ArtifactSHA256: commit.SHA256, Decision: domain.DecisionApprove}
+			req := tc.receipt(*second.Run)
+			if tc.approve {
+				req = dispositionReceipt(t, *second.Run, commit.SHA256, domain.DecisionApprove)
 				req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-			if approve {
+			got := ff.dossier(d.ID)
+			equal(t, "rework count", got.ReworkCount, d.ReworkCount)
+			workers, _ := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
+			equal(t, "no additional worker run", workers, 1)
+			if tc.approve {
 				pullReviewFixtureRole(t, ff, domain.RunMerge)
 				return
 			}
-			equal(t, "second missing conclusion enters rework", ff.dossier(d.ID).State, domain.DossierRunning)
+			equal(t, "second miss enters rework", got.State, domain.DossierRunning)
+			equal(t, "waiting on L2", got.WaitingOn, domain.WaitL2)
 			wakes := unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)
 			equal(t, "one wake", len(wakes), 1)
 			equal(t, "wake cause", wakes[0].Cause, domain.WakeReviewBlock)
@@ -84,62 +95,6 @@ func countRunsByRole(t *testing.T, r store.Reader, id domain.ID, role domain.Run
 		}
 	}
 	return total, queued
-}
-
-func TestFailedReviewIsRepeatedBeforeRework(t *testing.T) {
-	for _, approve := range []bool{true, false} {
-		name := "second failure"
-		if approve {
-			name = "approval"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
-			ff.svc.(*service).cfg.Coord = coord.New(ff.ids)
-			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: first.Run.ID, LeaseEpoch: first.Run.LeaseEpoch,
-				Outcome: domain.RunFailed, ErrorClass: "failure",
-				ErrorMessage: "review cites no changed file",
-			}))(t)
-			got := ff.dossier(d.ID)
-			equal(t, "state after first failure", got.State, domain.DossierDelivered)
-			equal(t, "rework count unchanged", got.ReworkCount, d.ReworkCount)
-			equal(t, "no wake after first failure", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
-			workers, _ := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
-			equal(t, "no additional worker run", workers, 1)
-			assertOneQueuedReview(t, &ff.db.tx, d)
-
-			second := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			if approve {
-				req := dispositionReceipt(t, *second.Run, commit.SHA256, domain.DecisionApprove)
-				req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
-				pullReviewFixtureRole(t, ff, domain.RunMerge)
-				workers, _ = countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
-				equal(t, "still no additional worker run", workers, 1)
-				equal(t, "rework count still unchanged", ff.dossier(d.ID).ReworkCount, d.ReworkCount)
-				return
-			}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: second.Run.ID, LeaseEpoch: second.Run.LeaseEpoch,
-				Outcome: domain.RunFailed, ErrorClass: "failure",
-				ErrorMessage: "review ended abnormally",
-			}))(t)
-			got = ff.dossier(d.ID)
-			equal(t, "second failure enters rework", got.State, domain.DossierRunning)
-			equal(t, "waiting on L2", got.WaitingOn, domain.WaitL2)
-			equal(t, "rework count still unchanged", got.ReworkCount, d.ReworkCount)
-			workers, _ = countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
-			equal(t, "no additional worker run on second failure", workers, 1)
-			wakes := unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)
-			equal(t, "one wake", len(wakes), 1)
-			equal(t, "wake cause", wakes[0].Cause, domain.WakeReviewBlock)
-		})
-	}
 }
 
 func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
@@ -242,11 +197,9 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
 				var closedRework bool
 				for _, a := range asks {
-					if a.RootCauseKey == reworkCapAskPrefix+string(d.ID) {
+					if a.RootCauseKey == domain.ReworkCapAskPrefix+string(d.ID) {
 						equal(t, "rework ask withdrawn", a.State, domain.AskWithdrawn)
-						if a.AnswerVerdict == nil || *a.AnswerVerdict != v.ID {
-							t.Fatalf("expected rework ask answered by %s, got %+v", v.ID, a.AnswerVerdict)
-						}
+						equal(t, "withdrawal names the verdict", askWithdrawnBy(ff, a.ID, v.ID), true)
 						closedRework = true
 					}
 				}
@@ -444,134 +397,6 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
 			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, req))(t)
 			pullReviewFixtureRole(t, ff, domain.RunMerge)
-		})
-	}
-}
-
-func TestApprovalReopensReviewOfMergedDelivery(t *testing.T) {
-	alice := owner
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
-
-	for _, tc := range []struct {
-		name       string
-		provenance domain.VerdictProvenance
-		humanCheck bool
-		wantWait   domain.WaitingOn
-		wantState  domain.DossierState
-	}{
-		{"human-relayed confirms once required checks pass", domain.VerdictHumanRelayed, true, domain.WaitNone, domain.DossierConfirmed},
-		{"l3-delegated keeps open human check owed", domain.VerdictL3Delegated, true, domain.WaitHuman, domain.DossierDelivered},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
-			svc := ff.svc.(*service)
-			svc.cfg.Coord = coord.New(ff.ids)
-			svc.cfg.VerifyMessage = func(context.Context, domain.ID, string, string, time.Time) (bool, error) {
-				return true, nil
-			}
-			if tc.humanCheck {
-				cur := ff.dossier(d.ID)
-				cur.Intent.Acceptance = append(cur.Intent.Acceptance, domain.Check{
-					ID: "human-1", Kind: domain.CheckHuman, Spec: "Approve the delivery", Required: true,
-				})
-				put(&ff.db.tx.dossiers, d.ID, cur)
-			}
-			first := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
-
-			// Simulate an older release where the review succeeded without a conclusion,
-			// the delivery merged to main, and the item later ended up running on WaitL3
-			// with an open rework Ask.
-			ended := ff.clock.at
-			firstRun := *first.Run
-			firstRun.EndedAt, firstRun.Outcome = &ended, ptr(domain.RunSucceeded)
-			firstDone := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, firstRun.ID, &d.ID, ended)
-			check(t, ff.db.tx.UpdateRun(ctx, firstRun.LeaseEpoch, firstRun, firstDone))
-
-			mergedOID := strings.Repeat("b", 40)
-			mergeRun := domain.Run{
-				ID: ff.ids.NewID(), DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunMerge,
-				NodeID: ff.node.ID, Runtime: "fake", Model: ptr("fake-mid"), PoolID: "review-pool",
-				LeaseEpoch: 1, StartedAt: ended, EndedAt: &ended, Outcome: ptr(domain.RunSucceeded),
-			}
-			mergeLeased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, mergeRun.ID, &d.ID, ended)
-			mergeLeased.Detail.ArtifactHashes = []domain.Hash{commit.SHA256}
-			check(t, ff.db.tx.InsertRun(ctx, mergeRun, mergeLeased))
-			opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
-			se := domain.SideEffect{
-				OpID: opID, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: mergeRun.ID,
-				Action: domain.ActionMerge, Target: "refs/heads/main", State: domain.SideEffectCommitted,
-				ResultRef: mergedOID, RequestedAt: ended,
-			}
-			seEv := processorEvent(ff.ids, domain.EventSideEffectCommitted, domain.EntitySideEffect, domain.ID(opID), &d.ID, ended)
-			check(t, ff.db.tx.InsertSideEffect(ctx, se, seEv))
-
-			cur := ff.dossier(d.ID)
-			cur.State = domain.DossierRunning
-			cur.WaitingOn = domain.WaitL3
-			cur.ReworkCount = dispatch.ReworkEscalationThreshold
-			put(&ff.db.tx.dossiers, d.ID, cur)
-			reworkAsk := domain.Ask{
-				ID: ff.ids.NewID(), Kind: domain.AskProductTradeoff, Addressee: alice.ID,
-				DossierIDs: []domain.ID{d.ID}, RootCauseKey: reworkCapAskPrefix + string(d.ID),
-				Question: "Rework cap reached", Options: []string{"retry", "cancel"},
-				Deadline: ended.Add(time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting,
-				Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: ended,
-			}
-			askEv := processorEvent(ff.ids, domain.EventAskOpened, domain.EntityAsk, reworkAsk.ID, &d.ID, ended)
-			check(t, ff.db.tx.InsertAsk(ctx, reworkAsk, askEv))
-
-			reworkBefore := cur.ReworkCount
-			req := VerdictRequest{
-				DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
-				Decision: domain.DecisionApprove, Provenance: tc.provenance,
-				IdempotencyKey: "merged-reopen-" + string(tc.provenance),
-			}
-			switch tc.provenance {
-			case domain.VerdictHumanRelayed:
-				req.OnBehalfOf = &alice.ID
-				req.SourceMsgID = "msg-alice-merged"
-				req.Quote = "Re-run review on this merged delivery."
-			case domain.VerdictL3Delegated:
-				grant := unwrap(ff.svc.CreateGrant(ctx, alice, CreateGrantRequest{
-					GranteeID: bob.ID, Scope: "verdict:approve",
-				}))(t)
-				req.GrantRef = string(grant.ID)
-			}
-			v := unwrap(ff.svc.RecordVerdict(ctx, bob, req))(t)
-
-			after := ff.dossier(d.ID)
-			equal(t, "returned to delivered", after.State, domain.DossierDelivered)
-			equal(t, "no longer waiting on L3", after.WaitingOn, tc.wantWait)
-			equal(t, "rework count unchanged", after.ReworkCount, reworkBefore)
-			workers, _ := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunWorker)
-			equal(t, "no worker run queued", workers, 1)
-			reviewers, queued := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunReviewer)
-			equal(t, "exactly one new reviewer run", reviewers, 2)
-			equal(t, "one queued reviewer", queued, 1)
-			asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-			for _, a := range asks {
-				if a.ID == reworkAsk.ID {
-					equal(t, "rework ask withdrawn", a.State, domain.AskWithdrawn)
-					if a.AnswerVerdict == nil || *a.AnswerVerdict != v.ID {
-						t.Fatalf("expected rework ask answered by %s, got %+v", v.ID, a.AnswerVerdict)
-					}
-				}
-			}
-
-			fresh := pullReviewFixtureRole(t, ff, domain.RunReviewer)
-			approveReq := dispositionReceipt(t, *fresh.Run, commit.SHA256, domain.DecisionApprove)
-			approveReq.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "pkg/example.go:1 reviewed")}
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approveReq))(t)
-
-			// Required post-merge check has not passed yet, so the item stays delivered.
-			equal(t, "stays delivered before post-merge check passes", ff.dossier(d.ID).State, domain.DossierDelivered)
-
-			postProbe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
-			completeReviewProbe(t, ff, *postProbe.Run, commit.SHA256)
-			equal(t, "state after required checks pass", ff.dossier(d.ID).State, tc.wantState)
 		})
 	}
 }

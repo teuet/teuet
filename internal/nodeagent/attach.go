@@ -19,11 +19,17 @@ import (
 // invocation that cannot reach the running agent process's own memory (dossier
 // id-SIDWNWIYLIMY7PIE2QH4MKX4NZ).
 type ActiveRun struct {
-	RunID     domain.ID `json:"run_id"`
-	DossierID domain.ID `json:"dossier_id,omitempty"`
-	Role      string    `json:"role"`
-	Runtime   string    `json:"runtime"`
-	StartedAt time.Time `json:"started_at"`
+	RunID         domain.ID `json:"run_id"`
+	DossierID     domain.ID `json:"dossier_id,omitempty"`
+	Role          string    `json:"role"`
+	Runtime       string    `json:"runtime"`
+	StartedAt     time.Time `json:"started_at"`
+	NodePID       int       `json:"node_pid,omitempty"`
+	NodeStartTime uint64    `json:"node_start_time,omitempty"`
+}
+
+func activeRunAlive(r ActiveRun) bool {
+	return r.NodePID <= 0 || processIdentityAlive(r.NodePID, r.NodeStartTime)
 }
 
 // activeRunsFileName is the node-local record of runs this node is currently
@@ -45,7 +51,11 @@ func newActiveRunRegistry(stateDir string) *activeRunRegistry {
 // runs`. An empty or missing StateDir yields no rows: the feature is opt-in like the
 // adapter process registry.
 func ListActiveRuns(stateDir string) ([]ActiveRun, error) {
-	return newActiveRunRegistry(stateDir).load()
+	rows, err := newActiveRunRegistry(stateDir).load()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(r ActiveRun) bool { return !activeRunAlive(r) }), nil
 }
 
 // runStreamDirName holds each active run's node-local normalized event stream file
@@ -136,8 +146,7 @@ func FollowRunStream(ctx context.Context, stateDir string, runID domain.ID, out 
 	if poll <= 0 {
 		poll = defaultAttachPoll
 	}
-	reg := newActiveRunRegistry(stateDir)
-	active, err := reg.load()
+	active, err := ListActiveRuns(stateDir)
 	if err != nil {
 		return err
 	}
@@ -183,7 +192,7 @@ func FollowRunStream(ctx context.Context, stateDir string, runID domain.ID, out 
 		if err := drain(); err != nil {
 			return err
 		}
-		rows, err := reg.load()
+		rows, err := ListActiveRuns(stateDir)
 		if err != nil {
 			return err
 		}

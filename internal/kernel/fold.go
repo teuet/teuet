@@ -60,10 +60,7 @@ func (s *service) FoldDossier(ctx context.Context, actor domain.Principal, child
 		}); err != nil {
 			return domain.Dossier{}, err
 		}
-		if err := c.withdrawReworkCapAsk(folded.ID, "obsolete"); err != nil {
-			return domain.Dossier{}, err
-		}
-		return folded, nil
+		return folded, c.closeHoldAsks(folded.ID, nil)
 	})
 }
 

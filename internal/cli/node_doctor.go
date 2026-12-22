@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -238,6 +239,7 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	tokenFile := p.String("token-file", "", "path to 0600 node token file (defaults to <home>/nodes/<node>.token or TEUET_NODE_TOKEN)")
 	isolate := p.Bool("isolate-user-config", false, "check the node as if run with project-only runtime settings")
 	concurrency := p.Int("concurrency", 1, "worker slots used by node run")
+	verifierConcurrency := p.Int("verifier-concurrency", 0, "verifier slots used by node run (0 uses default; must be between 0 and --concurrency)")
 	hostL3 := optional(p, "host-l3", "hosted supervisor JSON used by node run", parseHostL3Spec)
 	viewerToken := p.String("viewer-token-file", "", "viewer token for checking quota sharing (defaults to the joined human token)")
 	runtimes := repeated(p, "runtime", "runtime adapter as JSON or name=command (repeatable); overrides runtimes in the node home config", parseRuntimeSpec)
@@ -245,18 +247,39 @@ func parseNodeDoctorArgs(args []string) (nodeDoctorConfig, outputMode, error) {
 	if err := p.parse(args); err != nil {
 		return nodeDoctorConfig{}, outputAuto, err
 	}
+	if *concurrency < 0 || (*concurrency == 0 && *hostL3 == nil) {
+		return nodeDoctorConfig{}, outputAuto, errors.New("--concurrency must be at least 1 (or 0 with --host-l3)")
+	}
+	if *verifierConcurrency < 0 || *verifierConcurrency > *concurrency {
+		return nodeDoctorConfig{}, outputAuto, errors.New("--verifier-concurrency must be between 0 and --concurrency")
+	}
+	var runtimesFixed, concurrencyFixed, verifierConcurrencyFixed bool
+	p.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "runtime":
+			runtimesFixed = true
+		case "concurrency":
+			concurrencyFixed = true
+		case "verifier-concurrency":
+			verifierConcurrencyFixed = true
+		}
+	})
 	repoRoots := make(map[domain.ID]string, len(*repos))
 	for _, m := range *repos {
 		repoRoots[m.repoID] = m.root
 	}
 	return nodeDoctorConfig{viewerTokenFile: strings.TrimSpace(*viewerToken), nodeRunConfig: nodeRunConfig{
-		IsolateUserConfig: *isolate,
-		Concurrency:       *concurrency,
-		HostL3:            *hostL3,
-		NodeID:            domain.ID(strings.TrimSpace(*nodeID)),
-		Target:            targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
-		Runtimes:          *runtimes,
-		RepoRoots:         repoRoots,
+		IsolateUserConfig:        *isolate,
+		Concurrency:              *concurrency,
+		VerifierConcurrency:      *verifierConcurrency,
+		RuntimesFixed:            runtimesFixed,
+		ConcurrencyFixed:         concurrencyFixed,
+		VerifierConcurrencyFixed: verifierConcurrencyFixed,
+		HostL3:                   *hostL3,
+		NodeID:                   domain.ID(strings.TrimSpace(*nodeID)),
+		Target:                   targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
+		Runtimes:                 *runtimes,
+		RepoRoots:                repoRoots,
 	}}, p.outputMode(), nil
 }
 

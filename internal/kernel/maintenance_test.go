@@ -128,7 +128,7 @@ func TestCancelWithdrawsAskOutlivedByItsDossiers(t *testing.T) {
 	t.Run("single dossier", func(t *testing.T) {
 		d := f.create()
 		req := askRequest(d)
-		req.RootCauseKey = "l2_unavailable:" + string(d.ID)
+		req.RootCauseKey = "test_outlived:" + string(d.ID)
 		ask := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
 		equal(t, "ask opens", ask.State, domain.AskOpen)
 		d = f.dossier(d.ID)
@@ -143,7 +143,7 @@ func TestCancelWithdrawsAskOutlivedByItsDossiers(t *testing.T) {
 	t.Run("multi-dossier ask waits for every member", func(t *testing.T) {
 		a, b := f.create(), f.create()
 		first := askRequest(a)
-		first.RootCauseKey = "l2_unavailable:shared"
+		first.RootCauseKey = "test_outlived:shared"
 		open := unwrap(f.svc.OpenAsk(ctx, owner, first))(t)
 		second := first
 		second.DossierIDs = []domain.ID{b.ID}

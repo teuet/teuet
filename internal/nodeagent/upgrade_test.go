@@ -14,10 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // fakeReleaseServer serves a release whose tarball holds a single "teuet" file with the given
@@ -185,20 +190,143 @@ func TestAutoUpgradeReplacesOwnProcess(t *testing.T) {
 	})
 	u, bin := newTestUpgrader(t, srv.URL)
 	u.Target.AdapterDir = filepath.Dir(bin)
-	// The installer may validate the candidate but must never launch it as a node.
 	u.Doctor = func(context.Context, string, []string) error { return nil }
 	client := &fakeKernelClient{heartbeatResult: kernel.HeartbeatResult{TargetVersion: upgradeVersion}}
-	a := New(Config{NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}, Upgrader: u}, client, nil, nil, nil, nil, nil, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	var started string
+	u.Start = func(binaryPath string) (func(), error) {
+		started = binaryPath
+		client.mu.Lock()
+		client.heartbeatResult.Instance = "inst-new"
+		client.mu.Unlock()
+		return func() {}, nil
+	}
+	a := New(Config{
+		NodeID: "bob", Version: "v0.1.0", UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
+		Upgrader: u, PollInterval: time.Millisecond,
+	}, client, nil, nil, nil, nil, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := a.Run(ctx, ctx); err == nil || err.Error() != "node upgraded" {
+	if err := a.Run(ctx, ctx); !errors.Is(err, ErrUpgraded) {
 		t.Fatalf("expected a completed upgrade drain, got %v", err)
+	}
+	if started != bin {
+		t.Fatalf("started binary = %q, want %q", started, bin)
 	}
 	for path, want := range map[string]string{bin: "candidate", bin + ".prev": "old binary", filepath.Join(filepath.Dir(bin), "teuet-runtime-alice"): "adapter"} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
 			t.Fatalf("%s = %q, %v, want %q", filepath.Base(path), got, err, want)
 		}
+	}
+}
+
+type advancingUpgradeClient struct {
+	fakeKernelClient
+	clockMu sync.Mutex
+	clock   *stepClock
+	step    time.Duration
+}
+
+func (c *advancingUpgradeClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	res, err := c.fakeKernelClient.Heartbeat(ctx, req)
+	if err == nil {
+		if res.Instance == "" {
+			res.Instance = req.Instance
+		}
+		if req.Draining && c.clock != nil {
+			c.clockMu.Lock()
+			c.clock.at = c.clock.at.Add(c.step)
+			c.clockMu.Unlock()
+		}
+	}
+	return res, err
+}
+
+// TestUpgradeKeepsOldProcessWhenNewOneFails covers SPEC §8.3: under auto policy, if the
+// newly started process does not report a heartbeat within one lease TTL, the old process
+// stops it, restores the previous binary, clears draining, and keeps taking work.
+func TestUpgradeKeepsOldProcessWhenNewOneFails(t *testing.T) {
+	srv, _ := fakeReleaseServer(t, upgradeVersion, upgradeAsset, []byte("candidate"))
+	u, bin := newTestUpgrader(t, srv.URL)
+	u.Doctor = func(context.Context, string, []string) error { return nil }
+
+	var started, stopped atomic.Bool
+	u.Start = func(string) (func(), error) {
+		started.Store(true)
+		return func() { stopped.Store(true) }, nil
+	}
+
+	clock := &stepClock{at: baseTime}
+	client := &advancingUpgradeClient{
+		fakeKernelClient: fakeKernelClient{
+			heartbeatResult: kernel.HeartbeatResult{TargetVersion: upgradeVersion},
+		},
+		clock: clock,
+		step:  dispatch.LeaseTTL / 4,
+	}
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	a := New(Config{
+		NodeID:        "alice",
+		Version:       "v0.1.0",
+		UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto},
+		Upgrader:      u,
+		PollInterval:  time.Millisecond,
+		Runtimes:      []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-alice"}},
+	}, client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+	if err := a.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a.targetVersion = upgradeVersion
+
+	if a.checkUpgrade(t.Context()) {
+		t.Fatal("checkUpgrade succeeded even though the new process never reported a heartbeat")
+	}
+	if !started.Load() {
+		t.Fatal("expected auto-upgrade to start the new process")
+	}
+	if !stopped.Load() {
+		t.Fatal("expected auto-upgrade to stop the failed new process after one lease TTL")
+	}
+	if a.Draining() || a.upgradePending.Load() {
+		t.Fatal("old process remained draining after new process failed to heartbeat")
+	}
+	if got, err := os.ReadFile(bin); err != nil || string(got) != "old binary" {
+		t.Fatalf("binary after failed start = %q, %v, want old binary restored", got, err)
+	}
+
+	client.mu.Lock()
+	hbs := append([]kernel.HeartbeatRequest(nil), client.heartbeats...)
+	client.mu.Unlock()
+	if len(hbs) == 0 {
+		t.Fatal("expected heartbeats while waiting for new process")
+	}
+	last := hbs[len(hbs)-1]
+	if last.Draining {
+		t.Fatal("final heartbeat after failed upgrade still reported draining")
+	}
+	if last.Upgrade == nil || last.Upgrade.RollbackReason == "" {
+		t.Fatalf("final heartbeat upgrade = %+v, want rollback reason", last.Upgrade)
+	}
+
+	// The old process keeps running and can still claim and finish work.
+	client.mu.Lock()
+	client.pulls = []kernel.PullLeaseResult{{
+		Leased: true,
+		Run:    &domain.Run{ID: "run-after-fail", Role: domain.RunWorker, Runtime: "fake", WorktreePath: t.TempDir(), LeaseEpoch: 1},
+	}}
+	client.mu.Unlock()
+	worked, err := a.RunOnce(t.Context())
+	if err != nil || !worked {
+		t.Fatalf("old process RunOnce after failed upgrade = (%v, %v), want (true, nil)", worked, err)
 	}
 }
 

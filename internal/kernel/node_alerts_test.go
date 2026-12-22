@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // nodeAlertsFixture is a minimal fleet-mode fixture (Broker set so fleetMode() is true, Audit set
@@ -319,4 +321,184 @@ func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
 	if _, ok := f.openAlert(domain.AlertCredentialInvalid, "credential_invalid:pool-quota"); ok {
 		t.Fatal("quota raised credential alert")
 	}
+}
+
+// TestDrainingInstanceOnlyRenewsItsLeases covers SPEC §8.1 and §8.3: once a new instance
+// becomes current for a node, a draining heartbeat from the superseded instance renews only
+// its own leases and changes nothing else about the node (not instance, draining, last_seen_at,
+// build, version, upgrade_policy, runtimes, pools, or alerts/asks). The node counts as
+// available only as long as its current instance keeps heartbeating.
+func TestDrainingInstanceOnlyRenewsItsLeases(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	check(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	clock := &manualClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
+	ids := &sequentialIDs{}
+	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodeActor := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
+
+	_, err = svc.RegisterNode(ctx, alice, RegisterNodeRequest{
+		ID: nodeActor.ID, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
+		Runtimes: []string{"rt-a", "rt-b"},
+	})
+	check(t, err)
+
+	_, err = svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{
+		PoolID: "pool-a", NodeID: nodeActor.ID, Runtime: "rt-a", OK: true, Models: []string{"m-a"},
+	})
+	check(t, err)
+	_, err = svc.ReportProbe(ctx, nodeActor, ReportProbeRequest{
+		PoolID: "pool-b", NodeID: nodeActor.ID, Runtime: "rt-b", OK: true, Models: []string{"m-b"},
+	})
+	check(t, err)
+
+	obj, err := svc.CreateObjective(ctx, alice, "Rolling restart", 1)
+	check(t, err)
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Zero idle gap")
+	check(t, err)
+	_, err = svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Long run for alice"},
+	})
+	check(t, err)
+	_, err = svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "New run for bob"},
+	})
+	check(t, err)
+	check(t, svc.Sweep(ctx))
+
+	// Old instance starts and pulls runA.
+	_, err = svc.Heartbeat(ctx, nodeActor, HeartbeatRequest{
+		NodeID: nodeActor.ID, Instance: "inst-alice", Build: "v1",
+		Runtimes: []string{"rt-a", "rt-b"}, PoolIDs: []domain.ID{"pool-a", "pool-b"},
+		Upgrade: &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "auto"},
+	})
+	check(t, err)
+	pullA, err := svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: nodeActor.ID})
+	check(t, err)
+	if !pullA.Leased || pullA.Run == nil {
+		t.Fatalf("expected first lease, got %+v", pullA)
+	}
+	runA := *pullA.Run
+
+	// New instance starts first, becomes current, and pulls runB.
+	clock.at = clock.at.Add(10 * time.Second)
+	resB, err := svc.Heartbeat(ctx, nodeActor, HeartbeatRequest{
+		NodeID: nodeActor.ID, Instance: "inst-bob", Build: "v2",
+		Runtimes: []string{"rt-a", "rt-b"}, PoolIDs: []domain.ID{"pool-a", "pool-b"},
+		Upgrade: &domain.NodeUpgradeReport{Version: "v0.2.0", Policy: "auto"},
+	})
+	check(t, err)
+	equal(t, "current instance after B heartbeat", resB.Instance, "inst-bob")
+
+	pullB, err := svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: nodeActor.ID})
+	check(t, err)
+	if !pullB.Leased || pullB.Run == nil {
+		t.Fatalf("expected second lease, got %+v", pullB)
+	}
+	runB := *pullB.Run
+
+	var hbBefore domain.NodeHeartbeat
+	var runBBefore domain.Run
+	check(t, db.View(ctx, func(r store.Reader) error {
+		var err error
+		hbBefore, err = r.NodeHeartbeat(ctx, nodeActor.ID)
+		if err != nil {
+			return err
+		}
+		runBBefore, err = r.Run(ctx, runB.ID)
+		return err
+	}))
+
+	// Old instance now drains and sends a heartbeat with stale metadata, fewer runtimes/pools,
+	// a config error, an upgrade notice, and its own lease runA.
+	clock.at = clock.at.Add(30 * time.Second)
+	resA, err := svc.Heartbeat(ctx, nodeActor, HeartbeatRequest{
+		NodeID: nodeActor.ID, Instance: "inst-alice", Draining: true, Build: "v1-stale",
+		Runtimes:    []string{"rt-a"},
+		PoolIDs:     []domain.ID{"pool-a"},
+		ConfigError: "stale config error",
+		Upgrade:     &domain.NodeUpgradeReport{Version: "v0.1.0", Policy: "notify", Available: "v0.2.0"},
+		Leases:      []domain.LeaseHeartbeat{{RunID: runA.ID, LeaseEpoch: runA.LeaseEpoch, SessionID: "sess-alice"}},
+	})
+	check(t, err)
+	equal(t, "draining heartbeat reports current instance", resA.Instance, "inst-bob")
+
+	check(t, db.View(ctx, func(r store.Reader) error {
+		hbAfter, err := r.NodeHeartbeat(ctx, nodeActor.ID)
+		if err != nil {
+			return err
+		}
+		equal(t, "instance unchanged", hbAfter.Instance, "inst-bob")
+		equal(t, "draining unchanged", hbAfter.Draining, false)
+		equal(t, "last_seen_at unchanged", hbAfter.LastSeenAt, hbBefore.LastSeenAt)
+		equal(t, "build unchanged", hbAfter.Build, "v2")
+		equal(t, "version unchanged", hbAfter.Version, "v0.2.0")
+		equal(t, "upgrade_policy unchanged", hbAfter.UpgradePolicy, "auto")
+
+		gotRunA, err := r.Run(ctx, runA.ID)
+		if err != nil {
+			return err
+		}
+		wantExpA := clock.at.Add(dispatch.LeaseTTL)
+		if gotRunA.LeaseExpiresAt == nil || !gotRunA.LeaseExpiresAt.Equal(wantExpA) {
+			t.Fatalf("runA lease_expires_at = %v, want %v", gotRunA.LeaseExpiresAt, wantExpA)
+		}
+		equal(t, "runA session recorded", gotRunA.SessionID, "sess-alice")
+
+		gotRunB, err := r.Run(ctx, runB.ID)
+		if err != nil {
+			return err
+		}
+		if gotRunB.LeaseExpiresAt == nil || !gotRunB.LeaseExpiresAt.Equal(*runBBefore.LeaseExpiresAt) {
+			t.Fatalf("runB lease_expires_at changed from %v to %v", runBBefore.LeaseExpiresAt, gotRunB.LeaseExpiresAt)
+		}
+
+		poolB, err := r.Pool(ctx, "pool-b")
+		if err != nil {
+			return err
+		}
+		equal(t, "pool-b remains available", poolB.Unavailable, "")
+
+		open := domain.AlertOpen
+		alerts, err := r.Alerts(ctx, &open)
+		if err != nil {
+			return err
+		}
+		if len(alerts) != 0 {
+			t.Fatalf("unexpected alerts after draining heartbeat: %+v", alerts)
+		}
+		asks, err := r.Asks(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if len(asks) != 0 {
+			t.Fatalf("unexpected asks after draining heartbeat: %+v", asks)
+		}
+		return nil
+	}))
+
+	// If the current instance (inst-bob) stops heartbeating while inst-alice keeps sending
+	// draining heartbeats, the node becomes lost once inst-bob's lease TTL elapses.
+	clock.at = clock.at.Add(dispatch.LeaseTTL)
+	_, err = svc.Heartbeat(ctx, nodeActor, HeartbeatRequest{
+		NodeID: nodeActor.ID, Instance: "inst-alice", Draining: true,
+		Leases: []domain.LeaseHeartbeat{{RunID: runA.ID, LeaseEpoch: runA.LeaseEpoch}},
+	})
+	check(t, err)
+	check(t, svc.Sweep(ctx))
+
+	check(t, db.View(ctx, func(r store.Reader) error {
+		node, err := r.Node(ctx, nodeActor.ID)
+		if err != nil {
+			return err
+		}
+		if node.LostAt == nil {
+			t.Fatal("node stayed available after current instance went silent")
+		}
+		return nil
+	}))
 }

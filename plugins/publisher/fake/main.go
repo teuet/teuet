@@ -1,0 +1,238 @@
+// Command fake is the deterministic publisher for tests and fault drills (SPEC §12.3).
+//
+// It keeps its external state as files in $TEUET_FAKE_PUBLISHER_DIR and has no
+// credentials. With no arguments it serves one call: it reads one request line and
+// writes the handshake and one reply line. With arguments it plays the people and the
+// network on the external side:
+//
+//	fake merge unchanged|squash <target> <op_id>
+//	fake reject <reason> <target> <op_id>
+//	fake unknown <target> <op_id>
+//	fake arm lose-reply|rate-limit    (applies to the next call only)
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+const dirEnv = "TEUET_FAKE_PUBLISHER_DIR"
+
+// change is one external change. Status is open, merged, rejected or unknown.
+type change struct {
+	Ref        string `json:"ref"`
+	OpID       string `json:"op_id"`
+	Target     string `json:"target"`
+	Repository string `json:"repository"`
+	Commit     string `json:"commit"`
+	Base       string `json:"base"`
+	Status     string `json:"status"`
+	Merge      string `json:"merge,omitempty"` // unchanged or squash
+	Observed   string `json:"observed,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Updates    int    `json:"updates"`
+}
+
+type store string
+
+func (s store) path(parts ...string) string {
+	return filepath.Join(append([]string{string(s)}, parts...)...)
+}
+
+func refFor(target, opID string) string {
+	sum := sha256.Sum256([]byte(target + "\x00" + opID))
+	return "change-" + hex.EncodeToString(sum[:6])
+}
+
+func (s store) load(ref string) (*change, error) {
+	raw, err := os.ReadFile(s.path("changes", ref+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c change
+	return &c, json.Unmarshal(raw, &c)
+}
+
+func (s store) save(c *change) error {
+	if err := os.MkdirAll(s.path("changes"), 0o755); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(c)
+	return os.WriteFile(s.path("changes", c.Ref+".json"), raw, 0o644)
+}
+
+func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
+
+func run(args []string, in io.Reader, out, errOut io.Writer) int {
+	dir := os.Getenv(dirEnv)
+	if dir == "" {
+		fmt.Fprintln(errOut, dirEnv+" is required")
+		return 2
+	}
+	s := store(dir)
+	var err error
+	if len(args) > 0 {
+		err = s.control(args)
+	} else {
+		err = s.serve(in, out)
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, err)
+		return 1
+	}
+	return 0
+}
+
+func (s store) serve(in io.Reader, out io.Writer) error {
+	line, err := bufio.NewReader(in).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return err
+	}
+	hs := plugin.Handshake{Kind: plugin.KindPublisher, ContractVersion: plugin.ContractVersion,
+		Capabilities: []string{plugin.PublisherPublish, plugin.PublisherQuery, plugin.PublisherWithdraw}}
+	emit := func(v any) { raw, _ := json.Marshal(v); fmt.Fprintf(out, "%s\n", raw) }
+	emit(hs)
+
+	fault := s.takeFault()
+	if fault == "rate-limit" {
+		emit(plugin.PublisherReply{Error: &plugin.PublisherError{Class: "transient", Message: "rate limited"}, RetryAfterSeconds: 30})
+		return nil
+	}
+	var req plugin.PublisherRequest
+	reply := plugin.PublisherReply{}
+	if err := json.Unmarshal(line, &req); err != nil {
+		reply.Error = &plugin.PublisherError{Class: "invalid", Message: "malformed request"}
+	} else if reply, err = s.handle(req); err != nil {
+		reply = plugin.PublisherReply{Error: &plugin.PublisherError{Class: "invalid", Message: err.Error()}}
+	}
+	if fault == "lose-reply" {
+		return errors.New("reply lost")
+	}
+	emit(reply)
+	return nil
+}
+
+func (s store) takeFault() string {
+	raw, err := os.ReadFile(s.path("fault"))
+	if err != nil {
+		return ""
+	}
+	_ = os.Remove(s.path("fault"))
+	return strings.TrimSpace(string(raw))
+}
+
+func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error) {
+	if req.OpID == "" || req.Target == "" {
+		return plugin.PublisherReply{}, errors.New("op_id and target are required")
+	}
+	ref := refFor(req.Target, req.OpID)
+	c, err := s.load(ref)
+	if err != nil {
+		return plugin.PublisherReply{}, err
+	}
+	switch req.Op {
+	case plugin.PublisherPublish:
+		if c == nil {
+			c = &change{Ref: ref, OpID: req.OpID, Target: req.Target, Status: "open"}
+		}
+		if c.Status == "open" && (c.Updates == 0 || c.Commit != req.Commit) {
+			c.Repository, c.Commit, c.Base = req.Repository, req.Commit, req.Base
+			c.Updates++
+		}
+	case plugin.PublisherQuery:
+		if c == nil {
+			return plugin.PublisherReply{State: plugin.PublisherUnknown, Reason: "no change for this op_id and target"}, nil
+		}
+		if req.Repository != "" {
+			c.Repository = req.Repository
+		}
+	case plugin.PublisherWithdraw:
+		if c == nil || c.Ref != req.ExternalRef {
+			return plugin.PublisherReply{}, errors.New("no such change")
+		}
+		if c.Status == "open" {
+			c.Status, c.Reason = "rejected", "withdrawn"
+		}
+	default:
+		return plugin.PublisherReply{}, fmt.Errorf("unknown operation %q", req.Op)
+	}
+	reply, err := s.describe(c)
+	if err != nil {
+		return plugin.PublisherReply{}, err
+	}
+	return reply, s.save(c)
+}
+
+// describe fetches a merged commit into the repository before it reports committed.
+func (s store) describe(c *change) (plugin.PublisherReply, error) {
+	switch c.Status {
+	case "merged":
+		if c.Observed == "" {
+			c.Observed = c.Commit
+			if c.Merge == "squash" {
+				id, err := gitOut(c.Repository, "commit-tree", c.Commit+"^{tree}", "-p", c.Base, "-m", "squashed "+c.Ref)
+				if err != nil {
+					return plugin.PublisherReply{}, err
+				}
+				c.Observed = id
+			}
+		}
+		return plugin.PublisherReply{State: plugin.PublisherCommitted, ExternalRef: c.Ref, ObservedCommit: c.Observed, ResultRef: "merged/" + c.Ref}, nil
+	case "rejected":
+		return plugin.PublisherReply{State: plugin.PublisherRejected, ExternalRef: c.Ref, Reason: c.Reason}, nil
+	case "unknown":
+		return plugin.PublisherReply{State: plugin.PublisherUnknown, ExternalRef: c.Ref, Reason: "fate cannot be determined"}, nil
+	}
+	return plugin.PublisherReply{State: plugin.PublisherSubmitted, ExternalRef: c.Ref}, nil
+}
+
+func gitOut(repo string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=alice", "GIT_AUTHOR_EMAIL=alice@example.invalid",
+		"GIT_COMMITTER_NAME=alice", "GIT_COMMITTER_EMAIL=alice@example.invalid")
+	raw, err := cmd.Output()
+	return strings.TrimSpace(string(raw)), err
+}
+
+func (s store) control(args []string) error {
+	verb, rest := args[0], args[1:]
+	if verb == "arm" && len(rest) == 1 {
+		if err := os.MkdirAll(s.path(), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(s.path("fault"), []byte(rest[0]), 0o644)
+	}
+	if len(rest) < 2 {
+		return fmt.Errorf("usage: %s [arg] <target> <op_id>", verb)
+	}
+	target, opID := rest[len(rest)-2], rest[len(rest)-1]
+	c, err := s.load(refFor(target, opID))
+	if err != nil || c == nil {
+		return fmt.Errorf("no change for %s %s: %v", target, opID, err)
+	}
+	switch {
+	case verb == "merge" && len(rest) == 3 && (rest[0] == "unchanged" || rest[0] == "squash"):
+		c.Status, c.Merge = "merged", rest[0]
+	case verb == "reject" && len(rest) == 3:
+		c.Status, c.Reason = "rejected", rest[0]
+	case verb == "unknown" && len(rest) == 2:
+		c.Status = "unknown"
+	default:
+		return fmt.Errorf("bad control %q", strings.Join(args, " "))
+	}
+	return s.save(c)
+}

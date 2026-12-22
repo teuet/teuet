@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -168,6 +169,29 @@ func ScopedVerifyCheck(ctx context.Context, worktree, baseOID string) (*domain.C
 		Required: true,
 		Spec:     "go test " + strings.Join(pkgs, " "),
 	}, nil
+}
+
+// scopedVerifyBase returns the merge base of protectedTip and HEAD for a pre-merge
+// scoped check (SPEC §4.11, requirement 1). Using the merge base keeps changes made
+// on main since the delivery's fork point out of scope and out of base comparisons.
+// When there is no merge base, it returns empty so the scoped check has no base.
+func scopedVerifyBase(ctx context.Context, worktree, protectedTip string) (string, error) {
+	if worktree == "" || !domain.ValidOID(protectedTip) {
+		return "", nil
+	}
+	out, err := merge.RunGit(ctx, worktree, "merge-base", protectedTip, "HEAD")
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", err
+	}
+	oid := strings.TrimSpace(out)
+	if !domain.ValidOID(oid) {
+		return "", nil
+	}
+	return oid, nil
 }
 
 // reportsRegression says whether a check's result goes into the receipt as a probe

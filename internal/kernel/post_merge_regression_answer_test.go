@@ -10,10 +10,9 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// regressedPostMergeFixture carries postMergeFixture's dossier through two post-merge probe
-// failures in a row, exactly as TestPostMergeProbeFailureRetriesOnceThenRecordsRegression does,
-// and returns the open post_merge_regression Ask that leaves the owner no consequence to choose
-// (ask.go's answerL3Hold has no case for it on current main).
+// regressedPostMergeFixture carries postMergeFixture's item through two post-merge probe failures
+// in a row and returns the open regression Ask: L0 retries once, the second failure is the
+// owner's to decide, and the merged item stays delivered throughout.
 func regressedPostMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, domain.Artifact, domain.Ask) {
 	t.Helper()
 	ff, d, commit := postMergeFixture(t)
@@ -24,6 +23,7 @@ func regressedPostMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, dom
 	ev1 := artifact(domain.ArtifactLog, "post-merge-regression-fail-1")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, ev1, domain.VerificationFail)))(t)
 
+	equal(t, "first failure keeps the item delivered", ff.dossier(d.ID).State, domain.DossierDelivered)
 	second := ff.leasePublishedVerifier(oid)
 	ev2 := artifact(domain.ArtifactLog, "post-merge-regression-fail-2")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(second, commit, ev2, domain.VerificationFail)))(t)
@@ -41,14 +41,15 @@ func regressedPostMergeFixture(t *testing.T) (*fleetFixture, domain.Dossier, dom
 	if regression == nil {
 		t.Fatalf("expected an open post-merge regression ask, got %+v", asks)
 	}
+	equal(t, "regression ask lets the owner decide on a fix-forward item", regression.Kind, domain.AskProductTradeoff)
+	_, queued := countRunsByRole(t, &ff.db.tx, d.ID, domain.RunVerifier)
+	equal(t, "no third verifier queued", queued, 0)
 	return ff, d, commit, *regression
 }
 
 // TestPostMergeRegressionNoActionConfirms proves requirement 1: no_action records an audited
 // disposition of the failed post-merge evidence, and acceptance is re-evaluated so the item --
-// whose only other required evidence already passed -- reaches confirmed. Before this fix,
-// answerL3Hold had no case for a post_merge_regression Ask: the failed probe stayed pending
-// forever and the item never left delivered.
+// whose only other required evidence already passed -- reaches confirmed.
 func TestPostMergeRegressionNoActionConfirms(t *testing.T) {
 	ff, d, _, ask := regressedPostMergeFixture(t)
 	ctx := ff.t.Context()

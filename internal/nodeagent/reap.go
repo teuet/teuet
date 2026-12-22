@@ -6,7 +6,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // reapGrace is how long a reaped process group is given to exit after SIGTERM before
@@ -17,16 +20,34 @@ var reapGrace = 10 * time.Second
 // exited, while waiting out reapGrace.
 var reapPollInterval = 20 * time.Millisecond
 
-// reapOrphans reads the node's adapter process registry and reaps every row that is
-// still the same process the node recorded: a SIGTERM, then (after reapGrace) a
-// SIGKILL, to the whole process group (SPEC §9.11). A row whose process group no
-// longer exists is simply dropped. A row whose pid now belongs to a different process
-// — its start time no longer matches what was recorded — is also dropped, but no
-// signal is ever sent for it: the node touches only processes it recorded itself, and
-// an unknown process is never killed (K1). It must run before the node claims its
-// first lease; the lease that a reaped run held is not this function's concern — with
-// no heartbeat from this (restarted) node for it, L0's existing lease-expiry sweep
-// (§8.4) reclaims it as lease_lost on its own.
+// processIdentityAlive reports whether pid is still the recorded process.
+// When startTime is non-zero, it requires the kernel-reported start time to match so
+// a recycled pid is never mistaken for the original process.
+func processIdentityAlive(pid int, startTime uint64) bool {
+	if pid <= 0 {
+		return false
+	}
+	if startTime != 0 {
+		start, ok := processStartTime(pid)
+		return ok && start == startTime
+	}
+	return processAlive(pid)
+}
+
+func rowNodeAlive(row registryRow) bool {
+	return processIdentityAlive(row.NodePID, row.NodeStartTime)
+}
+
+func rowAdapterAlive(row registryRow) bool {
+	return processGroupAlive(row.PGID) && processIdentityAlive(row.PID, row.StartTime)
+}
+
+// reapOrphans reads the node's adapter process registry and reaps every row whose owning
+// node process is no longer alive and whose adapter is still the same process recorded:
+// a SIGTERM, then (after reapGrace) a SIGKILL, to the whole process group (SPEC §9.11).
+// Rows owned by a live node process are skipped and kept in the registry so a new node
+// process can start while an old one drains. A row whose process group no longer exists
+// or whose pid now belongs to a different process is dropped without signaling.
 func reapOrphans(reg *processRegistry) error {
 	if reg == nil {
 		return nil
@@ -35,15 +56,31 @@ func reapOrphans(reg *processRegistry) error {
 	if err != nil || len(rows) == 0 {
 		return err
 	}
+	type rowKey struct {
+		runID     domain.ID
+		pid       int
+		startTime uint64
+	}
+	drop := make(map[rowKey]bool)
 	for _, row := range rows {
-		if !processGroupAlive(row.PGID) {
+		if rowNodeAlive(row) {
 			continue
 		}
-		if start, ok := processStartTime(row.PID); ok && start == row.StartTime {
+		if rowAdapterAlive(row) {
 			terminateGroup(row.PGID)
 		}
+		drop[rowKey{row.RunID, row.PID, row.StartTime}] = true
 	}
-	return reg.rewrite(nil)
+	if len(drop) == 0 {
+		return nil
+	}
+	return reg.mutate(func(current []registryRow) ([]registryRow, bool) {
+		n := len(current)
+		current = slices.DeleteFunc(current, func(row registryRow) bool {
+			return drop[rowKey{row.RunID, row.PID, row.StartTime}]
+		})
+		return current, len(current) != n
+	})
 }
 
 // terminateGroup sends SIGTERM to pgid, waits up to reapGrace for it to exit, and

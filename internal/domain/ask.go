@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Informational Ask prefixes: these Asks loop a human in on something already decided or
 // bounded by the kernel -- a relayed spot check, an intent-consolidation notice, a
@@ -26,22 +29,26 @@ const (
 )
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when
-// it clears a rework-cap, wake-budget, or escalate-intent L3 hold (kernel.answerL3HoldRetry).
+// it clears a rework-cap, wake-budget, or escalate-intent L3 hold (kernel.retryHeld).
 // coord's dossierWakes (SPEC §4.2) reads the latest one back as the per-dossier wake-budget
 // reset point: the kernel's own ledger is the single record of "the owner authorized a fresh
 // attempt," so no separate reset counter or dossier field is needed.
 const L3RetryReason = "l3_retry"
 
+// HoldAsk reports whether ask explains an L3 hold to the owner. It ends with the hold.
+func HoldAsk(ask Ask) bool {
+	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix)
+}
+
 // AskBlocksWork reports whether an ask should hold a dossier on WaitHuman and keep its work
 // from being enqueued or leased. Informational asks do not: they tell an owner why something
 // already happened, and answering them is not a precondition for the dossier to keep moving.
 func AskBlocksWork(ask Ask) bool {
-	return !strings.HasPrefix(ask.RootCauseKey, RelayedSpotCheckAskPrefix) &&
-		!strings.HasPrefix(ask.RootCauseKey, ConsolidateIntentAskPrefix) &&
-		!strings.HasPrefix(ask.RootCauseKey, ReworkCapAskPrefix) &&
-		!strings.HasPrefix(ask.RootCauseKey, L2WakeBudgetAskPrefix) &&
-		!strings.HasPrefix(ask.RootCauseKey, EscalateIntentAskPrefix) &&
-		!strings.HasPrefix(ask.RootCauseKey, FixForwardNoNewTestAskPrefix)
+	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ConsolidateIntentAskPrefix)
+}
+
+func hasAnyPrefix(ask Ask, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(ask.RootCauseKey, p) })
 }
 
 // AskBlocksRun reports whether ask keeps a run of role from starting on d. A post-merge

@@ -96,9 +96,8 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 	if err != nil {
 		return domain.Verdict{}, err
 	}
-	var delegatedAcceptance bool
 	if relayedVerdict(req.Provenance) {
-		onBehalfOf, accepted, err := c.verifyVerdict(req, d, verify)
+		onBehalfOf, err := c.verifyVerdict(req, d, verify)
 		if errors.Is(err, ErrForbidden) {
 			ev := c.event(domain.EventVerdictRejectedProvenance, domain.EntityDossier, d.ID, &d.ID)
 			ev.Detail.ReasonCode = string(req.Provenance)
@@ -107,7 +106,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 		if err != nil {
 			return domain.Verdict{}, err
 		}
-		req.OnBehalfOf, delegatedAcceptance = onBehalfOf, accepted
+		req.OnBehalfOf = onBehalfOf
 	}
 	if req.IntentRev != d.Intent.Rev {
 		if req.Provenance == domain.VerdictHumanRelayed && req.Decision == domain.DecisionApprove {
@@ -201,32 +200,11 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 			return domain.Verdict{}, err
 		}
 	}
-	if round.EventID == "" && v.Decision == domain.DecisionApprove &&
-		d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev && v.ArtifactSHA256 == d.Delivery.ArtifactSHA256 &&
-		(v.Provenance == domain.VerdictHuman || v.Provenance == domain.VerdictHumanRelayed || v.Provenance == domain.VerdictL3Delegated) {
-		var reopened bool
-		if d.State == domain.DossierRunning {
-			d, reopened, err = c.reopenReview(d, v)
-		}
-		if err == nil && !reopened {
-			if d.WaitingOn == domain.WaitL3 && (v.Provenance != domain.VerdictL3Delegated || delegatedAcceptance) {
-				merged, mergedErr := c.mergedDelivery(d)
-				if mergedErr != nil {
-					return domain.Verdict{}, mergedErr
-				}
-				if merged && d.State != domain.DossierDelivered {
-					d, err = c.confirmMergedRework(d, v)
-				} else {
-					d, err = c.acceptEscalated(d)
-				}
-			} else {
-				d, err = c.evaluateAcceptance(d)
-			}
-		}
-	} else {
-		d, err = c.evaluateAcceptance(d)
+	decision := v.ID
+	if round.EventID != "" {
+		decision = "" // a sampled item is confirmed with its batch
 	}
-	if err != nil {
+	if d, err = c.settle(d, decision); err != nil {
 		return domain.Verdict{}, err
 	}
 	if req.AskID != nil {
@@ -249,7 +227,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 	if v.Provenance == domain.VerdictHumanRelayed && sampleRelayedVerdict(v.ID) {
 		_, err := c.openAsk(domain.Ask{
 			Kind: domain.AskFieldAcceptance, Addressee: *v.OnBehalfOf, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: spotCheckPrefix + string(v.ID), Question: "Confirm the verdict relayed in your name.",
+			RootCauseKey: domain.RelayedSpotCheckAskPrefix + string(v.ID), Question: "Confirm the verdict relayed in your name.",
 			Options: []string{"confirm", "deny"}, Deadline: c.at.Add(domain.RelayedDenyWindow),
 			TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxFYI, State: domain.AskOpen, OpenedAt: c.at,
 		})
@@ -280,41 +258,26 @@ func (c command) checkRelayedApprovalBinding(d domain.Dossier, req VerdictReques
 	return nil
 }
 
-// reopenReview returns an item whose review round ended without an explicit rejection
-// back to delivered so one fresh review of the same delivery can run. It applies to
-// merged and unmerged deliveries alike; the approval allows the review rather than
-// replacing it (SPEC §4.5).
-func (c command) reopenReview(d domain.Dossier, v domain.Verdict) (domain.Dossier, bool, error) {
-	if c.s.cfg.Dispatch == nil {
-		return d, false, nil
-	}
-	review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+// settle follows every recorded owner or L3 decision: evaluate, then queue the work still owed.
+func (c command) settle(d domain.Dossier, decision domain.ID) (domain.Dossier, error) {
+	d, err := c.evaluateAcceptance(d, decision)
 	if err != nil {
-		return d, false, err
+		return domain.Dossier{}, err
 	}
-	if active := activeWorkerRun(review.Runs, d.Intent.Rev); active != nil {
-		return domain.Dossier{}, false, fmt.Errorf("worker run %s is already active on this item: %w", active.ID, store.ErrConflict)
-	}
-	if review.Cleared || review.ExplicitRejection || review.Inconclusive == 0 {
-		return d, false, nil
-	}
-	if d.WaitingOn != domain.WaitL2 && d.WaitingOn != domain.WaitL3 {
-		return d, false, nil
-	}
-	laterWorker, err := c.laterWorkerLeased(d, review.Runs)
-	if err != nil || laterWorker {
-		return d, false, err
-	}
-	acc, err := c.acceptanceWithReview(d, review)
-	if err != nil || acc.probeFailed {
-		return d, false, err
-	}
+	return c.reconcileDelivery(d, nil)
+}
+
+// returnToDelivered takes an item out of rework and ends that rework's wakes and hold Asks.
+func (c command) returnToDelivered(d domain.Dossier, reason string, verdict *domain.ID) (domain.Dossier, error) {
 	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
 	if err != nil {
-		return domain.Dossier{}, false, err
+		return domain.Dossier{}, err
 	}
-	var pending bool
-	var claimed []domain.ID
+	detail := domain.EventDetail{ReasonCode: reason, ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}
+	if verdict != nil {
+		detail.RelatedIDs = []domain.ID{*verdict}
+	}
+	ended, pending := slices.Clone(detail.RelatedIDs), false
 	for _, w := range triggers {
 		if w.DossierID != d.ID {
 			continue
@@ -322,98 +285,24 @@ func (c command) reopenReview(d domain.Dossier, v domain.Verdict) (domain.Dossie
 		if w.ConsumedByRunID == nil {
 			pending = true
 		} else if w.IntentRev == d.Intent.Rev {
-			claimed = append(claimed, *w.ConsumedByRunID)
+			pending, ended = true, append(ended, *w.ConsumedByRunID)
 		}
 	}
-	if pending || len(claimed) > 0 {
+	if pending {
+		// A coordinator that already claimed a wake recognizes this code when it reports late.
 		ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ReasonCode = dispatch.ReviewReopenedCode
-		ev.Detail.RelatedIDs = domain.OrderedIDs(append(claimed, v.ID))
+		ev.Detail.ReasonCode, ev.Detail.RelatedIDs = dispatch.ReviewReopenedCode, domain.OrderedIDs(ended)
 		if err := c.tx.ResolvePendingWakeTriggers(c.ctx, d.ID, ev); err != nil {
-			return domain.Dossier{}, false, err
-		}
-	}
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return domain.Dossier{}, false, err
-	}
-	for _, ask := range asks {
-		if ask.State != domain.AskOpen ||
-			(!strings.HasPrefix(ask.RootCauseKey, reworkCapAskPrefix) &&
-				!strings.HasPrefix(ask.RootCauseKey, l2WakeBudgetAskPrefix)) {
-			continue
-		}
-		if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, &v.ID, false, ""); err != nil {
-			return domain.Dossier{}, false, err
-		}
-	}
-	next := d
-	next.State = domain.DossierDelivered
-	next.WaitingOn = domain.WaitNone
-	d, err = c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{
-		ReasonCode:     dispatch.ReviewReopenedCode,
-		ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
-		RelatedIDs:     []domain.ID{v.ID},
-	})
-	if err != nil {
-		return domain.Dossier{}, false, err
-	}
-	d, err = c.reconcileDelivery(d, nil)
-	return d, true, err
-}
-
-func (c command) laterWorkerLeased(d domain.Dossier, runs []domain.Run) (bool, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
-		DossierID: &d.ID,
-		Kinds:     []domain.EventKind{domain.EventDossierStateChanged, domain.EventRunLeased},
-	})
-	if err != nil {
-		return false, err
-	}
-	workers := make(map[domain.ID]bool, len(runs))
-	for _, run := range runs {
-		if run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil {
-			workers[run.ID] = true
-		}
-	}
-	seenDelivery := false
-	for _, ev := range rows {
-		if ev.Kind == domain.EventDossierStateChanged && len(ev.Detail.ArtifactHashes) == 1 &&
-			(ev.Detail.ReasonCode == "run_receipt" || ev.Detail.ReasonCode == "observed_commit") {
-			seenDelivery = ev.Detail.ArtifactHashes[0] == d.Delivery.ArtifactSHA256
-			continue
-		}
-		if seenDelivery && ev.Kind == domain.EventRunLeased && workers[ev.EntityID] {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// acceptEscalated is L3's "this is fine, proceed" for a delivery held at
-// WaitL3: it releases the hold on the same intent rev and artifact, then lets
-// the normal acceptance, publish, and confirm path run. Rework stays a
-// goal_acceptance steer.
-func (c command) acceptEscalated(d domain.Dossier) (domain.Dossier, error) {
-	if d.WaitingOn == domain.WaitL3 && d.State == domain.DossierDelivered && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		next := d
-		next.WaitingOn = domain.WaitNone
-		var err error
-		if d, err = c.save(d, next, domain.EventDossierWaitingChanged, domain.EventDetail{ReasonCode: "l3_accepted"}); err != nil {
 			return domain.Dossier{}, err
 		}
 	}
-	d, err := c.evaluateAcceptance(d)
-	if err != nil {
+	if err := c.closeHoldAsks(d.ID, verdict); err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.reconcileDelivery(d, nil)
+	next := d
+	next.State, next.WaitingOn = domain.DossierDelivered, domain.WaitNone
+	return c.save(d, next, domain.EventDossierStateChanged, detail)
 }
-
-// fixForwardNoNewTestAskPrefix marks the L3 hold Ask openFixForwardFinding opens (SPEC §4.5): like reworkCapAskPrefix and the wake-budget/escalate-intent prefixes, it is
-// informational evidence for an already-WaitL3 dossier, so waitingForAsk must not read it
-// back as WaitHuman (domain.AskBlocksWork carries the exemption).
-const fixForwardNoNewTestAskPrefix = domain.FixForwardNoNewTestAskPrefix
 
 // fixForwardHasNoNewTest reports whether next's required command checks (probe or mutation)
 // add nothing beyond prior's: every spec next requires was already required by prior. A
@@ -438,119 +327,40 @@ func fixForwardHasNoNewTest(prior, next []domain.Check) bool {
 	return true
 }
 
-// openFixForwardFinding is the reject/goal_acceptance-steer-side counterpart of
-// confirmMergedRework and acceptEscalated: a human reject, or a goal_acceptance steer, on a
-// delivery that already merged, whose acceptance still names only checks already proved
-// against that merged commit, is held on WaitL3 with an owner-facing finding instead of being
-// sent back into a rework loop the probe can only pass again (SPEC §4.5). The
-// dossier's state and Intent are left exactly as the caller already set them: only the wait
-// and the Ask change.
+// openFixForwardFinding holds a merged item on L3 after a reject or goal steer that adds no new
+// check: another rework could prove nothing (SPEC §4.5). State and Intent stay as the caller set them.
 func (c command) openFixForwardFinding(d domain.Dossier) (domain.Dossier, error) {
 	next, err := c.setWaiting(d, domain.WaitL3, "fix_forward_no_new_test")
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	key := fixForwardNoNewTestAskPrefix + string(d.ID) + ":" + string(d.Delivery.ArtifactSHA256)
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return domain.Dossier{}, err
-	}
-	if slices.ContainsFunc(asks, func(a domain.Ask) bool { return a.RootCauseKey == key && a.State == domain.AskOpen }) {
-		return next, nil
-	}
-	question := fmt.Sprintf(
-		"fix-forward has no new failing test: delivery %s for %q already merged, and its "+
-			"acceptance still names only checks already proved against that commit, so another "+
-			"rework cannot prove anything new. Add a check that fails on the merged code (a "+
-			"goal_acceptance steer), or approve to accept the merge as is.",
+	question := fmt.Sprintf("fix-forward has no new failing test: delivery %s for %q already merged, and its "+
+		"acceptance still names only checks already proved against that commit, so another rework cannot "+
+		"prove anything new. Add a check that fails on the merged code (a goal_acceptance steer)",
 		d.Delivery.ArtifactSHA256, d.Intent.Goal)
-	prev := c.actor
-	c.actor = l0
-	_, err = c.openAsk(domain.Ask{
-		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: key, Question: question, Options: []string{"acknowledge"},
-		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
-		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
-	c.actor = prev
-	if err != nil {
+	if d.Delivery.IntentRev == d.Intent.Rev {
+		question += ", or approve to accept the merge as is"
+	}
+	key := domain.FixForwardNoNewTestAskPrefix + string(d.ID) + ":" + string(d.Delivery.ArtifactSHA256)
+	if err := c.openHoldAsk(next, key, question+".", "acknowledge"); err != nil {
 		return domain.Dossier{}, err
 	}
 	return c.tx.Dossier(c.ctx, next.ID)
 }
 
-// mergedDelivery reports whether the dossier's current delivery already carries a committed
-// merge side effect: proof the artifact landed on its target repository regardless of what the
-// dossier's own acceptance bookkeeping says afterward (SPEC §4.5).
+// mergedDelivery reports whether every target of the item carries its current delivery (SPEC
+// §4.5). It reads at the revision of the delivery, which a held goal steer leaves behind.
 func (c command) mergedDelivery(d domain.Dossier) (bool, error) {
-	if d.Delivery == nil {
+	if d.Delivery == nil || len(d.RepoTargets) == 0 {
 		return false, nil
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	d.Intent.Rev = d.Delivery.IntentRev
+	runs, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-		return se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted &&
-			se.IntentRev == d.Delivery.IntentRev && domain.ValidOID(se.ResultRef)
-	}), nil
-}
-
-// confirmMergedRework settles a dossier the rework cap parked on WaitL3 after an already-merged
-// delivery was mistakenly sent back into rework (SPEC §4.5): the human approve names
-// the merged artifact, so it confirms outright instead of leaving the owner with a rework-cap
-// Ask whose only options are a retry that produces no new commit or a cancel that hides live
-// work. It revokes the rework runs the escalation left behind, closes the rework-cap Ask as
-// superseded by this verdict, and confirms through the same path (events/outbox) an ordinary
-// delivered confirm takes (K3).
-func (c command) confirmMergedRework(d domain.Dossier, v domain.Verdict) (domain.Dossier, error) {
-	if c.s.cfg.Dispatch != nil {
-		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
-		if err != nil || !review.Cleared {
-			return d, err
-		}
-	}
-	revokeReason := "confirmed"
-	if v.Provenance == domain.VerdictL3Delegated {
-		revokeReason = "merged_rework_accepted"
-	}
-	if err := c.revokeRuns(d.ID, revokeReason); err != nil {
-		return domain.Dossier{}, err
-	}
-	if err := c.supersedeReworkCapAsk(d.ID, v.ID); err != nil {
-		return domain.Dossier{}, err
-	}
-	next := d
-	next.State = domain.DossierDelivered
-	var err error
-	if d, err = c.save(d, next, domain.EventDossierStateChanged,
-		domain.EventDetail{ReasonCode: "merged_rework_accepted", RelatedIDs: []domain.ID{v.ID}}); err != nil {
-		return domain.Dossier{}, err
-	}
-	if v.Provenance == domain.VerdictL3Delegated {
-		return c.acceptEscalated(d)
-	}
-	evidence := domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}, RelatedIDs: []domain.ID{v.ID}}
-	return c.confirmDelivery(d, domain.ConfirmHuman, evidence)
-}
-
-// supersedeReworkCapAsk closes the dossier's open rework-cap Ask (SPEC §4.5), if any, as
-// answered by this verdict: a dossier the kernel is about to confirm outright has nothing left
-// for the owner to decide, so the Ask asking them to retry or cancel no longer applies.
-func (c command) supersedeReworkCapAsk(dossierID, verdictID domain.ID) error {
-	asks, err := c.tx.Asks(c.ctx, &dossierID)
-	if err != nil {
-		return err
-	}
-	for _, ask := range asks {
-		if ask.State != domain.AskOpen || !strings.HasPrefix(ask.RootCauseKey, reworkCapAskPrefix) {
-			continue
-		}
-		if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, &verdictID, false, ""); err != nil {
-			return err
-		}
-	}
-	return nil
+	published, err := dispatch.PublishedTargets(c.ctx, c.tx, d, runs)
+	return len(published) == len(d.RepoTargets), err
 }
 
 func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownArtifact bool) error {
@@ -601,11 +411,15 @@ func verdictKeyConflict() error {
 
 type acceptanceDecision struct {
 	review         dispatch.DeliveryReviewStatus
+	human          domain.Verdict // latest decision with authority to accept or reject
+	dismissed      []domain.ID    // audit findings of the item that were dismissed
+	merged         bool           // mergedDelivery
+	workerActive   bool           // a worker run of this revision has not ended
+	workerSince    bool           // a worker run of this revision was leased after this delivery, in ledger order
 	basis          domain.ConfirmBasis
 	failed         bool
 	blockingReview bool
 	probeFailed    bool
-	humanOwed      bool   // a required human check has no approving decision
 	missing        string // the first thing still owed before the item closes; empty when nothing is
 	evidence       domain.EventDetail
 	rejection      *domain.Verdict // rejection to carry into the rework brief
@@ -651,17 +465,16 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
-	return c.acceptanceWithReview(d, review)
-}
-
-func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.DeliveryReviewStatus) (acceptanceDecision, error) {
-	verdicts := review.Verdicts
+	merged, err := c.mergedDelivery(d)
+	if err != nil {
+		return acceptanceDecision{}, err
+	}
 	probes, err := c.tx.ProbeResults(c.ctx, d.ID)
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
 	verdictByID := make(map[domain.ID]domain.Verdict)
-	for _, v := range verdicts {
+	for _, v := range review.Verdicts {
 		if v.IntentRev == d.Intent.Rev && v.ArtifactSHA256 == d.Delivery.ArtifactSHA256 && v.DeniedAt == nil {
 			verdictByID[v.ID] = v
 		}
@@ -673,7 +486,10 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 		}
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventVerdictRecorded, domain.EventProbeRecorded},
+		DossierID: &d.ID, Kinds: []domain.EventKind{
+			domain.EventVerdictRecorded, domain.EventProbeRecorded,
+			domain.EventPostMergeRegressionDisposed, domain.EventFindingDismissed,
+		},
 	})
 	if err != nil {
 		return acceptanceDecision{}, err
@@ -686,16 +502,13 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 			return acceptanceDecision{}, err
 		}
 	}
-	disposedRegressions, err := c.disposedPostMergeRegressions(d)
-	if err != nil {
-		return acceptanceDecision{}, err
-	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil {
 		return acceptanceDecision{}, err
 	}
 	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
 	var human domain.Verdict
+	var dismissed []domain.ID
 	var blockingReview domain.Verdict
 	var reviewReject *domain.Verdict
 	probe := make(map[domain.ID]domain.ProbeResult)
@@ -703,7 +516,14 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	publishedFails := make(map[domain.ID]int)
 	testedCommit := make(map[domain.ID]string)
 	preMergeFailIDs := make(map[domain.ID][]domain.ID)
+	disposed := make(map[domain.ID]bool)
 	for _, ev := range rows {
+		switch id, sha, _, _ := parsePostMergeRegressionKey(ev.Detail.ReasonCode); ev.Kind {
+		case domain.EventPostMergeRegressionDisposed:
+			disposed[id] = sha == d.Delivery.ArtifactSHA256 || disposed[id]
+		case domain.EventFindingDismissed:
+			dismissed = append(dismissed, ev.EntityID)
+		}
 		if v, ok := verdictByID[ev.EntityID]; ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode != spotCheckConfirmed &&
 			!strings.HasPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval) && ok {
 			switch v.Provenance {
@@ -715,7 +535,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 				if v.Decision == domain.DecisionReject {
 					human = v
 				} else if v.Decision == domain.DecisionApprove {
-					allowed, err := c.verdictGrantsAcceptance(v, d, risk)
+					allowed, err := c.verdictGrantsAcceptance(v, d)
 					if err != nil {
 						return acceptanceDecision{}, err
 					}
@@ -750,11 +570,18 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	}
 	result := acceptanceDecision{
 		review:                review,
+		human:                 human,
+		dismissed:             dismissed,
+		merged:                merged,
+		workerActive:          activeWorkerRun(review.Runs, d.Intent.Rev) != nil,
 		rejection:             reviewReject,
 		evidence:              domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}},
 		flakyReceipts:         make(map[domain.ID][]domain.ID),
 		samePublishedTreeSkip: samePublishedTree,
 	}
+	result.workerSince = slices.ContainsFunc(review.Runs, func(run domain.Run) bool {
+		return run.Role == domain.RunWorker && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && review.Matches[run.ID]
+	})
 	if human.Decision == domain.DecisionReject || blockingReview.ID != "" {
 		result.failed = true
 		if human.Decision == domain.DecisionReject {
@@ -779,7 +606,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	if c.s.cfg.Dispatch != nil && !review.Cleared {
 		miss("the review")
 	}
-	var required, needHuman, declaredHuman, pending, command bool
+	var required, needHuman, pending, command bool
 	for _, check := range d.Intent.Acceptance {
 		if check.Kind == domain.CheckMutation && probe[check.ID].ID == "" {
 			pending = true
@@ -791,7 +618,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 		command = command || (check.Kind.IsCommand() && hasText(check.Spec))
 		switch check.Kind {
 		case domain.CheckHuman, domain.CheckSpotCheck:
-			needHuman, declaredHuman = true, true
+			needHuman = true
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
 			postMerge := check.Kind == domain.CheckProbe && publishedRuns != nil && !samePublishedTree
@@ -810,7 +637,7 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 			switch {
 			case p.Result == domain.VerificationFail && postMerge:
 				switch {
-				case disposedRegressions[check.ID]:
+				case disposed[check.ID]:
 					// The owner already answered the post_merge_regression Ask for this check
 					// (no_action or file_fix_forward): the merge stands either way, and the
 					// disposition, not another retry or a second Ask, is this check's evidence.
@@ -880,7 +707,6 @@ func (c command) acceptanceWithReview(d domain.Dossier, review dispatch.Delivery
 	if needHuman && human.Decision != domain.DecisionApprove {
 		miss("the human check")
 	}
-	result.humanOwed = declaredHuman && human.Decision != domain.DecisionApprove
 	if result.failed || pending || (needHuman && human.Decision != domain.DecisionApprove) {
 		return result, nil
 	}
@@ -918,17 +744,79 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 	return "waiting for " + acc.missing, nil
 }
 
-func (c command) evaluateAcceptance(d domain.Dossier) (domain.Dossier, error) {
-	if d.State != domain.DossierDelivered || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+// evaluateAcceptance applies the table of SPEC §4.5; the first matching row wins. decision is the
+// verdict or dismissed finding this transaction recorded, "" for every other caller, so that an
+// old decision never acts again.
+func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domain.Dossier, error) {
+	if (d.State != domain.DossierRunning && d.State != domain.DossierDelivered) ||
+		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
 		return d, nil
 	}
-	result, err := c.acceptance(d)
+	acc, err := c.acceptance(d)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.applyAcceptance(d, result)
+	full := acc.human.ID == decision && acc.human.Decision == domain.DecisionApprove
+	if d.State == domain.DossierRunning {
+		approved := slices.ContainsFunc(acc.review.Verdicts, func(v domain.Verdict) bool {
+			return v.ID == decision && v.Decision == domain.DecisionApprove && v.Provenance != domain.VerdictAgent &&
+				v.ArtifactSHA256 == d.Delivery.ArtifactSHA256
+		})
+		held := d.WaitingOn == domain.WaitL2 || d.WaitingOn == domain.WaitL3
+		unconcluded := !acc.review.Cleared && !acc.review.ExplicitRejection && acc.review.Inconclusive > 0
+		switch {
+		case approved && acc.workerActive:
+			return domain.Dossier{}, fmt.Errorf("a worker run is already active on this item: %w", store.ErrConflict)
+		case approved && held && unconcluded && !acc.workerSince && !acc.probeFailed:
+			return c.returnToDelivered(d, dispatch.ReviewReopenedCode, &decision)
+		case !acc.merged || !acc.review.Cleared:
+			return d, nil
+		case full && acc.human.Provenance != domain.VerdictL3Delegated:
+			// The human waives the checks still open: no rework can change what has merged.
+			if err := c.revokeRuns(d.ID, "confirmed"); err != nil {
+				return domain.Dossier{}, err
+			}
+			if d, err = c.returnToDelivered(d, "merged_rework_accepted", &decision); err != nil {
+				return domain.Dossier{}, err
+			}
+			return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{
+				ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}, RelatedIDs: []domain.ID{decision},
+			})
+		case acc.failed:
+			return d, nil
+		}
+		reason, verdict := "merged_rework_accepted", &decision
+		if !full {
+			reason, verdict = "post_merge_invariant_repair", nil
+			asks, err := c.tx.Asks(c.ctx, &d.ID)
+			if err != nil || waitingForAsk(asks) {
+				return d, err
+			}
+			if reported, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, acc.review); err != nil || !reported {
+				return d, err
+			}
+		}
+		if err := c.revokeRuns(d.ID, reason); err != nil {
+			return domain.Dossier{}, err
+		}
+		if d, err = c.returnToDelivered(d, reason, verdict); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	if d.WaitingOn == domain.WaitL3 && (full || slices.Contains(acc.dismissed, decision)) {
+		if full {
+			if err := c.closeHoldAsks(d.ID, &decision); err != nil {
+				return domain.Dossier{}, err
+			}
+		}
+		if d, err = c.setWaiting(d, domain.WaitNone, "l3_accepted"); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	return c.applyAcceptance(d, acc)
 }
 
+// applyAcceptance is the delivered part of the table.
 func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (domain.Dossier, error) {
 	var err error
 	ready := false
@@ -955,19 +843,8 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	}
 	next := d
 	if result.failed {
-		if result.rejection != nil && result.rejection.Provenance != domain.VerdictAgent {
-			// A plain human reject carries no intent change, so the acceptance it is rejected
-			// against is exactly what already passed to get this delivery merged: another
-			// rework cannot be proven by it, the same required checks would just pass again
-			// (SPEC §4.5). Hold on WaitL3 with a finding instead of looping into
-			// rework the probe can only pass by coincidence or never fail at all.
-			merged, err := c.mergedDelivery(d)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			if merged {
-				return c.openFixForwardFinding(d)
-			}
+		if result.merged && result.human.Decision == domain.DecisionReject {
+			return c.openFixForwardFinding(d)
 		}
 		next.State = domain.DossierRunning
 		if result.rejection != nil {
@@ -1015,12 +892,9 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	return c.confirmDelivery(d, result.basis, result.evidence)
 }
 
-const (
-	postMergeRegressionRootCause = domain.PostMergeRegressionAskPrefix
-	// postMergeRerunOption queues one more verification of the merged delivery and decides
-	// nothing, so the owner's L3 may choose it (AnswerAsk).
-	postMergeRerunOption = "rerun_check"
-)
+// postMergeRerunOption queues one more verification of the merged delivery and decides
+// nothing, so the owner's L3 may choose it (AnswerAsk).
+const postMergeRerunOption = "rerun_check"
 
 // notePostMergeRegressions opens one Ask per check that failed twice in a row after its delivery
 // already merged (SPEC §4.5): the merge stands, the item stays delivered, and it is L3
@@ -1086,13 +960,13 @@ func (c command) withdrawRegressionAsks(d domain.Dossier, checkID domain.ID) err
 // check that regressed, the delivery it regressed on, and the probe receipt that is its
 // evidence. Parsed back by parsePostMergeRegressionKey.
 func postMergeRegressionKey(checkID domain.ID, sha domain.Hash, probeID domain.ID) string {
-	return fmt.Sprintf("%s%s:%s:%s", postMergeRegressionRootCause, checkID, sha, probeID)
+	return fmt.Sprintf("%s%s:%s:%s", domain.PostMergeRegressionAskPrefix, checkID, sha, probeID)
 }
 
 // parsePostMergeRegressionKey recovers the check, delivery, and probe receipt a
 // post_merge_regression Ask's RootCauseKey names (postMergeRegressionKey's inverse).
 func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash, probeID domain.ID, ok bool) {
-	rest, ok := strings.CutPrefix(key, postMergeRegressionRootCause)
+	rest, ok := strings.CutPrefix(key, domain.PostMergeRegressionAskPrefix)
 	if !ok {
 		return "", "", "", false
 	}
@@ -1101,84 +975,6 @@ func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash
 		return "", "", "", false
 	}
 	return domain.ID(parts[0]), domain.Hash(parts[1]), domain.ID(parts[2]), true
-}
-
-// disposedPostMergeRegressions reports, per required check, whether the owner has already
-// answered that check's post_merge_regression Ask for d's current delivery (SPEC §4.5): acceptance then treats the check's failing post-merge evidence as resolved
-// instead of leaving the delivery pending forever behind a closed Ask.
-func (c command) disposedPostMergeRegressions(d domain.Dossier) (map[domain.ID]bool, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventPostMergeRegressionDisposed},
-	})
-	if err != nil {
-		return nil, err
-	}
-	disposed := make(map[domain.ID]bool, len(rows))
-	for _, ev := range rows {
-		checkID, sha, _, ok := parsePostMergeRegressionKey(ev.Detail.ReasonCode)
-		if ok && sha == d.Delivery.ArtifactSHA256 {
-			disposed[checkID] = true
-		}
-	}
-	return disposed, nil
-}
-
-// answerPostMergeRegression applies the owner's answer to a post_merge_regression Ask (SPEC
-// §4.5). rerun_check records nothing and only queues a verification of the merged delivery.
-// Either other option, no_action or file_fix_forward, records an audited
-// disposition of the failed post-merge evidence (K3: same transaction as the Ask's own
-// answered state change) so acceptance stops treating that check as pending and the merged
-// delivery can reach confirmed on its other evidence; the merge itself never reopens.
-// file_fix_forward additionally files one follow-up work item under the same KR, naming the
-// failing check and the probe evidence, so the regression stays tracked without reworking the
-// item that already merged. Dedupes on the Ask's own RootCauseKey, so answering twice -- even
-// past AnswerAsk's own idempotent replay of an identical request -- never files a second item.
-func (c command) answerPostMergeRegression(ask domain.Ask, option string) error {
-	checkID, sha, probeID, ok := parsePostMergeRegressionKey(ask.RootCauseKey)
-	if !ok || len(ask.DossierIDs) != 1 {
-		return nil
-	}
-	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
-	if err != nil {
-		return err
-	}
-	if option == postMergeRerunOption {
-		// No disposition: a pass confirms the item as usual, another failure opens a new
-		// Ask keyed by the new probe receipt.
-		return c.scheduleProbeRetry(d)
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
-		DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventPostMergeRegressionDisposed},
-	})
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(rows, func(ev domain.AuditRow) bool { return ev.Detail.ReasonCode == ask.RootCauseKey }) {
-		return nil
-	}
-	related := []domain.ID{probeID}
-	if option == "file_fix_forward" {
-		item, err := c.fileFixForwardWorkItem(d, checkID, sha, probeID)
-		if err != nil {
-			return err
-		}
-		related = append(related, item.ID)
-	}
-	ev := c.event(domain.EventPostMergeRegressionDisposed, domain.EntityDossier, d.ID, &d.ID)
-	ev.Detail.ReasonCode = ask.RootCauseKey
-	ev.Detail.RelatedIDs = related
-	if ev.Detail.Changes, err = fieldChange[any](nil, "disposition", nil, option); err != nil {
-		return err
-	}
-	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
-		return err
-	}
-	fresh, err := c.tx.Dossier(c.ctx, d.ID)
-	if err != nil {
-		return err
-	}
-	_, err = c.evaluateAcceptance(fresh)
-	return err
 }
 
 // fileFixForwardWorkItem opens the one follow-up dossier a file_fix_forward answer owes (SPEC
@@ -1295,7 +1091,7 @@ func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, ev
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if err := c.withdrawReworkCapAsk(next.ID, "obsolete"); err != nil {
+	if err := c.closeHoldAsks(next.ID, nil); err != nil {
 		return domain.Dossier{}, err
 	}
 	return next, c.reconcileDependents(d.ID)

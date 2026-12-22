@@ -171,19 +171,24 @@ func (m *gitWorktreeManager) dossierDirs() []domain.ID {
 	return ids
 }
 
-// reclaim removes every worktree of dossierID except those of busy runs, and returns
-// the (sanitized) run ids whose worktree it removed, so the caller can also drop their
-// node-local stream files (SPEC; dossier id-SIDWNWIYLIMY7PIE2QH4MKX4NZ).
+// reclaim removes every worktree of dossierID except those of busy runs or runs with a
+// live process in their worktree or temporary directory, and returns the (sanitized) run
+// ids whose worktree it removed, so the caller can also drop their node-local stream files.
 func (m *gitWorktreeManager) reclaim(dossierID domain.ID, busy map[domain.ID]bool) []domain.ID {
 	dir := filepath.Join(m.baseDir, domain.FleetPathSegment(string(dossierID)))
 	runs, _ := os.ReadDir(dir)
 	var removed []domain.ID
 	for _, r := range runs {
-		if !busy[domain.ID(r.Name())] {
-			killRootProcesses(filepath.Join(dir, r.Name()))
-			_ = os.RemoveAll(filepath.Join(dir, r.Name()))
-			removed = append(removed, domain.ID(r.Name()))
+		runID := domain.ID(r.Name())
+		if busy[runID] {
+			continue
 		}
+		wtPath := filepath.Join(dir, r.Name())
+		if procs, err := rootProcesses([]string{wtPath, runTmpdir(r.Name())}); err == nil && len(procs) > 0 {
+			continue
+		}
+		_ = os.RemoveAll(wtPath)
+		removed = append(removed, runID)
 	}
 	_ = os.Remove(dir) // only succeeds once empty
 	return removed

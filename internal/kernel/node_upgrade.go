@@ -14,8 +14,10 @@ const nodeUpgradeAskDeadline = 7 * 24 * time.Hour
 
 const nodeUpgradeAskAcknowledgeOption = "acknowledge"
 
+const nodeUpgradeAvailableAskPrefix = "upgrade_available:"
+
 func nodeUpgradeAvailableRootCause(nodeID domain.ID) string {
-	return "upgrade_available:" + string(nodeID)
+	return nodeUpgradeAvailableAskPrefix + string(nodeID)
 }
 
 func nodeUpgradeAvailableQuestion(nodeID domain.ID, version string) string {
@@ -62,8 +64,10 @@ func (c command) openNodeUpgradeAvailableAsk(nodeID, owner domain.ID, version st
 	})
 }
 
+const nodeUpgradeRollbackAskPrefix = "upgrade_rollback:"
+
 func nodeUpgradeRollbackRootCause(nodeID domain.ID) string {
-	return "upgrade_rollback:" + string(nodeID)
+	return nodeUpgradeRollbackAskPrefix + string(nodeID)
 }
 
 func nodeUpgradeRollbackQuestion(nodeID domain.ID, reason string) string {

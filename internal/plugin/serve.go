@@ -35,7 +35,7 @@ type wireResponse struct {
 
 // ValidateHandshake checks the plugin kind, exact contract version, and capability names.
 func ValidateHandshake(h Handshake, expectedKind Kind) error {
-	if !slices.Contains([]Kind{KindRuntime, KindObserver, KindNotifier, KindVerifier}, h.Kind) {
+	if !slices.Contains([]Kind{KindRuntime, KindObserver, KindNotifier, KindVerifier, KindPublisher}, h.Kind) {
 		return fmt.Errorf("%w: unknown plugin kind %q", ErrBadHandshake, h.Kind)
 	}
 	if expectedKind != "" && h.Kind != expectedKind {

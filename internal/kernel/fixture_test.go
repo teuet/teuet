@@ -219,29 +219,31 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 	if observer && hb.Instance != "" {
 		return nil
 	}
-	hb.NodeID, hb.LastSeenAt = nodeID, at
-	if build != "" && build != hb.Build {
-		hb.Build, hb.BuildChangedAt = build, &at
-	}
-	// instance_changed_at and superseded_instance mirror store.ledgerDB.RecordHeartbeat's SQL
-	// CASE logic (SPEC §5.1 node_duplicate): a pure function of the stored row and this
-	// heartbeat's own (instance, draining, at).
-	if instance != hb.Instance {
-		hb.InstanceChangedAt = at
-		if hb.Draining {
-			hb.SupersededInstance = ""
-		} else {
-			hb.SupersededInstance = hb.Instance
+	if !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
+		hb.NodeID, hb.LastSeenAt = nodeID, at
+		if build != "" && build != hb.Build {
+			hb.Build, hb.BuildChangedAt = build, &at
 		}
+		// instance_changed_at and superseded_instance mirror store.ledgerDB.RecordHeartbeat's SQL
+		// CASE logic (SPEC §5.1 node_duplicate): a pure function of the stored row and this
+		// heartbeat's own (instance, draining, at).
+		if instance != hb.Instance {
+			hb.InstanceChangedAt = at
+			if hb.Draining {
+				hb.SupersededInstance = ""
+			} else {
+				hb.SupersededInstance = hb.Instance
+			}
+		}
+		hb.Instance, hb.Draining = instance, draining
+		if version != "" {
+			hb.Version = version
+		}
+		if upgradePolicy != "" {
+			hb.UpgradePolicy = upgradePolicy
+		}
+		put(&s.tx.heartbeats, nodeID, hb)
 	}
-	hb.Instance, hb.Draining = instance, draining
-	if version != "" {
-		hb.Version = version
-	}
-	if upgradePolicy != "" {
-		hb.UpgradePolicy = upgradePolicy
-	}
-	put(&s.tx.heartbeats, nodeID, hb)
 	for _, lh := range leases {
 		run, ok := s.tx.runs[lh.RunID]
 		if !ok || run.NodeID != nodeID || run.LeaseEpoch != lh.LeaseEpoch || run.EndedAt != nil {
@@ -662,7 +664,8 @@ func (tx *testTx) InsertAsk(ctx context.Context, row domain.Ask, ev domain.Audit
 }
 
 func (tx *testTx) UpdateAsk(ctx context.Context, state domain.AskState, row domain.Ask, ev domain.AuditRow) error {
-	if tx.asks[row.ID].State != state {
+	answered := row.AnswerVerdict != nil || row.AnswerOption != nil // the ledger's CHECK on asks
+	if tx.asks[row.ID].State != state || (row.State == domain.AskAnswered) != answered {
 		tx.err = store.ErrConflict
 		return tx.err
 	}

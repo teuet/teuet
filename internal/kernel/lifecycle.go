@@ -95,7 +95,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.evaluateAcceptance(next)
+	return c.evaluateAcceptance(next, "")
 }
 
 func (c command) refreshWait(d domain.Dossier) (domain.Dossier, error) {
@@ -153,7 +153,7 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return c.evaluateAcceptance(d)
+	return c.evaluateAcceptance(d, "")
 }
 
 // Select a pending observation by link-event order. In particular, a dependency
@@ -227,8 +227,6 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 	})
 }
 
-const consolidateIntentPrefix = domain.ConsolidateIntentAskPrefix
-
 func (c command) askForConsolidatedIntent(req steer.Request) error {
 	d, err := c.tx.Dossier(c.ctx, req.DossierID)
 	if err != nil {
@@ -243,7 +241,7 @@ func (c command) askForConsolidatedIntent(req steer.Request) error {
 			return err
 		}
 	}
-	key := consolidateIntentPrefix + string(d.ID) + ":" + string(c.actor.ID)
+	key := domain.ConsolidateIntentAskPrefix + string(d.ID) + ":" + string(c.actor.ID)
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil {
 		return err
@@ -369,13 +367,13 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if noNewTest {
-			return c.openFixForwardFinding(saved)
-		}
 		if saved.State != domain.DossierParked {
-			if err := c.withdrawReworkCapAsk(saved.ID, "obsolete"); err != nil {
+			if err := c.closeHoldAsks(saved.ID, nil); err != nil {
 				return domain.Dossier{}, err
 			}
+		}
+		if noNewTest {
+			return c.openFixForwardFinding(saved)
 		}
 		return saved, nil
 	case domain.SteerApproach:
@@ -458,21 +456,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 	case domain.SteerReactivate:
 		return c.reactivate(d, detail)
 	case domain.SteerCancel:
-		next.State, next.ParkReason = domain.DossierCancelled, nil
-		if err := c.revokeRuns(d.ID, "cancelled"); err != nil {
-			return domain.Dossier{}, err
-		}
-		saved, err := c.save(d, next, domain.EventDossierStateChanged, detail)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if err := c.withdrawReworkCapAsk(saved.ID, "obsolete"); err != nil {
-			return domain.Dossier{}, err
-		}
-		if err := c.withdrawAsksOutlivedByCancel(saved.ID, ""); err != nil {
-			return domain.Dossier{}, err
-		}
-		return saved, nil
+		return c.cancel(d, detail)
 	default:
 		return domain.Dossier{}, invalid("unknown steer effect")
 	}
@@ -608,6 +592,23 @@ func (c command) park(d domain.Dossier, reason domain.ParkReason, detail domain.
 		kind = domain.EventDossierAutoParked
 	}
 	return c.save(d, next, kind, detail)
+}
+
+// cancel ends the item and withdraws the Asks that only applied while it was live.
+func (c command) cancel(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
+	if err := c.revokeRuns(d.ID, "cancelled"); err != nil {
+		return domain.Dossier{}, err
+	}
+	next := d
+	next.State, next.ParkReason = domain.DossierCancelled, nil
+	saved, err := c.save(d, next, domain.EventDossierStateChanged, detail)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if err := c.closeHoldAsks(saved.ID, nil); err != nil {
+		return domain.Dossier{}, err
+	}
+	return saved, c.withdrawAsksOutlivedByCancel(saved.ID)
 }
 
 func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {

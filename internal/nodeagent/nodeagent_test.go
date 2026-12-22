@@ -2,7 +2,9 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +34,15 @@ type fixedClock struct{ at time.Time }
 func (c fixedClock) Now() time.Time { return c.at }
 
 func ptr[T any](v T) *T { return &v }
+
+func uniqueRunID(t *testing.T) domain.ID {
+	t.Helper()
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("random run id: %v", err)
+	}
+	return domain.ID(hex.EncodeToString(b[:]))
+}
 
 type fakeKernelClient struct {
 	mu               sync.Mutex

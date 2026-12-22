@@ -29,7 +29,7 @@ func processStartTime(pid int) (uint64, bool) {
 	}
 	fields := strings.Fields(line[close+2:])
 	const starttimeField = 19 // field 22 overall, 0-based after dropping pid and comm
-	if len(fields) <= starttimeField {
+	if len(fields) <= starttimeField || fields[0] == "Z" || fields[0] == "X" {
 		return 0, false
 	}
 	v, err := strconv.ParseUint(fields[starttimeField], 10, 64)

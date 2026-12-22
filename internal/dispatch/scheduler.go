@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -1030,6 +1031,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		pref := armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlightByPool}
 		selected, preserved := preserveQueuedArm(filtered.survivors, run)
 		if !preserved {
+			if waitingForQuotaReset(fleetNodes, allPools, dossierPtr, run, tier, inFlightByPool, now, exclude) {
+				continue
+			}
 			attemptNo := len(dossier.Attempts) + 1
 			if dossierPtr == nil {
 				for _, prior := range allRuns {
@@ -1078,6 +1082,18 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			t := string(selected.tier)
 			leased.ModelTier = &t
 			leased.Effort = selected.effort
+		}
+		// A session belongs to the runtime that made it; the runtime can still have changed
+		// since the run was queued, so decide here (SPEC §8.7). The node, predecessor run and
+		// delta stay, so the node reuses the worktree and starts a new session.
+		if leased.SessionID != "" && leased.ResumeRunID != "" {
+			pred, err := tx.Run(ctx, leased.ResumeRunID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return PullResult{}, err
+			}
+			if err != nil || pred.Runtime != leased.Runtime {
+				leased.SessionID = ""
+			}
 		}
 		if leased.Role == domain.RunReviewer || leased.Role == domain.RunAuditor {
 			if workerRuntime != "" && selected.pool.Runtime != workerRuntime {
@@ -1505,7 +1521,52 @@ func leaseTier(dossier *domain.Dossier, run domain.Run) domain.ModelTier {
 const (
 	ReapNoEligiblePool  = "no_eligible_pool"
 	ReapDossierTerminal = "dossier_terminal"
+	poolReopenedReason  = "pool_reopened"
 )
+
+// waitingForQuotaReset reports whether a queued model run should stay with its pinned pool
+// because that pool is closed for quota and its known reset time is within QuotaWaitWindow
+// and not yet past QuotaWaitOverdueGrace (SPEC §8.5). Closures for any other reason
+// (unavailable, lost node, auth, policy/capability/tier change) return false.
+func waitingForQuotaReset(
+	nodes []domain.Node,
+	pools []domain.PoolSnapshot,
+	dossier *domain.Dossier,
+	run domain.Run,
+	tier domain.ModelTier,
+	inFlight map[domain.ID]int,
+	now time.Time,
+	exclude []string,
+) bool {
+	if isDeterministicRole(run.Role) || run.PoolID == "" {
+		return false
+	}
+	idx := slices.IndexFunc(pools, func(p domain.PoolSnapshot) bool { return p.ID == run.PoolID })
+	if idx < 0 {
+		return false
+	}
+	pool := pools[idx]
+	if pool.Unavailable != "" || pool.ResetsAt == nil {
+		return false
+	}
+	if (!broker.CircuitBlocked(pool, now) && pool.Circuit != domain.CircuitOpen) ||
+		poolCircuitEligible(pool, inFlight[pool.ID], now) {
+		return false
+	}
+	reset := domain.UTC(*pool.ResetsAt)
+	if reset.After(now.Add(QuotaWaitWindow)) || !now.Before(reset.Add(QuotaWaitOverdueGrace)) {
+		return false
+	}
+	probePools := slices.Clone(pools)
+	probePools[idx].Circuit = domain.CircuitClosed
+	probePools[idx].ProbeOK = nil
+	probePools[idx].RetryAt = nil
+	probePools[idx].RemainingUnits = domain.Reading[int]{}
+	probePools[idx].RemainingFraction = domain.Reading[float64]{}
+	unblocked := filterArms(nodes, probePools, dossier, run.Role, tier, "", nil, now, run.LowestEffort, exclude)
+	_, ok := preserveQueuedArm(unblocked.survivors, run)
+	return ok
+}
 
 // Unleasable is a queued run no Pull can ever lease, and why; the kernel ends it.
 type Unleasable struct {
@@ -1575,6 +1636,9 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if _, ok := preserveQueuedArm(filtered.survivors, run); ok {
 			continue
 		}
+		if waitingForQuotaReset(nodes, pools, dossier, run, tier, inFlight, now, nil) {
+			continue
+		}
 		if len(filtered.survivors) == 0 {
 			if filtered.rejection != RejectNoPool && filtered.rejection != RejectQuota {
 				out = append(out, Unleasable{Run: run, Reason: ReapNoEligiblePool})
@@ -1597,15 +1661,136 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if len(ranked) == 0 {
 			continue
 		}
-		if err := s.rerouteQueuedRun(ctx, tx, run, ranked[0], tier, now); err != nil {
+		if err := s.rerouteQueuedRun(ctx, tx, run, ranked[0], tier, ReapNoEligiblePool, now); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
+// RechooseMovedRuns re-evaluates queued model runs that were moved away from poolID since
+// it last closed and were never leased, updating only runs whose chosen arm changes (SPEC §8.5).
+func (s *scheduler) RechooseMovedRuns(ctx context.Context, tx store.Tx, poolID domain.ID, pools []domain.PoolSnapshot, now time.Time) error {
+	now = domain.UTC(now)
+	active, err := tx.ActiveRuns(ctx)
+	if err != nil {
+		return err
+	}
+	var queued []domain.Run
+	for _, run := range active {
+		if isQueued(run) && run.ShadowProposalID == nil && run.Role != domain.RunCoordinator && !isDeterministicRole(run.Role) {
+			queued = append(queued, run)
+		}
+	}
+	if len(queued) == 0 {
+		return nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+		domain.EventPoolCircuitOpened, domain.EventRunFailover,
+	}})
+	if err != nil {
+		return err
+	}
+	openIdx := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].Kind == domain.EventPoolCircuitOpened && rows[i].EntityKind == domain.EntityPool && rows[i].EntityID == poolID {
+			openIdx = i
+			break
+		}
+	}
+	if openIdx < 0 {
+		return nil
+	}
+	openAt := rows[openIdx].At
+	moved := make(map[domain.ID]bool)
+	for _, row := range rows[openIdx+1:] {
+		if row.Kind == domain.EventRunFailover && row.Detail.ReasonCode == ReapNoEligiblePool &&
+			len(row.Detail.RelatedIDs) >= 2 && row.Detail.RelatedIDs[1] == poolID {
+			moved[row.EntityID] = true
+		}
+	}
+	for _, run := range queued {
+		if moved[run.ID] || run.FailoverFrom == nil || run.StartedAt.Before(openAt) {
+			continue
+		}
+		prev, err := tx.Run(ctx, *run.FailoverFrom)
+		if err == nil && prev.PoolID == poolID {
+			moved[run.ID] = true
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	nodes, err := tx.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	if pools == nil {
+		if pools, err = tx.Pools(ctx, nil); err != nil {
+			return err
+		}
+	}
+	inFlight := countInFlight(active)
+	for _, run := range queued {
+		if !moved[run.ID] {
+			continue
+		}
+		var dossier *domain.Dossier
+		var dossierRuns []domain.Run
+		if run.DossierID != nil {
+			d, err := tx.Dossier(ctx, *run.DossierID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if domain.TerminalState(d.State) || UnsupportedReview(d, run.Role) {
+				continue
+			}
+			if dossierRuns, err = tx.Runs(ctx, &d.ID); err != nil {
+				return err
+			}
+			dossier = &d
+		}
+		if err := restoreLowestEffort(ctx, tx, &run); err != nil {
+			return err
+		}
+		tier := leaseTier(dossier, run)
+		filtered := filterArms(nodes, pools, dossier, run.Role, tier, "", inFlight, now, run.LowestEffort, nil)
+		if len(filtered.survivors) == 0 {
+			continue
+		}
+		var workerRuntime string
+		attemptNo := 1
+		if dossier != nil {
+			attemptNo = len(dossier.Attempts) + 1
+			if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
+				workerRuntime = workerRuntimeForRole(dossierRuns, dossier.Intent.Rev, run.Role)
+			}
+		}
+		ranked, err := s.selectScoredArms(ctx, tx, dossier, run.Role, attemptNo, workerRuntime, filtered.survivors,
+			armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlight}, now)
+		if err != nil {
+			return err
+		}
+		if len(ranked) == 0 {
+			continue
+		}
+		if _, same := preserveQueuedArm(ranked[:1], run); same {
+			continue
+		}
+		if err := s.rerouteQueuedRun(ctx, tx, run, ranked[0], tier, poolReopenedReason, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // rerouteQueuedRun moves a queued run onto arm in place; the run stays queued.
-func (s *scheduler) rerouteQueuedRun(ctx context.Context, tx store.Tx, run domain.Run, arm armCandidate, tier domain.ModelTier, now time.Time) error {
+func (s *scheduler) rerouteQueuedRun(ctx context.Context, tx store.Tx, run domain.Run, arm armCandidate, tier domain.ModelTier, reason string, now time.Time) error {
 	oldPool := run.PoolID
 	t := string(arm.tierOr(tier))
 	run.PoolID, run.Runtime, run.Model, run.ModelTier, run.Effort = arm.pool.ID, arm.pool.Runtime, arm.model, &t, arm.effort
@@ -1620,7 +1805,7 @@ func (s *scheduler) rerouteQueuedRun(ctx context.Context, tx store.Tx, run domai
 		At:         now,
 		Detail: domain.EventDetail{
 			RelatedIDs: []domain.ID{arm.pool.ID, oldPool},
-			ReasonCode: ReapNoEligiblePool,
+			ReasonCode: reason,
 			Changes:    arm.routingExposure(),
 		},
 	}

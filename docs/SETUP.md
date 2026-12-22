@@ -105,7 +105,20 @@ Set the file mode to `0600` and use the pool IDs for this node.
 }
 ```
 
-`teuet node run` reads these declarations at startup and on every restart.
+`teuet node run` reads `node.json` at startup and checks it on every heartbeat,
+applying changes without a restart. The file may also set `concurrency` and
+`verifier_concurrency` with the same rules as `--concurrency` and
+`--verifier-concurrency`; unknown fields are refused. A flag given on the
+command line (`--runtime`, `--concurrency`, or `--verifier-concurrency`) wins
+over the file and stays fixed until the next start, as do repositories, the
+node ID, credentials, and `--host-l3`. Changes apply as a whole: new or changed
+runtimes qualify before taking work, updated models, tiers, costs, tags, and
+`reserve` apply from the next heartbeat and lease, removed runtimes stop taking
+new runs and retire their pools, lower concurrency stops new leases until enough
+runs end while higher concurrency applies at once, and runs in progress finish
+with the configuration and adapter they started with. An invalid file or failed
+qualification leaves the running configuration untouched, logs the reason to
+stderr once per change, and reports it on the heartbeat until repaired.
 Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet.
 Each model can be a name or an object with routing attributes. Repeat
 `--runtime` to override the file's entire runtime list for one invocation.
@@ -117,7 +130,8 @@ prefers a model whose tags match the work's tags or task type. When no model
 matches, any otherwise eligible model can take the work. A model tagged only
 `rebase` is reserved for mechanical rebase work.
 
-`teuet node doctor` checks qualification using locally available
+`teuet node doctor` checks `node.json` (including `concurrency` and
+`verifier_concurrency`) and qualification using locally available
 credentials. Qualification can run a model turn. If one runtime fails,
 `teuet node run` skips its pool until it qualifies and keeps serving work
 through healthy pools.

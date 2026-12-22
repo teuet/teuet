@@ -162,10 +162,13 @@ func (t UpgradeTarget) assetName(version string) string {
 }
 
 // Upgrader fetches, checks and installs a release. Args is the full doctor command.
+// Start launches the upgraded binary so it can begin taking work before the old process drains;
+// its returned stop function terminates that child if it fails to heartbeat in time.
 type Upgrader struct {
 	Target  UpgradeTarget
 	Fetcher ReleaseFetcher
 	Doctor  DoctorFunc
+	Start   func(binaryPath string) (stop func(), err error)
 	Args    []string
 }
 

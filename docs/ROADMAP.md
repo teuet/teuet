@@ -47,6 +47,15 @@ Operators can recover failed work and maintain nodes without custom supervision.
 
 **Exit** — A seeded regression produces one linked repair, isolation passes with working credentials and a node upgrades without an external watcher.
 
+### M18 · External publication
+
+Work reviewed and merged on an external system can finish without a local protected branch move.
+
+- Define the experimental publisher contract with a client, a fake and conformance tests, then run a second independent publisher on it.
+- Submit a delivery to the external system, track it without holding a lease, and compare the merged content before confirming.
+
+**Exit** — A delivery is submitted to an external system, waits there without a lease, and is confirmed only after its content was compared.
+
 ### M14 · Speed and visibility
 
 Operators can spot a blocker quickly and small changes land with little overhead.

@@ -13,10 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-const (
-	spotCheckPrefix    = domain.RelayedSpotCheckAskPrefix
-	spotCheckConfirmed = "spot_check_confirmed"
-)
+const spotCheckConfirmed = "spot_check_confirmed"
 
 func relayedVerdict(provenance domain.VerdictProvenance) bool {
 	return provenance == domain.VerdictHumanRelayed || provenance == domain.VerdictL3Delegated
@@ -27,55 +24,39 @@ func sampleRelayedVerdict(id domain.ID) bool {
 	return binary.BigEndian.Uint64(sum[:8]) <= ^uint64(0)/10
 }
 
-func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, bool, error) {
+// verifyVerdict checks the authority behind a relayed or delegated verdict and names its human.
+func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, error) {
 	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil || req.ResolvesConflictID != nil {
-		return nil, false, ErrForbidden
+		return nil, ErrForbidden
 	}
 	if req.Provenance == domain.VerdictHumanRelayed {
 		if req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID) ||
 			!hasText(req.Quote) || req.GrantRef != "" || !verify(c.at) {
-			return nil, false, ErrForbidden
+			return nil, ErrForbidden
 		}
-		return req.OnBehalfOf, false, nil
+		return req.OnBehalfOf, nil
 	}
 	if !hasText(req.GrantRef) || req.SourceMsgID != "" || req.Quote != "" {
-		return nil, false, ErrForbidden
+		return nil, ErrForbidden
 	}
 	grant, err := c.tx.Grant(c.ctx, domain.ID(req.GrantRef))
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, false, ErrForbidden
+		return nil, ErrForbidden
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if grant.GranteeID != c.actor.ID || !grantCoversOwner(grant, d.Owner) ||
-		(req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID) ||
-		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, c.at) ||
-		!grantCoversRepos(grant, d) {
-		return nil, false, ErrForbidden
+	allowed := grantCovers(grant, c.actor.ID, d, c.at)
+	if grant.Scope != "verdict" && grant.Scope != "verdict:"+string(req.Decision) {
+		if allowed, err = c.grantAccepts(grant, c.actor.ID, d, c.at); err != nil {
+			return nil, err
+		}
+		allowed = allowed && req.Decision == domain.DecisionApprove
 	}
-	if grant.Scope == "verdict" || grant.Scope == "verdict:"+string(req.Decision) {
-		return &grant.HumanID, false, nil
+	if !allowed || (req.OnBehalfOf != nil && *req.OnBehalfOf != grant.HumanID) {
+		return nil, ErrForbidden
 	}
-	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
-	if err != nil || !isAcceptance || req.Decision != domain.DecisionApprove || domain.AcceptanceGrantExcludes(excluded, d) {
-		return nil, false, ErrForbidden
-	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-	if err != nil {
-		return nil, false, err
-	}
-	if domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
-		return nil, false, ErrForbidden
-	}
-	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
-	if err != nil {
-		return nil, false, err
-	}
-	if ownerAsk {
-		return nil, false, ErrForbidden
-	}
-	return &grant.HumanID, true, nil
+	return &grant.HumanID, nil
 }
 
 func (c command) hasOpenOwnerOnlyAsk(dossierID domain.ID) (bool, error) {
@@ -88,7 +69,7 @@ func (c command) hasOpenOwnerOnlyAsk(dossierID domain.ID) (bool, error) {
 	}), nil
 }
 
-func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier, risk domain.Risk) (bool, error) {
+func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier) (bool, error) {
 	if v.Provenance != domain.VerdictL3Delegated || v.Decision != domain.DecisionApprove || !hasText(v.GrantRef) {
 		return false, nil
 	}
@@ -99,34 +80,29 @@ func (c command) verdictGrantsAcceptance(v domain.Verdict, d domain.Dossier, ris
 	if err != nil {
 		return false, err
 	}
-	return c.grantAccepts(grant, v.Principal.ID, d, risk, v.CreatedAt)
+	return c.grantAccepts(grant, v.Principal.ID, d, v.CreatedAt)
 }
 
 // grantAccepts holds the one set of conditions under which an acceptance grant lets its
 // grantee's approval confirm item d at time at (SPEC §7.5): grantee, owner, repositories,
 // expiry, revocation, exclusions, no irreversible item, no open owner-only Ask.
-func (c command) grantAccepts(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, risk domain.Risk, at time.Time) (bool, error) {
-	if risk.Class == domain.RiskIrreversible {
-		return false, nil
-	}
+func (c command) grantAccepts(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, at time.Time) (bool, error) {
 	isAcceptance, excluded, err := domain.ParseAcceptanceGrantScope(grant.Scope)
-	if err != nil || !isAcceptance {
+	if err != nil || !isAcceptance || !grantCovers(grant, grantee, d, at) || domain.AcceptanceGrantExcludes(excluded, d) {
 		return false, nil
 	}
-	if grant.GranteeID != grantee || !grantCoversOwner(grant, d.Owner) ||
-		!credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at) ||
-		!grantCoversRepos(grant, d) || domain.AcceptanceGrantExcludes(excluded, d) {
-		return false, nil
-	}
-	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
-	if err != nil || ownerAsk {
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil || domain.DeriveRisk(d, hasIrreversibleEffect(effects)).Class == domain.RiskIrreversible {
 		return false, err
 	}
-	return true, nil
+	ownerAsk, err := c.hasOpenOwnerOnlyAsk(d.ID)
+	return err == nil && !ownerAsk, err
 }
 
-func grantCoversOwner(grant domain.AuthorizationGrant, owner domain.ID) bool {
-	return owner == grant.HumanID || owner == grant.GranteeID
+// grantCovers holds the conditions common to every grant scope.
+func grantCovers(grant domain.AuthorizationGrant, grantee domain.ID, d domain.Dossier, at time.Time) bool {
+	return grant.GranteeID == grantee && (d.Owner == grant.HumanID || d.Owner == grantee) && grantCoversRepos(grant, d) &&
+		credentialActive(grant.CreatedAt, grant.ExpiresAt, grant.RevokedAt, at)
 }
 
 func grantCoversRepos(grant domain.AuthorizationGrant, d domain.Dossier) bool {
@@ -225,7 +201,7 @@ func (c command) denyVerdict(v domain.Verdict, reason string, answeringAsk domai
 		return domain.Verdict{}, err
 	}
 	for _, ask := range asks {
-		if ask.ID != answeringAsk && ask.State == domain.AskOpen && ask.RootCauseKey == spotCheckPrefix+string(v.ID) {
+		if ask.ID != answeringAsk && ask.State == domain.AskOpen && ask.RootCauseKey == domain.RelayedSpotCheckAskPrefix+string(v.ID) {
 			if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, ""); err != nil {
 				return domain.Verdict{}, err
 			}
@@ -274,12 +250,12 @@ func (c command) reconsiderDeniedVerdict(d domain.Dossier, v domain.Verdict) err
 			return err
 		}
 	}
-	_, err := c.evaluateAcceptance(d)
+	_, err := c.settle(d, "")
 	return err
 }
 
 func (c command) answerVerdictSpotCheck(ask domain.Ask, option *string) error {
-	id, spotCheck := strings.CutPrefix(ask.RootCauseKey, spotCheckPrefix)
+	id, spotCheck := strings.CutPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix)
 	if !spotCheck {
 		return nil
 	}

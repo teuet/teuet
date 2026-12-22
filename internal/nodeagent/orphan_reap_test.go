@@ -173,3 +173,66 @@ func TestRegistryRowRemovedOnNormalRunEnd(t *testing.T) {
 		t.Fatalf("registry rows after a normal run end = %+v, want none", rows)
 	}
 }
+
+// TestStartupReapSparesLiveNode covers SPEC §8.1: startup reaping skips adapter
+// process rows whose owning node process is still alive (preserving both the adapter
+// process group and its registry row), while still reaping rows whose owning node
+// process has exited.
+func TestStartupReapSparesLiveNode(t *testing.T) {
+	prevGrace, prevPoll := reapGrace, reapPollInterval
+	reapGrace, reapPollInterval = time.Second, 5*time.Millisecond
+	t.Cleanup(func() { reapGrace, reapPollInterval = prevGrace, prevPoll })
+
+	liveAdapterPID, liveAdapterStart := spawnOrphanGroup(t)
+	deadAdapterPID, deadAdapterStart := spawnOrphanGroup(t)
+
+	// Spawn a short-lived stand-in for an old node process that has already exited.
+	exitedNode := exec.Command("true")
+	if err := exitedNode.Start(); err != nil {
+		t.Fatalf("start exited node stand-in: %v", err)
+	}
+	deadNodePID := exitedNode.Process.Pid
+	deadNodeStart, _ := processStartTime(deadNodePID)
+	_ = exitedNode.Wait()
+
+	liveNodePID := os.Getpid()
+	liveNodeStart, ok := processStartTime(liveNodePID)
+	if !ok {
+		t.Fatal("could not read current process start time")
+	}
+
+	stateDir := t.TempDir()
+	reg := newProcessRegistry(stateDir)
+	if err := reg.record(registryRow{
+		RunID: "run-alice", LeaseEpoch: 1,
+		PGID: liveAdapterPID, PID: liveAdapterPID, StartTime: liveAdapterStart,
+		NodePID: liveNodePID, NodeStartTime: liveNodeStart,
+	}); err != nil {
+		t.Fatalf("record live row: %v", err)
+	}
+	if err := reg.record(registryRow{
+		RunID: "run-bob", LeaseEpoch: 2,
+		PGID: deadAdapterPID, PID: deadAdapterPID, StartTime: deadAdapterStart,
+		NodePID: deadNodePID, NodeStartTime: deadNodeStart,
+	}); err != nil {
+		t.Fatalf("record dead row: %v", err)
+	}
+
+	ag := New(Config{NodeID: "node-alice", StateDir: stateDir}, &fakeKernelClient{}, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime})
+	if _, err := ag.RunOnce(t.Context()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	waitForGroupGone(t, deadAdapterPID)
+	if !processGroupAlive(liveAdapterPID) {
+		t.Fatal("startup reap killed an adapter owned by a live node process")
+	}
+
+	rows, err := reg.load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(rows) != 1 || rows[0].RunID != "run-alice" {
+		t.Fatalf("registry rows after reap = %+v, want only run-alice", rows)
+	}
+}

@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
@@ -144,14 +146,27 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 	})
 	version(newVersion)
 	if runtime.GOOS == "linux" {
-		processImage, err := os.Stat(fmt.Sprintf("/proc/%d/exe", node.Process.Pid))
-		check(t, err)
 		installedImage, err := os.Stat(installed)
 		check(t, err)
-		if !os.SameFile(processImage, installedImage) {
-			t.Fatal("the original PID is not running the installed binary")
+		var newPID int
+		entries, err := os.ReadDir("/proc")
+		check(t, err)
+		for _, e := range entries {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil || pid == node.Process.Pid {
+				continue
+			}
+			if img, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid)); err == nil && os.SameFile(img, installedImage) {
+				newPID = pid
+				break
+			}
 		}
+		if newPID == 0 {
+			t.Fatal("no new process is running the installed binary")
+		}
+		t.Cleanup(func() { _ = syscall.Kill(newPID, syscall.SIGKILL) })
 	}
+	check(t, node.Wait())
 }
 
 func upgradeRelease(t *testing.T, binary, version string) (*httptest.Server, *atomic.Bool) {

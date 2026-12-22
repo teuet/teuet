@@ -825,6 +825,9 @@ func TestMain(m *testing.M) {
 	if fakeBinDir != "" {
 		_ = os.RemoveAll(fakeBinDir)
 	}
+	if fakePubDir != "" {
+		_ = os.RemoveAll(fakePubDir)
+	}
 	os.Exit(code)
 }
 

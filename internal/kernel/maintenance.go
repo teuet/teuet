@@ -336,6 +336,9 @@ func (c command) sweepProbes() error {
 			return err
 		}
 		if recovered {
+			if err := c.rechooseMovedRuns(snap.ID); err != nil {
+				return err
+			}
 			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return err
 			}
@@ -417,67 +420,18 @@ func (c command) escalateBlockedWakes() error {
 	return nil
 }
 
-// sweepPostMergeInvariant repairs a dossier a post-merge probe failure sent back to rework
-// before L0 kept merged deliveries out of rework (SPEC §4.5): a running dossier whose
-// latest delivery already merged, was reviewed and published, and carries no open Ask has no
-// legitimate reason to sit in rework, so L0 returns it to delivered and lets acceptance continue
-// from there. A delivery the acceptance facts still reject is left alone; this only undoes the
-// invariant violation, never a legitimate rework.
+// sweepPostMergeInvariant evaluates the items in rework, so one whose delivery merged with
+// nothing against it returns to delivered (SPEC §4.5).
 func (c command) sweepPostMergeInvariant() error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
 	dossiers, err := c.tx.Dossiers(c.ctx)
 	if err != nil {
 		return err
 	}
 	for _, d := range dossiers {
-		if d.State != domain.DossierRunning || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
-			continue
-		}
-		asks, err := c.tx.Asks(c.ctx, &d.ID)
-		if err != nil {
-			return err
-		}
-		if waitingForAsk(asks) {
-			continue
-		}
-		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-			return se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted && se.IntentRev == d.Intent.Rev
-		}) {
-			continue
-		}
-		review, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
-		if err != nil {
-			return err
-		}
-		published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
-		if err != nil {
-			return err
-		}
-		if !review.Cleared || !published {
-			continue
-		}
-		result, err := c.acceptanceWithReview(d, review)
-		if err != nil {
-			return err
-		}
-		if result.failed {
-			continue
-		}
-		if err := c.revokeRuns(d.ID, "post_merge_invariant_repair"); err != nil {
-			return err
-		}
-		next, err := c.setState(d, domain.DossierDelivered, "post_merge_invariant_repair")
-		if err != nil {
-			return err
-		}
-		if _, err := c.evaluateAcceptance(next); err != nil {
-			return err
+		if d.State == domain.DossierRunning {
+			if _, err := c.evaluateAcceptance(d, ""); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

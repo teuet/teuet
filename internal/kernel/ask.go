@@ -45,10 +45,10 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 	if strings.HasPrefix(req.RootCauseKey, escalationPrefix) && !hasText(req.UniquelyHuman) {
 		return domain.Ask{}, invalid("an escalation Ask requires uniquely_human: what only a human knows that would change the decision")
 	}
-	if strings.HasPrefix(req.RootCauseKey, spotCheckPrefix) ||
-		strings.HasPrefix(req.RootCauseKey, deliverySpotCheckPrefix) ||
-		strings.HasPrefix(req.RootCauseKey, consolidateIntentPrefix) {
-		return domain.Ask{}, ErrForbidden
+	for _, prefix := range reservedAskRootCausePrefixes {
+		if strings.HasPrefix(req.RootCauseKey, prefix) {
+			return domain.Ask{}, fmt.Errorf("%w: Ask root cause prefix %q is reserved for the kernel", ErrForbidden, prefix)
+		}
 	}
 	if req.Tier != "" && req.Tier.Rank() == 3 {
 		return domain.Ask{}, invalid("unknown inbox tier")
@@ -91,6 +91,34 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 // the Hold first and makes no model call; an agent then composes this Ask, which must name the
 // held operation and say what only a human knows (uniquely_human). Its Options are the alternatives.
 const escalationPrefix = "human_context_escalation:"
+
+// reservedAskRootCausePrefixes lists every Ask RootCauseKey prefix under which the kernel
+// itself opens an Ask, because L0 also uses these keys to detect duplicates, not only in the
+// answer or wait path. Callers of OpenAsk may not use them; only L0 opens them via
+// command.openAsk.
+//
+// Two kernel-handled prefixes stay out of this list because callers open them legitimately
+// and validateEscalation / prepareAsk enforce their rules:
+//   - human_context_escalation: (escalationPrefix)
+//   - side_effect_authorization: (sideEffectAuthorizationPrefix)
+var reservedAskRootCausePrefixes = []string{
+	domain.RelayedSpotCheckAskPrefix,
+	deliverySpotCheckPrefix,
+	domain.ConsolidateIntentAskPrefix,
+	domain.ReworkCapAskPrefix,
+	domain.L2WakeBudgetAskPrefix,
+	domain.EscalateIntentAskPrefix,
+	domain.FixForwardNoNewTestAskPrefix,
+	domain.PostMergeRegressionAskPrefix,
+	outcomeUnknownAskPrefix,
+	loginAskRootCausePrefix,
+	nodeUpgradeAvailableAskPrefix,
+	nodeUpgradeRollbackAskPrefix,
+	l3AttentionAskPrefix,
+	mergeScopeRootCause,
+	mergeRetryLimitAskPrefix,
+	l2UnavailableAskPrefix,
+}
 
 func (c command) validateEscalation(ask domain.Ask) error {
 	op, ok := strings.CutPrefix(ask.RootCauseKey, escalationPrefix)
@@ -259,18 +287,13 @@ func (c command) refreshAskDossiers(ask domain.Ask, skip domain.ID) error {
 // cancelledID whose dossiers are now all terminal (confirmed or cancelled), so an
 // ask such as "L2 unavailable … Retry the dossier?" does not outlive the dossier it
 // was about. cancelledID has just been saved as cancelled by the caller, so it is
-// skipped when refreshAskDossiers re-reads the ask's dossiers. skipAskID excludes one
-// Ask the caller is already closing itself in this transaction (e.g. AnswerAsk cancelling
-// a rework-cap Ask's own dossier), so this does not race it with a conflicting CAS.
-func (c command) withdrawAsksOutlivedByCancel(cancelledID, skipAskID domain.ID) error {
+// skipped when refreshAskDossiers re-reads the ask's dossiers.
+func (c command) withdrawAsksOutlivedByCancel(cancelledID domain.ID) error {
 	asks, err := c.tx.Asks(c.ctx, &cancelledID)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
-		if ask.ID == skipAskID {
-			continue
-		}
 		if ask.State != domain.AskOpen && ask.State != domain.AskTimedOut {
 			continue
 		}
@@ -414,11 +437,9 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if err != nil {
 			return domain.Ask{}, err
 		}
-		// answerL3Hold runs after the Ask is already closed, not before: dispatch refuses to
-		// queue a run while this dossier has an open Ask (SPEC §4.2), and a rework-cap or
-		// wake-budget/escalate-intent retry's whole point is to queue one.
+		// The Ask is closed first: dispatch queues no run while a blocking Ask is open.
 		if option != nil {
-			if err := c.answerL3Hold(ask, *option); err != nil {
+			if err := c.applyAnswer(ask, *option); err != nil {
 				return domain.Ask{}, err
 			}
 		}
@@ -490,8 +511,9 @@ type delegatedAnswer struct {
 
 // requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
 // rerun_check on a post-merge regression Ask: that runs the check again and decides nothing.
-// It may choose the other options only under an acceptance grant that would let its approval
-// confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
+// It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
+// Ask (at most twice per goal revision), only under an acceptance grant that would let its
+// approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
 	if c.actor.Kind == domain.PrincipalHuman {
 		if c.actor.ID != ask.Addressee {
@@ -503,11 +525,21 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if err != nil {
 		return nil, err
 	}
-	if owner != ask.Addressee || req.VerdictID != nil || !strings.HasPrefix(ask.RootCauseKey, postMergeRegressionRootCause) {
+	if owner != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
-	if req.Option == postMergeRerunOption {
-		return nil, nil
+	isReworkCap := strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix)
+	switch {
+	case strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix):
+		if req.Option == postMergeRerunOption {
+			return nil, nil
+		}
+	case isReworkCap:
+		if req.Option != "retry" {
+			return nil, ErrForbidden
+		}
+	default:
+		return nil, ErrForbidden
 	}
 	grant, err := c.answeringGrant(ask)
 	if err != nil {
@@ -519,7 +551,54 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if !hasText(req.Reason) {
 		return nil, invalid("an L3 answering under a grant must give a reason")
 	}
+	if isReworkCap {
+		retries, err := c.l3ReworkRetries(ask.DossierIDs[0])
+		if err != nil {
+			return nil, err
+		}
+		if retries >= 2 {
+			return nil, invalid("an L3 may retry an item at most twice per goal revision; the person has to decide or the goal has to change")
+		}
+	}
 	return &delegatedAnswer{grant: grant, reason: strings.TrimSpace(req.Reason)}, nil
+}
+
+// l3ReworkRetries counts how many rework_cap Ask retries an L3 has recorded for dossierID
+// in its current goal revision.
+func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
+	asks, err := c.tx.Asks(c.ctx, &dossierID)
+	if err != nil {
+		return 0, err
+	}
+	retryAsk := make(map[domain.ID]bool)
+	for _, ask := range asks {
+		if strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix) &&
+			ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
+			retryAsk[ask.ID] = true
+		}
+	}
+	if len(retryAsk) == 0 {
+		return 0, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
+		DossierID: &dossierID,
+		Kinds:     []domain.EventKind{domain.EventAskAnswered, domain.EventIntentRevised},
+	})
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		switch row.Kind {
+		case domain.EventIntentRevised:
+			count = 0
+		case domain.EventAskAnswered:
+			if row.Actor.Kind == domain.PrincipalL3 && retryAsk[row.EntityID] {
+				count++
+			}
+		}
+	}
+	return count, nil
 }
 
 // answeringGrant finds, among the acting L3's own grants, one that would let its approval
@@ -532,102 +611,58 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 	if err != nil {
 		return "", err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-	if err != nil {
-		return "", err
-	}
-	risk := domain.DeriveRisk(d, hasIrreversibleEffect(effects))
 	grants, err := c.tx.Grants(c.ctx, &c.actor.ID)
 	if err != nil {
 		return "", err
 	}
 	for _, grant := range grants {
-		if ok, err := c.grantAccepts(grant, c.actor.ID, d, risk, c.at); err != nil || ok {
+		if ok, err := c.grantAccepts(grant, c.actor.ID, d, c.at); err != nil || ok {
 			return grant.ID, err
 		}
 	}
 	return "", nil
 }
 
-// answerL3Hold applies the dossier-level consequence of answering a rework-cap, wake-budget,
-// or escalate-intent L3 hold Ask (SPEC §4.2, §4.5): these are the owner's only channel while
-// the dossier sits on a silent WaitL3 hold, so the answer must act, not just record (dossier
-// goal id-U2HCKQ2SJ7B5XP2A6VCVAOFDVD). Every other Ask kind is unaffected.
-func (c command) answerL3Hold(ask domain.Ask, option string) error {
-	if len(ask.DossierIDs) != 1 {
+// applyAnswer applies what an answered hold or post-merge regression Ask means for its item
+// (SPEC §4.5). Every other Ask only records its answer.
+func (c command) applyAnswer(ask domain.Ask, option string) error {
+	checkID, sha, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
+	if len(ask.DossierIDs) != 1 || (!regression && !domain.HoldAsk(ask)) {
 		return nil
 	}
+	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	switch {
-	case strings.HasPrefix(ask.RootCauseKey, reworkCapAskPrefix):
-		return c.answerReworkCapAsk(ask.ID, ask.DossierIDs[0], option)
-	case strings.HasPrefix(ask.RootCauseKey, l2WakeBudgetAskPrefix), strings.HasPrefix(ask.RootCauseKey, escalateIntentAskPrefix):
-		if option != "retry" {
-			return nil
+	case err != nil || (!regression && domain.TerminalState(d.State)):
+	case regression && option == postMergeRerunOption:
+		// No disposition: a pass confirms the item, another failure opens a new Ask.
+		err = c.scheduleProbeRetry(d)
+	case regression:
+		// The disposition stands in for the failed check; the merge itself never reopens.
+		ev := c.event(domain.EventPostMergeRegressionDisposed, domain.EntityDossier, d.ID, &d.ID)
+		ev.Detail.ReasonCode, ev.Detail.RelatedIDs = ask.RootCauseKey, []domain.ID{probeID}
+		if option == "file_fix_forward" {
+			item, err := c.fileFixForwardWorkItem(d, checkID, sha, probeID)
+			if err != nil {
+				return err
+			}
+			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, item.ID)
 		}
-		d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
-		if err != nil {
+		if ev.Detail.Changes, err = fieldChange[any](nil, "disposition", nil, option); err != nil {
 			return err
 		}
-		return c.answerL3HoldRetry(d)
-	case strings.HasPrefix(ask.RootCauseKey, postMergeRegressionRootCause):
-		return c.answerPostMergeRegression(ask, option)
-	case strings.HasPrefix(ask.RootCauseKey, fixForwardNoNewTestAskPrefix):
-		if option != "acknowledge" {
-			return nil
-		}
-		d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
-		if err != nil {
+		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 			return err
 		}
-		// Acknowledging only clears the hold: there is no new test to run, so nothing is
-		// re-dispatched (unlike answerL3HoldRetry). The owner's next move is an Approve
-		// verdict (acceptEscalated) or a goal_acceptance steer that adds a genuinely new check.
+		_, err = c.settle(d, "")
+	case option == "retry":
+		err = c.retryHeld(d)
+	case option == "cancel":
+		_, err = c.cancel(d, domain.EventDetail{ReasonCode: "cancelled"})
+	case option == "acknowledge":
+		// There is no new test to run, so nothing is queued.
 		_, err = c.setWaiting(d, domain.WaitNone, "fix_forward_acknowledged")
-		return err
-	default:
-		return nil
 	}
-}
-
-// answerReworkCapAsk applies a rework-cap Ask's answer (fleet.go escalateReworkCap):
-// "retry" clears the hold and runs one more attempt on the existing approach, same as a
-// wake-budget or escalate-intent retry (answerL3HoldRetry); "cancel" cancels the dossier
-// through the same effect the "cancel" steer command takes (lifecycle.go SteerCancel), since
-// this Ask is the owner's only channel while rework is capped.
-func (c command) answerReworkCapAsk(askID, dossierID domain.ID, option string) error {
-	d, err := c.tx.Dossier(c.ctx, dossierID)
-	if err != nil {
-		return err
-	}
-	switch option {
-	case "retry":
-		return c.answerL3HoldRetry(d)
-	case "cancel":
-		return c.cancelReworkCapDossier(d, askID)
-	default:
-		return nil
-	}
-}
-
-// cancelReworkCapDossier cancels a dossier whose owner declined to retry a spent rework
-// budget: revoke its runs, move it to cancelled, and withdraw any other Ask that only
-// applied while it was live, mirroring the "cancel" steer effect (lifecycle.go SteerCancel,
-// SPEC §2.6). askID is this rework-cap Ask's own id: AnswerAsk closes it itself right after,
-// so it is excluded here to avoid racing that with a conflicting CAS.
-func (c command) cancelReworkCapDossier(d domain.Dossier, askID domain.ID) error {
-	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
-		return nil
-	}
-	if err := c.revokeRuns(d.ID, "cancelled"); err != nil {
-		return err
-	}
-	next := d
-	next.State, next.ParkReason = domain.DossierCancelled, nil
-	saved, err := c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{ReasonCode: "cancelled"})
-	if err != nil {
-		return err
-	}
-	return c.withdrawAsksOutlivedByCancel(saved.ID, askID)
+	return err
 }
 
 func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, skip domain.ID) (domain.Ask, error) {
@@ -636,7 +671,10 @@ func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string,
 
 func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, skip domain.ID, reason string) (domain.Ask, error) {
 	previous := ask.State
-	ask.State, ask.AnswerOption, ask.AnswerVerdict = state, option, verdict
+	ask.State = state
+	if state == domain.AskAnswered { // a withdrawn Ask has no answer; its event names the verdict
+		ask.AnswerOption, ask.AnswerVerdict = option, verdict
+	}
 	at := later(c.at, ask.OpenedAt)
 	ask.ClosedAt = &at
 	kind := domain.EventAskAnswered
@@ -646,7 +684,7 @@ func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, optio
 	ev := c.askEvent(ask, kind, reason)
 	ev.Detail.HumanIntervention = humanAction
 	ev.Detail.Action = c.mark
-	if c.answer != nil {
+	if c.answer != nil && state == domain.AskAnswered {
 		ev.Detail.ReasonCode = delegatedAnswerCode
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, c.answer.grant)
 		ev.Detail.Changes, _ = fieldChange[any](nil, "reason", nil, c.answer.reason)
@@ -660,19 +698,22 @@ func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, optio
 	return ask, c.refreshAskDossiers(ask, skip)
 }
 
-// withdrawReworkCapAsk withdraws any open or timed-out rework-cap Ask on dossierID with
-// reason once the hold is resolved or the item is confirmed, cancelled, or folded (SPEC §4.5).
-func (c command) withdrawReworkCapAsk(dossierID domain.ID, reason string) error {
-	asks, err := c.tx.Asks(c.ctx, &dossierID)
+// closeHoldAsks withdraws the Asks that explain an L3 hold of the item once the hold has ended:
+// with the verdict that ended it, otherwise as obsolete.
+func (c command) closeHoldAsks(id domain.ID, verdict *domain.ID) error {
+	reason := "obsolete"
+	if verdict != nil {
+		reason = ""
+	}
+	asks, err := c.tx.Asks(c.ctx, &id)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
-		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) ||
-			!strings.HasPrefix(ask.RootCauseKey, reworkCapAskPrefix) {
+		if !domain.HoldAsk(ask) || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue
 		}
-		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, dossierID, reason); err != nil {
+		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, verdict, false, id, reason); err != nil {
 			return err
 		}
 	}

@@ -22,6 +22,8 @@ const (
 	RouterStateVer            = "phase1-static"
 	HeartbeatInterval         = 30 * time.Second
 	LeaseTTL                  = 120 * time.Second
+	QuotaWaitWindow           = 30 * time.Minute
+	QuotaWaitOverdueGrace     = 5 * time.Minute
 	TierMedianMinSamples      = 10
 	RunCapMultiplier          = 3.0
 	DossierCapMultiplier      = 5.0
@@ -177,6 +179,7 @@ type Scheduler interface {
 	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
 	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)
 	ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]Unleasable, error)
+	RechooseMovedRuns(ctx context.Context, tx store.Tx, poolID domain.ID, pools []domain.PoolSnapshot, now time.Time) error
 	ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error)
 }
 

@@ -376,12 +376,16 @@ type HeartbeatRequest struct {
 	// under a notify policy or that an auto-upgrade attempt just rolled back. Nil on a node
 	// too old to report it.
 	Upgrade *domain.NodeUpgradeReport
+	// ConfigError reports the reason a live node.json reload was rejected so the node
+	// owner sees it while the running configuration stays untouched; empty once valid.
+	ConfigError string `json:"config_error,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
 type HeartbeatResult struct {
 	L3Epoch       int64
 	TargetVersion string
+	Instance      string `json:"instance,omitempty"`
 }
 
 // LiveMessagesRequest is a node's pull for its active leases' pending `teuet say` notes,

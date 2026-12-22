@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -119,20 +120,23 @@ func defaultNodeRunDeps() nodeRunDeps {
 }
 
 type nodeRunConfig struct {
-	NodeID              domain.ID
-	Target              targetOptions
-	Runtimes            []nodeagent.RuntimeSpec
-	RepoRoots           map[domain.ID]string
-	WorktreeDir         string
-	HeartbeatInterval   time.Duration
-	ProbeInterval       time.Duration
-	PollInterval        time.Duration
-	Concurrency         int
-	VerifierConcurrency int
-	Once                bool
-	Acceptance          *dispatch.AcceptanceTarget
-	IsolateUserConfig   bool
-	DrainTimeout        time.Duration
+	NodeID                   domain.ID
+	Target                   targetOptions
+	Runtimes                 []nodeagent.RuntimeSpec
+	RepoRoots                map[domain.ID]string
+	WorktreeDir              string
+	HeartbeatInterval        time.Duration
+	ProbeInterval            time.Duration
+	PollInterval             time.Duration
+	Concurrency              int
+	VerifierConcurrency      int
+	RuntimesFixed            bool
+	ConcurrencyFixed         bool
+	VerifierConcurrencyFixed bool
+	Once                     bool
+	Acceptance               *dispatch.AcceptanceTarget
+	IsolateUserConfig        bool
+	DrainTimeout             time.Duration
 
 	// DeadmanNotifier, when set, runs the same `teuet deadman` check as an independent peer
 	// inside this node process: pull-only nodes already poll L0, so no new server or entity
@@ -198,6 +202,17 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	if *verifierConcurrency < 0 || *verifierConcurrency > *concurrency {
 		return nodeRunConfig{}, errors.New("--verifier-concurrency must be between 0 and --concurrency")
 	}
+	var runtimesFixed, concurrencyFixed, verifierConcurrencyFixed bool
+	p.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "runtime":
+			runtimesFixed = true
+		case "concurrency":
+			concurrencyFixed = true
+		case "verifier-concurrency":
+			verifierConcurrencyFixed = true
+		}
+	})
 	repoRoots := make(map[domain.ID]string, len(*repos))
 	for _, m := range *repos {
 		repoRoots[m.repoID] = m.root
@@ -205,7 +220,10 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 	return nodeRunConfig{
 		NodeID: domain.ID(strings.TrimSpace(*nodeID)), Target: targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)},
 		Runtimes: *runtimes, RepoRoots: repoRoots, WorktreeDir: strings.TrimSpace(*wtDir),
-		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll, Concurrency: *concurrency, VerifierConcurrency: *verifierConcurrency, Once: *once, Acceptance: accept,
+		HeartbeatInterval: *hb, ProbeInterval: *probe, PollInterval: *poll,
+		Concurrency: *concurrency, VerifierConcurrency: *verifierConcurrency,
+		RuntimesFixed: runtimesFixed, ConcurrencyFixed: concurrencyFixed, VerifierConcurrencyFixed: verifierConcurrencyFixed,
+		Once: *once, Acceptance: accept,
 		DrainTimeout: *drainTimeout, DeadmanNotifier: strings.TrimSpace(*deadmanNotifier), HostL3: *hostL3,
 		IsolateUserConfig: *isolate, UpgradePolicy: policy, ReleaseURL: strings.TrimSpace(*releaseURL),
 	}, nil
@@ -246,34 +264,7 @@ func parseRepoMapping(raw string) (repoMapping, error) {
 }
 
 func parseRuntimeSpec(raw string) (nodeagent.RuntimeSpec, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nodeagent.RuntimeSpec{}, errors.New("runtime spec must not be empty")
-	}
-	if strings.HasPrefix(trimmed, "{") {
-		var s nodeagent.RuntimeSpec
-		if err := json.Unmarshal([]byte(trimmed), &s); err != nil {
-			return nodeagent.RuntimeSpec{}, fmt.Errorf("invalid runtime JSON: %w", err)
-		}
-		s.Name, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Command)
-		if s.Name == "" || s.Command == "" {
-			return nodeagent.RuntimeSpec{}, errors.New("runtime JSON requires name and command")
-		}
-		return s, nil
-	}
-	left, cmdPart, ok := strings.Cut(trimmed, "=")
-	left, cmdPart = strings.TrimSpace(left), strings.TrimSpace(cmdPart)
-	if !ok || left == "" || cmdPart == "" {
-		return nodeagent.RuntimeSpec{}, errors.New("--runtime must be JSON or name=command (optionally name:pool_id=command)")
-	}
-	name, poolID, _ := strings.Cut(left, ":")
-	fields := strings.Fields(cmdPart)
-	if len(fields) == 0 || strings.TrimSpace(name) == "" {
-		return nodeagent.RuntimeSpec{}, errors.New("--runtime requires a runtime name and command")
-	}
-	return nodeagent.RuntimeSpec{
-		Name: strings.TrimSpace(name), Command: fields[0], Args: fields[1:], PoolID: domain.ID(strings.TrimSpace(poolID)),
-	}, nil
+	return nodeagent.ParseRuntimeSpec(raw)
 }
 
 // resolveNodeRunTarget loads the dialing target and node defaults shared by run and doctor.
@@ -305,14 +296,32 @@ func resolveNodeRunTarget(home string, cfg nodeRunConfig) (nodeRunConfig, client
 			return cfg, target, err
 		}
 	}
-	if len(cfg.Runtimes) == 0 {
-		cfg.Runtimes, err = readNodeRuntimes(home)
+	runtimesFixed := cfg.RuntimesFixed || len(cfg.Runtimes) > 0
+	nc, exists, err := readNodeConfig(home)
+	if err != nil {
+		return cfg, target, err
+	}
+	if exists {
+		runtimes, conc, vconc, err := nodeagent.ResolveNodeConfig(
+			nc,
+			cfg.HostL3 != nil,
+			target.profile.Runtimes,
+			runtimesFixed,
+			cfg.Concurrency,
+			cfg.ConcurrencyFixed,
+			cfg.VerifierConcurrency,
+			cfg.VerifierConcurrencyFixed,
+		)
 		if err != nil {
 			return cfg, target, err
 		}
-		if cfg.Runtimes == nil {
-			cfg.Runtimes = target.profile.Runtimes
+		if !runtimesFixed {
+			cfg.Runtimes = runtimes
 		}
+		cfg.Concurrency = conc
+		cfg.VerifierConcurrency = vconc
+	} else if !runtimesFixed {
+		cfg.Runtimes = target.profile.Runtimes
 	}
 	if len(cfg.RepoRoots) == 0 {
 		cfg.RepoRoots = target.profile.RepoRoots
@@ -425,25 +434,22 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		if cfg.UpgradePolicy.Mode == nodeagent.UpgradeModeAuto {
 			if exe, err := os.Executable(); err == nil {
 				upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, nodeIdentityArgs(string(cfg.NodeID), cfg.Target.server, cfg.Target.tokenFile))
+				upgrader.Start = startNodeProcess
 			}
 		}
-	}
-	// A node that executes any work at all keeps one slot dedicated to merge leases
-	// (SPEC §4, requirement 6): merge runs are short and deterministic and must never
-	// queue behind a busy model slot. An L3-only host (Concurrency 0) claims no run
-	// leases at all, merge included.
-	mergeConcurrency := 0
-	if cfg.Concurrency > 0 {
-		mergeConcurrency = 1
 	}
 	ag := nodeagent.New(
 		nodeagent.Config{
 			NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
-			Concurrency: cfg.Concurrency, VerifierConcurrency: cfg.VerifierConcurrency, MergeConcurrency: mergeConcurrency,
+			Concurrency: cfg.Concurrency, VerifierConcurrency: cfg.VerifierConcurrency, MergeConcurrency: 1,
 			Runtimes: cfg.Runtimes, RepoRoots: cfg.RepoRoots, DrainTimeout: cfg.DrainTimeout,
 			HostL3: cfg.HostL3, Stderr: stderr, IsolateUserConfig: cfg.IsolateUserConfig,
 			Version: buildVersion, UpgradePolicy: cfg.UpgradePolicy, Upgrader: upgrader,
+			ConfigFile:               filepath.Join(home, nodeagent.NodeConfigName),
+			FixedRuntimes:            cfg.RuntimesFixed,
+			FixedConcurrency:         cfg.ConcurrencyFixed,
+			FixedVerifierConcurrency: cfg.VerifierConcurrencyFixed,
 		},
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),
 		deps.newWorktrees(wtDir), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
@@ -474,7 +480,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 	err = ag.Run(claimCtx, runCtx)
 	stopSignals()
 	if errors.Is(err, nodeagent.ErrUpgraded) {
-		return replaceNodeProcess(upgrader.Target.BinaryPath)
+		return nil
 	}
 	return err
 }

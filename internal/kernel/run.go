@@ -619,11 +619,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			}
 		}
 		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
-			d, err = c.evaluateAcceptance(d)
-			if err != nil {
-				return domain.Run{}, err
-			}
-			d, err = c.reconcileDelivery(d, nil)
+			d, err = c.settle(d, "")
 			if err != nil {
 				return domain.Run{}, err
 			}
@@ -733,7 +729,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	} else {
 		d, err = c.refreshWait(d)
 		if err == nil && len(req.Probes) > 0 {
-			d, err = c.evaluateAcceptance(d)
+			d, err = c.evaluateAcceptance(d, "")
 		}
 	}
 	if err != nil {
@@ -741,7 +737,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	if req.Outcome == domain.RunSucceeded {
 		if run.Role == domain.RunReviewer || run.Role == domain.RunMerge {
-			d, err = c.evaluateAcceptance(d)
+			d, err = c.evaluateAcceptance(d, "")
 			if err != nil {
 				return domain.Run{}, err
 			}
@@ -1059,11 +1055,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		return d, err
 	}
 	if review.Failed {
-		result, err := c.acceptanceWithReview(d, review)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		return c.applyAcceptance(d, result)
+		return c.evaluateAcceptance(d, "")
 	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || waitingForAsk(asks) {

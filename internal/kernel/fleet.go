@@ -472,6 +472,9 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			if err := c.tx.AppendEvent(ctx, closeEv); err != nil {
 				return domain.PoolSnapshot{}, err
 			}
+			if err := c.rechooseMovedRuns(snap.ID); err != nil {
+				return domain.PoolSnapshot{}, err
+			}
 		}
 		if decision.RaiseAlertKind != nil {
 			kind := *decision.RaiseAlertKind
@@ -506,6 +509,17 @@ func (c command) classifyProbe(current domain.PoolSnapshot, input broker.ProbeIn
 		decider = broker.New(c.s.ids)
 	}
 	return decider.ClassifyProbe(current, input)
+}
+
+func (c command) rechooseMovedRuns(poolID domain.ID) error {
+	if c.s.cfg.Dispatch == nil {
+		return nil
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return err
+	}
+	return c.s.cfg.Dispatch.RechooseMovedRuns(c.ctx, c.tx, poolID, pools, c.at)
 }
 
 func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) domain.PoolSnapshot {
@@ -657,7 +671,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}
 	var node domain.Node
 	var priorHB domain.NodeHeartbeat
-	var hadHB, hostUpdate, observer, resolveDuplicate bool
+	var hadHB, hostUpdate, observer, drainingSuperseded, resolveDuplicate, openConfigAsk bool
 	if err := s.db.View(ctx, func(r store.Reader) error {
 		n, err := r.Node(ctx, req.NodeID)
 		if err != nil {
@@ -675,7 +689,18 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		boundHost := req.Instance != "" && req.Instance == priorHB.HostInstance
 		hostUpdate = req.Hosting || req.HostedL3 != nil || boundHost && (req.Draining || req.HostRuntime != nil)
 		observer = (hostUpdate || req.HostRuntime != nil) && req.Runtimes == nil && req.PoolIDs == nil && len(req.Leases) == 0
-		if observer || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
+		drainingSuperseded = !observer && req.Draining && hadHB && hasText(priorHB.Instance) && hasText(req.Instance) && req.Instance != priorHB.Instance
+		if !observer && !drainingSuperseded && !hasText(req.ConfigError) {
+			asks, err := r.Asks(ctx, nil)
+			if err != nil {
+				return err
+			}
+			key := nodeConfigErrorRootCause(req.NodeID)
+			openConfigAsk = slices.ContainsFunc(asks, func(a domain.Ask) bool {
+				return a.State == domain.AskOpen && a.Kind == domain.AskAuthorization && a.RootCauseKey == key
+			})
+		}
+		if observer || drainingSuperseded || !hadHB || !hasText(priorHB.Instance) || req.Instance != priorHB.Instance {
 			return nil
 		}
 		if hasText(priorHB.SupersededInstance) {
@@ -697,7 +722,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}); err != nil {
 		return HeartbeatResult{}, err
 	}
-	if req.Runtimes != nil || req.PoolIDs != nil {
+	if !drainingSuperseded && (req.Runtimes != nil || req.PoolIDs != nil) {
 		runtimes := req.Runtimes
 		if runtimes != nil {
 			var err error
@@ -718,9 +743,9 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	at := utc(s.clock.Now())
 	expiresAt := at.Add(dispatch.LeaseTTL)
 	switch {
-	case observer:
-		// Only workers participate in instance alternation. A standalone host
-		// reports node liveness without occupying the worker's instance slot.
+	case observer || drainingSuperseded:
+		// Only live non-superseded workers participate in instance alternation.
+		// A draining superseded instance only renews its own leases (SPEC §8.1, §8.3).
 	case hasText(req.Instance) && !req.Draining && hadHB && !priorHB.Draining && hasText(priorHB.Instance) &&
 		priorHB.Instance != req.Instance && req.Instance == priorHB.SupersededInstance && at.Sub(priorHB.LastSeenAt) < dispatch.LeaseTTL:
 		// The instance this node's current one superseded has heartbeated again while that
@@ -751,10 +776,17 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}
 	if !observer || priorHB.Instance == "" {
 		var version, upgradePolicy string
-		if req.Upgrade != nil {
-			version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
-			if err := s.recordNodeUpgradeReport(ctx, node, *req.Upgrade); err != nil {
-				return HeartbeatResult{}, err
+		if !drainingSuperseded {
+			if req.Upgrade != nil {
+				version, upgradePolicy = req.Upgrade.Version, req.Upgrade.Policy
+				if err := s.recordNodeUpgradeReport(ctx, node, *req.Upgrade); err != nil {
+					return HeartbeatResult{}, err
+				}
+			}
+			if !observer && (hasText(req.ConfigError) || openConfigAsk) {
+				if err := s.recordNodeConfigError(ctx, node, req.ConfigError); err != nil {
+					return HeartbeatResult{}, err
+				}
 			}
 		}
 		var err error
@@ -767,7 +799,11 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 			return HeartbeatResult{}, err
 		}
 	}
-	res := HeartbeatResult{TargetVersion: s.targetVersion()}
+	currentInstance := priorHB.Instance
+	if !observer && !drainingSuperseded {
+		currentInstance = req.Instance
+	}
+	res := HeartbeatResult{TargetVersion: s.targetVersion(), Instance: currentInstance}
 	if hostUpdate {
 		epoch, err := write(ctx, s, actor, func(c command) (int64, error) {
 			return c.hostHeartbeat(req, node.Owner)
@@ -859,6 +895,60 @@ func (s *service) recordNodeUpgradeReport(ctx context.Context, node domain.Node,
 		}
 		if report.RollbackReason != "" {
 			if _, err := c.openNodeUpgradeRollbackAsk(node.ID, node.Owner, report.RollbackReason); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func nodeConfigErrorRootCause(nodeID domain.ID) string {
+	return "node_config:" + string(nodeID)
+}
+
+func (s *service) recordNodeConfigError(ctx context.Context, node domain.Node, reason string) error {
+	key := nodeConfigErrorRootCause(node.ID)
+	reason = strings.TrimSpace(reason)
+	if reason != "" {
+		reason, _ = domain.RedactText(reason)
+	}
+	_, err := write(ctx, s, l0, func(c command) (struct{}, error) {
+		asks, err := c.tx.Asks(c.ctx, nil)
+		if err != nil {
+			return struct{}{}, err
+		}
+		question := ""
+		if reason != "" {
+			question = fmt.Sprintf("Node %s rejected a config change: %s", node.ID, reason)
+		}
+		opt := nodeUpgradeAskAcknowledgeOption
+		alreadyOpen := false
+		for _, a := range asks {
+			if a.State != domain.AskOpen || a.Kind != domain.AskAuthorization || a.RootCauseKey != key {
+				continue
+			}
+			if question != "" && a.Question == question {
+				alreadyOpen = true
+				continue
+			}
+			if _, err := c.closeAsk(a, domain.AskAnswered, &opt, nil, false, ""); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if question != "" && !alreadyOpen {
+			if _, err := c.openAsk(domain.Ask{
+				Kind:           domain.AskAuthorization,
+				Addressee:      node.Owner,
+				RootCauseKey:   key,
+				Question:       question,
+				Options:        []string{nodeUpgradeAskAcknowledgeOption},
+				Deadline:       c.at.Add(nodeUpgradeAskDeadline),
+				TimeoutDefault: domain.TimeoutKeepWaiting,
+				Tier:           domain.InboxP1,
+				State:          domain.AskOpen,
+				OpenedAt:       c.at,
+			}); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -1144,12 +1234,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			d, err = c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
-			if err != nil {
-				return ApplyCoordinatorDecisionResult{}, err
-			}
-			if err := c.openL3HoldAsk(d, l2WakeBudgetAskPrefix+string(d.ID),
-				l3HoldAskQuestion(d, "L2 wake budget exhausted")); err != nil {
+			if d, err = c.holdForWakeBudget(d); err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
 			res.CurrentRev = d.Rev
@@ -1320,8 +1405,8 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err := tx.AppendEvent(ctx, escEv); err != nil {
 			return domain.Dossier{}, nil, err
 		}
-		if err := cmd.openL3HoldAsk(saved, escalateIntentAskPrefix+string(saved.ID),
-			l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3")); err != nil {
+		if err := cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
+			l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3"), "retry"); err != nil {
 			return domain.Dossier{}, nil, err
 		}
 	case domain.CoordStop:
@@ -1546,12 +1631,7 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 		if err != nil {
 			return err
 		}
-		d, err = c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
-		if err != nil {
-			return err
-		}
-		if err := c.openL3HoldAsk(d, l2WakeBudgetAskPrefix+string(d.ID),
-			l3HoldAskQuestion(d, "L2 wake budget exhausted")); err != nil {
+		if _, err := c.holdForWakeBudget(d); err != nil {
 			return err
 		}
 	}
@@ -1767,12 +1847,8 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		if err != nil {
 			return err
 		}
-		d, err = c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
-		if err != nil {
-			return err
-		}
-		return c.openL3HoldAsk(d, l2WakeBudgetAskPrefix+string(d.ID),
-			l3HoldAskQuestion(d, "L2 wake budget exhausted"))
+		_, err = c.holdForWakeBudget(d)
+		return err
 	}
 	if res.Trigger != nil && (d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered) {
 		_, err = c.setWaiting(d, domain.WaitL2, string(cause))
@@ -1792,17 +1868,8 @@ func (c command) coordinatorPoolConfigured() (bool, error) {
 
 // escalateReworkCap records the §4.5 escalation to L3. It does not spend another
 // rework, append an attempt, or open an L2 wake. A dossier already waiting
-// on L3 is left as it is so a replayed receipt does not emit a second event.
-// reworkCapAskPrefix marks the Ask escalateReworkCap opens so the owner sees why the hold
-// started: it is informational evidence for an already-WaitL3 dossier, like a relayed spot
-// check or an intent-consolidation Ask, so waitingForAsk must not read it back as WaitHuman.
-const reworkCapAskPrefix = domain.ReworkCapAskPrefix
-
-// escalateReworkCap parks a dossier on WaitL3 once its rework budget is spent without a
-// confirmed delivery. A bare "rework_cap" reason code left the owner with no way to tell
-// why: this now opens an Ask carrying the triggering run's final message (e.g. "worker run
-// exited cleanly but produced no new commit") and the latest human reject reason, so the
-// owner sees why the rework stalled instead of finding a silent L3 wait.
+// on L3 is left as it is so a replayed receipt does not emit a second event. The Ask names
+// the run's final message, the latest human reject reason and the delivery already on main.
 func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked || d.WaitingOn == domain.WaitL3 {
 		return nil
@@ -1816,13 +1883,6 @@ func (c command) escalateReworkCap(d domain.Dossier, detail string) error {
 	if _, err := c.setWaiting(d, domain.WaitL3, "rework_cap"); err != nil {
 		return err
 	}
-	return c.openReworkCapAsk(d, detail)
-}
-
-// openReworkCapAsk records why the rework cap tripped: the run's own final message, and,
-// when the stall followed a human reject, that verdict's reason text and the delivery sha
-// it already put on main (SPEC §4.5, §13.1 — findings the kernel raises carry their cause).
-func (c command) openReworkCapAsk(d domain.Dossier, detail string) error {
 	question := strings.TrimSpace(fmt.Sprintf("Rework budget exhausted without a confirmed delivery for %q.", d.Intent.Goal))
 	if msg := strings.TrimSpace(detail); msg != "" {
 		question = fmt.Sprintf("%s Run's final message: %s.", question, msg)
@@ -1834,13 +1894,7 @@ func (c command) openReworkCapAsk(d domain.Dossier, detail string) error {
 	if sha != "" {
 		question = fmt.Sprintf("%s Previous delivery %s is already on main.", question, sha)
 	}
-	_, err := c.openAsk(domain.Ask{
-		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: reworkCapAskPrefix + string(d.ID), Question: question,
-		Options: []string{"retry", "cancel"}, Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)),
-		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
-	return err
+	return c.openHoldAsk(d, domain.ReworkCapAskPrefix+string(d.ID), question, "retry", "cancel")
 }
 
 // latestHumanRejectReason returns the most recent human (or human-relayed) reject
@@ -1865,69 +1919,61 @@ func (c command) latestHumanRejectReason(d domain.Dossier) (string, domain.Hash)
 	return latest.Reason, latest.ArtifactSHA256
 }
 
-// l2WakeBudgetAskPrefix marks the Ask openL3HoldAsk opens when the per-dossier, per-intent-rev
-// L2 wake budget (SPEC §4.2) is spent and the one automatic extra wake L0 grants per intent_rev
-// before escalating (coord.waker.wakeBudgetDecision) is also spent. Before this, the kernel set waiting_on=l3 for this
-// reason with no Ask at all (fleet.go ApplyCoordinatorDecision, finishCoordinator,
-// noteWakeTrigger): the owner had no way to see the hold, let alone answer it, and a bare
-// park+reactivate re-escalated immediately because the wake count never resets for the same
-// intent_rev. ask.go's waitingForAsk must not read this Ask back as WaitHuman: like
-// reworkCapAskPrefix, it is evidence for an already-WaitL3 dossier, not a competing wait.
-const l2WakeBudgetAskPrefix = domain.L2WakeBudgetAskPrefix
-
-// escalateIntentAskPrefix marks the Ask openL3HoldAsk opens when L2 flags an intent ambiguous
-// and escalates it to L3 (SPEC §4.5, CoordEscalateIntent): the same silent-hold problem as
-// l2WakeBudgetAskPrefix, and the same owner-facing fix.
-const escalateIntentAskPrefix = domain.EscalateIntentAskPrefix
-
 // l3HoldAskQuestion renders the owner-facing question for a wake-budget or escalate-intent
 // L3 hold Ask: headline names the condition that tripped, d.Intent.Goal says which dossier.
 func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 	return fmt.Sprintf("%s for %q without a confirmed delivery. Retry?", headline, d.Intent.Goal)
 }
 
-// openL3HoldAsk opens the owner-facing Ask for a WaitL3 hold that is not the rework cap (SPEC
-// §4.2, §4.5): the per-rev wake budget ran out, or L2 found the intent ambiguous. Its only
-// option is "retry"; answering it runs answerL3HoldRetry (ask.go).
-func (c command) openL3HoldAsk(d domain.Dossier, rootCauseKey, question string) error {
+// holdForWakeBudget holds the item on L3 once its L2 wake budget is spent (SPEC §4.2).
+func (c command) holdForWakeBudget(d domain.Dossier) (domain.Dossier, error) {
+	d, err := c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return d, c.openHoldAsk(d, domain.L2WakeBudgetAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 wake budget exhausted"), "retry")
+}
+
+// openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
+func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: rootCauseKey, Question: question, Options: []string{"retry"},
+		RootCauseKey: key, Question: question, Options: options,
 		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
 	})
 	return err
 }
 
-// answerL3HoldRetry clears a wake-budget, escalate-intent, or rework-cap L3 hold (setWaiting
-// none, reason l3_retry) and grants a fresh wake budget for the current intent rev by
-// re-dispatching the dossier directly on its existing approach: the coordinator's own per-rev
-// wake ledger never resets on its own (SPEC §4.2), so a bare reactivation would immediately
-// re-trip the same budget. The owner's retry is a one-time manual override, not another
-// coordinator wake, so it goes straight to a worker run (ask.go AnswerAsk calls this).
-func (c command) answerL3HoldRetry(d domain.Dossier) error {
-	if d.WaitingOn != domain.WaitL3 {
+// retryHeld releases an L3 hold and runs one more attempt on the existing approach. The
+// l3_retry reason resets the wake budget of the intent revision (SPEC §4.2).
+func (c command) retryHeld(d domain.Dossier) error {
+	if d.WaitingOn != domain.WaitL3 || d.State == domain.DossierParked {
 		return nil
 	}
-	next, err := c.setWaiting(d, domain.WaitNone, domain.L3RetryReason)
-	if err != nil {
+	if err := c.closeHoldAsks(d.ID, nil); err != nil {
 		return err
 	}
-	if next.WaitingOn != domain.WaitNone {
-		return nil // terminal or parked: setWaiting left it unchanged
+	d, err := c.setWaiting(d, domain.WaitNone, domain.L3RetryReason)
+	if err != nil || d.WaitingOn != domain.WaitNone {
+		return err
+	}
+	if d.State == domain.DossierDelivered {
+		_, err = c.settle(d, "")
+		return err
 	}
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
 	}
-	// No resume hint: the delivering worker's session already reported its work done, so a
-	// "continue where you left off" delta gives it nothing to act on (observed: three empty
-	// failed runs). A fresh run gets the full brief, including the failure that caused the hold.
-	req := dispatch.EnqueueRequest{DossierID: next.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools}
-	_, err = c.enqueueRun(&next, req)
+	// No resume hint: the delivering worker's session already reported its work done, so
+	// only a full brief, with the failure that caused the hold, gives a run something to do.
+	_, err = c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromRework, pools)
 	return err
 }
+
+const l2UnavailableAskPrefix = "l2_unavailable:"
 
 var coordinatorUnavailable = fmt.Sprintf("L2 unavailable: no %s-tier pool", domain.BaseTier(nil, domain.RunCoordinator, false))
 
@@ -1938,13 +1984,7 @@ func (c command) escalateUnavailableCoordinator(d domain.Dossier, reason string)
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return err
 	}
-	_, err := c.openAsk(domain.Ask{
-		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: "l2_unavailable:" + string(d.ID), Question: reason + ". Retry the dossier?",
-		Options: []string{"retry"}, Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)),
-		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
-	return err
+	return c.openHoldAsk(d, l2UnavailableAskPrefix+string(d.ID), reason+". Retry the dossier?", "retry")
 }
 
 // environmentParkBackoff is how long a dossier stays parked after the environment
@@ -2013,7 +2053,10 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	return res, nil
 }
 
-const mergeScopeRootCause = "merge_scope:"
+const (
+	mergeScopeRootCause      = "merge_scope:"
+	mergeRetryLimitAskPrefix = dispatch.MergeRetryLimit + ":"
+)
 
 // openMergeScopeAsk escalates once when a commit cannot be merged because the
 // dossier has no repository target. Answering it does not lease a merge.
@@ -2030,7 +2073,7 @@ func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
 	if reason != dispatch.MergeRetryLimit {
 		return c.openMergeScopeAsk(d)
 	}
-	key := fmt.Sprintf("%s:%s:%d", reason, d.ID, d.Intent.Rev)
+	key := fmt.Sprintf("%s%s:%d", mergeRetryLimitAskPrefix, d.ID, d.Intent.Rev)
 	return c.openMergeAsk(d, key, "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again.")
 }
 
@@ -2039,19 +2082,8 @@ func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
 	if err != nil {
 		return err
 	}
-	for _, ask := range asks {
-		if ask.RootCauseKey == key {
-			return nil
-		}
+	if slices.ContainsFunc(asks, func(ask domain.Ask) bool { return ask.RootCauseKey == key }) {
+		return nil
 	}
-	prev := c.actor
-	c.actor = l0
-	defer func() { c.actor = prev }()
-	_, err = c.openAsk(domain.Ask{
-		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: key, Question: question, Options: []string{"acknowledge"},
-		Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
-		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
-	return err
+	return c.openHoldAsk(d, key, question, "acknowledge")
 }

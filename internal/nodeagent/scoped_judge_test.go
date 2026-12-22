@@ -2,13 +2,18 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -177,4 +182,200 @@ func TestScopedCheckNeverReusesRecordedResult(t *testing.T) {
 	if res := f.verify(t); res.Result != domain.VerificationPass || res.ReusedFrom != "" {
 		t.Fatalf("unmarked tree: result = %v reused = %q, want a fresh pass", res.Result, res.ReusedFrom)
 	}
+}
+
+func storeCommitEnvelope(t *testing.T, casRoot, oid string) domain.Hash {
+	t.Helper()
+	body := []byte("commit\x001\x00" + oid + "\n")
+	sum := sha256.Sum256(body)
+	hash := domain.Hash(hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(casRoot, string(hash)), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return hash
+}
+
+func scopedEvidenceForReceipt(t *testing.T, casRoot string, receipt kernel.RunReceipt) (spec string, evidence string) {
+	t.Helper()
+	for _, art := range receipt.Artifacts {
+		raw, err := os.ReadFile(filepath.Join(casRoot, string(art.SHA256)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hdr struct {
+			CheckID   domain.ID `json:"check_id"`
+			CheckSpec string    `json:"check_spec"`
+		}
+		if err := json.Unmarshal(raw, &hdr); err == nil && hdr.CheckID == domain.ScopedCheckID {
+			return hdr.CheckSpec, string(raw)
+		}
+	}
+	t.Fatalf("no scoped evidence artifact in receipt: %+v", receipt.Artifacts)
+	return "", ""
+}
+
+func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
+	repo := t.TempDir()
+	writeFiles(t, repo, map[string]string{
+		goModule:                    "module example.invalid/alice\n\ngo 1.21\n",
+		"broken/broken.go":          "package broken\n",
+		"broken/broken_test.go":     pkgFile(failingTest, "broken"),
+		"clean/clean.go":            "package clean\n",
+		"clean/clean_test.go":       pkgFile(passingTest, "clean"),
+		"mainonly/mainonly.go":      "package mainonly\n",
+		"mainonly/mainonly_test.go": pkgFile(passingTest, "mainonly"),
+	})
+	gitIn(t, repo, "init", "-q", "-b", "main")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "base")
+	baseOID := gitIn(t, repo, "rev-parse", "HEAD")
+
+	// Delivery 1 branches from the older base and touches broken (which already fails on base).
+	gitIn(t, repo, "checkout", "-q", "-b", "alice-delivery", baseOID)
+	writeFiles(t, repo, map[string]string{"broken/broken.go": "package broken\n\nconst Alice = 1\n"})
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "alice delivery")
+	deliveryNoRegOID := gitIn(t, repo, "rev-parse", "HEAD")
+
+	// Delivery 2 also branches from the older base, touches broken, and breaks clean.
+	gitIn(t, repo, "checkout", "-q", "-b", "bob-delivery", baseOID)
+	writeFiles(t, repo, map[string]string{
+		"broken/broken.go":    "package broken\n\nconst Bob = 1\n",
+		"clean/clean_test.go": pkgFile(failingTest, "clean"),
+	})
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "bob delivery")
+	deliveryNewRegOID := gitIn(t, repo, "rev-parse", "HEAD")
+
+	// Main advances: repairs broken and modifies mainonly.
+	gitIn(t, repo, "checkout", "-q", "main")
+	writeFiles(t, repo, map[string]string{
+		"broken/broken_test.go": pkgFile(passingTest, "broken"),
+		"mainonly/mainonly.go":  "package mainonly\n\nconst MainOnly = 1\n",
+		"repaired.marker":       "repaired\n",
+	})
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "main repairs broken")
+
+	// Fix-forward delivery builds on main (after main repaired broken) and breaks broken again.
+	gitIn(t, repo, "checkout", "-q", "-b", "alice-fixforward", "main")
+	writeFiles(t, repo, map[string]string{
+		"broken/broken_test.go": pkgFile(failingTest, "broken"),
+	})
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "alice fix-forward breaks broken")
+	deliveryFixForwardOID := gitIn(t, repo, "rev-parse", "HEAD")
+	gitIn(t, repo, "checkout", "-q", "main")
+
+	casRoot := t.TempDir()
+	ag := New(Config{
+		NodeID:    "node-1",
+		RepoRoots: map[domain.ID]string{"repo-1": repo},
+		CASRoot:   casRoot,
+	}, &fakeKernelClient{}, nil, nil, NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(casRoot), fixedClock{baseTime}).(*agent)
+
+	defaultChecks := []domain.Check{{ID: "ok", Kind: domain.CheckProbe, Spec: "true", Required: true}}
+	runVerify := func(runID, dossierID domain.ID, commitOID, baseRef string, checks []domain.Check) kernel.RunReceipt {
+		t.Helper()
+		commitHash := storeCommitEnvelope(t, casRoot, commitOID)
+		brief, err := json.Marshal(verifyBriefPayload{
+			DeliverySHA256: commitHash,
+			CommitSHA256:   commitHash,
+			RepoID:         "repo-1",
+			BaseRef:        baseRef,
+			Checks:         checks,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := domain.Run{ID: runID, Role: domain.RunVerifier, DossierID: ptr(dossierID), IntentRev: 1, LeaseEpoch: 1}
+		return ag.executeVerifierRun(t.Context(), run, string(brief), nil)
+	}
+
+	t.Run("failure repaired on main is not a regression and main-only package is out of scope", func(t *testing.T) {
+		receipt := runVerify("run-alice", "d-alice", deliveryNoRegOID, "refs/heads/main", defaultChecks)
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
+		}
+		for _, p := range receipt.Probes {
+			if p.CheckID == domain.ScopedCheckID {
+				t.Fatalf("unexpected scoped regression probe: %+v", p)
+			}
+		}
+		if !slices.Equal(receipt.PackagesBrokenOnBase, []string{"example.invalid/alice/broken"}) {
+			t.Fatalf("PackagesBrokenOnBase = %v, want [example.invalid/alice/broken]", receipt.PackagesBrokenOnBase)
+		}
+		spec, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
+		if strings.Contains(spec, "example.invalid/alice/mainonly") {
+			t.Fatalf("main-only package leaked into scoped check spec: %s", spec)
+		}
+		if !strings.Contains(ev, `"skipped_broken_base":["example.invalid/alice/broken"]`) {
+			t.Fatalf("evidence did not record broken base skip:\n%s", ev)
+		}
+	})
+
+	t.Run("new failure in delivery is still a regression", func(t *testing.T) {
+		receipt := runVerify("run-bob", "d-bob", deliveryNewRegOID, "refs/heads/main", defaultChecks)
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
+		}
+		var found bool
+		for _, p := range receipt.Probes {
+			if p.CheckID == domain.ScopedCheckID {
+				found = true
+				if p.Result != domain.VerificationFail {
+					t.Fatalf("scoped probe result = %v, want fail", p.Result)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected scoped regression probe in receipt: %+v", receipt.Probes)
+		}
+		if !slices.Equal(receipt.PackagesBrokenOnBase, []string{"example.invalid/alice/broken"}) {
+			t.Fatalf("PackagesBrokenOnBase = %v, want [example.invalid/alice/broken]", receipt.PackagesBrokenOnBase)
+		}
+		spec, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
+		if strings.Contains(spec, "example.invalid/alice/mainonly") {
+			t.Fatalf("main-only package leaked into scoped check spec: %s", spec)
+		}
+		if !strings.Contains(ev, `"regressions":["example.invalid/alice/clean"]`) {
+			t.Fatalf("evidence missing clean regression:\n%s", ev)
+		}
+	})
+
+	t.Run("fix-forward delivery breaking repaired package is a regression", func(t *testing.T) {
+		checks := []domain.Check{{ID: "fob", Kind: domain.CheckProbe, Spec: "test -f repaired.marker", Required: true, FailOnBase: true}}
+		receipt := runVerify("run-fixforward", "d-alice", deliveryFixForwardOID, baseOID, checks)
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
+		}
+		var foundFob, foundScoped bool
+		for _, p := range receipt.Probes {
+			switch p.CheckID {
+			case "fob":
+				foundFob = true
+				if p.Result != domain.VerificationPass {
+					t.Fatalf("fail_on_base probe result = %v, want pass against recorded base", p.Result)
+				}
+			case domain.ScopedCheckID:
+				foundScoped = true
+				if p.Result != domain.VerificationFail {
+					t.Fatalf("scoped probe result = %v, want fail", p.Result)
+				}
+			}
+		}
+		if !foundFob {
+			t.Fatalf("expected fail_on_base probe in receipt: %+v", receipt.Probes)
+		}
+		if !foundScoped {
+			t.Fatalf("expected scoped regression probe in receipt: %+v", receipt.Probes)
+		}
+		if len(receipt.PackagesBrokenOnBase) != 0 {
+			t.Fatalf("PackagesBrokenOnBase = %v, want empty", receipt.PackagesBrokenOnBase)
+		}
+		_, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
+		if !strings.Contains(ev, `"regressions":["example.invalid/alice/broken"]`) {
+			t.Fatalf("evidence missing broken regression:\n%s", ev)
+		}
+	})
 }

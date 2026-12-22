@@ -17,8 +17,10 @@ const (
 	l3AttentionAskDeadline          = 24 * time.Hour
 )
 
+const l3AttentionAskPrefix = "l3_attention:"
+
 func l3AttentionRootCause(member domain.ID) string {
-	return "l3_attention:" + string(member)
+	return l3AttentionAskPrefix + string(member)
 }
 
 func l3AttentionQuestion(member, nodeID domain.ID, sessionID string, kind domain.L3AttentionKind) string {

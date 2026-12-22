@@ -220,7 +220,7 @@ func sameInstant(a, b *time.Time) bool {
 
 // dossierWakes counts the coordinator runs this dossier's current intent_rev has already woken
 // (SPEC §4.2). A wake trigger consumed before the dossier's latest owner "retry" answer
-// (domain.L3RetryReason, kernel.answerL3HoldRetry) does not count: that answer is the owner
+// (domain.L3RetryReason, kernel.retryHeld) does not count: that answer is the owner
 // manually authorizing one more attempt after a wake-budget or escalate-intent L3 hold, and
 // without this cutoff the next trigger would immediately re-trip the same spent budget and
 // re-escalate, since intent_rev itself does not change on a bare retry.

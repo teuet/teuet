@@ -179,8 +179,9 @@ func TestDemoLandingShowsNoAuthErrors(t *testing.T) {
 	if n := f.early.Load(); n != 0 {
 		t.Errorf("%d protected reads before demo entry", n)
 	}
-	if !f.health.Load() || b.EvalString(t, `String(document.getElementById("health-banner").hidden)`) != "true" {
-		t.Error("expected a successful health check and hidden banner after entry")
+	b.Wait(t, `document.querySelector("#viewer-notice") !== null && document.getElementById("health-banner")?.hidden === true`)
+	if !f.health.Load() {
+		t.Error("expected a successful health check after entry")
 	}
 }
 

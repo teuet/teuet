@@ -90,7 +90,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 // dossier's current intent_rev or escalates to L3. The first exhaustion for a rev records
 // EventL2WakeBudgetAutoRetried and lets the wake proceed with no Ask, reusing the same budget
 // constant rather than adding a second one; only a second exhaustion for the same rev — this
-// extra wake also spent — escalates (openL3HoldAsk, kernel/fleet.go).
+// extra wake also spent — escalates (holdForWakeBudget, kernel/fleet.go).
 func (w waker) wakeBudgetDecision(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time) (escalate bool, err error) {
 	wakes, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev)
 	if err != nil || wakes < MaxWakesPerDossierRev {

@@ -20,7 +20,7 @@ import (
 func TestL2WakeBudgetGrantsOneAutomaticRetry(t *testing.T) {
 	f := newL3HoldFixture(t)
 	d := f.createDossier(t)
-	spendWakeBudget(t, f, d)
+	spendWakeTriggers(t, f, d, coord.MaxWakesPerDossierRev, 0)
 
 	// First exhaustion for this intent_rev: L0 grants the automatic extra wake itself instead
 	// of opening an Ask. The dossier wakes L2 again (WaitL2), no Ask exists yet, and the grant
@@ -67,8 +67,8 @@ func TestL2WakeBudgetGrantsOneAutomaticRetry(t *testing.T) {
 	d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
 	equal(t, "waiting on l3 once the automatic extra wake is also spent", d.WaitingOn, domain.WaitL3)
 	ask := openAskFor(t, f.svc, f.ctx, d.ID)
-	if !strings.HasPrefix(ask.RootCauseKey, l2WakeBudgetAskPrefix) {
-		t.Fatalf("ask root cause = %q, want prefix %q", ask.RootCauseKey, l2WakeBudgetAskPrefix)
+	if !strings.HasPrefix(ask.RootCauseKey, domain.L2WakeBudgetAskPrefix) {
+		t.Fatalf("ask root cause = %q, want prefix %q", ask.RootCauseKey, domain.L2WakeBudgetAskPrefix)
 	}
 	if len(ask.Options) != 1 || ask.Options[0] != "retry" {
 		t.Fatalf("ask options = %v, want [retry]", ask.Options)

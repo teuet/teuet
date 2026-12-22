@@ -452,7 +452,7 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		if err != nil {
 			return "", err
 		}
-		if res.humanOwed {
+		if res.human.Decision == "" && !res.blockingReview {
 			return domain.WaitHuman, nil
 		}
 	}

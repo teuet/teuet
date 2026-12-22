@@ -1,9 +1,9 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,38 +12,25 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 )
 
-const nodeConfigName = "node.json"
-
-type nodeConfig struct {
-	Runtimes []json.RawMessage `json:"runtimes"`
-}
-
-// readNodeRuntimes returns nil when the node has no local declarations file.
-func readNodeRuntimes(home string) ([]nodeagent.RuntimeSpec, error) {
-	file, err := openPrivate(filepath.Join(home, nodeConfigName), os.O_RDONLY)
+// readNodeConfig reads and validates <home>/node.json. It returns exists=false when absent.
+func readNodeConfig(home string) (nodeagent.NodeConfig, bool, error) {
+	file, err := openPrivate(filepath.Join(home, nodeagent.NodeConfigName), os.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nodeagent.NodeConfig{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", nodeConfigName, err)
+		return nodeagent.NodeConfig{}, false, fmt.Errorf("open %s: %w", nodeagent.NodeConfigName, err)
 	}
 	defer file.Close()
-	cfg, err := strictJSON[nodeConfig](file)
+	data, err := io.ReadAll(file)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", nodeConfigName, err)
+		return nodeagent.NodeConfig{}, false, fmt.Errorf("read %s: %w", nodeagent.NodeConfigName, err)
 	}
-	if cfg.Runtimes == nil {
-		return nil, fmt.Errorf("%s requires a runtimes array", nodeConfigName)
+	cfg, err := nodeagent.ParseNodeConfig(data)
+	if err != nil {
+		return nodeagent.NodeConfig{}, false, err
 	}
-	runtimes := make([]nodeagent.RuntimeSpec, 0, len(cfg.Runtimes))
-	for i, raw := range cfg.Runtimes {
-		spec, err := parseRuntimeSpec(string(raw))
-		if err != nil {
-			return nil, fmt.Errorf("%s runtimes[%d]: %w", nodeConfigName, i, err)
-		}
-		runtimes = append(runtimes, spec)
-	}
-	return runtimes, nil
+	return cfg, true, nil
 }
 
 func modelTierChecks(spec nodeagent.RuntimeSpec, now time.Time) []doctorCheck {

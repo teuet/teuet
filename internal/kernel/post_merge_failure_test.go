@@ -118,60 +118,6 @@ func publishedProbeReceipt(lease PullLeaseResult, commit, evidence domain.Artifa
 	}
 }
 
-// A post-merge probe that fails twice in a row never sends the merged delivery back to rework:
-// L0 retries once (the flake check), and a second failure is recorded as a regression for L3
-// while the item stays delivered.
-func TestPostMergeProbeFailureRetriesOnceThenRecordsRegression(t *testing.T) {
-	ff, d, commit := postMergeFixture(t)
-	ctx := ff.t.Context()
-	oid := strings.Repeat("a", 40)
-
-	first := ff.leasePublishedVerifier(oid)
-	ev1 := artifact(domain.ArtifactLog, "post-merge-probe-fail-1")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(first, commit, ev1, domain.VerificationFail)))(t)
-
-	d = ff.dossier(d.ID)
-	equal(t, "first post-merge failure does not rework", d.State, domain.DossierDelivered)
-
-	retryRuns := 0
-	for _, run := range ff.db.tx.runs {
-		if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.EndedAt == nil {
-			retryRuns++
-		}
-	}
-	equal(t, "exactly one retry verifier queued", retryRuns, 1)
-
-	second := ff.leasePublishedVerifier(oid)
-	ev2 := artifact(domain.ArtifactLog, "post-merge-probe-fail-2")
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, publishedProbeReceipt(second, commit, ev2, domain.VerificationFail)))(t)
-
-	d = ff.dossier(d.ID)
-	equal(t, "second post-merge failure in a row still keeps the item delivered", d.State, domain.DossierDelivered)
-	equal(t, "no further rework worker", d.WaitingOn != domain.WaitL3, true)
-
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	var regression *domain.Ask
-	for i, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, "post_merge_regression:") {
-			regression = &asks[i]
-		}
-	}
-	if regression == nil {
-		t.Fatalf("expected a post-merge regression ask, got %+v", asks)
-	}
-	equal(t, "regression ask lets L3 decide on a fix-forward item", regression.Kind, domain.AskProductTradeoff)
-	equal(t, "regression ask is open", regression.State, domain.AskOpen)
-
-	// A third verifier attempt is not scheduled once the regression is recorded.
-	retryRuns = 0
-	for _, run := range ff.db.tx.runs {
-		if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.EndedAt == nil {
-			retryRuns++
-		}
-	}
-	equal(t, "no third verifier queued after the regression is recorded", retryRuns, 0)
-}
-
 // A post-merge probe that fails once and then passes on retry (a flake) proceeds to
 // confirmation normally, and both probe receipts are kept in the ledger.
 func TestPostMergeProbeFlakePassesOnRerun(t *testing.T) {
@@ -214,26 +160,4 @@ func TestPostMergeProbeFlakePassesOnRerun(t *testing.T) {
 			t.Fatalf("a flake that recovers must not open a regression ask: %+v", ask)
 		}
 	}
-}
-
-// A dossier an older build sent back to rework for a post-merge probe failure, even though its
-// latest delivery already merged and was reviewed, with no open Ask outstanding, is an invariant
-// violation that the next sweep repairs.
-func TestSweepReturnsMergedRunningDossierToDelivered(t *testing.T) {
-	ff, d, _ := postMergeFixture(t)
-	ctx := ff.t.Context()
-
-	// Simulate the pre-fix bug: a post-merge probe failure sent the already-merged, already-
-	// reviewed delivery back into rework, parked waiting on L3.
-	stuck := d
-	stuck.State, stuck.WaitingOn = domain.DossierRunning, domain.WaitL3
-	put(&ff.db.tx.dossiers, d.ID, stuck)
-
-	check(t, ff.svc.Sweep(ctx))
-
-	after := ff.dossier(d.ID)
-	if after.State == domain.DossierRunning {
-		t.Fatalf("sweep left the merged delivery stuck in rework: %+v", after)
-	}
-	equal(t, "no longer waiting on l3", after.WaitingOn == domain.WaitL3, false)
 }

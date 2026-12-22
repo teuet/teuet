@@ -103,8 +103,13 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 	}
 	next.ProbeOK = &input.OK
 	kind := circuitAlert(strings.ToLower(strings.TrimSpace(input.ErrorClass)))
-	if kind == domain.AlertFailover && input.RetryAt == nil {
-		input.RetryAt = input.ResetsAt
+	if kind == domain.AlertFailover {
+		if input.RetryAt == nil {
+			input.RetryAt = input.ResetsAt
+		}
+		if input.ResetsAt == nil {
+			input.ResetsAt = input.RetryAt
+		}
 	}
 	if !input.OK && kind == "" {
 		reason := input.QuotaUnavailable
@@ -132,6 +137,10 @@ func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) Pr
 		// A passing probe without a measured positive quota reading (codex's login
 		// check) proves only that the credential works, not that the vendor's stated
 		// quota window is over: the circuit and its failover alert stay open until recovery (SPEC §8.5).
+		if next.ResetsAt == nil && current.ResetsAt != nil {
+			next.QuotaWindow = current.QuotaWindow
+			next.ResetsAt = copyPtr(current.ResetsAt)
+		}
 		return decision
 	}
 	if input.OK {

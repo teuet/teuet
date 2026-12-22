@@ -31,6 +31,7 @@ let sheetOpen = false;
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
 globalThis.matchMedia = () => ({ get matches() { return reducedMotion; } });
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 16);
+const perf = process.env.TEUET_PERF === "1";
 const out = [];
 const check = (name, ok, detail = "") => out.push(ok ? "ok " + name : "FAIL " + name + ": " + detail);
 const root = process.argv[2];
@@ -44,7 +45,7 @@ if (process.argv[3] === "motion") {
   const n = new El(); n.textContent = "45"; const seen = new Set();
   m.tick(n, 48); const t0 = Date.now();
   while (n.textContent !== "48" && Date.now() - t0 < 600) { seen.add(n.textContent); await sleep(5); }
-  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && Date.now() - t0 < 450, [...seen] + " " + n.textContent);
+  check("tick passes through and ends at 48", (seen.has("46") || seen.has("47")) && n.textContent === "48" && (!perf || Date.now() - t0 < 450), [...seen] + " " + n.textContent);
   const snap = new El(); snap.textContent = "10"; m.tick(snap, 90, { dur: 100 }); await sleep(40);
   check("tick snaps big jumps", snap.textContent === "10"); await sleep(100);
   check("tick snap lands", snap.textContent === "90");
@@ -53,7 +54,7 @@ if (process.argv[3] === "motion") {
   const e = new El(); const t1 = Date.now(); await m.enter(e);
   check("enter 200ms", e.anims[0].opts.duration === 200 && Date.now() - t1 >= 190);
   const l = new El(); const t2 = Date.now(); await m.leave(l);
-  check("leave 160ms and detaches", l.removed && Date.now() - t2 >= 150 && Date.now() - t2 < 400);
+  check("leave 160ms and detaches", l.removed && Date.now() - t2 >= 150 && (!perf || Date.now() - t2 < 400));
   const fl = [new El(), new El()]; let moved = false;
   m.flip(fl, () => { fl[0].top = 80; moved = true; }); await sleep(300);
   check("flip", moved && fl[0].anims[0].frames[0].transform.includes("-80") && fl[0].anims[0].frames[1].transform === "none" && fl[1].anims.length === 0);

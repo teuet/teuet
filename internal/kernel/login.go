@@ -15,10 +15,12 @@ import (
 // no human action, once the next probe actually confirms the credential works again.
 const loginAskAcknowledgeOption = "acknowledge"
 
+const loginAskRootCausePrefix = "credential_invalid:"
+
 // loginAskRootCause matches audit.CredentialAlert's root cause key exactly (SPEC §8.1): the
 // device-login Ask and the pool's credential_invalid Alert dedupe and resolve together.
 func loginAskRootCause(poolID domain.ID) string {
-	return "credential_invalid:" + string(poolID)
+	return loginAskRootCausePrefix + string(poolID)
 }
 
 func loginChallengeQuestion(poolID domain.ID, hash string, expiresAt time.Time) string {

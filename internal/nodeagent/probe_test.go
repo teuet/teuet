@@ -123,7 +123,7 @@ func TestProbeRunsWhileRuntimeIsBusy(t *testing.T) {
 		pulls: []kernel.PullLeaseResult{{
 			Leased: true,
 			Run: &domain.Run{
-				ID:         "run-alice",
+				ID:         uniqueRunID(t),
 				DossierID:  ptr(domain.ID("d-alice")),
 				Role:       domain.RunWorker,
 				Runtime:    "alice",

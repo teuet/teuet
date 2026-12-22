@@ -104,7 +104,7 @@ func (s *service) DecideFinding(ctx context.Context, actor domain.Principal, req
 		}
 		if d, err := c.tx.Dossier(ctx, finding.DossierID); err == nil {
 			if req.Action == domain.FindingDismissed {
-				if d, err = c.acceptEscalated(d); err != nil {
+				if d, err = c.settle(d, finding.ID); err != nil {
 					return domain.AuditFinding{}, err
 				}
 			}

@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,7 +138,7 @@ func checkResumedDelivery(t *testing.T, baseRef string, priorLines, wantLines in
 
 // TestResumeHintFallsBackToFreshSessionOffNode covers the resume hint's fallback: when the
 // node that pulls the lease is not the hint's node, or the predecessor's worktree is no
-// longer there, the node starts fresh with the full brief and ignores the prefilled session
+// longer there, the node starts fresh with the full brief and the delta, and ignores the prefilled session
 // id (SPEC §8.7).
 func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 	tests := []struct {
@@ -198,8 +199,8 @@ func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 			if got.SessionID != "" {
 				t.Fatalf("Start SessionID = %q, want empty (fresh session)", got.SessionID)
 			}
-			if got.Prompt != "the full original brief" {
-				t.Fatalf("Start prompt = %q, want the full brief", got.Prompt)
+			if got.Prompt != "the full original brief\n\na delta that must not be used" {
+				t.Fatalf("Start prompt = %q, want the full brief and the delta", got.Prompt)
 			}
 
 			if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
@@ -207,4 +208,160 @@ func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A resume that ends with an error before any Output, Progress or Usage event means the
+// vendor no longer knows the session: one new start in the same run and worktree with the
+// full brief and the delta. A second failure is an environment failure, and a resume that
+// failed after progress is not restarted (SPEC §8.7).
+func TestFailedResumeStartsFresh(t *testing.T) {
+	const brief, delta = "the full original brief", "Intent rev 2\nbob found a gap"
+	for _, tc := range []struct {
+		name          string
+		resume, start func(emit func(plugin.Event) error) error
+		wantStarts    int
+		wantOutcome   domain.RunOutcome
+		wantClass     string
+	}{
+		{"new start succeeds", failSilently, finish, 1, domain.RunSucceeded, ""},
+		{"new start fails too", failSilently, failSilently, 1, domain.RunFailed, string(plugin.ErrorEnvironment)},
+		{"resume failed after progress", func(emit func(plugin.Event) error) error {
+			_ = emit(plugin.Event{Progress: "working"})
+			return errors.New("lost")
+		}, finish, 0, domain.RunFailed, string(plugin.ErrorEnvironment)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testRepository(t)
+			wm := NewGitWorktreeManager(t.TempDir())
+			dossierID := domain.ID("d-1")
+			predecessor, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{
+				probeResp: plugin.ProbeResponse{OK: true},
+				startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					if req.SessionID != "" {
+						return tc.resume(emit)
+					}
+					return tc.start(emit)
+				},
+			}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			run := domain.Run{
+				ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+				SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: delta,
+			}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: brief, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			}}}
+			ag := New(Config{
+				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+
+			if len(rt.resumeReqs) != 1 || len(rt.startReqs) != tc.wantStarts {
+				t.Fatalf("resumes=%d starts=%d, want 1 and %d", len(rt.resumeReqs), len(rt.startReqs), tc.wantStarts)
+			}
+			if rt.resumeReqs[0].Prompt != delta {
+				t.Fatalf("resume prompt = %q, want delta %q", rt.resumeReqs[0].Prompt, delta)
+			}
+			if tc.wantStarts == 1 {
+				got := rt.startReqs[0]
+				if got.SessionID != "" || got.Prompt != brief+"\n\n"+delta || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
+					t.Fatalf("new start = %+v, want no session, brief and delta, in the predecessor worktree", got)
+				}
+			}
+			if len(client.receipts) != 1 {
+				t.Fatalf("receipts = %+v", client.receipts)
+			}
+			if r := client.receipts[0]; r.Outcome != tc.wantOutcome || r.ErrorClass != tc.wantClass {
+				t.Fatalf("receipt = %+v, want outcome %v class %q", r, tc.wantOutcome, tc.wantClass)
+			}
+		})
+	}
+}
+
+// Reusing the predecessor worktree without a session (for example after L0 dropped a foreign
+// session at lease) must start with the full brief and the delta; only a real resume with a
+// session gets the delta alone (SPEC §8.7).
+func TestResumeHintPromptWithReusedWorktree(t *testing.T) {
+	const brief, delta = "the full original brief", "Intent rev 2\nbob found a gap"
+	for _, tc := range []struct {
+		name       string
+		sessionID  string
+		wantPrompt string
+	}{
+		{"empty session starts with full brief and delta", "", brief + "\n\n" + delta},
+		{"kept session resumes with delta only", "S", delta},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testRepository(t)
+			wm := NewGitWorktreeManager(t.TempDir())
+			dossierID := domain.ID("d-1")
+			predecessor, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &fakeRuntime{
+				probeResp: plugin.ProbeResponse{OK: true},
+				startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+					testGit(t, req.CWD, "commit", "--allow-empty", "-m", "work")
+					return finish(emit)
+				},
+			}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+			}
+			run := domain.Run{
+				ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+				SessionID: tc.sessionID, ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: delta,
+			}
+			client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+				Leased: true, Run: &run, Brief: brief, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			}}}
+			ag := New(Config{
+				NodeID: "node-1", RepoRoots: map[domain.ID]string{"repo-1": repo},
+				Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+			}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+				t.Fatalf("RunOnce = (%v, %v)", worked, err)
+			}
+
+			var got plugin.StartRequest
+			if tc.sessionID == "" {
+				if len(rt.startReqs) != 1 || len(rt.resumeReqs) != 0 {
+					t.Fatalf("starts=%d resumes=%d, want 1 and 0", len(rt.startReqs), len(rt.resumeReqs))
+				}
+				got = rt.startReqs[0]
+			} else {
+				if len(rt.resumeReqs) != 1 || len(rt.startReqs) != 0 {
+					t.Fatalf("resumes=%d starts=%d, want 1 and 0", len(rt.resumeReqs), len(rt.startReqs))
+				}
+				got = rt.resumeReqs[0]
+			}
+			if got.SessionID != tc.sessionID || got.Prompt != tc.wantPrompt || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
+				t.Fatalf("req = %+v, want session %q prompt %q in %q", got, tc.sessionID, tc.wantPrompt, predecessor.Path)
+			}
+		})
+	}
+}
+
+func failSilently(func(plugin.Event) error) error { return errors.New("unknown session") }
+
+func finish(emit func(plugin.Event) error) error {
+	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 }

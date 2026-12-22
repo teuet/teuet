@@ -73,7 +73,8 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 					WHEN node_heartbeats.draining THEN '' ELSE node_heartbeats.instance END,
 				version = CASE WHEN excluded.version = '' THEN node_heartbeats.version ELSE excluded.version END,
 				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
-			WHERE NOT ? OR node_heartbeats.instance = ''`,
+			WHERE (NOT ? OR node_heartbeats.instance = '')
+				AND NOT (excluded.draining AND node_heartbeats.instance <> '' AND excluded.instance <> '' AND node_heartbeats.instance <> excluded.instance)`,
 			at.UnixMicro(), build, unixMicro(buildChangedAt), instance, draining, at.UnixMicro(), version, upgradePolicy, nodeID, observer)
 		if err != nil {
 			return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)

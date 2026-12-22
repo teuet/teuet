@@ -20,17 +20,20 @@ const registryFileName = "adapter-processes.json"
 // StartTime is the leader's OS-reported start time, which pins the row to that exact
 // process and not to whatever later reuses its pid (SPEC §9.11).
 type registryRow struct {
-	RunID      domain.ID `json:"run_id"`
-	LeaseEpoch int64     `json:"lease_epoch"`
-	PGID       int       `json:"pgid"`
-	PID        int       `json:"pid"`
-	StartTime  uint64    `json:"pid_start_time"`
+	RunID         domain.ID `json:"run_id"`
+	LeaseEpoch    int64     `json:"lease_epoch"`
+	PGID          int       `json:"pgid"`
+	PID           int       `json:"pid"`
+	StartTime     uint64    `json:"pid_start_time"`
+	NodePID       int       `json:"node_pid,omitempty"`
+	NodeStartTime uint64    `json:"node_start_time,omitempty"`
 }
 
 // rowRegistry is one small node-local list kept across process restarts: a JSON array
-// file of T, one row per run, replaced atomically on every change. One node process
-// writes it, serialized by mu. A nil *rowRegistry (Config.StateDir unset) makes every
-// method a no-op, so the feature is opt-in and costs nothing when disabled.
+// file of T, one row per run, replaced atomically on every change. Concurrent node
+// processes sharing StateDir serialize mutations through mu and a lock file. A nil
+// *rowRegistry (Config.StateDir unset) makes every method a no-op, so the feature is
+// opt-in and costs nothing when disabled.
 type rowRegistry[T any] struct {
 	mu    sync.Mutex
 	path  string
@@ -101,39 +104,46 @@ func (r *rowRegistry[T]) rewrite(rows []T) error {
 	return os.Rename(tmp.Name(), r.path)
 }
 
-// record persists row, replacing any existing row for the same run.
-func (r *rowRegistry[T]) record(row T) error {
+// mutate serializes a read-modify-write across goroutines and node processes sharing
+// the registry file. When fn reports no change, the file is left untouched.
+func (r *rowRegistry[T]) mutate(fn func([]T) ([]T, bool)) error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := lockFile(r.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	rows, err := r.load()
 	if err != nil {
 		return err
 	}
-	id := r.runID(row)
-	rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == id })
-	return r.rewrite(append(rows, row))
+	next, changed := fn(rows)
+	if !changed {
+		return nil
+	}
+	return r.rewrite(next)
+}
+
+// record persists row, replacing any existing row for the same run.
+func (r *rowRegistry[T]) record(row T) error {
+	return r.mutate(func(rows []T) ([]T, bool) {
+		id := r.runID(row)
+		rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == id })
+		return append(rows, row), true
+	})
 }
 
 // forget removes runID's row, if any.
 func (r *rowRegistry[T]) forget(runID domain.ID) error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	rows, err := r.load()
-	if err != nil {
-		return err
-	}
-	n := len(rows)
-	rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == runID })
-	if len(rows) == n {
-		return nil
-	}
-	return r.rewrite(rows)
+	return r.mutate(func(rows []T) ([]T, bool) {
+		n := len(rows)
+		rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == runID })
+		return rows, len(rows) != n
+	})
 }
 
 // processRegistry is the node's adapter process registry.

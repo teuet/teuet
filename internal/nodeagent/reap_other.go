@@ -7,4 +7,8 @@ package nodeagent
 // alone (K1: an unknown process is never killed) rather than guessed at.
 func processGroupAlive(int) bool { return false }
 
+func processAlive(int) bool { return false }
+
 func signalGroup(int, groupSignal) {}
+
+func lockFile(string) (func(), error) { return func() {}, nil }

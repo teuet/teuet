@@ -36,3 +36,15 @@ TEUET_TEST_ADAPTER=/absolute/path/to/adapter go test ./internal/plugin -run '^Te
 
 The notifier files record stdout for the two JSON reply forms. The same test
 runs a silent command with exit codes 0 and 7 to check the fallback.
+
+The `publisher-*.jsonl` files are checked publisher exchanges. A line is either
+`{"control":[...]}`, which plays the external side through the fake's control
+arguments, or `{"in":request,"out":reply}`. `$REPO`, `$COMMIT` and `$BASE` stand for
+a repository the test creates, and `$OBSERVED` for any commit ID.
+
+```sh
+go test ./internal/plugin -run '^TestPublisherContract$' -v
+TEUET_TEST_PUBLISHER=/absolute/path/to/publisher go test ./internal/plugin -run '^TestPublisherContract$' -v
+```
+
+Another publisher is held to the replies' `state` only, and transcripts with controls are skipped.
