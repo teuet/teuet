@@ -291,6 +291,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		var wait *domain.DossierWait
 		if waits := dossierWaits(group, rows, asks, groupEffects, pathHolds); len(waits) > 0 && waits[0].DossierID == d.ID {
+			if err := markVendorWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf); err != nil {
+				return domain.DossierView{}, err
+			}
 			wait = &waits[0]
 		}
 		if wait != nil {
@@ -546,10 +549,15 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 
+		waits := dossierWaits(dossiers, rows, asks, sideEffects, conflicts)
+		if err := markVendorWaits(ctx, r, waits, byDossier, runs, asOf); err != nil {
+			return domain.NowView{}, err
+		}
+
 		view := domain.NowView{
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
-			Waiting:         domain.Measured(dossierWaits(dossiers, rows, asks, sideEffects, conflicts), asOf),
+			Waiting:         domain.Measured(waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
 			Unclaimed:       domain.Measured(unclaimed, asOf),
 			Repositories:    domain.Measured(status, asOf),
@@ -838,6 +846,9 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 	return out
 }
 
+// acceptanceReview is the wait of a delivered item that nothing more specific holds.
+const acceptanceReview = "acceptance_review"
+
 // waitDetail uses only facts already loaded by the query.
 func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
@@ -845,7 +856,7 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 		return kind, &domain.WaitDetail{Token: "held: predicate " + held + " unmet", HeldPredicate: held}
 	}
 	if d.State == domain.DossierDelivered && kind == domain.WaitNone {
-		return kind, &domain.WaitDetail{Token: "acceptance_review"}
+		return kind, &domain.WaitDetail{Token: acceptanceReview}
 	}
 	if kind == domain.WaitHuman || legacyTimedPark {
 		if a := blockingAsk(asks, d.ID); a != nil {
@@ -1311,6 +1322,41 @@ func describeRuns(runs []domain.Run, dag []domain.DAGNode) []domain.ActiveRun {
 		out = append(out, row)
 	}
 	return out
+}
+
+// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
+// more specific wait. An audit does not hold its item, so its wait is not the item's.
+func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
+	var nodes []domain.Node
+	var pools []domain.PoolSnapshot
+	for _, run := range runs {
+		if run.Role != domain.RunReviewer || run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil || run.DossierID == nil {
+			continue
+		}
+		i := slices.IndexFunc(waits, func(w domain.DossierWait) bool {
+			return w.DossierID == *run.DossierID && w.Detail != nil && w.Detail.Token == acceptanceReview
+		})
+		if i < 0 || byDossier[*run.DossierID].Intent.Rev != run.IntentRev {
+			continue
+		}
+		if nodes == nil {
+			var err error
+			if nodes, err = r.Nodes(ctx); err != nil {
+				return err
+			}
+			if pools, err = r.Pools(ctx, nil); err != nil {
+				return err
+			}
+		}
+		reason, err := dispatch.VendorWait(ctx, r, byDossier[*run.DossierID], run, nodes, pools, runs, now)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: reason}
+		}
+	}
+	return nil
 }
 
 // markCapacityWait words a wait on a queued run that waits for provider capacity as such a wait with its until-time, instead of an unexplained wait.

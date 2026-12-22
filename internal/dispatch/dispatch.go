@@ -32,6 +32,11 @@ const (
 	RunCapMultiplier          = 3.0
 	DossierCapMultiplier      = 5.0
 	ReworkEscalationThreshold = 2
+
+	// defaultVendorWaitMinutes applies when the policy pack sets no other_vendor_wait_minutes.
+	defaultVendorWaitMinutes = int(QuotaWaitWindow / time.Minute)
+	// VendorWaitPrefix precedes the author's vendor in the reason of a held review (SPEC §4.3).
+	VendorWaitPrefix = "waiting for a reviewer of another vendor than "
 )
 
 // EnqueueRequest asks the scheduler to filter arms, check budgets, and queue a run for a ready dossier (SPEC §4.1, §4.3, §5.2, §6.4, §7.3).

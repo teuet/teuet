@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -555,7 +556,8 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 
 // takeArm returns the best arm of node, unless the run has to wait for one ranked above it
 // (SPEC §4.3): its node has room, its pool returns soon, or, while holding, it keeps a
-// session, a worktree, another vendor or a stronger tier that node cannot give.
+// session, a worktree or a stronger tier that node cannot give. vendorRule holds a run for
+// another vendor.
 func takeArm(ranked []armCandidate, node domain.ID, idle map[domain.ID]bool, holding bool) (armCandidate, bool) {
 	own := slices.IndexFunc(ranked, func(c armCandidate) bool { return c.node.ID == node && !c.returning })
 	if own < 0 {
@@ -563,9 +565,10 @@ func takeArm(ranked []armCandidate, node domain.ID, idle map[domain.ID]bool, hol
 	}
 	arm := ranked[own]
 	for _, better := range ranked[:own] {
-		keepsMore := better.resume > arm.resume || better.otherVendor && !arm.otherVendor || better.band > arm.band
+		keepsMore := better.resume > arm.resume || better.band > arm.band
+		otherVendor := better.otherVendor && !arm.otherVendor
 		sameCost := better.cost == arm.cost || better.cost != nil && arm.cost != nil && *better.cost == *arm.cost
-		if !keepsMore && sameCost && better.pool.Runtime == arm.pool.Runtime &&
+		if !keepsMore && !otherVendor && sameCost && better.pool.Runtime == arm.pool.Runtime &&
 			modelName(better.model) == modelName(arm.model) && better.effort == arm.effort {
 			continue
 		}
@@ -574,6 +577,71 @@ func takeArm(ranked []armCandidate, node domain.ID, idle map[domain.ID]bool, hol
 		}
 	}
 	return arm, true
+}
+
+// vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits
+// for a vendor other than avoid's. The zero value holds nothing.
+type vendorRule struct {
+	avoid   domain.PoolSnapshot
+	minutes int // below 0 without end
+}
+
+// authorVendorRule reads the active policy, so a changed value also ends the wait of items
+// pinned to an older one.
+func authorVendorRule(ctx context.Context, r store.Reader, d domain.Dossier, role domain.RunRole) (vendorRule, error) {
+	author, err := genome.AuthorPool(ctx, r, d, role)
+	if err != nil || domain.PoolVendor(author) == "" {
+		return vendorRule{}, err
+	}
+	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return vendorRule{}, err
+	}
+	return vendorRule{author, cmp.Or(policy.Thresholds.OtherVendorWaitMinutes, defaultVendorWaitMinutes)}, nil
+}
+
+// hold returns the arms a run queued for age may use and whether it holds others back. A
+// limited wait needs an arm of another vendor to wait for; a wait without end does not, and
+// only a declared vendor ends it.
+func (v vendorRule) hold(arms []armCandidate, age time.Duration) ([]armCandidate, bool) {
+	if domain.PoolVendor(v.avoid) == "" || v.minutes >= 0 && int(age/time.Minute) >= v.minutes {
+		return arms, false
+	}
+	other := slices.DeleteFunc(slices.Clone(arms), func(c armCandidate) bool {
+		return domain.SamePoolVendor(v.avoid, c.pool) || v.minutes < 0 && strings.TrimSpace(c.pool.Vendor) == ""
+	})
+	if v.minutes >= 0 && len(other) == 0 {
+		return arms, false
+	}
+	return other, len(other) < len(arms)
+}
+
+// VendorWait names what a queued review waits for while the vendor rule holds arms back from
+// it, by the function that decides its lease. It is empty when the rule holds nothing.
+func VendorWait(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot, active []domain.Run, now time.Time) (string, error) {
+	rule, err := authorVendorRule(ctx, r, d, run.Role)
+	if err != nil {
+		return "", err
+	}
+	raised, err := tierFlag(ctx, r, &d, run, nil)
+	if err != nil {
+		return "", err
+	}
+	inFlight := countInFlight(active)
+	returning, err := returningPools(ctx, r, pools, inFlight, now)
+	if err != nil {
+		return "", err
+	}
+	if rule.minutes < 0 { // no quota of the author's vendor ends this wait
+		for _, p := range pools {
+			returning[p.ID] = true
+		}
+	}
+	arms := filterArms(nodes, pools, &d, run.Role, raised, "", inFlight, now, nil, returning).survivors
+	if _, held := rule.hold(arms, now.Sub(run.StartedAt)); !held {
+		return "", nil
+	}
+	return VendorWaitPrefix + domain.PoolVendor(rule.avoid), nil
 }
 
 // returningPools reports the pools closed for a quota that returns soon (SPEC §8.5). The

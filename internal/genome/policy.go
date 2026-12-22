@@ -687,8 +687,9 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 		delta.ProposalMinOccurrences < 0 || delta.ProposalMinDossiers < 0 ||
 		delta.RuleProposalMinConfirmed < 0 || delta.ProposalWeeklyCap < 0 ||
 		delta.ProposalExpiryDays < 0 || delta.ObservationWindowDays < 0 ||
-		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 {
-		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative and within valid bounds")
+		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 ||
+		delta.OtherVendorWaitMinutes < -1 {
+		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative (other_vendor_wait_minutes also allows -1) and within valid bounds")
 	}
 	if delta.L2ContextCapTokens > 0 && (delta.L2ContextCapTokens < 16000 || delta.L2ContextCapTokens > 128000) {
 		return domain.PolicyThresholds{}, errors.New("l2_context_cap_tokens must be between 16000 and 128000")
@@ -711,6 +712,7 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 	cur.ObservationWindowDays = overrideThreshold(cur.ObservationWindowDays, delta.ObservationWindowDays)
 	cur.PromotionCooldownDays = overrideThreshold(cur.PromotionCooldownDays, delta.PromotionCooldownDays)
 	cur.RuleExpiryDays = overrideThreshold(cur.RuleExpiryDays, delta.RuleExpiryDays)
+	cur.OtherVendorWaitMinutes = cmp.Or(delta.OtherVendorWaitMinutes, cur.OtherVendorWaitMinutes)
 	return cur, nil
 }
 

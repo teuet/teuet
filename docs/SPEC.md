@@ -355,10 +355,14 @@ The asking node takes its best arm unless an arm ranked above it is a reason to 
 
 1. Its node has room: the run is left for that node.
 2. Its pool returns soon (§8.5): the run waits, also when the asking node is its own. An arm of such a pool is never leased and does not count at enqueue.
-3. It keeps something the asking node cannot give, and the run was queued less than **30 min** ago: the run waits. That is the run's session or worktree, another vendor for a review or audit, or the stronger tier after a capability failure.
+3. It keeps something the asking node cannot give, and the run was queued less than **30 min** ago: the run waits. That is the run's session or worktree, another vendor for a review or audit, or the stronger tier after a capability failure. For another vendor, `other_vendor_wait_minutes` replaces the 30 min (below).
 4. Otherwise its node is full, and it is passed over.
 
 An arm with the same runtime, model, effort and cost, and the same standing in rule 3, is never a reason to wait, so among several nodes of one runtime the first to ask takes the run. Hard filters never expire.
+
+`thresholds.other_vendor_wait_minutes` of the active policy pack sets how long a review or audit waits for a vendor other than the author's. Absent or 0 means 30 minutes, other negative values than -1 are refused. After a limited wait the author's vendor may review its own work, and a pool without a declared vendor counts by its runtime name. With **-1** the wait has no end: only a pool with a declared vendor other than the author's takes the run, also when none is registered. The value is read from the active pack, not the item's pin, so a change applies to runs already queued. A person ends the wait by changing the value or with a human verdict. Without a known author there is no vendor to avoid. Sample reviews (§5.6) keep the 30 minutes.
+
+While this rule holds a review back, the wait of the delivered item, on the item and in Now, has `waiting_on=node` and the reason `waiting for a reviewer of another vendor than <vendor>`, computed by the function that decides the lease. A more specific wait of the item, such as an open Ask, takes precedence. An audit does not hold its item, so it adds no wait to it.
 
 A node has room when its last ordinary pull found nothing and is at most **35 s** old: the longest pause of an idle node between two pulls (30 s) plus a margin of 5 s. A filled pull means full. Merge-only and acceptance pulls say nothing about room. L0 keeps this in memory as a hint, not as ledger state; after a restart the first node to ask wins, for at most one pause.
 
@@ -1182,6 +1186,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Start tier / escalation | Per role (§4.3) | Avoid top-tier by default | — (fixed in code) |
 | `review_rounds_max` | 1 | Review loops are costly | Pol |
 | Review default | off (light), on (standard) | Proportionality | Pol |
+| `other_vendor_wait_minutes` | 30 (absent or 0); -1 waits without end | How long a review or audit waits for another vendor than the author's (§4.3) | Pol |
 | Blocking severities | P0, P1 with production scenario | Prevent nitpick loops | Pol |
 | `rework_escalation_threshold` | 2, also the fixed failure limit for merge retries (§4.9) | Converge or escalate | Pol |
 | Failure classes | 8 fixed | Comparable attribution | H |

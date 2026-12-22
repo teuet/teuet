@@ -898,6 +898,26 @@ func TestValidatePolicyDiffLadderAndRuleCap(t *testing.T) {
 			},
 			anyErr: true,
 		},
+		{
+			name:  "endless wait for another vendor accepted",
+			actor: humanActor,
+			req: PromotePolicyRequest{
+				Layer:      domain.LayerPolicy,
+				LadderRung: domain.LadderProbe,
+				Diff:       domain.PolicyDiff{Thresholds: &domain.PolicyThresholds{OtherVendorWaitMinutes: -1}},
+			},
+			wantLen: len(cur.GlobalRules),
+		},
+		{
+			name:  "other negative wait for another vendor rejected",
+			actor: humanActor,
+			req: PromotePolicyRequest{
+				Layer:      domain.LayerPolicy,
+				LadderRung: domain.LadderProbe,
+				Diff:       domain.PolicyDiff{Thresholds: &domain.PolicyThresholds{OtherVendorWaitMinutes: -2}},
+			},
+			anyErr: true,
+		},
 	}
 
 	for _, tc := range cases {

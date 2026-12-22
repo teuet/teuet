@@ -632,7 +632,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			continue
 		}
 		var dossierPtr *domain.Dossier
-		var avoidPool domain.PoolSnapshot
+		var vendor vendorRule
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
@@ -766,12 +766,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				if runPools, err = sampleReviewPools(ctx, tx, review.Runs, allPools); err != nil {
 					return PullResult{}, err
 				}
-				if avoidPool, err = sampleApproverPool(ctx, tx, review); err != nil {
+				vendor.minutes = defaultVendorWaitMinutes
+				if vendor.avoid, err = sampleApproverPool(ctx, tx, review); err != nil {
 					return PullResult{}, err
 				}
 			} else if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-				avoidPool, err = genome.AuthorPool(ctx, tx, d, run.Role)
-				if err != nil {
+				if vendor, err = authorVendorRule(ctx, tx, d, run.Role); err != nil {
 					return PullResult{}, err
 				}
 			}
@@ -821,10 +821,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
-		ranked, err := s.routeRun(ctx, tx, dossier, run, avoidPool, resumed, filtered.survivors)
+		ranked, err := s.routeRun(ctx, tx, dossier, run, vendor.avoid, resumed, filtered.survivors)
 		if err != nil {
 			return PullResult{}, err
 		}
+		ranked, _ = vendor.hold(ranked, now.Sub(run.StartedAt))
 		selected, ok := takeArm(ranked, node.ID, req.Idle, now.Before(run.StartedAt.Add(QuotaWaitWindow)))
 		if !ok {
 			continue
