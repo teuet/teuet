@@ -334,3 +334,82 @@ func TestExternalPublicationMigration(t *testing.T) {
 		})
 	}
 }
+
+// TestBundleArtifactMigration: the artifact type bundle replaces deploy_receipt, and every
+// artifact stays in place for the links, verdicts and probe results that reference it.
+func TestBundleArtifactMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts := "sqlite", ":memory:", "migrations", migrations
+			if backend == "postgres" {
+				driver, dsn, dir, scripts = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			ctx := t.Context()
+			run := func(statement string) error {
+				_, err := db.ExecContext(ctx, statement)
+				return err
+			}
+			count := func(query string) (n int) {
+				t.Helper()
+				must(t, db.QueryRowContext(ctx, query).Scan(&n))
+				return n
+			}
+			hash := func(c string) string { return strings.Repeat(c, 64) }
+			artifact := func(c, kind string) string {
+				return `INSERT INTO artifacts (sha256,type,schema_ver,cas_ref,size,retention_class,secret_scan)
+					VALUES ('` + hash(c) + `','` + kind + `',1,'cas:sha256:` + hash(c) + `',7,'evidence','clean')`
+			}
+			references := `SELECT count(*) FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type='table' AND f."table"='artifacts'`
+			// The rows are written without their items and runs, so only artifacts are checked.
+			relax := "PRAGMA foreign_keys = OFF"
+			if backend == "postgres" {
+				references = "SELECT count(*) FROM pg_constraint WHERE confrelid='artifacts'::regclass AND contype='f'"
+				relax = "SET session_replication_role = replica"
+			}
+			held := `SELECT count(*) FROM artifacts a
+				JOIN artifact_links l ON l.artifact_sha256 = a.sha256
+				JOIN verdicts v ON v.artifact_sha256 = a.sha256
+				JOIN probe_results p ON p.delivery_sha256 = a.sha256
+				JOIN artifacts e ON e.sha256 = p.evidence_sha256
+				WHERE a.type = 'commit' AND a.size = 7 AND a.retention_class = 'evidence' AND e.type = 'log'`
+
+			files, err := scripts.ReadDir(dir)
+			must(t, err)
+			for _, file := range files {
+				script, err := scripts.ReadFile(dir + "/" + file.Name())
+				must(t, err)
+				if !strings.HasSuffix(file.Name(), "_bundle_artifact.sql") {
+					must(t, run(string(script)))
+					continue
+				}
+				must(t, run(relax))
+				for _, statement := range []string{
+					artifact("a", "commit"), artifact("b", "log"),
+					`INSERT INTO artifact_links (id,artifact_sha256,dossier_id,intent_rev,run_id,linked_at) VALUES ('l1','` + hash("a") + `','item',1,'run',10)`,
+					`INSERT INTO verdicts (id,artifact_sha256,dossier_id,intent_rev,decision,reason,provenance,principal_id,principal_kind,spot_checked,unsolicited,idempotency_key,created_at)
+						VALUES ('v1','` + hash("a") + `','item',1,'approve','fine','human','alice','human','0','0','k1',10)`,
+					`INSERT INTO probe_results (id,dossier_id,intent_rev,delivery_sha256,check_id,run_id,evidence_sha256,result,recorded_at)
+						VALUES ('p1','item',1,'` + hash("a") + `','suite','run','` + hash("b") + `','pass',10)`,
+				} {
+					must(t, run(statement))
+				}
+				before := count(references)
+				equal(t, count(held), 1)
+				must(t, run(string(script)))
+				equal(t, count(held), 1)
+				equal(t, count("SELECT count(*) FROM artifacts"), 2)
+				equal(t, count(references), before)
+				must(t, run(artifact("c", "bundle")))
+				if run(artifact("d", "deploy_receipt")) == nil {
+					t.Fatal("deploy_receipt must be rejected")
+				}
+				return
+			}
+			t.Fatal("no bundle artifact migration")
+		})
+	}
+}

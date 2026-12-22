@@ -451,11 +451,11 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 	f.reportProbe(node.ID, "pool-lost-grant", 8, true, "", nil)
 	d := f.openDossier("Recover an outstanding deploy", nil, nil, nil)
 	// No repository is registered, so a commit delivery must not lease a merge.
-	// A deploy receipt still reaches delivery, and ActionDeploy does not require
+	// A bundle still reaches delivery, and ActionDeploy does not require
 	// a merge run. The reviewer stays leased so reclaim can recover its grant.
 	f.sweep()
 	worker, _ := f.pullRole(node.ID, domain.RunWorker)
-	art := fixtureArtifact(domain.ArtifactDeployReceipt, "m1 deploy "+string(d.ID))
+	art := fixtureArtifact(domain.ArtifactBundle, "m1 deploy "+string(d.ID))
 	f.succeed(node.ID, worker, []domain.Artifact{art}, &art.SHA256, nil, 0.05)
 	d = f.dossier(d.ID)
 	run, _ := f.pullRole(node.ID, domain.RunReviewer)

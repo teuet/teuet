@@ -115,7 +115,7 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 		if err != nil {
 			return false, err
 		}
-		if art.Type == domain.ArtifactCommit || art.Type == domain.ArtifactDeployReceipt {
+		if art.Type == domain.ArtifactCommit || art.Type == domain.ArtifactBundle {
 			return true, nil
 		}
 	}
@@ -632,7 +632,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			continue
 		}
 		var dossierPtr *domain.Dossier
-		var avoidPool domain.PoolSnapshot
+		var vendor vendorRule
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
@@ -766,12 +766,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				if runPools, err = sampleReviewPools(ctx, tx, review.Runs, allPools); err != nil {
 					return PullResult{}, err
 				}
-				if avoidPool, err = sampleApproverPool(ctx, tx, review); err != nil {
+				vendor.minutes = defaultVendorWaitMinutes
+				if vendor.avoid, err = sampleApproverPool(ctx, tx, review); err != nil {
 					return PullResult{}, err
 				}
 			} else if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-				avoidPool, err = genome.AuthorPool(ctx, tx, d, run.Role)
-				if err != nil {
+				if vendor, err = authorVendorRule(ctx, tx, d, run.Role); err != nil {
 					return PullResult{}, err
 				}
 			}
@@ -821,10 +821,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
-		ranked, err := s.routeRun(ctx, tx, dossier, run, avoidPool, resumed, filtered.survivors)
+		ranked, err := s.routeRun(ctx, tx, dossier, run, vendor.avoid, resumed, filtered.survivors)
 		if err != nil {
 			return PullResult{}, err
 		}
+		ranked, _ = vendor.hold(ranked, now.Sub(run.StartedAt))
 		selected, ok := takeArm(ranked, node.ID, req.Idle, now.Before(run.StartedAt.Add(QuotaWaitWindow)))
 		if !ok {
 			continue
@@ -1889,6 +1890,10 @@ const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grep
 	"sections you need, never load either whole. Run the named tests first with -run, then the " +
 	"full suite once. Pipe long command output through tail.\n"
 
+// reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
+// result and verify that production code writes every value the change depends on.
+const reviewRealPathNote = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met.\n"
+
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
 // baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
@@ -2124,6 +2129,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
 			"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
+			reviewRealPathNote +
 			"Keep your review prose and findings. End with exactly one standalone final line: " +
 			"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
 	}

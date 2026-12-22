@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Efficiency reports the judged-wrong share of reviewed confirmations with
   review and dismissal counts and a 95% Wilson interval.
+- **Breaking, experimental publisher contract.** A publisher prints its handshake
+  before it reads the request and lists the `deliveries` it takes, `commit` or
+  `files`. `publish` carries one `delivery` object, and `committed` requires
+  `result_ref`.
 
 ## [0.2.0] - 2026-12-23
 

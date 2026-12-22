@@ -180,7 +180,7 @@ func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
 	content := "baseline receipt artifact " + string(run.ID)
 	hash := TokenHash(content)
 	artifact := domain.Artifact{
-		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactDeployReceipt,
+		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactBundle,
 		SchemaVer: 1, Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean,
 	}
 	actor := domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}

@@ -110,6 +110,7 @@ func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d do
 		"Request changes only when an acceptance criterion is not met, or when normal use gives a wrong result or changes data that must not change. " +
 		"Style, naming and rare edge cases are not a reason. " +
 		"A request for changes must give file and line, a command or steps that show the error, and one sentence saying whether the current merge target still has it.\n" +
+		reviewRealPathNote +
 		"Keep your review prose and findings. End with exactly one standalone final line: " +
 		"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
 	return b.String(), nil

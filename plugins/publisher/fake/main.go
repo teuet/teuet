@@ -5,7 +5,8 @@
 // writes the handshake and one reply line. With arguments it plays the people and the
 // network on the external side:
 //
-//	fake merge unchanged|squash <target> <op_id>
+//	fake merge unchanged|squash <target> <op_id>    (squash changes a commit only)
+//	fake edit <file> <target> <op_id>    (overwrites one published file)
 //	fake reject <reason> <target> <op_id>
 //	fake unknown <target> <op_id>
 //	fake arm lose-reply|rate-limit    (applies to the next call only)
@@ -31,17 +32,16 @@ const dirEnv = "TEUET_FAKE_PUBLISHER_DIR"
 
 // change is one external change. Status is open, merged, rejected or unknown.
 type change struct {
-	Ref        string `json:"ref"`
-	OpID       string `json:"op_id"`
-	Target     string `json:"target"`
-	Repository string `json:"repository"`
-	Commit     string `json:"commit"`
-	Base       string `json:"base"`
-	Status     string `json:"status"`
-	Merge      string `json:"merge,omitempty"` // unchanged or squash
-	Observed   string `json:"observed,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Updates    int    `json:"updates"`
+	Ref      string                   `json:"ref"`
+	OpID     string                   `json:"op_id"`
+	Target   string                   `json:"target"`
+	Delivery plugin.PublisherDelivery `json:"delivery"`
+	Status   string                   `json:"status"`
+	Merge    string                   `json:"merge,omitempty"` // unchanged or squash
+	Observed string                   `json:"observed,omitempty"`
+	Reason   string                   `json:"reason,omitempty"`
+	Updates  int                      `json:"updates"`
+	Edits    int                      `json:"edits,omitempty"` // changes made by other people
 }
 
 type store string
@@ -98,14 +98,15 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 }
 
 func (s store) serve(in io.Reader, out io.Writer) error {
+	hs := plugin.Handshake{Kind: plugin.KindPublisher, ContractVersion: plugin.ContractVersion,
+		Capabilities: []string{plugin.PublisherPublish, plugin.PublisherQuery, plugin.PublisherWithdraw},
+		Deliveries:   []string{plugin.DeliveryCommit, plugin.DeliveryFiles}}
+	emit := func(v any) { raw, _ := json.Marshal(v); fmt.Fprintf(out, "%s\n", raw) }
+	emit(hs)
 	line, err := bufio.NewReader(in).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return err
 	}
-	hs := plugin.Handshake{Kind: plugin.KindPublisher, ContractVersion: plugin.ContractVersion,
-		Capabilities: []string{plugin.PublisherPublish, plugin.PublisherQuery, plugin.PublisherWithdraw}}
-	emit := func(v any) { raw, _ := json.Marshal(v); fmt.Fprintf(out, "%s\n", raw) }
-	emit(hs)
 
 	fault := s.takeFault()
 	if fault == "rate-limit" {
@@ -146,19 +147,35 @@ func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error
 	}
 	switch req.Op {
 	case plugin.PublisherPublish:
+		if req.Delivery == nil || (req.Delivery.Commit == nil) == (req.Delivery.Files == nil) {
+			return plugin.PublisherReply{}, errors.New("delivery needs exactly one of commit and files")
+		}
 		if c == nil {
 			c = &change{Ref: ref, OpID: req.OpID, Target: req.Target, Status: "open"}
 		}
-		if c.Status == "open" && (c.Updates == 0 || c.Commit != req.Commit) {
-			c.Repository, c.Commit, c.Base = req.Repository, req.Commit, req.Base
+		if c.Status == "open" && (c.Updates == 0 || c.Delivery.SHA256 != req.Delivery.SHA256) {
+			if req.Delivery.Files != nil {
+				err := errors.Join(os.RemoveAll(s.path("content", ref)), os.CopyFS(s.path("content", ref), os.DirFS(req.Delivery.Files.Path)))
+				if err != nil {
+					return plugin.PublisherReply{}, err
+				}
+			}
+			c.Delivery = *req.Delivery
 			c.Updates++
 		}
 	case plugin.PublisherQuery:
 		if c == nil {
 			return plugin.PublisherReply{State: plugin.PublisherUnknown, Reason: "no change for this op_id and target"}, nil
 		}
-		if req.Repository != "" {
-			c.Repository = req.Repository
+		if (req.ObservePath != "") != (c.Delivery.Files != nil) {
+			return plugin.PublisherReply{}, errors.New("query does not match the published delivery")
+		}
+		if c.Delivery.Commit != nil {
+			c.Delivery.Commit.Repository = req.Repository
+		} else if c.Status == "merged" {
+			if err := os.CopyFS(req.ObservePath, os.DirFS(s.path("content", ref))); err != nil {
+				return plugin.PublisherReply{}, err
+			}
 		}
 	case plugin.PublisherWithdraw:
 		if c == nil || c.Ref != req.ExternalRef {
@@ -181,10 +198,14 @@ func (s store) handle(req plugin.PublisherRequest) (plugin.PublisherReply, error
 func (s store) describe(c *change) (plugin.PublisherReply, error) {
 	switch c.Status {
 	case "merged":
+		commit := c.Delivery.Commit
+		if commit == nil {
+			return plugin.PublisherReply{State: plugin.PublisherCommitted, ExternalRef: c.Ref, ResultRef: fmt.Sprintf("version-%d", c.Updates+c.Edits)}, nil
+		}
 		if c.Observed == "" {
-			c.Observed = c.Commit
+			c.Observed = commit.ID
 			if c.Merge == "squash" {
-				id, err := gitOut(c.Repository, "commit-tree", c.Commit+"^{tree}", "-p", c.Base, "-m", "squashed "+c.Ref)
+				id, err := gitOut(commit.Repository, "commit-tree", commit.ID+"^{tree}", "-p", commit.Base, "-m", "squashed "+c.Ref)
 				if err != nil {
 					return plugin.PublisherReply{}, err
 				}
@@ -227,6 +248,11 @@ func (s store) control(args []string) error {
 	switch {
 	case verb == "merge" && len(rest) == 3 && (rest[0] == "unchanged" || rest[0] == "squash"):
 		c.Status, c.Merge = "merged", rest[0]
+	case verb == "edit" && len(rest) == 3 && c.Delivery.Files != nil:
+		c.Edits++
+		if err := os.WriteFile(s.path("content", c.Ref, rest[0]), []byte("edited outside\n"), 0o644); err != nil {
+			return err
+		}
 	case verb == "reject" && len(rest) == 3:
 		c.Status, c.Reason = "rejected", rest[0]
 	case verb == "unknown" && len(rest) == 2:

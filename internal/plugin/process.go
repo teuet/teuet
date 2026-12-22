@@ -130,7 +130,7 @@ func runDetachedCommand(ctx context.Context, dir string, env []string, stdinByte
 
 // ExchangeDetachedCommand supports request/reply protocols that interleave writes and
 // reads. It kills and reaps the process on completion or cancellation.
-func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exchange func(io.Writer, io.Reader) error, name string, args ...string) error {
+func ExchangeDetachedCommand(ctx context.Context, dir string, env []string, exchange func(io.WriteCloser, io.Reader) error, name string, args ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

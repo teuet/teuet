@@ -27,7 +27,7 @@ type externalWatch struct {
 }
 
 // publisherFor finds teuet-publisher-<name> on the node's own path for "<name>=<target>" and
-// starts the request every operation needs.
+// starts the request a query needs.
 func publisherFor(publishTo, root string, opID domain.Hash) (*plugin.CommandPublisher, plugin.PublisherRequest, error) {
 	name, target, _ := strings.Cut(publishTo, "=")
 	path, err := exec.LookPath("teuet-publisher-" + name)
@@ -57,8 +57,10 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 	}
 	answer := kernel.ResolveSideEffectRequest{State: check.State, Reason: check.Reason}
 	if check.Allowed {
-		call.Commit, call.Base, call.DeliverySHA256 = delivery, base, string(batch.DeliverySHA256)
-		reply, err := publisher.Publish(ctx, call)
+		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: &plugin.PublisherDelivery{
+			SHA256: string(batch.DeliverySHA256),
+			Commit: &plugin.PublisherCommit{Repository: root, ID: delivery, Base: base},
+		}})
 		var refused *plugin.PublisherError
 		if err != nil && !errors.As(err, &refused) {
 			// The change may exist: ask once, and never publish blindly again.

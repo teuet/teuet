@@ -71,3 +71,42 @@ func TestWorkerBriefCarriesLeanReadingNote(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewBriefsAskForTheRealPath(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	const want = "For each acceptance criterion, follow the real path from the entry point to the result and name the production code that writes each value the change depends on. A test that supplies such a value itself does not show that the criterion is met."
+	const finalLine = "End with exactly one standalone final line:"
+
+	tx, d, _, _ := seedBasicFixture(now)
+
+	reviewRuns := []struct {
+		name string
+		run  domain.Run
+	}{
+		{"reviewer", domain.Run{Role: domain.RunReviewer}},
+		{"sample_reviewer", domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}},
+	}
+	for _, tc := range reviewRuns {
+		brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, tc.run, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("renderLeaseBrief(%s): %v", tc.name, err)
+		}
+		if got := strings.Count(brief, want); got != 1 {
+			t.Fatalf("%s brief has %d occurrences of real-path instruction, want 1\nbrief:\n%s", tc.name, got, brief)
+		}
+		if strings.Index(brief, want) >= strings.Index(brief, finalLine) {
+			t.Fatalf("%s brief places real-path instruction after final-line instruction\nbrief:\n%s", tc.name, brief)
+		}
+	}
+
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunAuditor} {
+		brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: role}, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("renderLeaseBrief(%s): %v", role, err)
+		}
+		if strings.Contains(brief, want) {
+			t.Fatalf("%s brief should not contain real-path instruction\nbrief:\n%s", role, brief)
+		}
+	}
+}

@@ -109,6 +109,27 @@ func (f *choiceFleet) leases(node, want domain.ID, after time.Duration, idle ...
 	return run
 }
 
+func (f *choiceFleet) online(id domain.ID, online bool) {
+	n := f.tx.nodes[id]
+	n.LostAt = nil
+	if !online {
+		n.LostAt = &f.now
+	}
+	f.tx.nodes[id] = n
+}
+
+// reason checks what the wait projection says about the review run-1.
+func (f *choiceFleet) reason(after time.Duration, want string) {
+	f.t.Helper()
+	ctx, run := context.Background(), f.tx.runs["run-1"]
+	nodes, _ := f.tx.Nodes(ctx)
+	pools, _ := f.tx.Pools(ctx, nil)
+	got, err := VendorWait(ctx, f.tx, f.tx.dossiers[*run.DossierID], run, nodes, pools, nil, f.now.Add(after))
+	if err != nil || got != want {
+		f.t.Fatalf("wait after %s = (%q, %v), want %q", after, got, err, want)
+	}
+}
+
 // closeQuota closes a pool for its quota, as the kernel records it.
 func (f *choiceFleet) closeQuota(id domain.ID, opened, resets time.Duration) {
 	f.pool(id, func(p *domain.PoolSnapshot) {
@@ -381,6 +402,94 @@ func TestReviewPrefersOtherVendor(t *testing.T) {
 			f.leases("alice", "run-1", 0, "bob")
 		})
 	}
+}
+
+func TestReviewWaitsForAnotherVendor(t *testing.T) {
+	// The author's vendor is openai on alice; bob is offline.
+	setup := func(t *testing.T, policy string) *choiceFleet {
+		f := newChoiceFleet(t)
+		f.tx.policyPack = policy
+		f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.Vendor = "openai" })
+		f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.Vendor = "anthropic" })
+		f.online("bob", false)
+		f.review("run-1")
+		return f
+	}
+	const endless = `{"thresholds":{"other_vendor_wait_minutes":-1}}`
+	const reason = "waiting for a reviewer of another vendor than openai"
+
+	for _, role := range []domain.RunRole{domain.RunReviewer, domain.RunAuditor} {
+		t.Run("endless "+string(role), func(t *testing.T) {
+			f := setup(t, endless)
+			run := f.tx.runs["run-1"]
+			run.Role = role
+			f.tx.runs[run.ID] = run
+			f.waits("alice", time.Hour)
+			f.reason(time.Hour, reason)
+			f.online("bob", true)
+			if run := f.leases("bob", "run-1", time.Hour, "alice"); run.ReviewerIndependence != domain.ReviewerCrossVendor {
+				t.Fatalf("independence = %q, want cross_vendor", run.ReviewerIndependence)
+			}
+		})
+	}
+	t.Run("endless with no other vendor registered", func(t *testing.T) {
+		f := setup(t, endless)
+		delete(f.tx.nodes, "bob")
+		delete(f.tx.pools, "pool-bob")
+		f.waits("alice", time.Hour)
+		f.reason(time.Hour, reason)
+		f.closeQuota("pool-alice", time.Hour, 2*time.Hour)
+		f.reason(time.Hour, reason)
+	})
+	t.Run("endless refuses an undeclared vendor", func(t *testing.T) {
+		f := setup(t, endless)
+		f.online("bob", true)
+		f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.Vendor = "" })
+		f.waits("bob", time.Hour)
+		f.reason(time.Hour, reason)
+	})
+	t.Run("a changed value ends the wait", func(t *testing.T) {
+		f := setup(t, endless)
+		f.waits("alice", time.Hour)
+		f.tx.policyPack = `{"thresholds":{"other_vendor_wait_minutes":30}}`
+		f.reason(time.Hour, "")
+		f.leases("alice", "run-1", time.Hour)
+	})
+	for name, tc := range map[string]struct {
+		policy string
+		wait   time.Duration
+	}{
+		"no policy": {"", QuotaWaitWindow},
+		"absent":    {`{"thresholds":{}}`, QuotaWaitWindow},
+		"zero":      {`{"thresholds":{"other_vendor_wait_minutes":0}}`, QuotaWaitWindow},
+		"shorter":   {`{"thresholds":{"other_vendor_wait_minutes":10}}`, 10 * time.Minute},
+		"longer":    {`{"thresholds":{"other_vendor_wait_minutes":90}}`, 90 * time.Minute},
+	} {
+		t.Run("limited "+name, func(t *testing.T) {
+			f := setup(t, tc.policy)
+			f.online("bob", true)
+			f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.Vendor = "" }) // counts by its runtime name
+			f.waits("alice", tc.wait-time.Second)
+			f.reason(tc.wait-time.Second, reason)
+			f.reason(tc.wait, "")
+			f.leases("alice", "run-1", tc.wait)
+
+			f = setup(t, tc.policy) // nothing to wait for while bob is offline
+			f.reason(0, "")
+			f.leases("alice", "run-1", 0)
+		})
+	}
+	t.Run("a stronger tier keeps its own window", func(t *testing.T) {
+		f := setup(t, `{"thresholds":{"other_vendor_wait_minutes":10}}`)
+		f.online("bob", true)
+		arms := []armCandidate{
+			{node: f.tx.nodes["bob"], pool: f.tx.pools["pool-bob"], band: 1, otherVendor: true},
+			{node: f.tx.nodes["alice"], pool: f.tx.pools["pool-alice"]},
+		}
+		if _, ok := takeArm(arms, "alice", nil, true); ok {
+			t.Fatal("alice took a run held for a stronger tier")
+		}
+	})
 }
 
 func TestReviewVendorIsNotRuntimeName(t *testing.T) {

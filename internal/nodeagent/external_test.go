@@ -41,8 +41,7 @@ var fakePublisherBin = sync.OnceValues(func() (string, error) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", fake, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
 		return "", errors.New(string(out))
 	}
-	keep := "#!/bin/sh\nread -r line\ncase \"$line\" in *'\"op\":\"withdraw\"'*) line='{}' ;; esac\n" +
-		"printf '%s\\n' \"$line\" | '" + fake + "' | sed '1s/,\"withdraw\"//'\n"
+	keep := "#!/bin/sh\n'" + fake + "' | while read -r line; do printf '%s\\n' \"$line\" | sed 's/,\"withdraw\"//'; done\n"
 	return dir, os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755)
 })
 

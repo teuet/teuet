@@ -782,9 +782,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		// Deliver via worker run so dossier is delivered.
 		check(t, ff.svc.Sweep(ctx))
 		pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		// A deploy receipt delivers without a repository target, so it does not
+		// A bundle delivers without a repository target, so it does not
 		// raise the missing-target merge ask these guards are not about.
-		shipped := artifact(domain.ArtifactDeployReceipt, "work")
+		shipped := artifact(domain.ArtifactBundle, "work")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 			Artifacts: []domain.Artifact{shipped}, DeliverySHA256: &shipped.SHA256,
@@ -1822,9 +1822,9 @@ func TestRetainedDeliveryConfirmsOnReactivate(t *testing.T) {
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-		// A deploy receipt is a delivery and does not need a merge, so acceptance
+		// A bundle is a delivery and does not need a merge, so acceptance
 		// can be re-read without leasing another run.
-		notes := artifact(domain.ArtifactDeployReceipt, "retained-notes")
+		notes := artifact(domain.ArtifactBundle, "retained-notes")
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 			Artifacts: []domain.Artifact{notes}, DeliverySHA256: &notes.SHA256,

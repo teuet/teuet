@@ -108,13 +108,16 @@ is offline. The handshake is optional.
 
 ### Publisher (experimental)
 
-The node starts the publisher command once per call, writes one JSON request
-line to stdin and reads stdout: the handshake line, then one reply line. The
-handshake is `{"kind":"publisher","contract_version":"1.0","capabilities":[...]}`
-and lists the operations. `publish` and `query` are required. `withdraw` is
-optional. The publisher keeps no state in memory, because every call is a new
-process. The contract stays experimental until two independent publishers run
-on it.
+The node starts the publisher command once per call. The publisher prints and
+flushes the handshake line before it reads stdin, then reads one JSON request
+line and prints one reply line. The handshake is
+`{"kind":"publisher","contract_version":"1.0","capabilities":[...],"deliveries":[...]}`.
+`capabilities` lists the operations: `publish` and `query` are required,
+`withdraw` is optional. `deliveries` lists what the publisher takes: `commit`,
+`files` or both. The client refuses a request that is not listed before it sends
+it; for a delivery form the error class is `invalid`. The publisher keeps no
+state in memory, because every call is a new process. The contract stays
+experimental until two independent publishers run on it.
 
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
 that serves the repository, and bind the repository to `<name>=<target>` (see
@@ -123,27 +126,32 @@ bound target. How teuet uses the replies is in [SPEC §4.10](SPEC.md).
 
 | Request | Fields |
 |---|---|
-| `publish` | `op, op_id, target, repository, commit, base, delivery_sha256`. Create or update the external change and return without waiting for people. `repository` is a local path the node owns. `commit` and `base` are commit IDs in it. |
-| `query` | `op, op_id, target, repository, external_ref`. Read the current state. `external_ref` is optional: the publisher finds the change from `op_id` and `target` alone, so `publish` writes `op_id` into the external change. |
+| `publish` | `op, op_id, target, delivery`. Create or update the external change and return without waiting for people. `delivery` is `{sha256, commit: {repository, id, base}}` or `{sha256, files: {path}}`, exactly one of the two. `repository` is a local path the node owns, and `id` and `base` are commit IDs in it. `path` is a directory with the delivered files, read-only for the publisher. |
+| `query` | `op, op_id, target, external_ref`, and `repository` for a commit or `observe_path` for files. Read the current state. `observe_path` is an empty directory the node owns. `external_ref` is optional: the publisher finds the change from `op_id` and `target` alone, so `publish` writes `op_id` into the external change. |
 | `withdraw` | `op, op_id, target, external_ref`. Close the external change if it is still open. |
 
 A reply is `{state, external_ref, observed_commit, result_ref, reason,
 retry_after_seconds}`. `state` is `submitted`, `committed`, `rejected` or
-`unknown`. `submitted` and `committed` carry `external_ref`, and `committed`
-carries `observed_commit`. A call that could not reach the system, was rate
+`unknown`. `submitted` and `committed` carry `external_ref`. `committed` also
+carries `result_ref`, the version at the target, and for a commit, never for
+files, `observed_commit`. A call that could not reach the system, was rate
 limited or lacked credentials replies `{error: {class, message},
 retry_after_seconds}` instead, with class `transient`, `auth` or `invalid`.
 That means nothing was learned and the client never reads it as a state.
 
 Rules, enforced by `TestPublisherContract`:
 
-- The same `op_id` with the same commit takes effect once.
-- The same `op_id` with another commit updates the same external change.
+- The same `op_id` with the same content takes effect once.
+- The same `op_id` with other content updates the same external change.
 - `unknown` is only for a change whose fate cannot be determined, including an
   `op_id` that was never published. It is not a rejection.
-- For `committed` the publisher has fetched `observed_commit` into `repository`,
-  because an external merge may rewrite the commit. The node compares content
-  itself.
+- For a `committed` commit the publisher has fetched `observed_commit` into
+  `repository`, because an external merge may rewrite the commit. The node
+  compares content itself.
+- For `committed` files a query has written what the target holds now into
+  `observe_path`, including changes other people made. The node hashes that
+  directory itself; the publisher reports no hash. A publish that is committed
+  at once is followed by a query, so only `query` fills `observe_path`.
 - The publisher holds its own credentials, gets none from teuet and never
   prints them.
 - `reason` and error messages are untrusted text. The client redacts and bounds
@@ -152,17 +160,26 @@ Rules, enforced by `TestPublisherContract`:
 The client (`NewCommandPublisher` in `internal/plugin`) runs each call under a
 deadline, checks the handshake and version, limits the output to 64 KiB, and
 rejects unknown states, missing fields and an `observed_commit` that is not a
-commit ID. Several repositories per item and artifacts other than commits are
-not covered. Exit status is not part of the contract; the reply is.
+commit ID. The node sends commits only so far; several repositories per item
+are not covered. Exit status is not part of the contract; the reply is.
 
 ```json
 {
   "authority": "configured node agent",
-  "handshake": {"kind":"publisher","contract_version":"1.0","capabilities":["publish","query","withdraw"]},
-  "request": {"op":"publish","op_id":"op-alice-1","target":"example.invalid/alice/project:main","repository":"/var/lib/teuet/alice-project","commit":"<commit>","base":"<base>","delivery_sha256":"<sha256>"},
+  "handshake": {"kind":"publisher","contract_version":"1.0","capabilities":["publish","query","withdraw"],"deliveries":["commit","files"]},
+  "request": {"op":"publish","op_id":"op-alice-1","target":"example.invalid/alice/project:main","delivery":{"sha256":"<sha256>","commit":{"repository":"/var/lib/teuet/alice-project","id":"<commit>","base":"<base>"}}},
   "reply": {"state":"submitted","external_ref":"change-1"},
   "failure": {"error":{"class":"transient","message":"rate limited"},"retry_after_seconds":30}
 }
+```
+
+The same for files, with the query that follows:
+
+```json
+{"op":"publish","op_id":"op-bob-1","target":"example.invalid/bob/site","delivery":{"sha256":"<sha256>","files":{"path":"/var/lib/teuet/deliveries/bob-site"}}}
+{"state":"committed","external_ref":"site-1","result_ref":"version-7"}
+{"op":"query","op_id":"op-bob-1","target":"example.invalid/bob/site","external_ref":"site-1","observe_path":"/var/lib/teuet/observed/bob-site"}
+{"state":"committed","external_ref":"site-1","result_ref":"version-7"}
 ```
 
 ### Message verifier and verifier scripts

@@ -282,6 +282,13 @@ export async function getArtifact(sha256, opts = {}) {
   };
 }
 
+// getArtifactBytes reads an artifact's content as bytes, for files that need not be text.
+export async function getArtifactBytes(sha256) {
+  const res = await fetch(`/api/v1/artifacts/${encodeURIComponent(sha256)}`, { credentials: "same-origin" });
+  if (!res.ok) throw new APIError(`HTTP ${res.status}`, { status: res.status });
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 export async function getPatchText({ patchURL, patchRef } = {}, opts = {}) {
   if (patchURL) {
     let res;

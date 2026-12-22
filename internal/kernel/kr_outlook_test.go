@@ -92,7 +92,7 @@ func TestKROutlookOwnerAndETA(t *testing.T) {
 		assertState(domain.DossierOpen)
 		run := f.start(d, domain.RunWorker)
 		assertState(domain.DossierRunning)
-		req := receipt(run, artifact(domain.ArtifactDeployReceipt, string(run.ID)))
+		req := receipt(run, artifact(domain.ArtifactBundle, string(run.ID)))
 		unwrap(f.svc.RecordReceipt(ctx, actorFor(run), req))(t)
 		assertState(domain.DossierDelivered)
 		f.steer(d, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Revisit later"}})

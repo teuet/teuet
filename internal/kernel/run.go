@@ -96,7 +96,7 @@ func (c command) budgetBlocked(d domain.Dossier) (bool, error) {
 }
 
 func deliveryClass(kind domain.ArtifactType) bool {
-	return kind == domain.ArtifactCommit || kind == domain.ArtifactDeployReceipt
+	return kind == domain.ArtifactCommit || kind == domain.ArtifactBundle
 }
 
 func validHash(hash domain.Hash) bool {
@@ -112,7 +112,7 @@ func validateArtifact(a domain.Artifact) error {
 	}
 	switch a.Type {
 	case domain.ArtifactPlan, domain.ArtifactDesign, domain.ArtifactPatch, domain.ArtifactCommit,
-		domain.ArtifactTestReceipt, domain.ArtifactDeployReceipt, domain.ArtifactAcceptanceReceipt,
+		domain.ArtifactTestReceipt, domain.ArtifactBundle, domain.ArtifactAcceptanceReceipt,
 		domain.ArtifactReview, domain.ArtifactLog, domain.ArtifactContract, domain.ArtifactOther:
 		return nil
 	default:

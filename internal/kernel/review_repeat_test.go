@@ -595,7 +595,7 @@ func TestUpgradedLedgerKeepsDeliveredItems(t *testing.T) {
 		if worker.Run == nil || worker.Run.Role != domain.RunWorker {
 			t.Fatalf("wanted worker, got %+v", worker.Run)
 		}
-		unwrap(svc.RecordReceipt(ctx, nodeActor, receipt(*worker.Run, artifact(domain.ArtifactDeployReceipt, string(d.ID)))))(t)
+		unwrap(svc.RecordReceipt(ctx, nodeActor, receipt(*worker.Run, artifact(domain.ArtifactBundle, string(d.ID)))))(t)
 		review := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
 		if review.Run == nil || review.Run.Role != domain.RunReviewer {
 			t.Fatalf("wanted reviewer, got %+v", review.Run)

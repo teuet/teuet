@@ -109,7 +109,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 	content := "viewer redaction receipt " + string(worker.ID)
 	hash := TokenHash(content)
 	artifact := domain.Artifact{
-		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactDeployReceipt,
+		SHA256: hash, CASRef: "cas:sha256:" + string(hash), Type: domain.ArtifactBundle,
 		SchemaVer: 1, Size: int64(len(content)), RetentionClass: "evidence", SecretScan: domain.ScanClean,
 	}
 	actor := domain.Principal{ID: worker.ID, Kind: domain.PrincipalRun}

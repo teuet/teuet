@@ -157,7 +157,7 @@ func TestDemoEntryRequiresTurnstileWhenConfigured(t *testing.T) {
 }
 
 func TestDemoTurnstileCSPAllowsChallengeOrigin(t *testing.T) {
-	const baseCSP = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	const baseCSP = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	const cfOrigin = "https://challenges.cloudflare.com"
 
 	getCSP := func(t *testing.T, cfg Config) string {

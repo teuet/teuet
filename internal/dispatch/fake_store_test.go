@@ -51,6 +51,14 @@ type fakeTx struct {
 	probes       []domain.ProbeResult
 	steers       []domain.Steer
 	triggers     []domain.WakeTrigger
+	policyPack   string // payload of the active policy pack, none when empty
+}
+
+func (f *fakeTx) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {
+	if track != domain.TrackPolicyPack || f.policyPack == "" {
+		return domain.GenomeVersion{}, store.ErrNotFound
+	}
+	return domain.GenomeVersion{Track: track, PayloadJSON: f.policyPack}, nil
 }
 
 func newFakeTx() *fakeTx {

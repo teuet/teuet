@@ -179,6 +179,7 @@ type PolicyThresholds struct {
 	ObservationWindowDays     int     `json:"observation_window_days,omitempty"`
 	PromotionCooldownDays     int     `json:"promotion_cooldown_days,omitempty"`
 	RuleExpiryDays            int     `json:"rule_expiry_days,omitempty"`
+	OtherVendorWaitMinutes    int     `json:"other_vendor_wait_minutes,omitempty"` // -1 waits without end
 }
 
 // PolicyPackPayload is the versioned slow-track genome configuration pinned per dossier (SPEC §6.1, §6.6, §6.9).
