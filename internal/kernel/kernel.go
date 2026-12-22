@@ -233,6 +233,7 @@ type ReportProbeRequest struct {
 	PoolID            domain.ID
 	NodeID            domain.ID
 	Runtime           string
+	Vendor            string
 	Models            []string
 	ModelCapabilities []domain.ModelCapability
 	AllowedRepos      []domain.ID

@@ -224,11 +224,18 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 		if build != "" && build != hb.Build {
 			hb.Build, hb.BuildChangedAt = build, &at
 		}
-		// instance_changed_at and superseded_instance mirror store.ledgerDB.RecordHeartbeat's SQL
-		// CASE logic (SPEC §5.1 node_duplicate): a pure function of the stored row and this
-		// heartbeat's own (instance, draining, at).
+		// instance_changed_at, superseded_instance, and superseded_since mirror
+		// store.ledgerDB.RecordHeartbeat's SQL CASE logic (SPEC §5.1 node_duplicate): a pure
+		// function of the stored row and this heartbeat's own (instance, draining, at).
 		if instance != hb.Instance {
 			hb.InstanceChangedAt = at
+			switch {
+			case hb.Draining || hb.Instance == "":
+				hb.SupersededSince = time.Time{}
+			case instance == hb.SupersededInstance && !hb.SupersededSince.IsZero():
+			default:
+				hb.SupersededSince = at
+			}
 			if hb.Draining {
 				hb.SupersededInstance = ""
 			} else {
@@ -1137,4 +1144,13 @@ func (s switchBeforeWrite) Update(ctx context.Context, apply func(store.Tx) erro
 
 func BeforeWriteForTest(db store.Store, before func()) store.Store {
 	return switchBeforeWrite{db, before}
+}
+
+// countedAttempts gives d n attempts of its current goal revision that count against the rework budget.
+func countedAttempts(d domain.Dossier, n int) []domain.Attempt {
+	var out []domain.Attempt
+	for i := 1; i <= n; i++ {
+		out = append(out, domain.Attempt{AttemptNo: i, IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
+	}
+	return out
 }

@@ -54,6 +54,9 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	f.succeed("worker-node", worker, []domain.Artifact{plan}, nil, nil, 20)
 	d = f.dossier(d.ID)
 	d.ReworkCount = 2
+	d.Attempts = append(d.Attempts,
+		domain.Attempt{AttemptNo: len(d.Attempts) + 1, IntentRev: d.Intent.Rev, CountsAgainstBudget: true},
+		domain.Attempt{AttemptNo: len(d.Attempts) + 2, IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
 	d = f.recordSnapshot(d)
 	if brief := f.auditTrigger(d.ID).ContextBrief; brief == "" || strings.Contains(brief, prompt) {
 		t.Fatalf("unvalidated lens reached the live brief: %s", brief)

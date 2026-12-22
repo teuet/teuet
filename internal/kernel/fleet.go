@@ -403,11 +403,13 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			return current, nil
 		}
 		runtime := strings.TrimSpace(req.Runtime)
-		if current.DeclarationsAt == nil || runtime != current.Runtime || !slices.Equal(current.Models, models) ||
+		vendor := strings.TrimSpace(req.Vendor)
+		if current.DeclarationsAt == nil || runtime != current.Runtime || vendor != current.Vendor || !slices.Equal(current.Models, models) ||
 			!reflect.DeepEqual(current.ModelCapabilities, modelCaps) {
 			current.DeclarationsAt = &c.at
 		}
 		current.Runtime = runtime
+		current.Vendor = vendor
 		current.Models = models
 		current.ModelCapabilities = modelCaps
 		current.AllowedRepos = allowedRepos
@@ -517,6 +519,9 @@ func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) dom
 	}
 	if snap.Runtime == "" {
 		snap.Runtime = fallback.Runtime
+	}
+	if snap.Vendor == "" {
+		snap.Vendor = fallback.Vendor
 	}
 	if snap.Models == nil {
 		snap.Models = fallback.Models
@@ -759,18 +764,23 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	}
 	at := utc(s.clock.Now())
 	expiresAt := at.Add(dispatch.LeaseTTL)
+	overlapStart := priorHB.SupersededSince
+	if overlapStart.IsZero() {
+		overlapStart = priorHB.InstanceChangedAt
+	}
 	switch {
 	case observer || drainingSuperseded:
 		// Only live non-superseded workers participate in instance alternation.
 		// A draining superseded instance only renews its own leases (SPEC §8.1, §8.3).
 	case hasText(req.Instance) && !req.Draining && hadHB && !priorHB.Draining && hasText(priorHB.Instance) &&
-		priorHB.Instance != req.Instance && req.Instance == priorHB.SupersededInstance && at.Sub(priorHB.LastSeenAt) < dispatch.LeaseTTL:
-		// The instance this node's current one superseded has heartbeated again while that
-		// current one was still live: two processes are genuinely alternating, so raise
-		// node_duplicate (SPEC §5.1, §8.3, §9.3, requirement 2). A restart where the old
-		// instance just stops looks identical on its first replacement (nothing yet shows the
-		// old instance is still alive rather than simply dead), so that case alone never
-		// reaches here (requirement 1); only its reappearance does.
+		priorHB.Instance != req.Instance && req.Instance == priorHB.SupersededInstance &&
+		at.Sub(priorHB.LastSeenAt) < dispatch.LeaseTTL && at.Sub(overlapStart) > audit.NodeDuplicateGrace:
+		// The instance this node's current one superseded still sends a non-draining
+		// heartbeat while the current one is live, more than NodeDuplicateGrace after the
+		// overlap began: two processes are genuinely alternating beyond a rolling swap, so
+		// raise node_duplicate (SPEC §5.1, §8.1, §8.3, §9.3). A restart where the old
+		// instance stops looks identical on its first replacement, and a rolling swap where
+		// the new process starts before the old one drains finishes within the grace window.
 		if _, err := write(ctx, s, actor, func(c command) (struct{}, error) {
 			_, err := c.upsertOperationalAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(req.NodeID), node.Owner,
 				domain.InboxP0, fmt.Sprintf("Node %s has two live, non-draining instances heartbeating concurrently", req.NodeID), nil, nil)
@@ -1824,7 +1834,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 	// SPEC §4.5: once rework_count has reached the cap, the next acceptance
 	// failure is a kernel escalation. It must run before the missing-pool
 	// path, which would otherwise open an L2-unavailable Ask instead.
-	if (cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock) && d.ReworkCount >= dispatch.ReworkEscalationThreshold {
+	if (cause == domain.WakeAcceptanceFailure || cause == domain.WakeReviewBlock) && domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
 		return c.escalateReworkCap(d, detail)
 	}
 	if c.s.cfg.Dispatch != nil && !domain.TerminalState(d.State) && d.State != domain.DossierParked {
@@ -2085,7 +2095,7 @@ const (
 // openMergeScopeAsk escalates once when a commit cannot be merged because the
 // dossier has no repository target. Answering it does not lease a merge.
 func (c command) openMergeScopeAsk(d domain.Dossier) error {
-	key := mergeScopeRootCause + string(d.ID)
+	key := fmt.Sprintf("%s%s:%d", mergeScopeRootCause, d.ID, d.Intent.Rev)
 	question := "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
 	if len(d.RepoTargets) == 0 {
 		question = "This dossier delivered a commit and has no repository target, so a merge cannot be leased. Pick one registered repository or recreate the dossier with --repo-target."
@@ -2110,4 +2120,24 @@ func (c command) openMergeAsk(d domain.Dossier, key, question string) error {
 		return nil
 	}
 	return c.openHoldAsk(d, key, question, "acknowledge")
+}
+
+// withdrawMergeAsks closes the open merge_scope: and merge_retry_limit: questions of the
+// item as obsolete: a goal change gives the merge a new intent revision to try.
+func (c command) withdrawMergeAsks(id domain.ID) error {
+	asks, err := c.tx.Asks(c.ctx, &id)
+	if err != nil {
+		return err
+	}
+	for _, ask := range asks {
+		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeRootCause+string(id)) ||
+			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id))
+		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
+			continue
+		}
+		if _, err := c.closeAskWithReason(ask, domain.AskWithdrawn, nil, nil, false, id, "obsolete"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

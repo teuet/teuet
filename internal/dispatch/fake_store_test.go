@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -530,9 +531,12 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	nodes, _ := tx.Nodes(t.Context())
 	active, _ := tx.ActiveRuns(t.Context())
 	arms := filterArms(nodes, pools, &d, run.Role, raised, "", countInFlight(active), run.StartedAt, nil, nil).survivors
-	var author string
+	var author domain.PoolSnapshot
 	if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-		author = workerRuntimeForRole(runs, d.Intent.Rev, run.Role)
+		author, err = genome.AuthorPool(t.Context(), tx, d, run.Role)
+		if err != nil {
+			return res, err
+		}
 	}
 	ranked, err := s.(*scheduler).routeRun(t.Context(), tx, d, run, author, tx.runs[run.ResumeRunID], arms)
 	if err != nil {
@@ -542,7 +546,7 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	run.PoolID, run.Runtime, run.Model, run.Effort = arm.pool.ID, arm.pool.Runtime, arm.model, arm.effort
 	run.ModelTier = new(string(arm.tier))
 	run.ReviewerIndependence = ""
-	if author != "" {
+	if domain.PoolVendor(author) != "" {
 		run.ReviewerIndependence = domain.ReviewerSessionOnly
 		if arm.otherVendor {
 			run.ReviewerIndependence = domain.ReviewerCrossVendor

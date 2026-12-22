@@ -120,6 +120,7 @@ func TestApprovalReopensReviewOfUnmergedDelivery(t *testing.T) {
 		if wait == domain.WaitL3 {
 			cur := ff.dossier(d.ID)
 			cur.ReworkCount = dispatch.ReworkEscalationThreshold
+			cur.Attempts = countedAttempts(cur, dispatch.ReworkEscalationThreshold)
 			put(&ff.db.tx.dossiers, d.ID, cur)
 		}
 		first := pullReviewFixtureRole(t, ff, domain.RunReviewer)

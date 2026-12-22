@@ -523,9 +523,18 @@ func TestHostedWorkerHeartbeats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Genuine worker alternation still raises a P0 across hosted reports.
+	// Genuine worker alternation still raises a P0 across hosted reports once past the grace window.
+	second := kernel.HeartbeatRequest{Instance: "second-worker"}
 	beat(host)
-	beat(kernel.HeartbeatRequest{Instance: "second-worker"})
+	beat(second)
+	for range 6 {
+		f.at = f.at.Add(time.Minute)
+		f.pull(pull, nil)
+		beat(host)
+		beat(worker)
+		beat(host)
+		beat(second)
+	}
 	beat(host)
 	beat(worker)
 	if err := f.View(ctx, func(r store.Reader) error {

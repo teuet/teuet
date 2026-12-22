@@ -262,7 +262,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	// Priority 1: second_rework
 	f.insertDossier(domain.Dossier{
 		ID: "d-p1", State: domain.DossierRunning, ReworkCount: 2,
-		Attempts: []domain.Attempt{{AttemptNo: 1}, {AttemptNo: 2}, {AttemptNo: 3}},
+		Attempts: []domain.Attempt{{AttemptNo: 1, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 2, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 3}},
 	})
 	// Priority 2: budget_50 (half the token cap; cost alone never triggers it)
 	f.insertDossier(domain.Dossier{ID: "d-p2", State: domain.DossierRunning, Budget: domain.Budget{TokensCap: ptr(int64(10))}})
@@ -278,7 +278,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	// Anti-oscillation: second_rework caused by provenance=audit worker run must be suppressed.
 	f.insertDossier(domain.Dossier{
 		ID: "d-osc", State: domain.DossierRunning, ReworkCount: 2,
-		Attempts: []domain.Attempt{{AttemptNo: 1}, {AttemptNo: 2}, {AttemptNo: 3}},
+		Attempts: []domain.Attempt{{AttemptNo: 1, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 2, IntentRev: 1, CountsAgainstBudget: true}, {AttemptNo: 3}},
 	})
 	f.insertRun(domain.Run{
 		ID: "r-osc", DossierID: ptr(domain.ID("d-osc")), Role: domain.RunWorker, Runtime: "codex",

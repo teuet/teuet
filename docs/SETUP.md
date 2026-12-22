@@ -126,7 +126,7 @@ runtimes qualify before taking work, updated models, tiers, costs, tags, and
 `reserve` apply from the next heartbeat and lease, removed runtimes stop taking
 new runs and retire their pools, lower concurrency stops new leases until enough
 runs end while higher concurrency applies at once, and runs in progress finish
-with the configuration and adapter they started with. An invalid file, an
+with the configuration and adapter they started with; an applied change logs one line to stderr. An invalid file, an
 unknown key, a failed qualification or a change that needs a restart
 leaves the running configuration untouched, logs the reason to
 stderr once per change, and reports it on the heartbeat until repaired.

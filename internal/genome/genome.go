@@ -55,6 +55,7 @@ type ArmCandidate struct {
 	NodeID  domain.ID
 	PoolID  domain.ID
 	Runtime string
+	Vendor  string
 	Model   string
 	Effort  string
 	Tier    domain.ModelTier
@@ -66,6 +67,7 @@ type ScoreRequest struct {
 	Role          domain.RunRole
 	RunID         domain.ID // Seeds the draw, so every node that asks for the run sees the same one.
 	WorkerRuntime string    // Non-empty for reviewer/auditor cross-vendor preference.
+	WorkerVendor  string    // Optional declared vendor of the author's pool; empty defaults to WorkerRuntime.
 	Candidates    []ArmCandidate
 	Now           time.Time
 }

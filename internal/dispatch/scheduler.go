@@ -122,14 +122,6 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 	return false, nil
 }
 
-func workerRuntimeForRole(runs []domain.Run, intentRev domain.Revision, role domain.RunRole) string {
-	rt := domain.LatestWorkerRuntime(runs, &intentRev)
-	if rt == "" && role == domain.RunAuditor {
-		return domain.LatestWorkerRuntime(runs, nil)
-	}
-	return rt
-}
-
 func (s *scheduler) Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error) {
 	return s.enqueueInternal(ctx, tx, req, false)
 }
@@ -159,10 +151,10 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 	return domain.WaitNone, "", nil
 }
 
-// routeRun ranks the arms a queued run may use. author is the runtime of the work it reviews
+// routeRun ranks the arms a queued run may use. author is the pool of the work it reviews
 // or audits, resumed the run it continues. Every input is the run's or the ledger's, so all
 // nodes that ask for the run see one ranking.
-func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, author string, resumed domain.Run, arms []armCandidate) ([]armCandidate, error) {
+func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, author domain.PoolSnapshot, resumed domain.Run, arms []armCandidate) ([]armCandidate, error) {
 	var failed domain.Run
 	if run.FailoverFrom != nil {
 		var err error
@@ -171,9 +163,10 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 		}
 	}
 	candidates := make([]genome.ArmCandidate, len(arms))
+	authorKnown := domain.PoolVendor(author) != ""
 	for i := range arms {
 		arm := &arms[i]
-		arm.otherVendor = author != "" && arm.pool.Runtime != author
+		arm.otherVendor = authorKnown && !domain.SamePoolVendor(author, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
 			if run.SessionID != "" && arm.pool.Runtime == resumed.Runtime {
@@ -190,7 +183,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	static := true
 	if s.genome != nil && !isDeterministicRole(run.Role) {
 		scored, err := s.genome.ScoreArms(ctx, r, genome.ScoreRequest{
-			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: author, Candidates: candidates, Now: run.StartedAt,
+			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: author.Runtime, WorkerVendor: author.Vendor, Candidates: candidates, Now: run.StartedAt,
 		})
 		if err != nil {
 			return nil, err
@@ -617,7 +610,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			continue
 		}
 		var dossierPtr *domain.Dossier
-		var workerRuntime string
+		var authorPool domain.PoolSnapshot
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
 		if run.DossierID != nil {
@@ -742,11 +735,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				}
 			}
 			if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
-				dossierRuns, err := loadDossierRuns(d.ID)
+				authorPool, err = genome.AuthorPool(ctx, tx, d, run.Role)
 				if err != nil {
 					return PullResult{}, err
 				}
-				workerRuntime = workerRuntimeForRole(dossierRuns, d.Intent.Rev, run.Role)
 			}
 			dCopy := d
 			dossierPtr = &dCopy
@@ -794,7 +786,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 		}
-		ranked, err := s.routeRun(ctx, tx, dossier, run, workerRuntime, resumed, filtered.survivors)
+		ranked, err := s.routeRun(ctx, tx, dossier, run, authorPool, resumed, filtered.survivors)
 		if err != nil {
 			return PullResult{}, err
 		}

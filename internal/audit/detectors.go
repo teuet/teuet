@@ -171,6 +171,19 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 
+	deliveryRows, err := tx.Audit(ctx, store.AuditFilter{
+		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventReworkDecided},
+	})
+	if err != nil {
+		return DetectorResult{}, fmt.Errorf("audit: read deliveries: %w", err)
+	}
+	rowsByDossier := make(map[domain.ID][]domain.AuditRow)
+	for _, row := range deliveryRows {
+		if row.DossierID != nil {
+			rowsByDossier[*row.DossierID] = append(rowsByDossier[*row.DossierID], row)
+		}
+	}
+
 	desired := make(map[alertKey]domain.Alert)
 	addSpec := func(s domain.Alert) {
 		desired[detectorKey(s)] = s
@@ -211,6 +224,29 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 					Message:      fmt.Sprintf("Dossier %s repeated failure_class %s on consecutive attempts", d.ID, fc),
 					DossierIDs:   []domain.ID{d.ID},
 				})
+			}
+
+			// 2b. loop by repeated deliveries (SPEC §5.1): the fourth delivery under one goal
+			// revision, or the sixth of the item. It goes to the owner like the loop above.
+			tally := domain.TallyDeliveries(rowsByDossier[d.ID])
+			for _, rep := range []struct {
+				key  string
+				hit  bool
+				what string
+			}{
+				{fmt.Sprintf("loop:revision-%d:%s", d.Intent.Rev, d.ID), tally.InRevision >= LoopRevisionDeliveries, "its goal revision"},
+				{"loop:deliveries:" + string(d.ID), tally.Deliveries >= LoopItemDeliveries, "the item"},
+			} {
+				if rep.hit {
+					addSpec(domain.Alert{
+						Kind:         domain.AlertLoop,
+						RootCauseKey: rep.key,
+						Addressee:    d.Owner,
+						Tier:         domain.InboxP1,
+						Message:      fmt.Sprintf("Dossier %s was delivered %d times (%d under %s)", d.ID, tally.Deliveries, tally.InRevision, rep.what),
+						DossierIDs:   []domain.ID{d.ID},
+					})
+				}
 			}
 
 			// 4. delivered_unconfirmed (SPEC §5.1)

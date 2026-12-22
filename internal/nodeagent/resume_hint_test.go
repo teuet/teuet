@@ -365,3 +365,248 @@ func failSilently(func(plugin.Event) error) error { return errors.New("unknown s
 func finish(emit func(plugin.Event) error) error {
 	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
 }
+
+func TestResumedRunDeliversEarlierCommit(t *testing.T) {
+	setup := func(t *testing.T, commitFile string, publish bool) (repo, casRoot, mainOID, commitOID string, reviewArt domain.Hash) {
+		t.Helper()
+		repo = testRepository(t)
+		casRoot = t.TempDir()
+		mainOID = testGit(t, repo, "rev-parse", "refs/heads/main")
+		if commitFile == "" {
+			return repo, casRoot, mainOID, "", ""
+		}
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-seed")
+		seed, err := wm.Prepare(t.Context(), repo, dossierID, "run-seed", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(seed.Path, commitFile), []byte("alice and bob work\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, seed.Path, "add", commitFile)
+		testGit(t, seed.Path, "commit", "-m", "prior work")
+		commitOID = testGit(t, seed.Path, "rev-parse", "HEAD")
+		if publish {
+			if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, seed); err != nil {
+				t.Fatal(err)
+			}
+			art, err := plugin.PutCommit(casRoot, commitOID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reviewArt = art.SHA256
+		}
+		return repo, casRoot, mainOID, commitOID, reviewArt
+	}
+
+	t.Run("resumed run delivers earlier commit", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-resumed-deliver")
+		mainOID := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+		// Run 1 commits in its worktree and loses its lease before delivering.
+		var committedOID string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if req.SessionID == "" {
+					if err := os.WriteFile(filepath.Join(req.CWD, "alice.txt"), []byte("alice work\n"), 0o600); err != nil {
+						return err
+					}
+					testGit(t, req.CWD, "add", "alice.txt")
+					testGit(t, req.CWD, "commit", "-m", "alice work")
+					committedOID = testGit(t, req.CWD, "rev-parse", "HEAD")
+					return errors.New("lease lost")
+				}
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runA := domain.Run{ID: "run-A", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 2,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue.",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &runA, Brief: "implement alice.txt", BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}}},
+			{Leased: true, Run: &runB, Brief: "implement alice.txt", BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}}},
+		}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("first RunOnce = (%v, %v)", worked, err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("second RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 2 {
+			t.Fatalf("receipts = %d, want 2", len(client.receipts))
+		}
+		receipt := client.receipts[1]
+		if receipt.Outcome != domain.RunSucceeded || receipt.DeliverySHA256 == nil {
+			t.Fatalf("receipt = %+v, want RunSucceeded with delivery", receipt)
+		}
+		gotOID, err := plugin.ReadCommit(casRoot, *receipt.DeliverySHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotOID != committedOID {
+			t.Fatalf("delivered commit = %s, want %s", gotOID, committedOID)
+		}
+		wantProof := merge.PatchIdentity(t.Context(), repo, mainOID, committedOID)
+		if receipt.PatchIdentity != wantProof {
+			t.Fatalf("PatchIdentity = %q, want %q", receipt.PatchIdentity, wantProof)
+		}
+	})
+
+	t.Run("resumed run without any commit is refused", func(t *testing.T) {
+		repo, casRoot, _, _, _ := setup(t, "", false)
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-resumed-empty")
+		if _, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main"); err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Continue.",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "implement feature", BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
+			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
+		}
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		}
+	})
+
+	t.Run("resumed run whose HEAD is the recorded delivery is refused", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-resumed-recorded")
+
+		predecessor, err := wm.Prepare(t.Context(), repo, dossierID, "run-A", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(predecessor.Path, "bob.txt"), []byte("bob v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, predecessor.Path, "add", "bob.txt")
+		testGit(t, predecessor.Path, "commit", "-m", "bob v1")
+		recordedOID := testGit(t, predecessor.Path, "rev-parse", "HEAD")
+		delivered, err := plugin.PutCommit(casRoot, recordedOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{
+			ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+			SessionID: "S", ResumeNodeID: "node-1", ResumeRunID: "run-A", ResumeBriefDelta: "Fix review finding.",
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "implement bob.txt",
+			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
+			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
+		}
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		}
+	})
+
+	t.Run("run with only replayed earlier delivery is refused", func(t *testing.T) {
+		repo, casRoot, _, _, reviewArt := setup(t, "alice.txt", true)
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-replayed-only")
+
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				return finish(emit)
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		runB := domain.Run{ID: "run-B", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &runB, Brief: "fix alice.txt",
+			BaseRefs: map[domain.ID]string{"repo-1": "refs/heads/main"}, PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: reviewArt,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
+			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
+		}
+		if client.receipts[0].DeliverySHA256 != nil || !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
+			t.Fatalf("receipt = %+v, want no delivery and %q", client.receipts[0], noCommitMessage)
+		}
+	})
+}

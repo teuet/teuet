@@ -123,12 +123,12 @@ func evaluateDossierTrigger(
 	inExecution := d.State == domain.DossierOpen || d.State == domain.DossierRunning
 
 	// Priority 1: second_rework
-	if inExecution && d.ReworkCount >= 2 {
+	if inExecution && domain.ReworkAttempts(d) >= 2 {
 		refs := []string{
 			"trigger:" + string(domain.TriggerSecondRework),
 			"dossier:" + string(d.ID),
 			fmt.Sprintf("intent_rev:%d", d.Intent.Rev),
-			fmt.Sprintf("rework:%d", d.ReworkCount),
+			fmt.Sprintf("rework:%d", domain.ReworkAttempts(d)),
 		}
 		evHash := domain.EvidenceSetHash(refs)
 		var since *time.Time

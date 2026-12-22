@@ -543,3 +543,64 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		t.Fatalf("notifier text %q missing sign-in link %q", pushed[0], deviceURL)
 	}
 }
+
+// TestL3RetriesEscalatedHold: the L3 of the addressed owner answers retry on the two questions that
+// say the item was escalated to it, with its own token and no grant. The retries share the limit of
+// two per goal revision with rework_cap; another owner's L3 stays refused.
+func TestL3RetriesEscalatedHold(t *testing.T) {
+	for _, prefix := range []string{domain.EscalateIntentAskPrefix, domain.L2WakeBudgetAskPrefix} {
+		t.Run(prefix, func(t *testing.T) {
+			f := newL3HoldFixture(t)
+			d := f.createDossier(t)
+			aliceL3 := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+			unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
+				Principal: aliceL3, Owner: owner.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-token")),
+			}))(t)
+			bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+			bobL3 := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+			unwrap(f.svc.IssueToken(f.ctx, bob, IssueTokenRequest{
+				Principal: bobL3, Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("bob-l3-token")),
+			}))(t)
+			escalate := func() domain.Ask {
+				f.write(t, func(c command) error {
+					cur, err := c.tx.Dossier(c.ctx, d.ID)
+					if err != nil {
+						return err
+					}
+					d, err := c.setWaiting(cur, domain.WaitL3, "escalated")
+					if err != nil {
+						return err
+					}
+					return c.openHoldAsk(d, prefix+string(d.ID), "Why alice's item is held.", "retry")
+				})
+				return openAskFor(t, f.svc, f.ctx, d.ID)
+			}
+			retry := func(who domain.Principal, ask domain.Ask) error {
+				_, err := f.svc.AnswerAsk(f.ctx, who, AskAnswer{AskID: ask.ID, Option: "retry"})
+				return err
+			}
+
+			ask := escalate()
+			if err := retry(bobL3, ask); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("another owner's L3 err = %v, want ErrForbidden", err)
+			}
+			for i := range 2 {
+				check(t, retry(aliceL3, ask))
+				equal(t, "hold ends", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
+				pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+				equal(t, "worker run leased", pull.Leased && pull.Run.Role == domain.RunWorker, true)
+				if i == 0 {
+					unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+						RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
+					}))(t)
+					ask = escalate()
+				}
+			}
+			ask = escalate()
+			if err := retry(aliceL3, ask); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("third retry err = %v, want ErrInvalid", err)
+			}
+			equal(t, "third question stays open", unwrap(f.svc.Ask(f.ctx, ask.ID))(t).State, domain.AskOpen)
+		})
+	}
+}

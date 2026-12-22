@@ -202,6 +202,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 
+		tally := domain.TallyDeliveries(rows)
 		moves := []domain.DossierMove{}
 		for _, row := range rows {
 			if row.Kind != domain.EventDossierMoved {
@@ -315,6 +316,8 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			IntentHistory:   history,
 			Moves:           moves,
 			Attempts:        domain.NonNilSlice(attempts),
+			Deliveries:      tally.Deliveries,
+			GoalRevisions:   tally.GoalRevisions,
 			Runs:            domain.NonNilSlice(runs),
 			Artifacts:       artifacts,
 			ArtifactLinks:   domain.NonNilSlice(links),

@@ -2087,7 +2087,8 @@ func TestMergeRetryEscalation(t *testing.T) {
 	}
 }
 
-func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey string) {
+// failMerges drives a fresh item to its merge and fails one merge run per message.
+func failMerges(t *testing.T, messages []string, class string) (*fleetFixture, domain.Dossier) {
 	t.Helper()
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -2148,7 +2149,13 @@ func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey st
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt))(t)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt))(t)
 	}
+	return ff, d
+}
 
+func testMergeRetryEscalation(t *testing.T, messages []string, class, rootKey string) {
+	t.Helper()
+	ff, d := failMerges(t, messages, class)
+	ctx := t.Context()
 	countRole := func(role domain.RunRole) int {
 		t.Helper()
 		n := 0
@@ -2357,6 +2364,7 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 			d := ff.create()
 			stored := ff.db.tx.dossiers[d.ID]
 			stored.ReworkCount = tc.rework
+			stored.Attempts = countedAttempts(stored, tc.rework)
 			ff.db.tx.dossiers[d.ID] = stored
 			exp := ff.clock.at.Add(time.Hour)
 			run := domain.Run{
@@ -2373,7 +2381,7 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 			got := ff.dossier(d.ID)
 			equal(t, "waiting", got.WaitingOn, tc.wait)
 			equal(t, "rework unchanged", got.ReworkCount, tc.rework)
-			equal(t, "no new attempt", len(got.Attempts), 0)
+			equal(t, "no new attempt", len(got.Attempts), tc.rework)
 			triggers := unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)
 			events := unwrap(ff.svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventL3Escalated}}))(t)
 			if tc.wait == domain.WaitL2 {

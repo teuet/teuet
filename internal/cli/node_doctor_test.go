@@ -198,3 +198,21 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 		t.Fatalf("doctor = %d with %q: %s", code, authorization, &out)
 	}
 }
+
+func TestNodeDoctorShowsRuntimeVendor(t *testing.T) {
+	cfg := nodeRunConfig{
+		Runtimes: []nodeagent.RuntimeSpec{
+			{Name: "alice", Vendor: "example", Command: "sh"},
+			{Name: "bob", Command: "sh"},
+		},
+	}
+	checks := nodeDoctorChecks(cfg, nil, nil)
+	alice := findDoctorCheck(t, checks, "runtime alice")
+	if !alice.OK || !strings.Contains(alice.Detail, "(vendor example)") {
+		t.Fatalf("runtime alice check = %+v, want ok with (vendor example)", alice)
+	}
+	bob := findDoctorCheck(t, checks, "runtime bob")
+	if !bob.OK || !strings.Contains(bob.Detail, "(vendor bob)") {
+		t.Fatalf("runtime bob check = %+v, want ok with (vendor bob)", bob)
+	}
+}

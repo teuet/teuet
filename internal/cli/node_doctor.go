@@ -85,12 +85,13 @@ func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) [
 // checkRuntime checks PATH for the environment report shared by join, run, and doctor.
 func checkRuntime(spec nodeagent.RuntimeSpec) doctorCheck {
 	name := "runtime " + spec.Name
+	vendor := domain.PoolVendor(domain.PoolSnapshot{Runtime: spec.Name, Vendor: spec.Vendor})
 	path, err := resolveExecutable(spec.Command)
 	if err != nil {
-		return doctorCheck{Name: name, Detail: spec.Command,
+		return doctorCheck{Name: name, Detail: fmt.Sprintf("%s (vendor %s)", spec.Command, vendor),
 			Hint: fmt.Sprintf("put %q on PATH or fix the runtime declaration; node run will still start with the other runtimes and retry this one in the background (at the pool circuit's retry time, else with backoff)", spec.Command)}
 	}
-	return doctorCheck{Name: name, OK: true, Detail: path}
+	return doctorCheck{Name: name, OK: true, Detail: fmt.Sprintf("%s (vendor %s)", path, vendor)}
 }
 
 // resolveExecutable reports the resolved path of cmd if it both resolves (via PATH when

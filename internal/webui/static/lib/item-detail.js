@@ -187,7 +187,11 @@ function summaryText(view, stage, cell) {
   const last = (list) => list[list.length - 1];
   switch (stage) {
     case "work": {
-      if (d.delivery) return t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+      if (d.delivery) {
+        const text = t("detail.delivery", { sha: shortHash(d.delivery.artifact_sha256).slice(0, 7), rev: d.delivery.intent_rev, n: (view.artifacts || []).length });
+        // How often the item was delivered and its goal revised (L0-derived; replaces the old rework number).
+        return view.deliveries > 1 || view.goal_revisions > 0 ? `${text} · ${t("detail.history", { d: view.deliveries, r: view.goal_revisions })}` : text;
+      }
       const n = workRunCount(view, cell);
       return t(n === 1 ? "detail.runs.one" : "detail.runs", { n });
     }

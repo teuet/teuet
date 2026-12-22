@@ -65,6 +65,7 @@ export const messages = {
   "detail.confirm.landedNoVerdict": { en: "No verdict recorded.", zh: "未记录裁决。" },
   "detail.evidence": { en: "Evidence", zh: "证据" },
   "detail.check.custom": { en: "custom check", zh: "自定义检查" },
+  "detail.history": { en: "delivered {d} times, {r} goal revisions", zh: "交付 {d} 次，目标修订 {r} 次" },
   "detail.delivery": { en: "delivery {sha} · rev {rev} · {n} artifacts", zh: "交付 {sha} · 版本 {rev} · {n} 个产物" },
   "detail.runs": { en: "{n} runs", zh: "{n} 次运行" },
   "detail.runs.one": { en: "{n} run", zh: "{n} 次运行" },

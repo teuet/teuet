@@ -545,6 +545,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		PoolID:            spec.PoolID,
 		NodeID:            a.cfg.NodeID,
 		Runtime:           spec.Name,
+		Vendor:            spec.Vendor,
 		Models:            slices.Clone(spec.Models),
 		ModelCapabilities: domain.CloneModelCapabilities(spec.ModelCapabilities),
 		AllowedRepos:      a.allowedRepos(),
@@ -1241,8 +1242,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	var wt Worktree
-	var preparedBase string
-	var replayed bool
+	var preparedBase, replayedOID string
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
@@ -1292,7 +1292,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					preparedBase = strings.TrimSpace(h)
 				}
 				if pull.ReviewArtifact != "" && preparedBase != "" {
-					replayed = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, pull.ReviewArtifact)
+					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, pull.ReviewArtifact)
 				}
 			}
 		}
@@ -1357,10 +1357,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		sandbox.ExtraWritable = append(sandbox.ExtraWritable, wt.CommonGitDir)
 	}
 
-	// A worker run must deliver a new commit (SPEC §4.5): record HEAD before execution
-	// so a clean exit that left HEAD unchanged is classified as a failure rather than
-	// delivering the pre-existing commit (the same before/after check QualifyRuntime uses).
-	var preHEAD, patchBase string
+	// A worker run must deliver a commit that differs from the worktree base, the item's
+	// latest recorded delivery, and any replayed earlier delivery (SPEC §4.5) so a clean
+	// exit with no new work is classified as a failure rather than re-delivering an
+	// unchanged or already-recorded commit.
+	var preHEAD, patchBase, priorDeliveryOID string
 	if !readOnly && wt.Path != "" {
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
@@ -1374,6 +1375,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				if oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
 					patchBase = strings.TrimSpace(oid)
 				}
+			}
+		}
+		if pull.ReviewArtifact != "" && a.cfg.CASRoot != "" {
+			if oid, err := plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact); err == nil {
+				priorDeliveryOID = oid
 			}
 		}
 	}
@@ -1440,7 +1446,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		// the prefilled session id (SPEC §8.7).
 		sessionID = ""
 	}
-	if replayed {
+	if replayedOID != "" {
 		prompt = replayedDeliveryPrompt + prompt
 	}
 	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
@@ -1689,7 +1695,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
 		tip = strings.TrimSpace(tip)
-		if err == nil && preHEAD != "" && tip == preHEAD {
+		if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
 			err = errNoNewCommit
 		}
 		var art domain.Artifact
@@ -1730,29 +1736,33 @@ const replayedDeliveryPrompt = "The worktree already contains the earlier delive
 // replayEarlierDelivery replays the item's unmerged delivery onto the prepared base when
 // both the CAS commit envelope and its Git object exist on this node and replay cleanly.
 // Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
-func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID string, artifact domain.Hash) bool {
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID string, artifact domain.Hash) string {
 	if artifact == "" || a.cfg.CASRoot == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
-		return false
+		return ""
 	}
 	commitOID, err := plugin.ReadCommit(a.cfg.CASRoot, artifact)
 	if err != nil || commitOID == "" {
-		return false
+		return ""
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
-		return false
+		return ""
 	}
 	replayedOID, err := replay(ctx, repoRoot, baseOID, commitOID)
 	if err != nil || replayedOID == "" || replayedOID == baseOID {
-		return false
+		return ""
 	}
 	if _, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
 		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, replayedOID); err != nil {
-		return false
+		return ""
 	}
 	if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", replayedOID); err != nil {
-		return false
+		return ""
 	}
-	return true
+	return replayedOID
+}
+
+func noNewCommit(tip, base, priorDelivery, replayed string) bool {
+	return tip != "" && (tip == base || tip == priorDelivery || tip == replayed)
 }
 
 // errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5

@@ -33,9 +33,13 @@ const (
 	// or alerted).
 	IdleDeliveredAfter        = 60 * time.Minute
 	DeliveredUnconfirmedAfter = 72 * time.Hour
-	ZombieLeadTime            = 48 * time.Hour // 2 days before auto_park_days (default 7d).
-	ReadyUnrunnableAfter      = 15 * time.Minute
-	DispatchStallAfter        = 15 * time.Minute
+	// LoopRevisionDeliveries and LoopItemDeliveries are the delivery counts at which the loop
+	// alert fires: the fourth under one goal revision, the sixth of the item (SPEC §5.1).
+	LoopRevisionDeliveries = 4
+	LoopItemDeliveries     = 6
+	ZombieLeadTime         = 48 * time.Hour // 2 days before auto_park_days (default 7d).
+	ReadyUnrunnableAfter   = 15 * time.Minute
+	DispatchStallAfter     = 15 * time.Minute
 	// L3AbsentAfter is the l3_absent detector threshold and the Team view's L3 presence staleness
 	// bound (SPEC §5.1, §7.6, §8.3 K7): how long an L3 (or headless L3) principal may go unseen
 	// before its member counts as idle, and (with open P0/P1 work waiting) absent.
@@ -46,6 +50,11 @@ const (
 	// final heartbeat (reason "drained") never reaches this detector at all, so a rolling
 	// restart (drain -> exit -> new instance) never pages within or past this grace.
 	NodeLostGrace = 10 * time.Minute
+	// NodeDuplicateGrace is the node_duplicate detector's overlap grace period (SPEC §5.1,
+	// §8.1, §8.3): how long two non-draining instances may alternate after the first instance
+	// change before node_duplicate fires, so a rolling restart that starts the new process
+	// before draining the old one stays silent.
+	NodeDuplicateGrace = 5 * time.Minute
 	// NodeFlappingWindow and NodeFlappingThreshold bound the node_flapping detector (SPEC
 	// §5.1, §8.3): NodeFlappingThreshold or more node.lost events for one node within
 	// NodeFlappingWindow is flapping, not a single grace-period wait.

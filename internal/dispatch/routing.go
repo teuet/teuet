@@ -179,14 +179,14 @@ type armCandidate struct {
 
 	returning   bool // its pool is closed for a quota that returns soon
 	band        int  // tier rank, up to the wanted one
-	otherVendor bool // reviews or audits the work of another runtime
+	otherVendor bool // reviews or audits the work of another vendor
 	resume      int  // 1 on the node with the worktree, 2 with the runtime of its session too
 	failed      int  // 1 on the node of the run it replaces, 2 on its pool
 }
 
 func (c armCandidate) scoringInput() genome.ArmCandidate {
 	return genome.ArmCandidate{
-		NodeID: c.node.ID, PoolID: c.pool.ID, Runtime: c.pool.Runtime, Model: modelName(c.model), Effort: c.effort, Tier: c.tier,
+		NodeID: c.node.ID, PoolID: c.pool.ID, Runtime: c.pool.Runtime, Vendor: c.pool.Vendor, Model: modelName(c.model), Effort: c.effort, Tier: c.tier,
 	}
 }
 

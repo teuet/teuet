@@ -471,9 +471,6 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	}
-	if d.ReworkCount > 0 {
-		fmt.Fprintf(&b, "  Rework:     %d\n", d.ReworkCount)
-	}
 	var times []string
 	if !d.LastEventAt.IsZero() {
 		times = append(times, "updated "+relativeTime(d.LastEventAt, now))
@@ -508,6 +505,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		asOf = now
 	}
 	b.WriteString(formatDossier(view.Dossier, asOf))
+	if view.Deliveries > 0 || view.GoalRevisions > 0 {
+		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
+	}
 	if reason := routingWaitText(view.Wait); reason != "" {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}

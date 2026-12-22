@@ -264,7 +264,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 	if r := outcomes["run-alice-late"]; r.Outcome != domain.RunCancelled || r.ErrorClass != "" {
 		t.Fatalf("late alice receipt = %+v, want clean refusal", r)
 	}
-	if stderr.String() != "" {
+	if strings.Contains(stderr.String(), "failed") {
 		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
@@ -683,4 +683,167 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		t.Fatalf("expected stderr to record prior reload failures: %s", stderr.String())
 	}
 	_ = fmt.Sprint(aliceRT.closed)
+}
+
+func TestRuntimeVendorDeclared(t *testing.T) {
+	// 1. Default: omitting vendor leaves Vendor empty, so PoolVendor defaults to runtime name.
+	cfgDefault, err := ParseNodeConfig([]byte(`{"concurrency":1,"runtimes":[
+		{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":["m1"]}
+	]}`))
+	if err != nil {
+		t.Fatalf("ParseNodeConfig default: %v", err)
+	}
+	if cfgDefault.Runtimes[0].Vendor != "" {
+		t.Fatalf("default vendor = %q, want empty", cfgDefault.Runtimes[0].Vendor)
+	}
+	if got := domain.PoolVendor(domain.PoolSnapshot{Runtime: cfgDefault.Runtimes[0].Name, Vendor: cfgDefault.Runtimes[0].Vendor}); got != "alice" {
+		t.Fatalf("effective default vendor = %q, want alice", got)
+	}
+
+	// 2. Declared value: parsed, trimmed, and reported on probe.
+	cfgDeclared, err := ParseNodeConfig([]byte(`{"concurrency":1,"runtimes":[
+		{"name":"alice","vendor":" example ","command":"cmd-alice","pool_id":"pool-alice","models":["m1"]},
+		{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}
+	]}`))
+	if err != nil {
+		t.Fatalf("ParseNodeConfig declared: %v", err)
+	}
+	if cfgDeclared.Runtimes[0].Vendor != "example" || cfgDeclared.Runtimes[1].Vendor != "" {
+		t.Fatalf("declared vendors = (%q, %q), want (example, \"\")", cfgDeclared.Runtimes[0].Vendor, cfgDeclared.Runtimes[1].Vendor)
+	}
+
+	// 3. Live change: updating vendor in node.json triggers a fresh probe with the new vendor.
+	cfgPath := filepath.Join(t.TempDir(), NodeConfigName)
+	initialJSON := `{"concurrency":1,"runtimes":[
+		{"name":"alice","vendor":"example","command":"cmd-alice","pool_id":"pool-alice","models":["m1"]},
+		{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}
+	]}`
+	writeConfigFile(t, cfgPath, initialJSON)
+
+	aliceRT := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true, RemainingPercent: ptr(80.0)}}
+	bobRT := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true, RemainingPercent: ptr(90.0)}}
+	host := &fakeHost{
+		runtimes: map[string]*fakeRuntime{"cmd-alice": aliceRT, "cmd-bob": bobRT},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{
+			"cmd-alice": {Passed: true},
+			"cmd-bob":   {Passed: true},
+		},
+	}
+	client := &fakeKernelClient{}
+	var stderr syncBuffer
+	ag := New(Config{
+		NodeID:            "node-alice",
+		Concurrency:       1,
+		HeartbeatInterval: 5 * time.Millisecond,
+		PollInterval:      5 * time.Millisecond,
+		Runtimes:          cfgDeclared.Runtimes,
+		ConfigFile:        cfgPath,
+		Stderr:            &stderr,
+	}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)})
+
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx, ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	})
+
+	waitUntil(t, "initial probes with declared and default vendor", func() bool {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		var gotAlice, gotBob bool
+		for _, p := range client.probes {
+			if p.PoolID == "pool-alice" && p.Vendor == "example" {
+				gotAlice = true
+			}
+			if p.PoolID == "pool-bob" && p.Vendor == "" {
+				gotBob = true
+			}
+		}
+		return gotAlice && gotBob
+	})
+
+	// Change alice's vendor live from "example" to "other", and give bob a vendor.
+	writeConfigFile(t, cfgPath, `{"concurrency":1,"runtimes":[
+		{"name":"alice","vendor":"other","command":"cmd-alice","pool_id":"pool-alice","models":["m1"]},
+		{"name":"bob","vendor":"example","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}
+	]}`)
+
+	waitUntil(t, "reprobe after live vendor change", func() bool {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		var gotAlice, gotBob bool
+		for _, p := range client.probes {
+			if p.PoolID == "pool-alice" && p.Vendor == "other" {
+				gotAlice = true
+			}
+			if p.PoolID == "pool-bob" && p.Vendor == "example" {
+				gotBob = true
+			}
+		}
+		return gotAlice && gotBob
+	})
+
+	// Clear alice's vendor back to default (omitted) live.
+	writeConfigFile(t, cfgPath, `{"concurrency":1,"runtimes":[
+		{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":["m1"]},
+		{"name":"bob","vendor":"example","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}
+	]}`)
+
+	waitUntil(t, "reprobe after clearing vendor to default", func() bool {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		for i := len(client.probes) - 1; i >= 0; i-- {
+			if client.probes[i].PoolID == "pool-alice" {
+				return client.probes[i].Vendor == ""
+			}
+		}
+		return false
+	})
+}
+
+func TestConfigReloadLogsAppliedChange(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), NodeConfigName)
+	const alice = `{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}`
+	writeConfigFile(t, cfgPath, `{"concurrency":2,"runtimes":[`+alice+`]}`)
+	var stderr syncBuffer
+	ag := New(Config{
+		NodeID: "node-alice", Concurrency: 2, Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
+		ConfigFile: cfgPath, Stderr: &stderr,
+	}, &fakeKernelClient{}, &fakeHost{}, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	ag.runtimes = map[string]plugin.Runtime{"alice": &fakeRuntime{}}
+	ag.specs = map[string]RuntimeSpec{"alice": ag.cfg.Runtimes[0]}
+	ag.lastConfigBytes, ag.lastConfigExists = mustRead(t, cfgPath), true
+
+	writeConfigFile(t, cfgPath, `{"concurrency":3,"verifier_concurrency":2,"runtimes":[`+alice+`]}`)
+	ag.maybeReloadConfig(t.Context())
+	want := "teuet node run: config applied: concurrency 3, verifier limit 2, runtimes alice\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr after applied change = %q, want %q", stderr.String(), want)
+	}
+	ag.maybeReloadConfig(t.Context())
+	if stderr.String() != want {
+		t.Fatalf("unchanged file wrote: %q", stderr.String())
+	}
+	writeConfigFile(t, cfgPath, `{"concurrency":4,"unknown_knob":true}`)
+	ag.maybeReloadConfig(t.Context())
+	if got := strings.Count(stderr.String(), "config applied"); got != 1 || !strings.Contains(stderr.String(), "config reload failed") {
+		t.Fatalf("refused change stderr = %q", stderr.String())
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

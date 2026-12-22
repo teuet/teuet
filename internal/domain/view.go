@@ -252,11 +252,14 @@ type DossierView struct {
 	IntentHistory   []IntentRevision `json:"intent_history"`
 	Moves           []DossierMove    `json:"moves"`
 	Attempts        []Attempt        `json:"attempts"`
-	Runs            []Run            `json:"runs"`
-	Artifacts       []Artifact       `json:"artifacts"`
-	ArtifactLinks   []ArtifactLink   `json:"artifact_links"`
-	ProbeResults    []ProbeResult    `json:"probe_results"`
-	CurrentProbes   []ProbeResult    `json:"current_probes"`
+	// Deliveries and GoalRevisions are how often the item was delivered and its goal revised.
+	Deliveries    int            `json:"deliveries"`
+	GoalRevisions int            `json:"goal_revisions"`
+	Runs          []Run          `json:"runs"`
+	Artifacts     []Artifact     `json:"artifacts"`
+	ArtifactLinks []ArtifactLink `json:"artifact_links"`
+	ProbeResults  []ProbeResult  `json:"probe_results"`
+	CurrentProbes []ProbeResult  `json:"current_probes"`
 	// ProbeCommits names the commit a probe result ran on when that was not the merged commit.
 	ProbeCommits map[ID]string    `json:"probe_commits,omitempty"`
 	Verdicts     []Verdict        `json:"verdicts"`

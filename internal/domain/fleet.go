@@ -227,11 +227,14 @@ type NodeHeartbeat struct {
 	HostSeenAt   time.Time `json:"-"`
 	// SupersededInstance is the Instance this row's current Instance most recently replaced
 	// without that prior instance draining (SPEC §5.1 node_duplicate): a plain restart's best
-	// guess at "the instance that might still be alive". It clears to "" on a draining hand-over
+	// guess at "the instance that might still be alive". It clears to "" on a draining transfer
 	// (the normal upgrade overlap, never a duplicate) but otherwise persists across resolution,
-	// so the same two instances alternating again is still recognized as one. InstanceChangedAt
-	// is when Instance last differed from the previous heartbeat's.
+	// so the same two instances alternating again is still recognized as one. SupersededSince
+	// records when that non-draining overlap first began and stays fixed while the same two
+	// instances alternate, so node_duplicate counts from the start of the overlap.
+	// InstanceChangedAt is when Instance last differed from the previous heartbeat's.
 	SupersededInstance string    `json:"superseded_instance,omitempty"`
+	SupersededSince    time.Time `json:"superseded_since,omitempty"`
 	InstanceChangedAt  time.Time `json:"instance_changed_at,omitempty"`
 	// Version is the node's own self-reported release version (e.g. "v0.2.0"), distinct from
 	// Build (its VCS revision): the one a self-upgrade target compares against (SPEC
@@ -433,6 +436,7 @@ type PoolSnapshot struct {
 	ID                ID                `json:"id"`
 	NodeID            ID                `json:"node_id"`
 	Runtime           string            `json:"runtime"`
+	Vendor            string            `json:"vendor,omitempty"`
 	Models            []string          `json:"models"`
 	ModelCapabilities []ModelCapability `json:"model_capabilities,omitempty"`
 	AllowedRepos      []ID              `json:"allowed_repos"`

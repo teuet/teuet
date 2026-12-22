@@ -910,6 +910,10 @@ func TestReviewScheduling(t *testing.T) {
 		d.State = domain.DossierDelivered
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: wEnd}
 		tx.dossiers[d.ID] = d
+		workerID := domain.ID("worker-1")
+		tx.links = append(tx.links, domain.ArtifactLink{
+			ID: "link-1", ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: 1, RunID: &workerID, LinkedAt: wEnd,
+		})
 
 		s := New(&seqIDs{prefix: "rv"})
 		pools := []domain.PoolSnapshot{poolCodex, poolClaude}
@@ -973,6 +977,10 @@ func TestReviewScheduling(t *testing.T) {
 		d.State = domain.DossierDelivered
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: wEnd}
 		tx.dossiers[d.ID] = d
+		workerID := domain.ID("worker-1")
+		tx.links = append(tx.links, domain.ArtifactLink{
+			ID: "link-1", ArtifactSHA256: d.Delivery.ArtifactSHA256, DossierID: d.ID, IntentRev: 1, RunID: &workerID, LinkedAt: wEnd,
+		})
 
 		s := New(&seqIDs{prefix: "rs"})
 		enq, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: []domain.PoolSnapshot{poolCodex}, Now: now})

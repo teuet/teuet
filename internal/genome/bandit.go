@@ -73,9 +73,10 @@ func (m *manager) ScoreArms(ctx context.Context, r store.Reader, req ScoreReques
 	halfLife := halfLifeDuration(payload.HalfLifeDays)
 	now := domain.UTC(req.Now)
 
+	workerPool := domain.PoolSnapshot{Runtime: req.WorkerRuntime, Vendor: req.WorkerVendor}
 	scored := make([]ScoredArm, len(ordered))
 	if rng.Float64() < payload.ExplorationShare {
-		exploreIdx := pickExploreIndex(rng, ordered, req.Role, req.WorkerRuntime)
+		exploreIdx := pickExploreIndex(rng, ordered, req.Role, workerPool)
 		for i, cand := range ordered {
 			mult := crossVendorMultiplier(payload.ReviewerWeights, req.Role, req.WorkerRuntime, cand.Runtime)
 			if i == exploreIdx {
@@ -144,9 +145,17 @@ func (m *manager) UpdateRouterState(ctx context.Context, tx store.Tx, in RouterU
 		o.Reward = clampFloat(1-max(0.0, in.NormalizedCost), 0, 1)
 	}
 	if (in.Run.Role == domain.RunReviewer || in.Run.Role == domain.RunAuditor) && in.Dossier.ID != "" {
-		if runs, err := tx.Runs(ctx, &in.Dossier.ID); err == nil {
-			o.WorkerRuntime = domain.LatestWorkerRuntime(runs, &in.Dossier.Intent.Rev)
+		authorPool, err := AuthorPool(ctx, tx, in.Dossier, in.Run.Role)
+		if err != nil {
+			return domain.GenomeVersion{}, false, err
 		}
+		o.WorkerRuntime = authorPool.Runtime
+		o.WorkerVendor = authorPool.Vendor
+		reviewerPool, err := resolvePool(ctx, tx, in.Run.PoolID, in.Run.Runtime)
+		if err != nil {
+			return domain.GenomeVersion{}, false, err
+		}
+		o.Vendor = reviewerPool.Vendor
 	}
 	var dossierID *domain.ID
 	if in.Dossier.ID != "" {
@@ -236,10 +245,12 @@ const coldStartObservation = "cold_start_observation"
 type routerObservation struct {
 	Bucket        string  `json:"bucket"`
 	Runtime       string  `json:"runtime"`
+	Vendor        string  `json:"vendor,omitempty"`
 	Model         string  `json:"model"`
 	Effort        string  `json:"effort,omitempty"`
 	Reward        float64 `json:"reward"`
 	WorkerRuntime string  `json:"worker_runtime,omitempty"`
+	WorkerVendor  string  `json:"worker_vendor,omitempty"`
 }
 
 func (o routerObservation) apply(payload *domain.RouterStatePayload, last, at time.Time) (oldWeight, newWeight float64, overflows []RouterOverflowEvidence) {
@@ -297,7 +308,11 @@ func (o routerObservation) apply(payload *domain.RouterStatePayload, last, at ti
 
 	if o.WorkerRuntime != "" {
 		hours := clampFloat(at.Sub(last).Hours(), 0.0, 1.0)
-		overflows = append(overflows, updateReviewerWeight(payload, o.WorkerRuntime, o.Runtime, o.Reward, stepCap, hours)...)
+		sameVendor := domain.SamePoolVendor(
+			domain.PoolSnapshot{Runtime: o.WorkerRuntime, Vendor: o.WorkerVendor},
+			domain.PoolSnapshot{Runtime: o.Runtime, Vendor: o.Vendor},
+		)
+		overflows = append(overflows, updateReviewerWeight(payload, o.WorkerRuntime, o.Runtime, sameVendor, o.Reward, stepCap, hours)...)
 	}
 	return oldWeight, newWeight, overflows
 }
@@ -792,11 +807,102 @@ func crossVendorMultiplier(weights []domain.ReviewerWeight, role domain.RunRole,
 	return 1.0
 }
 
-func pickExploreIndex(rng *rand.Rand, ordered []ArmCandidate, role domain.RunRole, workerRuntime string) int {
-	if (role == domain.RunReviewer || role == domain.RunAuditor) && workerRuntime != "" {
+// AuthorPool returns the pool of the delivery's author, or for an auditor of
+// an item without a delivery, the latest eligible worker run (SPEC §4.3).
+// The author of a delivery is the worker that wrote the commit, identified by
+// the earliest artifact link with the delivery hash whose worker run succeeded
+// (ties by link ID; a later run that links, repeats, or delivers the same
+// commit does not become the author). It reads the pool by ID from the ledger
+// (retired or not) and falls back to the run's runtime name only on
+// store.ErrNotFound.
+func AuthorPool(ctx context.Context, r store.Reader, d domain.Dossier, role domain.RunRole) (domain.PoolSnapshot, error) {
+	if d.ID == "" {
+		return domain.PoolSnapshot{}, nil
+	}
+	var author domain.Run
+	var found bool
+	if d.Delivery != nil && d.Delivery.ArtifactSHA256 != "" {
+		links, err := r.ArtifactLinks(ctx, d.ID)
+		if err != nil {
+			return domain.PoolSnapshot{}, err
+		}
+		var bestLink domain.ArtifactLink
+		for _, link := range links {
+			if link.ArtifactSHA256 != d.Delivery.ArtifactSHA256 || link.RunID == nil {
+				continue
+			}
+			run, err := r.Run(ctx, *link.RunID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return domain.PoolSnapshot{}, err
+			}
+			if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Runtime == "" ||
+				run.Outcome == nil || *run.Outcome != domain.RunSucceeded {
+				continue
+			}
+			if !found || link.LinkedAt.Before(bestLink.LinkedAt) ||
+				(link.LinkedAt.Equal(bestLink.LinkedAt) && link.ID < bestLink.ID) {
+				author, bestLink, found = run, link, true
+			}
+		}
+	} else if role == domain.RunAuditor {
+		runs, err := r.Runs(ctx, &d.ID)
+		if err != nil {
+			return domain.PoolSnapshot{}, err
+		}
+		author, found = latestWorkerRun(runs, &d.Intent.Rev)
+		if !found {
+			author, found = latestWorkerRun(runs, nil)
+		}
+	}
+	if !found {
+		return domain.PoolSnapshot{}, nil
+	}
+	return resolvePool(ctx, r, author.PoolID, author.Runtime)
+}
+
+func latestWorkerRun(runs []domain.Run, intentRev *domain.Revision) (domain.Run, bool) {
+	var best *domain.Run
+	for i := range runs {
+		r := &runs[i]
+		if r.Role != domain.RunWorker || r.ShadowProposalID != nil || r.Runtime == "" ||
+			(intentRev != nil && r.IntentRev != *intentRev) {
+			continue
+		}
+		if r.Outcome != nil && *r.Outcome == domain.RunLeaseLost {
+			continue
+		}
+		if best == nil || r.StartedAt.After(best.StartedAt) ||
+			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
+			best = r
+		}
+	}
+	if best == nil {
+		return domain.Run{}, false
+	}
+	return *best, true
+}
+
+func resolvePool(ctx context.Context, r store.Reader, poolID domain.ID, runtime string) (domain.PoolSnapshot, error) {
+	if poolID != "" {
+		pool, err := r.Pool(ctx, poolID)
+		if err == nil {
+			return pool, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return domain.PoolSnapshot{}, err
+		}
+	}
+	return domain.PoolSnapshot{ID: poolID, Runtime: runtime}, nil
+}
+
+func pickExploreIndex(rng *rand.Rand, ordered []ArmCandidate, role domain.RunRole, workerPool domain.PoolSnapshot) int {
+	if (role == domain.RunReviewer || role == domain.RunAuditor) && domain.PoolVendor(workerPool) != "" {
 		var cross []int
 		for i, c := range ordered {
-			if c.Runtime != workerRuntime {
+			if !domain.SamePoolVendor(workerPool, domain.PoolSnapshot{Runtime: c.Runtime, Vendor: c.Vendor}) {
 				cross = append(cross, i)
 			}
 		}
@@ -868,10 +974,10 @@ func stepCapWeight(oldWeight, target, stepCap, hours, minW, maxW float64) (weigh
 	return clampFloat(stepped, minW, maxW), target
 }
 
-func updateReviewerWeight(p *domain.RouterStatePayload, workerRuntime, reviewerRuntime string, reward, stepCap, hours float64) []RouterOverflowEvidence {
-	baseTarget := defaultSameVendorWeight + 0.5*reward
-	if reviewerRuntime != workerRuntime {
-		baseTarget = defaultCrossVendorWeight + 0.5*(reward-0.5)
+func updateReviewerWeight(p *domain.RouterStatePayload, workerRuntime, reviewerRuntime string, sameVendor bool, reward, stepCap, hours float64) []RouterOverflowEvidence {
+	baseTarget := defaultCrossVendorWeight + 0.5*(reward-0.5)
+	if sameVendor {
+		baseTarget = defaultSameVendorWeight + 0.5*reward
 	}
 	pairKey := fmt.Sprintf("reviewer:%s|%s", workerRuntime, reviewerRuntime)
 	for i := range p.ReviewerWeights {
@@ -883,9 +989,9 @@ func updateReviewerWeight(p *domain.RouterStatePayload, workerRuntime, reviewerR
 			return appendOverflow(nil, pairKey, requested, weight)
 		}
 	}
-	initWeight := defaultSameVendorWeight
-	if reviewerRuntime != workerRuntime {
-		initWeight = defaultCrossVendorWeight
+	initWeight := defaultCrossVendorWeight
+	if sameVendor {
+		initWeight = defaultSameVendorWeight
 	}
 	weight, requested := stepCapWeight(initWeight, baseTarget, stepCap, 1.0, minReviewerWeight, maxReviewerWeight)
 	p.ReviewerWeights = append(p.ReviewerWeights, domain.ReviewerWeight{

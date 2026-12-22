@@ -512,7 +512,8 @@ type delegatedAnswer struct {
 
 // requireAnswerer lets the Ask's addressee answer it. The L3 of that owner may choose
 // rerun_check on a post-merge regression Ask: that runs the check again and decides nothing.
-// It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
+// It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
+// token (it can end that hold with a steer anyway). It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
 // Ask (at most twice per goal revision), only under an acceptance grant that would let its
 // approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
@@ -531,6 +532,11 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	}
 	isReworkCap := strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix)
 	switch {
+	case isEscalated(ask.RootCauseKey):
+		if req.Option != "retry" {
+			return nil, ErrForbidden
+		}
+		return nil, c.checkL3RetryLimit(ask)
 	case strings.HasPrefix(ask.RootCauseKey, domain.PostMergeRegressionAskPrefix):
 		if req.Option == postMergeRerunOption {
 			return nil, nil
@@ -553,19 +559,32 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		return nil, invalid("an L3 answering under a grant must give a reason")
 	}
 	if isReworkCap {
-		retries, err := c.l3ReworkRetries(ask.DossierIDs[0])
-		if err != nil {
+		if err := c.checkL3RetryLimit(ask); err != nil {
 			return nil, err
-		}
-		if retries >= 2 {
-			return nil, invalid("an L3 may retry an item at most twice per goal revision; the person has to decide or the goal has to change")
 		}
 	}
 	return &delegatedAnswer{grant: grant, reason: strings.TrimSpace(req.Reason)}, nil
 }
 
-// l3ReworkRetries counts how many rework_cap Ask retries an L3 has recorded for dossierID
-// in its current goal revision.
+// isEscalated reports whether the question says the item was escalated to the L3, which
+// may answer its retry with its own token.
+func isEscalated(key string) bool {
+	return strings.HasPrefix(key, domain.EscalateIntentAskPrefix) || strings.HasPrefix(key, domain.L2WakeBudgetAskPrefix)
+}
+
+func (c command) checkL3RetryLimit(ask domain.Ask) error {
+	retries, err := c.l3ReworkRetries(ask.DossierIDs[0])
+	if err != nil {
+		return err
+	}
+	if retries >= 2 {
+		return invalid("an L3 may retry an item at most twice per goal revision; the person has to decide or the goal has to change")
+	}
+	return nil
+}
+
+// l3ReworkRetries counts how many rework_cap, escalate_intent and l2_wake_budget_exhausted
+// Ask retries an L3 has recorded for dossierID in its current goal revision.
 func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	asks, err := c.tx.Asks(c.ctx, &dossierID)
 	if err != nil {
@@ -573,7 +592,7 @@ func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	}
 	retryAsk := make(map[domain.ID]bool)
 	for _, ask := range asks {
-		if strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix) &&
+		if (strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix) || isEscalated(ask.RootCauseKey)) &&
 			ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
 			retryAsk[ask.ID] = true
 		}

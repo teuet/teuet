@@ -1157,3 +1157,134 @@ func TestWorkerBriefForbidsBackgroundSubagents(t *testing.T) {
 		t.Fatal("default worker brief does not forbid background sub-agents")
 	}
 }
+
+func TestReviewerVendorWeightAndExplore(t *testing.T) {
+	t0 := baseTime()
+
+	t.Run("explore skips second runtime of same declared vendor", func(t *testing.T) {
+		payload := defaultRouterStatePayload()
+		payload.ExplorationShare = MaxExplorationShare
+		payload.Arms = []domain.RouterArmState{{
+			Runtime: "claude", Model: "m1", Bucket: contextBucket(domain.Dossier{}, domain.RunReviewer),
+			Alpha: 10, Beta: 2, Runs: MinRunsForAutoRouting, Weight: 0.8, LastUpdatedAt: t0,
+		}}
+		r := routerForScoring(t, "router-v1", payload)
+		candidates := []ArmCandidate{
+			{NodeID: "alice", PoolID: "pool-claude", Runtime: "claude", Vendor: "example", Model: "m1", Tier: domain.TierMid},
+			{NodeID: "alice", PoolID: "pool-claude-alt", Runtime: "claude-alt", Vendor: "example", Model: "m1", Tier: domain.TierMid},
+			{NodeID: "bob", PoolID: "pool-codex", Runtime: "codex", Vendor: "", Model: "m1", Tier: domain.TierMid},
+		}
+		explored := 0
+		for i := range 200 {
+			scored, err := New(nil).ScoreArms(t.Context(), r, ScoreRequest{
+				Role: domain.RunReviewer, RunID: domain.ID(fmt.Sprintf("explore-%d", i)),
+				WorkerRuntime: "claude", WorkerVendor: "example", Candidates: candidates, Now: t0,
+			})
+			requireNoError(t, err)
+			for _, s := range scored {
+				if s.Explored {
+					explored++
+					if s.Candidate.Runtime != "codex" {
+						t.Fatalf("explored %s (vendor %q), want codex", s.Candidate.Runtime, s.Candidate.Vendor)
+					}
+				}
+			}
+		}
+		if explored == 0 {
+			t.Fatal("expected at least one exploration draw")
+		}
+	})
+
+	t.Run("retired author pool vendor still drives same-vendor reviewer weight", func(t *testing.T) {
+		withGenomeTx(t, func(ctx context.Context, tx store.Tx) {
+			mgr := New(&seqIDs{prefix: "rv"})
+			requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+
+			node := domain.Node{
+				ID: "alice", Rev: 1, Owner: "alice", TokenHash: domain.SHA256Hex([]byte("alice-token")),
+				Runtimes: []string{"claude", "claude-alt"}, QuotaSharing: domain.QuotaOwnOnly, RegisteredAt: t0,
+			}
+			requireNoError(t, tx.InsertNode(ctx, node, domain.AuditRow{
+				EventID: "ev-node-alice", Kind: domain.EventNodeRegistered, EntityKind: domain.EntityNode,
+				EntityID: node.ID, Actor: kernelPrincipal, At: t0,
+			}))
+			for _, p := range []domain.PoolSnapshot{
+				{ID: "pool-claude", NodeID: "alice", Runtime: "claude", Vendor: "example", Models: []string{"m1"},
+					Circuit: domain.CircuitClosed, UpdatedAt: t0, Unavailable: "pool_retired"},
+				{ID: "pool-claude-alt", NodeID: "alice", Runtime: "claude-alt", Vendor: "example", Models: []string{"m1"},
+					Circuit: domain.CircuitClosed, UpdatedAt: t0},
+			} {
+				requireNoError(t, tx.UpsertPool(ctx, p, domain.AuditRow{
+					EventID: "ev-pool-" + p.ID, Kind: domain.EventPoolProbeRecorded, EntityKind: domain.EntityPool,
+					EntityID: p.ID, Actor: kernelPrincipal, At: t0,
+				}))
+			}
+
+			dossier := genomeDossier("dos-vendor", seedKeyResult(t, tx, t0), t0)
+			deliverySHA := domain.SHA256Hex([]byte("vendor-delivery"))
+			requireNoError(t, tx.InsertArtifact(ctx, domain.Artifact{
+				SHA256: deliverySHA, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas://vendor", Size: 1,
+				RetentionClass: "standard", SecretScan: domain.ScanClean,
+			}, domain.AuditRow{
+				EventID: "ev-art-vendor", Kind: domain.EventArtifactLinked, EntityKind: domain.EntityArtifact,
+				EntityID: domain.ID(deliverySHA), Actor: kernelPrincipal, At: t0,
+			}))
+			dossier.State = domain.DossierDelivered
+			dossier.Delivery = &domain.Delivery{ArtifactSHA256: deliverySHA, IntentRev: dossier.Intent.Rev, DeliveredAt: t0}
+			insertGenomeDossier(t, tx, dossier)
+			outcome := domain.RunSucceeded
+			worker := domain.Run{
+				ID: "run-worker", DossierID: &dossier.ID, Role: domain.RunWorker, IntentRev: dossier.Intent.Rev,
+				NodeID: "alice", PoolID: "pool-claude", Runtime: "claude", LeaseEpoch: 1,
+				RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
+				StartedAt: t0, EndedAt: &t0, Outcome: &outcome,
+			}
+			requireNoError(t, tx.InsertRun(ctx, worker, domain.AuditRow{
+				EventID: "ev-worker", Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
+				EntityID: worker.ID, DossierID: &dossier.ID, Actor: kernelPrincipal, At: t0,
+			}))
+			requireNoError(t, tx.InsertArtifactLink(ctx, domain.ArtifactLink{
+				ID: "link-vendor", ArtifactSHA256: deliverySHA, DossierID: dossier.ID,
+				IntentRev: dossier.Intent.Rev, RunID: &worker.ID, LinkedAt: t0,
+			}, domain.AuditRow{
+				EventID: "ev-link-vendor", Kind: domain.EventArtifactLinked, EntityKind: domain.EntityLink,
+				EntityID: "link-vendor", DossierID: &dossier.ID, Actor: kernelPrincipal, At: t0,
+			}))
+			failed := domain.RunFailed
+			laterFailedAt := t0.Add(time.Minute)
+			laterFailed := domain.Run{
+				ID: "run-worker-failed", DossierID: &dossier.ID, Role: domain.RunWorker, IntentRev: dossier.Intent.Rev,
+				NodeID: "alice", PoolID: "pool-codex", Runtime: "codex", LeaseEpoch: 1,
+				RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
+				StartedAt: laterFailedAt, EndedAt: &laterFailedAt, Outcome: &failed,
+			}
+			requireNoError(t, tx.InsertRun(ctx, laterFailed, domain.AuditRow{
+				EventID: "ev-worker-failed", Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
+				EntityID: laterFailed.ID, DossierID: &dossier.ID, Actor: kernelPrincipal, At: laterFailedAt,
+			}))
+
+			tLive := t0.Add(ShadowColdStartWindow + time.Hour)
+			review := domain.Run{
+				ID: "run-review", DossierID: &dossier.ID, Role: domain.RunReviewer, IntentRev: dossier.Intent.Rev,
+				NodeID: "alice", PoolID: "pool-claude-alt", Runtime: "claude-alt", Model: ptrString("m1"),
+			}
+			gv, applied, err := mgr.UpdateRouterState(ctx, tx, RouterUpdateInput{
+				Run: review, Dossier: dossier, FirstPassOK: false, NormalizedCost: 0, Now: tLive,
+			})
+			requireNoError(t, err)
+			if !applied {
+				t.Fatal("expected post-cold-start update to apply")
+			}
+			payload, err := decodeRouterPayload(gv)
+			requireNoError(t, err)
+			if len(payload.ReviewerWeights) != 1 {
+				t.Fatalf("reviewer weights = %+v, want 1 entry", payload.ReviewerWeights)
+			}
+			// Reward 0 with sameVendor=true: initWeight=0.5, target=0.5 -> weight stays 0.5.
+			// If misclassified as cross-vendor, initWeight=1.0, target=0.75 -> weight would be 0.9.
+			if got := payload.ReviewerWeights[0].Weight; got != defaultSameVendorWeight {
+				t.Fatalf("same-vendor reviewer weight = %v, want %v", got, defaultSameVendorWeight)
+			}
+		})
+	})
+}

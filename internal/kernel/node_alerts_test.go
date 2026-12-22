@@ -142,9 +142,8 @@ func TestRestartWithoutDrainRaisesNoDuplicate(t *testing.T) {
 }
 
 // TestAlternatingInstancesRaiseDuplicate: A's heartbeat replaced by B's raises nothing (same as
-// an ordinary restart), but A heartbeating again while B is still live confirms two processes
-// are genuinely alternating and raises node_duplicate P0 (SPEC §5.1 node_duplicate,
-// requirement 2).
+// an ordinary restart), and alternating past NodeDuplicateGrace while the other instance is live
+// confirms two processes are genuinely alternating and raises node_duplicate P0 (SPEC §5.1).
 func TestAlternatingInstancesRaiseDuplicate(t *testing.T) {
 	f := newNodeAlertsFixture(t)
 	node := f.registerNode("node-alternating")
@@ -156,6 +155,12 @@ func TestAlternatingInstancesRaiseDuplicate(t *testing.T) {
 		t.Fatal("A replaced by B alone raised node_duplicate")
 	}
 
+	for range 6 {
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "inst-A", false))
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "inst-B", false))
+	}
 	f.clock.at = f.clock.at.Add(5 * time.Second)
 	check(t, f.heartbeat(node.ID, "inst-A", false))
 	alert, ok := f.openAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(node.ID))
@@ -163,6 +168,91 @@ func TestAlternatingInstancesRaiseDuplicate(t *testing.T) {
 		t.Fatal("A heartbeating again while B was still live did not raise node_duplicate")
 	}
 	equal(t, "node_duplicate tier", alert.Tier, domain.InboxP0)
+}
+
+// TestRollingRestartRaisesNoDuplicate: a rolling swap starts the new instance before stopping
+// the old one (SPEC §8.1). Two minutes of alternating heartbeats followed by the old instance
+// draining never raises node_duplicate (SPEC §5.1).
+func TestRollingRestartRaisesNoDuplicate(t *testing.T) {
+	f := newNodeAlertsFixture(t)
+	node := f.registerNode("node-alice-rolling")
+
+	check(t, f.heartbeat(node.ID, "alice-old", false))
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "alice-new", false))
+
+	// Two minutes of alternating non-draining heartbeats during the rolling swap.
+	for range 2 {
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "alice-old", false))
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "alice-new", false))
+	}
+	// The old instance drains and stops; the new instance continues alone.
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "alice-old", true))
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "alice-new", false))
+
+	if _, ok := f.openAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(node.ID)); ok {
+		t.Fatal("two-minute rolling restart raised node_duplicate")
+	}
+}
+
+// TestLastingDuplicateIsReported: alternating non-draining heartbeats beyond five minutes
+// raise one P0 node_duplicate alert, which stays silent within the five-minute grace and
+// resolves once one instance heartbeats alone for a full lease TTL (SPEC §5.1).
+func TestLastingDuplicateIsReported(t *testing.T) {
+	f := newNodeAlertsFixture(t)
+	node := f.registerNode("node-bob-dup")
+	key := "node_duplicate:" + string(node.ID)
+
+	check(t, f.heartbeat(node.ID, "bob-a", false))
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "bob-b", false))
+
+	// Alternate up to exactly NodeDuplicateGrace (5 minutes after first change): still silent.
+	for range 5 {
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "bob-a", false))
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "bob-b", false))
+	}
+	if _, ok := f.openAlert(domain.AlertNodeDuplicate, key); ok {
+		t.Fatal("node_duplicate raised before overlap exceeded five minutes")
+	}
+
+	// One more non-draining heartbeat from the superseded instance beyond five minutes: one P0 alert.
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "bob-a", false))
+	// Further alternation does not duplicate the open alert.
+	f.clock.at = f.clock.at.Add(30 * time.Second)
+	check(t, f.heartbeat(node.ID, "bob-b", false))
+
+	var openCount int
+	var alert domain.Alert
+	for _, a := range f.db.tx.alerts {
+		if a.Kind == domain.AlertNodeDuplicate && a.RootCauseKey == key && a.State == domain.AlertOpen {
+			openCount++
+			alert = a
+		}
+	}
+	equal(t, "open node_duplicate count", openCount, 1)
+	equal(t, "node_duplicate tier", alert.Tier, domain.InboxP0)
+
+	// Short of a full lease TTL with bob-b alone: still open.
+	f.clock.at = f.clock.at.Add(dispatch.LeaseTTL - time.Second)
+	check(t, f.heartbeat(node.ID, "bob-b", false))
+	if _, ok := f.openAlert(domain.AlertNodeDuplicate, key); !ok {
+		t.Fatal("node_duplicate resolved before a full lease TTL of a single instance")
+	}
+
+	// A full lease TTL with bob-b alone: resolves on its own.
+	f.clock.at = f.clock.at.Add(time.Second)
+	check(t, f.heartbeat(node.ID, "bob-b", false))
+	if _, ok := f.openAlert(domain.AlertNodeDuplicate, key); ok {
+		t.Fatal("node_duplicate stayed open after a full lease TTL of a single instance")
+	}
 }
 
 // TestTwoLiveInstancesRaiseDuplicateButDrainOverlapDoesNot: a draining old instance next to a
@@ -199,6 +289,12 @@ func TestDuplicateResolvesAfterSingleInstanceForLeaseTTL(t *testing.T) {
 	check(t, f.heartbeat(node.ID, "inst-A", false))
 	f.clock.at = f.clock.at.Add(5 * time.Second)
 	check(t, f.heartbeat(node.ID, "inst-B", false))
+	for range 6 {
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "inst-A", false))
+		f.clock.at = f.clock.at.Add(30 * time.Second)
+		check(t, f.heartbeat(node.ID, "inst-B", false))
+	}
 	f.clock.at = f.clock.at.Add(5 * time.Second)
 	check(t, f.heartbeat(node.ID, "inst-A", false))
 	alert, ok := f.openAlert(domain.AlertNodeDuplicate, "node_duplicate:"+string(node.ID))

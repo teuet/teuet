@@ -63,7 +63,11 @@ func (f *choiceFleet) review(id domain.ID) {
 		d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: sha, IntentRev: d.Intent.Rev, DeliveredAt: f.now}
 		f.tx.artifacts[sha] = domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit}
 		run.Role = domain.RunReviewer
-		f.ended("work-"+id, d.ID, "alice", "codex")
+		workerID := "work-" + id
+		f.ended(workerID, d.ID, "alice", "codex")
+		f.tx.links = append(f.tx.links, domain.ArtifactLink{
+			ID: "link-" + id, ArtifactSHA256: sha, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &workerID, LinkedAt: f.now,
+		})
 	})
 }
 
@@ -377,4 +381,196 @@ func TestReviewPrefersOtherVendor(t *testing.T) {
 			f.leases("alice", "run-1", 0, "bob")
 		})
 	}
+}
+
+func TestReviewVendorIsNotRuntimeName(t *testing.T) {
+	setup := func() *choiceFleet {
+		f := newChoiceFleet(t)
+		// alice serves two runtimes of one vendor ("example"): claude (author) and claude-alt.
+		// bob serves a third runtime of another vendor: codex (vendor unset -> "codex").
+		alice := f.tx.nodes["alice"]
+		alice.Runtimes = []string{"claude", "claude-alt"}
+		f.tx.nodes["alice"] = alice
+
+		bob := f.tx.nodes["bob"]
+		bob.Runtimes = []string{"codex"}
+		f.tx.nodes["bob"] = bob
+
+		basePool := f.tx.pools["pool-alice"]
+		poolClaude := basePool
+		poolClaude.ID, poolClaude.NodeID, poolClaude.Runtime, poolClaude.Vendor = "pool-alice", "alice", "claude", "example"
+		poolClaude.Models = []string{"claude-mid"}
+		poolClaude.ModelCapabilities = []domain.ModelCapability{{Name: "claude-mid", Tier: domain.TierMid, Cost: new(2.0)}}
+
+		poolAlt := basePool
+		poolAlt.ID, poolAlt.NodeID, poolAlt.Runtime, poolAlt.Vendor = "pool-alice-alt", "alice", "claude-alt", "example"
+		poolAlt.Models = []string{"claude-alt-mid"}
+		poolAlt.ModelCapabilities = []domain.ModelCapability{{Name: "claude-alt-mid", Tier: domain.TierMid, Cost: new(1.0)}}
+
+		poolCodex := basePool
+		poolCodex.ID, poolCodex.NodeID, poolCodex.Runtime, poolCodex.Vendor = "pool-bob", "bob", "codex", ""
+		poolCodex.Models = []string{"codex-mid"}
+		poolCodex.ModelCapabilities = []domain.ModelCapability{{Name: "codex-mid", Tier: domain.TierMid, Cost: new(5.0)}}
+
+		f.tx.pools = map[domain.ID]domain.PoolSnapshot{
+			poolClaude.ID: poolClaude,
+			poolAlt.ID:    poolAlt,
+			poolCodex.ID:  poolCodex,
+		}
+
+		f.queue("run-1", func(d *domain.Dossier, run *domain.Run) {
+			sha := hashHex("run-1")
+			d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: sha, IntentRev: d.Intent.Rev, DeliveredAt: f.now}
+			f.tx.artifacts[sha] = domain.Artifact{SHA256: sha, Type: domain.ArtifactCommit}
+			run.Role = domain.RunReviewer
+			workerID := domain.ID("work-run-1")
+			f.ended(workerID, d.ID, "alice", "claude")
+			f.tx.links = append(f.tx.links, domain.ArtifactLink{
+				ID: "link-run-1", ArtifactSHA256: sha, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &workerID, LinkedAt: f.now,
+			})
+		})
+		return f
+	}
+
+	t.Run("prefers third runtime, waits when full, falls back to second same-vendor runtime as session_only", func(t *testing.T) {
+		f := setup()
+		// Even though claude-alt is cheaper and has a different runtime name, alice waits while bob is full.
+		f.waits("alice", QuotaWaitWindow-time.Second)
+
+		// The review goes to bob (codex) as cross_vendor.
+		run := f.leases("bob", "run-1", time.Minute, "alice")
+		if run.Runtime != "codex" || run.ReviewerIndependence != domain.ReviewerCrossVendor {
+			t.Fatalf("review = %+v, want codex cross_vendor", run)
+		}
+
+		// When no other vendor is eligible, the second runtime of the author's vendor takes it as session_only.
+		f = setup()
+		d := f.tx.dossiers["item-run-1"]
+		d.RequiredCapabilities = []string{"not:codex"}
+		f.tx.dossiers[d.ID] = d
+		res, err := f.s.Pull(context.Background(), f.tx, PullRequest{NodeID: "alice", Now: f.now})
+		if err != nil || !res.Leased || res.Run == nil {
+			t.Fatalf("alice pull = (%+v, %v), want leased", res, err)
+		}
+		if res.Run.Runtime != "claude-alt" || res.Run.ReviewerIndependence != domain.ReviewerSessionOnly {
+			t.Fatalf("same-vendor fallback = %+v, want claude-alt session_only", res.Run)
+		}
+	})
+
+	t.Run("retired author pool in ledger still counts as same vendor when omitted from active pools", func(t *testing.T) {
+		f := setup()
+		// Mark alice's claude pool retired in the ledger and omit it from the active pool list
+		// passed to Pull (matching kernel.currentPools()).
+		f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.Unavailable = "pool_retired" })
+		activePools := []domain.PoolSnapshot{f.tx.pools["pool-alice-alt"], f.tx.pools["pool-bob"]}
+
+		// alice's claude-alt (vendor "example") must wait while bob's codex is busy.
+		res, err := f.s.Pull(context.Background(), f.tx, PullRequest{
+			NodeID: "alice", Pools: activePools, Now: f.now.Add(QuotaWaitWindow - time.Second),
+		})
+		if err != nil || res.Leased {
+			t.Fatalf("alice pull with retired author pool = (%+v, %v), want wait", res, err)
+		}
+
+		// bob's codex takes it as cross_vendor.
+		res, err = f.s.Pull(context.Background(), f.tx, PullRequest{
+			NodeID: "bob", Pools: activePools, Now: f.now.Add(time.Minute),
+		})
+		if err != nil || !res.Leased || res.Run == nil {
+			t.Fatalf("bob pull = (%+v, %v), want leased", res, err)
+		}
+		if res.Run.Runtime != "codex" || res.Run.ReviewerIndependence != domain.ReviewerCrossVendor {
+			t.Fatalf("bob review = %+v, want codex cross_vendor", res.Run)
+		}
+
+		// When no other vendor is eligible, alice's claude-alt takes it and records session_only.
+		f = setup()
+		f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.Unavailable = "pool_retired" })
+		activePools = []domain.PoolSnapshot{f.tx.pools["pool-alice-alt"], f.tx.pools["pool-bob"]}
+		d := f.tx.dossiers["item-run-1"]
+		d.RequiredCapabilities = []string{"not:codex"}
+		f.tx.dossiers[d.ID] = d
+
+		res, err = f.s.Pull(context.Background(), f.tx, PullRequest{
+			NodeID: "alice", Pools: activePools, Now: f.now,
+		})
+		if err != nil || !res.Leased || res.Run == nil {
+			t.Fatalf("alice fallback pull = (%+v, %v), want leased", res, err)
+		}
+		if res.Run.Runtime != "claude-alt" || res.Run.ReviewerIndependence != domain.ReviewerSessionOnly {
+			t.Fatalf("retired-pool fallback = %+v, want claude-alt session_only", res.Run)
+		}
+	})
+
+	t.Run("missing author pool falls back to runtime name", func(t *testing.T) {
+		f := setup()
+		delete(f.tx.pools, "pool-alice")
+		f.pool("pool-alice-alt", func(p *domain.PoolSnapshot) { p.Vendor = "claude" })
+		activePools := []domain.PoolSnapshot{f.tx.pools["pool-alice-alt"], f.tx.pools["pool-bob"]}
+
+		// Author pool is gone from the ledger -> fallback vendor is runtime name "claude",
+		// which matches pool-alice-alt's declared vendor "claude", so alice waits for bob.
+		res, err := f.s.Pull(context.Background(), f.tx, PullRequest{
+			NodeID: "alice", Pools: activePools, Now: f.now.Add(time.Minute),
+		})
+		if err != nil || res.Leased {
+			t.Fatalf("alice pull with gone author pool = (%+v, %v), want wait", res, err)
+		}
+	})
+
+	t.Run("later worker runs of another vendor do not replace the delivery author", func(t *testing.T) {
+		addLaterCodex := func(f *choiceFleet) {
+			itemID := domain.ID("item-run-1")
+			failed := domain.RunFailed
+			failedID := domain.ID("work-run-2")
+			f.tx.runs[failedID] = domain.Run{
+				ID: failedID, DossierID: &itemID, Role: domain.RunWorker, IntentRev: f.d.Intent.Rev,
+				Runtime: "codex", NodeID: "bob", PoolID: "pool-bob", LeaseEpoch: 1,
+				StartedAt: f.now.Add(-5 * time.Minute), EndedAt: new(f.now.Add(-time.Minute)), Outcome: &failed,
+			}
+			// A failed run can link the same delivery artifact without making the delivery.
+			f.tx.links = append(f.tx.links, domain.ArtifactLink{
+				ID: "link-run-2", ArtifactSHA256: hashHex("run-1"), DossierID: itemID, IntentRev: f.d.Intent.Rev,
+				RunID: &failedID, LinkedAt: f.now.Add(time.Minute),
+			})
+			// A later succeeded run that links the same artifact does not become the author either.
+			succeeded := domain.RunSucceeded
+			laterID := domain.ID("work-run-3")
+			f.tx.runs[laterID] = domain.Run{
+				ID: laterID, DossierID: &itemID, Role: domain.RunWorker, IntentRev: f.d.Intent.Rev,
+				Runtime: "codex", NodeID: "bob", PoolID: "pool-bob", LeaseEpoch: 1,
+				StartedAt: f.now.Add(-3 * time.Minute), EndedAt: new(f.now.Add(2 * time.Minute)), Outcome: &succeeded,
+			}
+			f.tx.links = append(f.tx.links, domain.ArtifactLink{
+				ID: "link-run-3", ArtifactSHA256: hashHex("run-1"), DossierID: itemID, IntentRev: f.d.Intent.Rev,
+				RunID: &laterID, LinkedAt: f.now.Add(2 * time.Minute),
+			})
+		}
+
+		f := setup()
+		addLaterCodex(f)
+		// Neither the failed codex run nor bob's later succeeded link replaces alice as author,
+		// so alice (vendor "example") stays the author's vendor and must wait while bob (codex) is busy.
+		f.waits("alice", QuotaWaitWindow-time.Second)
+
+		// bob's codex takes it as cross_vendor.
+		run := f.leases("bob", "run-1", time.Minute, "alice")
+		if run.Runtime != "codex" || run.ReviewerIndependence != domain.ReviewerCrossVendor {
+			t.Fatalf("bob review after later codex workers = %+v, want codex cross_vendor", run)
+		}
+
+		// When no other vendor is eligible, alice's claude-alt takes it as session_only.
+		f = setup()
+		addLaterCodex(f)
+		d := f.tx.dossiers["item-run-1"]
+		d.RequiredCapabilities = []string{"not:codex"}
+		f.tx.dossiers[d.ID] = d
+		res, err := f.s.Pull(context.Background(), f.tx, PullRequest{NodeID: "alice", Now: f.now})
+		if err != nil || !res.Leased || res.Run == nil {
+			t.Fatalf("alice fallback pull = (%+v, %v), want leased", res, err)
+		}
+		if res.Run.Runtime != "claude-alt" || res.Run.ReviewerIndependence != domain.ReviewerSessionOnly {
+			t.Fatalf("fallback after later codex workers = %+v, want claude-alt session_only", res.Run)
+		}
+	})
 }

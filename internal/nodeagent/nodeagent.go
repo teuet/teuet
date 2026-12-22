@@ -93,6 +93,7 @@ type WorktreeManager interface {
 // RuntimeSpec binds an adapter command to a pool and its resolved model capabilities.
 type RuntimeSpec struct {
 	Name              string                       `json:"name"`
+	Vendor            string                       `json:"vendor,omitempty"`
 	Command           string                       `json:"command"`
 	Args              []string                     `json:"args"`
 	PoolID            domain.ID                    `json:"pool_id"`
@@ -185,7 +186,7 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 			s.profiles = append(s.profiles, model.profiles...)
 		}
 	}
-	s.Name, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Command)
+	s.Name, s.Vendor, s.Command = strings.TrimSpace(s.Name), strings.TrimSpace(s.Vendor), strings.TrimSpace(s.Command)
 	if s.Name == "" || s.Command == "" {
 		return errors.New("runtime JSON requires name and command")
 	}

@@ -157,7 +157,8 @@ func sameAdapterIdentity(a, b RuntimeSpec) bool {
 }
 
 func sameRuntimeMetadata(a, b RuntimeSpec) bool {
-	if !slices.Equal(a.Models, b.Models) ||
+	if a.Vendor != b.Vendor ||
+		!slices.Equal(a.Models, b.Models) ||
 		!reflect.DeepEqual(a.ModelCapabilities, b.ModelCapabilities) ||
 		!reflect.DeepEqual(a.TierLines, b.TierLines) ||
 		a.Source != b.Source || a.Date != b.Date {
@@ -325,6 +326,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	a.lastConfigBytes = bytes.Clone(data)
 	a.lastConfigExists = true
 	a.lastConfigErrKey = ""
+	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s\n", appliedSummary(next, newVLimit))
 
 	for _, rt := range toClose {
 		_ = rt.Close()
@@ -381,4 +383,17 @@ func (a *agent) recordConfigError(data []byte, exists bool, err error) {
 	a.configError = reason
 	a.mu.Unlock()
 	fmt.Fprintf(a.stderr(), "teuet node run: config reload failed: %s\n", reason)
+}
+
+// appliedSummary is what the log line says took effect: a process that hosts a supervisor names the
+// member, any other lists its limits and runtimes in file order.
+func appliedSummary(c NodeConfig, verifierLimit int) string {
+	if c.HostL3 != nil {
+		return fmt.Sprintf("host_l3 member %s", c.HostL3.Member)
+	}
+	names := make([]string, 0, len(c.Runtimes))
+	for _, spec := range c.Runtimes {
+		names = append(names, spec.Name)
+	}
+	return fmt.Sprintf("concurrency %d, verifier limit %d, runtimes %s", c.Concurrency, verifierLimit, strings.Join(names, ","))
 }

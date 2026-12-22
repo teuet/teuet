@@ -29,7 +29,6 @@ export const messages = {
   "dossier.kr": { en: "KR: ", zh: "KR：" },
   "dossier.policy": { en: "Policy: {ver}", zh: "Policy：{ver}" },
   "dossier.priority": { en: "Priority: {n}", zh: "优先级：{n}" },
-  "dossier.rework": { en: "Rework: {n}", zh: "返工：{n}" },
   "dossier.costUnavailable": { en: "cost unavailable", zh: "成本不可用" },
   "dossier.kpiCost": { en: "Item Cost", zh: "档案成本" },
   "dossier.kpiDelivery": { en: "Delivery", zh: "交付" },
@@ -126,6 +125,5 @@ export const messages = {
   "dossier.factOwner": { en: "owner", zh: "owner" },
   "dossier.factPolicy": { en: "policy", zh: "policy" },
   "dossier.factPriority": { en: "priority", zh: "优先级" },
-  "dossier.factRework": { en: "rework", zh: "返工" },
   "dossier.factBudget": { en: "budget caps", zh: "预算上限" },
 };

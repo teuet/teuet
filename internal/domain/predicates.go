@@ -35,27 +35,18 @@ func FleetPathSegment(raw string) string {
 	return s
 }
 
-// LatestWorkerRuntime returns the most recent eligible worker runtime.
-func LatestWorkerRuntime(runs []Run, intentRev *Revision) string {
-	var best *Run
-	for i := range runs {
-		r := &runs[i]
-		if r.Role != RunWorker || r.ShadowProposalID != nil || r.Runtime == "" ||
-			(intentRev != nil && r.IntentRev != *intentRev) {
-			continue
-		}
-		if r.Outcome != nil && *r.Outcome == RunLeaseLost {
-			continue
-		}
-		if best == nil || r.StartedAt.After(best.StartedAt) ||
-			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
-			best = r
-		}
+// PoolVendor returns the pool's declared vendor, or its runtime name when unset (SPEC §4.3).
+func PoolVendor(p PoolSnapshot) string {
+	if v := strings.TrimSpace(p.Vendor); v != "" {
+		return v
 	}
-	if best == nil {
-		return ""
-	}
-	return best.Runtime
+	return strings.TrimSpace(p.Runtime)
+}
+
+// SamePoolVendor reports whether two pools belong to the same vendor (SPEC §4.3).
+func SamePoolVendor(a, b PoolSnapshot) bool {
+	va, vb := PoolVendor(a), PoolVendor(b)
+	return va != "" && va == vb
 }
 
 // UTC truncates t to UTC microseconds, the ledger clock (SPEC §1.3 K2).

@@ -51,17 +51,20 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 		buildChangedAt = &at
 	}
 	return s.heartbeat(ctx, func(tx ledgerSQL) error {
-		// instance_changed_at and superseded_instance let the node_duplicate detector (SPEC
-		// §5.1, kernel.Heartbeat) tell a real duplicate (the instance it superseded heartbeats
-		// again while this one is still live) from an ordinary restart (SupersededInstance
-		// clears to '' only on a draining hand-over; InstanceChangedAt moves only when Instance
-		// itself changes). Both are pure functions of the stored row and this heartbeat's own
-		// (instance, draining, at), computed here the same deterministic way on every dialect.
+		// instance_changed_at, superseded_instance, and superseded_since let the node_duplicate
+		// detector (SPEC §5.1, kernel.Heartbeat) tell a real duplicate (the instance it
+		// superseded heartbeats again while this one is still live, past the overlap grace) from
+		// an ordinary restart or rolling swap. SupersededInstance clears to '' and
+		// SupersededSince clears to NULL on a draining transfer; SupersededSince stays fixed
+		// while the same two instances alternate, while InstanceChangedAt moves whenever
+		// Instance changes so single-instance resolution still waits a full lease TTL. Both are
+		// pure functions of the stored row and this heartbeat's own (instance, draining, at),
+		// computed here the same deterministic way on every dialect.
 		// version and upgrade_policy (SPEC requirement 1-3) are plain last-reported facts, like
 		// instance: an empty report (an older node) leaves the stored value untouched rather
 		// than clearing it.
-		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, version, upgrade_policy)
-			SELECT id, ?, ?, ?, ?, ?, ?, '', ?, ? FROM nodes WHERE id = ?
+		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy)
+			SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ? FROM nodes WHERE id = ?
 			ON CONFLICT(node_id) DO UPDATE SET last_seen_at = `+tx.scalarMax()+`(node_heartbeats.last_seen_at, excluded.last_seen_at),
 				build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
 				build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
@@ -71,6 +74,10 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 					THEN excluded.last_seen_at ELSE node_heartbeats.instance_changed_at END,
 				superseded_instance = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_instance
 					WHEN node_heartbeats.draining THEN '' ELSE node_heartbeats.instance END,
+				superseded_since = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_since
+					WHEN node_heartbeats.draining OR node_heartbeats.instance = '' THEN NULL
+					WHEN excluded.instance = node_heartbeats.superseded_instance AND node_heartbeats.superseded_since IS NOT NULL THEN node_heartbeats.superseded_since
+					ELSE excluded.last_seen_at END,
 				version = CASE WHEN excluded.version = '' THEN node_heartbeats.version ELSE excluded.version END,
 				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
 			WHERE (NOT ? OR node_heartbeats.instance = '')
@@ -169,12 +176,12 @@ func (r *ledgerReader) Nodes(ctx context.Context) ([]domain.Node, error) {
 	return readList(ctx, r.tx, scanNode, "SELECT "+nodeColumns+" FROM nodes ORDER BY id")
 }
 
-const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, version, upgrade_policy, host_instance, host_seen_at"
+const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, host_instance, host_seen_at"
 
 func scanNodeHeartbeat(row scanner) (domain.NodeHeartbeat, error) {
 	var d domain.NodeHeartbeat
 	err := row.Scan(&d.NodeID, timestampColumn{&d.LastSeenAt}, &d.Build, timestampColumn{&d.BuildChangedAt}, &d.Instance, &d.Draining,
-		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, &d.Version, &d.UpgradePolicy, &d.HostInstance, timestampColumn{&d.HostSeenAt})
+		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, timestampColumn{&d.SupersededSince}, &d.Version, &d.UpgradePolicy, &d.HostInstance, timestampColumn{&d.HostSeenAt})
 	return d, err
 }
 
@@ -186,7 +193,7 @@ func (r *ledgerReader) NodeHeartbeats(ctx context.Context) ([]domain.NodeHeartbe
 	return readList(ctx, r.tx, scanNodeHeartbeat, "SELECT "+nodeHeartbeatColumns+" FROM node_heartbeats ORDER BY node_id")
 }
 
-const poolColumns = `id, node_id, runtime, models_json, model_capabilities_json, allowed_repos_json, circuit, incident_id, retry_at,
+const poolColumns = `id, node_id, runtime, vendor, models_json, model_capabilities_json, allowed_repos_json, circuit, incident_id, retry_at,
 	remaining_units_json, remaining_fraction_json, last_probe_at, probe_ok, updated_at, unavailable, instruction_surface_digest, declarations_at`
 
 // Keep the window with its fraction in the existing reading document.
@@ -198,7 +205,7 @@ type poolFraction struct {
 func scanPool(row scanner) (domain.PoolSnapshot, error) {
 	var d domain.PoolSnapshot
 	var fraction poolFraction
-	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
+	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, &d.Vendor, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
 		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &fraction},
 		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest), timestampColumn{&d.DeclarationsAt})
 	d.RemainingFraction, d.QuotaWindow = fraction.Reading, fraction.QuotaWindow
@@ -209,7 +216,7 @@ func scanPool(row scanner) (domain.PoolSnapshot, error) {
 }
 
 func poolValues(d domain.PoolSnapshot) []any {
-	return []any{d.ID, d.NodeID, d.Runtime, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
+	return []any{d.ID, d.NodeID, d.Runtime, d.Vendor, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
 		d.Circuit, nullString(string(d.IncidentID)), unixMicro(d.RetryAt),
 		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: poolFraction{normalizeReading(d.RemainingFraction), d.QuotaWindow}},
 		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest), unixMicro(d.DeclarationsAt)}

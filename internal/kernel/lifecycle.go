@@ -363,6 +363,9 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err := c.revokeRuns(d.ID, "intent_revised"); err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.withdrawMergeAsks(d.ID); err != nil {
+			return domain.Dossier{}, err
+		}
 		saved, err := c.save(d, next, domain.EventIntentRevised, detail)
 		if err != nil {
 			return domain.Dossier{}, err
