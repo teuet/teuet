@@ -81,3 +81,52 @@ func TestEfficiencyCacheKeyIgnoresSubMinuteTo(t *testing.T) {
 		t.Fatalf("view window end %v is not minute-aligned", view.Window.To)
 	}
 }
+
+// TestEfficiencyCacheDropsOldWindows pins that storing a new efficiency window evicts entries
+// computed longer ago than effRecomputeInterval, while two requests in the same minute compute
+// once and an older entry with an unchanged ledger cursor remains a valid hit until evicted.
+func TestEfficiencyCacheDropsOldWindows(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
+
+	s := f.svc.(*service)
+	const windowLen = 28 * 24 * time.Hour
+
+	for i := 0; i < 10; i++ {
+		before := f.db.tx.allVerdictsCalls
+		at := f.clock.at
+		unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: at.Add(-windowLen), To: at}))(t)
+		afterFirst := f.db.tx.allVerdictsCalls
+		if afterFirst == before {
+			t.Fatalf("minute %d first request did not compute: calls stayed at %d", i, before)
+		}
+
+		later := at.Add(20 * time.Second)
+		unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: later.Add(-windowLen), To: later}))(t)
+		if got := f.db.tx.allVerdictsCalls; got != afterFirst {
+			t.Fatalf("minute %d second request recomputed: calls %d -> %d, want no change", i, afterFirst, got)
+		}
+
+		s.effCacheMu.Lock()
+		cacheLen := len(s.effCache)
+		s.effCacheMu.Unlock()
+		if cacheLen > 2 {
+			t.Fatalf("minute %d cache holds %d entries, want at most 2", i, cacheLen)
+		}
+
+		if i < 9 {
+			f.clock.at = f.clock.at.Add(time.Minute)
+		}
+	}
+
+	// An entry older than effRecomputeInterval with an unchanged ledger cursor is still a valid
+	// hit when asked for before another window is stored.
+	lastAt := f.clock.at
+	f.clock.at = f.clock.at.Add(2 * effRecomputeInterval)
+	beforeHit := f.db.tx.allVerdictsCalls
+	unwrap(f.svc.EfficiencyView(ctx, domain.TimeRange{From: lastAt.Add(-windowLen), To: lastAt}))(t)
+	if got := f.db.tx.allVerdictsCalls; got != beforeHit {
+		t.Fatalf("older entry with unchanged cursor missed cache: calls %d -> %d, want no change", beforeHit, got)
+	}
+}
