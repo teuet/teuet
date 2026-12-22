@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 //go:embed testdata/dup_versions/*.sql
@@ -410,6 +412,70 @@ func TestBundleArtifactMigration(t *testing.T) {
 				return
 			}
 			t.Fatal("no bundle artifact migration")
+		})
+	}
+}
+
+// TestSingleTargetSurvivesMigration: 0013 turns publish_to into the entry for main and leaves an
+// open external change and its operation ID alone.
+func TestSingleTargetSurvivesMigration(t *testing.T) {
+	const target = "example.invalid/alice/project:main"
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			ctx := t.Context()
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			run := func(statement string) {
+				t.Helper()
+				_, err := db.ExecContext(ctx, statement)
+				must(t, err)
+			}
+			files, err := scripts.ReadDir(dir)
+			must(t, err)
+			for _, file := range files[3:] {
+				last := strings.HasSuffix(file.Name(), "_publication_targets.sql")
+				if last {
+					// The change is written without its item and run.
+					if backend == "postgres" {
+						run("SET session_replication_role = replica")
+					} else {
+						run("PRAGMA foreign_keys = OFF")
+					}
+					run(`INSERT INTO repositories (id,root,rev,ref_tips_json,bindings_json,registered_at,publish_to) VALUES
+						('repo-1','/alice/project',1,'[]','[]',10,'fake=` + target + `'), ('repo-2','/bob/project',1,'[]','[]',10,NULL)`)
+					run(`INSERT INTO side_effects (op_id,dossier_id,run_id,lease_epoch,intent_rev,action,target,irreversible,state,result_ref,requested_at,updated_at)
+						VALUES ('` + string(domain.SideEffectOpID("item", 1, domain.ActionMerge, target)) + `','item','run',1,1,'merge','` + target + `','1','submitted','change-1',10,20)`)
+				}
+				script, err := scripts.ReadFile(dir + "/" + file.Name())
+				must(t, err)
+				run(string(script))
+				if last {
+					break // later migrations are not under test
+				}
+			}
+			repo := func(id string) domain.Repository {
+				r, err := scanRepository(db.QueryRowContext(ctx, "SELECT "+repositoryColumns+" FROM repositories WHERE id = '"+id+"'"))
+				must(t, err)
+				return r
+			}
+			bound := repo("repo-1")
+			equal(t, len(bound.Targets), 1)
+			equal(t, bound.Targets[0], domain.PublicationTarget{Branch: "refs/heads/main", PublishTo: "fake=" + target})
+			equal(t, len(repo("repo-2").Targets), 0)
+			var op, state, published string
+			must(t, db.QueryRowContext(ctx, "SELECT op_id, state, target FROM side_effects").Scan(&op, &state, &published))
+			equal(t, op, string(domain.SideEffectOpID("item", 1, domain.ActionMerge, bound.Targets[0].External())))
+			equal(t, state, "submitted")
+			if _, open := bound.ExternalTarget(published); !open {
+				t.Fatalf("the open change to %s lost its target", published)
+			}
 		})
 	}
 }

@@ -116,7 +116,7 @@ per-model routing control. For example, a node joined as `alice` at
 | `verifier_concurrency` | dedicated verifier runs at once on top of `concurrency` (total load is the sum of both numbers); `0` or omitted follows the CPU count | next heartbeat |
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
-| `repo_roots` | absolute path of the checkout for each repository ID | restart |
+| `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | restart |
 | `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
@@ -283,11 +283,31 @@ When deliveries are reviewed and merged elsewhere, bind the repository to a
 ledger:
 
 ```sh
-teuet repo add --path /path/to/checkout --publish-to "fake=example.invalid/alice/project:main"
+teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main"
 ```
 
 Put `teuet-publisher-<name>` (here `teuet-publisher-fake`) on the `PATH` of
 every node that serves the repository. The publisher keeps its own credentials.
 Reviewed deliveries then go to the external target, and the local branch follows
-only after the landed content was compared. `--publish-to ""` returns to local
-merges once no external change is open.
+only after the landed content was compared.
+
+Repeat `--target` for every branch items may land on. The list replaces the
+previous one and is complete: a branch that is not in it is refused. A branch
+marked `local` merges locally:
+
+```sh
+teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main" --target "refs/heads/release/1:local"
+```
+
+An item lands on `refs/heads/main` unless `teuet repo bind` binds it to another
+branch, so keep main listed to create items. `--target none` returns every branch to local merges. A target stays as
+it is while an external change made under it is open.
+
+A place without a checkout is registered by name:
+
+```sh
+teuet repo add --external notes --target "fake=example.invalid/alice/notes"
+```
+
+A node serves it with an empty path in `repo_roots`: `{"<REPO_ID>": ""}`. Items
+cannot target such a place yet.

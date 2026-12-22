@@ -161,20 +161,32 @@ func validDossierBudget(b domain.Budget) bool {
 		(b.CostCap == nil || validCost(*b.CostCap))
 }
 
-// repoTargets copies explicit targets, or defaults the only registered repository.
+// repoTargets copies explicit targets, or defaults the only registered repository with a
+// checkout. The branch item selects (id is empty for a new one) has to be listed in each.
 // The result is never nil: an empty slice is a dossier with no merge target.
-func (c command) repoTargets(draft []domain.RepoTarget) ([]domain.RepoTarget, error) {
-	if len(draft) == 0 {
-		repos, err := c.tx.Repositories(c.ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(repos) == 1 {
-			return []domain.RepoTarget{{RepoID: repos[0].ID}}, nil
-		}
-		return []domain.RepoTarget{}, nil
+func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.RepoTarget, error) {
+	repos, err := c.tx.Repositories(c.ctx)
+	if err != nil {
+		return nil, err
 	}
 	targets := append([]domain.RepoTarget{}, draft...)
+	if len(draft) == 0 {
+		checkouts := slices.DeleteFunc(slices.Clone(repos), domain.Repository.External)
+		if len(checkouts) == 1 {
+			targets = append(targets, domain.RepoTarget{RepoID: checkouts[0].ID})
+		}
+	}
+	for _, repo := range repos {
+		if slices.ContainsFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }) {
+			branch, _ := dispatch.ItemBranch(repo, id)
+			if _, err := repo.Target(branch); err != nil {
+				return nil, invalid(err.Error())
+			}
+		}
+	}
+	if len(draft) == 0 {
+		return targets, nil
+	}
 	seen := make(map[domain.ID]bool, len(targets))
 	for i := range targets {
 		if strings.TrimSpace(string(targets[i].RepoID)) == "" {
@@ -264,7 +276,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	// repository. One registered repository is the quickstart case: the dossier
 	// names it. Zero or several stay empty, and a later merge escalates instead
 	// of leasing a scope the broker will reject.
-	targets, err := c.repoTargets(draft.RepoTargets)
+	targets, err := c.repoTargets(draft.RepoTargets, "")
 	if err != nil {
 		return domain.Dossier{}, err
 	}

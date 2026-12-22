@@ -886,6 +886,9 @@ func TestParseAndUsage(t *testing.T) {
 		"claim --ref refs/heads/x --dossier d-1 --kr k-1 --goal Ship",
 		"claim --item u-1 --dossier d-1 --base-rev 1 --kr k-1 --goal Ship", "claim --item u-1 --base-rev 1 --kr k-1 --goal Ship",
 		"repo add --since 7d --all",
+		"repo add --external notes --path .",
+		"repo add --target main",
+		"repo add --target none --target refs/heads/main:local",
 		"repo add --since -2h",
 		"repo add --since not-a-date",
 		"steer --dossier d-1 --scope cancel", "steer --dossier d-1 --scope park --base-rev 1",
@@ -946,6 +949,12 @@ func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
 		{name: "since date", args: []string{"repo", "add", "--since", "2026-01-01"}, want: work.RegisterRequest{Root: "/fixture/canonical", Since: &dateDay}},
 		{name: "since rfc3339", args: []string{"repo", "add", "--since", "2026-01-02T03:04:05Z"}, want: work.RegisterRequest{Root: "/fixture/canonical", Since: ptr(testTime)}},
 		{name: "all history", args: []string{"repo", "add", "--all"}, want: work.RegisterRequest{Root: "/fixture/canonical", All: true}},
+		{name: "targets", args: []string{"repo", "add", "--target", "refs/heads/main:fake=example.invalid/alice/project:main", "--target", "refs/heads/release/1:local"},
+			want: work.RegisterRequest{Root: "/fixture/canonical", Targets: []domain.PublicationTarget{
+				{Branch: "refs/heads/main", PublishTo: "fake=example.invalid/alice/project:main"}, {Branch: "refs/heads/release/1"}}}},
+		{name: "clear targets", args: []string{"repo", "add", "--target", "none"}, want: work.RegisterRequest{Root: "/fixture/canonical", Targets: []domain.PublicationTarget{}}},
+		{name: "external place", args: []string{"repo", "add", "--external", "notes", "--target", "fake=example.invalid/alice:notes"},
+			want: work.RegisterRequest{Root: "external:notes", Targets: []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice:notes"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l0, git, wake := new(routes), new(gitRoutes), 0

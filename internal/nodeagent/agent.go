@@ -2540,8 +2540,10 @@ func (a *agent) resolveRepo(claims []domain.PathClaim, repoIDs []domain.ID) (dom
 			return claim.RepoID, root
 		}
 	}
-	if len(a.cfg.RepoRoots) == 1 {
-		for id, root := range a.cfg.RepoRoots {
+	checkouts := maps.Clone(a.cfg.RepoRoots)
+	maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
+	if len(checkouts) == 1 {
+		for id, root := range checkouts {
 			return id, root
 		}
 	}

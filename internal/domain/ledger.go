@@ -1,7 +1,10 @@
 package domain
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -159,14 +162,62 @@ type Repository struct {
 	RegisteredAt time.Time    `json:"registered_at"`
 	LastScanAt   *time.Time   `json:"last_scan_at,omitempty"`
 	RetroSince   *time.Time   `json:"retro_since,omitempty"`
-	// PublishTo is "<publisher>=<external target>"; empty means deliveries merge locally (SPEC §4.10).
+	// Targets is the complete list of branches deliveries may land on; empty means every branch
+	// merges locally (SPEC §4.10).
+	Targets []PublicationTarget `json:"targets,omitempty"`
+}
+
+// ExternalRootPrefix starts the Root of a repository that is an external place without a checkout.
+const ExternalRootPrefix = "external:"
+
+// External reports whether r is a place without a checkout and Git refs.
+func (r Repository) External() bool { return strings.HasPrefix(r.Root, ExternalRootPrefix) }
+
+// PublicationTarget says how deliveries for one branch land. Branch is a full ref, or "" for an
+// external place. PublishTo is "<publisher>=<external target>"; empty means a local merge.
+type PublicationTarget struct {
+	Branch    string `json:"branch"`
 	PublishTo string `json:"publish_to,omitempty"`
 }
 
-// PublishesTo reports whether target is the external target of r or that target for one delivery.
-func (r Repository) PublishesTo(target string) bool {
-	_, external, bound := strings.Cut(r.PublishTo, "=")
-	return bound && (target == external || strings.HasPrefix(target, external+"@"))
+// External is the external target of t, or "" when t merges locally.
+func (t PublicationTarget) External() string {
+	_, external, _ := strings.Cut(t.PublishTo, "=")
+	return external
+}
+
+// PublishesTo reports whether target is the external target of t or that target for one delivery.
+func (t PublicationTarget) PublishesTo(target string) bool {
+	external := t.External()
+	return external != "" && (target == external || strings.HasPrefix(target, external+"@"))
+}
+
+// Target returns the setting for branch. A branch missing from a non-empty list is an error.
+func (r Repository) Target(branch string) (PublicationTarget, error) {
+	if r.External() {
+		return PublicationTarget{}, fmt.Errorf("repository %s (%s) is an external place and has no branch %s", r.ID, r.Root, branch)
+	}
+	if len(r.Targets) == 0 {
+		return PublicationTarget{Branch: branch}, nil
+	}
+	command := "teuet repo add --path " + strconv.Quote(r.Root)
+	for _, t := range r.Targets {
+		if t.Branch == branch {
+			return t, nil
+		}
+		command += fmt.Sprintf(" --target %q", t.Branch+":"+cmp.Or(t.PublishTo, "local"))
+	}
+	return PublicationTarget{}, fmt.Errorf("repository %s does not list branch %s; add it with: %s --target %q", r.ID, branch, command, branch+":local")
+}
+
+// ExternalTarget returns the entry of r that publishes to target.
+func (r Repository) ExternalTarget(target string) (PublicationTarget, bool) {
+	for _, t := range r.Targets {
+		if t.PublishesTo(target) {
+			return t, true
+		}
+	}
+	return PublicationTarget{}, false
 }
 
 // Observation is one distinct Git commit in a registered repository (SPEC §4.7, §13.3).

@@ -309,6 +309,9 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}()
 	}
 	for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
+		if cfg.RepoRoots[id] == "" {
+			continue // an external place has no checkout
+		}
 		if err := merge.ProtectRepository(ctx, cfg.RepoRoots[id]); err != nil {
 			return fmt.Errorf("protect repository %s: %w", id, err)
 		}

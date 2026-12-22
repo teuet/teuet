@@ -12,6 +12,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   before it reads the request and lists the `deliveries` it takes, `commit` or
   `files`. `publish` carries one `delivery` object, and `committed` requires
   `result_ref`.
+- **Breaking:** `teuet repo add --target "<branch>:<publisher>=<external target>"`
+  replaces `--publish-to`, and the repository field `targets` replaces
+  `publish_to`. Each branch has its own target, and a branch missing from a
+  non-empty list is refused. An existing setting becomes the target of
+  `refs/heads/main`; add a target for every other branch items are bound to.
+- `teuet repo add --external <name>` registers a place without a checkout.
 
 ## [0.2.0] - 2026-12-23
 

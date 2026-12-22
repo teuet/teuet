@@ -120,9 +120,9 @@ state in memory, because every call is a new process. The contract stays
 experimental until two independent publishers run on it.
 
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
-that serves the repository, and bind the repository to `<name>=<target>` (see
-[Setup](SETUP.md)). `target` in a request is the
-bound target. How teuet uses the replies is in [SPEC §4.10](SPEC.md).
+that serves the repository, and give a branch of the repository the target
+`<name>=<target>` (see [Setup](SETUP.md)). `target` in a request is the external
+target of the item's branch. How teuet uses the replies is in [SPEC §4.10](SPEC.md).
 
 | Request | Fields |
 |---|---|

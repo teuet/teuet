@@ -582,28 +582,39 @@ func bindOperation(p *options, args []string) (parsedOp, error) {
 }
 
 func repoAddOperation(p *options, args []string) (parsedOp, error) {
-	path := p.String("path", ".", "path inside a local Git checkout")
+	path := p.String("path", "", "path inside a local Git checkout (default: the current directory)")
+	external := p.String("external", "", "register an external place without a checkout under this `name` instead of a path")
 	since := optional(p, "since", "retro-registration window as duration (e.g. 7d, 48h) or UTC date (YYYY-MM-DD or RFC3339); default 7d", parseRetroSince)
 	all := p.Bool("all", false, "include all historical commits as unclaimed work (no retro-registration cutoff)")
-	publishTo := optional(p, "publish-to", `publish deliveries through "<publisher>=<external target>" instead of merging locally; "" merges locally again`,
-		func(raw string) (string, error) { return raw, nil })
+	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>" or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"`,
+		nonempty[string])
+	var targets []domain.PublicationTarget
 	return p.build(args, func() error {
 		if *since != nil && *all {
 			return errors.New("--since and --all cannot be used together")
 		}
-		return nil
+		if *external != "" && (*path != "" || *since != nil || *all) {
+			return errors.New("--external cannot be used with --path, --since or --all")
+		}
+		var err error
+		targets, err = parseTargets(*rawTargets, *external != "")
+		return err
 	}, func(ctx context.Context, s *operator, cwd string) (opResult, error) {
-		root := *path
-		if !filepath.IsAbs(root) {
-			root = filepath.Join(cwd, root)
+		canonical := domain.ExternalRootPrefix + *external
+		if *external == "" {
+			root := *path
+			if !filepath.IsAbs(root) {
+				root = filepath.Join(cwd, root)
+			}
+			var err error
+			if canonical, err = s.git.Discover(ctx, root); err != nil {
+				return opResult{}, err
+			}
 		}
-		canonical, err := s.git.Discover(ctx, root)
-		if err != nil {
-			return opResult{}, err
-		}
+		var err error
 		var repo domain.Repository
-		if *since != nil || *all || *publishTo != nil {
-			req := work.RegisterRequest{Root: canonical, All: *all, PublishTo: *publishTo}
+		if *since != nil || *all || targets != nil {
+			req := work.RegisterRequest{Root: canonical, All: *all, Targets: targets}
 			if *since != nil {
 				req.Since, req.SinceDuration = (*since).at, (*since).dur
 			}
@@ -618,11 +629,38 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 			s.scanSoon()
 		}
 		history := "all history"
-		if repo.RetroSince != nil {
+		if repo.External() {
+			history = "never scanned"
+		} else if repo.RetroSince != nil {
 			history = "since " + repo.RetroSince.UTC().Format("2006-01-02 15:04 UTC")
 		}
 		return summary(repo, "repo %s registered: %s (%s)", shortID(repo.ID), repo.Root, history), nil
 	})
+}
+
+// parseTargets reads the --target values. nil keeps the current list, an empty list clears it.
+func parseTargets(raw []string, external bool) ([]domain.PublicationTarget, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	targets := []domain.PublicationTarget{}
+	if len(raw) == 1 && raw[0] == "none" {
+		return targets, nil
+	}
+	for _, value := range raw {
+		branch, to, ok := strings.Cut(value, ":")
+		if external {
+			branch, to, ok = "", value, true
+		}
+		if !ok || to == "" || !external && to != "local" && !strings.Contains(to, "=") {
+			return nil, fmt.Errorf(`--target %q: want "<branch>:<publisher>=<external target>", "<branch>:local" or a single "none"`, value)
+		}
+		if !external && to == "local" {
+			to = ""
+		}
+		targets = append(targets, domain.PublicationTarget{Branch: branch, PublishTo: to})
+	}
+	return targets, nil
 }
 
 func unclaimedOperation(p *options, args []string) (parsedOp, error) {

@@ -514,6 +514,9 @@ func (s *operator) scan(ctx context.Context, stderr io.Writer) {
 		if ctx.Err() != nil {
 			return
 		}
+		if repo.External() {
+			continue
+		}
 		scan, err := s.git.Scan(ctx, repo)
 		if err == nil && s.artifactStore != nil {
 			err = s.replicateEvidence(ctx, scan)

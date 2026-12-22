@@ -122,7 +122,7 @@ func checkPathTool(name string) doctorCheck {
 // top-level go.mod); only then do acceptance probes need `go` on PATH.
 func anyGoModuleRepo(roots map[domain.ID]string) bool {
 	for _, root := range roots {
-		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); root != "" && err == nil {
 			return true
 		}
 	}
@@ -165,7 +165,10 @@ func checkTmpdir() doctorCheck {
 // not a dedicated round trip per repo.
 func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr error) doctorCheck {
 	name := "repo " + string(id)
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+	if root == "" && (regErr != nil || slices.Contains(registered, id)) {
+		return doctorCheck{Name: name, OK: true, Detail: "external place, no checkout"}
+	}
+	if info, err := os.Stat(root); root != "" && (err != nil || !info.IsDir()) {
 		return doctorCheck{Name: name, Detail: root, Hint: "the repo_roots path must be an existing directory"}
 	}
 	if out, err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {

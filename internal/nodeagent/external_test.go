@@ -110,6 +110,11 @@ func (x *externalDrill) equal(what string, got, want any) {
 	}
 }
 
+// mainTarget publishes main to one external target, or merges it locally when to is empty.
+func mainTarget(to string) []domain.PublicationTarget {
+	return []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: to}}
+}
+
 func (x *externalDrill) bind(to string) {
 	x.t.Helper()
 	x.ok(x.db.Update(x.ctx, func(tx store.Tx) error {
@@ -117,7 +122,7 @@ func (x *externalDrill) bind(to string) {
 		if err != nil {
 			return err
 		}
-		repo.PublishTo, repo.Rev = to, repo.Rev+1
+		repo.Targets, repo.Rev = mainTarget(to), repo.Rev+1
 		return tx.UpdateRepository(x.ctx, repo.Rev-1, repo, domain.AuditRow{
 			EventID: "bind", Kind: domain.EventRepoBound, EntityKind: domain.EntityRepository, EntityID: repo.ID, Actor: x.owner, At: x.clock.at,
 		})
@@ -308,7 +313,8 @@ func (x *externalDrill) audit() int {
 func (x *externalDrill) outside(se domain.SideEffect, verb ...string) {
 	x.t.Helper()
 	if verb[0] != "arm" {
-		verb = append(verb, externalProject, string(se.OpID))
+		target, _, _ := strings.Cut(se.Target, "@")
+		verb = append(verb, target, string(se.OpID))
 	}
 	if out, err := exec.CommandContext(x.ctx, x.fake, verb...).CombinedOutput(); err != nil {
 		x.t.Fatalf("fake %v: %v\n%s", verb, err, out)
@@ -395,6 +401,32 @@ func TestExternalMainPath(t *testing.T) {
 	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
 	x.equal("local branch", x.main(), x.effect(d).ResultRef)
 	x.equal("landed content", testGit(t, x.root, "show", "main:b.txt"), "2")
+}
+
+// TestExternalReleaseBranch lands an item on its own branch while main waits for another one.
+func TestExternalReleaseBranch(t *testing.T) {
+	x := newExternalDrill(t, "fake")
+	base := x.main()
+	testGit(t, x.root, "branch", "release/1", base)
+	const release = "example.invalid/alice/project:release/1"
+	targets := append(mainTarget("fake="+externalProject), domain.PublicationTarget{Branch: "refs/heads/release/1", PublishTo: "fake=" + release})
+	waiting := x.submitted(x.commit(base, "a.txt=1"))
+	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, Targets: targets})
+	x.ok(err)
+
+	d := x.create("Deliver to the release")
+	_, err = x.l0.BindRef(x.ctx, x.owner, work.BindRequest{RepoID: repo.ID, RepoRev: repo.Rev, Ref: "refs/heads/release/1", BaseOID: base, DossierID: d.ID, BaseRev: x.dossier(d).Rev})
+	x.ok(err)
+	x.deliver(x.commit(base, "r.txt=1"))
+	_, receipt := x.merge()
+	x.equal("merge run", receipt.Outcome, domain.RunSucceeded)
+	x.equal("target", x.effect(d).Target, release)
+	x.outside(x.effect(d), "merge", "squash")
+	x.pass(x.node, askDue)
+	x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+	x.expect(waiting, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
+	x.equal("release branch", testGit(t, x.root, "rev-parse", "release/1"), x.effect(d).ResultRef)
+	x.equal("main", x.main(), base)
 }
 
 // rework lets alice reject the delivery of d, so a worker is asked for another one.
@@ -836,7 +868,7 @@ func TestExternalGateAndBinding(t *testing.T) {
 
 	// The binding stays while a change is open.
 	rebind := func(to string) error {
-		_, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, PublishTo: &to})
+		_, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, Targets: mainTarget(to)})
 		return err
 	}
 	if err := rebind(""); !errors.Is(err, store.ErrConflict) {
@@ -859,7 +891,7 @@ func TestExternalGateAndBinding(t *testing.T) {
 	x.ok(rebind(""))
 	to := "fake=" + externalProject
 	x.ok(rebind(to))
-	if _, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: t.TempDir(), PublishTo: &to}); !errors.Is(err, kernel.ErrInvalid) {
+	if _, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: t.TempDir(), Targets: mainTarget(to)}); !errors.Is(err, kernel.ErrInvalid) {
 		t.Fatalf("two repositories with one external target = %v, want invalid", err)
 	}
 }

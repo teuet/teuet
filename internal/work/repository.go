@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
+
+var externalRoot = regexp.MustCompile(`^` + domain.ExternalRootPrefix + `[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 type processor struct {
 	ids domain.IDGenerator
@@ -22,8 +25,9 @@ func (p processor) RegisterWithOptions(ctx context.Context, tx store.Tx, actor d
 	}
 	// The observer has already discovered the canonical checkout. L0 does
 	// not resolve symlinks or run Git during the transaction.
-	if !filepath.IsAbs(req.Root) || filepath.Clean(req.Root) != req.Root || strings.ContainsRune(req.Root, 0) {
-		return domain.Repository{}, fmt.Errorf("repository root must be a canonical local path")
+	external := externalRoot.MatchString(req.Root)
+	if !external && !filepath.IsAbs(req.Root) || filepath.Clean(req.Root) != req.Root || strings.ContainsRune(req.Root, 0) {
+		return domain.Repository{}, fmt.Errorf("repository root must be a canonical local path or external:<name>")
 	}
 	specifiers := 0
 	if req.All {
@@ -57,7 +61,7 @@ func (p processor) RegisterWithOptions(ctx context.Context, tx store.Tx, actor d
 	now = domain.UTC(now)
 	var retroSince *time.Time
 	switch {
-	case req.All:
+	case req.All || external:
 		retroSince = nil
 	case req.Since != nil:
 		t := domain.UTC(*req.Since)
