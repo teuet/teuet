@@ -421,18 +421,9 @@ func copyPtr[T any](value *T) *T {
 	return new(*value)
 }
 
-// quotaFloor is the remaining-quota fraction below which a pool counts as degraded.
-const quotaFloor = 0.15
-
-// Degraded reports whether a routable pool is near its quota floor, still recovering from an
-// open circuit, or failed its last probe. It is derived from the probe data the pool already
-// carries, so dispatch can prefer a healthier pool before any failure (K2).
+// Degraded reports whether the pool has an open circuit or failed its last probe.
 func Degraded(pool domain.PoolSnapshot) bool {
-	if pool.Circuit == domain.CircuitOpen || pool.ProbeOK != nil && !*pool.ProbeOK {
-		return true
-	}
-	frac := pool.RemainingFraction
-	return !frac.Stale && frac.Unavailable == "" && frac.Value != nil && *frac.Value < quotaFloor
+	return pool.Circuit == domain.CircuitOpen || pool.ProbeOK != nil && !*pool.ProbeOK
 }
 
 // ProviderWait reports whether a blocked pool has a scheduled retry.

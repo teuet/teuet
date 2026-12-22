@@ -82,14 +82,6 @@ type LocalExecutor struct {
 	CostCap float64
 }
 
-// StartRunRequest registers a trusted local execution against a dossier at BaseRev (SPEC §3.2, §8.3).
-type StartRunRequest struct {
-	DossierID    domain.ID
-	BaseRev      domain.Revision
-	Role         domain.RunRole
-	ReservedCost float64
-}
-
 // ProbeEvidence is a trusted verifier's acceptance-check result carried by a fenced receipt (SPEC §3.2, §4.7).
 type ProbeEvidence struct {
 	DeliverySHA256 domain.Hash
@@ -681,7 +673,6 @@ type Commands interface {
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, dependencies []domain.ID) (domain.Dossier, error)
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string) (domain.Dossier, error)
-	StartRun(context.Context, domain.Principal, StartRunRequest) (domain.Run, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error
 	RecordVerdict(context.Context, domain.Principal, VerdictRequest) (domain.Verdict, error)

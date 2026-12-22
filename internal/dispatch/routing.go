@@ -3,6 +3,7 @@ package dispatch
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,7 +82,7 @@ func pickProfile(cap domain.ModelCapability, floor, target int) (domain.EffortPr
 	return best, true
 }
 
-func desiredTags(dossier *domain.Dossier, role domain.RunRole) []string {
+func desiredTags(dossier *domain.Dossier, role domain.RunRole, rebase bool) []string {
 	var tags []string
 	add := func(raw string) {
 		t := strings.ToLower(strings.TrimSpace(raw))
@@ -93,6 +94,10 @@ func desiredTags(dossier *domain.Dossier, role domain.RunRole) []string {
 		for _, t := range dossier.Tags {
 			add(t)
 		}
+		add(string(dossier.TaskType))
+	}
+	if rebase {
+		add("rebase")
 	}
 	if role != "" {
 		add(string(role))
@@ -104,51 +109,6 @@ func desiredTags(dossier *domain.Dossier, role domain.RunRole) []string {
 		}
 	}
 	return tags
-}
-
-// suitabilityTags returns the dossier's own declared tags, with no role pseudo-tag folded in.
-// This is the set the hard eligibility filter (tagsIntersect) compares against (SPEC §4.3
-// requirement 2): a role name (worker/reviewer/auditor) is not a work tag, so a model declaring
-// a real specialty tag (e.g. "code") must not be ruled ineligible for an ordinary dossier just
-// because that dossier declares no tags of its own. desiredTags still folds the role in for
-// soft scoring (countTagMatches), which reviewer/auditor ranking relies on.
-func suitabilityTags(dossier *domain.Dossier) []string {
-	if dossier == nil {
-		return nil
-	}
-	var tags []string
-	add := func(raw string) {
-		tag := strings.ToLower(strings.TrimSpace(raw))
-		if tag != "" && !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
-		}
-	}
-	for _, t := range dossier.Tags {
-		add(t)
-	}
-	// The task type (code, docs, design, …) is the work's own kind, the axis model specialty
-	// tags are declared on: without it a dossier tagged only by language ("go") would intersect
-	// no model tagged "code" and nothing would route.
-	add(string(dossier.TaskType))
-	return tags
-}
-
-// tagsIntersect reports whether modelTags makes its model eligible for work tagged desired
-// (SPEC §4.3 requirement 2): an untagged model stays eligible for everything, and a dossier
-// that declares no tags of its own carries no suitability signal to filter on, so it too
-// leaves every model eligible. Only when both sides declare tags must one of the model's
-// intersect the work's own (e.g. a vision/computer-use model tagged "ui" never takes work
-// tagged only "code").
-func tagsIntersect(modelTags, desired []string) bool {
-	if len(modelTags) == 0 || len(desired) == 0 {
-		return true
-	}
-	for _, t := range modelTags {
-		if slices.Contains(desired, strings.ToLower(strings.TrimSpace(t))) {
-			return true
-		}
-	}
-	return false
 }
 
 func countTagMatches(modelTags, desired []string) int {
@@ -164,7 +124,7 @@ func countTagMatches(modelTags, desired []string) int {
 	return n
 }
 
-func modelArms(arm armCandidate, floor, target int, desired, suitable []string, rebase bool) []armCandidate {
+func modelArms(arm armCandidate, floor, target int, desired, workTags []string, rebase bool) []armCandidate {
 	caps := make(map[string]domain.ModelCapability, len(arm.pool.ModelCapabilities))
 	models := slices.Clone(arm.pool.Models)
 	for _, cap := range arm.pool.ModelCapabilities {
@@ -181,8 +141,8 @@ func modelArms(arm armCandidate, floor, target int, desired, suitable []string, 
 		}
 		seen[model] = true
 		cap := caps[model]
-		rebaseOnly := len(cap.Tags) == 1 && cap.Tags[0] == "rebase"
-		if (rebaseOnly && !rebase) || !tagsIntersect(cap.Tags, suitable) {
+		rebaseOnly := len(cap.Tags) == 1 && strings.EqualFold(strings.TrimSpace(cap.Tags[0]), "rebase")
+		if rebaseOnly && !rebase {
 			continue
 		}
 		choice := arm
@@ -195,6 +155,7 @@ func modelArms(arm armCandidate, floor, target int, desired, suitable []string, 
 			choice.effort, choice.tier, choice.cost = profile.Name, profile.Tier, profile.Cost
 		}
 		if tierRank(choice.tier) >= floor {
+			choice.workTagMatch = countTagMatches(cap.Tags, workTags) > 0
 			choice.tagMatches = countTagMatches(cap.Tags, desired)
 			out = append(out, choice)
 		}
@@ -203,14 +164,15 @@ func modelArms(arm armCandidate, floor, target int, desired, suitable []string, 
 }
 
 type armCandidate struct {
-	node       domain.Node
-	pool       domain.PoolSnapshot
-	model      *string
-	tier       domain.ModelTier
-	effort     string
-	tagMatches int
-	cost       *float64
-	score      *genome.ScoredArm
+	node         domain.Node
+	pool         domain.PoolSnapshot
+	model        *string
+	tier         domain.ModelTier
+	effort       string
+	workTagMatch bool
+	tagMatches   int
+	cost         *float64
+	score        *genome.ScoredArm
 }
 
 func (c armCandidate) scoringInput() genome.ArmCandidate {
@@ -247,6 +209,7 @@ const (
 	RejectCapabilities Rejection = "filter_required_capabilities"
 	RejectQuota        Rejection = "filter_quota_circuit"
 	RejectBudget       Rejection = "filter_budget_tier"
+	RejectModelTier    Rejection = "filter_model_tier"
 )
 
 type filterOutcome struct {
@@ -308,9 +271,15 @@ func nodeAcceptsDossier(node domain.Node, dossier *domain.Dossier, runtime strin
 	return true
 }
 
-func nodeHasCapabilities(node domain.Node, required []string) bool {
+func armHasCapabilities(arm armCandidate, required []string, role domain.RunRole, fleetRuntimes map[string]bool) bool {
 	for _, cap := range required {
-		if !slices.Contains(node.Capabilities, cap) {
+		if fleetRuntimes[cap] {
+			if role == domain.RunWorker && arm.pool.Runtime != cap {
+				return false
+			}
+			continue
+		}
+		if !slices.Contains(arm.node.Capabilities, cap) {
 			return false
 		}
 	}
@@ -343,8 +312,14 @@ func filterArms(
 	now time.Time,
 	lowestEffort bool,
 ) filterOutcome {
+	fleetRuntimes := make(map[string]bool)
 	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
 	for _, n := range nodes {
+		for _, rt := range n.Runtimes {
+			if rt != "" {
+				fleetRuntimes[rt] = true
+			}
+		}
 		if n.LostAt != nil {
 			continue
 		}
@@ -353,6 +328,9 @@ func filterArms(
 
 	candidates := make([]armCandidate, 0, len(pools))
 	for _, p := range pools {
+		if p.Runtime != "" {
+			fleetRuntimes[p.Runtime] = true
+		}
 		n, ok := nodeByID[p.NodeID]
 		if !ok || p.Unavailable != "" {
 			continue
@@ -383,7 +361,7 @@ func filterArms(
 	}{
 		{RejectDataPolicy, domain.WaitNode, func(c armCandidate) bool { return poolAllowsRepos(c.pool, targets) }},
 		{RejectDeclaration, domain.WaitNode, func(c armCandidate) bool { return nodeAcceptsDossier(c.node, dossier, c.pool.Runtime) }},
-		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return nodeHasCapabilities(c.node, capabilities) }},
+		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return armHasCapabilities(c, capabilities, role, fleetRuntimes) }},
 		{RejectQuota, domain.WaitQuota, func(c armCandidate) bool { return poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now) }},
 	} {
 		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
@@ -405,15 +383,12 @@ func filterArms(
 	if dossier == nil || genome.CapabilityFailuresOnIntent(*dossier, role) == 0 {
 		floor = max(floor, target)
 	}
-	desired, suitable := desiredTags(dossier, role), suitabilityTags(dossier)
-	if rebase {
-		suitable = append(suitable, "rebase")
-	}
+	desired, workTags := desiredTags(dossier, role, rebase), desiredTags(dossier, "", rebase)
 
 	var step5 []armCandidate
 	bestBand := -1
 	for _, arm := range candidates {
-		for _, choice := range modelArms(arm, floor, target, desired, suitable, rebase) {
+		for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
 			band := min(tierRank(choice.tier), target)
 			if band < bestBand {
 				continue
@@ -425,7 +400,16 @@ func filterArms(
 		}
 	}
 	if len(step5) == 0 {
-		return filterOutcome{waitReason: domain.WaitBudget, rejection: RejectBudget, cause: string(RejectBudget)}
+		var offered []string
+		for _, arm := range candidates {
+			for _, choice := range modelArms(arm, 0, len(modelTiers)-1, nil, nil, rebase) {
+				offered = append(offered, fmt.Sprintf("%s (%s)", modelName(choice.model), choice.tier))
+			}
+		}
+		slices.Sort(offered)
+		models := cmp.Or(strings.Join(slices.Compact(offered), ", "), "none")
+		cause := fmt.Sprintf("%s: required tier %s, offered models: %s", RejectModelTier, modelTiers[floor], models)
+		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectModelTier, cause: cause}
 	}
 
 	return filterOutcome{survivors: step5, waitReason: domain.WaitNone}
@@ -522,6 +506,13 @@ func rankArms(
 	}
 	sorted := slices.Clone(survivors)
 	slices.SortStableFunc(sorted, func(a, b armCandidate) int {
+		// Prefer models matching the item's work tags within the selected tier band.
+		if a.workTagMatch != b.workTagMatch {
+			if a.workTagMatch {
+				return -1
+			}
+			return 1
+		}
 		// 1. Resume hint: prefer the predecessor run's node (SPEC §8.7).
 		if pref.preferNodeID != "" {
 			aPref := a.node.ID == pref.preferNodeID
@@ -588,7 +579,7 @@ func rankArms(
 				return cmp.Compare(ra, rb)
 			}
 		}
-		// 3b. Proactive health: a pool near its quota floor or recovering loses to a healthy one.
+		// 3b. Pool health: prefer pools without an open circuit or a failed probe.
 		if da, db := broker.Degraded(a.pool), broker.Degraded(b.pool); da != db {
 			if da {
 				return 1

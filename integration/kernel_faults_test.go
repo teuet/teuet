@@ -677,7 +677,6 @@ func TestM1CostIsObservedNeverABreaker(t *testing.T) {
 		run := mustPull(t, f, node.ID)
 		equal(t, "requested tier at every spend level", tierOf(run), "mid")
 		near(t, "tier estimate", run.ReservedCost, 0.10)
-		equal(t, "no run hard cap", run.CostCapUSD == nil, true)
 		f.succeed(node.ID, run, nil, nil, nil, spend)
 	}
 

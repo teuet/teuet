@@ -796,6 +796,52 @@ func TestFailedRuntimeRequalifiesAndRejoins(t *testing.T) {
 	}
 }
 
+// retryAtClient answers every probe report with a pool circuit retry time.
+type retryAtClient struct {
+	*fakeKernelClient
+	retryAt time.Time
+}
+
+func (c retryAtClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+	snapshot, err := c.fakeKernelClient.ReportProbe(ctx, req)
+	snapshot.RetryAt = &c.retryAt
+	return snapshot, err
+}
+
+func TestQuotaRetryDoesNotWaitForDistantReset(t *testing.T) {
+	for name, tc := range map[string]struct{ reset, wait time.Duration }{
+		"distant reset is capped":  {reset: 72 * time.Hour, wait: maxRequalifyBackoff},
+		"earlier reset is honored": {reset: 30 * time.Minute, wait: 30 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "usage limit"}}}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd": rt},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {FailureReason: "vendor quota exhausted"}},
+			}
+			clock := &mutableClock{at: baseTime}
+			client := retryAtClient{&fakeKernelClient{}, baseTime.Add(tc.reset)}
+			a := New(Config{NodeID: "node-1", Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-a"}}},
+				client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+			if err := a.Qualify(t.Context()); err == nil {
+				t.Fatal("Qualify succeeded, want a quota failure")
+			}
+
+			clock.Advance(tc.wait - time.Nanosecond)
+			if err := a.requalifyFailed(t.Context()); err != nil || len(host.extras) != 0 {
+				t.Fatalf("before %v: attempts = %d, err = %v, want none", tc.wait, len(host.extras), err)
+			}
+			clock.Advance(time.Nanosecond)
+			if err := a.requalifyFailed(t.Context()); err != nil {
+				t.Fatalf("requalifyFailed after %v: %v", tc.wait, err)
+			}
+			if got := a.QualifiedRuntimes(); !slices.Equal(got, []string{"fake"}) {
+				t.Fatalf("QualifiedRuntimes() = %v, want [fake]", got)
+			}
+		})
+	}
+}
+
 func TestRunOnceWorkerReviewerCoordinator(t *testing.T) {
 	retryAt := baseTime.Add(5 * time.Minute)
 	tests := []struct {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -74,10 +75,7 @@ func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRe
 			return domain.Ask{}, invalid("Ask deadline must be in the future")
 		}
 		if ask.Tier == "" {
-			ask.Tier = domain.InboxP1
-			if ask.Kind == domain.AskIrreversibleRisk && ask.Deadline.Sub(c.at) <= 4*time.Hour {
-				ask.Tier = domain.InboxP0
-			}
+			ask.Tier = inbox.EffectiveAskTier(ask, c.at)
 		}
 		if err := c.validateEscalation(ask); err != nil {
 			return domain.Ask{}, err
@@ -217,6 +215,13 @@ func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
 	ask.ID = c.s.ids.NewID()
 	if err := c.tx.InsertAsk(c.ctx, ask, c.askEvent(ask, domain.EventAskOpened, "")); err != nil {
 		return domain.Ask{}, err
+	}
+	// Pool sign-in challenges deliver the sign-in link directly in ReportLoginChallenge.
+	if len(ask.DossierIDs) != 0 || !strings.HasPrefix(ask.RootCauseKey, loginAskRootCause("")) {
+		if err := c.queueP0Push(domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs),
+			ask.Addressee, inbox.EffectiveAskTier(ask, c.at), ask.Question); err != nil {
+			return domain.Ask{}, err
+		}
 	}
 	return ask, c.refreshAskDossiers(ask, "")
 }

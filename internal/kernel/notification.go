@@ -12,15 +12,19 @@ import (
 )
 
 func (c command) queueAlertPush(alert domain.Alert) error {
-	if alert.Tier != domain.InboxP0 || c.s.cfg.Notifier == nil {
+	return c.queueP0Push(domain.EntityAlert, alert.ID, domain.FirstIDPtr(alert.DossierIDs),
+		alert.Addressee, alert.Tier, alert.Message)
+}
+
+func (c command) queueP0Push(kind domain.EntityKind, id domain.ID, dossierID *domain.ID, addressee domain.ID, tier domain.InboxTier, message string) error {
+	if tier != domain.InboxP0 || c.s.cfg.Notifier == nil {
 		return nil
 	}
-	dossierID := domain.FirstIDPtr(alert.DossierIDs)
-	ev := c.event(domain.EventInboxPushRequested, domain.EntityAlert, alert.ID, dossierID)
-	if err := inbox.QueuePush(c.ctx, c.tx, ev, alert.Tier, alert.Message); err != nil {
+	ev := c.event(domain.EventInboxPushRequested, kind, id, dossierID)
+	if err := inbox.QueuePush(c.ctx, c.tx, ev, tier, message); err != nil {
 		return err
 	}
-	return c.copyP0ToDeputy(domain.EntityAlert, alert.ID, dossierID, alert.Addressee, alert.Message)
+	return c.copyP0ToDeputy(kind, id, dossierID, addressee, message)
 }
 
 // copyP0ToDeputy additionally pushes a P0 item to addressee's deputy (TeamMember.DeputyID), unless

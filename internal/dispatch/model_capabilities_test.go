@@ -162,34 +162,6 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		}
 	})
 
-	t.Run("tagged model with no matching work tag falls back to an untagged model", func(t *testing.T) {
-		// Suitability (SPEC §4.3 requirement 2): a model that declares tags is eligible only
-		// for work whose tags intersect them, so model-alpha (tagged "code") never takes this
-		// dossier's "security-audit" work; the untagged model-generic stays eligible for
-		// anything and wins.
-		tx, d, _, pool := seedBasicFixture(now)
-		pool.Models = []string{"model-alpha", "model-generic"}
-		pool.ModelCapabilities = []domain.ModelCapability{
-			{Name: "model-alpha", Tier: domain.TierMid, Tags: []string{"code"}},
-			{Name: "model-generic", Tier: domain.TierMid},
-		}
-		tx.pools[pool.ID] = pool
-
-		d.Tags = []string{"security-audit"}
-		tx.dossiers[d.ID] = d
-
-		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-			DossierID: d.ID, Role: domain.RunWorker, Now: now,
-		})
-		if err != nil {
-			t.Fatalf("Enqueue error: %v", err)
-		}
-		if !res.Queued || modelName(res.Run.Model) != "model-generic" {
-			t.Fatalf("expected the untagged fallback model-generic, got queued=%v model=%q cause=%q", res.Queued, modelName(res.Run.Model), res.Cause)
-		}
-	})
-
 	t.Run("reviewer role prefers model tagged review", func(t *testing.T) {
 		tx, d, _, pool := seedBasicFixture(now)
 		pool.Runtime = "claude"

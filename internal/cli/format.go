@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -164,9 +165,8 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 				if w.ParkReason.ReactivateWhen != nil {
 					fmt.Fprintf(&b, "  reactivate %s", relativeTime(*w.ParkReason.ReactivateWhen, asOf))
 				}
-			} else if reviewUnsupported(&w.DossierWait) {
-				fmt.Fprintf(&b, "  reason=%s\n", w.Detail.Token)
-				continue
+			} else if reason := routingWaitText(&w.DossierWait); reason != "" {
+				fmt.Fprintf(&b, "  reason=%s", reason)
 			} else if w.ParkReasonUnavailable != "" {
 				fmt.Fprintf(&b, "  park_reason unavailable (%s)", w.ParkReasonUnavailable)
 			}
@@ -238,6 +238,8 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 	})
 
 	nowSection(&b, &empty, "Pools", view.Pools, false, func(pools []domain.PoolSnapshot) {
+		locale := cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG"))
+		chinese := locale == "zh" || strings.HasPrefix(locale, "zh_") || strings.HasPrefix(locale, "zh-")
 		for _, p := range pools {
 			fmt.Fprintf(&b, "  %s  node=%s  runtime=%s  circuit=%s", nodeDisplayID(p.ID), nodeDisplayID(p.NodeID), p.Runtime, p.Circuit)
 			if p.RemainingUnits.Value != nil {
@@ -253,6 +255,14 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 				}
 			} else if p.RemainingFraction.Unavailable != "" {
 				fmt.Fprintf(&b, "  quota=unavailable (%s)", p.RemainingFraction.Unavailable)
+			}
+			if p.ReservePercent != nil {
+				if p.ActualRemainingPercent != nil && (p.RemainingFraction.Value != nil || p.RemainingUnits.Value != nil) {
+					fmt.Fprintf(&b, pick(chinese, "  剩余 %g%%，", "  %g%% left, "), *p.ActualRemainingPercent)
+				} else {
+					b.WriteString("  ")
+				}
+				fmt.Fprintf(&b, pick(chinese, "预留 %g%%", "%g%% reserved"), *p.ReservePercent)
 			}
 			if p.RetryAt != nil {
 				fmt.Fprintf(&b, "  retry %s", relativeTime(*p.RetryAt, asOf))
@@ -477,8 +487,18 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 	return b.String()
 }
 
-func reviewUnsupported(w *domain.DossierWait) bool {
-	return w != nil && w.Detail != nil && w.Detail.Token == dispatch.MultiRepoReviewUnsupported
+func routingWaitText(w *domain.DossierWait) string {
+	if w == nil || w.Detail == nil {
+		return ""
+	}
+	token := w.Detail.Token
+	if token == dispatch.MultiRepoReviewUnsupported {
+		return token
+	}
+	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
+		return "Model tier unavailable (" + detail + ")"
+	}
+	return ""
 }
 
 func formatDossierView(view dossierJSON, now time.Time) string {
@@ -488,8 +508,8 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		asOf = now
 	}
 	b.WriteString(formatDossier(view.Dossier, asOf))
-	if reviewUnsupported(view.Wait) {
-		fmt.Fprintf(&b, "  Reason:     %s\n", view.Wait.Detail.Token)
+	if reason := routingWaitText(view.Wait); reason != "" {
+		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
 	}
 
 	if view.Cost.Value != nil {

@@ -52,10 +52,6 @@ const (
 	ErrorAuth        ErrorClass = "auth"
 	ErrorEnvironment ErrorClass = "environment"
 	ErrorFailure     ErrorClass = "failure"
-	// ErrorCostCap marks a run the node stopped itself because measured spend crossed
-	// the run's hard cost cap (SPEC §10.1). No adapter emits it; the node assigns it
-	// when it stops the runtime.
-	ErrorCostCap ErrorClass = "cost_cap"
 )
 
 // Sandbox defines writable roots (including external git common dir) and network policy (SPEC §9.4, §9.6).
@@ -77,9 +73,6 @@ type StartRequest struct {
 	Effort     string            `json:"effort,omitempty"`
 	Sandbox    Sandbox           `json:"sandbox"`
 	Env        map[string]string `json:"env,omitempty"`
-	// CostCapUSD is the run hard cap (SPEC §10.1). Adapters pass it to a
-	// provider-enforced limit when the CLI has one. Zero means no provider limit.
-	CostCapUSD *float64 `json:"cost_cap_usd,omitempty"`
 }
 
 // Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
@@ -102,15 +95,18 @@ type ExitEvent struct {
 }
 
 // Event is one streamed JSON line from a runtime adapter; exactly one field is set, except that
-// Approach rides alongside its own Output event (SPEC §12.2). Output carries structured text or
-// JSON emitted by read-only roles (auditor, proposer, coordinator, reviewer). Approach carries a
-// worker runtime's extraction of the final message's "Approach:" section (or, absent one, a
-// fallback summary) for the receipt's approach field (dossier id-MO45L7P5UABACWUV4ACVYRRDRT).
-// Attention is an optional signal emitted when a hosted session pauses awaiting human approval
-// or input (SPEC §8.3, attention signal).
+// Approach rides alongside its own Output event (SPEC §12.2). Output carries the final answer
+// (including structured text or JSON emitted by read-only roles: auditor, proposer, coordinator,
+// reviewer). Progress carries optional non-final status or streamed text fragments shown in the
+// live stream and counted as activity for silent-run detection, but excluded from the final
+// output and parsed answer. Approach carries a worker runtime's extraction of the final message's
+// "Approach:" section (or, absent one, a fallback summary) for the receipt's approach field
+// (dossier id-MO45L7P5UABACWUV4ACVYRRDRT). Attention is an optional signal emitted when a hosted
+// session pauses awaiting human approval or input (SPEC §8.3, attention signal).
 type Event struct {
 	SessionID string                 `json:"session_id,omitempty"`
 	Output    string                 `json:"output,omitempty"`
+	Progress  string                 `json:"progress,omitempty"`
 	Approach  string                 `json:"approach,omitempty"`
 	Usage     *Usage                 `json:"usage,omitempty"`
 	Exit      *ExitEvent             `json:"exit,omitempty"`

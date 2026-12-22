@@ -88,9 +88,7 @@ type Run struct {
 	IntentRev                Revision `json:"intent_rev"`
 	Tokens                   *int64   `json:"tokens,omitempty"`
 	ReservedCost             float64  `json:"reserved_cost"`
-	// CostCapUSD is the run hard cap (SPEC §10.1): the node stops the runtime and
-	// fails the run once measured spend crosses it. Nil means no cap is known.
-	CostCapUSD       *float64       `json:"cost_cap_usd,omitempty"`
+	// Cost is observed only and never limits a run (SPEC §10.1).
 	Cost             *float64       `json:"cost,omitempty"`
 	CostBasis        *Basis         `json:"cost_basis,omitempty"`
 	StartedAt        time.Time      `json:"started_at"`

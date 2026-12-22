@@ -104,7 +104,10 @@ is offline. The handshake is optional.
 
 Both commands run under the account that configured the local integration and
 have no wire version. The message verifier uses its paired account to check
-alice's original message. It exits zero with a negative reply when the message
+alice's original message against the chat host's own record of who composed it.
+An agent's session transcript cannot tell a person's input from a message
+another agent forwarded, so a verifier built on it lets an agent approve in the
+owner's name. It exits zero with a negative reply when the message
 cannot be verified. The separate acceptance probe runs in the assigned worktree
 and records a failed check when the command exits 1.
 

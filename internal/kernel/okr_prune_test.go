@@ -9,6 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestOKRPruneRemovesOnlyEmptyClosedRecords covers `teuet okr prune` (SPEC §2.6, requirement 1): a
@@ -35,7 +36,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 	objB := unwrap(svc.CreateObjective(ctx, owner, "Shipped", 2))(t)
 	krB := unwrap(svc.CreateKeyResult(ctx, owner, objB.ID, "Has dossier"))(t)
 	dB := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: krB.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
-	worker := unwrap(svc.StartRun(ctx, owner, StartRunRequest{dB.ID, dB.Rev, domain.RunWorker, 1}))(t)
+	worker := testutil.SeedRun(t, db, dB, domain.RunWorker, "node", clock.at)
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactDeployReceipt, string(worker.ID)))))(t)
 	dB = unwrap(svc.Dossier(ctx, dB.ID))(t)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(dB, "approve", domain.DecisionApprove)))(t)
@@ -213,7 +214,7 @@ func TestOKRPruneRemovesShellWithOnlyCancelledDossiers(t *testing.T) {
 	// d1 got as far as a run before it was abandoned; cancelling it revokes that run but leaves
 	// the run row behind, a dependent row the prune must also clean up.
 	d1 := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "First attempt"}}))(t)
-	unwrap(svc.StartRun(ctx, owner, StartRunRequest{d1.ID, d1.Rev, domain.RunWorker, 1}))(t)
+	testutil.SeedRun(t, db, d1, domain.RunWorker, "node", clock.at)
 	d1 = unwrap(svc.Dossier(ctx, d1.ID))(t)
 	unwrap(svc.ApplySteer(ctx, owner, steer.Request{DossierID: d1.ID, BaseRev: &d1.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel, Payload: domain.SteerPayload{}}))(t)
 	d1 = unwrap(svc.Dossier(ctx, d1.ID))(t)
@@ -302,7 +303,7 @@ func TestOKRPruneKeepsShellWithConfirmedDossier(t *testing.T) {
 	obj := unwrap(svc.CreateObjective(ctx, owner, "Shipped", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Has a confirmed dossier"))(t)
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
-	worker := unwrap(svc.StartRun(ctx, owner, StartRunRequest{d.ID, d.Rev, domain.RunWorker, 1}))(t)
+	worker := testutil.SeedRun(t, db, d, domain.RunWorker, "node", clock.at)
 	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactDeployReceipt, string(worker.ID)))))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(d, "approve-confirmed", domain.DecisionApprove)))(t)

@@ -10,6 +10,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
@@ -42,8 +43,7 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 			}
 			d := unwrap(svc.CreateDossier(ctx, owner, draft))(t)
 			start := func(role domain.RunRole) domain.Run {
-				current := unwrap(svc.Dossier(ctx, d.ID))(t)
-				return unwrap(svc.StartRun(ctx, owner, StartRunRequest{d.ID, current.Rev, role, 1}))(t)
+				return testutil.SeedRun(t, db, d, role, "node", clock.at)
 			}
 			observations := func(id domain.ID) int {
 				t.Helper()

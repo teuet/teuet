@@ -311,3 +311,49 @@ func TestReviewCitesChangedPathWithoutLine(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewCitationAcceptsLineAnchors(t *testing.T) {
+	changed := []string{"data/table.json", "data/my file.json", "item.go"}
+	for _, tc := range []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{
+			name: "absolute link with range",
+			out:  "Verified [link](file:///work/checkout/data/table.json#L1-L433) looks good.",
+			want: true,
+		},
+		{
+			name: "relative path with anchor",
+			out:  "Checked data/table.json#L12.",
+			want: true,
+		},
+		{
+			name: "encoded space in file link",
+			out:  "Reviewed [file](file:///work/checkout/data/my%20file.json#L5-L20).",
+			want: true,
+		},
+		{
+			name: "existing colon form",
+			out:  "No issues in item.go:42.",
+			want: true,
+		},
+		{
+			name: "anchor on unchanged file",
+			out:  "Only checked [other](file:///work/checkout/docs/other.md#L10-L20).",
+			want: false,
+		},
+		{
+			name: "changed name is suffix of longer file name",
+			out:  "Checked [other](file:///work/checkout/data/bigitem.go#L1-L5) and other_item.go#L3.",
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reviewCitesChangedFile(tc.out, changed); got != tc.want {
+				t.Errorf("reviewCitesChangedFile(%q) = %v, want %v", tc.out, got, tc.want)
+			}
+		})
+	}
+}

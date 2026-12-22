@@ -750,6 +750,33 @@ func TestReadyAlertsKeepRecipientMembershipWhenAnotherOwnerRecovers(t *testing.T
 	})
 }
 
+func TestReadyAlertReportsModelTier(t *testing.T) {
+	f := newAuditFixture(t)
+	f.insertDossier(domain.Dossier{ID: "alice-work", Owner: "alice", State: domain.DossierOpen,
+		WaitingOn: domain.WaitNode, MinModelTier: new(domain.TierHigh)})
+	now := baseTime.Add(audit.ReadyUnrunnableAfter)
+	f.update(func(tx store.Tx) error {
+		node := domain.Node{ID: "alice-node", Owner: "alice", Rev: 1, Runtimes: []string{"fake"},
+			TokenHash: domain.Hash(strings.Repeat("a", 64)), RegisteredAt: now}
+		if err := tx.InsertNode(t.Context(), node, f.ev(domain.EventNodeRegistered, domain.EntityNode, node.ID, nil, now)); err != nil {
+			return err
+		}
+		pool := domain.PoolSnapshot{ID: "alice-pool", NodeID: node.ID, Runtime: "fake", Models: []string{"alice"}}
+		result, err := f.eng.RunDetectors(t.Context(), tx, []domain.PoolSnapshot{pool}, now)
+		if err != nil {
+			return err
+		}
+		for _, alert := range result.Opened {
+			if alert.Kind == domain.AlertReadyUnrunnable && alert.RootCauseKey == "ready_unrunnable:model_tier" &&
+				strings.Contains(alert.Message, "required tier") {
+				return nil
+			}
+		}
+		t.Fatalf("expected a model tier alert, got %+v", result.Opened)
+		return nil
+	})
+}
+
 func TestDispatchStallNamesRoleWhenRuntimeUnassigned(t *testing.T) {
 	f := newAuditFixture(t)
 	now := baseTime.Add(time.Hour)

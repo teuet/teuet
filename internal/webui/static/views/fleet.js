@@ -188,12 +188,15 @@ function poolUpdate(row, p, hideStaleReason) {
   ].filter(Boolean).join(' · ');
   const realRuntime = quotaRuntimes.has(p.runtime);
   const units = failed ? null : remaining;
-  const reportedReason = p.remaining_fraction?.unavailable;
+  const reportedReason = p.unavailable === "awaiting_probe" ? p.unavailable : p.remaining_fraction?.unavailable;
   const reason = failed && (!reportedReason || reportedReason === PROBE_OMITTED_UNITS)
     ? "quota_probe_failed"
     : realRuntime && reportedReason === PROBE_OMITTED_UNITS ? "quota_source_unsupported" : reportedReason;
   const staleShownOnHeader = Boolean(hideStaleReason) && reason === PROBE_STALE;
-  const sig = JSON.stringify([label, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.probe_ok, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
+  const reserve = p.reserve_percent == null ? "" : p.actual_remaining_percent == null || (v == null && units == null)
+    ? t("fleet.quotaReserve", { reserve: p.reserve_percent })
+    : t("fleet.quotaActualAndReserve", { left: p.actual_remaining_percent, reserve: p.reserve_percent });
+  const sig = JSON.stringify([label, reserve, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.probe_ok, p.unavailable, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
   if (row._sig === sig) return;
   row._sig = sig;
   const uninformative = v == null && p.circuit !== "open" && (reason === PROBE_OMITTED_UNITS || staleShownOnHeader);
@@ -212,10 +215,11 @@ function poolUpdate(row, p, hideStaleReason) {
       el("span", { class: "fleet-pool-reason muted" }, humanToken("reason", reason || t("common.unavailableReason"))),
     );
   }
-  if (v != null || units != null) {
+  if (reserve || v != null || units != null) {
     const reset = parseDate(p.resets_at);
     const measured = realRuntime && (p.remaining_fraction?.basis === "measured" || p.remaining_units?.basis === "measured");
     const detail = [
+      reserve,
       p.window ? t("fleet.quotaWindow", { window: p.window }) : measured && t("fleet.quotaWindowMissing"),
       reset ? t("fleet.quotaReset", { time: fmtTime(reset) }) : measured && t("fleet.quotaResetMissing"),
     ].filter(Boolean).join(" · ");

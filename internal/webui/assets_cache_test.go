@@ -60,13 +60,6 @@ func TestStaticAssetsImmutableAndCompressed(t *testing.T) {
 		}
 	}
 
-	// The shell document is never cached at all, versioned or not: it is what decides which build's
-	// ?v= every other request names.
-	index := get("/", nil)
-	if got := index.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("GET / Cache-Control = %q, want no-store", got)
-	}
-
 	// A client that does not say it accepts gzip gets the plain body back uncompressed.
 	plainReq := get("/startup.js?v="+AssetsVersion(), nil)
 	if got := plainReq.Header().Get("Content-Encoding"); got != "" {

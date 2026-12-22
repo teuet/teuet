@@ -7,14 +7,14 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestAdmitPrefersHealthyPoolBeforeAnyFailure(t *testing.T) {
+func TestAdmitUsesLowQuotaPoolWithMoreUnits(t *testing.T) {
 	at := domain.UTC(testNow)
-	low := freshPool("pool-a", 500, at) // most units, but near its quota floor
+	low := freshPool("pool-a", 500, at)
 	low.RemainingFraction = domain.Measured(0.05, at)
 	healthy := freshPool("pool-b", 100, at)
 	got := New(nil).Admit(AdmitRequest{CandidatePools: []domain.PoolSnapshot{low, healthy}, BatchSize: 1, Now: at})
-	if !got.Admitted || got.PoolID != "pool-b" {
-		t.Fatalf("admit = %+v, want healthy pool-b", got)
+	if !got.Admitted || got.PoolID != "pool-a" {
+		t.Fatalf("admit = %+v, want pool-a with more units", got)
 	}
 }
 

@@ -1318,3 +1318,31 @@ func TestNodeRegisterRejectsUnregisteredRepo(t *testing.T) {
 func (f *fleetKernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return domain.GoalsView{}, nil
 }
+
+func TestPoolLineShowsReserve(t *testing.T) {
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	view := domain.NowView{
+		AsOf: at,
+		Pools: domain.Measured([]domain.PoolSnapshot{
+			{ID: "pool-alice", Runtime: "codex", RemainingFraction: domain.Measured(0.0, at),
+				QuotaWindow: domain.QuotaWindow{ActualRemainingPercent: new(8.0), ReservePercent: new(10.0)}},
+			{ID: "pool-bob", Runtime: "claude", RemainingFraction: domain.Measured(0.08, at)},
+		}, at),
+	}
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	for locale, want := range map[string]string{"en_US.UTF-8": "8% left, 10% reserved", "zh_CN.UTF-8": "剩余 8%，预留 10%"} {
+		t.Run(locale, func(t *testing.T) {
+			t.Setenv("LANG", locale)
+			out := formatNowWithOptions(encodeNow(view), false)
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "pool-bob") && !strings.HasSuffix(line, "quota=0.08") {
+					t.Errorf("pool without a reserve changed: %q", line)
+				}
+			}
+			if !strings.Contains(out, "pool-bob") || !strings.Contains(out, "quota=0.00  "+want) {
+				t.Fatalf("expected both pool lines and localized reserve %q, got %s", want, out)
+			}
+		})
+	}
+}

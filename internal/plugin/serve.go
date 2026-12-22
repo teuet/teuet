@@ -60,6 +60,9 @@ func validateEvent(ev Event) error {
 	if ev.Output != "" {
 		count++
 	}
+	if ev.Progress != "" {
+		count++
+	}
 	if ev.Usage != nil {
 		count++
 		if (ev.Usage.Tokens != nil && *ev.Usage.Tokens < 0) || (ev.Usage.Cost != nil && *ev.Usage.Cost < 0) {

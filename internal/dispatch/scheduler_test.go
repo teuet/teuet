@@ -191,3 +191,147 @@ func TestEnqueueAppliesLeaseEligibility(t *testing.T) {
 		t.Fatalf("lease did not take the queued arm: %+v", lease.Run)
 	}
 }
+
+func TestCoordinatorRunsAreNotStarved(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	seedItem := func(tx *fakeTx, base domain.Dossier, id, krID, owner string, at time.Time) domain.Run {
+		d := base
+		d.ID = domain.ID(id)
+		d.KRID = domain.ID(krID)
+		d.Owner = domain.ID(owner)
+		tx.dossiers[d.ID] = d
+		r := domain.Run{
+			ID:        domain.ID("run-" + id),
+			DossierID: &d.ID,
+			Role:      domain.RunWorker,
+			IntentRev: d.Intent.Rev,
+			StartedAt: at,
+		}
+		tx.runs[r.ID] = r
+		return r
+	}
+
+	seedFixture := func() (*fakeTx, domain.Dossier, domain.Node) {
+		tx, d, node, _ := seedBasicFixture(now)
+		node.AcceptFrom = []domain.ID{"alice", "bob"}
+		node.QuotaSharing = domain.QuotaTeamPool
+		tx.nodes[node.ID] = node
+		return tx, d, node
+	}
+
+	t.Run("coordinator run is leased on the next pull even while item runs keep arriving", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "starve"})
+
+		w1 := seedItem(tx, d, "dos-a", "kr-1", "alice", now)
+		seedItem(tx, d, "dos-b", "kr-1", "alice", now.Add(time.Second))
+
+		first, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(2 * time.Second)})
+		if err != nil {
+			t.Fatalf("first Pull: %v", err)
+		}
+		if !first.Leased || first.Run.ID != w1.ID {
+			t.Fatalf("first Pull = %+v, want %s", first.Run, w1.ID)
+		}
+
+		// Refill the queue with another item run and enqueue a coordinator run after it.
+		seedItem(tx, d, "dos-c", "kr-1", "bob", now.Add(3*time.Second))
+		coordRun := domain.Run{
+			ID:        "run-coord-1",
+			Role:      domain.RunCoordinator,
+			ShardKey:  "KR:kr-1",
+			StartedAt: now.Add(4 * time.Second),
+		}
+		tx.runs[coordRun.ID] = coordRun
+
+		next, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(5 * time.Second)})
+		if err != nil {
+			t.Fatalf("next Pull: %v", err)
+		}
+		if !next.Leased || next.Run.ID != coordRun.ID {
+			t.Fatalf("next Pull = %+v, want coordinator run %s", next.Run, coordRun.ID)
+		}
+	})
+
+	t.Run("higher objective priority wins over lower-priority coordinator run", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "prio"})
+
+		human := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+		tx.objectives["obj-0"] = domain.Objective{ID: "obj-0", Title: "Urgent", Priority: 0, CreatedBy: human, CreatedAt: now}
+		tx.krs["kr-0"] = domain.KeyResult{ID: "kr-0", ObjectiveID: "obj-0", Title: "Top KR", CreatedBy: human, CreatedAt: now}
+
+		highItem := seedItem(tx, d, "dos-high", "kr-0", "bob", now.Add(2*time.Second))
+		coordRun := domain.Run{
+			ID:        "run-coord-low",
+			Role:      domain.RunCoordinator,
+			ShardKey:  "KR:kr-1",
+			StartedAt: now,
+		}
+		tx.runs[coordRun.ID] = coordRun
+		seedItem(tx, d, "dos-low", "kr-1", "alice", now.Add(time.Second))
+
+		first, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(3 * time.Second)})
+		if err != nil {
+			t.Fatalf("first Pull: %v", err)
+		}
+		if !first.Leased || first.Run.ID != highItem.ID {
+			t.Fatalf("first Pull = %+v, want higher-priority item %s", first.Run, highItem.ID)
+		}
+
+		second, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(4 * time.Second)})
+		if err != nil {
+			t.Fatalf("second Pull: %v", err)
+		}
+		if !second.Leased || second.Run.ID != coordRun.ID {
+			t.Fatalf("second Pull = %+v, want coordinator run %s", second.Run, coordRun.ID)
+		}
+	})
+
+	t.Run("audit and proposal runs stay behind item work", func(t *testing.T) {
+		tx, d, node := seedFixture()
+		s := New(&seqIDs{prefix: "meta"})
+
+		auditRun := domain.Run{
+			ID:        "run-audit",
+			Role:      domain.RunAuditor,
+			ShardKey:  "KR:kr-1",
+			StartedAt: now,
+		}
+		proposalRun := domain.Run{
+			ID:        "run-proposal",
+			Role:      domain.RunProposer,
+			ShardKey:  "KR:kr-1",
+			StartedAt: now.Add(time.Second),
+		}
+		tx.runs[auditRun.ID] = auditRun
+		tx.runs[proposalRun.ID] = proposalRun
+		itemRun := seedItem(tx, d, "dos-item", "kr-1", "alice", now.Add(2*time.Second))
+
+		first, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(3 * time.Second)})
+		if err != nil {
+			t.Fatalf("first Pull: %v", err)
+		}
+		if !first.Leased || first.Run.ID != itemRun.ID {
+			t.Fatalf("first Pull = %+v, want item run %s", first.Run, itemRun.ID)
+		}
+
+		second, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(4 * time.Second)})
+		if err != nil {
+			t.Fatalf("second Pull: %v", err)
+		}
+		if !second.Leased || second.Run.ID != auditRun.ID {
+			t.Fatalf("second Pull = %+v, want audit run %s", second.Run, auditRun.ID)
+		}
+
+		third, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(5 * time.Second)})
+		if err != nil {
+			t.Fatalf("third Pull: %v", err)
+		}
+		if !third.Leased || third.Run.ID != proposalRun.ID {
+			t.Fatalf("third Pull = %+v, want proposal run %s", third.Run, proposalRun.ID)
+		}
+	})
+}

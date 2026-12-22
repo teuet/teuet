@@ -423,6 +423,9 @@ const (
 type QuotaWindow struct {
 	Window   string     `json:"window,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	// Display metadata. Routing uses the adjusted readings on PoolSnapshot.
+	ActualRemainingPercent *float64 `json:"actual_remaining_percent,omitempty"`
+	ReservePercent         *float64 `json:"reserve_percent,omitempty"`
 }
 
 type PoolSnapshot struct {
@@ -487,6 +490,10 @@ const PoolUnavailableRuntimeNotServed = "runtime_not_served"
 // §8.4). A fresh successful probe on the pool clears it (SPEC §8.1): it is not a
 // credential/quota incident, so it does not use the pool's Circuit field.
 const PoolUnavailableRepeatedLeaseLoss = "repeated_lease_loss"
+
+// PoolUnavailableAwaitingProbe marks a pool its node serves again but has not probed
+// since it was retired. The next probe report clears it.
+const PoolUnavailableAwaitingProbe = "awaiting_probe"
 
 // PathClaim records soft file-path ownership for an active run in one repository (SPEC §4.9).
 // An empty Paths slice claims the whole repository.

@@ -98,6 +98,7 @@ type RuntimeSpec struct {
 	ModelCapabilities []domain.ModelCapability     `json:"model_capabilities,omitempty"`
 	TierLines         map[domain.ModelTier]float64 `json:"tier_lines,omitempty"`
 	Source            string                       `json:"source,omitempty"`
+	Reserve           *float64                     `json:"reserve,omitempty"`
 	Date              string                       `json:"date,omitempty"`
 
 	declarations *runtimeJSON
@@ -129,6 +130,9 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 	}
 	*s = RuntimeSpec(raw.runtimeSpecFields)
 	s.declarations = &raw
+	if s.Reserve != nil && (*s.Reserve < 0 || *s.Reserve >= 100) {
+		return errors.New("reserve must be at least 0 and below 100")
+	}
 	if s.Date != "" {
 		if _, err := time.Parse(time.DateOnly, s.Date); err != nil {
 			return fmt.Errorf("invalid declaration date %q: %w", s.Date, err)

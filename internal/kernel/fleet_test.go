@@ -1990,8 +1990,8 @@ func TestStaleQuotaSurvivesSweep(t *testing.T) {
 
 // TestCostIsObserveOnlyWhileWallCapStillStops is the SPEC §10.1 acceptance: spend far
 // past every former dollar cap (team rolling cap, default run and dossier caps, the
-// dossier's own cost cap) never parks the dossier and the next run leases without a run
-// cap, while cost stays recorded and shown. The dossier's wall-time cap still holds it.
+// dossier's own cost cap) never parks the dossier and the next run still leases,
+// while cost stays recorded and shown. The dossier's wall-time cap still holds it.
 func TestCostIsObserveOnlyWhileWallCapStillStops(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -2010,7 +2010,6 @@ func TestCostIsObserveOnlyWhileWallCapStillStops(t *testing.T) {
 	check(t, ff.svc.Sweep(ctx))
 	fail := func(run *domain.Run) {
 		t.Helper()
-		equal(t, "lease carries no run cap", run.CostCapUSD == nil, true)
 		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
 			ErrorClass: string(plugin.ErrorEnvironment), Cost: ptr(500.0), CostBasis: ptr(domain.BasisMeasured),

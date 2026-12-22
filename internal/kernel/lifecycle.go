@@ -319,6 +319,20 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if event.Payload.RequiredCapabilities != nil {
+			if len(*event.Payload.RequiredCapabilities) == 0 {
+				next.RequiredCapabilities = nil
+			} else {
+				next.RequiredCapabilities, err = orderedStrings(*event.Payload.RequiredCapabilities)
+				if err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+		}
+		detail.Changes, err = fieldChange(detail.Changes, "required_capabilities", d.RequiredCapabilities, next.RequiredCapabilities)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
 		if event.Payload.DependsOn != nil {
 			next.DependsOn = *event.Payload.DependsOn
 			if _, err := c.dependencyDepth(d.ID, next.DependsOn, true); err != nil {

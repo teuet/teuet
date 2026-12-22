@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -26,11 +27,31 @@ type registryRow struct {
 	StartTime  uint64    `json:"pid_start_time"`
 }
 
-// loadJSONRows reads a JSON array file of T, treating a missing or empty file as no
-// rows. It backs every small node-local list the node keeps across process restarts
-// (SPEC §9.11 and the active-run list below): one file, one array, one atomic rewrite.
-func loadJSONRows[T any](path string) ([]T, error) {
-	data, err := os.ReadFile(path)
+// rowRegistry is one small node-local list kept across process restarts: a JSON array
+// file of T, one row per run, replaced atomically on every change. One node process
+// writes it, serialized by mu. A nil *rowRegistry (Config.StateDir unset) makes every
+// method a no-op, so the feature is opt-in and costs nothing when disabled.
+type rowRegistry[T any] struct {
+	mu    sync.Mutex
+	path  string
+	runID func(T) domain.ID
+}
+
+// newRowRegistry returns the registry in the named file under stateDir, or nil if
+// stateDir is empty.
+func newRowRegistry[T any](stateDir, name string, runID func(T) domain.ID) *rowRegistry[T] {
+	if stateDir == "" {
+		return nil
+	}
+	return &rowRegistry[T]{path: filepath.Join(stateDir, name), runID: runID}
+}
+
+// load returns the rows, treating a missing or empty file as none.
+func (r *rowRegistry[T]) load() ([]T, error) {
+	if r == nil {
+		return nil, nil
+	}
+	data, err := os.ReadFile(r.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -47,10 +68,13 @@ func loadJSONRows[T any](path string) ([]T, error) {
 	return rows, nil
 }
 
-// rewriteJSONRows atomically replaces path's contents with rows, 0600: a temp file in
-// the same directory, written and closed, then renamed over path.
-func rewriteJSONRows[T any](path string, rows []T) error {
-	dir := filepath.Dir(path)
+// rewrite atomically replaces the registry's contents with rows, 0600: a temp file in
+// the same directory, written and closed, then renamed over the registry file.
+func (r *rowRegistry[T]) rewrite(rows []T) error {
+	if r == nil {
+		return nil
+	}
+	dir := filepath.Dir(r.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -74,43 +98,11 @@ func rewriteJSONRows[T any](path string, rows []T) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), r.path)
 }
 
-// processRegistry is the single file backing the node's adapter process registry. One
-// node process writes it, serialized by mu. A nil *processRegistry (Config.StateDir
-// unset) makes every method a no-op, so the feature is opt-in and costs nothing when
-// disabled.
-type processRegistry struct {
-	mu   sync.Mutex
-	path string
-}
-
-// newProcessRegistry returns the registry under stateDir, or nil if stateDir is empty.
-func newProcessRegistry(stateDir string) *processRegistry {
-	if stateDir == "" {
-		return nil
-	}
-	return &processRegistry{path: filepath.Join(stateDir, registryFileName)}
-}
-
-func (r *processRegistry) load() ([]registryRow, error) {
-	if r == nil {
-		return nil, nil
-	}
-	return loadJSONRows[registryRow](r.path)
-}
-
-// rewrite atomically replaces the registry's contents with rows, 0600.
-func (r *processRegistry) rewrite(rows []registryRow) error {
-	if r == nil {
-		return nil
-	}
-	return rewriteJSONRows(r.path, rows)
-}
-
-// record persists row, replacing any existing row for the same RunID.
-func (r *processRegistry) record(row registryRow) error {
+// record persists row, replacing any existing row for the same run.
+func (r *rowRegistry[T]) record(row T) error {
 	if r == nil {
 		return nil
 	}
@@ -120,17 +112,13 @@ func (r *processRegistry) record(row registryRow) error {
 	if err != nil {
 		return err
 	}
-	out := rows[:0]
-	for _, existing := range rows {
-		if existing.RunID != row.RunID {
-			out = append(out, existing)
-		}
-	}
-	return r.rewrite(append(out, row))
+	id := r.runID(row)
+	rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == id })
+	return r.rewrite(append(rows, row))
 }
 
 // forget removes runID's row, if any.
-func (r *processRegistry) forget(runID domain.ID) error {
+func (r *rowRegistry[T]) forget(runID domain.ID) error {
 	if r == nil {
 		return nil
 	}
@@ -140,17 +128,18 @@ func (r *processRegistry) forget(runID domain.ID) error {
 	if err != nil {
 		return err
 	}
-	out := rows[:0]
-	changed := false
-	for _, existing := range rows {
-		if existing.RunID == runID {
-			changed = true
-			continue
-		}
-		out = append(out, existing)
-	}
-	if !changed {
+	n := len(rows)
+	rows = slices.DeleteFunc(rows, func(existing T) bool { return r.runID(existing) == runID })
+	if len(rows) == n {
 		return nil
 	}
-	return r.rewrite(out)
+	return r.rewrite(rows)
+}
+
+// processRegistry is the node's adapter process registry.
+type processRegistry = rowRegistry[registryRow]
+
+// newProcessRegistry returns the registry under stateDir, or nil if stateDir is empty.
+func newProcessRegistry(stateDir string) *processRegistry {
+	return newRowRegistry(stateDir, registryFileName, func(row registryRow) domain.ID { return row.RunID })
 }

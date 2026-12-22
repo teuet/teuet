@@ -106,10 +106,16 @@ Set the file mode to `0600` and use the pool IDs for this node.
 ```
 
 `teuet node run` reads these declarations at startup and on every restart.
+Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet.
 Each model can be a name or an object with routing attributes. Repeat
 `--runtime` to override the file's entire runtime list for one invocation.
 If the file is absent, the runtime list saved by `teuet join` supplies the
 defaults.
+
+Model `tags` express preferences. Within the selected tier band, dispatch
+prefers a model whose tags match the work's tags or task type. When no model
+matches, any otherwise eligible model can take the work. A model tagged only
+`rebase` is reserved for mechanical rebase work.
 
 `teuet node doctor` checks qualification using locally available
 credentials. Qualification can run a model turn. If one runtime fails,
@@ -214,7 +220,7 @@ machine's joined profile the same way every other node command does. It
 exposes four tools: `next_item` (lease one work item; returns the brief and
 available repository IDs and base refs), `heartbeat` (renew the lease),
 `submit` (submit the run receipt for node-side verification), and `ask` (open an Ask). A human token gets the operator tools instead
-(`progress`, `dispatch`, `steer`, `answer`, `findings`, `node_health`).
+(`progress`, `dispatch`, `steer`, `answer`, `findings`, `node_health`, `attention`).
 
 **Verify:** your MCP client lists `next_item`, `heartbeat`, `submit`, and
 `ask` as available tools once it connects.

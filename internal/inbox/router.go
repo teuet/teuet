@@ -386,7 +386,7 @@ func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []d
 		if key.cause == "" {
 			key.item = ask.ID
 		}
-		group := add(key, effectiveAskTier(ask, now))
+		group := add(key, EffectiveAskTier(ask, now))
 		if ask.DossierIDs == nil {
 			ask.DossierIDs = []domain.ID{}
 		}
@@ -466,7 +466,8 @@ func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []d
 	return groups
 }
 
-func effectiveAskTier(ask domain.Ask, now time.Time) domain.InboxTier {
+// EffectiveAskTier returns the inbox tier for an Ask at now.
+func EffectiveAskTier(ask domain.Ask, now time.Time) domain.InboxTier {
 	tier := ask.Tier
 	if tier != domain.InboxP0 && tier != domain.InboxP1 && tier != domain.InboxFYI {
 		tier = domain.InboxP1

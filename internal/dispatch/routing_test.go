@@ -285,8 +285,8 @@ func TestUndeclaredModelIsMid(t *testing.T) {
 			}
 			d.MinModelTier = tierPtr(domain.TierHigh)
 			tx.dossiers[d.ID] = d
-			if got := WorkerEligibility(d, []domain.Node{tx.nodes[pool.NodeID]}, []domain.PoolSnapshot{pool}, BudgetFacts{}, now); got != RejectBudget {
-				t.Errorf("high-floor eligibility rejection = %q, want %q", got, RejectBudget)
+			if got := WorkerEligibility(d, []domain.Node{tx.nodes[pool.NodeID]}, []domain.PoolSnapshot{pool}, BudgetFacts{}, now); got != RejectModelTier {
+				t.Errorf("high-floor eligibility rejection = %q, want %q", got, RejectModelTier)
 			}
 		})
 	}
@@ -314,4 +314,180 @@ func TestRunRecordsPickedEffortTier(t *testing.T) {
 			t.Errorf("run = %+v, want medium at mid tier", run)
 		}
 	}
+}
+
+func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	setup := func(caps []string, nodeCaps []string, bobUnits int) (*fakeTx, domain.Dossier) {
+		tx, d, node, alicePool := seedBasicFixture(now)
+		node.Runtimes = []string{"alice-rt", "bob-rt"}
+		node.Capabilities = nodeCaps
+		tx.nodes[node.ID] = node
+
+		alicePool.ID = "pool-alice"
+		alicePool.Runtime = "alice-rt"
+		alicePool.Models = []string{"alice-mid"}
+		alicePool.ModelCapabilities = []domain.ModelCapability{
+			{Name: "alice-mid", Tier: domain.TierMid, Cost: costPtr(0.1)},
+		}
+		alicePool.RemainingUnits = intReading(5)
+
+		bobPool := alicePool
+		bobPool.ID = "pool-bob"
+		bobPool.Runtime = "bob-rt"
+		bobPool.Models = []string{"bob-mid"}
+		bobPool.ModelCapabilities = []domain.ModelCapability{
+			{Name: "bob-mid", Tier: domain.TierMid, Cost: costPtr(0.5)},
+		}
+		bobPool.RemainingUnits = intReading(bobUnits)
+
+		tx.pools = map[domain.ID]domain.PoolSnapshot{
+			alicePool.ID: alicePool,
+			bobPool.ID:   bobPool,
+		}
+		d.RequiredCapabilities = caps
+		tx.dossiers[d.ID] = d
+		return tx, d
+	}
+
+	t.Run("named runtime chosen over cheaper", func(t *testing.T) {
+		tx, d := setup([]string{"bob-rt"}, []string{"gpu"}, 5)
+		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Now: now,
+		})
+		if err != nil || !res.Queued || res.Run == nil {
+			t.Fatalf("worker enqueue = %+v, err = %v", res, err)
+		}
+		if res.Run.Runtime != "bob-rt" || res.Run.PoolID != "pool-bob" {
+			t.Fatalf("worker run = %s/%s, want bob-rt/pool-bob", res.Run.Runtime, res.Run.PoolID)
+		}
+	})
+
+	t.Run("waits on quota without moving to other runtime", func(t *testing.T) {
+		tx, d := setup([]string{"bob-rt"}, []string{"gpu"}, 0)
+		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Now: now,
+		})
+		if err != nil {
+			t.Fatalf("worker enqueue error = %v", err)
+		}
+		if res.Queued {
+			t.Fatalf("worker unexpectedly moved to %s/%s", res.Run.Runtime, res.Run.PoolID)
+		}
+		if res.WaitReason != domain.WaitQuota || res.Cause != string(RejectQuota) {
+			t.Fatalf("wait = %s, cause = %s, want quota/%s", res.WaitReason, res.Cause, RejectQuota)
+		}
+	})
+
+	t.Run("reviewer may use other runtime", func(t *testing.T) {
+		tx, d := setup([]string{"bob-rt"}, []string{"gpu"}, 0)
+		d.State = domain.DossierDelivered
+		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery-1"), IntentRev: d.Intent.Rev, DeliveredAt: now}
+		tx.dossiers[d.ID] = d
+		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunReviewer, Now: now,
+		})
+		if err != nil || !res.Queued || res.Run == nil {
+			t.Fatalf("reviewer enqueue = %+v, err = %v", res, err)
+		}
+		if res.Run.Runtime != "alice-rt" || res.Run.PoolID != "pool-alice" {
+			t.Fatalf("reviewer run = %s/%s, want alice-rt/pool-alice", res.Run.Runtime, res.Run.PoolID)
+		}
+	})
+
+	t.Run("node capability still enforced for worker and reviewer", func(t *testing.T) {
+		tx, d := setup([]string{"bob-rt", "gpu"}, []string{"gpu"}, 5)
+		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Now: now,
+		})
+		if err != nil || !res.Queued || res.Run.Runtime != "bob-rt" {
+			t.Fatalf("worker with gpu = %+v, err = %v", res, err)
+		}
+
+		txMissing, dMissing := setup([]string{"bob-rt", "gpu"}, nil, 5)
+		workerRes, err := New(&seqIDs{}).Enqueue(t.Context(), txMissing, EnqueueRequest{
+			DossierID: dMissing.ID, Role: domain.RunWorker, Now: now,
+		})
+		if err != nil || workerRes.Queued || workerRes.Cause != string(RejectCapabilities) || workerRes.WaitReason != domain.WaitNode {
+			t.Fatalf("worker missing gpu = %+v, err = %v", workerRes, err)
+		}
+
+		dMissing.State = domain.DossierDelivered
+		dMissing.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery-1"), IntentRev: dMissing.Intent.Rev, DeliveredAt: now}
+		txMissing.dossiers[dMissing.ID] = dMissing
+		revRes, err := New(&seqIDs{}).Enqueue(t.Context(), txMissing, EnqueueRequest{
+			DossierID: dMissing.ID, Role: domain.RunReviewer, Now: now,
+		})
+		if err != nil || revRes.Queued || revRes.Cause != string(RejectCapabilities) || revRes.WaitReason != domain.WaitNode {
+			t.Fatalf("reviewer missing gpu = %+v, err = %v", revRes, err)
+		}
+	})
+
+	t.Run("node capability matching runtime does not admit other runtime", func(t *testing.T) {
+		tx, d := setup([]string{"bob-rt"}, []string{"gpu", "bob-rt"}, 0)
+		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Now: now,
+		})
+		if err != nil {
+			t.Fatalf("worker enqueue error = %v", err)
+		}
+		if res.Queued {
+			t.Fatalf("worker unexpectedly moved to %s/%s", res.Run.Runtime, res.Run.PoolID)
+		}
+		if res.WaitReason != domain.WaitQuota || res.Cause != string(RejectQuota) {
+			t.Fatalf("wait = %s, cause = %s, want quota/%s", res.WaitReason, res.Cause, RejectQuota)
+		}
+	})
+
+	t.Run("reviewer leases on alice-rt when remote node declares bob-rt without pool", func(t *testing.T) {
+		tx, d, aliceNode, alicePool := seedBasicFixture(now)
+		aliceNode.Runtimes = []string{"alice-rt"}
+		aliceNode.Capabilities = []string{"gpu"}
+		tx.nodes[aliceNode.ID] = aliceNode
+
+		bobNode := aliceNode
+		bobNode.ID = "node-bob"
+		bobNode.Runtimes = []string{"bob-rt"}
+		bobNode.Capabilities = nil
+		tx.nodes[bobNode.ID] = bobNode
+
+		alicePool.ID = "pool-alice"
+		alicePool.NodeID = aliceNode.ID
+		alicePool.Runtime = "alice-rt"
+		alicePool.Models = []string{"alice-mid"}
+		alicePool.ModelCapabilities = []domain.ModelCapability{
+			{Name: "alice-mid", Tier: domain.TierMid, Cost: costPtr(0.1)},
+		}
+		alicePool.RemainingUnits = intReading(5)
+		tx.pools = map[domain.ID]domain.PoolSnapshot{alicePool.ID: alicePool}
+
+		delivery := hashHex("delivery-1")
+		d.RequiredCapabilities = []string{"bob-rt"}
+		d.State = domain.DossierDelivered
+		d.Delivery = &domain.Delivery{ArtifactSHA256: delivery, IntentRev: d.Intent.Rev, DeliveredAt: now}
+		tx.dossiers[d.ID] = d
+		tx.artifacts[delivery] = domain.Artifact{SHA256: delivery, Type: domain.ArtifactCommit}
+		tx.repos["repo-1"] = domain.Repository{ID: "repo-1"}
+
+		sched := New(&seqIDs{})
+		enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunReviewer, Now: now,
+		})
+		if err != nil || !enq.Queued || enq.Run == nil {
+			t.Fatalf("reviewer enqueue = %+v, err = %v", enq, err)
+		}
+		if enq.Run.Runtime != "alice-rt" || enq.Run.PoolID != "pool-alice" {
+			t.Fatalf("reviewer queued = %s/%s, want alice-rt/pool-alice", enq.Run.Runtime, enq.Run.PoolID)
+		}
+
+		pull, err := sched.Pull(t.Context(), tx, PullRequest{
+			NodeID: aliceNode.ID, Now: now,
+		})
+		if err != nil || !pull.Leased || pull.Run == nil {
+			t.Fatalf("reviewer pull = %+v, err = %v", pull, err)
+		}
+		if pull.Run.Runtime != "alice-rt" || pull.Run.PoolID != "pool-alice" {
+			t.Fatalf("reviewer leased = %s/%s, want alice-rt/pool-alice", pull.Run.Runtime, pull.Run.PoolID)
+		}
+	})
 }

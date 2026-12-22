@@ -9,7 +9,7 @@ import (
 
 // TestCostIsObservedNeverGating covers SPEC §10.1: spend far past every former dollar cap
 // (team rolling cap, dossier cost cap, a zero default run cap) still dispatches at the
-// requested tier with an estimated cost and no run hard cap, while the dossier's own
+// requested tier with an estimated cost, while the dossier's own
 // wall-time cap still holds it back.
 func TestCostIsObservedNeverGating(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -29,12 +29,12 @@ func TestCostIsObservedNeverGating(t *testing.T) {
 		if err != nil || !enq.Queued {
 			t.Fatalf("Enqueue = %+v, %v; want queued despite $500 spent against $1 caps", enq, err)
 		}
-		if run := enq.Run; *run.ModelTier != string(domain.TierMid) || run.ReservedCost != 0.10 || run.CostCapUSD != nil {
-			t.Fatalf("queued run tier=%s reserved=%g cap=%v; want mid, the tier estimate, and no run cap", *run.ModelTier, run.ReservedCost, run.CostCapUSD)
+		if run := enq.Run; *run.ModelTier != string(domain.TierMid) || run.ReservedCost != 0.10 {
+			t.Fatalf("queued run tier=%s reserved=%g want mid and the tier estimate", *run.ModelTier, run.ReservedCost)
 		}
 		pull, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-		if err != nil || !pull.Leased || pull.Run.CostCapUSD != nil {
-			t.Fatalf("Pull = %+v, %v; want a lease with no run cap", pull, err)
+		if err != nil || !pull.Leased {
+			t.Fatalf("Pull = %+v, %v; want a lease", pull, err)
 		}
 	})
 

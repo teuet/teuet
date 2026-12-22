@@ -171,7 +171,7 @@ func TestTimedParkPreservesKnownHolds(t *testing.T) {
 		if version := unwrap(store.SQLiteSchemaVersion(ctx, path))(t); version < 6 {
 			t.Fatalf("schema version = %d, want at least 6", version)
 		}
-		f := &fixture{t: t, clock: clock, svc: New(db, clock, &sequentialIDs{}, Config{}, nil, nil)}
+		f := &fixture{t: t, store: db, clock: clock, svc: New(db, clock, &sequentialIDs{}, Config{}, nil, nil)}
 		assertTimedParkHold(t, f, "blocked", domain.WaitDeps, "upstream", "open", at)
 		assertTimedParkHold(t, f, "asked", domain.WaitHuman, "ask", "irreversible_risk", at)
 		for _, id := range []domain.ID{"answered", "withdrawn", "notice"} {
@@ -213,7 +213,7 @@ func newWaitFixture(t *testing.T) *fixture {
 	svc := New(db, clock, ids, Config{}, steer.New(ids), nil)
 	o := unwrap(svc.CreateObjective(t.Context(), owner, "Objective", 2))(t)
 	kr := unwrap(svc.CreateKeyResult(t.Context(), owner, o.ID, "Result"))(t)
-	return &fixture{t: t, clock: clock, svc: svc, kr: kr}
+	return &fixture{t: t, store: db, clock: clock, svc: svc, kr: kr}
 }
 
 func secondaryWaitDetail(t *testing.T, w domain.DossierWait) domain.WaitDetail {

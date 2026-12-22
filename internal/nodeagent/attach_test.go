@@ -131,3 +131,98 @@ func TestNodeAttachRefusesUnknownOrForeignRun(t *testing.T) {
 		t.Fatalf("FollowRunStream must not create a stream file for an unknown run (stat err = %v)", statErr)
 	}
 }
+
+// TestProgressCountsAsActivity verifies that Event.Progress updates the active lease's
+// last-event timestamp (for silent-run detection) and appears in the live stream, while
+// staying out of the final output and parsed answer.
+func TestProgressCountsAsActivity(t *testing.T) {
+	stateDir := t.TempDir()
+	clock := &stepClock{at: baseTime}
+	progressAt := baseTime.Add(5 * time.Minute)
+	run := domain.Run{ID: "run-progress", LeaseEpoch: 1, Role: domain.RunAuditor, Runtime: "fake", StartedAt: baseTime}
+	client := &fakeKernelClient{
+		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: `{"triggered":[]}`}},
+	}
+
+	activeReady := make(chan struct{})
+	emitProgress := make(chan struct{})
+	progressDone := make(chan struct{})
+	finish := make(chan struct{})
+	rt := &fakeRuntime{startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+		close(activeReady)
+		<-emitProgress
+		clock.at = progressAt
+		for _, line := range []string{"init agy-model", "tool read_file", `{"findings":`} {
+			if err := emit(plugin.Event{Progress: line}); err != nil {
+				return err
+			}
+		}
+		close(progressDone)
+		<-finish
+		if err := emit(plugin.Event{Output: `{"findings":[]}`}); err != nil {
+			return err
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+	}}
+	ag := &agent{
+		cfg:          Config{StateDir: stateDir},
+		client:       client,
+		clock:        clock,
+		runtimes:     map[string]plugin.Runtime{"fake": rt},
+		activeLeases: make(map[domain.ID]int64),
+		activeRuns:   newActiveRunRegistry(stateDir),
+	}
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		if worked, err := ag.RunOnce(t.Context()); err != nil || !worked {
+			t.Errorf("RunOnce = (%v, %v)", worked, err)
+		}
+	}()
+
+	<-activeReady
+	var buf syncBuffer
+	followDone := make(chan error, 1)
+	go func() { followDone <- FollowRunStream(t.Context(), stateDir, run.ID, &buf, time.Millisecond) }()
+
+	// Before any event arrives, lastEvent has not been set yet.
+	leases := ag.snapshotLeases()
+	if len(leases) != 1 || !leases[0].LastEventAt.IsZero() {
+		t.Fatalf("initial leases = %+v, want zero LastEventAt", leases)
+	}
+
+	close(emitProgress)
+	<-progressDone
+
+	// Progress events advance lastEvent so silent-run detection sees activity.
+	leases = ag.snapshotLeases()
+	if len(leases) != 1 || !leases[0].LastEventAt.Equal(progressAt) {
+		t.Fatalf("leases after progress = %+v, want LastEventAt %v", leases, progressAt)
+	}
+
+	close(finish)
+	if err := <-followDone; err != nil {
+		t.Fatalf("FollowRunStream = %v, want nil", err)
+	}
+	<-runDone
+
+	// Progress lines and final output appear in order in the live stream.
+	streamText := buf.String()
+	p1 := strings.Index(streamText, "init agy-model")
+	p2 := strings.Index(streamText, "tool read_file")
+	p3 := strings.Index(streamText, `{"findings":`)
+	outIdx := strings.Index(streamText, `{"findings":[]}`)
+	if p1 < 0 || p2 < 0 || p3 < 0 || outIdx < 0 || !(p1 < p2 && p2 < p3 && p3 < outIdx) {
+		t.Fatalf("live stream = %q, want progress lines followed by final output", streamText)
+	}
+
+	// Progress fragments were not added to the final output or parsed answer:
+	// the auditor JSON decoded cleanly on the first attempt with no format retry.
+	if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+		t.Fatalf("receipts = %+v, want single succeeded receipt", client.receipts)
+	}
+	if len(rt.startReqs) != 1 {
+		t.Fatalf("start count = %d, want 1 (progress must not corrupt parsed JSON output)", len(rt.startReqs))
+	}
+}

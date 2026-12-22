@@ -243,7 +243,7 @@ Request: `{"id": "...", "op": "...", ...payload}`
 | `probe` | `probe`: `{model?, env?}` | one `probe_result` |
 | `login` | `login`: `{env?}` | one `login_result` |
 | `inject` | `inject`: `{run_id, lease_epoch, text}` | one `inject_result` |
-| `start` | `start`: `{run_id, lease_epoch, session_id?, cwd, prompt, model, tier, effort?, sandbox, env?, cost_cap_usd?}` | zero or more `event`, then `done` |
+| `start` | `start`: `{run_id, lease_epoch, session_id?, cwd, prompt, model, tier, effort?, sandbox, env?}` | zero or more `event`, then `done` |
 | `resume` | `start`, with a non-empty `session_id` | zero or more `event`, then `done` |
 | `cancel` | none; `id` names the active request (empty `id` cancels the active one) | none |
 
@@ -254,11 +254,16 @@ Response: `{"id": "...", "type": "...", ...payload, "error": "..."}`
 | `probe_result` | `probe`: `{ok, remaining_units?, capacity_units?, remaining_percent?, window?, resets_at?, quota_unavailable?, error?}` | answer to `probe`; `error` set on failure |
 | `login_result` | `login`: `{ok, device_url?, expires_at?, error?}` | answer to `login` |
 | `inject_result` | none | acknowledgement of `inject` |
-| `event` | `event`: one of `session_id`, `output`, `approach`, `usage`, `exit`, `error`, `attention` | streamed progress |
+| `event` | `event`: one of `session_id`, `output`, `progress`, `approach`, `usage`, `exit`, `error`, `attention` | streamed event |
 | `done` | none | terminal for `start`/`resume`; `error` set on failure |
 
 `id` echoes the request `id` and is omitted when empty. `error` is omitted on
-success. An unknown `op` yields `done` with an `error`. `usage` is
+success. An unknown `op` yields `done` with an `error`. `progress` is optional
+and carries non-final status or streamed text fragments (such as init lines or
+tool updates): the node shows it in the live stream and counts it as activity
+for silent-run detection, but does not add it to the final `output` or parsed
+answer. An adapter that does not send `progress` stays valid. `output` carries
+the final answer once (with optional `approach` alongside it). `usage` is
 `{tokens?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has
 `{class, message, retry_at?}` with `class` one of `quota`, `auth`,

@@ -117,3 +117,50 @@ func TestDailyDigestKeyedOnMemberTimezone(t *testing.T) {
 	equal(t, "Tokyo member keyed on its own local date", keys[owner.ID], "2030-06-02")
 	equal(t, "Los Angeles member keyed on its own local date", keys["owner-west"], "2030-06-01")
 }
+
+func TestUrgentAskIsPushedOnOpen(t *testing.T) {
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	first, second := ff.create(), ff.create()
+	ff.clock.at = time.Date(2030, 6, 1, 3, 0, 0, 0, time.UTC)
+	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
+		MemberID: "alice", Timezone: "UTC", DeputyID: ptr(domain.ID("bob")),
+		NotificationPrefs: json.RawMessage(`{"quiet":"22:00-07:30"}`),
+	}))(t)
+	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
+		MemberID: "bob", Timezone: "Asia/Tokyo",
+		NotificationPrefs: json.RawMessage(`{"quiet":"22:00-07:30"}`),
+	}))(t)
+
+	var pushed []string
+	ff.svc.(*service).cfg.Notifier = func(_ context.Context, tier domain.InboxTier, text string) (bool, string, error) {
+		pushed = append(pushed, string(tier)+":"+text)
+		return true, "", nil
+	}
+	req := AskRequest{
+		Kind: domain.AskIrreversibleRisk, Addressee: "alice", DossierIDs: []domain.ID{first.ID},
+		RootCauseKey: "release-risk", Question: "Proceed with the release?",
+		Tier: domain.InboxP1, Deadline: ptr(ff.clock.at.Add(30 * time.Minute)),
+	}
+	opened := unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "stored tier", opened.Tier, domain.InboxP1)
+	equal(t, "push count after open", len(pushed), 2)
+	equal(t, "push during alice's quiet hours", pushed[0], "P0:"+req.Question)
+	equal(t, "push to bob", pushed[1], "P0:"+req.Question+" (deputy copy for alice)")
+
+	req.DossierIDs = []domain.ID{second.ID}
+	merged := unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "merged Ask ID", merged.ID, opened.ID)
+	equal(t, "merged dossiers", len(merged.DossierIDs), 2)
+	equal(t, "push count after merge", len(pushed), 2)
+
+	req.Kind, req.RootCauseKey = domain.AskProductTradeoff, ""
+	unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "push count after ordinary P1", len(pushed), 2)
+
+	ff.clock.at = time.Date(2030, 6, 1, 14, 0, 0, 0, time.UTC) // 23:00 for bob.
+	req.Tier, req.Deadline = domain.InboxP0, nil
+	unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
+	equal(t, "push count during bob's quiet hours", len(pushed), 3)
+	equal(t, "explicit P0 push", pushed[2], "P0:"+req.Question)
+}

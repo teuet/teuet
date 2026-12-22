@@ -967,6 +967,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		}
 		return tier, nil
 	})
+	caps := repeated(p, "capability", "replacement required capability for scope goal_acceptance (repeatable, or none to clear)", nonempty[string])
 	deps := repeated(p, "depends-on", "replacement dependency dossier ID for scope goal_acceptance (repeatable, or none to clear)", nonempty[domain.ID])
 	acceptance := checks(p)
 	targets := repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable); replaces the dossier's current repository targets for scope goal_acceptance when given`, func(raw string) (domain.RepoTarget, error) {
@@ -1030,6 +1031,19 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		case domain.SteerGoalAcceptance:
 			if *minTier != nil && *goal == nil {
 				return errors.New("--min-model-tier requires --goal")
+			}
+			if len(*caps) > 0 {
+				if *goal == nil {
+					return errors.New("--capability requires --goal")
+				}
+				list := *caps
+				if slices.Contains(list, "none") {
+					if len(list) != 1 {
+						return errors.New("--capability none must be used alone")
+					}
+					list = []string{}
+				}
+				payload.RequiredCapabilities = &list
 			}
 			if len(*deps) > 0 {
 				if *goal == nil {
@@ -1164,7 +1178,7 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 var steerPayloadScopes = map[string]domain.SteerScope{
 	"note": domain.SteerInfo, "goal": domain.SteerGoalAcceptance, "check": domain.SteerGoalAcceptance,
 	"title": domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance, "min-model-tier": domain.SteerGoalAcceptance,
-	"depends-on": domain.SteerGoalAcceptance, "approach": domain.SteerApproach, "priority": domain.SteerPriority,
+	"capability": domain.SteerGoalAcceptance, "depends-on": domain.SteerGoalAcceptance, "approach": domain.SteerApproach, "priority": domain.SteerPriority,
 	"reason": domain.SteerPark, "reactivate-at": domain.SteerPark,
 }
 

@@ -112,6 +112,60 @@ func TestGoalSteerChangesMinModelTier(t *testing.T) {
 	}
 }
 
+func TestSteerChangesRequiredCapabilities(t *testing.T) {
+	ctx := t.Context()
+	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+	t.Cleanup(func() { check(t, db.Close()) })
+	ids := &sequentialIDs{}
+	svc := New(db, &manualClock{at: time.Unix(1, 0)}, ids, Config{}, steer.New(ids), nil)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	objective := unwrap(svc.CreateObjective(ctx, alice, "Deliver a report", 1))(t)
+	kr := unwrap(svc.CreateKeyResult(ctx, alice, objective.ID, "Summarize results"))(t)
+	for _, tc := range []struct {
+		name string
+		goal string
+		caps *[]string
+		want []string
+		diff []domain.FieldChange
+	}{
+		{"replace", "Write a report", ptr([]string{"bob-rt"}), []string{"bob-rt"}, []domain.FieldChange{
+			{Field: "required_capabilities", Before: []byte(`["alice-rt","gpu"]`), After: []byte(`["bob-rt"]`)},
+		}},
+		{"clear", "Write a report", ptr([]string{}), nil, []domain.FieldChange{
+			{Field: "required_capabilities", Before: []byte(`["alice-rt","gpu"]`), After: []byte(`null`)},
+		}},
+		{"keep", "Write a summary", nil, []string{"alice-rt", "gpu"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+				KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Write a report"},
+				RequiredCapabilities: []string{"alice-rt", "gpu"},
+			}))(t)
+			result := unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerGoalAcceptance, Kind: domain.SteerStateMutating, BaseRev: &d.Rev,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: tc.goal}, RequiredCapabilities: tc.caps},
+			}))(t)
+			equal(t, "outcome", result.Outcome, steer.Applied)
+			after := unwrap(svc.Dossier(ctx, d.ID))(t)
+			if !reflect.DeepEqual(after.RequiredCapabilities, tc.want) {
+				t.Fatalf("required capabilities = %v, want %v", after.RequiredCapabilities, tc.want)
+			}
+			equal(t, "intent revision", after.Intent.Rev, d.Intent.Rev+1)
+			rows := unwrap(svc.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}}))(t)
+			equal(t, "intent revision events", len(rows), 1)
+			var diff []domain.FieldChange
+			for _, change := range rows[0].Detail.Changes {
+				if change.Field == "required_capabilities" {
+					diff = append(diff, change)
+				}
+			}
+			if !reflect.DeepEqual(diff, tc.diff) {
+				t.Fatalf("required capabilities audit changes = %+v, want %+v", diff, tc.diff)
+			}
+		})
+	}
+}
+
 func TestGoalSteerClearsStaleApproach(t *testing.T) {
 	f := newFixture(t)
 	d := f.create()

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -35,73 +34,11 @@ type ActiveRun struct {
 // node runs` and `teuet node attach` always see them.
 const activeRunsFileName = "active-runs.json"
 
-// activeRunRegistry is the single file backing the node's active-run list. One node
-// process writes it, serialized by mu. A nil *activeRunRegistry (Config.StateDir
-// unset) makes every method a no-op, so the feature is opt-in like the adapter
-// process registry.
-type activeRunRegistry struct {
-	mu   sync.Mutex
-	path string
-}
+// activeRunRegistry is the node's active-run list.
+type activeRunRegistry = rowRegistry[ActiveRun]
 
 func newActiveRunRegistry(stateDir string) *activeRunRegistry {
-	if stateDir == "" {
-		return nil
-	}
-	return &activeRunRegistry{path: filepath.Join(stateDir, activeRunsFileName)}
-}
-
-func (r *activeRunRegistry) load() ([]ActiveRun, error) {
-	if r == nil {
-		return nil, nil
-	}
-	return loadJSONRows[ActiveRun](r.path)
-}
-
-// record persists row, replacing any existing row for the same RunID.
-func (r *activeRunRegistry) record(row ActiveRun) error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	rows, err := r.load()
-	if err != nil {
-		return err
-	}
-	out := rows[:0]
-	for _, existing := range rows {
-		if existing.RunID != row.RunID {
-			out = append(out, existing)
-		}
-	}
-	return rewriteJSONRows(r.path, append(out, row))
-}
-
-// forget removes runID's row, if any.
-func (r *activeRunRegistry) forget(runID domain.ID) error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	rows, err := r.load()
-	if err != nil {
-		return err
-	}
-	out := rows[:0]
-	changed := false
-	for _, existing := range rows {
-		if existing.RunID == runID {
-			changed = true
-			continue
-		}
-		out = append(out, existing)
-	}
-	if !changed {
-		return nil
-	}
-	return rewriteJSONRows(r.path, out)
+	return newRowRegistry(stateDir, activeRunsFileName, func(row ActiveRun) domain.ID { return row.RunID })
 }
 
 // ListActiveRuns reports the runs this node is currently executing, for `teuet node

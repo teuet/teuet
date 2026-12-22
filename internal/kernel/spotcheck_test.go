@@ -42,7 +42,7 @@ func spotCheckFixture(t *testing.T, rate float64) (*fixture, domain.DossierDraft
 	svc := New(db, clock, ids, cfg, steer.New(ids), nil)
 	objective := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, objective.ID, "Meet acceptance"))(t)
-	f := &fixture{t: t, clock: clock, svc: svc, kr: kr}
+	f := &fixture{t: t, store: db, clock: clock, svc: svc, kr: kr}
 	draft := f.draft()
 	draft.Weight = domain.WeightLight
 	draft.Intent.Acceptance = []domain.Check{{ID: "sample", Kind: domain.CheckSpotCheck, Spec: "Inspect the output", Required: true}}

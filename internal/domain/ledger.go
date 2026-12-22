@@ -42,6 +42,8 @@ type SteerPayload struct {
 	RepoTargets *[]RepoTarget `json:"repo_targets,omitempty"`
 	// MinModelTier is optional on a goal_acceptance steer. "none" clears the floor.
 	MinModelTier *ModelTier `json:"min_model_tier,omitempty"`
+	// RequiredCapabilities replaces required capabilities on a goal_acceptance steer. An empty list clears them.
+	RequiredCapabilities *[]string `json:"required_capabilities,omitempty"`
 	// DependsOn replaces dependencies on a goal_acceptance steer. An empty list clears them.
 	DependsOn *[]ID `json:"depends_on,omitempty"`
 }

@@ -692,12 +692,20 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		return math.MaxInt
 	}
 
-	// Dispatch order: emergency Objectives first, then Objective priority ascending, then dossier ID ascending,
-	// then run StartedAt and ID ascending (SPEC §4.3, §7.3).
+	// Dispatch order: emergency Objectives first, then Objective priority ascending, then coordinator runs ahead
+	// of dossier work (and other runs without a dossier behind it), then dossier ID ascending, then run
+	// StartedAt and ID ascending (SPEC §4.3, §7.3).
 	slices.SortFunc(queued, func(a, b domain.Run) int {
 		pa, pb := runPriority(a), runPriority(b)
 		if pa != pb {
 			if pa < pb {
+				return -1
+			}
+			return 1
+		}
+		ca, cb := a.Role == domain.RunCoordinator, b.Role == domain.RunCoordinator
+		if ca != cb {
+			if ca {
 				return -1
 			}
 			return 1
@@ -918,21 +926,19 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				continue
 			}
 		}
-		filtered := filterArms([]domain.Node{node}, nodePools, dossierPtr, run.Role,
-			tier, "", inFlightByPool, now, run.LowestEffort)
-		if len(filtered.survivors) > 0 && filtered.survivors[0].tier != "" &&
-			tierRank(filtered.survivors[0].tier) < tierRank(tier) {
-			// A local fallback is eligible only if the fleet has no stronger tier.
-			if fleetNodes == nil {
-				fleetNodes, err = tx.Nodes(ctx)
-				if err != nil {
-					return PullResult{}, err
-				}
+		if fleetNodes == nil {
+			fleetNodes, err = tx.Nodes(ctx)
+			if err != nil {
+				return PullResult{}, err
 			}
-			filtered = filterArms(fleetNodes, allPools, dossierPtr, run.Role, tier, "", inFlightByPool, now, run.LowestEffort)
-			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool {
-				return c.node.ID != node.ID
-			})
+		}
+		filtered := filterArms(fleetNodes, allPools, dossierPtr, run.Role,
+			tier, "", inFlightByPool, now, run.LowestEffort)
+		filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool {
+			return c.node.ID != node.ID
+		})
+		if len(filtered.survivors) == 0 {
+			continue
 		}
 		pref := armPreferences{preferDiffRuntime: workerRuntime, inFlightByPool: inFlightByPool}
 		selected, preserved := preserveQueuedArm(filtered.survivors, run)
@@ -962,9 +968,6 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if priced {
 			leased.ReservedCost = budget.reservation(dossier, run.Role, selected.tierOr(tier))
 		}
-		// Cost is observed, never a run hard cap (SPEC §10.1): a run queued before the
-		// dollar budget became observe-only must not carry its old cap to the node.
-		leased.CostCapUSD = nil
 		if !preserved {
 			leased.RouterStateVer = selected.routerVersion()
 		}
@@ -1856,11 +1859,6 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		fc = domain.FailureEnvironment
 	case plugin.ErrorQuota, plugin.ErrorAuth:
 		fc = domain.FailureQuota
-	case plugin.ErrorCostCap:
-		// Only a run leased before cost became observe-only can still report this (SPEC
-		// §10.1). It is not a vendor or environment problem, so it takes the taxonomy's
-		// catch-all and is simply retried without a cap (SPEC §4.6, §6.10).
-		fc = domain.FailureOther
 	default:
 		return KernelFailureResult{}, fmt.Errorf("dispatch: error class %q is not kernel-classified", req.ErrorClass)
 	}

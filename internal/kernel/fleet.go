@@ -384,7 +384,9 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		case current.NodeID != req.NodeID:
 			return domain.PoolSnapshot{}, ErrForbidden
 		}
-		if current.Unavailable == poolRetired {
+		// The pool's own node may probe a retired pool before the heartbeat that
+		// returns it; that report is stored, and the heartbeat decides availability.
+		if current.Unavailable == poolRetired && actor.Kind != domain.PrincipalNode {
 			return current, nil
 		}
 		runtime := strings.TrimSpace(req.Runtime)
@@ -402,6 +404,10 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		// governed only by the node's heartbeated runtime set (syncPoolAvailability),
 		// not by probes, so that mark is left alone here.
 		if req.OK && current.Unavailable == domain.PoolUnavailableRepeatedLeaseLoss {
+			current.Unavailable = ""
+		}
+		awaited := current.Unavailable == domain.PoolUnavailableAwaitingProbe
+		if awaited {
 			current.Unavailable = ""
 		}
 
@@ -428,6 +434,13 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		}
 		if err := c.tx.UpsertPool(ctx, snap, probeEv); err != nil {
 			return domain.PoolSnapshot{}, err
+		}
+		if awaited {
+			availableEv := c.event(domain.EventPoolAvailable, domain.EntityPool, snap.ID, nil)
+			availableEv.Detail.RelatedIDs = []domain.ID{snap.NodeID}
+			if err := c.tx.AppendEvent(ctx, availableEv); err != nil {
+				return domain.PoolSnapshot{}, err
+			}
 		}
 		if decision.CircuitOpened {
 			openEv := c.event(domain.EventPoolCircuitOpened, domain.EntityPool, snap.ID, nil)
@@ -1015,16 +1028,22 @@ func (c command) syncPoolAvailability(nodeID domain.ID, liveRuntimes []string, p
 			continue
 		}
 		next := p
+		// Retiring clears the pool's health, so a probe time on a retired pool is
+		// from after retirement. A row that kept an older one is cleared on return.
+		if reason == poolRetired || (p.Unavailable == poolRetired && p.LastProbeAt != nil && p.LastProbeAt.Before(p.UpdatedAt)) {
+			next.Circuit, next.IncidentID, next.RetryAt = domain.CircuitClosed, "", nil
+			next.LastProbeAt, next.ProbeOK = nil, nil
+			next.RemainingUnits = domain.Unavailable[int](domain.PoolUnavailableAwaitingProbe, c.at)
+			next.RemainingFraction = domain.Unavailable[float64](domain.PoolUnavailableAwaitingProbe, c.at)
+		}
+		// Without a probe the stored models may be out of date: wait for one.
+		if reason == "" && next.LastProbeAt == nil {
+			reason = domain.PoolUnavailableAwaitingProbe
+		}
 		if reason == poolRetired {
 			if err := c.resolvePoolAlerts(p.ID, poolRetired); err != nil {
 				return err
 			}
-		}
-		if p.Unavailable == poolRetired {
-			next.Circuit, next.IncidentID, next.RetryAt = domain.CircuitClosed, "", nil
-			next.LastProbeAt, next.ProbeOK = nil, nil
-			next.RemainingUnits = domain.Unavailable[int]("awaiting probe", c.at)
-			next.RemainingFraction = domain.Unavailable[float64]("awaiting probe", c.at)
 		}
 		next.Unavailable = reason
 		next.UpdatedAt = c.at

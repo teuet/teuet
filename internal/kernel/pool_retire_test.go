@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -55,6 +56,64 @@ func TestUndeclaredPoolRetiresAndResolvesAlerts(t *testing.T) {
 	}
 }
 
+func probePool(t *testing.T, ff *fleetFixture, model string) {
+	t.Helper()
+	ff.probeModels(domain.ModelCapability{Name: model, Tier: domain.TierStrong})
+}
+
+func onlyPool(t *testing.T, ff *fleetFixture) domain.PoolSnapshot {
+	t.Helper()
+	pools := unwrap(ff.db.tx.Pools(t.Context(), &ff.node.ID))(t)
+	equal(t, "pool count", len(pools), 1)
+	return pools[0]
+}
+
+// routedModel pulls for new work and returns the leased model, or "" when nothing was routed.
+func routedModel(t *testing.T, ff *fleetFixture) string {
+	t.Helper()
+	check(t, ff.svc.Sweep(t.Context()))
+	res := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	if !res.Leased {
+		return ""
+	}
+	return *res.Run.Model
+}
+
+func TestReturningPoolWaitsForProbe(t *testing.T) {
+	ff := newRoutingFixture(t)
+	declarePools(t, ff, `{"pool_ids":["pool-a"]}`)
+	probePool(t, ff, "old-model")
+	declarePools(t, ff, `{"pool_ids":[]}`)
+	unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+	for range 3 {
+		ff.clock.at = ff.clock.at.Add(30 * time.Second)
+		declarePools(t, ff, `{"pool_ids":["pool-a"]}`)
+		equal(t, "reason", onlyPool(t, ff).Unavailable, domain.PoolUnavailableAwaitingProbe)
+		equal(t, "routed before probe", routedModel(t, ff), "")
+	}
+	probePool(t, ff, "new-model")
+	equal(t, "reason after probe", onlyPool(t, ff).Unavailable, "")
+	equal(t, "routed model", routedModel(t, ff), "new-model")
+	events := unwrap(ff.svc.Audit(t.Context(), store.AuditFilter{Kinds: []domain.EventKind{domain.EventPoolAvailable}}))(t)
+	equal(t, "available events", len(events), 1)
+}
+
+func TestProbeBeforeReturnIsKept(t *testing.T) {
+	ff := newRoutingFixture(t)
+	declarePools(t, ff, `{"pool_ids":["pool-a"]}`)
+	probePool(t, ff, "old-model")
+	declarePools(t, ff, `{"pool_ids":[]}`)
+	unwrap(ff.svc.CreateDossier(t.Context(), owner, ff.draft()))(t)
+	ff.clock.at = ff.clock.at.Add(time.Minute)
+	probePool(t, ff, "new-model")
+	declarePools(t, ff, `{"pool_ids":[]}`)
+	equal(t, "undeclared reason", onlyPool(t, ff).Unavailable, "pool_retired")
+	equal(t, "routed while retired", routedModel(t, ff), "")
+	declarePools(t, ff, `{"pool_ids":["pool-a"]}`)
+	equal(t, "reason on return", onlyPool(t, ff).Unavailable, "")
+	equal(t, "routed model", routedModel(t, ff), "new-model")
+}
+
 func TestRedeclaredPoolRevivesClean(t *testing.T) {
 	ff := newFleetFixture(t)
 	failingPool(t, ff)
@@ -64,7 +123,7 @@ func TestRedeclaredPoolRevivesClean(t *testing.T) {
 	equal(t, "active pool count", len(*view.Pools.Value), 1)
 	pool := (*view.Pools.Value)[0]
 	equal(t, "revived pool", pool.ID, domain.ID("pool-a"))
-	equal(t, "availability", pool.Unavailable, "")
+	equal(t, "availability", pool.Unavailable, domain.PoolUnavailableAwaitingProbe)
 	equal(t, "circuit", pool.Circuit, domain.CircuitClosed)
 	if pool.IncidentID != "" || pool.RetryAt != nil || pool.ProbeOK != nil || pool.LastProbeAt != nil {
 		t.Fatalf("revived pool retains stale health: %+v", pool)

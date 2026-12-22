@@ -10,6 +10,7 @@ export const messages = {
   "reason.quota_exhausted": { en: "quota used up", zh: "配额已用尽" },
   "reason.quota_unmeasured": { en: "quota has not been measured", zh: "尚未测量配额" },
   "reason.probe_stale": { en: "last quota check is out of date", zh: "上次配额检查已过期" },
+  "reason.awaiting_probe": { en: "awaiting probe", zh: "等待探测" },
   "reason.probe_missing": { en: "no quota check yet", zh: "尚无配额检查" },
   "reason.probe_omitted_units": { en: "the quota check did not report units", zh: "配额检查未上报额度单位" },
   "reason.quota_source_unavailable": { en: "the quota source could not be read", zh: "无法读取配额来源" },

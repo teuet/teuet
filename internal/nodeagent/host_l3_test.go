@@ -930,6 +930,62 @@ func TestHostedRestartUsesResumeArgs(t *testing.T) {
 	check(false)
 }
 
+func TestHostRestartResumesSession(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	spec := HostL3Spec{Member: "alice", Runtime: "alpha", ExtraArgs: []string{"--fresh"}, ResumeArgs: []string{"--continue"}, ContextPolicy: HostL3ContextRotate}
+	dir := t.TempDir()
+	var h *hostL3Supervisor
+	var live bool
+	var line string
+	host := func() {
+		h = newHostL3Supervisor(Config{StateDir: dir}, spec, &fakeKernelClient{}, clock, nil, nil, nil)
+		live = false
+		h.aliveOverride = func() bool { return live }
+		h.launchOverride = func(_ context.Context, cmd string) error { live, line = true, cmd; return nil }
+	}
+	launch := func(after time.Duration, resume bool) {
+		t.Helper()
+		clock.at = clock.at.Add(after)
+		line = ""
+		if _, _, _, err := h.tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(line, "--continue") != resume || strings.Contains(line, "--fresh") == resume {
+			t.Fatalf("wrong launch arguments for resume=%t: %q", resume, line)
+		}
+	}
+	exitEarly := func() {
+		t.Helper()
+		live = false
+		if r, _, _, err := h.tick(t.Context()); err != nil || !r {
+			t.Fatalf("early exit not counted: %t, %v", r, err)
+		}
+	}
+
+	host()
+	launch(0, false)
+	info, err := os.Stat(h.launchRecord())
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("launch record: %v, %v", info, err)
+	}
+	host()
+	launch(0, true)
+	pct := 10.0
+	h.probe = func(context.Context) (*float64, bool, string) { return &pct, true, "" }
+	launch(0, false)
+
+	host()
+	launch(0, true)
+	exitEarly()
+	launch(kernel.HostL3Backoff(1), false)
+	exitEarly()
+	launch(kernel.HostL3Backoff(2), true)
+
+	spec.ResumeArgs = nil
+	host()
+	launch(0, false)
+}
+
 func TestHostedRejectsAmbiguousMemberName(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)

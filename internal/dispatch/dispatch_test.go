@@ -153,15 +153,6 @@ func TestHardFilterOrder(t *testing.T) {
 			wantWait:   domain.WaitBudget,
 			wantCause:  "dossier token cap reached",
 		},
-		{
-			name: "filter 5 model tier rejects pool without a model at the requested tier",
-			mutate: func(_ *fakeTx, _ *domain.Dossier, _ *domain.Node, p *domain.PoolSnapshot) {
-				p.Models, p.ModelCapabilities = p.Models[:1], p.ModelCapabilities[:1]
-			},
-			wantQueued: false,
-			wantWait:   domain.WaitBudget,
-			wantCause:  "filter_budget_tier",
-		},
 	}
 
 	for _, tc := range tests {
@@ -799,38 +790,6 @@ func TestClassifyKernelFailure(t *testing.T) {
 		}
 	})
 
-	// Only a run leased before cost became observe-only can still report cost_cap (SPEC
-	// §10.1). It lands on the fixed taxonomy's catch-all (§4.6, §6.10 forbids a ninth
-	// class), never opens the pool circuit, and is retried without a run cap.
-	t.Run("legacy cost_cap re-dispatches without a cap or opening the pool circuit", func(t *testing.T) {
-		tx, d, node1, pool1 := seedBasicFixture(now)
-		s := New(&seqIDs{prefix: "cc"})
-		pools := []domain.PoolSnapshot{pool1}
-		_, _ = s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Pools: pools, Now: now})
-		pull, _ := s.Pull(ctx, tx, PullRequest{NodeID: node1.ID, Pools: pools, Now: now})
-
-		res, err := s.ClassifyKernelFailure(ctx, tx, KernelFailureRequest{
-			Run:        *pull.Run,
-			Dossier:    d,
-			ErrorClass: "cost_cap",
-			Reason:     "run cost crossed the run cap",
-			Pools:      pools,
-			Now:        now.Add(5 * time.Second),
-		})
-		if err != nil {
-			t.Fatalf("ClassifyKernelFailure error: %v", err)
-		}
-		if res.OpenPoolID != nil {
-			t.Fatalf("cost_cap failure must not open pool circuit, got %v", *res.OpenPoolID)
-		}
-		if res.RequeuedRun == nil || res.RequeuedRun.CostCapUSD != nil {
-			t.Fatalf("cost_cap replacement = %+v, want one queued without a run cap", res.RequeuedRun)
-		}
-		if res.Attempt.FailureClass == nil || *res.Attempt.FailureClass != domain.FailureOther {
-			t.Fatalf("FailureClass = %v, want other (no ninth class)", res.Attempt.FailureClass)
-		}
-	})
-
 	t.Run("non-kernel error classes rejected", func(t *testing.T) {
 		tx, d, _, _ := seedBasicFixture(now)
 		s := New(&seqIDs{prefix: "bad"})
@@ -1023,7 +982,7 @@ func TestReviewScheduling(t *testing.T) {
 			t.Fatalf("expected cross_vendor on claude, got runtime=%s ind=%s", enq.Run.Runtime, enq.Run.ReviewerIndependence)
 		}
 
-		// Complete that review round.
+		// Complete the reviewer with an approval.
 		rRun := *enq.Run
 		rEnd := now.Add(time.Minute)
 		rOut := domain.RunSucceeded
@@ -1039,6 +998,18 @@ func TestReviewScheduling(t *testing.T) {
 			domain.AuditRow{Kind: domain.EventRunLeased, DossierID: &d.ID, EntityID: rRun.ID,
 				Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}},
 		)
+
+		v := domain.Verdict{
+			ID: "approval", DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256,
+			Principal:  domain.Principal{Kind: domain.PrincipalRun, ID: rRun.ID},
+			Provenance: domain.VerdictAgent, Decision: domain.DecisionApprove, IdempotencyKey: ReviewDispositionKey(rRun),
+		}
+		tx.verdicts = append(tx.verdicts, v)
+		tx.audit = append(tx.audit, domain.AuditRow{
+			Kind: domain.EventVerdictRecorded, EntityID: v.ID, DossierID: &d.ID,
+			Detail: domain.EventDetail{ReasonCode: ReviewDispositionCode, RelatedIDs: []domain.ID{rRun.ID},
+				ArtifactHashes: []domain.Hash{v.ArtifactSHA256, hashHex("review transcript")}},
+		})
 
 		// Second review round must NOT be scheduled.
 		enq2, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: pools, Now: now.Add(2 * time.Minute)})

@@ -219,7 +219,8 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 	case shell:
 		// The entry document is never stored, which also keeps it out of the
 		// bfcache: a restored page would keep running the pre-deploy modules.
-		w.Header().Set("Cache-Control", "no-store")
+		// Forbid proxy transformations that inject scripts the content security policy blocks.
+		w.Header().Set("Cache-Control", "no-store, no-transform")
 	case path.Ext(name) == ".woff2":
 		w.Header().Set("Cache-Control", "public, max-age=300")
 	case r.URL.Query().Get("v") == AssetsVersion():

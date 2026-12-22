@@ -219,20 +219,18 @@ func (a *agyAdapter) Resume(ctx context.Context, req plugin.StartRequest, emit f
 // adapter) for session capture, usage, output, and exit handling, but adds
 // one thing that generic helper cannot: before parseAgyLine's own handling
 // of a line, it checks agyProgress, and if the line is an init or
-// step_update row it emits that as a non-terminal Output event immediately,
-// not just once the run finishes. init/step_update rows otherwise carry no
-// terminal result and no assistant text parseAgyLine recognizes, so without
-// this a long agy run emits nothing at all until its last line — a 0-byte
-// live stream and transcript, and a spurious run_silent (SPEC §5.1, §8.3) —
-// the same way claude's and codex's own streams already keep moving the
-// run's last-event time while they work (dossier
-// id-B5AUAJYCLRXWESVS4UB2575NOC).
+// step_update row it emits that as a Progress event immediately, not as
+// Output, so a long agy run stays visible in the live stream and keeps
+// updating last-event time for silent-run detection without duplicating or
+// fragmenting the final Output. Any agent_response text fragments are also
+// collected verbatim (without inserted line breaks) as a fallback in case
+// the turn ends without a final answer in the terminal result row.
 func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []string, emit func(plugin.Event) error) error {
 	bin := a.cli.ResolveBinary(req.Env)
 	env := plugin.MergeEnv(nil, req.Env)
 
 	var terminal, sessionEmitted bool
-	var failures, output, streamOut strings.Builder
+	var failures, output, streamOut, fragments strings.Builder
 	var finalOut string
 	var usage plugin.Usage
 	var totals runtimecli.CumulativeUsage
@@ -240,10 +238,14 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 
 	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
-		if progress := agyProgress(raw); progress != "" {
-			if emitErr = emit(plugin.Event{Output: progress}); emitErr != nil {
+		progress, fragment := agyProgress(raw)
+		if progress != "" {
+			if emitErr = emit(plugin.Event{Progress: progress}); emitErr != nil {
 				return emitErr
 			}
+		}
+		if fragment != "" && fragments.Len() < 1<<20 {
+			fragments.WriteString(fragment[:min(len(fragment), (1<<20)-fragments.Len())])
 		}
 		line := parseAgyLine(raw)
 		terminal = terminal || line.Terminal
@@ -302,7 +304,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	}
 	// A completed turn wins over transient retry text from the CLI.
 	if terminal && failures.Len() == 0 && exitCode == 0 {
-		if out := runtimecli.FirstText(finalOut, streamOut.String()); out != "" {
+		if out := runtimecli.FirstText(finalOut, streamOut.String(), fragments.String()); out != "" {
 			if err := emit(runtimecli.OutputEvent(out)); err != nil {
 				return err
 			}
@@ -421,17 +423,13 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	return result
 }
 
-// agyProgress reports a short, human-readable line for an agy init or
-// step_update row — the two event kinds parseAgyLine leaves with no
-// Output and no Failure, because they carry no terminal result and (bar
-// agent_response text) no assistant-visible text. The run loop emits
-// whatever this returns as its own non-terminal Output event, immediately,
-// so that a run_silent check and the live stream see activity for every
-// tool call and assistant message as agy reports it, not only once the
-// whole turn ends. Returns "" for a row that is neither (including the
-// terminal "result" row, which parseAgyLine already handles) or carries no
-// progress worth reporting.
-func agyProgress(line []byte) string {
+// agyProgress extracts a short progress line and, for agent_response rows, the
+// raw text fragment from an agy init or step_update row. The run loop emits the
+// progress line as Event.Progress immediately so the live stream and silent-run
+// detection see activity without polluting Event.Output, and collects raw
+// fragments without inserted line breaks as a fallback if the terminal result
+// row carries no final response.
+func agyProgress(line []byte) (progress, fragment string) {
 	var row struct {
 		Event string `json:"event"`
 		Init  *struct {
@@ -445,7 +443,7 @@ func agyProgress(line []byte) string {
 		} `json:"step_update"`
 	}
 	if err := json.Unmarshal(line, &row); err != nil {
-		return ""
+		return "", ""
 	}
 	switch row.Event {
 	case "init":
@@ -456,26 +454,30 @@ func agyProgress(line []byte) string {
 				model = strings.TrimSpace(s)
 			}
 		}
-		return strings.TrimSpace("init " + model)
+		return strings.TrimSpace("init " + model), ""
 	case "step_update":
 		su := row.StepUpdate
 		if su == nil {
-			return ""
+			return "", ""
 		}
 		switch su.StepType {
 		case "tool":
 			name := strings.TrimSpace(su.ToolName)
 			if name == "" {
-				return "tool"
+				return "tool", ""
 			}
-			return "tool " + name
+			return "tool " + name, ""
 		case "agent_response":
-			return strings.TrimSpace(runtimecli.FirstText(su.Text, su.TextDelta))
+			frag := su.TextDelta
+			if frag == "" {
+				frag = su.Text
+			}
+			return strings.TrimSpace(runtimecli.FirstText(su.Text, su.TextDelta)), frag
 		default:
-			return strings.TrimSpace(su.StepType)
+			return strings.TrimSpace(su.StepType), ""
 		}
 	default:
-		return ""
+		return "", ""
 	}
 }
 

@@ -1,101 +1,72 @@
 package dispatch
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// TestTaggedModelOnlyTakesMatchingWork verifies evaluation requirement 2: a model that
-// declares tags is eligible only for work whose tags intersect them -- the dossier's own
-// example, a vision/computer-use model tagged "ui" never taking work tagged "code" -- while an
-// untagged model stays eligible for everything.
-func TestTaggedModelOnlyTakesMatchingWork(t *testing.T) {
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+func TestUnmatchedTagsStillRoute(t *testing.T) {
+	now := time.Unix(0, 0).UTC()
+	alice := domain.ModelCapability{Name: "alice", Tier: domain.TierMid, Tags: []string{"ui"}, Cost: new(1.0)}
+	bob := domain.ModelCapability{Name: "bob", Tier: domain.TierMid, Tags: []string{"code"}, Cost: new(2.0)}
+	low := bob
+	low.Tier = domain.TierLow
+	rebase := bob
+	rebase.Tags = []string{"rebase"}
+	for _, tc := range []struct {
+		name string
+		caps []domain.ModelCapability
+		want string
+	}{
+		{"unmatched model", []domain.ModelCapability{alice}, "alice"},
+		{"task type matches", []domain.ModelCapability{alice, bob}, "bob"},
+		{"match below required tier", []domain.ModelCapability{alice, low}, "alice"},
+		{"rebase model reserved", []domain.ModelCapability{alice, rebase}, "alice"},
+		{"only rebase model", []domain.ModelCapability{rebase}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, d, _, pool := seedBasicFixture(now)
+			d.Tags, d.TaskType = []string{"go", "rebase"}, "code"
+			tx.dossiers[d.ID] = d
+			pool.Models, pool.ModelCapabilities = nil, tc.caps
+			tx.pools[pool.ID] = pool
 
-	t.Run("a ui-tagged model never takes code-tagged work", func(t *testing.T) {
-		tx, d, _, pool := seedBasicFixture(now)
-		pool.Models = []string{"vision-ui", "coder-general"}
-		pool.ModelCapabilities = []domain.ModelCapability{
-			{Name: "vision-ui", Tier: domain.TierMid, Tags: []string{"ui"}},
-			{Name: "coder-general", Tier: domain.TierMid, Tags: []string{"code"}},
-		}
-		tx.pools[pool.ID] = pool
-
-		d.Tags = []string{"code"}
-		tx.dossiers[d.ID] = d
-
-		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-			DossierID: d.ID, Role: domain.RunWorker, Now: now,
+			res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if res.Queued || res.WaitReason != domain.WaitNode {
+					t.Fatalf("expected a node wait, got %+v", res)
+				}
+			} else if !res.Queued || res.Run == nil || modelName(res.Run.Model) != tc.want {
+				t.Fatalf("expected model %q, got %+v", tc.want, res)
+			}
 		})
-		if err != nil {
-			t.Fatalf("Enqueue error: %v", err)
-		}
-		if !res.Queued || modelName(res.Run.Model) != "coder-general" {
-			t.Fatalf("expected the code-tagged model, got queued=%v model=%q cause=%q", res.Queued, modelName(res.Run.Model), res.Cause)
-		}
-	})
-
-	t.Run("a tagged model with no eligible untagged fallback leaves the work waiting on budget", func(t *testing.T) {
-		tx, d, _, pool := seedBasicFixture(now)
-		pool.Models = []string{"vision-ui"}
-		pool.ModelCapabilities = []domain.ModelCapability{
-			{Name: "vision-ui", Tier: domain.TierMid, Tags: []string{"ui"}},
-		}
-		tx.pools[pool.ID] = pool
-
-		d.Tags = []string{"code"}
-		tx.dossiers[d.ID] = d
-
-		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-			DossierID: d.ID, Role: domain.RunWorker, Now: now,
-		})
-		if err != nil {
-			t.Fatalf("Enqueue error: %v", err)
-		}
-		if res.Queued {
-			t.Fatalf("expected the ui-tagged model to be ineligible for code-tagged work, got queued model=%q", modelName(res.Run.Model))
-		}
-	})
-
-	t.Run("an untagged model stays eligible for everything", func(t *testing.T) {
-		tx, d, _, pool := seedBasicFixture(now)
-		pool.Models = []string{"vision-ui", "generalist"}
-		pool.ModelCapabilities = []domain.ModelCapability{
-			{Name: "vision-ui", Tier: domain.TierMid, Tags: []string{"ui"}},
-			{Name: "generalist", Tier: domain.TierMid},
-		}
-		tx.pools[pool.ID] = pool
-
-		d.Tags = []string{"code"}
-		tx.dossiers[d.ID] = d
-
-		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-			DossierID: d.ID, Role: domain.RunWorker, Now: now,
-		})
-		if err != nil {
-			t.Fatalf("Enqueue error: %v", err)
-		}
-		if !res.Queued || modelName(res.Run.Model) != "generalist" {
-			t.Fatalf("expected the untagged model to remain eligible, got queued=%v model=%q cause=%q", res.Queued, modelName(res.Run.Model), res.Cause)
-		}
-	})
+	}
 }
 
-// TestSuitabilityIncludesTaskType: a dossier tagged only by language ("go") with task type
-// "code" must stay routable to models whose declared specialty is "code" (live 12-19: every
-// such dossier stalled as waiting_on budget once tag suitability shipped).
-func TestSuitabilityIncludesTaskType(t *testing.T) {
-	d := &domain.Dossier{Tags: []string{"go"}, TaskType: "code"}
-	if !tagsIntersect([]string{"code", "docs"}, suitabilityTags(d)) {
-		t.Fatalf("model tagged code/docs ineligible for a go-tagged code dossier: suitability tags = %v", suitabilityTags(d))
+func TestModelTierRejectionNamesOfferedModels(t *testing.T) {
+	now := time.Unix(0, 0).UTC()
+	tx, d, node, pool := seedBasicFixture(now)
+	d.MinModelTier = new(domain.TierHigh)
+	tx.dossiers[d.ID] = d
+	pool.Models = []string{"bob", "alice"}
+	pool.ModelCapabilities = []domain.ModelCapability{
+		{Name: "alice", Tier: domain.TierLow, Efforts: []domain.EffortProfile{{Name: "medium", Tier: domain.TierMid}}},
 	}
-	if tagsIntersect([]string{"ui"}, suitabilityTags(d)) {
-		t.Fatal("a ui-only model became eligible for code work")
+	tx.pools[pool.ID] = pool
+	if got := WorkerEligibility(d, []domain.Node{node}, []domain.PoolSnapshot{pool}, BudgetFacts{}, now); got != RejectModelTier {
+		t.Fatalf("rejection = %q, want %q", got, RejectModelTier)
+	}
+	res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cause = "filter_model_tier: required tier high, offered models: alice (mid), bob (mid)"
+	if res.Queued || res.WaitReason != domain.WaitNode || res.Cause != cause {
+		t.Fatalf("expected node wait with cause %q, got %+v", cause, res)
 	}
 }

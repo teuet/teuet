@@ -80,3 +80,34 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 	}
 	browser.AssertClean(t)
 }
+
+func TestFleetShowsReserve(t *testing.T) {
+	chrome := cdp.RequireChromium(t)
+	view := fleetFixture(true)
+	pools := *view.Pools.Value
+	pools[0].QuotaWindow = domain.QuotaWindow{ActualRemainingPercent: new(8.0), ReservePercent: new(10.0), Window: "90m"}
+	pools[0].RemainingFraction = domain.Measured(0.0, view.AsOf)
+	pools[1].RemainingFraction = domain.Measured(0.08, view.AsOf)
+	var served atomic.Pointer[domain.NowView]
+	served.Store(&view)
+	srv := fleetShell(t, &served)
+	browser := cdp.Start(t, t.Context(), chrome)
+	browser.Navigate(t, srv.URL+"/#/fleet")
+	browser.WaitSelector(t, ".fleet-pool")
+
+	text := func(pool string) string {
+		return browser.EvalString(t, fmt.Sprintf(`document.querySelector('[data-key="%s"]').textContent`, pool))
+	}
+	if row := text("pool-1"); !strings.Contains(row, "8% left, 10% reserved") || !strings.Contains(row, "90m window") {
+		t.Errorf("pool with reserve = %q", row)
+	}
+	if row := text("pool-2"); !strings.Contains(row, "8.0%") || strings.Contains(row, "reserved") {
+		t.Errorf("pool without reserve = %q", row)
+	}
+	browser.Eval(t, `document.getElementById('btn-lang').click()`)
+	browser.Wait(t, `document.querySelector('[data-key="pool-1"]')?.textContent.includes('剩余 8%，预留 10%')`)
+	if row := text("pool-2"); strings.Contains(row, "预留") {
+		t.Errorf("localized pool without reserve = %q", row)
+	}
+	browser.AssertClean(t)
+}

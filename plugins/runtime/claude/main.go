@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -89,11 +88,6 @@ func buildClaudeResumeArgs(req plugin.StartRequest) ([]string, error) {
 
 func appendClaudeArgs(args []string, req plugin.StartRequest) []string {
 	args = append(args, "--effort", claudeEffort(req), "--permission-mode", "bypassPermissions")
-	// Claude reports cost only on the final result row. --max-budget-usd is the
-	// provider limit that stops spend before that row (SPEC §10.1).
-	if req.CostCapUSD != nil && *req.CostCapUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(*req.CostCapUSD, 'f', -1, 64))
-	}
 	if runtimecli.IsolateUserConfig(req.Env) {
 		// --isolate-user-config (SPEC §9.3, §12.2; dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN):
 		// load only project settings, excluding the node owner's global CLAUDE.md, memory,
@@ -571,7 +565,7 @@ func main() {
 	hs := plugin.Handshake{
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"claude", "session_assign", "stream_usage", "provider_cost_cap"},
+		Capabilities:    []string{"claude", "session_assign", "stream_usage"},
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(claudeInstructionSurfaceRoots())
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

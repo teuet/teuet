@@ -316,7 +316,7 @@ func (f *cliFixture) seedRun() domain.Run {
 	check(t, err)
 	kr, err := l0.CreateKeyResult(ctx, owner, o.ID, "Surface a trusted local run")
 	check(t, err)
-	fx := &ledger{t: t, l0: l0, kr: kr.ID}
+	fx := &ledger{t: t, db: db, time: c, l0: l0, kr: kr.ID}
 	return fx.start(fx.create(fx.draft("Track an active execution")), domain.RunWorker)
 }
 

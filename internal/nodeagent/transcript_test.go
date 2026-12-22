@@ -128,51 +128,6 @@ func TestFailedAndWallExceededRunsStillUploadTranscript(t *testing.T) {
 			t.Fatalf("log body = %q, want the streamed output and the wall-exceeded error", body)
 		}
 	})
-
-	t.Run("cost capped", func(t *testing.T) {
-		casRoot := t.TempDir()
-		capUSD := 1.0
-		run := domain.Run{ID: "run", LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", CostCapUSD: &capUSD}
-		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "work"}}}
-		rt := &fakeRuntime{startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
-			if err := emit(plugin.Event{Output: "spending before the cap hits"}); err != nil {
-				return err
-			}
-			basis := domain.BasisMeasured
-			for _, cost := range []float64{0.5, 1.5} {
-				c := cost
-				if err := emit(plugin.Event{Usage: &plugin.Usage{Cost: &c, Basis: &basis}}); err != nil {
-					return err
-				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-			}
-			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
-		}}
-		ag := &agent{
-			cfg:          Config{CASRoot: casRoot},
-			client:       client,
-			runtimes:     map[string]plugin.Runtime{"fake": rt},
-			activeLeases: make(map[domain.ID]int64),
-		}
-
-		worked, err := ag.RunOnce(t.Context())
-		if err != nil || !worked {
-			t.Fatalf("RunOnce = (%v, %v)", worked, err)
-		}
-		if len(client.receipts) != 1 {
-			t.Fatalf("receipts = %+v", client.receipts)
-		}
-		receipt := client.receipts[0]
-		if receipt.Outcome != domain.RunFailed || receipt.ErrorClass != string(plugin.ErrorCostCap) {
-			t.Fatalf("receipt = %+v, want a cost_cap failure", receipt)
-		}
-		_, body := logArtifact(t, casRoot, receipt)
-		if !strings.Contains(string(body), "spending before the cap hits") || !strings.Contains(string(body), "crossed the run cap") {
-			t.Fatalf("log body = %q, want the streamed output and the cost-cap error", body)
-		}
-	})
 }
 
 // TestTranscriptOverCapKeepsTailAndMarksTruncation: a stream larger than the cap

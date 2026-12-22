@@ -6,6 +6,7 @@ export const messages = {
   "inbox.empty": { en: "Inbox is clear.", zh: "收件箱暂无待处理事项。" },
   "inbox.relatedQuestions": { en: "Related questions", zh: "相关问题" },
   "inbox.count": { en: "{n} related notices", zh: "{n} 条相关通知" },
+  "inbox.modelTier": { en: "No offered model meets the required tier ({n} affected)", zh: "没有可用模型达到所需等级（影响 {n} 个工作项）" },
   "inbox.conflict": { en: "Open steer conflict", zh: "待解决的指令冲突" },
   "inbox.dissent": { en: "Recorded dissent", zh: "已记录的异议" },
   "inbox.closedAsk": { en: "This question was already answered", zh: "此问题已回答" },
@@ -27,6 +28,8 @@ export const messages = {
   // The kernel's own reason, plain (e.g. "no pool is currently usable"), never a fixed "no pools
   // reported" string that would print even when pools exist but are all paused.
   "fleet.quotaUnits": { en: "{n} units remaining", zh: "剩余 {n} 单位" },
+  "fleet.quotaActualAndReserve": { en: "{left}% left, {reserve}% reserved", zh: "剩余 {left}%，预留 {reserve}%" },
+  "fleet.quotaReserve": { en: "{reserve}% reserved", zh: "预留 {reserve}%" },
   "fleet.quotaWindow": { en: "{window} window", zh: "{window} 窗口" },
   "fleet.quotaWindowMissing": { en: "window not reported", zh: "未上报配额窗口" },
   "fleet.quotaReset": { en: "resets {time}", zh: "{time} 重置" },

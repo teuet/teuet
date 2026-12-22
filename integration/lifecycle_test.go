@@ -13,15 +13,12 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func (f *ledger) start(d domain.Dossier, role domain.RunRole) domain.Run {
 	f.t.Helper()
-	run, err := f.l0.StartRun(f.t.Context(), domain.Principal{ID: "test-node", Kind: domain.PrincipalNode}, kernel.StartRunRequest{
-		DossierID: d.ID, BaseRev: d.Rev, Role: role, ReservedCost: 1,
-	})
-	check(f.t, err)
-	return run
+	return testutil.SeedRun(f.t, f.db, d, role, "test-node", f.time.at)
 }
 
 func runActor(run domain.Run) domain.Principal {

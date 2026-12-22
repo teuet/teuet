@@ -92,6 +92,15 @@ func TestScopePayloadAndAuthority(t *testing.T) {
 			targets := []domain.RepoTarget{{RepoID: "repo-a"}}
 			r.Payload.RepoTargets = &targets
 		}},
+		{"required capabilities outside goal_acceptance", owner, func(r *Request) {
+			caps := []string{"bob-rt"}
+			r.Payload.RequiredCapabilities = &caps
+		}},
+		{"empty required capability", owner, func(r *Request) {
+			*r = goal(1, "new goal")
+			caps := []string{"bob-rt", " "}
+			r.Payload.RequiredCapabilities = &caps
+		}},
 		{"duplicate repo targets", owner, func(r *Request) {
 			*r = goal(1, "new goal")
 			targets := []domain.RepoTarget{{RepoID: "repo-a"}, {RepoID: "repo-a"}}

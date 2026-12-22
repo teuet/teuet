@@ -73,7 +73,7 @@ func TestAgyStartAndResume(t *testing.T) {
 		wantID := runtimecli.FirstText(req.SessionID, fakeConversationID)
 		// events[0] is the init row's own progress line, emitted before the
 		// session ID it shares the line with (SPEC §5.1, §8.3 run_silent).
-		if len(events) != 5 || events[0].Output != "init" || events[1].SessionID != wantID ||
+		if len(events) != 5 || events[0].Progress != "init" || events[1].SessionID != wantID ||
 			events[3].Output != "The rate limit docs are updated." || events[4].Exit == nil || events[4].Exit.Code != 0 {
 			t.Fatalf("expected init progress, session %s, usage, and successful exit, got %+v", wantID, events)
 		}
@@ -389,23 +389,27 @@ func TestAgyStepUpdatesEmitProgressEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A progress event (Approach unset) is distinct from the run's one final
-	// Output event (Approach set by runtimecli.OutputEvent), even though the
-	// assistant's last step_update and the final result here carry the same
-	// text.
-	var progress []string
+	// Progress events carry init and step_update lines without polluting the
+	// run's single final Output event.
+	var progress, outputs []string
 	sessionIdx := -1
 	for i, ev := range events {
 		if ev.SessionID != "" {
 			sessionIdx = i
 		}
-		if ev.Output != "" && ev.Approach == "" {
-			progress = append(progress, ev.Output)
+		if ev.Progress != "" {
+			progress = append(progress, ev.Progress)
+		}
+		if ev.Output != "" {
+			outputs = append(outputs, ev.Output)
 		}
 	}
 	want := []string{"init agy-model", "tool run_command", "tool run_command", "The rate limit docs are updated."}
 	if !slices.Equal(progress, want) {
 		t.Fatalf("progress events = %v, want %v (from %+v)", progress, want, events)
+	}
+	if !slices.Equal(outputs, []string{"The rate limit docs are updated."}) {
+		t.Fatalf("output events = %v, want single final output", outputs)
 	}
 	if sessionIdx < 1 {
 		t.Fatalf("expected the init row's progress event to precede its session id, got %+v", events)
@@ -474,5 +478,99 @@ func TestAgyQuotaFamilyFollowsDeclaredModels(t *testing.T) {
 		if resp.RemainingPercent == nil || *resp.RemainingPercent != tc.want {
 			t.Fatalf("Probe(%q) RemainingPercent = %v, want %v", tc.model, resp.RemainingPercent, tc.want)
 		}
+	}
+}
+
+func runAgyTranscript(t *testing.T, transcript string) []plugin.Event {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "agy")
+	body := "#!/bin/sh\ncat <<'TEUET_AGY_TRANSCRIPT_EOF'\n" + transcript + "TEUET_AGY_TRANSCRIPT_EOF\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: script}}
+	var events []plugin.Event
+	if err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(event plugin.Event) error {
+		events = append(events, event)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+func TestAgyFinalOutputHasNoFragments(t *testing.T) {
+	const wantAnswer = "Reviewed alice.go:12 for bob's change.\nReview-Disposition: approve"
+	const withFinal = `{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"agy-model"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Reviewed alice.go:12 for bob's change.\n"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Review-Dis"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"position: approve\n"}}
+{"event":"result","result":{"conversation_id":"11111111-2222-4333-8444-555555555555","status":"SUCCESS","response":"Reviewed alice.go:12 for bob's change.\nReview-Disposition: approve\n","usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}
+`
+	t.Run("final result emits once without fragments", func(t *testing.T) {
+		events := runAgyTranscript(t, withFinal)
+		var outputs, progress []string
+		for _, ev := range events {
+			if ev.Output != "" {
+				outputs = append(outputs, ev.Output)
+			}
+			if ev.Progress != "" {
+				progress = append(progress, ev.Progress)
+			}
+		}
+		if !slices.Equal(outputs, []string{wantAnswer}) {
+			t.Fatalf("Output events = %q, want single final answer %q", outputs, wantAnswer)
+		}
+		wantProgress := []string{
+			"init agy-model",
+			"tool read_file",
+			"Reviewed alice.go:12 for bob's change.",
+			"Review-Dis",
+			"position: approve",
+		}
+		if !slices.Equal(progress, wantProgress) {
+			t.Fatalf("Progress events = %q, want %q", progress, wantProgress)
+		}
+	})
+
+	const withoutFinal = `{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"agy-model"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Reviewed alice.go:12 for bob's change.\n"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Review-Dis"}}
+{"event":"step_update","step_update":{"conversation_id":"11111111-2222-4333-8444-555555555555","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"position: approve\n"}}
+{"event":"result","result":{"conversation_id":"11111111-2222-4333-8444-555555555555","status":"SUCCESS","response":"","usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}
+`
+	t.Run("missing final response falls back to fragments joined without line breaks", func(t *testing.T) {
+		events := runAgyTranscript(t, withoutFinal)
+		var outputs []string
+		for _, ev := range events {
+			if ev.Output != "" {
+				outputs = append(outputs, ev.Output)
+			}
+		}
+		if !slices.Equal(outputs, []string{wantAnswer}) {
+			t.Fatalf("fallback Output events = %q, want %q", outputs, wantAnswer)
+		}
+	})
+}
+
+// TestAgyUsageCoversAllTurns pins the token counting rule supported by current evidence:
+// captured agy fixtures and CLI docs do not establish that result.usage omits earlier turns,
+// so the adapter reports the terminal result row's usage without double-counting step_update rows.
+func TestAgyUsageCoversAllTurns(t *testing.T) {
+	const transcript = `{"event":"init","conversation_id":"22222222-3333-4444-8555-666666666666","init":{"model":"agy-model"}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-3333-4444-8555-666666666666","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","usage":{"input_tokens":400,"output_tokens":50,"total_tokens":450}}}
+{"event":"step_update","step_update":{"conversation_id":"22222222-3333-4444-8555-666666666666","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"done for alice\n","usage":{"input_tokens":700,"output_tokens":80,"total_tokens":780}}}
+{"event":"result","result":{"conversation_id":"22222222-3333-4444-8555-666666666666","status":"SUCCESS","response":"done for alice\n","num_turns":2,"usage":{"input_tokens":1100,"output_tokens":130,"total_tokens":1230}}}
+`
+	events := runAgyTranscript(t, transcript)
+	var usages []int64
+	for _, ev := range events {
+		if ev.Usage != nil && ev.Usage.Tokens != nil {
+			usages = append(usages, *ev.Usage.Tokens)
+		}
+	}
+	if !slices.Equal(usages, []int64{1230}) {
+		t.Fatalf("usage events = %v, want [1230] from terminal result row only", usages)
 	}
 }

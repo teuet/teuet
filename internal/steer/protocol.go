@@ -58,6 +58,16 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 			return fmt.Errorf("invalid minimum model tier %q", *tier)
 		}
 	}
+	if payload.RequiredCapabilities != nil {
+		if req.Scope != domain.SteerGoalAcceptance {
+			return fmt.Errorf("only a goal_acceptance steer can change required capabilities")
+		}
+		for _, cap := range *payload.RequiredCapabilities {
+			if strings.TrimSpace(cap) == "" {
+				return fmt.Errorf("required capability must not be empty")
+			}
+		}
+	}
 	fields := 0
 	for _, present := range []bool{payload.Note != nil, payload.Intent != nil, payload.Approach != nil, payload.Priority != nil, payload.Park != nil} {
 		if present {
@@ -153,6 +163,15 @@ func normalizePayload(payload domain.SteerPayload) domain.SteerPayload {
 	if payload.DependsOn != nil {
 		deps := domain.OrderedIDs(*payload.DependsOn)
 		payload.DependsOn = &deps
+	}
+	if payload.RequiredCapabilities != nil {
+		caps := make([]string, 0, len(*payload.RequiredCapabilities))
+		for _, cap := range *payload.RequiredCapabilities {
+			caps = append(caps, strings.TrimSpace(cap))
+		}
+		slices.Sort(caps)
+		caps = slices.Compact(caps)
+		payload.RequiredCapabilities = &caps
 	}
 	if payload.Park != nil {
 		park := *payload.Park
@@ -255,6 +274,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 		intent := candidate.Payload.Intent
 		return intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance) ||
 			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
+			(candidate.Payload.RequiredCapabilities != nil && !slices.Equal(*candidate.Payload.RequiredCapabilities, dossier.RequiredCapabilities)) ||
 			(candidate.Payload.DependsOn != nil && !slices.Equal(*candidate.Payload.DependsOn, dossier.DependsOn)) ||
 			(candidate.Payload.RepoTargets != nil && !domain.EqualRepoTargets(*candidate.Payload.RepoTargets, dossier.RepoTargets))
 	case domain.SteerPark:
@@ -316,6 +336,7 @@ func reasserts(prior, candidate domain.Steer) bool {
 		return a != nil && a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance) &&
 			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets) &&
 			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier) &&
+			reflect.DeepEqual(prior.Payload.RequiredCapabilities, candidate.Payload.RequiredCapabilities) &&
 			reflect.DeepEqual(prior.Payload.DependsOn, candidate.Payload.DependsOn)
 	case domain.SteerPark:
 		return samePark(prior.Payload.Park, candidate.Payload.Park)

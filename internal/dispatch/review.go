@@ -137,16 +137,19 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 		if v.Decision == domain.DecisionModify && v.DeniedAt == nil {
 			return false, true
 		}
-		row := f.dispositions[v.ID]
-		if len(row.Detail.RelatedIDs) != 1 || row.Detail.RelatedIDs[0] != id || v.IdempotencyKey != ReviewDispositionKey(run) {
+		row, recorded := f.dispositions[v.ID]
+		keyMatches := v.IdempotencyKey == ReviewDispositionKey(run)
+		if !recorded && !keyMatches {
 			continue
 		}
-		if v.DeniedAt != nil || v.Decision != domain.DecisionApprove ||
+		if !recorded || !keyMatches || len(row.Detail.RelatedIDs) != 1 || row.Detail.RelatedIDs[0] != id ||
+			v.DeniedAt != nil || v.Decision != domain.DecisionApprove ||
 			len(row.Detail.ArtifactHashes) < 2 || row.Detail.ArtifactHashes[0] != artifact {
 			return false, true
 		}
 		approvals[id]++
 	}
+	missing := 0
 	for id := range matches {
 		run := f.runs[id]
 		if run.Role != domain.RunReviewer || run.EndedAt == nil || run.Outcome == nil {
@@ -158,13 +161,17 @@ func (f reviewFacts) review(artifact domain.Hash, matches map[domain.ID]bool) (r
 				return false, true
 			}
 		case domain.RunSucceeded:
-			if approvals[id] != 1 {
+			switch approvals[id] {
+			case 0:
+				missing++
+			case 1:
+				reviewed = true
+			default:
 				return false, true
 			}
-			reviewed = true
 		}
 	}
-	return reviewed, false
+	return reviewed, !reviewed && missing >= 2
 }
 
 // rebasePreservesReview follows only conflict reworks with identical file transitions

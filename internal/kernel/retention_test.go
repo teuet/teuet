@@ -23,7 +23,7 @@ func casFixture(t *testing.T, db store.Store, artifacts cas.Store) *fixture {
 		LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
 	o := unwrap(svc.CreateObjective(t.Context(), owner, "Objective", 2))(t)
 	kr := unwrap(svc.CreateKeyResult(t.Context(), owner, o.ID, "Result"))(t)
-	return &fixture{t: t, clock: clock, svc: svc, kr: kr}
+	return &fixture{t: t, store: db, clock: clock, ids: ids, svc: svc, kr: kr}
 }
 
 func retentionLedger(t *testing.T) store.Database {

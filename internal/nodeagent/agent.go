@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +41,6 @@ const (
 	defaultProbeInterval     = 10 * time.Minute
 	defaultPollInterval      = 1 * time.Second
 	defaultDrainTimeout      = 20 * time.Minute
-	costCapEpsilon           = 1e-9
 )
 
 // defaultRequalifyBackoff is the fallback retry delay for a runtime that failed
@@ -48,8 +49,9 @@ const (
 // Consecutive failures double this, capped at maxRequalifyBackoff.
 const defaultRequalifyBackoff = 10 * time.Minute
 
-// maxRequalifyBackoff bounds exponential backoff between background requalification
-// attempts so a persistently broken runtime is still retried, just rarely.
+// maxRequalifyBackoff is the longest wait between background requalification attempts,
+// so a persistently broken runtime is still retried, and quota restored before the
+// vendor's stated reset is noticed.
 const maxRequalifyBackoff = 2 * time.Hour
 
 // requalifyCheckInterval is how often the background loop checks whether any failed
@@ -373,8 +375,8 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 
 // scheduleRequalify records spec for a background requalification attempt
 // (requalifyFailed): at retryAt when the failure came with a pool circuit retry
-// time, else after defaultRequalifyBackoff, doubled on each consecutive failure
-// up to maxRequalifyBackoff.
+// time, else after defaultRequalifyBackoff, doubled on each consecutive failure.
+// Neither waits longer than maxRequalifyBackoff.
 func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -385,7 +387,7 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
 	}
 	next := now.Add(backoff)
 	if retryAt != nil && retryAt.After(now) {
-		next = *retryAt
+		next = now.Add(min(retryAt.Sub(now), maxRequalifyBackoff))
 		backoff = defaultRequalifyBackoff
 	}
 	a.failed[spec.Name] = &failedRuntime{spec: spec, nextAt: next, backoff: backoff}
@@ -501,6 +503,9 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 		req.RemainingPercent = resp.RemainingPercent
 		req.QuotaUnavailable = resp.QuotaUnavailable
 		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt}
+		if spec.Reserve != nil {
+			applyQuotaReserve(&req, *spec.Reserve)
+		}
 		if resp.Error != nil {
 			req.ErrorClass = string(resp.Error.Class)
 			req.RetryAt = resp.Error.RetryAt
@@ -511,6 +516,24 @@ func (a *agent) probeSpec(ctx context.Context, spec RuntimeSpec, rt plugin.Runti
 		return nil, err
 	}
 	return snapshot.RetryAt, nil
+}
+
+func applyQuotaReserve(req *kernel.ReportProbeRequest, reserve float64) {
+	req.ReservePercent = new(reserve)
+	if req.QuotaUnavailable != "" {
+		return
+	}
+	if percent := req.RemainingPercent; percent != nil && *percent >= 0 && *percent <= 100 {
+		req.ActualRemainingPercent = new(*percent)
+		req.RemainingPercent = new(max(0, *percent-reserve))
+	}
+	if units, capacity := req.RemainingUnits, req.CapacityUnits; units != nil && capacity != nil && *units >= 0 && *capacity > 0 {
+		if req.RemainingPercent == nil {
+			req.ActualRemainingPercent = new(float64(*units) * 100 / float64(*capacity))
+		}
+		// Round the reserved share up to keep fractional units out of fleet capacity.
+		req.RemainingUnits = new(max(0, *units-int(math.Ceil(float64(*capacity)*reserve/100))))
+	}
 }
 
 // recoverAuthFailure tries an adapter's optional non-interactive login before the kernel ever
@@ -643,7 +666,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		if run.Role == domain.RunWorker {
 			receipt = a.executeWorkerRun(runtimeCtx, run, pull)
 		} else {
-			receipt = a.executeRuntimeRun(runtimeCtx, run, pull, 0)
+			receipt = a.executeRuntimeRun(runtimeCtx, run, pull)
 		}
 		// A live-message response can arrive while the receipt is being prepared or sent.
 		a.mu.Lock()
@@ -853,7 +876,7 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	return func() { _ = a.activeRuns.forget(run.ID) }
 }
 
-func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, spent float64) kernel.RunReceipt {
+func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
 	brief, claims := pull.Brief, pull.PathClaims
 	a.mu.Lock()
 	rt := a.runtimes[run.Runtime]
@@ -1078,7 +1101,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
-		CostCapUSD: run.CostCapUSD,
 	}
 
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
@@ -1089,8 +1111,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// (below) is a second invocation, whose totals add to the first one's.
 	var baseTokens int64
 	var baseCost float64
-	// Stop the runtime as streamed usage crosses the run cap (SPEC §10.1).
-	var costCapExceeded bool
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 	// A run past its wall budget is stopped and stops being heartbeated, so its lease
@@ -1125,6 +1145,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			outputChunks = append(outputChunks, ev.Output)
 			tee.writeLine(ev.Output)
 			stream.writeLine(ev.Output)
+		case ev.Progress != "":
+			tee.writeLine(ev.Progress)
+			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
 			if ev.Usage.Tokens != nil {
 				receipt.Tokens = new(baseTokens + *ev.Usage.Tokens)
@@ -1132,10 +1155,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			if ev.Usage.Cost != nil && ev.Usage.Basis != nil {
 				receipt.Cost = new(baseCost + *ev.Usage.Cost)
 				receipt.CostBasis = new(*ev.Usage.Basis)
-			}
-			if run.CostCapUSD != nil && receipt.Cost != nil && spent+*receipt.Cost > *run.CostCapUSD+costCapEpsilon {
-				costCapExceeded = true
-				stopRun()
 			}
 		case ev.Exit != nil:
 			exitCode = ev.Exit.Code
@@ -1181,8 +1200,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		switch {
 		case wallExceeded.Load():
 			failReceipt(&receipt, plugin.ErrorFailure, "run_wall_exceeded: run exceeded its %s wall budget and was terminated", wall)
-		case costCapExceeded:
-			failCostCap(&receipt, spent+*receipt.Cost, *run.CostCapUSD)
 		case rtErr != nil:
 			receipt.Outcome = domain.RunFailed
 			receipt.ErrorClass = string(rtErr.Class)
@@ -1815,10 +1832,6 @@ func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format str
 	receipt.ErrorMessage = fmt.Sprintf(format, args...)
 }
 
-func failCostCap(receipt *kernel.RunReceipt, cost, capUSD float64) {
-	failReceipt(receipt, plugin.ErrorCostCap, "run cost $%.4f crossed the run cap $%.4f", cost, capUSD)
-}
-
 // reviewDecision accepts matching dispositions ending the reviewer output.
 func reviewDecision(output string) (domain.Decision, string) {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -1853,25 +1866,29 @@ func reviewDecision(output string) (domain.Decision, string) {
 	}
 }
 
-// reviewCitationPattern matches a file:line location such as internal/nodeagent/agent.go:123,
-// the deterministic citation shape the reviewer brief asks for (SPEC; dossier
+// reviewCitationPattern matches a file:line or file#Lline location (with optional range)
+// such as internal/nodeagent/agent.go:123 or file:///work/checkout/data/table.json#L1-L433,
+// the deterministic citation shapes the reviewer brief or runtime may emit (SPEC; dossier
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D).
-var reviewCitationPattern = regexp.MustCompile(`[\w./-]+\.[A-Za-z0-9_]+:\d+`)
+var reviewCitationPattern = regexp.MustCompile(`([\w./%-]+\.[A-Za-z0-9_]+)(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)`)
 
-// reviewCitesChangedFile reports whether output names at least one file:line location in a
-// file the delivery changed: the deterministic evidence check a reviewer's receipt must pass
-// before it is recorded as a success, rather than trusting that a model that never saw the
-// diff happened to review it anyway (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D). An empty changed
-// list means the delivery's own changed-path record is unavailable, so the check cannot be
-// applied; it never fails a review on data it did not cause to go missing. Likewise, an
+// reviewCitesChangedFile reports whether output names at least one file:line or file#Lline
+// location in a file the delivery changed: the deterministic evidence check a reviewer's receipt
+// must pass before it is recorded as a success, rather than trusting that a model that never
+// saw the diff happened to review it anyway (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D). An empty
+// changed list means the delivery's own changed-path record is unavailable, so the check cannot
+// be applied; it never fails a review on data it did not cause to go missing. Likewise, an
 // adapter that reported no review text at all is unchanged by this check: this is a check on
 // the evidence a review's own prose cites, not a requirement that a reviewer say anything.
 func reviewCitesChangedFile(output string, changed []string) bool {
 	if len(changed) == 0 || strings.TrimSpace(output) == "" {
 		return true
 	}
-	for _, loc := range reviewCitationPattern.FindAllString(output, -1) {
-		path := loc[:strings.LastIndex(loc, ":")]
+	for _, m := range reviewCitationPattern.FindAllStringSubmatch(output, -1) {
+		path := m[1]
+		if unescaped, err := url.PathUnescape(path); err == nil {
+			path = unescaped
+		}
 		for _, c := range changed {
 			if path == c || strings.HasSuffix(path, "/"+c) || strings.HasSuffix(c, "/"+path) {
 				return true

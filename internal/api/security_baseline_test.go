@@ -18,6 +18,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/webui"
 	"github.com/teuet/teuet/internal/work"
 )
@@ -118,6 +119,7 @@ func TestSecurityBaselineStaticNoTraversal(t *testing.T) {
 // bytes and exercise redaction and role checks end to end.
 type baselineFixture struct {
 	t        *testing.T
+	db       store.Store
 	svc      kernel.Service
 	path     string
 	owner    domain.Principal
@@ -152,7 +154,7 @@ func newBaselineFixture(t *testing.T) *baselineFixture {
 	if _, err := svc.IssueToken(ctx, owner, kernel.IssueTokenRequest{Principal: owner, Owner: owner.ID, TokenHash: hash}); err != nil {
 		t.Fatalf("issue owner token: %v", err)
 	}
-	return &baselineFixture{t: t, svc: svc, path: path, owner: owner, ownerRaw: raw}
+	return &baselineFixture{t: t, db: db, svc: svc, path: path, owner: owner, ownerRaw: raw}
 }
 
 // deliverRun creates an objective/KR/dossier, starts a worker run against it, and records a
@@ -174,10 +176,7 @@ func (f *baselineFixture) deliverRun(errorMessage string) domain.ID {
 	if err != nil {
 		f.t.Fatalf("create dossier: %v", err)
 	}
-	run, err := f.svc.StartRun(ctx, f.owner, kernel.StartRunRequest{DossierID: dossier.ID, BaseRev: dossier.Rev, Role: domain.RunWorker, ReservedCost: 1})
-	if err != nil {
-		f.t.Fatalf("start run: %v", err)
-	}
+	run := testutil.SeedRun(f.t, f.db, dossier, domain.RunWorker, "baseline-node", testTime)
 	content := "baseline receipt artifact " + string(run.ID)
 	hash := TokenHash(content)
 	artifact := domain.Artifact{

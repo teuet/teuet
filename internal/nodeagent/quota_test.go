@@ -2,7 +2,9 @@ package nodeagent
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,7 +24,62 @@ func (c quotaProbeClient) ReportProbe(ctx context.Context, req kernel.ReportProb
 	return c.service.ReportProbe(ctx, c.node, req)
 }
 
-func TestDepletedPoolFailsOverWithoutTurn(t *testing.T) {
+func TestReserveIsSubtractedFromProbe(t *testing.T) {
+	var spec RuntimeSpec
+	if err := json.Unmarshal([]byte(`{"name":"fake","pool_id":"pool-alice","models":["fake-mid"],"reserve":10}`), &spec); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored RuntimeSpec
+	if err := json.Unmarshal(saved, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Reserve, new(10.0)) {
+		t.Fatalf("runtime reserve lost on save: %s", saved)
+	}
+	for _, raw := range []string{`{"reserve":-0.1}`, `{"reserve":100}`} {
+		if err := json.Unmarshal([]byte(raw), &RuntimeSpec{}); err == nil {
+			t.Errorf("accepted out-of-range declaration %s", raw)
+		}
+	}
+
+	for _, tc := range []struct {
+		name                  string
+		percent, actual, left *float64
+		units, capacity, want *int
+		unavailable           string
+	}{
+		{name: "above", percent: new(25.0), actual: new(25.0), left: new(15.0), units: new(50), capacity: new(200), want: new(30)},
+		{name: "at", percent: new(10.0), actual: new(10.0), left: new(0.0), units: new(20), capacity: new(200), want: new(0)},
+		{name: "below", percent: new(8.0), actual: new(8.0), left: new(0.0), units: new(16), capacity: new(200), want: new(0)},
+		{name: "only units", actual: new(25.0), units: new(50), capacity: new(200), want: new(30)},
+		{name: "whole units", actual: new(20.0), units: new(3), capacity: new(15), want: new(1)},
+		{name: "no capacity", units: new(50), want: new(50)},
+		{name: "unavailable", unavailable: "quota_source_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeKernelClient{}
+			ag := New(Config{NodeID: "node-alice"}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			rt := &fakeRuntime{probeResp: plugin.ProbeResponse{
+				OK: true, RemainingPercent: tc.percent, RemainingUnits: tc.units, CapacityUnits: tc.capacity, QuotaUnavailable: tc.unavailable,
+			}}
+			if _, err := ag.probeSpec(t.Context(), restored, rt, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			req := client.probes[0]
+			if !reflect.DeepEqual(req.RemainingPercent, tc.left) || !reflect.DeepEqual(req.RemainingUnits, tc.want) ||
+				!reflect.DeepEqual(req.CapacityUnits, tc.capacity) || !reflect.DeepEqual(req.ActualRemainingPercent, tc.actual) ||
+				!reflect.DeepEqual(req.ReservePercent, restored.Reserve) || req.QuotaUnavailable != tc.unavailable {
+				t.Fatalf("unexpected quota report: %+v", req)
+			}
+		})
+	}
+}
+
+func TestReserveExhaustsAndRecovers(t *testing.T) {
 	ctx := t.Context()
 	check := func(err error) {
 		t.Helper()
@@ -44,19 +101,27 @@ func TestDepletedPoolFailsOverWithoutTurn(t *testing.T) {
 	check(err)
 	client := quotaProbeClient{fakeKernelClient: &fakeKernelClient{}, service: svc, node: node}
 	agent := New(Config{NodeID: node.ID}, client, nil, nil, nil, nil, nil, clock).(*agent)
-	spec := RuntimeSpec{Name: "fake", PoolID: "pool-a", Models: []string{"fake-mid"}}
-	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true, RemainingUnits: ptr(10), CapacityUnits: ptr(10)}}
-	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
+	reset := baseTime.Add(time.Hour)
+	alice := RuntimeSpec{Name: "fake", PoolID: "pool-alice", Models: []string{"fake-mid"}, Reserve: new(10.0)}
+	bob := RuntimeSpec{Name: "fake", PoolID: "pool-bob", Models: alice.Models}
+	rt := &fakeRuntime{probeResp: plugin.ProbeResponse{
+		OK: true, RemainingPercent: new(10.0), RemainingUnits: new(10), CapacityUnits: new(100), ResetsAt: &reset,
+	}}
+	retry, err := agent.probeSpec(ctx, alice, rt, true, nil)
 	check(err)
-	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingPercent: ptr(0.0)}
-	retry, err := agent.probeSpec(ctx, spec, rt, true, nil)
-	check(err)
-	if retry == nil {
-		t.Fatal("measured exhaustion did not open the quota circuit")
+	if retry == nil || !retry.Equal(reset) {
+		t.Fatalf("quota circuit retry = %v, want %v", retry, reset)
 	}
-	spec.PoolID = "pool-b"
-	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingUnits: ptr(1), CapacityUnits: ptr(1)}
-	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
+	check(db.View(ctx, func(r store.Reader) error {
+		pool, err := r.Pool(ctx, alice.PoolID)
+		if err == nil && (pool.Circuit != domain.CircuitOpen || !reflect.DeepEqual(pool.ActualRemainingPercent, new(10.0)) ||
+			!reflect.DeepEqual(pool.ReservePercent, alice.Reserve)) {
+			t.Errorf("stored pool did not preserve display quota or open its circuit: %+v", pool)
+		}
+		return err
+	}))
+	rt.probeResp = plugin.ProbeResponse{OK: true, RemainingUnits: new(1), CapacityUnits: new(1)}
+	_, err = agent.probeSpec(ctx, bob, rt, true, nil)
 	check(err)
 	if len(rt.startReqs)+len(rt.resumeReqs) != 0 {
 		t.Fatal("quota probes spent a model turn")
@@ -75,23 +140,28 @@ func TestDepletedPoolFailsOverWithoutTurn(t *testing.T) {
 	check(svc.Sweep(ctx))
 	lease, err := svc.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
 	check(err)
-	if !lease.Leased || lease.Run.PoolID != spec.PoolID {
+	if !lease.Leased || lease.Run.PoolID != bob.PoolID {
 		t.Fatalf("expected the fallback pool, got %+v", lease)
 	}
-	clock.at = retry.Add(time.Second)
+	clock.at = baseTime.Add(time.Minute)
 	check(svc.Sweep(ctx))
 	second, err := svc.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
 	check(err)
 	if second.Leased {
 		t.Fatalf("leased a second dossier without quota recovery: %+v", second)
 	}
-	spec.PoolID = "pool-a"
-	_, err = agent.probeSpec(ctx, spec, rt, true, nil)
+	rt.probeResp = plugin.ProbeResponse{
+		OK: true, RemainingPercent: new(11.0), RemainingUnits: new(11), CapacityUnits: new(100), ResetsAt: &reset,
+	}
+	retry, err = agent.probeSpec(ctx, alice, rt, true, nil)
 	check(err)
+	if retry != nil {
+		t.Fatalf("positive adjusted quota still waiting until %v", retry)
+	}
 	check(svc.Sweep(ctx))
 	recovered, err := svc.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
 	check(err)
-	if !recovered.Leased || recovered.Run.PoolID != spec.PoolID {
+	if !recovered.Leased || recovered.Run.PoolID != alice.PoolID {
 		t.Fatalf("expected a lease after a positive probe, got %+v", recovered)
 	}
 }

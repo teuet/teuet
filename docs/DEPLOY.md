@@ -155,7 +155,8 @@ reason and reported as a failed probe for its pool, opening that pool's
 circuit for quota or credential failures just as a later live probe failure
 would, and leaving it out of the runtimes the node heartbeats and can lease
 work for. If runtimes are declared and none qualify, the node exits non-zero. Failed runtimes are retried in the background — at the pool's circuit
-retry time when one is known, otherwise every ten minutes with backoff — and
+retry time when one is known, otherwise every ten minutes with backoff, and
+never more than two hours apart — and
 rejoin the live set on their next successful qualification, which the
 following heartbeat then reports.
 

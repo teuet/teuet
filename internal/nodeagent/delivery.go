@@ -10,7 +10,7 @@ import (
 func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
 	claims := pull.PathClaims
 	if len(claims) <= 1 {
-		return a.executeRuntimeRun(ctx, run, pull, 0)
+		return a.executeRuntimeRun(ctx, run, pull)
 	}
 	for _, claim := range claims {
 		if a.cfg.RepoRoots[claim.RepoID] == "" {
@@ -24,16 +24,10 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	basis := domain.BasisMeasured
 	tokensKnown, costKnown := true, true
 	for _, claim := range claims {
-		// The run cap is one budget for the whole lease. Another repository
-		// does not start once the cap is already spent.
-		if run.CostCapUSD != nil && costKnown && cost+costCapEpsilon >= *run.CostCapUSD {
-			failCostCap(&receipt, cost, *run.CostCapUSD)
-			break
-		}
 		one := pull
 		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one.PathClaims = []domain.PathClaim{claim}
-		part := a.executeRuntimeRun(ctx, run, one, cost)
+		part := a.executeRuntimeRun(ctx, run, one)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {

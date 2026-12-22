@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Runtime and notifier handshakes require exactly `1.0`. The Go HTTP client
   requires `contract_version: 4` on versioned views.
+- Breaking: the unused per-run cost cap is removed. Runs no longer carry
+  `cost_cap_usd`, runtime `start` requests no longer send it, the Claude adapter
+  no longer passes `--max-budget-usd` or declares `provider_cost_cap`, and
+  receipts with error class `cost_cap` are rejected. Token and wall-time limits
+  and cost reporting are unchanged.
 
 ## [0.1.0] - 2026-12-19
 

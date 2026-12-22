@@ -137,8 +137,13 @@ func WriteL3Attention(stateDir string, member domain.ID, kind domain.L3Attention
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
+	return writePrivateFile(path, []byte(string(kind)+"\n"))
+}
+
+// writePrivateFile atomically replaces path with an owner-only file.
+func writePrivateFile(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(string(kind)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -196,6 +201,7 @@ type hostL3Supervisor struct {
 	sessionID     string
 	startedAt     time.Time
 	stable        bool
+	resumedFirst  bool // The latest launch resumed a predecessor process's session.
 	restartCount  int
 	nextRestartAt time.Time
 	attentionKind domain.L3AttentionKind
@@ -282,6 +288,25 @@ func (h *hostL3Supervisor) alive() bool {
 	return !h.exited.Load()
 }
 
+// launchRecord marks that a session was launched for this member, so a restarted
+// hosting process can resume it (SPEC §8.3).
+func (h *hostL3Supervisor) launchRecord() string {
+	return filepath.Join(h.cfg.StateDir, "l3-launched-"+string(h.spec.Member))
+}
+
+// resumes reports whether the next launch uses resume_args. A resumed first launch
+// that exited before becoming stable gets one launch with extra_args instead.
+func (h *hostL3Supervisor) resumes(rotating bool) bool {
+	if rotating || h.spec.ResumeArgs == nil {
+		return false
+	}
+	if h.startedAt.IsZero() {
+		_, err := os.ReadFile(h.launchRecord())
+		return err == nil
+	}
+	return h.stable || !h.resumedFirst
+}
+
 // Share the same preflight across runtimes, restarts and rotations. Only file
 // paths travel on the command line. Local guidance stays outside the ledger.
 func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
@@ -293,7 +318,7 @@ func (h *hostL3Supervisor) commandLine(briefPath string, rotating bool) string {
 		args = append(args, "--effort", h.spec.Effort)
 	}
 	extra := h.spec.ExtraArgs
-	if !rotating && !h.startedAt.IsZero() && h.spec.ResumeArgs != nil {
+	if h.resumes(rotating) {
 		extra = h.spec.ResumeArgs
 	}
 	args = append(args, extra...)
@@ -377,6 +402,7 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
+	resumedFirst := h.startedAt.IsZero() && h.resumes(rotating)
 	cmdline := h.commandLine(briefPath, rotating)
 	name := tmuxWindowName(h.spec.Member)
 	h.mu.Lock()
@@ -421,12 +447,17 @@ func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error)
 	h.mu.Lock()
 	h.startedAt = h.now()
 	h.stable = false
+	h.resumedFirst = resumedFirst
 	h.attentionKind = ""
 	h.sessionID = name
 	h.softPrepared, h.softCompacted, h.compactReminder, h.preparedVersion = false, false, false, nil
 	h.hardWokenAt = time.Time{}
 	h.mu.Unlock()
 	_ = ClearL3Attention(h.cfg.StateDir, h.spec.Member)
+	// The session is already running, so a failed record must not stop it.
+	if err := writePrivateFile(h.launchRecord(), nil); err != nil {
+		h.logError(fmt.Errorf("record l3 launch: %w", err))
+	}
 	return nil
 }
 

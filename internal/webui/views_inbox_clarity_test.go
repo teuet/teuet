@@ -42,7 +42,9 @@ func inboxBrowser(t *testing.T, width int, lang string, check func(*cdp.Page, st
 			}
 			groups := []any{
 				domain.InboxGroup{Addressee: "alice", RootCauseKey: "quota", Asks: asks, Alerts: []domain.Alert{{Message: "Quota exhausted"}}},
-				domain.InboxGroup{Addressee: "alice", RootCauseKey: "node", Alerts: []domain.Alert{{Message: "Node offline"}, {Message: "Node offline"}}},
+				domain.InboxGroup{Addressee: "alice", RootCauseKey: "ready_unrunnable:model_tier", Alerts: []domain.Alert{{
+					RootCauseKey: "ready_unrunnable:model_tier", Message: "No offered model meets the required tier (1 affected)", DossierIDs: []domain.ID{"d-w8"},
+				}, {Message: "Related notice"}}},
 				map[string]any{
 					"addressee": "alice", "conflicts": []domain.SteerConflict{conflict()},
 					"dossier_ids": []domain.ID{"d-w8"}, "dossier_handles": []string{"O4.KR2.W8"},
@@ -79,7 +81,8 @@ func TestInboxOneEntryPerCause(t *testing.T) {
 		page.Wait(t, `document.querySelectorAll('[data-inbox-entry]').length === 3 &&
 			document.querySelector('[data-inbox-entry="quota"] [data-inbox-count]')?.textContent === '3 related notices' &&
 			document.querySelector('[data-inbox-entry="quota"]').querySelectorAll('[data-option]').length === 1 &&
-			document.querySelector('[data-inbox-entry="node"] [data-inbox-count]')?.textContent === '2 related notices'`)
+			document.querySelector('[data-inbox-entry="ready_unrunnable:model_tier"] [data-inbox-count]')?.textContent === '2 related notices' &&
+			document.querySelector('[data-inbox-entry="ready_unrunnable:model_tier"] h2')?.textContent === 'No offered model meets the required tier (1 affected)'`)
 		page.Navigate(t, base+"/#/now?ask=ask-second")
 		page.Wait(t, `document.activeElement.matches('[data-ask-target]') &&
 			document.querySelector('[data-ask-target] [data-option="Go"]') &&
@@ -131,4 +134,11 @@ func TestInboxZhAndPhone(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestInboxModelTierInChinese(t *testing.T) {
+	inboxBrowser(t, 1280, "zh", func(page *cdp.Page, base string, _ *atomic.Bool) {
+		page.Navigate(t, base+"/#/now?inbox")
+		page.Wait(t, `document.querySelector('[data-inbox-entry="ready_unrunnable:model_tier"] h2')?.textContent === '没有可用模型达到所需等级（影响 1 个工作项）'`)
+	})
 }

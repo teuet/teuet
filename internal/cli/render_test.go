@@ -51,7 +51,8 @@ func TestNow(t *testing.T) {
 				Evidence: domain.Evidence{EventIDs: []domain.ID{"ask-event"}, ArtifactHashes: []domain.Hash{}},
 			}}),
 			Waiting: measured([]domain.DossierWait{
-				{DossierID: waiting, State: domain.DossierOpen, WaitingOn: domain.WaitDeps, Since: testTime.Add(-3 * time.Minute), Evidence: domain.Evidence{EventIDs: []domain.ID{"dependency-event"}, ArtifactHashes: []domain.Hash{}}},
+				{DossierID: waiting, State: domain.DossierOpen, WaitingOn: domain.WaitNode, Since: testTime.Add(-3 * time.Minute),
+					Detail: &domain.WaitDetail{Token: "filter_model_tier: required tier high, offered models: alice (mid)"}, Evidence: domain.Evidence{EventIDs: []domain.ID{"tier-wait-event"}, ArtifactHashes: []domain.Hash{}}},
 				{DossierID: parked, State: domain.DossierParked, WaitingOn: domain.WaitNone, Since: testTime.Add(-2 * time.Hour), ParkReason: parkReason, Evidence: domain.EmptyEvidence()},
 				{DossierID: "old-park", State: domain.DossierParked, WaitingOn: domain.WaitNone, Since: testTime.Add(-time.Hour), Evidence: domain.EmptyEvidence()},
 			}),
@@ -95,6 +96,7 @@ func TestNow(t *testing.T) {
 		"due in 1h",
 		"conf2222",
 		"Waiting (3)",
+		"reason=Model tier unavailable (required tier high, offered models: alice (mid))",
 		"wait1234",
 		"3m ago",
 		"park5678",
@@ -167,7 +169,7 @@ func TestNow(t *testing.T) {
 		t.Fatalf("inbox evidence or contest changed: %+v", group)
 	}
 	wait := (*got.Waiting.Value)[0]
-	if wait.DossierID != waiting || wait.State != domain.DossierOpen || wait.WaitingOn != domain.WaitDeps || wait.Evidence.EventIDs[0] != "dependency-event" {
+	if wait.DossierID != waiting || wait.State != domain.DossierOpen || wait.WaitingOn != domain.WaitNode || wait.Evidence.EventIDs[0] != "tier-wait-event" {
 		t.Fatalf("wait = %+v", wait)
 	}
 	park := (*got.Waiting.Value)[1]

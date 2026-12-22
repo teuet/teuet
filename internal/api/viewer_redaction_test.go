@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -104,10 +105,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 		t.Fatalf("create dossier: %v", err)
 	}
 
-	worker, err := svc.StartRun(ctx, owner, kernel.StartRunRequest{DossierID: dossier.ID, BaseRev: dossier.Rev, Role: domain.RunWorker, ReservedCost: 1})
-	if err != nil {
-		t.Fatalf("start worker run: %v", err)
-	}
+	worker := testutil.SeedRun(t, db, dossier, domain.RunWorker, "viewer-node", testTime)
 	content := "viewer redaction receipt " + string(worker.ID)
 	hash := TokenHash(content)
 	artifact := domain.Artifact{

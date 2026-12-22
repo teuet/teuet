@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -179,8 +180,16 @@ func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
 	}
 	equal(t, "known upstream takes precedence", b.WaitingOn, domain.WaitDeps)
 	equal(t, "unknown ID retained", slices.Contains(b.DependsOn, "future"), true)
-	_, err := f.svc.StartRun(ctx, owner, StartRunRequest{b.ID, b.Rev, domain.RunWorker, 1})
-	equal(t, "dispatch before prerequisites", errors.Is(err, ErrInvalid), true)
+	var enq dispatch.EnqueueResult
+	check(t, f.db.Update(ctx, func(tx store.Tx) error {
+		var err error
+		enq, err = dispatch.New(f.ids).Enqueue(ctx, tx, dispatch.EnqueueRequest{
+			DossierID: b.ID, Role: domain.RunWorker, Now: f.clock.at,
+		})
+		return err
+	}))
+	equal(t, "dispatch before prerequisites", enq.Queued, false)
+	equal(t, "prerequisite wait reason", enq.WaitReason, domain.WaitDeps)
 	a = f.deliver(a)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(a, "accept-a", domain.DecisionApprove)))(t)
 	b = f.dossier(b.ID)
@@ -189,7 +198,7 @@ func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
 	equal(t, "dependency set size", len(b.DependsOn), 1)
 	equal(t, "dependency wait cleared", b.WaitingOn, domain.WaitNone)
 	f.start(b, domain.RunWorker)
-	_, err = f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, nil)
+	_, err := f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, nil)
 	equal(t, "stale dependency revision", errors.Is(err, store.ErrConflict), true)
 }
 
@@ -308,8 +317,8 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 	r := f.start(d, domain.RunWorker)
 	d = f.dossier(d.ID)
 	// Cost is observe-only (SPEC §10.1): a reservation at the cost cap never blocks.
-	_, err := f.svc.StartRun(ctx, owner, StartRunRequest{d.ID, d.Rev, domain.RunWorker, 0})
-	equal(t, "cost cap never blocks dispatch", err, error(nil))
+	equal(t, "cost cap never blocks dispatch", f.dossier(d.ID).WaitingOn, domain.WaitNone)
+	equal(t, "cost cap never trips budget gate", dispatch.NewBudgetFacts([]domain.Dossier{d}, []domain.Run{r}, f.clock.at, "").Dossier(d).CapReached(d.Budget), "")
 	// Finished work that hides its tokens cannot establish headroom under the token cap.
 	log := artifact(domain.ArtifactLog, "completed without reported usage")
 	req := RunReceipt{RunID: r.ID, LeaseEpoch: r.LeaseEpoch, Outcome: domain.RunFailed, Artifacts: []domain.Artifact{log}}
@@ -333,7 +342,7 @@ func TestRunBudgetsAndReceiptReplay(t *testing.T) {
 		}
 	}
 	req.Tokens = ptr(int64(0))
-	_, err = f.svc.RecordReceipt(ctx, actorFor(r), req)
+	_, err := f.svc.RecordReceipt(ctx, actorFor(r), req)
 	equal(t, "different usage is a collision", errors.Is(err, store.ErrConflict), true)
 
 	other := f.create()
@@ -455,11 +464,18 @@ func TestTerminalDossiersAndDefects(t *testing.T) {
 				})
 				equal(t, "terminal steer rejected", errors.Is(err, ErrInvalid), true)
 			}
-			_, err := f.svc.StartRun(t.Context(), owner, StartRunRequest{d.ID, d.Rev, domain.RunWorker, 1})
-			equal(t, "terminal run rejected", errors.Is(err, ErrInvalid), true)
+			var enq dispatch.EnqueueResult
+			check(t, f.db.Update(t.Context(), func(tx store.Tx) error {
+				var err error
+				enq, err = dispatch.New(f.ids).Enqueue(t.Context(), tx, dispatch.EnqueueRequest{
+					DossierID: d.ID, Role: domain.RunWorker, Now: f.clock.at,
+				})
+				return err
+			}))
+			equal(t, "terminal run rejected", enq.Queued, false)
 			follow := f.create()
 			req := DefectReport{DossierID: d.ID, FollowUpDossierID: &follow.ID}
-			err = f.svc.ReportDefect(t.Context(), owner, req)
+			err := f.svc.ReportDefect(t.Context(), owner, req)
 			if confirmed {
 				check(t, err)
 				before := len(f.db.tx.events)

@@ -39,7 +39,11 @@ export async function render(root, ctx) {
     const openConflict = conflicts.some(conflict => !conflict.resolved_at);
     const count = asks.length + alerts.length + findings.length + conflicts.length;
     if (!count) continue;
-    const title = ask?.question || alerts[0]?.message || findings[0]?.recommended_action ||
+    const alert = alerts[0];
+    const alertTitle = /^ready_unrunnable:model_tier(?::|$)/.test(alert?.root_cause_key)
+      ? t("inbox.modelTier", { n: alert.dossier_ids?.length || 0 })
+      : alert?.message;
+    const title = ask?.question || alertTitle || findings[0]?.recommended_action ||
       t(openConflict ? "inbox.conflict" : "inbox.dissent");
     const face = el("article", { class: "queue-face", style: { overflowWrap: "anywhere" },
       dataset: { inboxEntry: group.root_cause_key || "" } },

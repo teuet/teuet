@@ -12,6 +12,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -61,7 +62,9 @@ func ptr[T any](v T) *T { return &v }
 type fixture struct {
 	t     *testing.T
 	db    *testStore
+	store store.Store
 	clock *manualClock
+	ids   *sequentialIDs
 	svc   Service
 	kr    domain.KeyResult
 }
@@ -76,7 +79,7 @@ func newFixture(t *testing.T) *fixture {
 	ctx := t.Context()
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 2))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
-	return &fixture{t, db, clock, svc, kr}
+	return &fixture{t, db, db, clock, ids, svc, kr}
 }
 
 func (f *fixture) draft(deps ...domain.ID) domain.DossierDraft {
@@ -93,9 +96,16 @@ func (f *fixture) dossier(id domain.ID) domain.Dossier {
 	return unwrap(f.svc.Dossier(f.t.Context(), id))(f.t)
 }
 
+func (f *fixture) backingStore() store.Store {
+	if f.store != nil {
+		return f.store
+	}
+	return f.db
+}
+
 func (f *fixture) start(d domain.Dossier, role domain.RunRole) domain.Run {
 	f.t.Helper()
-	return unwrap(f.svc.StartRun(f.t.Context(), owner, StartRunRequest{d.ID, d.Rev, role, 1}))(f.t)
+	return testutil.SeedRun(f.t, f.backingStore(), d, role, "node", f.clock.at)
 }
 
 func artifact(kind domain.ArtifactType, content string) domain.Artifact {
@@ -115,13 +125,13 @@ func receipt(run domain.Run, a domain.Artifact) RunReceipt {
 
 func (f *fixture) deliver(d domain.Dossier) domain.Dossier {
 	f.t.Helper()
-	return DeliverForTest(f.t, f.svc, owner, d)
+	return DeliverForTest(f.t, f.backingStore(), f.svc, d, f.clock.at)
 }
 
-func DeliverForTest(t *testing.T, svc Service, actor domain.Principal, d domain.Dossier) domain.Dossier {
+func DeliverForTest(t *testing.T, db store.Store, svc Service, d domain.Dossier, at time.Time) domain.Dossier {
 	t.Helper()
 	ctx := t.Context()
-	run := unwrap(svc.StartRun(ctx, actor, StartRunRequest{d.ID, d.Rev, domain.RunWorker, 1}))(t)
+	run := testutil.SeedRun(t, db, d, domain.RunWorker, "node", at)
 	req := receipt(run, artifact(domain.ArtifactDeployReceipt, string(run.ID)))
 	unwrap(svc.RecordReceipt(ctx, actorFor(run), req))(t)
 	return unwrap(svc.Dossier(ctx, d.ID))(t)

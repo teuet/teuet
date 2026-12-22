@@ -150,7 +150,11 @@ func TestRequiredReviewBlocksUnsafePublication(t *testing.T) {
 			if reviewed || pull.Run != nil && pull.Run.Role == domain.RunMerge {
 				t.Fatalf("unsafe review advanced publication: reviewed=%v run=%+v", reviewed, pull.Run)
 			}
-			equal(t, "review failure enters rework", ff.dossier(d.ID).State, domain.DossierRunning)
+			if tc.decision == "" {
+				equal(t, "missing disposition keeps delivery pending", ff.dossier(d.ID).State, domain.DossierDelivered)
+			} else {
+				equal(t, "review failure enters rework", ff.dossier(d.ID).State, domain.DossierRunning)
+			}
 			equal(t, "receipt without reason keeps approach", ff.dossier(d.ID).Approach, d.Approach)
 		})
 	}

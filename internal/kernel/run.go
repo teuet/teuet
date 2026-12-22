@@ -95,87 +95,6 @@ func (c command) budgetBlocked(d domain.Dossier) (bool, error) {
 	return facts.Dossier(d).CapReached(d.Budget) != "", nil
 }
 
-func (s *service) StartRun(ctx context.Context, actor domain.Principal, req StartRunRequest) (domain.Run, error) {
-	executor := s.cfg.LocalExecutor
-	if actor != l0 && actor.Kind != domain.PrincipalHuman &&
-		(executor == nil || actor.Kind != domain.PrincipalNode || actor.ID != executor.NodeID) {
-		return domain.Run{}, ErrForbidden
-	}
-	if !validExecutor(executor) || !validCost(req.ReservedCost) {
-		return domain.Run{}, invalid("eligible local executor and valid reservation required")
-	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Run, error) {
-		if err := c.requireActiveNode(executor.NodeID); err != nil {
-			return domain.Run{}, err
-		}
-		d, err := c.tx.Dossier(ctx, req.DossierID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if actor.Kind == domain.PrincipalHuman && actor.ID != d.Owner {
-			return domain.Run{}, ErrForbidden
-		}
-		if d.Rev != req.BaseRev {
-			return domain.Run{}, store.StaleRevision(d.ID, d.Rev)
-		}
-		if dispatch.UnsupportedReview(d, req.Role) {
-			return domain.Run{}, invalid(dispatch.MultiRepoReviewUnsupported)
-		}
-		if !eligibleRole(req.Role, d.State) {
-			return domain.Run{}, invalid("run role is ineligible for the dossier state")
-		}
-		ready, err := c.readyForDelivery(d)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		asks, err := c.tx.Asks(ctx, &d.ID)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		// An owed human check holds only confirmation; the probes and reviews behind it still run.
-		if !ready || waitingForAsk(asks) {
-			return domain.Run{}, invalid("dossier prerequisites are unresolved")
-		}
-		blocked, err := c.budgetBlocked(d)
-		if err != nil {
-			return domain.Run{}, err
-		}
-		if blocked {
-			return domain.Run{}, invalid("dossier budget exhausted")
-		}
-		if d.State == domain.DossierOpen {
-			d, err = c.setState(d, domain.DossierRunning, "dispatch")
-			if err != nil {
-				return domain.Run{}, err
-			}
-		}
-		provenance := domain.RunFromScheduled
-		run := domain.Run{
-			ID: s.ids.NewID(), DossierID: &d.ID, Role: req.Role, Runtime: executor.Runtime,
-			NodeID: executor.NodeID, LeaseEpoch: 1, RouterStateVer: "phase0-local",
-			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, ReservedCost: req.ReservedCost,
-			StartedAt: c.at, Provenance: &provenance,
-		}
-		if err := c.tx.InsertRun(ctx, run, c.event(domain.EventRunStarted, domain.EntityRun, run.ID, &d.ID)); err != nil {
-			return domain.Run{}, err
-		}
-		return run, c.touch(d)
-	})
-}
-
-func eligibleRole(role domain.RunRole, state domain.DossierState) bool {
-	switch role {
-	case domain.RunWorker:
-		return state == domain.DossierOpen || state == domain.DossierRunning
-	case domain.RunReviewer:
-		return state == domain.DossierRunning || state == domain.DossierDelivered
-	case domain.RunVerifier:
-		return state == domain.DossierDelivered
-	default:
-		return false
-	}
-}
-
 func deliveryClass(kind domain.ArtifactType) bool {
 	return kind == domain.ArtifactCommit || kind == domain.ArtifactDeployReceipt
 }
@@ -299,7 +218,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("unknown receipt outcome")
 	}
 	switch req.ErrorClass {
-	case "", "quota", "auth", "environment", "failure", "cost_cap":
+	case "", "quota", "auth", "environment", "failure":
 	default:
 		return receiptEvidence{}, invalid("unknown receipt error class")
 	}
@@ -633,8 +552,17 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if err := c.recordReviewDisposition(d, run, req, evidence); err != nil {
-		return domain.Run{}, err
+	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && req.Review != nil {
+		recorded := false
+		if req.ErrorClass == "" {
+			recorded, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
+			if err != nil {
+				return domain.Run{}, err
+			}
+		}
+		if !recorded {
+			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
+		}
 	}
 	run, err = c.settleReceipt(run, req, evidence)
 	if err != nil {
@@ -998,8 +926,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		}
 	}
 
-	// Enforce SPEC §4.5–§4.6: quota/environment/auth (and a legacy cost_cap) never
-	// consume rework budget.
+	// Enforce SPEC §4.5–§4.6: quota/environment/auth never consume
+	// rework budget.
 	res.Attempt.CountsAgainstBudget = false
 	saved, err := c.appendAttempt(d, res.Attempt, req.ErrorClass)
 	if err != nil {

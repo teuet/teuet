@@ -17,6 +17,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -103,12 +104,7 @@ func TestDetailChangeFieldAndViewerWithholdsPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run, err := svc.StartRun(ctx, owner, kernel.StartRunRequest{
-		DossierID: d.ID, BaseRev: d.Rev, Role: domain.RunWorker, ReservedCost: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := testutil.SeedRun(t, db, d, domain.RunWorker, "chg-node", clock.Now())
 	runActor := domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
 	if _, err := svc.RecordReceipt(ctx, runActor, kernel.RunReceipt{
 		RunID:          run.ID,

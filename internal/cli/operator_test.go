@@ -1124,3 +1124,40 @@ func TestSteerDependsOnNeedsGoalScope(t *testing.T) {
 		})
 	}
 }
+
+func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		err  string
+		want *[]string
+	}{
+		{"--scope info --note revised --capability bob-rt", "different scope", nil},
+		{"--scope priority --base-rev 3 --priority 2 --capability none", "different scope", nil},
+		{"--scope goal_acceptance --base-rev 3 --capability none", "requires --goal", nil},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none --capability bob-rt", "must be used alone", nil},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability bob-rt --capability gpu", "", ptr([]string{"bob-rt", "gpu"})},
+		{"--scope goal_acceptance --base-rev 3 --goal revised --capability none", "", ptr([]string{})},
+		{"--scope goal_acceptance --base-rev 3 --goal revised", "", nil},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			op, err := parseOperator(strings.Fields("steer --dossier d-1 " + tc.args))
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("parse error = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			l0 := new(routes)
+			if _, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "/fixture/current"); err != nil {
+				t.Fatal(err)
+			}
+			request := l0.invoked[len(l0.invoked)-1].(steer.Request)
+			if !reflect.DeepEqual(request.Payload.RequiredCapabilities, tc.want) {
+				t.Fatalf("required_capabilities = %v, want %v", request.Payload.RequiredCapabilities, tc.want)
+			}
+		})
+	}
+}

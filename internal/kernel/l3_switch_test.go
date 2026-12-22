@@ -256,7 +256,7 @@ func TestStalePlannerCannotWrite(t *testing.T) {
 	draft := domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}
 	create := func() domain.Dossier { return require(f.svc.CreateDossier(ctx, alice, draft))(t) }
 	d := create()
-	delivered := kernel.DeliverForTest(t, f.svc, alice, create())
+	delivered := kernel.DeliverForTest(t, f.Database, f.svc, create(), f.Now())
 	ask := require(f.svc.OpenAsk(ctx, alice, kernel.AskRequest{Kind: domain.AskFieldAcceptance, Addressee: alice.ID, DossierIDs: []domain.ID{create().ID}, Question: "Ready?", Options: []string{"yes", "no"}}))(t)
 	first, second := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	old, active := "1."+first, "2."+second

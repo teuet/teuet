@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -26,6 +27,11 @@ func TestDeviceLoginOpensSingleAuthorizationAsk(t *testing.T) {
 		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", OK: false, ErrorClass: "auth",
 	}))(t)
 
+	var pushed []string
+	ff.svc.(*service).cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+		pushed = append(pushed, text)
+		return true, "", nil
+	}
 	expires := ff.clock.at.Add(15 * time.Minute)
 	first := unwrap(ff.svc.ReportLoginChallenge(ctx, ff.nodeAct, ReportLoginChallengeRequest{
 		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: expires,
@@ -43,6 +49,8 @@ func TestDeviceLoginOpensSingleAuthorizationAsk(t *testing.T) {
 		PoolID: "pool-a", NodeID: ff.node.ID, DeviceURL: testDeviceURL, ExpiresAt: expires,
 	}))(t)
 	equal(t, "joined ask id", second.ID, first.ID)
+	equal(t, "sign-in push count", len(pushed), 1)
+	equal(t, "sign-in push text", pushed[0], first.Question+" Sign in: "+testDeviceURL)
 
 	asks := unwrap(ff.db.tx.Asks(ctx, nil))(t)
 	n := 0
