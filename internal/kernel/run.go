@@ -631,6 +631,16 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return run, c.touch(d)
 		}
 		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
+			req.ErrorClass == string(plugin.ErrorEnvironment) {
+			staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			if staleBase {
+				req.ErrorClass = string(plugin.ErrorFailure)
+			}
+		}
+		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
 			(req.ErrorClass == "" || req.ErrorClass == "failure") {
 			runs, err := c.tx.Runs(c.ctx, &d.ID)
 			if err != nil {
@@ -876,6 +886,17 @@ func (c command) receiptCompletion(run domain.Run) (domain.AuditRow, error) {
 	return domain.AuditRow{}, nil
 }
 
+func (c command) hasStaleBaseRejection(dossierID, runID domain.ID) (bool, error) {
+	effects, err := c.tx.SideEffects(c.ctx, &dossierID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		return se.RunID == runID && se.Action == domain.ActionMerge &&
+			se.State == domain.SideEffectFenceRejected && se.Reason == merge.ReasonStaleBase
+	}), nil
+}
+
 func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Dossier, error) {
 	// The broker's scope check is configuration. A node that still labels it auth
 	// must not open the credential circuit or take the quota retry path.
@@ -929,7 +950,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
+						se.Reason == merge.ReasonStaleBase || merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}

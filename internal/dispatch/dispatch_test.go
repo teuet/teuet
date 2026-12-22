@@ -381,52 +381,6 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 	}
 }
 
-// Path claims only ever order merge runs (SPEC §4.9): this exercises the overlap rules (identical
-// paths, parent/child, sibling prefixes that must not false-overlap, whole-repo and glob hints)
-// against a queued merge run, which is still skipped while another run holds an overlapping active
-// claim. See TestPullLeasesWorkerWhoseHintOverlapsActiveWorkerClaim and
-// TestMergeStillWaitsOnOverlappingActiveMerge in path_claim_scope_test.go for the worker/merge
-// split this guards.
-func TestPathOverlapRulesBlockMergeRuns(t *testing.T) {
-	overlapCases := []struct {
-		name string
-		a, b []string
-		want bool
-	}{
-		{"identical file", []string{"internal/dispatch/a.go"}, []string{"internal/dispatch/a.go"}, true},
-		{"disjoint files", []string{"internal/dispatch/a.go"}, []string{"internal/dispatch/b.go"}, false},
-		{"parent dir and child file", []string{"internal/dispatch/"}, []string{"internal/dispatch/a.go"}, true},
-		{"sibling prefix must not false-overlap", []string{"internal/dis"}, []string{"internal/dispatch/a.go"}, false},
-		{"empty hint claims whole repo (left)", nil, []string{"internal/dispatch/a.go"}, true},
-		{"both empty hints overlap", []string{}, []string{}, true},
-		{"dot hint claims whole repo", []string{"."}, []string{"a/b.go"}, true},
-		{"glob matches file", []string{"internal/dispatch/*.go"}, []string{"internal/dispatch/cost.go"}, true},
-		{"glob disjoint dir", []string{"internal/broker/*.go"}, []string{"internal/dispatch/cost.go"}, false},
-	}
-	for _, tc := range overlapCases {
-		t.Run(tc.name, func(t *testing.T) {
-			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-			tx, d, node, pool, _ := queueDeliveredRun(t, now, domain.RunMerge)
-			d.RepoTargets[0].PathsHint = tc.a
-			tx.dossiers[d.ID] = d
-			// Only another ACTIVE MERGE run's claim can block a queued merge (SPEC §4.9).
-			tx.runs["other-run"] = domain.Run{
-				ID: "other-run", DossierID: new(domain.ID("other")), Role: domain.RunMerge,
-				IntentRev: 0, StartedAt: now.Add(-time.Minute),
-			}
-			tx.claims["held"] = domain.PathClaim{
-				ID: "held", RepoID: "repo-1", DossierID: "other", RunID: "other-run",
-				Paths: tc.b, ClaimedAt: now,
-			}
-			s := New(&seqIDs{prefix: "overlap"})
-			lease, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-			if err != nil || lease.Leased == tc.want {
-				t.Fatalf("Pull = %+v, %v, want leased = %v", lease, err, !tc.want)
-			}
-		})
-	}
-}
-
 func TestPullLeaseBriefAndCapacityPacedFailover(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

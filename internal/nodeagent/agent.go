@@ -2415,9 +2415,10 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 			receipt.ErrorMessage = execErr.Error()
 		}
 	case len(res.StaleBase) > 0:
-		// L0 decides whether to rebuild using the base recorded by the fence (SPEC §4.9).
+		// A stale base is a failed merge, not an environment failure, so L0 requeues it
+		// without parking the item or extending an environment-failure streak (SPEC §4.9).
 		receipt.Outcome = domain.RunFailed
-		receipt.ErrorClass = string(plugin.ErrorEnvironment)
+		receipt.ErrorClass = string(plugin.ErrorFailure)
 		receipt.ErrorMessage = "merge target advanced past delivery base"
 	case errors.Is(execErr, merge.ErrEnvironment):
 		// A Git invocation needed to build the merge failed for a reason other than a

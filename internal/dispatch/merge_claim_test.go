@@ -9,18 +9,18 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// A merge run claims the paths its delivery changed, not the dossier's (possibly broad) hint.
+// A merge run records a path claim for the paths its delivery changed, falling back to the
+// item's hint when changed paths are absent.
 func TestMergeClaimUsesDeliveredChangedPaths(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		changed []string
-		leased  bool
+		want    string
 	}{
-		{"disjoint delivery", []string{"internal/webui/static/views/team.js"}, true},
-		{"overlapping delivery", []string{"internal/kernel/okr.go"}, false},
-		{"unknown changed paths fall back to the hint", nil, false},
+		{"delivered changed paths", []string{"internal/webui/static/views/team.js"}, "internal/webui/static/views/team.js"},
+		{"unknown changed paths fall back to the hint", nil, "internal/kernel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, d, node, pool, run := queueDeliveredRun(t, now, domain.RunMerge)
@@ -34,23 +34,16 @@ func TestMergeClaimUsesDeliveredChangedPaths(t *testing.T) {
 						Changes:        []domain.FieldChange{{Field: ChangedPathsField, After: raw}},
 					}})
 			}
-			// Only another ACTIVE MERGE run's claim can block a queued merge (SPEC §4.9).
-			tx.runs["other-run"] = domain.Run{
-				ID: "other-run", DossierID: new(domain.ID("other")), Role: domain.RunMerge,
-				IntentRev: 0, StartedAt: now.Add(-time.Minute),
-			}
-			tx.claims["held"] = domain.PathClaim{ID: "held", RepoID: "repo-1", DossierID: "other", RunID: "other-run",
-				Paths: []string{"internal/kernel/okr.go"}, ClaimedAt: now}
 
 			res, err := New(&seqIDs{prefix: "mc"}).Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Leased != tc.leased || (res.Leased && res.Run.ID != run.ID) {
-				t.Fatalf("Leased = %v (run %v), want %v", res.Leased, res.Run.ID, tc.leased)
+			if !res.Leased || res.Run.ID != run.ID {
+				t.Fatalf("Leased = %v (run %v), want true (%s)", res.Leased, res.Run, run.ID)
 			}
-			if res.Leased && (len(res.PathClaims) != 1 || len(res.PathClaims[0].Paths) != 1 || res.PathClaims[0].Paths[0] != tc.changed[0]) {
-				t.Fatalf("merge claim = %+v, want %v", res.PathClaims, tc.changed)
+			if len(res.PathClaims) != 1 || len(res.PathClaims[0].Paths) != 1 || res.PathClaims[0].Paths[0] != tc.want {
+				t.Fatalf("merge claim = %+v, want [%s]", res.PathClaims, tc.want)
 			}
 		})
 	}

@@ -736,25 +736,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 					continue
 				}
 			}
-			if run.Role == domain.RunMerge && len(d.RepoTargets) == 1 {
-				if changed, err = DeliveredPaths(ctx, tx, d); err != nil {
-					return PullResult{}, err
-				}
-			}
-			// Path claims only order merge runs against other merge runs (SPEC §4.9): a
-			// worker's predicted claim is a guess made against an isolated worktree, and
-			// reviewer/verifier claims never touch main, so none of those ever block a merge
-			// lease — only an overlapping, still-running merge's exact delivered paths do.
-			// activeMergeRunIDs (inside hasActivePathConflict) only needs runs that are still
-			// live team-wide (allRuns); predictedPaths' exclusion of this dossier's own past
-			// merge claims needs that dossier's full history, so the two are unioned here.
+			// At most one merge run per repository is leased at a time (SPEC §4.9).
 			if run.ShadowProposalID == nil && run.Role == domain.RunMerge {
-				dossierRuns, err := loadDossierRuns(d.ID)
-				if err != nil {
-					return PullResult{}, err
-				}
-				conflictRuns := append(slices.Clone(allRuns), dossierRuns...)
-				if hasActivePathConflict(d, run.ID, allClaims, changed, conflictRuns) {
+				if ActiveRepoMerge(d, run.ID, allClaims, allRuns) != nil {
 					continue
 				}
 			}
@@ -909,6 +893,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 
 		var claims []domain.PathClaim
 		if dossierPtr != nil && leased.ShadowProposalID == nil && (leased.Role == domain.RunWorker || leased.Role == domain.RunMerge) {
+			if leased.Role == domain.RunMerge && len(dossierPtr.RepoTargets) == 1 {
+				if changed, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
+					return PullResult{}, err
+				}
+			}
 			dossierRuns, err := loadDossierRuns(dossierPtr.ID)
 			if err != nil {
 				return PullResult{}, err
@@ -1534,8 +1523,8 @@ func SpeculativeMergeRequeueBackoff(ctx context.Context, tx store.Reader, d doma
 	return now.Before(lastAt.Add(SpeculativeMergeBackoff(streak))), false, nil
 }
 
-// MergeRetryStopReason checks failed merge runs for the current intent. The first
-// stale-base rejection of each base per target is free when the fence recorded it.
+// MergeRetryStopReason checks failed merge runs for the current intent. Pending
+// authorizations, stale-base rejections, and speculative rejections never count toward the limit.
 func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (string, error) {
 	failed := make(map[domain.ID]domain.AuditRow)
 	for _, run := range runs {
@@ -1555,7 +1544,6 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 	if err != nil {
 		return "", err
 	}
-	seenBases := make(map[[2]string]bool)
 	failures := 0
 	for _, row := range rows {
 		switch row.Kind {
@@ -1575,20 +1563,9 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 				if message == domain.SideEffectAuthorizationRequired {
 					continue
 				}
-			case merge.ReasonStaleBase:
-				base := auditString(fence, MergeBaseOIDField)
-				key := [2]string{string(fence.EntityID), base}
-				if domain.ValidOID(base) && !seenBases[key] {
-					seenBases[key] = true
-					continue
-				}
-			case merge.ReasonSpeculativeRejected:
-				// The target moved out from under this candidate before it ever applied; the
-				// kernel requeues the merge instead of reworking it (side_effects.go), and
-				// every such rejection is free here, unlike stale_base's one-per-base carve-
-				// out above, so a dossier caught behind a busy target is never pushed into a
-				// human hold for retrying the same thing the runner already auto-rebases onto
-				// (dossier goal: a speculative rejection must never count toward the limit).
+			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected:
+				// The target moved out from under this candidate; neither a stale base nor a
+				// speculative rejection ever counts toward the merge retry limit (SPEC §4.9).
 				continue
 			}
 			failures++
