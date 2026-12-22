@@ -124,7 +124,7 @@ const (
 	ArtifactPatch             ArtifactType = "patch"
 	ArtifactCommit            ArtifactType = "commit"
 	ArtifactTestReceipt       ArtifactType = "test_receipt"
-	ArtifactDeployReceipt     ArtifactType = "deploy_receipt"
+	ArtifactBundle            ArtifactType = "bundle"
 	ArtifactAcceptanceReceipt ArtifactType = "acceptance_receipt"
 	ArtifactReview            ArtifactType = "review"
 	ArtifactLog               ArtifactType = "log"

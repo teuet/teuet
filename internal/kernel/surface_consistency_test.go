@@ -71,7 +71,7 @@ func TestSurfacesRenderTheSameL0Values(t *testing.T) {
 	d1 := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
 	check(t, ff.svc.Sweep(ctx))
 	pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	shipped := artifact(domain.ArtifactDeployReceipt, "work")
+	shipped := artifact(domain.ArtifactBundle, "work")
 	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
 		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
 		Artifacts: []domain.Artifact{shipped}, DeliverySHA256: &shipped.SHA256,

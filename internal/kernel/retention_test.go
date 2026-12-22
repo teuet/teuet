@@ -52,7 +52,7 @@ func TestSweepArtifactRetention(t *testing.T) {
 	deliver := func(evidence ...domain.Artifact) domain.Dossier {
 		d := f.create()
 		run := f.start(d, domain.RunWorker)
-		req := receipt(run, put(domain.ArtifactDeployReceipt, string(run.ID)))
+		req := receipt(run, put(domain.ArtifactBundle, string(run.ID)))
 		req.Artifacts = append(req.Artifacts, evidence...)
 		unwrap(f.svc.RecordReceipt(ctx, actorFor(run), req))(t)
 		return f.dossier(d.ID)

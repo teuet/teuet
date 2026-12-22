@@ -36,7 +36,7 @@ func fixtureArtifact(kind domain.ArtifactType, content string) domain.Artifact {
 func (f *ledger) deliver(d domain.Dossier, label string) domain.Dossier {
 	f.t.Helper()
 	run := f.start(d, domain.RunWorker)
-	artifact := fixtureArtifact(domain.ArtifactDeployReceipt, label)
+	artifact := fixtureArtifact(domain.ArtifactBundle, label)
 	cost, basis := 0.0, domain.BasisMeasured
 	finished, err := f.l0.RecordReceipt(f.t.Context(), runActor(run), kernel.RunReceipt{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
@@ -223,7 +223,7 @@ func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
 			ctx := t.Context()
 			d := f.create(f.draft("Attempt a delivery"))
 			run := f.start(d, domain.RunWorker)
-			art := fixtureArtifact(domain.ArtifactDeployReceipt, tc.name)
+			art := fixtureArtifact(domain.ArtifactBundle, tc.name)
 			req := kernel.RunReceipt{
 				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded,
 				Artifacts: []domain.Artifact{art}, DeliverySHA256: &art.SHA256,

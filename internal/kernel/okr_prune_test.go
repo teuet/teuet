@@ -37,7 +37,7 @@ func TestOKRPruneRemovesOnlyEmptyClosedRecords(t *testing.T) {
 	krB := unwrap(svc.CreateKeyResult(ctx, owner, objB.ID, "Has dossier"))(t)
 	dB := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: krB.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
 	worker := testutil.SeedRun(t, db, dB, domain.RunWorker, "node", clock.at)
-	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactDeployReceipt, string(worker.ID)))))(t)
+	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactBundle, string(worker.ID)))))(t)
 	dB = unwrap(svc.Dossier(ctx, dB.ID))(t)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(dB, "approve", domain.DecisionApprove)))(t)
 	check(t, db.Update(ctx, func(tx store.Tx) error {
@@ -304,7 +304,7 @@ func TestOKRPruneKeepsShellWithConfirmedDossier(t *testing.T) {
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "Has a confirmed dossier"))(t)
 	d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Deliver"}}))(t)
 	worker := testutil.SeedRun(t, db, d, domain.RunWorker, "node", clock.at)
-	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactDeployReceipt, string(worker.ID)))))(t)
+	unwrap(svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactBundle, string(worker.ID)))))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	unwrap(svc.RecordVerdict(ctx, owner, verdict(d, "approve-confirmed", domain.DecisionApprove)))(t)
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)

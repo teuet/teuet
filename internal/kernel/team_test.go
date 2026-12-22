@@ -263,7 +263,7 @@ func TestKernelCASVerificationAndRedactedContent(t *testing.T) {
 	d := f.create()
 	run := f.start(d, domain.RunWorker)
 	body := "Receipt from builder.internal in /home/example/repo"
-	art := artifact(domain.ArtifactDeployReceipt, body)
+	art := artifact(domain.ArtifactBundle, body)
 	content, hash := cas.Envelope(art.Type, art.SchemaVer, []byte(body))
 	art.Size = int64(len(content))
 	equal(t, "canonical digest", hash, art.SHA256)

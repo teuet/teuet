@@ -115,7 +115,7 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 		if err != nil {
 			return false, err
 		}
-		if art.Type == domain.ArtifactCommit || art.Type == domain.ArtifactDeployReceipt {
+		if art.Type == domain.ArtifactCommit || art.Type == domain.ArtifactBundle {
 			return true, nil
 		}
 	}

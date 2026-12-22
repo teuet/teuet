@@ -156,7 +156,7 @@ Invariant **R1**: a run carries no phase label. **R2**: L2 and auditors are runs
 | Field | Type | Notes |
 |---|---|---|
 | `sha256` | sha256 | Computed over `<type>\0<schema_ver>\0<body>`; excludes ids and timestamps. Primary key. |
-| `type` | enum{plan, design, patch, commit, test_receipt, deploy_receipt, acceptance_receipt, review, log, contract, other} | |
+| `type` | enum{plan, design, patch, commit, test_receipt, bundle, acceptance_receipt, review, log, contract, other} | A `bundle` is the delivery of work that produces no commit: its body is the JSON list of its files sorted by path, each with `path`, `size`, `sha256` of the plain content and `artifact_sha256` of the stored `other` artifact. Files are stored unredacted or the bundle is refused. |
 | `schema_ver` | int | |
 | link | record | An artifact has no `run_id` or `dossier_id` column. Association is a separate link (`artifact_sha256`, `dossier_id`, `intent_rev`, `run_id?`, `observation_id?`). Unclaimed observed content has no link until claimed (§4.8). |
 | `cas_ref` | uri | Location in CAS (§11.3); the kernel stores only hash and metadata. |
@@ -275,7 +275,7 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
 |---|---|---|---|---|
 | T1 | — | open | Dossier created (L3 decomposition, human, or claimed unclaimed work) | Valid KR; DAG acyclic; `policy_pack_ver` pinned. |
 | T2 | open | running | Kernel dispatch | All `depends_on` are `confirmed`; the dossier's token and wall-time caps have headroom (§10.1); at least one eligible node/runtime (§4.3); KR/shard not paused. |
-| T3 | running | delivered | Delivery observed | A `commit` or `deploy_receipt` recorded by a run with a valid lease epoch, or an observed `commit` that is claimed. A stale epoch is rejected. |
+| T3 | running | delivered | Delivery observed | A `commit` or `bundle` recorded by a run with a valid lease epoch, or an observed `commit` that is claimed. A stale epoch is rejected. |
 | T4 | delivered | confirmed | Acceptance satisfied | Required `probe` and `mutation` checks pass on the current `intent_rev` (verifier evidence). A required `human` or `spot_check` check, or a delivery with no required check, needs a `human` or `human-relayed` approve on the delivery artifact, or an `l3-delegated` approve under a valid `acceptance` grant covering the item (not excluded, not `irreversible`, and with no open `authorization` or `irreversible_risk` Ask). Eligible deliveries without required `human` checks may use batch approval (§3.4). An `l3-delegated` approve under `verdict` or `verdict:<decision>` does not confirm. |
 | T5 | delivered | running | Acceptance failed | Before the merge, a required `probe` or `mutation` fails a second time on the delivery (the first failure only queues one more verification) or a scoped regression (§4.11); a `human` / `human-relayed` / `l3-delegated` reject; or an agent `P0`/`P1` reject with `production_scenario` (§4.4). Enters rework (§4.5, which also covers failures and rejects after the merge). An inconclusive probe stays `delivered` and wakes L2 (§4.2). |
 | T6 | open, running, delivered | parked | Park steer; Ask timeout with `park`; auto-park (§3.3); environment circuit breaker (§4.5) | `park_reason` recorded. Active leases revoked (epoch++). |

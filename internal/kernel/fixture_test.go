@@ -132,7 +132,7 @@ func DeliverForTest(t *testing.T, db store.Store, svc Service, d domain.Dossier,
 	t.Helper()
 	ctx := t.Context()
 	run := testutil.SeedRun(t, db, d, domain.RunWorker, "node", at)
-	req := receipt(run, artifact(domain.ArtifactDeployReceipt, string(run.ID)))
+	req := receipt(run, artifact(domain.ArtifactBundle, string(run.ID)))
 	unwrap(svc.RecordReceipt(ctx, actorFor(run), req))(t)
 	return unwrap(svc.Dossier(ctx, d.ID))(t)
 }
