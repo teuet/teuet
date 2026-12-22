@@ -293,7 +293,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			wait = &waits[0]
 		}
 		if wait != nil {
-			if err := markCapacityWait(ctx, r, wait, runs, asOf); err != nil {
+			if err := markCapacityWait(ctx, r, wait, d, runs, asOf); err != nil {
 				return domain.DossierView{}, err
 			}
 		}
@@ -1124,7 +1124,7 @@ func (s *service) loadEfficiencyProfiles(ctx context.Context, view *domain.Effic
 		if err != nil {
 			return err
 		}
-		passes, err := workerFirstPass(ctx, r, runs, view.Window.To)
+		passes, err := metrics.WorkerFirstPass(ctx, r, runs, view.Window.To)
 		if err != nil {
 			return err
 		}
@@ -1302,9 +1302,8 @@ func describeRuns(runs []domain.Run, dag []domain.DAGNode) []domain.ActiveRun {
 	return out
 }
 
-// markCapacityWait words a wait on never-leased runs whose pools are all in an accepted backoff
-// window as a provider-capacity wait with its until-time, instead of an unexplained wait.
-func markCapacityWait(ctx context.Context, r store.Reader, wait *domain.DossierWait, runs []domain.Run, now time.Time) error {
+// markCapacityWait words a wait on a queued run that waits for provider capacity as such a wait with its until-time, instead of an unexplained wait.
+func markCapacityWait(ctx context.Context, r store.Reader, wait *domain.DossierWait, d domain.Dossier, runs []domain.Run, now time.Time) error {
 	if wait.Detail != nil && wait.WaitingOn != domain.WaitQuota {
 		return nil
 	}
@@ -1312,11 +1311,19 @@ func markCapacityWait(ctx context.Context, r store.Reader, wait *domain.DossierW
 	if err != nil {
 		return err
 	}
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return err
+	}
 	for _, run := range runs {
 		if run.LeaseEpoch != 0 || run.EndedAt != nil {
 			continue
 		}
-		if until, ok := broker.CapacityWait(pools, run.Runtime, now); ok {
+		until, err := dispatch.CapacityWait(ctx, r, &d, run, nodes, pools, now)
+		if err != nil {
+			return err
+		}
+		if !until.IsZero() {
 			wait.Detail, wait.DetailUnavailable = &domain.WaitDetail{Token: broker.CapacityWaitText(until)}, ""
 			return nil
 		}

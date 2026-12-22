@@ -73,6 +73,7 @@ func feedView(decisions ...domain.TeamDecision) *domain.TeamView {
 // bounded height regardless of viewport width, every handle links to the Work page, deliveries and decisions
 // share one list newest first, and no "Working now" table exists.
 func TestActivityFeedCapsBulkEntriesAndLinksToWork(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var handles []string
 	for i := 1; i <= 129; i++ {
@@ -128,6 +129,7 @@ func TestActivityFeedCapsBulkEntriesAndLinksToWork(t *testing.T) {
 // A decision arriving over a live update lands at the top with its own node while every other line keeps its node;
 // scrolled away from the top, nothing moves and a "1 new" pill brings the reader back up.
 func TestActivityFeedInsertsLiveWithoutMovingScroll(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var lines []domain.TeamDecision
 	for i := range 60 {
@@ -174,6 +176,7 @@ func TestActivityFeedInsertsLiveWithoutMovingScroll(t *testing.T) {
 // chip matches a burst the instant any one of its merged events is of that kind -- never only the burst's
 // newest (displayed) kind, which is what the header never looked at either.
 func TestActivityFiltersMatchDayHeader(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	board := &domain.BoardView{
 		ContractVersion: domain.ReadContractVersion,
@@ -243,6 +246,7 @@ func TestActivityFiltersMatchDayHeader(t *testing.T) {
 // verb/time line) -- and the "+N more" link itself hides while open, so there is only ever one way to see it:
 // open or folded back.
 func TestActivityMoreExpandsInline(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var served atomic.Pointer[domain.TeamView]
 	served.Store(feedView(feedLine("bulk", "landed", time.Minute, "O1.KR1.W1", "O1.KR1.W2", "O1.KR1.W3", "O1.KR1.W4")))

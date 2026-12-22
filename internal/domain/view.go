@@ -670,6 +670,21 @@ type ModelProfile struct {
 	ByWorkType        []ProfileWorkType `json:"by_work_type"`
 }
 
+// ModelUseRow summarizes token and cost usage for one (runtime, model, effort, role)
+// in the Efficiency view window (SPEC §14.1).
+type ModelUseRow struct {
+	Runtime            string           `json:"runtime"`
+	Model              string           `json:"model"`
+	Effort             string           `json:"effort,omitempty"`
+	Role               RunRole          `json:"role"`
+	Runs               int              `json:"runs"`
+	Tokens             Reading[float64] `json:"tokens"`
+	RuntimeTokenShare  Reading[float64] `json:"runtime_token_share"`
+	FirstPassRate      Reading[float64] `json:"first_pass_rate"`
+	TokensPerConfirmed Reading[float64] `json:"tokens_per_confirmed"`
+	CostPerConfirmed   Reading[float64] `json:"cost_per_confirmed"`
+}
+
 type PoolProfileHeadline struct {
 	Model                     string           `json:"model"`
 	Effort                    string           `json:"effort,omitempty"`
@@ -703,6 +718,7 @@ type EfficiencyView struct {
 	MetaOverheadTotals *MetaOverheadTotals `json:"meta_overhead_totals,omitempty"`
 	Profiles           []ModelProfile      `json:"profiles"`
 	ProfilesTotal      ListCount           `json:"profiles_total"`
+	ModelUse           []ModelUseRow       `json:"model_use"`
 	Repositories       []RepositoryStatus  `json:"repositories"`
 	Evidence           Evidence            `json:"evidence"`
 	// Stale marks a window served from the at-most-once-per-60s recompute cache (SPEC §13,

@@ -50,6 +50,7 @@ func TestWebGovModulesPresentAndValid(t *testing.T) {
 }
 
 func TestWebGovBrowserViews(t *testing.T) {
+	t.Parallel()
 	chromePath := cdp.RequireChromium(t)
 
 	mock := newGovMockState()

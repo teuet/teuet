@@ -28,6 +28,7 @@ func boardWithTitle(dossierID, handle, title string) *domain.BoardView {
 // the three verbs in chronological order; a fourth decision on the same item three hours earlier is a separate
 // entry; no entry (merged or not) carries an "evidence (" button any more.
 func TestActivityMergesAdjacentEventsOfOneItemAndShowsTitle(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	e3 := feedLine("e3", "approve", 3*time.Minute, "O1.KR1.W1")
 	e2 := feedLine("e2", "modify", 15*time.Minute, "O1.KR1.W1")
@@ -74,6 +75,7 @@ func TestActivityMergesAdjacentEventsOfOneItemAndShowsTitle(t *testing.T) {
 // the principal's name appears in no entry and the other actor's name appears once; the first day header
 // contains "Today" and a summary line with the landed and rejected counts of that day's entries.
 func TestActivityOmitsOwnNameAndSummarisesTheDay(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	own1 := feedLine("own-1", "landed", 5*time.Minute, "O1.KR1.W1")
 	own2 := feedLine("own-2", "landed", 10*time.Minute, "O2.KR1.W1")
@@ -116,6 +118,7 @@ func TestActivityOmitsOwnNameAndSummarisesTheDay(t *testing.T) {
 // 390px no single-item entry is taller than 64px and the feed never forces horizontal scroll; clicking an entry
 // sets the hash to #/work/<handle> and the feed's first node is the same node afterwards.
 func TestActivityFilterAndPhoneEntryHeight(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	landed := feedLine("landed-1", "landed", 5*time.Minute, "O1.KR1.W1")
 	approve := feedLine("approve-1", "approve", 10*time.Minute, "O2.KR1.W1")

@@ -37,6 +37,7 @@ func (noNoiseFixture) start(t *testing.T) *httptest.Server {
 // fixed non-demo server logs no console warning (the stray font preload) and no console error
 // (a 404 from /api/v1/auth/demo/config) beyond the one expected 401 from /api/v1/auth/me.
 func TestSignedOutLoadHasNoConsoleNoise(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := noNoiseFixture{}.start(t)
 
@@ -57,6 +58,7 @@ func TestSignedOutLoadHasNoConsoleNoise(t *testing.T) {
 // TestSignInDialogSingleDismiss pins W67 requirement 3: the sign-in dialog offers exactly one way
 // to dismiss it ("Cancel"), not a redundant "Close" alongside it, and that control closes it.
 func TestSignInDialogSingleDismiss(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &signedOutFixture{}
 	srv := f.start(t)

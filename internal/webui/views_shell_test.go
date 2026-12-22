@@ -17,6 +17,7 @@ import (
 // TestWebShellControlSystem asserts the top bar reads as one kit: every action is the same
 // button shape, the principal kind is a status pill, and the phone header never overflows.
 func TestWebShellControlSystem(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()
@@ -69,6 +70,7 @@ func TestWebShellControlSystem(t *testing.T) {
 // token shows a friendly error, never the raw API text; and Refresh/Export Snapshot, which both
 // act on data nobody is signed in to read, do not show at all.
 func TestSignedOutPageOffersSignIn(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &signedOutFixture{}
 	srv := f.start(t)
@@ -129,6 +131,7 @@ func TestSignedOutPageOffersSignIn(t *testing.T) {
 // every one of them and flips the label back — a toggle, not a one-shot action that keeps saying
 // "Expand all" forever.
 func TestExpandAllToggles(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{
 		{title: "KR one", items: landed(1)},
 		{title: "KR two", items: landed(1)},
@@ -169,6 +172,7 @@ func TestExpandAllToggles(t *testing.T) {
 // "Cancelled · <date>"), never a stale pre-cancel live headline like "Failed · Merge" or
 // "Running · Confirm".
 func TestCancelledRowsShowCancelled(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: landed(1), cancelled: 2}}}})
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -196,6 +200,7 @@ func TestCancelledRowsShowCancelled(t *testing.T) {
 // A burst of events inside one quiet window must now coalesce into a single refetch, and that
 // refetch must wait out a real debounce window (>=2s), not fire within a few hundred milliseconds.
 func TestLiveRefetchIsDebounced(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var boardFetches, attentionFetches atomic.Int32
 	events := make(chan struct{}, 8)

@@ -434,10 +434,10 @@ func assertCancelled(t *testing.T, ff *fleetFixture, id domain.ID, want string) 
 	}
 }
 
-// TestUnleasableQueuedRunReroutesOrCancels: a queued run whose pinned model stops suiting the
-// work is re-routed in place to the next eligible model; once no arm in the fleet suits it,
-// it is cancelled with no_eligible_pool instead of staying queued behind a dispatch_stall.
-func TestUnleasableQueuedRunReroutesOrCancels(t *testing.T) {
+// TestUnleasableQueuedRunIsCancelled: a queued run stays while any model in the fleet suits it.
+// Once none does, it is cancelled with no_eligible_pool instead of staying queued behind a
+// dispatch_stall.
+func TestUnleasableQueuedRunIsCancelled(t *testing.T) {
 	mid := domain.TierMid
 	ff := newRoutingFixture(t, domain.ModelCapability{Name: "fake-model", Tier: mid})
 	ctx := t.Context()
@@ -446,17 +446,16 @@ func TestUnleasableQueuedRunReroutesOrCancels(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	check(t, ff.svc.Sweep(ctx))
 	runs := unwrap(ff.db.tx.Runs(ctx, &d.ID))(t)
-	if len(runs) != 1 || modelNameOf(runs[0].Model) != "fake-model" {
-		t.Fatalf("want one worker queued on fake-model, got %+v", runs)
+	if len(runs) != 1 {
+		t.Fatalf("want one worker queued, got %+v", runs)
 	}
 	queued := runs[0]
 
 	rebase := domain.ModelCapability{Name: "fake-model", Tier: mid, Tags: []string{"rebase"}}
 	ff.probeModels(rebase, domain.ModelCapability{Name: "fake-alt", Tier: mid})
 	check(t, ff.svc.Sweep(ctx))
-	run, reason := ff.runReason(queued.ID, domain.EventRunFailover)
-	if run.EndedAt != nil || run.LeaseEpoch != 0 || modelNameOf(run.Model) != "fake-alt" || reason != "no_eligible_pool" {
-		t.Fatalf("want the queued run re-routed to fake-alt, got model=%q ended=%v reason=%q", modelNameOf(run.Model), run.EndedAt, reason)
+	if run := unwrap(ff.db.tx.Run(ctx, queued.ID))(t); run.EndedAt != nil || run.LeaseEpoch != 0 {
+		t.Fatalf("want the run still queued while fake-alt suits it, got %+v", run)
 	}
 
 	ff.probeModels(rebase)

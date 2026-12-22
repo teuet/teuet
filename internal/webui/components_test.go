@@ -38,6 +38,7 @@ window.__resync = () => sync(document.getElementById("root"), build("second summ
 `
 
 func TestInstrumentComponentsHeadless(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/probe.html", func(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,7 @@ const seedPendingAction = `
 `
 
 func TestWorkResumesPendingActionWhileAttentionIsBlocked(t *testing.T) {
+	t.Parallel()
 	var attention, lookups, writes atomic.Int32
 	h := newWorkShellWith(t, portalFixture(), false, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,7 @@ func TestWorkResumesPendingActionWhileAttentionIsBlocked(t *testing.T) {
 }
 
 func TestWorkStartupAcrossAssetVersions(t *testing.T) {
+	t.Parallel()
 	const old = "111111111111"
 	current := webui.AssetsVersion()
 	var deployed atomic.Bool

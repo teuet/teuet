@@ -39,6 +39,7 @@ func liveShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView {
 // TestEfficiencyVerdictStripAndCollapse: the first screen answers "saving effort without hurting
 // quality, and what is off target"; headlines are not repeated and shared unavailable reasons collapse.
 func TestEfficiencyVerdictStripAndCollapse(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)

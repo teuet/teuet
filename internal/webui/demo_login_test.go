@@ -88,6 +88,7 @@ func (f *demoLoginFixture) start(t *testing.T) *httptest.Server {
 // widget container (and withholds entry until a token arrives) without depending on network
 // access to Cloudflare's own script.
 func TestDemoLoginShowsDemoEntry(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	t.Run("unconfigured: demo entry signs in and lands on Work", func(t *testing.T) {
@@ -141,6 +142,7 @@ func TestDemoLoginShowsDemoEntry(t *testing.T) {
 // TestDemoLandingShowsLogo pins requirement 3: the demo-entry dialog shows the teuet
 // wordmark, as an image with alt "teuet", above the dialog title.
 func TestDemoLandingShowsLogo(t *testing.T) {
+	t.Parallel()
 	f := &demoLoginFixture{}
 	srv := f.start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -164,6 +166,7 @@ func TestDemoLandingShowsLogo(t *testing.T) {
 }
 
 func TestDemoLandingShowsNoAuthErrors(t *testing.T) {
+	t.Parallel()
 	f := &demoLoginFixture{}
 	srv := f.start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -186,6 +189,7 @@ func TestDemoLandingShowsNoAuthErrors(t *testing.T) {
 }
 
 func TestDemoShowsSnapshotTime(t *testing.T) {
+	t.Parallel()
 	f := &demoLoginFixture{}
 	f.entered.Store(true)
 	srv := f.start(t)
@@ -209,6 +213,7 @@ func TestDemoShowsSnapshotTime(t *testing.T) {
 }
 
 func TestDemoTurnstileLoadFailureShowsRetry(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)
@@ -252,6 +257,7 @@ func TestDemoTurnstileLoadFailureShowsRetry(t *testing.T) {
 }
 
 func TestDemoTurnstileScriptNotBlockedByCSP(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)
@@ -286,6 +292,7 @@ window.addEventListener("securitypolicyviolation", (e) => {
 }
 
 func TestDemoTurnstileScriptIsExplicitRender(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &demoLoginFixture{siteKey: "test-site-key-123"}
 	srv := f.start(t)

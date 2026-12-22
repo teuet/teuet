@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -506,4 +507,47 @@ func (f *fakeTx) WakeTriggers(_ context.Context, shardKey string, pendingOnly bo
 		}
 	}
 	return out, nil
+}
+
+// enqueueRouted queues a run and fills in the arm it gets when every node has room.
+func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (EnqueueResult, error) {
+	t.Helper()
+	res, err := s.Enqueue(t.Context(), tx, req)
+	if err != nil || !res.Queued || isDeterministicRole(res.Run.Role) {
+		return res, err
+	}
+	run := *res.Run
+	d := tx.dossiers[*run.DossierID]
+	runs, _ := tx.Runs(t.Context(), &d.ID)
+	raised, err := tierFlag(t.Context(), tx, &d, run, runs)
+	if err != nil {
+		return res, err
+	}
+	pools := req.Pools
+	if pools == nil {
+		pools, _ = tx.Pools(t.Context(), nil)
+	}
+	nodes, _ := tx.Nodes(t.Context())
+	active, _ := tx.ActiveRuns(t.Context())
+	arms := filterArms(nodes, pools, &d, run.Role, raised, "", countInFlight(active), run.StartedAt, nil, nil).survivors
+	var author string
+	if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
+		author = workerRuntimeForRole(runs, d.Intent.Rev, run.Role)
+	}
+	ranked, err := s.(*scheduler).routeRun(t.Context(), tx, d, run, author, tx.runs[run.ResumeRunID], arms)
+	if err != nil {
+		return res, err
+	}
+	arm := ranked[0]
+	run.PoolID, run.Runtime, run.Model, run.Effort = arm.pool.ID, arm.pool.Runtime, arm.model, arm.effort
+	run.ModelTier = new(string(arm.tier))
+	run.ReviewerIndependence = ""
+	if author != "" {
+		run.ReviewerIndependence = domain.ReviewerSessionOnly
+		if arm.otherVendor {
+			run.ReviewerIndependence = domain.ReviewerCrossVendor
+		}
+	}
+	res.Run = &run
+	return res, nil
 }

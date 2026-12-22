@@ -1,9 +1,14 @@
 package webui_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +51,7 @@ func coverageShapedEfficiency(base domain.EfficiencyView) domain.EfficiencyView 
 // numerator/denominator, when 2405/3094 and 2425/3122 are neither — the row must label what the
 // counts are, not leave them bare (SPEC §4.3, §13.1, §13.3).
 func TestInsightsFractionsMatchValues(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := coverageShapedEfficiency(mock.efficiency)
@@ -90,6 +96,7 @@ func TestInsightsFractionsMatchValues(t *testing.T) {
 // numbers as a shorter one — the page must say "Data since <date>" and disable the windows that
 // reach past it, instead of leaving them looking stuck on identical values (SPEC §5.2 item 7).
 func TestInsightsRangeShowsDataSince(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := mock.efficiency
@@ -133,4 +140,98 @@ func TestInsightsRangeShowsDataSince(t *testing.T) {
 		}
 	}
 	browser.AssertClean(t)
+}
+
+func TestInsightsRendersModelUse(t *testing.T) {
+	chrome := cdp.RequireChromium(t)
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		view := liveShapedEfficiency(newGovMockState().efficiency)
+		at := view.AsOf
+		view.ModelUse = []domain.ModelUseRow{
+			{
+				Runtime:            "claude",
+				Model:              "alice-pro",
+				Effort:             "high",
+				Role:               domain.RunWorker,
+				Runs:               12,
+				Tokens:             domain.Measured(420_000.0, at),
+				RuntimeTokenShare:  domain.Measured(0.75, at),
+				FirstPassRate:      domain.Measured(0.85, at),
+				TokensPerConfirmed: domain.Measured(140_000.0, at),
+				CostPerConfirmed:   domain.Measured(2.40, at),
+			},
+			{
+				Runtime:            "codex",
+				Model:              "bob-lite",
+				Effort:             "medium",
+				Role:               domain.RunReviewer,
+				Runs:               4,
+				Tokens:             domain.Unavailable[float64]("usage reported for 3 of 4 runs (below 80%)", at),
+				RuntimeTokenShare:  domain.Unavailable[float64]("usage reported for 3 of 4 runs (below 80%)", at),
+				FirstPassRate:      domain.Unavailable[float64]("worker runs only", at),
+				TokensPerConfirmed: domain.Unavailable[float64]("no confirmed items", at),
+				CostPerConfirmed:   domain.Unavailable[float64]("no confirmed items", at),
+			},
+		}
+		return view
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	browser := cdp.Start(t, ctx, chrome)
+
+	shotDir := os.Getenv("TEUET_SCREENSHOT_DIR")
+	for _, tc := range []struct {
+		width  int
+		mobile bool
+		name   string
+	}{
+		{1280, false, "efficiency-model-use-1280.png"},
+		{390, true, "efficiency-model-use-390.png"},
+	} {
+		setViewport(t, browser, tc.width, 900, tc.mobile)
+		browser.Navigate(t, srv.URL+"/#/insights/efficiency")
+		browser.WaitSelector(t, `[data-section="model-use"] .model-use-table`)
+
+		if got := browser.EvalInt(t, `document.querySelectorAll('.model-use-table tbody tr').length`); got != 2 {
+			t.Fatalf("at %d px, model-use rows = %d, want 2", tc.width, got)
+		}
+		text := browser.EvalString(t, `document.querySelector('[data-section="model-use"]').textContent`)
+		for _, want := range []string{"Model use", "claude", "alice-pro@high", "worker", "420,000", "75", "85", "140,000", "$2.40", "codex", "bob-lite@medium", "reviewer", "3 of 4"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("at %d px, model-use missing %q in %q", tc.width, want, text)
+			}
+		}
+		if pageWidth := browser.EvalInt(t, `document.documentElement.scrollWidth`); pageWidth > tc.width {
+			t.Errorf("at %d px, page overflows: scrollWidth=%d", tc.width, pageWidth)
+		}
+		if tc.mobile {
+			if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.model-use-wrap')).overflowX`); got != "auto" && got != "scroll" {
+				t.Errorf("at 390 px, .model-use-wrap overflow-x = %q, want auto or scroll", got)
+			}
+			if scrolls := browser.EvalInt(t, `(() => { const w = document.querySelector('.model-use-wrap'); return w.scrollWidth > w.clientWidth ? 1 : 0; })()`); scrolls != 1 {
+				t.Errorf("at 390 px, expected .model-use-wrap to scroll horizontally inside its own container")
+			}
+			if got := browser.EvalString(t, `getComputedStyle(document.querySelector('.model-use-table thead')).display`); got == "none" {
+				t.Errorf("at 390 px, expected .model-use-table to remain a single table with visible thead")
+			}
+		}
+		browser.EvalString(t, `(() => { document.querySelector('[data-section="model-use"]').scrollIntoView({block: 'start'}); return 'ok'; })()`)
+		var resp struct{ Data string }
+		browser.Call(t, "Page.captureScreenshot", map[string]any{"format": "png"}, &resp)
+		raw, err := base64.StdEncoding.DecodeString(resp.Data)
+		if err != nil {
+			t.Fatalf("decode screenshot %s: %v", tc.name, err)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || cfg.Width != tc.width || cfg.Height != 900 {
+			t.Fatalf("screenshot %s invalid: %dx%d err=%v", tc.name, cfg.Width, cfg.Height, err)
+		}
+		if shotDir != "" {
+			if err := os.WriteFile(filepath.Join(shotDir, tc.name), raw, 0o644); err != nil {
+				t.Fatalf("write screenshot %s: %v", tc.name, err)
+			}
+		}
+		browser.AssertClean(t)
+	}
 }

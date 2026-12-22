@@ -25,6 +25,7 @@ import (
 // TestDetailMissingItemClearsPanel covers requirement 1: opening a missing item clears the previous item's
 // Attempts, Records and action bar instead of leaving them under the error, and names the missing handle.
 func TestDetailMissingItemClearsPanel(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W8", "")
@@ -55,6 +56,7 @@ func TestDetailMissingItemClearsPanel(t *testing.T) {
 // reached", never a result shaped like a clean, empty success; a stage whose own run failed states why; a
 // confirmed item with no recorded verdict never reads as a contradiction ("landed" over "nothing recorded").
 func TestFutureStagesRenderNotReached(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 
@@ -114,6 +116,7 @@ func TestFutureStagesRenderNotReached(t *testing.T) {
 // pluralization half of requirement 5: a dossier with two worker runs shows the same count everywhere the
 // Build stage names it, never a mix of "×2" and some other number.
 func TestRunCountsAgreeAndPluralize(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W63", "work")
@@ -126,6 +129,7 @@ func TestRunCountsAgreeAndPluralize(t *testing.T) {
 // runs — traces to internal/kernel/board_pipeline.go's reviewStep, outside this delivery's assigned files).
 
 func TestMergeHeaderNamesCommittedSideEffect(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W64", "merge")
@@ -135,6 +139,7 @@ func TestMergeHeaderNamesCommittedSideEffect(t *testing.T) {
 }
 
 func TestAcceptanceReceiptNamesItsCheck(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR9.W65", "verify")
@@ -162,6 +167,7 @@ func krRouteFixture() domain.BoardView {
 // real routes that scroll to and highlight that node instead of erroring, and the open item panel's own
 // breadcrumbs carry those routes (not href="#" with a raw id hidden in data-target).
 func TestKRAndObjectiveRoutesResolve(t *testing.T) {
+	t.Parallel()
 	h := newWorkShellWith(t, krRouteFixture(), false) // the real lib/item-detail.js: pins the breadcrumbs' own wiring
 	browser, cancel := workBrowser(t)
 	defer cancel()

@@ -24,6 +24,7 @@ var rawID = regexp.MustCompile(`id-[A-Z2-7]{26}`)
 // TestInsightsPhoneCompactAndNoRawIDs: on a phone each metric is two lines with the basis note once per table header,
 // and no opaque id shows in the visible text of Activity, Fleet or Insights.
 func TestInsightsPhoneCompactAndNoRawIDs(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -99,6 +100,7 @@ func TestInsightsPhoneCompactAndNoRawIDs(t *testing.T) {
 // TestFleetPhoneBlockRowsAreNotClipped: at 390px, nothing inside a node block starts left of block.left+8px
 // (a clipped row would read, e.g., "idle" as "dle").
 func TestFleetPhoneBlockRowsAreNotClipped(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -154,6 +156,7 @@ func opaqueNodeFixture() domain.NowView {
 // TestFleetNodeBandNamesOwnerNotRawID: an online node's band and the offline summary line name the owner
 // ("alice node", "selftest node"), never the raw opaque id; the id survives only as a title tooltip.
 func TestFleetNodeBandNamesOwnerNotRawID(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := opaqueNodeFixture()
 	var served atomic.Pointer[domain.NowView]
@@ -184,6 +187,7 @@ func TestFleetNodeBandNamesOwnerNotRawID(t *testing.T) {
 // line (no dashed "Unavailable" box), and a worker row's handle/title/stage separators stay spaced with the
 // stage word never truncated on phone.
 func TestFleetPoolReasonIsPlainLineAndSeparatorsSpaced(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -218,6 +222,7 @@ func TestFleetPoolReasonIsPlainLineAndSeparatorsSpaced(t *testing.T) {
 // never gates execution -- a huge reference value reported as capped would be an L0 data defect, not
 // something this view should paper over by printing the number.
 func TestFleetHugeReferenceBudgetShowsNoSpendingCap(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	huge := 999706.51
@@ -247,6 +252,7 @@ func TestFleetHugeReferenceBudgetShowsNoSpendingCap(t *testing.T) {
 // reference value -- never prints "remaining" or a dollar figure derived from it; the line is
 // omitted entirely for a capped budget (see TestFleetSpendLineOmitsCappedReference).
 func TestFleetBudgetLineShowsSpendNotRemainingReference(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	huge := 999642.64
@@ -278,6 +284,7 @@ func TestFleetBudgetLineShowsSpendNotRemainingReference(t *testing.T) {
 // stage on one line with spaced separators, and the started-at time stays right-aligned on that same
 // line rather than wrapping to a second one.
 func TestFleetWorkerRowSeparatorAndSingleLinePhone(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -311,6 +318,7 @@ func TestFleetWorkerRowSeparatorAndSingleLinePhone(t *testing.T) {
 // "idle" and "the quota check did not report units" never print one letter per line. Started-at
 // times are short by design and sit in their own right-aligned tail column, so they are not checked.
 func TestFleetPhoneLayoutKeepsTextColumnWidth(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := compactFixture()
 	var served atomic.Pointer[domain.NowView]

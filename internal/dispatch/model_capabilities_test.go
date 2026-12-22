@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -34,7 +33,7 @@ func TestDeclaredModelTiersSetRoutingFloors(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -64,7 +63,7 @@ func TestDeclaredModelTiersSetRoutingFloors(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -89,7 +88,7 @@ func TestDeclaredModelTiersSetRoutingFloors(t *testing.T) {
 		tx.pools[pool.ID] = pool
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -124,7 +123,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -151,7 +150,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -177,7 +176,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		sched := New(&seqIDs{})
-		res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunReviewer, Now: now,
 		})
 		if err != nil {
@@ -199,7 +198,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		tx.pools[pool.ID] = pool
 
 		sched := New(&seqIDs{})
-		plain, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+		plain, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -216,7 +215,7 @@ func TestTaggedModelPreferredForMatchingDossier(t *testing.T) {
 		pool2.ModelCapabilities = caps
 		tx2.pools[pool2.ID] = pool2
 
-		low, err := sched.Enqueue(context.Background(), tx2, EnqueueRequest{
+		low, err := enqueueRouted(t, sched, tx2, EnqueueRequest{
 			DossierID: d2.ID, Role: domain.RunWorker, Now: now, LowestEffort: true,
 		})
 		if err != nil {
@@ -277,7 +276,7 @@ func TestRetryAcceptsUntriedHigherProfile(t *testing.T) {
 				}
 				tx.dossiers[d.ID] = d
 				sched := New(&seqIDs{})
-				res, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{
+				res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 					DossierID: d.ID, Role: domain.RunWorker, Now: now,
 				})
 				if err != nil || !res.Queued || res.Run == nil {

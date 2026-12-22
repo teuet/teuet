@@ -159,6 +159,7 @@ func runLiveUpdate(t *testing.T, reduce bool) {
 // No wall-clock sleeps: every step waits on a DOM or animation condition with the page's 8s deadline, so a loaded machine only
 // slows the test. Verified with -count=20 and with -cpu 1.
 func TestWorkLiveUpdateMorphsInPlace(t *testing.T) {
+	t.Parallel()
 	t.Run("motion", func(t *testing.T) { runLiveUpdate(t, false) })
 	t.Run("reduced", func(t *testing.T) { runLiveUpdate(t, true) })
 }
@@ -226,6 +227,7 @@ func TestWorkPaintsFromCacheOrSkeleton(t *testing.T) {
 
 // A 135-item board shows its first Objective before its last: the rest arrive in idle slices.
 func TestWorkFirstObjectiveRendersFirst(t *testing.T) {
+	t.Parallel()
 	objs := make([]wObj, 5)
 	for i := range objs {
 		objs[i] = wObj{title: fmt.Sprintf("Objective %d", i+1), krs: []wKR{{title: "A", items: landed(14)}, {title: "B", items: landed(13)}}}
@@ -265,6 +267,7 @@ func key(t *testing.T, b *cdp.Page, k string) {
 }
 
 func TestWorkHoverPreviewAndKeys(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()

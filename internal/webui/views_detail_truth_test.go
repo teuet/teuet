@@ -10,6 +10,7 @@ import (
 )
 
 func TestStageRecordShownOnce(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	review := step("review", "passed", 1)
 	review["duration_seconds"] = 9
@@ -30,6 +31,7 @@ func TestStageRecordShownOnce(t *testing.T) {
 }
 
 func TestPanelShowsVerifierResultsForLandedSHA(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	f.checksByID["d-w9"] = []any{map[string]any{"id": "suite", "kind": "probe", "spec": "go test ./..."}}
 	pass := map[string]any{"check_id": "suite", "result": "pass", "delivery_sha256": hashA, "intent_rev": 1}
@@ -52,6 +54,7 @@ func TestPanelShowsVerifierResultsForLandedSHA(t *testing.T) {
 }
 
 func TestOneStateVocabularyAcrossViews(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{{state: domain.DossierRunning, title: "Failed verification"}}}}}})
 	kr := &view.Lanes[0].KeyResults[0]
 	cell := &kr.Rows[0]
@@ -83,6 +86,7 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 }
 
 func TestCardCountsAccountForNumberGaps(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: landed(1), cancelled: 1}}}})
 	kr := &view.Lanes[0].KeyResults[0]
 	kr.Rows[1].Handle = "O1.KR1.W4"

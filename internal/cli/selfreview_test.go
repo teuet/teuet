@@ -1212,3 +1212,57 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		}
 	}
 }
+
+func TestEfficiencyModelUseCLI(t *testing.T) {
+	now := testTime
+	k := newM2KernelStub()
+	k.efficiencyView = domain.EfficiencyView{
+		ContractVersion: domain.ReadContractVersion,
+		MetricDefVer:    1,
+		AsOf:            now,
+		Window:          domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
+		ModelUse: []domain.ModelUseRow{
+			{
+				Runtime:            "claude",
+				Model:              "alice-pro",
+				Effort:             "high",
+				Role:               domain.RunWorker,
+				Runs:               10,
+				Tokens:             domain.Measured(250_000.0, now),
+				RuntimeTokenShare:  domain.Measured(0.625, now),
+				FirstPassRate:      domain.Measured(0.8, now),
+				TokensPerConfirmed: domain.Measured(125_000.0, now),
+				CostPerConfirmed:   domain.Measured(1.75, now),
+			},
+		},
+		Evidence: domain.EmptyEvidence(),
+	}
+	home := t.TempDir()
+	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
+
+	effJSON := runRenderCommand(t, home, "efficiency", "--json")
+	var got domain.EfficiencyView
+	if err := json.Unmarshal([]byte(effJSON), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ModelUse) != 1 || got.ModelUse[0].Model != "alice-pro" || got.ModelUse[0].Runs != 10 {
+		t.Fatalf("efficiency --json model_use = %+v", got.ModelUse)
+	}
+
+	effText := runRenderCommand(t, home, "efficiency", "--text")
+	for _, want := range []string{
+		"Model use (1)",
+		"claude",
+		"alice-pro@high",
+		"worker",
+		"250000 (measured)",
+		"62.5% (measured)",
+		"80.0% (measured)",
+		"125000 (measured)",
+		"$1.75 (measured)",
+	} {
+		if !strings.Contains(effText, want) {
+			t.Errorf("efficiency --text missing %q:\n%s", want, effText)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 // A pool row with an open circuit carries a reason, a circuit chip and a model list at once; on a
 // 390px phone its main cell (label + reason) must not run under its tail cell (chip + models).
 func TestFleetPoolRowWithOpenCircuitDoesNotOverlapOnPhone(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	retry := view.AsOf.Add(9 * time.Hour)

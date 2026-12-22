@@ -464,8 +464,8 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 }
 
 // reroute saves a routing-only steer: the intent revision, the delivery and its evidence
-// stay. Queued and running model runs the new rule forbids are cancelled and queued
-// again in the same role, without a session to resume (SPEC §4.3).
+// stay. Leased model runs the new rule forbids are cancelled and queued again in the same
+// role, without a session to resume. A queued run obeys the rule at its lease (SPEC §4.3).
 func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
 	saved, err := c.save(d, next, domain.EventDossierSteered, detail)
 	if err != nil || c.s.cfg.Dispatch == nil {

@@ -77,12 +77,16 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 
 	f.sweep()
 	auditor := f.queuedRun(&d.ID, domain.RunAuditor, false)
-	equal(t, "cross-vendor runtime", auditor.Runtime, auditRuntime)
 	equal(t, "persisted trigger", auditor.TriggerKind, string(domain.TriggerSecondRework))
 	worked, err := agent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "auditor executed", worked, true)
 	equal(t, "auditor lease execution", host.request.RunID, auditor.ID)
+	for _, run := range f.runs(d.ID) {
+		if run.ID == auditor.ID {
+			equal(t, "cross-vendor runtime", run.Runtime, auditRuntime)
+		}
+	}
 	equal(t, "auditor sandbox network", host.request.Sandbox.Network, false)
 	contextPack := decodeJSON[struct {
 		Dossier struct {

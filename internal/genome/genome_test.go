@@ -1,6 +1,7 @@
 package genome
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -209,61 +210,44 @@ func TestScoreArmsStaticWarmupAndCrossVendor(t *testing.T) {
 		Tags:           []string{"go", "sqlite"},
 	}
 
-	// Below 30 runs: static fallback starts at mid tier for worker.
-	scored, err := mgr.ScoreArms(ctx, r, ScoreRequest{
-		Dossier:    dossier,
-		Role:       domain.RunWorker,
-		AttemptNo:  1,
-		Candidates: candidates,
-		Now:        t0,
-	})
+	// Below 30 runs every arm of a worker scores the same: dispatch ranks by tier and cost.
+	scored, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-1", Candidates: candidates, Now: t0})
 	if err != nil {
 		t.Fatalf("ScoreArms static: %v", err)
 	}
-	if !scored[0].StaticUsed || scored[0].Explored {
-		t.Fatalf("expected static fallback, got %+v", scored[0])
-	}
-	if scored[0].Candidate.Tier != domain.TierMid {
-		t.Fatalf("static worker picked tier %s, want mid", scored[0].Candidate.Tier)
-	}
-
-	// After one capability failure on current intent, static fallback steps up to high tier.
-	capFail := domain.FailureCapability
-	dossierWithFail := dossier
-	dossierWithFail.Attempts = []domain.Attempt{{IntentRev: 1, FailureClass: &capFail}}
-	escalated, err := mgr.ScoreArms(ctx, r, ScoreRequest{
-		Dossier:    dossierWithFail,
-		Role:       domain.RunWorker,
-		AttemptNo:  2,
-		Candidates: candidates,
-		Now:        t0,
-	})
-	if err != nil {
-		t.Fatalf("ScoreArms escalated: %v", err)
-	}
-	if escalated[0].Candidate.Tier != domain.TierHigh {
-		t.Fatalf("escalated worker picked tier %s, want high", escalated[0].Candidate.Tier)
+	for _, arm := range scored {
+		if !arm.StaticUsed || arm.Explored || arm.Score != 1 {
+			t.Fatalf("expected static fallback, got %+v", arm)
+		}
 	}
 
-	// Reviewer cross-vendor preference: when worker used codex, claude arm ranks above codex mid.
-	revCandidates := []ArmCandidate{
-		{NodeID: "n1", PoolID: "p-codex", Runtime: "codex", Model: "gpt-mid", Tier: domain.TierMid},
-		{NodeID: "n2", PoolID: "p-claude", Runtime: "claude", Model: "claude-mid", Tier: domain.TierMid},
-	}
-	revScored, err := mgr.ScoreArms(ctx, r, ScoreRequest{
-		Dossier:       dossier,
-		Role:          domain.RunReviewer,
-		AttemptNo:     1,
-		WorkerRuntime: "codex",
-		Candidates:    revCandidates,
-		Now:           t0,
+	// A learned pair weight orders the runtimes that may review.
+	learned := defaultRouterStatePayload()
+	learned.ReviewerWeights = []domain.ReviewerWeight{{WorkerRuntime: "codex", ReviewerRuntime: "claude", Weight: 0.7}}
+	scored, err = mgr.ScoreArms(ctx, routerForScoring(t, "router-v1", learned), ScoreRequest{
+		Dossier: dossier, Role: domain.RunReviewer, RunID: "run-2", WorkerRuntime: "codex", Candidates: candidates, Now: t0,
 	})
 	if err != nil {
 		t.Fatalf("ScoreArms reviewer: %v", err)
 	}
-	if revScored[0].Candidate.Runtime != "claude" {
-		t.Fatalf("reviewer picked %s, want cross-vendor claude", revScored[0].Candidate.Runtime)
+	for _, arm := range scored {
+		if want := map[string]float64{"codex": 1, "claude": 0.7}[arm.Candidate.Runtime]; arm.Score != want {
+			t.Fatalf("reviewer score of %s = %v, want %v", arm.Candidate.Runtime, arm.Score, want)
+		}
 	}
+}
+
+// bestArm is the arm dispatch prefers when nothing but the score differs.
+func bestArm(scored []ScoredArm) ScoredArm {
+	return slices.MinFunc(scored, func(a, b ScoredArm) int {
+		if a.Explored != b.Explored {
+			if a.Explored {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.Score, a.Score)
+	})
 }
 
 func TestScoreArmsThompsonDeterminismExplorationAndDecay(t *testing.T) {
@@ -298,11 +282,11 @@ func TestScoreArmsThompsonDeterminismExplorationAndDecay(t *testing.T) {
 		{Runtime: "codex", Model: "gpt-mid", Bucket: bucket, Alpha: 2, Beta: 50, Runs: 25, Weight: 0.10, LastUpdatedAt: t0},
 	})
 	revOrder := []ArmCandidate{candidates[1], candidates[0]}
-	a, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, AttemptNo: 1, Candidates: candidates, Now: t0})
+	a, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-1", Candidates: candidates, Now: t0})
 	if err != nil {
 		t.Fatalf("ScoreArms a: %v", err)
 	}
-	b, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, AttemptNo: 1, Candidates: revOrder, Now: t0})
+	b, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-1", Candidates: revOrder, Now: t0})
 	if err != nil {
 		t.Fatalf("ScoreArms b: %v", err)
 	}
@@ -332,15 +316,14 @@ func TestScoreArmsThompsonDeterminismExplorationAndDecay(t *testing.T) {
 			strongWins := 0
 			const trials = 1000
 			for i := range trials {
-				d := dossier
-				d.ID = domain.ID(fmt.Sprintf("dos-trial-%04d", i))
-				res, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: d, Role: domain.RunWorker, AttemptNo: 1, Candidates: candidates, Now: t0})
+				runID := domain.ID(fmt.Sprintf("dos-trial-%04d", i))
+				res, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: runID, Candidates: candidates, Now: t0})
 				if err != nil {
 					t.Fatalf("ScoreArms trial %d: %v", i, err)
 				}
-				if res[0].Explored {
+				if best := bestArm(res); best.Explored {
 					explored++
-				} else if res[0].Candidate.Runtime == "claude" {
+				} else if best.Candidate.Runtime == "claude" {
 					strongWins++
 				}
 			}
@@ -368,18 +351,51 @@ func TestScoreArmsThompsonDeterminismExplorationAndDecay(t *testing.T) {
 	})
 	freshWins := 0
 	for i := range 200 {
-		d := dossier
-		d.ID = domain.ID(fmt.Sprintf("dos-decay-%03d", i))
-		res, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: d, Role: domain.RunWorker, AttemptNo: 1, Candidates: candidates, Now: t0})
+		runID := domain.ID(fmt.Sprintf("dos-decay-%03d", i))
+		res, err := mgr.ScoreArms(ctx, r, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: runID, Candidates: candidates, Now: t0})
 		if err != nil {
 			t.Fatalf("ScoreArms decay: %v", err)
 		}
-		if !res[0].Explored && res[0].Candidate.Runtime == "codex" {
+		if best := bestArm(res); !best.Explored && best.Candidate.Runtime == "codex" {
 			freshWins++
 		}
 	}
 	if freshWins < 150 {
 		t.Fatalf("fresh arm won %d/200 trials against 200d-stale arm, want >=150", freshWins)
+	}
+}
+
+// The draw belongs to the run: every node that asks for it sees the same exploration, even if
+// the router learned something in between.
+func TestExplorationIsFixedForARun(t *testing.T) {
+	dossier := domain.Dossier{ID: "dos-1", Intent: domain.Intent{Rev: 1}}
+	bucket := contextBucket(dossier, domain.RunWorker)
+	candidates := []ArmCandidate{{NodeID: "alice", Runtime: "codex", Tier: domain.TierMid}, {NodeID: "bob", Runtime: "claude", Tier: domain.TierMid}}
+	explored := func(run domain.ID, router string, alpha float64) string {
+		payload := defaultRouterStatePayload()
+		payload.Arms = []domain.RouterArmState{{Runtime: "codex", Bucket: bucket, Alpha: alpha, Beta: 2, Runs: 40, LastUpdatedAt: baseTime()}}
+		scored, err := New(nil).ScoreArms(t.Context(), routerForScoring(t, router, payload), ScoreRequest{
+			Dossier: dossier, Role: domain.RunWorker, RunID: run, Candidates: candidates, Now: baseTime(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if best := bestArm(scored); best.Explored {
+			return best.Candidate.Runtime
+		}
+		return ""
+	}
+	picks := map[string]int{}
+	for i := range 300 {
+		run := domain.ID(fmt.Sprintf("run-%03d", i))
+		pick := explored(run, "router-v1", 5)
+		if again := explored(run, "router-v2", 50); again != pick {
+			t.Fatalf("%s explores %q, then %q", run, pick, again)
+		}
+		picks[pick]++
+	}
+	if picks["codex"] == 0 || picks["claude"] == 0 || picks[""] < 250 {
+		t.Fatalf("exploration picks = %v", picks)
 	}
 }
 

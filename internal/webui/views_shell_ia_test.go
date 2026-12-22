@@ -17,6 +17,7 @@ import (
 // TestShellFourDestinationsRedirectsAndBadge pins the shell: four destinations, legacy hashes that land
 // on their new route without a reload, the Needs-you badge on every page, and the phone tab bar.
 func TestShellFourDestinationsRedirectsAndBadge(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	var waiting atomic.Int32

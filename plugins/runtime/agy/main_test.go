@@ -574,3 +574,21 @@ func TestAgyUsageCoversAllTurns(t *testing.T) {
 		t.Fatalf("usage events = %v, want [1230] from terminal result row only", usages)
 	}
 }
+
+//go:embed testdata/cached_turns.jsonl
+var capturedAgyCachedTurns string
+
+func TestAgyUsageIncludesCacheReadTokens(t *testing.T) {
+	events := runAgyTranscript(t, capturedAgyCachedTurns)
+	var usages []int64
+	for _, ev := range events {
+		if ev.Usage != nil && ev.Usage.Tokens != nil {
+			usages = append(usages, *ev.Usage.Tokens)
+		}
+	}
+	// result.usage reports input_tokens=19208, output_tokens=94, cache_read_tokens=14682,
+	// total_tokens=19302 (which omits cache_read_tokens). Total must include cached input.
+	if !slices.Equal(usages, []int64{33984}) {
+		t.Fatalf("usage events = %v, want [33984] (input + output + cache_read_tokens)", usages)
+	}
+}

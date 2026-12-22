@@ -12,6 +12,7 @@ import (
 // inside the Objective block (a band with its own background, a 3px state rail spanning the band's full height,
 // a gap from its siblings), and a work item is a plain row with none of the three.
 func TestWorkKeyResultIsAContainerDistinctFromItemRows(t *testing.T) {
+	t.Parallel()
 	view := portalFixture()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -73,6 +74,7 @@ func idleObjective() domain.BoardView {
 // L0's own KRs-achieved figure and meter, never a client-computed item percent (the hole W2 found: a fully
 // landed Objective that has achieved none of its outcomes must never read as "100% done").
 func TestWorkObjectiveShowsKRsAchievedNotItemPercent(t *testing.T) {
+	t.Parallel()
 	view := idleObjective()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -119,6 +121,7 @@ func TestWorkObjectiveShowsKRsAchievedNotItemPercent(t *testing.T) {
 // SPEC §3.1: nothing folds by default, including an achieved Key Result; a reader's own collapse of a band is
 // remembered per browser, toggles with key e, and selecting an item unfolds its KR.
 func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
+	t.Parallel()
 	view := portalFixture() // O1.KR1 is achieved-shaped (25 landed, 0 open outcomes) but not closed; close it to prove achieved KRs still expand.
 	view.Lanes[0].KeyResults[0].Progress.KeyResult.Closed = true
 	view.Lanes[0].KeyResults[0].State = domain.KRAchieved
@@ -170,6 +173,7 @@ func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
 // strip mirrors BoardView.InFlight with its empty line; and the rail paints every block up front even while idle
 // slicing is still filling in rows (fixes W7 at the new granularity).
 func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
+	t.Parallel()
 	view := portalFixture()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -259,6 +263,7 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 // TestWorkStageHeaderLabelsAlignOverColumns: the Objective header's six stage labels sit over
 // their own stage's dot column below, as six separate words, never one run-together string.
 func TestWorkStageHeaderLabelsAlignOverColumns(t *testing.T) {
+	t.Parallel()
 	view := portalFixture()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -288,6 +293,7 @@ func TestWorkStageHeaderLabelsAlignOverColumns(t *testing.T) {
 // phone layout, and the columns stay aligned with the stage glyphs below even though "Confirm" is wider than
 // its 44px column.
 func TestWorkStageHeaderLabelsNeverWrap(t *testing.T) {
+	t.Parallel()
 	view := portalFixture()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -318,6 +324,7 @@ func TestWorkStageHeaderLabelsNeverWrap(t *testing.T) {
 // TestWorkObjectiveMetaHasNoRunTogetherStageLegend: the rendered textContent of the Objective
 // meta line never concatenates the stage names into one word.
 func TestWorkObjectiveMetaHasNoRunTogetherStageLegend(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -371,6 +378,7 @@ func inconclusiveBoard() domain.BoardView {
 // waiting on (a retry, a held node) instead of flattening every failed headline to red "Failed"; red "Failed"
 // stays for the one item whose failure will not resolve itself.
 func TestWorkNowStripDistinguishesInconclusiveFromFailed(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, inconclusiveBoard())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -394,6 +402,7 @@ func TestWorkNowStripDistinguishesInconclusiveFromFailed(t *testing.T) {
 // TestWorkPhoneKRBandChevronTopRight: on the phone the chevron stays on the band's first line,
 // beside the title, at the band's right edge, never alone on a line between the title and the figures.
 func TestWorkPhoneKRBandChevronTopRight(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -416,6 +425,7 @@ func TestWorkPhoneKRBandChevronTopRight(t *testing.T) {
 // Archived present, the chip strip and the scope switch never paint on top of one another; the chip strip alone
 // scrolls horizontally in the space left over.
 func TestWorkPhoneStripChipsAndFiltersNeverIntersect(t *testing.T) {
+	t.Parallel()
 	objs := make([]wObj, 6)
 	for i := range objs {
 		objs[i] = wObj{title: fmt.Sprintf("Objective %d", i+1), krs: []wKR{{title: "A", items: landed(2)}}}
@@ -476,6 +486,7 @@ func TestWorkPhoneStripChipsAndFiltersNeverIntersect(t *testing.T) {
 // TestWorkStageGlyphColumnsAlignWithAttemptCount: a row whose rerun figure shows (×2, ×7) keeps
 // its six stage glyphs at the same x as a row with no rerun figure, within one Key Result.
 func TestWorkStageGlyphColumnsAlignWithAttemptCount(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{{title: "O", krs: []wKR{{title: "K", items: []wItem{
 		{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "No rerun yet"},
 		{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Reran twice"},

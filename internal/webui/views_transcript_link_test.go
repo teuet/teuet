@@ -55,6 +55,7 @@ func openCurrentRun(t *testing.T, kind, scan string, width int) *detailPage {
 }
 
 func TestCurrentRunRowLinksTranscript(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1280, 390} {
 		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			for _, scan := range []string{"clean", "redacted"} {
@@ -92,6 +93,7 @@ func TestCurrentRunRowLinksTranscript(t *testing.T) {
 }
 
 func TestNoTranscriptNoBrokenLink(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1280, 390} {
 		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			for _, tc := range []struct {

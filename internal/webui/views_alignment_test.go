@@ -119,6 +119,7 @@ func alignmentFleetFixture() domain.NowView {
 // per-list grid-template-columns in fleet.css/activity.css/detail.css/insights.css/tree.css) is what
 // makes it pass.
 func TestListColumnsAlignAcrossRows(t *testing.T) {
+	t.Parallel()
 	t.Run("fleet_run_and_pool_rows", func(t *testing.T) {
 		chromeBin := cdp.RequireChromium(t)
 		view := alignmentFleetFixture()

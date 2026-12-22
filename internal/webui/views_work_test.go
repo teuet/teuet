@@ -529,6 +529,7 @@ func portalFixture() domain.BoardView {
 }
 
 func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
+	t.Parallel()
 	view := portalFixture()
 	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
@@ -638,6 +639,7 @@ func TestWorkTreeLevelsAreVisuallyOrderedAndExpanded(t *testing.T) {
 }
 
 func TestWorkTreePhoneDensity(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -669,6 +671,7 @@ func TestWorkTreePhoneDensity(t *testing.T) {
 // six stage cells; a row whose pipeline carries a Requirement, a Design and a Feedback step grows an early mark
 // per note and a feedback flag without moving the six, and tapping a mark opens the panel at that section.
 func TestWorkTrackShowsEarlyMarksOnlyWhenPresent(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "Early marks", krs: []wKR{{title: "KR", items: append(landed(1), wItem{state: domain.DossierRunning, verify: domain.PipelineRunning, title: "Needs a design note"})}}},
 	})
@@ -720,6 +723,7 @@ func TestWorkTrackShowsEarlyMarksOnlyWhenPresent(t *testing.T) {
 }
 
 func TestNowLastLandedPicksMostRecentConfirmation(t *testing.T) {
+	t.Parallel()
 	items := landed(3)
 	items[2].merge = domain.PipelinePassed
 	view := workBoard([]wObj{{title: "Landed", krs: []wKR{{title: "K", items: items}}}})
@@ -748,6 +752,7 @@ func TestNowLastLandedPicksMostRecentConfirmation(t *testing.T) {
 // This runs the real lib/item-detail.js (newWorkShellWith(..., false)), not the tree-only stub the other Work
 // tests use, since the refetch lived in that module's own openItem/loadEntry path.
 func TestItemClickDoesNotRefetchBoard(t *testing.T) {
+	t.Parallel()
 	h := newWorkShellWith(t, portalFixture(), false)
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -851,6 +856,7 @@ func assertRevealed(t *testing.T, browser *cdp.Page, handle string) {
 // (a)-(h) below — and checks both halves every time: the panel paints that item's stage timeline at once, and
 // the tree expands and scrolls to its row.
 func TestWorkItemOpensFromEveryEntryPoint(t *testing.T) {
+	t.Parallel()
 	board := entryPointFixture()
 	h := newWorkShellWith(t, board, false) // the real lib/item-detail.js and lib/optimistic.js: this pins their own wiring to the tree, not a stub of it
 	browser, cancel := workBrowser(t)

@@ -22,6 +22,7 @@ import (
 // shows. An Evolution proposal/experiment row — which has no human-chosen handle, only an opaque
 // id — never shows that id as if it were one.
 func TestNoRawIdsInViews(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	t.Run("fleet instance id", func(t *testing.T) {
@@ -130,6 +131,7 @@ func TestZhHasNoUntranslatedStrings(t *testing.T) {
 // "Security…", "State…"), which fuzzy()'s own gap-cost scoring otherwise ranked lower just because the
 // exact match sits later in its (longer) title.
 func TestSearchRanksExactSubstringFirst(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{
 			{state: domain.DossierOpen, title: "Stable connection handling"},
@@ -164,6 +166,7 @@ func TestSearchRanksExactSubstringFirst(t *testing.T) {
 // "03" — checked everywhere renderHandle/handleChildren draws one: the side rail, the Now strip and
 // Activity.
 func TestHandleLetterODistinct(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	h := newWorkShell(t, portalFixture())
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -186,6 +189,7 @@ func TestHandleLetterODistinct(t *testing.T) {
 // TestActivityGlyphPerKind covers requirement 5: two different decision kinds never share a glyph —
 // the reported bug was "Noted" (info) and "2 priorities changed" (priority) both showing ◆.
 func TestActivityGlyphPerKind(t *testing.T) {
+	t.Parallel()
 	priority := feedLine("priority-1", "priority", 5*time.Minute, "O1.KR1.W1")
 	note := feedLine("info-1", "info", 10*time.Minute, "O2.KR1.W1")
 	var served atomic.Pointer[domain.TeamView]
@@ -214,6 +218,7 @@ func TestActivityGlyphPerKind(t *testing.T) {
 // local time with its zone, the one rule, instead of Activity's bare "09:05" and Insights/Evolution's
 // hardcoded "UTC" label.
 func TestTimesShowLocalZone(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	t.Run("activity", func(t *testing.T) {
@@ -257,6 +262,7 @@ func TestTimesShowLocalZone(t *testing.T) {
 // DisplayTitle (the same title the Board and the Now strip show) — never the steer's own rationale
 // text standing in for it, whatever register that rationale happens to be written in.
 func TestActivityUsesDossierTitle(t *testing.T) {
+	t.Parallel()
 	d := domain.TeamDecision{
 		ID: "priority-1", Actor: "alice", Kind: "priority", At: feedAt.Add(-5 * time.Minute),
 		Items: []domain.TeamDecisionItem{{

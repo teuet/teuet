@@ -15,6 +15,7 @@ import (
 // TestWebShellReloadsOnNewBuild asserts the shell reloads itself when a later health response
 // reports a different build, and stays put while the build is unchanged.
 func TestWebShellReloadsOnNewBuild(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	var build atomic.Value

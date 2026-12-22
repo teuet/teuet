@@ -57,10 +57,19 @@ func (m *manager) ScoreArms(ctx context.Context, r store.Reader, req ScoreReques
 	armIndex, bucketRuns, hasExplicitWeights := indexBucketArms(payload.Arms, bucket)
 
 	if bucketRuns < payload.MinRunsForAutoRouting {
-		return scoreStatic(ordered, req, payload.ReviewerWeights, routerVer), nil
+		scored := make([]ScoredArm, len(ordered))
+		for i, cand := range ordered {
+			scored[i] = ScoredArm{
+				Candidate:  cand,
+				Score:      crossVendorMultiplier(payload.ReviewerWeights, req.Role, req.WorkerRuntime, cand.Runtime),
+				StaticUsed: true,
+				RouterVer:  routerVer,
+			}
+		}
+		return scored, nil
 	}
 
-	rng := newDeterministicRNG(req.Dossier.ID, req.Dossier.Intent.Rev, req.Role, req.AttemptNo, routerVer)
+	rng := newDeterministicRNG(req.RunID)
 	halfLife := halfLifeDuration(payload.HalfLifeDays)
 	now := domain.UTC(req.Now)
 
@@ -107,7 +116,6 @@ func (m *manager) ScoreArms(ctx context.Context, r store.Reader, req ScoreReques
 		}
 	}
 
-	sortScoredArms(scored)
 	return scored, nil
 }
 
@@ -653,9 +661,8 @@ func normalizeTags(tags []string) []string {
 	return slices.Compact(out)
 }
 
-func newDeterministicRNG(dossierID domain.ID, intentRev domain.Revision, role domain.RunRole, attemptNo int, routerVer string) *rand.Rand {
-	seedInput := fmt.Sprintf("%s|%d|%s|%d|%s", dossierID, intentRev, role, attemptNo, routerVer)
-	sum := sha256.Sum256([]byte(seedInput))
+func newDeterministicRNG(runID domain.ID) *rand.Rand {
+	sum := sha256.Sum256([]byte(runID))
 	s1 := binary.BigEndian.Uint64(sum[0:8])
 	s2 := binary.BigEndian.Uint64(sum[8:16])
 	return rand.New(rand.NewPCG(s1, s2))
@@ -727,28 +734,18 @@ func positiveFloat64(rng *rand.Rand) float64 {
 	}
 }
 
-func scoreStatic(ordered []ArmCandidate, req ScoreRequest, weights []domain.ReviewerWeight, routerVer string) []ScoredArm {
-	target := modelTierRank(RequestedTier(req.Dossier, req.Role))
-	scored := make([]ScoredArm, len(ordered))
-	for i, cand := range ordered {
-		base := staticTierScore(cand.Tier, target)
-		mult := crossVendorMultiplier(weights, req.Role, req.WorkerRuntime, cand.Runtime)
-		scored[i] = ScoredArm{
-			Candidate:  cand,
-			Score:      base * mult,
-			StaticUsed: true,
-			RouterVer:  routerVer,
-		}
-	}
-	sortScoredArms(scored)
-	return scored
-}
-
 // RequestedTier returns the static tier before eligibility and budget adjustments.
 // Deterministic verifier and merge roles do not request a model tier.
-func RequestedTier(d domain.Dossier, role domain.RunRole, rebase ...bool) domain.ModelTier {
-	low := len(rebase) > 0 && rebase[0]
-	base := domain.BaseTier(&d, role, low)
+// For a worker, flags[0] is rebase; for a reviewer, flags[0] is true when ledger facts
+// outside the item row raise the review to high.
+func RequestedTier(d domain.Dossier, role domain.RunRole, flags ...bool) domain.ModelTier {
+	flag := len(flags) > 0 && flags[0]
+	var base domain.ModelTier
+	if role == domain.RunReviewer {
+		base = domain.BaseTier(&d, role, false, flag)
+	} else {
+		base = domain.BaseTier(&d, role, flag)
+	}
 	if base == "" {
 		return ""
 	}
@@ -757,9 +754,9 @@ func RequestedTier(d domain.Dossier, role domain.RunRole, rebase ...bool) domain
 
 var staticTiers = [...]domain.ModelTier{domain.TierLow, domain.TierMid, domain.TierHigh, domain.TierStrong}
 
-// CapabilityFailuresOnIntent counts attempts that can escalate a worker or reviewer.
+// CapabilityFailuresOnIntent counts attempts that can escalate a worker.
 func CapabilityFailuresOnIntent(dossier domain.Dossier, role domain.RunRole) int {
-	if role != domain.RunWorker && role != domain.RunReviewer {
+	if role != domain.RunWorker {
 		return 0
 	}
 	count := 0
@@ -781,17 +778,8 @@ func modelTierRank(t domain.ModelTier) int {
 	return 1
 }
 
-func staticTierScore(tier domain.ModelTier, targetRank int) float64 {
-	rank := modelTierRank(tier)
-	if rank == targetRank {
-		return 1.0
-	}
-	if rank > targetRank {
-		return max(0.1, 1.0-0.15*float64(rank-targetRank))
-	}
-	return max(0.1, 1.0-0.25*float64(targetRank-rank))
-}
-
+// crossVendorMultiplier is the learned weight of a reviewer runtime for one worker runtime.
+// Dispatch ranks another vendor first, so this only orders arms of equal standing.
 func crossVendorMultiplier(weights []domain.ReviewerWeight, role domain.RunRole, workerRuntime, candRuntime string) float64 {
 	if (role != domain.RunReviewer && role != domain.RunAuditor) || workerRuntime == "" {
 		return 1.0
@@ -801,10 +789,7 @@ func crossVendorMultiplier(weights []domain.ReviewerWeight, role domain.RunRole,
 			return rw.Weight
 		}
 	}
-	if candRuntime != workerRuntime {
-		return defaultCrossVendorWeight
-	}
-	return defaultSameVendorWeight
+	return 1.0
 }
 
 func pickExploreIndex(rng *rand.Rand, ordered []ArmCandidate, role domain.RunRole, workerRuntime string) int {
@@ -836,18 +821,6 @@ func compareCandidates(a, b ArmCandidate) int {
 		return c
 	}
 	return strings.Compare(string(a.NodeID), string(b.NodeID))
-}
-
-func sortScoredArms(scored []ScoredArm) {
-	slices.SortFunc(scored, func(a, b ScoredArm) int {
-		if a.Score != b.Score {
-			if a.Score > b.Score {
-				return -1
-			}
-			return 1
-		}
-		return compareCandidates(a.Candidate, b.Candidate)
-	})
 }
 
 func selectRouterUpdateBase(active domain.GenomeVersion, versions []domain.GenomeVersion) domain.GenomeVersion {

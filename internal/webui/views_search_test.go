@@ -11,6 +11,7 @@ import (
 // TestSlashOpensSearch pins requirement 1: "/" opens the command palette outside of text input, the same way
 // the topbar's "Search /" hint advertises, and does nothing while the user is typing in a field.
 func TestSlashOpensSearch(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -46,6 +47,7 @@ func TestSlashOpensSearch(t *testing.T) {
 // search affordance (there is no "/" key on a touch keyboard) instead of silently hiding #btn-search, and it
 // still opens the same palette, in the dark theme.
 func TestPhoneTopbarHasSearch(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -76,6 +78,7 @@ func TestPhoneTopbarHasSearch(t *testing.T) {
 // exact match only, never searched the board by title at all. Search must find a work item by its title (a
 // fuzzy match, not an exact one) and by its handle alike.
 func TestSearchFindsWorkItemsByTitleAndHandle(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "Objective", krs: []wKR{
 			{title: "KR", items: []wItem{
@@ -133,6 +136,7 @@ func TestSearchFindsWorkItemsByTitleAndHandle(t *testing.T) {
 // resolves to a real Objective, Key Result or work item on the board (with that node's title and handle shown),
 // never for arbitrary typed text, and an empty state renders when nothing matches at all.
 func TestPaletteOffersOnlyResolvableItems(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()

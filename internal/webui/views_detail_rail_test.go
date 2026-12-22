@@ -75,6 +75,7 @@ func simpleItemView(id, state string) map[string]any {
 // TestItemDetailNamesObjectiveAndKeyResult: the panel head names the Objective and KR in the board's own
 // titles, each inside a link, and the old `>` breadcrumb is gone.
 func TestItemDetailNamesObjectiveAndKeyResult(t *testing.T) {
+	t.Parallel()
 	rows := []any{cellOf("d-ctx1", "O9.KR5.W1", "Some item", "delivered", "confirm", "waiting_human", true,
 		step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0))}
 	board := map[string]any{"contract_version": 1, "lanes": []any{map[string]any{
@@ -98,6 +99,7 @@ func TestItemDetailNamesObjectiveAndKeyResult(t *testing.T) {
 // O5/O5.KR1, long titles): the two context lines still name the Objective and KR, not a raw breadcrumb such as
 // "05 > KR1 > W21".
 func TestItemDetailHeadShowsObjectiveAndKRTitlesOnLiveShapedData(t *testing.T) {
+	t.Parallel()
 	rows := []any{cellOf("d-live1", "O5.KR1.W21", "Detail panel: pipeline rail, context, stepping", "delivered", "confirm", "waiting_human", true,
 		step("work", "passed", 1), step("verify", "passed", 1), step("review", "passed", 1), step("audit", "passed", 1), step("merge", "passed", 1), step("confirm", "waiting_human", 0))}
 	board := map[string]any{"contract_version": 1, "lanes": []any{map[string]any{
@@ -120,6 +122,7 @@ func TestItemDetailHeadShowsObjectiveAndKRTitlesOnLiveShapedData(t *testing.T) {
 // TestItemDetailStepsWithinKeyResultWithoutClosing: prev/next, `j`/`k`, and a phone header swipe step through
 // the KR's rows (cancelled skipped) without closing the panel or pushing history.
 func TestItemDetailStepsWithinKeyResultWithoutClosing(t *testing.T) {
+	t.Parallel()
 	rows := []any{
 		cellOf("d-s0", "O2.KR1.W0", "Cancelled filler", "cancelled", "work", "pending", false,
 			step("work", "pending", 0), step("verify", "pending", 0), step("review", "pending", 0), step("audit", "pending", 0), step("merge", "pending", 0), step("confirm", "pending", 0)),
@@ -182,6 +185,7 @@ func TestItemDetailStepsWithinKeyResultWithoutClosing(t *testing.T) {
 // a stage with a bound run shows a duration, Confirm lists verdicts newest first each with a time, and a second
 // work attempt folds under Work, closed by default.
 func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	workStep := map[string]any{"stage": "work", "status": "passed", "attempts": 2, "run_id": "run-w1", "duration_seconds": 65, "ended_at": "2026-12-16T10:01:05Z",
 		"worker": map[string]any{"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "runtime": "claude", "role": "worker",

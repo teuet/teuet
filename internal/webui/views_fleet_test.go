@@ -113,6 +113,7 @@ func fleetShell(t *testing.T, view *atomic.Pointer[domain.NowView], extra ...fun
 }
 
 func TestFleetPageIsInfrastructureOnlyAndStacksOnPhone(t *testing.T) {
+	t.Parallel()
 	js, css := staticSource(t, "views/fleet.js"), staticSource(t, "css/fleet.css")
 	for _, bad := range []string{"innerHTML", "Loading", "inbox", "Objective", "getGoals", "getMine"} {
 		if strings.Contains(js, bad) {
@@ -172,6 +173,7 @@ func TestFleetPageIsInfrastructureOnlyAndStacksOnPhone(t *testing.T) {
 }
 
 func TestFleetUpdatesRowsInPlace(t *testing.T) {
+	t.Parallel()
 	js := staticSource(t, "views/fleet.js")
 	for _, want := range []string{"tick(", "pulse(", "flip(", "enter(", "leave(", "cached(", "whenSlow(", "skeleton(", "pullToRefresh("} {
 		if !strings.Contains(js, want) {
@@ -239,6 +241,7 @@ func TestFleetUpdatesRowsInPlace(t *testing.T) {
 // loaded (SPEC §5.2 item 6). Any dollar figure for a capped budget must come from that view or be
 // omitted (TestFleetSpendLineOmitsCappedReference); it is never worth a second network round trip.
 func TestFleetDoesNotRequestEfficiencyView(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	view.BudgetCapped = true
@@ -270,6 +273,7 @@ func TestFleetDoesNotRequestEfficiencyView(t *testing.T) {
 // is not the active one (which would otherwise look like a second selected range alongside the
 // genuinely active one's own highlight).
 func TestInsightsRangeHasSingleActive(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		return liveShapedEfficiency(newGovMockState().efficiency)
@@ -297,6 +301,7 @@ func TestInsightsRangeHasSingleActive(t *testing.T) {
 // never "selftest node selftest" or "alice node alice" -- it shows only when it says something
 // the name did not already say.
 func TestFleetNodeHeaderNoRepeatedName(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	at := view.AsOf
@@ -330,6 +335,7 @@ func TestFleetNodeHeaderNoRepeatedName(t *testing.T) {
 // never leave that disabled window aria-pressed or active -- it falls back to the largest still-enabled
 // window instead (7d, here, under a 13-day history) and says why in that button's own title (L3 screenshot review).
 func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := mock.efficiency
@@ -373,6 +379,7 @@ func TestInsightsNeverSelectsDisabledWindow(t *testing.T) {
 // a leading "·" and nothing of its own before it (L3 screenshot review: "· Build") -- the stage
 // reads as a plain word, separated from the title only when there actually is one.
 func TestFleetRunStageHasNoOrphanSeparator(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	runs := append([]domain.ActiveRun{}, *view.ActiveRuns.Value...)
@@ -420,6 +427,7 @@ func controlFleetClock(t *testing.T, browser *cdp.Page, lang string) {
 }
 
 func TestFleetRetryClockBoundaries(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	future := view.AsOf.Add(7 * time.Minute)
@@ -488,6 +496,7 @@ func TestFleetRetryClockBoundaries(t *testing.T) {
 // retry_at already in the past -- that misreports a wait that is already over. It reads "retry due"
 // instead, and keeps "retry in {time}" for a retry_at that is genuinely still ahead (L3 screenshot review).
 func TestFleetCircuitRetryWording(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	at := view.AsOf
@@ -517,6 +526,7 @@ func TestFleetCircuitRetryWording(t *testing.T) {
 // (lost when W71 removed the efficiency fetch) must come back from the Team view payload Fleet
 // already fetches for L3 presence, never from a new /api/v1/views/efficiency request.
 func TestFleetHeadlineCostWithoutEfficiencyFetch(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]

@@ -496,6 +496,7 @@ func (p *detailPage) pressEscape() {
 }
 
 func TestPortalActionShowsStaleLeaseEpoch(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	f.mode = "stale_epoch"
 	p := openDetailPage(t, f, "#/work", 800)
@@ -514,6 +515,7 @@ func TestPortalActionShowsStaleLeaseEpoch(t *testing.T) {
 const inBody = `(() => { const b = document.querySelector(".ip-body").getBoundingClientRect(), s = document.querySelector('[data-stage="%s"]').getBoundingClientRect(); return String(s.top >= b.top - 2 && s.top < b.bottom - 20); })()`
 
 func TestItemDetailStagesOutputAndStickyActions(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 520)
 
@@ -656,6 +658,7 @@ func (f *noteFixture) start(t *testing.T) *httptest.Server {
 }
 
 func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
+	t.Parallel()
 	f := &noteFixture{artifacts: map[string]string{
 		"sha-req":    "Requirement note: keep the decision deterministic.",
 		"sha-design": "Design note: switch the event shape before coding.",
@@ -700,6 +703,7 @@ func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
 // artifacts, grouped per run, collapsing past 5, each opening through the existing evidence
 // viewer (text types) or offering a plain download (everything else).
 func TestDetailListsStageArtifacts(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W12", "verify")
@@ -725,6 +729,7 @@ func TestDetailListsStageArtifacts(t *testing.T) {
 // dossier's audit events in order with time, kind, actor, and small before→after changes, paging
 // long histories, and loading lazily only once the section opens.
 func TestDetailShowsAuditTrail(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W8", "")
@@ -758,6 +763,7 @@ func TestDetailShowsAuditTrail(t *testing.T) {
 // TestDetailAuditStageShowsAuditorRun covers dossier goal item 3: the audit-ran-clean item's AUDIT
 // stage must show its auditor run and "no findings", never a blank body, even though the run raised nothing.
 func TestDetailAuditStageShowsAuditorRun(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O3.KR4.W54", "audit")

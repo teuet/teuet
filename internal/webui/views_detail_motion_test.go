@@ -160,6 +160,7 @@ func TestItemDetailOpensInstantlyAndDragsToDismiss(t *testing.T) {
 // same way, always lands the panel body at the top — never mid-way down at whatever stage happens to be
 // running.
 func TestItemDetailOpensScrolledToTop(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 520)
 	p.open("O4.KR2.W8", "")

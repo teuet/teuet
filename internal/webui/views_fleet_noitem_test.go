@@ -13,6 +13,7 @@ import (
 
 // A run that belongs to no work item (a proposer run) is labelled by its role, never by a raw id.
 func TestFleetRunWithoutItemHasPlainLabel(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	model := "sonnet"

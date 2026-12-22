@@ -34,6 +34,7 @@ func compactFixture() domain.NowView {
 }
 
 func TestFleetRunningWorkersByHandleCompactOnPhone(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := compactFixture()
 	var served atomic.Pointer[domain.NowView]
@@ -95,6 +96,7 @@ func hostedL3Fixture() (domain.NowView, domain.TeamView) {
 // rather than Fleet's own node blocks -- is named the way nodeLabel names every other node on the
 // page ("<owner> node" for a system-generated id), never the raw opaque id.
 func TestFleetUsesNodeNamesNotIDs(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view, team := hostedL3Fixture()
 	var served atomic.Pointer[domain.NowView]
@@ -125,6 +127,7 @@ func TestFleetUsesNodeNamesNotIDs(t *testing.T) {
 // repository scan -- all routed through lib/time.js now) and the node band's "build" label stop
 // reading in fixed English next to text the catalog does translate.
 func TestChineseModeHasNoEnglishFallbacks(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	nodes := *view.Nodes.Value

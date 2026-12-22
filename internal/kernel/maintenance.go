@@ -1,11 +1,9 @@
 package kernel
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/teuet/teuet/internal/audit"
@@ -219,10 +217,9 @@ func (c command) sweepExpiry() error {
 	return c.sweepLostNodes()
 }
 
-// sweepUnleasable re-routes queued runs whose pinned arm no longer survives and cancels the
-// ones no node can ever lease (SPEC §4.3). Sweep is also the leader's first act on start, so
-// runs left stuck before a restart are repaired the same way; the dispatch_stall alert is
-// derived from queued runs and clears once they leave the queue.
+// sweepUnleasable cancels the queued runs no node can ever lease (SPEC §4.3). Sweep is also
+// the leader's first act on start, so runs left stuck before a restart are repaired the same
+// way; the dispatch_stall alert is derived from queued runs and clears once they leave the queue.
 func (c command) sweepUnleasable() error {
 	if c.s.cfg.Dispatch == nil {
 		return nil
@@ -336,9 +333,6 @@ func (c command) sweepProbes() error {
 			return err
 		}
 		if recovered {
-			if err := c.rechooseMovedRuns(snap.ID); err != nil {
-				return err
-			}
 			if err := c.resolvePoolAlerts(snap.ID, "pool_recovered"); err != nil {
 				return err
 			}
@@ -567,24 +561,6 @@ func (c command) sweepEnqueue() error {
 	if len(dossiers) == 0 {
 		return nil
 	}
-	krs, err := c.tx.KeyResults(c.ctx)
-	if err != nil {
-		return err
-	}
-	objectives, err := c.tx.Objectives(c.ctx)
-	if err != nil {
-		return err
-	}
-	objPriority := make(map[domain.ID]int, len(objectives))
-	for _, o := range objectives {
-		objPriority[o.ID] = o.Priority
-	}
-	krPriority := make(map[domain.ID]int, len(krs))
-	for _, kr := range krs {
-		if p, ok := objPriority[kr.ObjectiveID]; ok {
-			krPriority[kr.ID] = p
-		}
-	}
 	runs, err := c.tx.Runs(c.ctx, nil)
 	if err != nil {
 		return err
@@ -600,24 +576,7 @@ func (c command) sweepEnqueue() error {
 		return err
 	}
 
-	candidates := slices.Clone(dossiers)
-	slices.SortStableFunc(candidates, func(a, b domain.Dossier) int {
-		pa, okA := krPriority[a.KRID]
-		if !okA {
-			pa = math.MaxInt
-		}
-		pb, okB := krPriority[b.KRID]
-		if !okB {
-			pb = math.MaxInt
-		}
-		return cmp.Or(
-			cmp.Compare(pa, pb),
-			compareOptionalInt(a.Priority, b.Priority),
-			cmp.Compare(a.ID, b.ID),
-		)
-	})
-
-	for _, d := range candidates {
+	for _, d := range dossiers {
 		if d.State == domain.DossierDelivered {
 			if _, err := c.reconcileDelivery(d, pools); err != nil {
 				return err
@@ -652,19 +611,6 @@ func (c command) sweepEnqueue() error {
 		}
 	}
 	return nil
-}
-
-func compareOptionalInt(a, b *int) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	default:
-		return cmp.Compare(*a, *b)
-	}
 }
 
 func (c command) parkInactive(dossiers []domain.Dossier) error {

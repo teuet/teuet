@@ -33,7 +33,7 @@ func TestUnmatchedTagsStillRoute(t *testing.T) {
 			pool.Models, pool.ModelCapabilities = nil, tc.caps
 			tx.pools[pool.ID] = pool
 
-			res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+			res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +61,7 @@ func TestModelTierRejectionNamesOfferedModels(t *testing.T) {
 	if got := WorkerEligibility(d, []domain.Node{node}, []domain.PoolSnapshot{pool}, BudgetFacts{}, now); got != RejectModelTier {
 		t.Fatalf("rejection = %q, want %q", got, RejectModelTier)
 	}
-	res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+	res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

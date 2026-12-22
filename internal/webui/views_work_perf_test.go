@@ -149,48 +149,55 @@ func TestWorkPageNoLongTaskOver200ms(t *testing.T) {
 	}
 }
 
-// bootDelay is how long every boot endpoint's handler holds a request before answering, below.
-// It is the same for every one of them so the test measures only when each request started, not
-// how long any one of them happens to take to answer.
-const bootDelay = 250 * time.Millisecond
-
-// bootShell serves the real webui.Handler() behind five stand-in endpoints for the requests W70
-// requirement 1 names (demo config, me, health, attention, board), each holding for bootDelay and
-// recording the wall-clock offset -- from t0, set right before Navigate -- at which it was asked.
-// Chained (one only begins once the previous one has answered), the five would spread their start
-// offsets out over multiples of bootDelay; fired together, every start offset lands within a few
-// milliseconds of the others regardless of bootDelay's size, which is what distinguishes the two.
+// bootShell serves the real webui.Handler() behind five stand-in endpoints for the two boot waves:
+// wave 1 (demo config, me) and wave 2 (health, attention, board). Each handler records its arrival
+// and waits on its wave's release channel before answering. If any request in a wave waited for
+// another in the same wave to answer first, the barrier would never fill, proving parallel start
+// without relying on wall-clock thresholds.
 type bootShell struct {
-	mu     sync.Mutex
-	t0     time.Time
-	starts map[string]time.Duration
-	srv    *httptest.Server
+	mu        sync.Mutex
+	seen      map[string]bool
+	arrived   chan struct{}
+	wave1     chan struct{}
+	wave2     chan struct{}
+	onceWave1 sync.Once
+	onceWave2 sync.Once
+	srv       *httptest.Server
 }
 
 func newBootShell(t *testing.T) *bootShell {
 	t.Helper()
-	b := &bootShell{}
-	hold := func(name string, write func(w http.ResponseWriter)) http.HandlerFunc {
+	b := &bootShell{
+		seen:    map[string]bool{},
+		arrived: make(chan struct{}, 16),
+		wave1:   make(chan struct{}),
+		wave2:   make(chan struct{}),
+	}
+	hold := func(name string, gate <-chan struct{}, write func(w http.ResponseWriter)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			b.mark(name)
-			time.Sleep(bootDelay)
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
 			write(w)
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/auth/demo/config", hold("demo", func(w http.ResponseWriter) {
+	mux.HandleFunc("/api/v1/auth/demo/config", hold("demo", b.wave1, func(w http.ResponseWriter) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"demo": false})
 	}))
-	mux.HandleFunc("/api/v1/auth/me", hold("me", func(w http.ResponseWriter) {
+	mux.HandleFunc("/api/v1/auth/me", hold("me", b.wave1, func(w http.ResponseWriter) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"auth": map[string]any{"principal": map[string]any{"id": "alice", "kind": "human"}, "owner": "alice", "token_id": "t", "scope": map[string]any{}}})
 	}))
-	mux.HandleFunc("/api/v1/health", hold("health", func(w http.ResponseWriter) {
+	mux.HandleFunc("/api/v1/health", hold("health", b.wave2, func(w http.ResponseWriter) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "team", "is_leader": true, "contract_version": domain.ReadContractVersion, "as_of": "2026-12-15T09:00:00Z", "build": "x"})
 	}))
-	mux.HandleFunc("/api/v1/views/attention", hold("attention", func(w http.ResponseWriter) {
+	mux.HandleFunc("/api/v1/views/attention", hold("attention", b.wave2, func(w http.ResponseWriter) {
 		writeTestJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	}))
-	mux.HandleFunc("/api/v1/views/board", hold("board", func(w http.ResponseWriter) {
+	mux.HandleFunc("/api/v1/views/board", hold("board", b.wave2, func(w http.ResponseWriter) {
 		writeTestJSON(w, http.StatusOK, workBoard(nil))
 	}))
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
@@ -200,108 +207,90 @@ func newBootShell(t *testing.T) *bootShell {
 	})
 	mux.Handle("/", webui.Handler())
 	b.srv = httptest.NewServer(mux)
-	t.Cleanup(b.srv.Close)
+	t.Cleanup(func() {
+		b.releaseWave1()
+		b.releaseWave2()
+		b.srv.Close()
+	})
 	return b
 }
 
+func (b *bootShell) releaseWave1() { b.onceWave1.Do(func() { close(b.wave1) }) }
+func (b *bootShell) releaseWave2() { b.onceWave2.Do(func() { close(b.wave2) }) }
+
 func (b *bootShell) mark(name string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.t0.IsZero() {
-		return // a request that lands before navigate() -- there is no t0 yet to measure against.
-	}
-	if _, seen := b.starts[name]; !seen {
-		if b.starts == nil {
-			b.starts = map[string]time.Duration{}
+	if !b.seen[name] {
+		b.seen[name] = true
+		select {
+		case b.arrived <- struct{}{}:
+		default:
 		}
-		b.starts[name] = time.Since(b.t0)
 	}
+	b.mu.Unlock()
 }
 
-func (b *bootShell) begin() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.t0 = time.Now()
-}
-
-// awaitAll polls until every one of the five boot requests has been marked, or overall elapses.
-func (b *bootShell) awaitAll(t *testing.T, overall time.Duration) map[string]time.Duration {
+func (b *bootShell) await(t *testing.T, overall time.Duration, names ...string) {
 	t.Helper()
-	want := []string{"demo", "me", "health", "attention", "board"}
-	deadline := time.Now().Add(overall)
+	timer := time.NewTimer(overall)
+	defer timer.Stop()
 	for {
 		b.mu.Lock()
-		ready := len(b.starts) >= len(want)
-		snapshot := make(map[string]time.Duration, len(b.starts))
-		for k, v := range b.starts {
-			snapshot[k] = v
+		all := true
+		for _, name := range names {
+			if !b.seen[name] {
+				all = false
+				break
+			}
+		}
+		var seen []string
+		if !all {
+			for name := range b.seen {
+				seen = append(seen, name)
+			}
 		}
 		b.mu.Unlock()
-		if ready {
-			return snapshot
+		if all {
+			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("not every boot request was seen within %v: got %v, want %v", overall, snapshot, want)
+		select {
+		case <-b.arrived:
+		case <-timer.C:
+			sort.Strings(seen)
+			t.Fatalf("boot requests %v did not all arrive while held (within %v); seen=%v", names, overall, seen)
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 }
 
-// spreadOf is the gap between the earliest and latest of the named starts.
-func spreadOf(t *testing.T, starts map[string]time.Duration, names ...string) time.Duration {
+func (b *bootShell) assertNotSeen(t *testing.T, names ...string) {
 	t.Helper()
-	var earliest, latest time.Duration
-	first := true
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	for _, name := range names {
-		at, ok := starts[name]
-		if !ok {
-			t.Fatalf("boot request %q was never seen", name)
+		if b.seen[name] {
+			t.Errorf("protected boot request %q arrived before auth/me answered", name)
 		}
-		if first || at < earliest {
-			earliest = at
-		}
-		if first || at > latest {
-			latest = at
-		}
-		first = false
 	}
-	return latest - earliest
 }
 
-// TestBootRequestsRunInParallel is requirement 1: app.js fires GET /auth/demo/config and GET
-// /auth/me together as soon as it runs, and once that confirms a session, fires GET /health, GET
-// /views/attention and GET /views/board together too -- never waiting for one of the five to
-// answer before asking for the next. The two waves cannot merge into one: a signed-out visitor
-// must see zero requests to the three protected views (SPEC §9.2, K5), which only auth.me's own
-// answer can clear, so health/attention/board can start no earlier than the moment it does. Each
-// handler below holds for the same bootDelay before answering, so a chained boot (the old
-// behavior: config, then me, then health, then attention, then board) would start each one
-// roughly one bootDelay after the last; started together, every request within a wave starts
-// within a small fraction of bootDelay of the others in that same wave, regardless of its size.
+// TestBootRequestsRunInParallel proves app.js fires GET /auth/demo/config and GET /auth/me together
+// as soon as it runs, and once that confirms a session, fires GET /health, GET /views/attention and
+// GET /views/board together too -- never waiting for one request in a wave to answer before asking
+// for the next. Holding each wave's answers until every request in that wave arrives proves both
+// waves run in parallel without relying on wall-clock timing, and checking the protected views
+// before releasing wave 1 proves none of them start before auth/me answers (SPEC §9.2, K5).
 func TestBootRequestsRunInParallel(t *testing.T) {
 	b := newBootShell(t)
 	page, cancel := workBrowser(t)
 	defer cancel()
-	page.Call(t, "Emulation.setCPUThrottlingRate", map[string]any{"rate": 4}, nil)
 
-	b.begin()
 	page.Navigate(t, b.srv.URL+"/#/work")
-	starts := b.awaitAll(t, 10*time.Second)
-	for _, name := range []string{"demo", "me", "health", "attention", "board"} {
-		t.Logf("%s started at %v", name, starts[name])
-	}
+	b.await(t, 10*time.Second, "demo", "me")
+	b.assertNotSeen(t, "health", "attention", "board")
+	b.releaseWave1()
 
-	if spread := spreadOf(t, starts, "demo", "me"); spread >= bootDelay {
-		t.Errorf("demo config and the auth check started %v apart, want well under one bootDelay (%v)", spread, bootDelay)
-	}
-	if spread := spreadOf(t, starts, "health", "attention", "board"); spread >= bootDelay {
-		t.Errorf("health, attention and board started %v apart, want well under one bootDelay (%v): they are chaining, not running in parallel", spread, bootDelay)
-	}
-	// health/attention/board must wait for auth.me's own answer (the one serial step the no-reads-
-	// before-sign-in invariant requires), but not for anything past that: at most one bootDelay late.
-	if gap := starts["health"] - starts["me"]; gap < 0 || gap >= 2*bootDelay {
-		t.Errorf("health started %v after auth.me, want in [0, 2*bootDelay=%v): health/attention/board should follow auth.me directly, not chain through health or attention first", gap, 2*bootDelay)
-	}
+	b.await(t, 10*time.Second, "health", "attention", "board")
+	b.releaseWave2()
 }
 
 // gzipIfAccepted writes value as the handler's JSON body, gzipped when the request says it accepts

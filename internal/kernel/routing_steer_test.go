@@ -8,7 +8,7 @@ import (
 )
 
 // A routing-only steer keeps the intent revision, the delivery and its evidence, and moves a
-// queued review off the excluded runtime.
+// leased review off the excluded runtime.
 func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
 	node := ff.node
@@ -32,12 +32,19 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 		}
 		return queued, ended
 	}
-	before, _ := reviewer()
-	if len(before) != 1 || before[0].Runtime != "fake" {
-		t.Fatalf("queued reviewers = %+v, want one on fake", before)
+	pull := func() domain.Run {
+		t.Helper()
+		lease := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: node.ID, OnlyRoles: []domain.RunRole{domain.RunReviewer}}))(t)
+		if !lease.Leased {
+			t.Fatal("no review was leased")
+		}
+		return *lease.Run
 	}
+	leased := pull()
+	equal(t, "first review runtime", leased.Runtime, "other")
+	before, _ := reviewer()
 
-	caps := []string{"not:fake"}
+	caps := []string{"not:other"}
 	result := ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{RequiredCapabilities: &caps})
 	equal(t, "outcome", result.Outcome, steer.Applied)
 
@@ -45,14 +52,15 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	equal(t, "intent revision kept", after.Intent.Rev, d.Intent.Rev)
 	equal(t, "delivery kept", after.Delivery.ArtifactSHA256, commit.SHA256)
 	equal(t, "state kept", after.State, d.State)
-	equal(t, "routing stored", after.RequiredCapabilities[0], "not:fake")
+	equal(t, "routing stored", after.RequiredCapabilities[0], "not:other")
 	queued, ended := reviewer()
-	if len(queued) != 1 || queued[0].Runtime != "other" || queued[0].IntentRev != d.Intent.Rev {
-		t.Fatalf("queued reviewers = %+v, want one on other", queued)
+	if len(queued) != 1 || queued[0].LeaseEpoch != 0 || queued[0].IntentRev != d.Intent.Rev {
+		t.Fatalf("queued reviewers = %+v, want one replacement", queued)
 	}
 	if len(ended) != 1 || ended[0].ID != before[0].ID {
 		t.Fatalf("cancelled reviewers = %+v, want the first", ended)
 	}
+	equal(t, "replacement runtime", pull().Runtime, "fake")
 
 	// The same steer again changes nothing and is refused; a contradiction is refused up front.
 	bad := []string{"fake", "not:fake"}
@@ -64,8 +72,9 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	}
 }
 
-// Raising the minimum tier alone replaces a queued run below it, keeps its lowest-effort
-// request, and leaves the intent revision and the delivery alone.
+// Raising the minimum tier alone replaces a leased worker run below it, keeps its
+// lowest-effort request, leaves queued runs alone, and keeps the intent revision and
+// delivery.
 func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
 	unwrap(ff.svc.ReportProbe(t.Context(), ff.nodeAct, ReportProbeRequest{
@@ -73,31 +82,46 @@ func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 		ModelCapabilities: []domain.ModelCapability{{Name: "fake-strong", Tier: domain.TierStrong}},
 		OK:                true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
 	}))(t)
-	queued := func() (out []domain.Run) {
+	queued := func(role domain.RunRole) (out []domain.Run) {
 		for _, run := range unwrap(ff.db.tx.Runs(t.Context(), &d.ID))(t) {
-			if run.Role == domain.RunReviewer && run.EndedAt == nil {
+			if run.Role == role && run.EndedAt == nil {
 				out = append(out, run)
 			}
 		}
 		return out
 	}
-	before := queued()
-	if len(before) != 1 || before[0].ModelTier == nil || *before[0].ModelTier != string(domain.TierMid) {
-		t.Fatalf("queued reviewers = %+v, want one mid run", before)
+	beforeRev := queued(domain.RunReviewer)
+	if len(beforeRev) != 1 {
+		t.Fatalf("queued reviewers = %+v, want one", beforeRev)
 	}
-	row := before[0]
-	row.LowestEffort = true
-	put(&ff.db.tx.runs, row.ID, row)
 
-	result := ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{MinModelTier: ptr(domain.TierStrong)})
+	// Raising min_model_tier must leave the queued reviewer untouched (worker-only floor).
+	result := ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{MinModelTier: ptr(domain.TierHigh)})
+	equal(t, "outcome", result.Outcome, steer.Applied)
+	afterRev := queued(domain.RunReviewer)
+	if len(afterRev) != 1 || afterRev[0].ID != beforeRev[0].ID {
+		t.Fatalf("queued reviewers = %+v, want original run %s", afterRev, beforeRev[0].ID)
+	}
+
+	// Raising min_model_tier above a leased worker replaces it and preserves LowestEffort.
+	d = ff.dossier(d.ID)
+	d.State = domain.DossierRunning
+	put(&ff.db.tx.dossiers, d.ID, d)
+	worker := beforeRev[0]
+	worker.Role = domain.RunWorker
+	worker.LowestEffort = true
+	worker.LeaseEpoch, worker.NodeID, worker.Runtime, worker.ModelTier = 1, ff.node.ID, "fake", ptr(string(domain.TierMid))
+	put(&ff.db.tx.runs, worker.ID, worker)
+
+	result = ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{MinModelTier: ptr(domain.TierStrong)})
 	equal(t, "outcome", result.Outcome, steer.Applied)
 
 	after := ff.dossier(d.ID)
 	equal(t, "intent revision kept", after.Intent.Rev, d.Intent.Rev)
 	equal(t, "delivery kept", after.Delivery.ArtifactSHA256, commit.SHA256)
-	now := queued()
-	if len(now) != 1 || now[0].ID == row.ID || now[0].ModelTier == nil || *now[0].ModelTier != string(domain.TierStrong) {
-		t.Fatalf("queued reviewers = %+v, want one strong replacement", now)
+	now := queued(domain.RunWorker)
+	if len(now) != 1 || now[0].ID == worker.ID || now[0].LeaseEpoch != 0 {
+		t.Fatalf("queued workers = %+v, want one replacement", now)
 	}
 	if !now[0].LowestEffort {
 		t.Fatal("replacement lost the lowest-effort request")

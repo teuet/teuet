@@ -25,7 +25,7 @@ func TestCostIsObservedNeverGating(t *testing.T) {
 	t.Run("cost past every dollar cap keeps dispatching", func(t *testing.T) {
 		tx, d, node, pool := seed(domain.Budget{CostCap: new(1.0)})
 		s := New(&seqIDs{prefix: "obs"})
-		enq, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+		enq, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
 		if err != nil || !enq.Queued {
 			t.Fatalf("Enqueue = %+v, %v; want queued despite $500 spent against $1 caps", enq, err)
 		}

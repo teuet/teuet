@@ -30,6 +30,7 @@ const railCheck = `(() => {
 })()`
 
 func TestDetailRailConnectsStageIconsWithoutCrossing(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W8", "") // work passed, verify passed, review skipped, audit flagged, merge passed, confirm waiting_human
@@ -47,6 +48,7 @@ func TestDetailRailConnectsStageIconsWithoutCrossing(t *testing.T) {
 // TestBuildStageUsesDeliveryOutcomeNotLatestRun: a cancelled worker run after the item already delivered is a
 // superseded attempt, not the Build stage's own outcome; the badge must still read "succeeded".
 func TestBuildStageUsesDeliveryOutcomeNotLatestRun(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.fetchOverride(t, `j.runs.push({ id: "run-2", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "cancelled", started_at: "2026-12-15T07:20:00Z", ended_at: "2026-12-15T07:25:00Z" });`)
@@ -62,6 +64,7 @@ func TestBuildStageUsesDeliveryOutcomeNotLatestRun(t *testing.T) {
 // TestDeliveryLineShownOnce: the "delivery <sha> · rev N · N artifacts" line must appear exactly once in the
 // panel (the stage meta line), not again as a duplicate row in the stage body.
 func TestDeliveryLineShownOnce(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W8", "")
@@ -77,6 +80,7 @@ func TestDeliveryLineShownOnce(t *testing.T) {
 // TestCustomProbeShowsSpecSnippet: a custom shell check with no recognizable -run/build/vet/test name shows its
 // own spec in short form, in monospace, instead of the dangling-looking "t2 — custom check" label.
 func TestCustomProbeShowsSpecSnippet(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	spec := "sh scripts/custom_check.sh --strict --quiet"

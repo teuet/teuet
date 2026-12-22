@@ -189,6 +189,25 @@ details.fold { display: block; width: auto; height: auto; }
 
 .profile-table td { min-width: 0; overflow-wrap: anywhere; }
 
+.insights-body .table-wrap.model-use-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.model-use-table {
+  width: 100%;
+  min-width: max-content;
+}
+.model-use-table th,
+.model-use-table td:not(:has(.reading-unavail)) {
+  white-space: nowrap;
+}
+.model-use-table td:has(.reading-unavail) {
+  white-space: normal;
+  min-width: 110px;
+  max-width: 180px;
+}
+
 @media (min-width: 641px) {
   .profile-table {
     display: grid;

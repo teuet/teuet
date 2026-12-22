@@ -2,8 +2,6 @@ package kernel
 
 import (
 	"cmp"
-	"context"
-	"encoding/json"
 	"math"
 	"slices"
 	"sort"
@@ -11,7 +9,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
 
 // ScorecardKey identifies one routing profile the scorecard reports on, the same key shape the
@@ -129,131 +126,6 @@ func scorecardRows(byWorkType map[string][]scorecardSample, asOf time.Time) []Sc
 		rows = append(rows, buildScorecardRow(wt, byWorkType[wt], asOf))
 	}
 	return rows
-}
-
-// workerFirstPass returns one result per confirmed revision, keyed by the first
-// worker run that actually delivered it. Audit order distinguishes replacement
-// deliveries even when they carry the same artifact or share a clock tick.
-func workerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, through time.Time) (map[domain.ID]bool, error) {
-	type revision struct {
-		dossier domain.ID
-		intent  domain.Revision
-	}
-	type delivery struct {
-		revision revision
-		run      domain.ID
-		hash     domain.Hash
-	}
-	type result struct {
-		delivery
-		confirmed time.Time
-		passed    bool
-	}
-	workers := make(map[domain.ID]domain.Run)
-	reworks := make(map[revision]time.Time)
-	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.DossierID == nil || run.ShadowOfRunID != nil || run.ShadowProposalID != nil {
-			continue
-		}
-		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
-			key := revision{*run.DossierID, run.IntentRev}
-			if at := reworks[key]; at.IsZero() || run.StartedAt.Before(at) {
-				reworks[key] = run.StartedAt
-			}
-		}
-		if run.EndedAt != nil && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
-			workers[run.ID] = run
-		}
-	}
-	passes := make(map[domain.ID]bool)
-	if len(workers) == 0 {
-		return passes, nil
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised}})
-	if err != nil {
-		return nil, err
-	}
-	first := make(map[revision]delivery)
-	active := make(map[domain.ID]delivery)
-	failed := make(map[revision]bool)
-	results := make(map[revision]result)
-	for _, row := range rows {
-		if row.DossierID == nil || (!through.IsZero() && row.At.After(through)) {
-			continue
-		}
-		id := *row.DossierID
-		if row.Kind == domain.EventIntentRevised {
-			delete(active, id)
-			continue
-		}
-		switch row.Detail.ReasonCode {
-		case "run_receipt", "observed_commit":
-			for _, change := range row.Detail.Changes {
-				if change.Field != "delivery" {
-					continue
-				}
-				var recorded domain.Delivery
-				if err := json.Unmarshal(change.After, &recorded); err != nil {
-					return nil, err
-				}
-				key := revision{id, recorded.IntentRev}
-				d := delivery{revision: key, hash: recorded.ArtifactSHA256}
-				if row.Detail.ReasonCode == "run_receipt" && len(row.Detail.RelatedIDs) > 0 {
-					run, ok := workers[row.Detail.RelatedIDs[0]]
-					if ok && *run.DossierID == id && run.IntentRev == recorded.IntentRev {
-						d.run = run.ID
-						if first[key].run == "" {
-							first[key] = d
-						}
-					}
-				}
-				active[id] = d
-				break
-			}
-		case "acceptance_failed":
-			if d, ok := active[id]; ok {
-				failed[d.revision] = true
-			}
-		case "acceptance_satisfied":
-			d, ok := active[id]
-			if !ok || first[d.revision].run == "" || !slices.Contains(row.Detail.ArtifactHashes, d.hash) {
-				continue
-			}
-			key := d.revision
-			rework := reworks[key]
-			results[key] = result{first[key], row.At, first[key] == d &&
-				(rework.IsZero() || rework.After(row.At))}
-		}
-	}
-	if len(results) == 0 {
-		return passes, nil
-	}
-	verdicts, err := r.AllVerdicts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	probes, err := r.AllProbeResults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, v := range verdicts {
-		key := revision{v.DossierID, v.IntentRev}
-		if res, ok := results[key]; ok && v.Decision == domain.DecisionReject && v.DeniedAt == nil &&
-			res.hash == v.ArtifactSHA256 && !v.CreatedAt.After(res.confirmed) {
-			failed[key] = true
-		}
-	}
-	for _, p := range probes {
-		key := revision{p.DossierID, p.IntentRev}
-		if res, ok := results[key]; ok && p.Result == domain.VerificationFail &&
-			res.hash == p.DeliverySHA256 && !p.RecordedAt.After(res.confirmed) {
-			failed[key] = true
-		}
-	}
-	for key, res := range results {
-		passes[res.run] = res.passed && !failed[key]
-	}
-	return passes, nil
 }
 
 func modelProfiles(samples map[ScorecardKey]map[string][]scorecardSample, costs map[ScorecardKey]*float64, asOf time.Time) ([]domain.ModelProfile, domain.ListCount) {

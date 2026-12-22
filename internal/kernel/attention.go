@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -56,11 +57,11 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 			if err != nil {
 				return domain.AttentionView{}, err
 			}
-			passes, err := workerFirstPass(ctx, r, runs, at)
+			passes, err := metrics.WorkerFirstPass(ctx, r, runs, at)
 			if err != nil {
 				return domain.AttentionView{}, err
 			}
-			if reminder := cheaperProfileReminder(runs, indexDossiers(dossiers), passes, costs); reminder != "" {
+			if reminder := cheaperProfileReminder(runs, indexDossiers(dossiers), passes, costs, at); reminder != "" {
 				view.Reminders = append(view.Reminders, reminder)
 			}
 		}
@@ -254,13 +255,31 @@ func modelCostReminders(pools []domain.PoolSnapshot, at time.Time) []string {
 	return out
 }
 
-func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, passes map[domain.ID]bool, costs map[ScorecardKey]*float64) string {
+func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, passes map[domain.ID]bool, costs map[ScorecardKey]*float64, at time.Time) string {
 	type profile struct {
 		key  ScorecardKey
 		size domain.ComplexityTier
 	}
 	counts := make(map[profile]domain.MetricRatio)
+	overall := make(map[ScorecardKey]domain.MetricRatio)
+	runtimeTokens := make(map[string]int64)
+	workerTokens := make(map[ScorecardKey]int64)
+	since := at.Add(-7 * 24 * time.Hour)
 	for _, run := range runs {
+		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge &&
+			run.ShadowOfRunID == nil && run.ShadowProposalID == nil &&
+			run.Tokens != nil && *run.Tokens >= 0 {
+			when := run.StartedAt
+			if run.EndedAt != nil {
+				when = *run.EndedAt
+			}
+			if !when.Before(since) && !when.After(at) {
+				runtimeTokens[run.Runtime] += *run.Tokens
+				if run.Role == domain.RunWorker && modelNameOf(run.Model) != "" {
+					workerTokens[profileKey(run)] += *run.Tokens
+				}
+			}
+		}
 		passed, counted := passes[run.ID]
 		if !counted {
 			continue
@@ -269,6 +288,12 @@ func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dos
 		if costs[key] == nil {
 			continue
 		}
+		all := overall[key]
+		all.Denominator++
+		if passed {
+			all.Numerator++
+		}
+		overall[key] = all
 		size := dossiers[*run.DossierID].ComplexityTier
 		if size == nil {
 			continue
@@ -308,6 +333,37 @@ func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dos
 				return fmt.Sprintf("Consider %s for complexity %s (%.1f%% first pass, declared cost %g) over %s (%.1f%% first pass, declared cost %g)",
 					name(cheap.key), cheap.size, 100*float64(a.Numerator)/float64(a.Denominator),
 					c, name(expensive.key), 100*float64(b.Numerator)/float64(b.Denominator), e)
+			}
+		}
+	}
+
+	var byRuntime []ScorecardKey
+	for key, count := range overall {
+		if count.Denominator >= 20 {
+			byRuntime = append(byRuntime, key)
+		}
+	}
+	slices.SortFunc(byRuntime, func(a, b ScorecardKey) int {
+		return cmp.Or(cmp.Compare(a.Runtime, b.Runtime), cmp.Compare(*costs[a], *costs[b]), compareScorecardKeys(a, b))
+	})
+	for i, cheap := range byRuntime {
+		a := overall[cheap]
+		for _, expensive := range byRuntime[i+1:] {
+			if expensive.Runtime != cheap.Runtime {
+				break
+			}
+			rtTotal := runtimeTokens[expensive.Runtime]
+			used := workerTokens[expensive]
+			if rtTotal <= 0 || used*2 <= rtTotal {
+				continue
+			}
+			b := overall[expensive]
+			c, e := *costs[cheap], *costs[expensive]
+			if c < e && a.Numerator*b.Denominator >= b.Numerator*a.Denominator {
+				return fmt.Sprintf("Consider %s (%.1f%% first pass, declared cost %g) over %s (%.1f%% of %s tokens in 7d, %.1f%% first pass, declared cost %g)",
+					name(cheap), 100*float64(a.Numerator)/float64(a.Denominator), c,
+					name(expensive), 100*float64(used)/float64(rtTotal), expensive.Runtime,
+					100*float64(b.Numerator)/float64(b.Denominator), e)
 			}
 		}
 	}

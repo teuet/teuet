@@ -65,37 +65,6 @@ func (r *fixedScorer) BriefContext(context.Context, store.Reader, string, domain
 	}}, nil
 }
 
-func TestPullKeepsQueuedExplorationOrRecordsFreshSelection(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "queued arm remains eligible", true: "queued arm withdrawn"}[changed], func(t *testing.T) {
-			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-			tx, d, node, pool := seedBasicFixture(now)
-			d.ComplexityTier = new(domain.ComplexityS)
-			tx.dossiers[d.ID] = d
-			scorer := &fixedScorer{version: "router-v1"}
-			s := NewWithGenome(&seqIDs{}, scorer)
-			enq, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-			if err != nil || !enq.Queued || modelName(enq.Run.Model) != "codex-low" || enq.Run.ReservedCost != 0.05 {
-				t.Fatalf("Enqueue = %+v, %v", enq, err)
-			}
-			scorer.version = "router-v2"
-			wantModel, wantVersion, wantCalls, wantReservation := "codex-low", "router-v1", 1, 0.05
-			if changed {
-				pool.Models, pool.ModelCapabilities = pool.Models[1:2], pool.ModelCapabilities[1:2]
-				wantModel, wantVersion, wantCalls, wantReservation = "codex-mid", "router-v2", 2, 0.10
-			}
-			pull, err := s.Pull(t.Context(), tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-			if err != nil || !pull.Leased {
-				t.Fatalf("Pull = %+v, %v", pull, err)
-			}
-			if modelName(pull.Run.Model) != wantModel || pull.Run.RouterStateVer != wantVersion ||
-				pull.Run.ReservedCost != wantReservation || scorer.calls != wantCalls {
-				t.Fatalf("leased arm = %+v, with %d scoring calls", pull.Run, scorer.calls)
-			}
-		})
-	}
-}
-
 func TestShadowBriefPreservesExecutableChecks(t *testing.T) {
 	d := domain.Dossier{ID: "d", Intent: domain.Intent{IntentDraft: domain.IntentDraft{Acceptance: []domain.Check{
 		{ID: "multi", Kind: domain.CheckProbe, Spec: "first: value\nsecond", Required: true},

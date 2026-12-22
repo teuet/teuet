@@ -2,36 +2,25 @@ package broker
 
 import (
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func TestAdmitUsesLowQuotaPoolWithMoreUnits(t *testing.T) {
+func TestRecoveryCapacityTrustsOnlyFreshUnits(t *testing.T) {
 	at := domain.UTC(testNow)
-	low := freshPool("pool-a", 500, at)
-	low.RemainingFraction = domain.Measured(0.05, at)
-	healthy := freshPool("pool-b", 100, at)
-	got := New(nil).Admit(AdmitRequest{CandidatePools: []domain.PoolSnapshot{low, healthy}, BatchSize: 1, Now: at})
-	if !got.Admitted || got.PoolID != "pool-a" {
-		t.Fatalf("admit = %+v, want pool-a with more units", got)
-	}
-}
-
-func TestCapacityWaitNeedsEveryPoolInAcceptedBackoff(t *testing.T) {
-	at := domain.UTC(testNow)
-	retry := at.Add(time.Minute)
-	down := freshPool("pool-a", 0, at)
-	down.Runtime, down.Circuit, down.RetryAt = "codex", domain.CircuitOpen, &retry
-	if until, ok := CapacityWait([]domain.PoolSnapshot{down}, "codex", at); !ok || !until.Equal(retry) {
-		t.Fatalf("capacity wait = %v %v", until, ok)
-	}
-	up := freshPool("pool-b", 5, at)
-	up.Runtime = "codex"
-	if _, ok := CapacityWait([]domain.PoolSnapshot{down, up}, "codex", at); ok {
-		t.Fatal("a healthy sibling pool means the run is not waiting on capacity")
-	}
-	if _, ok := CapacityWait([]domain.PoolSnapshot{down}, "claude", at); ok {
-		t.Fatal("no pool serves the runtime")
+	unmeasured := freshPool("pool-a", 5, at)
+	unmeasured.RemainingUnits = domain.Unavailable[int]("probe_omitted_units", at)
+	for name, tc := range map[string]struct {
+		pool domain.PoolSnapshot
+		want int
+	}{
+		"fresh units": {freshPool("pool-a", 5, at), 5},
+		"exhausted":   {freshPool("pool-a", 0, at), 0},
+		"old probe":   {freshPool("pool-a", 5, at.Add(-ProbeInterval)), 1},
+		"unmeasured":  {unmeasured, 1},
+	} {
+		if got := RecoveryCapacity(tc.pool, at); got != tc.want {
+			t.Errorf("%s: capacity = %d, want %d", name, got, tc.want)
+		}
 	}
 }

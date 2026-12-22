@@ -278,3 +278,69 @@ func TestAttentionSuggestsCheaperProfile(t *testing.T) {
 		t.Fatalf("reminders = %v, want one comparison of alice and bob", got)
 	}
 }
+
+func TestModelShareReminder(t *testing.T) {
+	f := newFixture(t)
+	pool := domain.PoolSnapshot{ID: "pool", Runtime: "fake", ModelCapabilities: []domain.ModelCapability{
+		{Name: "alice", Cost: ptr(1.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+		{Name: "bob", Cost: ptr(4.0), Efforts: []domain.EffortProfile{{Name: "medium"}}},
+	}}
+	put(&f.db.tx.pools, pool.ID, pool)
+	a := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+	reminders := func() []string { return unwrap(f.svc.AttentionView(t.Context(), a, a.ID))(t).Reminders }
+
+	// Split revisions across complexity S and M (10 each = 20 total, <20 per tier) so the
+	// per-tier reminder does not fire and only the 7-day >50% runtime token-share rule applies.
+	tierFor := func(i int) *domain.ComplexityTier {
+		tier := domain.ComplexityS
+		if i%2 == 1 {
+			tier = domain.ComplexityM
+		}
+		return &tier
+	}
+	setTokens := func(runID domain.ID, tok int64) {
+		r := f.db.tx.runs[runID]
+		r.Tokens = &tok
+		f.db.tx.runs[runID] = r
+	}
+
+	// Give bob 20 confirmed revisions with 60k tokens each (1.2M tokens in last 7 days).
+	for i := range 20 {
+		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("bob-share-%d", i)), ComplexityTier: tierFor(i), Intent: domain.Intent{Rev: 1}}
+		run := addProfileRun(f, d, "bob", -24*time.Hour)
+		setTokens(run.ID, 60_000)
+		recordProfileDelivery(f, run, true)
+	}
+
+	// Give alice 19 confirmed revisions with 10k tokens each (below 20-revision minimum): no reminder.
+	for i := range 19 {
+		d := domain.Dossier{ID: domain.ID(fmt.Sprintf("alice-share-%d", i)), ComplexityTier: tierFor(i), Intent: domain.Intent{Rev: 1}}
+		run := addProfileRun(f, d, "alice", -24*time.Hour)
+		setTokens(run.ID, 10_000)
+		recordProfileDelivery(f, run, true)
+	}
+	if got := reminders(); len(got) != 0 {
+		t.Fatalf("reminder appeared with only 19 counted revisions on alice: %v", got)
+	}
+
+	// 20th revision for alice: now both have >=20 revisions, bob has 1.2M / 1.4M (~85.7% > 50%)
+	// of fake runtime tokens in the last 7 days, and alice has equal first-pass rate at lower cost.
+	d20 := domain.Dossier{ID: "alice-share-19", ComplexityTier: tierFor(19), Intent: domain.Intent{Rev: 1}}
+	r20 := addProfileRun(f, d20, "alice", -24*time.Hour)
+	setTokens(r20.ID, 10_000)
+	recordProfileDelivery(f, r20, true)
+
+	got := reminders()
+	if len(got) != 1 ||
+		!strings.Contains(got[0], "fake/alice@medium (100.0% first pass, declared cost 1)") ||
+		!strings.Contains(got[0], "fake/bob@medium") ||
+		!strings.Contains(got[0], "fake tokens in 7d") {
+		t.Fatalf("reminders = %v, want one 7d token-share reminder comparing alice over bob", got)
+	}
+
+	// If bob's 7d share drops to 50% or below (add 1.2M tokens to alice), the reminder clears.
+	setTokens(r20.ID, 1_210_000)
+	if got := reminders(); len(got) != 0 {
+		t.Fatalf("reminder remained when bob dropped below 50%% of 7d runtime tokens: %v", got)
+	}
+}

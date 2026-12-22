@@ -1,5 +1,5 @@
 // Package broker implements credential pool circuits, active probe classification,
-// capacity-paced failover admission, and the secret-isolating keystore port (SPEC §8.1, §8.5, §9.1).
+// and the secret-isolating keystore port (SPEC §8.1, §8.5, §9.1).
 package broker
 
 import (
@@ -20,17 +20,10 @@ const (
 	FleetBranchGlob = "fleet/*"
 )
 
-// Wait reasons are stable AdmitDecision.WaitReason values (SPEC §8.5, §1.3 K7).
+// Reasons a quota reading is unavailable (SPEC §1.3 K7).
 const (
-	WaitNoPool          = "no_pool"
-	WaitInvalidBatch    = "invalid_batch"
-	WaitInvalidPool     = "invalid_pool"
-	WaitInvalidCircuit  = "invalid_circuit"
-	WaitCircuitOpen     = "circuit_open"
-	WaitQuotaExhausted  = "quota_exhausted"
-	WaitProbeStale      = "probe_stale"
-	WaitProbeMissing    = "probe_missing"
-	WaitQuotaUnmeasured = "quota_unmeasured"
+	WaitProbeStale   = "probe_stale"
+	WaitProbeMissing = "probe_missing"
 )
 
 // Scope restricts a minted credential handle to one repository and action (SPEC §9.1, §9.6).
@@ -86,28 +79,9 @@ type ProbeDecision struct {
 	ResolveAlert   bool
 }
 
-// AdmitRequest asks the broker to admit a batch onto a qualified fallback pool or compute backoff (SPEC §8.5).
-type AdmitRequest struct {
-	CandidatePools []domain.PoolSnapshot
-	FailedPoolID   *domain.ID
-	Attempt        int
-	BatchSize      int
-	Now            time.Time
-}
-
-// AdmitDecision selects an eligible pool (bounded by remaining units) or a deterministic RetryAt (SPEC §8.5).
-type AdmitDecision struct {
-	Admitted   bool
-	PoolID     domain.ID
-	MaxBatch   int
-	RetryAt    *time.Time
-	WaitReason string
-}
-
 // Broker is the decision port used by the fleet wiring.
 type Broker interface {
 	Snapshot(pools []domain.PoolSnapshot, now time.Time) []domain.PoolSnapshot
-	Admit(req AdmitRequest) AdmitDecision
 	ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) ProbeDecision
 	Backoff(poolID, incidentID domain.ID, attempt int) time.Duration
 }

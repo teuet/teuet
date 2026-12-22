@@ -76,6 +76,7 @@ func inboxBrowser(t *testing.T, width int, lang string, check func(*cdp.Page, st
 }
 
 func TestInboxOneEntryPerCause(t *testing.T) {
+	t.Parallel()
 	inboxBrowser(t, 1280, "en", func(page *cdp.Page, base string, _ *atomic.Bool) {
 		page.Navigate(t, base+"/#/now?inbox")
 		page.Wait(t, `document.querySelectorAll('[data-inbox-entry]').length === 3 &&
@@ -112,12 +113,14 @@ func checkInboxConflict(t *testing.T, page *cdp.Page, base, label string, resolv
 }
 
 func TestConflictFlagVisibleAndCleared(t *testing.T) {
+	t.Parallel()
 	inboxBrowser(t, 1280, "en", func(page *cdp.Page, base string, resolved *atomic.Bool) {
 		checkInboxConflict(t, page, base, "Open steer conflict", resolved)
 	})
 }
 
 func TestInboxZhAndPhone(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []string{"en", "zh"} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s/%d", lang, width), func(t *testing.T) {
@@ -137,6 +140,7 @@ func TestInboxZhAndPhone(t *testing.T) {
 }
 
 func TestInboxModelTierInChinese(t *testing.T) {
+	t.Parallel()
 	inboxBrowser(t, 1280, "zh", func(page *cdp.Page, base string, _ *atomic.Bool) {
 		page.Navigate(t, base+"/#/now?inbox")
 		page.Wait(t, `document.querySelector('[data-inbox-entry="ready_unrunnable:model_tier"] h2')?.textContent === '没有可用模型达到所需等级（影响 1 个工作项）'`)

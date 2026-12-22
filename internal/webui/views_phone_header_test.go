@@ -6,6 +6,7 @@ import "testing"
 // live inside the header as a segmented control (not a fixed bottom tab bar), nothing below the header
 // stays pinned while scrolling, and an Objective chip's handle stays inside the pill.
 func TestPhoneTabsInHeaderAndNoStickyStack(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, portalFixture())
 	browser, cancel := workBrowser(t)
 	defer cancel()

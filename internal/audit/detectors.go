@@ -86,21 +86,25 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 	}
 	budget := dispatch.NewBudgetFacts(dossiers, runs, at, "")
-	acceptedPoolWait := make(map[domain.ID]bool)
+	poolWait := make(map[domain.ID]bool)
 	for _, pool := range pools {
-		if broker.ProviderWait(pool, at) {
-			acceptedPoolWait[pool.ID] = true
-		}
+		poolWait[pool.ID] = broker.ProviderWait(pool, at)
 	}
-	waitingOnProvider := func(r domain.Run) bool {
-		if r.PoolID != "" {
-			return acceptedPoolWait[r.PoolID]
+	providerWait := make(map[domain.ID]bool)
+	for _, r := range runs {
+		if r.EndedAt != nil || r.LeaseEpoch != 0 {
+			providerWait[r.ID] = poolWait[r.PoolID]
+			continue
 		}
-		if r.LeaseEpoch != 0 || r.Runtime == "" {
-			return false
+		var d *domain.Dossier
+		if r.DossierID != nil {
+			d = new(dossierByID[*r.DossierID])
 		}
-		_, waiting := broker.CapacityWait(pools, r.Runtime, at)
-		return waiting
+		until, err := dispatch.CapacityWait(ctx, tx, d, r, nodes, pools, at)
+		if err != nil {
+			return DetectorResult{}, err
+		}
+		providerWait[r.ID] = !until.IsZero()
 	}
 	activeExecRun := make(map[domain.ID]bool)
 	buildActivity := make(map[domain.ID]*domain.Run)
@@ -110,10 +114,10 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		if r.EndedAt != nil || r.ShadowProposalID != nil || r.Role == domain.RunAuditor {
 			continue
 		}
-		providerWait := r.Role == domain.RunCoordinator &&
-			(r.LeaseEpoch == 0 || liveRunLease(r, at)) && waitingOnProvider(r)
+		coordinatorWait := r.Role == domain.RunCoordinator &&
+			(r.LeaseEpoch == 0 || liveRunLease(r, at)) && providerWait[r.ID]
 		if r.DossierID == nil {
-			if providerWait {
+			if coordinatorWait {
 				shardProviderWait[r.ID] = true
 			}
 			continue
@@ -123,7 +127,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		if r.IntentRev != dossierByID[id].Intent.Rev {
 			continue
 		}
-		if providerWait {
+		if coordinatorWait {
 			coordinatorProviderWait[id] = true
 		}
 		activity := lastRunActivity(r, at)
@@ -333,43 +337,43 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	}
 
 	// 8. dispatch_stall (SPEC §5.1).
-	stalledByRuntime := make(map[string][]domain.ID)
+	stalledByRole := make(map[string][]domain.ID)
 	stalledCount := make(map[string]int)
 	stalledOwners := make(map[string][]domain.ID)
 	for _, r := range runs {
 		if r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.StartedAt) >= DispatchStallAfter {
-			if waitingOnProvider(r) {
+			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
 			}
 			// A run that was never leased has no runtime yet; its role says what is stuck.
-			rt := cmp.Or(strings.TrimSpace(r.Runtime), string(r.Role), "unknown")
-			stalledCount[rt]++
+			role := string(r.Role)
+			stalledCount[role]++
 			if r.DossierID != nil {
-				stalledByRuntime[rt] = append(stalledByRuntime[rt], *r.DossierID)
+				stalledByRole[role] = append(stalledByRole[role], *r.DossierID)
 				if d, ok := dossierByID[*r.DossierID]; ok && d.Owner != "" {
-					stalledOwners[rt] = append(stalledOwners[rt], d.Owner)
+					stalledOwners[role] = append(stalledOwners[role], d.Owner)
 				}
 			}
 		}
 	}
-	stalledRuntimes := make([]string, 0, len(stalledCount))
-	for rt := range stalledCount {
-		stalledRuntimes = append(stalledRuntimes, rt)
+	stalledRoles := make([]string, 0, len(stalledCount))
+	for role := range stalledCount {
+		stalledRoles = append(stalledRoles, role)
 	}
-	slices.Sort(stalledRuntimes)
-	for _, rt := range stalledRuntimes {
-		ids := domain.OrderedIDs(stalledByRuntime[rt])
-		owners := domain.OrderedIDs(stalledOwners[rt])
+	slices.Sort(stalledRoles)
+	for _, role := range stalledRoles {
+		ids := domain.OrderedIDs(stalledByRole[role])
+		owners := domain.OrderedIDs(stalledOwners[role])
 		var addr domain.ID
 		if len(owners) > 0 {
 			addr = owners[0]
 		}
 		addSpec(domain.Alert{
 			Kind:         domain.AlertDispatchStall,
-			RootCauseKey: "dispatch_stall:" + rt,
+			RootCauseKey: "dispatch_stall:" + role,
 			Addressee:    addr,
 			Tier:         domain.InboxP1,
-			Message:      fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", rt, DispatchStallAfter, stalledCount[rt]),
+			Message:      fmt.Sprintf("Queued %s runs waiting >=%s without a lease (%d run(s))", role, DispatchStallAfter, stalledCount[role]),
 			DossierIDs:   ids,
 		})
 	}
@@ -383,7 +387,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		if !liveRunLease(r, at) || at.Sub(lastRunActivity(r, at)) < RunSilentAfter {
 			continue
 		}
-		if waitingOnProvider(r) {
+		if providerWait[r.ID] {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))

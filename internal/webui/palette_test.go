@@ -16,6 +16,7 @@ import (
 // TestWebPaletteAndKeyboard drives the real shell with synthetic key events: the ⌘K / Ctrl-K palette
 // opens, filters and runs a view command, and j/k select a row with a visible focus ring.
 func TestWebPaletteAndKeyboard(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()

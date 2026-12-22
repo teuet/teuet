@@ -68,6 +68,7 @@ func queueBrowser(t *testing.T, srv *httptest.Server, touch bool) *cdp.Page {
 
 // TestNeedsYouQueueActsOnlyThroughAct pins the queue's content, its single write path and its leave/undo flow.
 func TestNeedsYouQueueActsOnlyThroughAct(t *testing.T) {
+	t.Parallel()
 	// The module has no request code and never imports the action client.
 	src, err := fs.ReadFile(webui.StaticFS(), "lib/attention.js")
 	if err != nil {
@@ -135,6 +136,7 @@ func touch(t *testing.T, b *cdp.Page, x, y, dx, dy float64) {
 
 // TestNeedsYouSwipeArmsButNeverApproves pins the phone swipe: it arms and rests open, never calls act itself.
 func TestNeedsYouSwipeArmsButNeverApproves(t *testing.T) {
+	t.Parallel()
 	b := queueBrowser(t, queueServer(t), true)
 	b.Eval(t, `show([item("a"), item("b")])`)
 	centre := `(() => { const r = document.querySelector("[data-attention-item] .queue-title").getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`

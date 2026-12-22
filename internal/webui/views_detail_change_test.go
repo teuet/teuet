@@ -141,6 +141,7 @@ func openChangePage(t *testing.T, f *changeDetailFixture, width, height int, mob
 // Decision and Risk as two short lines, Evidence as compact test chips marked pass/fail from probe
 // results, areas as a compact bar/row list without full file listings, and empty fields omitted.
 func TestDetailWhatItDidLeadsWithChange(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	f.checksByID["d-w8"] = []any{
 		map[string]any{"id": "t1", "kind": "probe", "spec": `go test ./internal/dispatch -run "^TestSchedulerRoutesByCapability$"`, "required": true},
@@ -218,6 +219,7 @@ func TestDetailWhatItDidLeadsWithChange(t *testing.T) {
 // added markdown file rendered formatted by default with a toggle to its raw diff. Both controls
 // are hidden for viewers and no patch fetch occurs for them.
 func TestDetailDiffOnDemandAndHiddenForViewer(t *testing.T) {
+	t.Parallel()
 	var largeLines strings.Builder
 	largeLines.WriteString("diff --git a/internal/dispatch/large_generated.go b/internal/dispatch/large_generated.go\n")
 	largeLines.WriteString("--- /dev/null\n+++ b/internal/dispatch/large_generated.go\n@@ -0,0 +1,115 @@\n")

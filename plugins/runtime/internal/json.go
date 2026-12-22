@@ -11,31 +11,42 @@ import (
 
 // Spend holds a CLI's reported tokens and cost, either at the top level or in usage.
 type Spend struct {
-	TotalTokens *int64   `json:"total_tokens"`
-	Input       *int64   `json:"input_tokens"`
-	Output      *int64   `json:"output_tokens"`
-	CacheRead   *int64   `json:"cache_read_input_tokens"`
-	CacheWrite  *int64   `json:"cache_creation_input_tokens"`
-	TotalCamel  *int64   `json:"totalTokens"`
-	InputCamel  *int64   `json:"inputTokens"`
-	OutputCamel *int64   `json:"outputTokens"`
-	ReadCamel   *int64   `json:"cacheReadTokens"`
-	WriteCamel  *int64   `json:"cacheWriteTokens"`
-	TotalCost   *float64 `json:"total_cost_usd"`
-	CostUSD     *float64 `json:"cost_usd"`
-	Cost        *float64 `json:"cost"`
+	TotalTokens    *int64   `json:"total_tokens"`
+	Input          *int64   `json:"input_tokens"`
+	Output         *int64   `json:"output_tokens"`
+	CacheRead      *int64   `json:"cache_read_input_tokens"`
+	CacheReadShort *int64   `json:"cache_read_tokens"`
+	CacheWrite     *int64   `json:"cache_creation_input_tokens"`
+	TotalCamel     *int64   `json:"totalTokens"`
+	InputCamel     *int64   `json:"inputTokens"`
+	OutputCamel    *int64   `json:"outputTokens"`
+	ReadCamel      *int64   `json:"cacheReadTokens"`
+	WriteCamel     *int64   `json:"cacheWriteTokens"`
+	TotalCost      *float64 `json:"total_cost_usd"`
+	CostUSD        *float64 `json:"cost_usd"`
+	Cost           *float64 `json:"cost"`
 }
 
 func (s Spend) tokens() *int64 {
+	total := sumTokens(s.TotalTokens)
+	if total == nil {
+		total = sumTokens(s.TotalCamel)
+	}
+	var parts *int64
+	if s.Input != nil || s.Output != nil || s.CacheRead != nil || s.CacheReadShort != nil || s.CacheWrite != nil {
+		parts = sumTokens(s.Input, s.Output, s.CacheRead, s.CacheReadShort, s.CacheWrite)
+	} else {
+		parts = sumTokens(s.InputCamel, s.OutputCamel, s.ReadCamel, s.WriteCamel)
+	}
 	switch {
-	case s.TotalTokens != nil:
-		return sumTokens(s.TotalTokens)
-	case s.TotalCamel != nil:
-		return sumTokens(s.TotalCamel)
-	case s.Input != nil || s.Output != nil || s.CacheRead != nil || s.CacheWrite != nil:
-		return sumTokens(s.Input, s.Output, s.CacheRead, s.CacheWrite)
+	case total == nil:
+		return parts
+	case parts == nil:
+		return total
+	case *parts > *total:
+		return parts
 	default:
-		return sumTokens(s.InputCamel, s.OutputCamel, s.ReadCamel, s.WriteCamel)
+		return total
 	}
 }
 

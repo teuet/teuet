@@ -21,12 +21,12 @@ func TestM2RouterBanditAndRegression(t *testing.T) {
 		Intent: domain.IntentDraft{Goal: "Exercise a routing bucket"}, ComplexityTier: new(domain.ComplexityM),
 		TaskType: "patch", Tags: []string{"service"},
 	})
-	score := func(attempt int) []genome.ScoredArm {
+	score := func(run int) []genome.ScoredArm {
 		t.Helper()
 		var arms []genome.ScoredArm
 		f.view(func(r store.Reader) (err error) {
 			arms, err = f.genome.ScoreArms(f.ctx(), r, genome.ScoreRequest{
-				Dossier: d, Role: domain.RunWorker, AttemptNo: attempt, Now: f.clock.Now(),
+				Dossier: d, Role: domain.RunWorker, RunID: domain.ID(fmt.Sprint("run-", run)), Now: f.clock.Now(),
 				Candidates: []genome.ArmCandidate{
 					{Runtime: m1Runtime, Model: "mid", Tier: domain.TierMid},
 					{Runtime: auditRuntime, Model: "mid", Tier: domain.TierMid},
@@ -91,8 +91,8 @@ func TestM2RouterBanditAndRegression(t *testing.T) {
 		if !reflect.DeepEqual(first, score(attempt)) {
 			t.Fatalf("same seed and state produced different scores for attempt %d", attempt)
 		}
-		explored = explored || first[0].Explored
-		exploited = exploited || !first[0].Explored
+		draw := slices.ContainsFunc(first, func(arm genome.ScoredArm) bool { return arm.Explored })
+		explored, exploited = explored || draw, exploited || !draw
 	}
 	equal(t, "deterministic exploration observed", explored, true)
 	equal(t, "deterministic exploitation observed", exploited, true)

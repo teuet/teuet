@@ -19,7 +19,7 @@ func TestRebaseReworkPrefersLowestTierModel(t *testing.T) {
 	tx, d, _, _ := seedBasicFixture(now)
 
 	sched := New(&seqIDs{})
-	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+	res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Now: now, LowestEffort: true,
 	})
 	if err != nil {
@@ -53,7 +53,7 @@ func TestRebaseReworkFallsBackWhenNoLowTier(t *testing.T) {
 	tx.dossiers[d.ID] = d
 
 	sched := New(&seqIDs{})
-	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
+	res, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Now: now, LowestEffort: true,
 	})
 	if err != nil {
@@ -71,134 +71,6 @@ func TestRebaseReworkFallsBackWhenNoLowTier(t *testing.T) {
 }
 
 func costPtr(c float64) *float64 { return &c }
-
-// When every candidate meeting the role's tier floor declares a cost, selection picks the
-// cheapest one even over a model whose tier exactly matches the floor (dossier goal O7.KR1).
-func TestSelectModelsCheapestMeetingTierFloor(t *testing.T) {
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	pool.Models = []string{"model-mid", "model-high"}
-	pool.ModelCapabilities = []domain.ModelCapability{
-		{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(0.5)},
-		{Name: "model-high", Tier: domain.TierHigh, Cost: costPtr(0.1)},
-	}
-	tx.pools[pool.ID] = pool
-
-	sched := New(&seqIDs{})
-	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Now: now,
-	})
-	if err != nil {
-		t.Fatalf("Enqueue error: %v", err)
-	}
-	if !res.Queued || res.Run == nil {
-		t.Fatalf("expected queued run, got %+v", res)
-	}
-	if modelName(res.Run.Model) != "model-high" {
-		t.Fatalf("model = %q, want %q (cheapest meeting the tier floor)", modelName(res.Run.Model), "model-high")
-	}
-}
-
-// On equal declared cost, the stronger tier wins; a model that is both costlier and weaker
-// than another candidate is never picked (dossier goal O7.KR1).
-func TestSelectModelsEqualCostPrefersStronger(t *testing.T) {
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	pool.Models = []string{"model-mid", "model-high"}
-	pool.ModelCapabilities = []domain.ModelCapability{
-		{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(0.2)},
-		{Name: "model-high", Tier: domain.TierHigh, Cost: costPtr(0.2)},
-	}
-	tx.pools[pool.ID] = pool
-
-	sched := New(&seqIDs{})
-	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Now: now,
-	})
-	if err != nil {
-		t.Fatalf("Enqueue error: %v", err)
-	}
-	if !res.Queued || res.Run == nil {
-		t.Fatalf("expected queued run, got %+v", res)
-	}
-	if modelName(res.Run.Model) != "model-high" {
-		t.Fatalf("model = %q, want %q (equal cost prefers the stronger tier)", modelName(res.Run.Model), "model-high")
-	}
-}
-
-// When some but not all candidates declare a cost, routing keeps today's tier-based
-// selection exactly: a model whose tier exactly matches the floor still wins over a
-// costed, non-exact one (dossier goal O7.KR1).
-func TestSelectModelsWithoutCostUnchanged(t *testing.T) {
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	pool.Models = []string{"model-mid", "model-high"}
-	pool.ModelCapabilities = []domain.ModelCapability{
-		{Name: "model-mid", Tier: domain.TierMid},
-		{Name: "model-high", Tier: domain.TierHigh, Cost: costPtr(0.1)},
-	}
-	tx.pools[pool.ID] = pool
-
-	sched := New(&seqIDs{})
-	res, err := sched.Enqueue(context.Background(), tx, EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Now: now,
-	})
-	if err != nil {
-		t.Fatalf("Enqueue error: %v", err)
-	}
-	if !res.Queued || res.Run == nil {
-		t.Fatalf("expected queued run, got %+v", res)
-	}
-	if modelName(res.Run.Model) != "model-mid" {
-		t.Fatalf("model = %q, want %q (exact tier match, unchanged without full cost coverage)", modelName(res.Run.Model), "model-mid")
-	}
-}
-
-func costPools(t *testing.T, missing, unavailable bool) domain.ID {
-	t.Helper()
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	pool.ID = "a"
-	pool.Models = []string{"model-mid"}
-	pool.ModelCapabilities = []domain.ModelCapability{{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(2)}}
-	second := pool
-	second.ID = "b"
-	second.ModelCapabilities = []domain.ModelCapability{{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(1)}}
-	if missing {
-		second.ModelCapabilities[0].Cost = nil
-	}
-	if unavailable {
-		second.Circuit = domain.CircuitOpen
-	}
-	tx.pools = map[domain.ID]domain.PoolSnapshot{pool.ID: pool, second.ID: second}
-	res, err := New(&seqIDs{}).Enqueue(context.Background(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
-	if err != nil || !res.Queued || res.Run == nil {
-		t.Fatalf("enqueue: %+v, %v", res, err)
-	}
-	return res.Run.PoolID
-}
-
-func TestCostOrdersAcrossPools(t *testing.T) {
-	if got := costPools(t, false, false); got != "b" {
-		t.Fatalf("pool = %s, want b", got)
-	}
-}
-func TestCostOrderingFallsBackWhenAnyUndeclared(t *testing.T) {
-	if got := costPools(t, false, false); got != "b" {
-		t.Fatalf("complete costs: pool = %s, want b", got)
-	}
-	if got := costPools(t, true, false); got != "a" {
-		t.Fatalf("pool = %s, want a", got)
-	}
-}
-func TestCostOrderingRespectsAvailability(t *testing.T) {
-	if got := costPools(t, false, false); got != "b" {
-		t.Fatalf("available: pool = %s, want b", got)
-	}
-	if got := costPools(t, false, true); got != "a" {
-		t.Fatalf("pool = %s, want a", got)
-	}
-}
 
 // tierPreferScorer scores a mid-tier arm above a low-tier one and never marks either
 // explored, isolating the cost order from the exploration tiebreak.
@@ -233,7 +105,7 @@ func TestMeasuredRouterRespectsTierFloorOverCost(t *testing.T) {
 	}
 	tx.pools[pool.ID] = pool
 
-	res, err := NewWithGenome(&seqIDs{}, tierPreferScorer{}).Enqueue(context.Background(), tx, EnqueueRequest{
+	res, err := enqueueRouted(t, NewWithGenome(&seqIDs{}, tierPreferScorer{}), tx, EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Now: now,
 	})
 	if err != nil || !res.Queued || res.Run == nil {
@@ -244,29 +116,39 @@ func TestMeasuredRouterRespectsTierFloorOverCost(t *testing.T) {
 	}
 }
 
-// Cost order must not outrank failover avoidance: a cheaper pool that just failed should
-// still lose to a pricier, healthy one.
-func TestCostDoesNotOutrankFailoverAvoidance(t *testing.T) {
-	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
-	tx, d, _, pool := seedBasicFixture(now)
-	pool.ID = "a"
-	pool.Models = []string{"model-mid"}
-	pool.ModelCapabilities = []domain.ModelCapability{{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(2)}}
-	second := pool
-	second.ID = "b"
-	second.ModelCapabilities = []domain.ModelCapability{{Name: "model-mid", Tier: domain.TierMid, Cost: costPtr(1)}}
-	tx.pools = map[domain.ID]domain.PoolSnapshot{pool.ID: pool, second.ID: second}
-	tx.runs["prev"] = domain.Run{PoolID: "b", NodeID: pool.NodeID}
-	prevID := domain.ID("prev")
-
-	res, err := New(&seqIDs{}).Enqueue(context.Background(), tx, EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Now: now, FailoverFrom: &prevID,
-	})
-	if err != nil || !res.Queued || res.Run == nil {
-		t.Fatalf("enqueue: %+v, %v", res, err)
+func TestCostOrder(t *testing.T) {
+	arm := func(id domain.ID, tier domain.ModelTier, cost *float64, mutate ...func(*armCandidate)) armCandidate {
+		c := armCandidate{node: domain.Node{ID: "node-1"}, pool: domain.PoolSnapshot{ID: id}, model: new(string(id)), tier: tier, cost: cost}
+		for _, m := range mutate {
+			m(&c)
+		}
+		return c
 	}
-	if got := res.Run.PoolID; got != "a" {
-		t.Fatalf("pool = %s, want a (failover avoidance over cost)", got)
+	for _, tc := range []struct {
+		name string
+		want domain.ID
+		arms []armCandidate
+	}{
+		{"cheapest above the floor", "b", []armCandidate{arm("a", domain.TierMid, costPtr(0.5)), arm("b", domain.TierHigh, costPtr(0.1))}},
+		{"equal cost takes the stronger", "b", []armCandidate{arm("a", domain.TierMid, costPtr(0.2)), arm("b", domain.TierHigh, costPtr(0.2))}},
+		{"nearest tier when one has no cost", "a", []armCandidate{arm("a", domain.TierMid, nil), arm("b", domain.TierHigh, costPtr(0.1))}},
+		{"cheaper pool of one tier", "b", []armCandidate{arm("a", domain.TierMid, costPtr(2)), arm("b", domain.TierMid, costPtr(1))}},
+		{"pool ID when one of a tier has no cost", "a", []armCandidate{arm("a", domain.TierMid, costPtr(2)), arm("b", domain.TierMid, nil)}},
+		{"missing cost of a weaker band does not count", "b", []armCandidate{
+			arm("a", domain.TierHigh, costPtr(2), func(c *armCandidate) { c.band = 2 }),
+			arm("b", domain.TierHigh, costPtr(1), func(c *armCandidate) { c.band = 2 }),
+			arm("c", domain.TierMid, nil, func(c *armCandidate) { c.band = 1 }),
+		}},
+		{"failed pool comes after a dearer one", "a", []armCandidate{
+			arm("a", domain.TierMid, costPtr(2), func(c *armCandidate) { c.failed = 1 }),
+			arm("b", domain.TierMid, costPtr(1), func(c *armCandidate) { c.failed = 2 }),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rankArms(tc.arms, true)[0].pool.ID; got != tc.want {
+				t.Fatalf("first arm = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -278,7 +160,7 @@ func TestUndeclaredModelIsMid(t *testing.T) {
 			pool.Models, pool.ModelCapabilities = []string{name}, nil
 			tx.pools[pool.ID] = pool
 			s := New(&seqIDs{})
-			res, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+			res, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
 			if err != nil || !res.Queued || modelName(res.Run.Model) != name ||
 				res.Run.ModelTier == nil || *res.Run.ModelTier != string(domain.TierMid) {
 				t.Fatalf("mid run = %+v, %v", res, err)
@@ -301,7 +183,7 @@ func TestRunRecordsPickedEffortTier(t *testing.T) {
 	}}}
 	tx.pools[pool.ID] = pool
 	s := New(&seqIDs{})
-	res, err := s.Enqueue(t.Context(), tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+	res, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
 	if err != nil || !res.Queued {
 		t.Fatalf("enqueue = %+v, %v", res, err)
 	}
@@ -352,7 +234,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 
 	t.Run("named runtime chosen over cheaper", func(t *testing.T) {
 		tx, d := setup([]string{"bob-rt"}, []string{"gpu"}, 5)
-		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil || !res.Queued || res.Run == nil {
@@ -365,7 +247,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 
 	t.Run("waits on quota without moving to other runtime", func(t *testing.T) {
 		tx, d := setup([]string{"bob-rt"}, []string{"gpu"}, 0)
-		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -384,7 +266,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		d.State = domain.DossierDelivered
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery-1"), IntentRev: d.Intent.Rev, DeliveredAt: now}
 		tx.dossiers[d.ID] = d
-		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunReviewer, Now: now,
 		})
 		if err != nil || !res.Queued || res.Run == nil {
@@ -397,7 +279,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 
 	t.Run("node capability still enforced for worker and reviewer", func(t *testing.T) {
 		tx, d := setup([]string{"bob-rt", "gpu"}, []string{"gpu"}, 5)
-		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil || !res.Queued || res.Run.Runtime != "bob-rt" {
@@ -405,7 +287,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		}
 
 		txMissing, dMissing := setup([]string{"bob-rt", "gpu"}, nil, 5)
-		workerRes, err := New(&seqIDs{}).Enqueue(t.Context(), txMissing, EnqueueRequest{
+		workerRes, err := enqueueRouted(t, New(&seqIDs{}), txMissing, EnqueueRequest{
 			DossierID: dMissing.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil || workerRes.Queued || workerRes.Cause != string(RejectCapabilities) || workerRes.WaitReason != domain.WaitNode {
@@ -415,7 +297,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		dMissing.State = domain.DossierDelivered
 		dMissing.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery-1"), IntentRev: dMissing.Intent.Rev, DeliveredAt: now}
 		txMissing.dossiers[dMissing.ID] = dMissing
-		revRes, err := New(&seqIDs{}).Enqueue(t.Context(), txMissing, EnqueueRequest{
+		revRes, err := enqueueRouted(t, New(&seqIDs{}), txMissing, EnqueueRequest{
 			DossierID: dMissing.ID, Role: domain.RunReviewer, Now: now,
 		})
 		if err != nil || revRes.Queued || revRes.Cause != string(RejectCapabilities) || revRes.WaitReason != domain.WaitNode {
@@ -425,7 +307,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 
 	t.Run("node capability matching runtime does not admit other runtime", func(t *testing.T) {
 		tx, d := setup([]string{"bob-rt"}, []string{"gpu", "bob-rt"}, 0)
-		res, err := New(&seqIDs{}).Enqueue(t.Context(), tx, EnqueueRequest{
+		res, err := enqueueRouted(t, New(&seqIDs{}), tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunWorker, Now: now,
 		})
 		if err != nil {
@@ -470,7 +352,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		tx.repos["repo-1"] = domain.Repository{ID: "repo-1"}
 
 		sched := New(&seqIDs{})
-		enq, err := sched.Enqueue(t.Context(), tx, EnqueueRequest{
+		enq, err := enqueueRouted(t, sched, tx, EnqueueRequest{
 			DossierID: d.ID, Role: domain.RunReviewer, Now: now,
 		})
 		if err != nil || !enq.Queued || enq.Run == nil {

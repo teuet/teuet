@@ -122,6 +122,7 @@ func requireAskWrites(t *testing.T, writes *atomic.Int32, want int32) {
 }
 
 func TestAskDeepLinkFocusesWithoutWrite(t *testing.T) {
+	t.Parallel()
 	askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
 		page.Navigate(t, link+askTarget)
 		waitForLinkedAsk(t, page)
@@ -131,6 +132,7 @@ func TestAskDeepLinkFocusesWithoutWrite(t *testing.T) {
 }
 
 func TestAskDeepLinkRequiresExplicitConfirm(t *testing.T) {
+	t.Parallel()
 	askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
 		page.Navigate(t, link+askTarget+"&option=Ship")
 		waitForLinkedAsk(t, page)
@@ -150,6 +152,7 @@ func TestAskDeepLinkRequiresExplicitConfirm(t *testing.T) {
 }
 
 func TestAskDeepLinkClosedUnknownWrongUser(t *testing.T) {
+	t.Parallel()
 	askDeepLinkBrowsers(t, false, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
 		for _, tc := range []struct{ id, message string }{
 			{"ask-closed", "This question was already answered"},
@@ -168,6 +171,7 @@ func TestAskDeepLinkClosedUnknownWrongUser(t *testing.T) {
 }
 
 func TestAskDeepLinkSurvivesLogin(t *testing.T) {
+	t.Parallel()
 	askDeepLinkBrowsers(t, true, func(t *testing.T, page *cdp.Page, link string, writes *atomic.Int32) {
 		page.Navigate(t, link+askTarget)
 		page.WaitSelector(t, "#login-token-input")

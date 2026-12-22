@@ -12,6 +12,7 @@ import (
 )
 
 func TestFleetCostOnFirstRender(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]

@@ -187,7 +187,6 @@ func TestHardFilterOrder(t *testing.T) {
 }
 
 func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
-	ctx := context.Background()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 	capFC := domain.FailureCapability
@@ -344,7 +343,7 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 			}
 
 			s := New(&seqIDs{prefix: "r"})
-			res, err := s.Enqueue(ctx, tx, EnqueueRequest{
+			res, err := enqueueRouted(t, s, tx, EnqueueRequest{
 				DossierID: d.ID,
 				Role:      tc.role,
 				Pools:     []domain.PoolSnapshot{p},
@@ -379,60 +378,6 @@ func TestStaticRoutingAndCapabilityEscalation(t *testing.T) {
 				t.Fatalf("Model = %v, want %q", res.Run.Model, tc.wantModel)
 			}
 		})
-	}
-}
-
-func TestDispatchOrderByObjectivePriorityThenDossierID(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	tx, baseDossier, node, pool := seedBasicFixture(now)
-	human := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-
-	// Objective 2 has higher priority (rank 1) than Objective 1 (rank 2).
-	tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Title: "Lower", Priority: 2, CreatedBy: human, CreatedAt: now}
-	tx.objectives["obj-2"] = domain.Objective{ID: "obj-2", Title: "Higher", Priority: 1, CreatedBy: human, CreatedAt: now}
-	tx.krs["kr-2"] = domain.KeyResult{ID: "kr-2", ObjectiveID: "obj-2", Title: "Top KR", CreatedBy: human, CreatedAt: now}
-
-	dA := baseDossier
-	dA.ID = "dos-a"
-	dA.KRID = "kr-1"
-	dA.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
-
-	dC := baseDossier
-	dC.ID = "dos-c"
-	dC.KRID = "kr-2"
-	dC.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/c"}}}
-
-	dB := baseDossier
-	dB.ID = "dos-b"
-	dB.KRID = "kr-2"
-	dB.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/b"}}}
-
-	delete(tx.dossiers, "dos-1")
-	tx.dossiers[dA.ID] = dA
-	tx.dossiers[dC.ID] = dC
-	tx.dossiers[dB.ID] = dB
-
-	s := New(&seqIDs{prefix: "ord"})
-	for _, id := range []domain.ID{"dos-a", "dos-c", "dos-b"} {
-		res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: id, Role: domain.RunWorker, Pools: []domain.PoolSnapshot{pool}, Now: now})
-		if err != nil || !res.Queued {
-			t.Fatalf("Enqueue(%s) failed: err=%v res=%+v", id, err, res)
-		}
-	}
-
-	wantOrder := []domain.ID{"dos-b", "dos-c", "dos-a"}
-	for i, wantDossier := range wantOrder {
-		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-		if err != nil {
-			t.Fatalf("Pull #%d error: %v", i, err)
-		}
-		if !pull.Leased || pull.Run == nil || pull.Run.DossierID == nil {
-			t.Fatalf("Pull #%d did not lease", i)
-		}
-		if *pull.Run.DossierID != wantDossier {
-			t.Fatalf("Pull #%d got dossier %s, want %s", i, *pull.Run.DossierID, wantDossier)
-		}
 	}
 }
 
@@ -510,7 +455,7 @@ func TestPullLeaseBriefAndCapacityPacedFailover(t *testing.T) {
 	queued := make(map[domain.ID]domain.ID)
 	for _, id := range []domain.ID{d1.ID, d2.ID, d3.ID} {
 		res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: id, Role: domain.RunWorker, Now: now})
-		if err != nil || !res.Queued || res.Run.PoolID != poolA.ID {
+		if err != nil || !res.Queued {
 			t.Fatalf("Enqueue(%s) on pool A: %+v, %v", id, res, err)
 		}
 		queued[id] = res.Run.ID
@@ -551,12 +496,6 @@ func TestPullLeaseBriefAndCapacityPacedFailover(t *testing.T) {
 	}
 	if p1.Run.ID != queued[d1.ID] || p1.Run.PoolID != poolB.ID {
 		t.Fatalf("Pull 1 did not reroute the queued run to pool B: %+v", p1.Run)
-	}
-	if !slices.ContainsFunc(tx.audit, func(row domain.AuditRow) bool {
-		return row.EntityID == p1.Run.ID && row.Kind == domain.EventRunLeased &&
-			row.Detail.ReasonCode == string(RejectQuota) && slices.Equal(row.Detail.RelatedIDs, []domain.ID{poolB.ID, poolA.ID})
-	}) {
-		t.Fatal("missing audit evidence for the quota-driven reroute")
 	}
 	if p1.Run.LeaseEpoch != 1 {
 		t.Fatalf("LeaseEpoch = %d, want 1", p1.Run.LeaseEpoch)
@@ -785,8 +724,8 @@ func TestClassifyKernelFailure(t *testing.T) {
 		if res.Attempt.CountsAgainstBudget {
 			t.Fatalf("environment failure must not consume rework budget")
 		}
-		if res.RequeuedRun == nil || res.RequeuedRun.PoolID != pool2.ID {
-			t.Fatalf("expected environment re-dispatch to prefer other pool/node %s, got %+v", pool2.ID, res.RequeuedRun)
+		if next := res.RequeuedRun; next == nil || next.FailoverFrom == nil || *next.FailoverFrom != pull.Run.ID {
+			t.Fatalf("environment re-dispatch must name the run it replaces, got %+v", next)
 		}
 	})
 
@@ -974,7 +913,7 @@ func TestReviewScheduling(t *testing.T) {
 
 		s := New(&seqIDs{prefix: "rv"})
 		pools := []domain.PoolSnapshot{poolCodex, poolClaude}
-		enq, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: pools, Now: now})
+		enq, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: pools, Now: now})
 		if err != nil || !enq.Queued {
 			t.Fatalf("Enqueue reviewer failed: err=%v res=%+v", err, enq)
 		}
@@ -1036,7 +975,7 @@ func TestReviewScheduling(t *testing.T) {
 		tx.dossiers[d.ID] = d
 
 		s := New(&seqIDs{prefix: "rs"})
-		enq, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: []domain.PoolSnapshot{poolCodex}, Now: now})
+		enq, err := enqueueRouted(t, s, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunReviewer, Pools: []domain.PoolSnapshot{poolCodex}, Now: now})
 		if err != nil || !enq.Queued {
 			t.Fatalf("Enqueue solo reviewer failed: err=%v res=%+v", err, enq)
 		}
@@ -1251,39 +1190,6 @@ func TestPullLeaseBriefsAreStructuredForVerifierAndMerge(t *testing.T) {
 			t.Fatalf("pull error = %v, want a clear error naming `teuet repo bind`", err)
 		}
 	})
-}
-
-func TestEmergencyObjectiveDispatchesAheadOfHigherRankedWork(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	tx, baseDossier, node, pool := seedBasicFixture(now)
-	human := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-
-	// obj-1 is rank 2 but emergency; obj-2 is rank 1 and would win without the flag.
-	tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Title: "P0", Priority: 2, Emergency: true, CreatedBy: human, CreatedAt: now}
-	tx.objectives["obj-2"] = domain.Objective{ID: "obj-2", Title: "Ranked", Priority: 1, CreatedBy: human, CreatedAt: now}
-	tx.krs["kr-2"] = domain.KeyResult{ID: "kr-2", ObjectiveID: "obj-2", Title: "Top KR", CreatedBy: human, CreatedAt: now}
-
-	delete(tx.dossiers, "dos-1")
-	for id, kr := range map[domain.ID]domain.ID{"dos-a": "kr-2", "dos-z": "kr-1"} {
-		d := baseDossier
-		d.ID, d.KRID = id, kr
-		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/" + string(id)}}}
-		tx.dossiers[id] = d
-	}
-
-	s := New(&seqIDs{prefix: "em"})
-	for _, id := range []domain.ID{"dos-a", "dos-z"} {
-		if res, err := s.Enqueue(ctx, tx, EnqueueRequest{DossierID: id, Role: domain.RunWorker, Pools: []domain.PoolSnapshot{pool}, Now: now}); err != nil || !res.Queued {
-			t.Fatalf("Enqueue(%s): err=%v res=%+v", id, err, res)
-		}
-	}
-	for i, want := range []domain.ID{"dos-z", "dos-a"} {
-		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-		if err != nil || !pull.Leased || *pull.Run.DossierID != want {
-			t.Fatalf("Pull #%d: err=%v leased=%v, want dossier %s", i, err, pull.Leased, want)
-		}
-	}
 }
 
 // TestStrandedVerifierRequeuesReviewer: a verifier is queued on a delivered dossier that nothing

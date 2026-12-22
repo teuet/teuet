@@ -167,6 +167,10 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
+	passes, err := WorkerFirstPass(ctx, rd, runs, window.To)
+	if err != nil {
+		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
+	}
 	overturns := aiOverturnRate(events, corrections, decisions.byDossier, conflicts, findings, evidence, window, asOf)
 	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	byName := map[Name]Measurement{ActiveGlobalRuleCount: rules, AIOverturnRate: overturns}
@@ -189,6 +193,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		Weight:             rows("weight", MetaOverheadShare, LinkageRate, BackfillRate, ExpiredRate, ActiveGlobalRuleCount, CoreObjectCount),
 		Predictability:     TierPredictability(dossiers, runs, window, asOf),
 		DossierCosts:       dossierCosts(dossiers, runs, window, asOf),
+		ModelUse:           ModelUse(dossiers, runs, passes, window, asOf),
 		AuditHealth:        health,
 		MetaOverheadTotals: metaOverheadTotals,
 	}

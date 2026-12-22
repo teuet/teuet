@@ -1225,8 +1225,8 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 			if runner.leaseNonce != "lease-nonce" {
 				t.Fatal("merge runner did not receive the lease nonce")
 			}
-			if len(ks.minted) != 1 || ks.minted[0].Action != "merge" || ks.minted[0].BranchGlob != "refs/heads/main" {
-				t.Fatalf("merge minted scope = %+v", ks.minted)
+			if len(ks.minted) != 0 {
+				t.Fatalf("a merge run needs no credential, minted %+v", ks.minted)
 			}
 		})
 	}

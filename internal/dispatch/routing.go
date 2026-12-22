@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/store"
 )
 
 var modelTiers = domain.RoutingTiers()
@@ -173,6 +175,13 @@ type armCandidate struct {
 	tagMatches   int
 	cost         *float64
 	score        *genome.ScoredArm
+	units        *int // remaining units less the leased runs, nil when unmeasured
+
+	returning   bool // its pool is closed for a quota that returns soon
+	band        int  // tier rank, up to the wanted one
+	otherVendor bool // reviews or audits the work of another runtime
+	resume      int  // 1 on the node with the worktree, 2 with the runtime of its session too
+	failed      int  // 1 on the node of the run it replaces, 2 on its pool
 }
 
 func (c armCandidate) scoringInput() genome.ArmCandidate {
@@ -219,26 +228,14 @@ type filterOutcome struct {
 	cause      string
 }
 
-func poolAllowsRepos(pool domain.PoolSnapshot, targets []domain.RepoTarget) bool {
-	if len(targets) == 0 {
-		return true
-	}
-	if len(pool.AllowedRepos) == 0 {
-		return false
-	}
-	if slices.Contains(pool.AllowedRepos, domain.ID("*")) {
-		return true
-	}
-	for _, t := range targets {
-		if !slices.Contains(pool.AllowedRepos, t.RepoID) {
-			return false
-		}
-	}
-	return true
+func allowsRepos(allowed []domain.ID, targets []domain.RepoTarget) bool {
+	return slices.Contains(allowed, "*") || !slices.ContainsFunc(targets, func(t domain.RepoTarget) bool {
+		return !slices.Contains(allowed, t.RepoID)
+	})
 }
 
 func nodeAcceptsDossier(node domain.Node, dossier *domain.Dossier, runtime string) bool {
-	if !slices.Contains(node.Runtimes, runtime) {
+	if runtime != "" && !slices.Contains(node.Runtimes, runtime) {
 		return false
 	}
 	if dossier == nil {
@@ -259,16 +256,7 @@ func nodeAcceptsDossier(node domain.Node, dossier *domain.Dossier, runtime strin
 	if !ownerAccepted {
 		return false
 	}
-	if len(dossier.RepoTargets) > 0 {
-		if !slices.Contains(node.Repos, domain.ID("*")) {
-			for _, t := range dossier.RepoTargets {
-				if !slices.Contains(node.Repos, t.RepoID) {
-					return false
-				}
-			}
-		}
-	}
-	return true
+	return allowsRepos(node.Repos, dossier.RepoTargets)
 }
 
 // routingEntries parses a dossier's required_capabilities. A list that no longer parses
@@ -284,74 +272,52 @@ func routingEntries(required []string) []domain.RoutingEntry {
 	return entries
 }
 
-// runtimeAllowed applies the runtime part of the routing entries (SPEC §4.3): a runtime
-// name restricts worker runs, a leading not: keeps every model run off the runtime.
-func runtimeAllowed(entries []domain.RoutingEntry, role domain.RunRole, runtime string, fleetRuntimes map[string]bool) bool {
-	for _, e := range entries {
-		switch {
-		case e.Not:
-			if e.Model == "" && e.Runtime == runtime && !isDeterministicRole(role) {
-				return false
-			}
-		case e.Plain() && !fleetRuntimes[e.Runtime]:
-		case role == domain.RunWorker && e.Runtime != runtime:
-			return false
-		}
-	}
-	return true
-}
-
-// modelAllowed applies the model part of the routing entries to one model of a pool.
-func modelAllowed(entries []domain.RoutingEntry, role domain.RunRole, runtime, model string) bool {
+// entriesAllow applies the routing entries (SPEC §4.3) to one runtime and model: a name
+// restricts worker runs, a leading not: keeps every model run away. An empty model leaves
+// the model open.
+func entriesAllow(entries []domain.RoutingEntry, role domain.RunRole, runtime, model string, fleetRuntimes map[string]bool) bool {
 	if isDeterministicRole(role) {
 		return true
 	}
 	for _, e := range entries {
 		switch {
-		case e.Model == "":
-		case e.Not && e.Covers(runtime, model):
-			return false
-		case !e.Not && role == domain.RunWorker && e.Runtime == runtime && e.Model != model:
+		case e.Not:
+			if e.Covers(runtime, model) {
+				return false
+			}
+		case role != domain.RunWorker || e.Plain() && !fleetRuntimes[e.Runtime]:
+		case e.Runtime != runtime || model != "" && !e.Covers(runtime, model):
 			return false
 		}
 	}
 	return true
 }
 
-func armHasCapabilities(arm armCandidate, required []string, role domain.RunRole, fleetRuntimes map[string]bool) bool {
-	entries := routingEntries(required)
+func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role domain.RunRole, rebase bool, fleetRuntimes map[string]bool) bool {
 	for _, e := range entries {
 		if e.Plain() && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
 			return false
 		}
 	}
-	if !runtimeAllowed(entries, role, arm.pool.Runtime, fleetRuntimes) {
-		return false
-	}
 	// A model-scoped entry must leave the pool at least one model to run.
-	if isDeterministicRole(role) || !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool { return e.Model != "" }) {
-		return true
-	}
-	choices := modelArms(arm, 0, len(modelTiers)-1, nil, nil, false)
-	return len(choices) == 0 || slices.ContainsFunc(choices, func(c armCandidate) bool {
-		return modelAllowed(entries, role, arm.pool.Runtime, modelName(c.model))
-	})
+	choices := modelArms(arm, 0, len(modelTiers)-1, nil, nil, rebase)
+	return len(choices) == 0 && entriesAllow(entries, role, arm.pool.Runtime, "", fleetRuntimes) ||
+		slices.ContainsFunc(choices, func(c armCandidate) bool {
+			return entriesAllow(entries, role, c.pool.Runtime, modelName(c.model), fleetRuntimes)
+		})
 }
 
-// RunForbidden reports whether the dossier's routing entries no longer allow a model run
-// that is queued or running, so a routing steer can replace it.
+// RunForbidden reports whether the dossier's routing entries no longer allow a leased model
+// run, so a routing steer can replace it. A queued run is routed when a node asks for it.
 func RunForbidden(d domain.Dossier, run domain.Run, pools []domain.PoolSnapshot) bool {
 	fleet := map[string]bool{}
 	for _, p := range pools {
 		fleet[p.Runtime] = true
 	}
-	entries := routingEntries(d.RequiredCapabilities)
-	if !runtimeAllowed(entries, run.Role, run.Runtime, fleet) ||
-		!modelAllowed(entries, run.Role, run.Runtime, modelName(run.Model)) {
-		return true
-	}
-	return !isDeterministicRole(run.Role) && d.MinModelTier != nil && run.ModelTier != nil &&
-		tierRank(domain.ModelTier(*run.ModelTier)) < tierRank(*d.MinModelTier)
+	return run.LeaseEpoch > 0 &&
+		(!entriesAllow(routingEntries(d.RequiredCapabilities), run.Role, run.Runtime, modelName(run.Model), fleet) ||
+			run.Role == domain.RunWorker && d.MinModelTier != nil && run.ModelTier != nil &&
+				tierRank(domain.ModelTier(*run.ModelTier)) < tierRank(*d.MinModelTier))
 }
 
 func poolCircuitEligible(pool domain.PoolSnapshot, inFlight int, now time.Time) bool {
@@ -361,27 +327,30 @@ func poolCircuitEligible(pool domain.PoolSnapshot, inFlight int, now time.Time) 
 	if pool.Circuit == domain.CircuitOpen {
 		return inFlight < broker.RecoveryCapacity(pool, now)
 	}
-	capacity, known := remainingCapacity(pool, inFlight)
-	return !known || capacity > 0
+	units := remainingUnits(pool, inFlight)
+	return units == nil || *units > 0
 }
 
 // filterArms applies the five SPEC §4.3 hard filters strictly in order:
 // (1) data policy, (2) node acceptance declarations, (3) required capabilities,
 // (4) quota circuit / remaining units, (5) the dossier's token/wall caps and model tier.
-// capReason is non-empty when the dossier's own cap holds the run back. exclude adds not:
-// entries from items the run reads without belonging to one (a coordinator run).
+// Verifier and merge runs use no model, so they get one arm for each live node, without a
+// pool. raised is the fact tierFlag reads. capReason is non-empty when the dossier's own cap
+// holds the run back. exclude adds not: entries from items the run reads without belonging to
+// one (a coordinator run). returning names closed pools to keep, marked, for Pull to wait for.
 func filterArms(
 	nodes []domain.Node,
 	pools []domain.PoolSnapshot,
 	dossier *domain.Dossier,
 	role domain.RunRole,
-	effectiveTier domain.ModelTier,
+	raised bool,
 	capReason string,
 	inFlightByPool map[domain.ID]int,
 	now time.Time,
-	lowestEffort bool,
 	exclude []string,
+	returning map[domain.ID]bool,
 ) filterOutcome {
+	var candidates []armCandidate
 	fleetRuntimes := make(map[string]bool)
 	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
 	for _, n := range nodes {
@@ -394,18 +363,22 @@ func filterArms(
 			continue
 		}
 		nodeByID[n.ID] = n
+		if isDeterministicRole(role) {
+			candidates = append(candidates, armCandidate{node: n, pool: domain.PoolSnapshot{AllowedRepos: n.Repos}})
+		}
 	}
 
-	candidates := make([]armCandidate, 0, len(pools))
 	for _, p := range pools {
 		if p.Runtime != "" {
 			fleetRuntimes[p.Runtime] = true
 		}
 		n, ok := nodeByID[p.NodeID]
-		if !ok || p.Unavailable != "" {
+		if !ok || p.Unavailable != "" || isDeterministicRole(role) {
 			continue
 		}
-		candidates = append(candidates, armCandidate{node: n, pool: p})
+		candidates = append(candidates, armCandidate{
+			node: n, pool: p, returning: returning[p.ID], units: remainingUnits(p, inFlightByPool[p.ID]),
+		})
 	}
 	if len(candidates) == 0 {
 		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectNoPool, cause: string(RejectNoPool)}
@@ -413,10 +386,7 @@ func filterArms(
 
 	// Deterministic input order before filtering (K2).
 	slices.SortFunc(candidates, func(a, b armCandidate) int {
-		if c := strings.Compare(string(a.pool.ID), string(b.pool.ID)); c != 0 {
-			return c
-		}
-		return strings.Compare(string(a.node.ID), string(b.node.ID))
+		return cmp.Or(cmp.Compare(a.pool.ID, b.pool.ID), cmp.Compare(a.node.ID, b.node.ID))
 	})
 
 	var targets []domain.RepoTarget
@@ -424,16 +394,19 @@ func filterArms(
 	if dossier != nil {
 		targets, capabilities = dossier.RepoTargets, dossier.RequiredCapabilities
 	}
-	capabilities = slices.Concat(capabilities, exclude)
+	entries := routingEntries(slices.Concat(capabilities, exclude))
+	rebase := role == domain.RunWorker && raised
 	for _, stage := range []struct {
 		rejection Rejection
 		wait      domain.WaitingOn
 		allow     func(armCandidate) bool
 	}{
-		{RejectDataPolicy, domain.WaitNode, func(c armCandidate) bool { return poolAllowsRepos(c.pool, targets) }},
+		{RejectDataPolicy, domain.WaitNode, func(c armCandidate) bool { return allowsRepos(c.pool.AllowedRepos, targets) }},
 		{RejectDeclaration, domain.WaitNode, func(c armCandidate) bool { return nodeAcceptsDossier(c.node, dossier, c.pool.Runtime) }},
-		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return armHasCapabilities(c, capabilities, role, fleetRuntimes) }},
-		{RejectQuota, domain.WaitQuota, func(c armCandidate) bool { return poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now) }},
+		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return armHasCapabilities(c, entries, role, rebase, fleetRuntimes) }},
+		{RejectQuota, domain.WaitQuota, func(c armCandidate) bool {
+			return c.returning || poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now)
+		}},
 	} {
 		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
 		if len(candidates) == 0 {
@@ -448,60 +421,43 @@ func filterArms(
 	if isDeterministicRole(role) {
 		return filterOutcome{survivors: candidates, waitReason: domain.WaitNone}
 	}
-	rebase := role == domain.RunWorker && lowestEffort
-	target := tierRank(effectiveTier)
-	floor := tierRank(domain.BaseTier(dossier, role, rebase))
-	if dossier == nil || genome.CapabilityFailuresOnIntent(*dossier, role) == 0 {
-		floor = max(floor, target)
+	target, failures := tierRank(genome.RequestedTier(domain.Dossier{}, role, raised)), 0
+	if dossier != nil {
+		target, failures = tierRank(genome.RequestedTier(*dossier, role, raised)), genome.CapabilityFailuresOnIntent(*dossier, role)
+	}
+	floor := target
+	if failures > 0 {
+		floor = tierRank(domain.BaseTier(dossier, role, rebase))
 	}
 	desired, workTags := desiredTags(dossier, role, rebase), desiredTags(dossier, "", rebase)
-
-	routing := routingEntries(capabilities)
-	var step5 []armCandidate
-	bestBand := -1
-	for _, arm := range candidates {
-		for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
-			if !modelAllowed(routing, role, arm.pool.Runtime, modelName(choice.model)) {
-				continue
-			}
-			band := min(tierRank(choice.tier), target)
-			if band < bestBand {
-				continue
-			}
-			if band > bestBand {
-				step5, bestBand = step5[:0], band
-			}
-			step5 = append(step5, choice)
-		}
-	}
-	if len(step5) == 0 {
-		var offered []string
-		excluded := false
+	choices := func(floor, target int) (out []armCandidate) {
 		for _, arm := range candidates {
-			for _, choice := range modelArms(arm, 0, len(modelTiers)-1, nil, nil, rebase) {
-				if !modelAllowed(routing, role, arm.pool.Runtime, modelName(choice.model)) {
-					excluded = true
-					continue
+			for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
+				if entriesAllow(entries, role, arm.pool.Runtime, modelName(choice.model), fleetRuntimes) {
+					choice.band = min(tierRank(choice.tier), target)
+					out = append(out, choice)
 				}
-				offered = append(offered, fmt.Sprintf("%s (%s)", modelName(choice.model), choice.tier))
 			}
 		}
-		if excluded && len(offered) == 0 {
-			return filterOutcome{waitReason: domain.WaitNode, rejection: RejectCapabilities, cause: string(RejectCapabilities)}
-		}
-		slices.Sort(offered)
-		models := cmp.Or(strings.Join(slices.Compact(offered), ", "), "none")
-		cause := fmt.Sprintf("%s: required tier %s, offered models: %s", RejectModelTier, modelTiers[floor], models)
-		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectModelTier, cause: cause}
+		return out
 	}
-
-	return filterOutcome{survivors: step5, waitReason: domain.WaitNone}
+	if arms := choices(floor, target); len(arms) > 0 {
+		return filterOutcome{survivors: arms, waitReason: domain.WaitNone}
+	}
+	var offered []string
+	for _, c := range choices(0, len(modelTiers)-1) {
+		offered = append(offered, fmt.Sprintf("%s (%s)", modelName(c.model), c.tier))
+	}
+	slices.Sort(offered)
+	return filterOutcome{waitReason: domain.WaitNode, rejection: RejectModelTier, cause: fmt.Sprintf(
+		"%s: required tier %s, offered models: %s", RejectModelTier, modelTiers[floor],
+		cmp.Or(strings.Join(slices.Compact(offered), ", "), "none"))}
 }
 
 // WorkerEligibility explains enqueue-time eligibility from the same snapshot used for admission.
 func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, budget BudgetFacts, now time.Time) Rejection {
 	const role = domain.RunWorker
-	return filterArms(nodes, pools, &d, role, genome.RequestedTier(d, role), budget.capReached(d, role, false), nil, now, false, nil).rejection
+	return filterArms(nodes, pools, &d, role, false, budget.capReached(d, role, false), nil, now, nil, nil).rejection
 }
 
 // WorkerStateReady is the state and coordination check shared by the sweep and detector.
@@ -526,23 +482,11 @@ func CoordinatorPoolConfigured(nodes []domain.Node, pools []domain.PoolSnapshot)
 	return false
 }
 
-type armPreferences struct {
-	avoidPoolID       domain.ID
-	avoidNodeID       domain.ID
-	preferDiffRuntime string
-	inFlightByPool    map[domain.ID]int
-	// preferNodeID softly prefers an arm on this node over all others when ranking survivors
-	// (SPEC §8.7): a resume hint's node, so the queued run's own pool belongs to
-	// it when that node is still eligible. It is only ever a preference, never a filter: an
-	// unavailable node simply falls through to ordinary ranking.
-	preferNodeID domain.ID
-}
-
-func remainingCapacity(p domain.PoolSnapshot, inFlight int) (int, bool) {
+func remainingUnits(p domain.PoolSnapshot, inFlight int) *int {
 	if p.RemainingUnits.Value == nil || p.RemainingUnits.Unavailable != "" {
-		return 0, false
+		return nil
 	}
-	return *p.RemainingUnits.Value - inFlight, true
+	return new(*p.RemainingUnits.Value - inFlight)
 }
 
 func modelName(m *string) string {
@@ -552,171 +496,137 @@ func modelName(m *string) string {
 	return *m
 }
 
-func preserveQueuedArm(candidates []armCandidate, run domain.Run) (armCandidate, bool) {
-	for _, c := range candidates {
-		if c.pool.ID == run.PoolID && c.pool.Runtime == run.Runtime &&
-			modelName(c.model) == modelName(run.Model) && c.effort == run.Effort {
-			return c, true
-		}
+// trueFirst orders a before b when only a holds.
+func trueFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
 	}
-	return armCandidate{}, false
+	return 1
 }
 
-// tierOr is the model tier the arm actually runs at, or fallback when the arm does not
-// classify one (deterministic roles).
-func (c armCandidate) tierOr(fallback domain.ModelTier) domain.ModelTier {
-	if c.tier != "" {
-		return c.tier
+// rankArms orders hard-filter survivors deterministically by the ranking of SPEC §4.3.
+// static applies the tier and cost rules of a routing bucket without enough runs instead of
+// exploration.
+func rankArms(arms []armCandidate, static bool) []armCandidate {
+	unpriced := make(map[int]bool)
+	for _, c := range arms {
+		unpriced[c.band] = unpriced[c.band] || c.cost == nil
 	}
-	return fallback
-}
-
-// rankArms orders hard-filter survivors deterministically (SPEC §1.3 K2, §4.3).
-// When staticMode is false, bandit scores and exploration from router_state drive selection
-// after operational preferences (pre-routed pool, cross-vendor preference, failover avoidance).
-// Static tier rules apply without a genome or before the routing bucket has enough runs.
-func rankArms(
-	survivors []armCandidate,
-	pref armPreferences,
-	staticMode bool,
-) []armCandidate {
-	byCost := staticMode
-	for _, c := range survivors {
-		if c.cost == nil {
-			byCost = false
-			break
-		}
-	}
-	sorted := slices.Clone(survivors)
+	sorted := slices.Clone(arms)
 	slices.SortStableFunc(sorted, func(a, b armCandidate) int {
-		// Prefer models matching the item's work tags within the selected tier band.
-		if a.workTagMatch != b.workTagMatch {
-			if a.workTagMatch {
-				return -1
-			}
-			return 1
+		order := cmp.Or(
+			trueFirst(a.otherVendor, b.otherVendor),
+			cmp.Compare(b.band, a.band),
+			trueFirst(a.workTagMatch, b.workTagMatch),
+			cmp.Compare(b.resume, a.resume),
+			cmp.Compare(a.failed, b.failed),
+		)
+		if order != 0 {
+			return order
 		}
-		// 1. Resume hint: prefer the predecessor run's node (SPEC §8.7).
-		if pref.preferNodeID != "" {
-			aPref := a.node.ID == pref.preferNodeID
-			bPref := b.node.ID == pref.preferNodeID
-			if aPref != bPref {
-				if aPref {
-					return -1
-				}
-				return 1
-			}
-		}
-		// 2. Reviewer / auditor cross-vendor preference (SPEC §4.3–§4.4, §5.2) -- a fixed
-		// fallback only. Once the routing bucket has enough measured runs (non-static mode,
-		// staticMode false below), each candidate's bandit score already reflects that same
-		// cross-vendor weighting applied on top of the arm's own measured outcomes (decayed
-		// success/cost posteriors, genome/bandit.go's crossVendorMultiplier), so a fixed
-		// vendor rule no longer needs to pre-empt it: the fastest/best qualified model by
-		// measured stats wins instead of a hardcoded runtime (dossier goal: reviewer routing
-		// should prefer measured performance, not a fixed runtime). During cold start, before
-		// enough runs exist for a measured score, the fixed rule below still applies.
-		if staticMode && pref.preferDiffRuntime != "" {
-			aDiff := a.pool.Runtime != pref.preferDiffRuntime
-			bDiff := b.pool.Runtime != pref.preferDiffRuntime
-			if aDiff != bDiff {
-				if aDiff {
-					return -1
-				}
-				return 1
-			}
-		}
-		// 3. Avoid failed pool/node during failover or environment re-dispatch.
-		if pref.avoidPoolID != "" {
-			aAvoid := a.pool.ID == pref.avoidPoolID
-			bAvoid := b.pool.ID == pref.avoidPoolID
-			if aAvoid != bAvoid {
-				if aAvoid {
-					return 1
-				}
-				return -1
-			}
-		}
-		if pref.avoidNodeID != "" {
-			aAvoid := a.node.ID == pref.avoidNodeID
-			bAvoid := b.node.ID == pref.avoidNodeID
-			if aAvoid != bAvoid {
-				if aAvoid {
-					return 1
-				}
-				return -1
-			}
-		}
+		byCost := static && !unpriced[a.band]
+		nearest := cmp.Compare(tierRank(a.tier), tierRank(b.tier))
 		if byCost {
-			// 4a. Cost order (KR goal): among models meeting the tier floor, cheapest
-			// first, then by tier descending, instead of the usual nearest-tier
-			// preference -- across every eligible pool/runtime, not just one.
-			if ca, cb := *a.cost, *b.cost; ca != cb {
-				return cmp.Compare(ca, cb)
-			}
-			if ra, rb := tierRank(a.tier), tierRank(b.tier); ra != rb {
-				return cmp.Compare(rb, ra)
-			}
-		} else if staticMode {
-			if ra, rb := tierRank(a.tier), tierRank(b.tier); ra != rb {
-				return cmp.Compare(ra, rb)
-			}
+			order = cmp.Or(cmp.Compare(*a.cost, *b.cost), -nearest)
+		} else if static {
+			order = nearest
 		}
-		// 3b. Pool health: prefer pools without an open circuit or a failed probe.
-		if da, db := broker.Degraded(a.pool), broker.Degraded(b.pool); da != db {
-			if da {
-				return 1
+		order = cmp.Or(order, trueFirst(!broker.Degraded(a.pool), !broker.Degraded(b.pool)), cmp.Compare(b.tagMatches, a.tagMatches))
+		if order == 0 && a.score != nil && b.score != nil {
+			if !static {
+				order = trueFirst(a.score.Explored, b.score.Explored)
 			}
-			return -1
+			order = cmp.Or(order, cmp.Compare(b.score.Score, a.score.Score))
 		}
-		// 3c. Soft preference for models whose declared tags match dossier/role tags (SPEC §4.3).
-		if a.tagMatches != b.tagMatches {
-			if a.tagMatches > b.tagMatches {
-				return -1
-			}
-			return 1
+		if order == 0 && a.units != nil && b.units != nil {
+			order = cmp.Compare(*b.units, *a.units)
 		}
-		sa, sb := a.score, b.score
-		if !staticMode && (sa == nil) != (sb == nil) {
-			if sa != nil {
-				return -1
-			}
-			return 1
+		order = cmp.Or(order, cmp.Compare(a.pool.ID, b.pool.ID), cmp.Compare(a.node.ID, b.node.ID))
+		if order != 0 || static && !byCost {
+			return order // models without complete costs keep their declared order
 		}
-		if sa != nil && sb != nil {
-			if !staticMode && sa.Explored != sb.Explored {
-				if sa.Explored {
-					return -1
-				}
-				return 1
-			}
-			if sa.Score != sb.Score {
-				if sa.Score > sb.Score {
-					return -1
-				}
-				return 1
-			}
-		}
-		// 5. Higher remaining unit capacity when both pools report it.
-		aCap, aOK := remainingCapacity(a.pool, pref.inFlightByPool[a.pool.ID])
-		bCap, bOK := remainingCapacity(b.pool, pref.inFlightByPool[b.pool.ID])
-		if aOK && bOK && aCap != bCap {
-			if aCap > bCap {
-				return -1
-			}
-			return 1
-		}
-		// 6. Deterministic ID/model tie-breaker (K2).
-		if c := strings.Compare(string(a.pool.ID), string(b.pool.ID)); c != 0 {
-			return c
-		}
-		if c := strings.Compare(string(a.node.ID), string(b.node.ID)); c != 0 {
-			return c
-		}
-		if staticMode && !byCost {
-			return 0 // preserve model declaration order with incomplete costs
-		}
-		return strings.Compare(modelName(a.model), modelName(b.model))
+		return cmp.Compare(modelName(a.model), modelName(b.model))
 	})
 	return sorted
+}
+
+// takeArm returns the best arm of node, unless the run has to wait for one ranked above it
+// (SPEC §4.3): its node has room, its pool returns soon, or, while holding, it keeps a
+// session, a worktree, another vendor or a stronger tier that node cannot give.
+func takeArm(ranked []armCandidate, node domain.ID, idle map[domain.ID]bool, holding bool) (armCandidate, bool) {
+	own := slices.IndexFunc(ranked, func(c armCandidate) bool { return c.node.ID == node && !c.returning })
+	if own < 0 {
+		return armCandidate{}, false
+	}
+	arm := ranked[own]
+	for _, better := range ranked[:own] {
+		keepsMore := better.resume > arm.resume || better.otherVendor && !arm.otherVendor || better.band > arm.band
+		sameCost := better.cost == arm.cost || better.cost != nil && arm.cost != nil && *better.cost == *arm.cost
+		if !keepsMore && sameCost && better.pool.Runtime == arm.pool.Runtime &&
+			modelName(better.model) == modelName(arm.model) && better.effort == arm.effort {
+			continue
+		}
+		if better.returning || idle[better.node.ID] || holding && keepsMore {
+			return armCandidate{}, false
+		}
+	}
+	return arm, true
+}
+
+// returningPools reports the pools closed for a quota that returns soon (SPEC §8.5). The
+// circuit's opening bounds the wait, so a reset time that keeps moving cannot extend it.
+func returningPools(ctx context.Context, r store.Reader, pools []domain.PoolSnapshot, inFlight map[domain.ID]int, now time.Time) (map[domain.ID]bool, error) {
+	soon := make(map[domain.ID]bool)
+	for _, p := range pools {
+		if p.Unavailable == "" && p.Circuit == domain.CircuitOpen && p.ResetsAt != nil && !poolCircuitEligible(p, inFlight[p.ID], now) &&
+			!p.ResetsAt.After(now.Add(QuotaWaitWindow)) && now.Before(p.ResetsAt.Add(QuotaWaitOverdueGrace)) {
+			soon[p.ID] = false
+		}
+	}
+	if len(soon) == 0 {
+		return soon, nil
+	}
+	opened, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventPoolCircuitOpened}})
+	for _, row := range opened {
+		if _, ok := soon[row.EntityID]; ok {
+			soon[row.EntityID] = now.Before(row.At.Add(QuotaWaitWindow + QuotaWaitOverdueGrace))
+		}
+	}
+	return soon, err
+}
+
+// CapacityWait returns until when a queued run waits for provider capacity: every pool that
+// could take it has a scheduled retry, or one of them returns soon. Zero means it does not.
+func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot, now time.Time) (time.Time, error) {
+	raised, err := tierFlag(ctx, r, d, run, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	returning, err := returningPools(ctx, r, pools, nil, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	all := make(map[domain.ID]bool, len(pools))
+	for _, p := range pools {
+		all[p.ID] = true
+	}
+	var until time.Time
+	open := false
+	for _, arm := range filterArms(nodes, pools, d, run.Role, raised, "", nil, now, nil, all).survivors {
+		if returning[arm.pool.ID] {
+			return domain.UTC(*arm.pool.ResetsAt), nil
+		}
+		if !broker.ProviderWait(arm.pool, now) {
+			open = true
+		} else if until.IsZero() || arm.pool.RetryAt.Before(until) {
+			until = domain.UTC(*arm.pool.RetryAt)
+		}
+	}
+	if open {
+		return time.Time{}, nil
+	}
+	return until, nil
 }

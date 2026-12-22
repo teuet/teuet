@@ -234,7 +234,20 @@ func TestDispatchChoosesEffortAndAdapterReceivesIt(t *testing.T) {
 	if err := svc.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	run2 := escalatedWorker(t, listRuns(d2.ID))
+	leasedWorker := func(id domain.ID) domain.Run {
+		t.Helper()
+		for range 10 {
+			if run := escalatedWorker(t, listRuns(id)); run.LeaseEpoch > 0 {
+				return run
+			}
+			if _, err := ag.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Fatalf("no worker of %s was leased", id)
+		return domain.Run{}
+	}
+	run2 := leasedWorker(d2.ID)
 	if modelText(run2.Model) != "astra-mid" || run2.Effort != "high" {
 		t.Fatalf("1st capability failure selected model=%s effort=%q, want astra-mid / high (raise effort before switching model)", modelText(run2.Model), run2.Effort)
 	}
@@ -244,7 +257,7 @@ func TestDispatchChoosesEffortAndAdapterReceivesIt(t *testing.T) {
 	if err := svc.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	run3 := escalatedWorker(t, listRuns(d3.ID))
+	run3 := leasedWorker(d3.ID)
 	if modelText(run3.Model) != "astra-strong" || run3.Effort != "xhigh" {
 		t.Fatalf("2nd capability failure selected model=%s effort=%q, want astra-strong / xhigh", modelText(run3.Model), run3.Effort)
 	}

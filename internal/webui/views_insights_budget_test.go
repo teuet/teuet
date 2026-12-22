@@ -18,6 +18,7 @@ import (
 // cost section is a per-Objective rollup plus the ten dearest items, never one block per item; no
 // "measured" pill appears; the trajectory SVG scales to its container; the page stays within budget.
 func TestInsightsCostRollupTopTenAndPageBudget(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)

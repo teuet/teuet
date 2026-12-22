@@ -148,6 +148,23 @@ func formatReadingFloat(r domain.Reading[float64], verb string) string {
 	return out
 }
 
+func formatReadingPercent(r domain.Reading[float64]) string {
+	if r.Value == nil {
+		if r.Unavailable != "" {
+			return fmt.Sprintf("unavailable (%s)", r.Unavailable)
+		}
+		return "unavailable"
+	}
+	out := fmt.Sprintf("%.1f%%", *r.Value*100)
+	if r.Basis != nil {
+		out += fmt.Sprintf(" (%s)", *r.Basis)
+	}
+	if r.Stale {
+		out += " [stale]"
+	}
+	return out
+}
+
 func formatEfficiencyView(view domain.EfficiencyView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Efficiency (def v%d, %s to %s UTC)\n\n",
@@ -193,6 +210,26 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		fmt.Fprintf(&b, "  cold_start_eval:         %s %s (held_out=%d, precision=%s, catch_rate=%s)\n",
 			cs.PolicyPackVer, pick(cs.Passed, "passed", "failed"), cs.HeldOutCount,
 			formatReadingFloat(cs.Precision, "%.2f"), formatReadingFloat(cs.CatchRate, "%.2f"))
+	}
+
+	if len(view.ModelUse) > 0 {
+		fmt.Fprintf(&b, "\nModel use (%d)\n", len(view.ModelUse))
+		mtw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(mtw, "  RUNTIME\tMODEL\tROLE\tRUNS\tTOKENS\tSHARE\tFIRST PASS\tTOKENS/ITEM\tCOST/ITEM")
+		for _, row := range view.ModelUse {
+			model := row.Model
+			if row.Effort != "" {
+				model += "@" + row.Effort
+			}
+			fmt.Fprintf(mtw, "  %s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+				row.Runtime, model, row.Role, row.Runs,
+				formatReadingFloat(row.Tokens, "%.0f"),
+				formatReadingPercent(row.RuntimeTokenShare),
+				formatReadingPercent(row.FirstPassRate),
+				formatReadingFloat(row.TokensPerConfirmed, "%.0f"),
+				formatReadingFloat(row.CostPerConfirmed, "$%.2f"))
+		}
+		_ = mtw.Flush()
 	}
 
 	if len(view.Predictability) > 0 {

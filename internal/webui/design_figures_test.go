@@ -27,6 +27,7 @@ var viewportComment = regexp.MustCompile(`<!--\s*viewport\s+(\d+)x(\d+)\s*-->`)
 // that reports clean here still needs its PNG re-rendered and re-reviewed by hand; this
 // guard only keeps a fixed layout from silently regressing.
 func TestDesignFiguresHaveNoTextOverflow(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	dir := "../../docs/figures"

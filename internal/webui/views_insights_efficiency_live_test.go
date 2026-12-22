@@ -14,6 +14,7 @@ import (
 // in the window, since the attention/health refresh that follows each event shares the one-minute
 // Efficiency throttle. Unlike the fake-clock test, the page clock is never touched.
 func TestInsightsEfficiencyRefreshAtMostPerMinuteLive(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv, events, efficiencyRequests := insightsEfficiencyServer(t)
 

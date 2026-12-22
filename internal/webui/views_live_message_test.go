@@ -9,6 +9,7 @@ import (
 // the reply as its own line directly beside the message it answers, not merged into it
 // and not requiring a separate lookup.
 func TestLiveMessageReplyShownInDetail(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.fetchOverride(t, `j.live_messages = [

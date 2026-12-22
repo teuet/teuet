@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -254,4 +255,93 @@ func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run
 		}
 	}
 	return "", domain.Run{}
+}
+
+// reviewerRaised reports whether recorded ledger facts outside the item row require a
+// high-tier review on the current goal: an irreversible side effect (domain.DeriveRisk), or
+// an earlier reviewer approval on the current goal that was followed by a failing required
+// or scoped check on that delivery, a combined merge failure, or a post-merge failure.
+func reviewerRaised(ctx context.Context, tx store.Reader, d domain.Dossier, runs []domain.Run) (bool, error) {
+	if domain.DeriveRisk(d, false).Class == domain.RiskIrreversible {
+		return true, nil
+	}
+	effects, err := tx.SideEffects(ctx, &d.ID)
+	if err != nil {
+		return false, err
+	}
+	var dossierEffects []domain.SideEffect
+	for _, se := range effects {
+		if se.DossierID == d.ID {
+			dossierEffects = append(dossierEffects, se)
+		}
+	}
+	if domain.HasIrreversibleEffect(dossierEffects) {
+		return true, nil
+	}
+	verdicts, err := tx.Verdicts(ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	if runs == nil {
+		runs, err = tx.Runs(ctx, &d.ID)
+		if err != nil {
+			return false, err
+		}
+	}
+	reviewerRuns := make(map[domain.ID]bool)
+	for _, run := range runs {
+		if run.Role == domain.RunReviewer && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil {
+			reviewerRuns[run.ID] = true
+		}
+	}
+	approved := make(map[domain.Hash]bool)
+	for _, v := range verdicts {
+		if v.IntentRev == d.Intent.Rev && v.Provenance == domain.VerdictAgent &&
+			v.Principal.Kind == domain.PrincipalRun && v.Decision == domain.DecisionApprove &&
+			v.DeniedAt == nil && v.ArtifactSHA256 != "" && reviewerRuns[v.Principal.ID] {
+			approved[v.ArtifactSHA256] = true
+		}
+	}
+	if len(approved) == 0 {
+		return false, nil
+	}
+	for _, se := range dossierEffects {
+		if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && merge.IsCombinedFailure(se.Reason) {
+			return true, nil
+		}
+	}
+	required := make(map[domain.ID]bool, len(d.Intent.Acceptance))
+	for _, c := range d.Intent.Acceptance {
+		if c.Required {
+			required[c.ID] = true
+		}
+	}
+	probes, err := tx.ProbeResults(ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	type probeKey struct {
+		delivery domain.Hash
+		checkID  domain.ID
+	}
+	latest := make(map[probeKey]domain.ProbeResult)
+	for _, p := range probes {
+		if p.DossierID != d.ID || p.IntentRev != d.Intent.Rev || !approved[p.DeliverySHA256] {
+			continue
+		}
+		if p.CheckID != domain.ScopedCheckID && !required[p.CheckID] {
+			continue
+		}
+		k := probeKey{delivery: p.DeliverySHA256, checkID: p.CheckID}
+		prev, ok := latest[k]
+		if !ok || p.RecordedAt.After(prev.RecordedAt) || (p.RecordedAt.Equal(prev.RecordedAt) && p.ID > prev.ID) {
+			latest[k] = p
+		}
+	}
+	for _, p := range latest {
+		if p.Result == domain.VerificationFail {
+			return true, nil
+		}
+	}
+	return false, nil
 }

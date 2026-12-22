@@ -14,6 +14,7 @@ import (
 
 // The top-ten cost table names each item by its handle and display title, never by its goal.
 func TestInsightsTopTenShowsTitleNotGoal(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	const title = "Budget becomes observe-only"
 	goal := "Make the US-dollar budget observe-only: it must never gate dispatch. " + strings.Repeat("Do: 1. In internal/dispatch/cost.go ", 20)

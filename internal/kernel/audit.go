@@ -442,7 +442,6 @@ func (c command) sweepAuditorTriggers() error {
 			Now:           c.at,
 			TriggerKind:   string(tr.Kind),
 			BriefOverride: tr.ContextBrief,
-			AvoidRuntime:  tr.WorkerRuntime,
 		})
 		if err != nil {
 			return err

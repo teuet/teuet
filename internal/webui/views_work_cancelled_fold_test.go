@@ -9,6 +9,7 @@ import (
 // cancelled item stays reachable inside its own Key Result under one collapsed "Cancelled (n)"
 // fold rather than among the KR's own rows.
 func TestWorkHeadersOmitCancelledCounts(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "Objective", krs: []wKR{{title: "KR", items: landed(2), cancelled: 3}}},
 	})

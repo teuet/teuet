@@ -964,7 +964,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
-	minTier := optional(p, "min-model-tier", "minimum model tier for scope goal_acceptance (low, mid, high, strong, or none to clear); without --goal the goal and checks stay as they are", func(raw string) (domain.ModelTier, error) {
+	minTier := optional(p, "min-model-tier", "minimum worker model tier for scope goal_acceptance (low, mid, high, strong, or none to clear); without --goal the goal and checks stay as they are", func(raw string) (domain.ModelTier, error) {
 		tier := domain.ModelTier(raw)
 		if !tier.Valid() && tier != domain.SteerClearModelTier {
 			return "", errors.New("--min-model-tier must be low, mid, high, strong, or none")

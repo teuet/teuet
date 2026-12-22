@@ -81,7 +81,7 @@ func TestM2Detectors(t *testing.T) {
 				f.reportProbe("new-node", "new-pool", 10, true, "", nil)
 			}
 		}},
-		{domain.AlertDispatchStall, domain.InboxP1, "dispatch_stall:fake", func(f *m2Fleet, d domain.Dossier) func() {
+		{domain.AlertDispatchStall, domain.InboxP1, "dispatch_stall:worker", func(f *m2Fleet, d domain.Dossier) func() {
 			f.registerNode("stall-node", nil)
 			f.reportProbe("stall-node", "stall-pool", 10, true, "", nil)
 			run := f.insertRun(domain.Run{

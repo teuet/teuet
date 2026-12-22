@@ -5,17 +5,16 @@ import (
 	"math/rand/v2"
 	"sync"
 	"time"
+
+	"github.com/teuet/teuet/internal/dispatch"
 )
 
-// minPollBackoff and maxPollBackoff bound an idle slot's wait between PullLease
+// minPollBackoff and dispatch.IdlePullMax bound an idle slot's wait between PullLease
 // attempts once nothing is queued: 1s to start, doubling up to a 30s ceiling (SPEC
 // §4.1, §8.3). L0's own profile showed every idle node slot polling once a second
 // regardless of how long the queue has been empty; backing off keeps a quiet node
 // cheap without slowing a busy one.
-const (
-	minPollBackoff = 1 * time.Second
-	maxPollBackoff = 30 * time.Second
-)
+const minPollBackoff = 1 * time.Second
 
 // idlePoll coordinates slots of one class so that, while idle, at most one of
 // them calls PullLease per round -- the others wait on that call's result instead of
@@ -105,8 +104,8 @@ func (p *idlePoll) next(leased bool) time.Duration {
 		p.backoff = minPollBackoff
 		return p.backoff
 	}
-	wait := min(jitter(p.backoff), maxPollBackoff)
-	p.backoff = min(p.backoff*2, maxPollBackoff)
+	wait := min(jitter(p.backoff), dispatch.IdlePullMax)
+	p.backoff = min(p.backoff*2, dispatch.IdlePullMax)
 	return wait
 }
 

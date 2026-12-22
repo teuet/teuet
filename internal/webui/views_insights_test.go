@@ -66,6 +66,7 @@ func setViewport(t *testing.T, b *cdp.Page, width, height int, mobile bool) {
 // TestInsightsEvidenceNeverInlineAndPhoneReadable: a metric with 196 events prints no ids inline, "evidence (196)" opens the drawer,
 // the page stays short at 1440px, and at 390px every metric is a readable stacked block.
 func TestInsightsEvidenceNeverInlineAndPhoneReadable(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		eff := liveShapedEfficiency(newGovMockState().efficiency)
@@ -141,6 +142,7 @@ func TestInsightsEvidenceNeverInlineAndPhoneReadable(t *testing.T) {
 // TestInsightsWindowSwitchKeepsNumbersAndTicks: switching window or section keeps the chrome nodes, never shows "Loading",
 // dims the old numbers until the new arrive, ticks to them, and the switch mark slides in 200ms.
 func TestInsightsWindowSwitchKeepsNumbersAndTicks(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(days int) domain.EfficiencyView {
 		eff := liveShapedEfficiency(newGovMockState().efficiency)

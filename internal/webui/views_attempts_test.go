@@ -84,6 +84,7 @@ func (f *attemptsFixture) start(t *testing.T) *httptest.Server {
 }
 
 func TestDetailShowsAttemptsIncludingFolded(t *testing.T) {
+	t.Parallel()
 	f := &attemptsFixture{}
 	srv := f.start(t)
 	chromeBin := cdp.RequireChromium(t)

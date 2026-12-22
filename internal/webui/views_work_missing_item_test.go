@@ -13,6 +13,7 @@ import (
 // (goal item 1) -- never lowercased -- and no title, phrase or six-stage pipeline drawn for an item
 // that does not exist.
 func TestMissingItemPanelShowsOnlyMessage(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := portalFixture() // carries no handle matching the one navigated to below
 	h := newWorkShellWith(t, view, false)

@@ -18,6 +18,7 @@ import (
 // inserts newer lines (a new day above, more lines in an old day) keeps all of that true. The viewer's zone is
 // UTC+9, so UTC and local days differ for the late-evening lines.
 func TestActivityDayHeadersMatchTheirLines(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	tokyo := time.FixedZone("JST", 9*3600)
 	at := func(day, hh, mm int) time.Time { return time.Date(2026, 12, day, hh, mm, 0, 0, time.UTC) }

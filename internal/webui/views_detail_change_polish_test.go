@@ -9,6 +9,7 @@ import (
 // Changed/Decision closeout text render as <code> elements (escaped text, no other
 // markdown, no HTML injection) instead of showing literal backticks in the "What it did" block.
 func TestWhatItDidRendersInlineCode(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	f.changeByID["d-w8"] = map[string]any{
 		"closeout": map[string]any{
@@ -62,6 +63,7 @@ const multiHunkPatch = `diff --git a/internal/dispatch/scheduler.go b/internal/d
 // view renders git-style hunks with old/new line numbers, +/− tinted rows, hunk headers, and a
 // collapsed "⋯ N unchanged lines" row for the gap between two hunks of the same file.
 func TestDiffViewShowsGitStyleHunksWithLineNumbers(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	f.patchBody = multiHunkPatch
 	f.changeByID["d-w8"] = map[string]any{
@@ -101,6 +103,7 @@ const addedMarkdownPatch = `diff --git a/docs/design.md b/docs/design.md
 // change (its diff is the whole file) renders formatted inside the one diff view by default,
 // with a toggle back to its raw diff — not a second, separate document reader.
 func TestDiffViewRendersAddedMarkdown(t *testing.T) {
+	t.Parallel()
 	f := newChangeDetailFixture()
 	f.patchBody = addedMarkdownPatch
 	f.changeByID["d-w8"] = map[string]any{

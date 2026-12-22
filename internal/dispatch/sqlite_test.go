@@ -134,7 +134,7 @@ func TestSQLiteRunLifecycleAndAuditOutboxPairing(t *testing.T) {
 			Run: *pull2.Run, Dossier: dos, ErrorClass: "quota", Reason: "429 rate limited",
 			Evidence: []string{"ev-quota-1"}, Pools: pools, Now: now.Add(LeaseTTL + 2*time.Second),
 		})
-		if err != nil || kf.RequeuedRun == nil || kf.RequeuedRun.PoolID != poolA.ID ||
+		if err != nil || kf.RequeuedRun == nil ||
 			kf.OpenPoolID == nil || *kf.OpenPoolID != poolB.ID ||
 			kf.Attempt.FailureClass == nil || *kf.Attempt.FailureClass != domain.FailureQuota || kf.Attempt.CountsAgainstBudget {
 			t.Fatalf("quota ClassifyKernelFailure = %+v, %v", kf, err)

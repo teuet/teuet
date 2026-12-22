@@ -64,8 +64,8 @@ type ArmCandidate struct {
 type ScoreRequest struct {
 	Dossier       domain.Dossier
 	Role          domain.RunRole
-	AttemptNo     int
-	WorkerRuntime string // Non-empty for reviewer/auditor cross-vendor preference.
+	RunID         domain.ID // Seeds the draw, so every node that asks for the run sees the same one.
+	WorkerRuntime string    // Non-empty for reviewer/auditor cross-vendor preference.
 	Candidates    []ArmCandidate
 	Now           time.Time
 }
@@ -92,7 +92,7 @@ type BriefContext struct {
 
 // Router is the narrow read-only genome seam consumed by dispatch for bandit scoring and brief rendering (SPEC §4.1, §4.3, §6.1).
 type Router interface {
-	// ScoreArms ranks surviving arms using deterministic hash-seeded Thompson sampling over decayed Beta posteriors,
+	// ScoreArms scores surviving arms using deterministic hash-seeded Thompson sampling over decayed Beta posteriors,
 	// falling back to policy_pack static defaults when bucket runs < min_runs_for_auto_routing (SPEC §4.3).
 	ScoreArms(ctx context.Context, r store.Reader, req ScoreRequest) ([]ScoredArm, error)
 	// BriefContext resolves templates, tag-matched anti-patterns, active global rules, lenses, and verifier scripts

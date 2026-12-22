@@ -9,6 +9,7 @@ import (
 // Stage bodies speak in human labels and say each thing once: checks by id and phrase (latest result only), one merge
 // line with a muted push chip, one "none" for an empty audit, and repeated worker runs folded into one row.
 func TestDetailStagesHumanLabelsNoDuplicates(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();
@@ -44,6 +45,7 @@ func TestDetailStagesHumanLabelsNoDuplicates(t *testing.T) {
 // and a probe line (label plus its Evidence button) each stay on one row instead of wrapping into a ragged
 // two- or three-line block.
 func TestItemDetailPhoneAttemptAndProbeLinesSingleLine(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 800)
 	endedAt := time.Now().UTC().Add(-52 * time.Minute).Format(time.RFC3339)
@@ -69,6 +71,7 @@ func TestItemDetailPhoneAttemptAndProbeLinesSingleLine(t *testing.T) {
 }
 
 func TestDetailRunShowsEffort(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => {

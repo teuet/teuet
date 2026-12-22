@@ -18,10 +18,14 @@ import (
 // RunCapMultiplier and DossierCapMultiplier only seed cost-cap calibration rows; cost
 // never stops, downgrades, or parks work (SPEC §10.1).
 const (
-	PolicyPackVer             = "phase1-v1"
-	RouterStateVer            = "phase1-static"
-	HeartbeatInterval         = 30 * time.Second
-	LeaseTTL                  = 120 * time.Second
+	PolicyPackVer     = "phase1-v1"
+	RouterStateVer    = "phase1-static"
+	HeartbeatInterval = 30 * time.Second
+	LeaseTTL          = 120 * time.Second
+	// IdlePullMax bounds an idle node's wait between two pulls. A pull that found nothing means
+	// the node has room until it must have pulled again, IdlePullMargin for the round trip included.
+	IdlePullMax               = 30 * time.Second
+	IdlePullMargin            = 5 * time.Second
 	QuotaWaitWindow           = 30 * time.Minute
 	QuotaWaitOverdueGrace     = 5 * time.Minute
 	TierMedianMinSamples      = 10
@@ -43,15 +47,14 @@ type EnqueueRequest struct {
 	TriggerKind        string
 	TriggerFingerprint string
 	BriefOverride      string
-	AvoidRuntime       string // Preferred vendor to avoid for cross-vendor auditor/reviewer runs (SPEC §4.3, §5.2).
 	// LowestEffort asks the scheduler for the lowest effort the chosen model's runtime
 	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
 	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.
 	LowestEffort bool
 	// ResumeSessionID, ResumeNodeID, and ResumeBriefDelta carry a resume hint copied from a
-	// predecessor run on a steer, rework, or wall/lease-loss provenance (SPEC §8.7): the scheduler prefers ResumeNodeID's own pool when ranking arms, and the
-	// node resumes only when it is the one that actually pulls the lease and the
-	// predecessor's worktree still exists. Empty means no hint.
+	// predecessor run on a steer, rework, or wall/lease-loss provenance (SPEC §8.7): the
+	// lease prefers ResumeNodeID, and the node resumes only when it is the one that
+	// actually pulls the lease and the predecessor's worktree still exists. Empty means no hint.
 	ResumeSessionID  string
 	ResumeNodeID     domain.ID
 	ResumeRunID      domain.ID
@@ -85,6 +88,8 @@ type PullRequest struct {
 	NodeID domain.ID
 	Pools  []domain.PoolSnapshot
 	Now    time.Time
+	// Idle names the nodes whose last pull found nothing: a better arm there goes first.
+	Idle map[domain.ID]bool
 	// OnlyRoles, when non-empty, restricts the pull to queued runs whose role is in
 	// this set (SPEC §4, requirement 6): a node's merge-priority slot asks for
 	// RunMerge only, so a merge lease is never displaced by a model run claiming the
@@ -114,7 +119,8 @@ type PullResult struct {
 	// out at this exact commit instead of leaving it at BaseRefs, so review evidence is
 	// never taken from a checkout that never saw the delivery.
 	DeliverySHA256s map[domain.ID]domain.Hash
-	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
+	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
+	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): named in the brief as the reviewer's required citation evidence.
@@ -179,7 +185,6 @@ type Scheduler interface {
 	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
 	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)
 	ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]Unleasable, error)
-	RechooseMovedRuns(ctx context.Context, tx store.Tx, poolID domain.ID, pools []domain.PoolSnapshot, now time.Time) error
 	ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error)
 }
 

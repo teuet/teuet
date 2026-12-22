@@ -110,12 +110,11 @@ type DetectorResult struct {
 // Priority follows SPEC §5.2: 1=second_rework, 2=budget_50, 3=delivered, 4=random_sample.
 // ContextBrief is bounded strictly to the triggering dossier, its direct dependencies, and active audit lenses.
 type AuditTrigger struct {
-	DossierID     domain.ID
-	Kind          domain.AuditTriggerKind
-	Priority      int
-	EvidenceHash  domain.Hash
-	WorkerRuntime string
-	ContextBrief  string
+	DossierID    domain.ID
+	Kind         domain.AuditTriggerKind
+	Priority     int
+	EvidenceHash domain.Hash
+	ContextBrief string
 }
 
 // FindingDraft is one structured finding emitted by a leased cross-vendor auditor run (SPEC §5.3).

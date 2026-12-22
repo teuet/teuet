@@ -37,6 +37,7 @@ func setPriorFixture(eff domain.EfficiencyView, value float64, prior *domain.Rea
 // delta node at all (empty, no arrow, no "no prior data" text repeated per tile) — the page states
 // that once, under the tiles, instead (TestInsightsNoPriorDataOnceWithMixedPriors's job).
 func TestInsightsTilesShowDeltaAgainstPriorWindow(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	now := time.Now().UTC()
 	measured := domain.BasisMeasured
@@ -97,6 +98,7 @@ func TestInsightsTilesShowDeltaAgainstPriorWindow(t *testing.T) {
 // (window range, metric_def, basis chips, evidence) lives in one footer; metric rows carry no Basis
 // column, no "named items" line, no "lower/higher is better" text, and Repository Scan Freshness is gone.
 func TestInsightsVerdictComesFirstAndRowsCarryNoFiller(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	srv := httptest.NewServer(mock.handler(t))
@@ -151,6 +153,7 @@ func TestInsightsVerdictComesFirstAndRowsCarryNoFiller(t *testing.T) {
 // no separate Timeline list; exactly one dot per layer is marked live; human-only parameters stay
 // folded behind a count line until opened.
 func TestEvolutionIsOneTrackPerLayerWithHumanParamsFolded(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	srv := httptest.NewServer(mock.handler(t))
@@ -220,6 +223,7 @@ func TestEvolutionIsOneTrackPerLayerWithHumanParamsFolded(t *testing.T) {
 // real delta and metrics without it show an empty delta cell (not their own "no prior data" line);
 // the once-only footer message gives way to a single "under the tiles" note instead.
 func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -280,6 +284,7 @@ func TestInsightsNoPriorDataSaidOnceNotPerRow(t *testing.T) {
 // small icon button with an accessible name, inline at the end of the row — never a separate
 // underlined "evidence (n)" line under the metric name.
 func TestInsightsEvidenceIsInlineIconButton(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		eff := liveShapedEfficiency(newGovMockState().efficiency)
@@ -331,6 +336,7 @@ func TestInsightsEvidenceIsInlineIconButton(t *testing.T) {
 // verdict tile, a metric row, and the blind-sample row is one muted reason line with no border —
 // never the shared dashed-box pill this page used to inherit.
 func TestInsightsUnavailableIsPlainMutedLine(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
@@ -366,6 +372,7 @@ func TestInsightsUnavailableIsPlainMutedLine(t *testing.T) {
 // tile without one — a metric lacking a prior shows an empty delta cell everywhere, and the page
 // states once, under the tiles, which metrics still have no prior window.
 func TestInsightsNoPriorDataOnceWithMixedPriors(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	now := time.Now().UTC()
 	measured := domain.BasisMeasured
@@ -412,6 +419,7 @@ func TestInsightsNoPriorDataOnceWithMixedPriors(t *testing.T) {
 // (never "Unavailableno mature confirmations…" run together), at body text size even inside a
 // verdict tile — never the tile's large bold monospace.
 func TestInsightsUnavailableReasonSpacedAndBodySized(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })
@@ -452,6 +460,7 @@ func TestInsightsUnavailableReasonSpacedAndBodySized(t *testing.T) {
 // TestInsightsAttributableCostNamesWindow (L3 rev3 fix #6, SPEC §4.3): the Attributable Cost
 // subtitle names the actual window ("in the last 28 days"), never the placeholder "window W".
 func TestInsightsAttributableCostNamesWindow(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	eff := liveShapedEfficiency(newGovMockState().efficiency)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return eff })

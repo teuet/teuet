@@ -43,6 +43,7 @@ const unifiedProbe = `(() => {
 // TestUnifiedViewVocabulary renders every view populated and pins the shared vocabulary:
 // no undefined classes, every pill carries data-status, one page header, no injected stylesheet.
 func TestUnifiedViewVocabulary(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	undefined, _ := json.Marshal([]string{"grid", "work-rows", "tag", "view-title", "view-header", "view-sub", "btn-subtle", "btn-active"})
 

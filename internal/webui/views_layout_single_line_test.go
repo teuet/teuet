@@ -33,6 +33,7 @@ const oneLineRow = `(sel) => { const row = document.querySelector(sel); if (!row
 // one line on desktop exactly as it already does on phone: label truncated with ellipsis (full text in its title
 // attribute), chip and Evidence icon right-aligned on the same line as the label, never pushed to a second line.
 func TestItemDetailDesktopProbeRowsSingleLine(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900) // openDetailPage always sets width 1280 (desktop)
 	longName := "TestItemDetailHeadShowsObjectiveAndKRTitlesOnLiveShapedDataWithoutTruncationAnywhere"
@@ -60,6 +61,7 @@ func TestItemDetailDesktopProbeRowsSingleLine(t *testing.T) {
 // match, no recognizable go build/vet/test step, and no spec text at all) must never render as "<id> —" with
 // nothing after the dash; it falls back to a short, non-empty summary of the check instead.
 func TestItemDetailProbeLabelNeverDangles(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.fetchOverride(t, `j.dossier.intent.acceptance[0] = { id: "t3", kind: "probe", spec: "", required: true };
@@ -79,6 +81,7 @@ func TestItemDetailProbeLabelNeverDangles(t *testing.T) {
 // TestItemDetailRecordsAreNamed: each of the four Records links (intent revisions, attempts, policy
 // decisions, cost) carries a visible name next to its "↗" icon, not a bare icon with the name hidden in aria-label.
 func TestItemDetailRecordsAreNamed(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.open("O4.KR2.W8", "")
@@ -100,6 +103,7 @@ func TestItemDetailRecordsAreNamed(t *testing.T) {
 // "pool-node1-agy" into "-node1-agy" and prints "agy -node1-agy"). A node that serves more than one runtime
 // (one runtime on the node record, a different one on one of its pools) lists every runtime it serves.
 func TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	frac := 0.5
@@ -144,6 +148,7 @@ func TestFleetPoolNamesUnmangledAndNodeListsAllRuntimes(t *testing.T) {
 // number with a short marker instead of squeezing a full sentence into the Total/Meta column, with one footnote
 // under the table explaining the marker.
 func TestInsightsCostTableRowsSingleLineWithCoverageFootnote(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := mock.efficiency

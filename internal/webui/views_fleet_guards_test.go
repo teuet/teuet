@@ -21,6 +21,7 @@ import (
 // sourced from the Team view payload Fleet already fetches for L3 presence, with no request of
 // its own to /views/efficiency (SPEC §5.2 item 6).
 func TestFleetHeadlineShowsCost(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := &atomic.Pointer[domain.NowView]{}
 	v := fleetFixture(true)
@@ -63,6 +64,7 @@ func TestFleetHeadlineShowsCost(t *testing.T) {
 // one with no title shows "<handle> <stage>" with a plain space, never a lone " · " sitting before
 // the stage with nothing of its own before it (SPEC §4.2).
 func TestFleetRunStageNoOrphanSeparator(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	titled := fleetFixture(true)
@@ -102,6 +104,7 @@ func TestFleetRunStageNoOrphanSeparator(t *testing.T) {
 // TestFleetL3SectionListsMembers: the L3 section lists one row per team member once /views/team has
 // loaded, naming presence and, when hosted, the hosting node and uptime (SPEC §8.3).
 func TestFleetL3SectionListsMembers(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := &atomic.Pointer[domain.NowView]{}
 	v := fleetFixture(true)
@@ -153,6 +156,7 @@ func ptrBasis(b domain.Basis) *domain.Basis { return &b }
 // title; the " · " between them lives in its own separator node, so no run piece ever carries a
 // stray "·" of its own (the "· Build" orphan of an L3 screenshot review).
 func TestFleetRunStageNoSeparator(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -179,6 +183,7 @@ func TestFleetRunStageNoSeparator(t *testing.T) {
 // TestFleetHeadlineRendersCost: the headline's "Cost / confirmed item" line renders once the Team view
 // read arrives, with the window and amount from that payload.
 func TestFleetHeadlineRendersCost(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := &atomic.Pointer[domain.NowView]{}
 	v := fleetFixture(true)

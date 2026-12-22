@@ -23,6 +23,7 @@ import (
 // cost meta_overhead_share's own headline divides by, so their Share figures sum back to the
 // headline instead of landing short of it.
 func TestMetaOverheadPartsSumToHeadline(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)
@@ -99,6 +100,7 @@ func TestMetaOverheadPartsSumToHeadline(t *testing.T) {
 // two cells in the same row occupy overlapping screen space, so a value never draws over another
 // row's label (e.g. "Total $645.15 Meta $4.97" over "Meta share").
 func TestAttributableCostRowsDoNotOverlapAtPhone(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)
@@ -191,6 +193,7 @@ func TestAttributableCostRowsDoNotOverlapAtPhone(t *testing.T) {
 // unattributed Other row together, sums back to the meta_overhead_share headline (SPEC §13.3):
 // the headline and the parts share one denominator and one run set, computed once in L0.
 func TestMetaOverheadPerObjectiveSumsToHeadline(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)
@@ -273,6 +276,7 @@ func TestMetaOverheadPerObjectiveSumsToHeadline(t *testing.T) {
 // never a routing context tag such as a language -- and every dossier with no task_type set
 // falls under one "other" row, listed last, not sorted in wherever it lands alphabetically.
 func TestProfilesGroupByTaskTypeOnly(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
@@ -307,6 +311,7 @@ func TestProfilesGroupByTaskTypeOnly(t *testing.T) {
 // named in visible page text on both Fleet and Insights -- never only a title attribute a mouse
 // has to hover to see.
 func TestEffectiveWindowShownInText(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	t.Run("fleet", func(t *testing.T) {
@@ -368,6 +373,7 @@ func TestEffectiveWindowShownInText(t *testing.T) {
 // TestEvidenceCountsLabelled (requirement 3): a bare "evidence (n)" never stands with no
 // definition of what n counts; every such control on Efficiency and Evolution names its unit.
 func TestEvidenceCountsLabelled(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	asOf := mock.efficiency.AsOf
@@ -418,6 +424,7 @@ func TestEvidenceCountsLabelled(t *testing.T) {
 // TestCostNumbersNeverWrap (requirement 4, browser at 390): a dollar figure in Attributable Cost
 // never wraps mid-number at phone width; every numeric cell stays on one line with tabular digits.
 func TestCostNumbersNeverWrap(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
@@ -457,6 +464,7 @@ func TestCostNumbersNeverWrap(t *testing.T) {
 // table's rows is dropped from that table, not printed as dead width; a column some row can fill
 // still renders.
 func TestEmptyMetricColumnsHidden(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
@@ -504,6 +512,7 @@ func TestEmptyMetricColumnsHidden(t *testing.T) {
 // every metric column, the all-types summary row is labelled "all", and grouping is by task type
 // only -- a routing context tag such as a language never becomes its own row.
 func TestModelProfilesTableOneRowPerProfileAndType(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)

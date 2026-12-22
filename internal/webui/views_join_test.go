@@ -17,6 +17,7 @@ import (
 // and show, per platform tab, the install command, the exact `teuet join` command, the node
 // service install command, and a self-contained prompt for a coding agent to follow.
 func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()
@@ -92,6 +93,7 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 // backtick-quoted command as code, never with literal backticks in the text, and the page always
 // offers a link back into the app.
 func TestJoinWithoutInviteHasGuidance(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mux := http.NewServeMux()
 	mux.Handle("/", webui.Handler())
@@ -127,6 +129,7 @@ func TestJoinWithoutInviteHasGuidance(t *testing.T) {
 // agent prompt itself — no "Replace <member>" instruction and no "ask me for the member ID" left
 // for the person or their agent to do by hand. An older token-only fragment must still work.
 func TestJoinPageFillsMemberFromFragment(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()
@@ -177,6 +180,7 @@ func TestJoinPageFillsMemberFromFragment(t *testing.T) {
 // TestJoinPageUsesInstaller covers step 1: the release installer, not `go install`, is the
 // command to run, with `go install` kept only as a one-line fallback note.
 func TestJoinPageUsesInstaller(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()
@@ -222,6 +226,7 @@ func TestJoinPageUsesInstaller(t *testing.T) {
 // still be present, but as an inline <code> element, never as raw backtick characters in the
 // page's text — in either language.
 func TestJoinPageFallbackHasNoRawBackticks(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()
@@ -275,6 +280,7 @@ func TestJoinPageFallbackHasNoRawBackticks(t *testing.T) {
 // a focusable element inside the block's wrapper, geometrically within the block's bounds — with
 // the block itself starting right under its step heading (no label row in between).
 func TestJoinPageCopyButtonInsideCodeBlock(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	mux := http.NewServeMux()

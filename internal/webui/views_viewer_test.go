@@ -132,6 +132,7 @@ func countActionControls(t *testing.T, b *cdp.Page) int {
 // Fleet and Insights - and the command palette offers no action entries either; a human session against the
 // identical fixture shows them.
 func TestViewerModeRendersNoActionControls(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &viewerFixture{kind: "viewer"}
 	srv := f.start(t)
@@ -220,6 +221,7 @@ func routeReadyExpr(hash string) string {
 // in the top bar at once (no account-menu click needed), never a modal and never a 403 toast; a human session
 // shows neither the notice nor any toast.
 func TestViewerSeesReadOnlyNotice(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &viewerFixture{kind: "viewer"}
 	srv := f.start(t)

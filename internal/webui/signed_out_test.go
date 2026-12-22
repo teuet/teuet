@@ -126,6 +126,7 @@ func (f *signedOutFixture) start(t *testing.T) *httptest.Server {
 // can flash behind the dialog), matching the no-fetch-before-entry rule demo mode already applies
 // before its own landing screen. Signing in then loads normally.
 func TestSignedOutShowsNoErrorsBehindLogin(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	f := &signedOutFixture{}
 	srv := f.start(t)

@@ -472,9 +472,6 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			if err := c.tx.AppendEvent(ctx, closeEv); err != nil {
 				return domain.PoolSnapshot{}, err
 			}
-			if err := c.rechooseMovedRuns(snap.ID); err != nil {
-				return domain.PoolSnapshot{}, err
-			}
 		}
 		if decision.RaiseAlertKind != nil {
 			kind := *decision.RaiseAlertKind
@@ -509,17 +506,6 @@ func (c command) classifyProbe(current domain.PoolSnapshot, input broker.ProbeIn
 		decider = broker.New(c.s.ids)
 	}
 	return decider.ClassifyProbe(current, input)
-}
-
-func (c command) rechooseMovedRuns(poolID domain.ID) error {
-	if c.s.cfg.Dispatch == nil {
-		return nil
-	}
-	pools, err := c.currentPools()
-	if err != nil {
-		return err
-	}
-	return c.s.cfg.Dispatch.RechooseMovedRuns(c.ctx, c.tx, poolID, pools, c.at)
 }
 
 func normalizePoolSnapshot(snap, fallback domain.PoolSnapshot, at time.Time) domain.PoolSnapshot {
@@ -585,7 +571,9 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if s.cfg.Dispatch == nil {
 		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
+	var at time.Time
+	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
+		at = c.at
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
 			return PullLeaseResult{}, err
 		}
@@ -603,6 +591,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			NodeID:       req.NodeID,
 			Pools:        pools,
 			Now:          c.at,
+			Idle:         s.idleNodes(c.at),
 			OnlyRoles:    req.OnlyRoles,
 			ExcludeRoles: req.ExcludeRoles,
 		})
@@ -652,6 +641,34 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			WallCap:         pulled.WallCap,
 		}, nil
 	})
+	// Only an ordinary pull speaks for model runs, not a merge-only or an acceptance pull.
+	if err == nil && req.Target == nil && len(req.OnlyRoles) == 0 {
+		s.recordPull(req.NodeID, result.Leased, at)
+	}
+	return result, err
+}
+
+// recordPull remembers that a node has room after a pull that found nothing, and forgets it
+// after a filled one. Like batchSuite it is a hint in memory, not ledger state.
+func (s *service) recordPull(node domain.ID, leased bool, at time.Time) {
+	s.emptyPullsMu.Lock()
+	defer s.emptyPullsMu.Unlock()
+	if leased {
+		delete(s.emptyPulls, node)
+	} else {
+		s.emptyPulls[node] = at
+	}
+}
+
+// idleNodes names the nodes whose last pull found nothing and that have not missed the next one.
+func (s *service) idleNodes(now time.Time) map[domain.ID]bool {
+	s.emptyPullsMu.Lock()
+	defer s.emptyPullsMu.Unlock()
+	idle := make(map[domain.ID]bool, len(s.emptyPulls))
+	for node, at := range s.emptyPulls {
+		idle[node] = now.Before(at.Add(dispatch.IdlePullMax + dispatch.IdlePullMargin))
+	}
+	return idle
 }
 
 func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req HeartbeatRequest) (HeartbeatResult, error) {

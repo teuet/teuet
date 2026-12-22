@@ -47,30 +47,6 @@ func (decider) Snapshot(pools []domain.PoolSnapshot, now time.Time) []domain.Poo
 	return out
 }
 
-// Admit selects a qualified pool or returns the time to retry.
-func (decider) Admit(req AdmitRequest) AdmitDecision {
-	now := domain.UTC(req.Now)
-	if req.BatchSize < 1 {
-		return AdmitDecision{WaitReason: WaitInvalidBatch}
-	}
-	if len(req.CandidatePools) == 0 {
-		return AdmitDecision{WaitReason: WaitNoPool}
-	}
-	var failed domain.ID
-	if req.FailedPoolID != nil {
-		failed = *req.FailedPoolID
-	}
-	fits := make([]poolFit, len(req.CandidatePools))
-	for i, pool := range req.CandidatePools {
-		fits[i] = assessPool(pool, now)
-	}
-	if best := pickPool(fits, failed); best.eligible {
-		return AdmitDecision{Admitted: true, PoolID: best.pool.ID, MaxBatch: min(req.BatchSize, best.units)}
-	}
-	gov := governingPool(fits, failed)
-	return wait(gov, req.Attempt, now)
-}
-
 // ClassifyProbe computes the pool transition and any alert effect. A nil or
 // empty ID generator result falls back to a hash of the pool and probe time.
 func (d decider) ClassifyProbe(current domain.PoolSnapshot, input ProbeInput) ProbeDecision {
@@ -202,16 +178,6 @@ func resolveRetry(poolID, incident domain.ID, at time.Time, given, existing *tim
 	return &retry
 }
 
-func wait(gov poolFit, attempt int, now time.Time) AdmitDecision {
-	retry := now.Add(backoff(gov.pool.ID, gov.pool.IncidentID, attempt))
-	if gov.pool.RetryAt != nil {
-		if vendor := domain.UTC(*gov.pool.RetryAt); vendor.After(retry) {
-			retry = vendor
-		}
-	}
-	return AdmitDecision{RetryAt: &retry, WaitReason: gov.reason}
-}
-
 func backoffCeiling(attempt int) time.Duration {
 	// 2s << 8 = 512s, which is already past the 5 min cap. Larger shifts would overflow Duration.
 	if attempt >= 8 {
@@ -259,13 +225,6 @@ func IsQuotaClass(class string) bool {
 	return class == "quota" || strings.Contains(class, "429") || strings.Contains(class, "resource_exhausted")
 }
 
-type poolFit struct {
-	pool     domain.PoolSnapshot
-	units    int
-	eligible bool
-	reason   string
-}
-
 func quotaExhausted(pool domain.PoolSnapshot) bool {
 	units, fraction := pool.RemainingUnits, pool.RemainingFraction
 	return units.Unavailable == "" && units.Value != nil && *units.Value == 0 ||
@@ -294,47 +253,6 @@ func RecoveryCapacity(pool domain.PoolSnapshot, now time.Time) int {
 	return 1
 }
 
-func assessPool(pool domain.PoolSnapshot, now time.Time) poolFit {
-	fit := poolFit{pool: pool}
-	if pool.ID == "" {
-		fit.reason = WaitInvalidPool
-		return fit
-	}
-	if pool.Circuit != "" && pool.Circuit != domain.CircuitClosed && pool.Circuit != domain.CircuitOpen {
-		fit.reason = WaitInvalidCircuit
-		return fit
-	}
-	if pool.LastProbeAt == nil {
-		fit.reason = WaitProbeMissing
-		return fit
-	}
-	if quotaExhausted(pool) {
-		fit.reason = WaitQuotaExhausted
-		return fit
-	}
-	if CircuitBlocked(pool, now) {
-		fit.reason = WaitCircuitOpen
-		return fit
-	}
-	if pool.Circuit == domain.CircuitOpen {
-		fit.eligible = true
-		fit.units = RecoveryCapacity(pool, now)
-		return fit
-	}
-	if pool.RemainingUnits.Stale || pool.RemainingFraction.Stale || !pool.LastProbeAt.Add(ProbeInterval).After(now) {
-		fit.reason = WaitProbeStale
-		return fit
-	}
-	units, measured := readingUnits(pool.RemainingUnits)
-	if !measured {
-		fit.reason = WaitQuotaUnmeasured
-		return fit
-	}
-	fit.eligible = true
-	fit.units = units
-	return fit
-}
-
 func readingUnits(reading domain.Reading[int]) (int, bool) {
 	if reading.Stale || reading.Value == nil || reading.Unavailable != "" || *reading.Value < 0 {
 		return 0, false
@@ -351,44 +269,6 @@ func retainStaleReading[T any](reading *domain.Reading[T], probed time.Time) {
 	}
 	reading.Stale = true
 	reading.Unavailable = ""
-}
-
-// pickPool prefers a fallback over the failed pool, then a healthier pool (not Degraded), then more units and a lower ID.
-func pickPool(fits []poolFit, failed domain.ID) poolFit {
-	var fallback, retry poolFit
-	for _, fit := range fits {
-		if !fit.eligible {
-			continue
-		}
-		best := &fallback
-		if fit.pool.ID == failed {
-			best = &retry
-		}
-		if !best.eligible || Degraded(fit.pool) != Degraded(best.pool) && !Degraded(fit.pool) || Degraded(fit.pool) == Degraded(best.pool) && (fit.units > best.units || (fit.units == best.units && fit.pool.ID < best.pool.ID)) {
-			*best = fit
-		}
-	}
-	if fallback.eligible {
-		return fallback
-	}
-	return retry
-}
-
-func governingPool(fits []poolFit, failed domain.ID) poolFit {
-	if failed != "" {
-		for _, fit := range fits {
-			if fit.pool.ID == failed {
-				return fit
-			}
-		}
-	}
-	best := fits[0]
-	for _, fit := range fits[1:] {
-		if fit.pool.ID < best.pool.ID {
-			best = fit
-		}
-	}
-	return best
 }
 
 func quotaReadings(units, capacity *int, at time.Time) (domain.Reading[int], domain.Reading[float64]) {
@@ -438,25 +318,6 @@ func Degraded(pool domain.PoolSnapshot) bool {
 // ProviderWait reports whether a blocked pool has a scheduled retry.
 func ProviderWait(pool domain.PoolSnapshot, now time.Time) bool {
 	return pool.RetryAt != nil && now.Before(*pool.RetryAt) && CircuitBlocked(pool, now)
-}
-
-// CapacityWait reports whether every pool serving runtime sits in an accepted backoff window
-// (open circuit with a vendor or backoff RetryAt still ahead). The run is waiting on provider
-// capacity until the earliest RetryAt, not stalled.
-func CapacityWait(pools []domain.PoolSnapshot, runtime string, now time.Time) (time.Time, bool) {
-	var until time.Time
-	for _, pool := range pools {
-		if pool.Runtime != runtime {
-			continue
-		}
-		if !ProviderWait(pool, now) {
-			return time.Time{}, false
-		}
-		if until.IsZero() || pool.RetryAt.Before(until) {
-			until = domain.UTC(*pool.RetryAt)
-		}
-	}
-	return until, !until.IsZero()
 }
 
 // CapacityWaitText is the one rendering of a provider-capacity wait.

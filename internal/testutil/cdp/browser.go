@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -58,13 +60,226 @@ func RequireChromium(t testing.TB) string {
 	return ""
 }
 
+// browserProcess owns one headless Chromium process and its profile directory.
+// At most one Page uses a browserProcess at a time; idle processes wait in the
+// package pool for the next Start call in the same test binary.
+type browserProcess struct {
+	bin      string
+	cmd      *exec.Cmd
+	in, out  *os.File
+	messages *bufio.Scanner
+	profile  string
+	logPath  string
+	nextID   int
+}
+
+var (
+	poolMu       sync.Mutex
+	idleBrowsers = map[string][]*browserProcess{}
+	startedCount atomic.Int64
+)
+
+func acquireBrowser(t testing.TB, bin string) *browserProcess {
+	t.Helper()
+	poolMu.Lock()
+	if list := idleBrowsers[bin]; len(list) > 0 {
+		proc := list[len(list)-1]
+		idleBrowsers[bin] = list[:len(list)-1]
+		poolMu.Unlock()
+		return proc
+	}
+	poolMu.Unlock()
+	return startBrowser(t, bin)
+}
+
+func releaseBrowser(proc *browserProcess) {
+	poolMu.Lock()
+	idleBrowsers[proc.bin] = append(idleBrowsers[proc.bin], proc)
+	poolMu.Unlock()
+}
+
+func startBrowser(t testing.TB, bin string) *browserProcess {
+	t.Helper()
+	// Chrome reads NUL-delimited requests on fd 3 and writes responses on fd 4.
+	chromeRead, send, err := os.Pipe()
+	check(t, err)
+	receive, chromeWrite, err := os.Pipe()
+	if err != nil {
+		_ = chromeRead.Close()
+		_ = send.Close()
+		t.Fatal(err)
+	}
+
+	profile, err := os.MkdirTemp("", "teuet-cdp-*")
+	if err != nil {
+		_ = chromeRead.Close()
+		_ = send.Close()
+		_ = receive.Close()
+		_ = chromeWrite.Close()
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(profile, "chrome.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		_ = chromeRead.Close()
+		_ = send.Close()
+		_ = receive.Close()
+		_ = chromeWrite.Close()
+		_ = os.RemoveAll(profile)
+		t.Fatal(err)
+	}
+
+	// Run Chromium under a shell leader in its own process group. When the test binary
+	// ends (normally, after a panic, or on timeout), the OS closes the debugging pipes,
+	// Chromium exits on EOF, and the shell removes the profile directory without needing
+	// a TestMain in any package.
+	cmd := exec.Command("/bin/sh", "-c",
+		`"$@"; st=$?; trap '' TERM; kill -TERM 0 2>/dev/null; rm -rf "$TEUET_CDP_PROFILE"; exit $st`,
+		"cdp-browser", bin,
+		"--headless", "--no-sandbox", "--disable-gpu",
+		"--disable-dev-shm-usage", "--remote-debugging-pipe",
+		"--user-data-dir="+profile, "about:blank",
+	)
+	cmd.Env = append(os.Environ(), "TEUET_CDP_PROFILE="+profile)
+	cmd.ExtraFiles = []*os.File{chromeRead, chromeWrite}
+	cmd.Stderr = logFile
+	// Own process group: renderer/zygote children must die with Chrome, or they keep
+	// writing into the profile while cleanup removes it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	err = cmd.Start()
+	_ = chromeRead.Close()
+	_ = chromeWrite.Close()
+	_ = logFile.Close()
+	if err != nil {
+		_ = send.Close()
+		_ = receive.Close()
+		_ = os.RemoveAll(profile)
+		t.Fatal(err)
+	}
+	startedCount.Add(1)
+
+	scan := bufio.NewScanner(receive)
+	scan.Buffer(nil, 24<<20)
+	scan.Split(func(data []byte, eof bool) (int, []byte, error) {
+		if end := bytes.IndexByte(data, 0); end >= 0 {
+			return end + 1, data[:end], nil
+		}
+		if eof && len(data) != 0 {
+			return 0, nil, fmt.Errorf("unterminated CDP frame")
+		}
+		return 0, nil, nil
+	})
+	return &browserProcess{
+		bin:      bin,
+		cmd:      cmd,
+		in:       send,
+		out:      receive,
+		messages: scan,
+		profile:  profile,
+		logPath:  logPath,
+	}
+}
+
+func (b *browserProcess) kill(t testing.TB) {
+	_ = b.in.Close()
+	_ = b.out.Close()
+	_ = syscall.Kill(-b.cmd.Process.Pid, syscall.SIGKILL)
+	_ = b.cmd.Wait()
+	if t != nil && t.Failed() {
+		data, _ := os.ReadFile(b.logPath)
+		t.Logf("Chromium stderr:\n%s", data[max(0, len(data)-2500):])
+	}
+	_ = os.RemoveAll(b.profile)
+}
+
+func (b *browserProcess) roundTrip(ctx context.Context, session, method string, params map[string]any, result any, onEvent func(session, method string, params json.RawMessage)) error {
+	b.nextID++
+	id := b.nextID
+	message := struct {
+		ID      int            `json:"id"`
+		Method  string         `json:"method"`
+		Params  map[string]any `json:"params,omitempty"`
+		Session string         `json:"sessionId,omitempty"`
+	}{id, method, params, session}
+	body, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		now := time.Now()
+		_ = b.in.SetWriteDeadline(now)
+		_ = b.out.SetReadDeadline(now)
+	})
+	defer stop()
+
+	deadline := time.Now().Add(6 * time.Second)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	if err := b.in.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	if err := b.out.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	if _, err := b.in.Write(append(body, 0)); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	for b.messages.Scan() {
+		if len(b.messages.Bytes()) == 0 {
+			continue
+		}
+		var response struct {
+			ID        int
+			SessionID string `json:"sessionId"`
+			Method    string
+			Result    json.RawMessage
+			Params    json.RawMessage
+			Error     *struct{ Message string }
+		}
+		if err := json.Unmarshal(b.messages.Bytes(), &response); err != nil {
+			return err
+		}
+		if response.ID != id {
+			if onEvent != nil {
+				onEvent(response.SessionID, response.Method, response.Params)
+			}
+			continue
+		}
+		if response.Error != nil {
+			return fmt.Errorf("CDP %s: %s", method, response.Error.Message)
+		}
+		if result != nil {
+			if err := json.Unmarshal(response.Result, result); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("CDP %s ended before a response: %w", method, b.messages.Err())
+}
+
 // Page is a single browser tab. Test actions are synchronous.
 type Page struct {
 	ctx            context.Context
-	in, out        *os.File
-	messages       *bufio.Scanner
+	mu             sync.Mutex
+	proc           *browserProcess
+	browserContext string
 	session        string
-	id             int
+	inCall         bool
+	broken         bool
+	disposed       bool
+	disposeErr     error
+	stopAfter      func() bool
 	navigated      bool
 	allowBootstrap bool
 	errors         []string
@@ -84,53 +299,26 @@ type netTiming struct {
 
 func Start(t testing.TB, ctx context.Context, bin string) *Page {
 	t.Helper()
-	// Chrome reads NUL-delimited requests on fd 3 and writes responses on fd 4.
-	chromeRead, send, err := os.Pipe()
-	check(t, err)
-	defer chromeRead.Close()
-	t.Cleanup(func() { _ = send.Close() })
-	receive, chromeWrite, err := os.Pipe()
-	check(t, err)
-	defer chromeWrite.Close()
-	t.Cleanup(func() { _ = receive.Close() })
+	proc := acquireBrowser(t, bin)
+	page := &Page{ctx: ctx, proc: proc}
+	// Dispose the browser context as soon as ctx is cancelled (for example by a test's
+	// defer cancel() running before defer srv.Close()), so open SSE connections close
+	// before httptest.Server.Close waits on them. The browser process stays owned by
+	// this Page until t.Cleanup decides whether to reuse or kill it.
+	page.stopAfter = context.AfterFunc(ctx, page.onContextDone)
+	t.Cleanup(func() { page.close(t) })
 
-	profile := t.TempDir()
-	logPath := filepath.Join(profile, "chrome.log")
-	log, err := os.Create(logPath)
-	check(t, err)
-	cmd := exec.CommandContext(ctx, bin, "--headless", "--no-sandbox", "--disable-gpu",
-		"--disable-dev-shm-usage", "--remote-debugging-pipe", "--user-data-dir="+profile, "about:blank")
-	cmd.ExtraFiles = []*os.File{chromeRead, chromeWrite}
-	cmd.Stderr = log
-	// Own process group: renderer/zygote children must die with Chrome, or they keep
-	// writing into the profile while t.TempDir cleanup removes it.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = cmd.Start()
-	_ = log.Close()
-	check(t, err)
-	t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-		if t.Failed() {
-			data, _ := os.ReadFile(logPath)
-			t.Logf("Chromium stderr:\n%s", data[max(0, len(data)-2500):])
-		}
-	})
+	var bc struct{ BrowserContextID string }
+	page.Call(t, "Target.createBrowserContext", nil, &bc)
+	page.mu.Lock()
+	page.browserContext = bc.BrowserContextID
+	page.mu.Unlock()
 
-	scan := bufio.NewScanner(receive)
-	scan.Buffer(nil, 24<<20)
-	scan.Split(func(data []byte, eof bool) (int, []byte, error) {
-		if end := bytes.IndexByte(data, 0); end >= 0 {
-			return end + 1, data[:end], nil
-		}
-		if eof && len(data) != 0 {
-			return 0, nil, fmt.Errorf("unterminated CDP frame")
-		}
-		return 0, nil, nil
-	})
-	page := &Page{ctx: ctx, in: send, out: receive, messages: scan}
 	var target struct{ TargetID string }
-	page.Call(t, "Target.createTarget", map[string]any{"url": "about:blank"}, &target)
+	page.Call(t, "Target.createTarget", map[string]any{
+		"url":              "about:blank",
+		"browserContextId": bc.BrowserContextID,
+	}, &target)
 	var session struct{ SessionID string }
 	page.Call(t, "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &session)
 	page.session = session.SessionID
@@ -143,55 +331,116 @@ func Start(t testing.TB, ctx context.Context, bin string) *Page {
 	return page
 }
 
-func (p *Page) Call(t testing.TB, method string, params map[string]any, result any) {
-	t.Helper()
-	p.id++
-	session := p.session
-	if strings.HasPrefix(method, "Browser.") {
-		session = ""
-	}
-	message := struct {
-		ID      int            `json:"id"`
-		Method  string         `json:"method"`
-		Params  map[string]any `json:"params,omitempty"`
-		Session string         `json:"sessionId,omitempty"`
-	}{p.id, method, params, session}
-	body, err := json.Marshal(message)
-	check(t, err)
-	check(t, p.ctx.Err())
-	deadline := time.Now().Add(6 * time.Second)
-	if limit, ok := p.ctx.Deadline(); ok && limit.Before(deadline) {
-		deadline = limit
-	}
-	check(t, p.in.SetWriteDeadline(deadline))
-	check(t, p.out.SetReadDeadline(deadline))
-	_, err = p.in.Write(append(body, 0))
-	check(t, err)
-	for p.messages.Scan() {
-		if len(p.messages.Bytes()) == 0 {
-			continue
-		}
-		var response struct {
-			ID     int
-			Method string
-			Result json.RawMessage
-			Params json.RawMessage
-			Error  *struct{ Message string }
-		}
-		check(t, json.Unmarshal(p.messages.Bytes(), &response))
-		if response.ID != p.id {
-			p.inspect(t, response.Method, response.Params)
-			continue
-		}
-		if response.Error != nil {
-			t.Fatalf("CDP %s: %s", method, response.Error.Message)
-		}
-		if result != nil {
-			check(t, json.Unmarshal(response.Result, result))
-		}
+func (p *Page) onContextDone() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.proc == nil || p.disposed {
 		return
 	}
-	t.Fatalf("CDP %s ended before a response: %v", method, p.messages.Err())
+	if p.inCall {
+		p.broken = true
+		now := time.Now()
+		_ = p.proc.in.SetWriteDeadline(now)
+		_ = p.proc.out.SetReadDeadline(now)
+		return
+	}
+	if p.browserContext == "" {
+		return
+	}
+	disposeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := p.proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
+		"browserContextId": p.browserContext,
+	}, nil, nil)
+	cancel()
+	p.disposed = true
+	if err != nil {
+		p.disposeErr = err
+		_ = syscall.Kill(-p.proc.cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+func (p *Page) close(t testing.TB) {
+	if p.stopAfter != nil {
+		p.stopAfter()
+	}
+	p.mu.Lock()
+	proc := p.proc
+	p.proc = nil
+	broken := p.broken || p.disposeErr != nil
+	disposed := p.disposed
+	bc := p.browserContext
+	p.mu.Unlock()
+	if proc == nil {
+		return
+	}
+	if t.Failed() || broken || errors.Is(p.ctx.Err(), context.DeadlineExceeded) || bc == "" {
+		proc.kill(t)
+		return
+	}
+	if !disposed {
+		disposeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
+			"browserContextId": bc,
+		}, nil, nil)
+		cancel()
+		if err != nil {
+			proc.kill(t)
+			return
+		}
+	}
+	releaseBrowser(proc)
+}
+
+func (p *Page) Call(t testing.TB, method string, params map[string]any, result any) {
+	t.Helper()
+	p.mu.Lock()
+	if p.proc == nil || p.broken || p.disposed {
+		p.broken = true
+		p.mu.Unlock()
+		if err := p.ctx.Err(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("CDP %s: page is closed", method)
+	}
+	if err := p.ctx.Err(); err != nil {
+		p.broken = true
+		p.mu.Unlock()
+		t.Fatal(err)
+	}
+	proc := p.proc
+	bc := p.browserContext
+	p.inCall = true
+	p.mu.Unlock()
+
+	session := p.session
+	if strings.HasPrefix(method, "Browser.") || strings.HasPrefix(method, "Target.") {
+		session = ""
+	}
+	if method == "Browser.setDownloadBehavior" && bc != "" {
+		if _, ok := params["browserContextId"]; !ok {
+			scoped := make(map[string]any, len(params)+1)
+			for k, v := range params {
+				scoped[k] = v
+			}
+			scoped["browserContextId"] = bc
+			params = scoped
+		}
+	}
+	err := proc.roundTrip(p.ctx, session, method, params, result, func(evSession, evMethod string, evParams json.RawMessage) {
+		if evSession == "" || evSession == p.session {
+			p.inspect(t, evMethod, evParams)
+		}
+	})
+
+	p.mu.Lock()
+	p.inCall = false
+	if err != nil {
+		p.broken = true
+	}
+	p.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (p *Page) inspect(t testing.TB, method string, params json.RawMessage) {

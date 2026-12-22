@@ -15,6 +15,7 @@ import (
 )
 
 func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -82,6 +83,7 @@ func TestFleetPoolShowsQuotaOrReason(t *testing.T) {
 }
 
 func TestFleetShowsReserve(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	pools := *view.Pools.Value

@@ -13,6 +13,7 @@ import (
 // TestEvolutionHumanOnlyParamsLayoutAndTrajectorySize: the human-only parameter list is a full-width wrapping list of
 // chips that each fit their text, and the version trajectory stays at reading size on a wide screen.
 func TestEvolutionHumanOnlyParamsLayoutAndTrajectorySize(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView { return domain.EfficiencyView{} })
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

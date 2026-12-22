@@ -4,6 +4,7 @@ import "testing"
 
 // The panel leads with the stages; the raw task prompt is reference material at the end, one paragraph until opened.
 func TestDetailPanelStagesBeforeGoalAndGoalClamped(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `window.__goal = "### Task\n- first item\n- **second** item\n\nSecond paragraph of the prompt.\n\n" + "filler ".repeat(300)`)

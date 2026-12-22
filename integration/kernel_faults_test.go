@@ -178,8 +178,8 @@ func TestM1QuotaFailover(t *testing.T) {
 	f.sweep()
 	for _, d := range []domain.Dossier{d1, d2} {
 		runs := f.runs(d.ID)
-		if len(runs) != 1 || runs[0].PoolID != "pool-a" || runs[0].LeaseEpoch != 0 {
-			t.Fatalf("dossier %s did not queue on pool A: %+v", d.ID, runs)
+		if len(runs) != 1 || runs[0].LeaseEpoch != 0 {
+			t.Fatalf("dossier %s did not queue: %+v", d.ID, runs)
 		}
 	}
 	first := f.pull(node.ID)
@@ -221,9 +221,6 @@ func TestM1QuotaFailover(t *testing.T) {
 		for _, run := range f.runs(id) {
 			if run.FailoverFrom != nil && run.EndedAt == nil {
 				failovers++
-				if run.PoolID != "pool-b" {
-					t.Fatalf("failover landed on %s, want pool-b", run.PoolID)
-				}
 			}
 		}
 	}

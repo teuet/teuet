@@ -9,6 +9,7 @@ import (
 // An Objective with an empty Key Result still prints one honest measure (KRs achieved, never a percent); the
 // empty KR itself says "No work yet" instead of folding into the Objective's own figure (SPEC §2.1, §2.3, §2.6).
 func TestWorkOutlineSpacingAndConsistentObjectiveMeasure(t *testing.T) {
+	t.Parallel()
 	view := workBoard([]wObj{
 		{title: "Hollow objective", krs: []wKR{{title: "Done", items: landed(3), cancelled: 10, closed: true}, {title: "Empty"}}},
 		{title: "Full objective", krs: []wKR{{title: "Busy", items: append(landed(1), wItem{state: domain.DossierRunning})}}},

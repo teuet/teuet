@@ -117,11 +117,7 @@ func evaluateDossierTrigger(
 	}
 
 	trigger := func(kind domain.AuditTriggerKind, priority int, hash domain.Hash) (AuditTrigger, bool) {
-		var workerRuntime string
-		if worker := latestRun(dRuns, func(r domain.Run) bool { return r.Role == domain.RunWorker }); worker != nil {
-			workerRuntime = worker.Runtime
-		}
-		return AuditTrigger{DossierID: d.ID, Kind: kind, Priority: priority, EvidenceHash: hash, WorkerRuntime: workerRuntime}, true
+		return AuditTrigger{DossierID: d.ID, Kind: kind, Priority: priority, EvidenceHash: hash}, true
 	}
 	budgetRatio, dimension := budget.Utilization(d.Budget)
 	inExecution := d.State == domain.DossierOpen || d.State == domain.DossierRunning

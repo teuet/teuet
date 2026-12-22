@@ -50,6 +50,9 @@ type service struct {
 	// truth, same class as retentionHour above.
 	batchSuiteMu sync.Mutex
 	batchSuite   batchSuiteState
+	// emptyPulls holds the time of each node's last pull that found nothing (SPEC §4.3).
+	emptyPullsMu sync.Mutex
+	emptyPulls   map[domain.ID]time.Time
 }
 
 var (

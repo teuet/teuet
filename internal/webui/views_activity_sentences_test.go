@@ -16,6 +16,7 @@ import (
 // "for", "on" immediately before nothing) or a trailing colon, and an item that landed always says "Landed" —
 // never "approved and landed" for one kind and "approved" for another when both actually landed (SPEC §4.1).
 func TestActivityEntriesReadAsSentencesWithoutDanglingWords(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	goal := feedLine("goal-1", "goal_acceptance", 5*time.Minute, "O1.KR1.W1")
 	findingActed := feedLine("finding-1", "finding_acted", 10*time.Minute, "O2.KR1.W1")
@@ -68,6 +69,7 @@ func TestActivityEntriesReadAsSentencesWithoutDanglingWords(t *testing.T) {
 // Grouped multi-item entries show each item as its own handle + title line, up to three, then a "+N more" line
 // that expands the remaining items (handle + title) in place on click; a second click folds it back.
 func TestActivityGroupedEntriesListTitles(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	handles := []string{"O1.KR1.W1", "O1.KR1.W2", "O1.KR1.W3", "O1.KR1.W4", "O1.KR1.W5"}
 	bulk := feedLine("bulk-1", "landed", 5*time.Minute, handles...)
@@ -135,6 +137,7 @@ func TestActivityGroupedEntriesListTitles(t *testing.T) {
 // the catch-all ◆ for every other KR/objective or delivery change), the same kind always renders the same
 // glyph, and no entry ever shows the old bare "•".
 func TestActivityOneGlyphPerKind(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var at time.Duration
 	next := func(kind string, handles ...string) domain.TeamDecision {
@@ -185,6 +188,7 @@ func TestActivityOneGlyphPerKind(t *testing.T) {
 // At 390px a single-item entry is always exactly two lines (the title line ellipsises instead of wrapping) and
 // no taller than 64px, even with real live-length titles.
 func TestActivityPhoneEntryTwoLinesWithLongTitles(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	d1 := feedLine("d1", "landed", 5*time.Minute, "O4.KR2.W11")
 	d2 := feedLine("d2", "approve", 10*time.Minute, "O4.KR2.W12")

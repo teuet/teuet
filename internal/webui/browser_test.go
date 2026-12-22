@@ -17,6 +17,7 @@ import (
 )
 
 func TestWebShellHeadlessBrowser(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	const (

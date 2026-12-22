@@ -19,6 +19,7 @@ import (
 // request (the regression network log showed 28d, then 7d, then a 7d re-fetch every ~5s; audit
 // finding 2FXWYOUF: even an empty cache must not double-fetch).
 func TestInsightsFetchesEfficiencyOnce(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := liveShapedEfficiency(mock.efficiency)

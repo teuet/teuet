@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorkKRHeaderShowsOutlook(t *testing.T) {
+	t.Parallel()
 	board := workBoard([]wObj{{title: "Ship the release", krs: []wKR{
 		{title: "Verify the release", items: []wItem{{state: domain.DossierOpen}}},
 		{title: "Publish the release", items: []wItem{{state: domain.DossierOpen}}},

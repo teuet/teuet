@@ -20,7 +20,7 @@ func TestExcludedRuntimeGetsNoModelRun(t *testing.T) {
 
 	runtimes := func(role domain.RunRole, caps ...string) (got []string, out filterOutcome) {
 		d.RequiredCapabilities = caps
-		out = filterArms(nodes, pools, &d, role, domain.TierMid, "", nil, now, false, nil)
+		out = filterArms(nodes, pools, &d, role, false, "", nil, now, nil, nil)
 		for _, arm := range out.survivors {
 			got = append(got, arm.pool.Runtime+"/"+modelName(arm.model))
 		}
@@ -51,7 +51,7 @@ func TestExcludedRuntimeGetsNoModelRun(t *testing.T) {
 	}
 	// Verifier and merge runs use no model and are not affected.
 	for _, role := range []domain.RunRole{domain.RunVerifier, domain.RunMerge} {
-		if got, _ := runtimes(role, "not:codex", "not:claude"); len(got) != 2 {
+		if got, _ := runtimes(role, "not:codex", "not:claude"); len(got) != 1 || got[0] != "/" {
 			t.Fatalf("%s must ignore exclusions: %v", role, got)
 		}
 	}

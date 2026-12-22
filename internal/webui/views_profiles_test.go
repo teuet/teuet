@@ -12,6 +12,7 @@ import (
 )
 
 func TestInsightsRendersModelProfiles(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	srv := insightsServer(t, func(int) domain.EfficiencyView {
 		view := liveShapedEfficiency(newGovMockState().efficiency)
@@ -73,6 +74,7 @@ func TestInsightsRendersModelProfiles(t *testing.T) {
 }
 
 func TestFleetPoolRowShowsProfileHeadline(t *testing.T) {
+	t.Parallel()
 	chrome := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	view.PoolProfiles = map[domain.ID]domain.PoolProfileHeadline{"pool-1": {

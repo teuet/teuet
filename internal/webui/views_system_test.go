@@ -103,6 +103,7 @@ func systemProbeServer(t *testing.T) *httptest.Server {
 // TestSharedBlockMeterAndStateChipPrimitives exercises the three shared primitives wave 1 builds on: block()'s
 // band and rail, meter()'s equal segments and proportional fill, and stateChip()'s tone.
 func TestSharedBlockMeterAndStateChipPrimitives(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv := systemProbeServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -200,6 +201,7 @@ func systemShellServer(t *testing.T, owner, l3 *atomic.Int32) *httptest.Server {
 // would read as a second "needs you" badge next to a Decisions page that says "Nothing needs you"), and Back
 // restores the scroll position of the route it returns to.
 func TestShellSearchButtonActivityCountAndScrollRestore(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	var owner, l3 atomic.Int32
 	owner.Store(2)

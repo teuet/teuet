@@ -236,6 +236,7 @@ func TestAssetsVersionDerivesFromEmbeddedContent(t *testing.T) {
 }
 
 func TestRelativeTimeNeverFutureForRecentEvents(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(webui.Handler())
 	defer srv.Close()
 	browser, cancel := workBrowser(t)

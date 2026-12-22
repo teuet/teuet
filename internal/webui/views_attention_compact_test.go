@@ -4,6 +4,7 @@ import "testing"
 
 // TestNeedsYouItemIsCompact pins the item's three lines: handle · title, kind + clamped summary, buttons.
 func TestNeedsYouItemIsCompact(t *testing.T) {
+	t.Parallel()
 	b := queueBrowser(t, queueServer(t), false)
 	b.Eval(t, `show([item("a", "finding", { title: "Portal redesign wave ".repeat(30), summary: "P1 · " + "Fix the thing before delivery. ".repeat(40) }),
 		item("b", "confirm", { summary: "probes 3/3 · review approve · audit 0 open" })])`)

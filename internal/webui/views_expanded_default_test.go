@@ -15,6 +15,7 @@ import (
 // The human-only parameter list is the one deliberate exception (SPEC §4.3): it is permanent, unreachable
 // reference data, not something an operator needs on first read, so it folds behind its own count line.
 func TestViewsRenderExpandedByDefault(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	gov := httptest.NewServer(newGovMockState().handler(t))
 	defer gov.Close()

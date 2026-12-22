@@ -540,12 +540,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		b.WriteByte('\n')
 	})
 	dossierSection(&b, "Runs", view.Runs, func(r runJSON) {
-		outcome := "active"
+		outcome := pick(r.LeaseEpoch == 0, "queued", "active")
 		if r.Outcome != nil {
 			outcome = string(*r.Outcome)
 		}
 		fmt.Fprintf(&b, "    - %s  %s  runtime=%s  node=%s  epoch=%d  outcome=%s",
-			shortID(r.ID), r.Role, r.Runtime, nodeDisplayOrDash(r.NodeID), r.LeaseEpoch, outcome)
+			shortID(r.ID), r.Role, cmp.Or(r.Runtime, "-"), nodeDisplayOrDash(r.NodeID), r.LeaseEpoch, outcome)
 		if r.ModelTier != nil && *r.ModelTier != "" {
 			fmt.Fprintf(&b, "  tier=%s", *r.ModelTier)
 		}

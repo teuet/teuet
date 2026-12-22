@@ -36,8 +36,8 @@ func TestRoutingSkipsPoolNodeNoLongerServes(t *testing.T) {
 		t.Fatalf("WaitReason = %q, want %q", res.WaitReason, domain.WaitNode)
 	}
 
-	// A node's Pull must never grant a lease on it either, even if an already
-	// queued run was pinned to it before the pool went unavailable.
+	// A node's Pull must never grant a lease on it either, also not
+	// to a run queued before the pool went unavailable.
 	nodePool := p
 	queued := domain.Run{
 		ID: "run-queued", DossierID: &d.ID, Role: domain.RunWorker, PoolID: p.ID,

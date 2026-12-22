@@ -57,6 +57,7 @@ export const messages = {
   "status.running": { en: "Running", zh: "进行中" },
   "status.open": { en: "Open", zh: "待处理" },
   "status.active": { en: "Active", zh: "活跃" },
+  "status.queued": { en: "Queued", zh: "排队中" },
   "status.delivered": { en: "Awaiting confirmation", zh: "待确认" },
   "status.confirmed": { en: "Confirmed", zh: "已确认" },
   "status.cancelled": { en: "Cancelled", zh: "已取消" },

@@ -17,6 +17,7 @@ import (
 // element is used anywhere for workers, nodes or pools. It also covers requirement 3: each node's own
 // version renders against the fleet-wide target, with "update available" or "pinned" where relevant.
 func TestFleetNodeBlockContainsItsWorkersAndPools(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -90,6 +91,7 @@ func fourPoolGapsFixture() domain.NowView {
 // reason once (never grouped into a "Measurement gaps" list), and the healthy (closed) circuit stays silent
 // while the open one shows a chip.
 func TestFleetStatesEachGapOnceAndHidesHealthyCircuit(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fourPoolGapsFixture()
 	var served atomic.Pointer[domain.NowView]
@@ -145,6 +147,7 @@ func offlineCollapseFixture() domain.NowView {
 // TestFleetUncappedBudgetAndOfflineNodesCollapse: an uncapped budget prints "No spending cap" with no dollar
 // amount, and three offline nodes collapse to one short line naming all three that expands to their blocks.
 func TestFleetUncappedBudgetAndOfflineNodesCollapse(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := offlineCollapseFixture()
 	var served atomic.Pointer[domain.NowView]
@@ -186,6 +189,7 @@ func TestFleetUncappedBudgetAndOfflineNodesCollapse(t *testing.T) {
 // on every restart and identifies nothing a person acts on, so it stays reachable only as the
 // element's title tooltip, in full.
 func TestFleetShowsNodeInstanceAndBuild(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	nodes := *view.Nodes.Value
@@ -264,6 +268,7 @@ func nodeQuotaStaleFixture() domain.NowView {
 // node header states it once; the pool rows underneath drop their own copy of the same sentence (L3
 // screenshot review #2). A node whose pool has a measured reading carries no such note.
 func TestFleetNodeQuotaStalenessShownOnce(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := nodeQuotaStaleFixture()
 	var served atomic.Pointer[domain.NowView]

@@ -1,0 +1,452 @@
+package nodeagent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+func TestReworkStartsFromEarlierDelivery(t *testing.T) {
+	t.Run("replays onto moved main and measures against main", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-replay")
+
+		// First worker delivers feature.txt from the original main.
+		firstWT, err := wm.Prepare(t.Context(), repo, dossierID, "run-1", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(firstWT.Path, "feature.txt"), []byte("alice v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, firstWT.Path, "add", "feature.txt")
+		testGit(t, firstWT.Path, "commit", "-m", "add feature")
+		firstOID := testGit(t, firstWT.Path, "rev-parse", "HEAD")
+		if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, firstWT); err != nil {
+			t.Fatal(err)
+		}
+		delivered, err := plugin.PutCommit(casRoot, firstOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// main moves forward on a different file before the rework runs.
+		if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("bob on main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repo, "add", "other.txt")
+		testGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", "advance main")
+		movedMain := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+		var gotPrompt, gotOther, gotFeature, tip string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				gotPrompt = req.Prompt
+				b1, err := os.ReadFile(filepath.Join(req.CWD, "other.txt"))
+				if err != nil {
+					return err
+				}
+				gotOther = string(b1)
+				b2, err := os.ReadFile(filepath.Join(req.CWD, "feature.txt"))
+				if err != nil {
+					return err
+				}
+				gotFeature = string(b2)
+				if err := os.WriteFile(filepath.Join(req.CWD, "feature.txt"), []byte("alice v2\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "feature.txt")
+				testGit(t, req.CWD, "commit", "--amend", "--no-edit")
+				tip = testGit(t, req.CWD, "rev-parse", "HEAD")
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: uniqueRunID(t), DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, Brief: "fix feature",
+			BaseRefs:       map[domain.ID]string{"repo-1": "refs/heads/main"},
+			PathClaims:     []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+
+		if !strings.HasPrefix(gotPrompt, replayedDeliveryPrompt) {
+			t.Fatalf("prompt = %q, want prefix %q", gotPrompt, replayedDeliveryPrompt)
+		}
+		if gotOther != "bob on main\n" || gotFeature != "alice v1\n" {
+			t.Fatalf("replayed worktree had other=%q feature=%q", gotOther, gotFeature)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipt = %+v, want RunSucceeded", client.receipts)
+		}
+		receipt := client.receipts[0]
+		if receipt.DeliverySHA256 == nil {
+			t.Fatal("missing delivery commit")
+		}
+		deliveredOID, err := plugin.ReadCommit(casRoot, *receipt.DeliverySHA256)
+		if err != nil || deliveredOID != tip {
+			t.Fatalf("delivered OID = %q (%v), want %q", deliveredOID, err, tip)
+		}
+		count := testGit(t, repo, "rev-list", "--count", movedMain+".."+tip)
+		if count != "1" {
+			t.Fatalf("commits on top of main = %q, want 1", count)
+		}
+		var sawFeature, sawOther bool
+		for _, stat := range receipt.FileStats {
+			if stat.Path == "feature.txt" {
+				sawFeature = true
+			}
+			if stat.Path == "other.txt" {
+				sawOther = true
+			}
+		}
+		if !sawFeature || sawOther {
+			t.Fatalf("file stats = %+v, want feature.txt measured against main without other.txt", receipt.FileStats)
+		}
+	})
+
+	t.Run("main moves after prepare and patch measures against prepared base", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		baseWM := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-moved-after-prepare")
+		initialMain := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+		firstWT, err := baseWM.Prepare(t.Context(), repo, dossierID, "run-1", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(firstWT.Path, "feature.txt"), []byte("alice v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, firstWT.Path, "add", "feature.txt")
+		testGit(t, firstWT.Path, "commit", "-m", "add feature")
+		firstOID := testGit(t, firstWT.Path, "rev-parse", "HEAD")
+		if err := baseWM.(*gitWorktreeManager).publishWorker(t.Context(), repo, firstWT); err != nil {
+			t.Fatal(err)
+		}
+		delivered, err := plugin.PutCommit(casRoot, firstOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wm := &prepareHookWorktreeManager{
+			WorktreeManager: baseWM,
+			afterPrepare: func() {
+				if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("bob on main\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				testGit(t, repo, "add", "other.txt")
+				testGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", "advance main after prepare")
+			},
+		}
+
+		var count string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				if err := os.WriteFile(filepath.Join(req.CWD, "feature.txt"), []byte("alice v2\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "feature.txt")
+				testGit(t, req.CWD, "commit", "--amend", "--no-edit")
+				count = testGit(t, req.CWD, "rev-list", "--count", initialMain+"..HEAD")
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: uniqueRunID(t), DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, Brief: "fix feature",
+			BaseRefs:       map[domain.ID]string{"repo-1": "refs/heads/main"},
+			PathClaims:     []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipt = %+v, want RunSucceeded", client.receipts)
+		}
+		receipt := client.receipts[0]
+		if count != "1" {
+			t.Fatalf("commits on top of prepared base = %q, want 1", count)
+		}
+		var sawFeature, sawOther bool
+		for _, stat := range receipt.FileStats {
+			if stat.Path == "feature.txt" {
+				sawFeature = true
+			}
+			if stat.Path == "other.txt" {
+				sawOther = true
+			}
+		}
+		if !sawFeature || sawOther {
+			t.Fatalf("file stats = %+v, want only feature.txt against prepared base", receipt.FileStats)
+		}
+	})
+
+	t.Run("run that changes nothing is refused", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-noop")
+
+		firstWT, err := wm.Prepare(t.Context(), repo, dossierID, "run-1", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(firstWT.Path, "feature.txt"), []byte("alice v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, firstWT.Path, "add", "feature.txt")
+		testGit(t, firstWT.Path, "commit", "-m", "add feature")
+		firstOID := testGit(t, firstWT.Path, "rev-parse", "HEAD")
+		if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, firstWT); err != nil {
+			t.Fatal(err)
+		}
+		delivered, err := plugin.PutCommit(casRoot, firstOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: uniqueRunID(t), DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, Brief: "fix feature",
+			BaseRefs:       map[domain.ID]string{"repo-1": "refs/heads/main"},
+			PathClaims:     []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunFailed {
+			t.Fatalf("receipt = %+v, want RunFailed", client.receipts)
+		}
+		if client.receipts[0].DeliverySHA256 != nil {
+			t.Fatalf("expected no delivery on unchanged HEAD, got %v", *client.receipts[0].DeliverySHA256)
+		}
+		if !strings.Contains(client.receipts[0].ErrorMessage, noCommitMessage) {
+			t.Fatalf("error = %q, want %q", client.receipts[0].ErrorMessage, noCommitMessage)
+		}
+	})
+}
+
+func TestReworkWithoutEarlierCommitStartsFromMain(t *testing.T) {
+	t.Run("missing commit starts from main without sentence", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-missing")
+		mainOID := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+		// Put a commit OID that does not exist in this repository.
+		missing, err := plugin.PutCommit(casRoot, strings.Repeat("a", 40))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var gotPrompt, gotHEAD string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				gotPrompt = req.Prompt
+				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+				if err := os.WriteFile(filepath.Join(req.CWD, "fresh.txt"), []byte("bob\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "fresh.txt")
+				testGit(t, req.CWD, "commit", "-m", "fresh commit")
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: uniqueRunID(t), DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, Brief: "implement feature",
+			BaseRefs:       map[domain.ID]string{"repo-1": "refs/heads/main"},
+			PathClaims:     []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: missing.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if gotHEAD != mainOID {
+			t.Fatalf("starting HEAD = %q, want main %q", gotHEAD, mainOID)
+		}
+		if strings.Contains(gotPrompt, replayedDeliveryPrompt) {
+			t.Fatalf("prompt unexpectedly contains replay sentence: %q", gotPrompt)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipt = %+v, want RunSucceeded", client.receipts)
+		}
+	})
+
+	t.Run("conflict starts from main without sentence", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		dossierID := domain.ID("d-conflict")
+
+		if err := os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("base\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repo, "add", "shared.txt")
+		testGit(t, repo, "commit", "-m", "add shared")
+
+		firstWT, err := wm.Prepare(t.Context(), repo, dossierID, "run-1", false, "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(firstWT.Path, "shared.txt"), []byte("alice edit\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, firstWT.Path, "add", "shared.txt")
+		testGit(t, firstWT.Path, "commit", "-m", "alice shared")
+		firstOID := testGit(t, firstWT.Path, "rev-parse", "HEAD")
+		if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, firstWT); err != nil {
+			t.Fatal(err)
+		}
+		delivered, err := plugin.PutCommit(casRoot, firstOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Conflicting edit on main.
+		if err := os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("bob edit\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repo, "add", "shared.txt")
+		testGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", "bob shared")
+		movedMain := testGit(t, repo, "rev-parse", "refs/heads/main")
+
+		var gotPrompt, gotHEAD, gotShared string
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				gotPrompt = req.Prompt
+				gotHEAD = testGit(t, req.CWD, "rev-parse", "HEAD")
+				b, err := os.ReadFile(filepath.Join(req.CWD, "shared.txt"))
+				if err != nil {
+					return err
+				}
+				gotShared = string(b)
+				if err := os.WriteFile(filepath.Join(req.CWD, "shared.txt"), []byte("resolved\n"), 0o600); err != nil {
+					return err
+				}
+				testGit(t, req.CWD, "add", "shared.txt")
+				testGit(t, req.CWD, "commit", "-m", "fresh on main")
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: uniqueRunID(t), DossierID: &dossierID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{
+			Leased: true, Run: &run, Brief: "implement feature",
+			BaseRefs:       map[domain.ID]string{"repo-1": "refs/heads/main"},
+			PathClaims:     []domain.PathClaim{{RepoID: "repo-1"}},
+			ReviewArtifact: delivered.SHA256,
+		}}}
+		ag := New(Config{
+			NodeID: "node-1", CASRoot: casRoot, RepoRoots: map[domain.ID]string{"repo-1": repo},
+			Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{baseTime})
+
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if gotHEAD != movedMain || gotShared != "bob edit\n" {
+			t.Fatalf("starting HEAD=%q shared=%q, want main=%q bob edit", gotHEAD, gotShared, movedMain)
+		}
+		if strings.Contains(gotPrompt, replayedDeliveryPrompt) {
+			t.Fatalf("prompt unexpectedly contains replay sentence: %q", gotPrompt)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipt = %+v, want RunSucceeded", client.receipts)
+		}
+	})
+}
+
+type prepareHookWorktreeManager struct {
+	WorktreeManager
+	afterPrepare func()
+}
+
+func (m *prepareHookWorktreeManager) Prepare(ctx context.Context, repoRoot string, dossierID, runID domain.ID, readOnly bool, baseRef string) (Worktree, error) {
+	wt, err := m.WorktreeManager.Prepare(ctx, repoRoot, dossierID, runID, readOnly, baseRef)
+	if err == nil && m.afterPrepare != nil {
+		m.afterPrepare()
+	}
+	return wt, err
+}

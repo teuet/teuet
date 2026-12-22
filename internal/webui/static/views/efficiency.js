@@ -414,6 +414,7 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
   page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
   if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
 
+  if (view.model_use) page.appendChild(modelUseSection(view.model_use));
   if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
   page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
   page.appendChild(auditDetails(ah, asOf, ctx, handles, days, anyPrior));
@@ -439,6 +440,41 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
 }
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
+
+function modelUseSection(rows) {
+  const title = t('efficiency.modelUse.title');
+  if (!rows.length) return section('model-use', title, null, renderEmptyState(t('efficiency.modelUse.empty')));
+
+  const cols = [
+    ['runtime', null],
+    ['model', null],
+    ['role', null],
+    ['runs', null],
+    ['tokens', (v) => fmtNum(v, 0)],
+    ['share', fmtPct],
+    ['firstPass', fmtPct],
+    ['tokensPerConfirmed', (v) => fmtNum(v, 0)],
+    ['costPerConfirmed', fmtUSD],
+  ];
+  const head = el('thead', {}, el('tr', {},
+    ...cols.map(([k]) => el('th', { scope: 'col' }, t(`efficiency.modelUse.${k}`)))));
+  const trs = rows.map((row) => {
+    const model = [row.model, row.effort].filter(Boolean).join('@');
+    return el('tr', { 'data-key': JSON.stringify([row.runtime, row.model, row.effort || '', row.role]) },
+      el('td', { class: 'mono' }, row.runtime),
+      el('td', { class: 'mono' }, model),
+      el('td', {}, row.role),
+      el('td', { class: 'mono num' }, String(row.runs ?? 0)),
+      el('td', { class: 'mono num' }, renderReading(row.tokens, (v) => fmtNum(v, 0))),
+      el('td', { class: 'mono num' }, renderReading(row.runtime_token_share, fmtPct)),
+      el('td', { class: 'mono num' }, renderReading(row.first_pass_rate, fmtPct)),
+      el('td', { class: 'mono num' }, renderReading(row.tokens_per_confirmed, (v) => fmtNum(v, 0))),
+      el('td', { class: 'mono num' }, renderReading(row.cost_per_confirmed, fmtUSD)));
+  });
+  return section('model-use', title, null,
+    el('div', { class: 'table-wrap model-use-wrap', 'data-key': 'rows' },
+      el('table', { class: 'table model-use-table', 'aria-label': title }, head, el('tbody', {}, ...trs))));
+}
 
 function profilesSection(profiles, total) {
   const title = t('efficiency.profiles.title');

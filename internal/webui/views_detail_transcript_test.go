@@ -6,6 +6,7 @@ import "testing"
 // artifact (the node's run transcript, SPEC §9.1, §11.3) gets its own Transcript evidence link;
 // an attempt with no log artifact gets none.
 func TestDetailAttemptShowsTranscriptLink(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();
@@ -28,6 +29,7 @@ func TestDetailAttemptShowsTranscriptLink(t *testing.T) {
 // worker run shows exactly one Evidence arrow on the run line -- it no longer also gets a second,
 // bare arrow of its own underneath the outcome pill for the delivery (L3 screenshot review #1).
 func TestDetailBuildStageShowsTranscriptLinkOnce(t *testing.T) {
+	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();

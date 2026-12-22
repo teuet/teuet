@@ -12,15 +12,12 @@ import (
 func TestResumeHintDropsForeignSession(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name                 string
-		predecessor          string // runtime of the predecessor run
-		queuedPool, queuedRT string // arm chosen when the run was queued
-		wantSession          string
+		name        string
+		predecessor string // runtime of the predecessor run
+		wantSession string
 	}{
-		{"another runtime", "agy", "pool-a", "codex", ""},
-		{"same runtime", "codex", "pool-a", "codex", "sess-1"},
-		{"runtime changed after queueing, now foreign", "agy", "pool-agy", "agy", ""},
-		{"runtime changed after queueing, now same", "codex", "pool-agy", "agy", "sess-1"},
+		{"another runtime", "agy", ""},
+		{"same runtime", "codex", "sess-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, d, node, pool := seedBasicFixture(now)
@@ -28,7 +25,7 @@ func TestResumeHintDropsForeignSession(t *testing.T) {
 			prior := domain.Run{ID: "w1", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunWorker, Runtime: tc.predecessor,
 				IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed, SessionID: "sess-1"}
 			next := domain.Run{ID: "w2", DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-				PoolID: domain.ID(tc.queuedPool), Runtime: tc.queuedRT, StartedAt: now.Add(-time.Minute),
+				StartedAt:      now.Add(-time.Minute),
 				RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 				SessionID: "sess-1", ResumeNodeID: node.ID, ResumeRunID: prior.ID, ResumeBriefDelta: "Intent rev 2\nbob found a gap"}
 			tx.runs[prior.ID], tx.runs[next.ID] = prior, next

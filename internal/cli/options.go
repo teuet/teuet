@@ -373,7 +373,7 @@ func dossierFlags(p *options, allowWeight bool) dossierOptions {
 		}),
 		cost: optional(p, "cost-cap", "dossier spend cap in USD", dollars),
 		wall: optional(p, "wall-cap", "dossier wall time cap (Go duration)", time.ParseDuration),
-		minModelTier: optional(p, "min-model-tier", "minimum model tier (low, mid, high, or strong)", func(raw string) (domain.ModelTier, error) {
+		minModelTier: optional(p, "min-model-tier", "minimum worker model tier (low, mid, high, or strong)", func(raw string) (domain.ModelTier, error) {
 			tier := domain.ModelTier(raw)
 			if !slices.Contains([]domain.ModelTier{domain.TierLow, domain.TierMid, domain.TierHigh, domain.TierStrong}, tier) {
 				return "", errors.New("--min-model-tier must be low, mid, high, or strong")

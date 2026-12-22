@@ -18,6 +18,7 @@ func followupBoard() domain.BoardView {
 }
 
 func TestWorkFlagGlyphLegendAndKRProgress(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, followupBoard())
 	browser, cancel := workBrowser(t)
 	defer cancel()

@@ -23,6 +23,7 @@ import (
 // label with no value (K7). The real cost-per-item figure lives on Insights' own verdict strip;
 // Fleet does not fetch the Efficiency view to borrow it (see TestFleetDoesNotRequestEfficiencyView).
 func TestFleetSpendLineOmitsCappedReference(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	view.BudgetCapped = true
@@ -49,6 +50,7 @@ func TestFleetSpendLineOmitsCappedReference(t *testing.T) {
 // that item's own line start), printing "handle· title" with no gap before "·" even though the DOM
 // text itself always held one (textContent-only checks miss this -- it is a rendering defect).
 func TestFleetWorkerRowSeparatorSpacing(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -104,6 +106,7 @@ func boardWithConfirmedRow(dossierID, handle, title string) *domain.BoardView {
 // reads and glyphs as a landing ("✓ Landed"), not the generic KR/objective "◆ Approved" --
 // ◆ is reserved for KR/objective changes, never a delivery that in fact landed.
 func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	board := boardWithConfirmedRow("d-O3.KR1.W5", "O3.KR1.W5", "Ship the thing")
 	var served atomic.Pointer[domain.TeamView]
@@ -131,6 +134,7 @@ func TestActivityConfirmLandedItemReadsLanded(t *testing.T) {
 // shows no figure (with the reason), and one with a mix shows the measured total labelled with its
 // coverage, not an understated grand total.
 func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	mock := newGovMockState()
 	eff := mock.efficiency
@@ -195,6 +199,7 @@ func TestEfficiencyObjectiveCostKeepsUnavailable(t *testing.T) {
 // the kernel's own reason plainly instead of the fixed "no pools reported" that printed regardless of
 // why. A stale minimum states its own age rather than reading like a live percent.
 func TestFleetHeadlineShowsUnavailableReasonAndStaleness(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 
 	// allPoolsMeasured replaces fleetFixture's default pools (one measured, one unavailable -- which

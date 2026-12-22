@@ -76,6 +76,7 @@ func liveShapedFleet() domain.NowView {
 // model list must not squeeze the shared row grid's main column down to nothing -- "idle" renders
 // as one word, not one letter per line -- and the page itself never grows past the viewport.
 func TestFleetPhoneNoHorizontalScrollAndMinCellWidth(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := liveShapedFleet()
 	var served atomic.Pointer[domain.NowView]
@@ -116,6 +117,7 @@ func TestFleetPhoneNoHorizontalScrollAndMinCellWidth(t *testing.T) {
 // TestFleetModelListFullyReachable (goal 4): a pool's model list is never truncated behind an
 // ellipsis with no way to see the rest -- it wraps, and every model name stays in the rendered text.
 func TestFleetModelListFullyReachable(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := liveShapedFleet()
 	var served atomic.Pointer[domain.NowView]
@@ -150,6 +152,7 @@ func TestFleetModelListFullyReachable(t *testing.T) {
 // different on every restart -- never appears in visible text, only in a title tooltip; the
 // collapsed "no L3" line names the member in a plain sentence, not a log-line fragment.
 func TestFleetShowsNoRawInstanceIds(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := liveShapedFleet()
 	var served atomic.Pointer[domain.NowView]
@@ -193,6 +196,7 @@ func TestFleetShowsNoRawInstanceIds(t *testing.T) {
 // TestFleetHeadlineShowsCostFromTeamView (goal 6): Fleet's headline renders the cost-per-confirmed-item
 // line from the Team view's own payload, with the effective window stated in the text.
 func TestFleetHeadlineShowsCostFromTeamView(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	var served atomic.Pointer[domain.NowView]
@@ -220,6 +224,7 @@ func TestFleetHeadlineShowsCostFromTeamView(t *testing.T) {
 // TestFleetRunStageHasNoLeadingSeparatorLive (goal 5): a run row's stage cell carries only the
 // stage word, never a leading "· " of its own, whether or not the item has a title.
 func TestFleetRunStageHasNoLeadingSeparatorLive(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	dos := domain.ID("d-no-title")
@@ -266,6 +271,7 @@ func liveShapedWorkBoard() domain.BoardView {
 // compact column label per stage (never just six bare dots), and a long item title wraps to two
 // lines before truncating instead of cutting at ~20 characters where the dots begin.
 func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
+	t.Parallel()
 	h := newWorkShell(t, liveShapedWorkBoard())
 	browser, cancel := workBrowser(t)
 	defer cancel()
@@ -294,6 +300,7 @@ func TestWorkPhoneShowsStageLabelsAndTwoLineTitles(t *testing.T) {
 // panel's O/KR context titles -- wrap onto a second line before truncating, using the row's
 // free vertical space, rather than cutting a single nowrap line short.
 func TestDesktopTitlesUseAvailableWidth(t *testing.T) {
+	t.Parallel()
 	longKR := "Every figure is honest: computed once in L0, truncation and missing data are shown with a reason, waits name who or what they are waiting on"
 	view := workBoard([]wObj{
 		{title: "You can see and steer the whole fleet from one trustworthy portal", krs: []wKR{

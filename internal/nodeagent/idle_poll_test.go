@@ -8,17 +8,18 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/kernel"
 )
 
 func durationWithinJitter(t *testing.T, got, base time.Duration) {
 	t.Helper()
 	lo, hi := base-base/5, base+base/5
-	if hi > maxPollBackoff {
-		hi = maxPollBackoff
+	if hi > dispatch.IdlePullMax {
+		hi = dispatch.IdlePullMax
 	}
 	if got < lo || got > hi {
-		t.Fatalf("got %v, want within [%v, %v] (base %v +/-20%%, capped at %v)", got, lo, hi, base, maxPollBackoff)
+		t.Fatalf("got %v, want within [%v, %v] (base %v +/-20%%, capped at %v)", got, lo, hi, base, dispatch.IdlePullMax)
 	}
 }
 

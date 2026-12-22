@@ -1247,6 +1247,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	var wt Worktree
+	var preparedBase string
+	var replayed bool
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
@@ -1291,6 +1293,14 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				return environmentFailure("worker branch %q is not under fleet/*", prepared.Branch)
 			}
 			wt = prepared
+			if !readOnly && wt.Path != "" {
+				if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
+					preparedBase = strings.TrimSpace(h)
+				}
+				if pull.ReviewArtifact != "" && preparedBase != "" {
+					replayed = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, pull.ReviewArtifact)
+				}
+			}
 		}
 	} else {
 		wt.Path = run.WorktreePath
@@ -1361,7 +1371,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
 		}
-		patchBase = preHEAD
+		patchBase = cmp.Or(preparedBase, preHEAD)
 		if resumed {
 			// The resumed checkout already contains prior work. Measure the full
 			// delivery against the target observed before the worker starts.
@@ -1432,6 +1442,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		// predecessor's worktree was reclaimed) starts fresh with the full brief, ignoring
 		// the prefilled session id (SPEC §8.7).
 		sessionID = ""
+	}
+	if replayed {
+		prompt = replayedDeliveryPrompt + prompt
 	}
 	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
 	// fresh start with a delta gets the full brief followed by the delta (SPEC §8.7).
@@ -1713,6 +1726,36 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		receipt.Artifacts = append(receipt.Artifacts, *art)
 	}
 	return receipt
+}
+
+const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
+
+// replayEarlierDelivery replays the item's unmerged delivery onto the prepared base when
+// both the CAS commit envelope and its Git object exist on this node and replay cleanly.
+// Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID string, artifact domain.Hash) bool {
+	if artifact == "" || a.cfg.CASRoot == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
+		return false
+	}
+	commitOID, err := plugin.ReadCommit(a.cfg.CASRoot, artifact)
+	if err != nil || commitOID == "" {
+		return false
+	}
+	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
+		return false
+	}
+	replayedOID, err := replay(ctx, repoRoot, baseOID, commitOID)
+	if err != nil || replayedOID == "" || replayedOID == baseOID {
+		return false
+	}
+	if _, err := merge.RunGit(ctx, wtPath, "fetch", "--no-tags", "--no-write-fetch-head",
+		"--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack", "--", repoRoot, replayedOID); err != nil {
+		return false
+	}
+	if _, err := merge.RunGit(ctx, wtPath, "reset", "--hard", replayedOID); err != nil {
+		return false
+	}
+	return true
 }
 
 // errNoNewCommit marks a worker run that exited cleanly without advancing HEAD: SPEC §4.5
@@ -2240,14 +2283,6 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	if repoRoot == "" {
 		return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
 	}
-
-	_, revoke, err := a.mintEnv(ctx, run.PoolID, broker.Scope{
-		RepoID: batch.RepoID, Action: "merge", BranchGlob: batch.TargetRef,
-	})
-	if err != nil {
-		return credentialFailure("merge", err)
-	}
-	defer revoke()
 
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}

@@ -70,6 +70,7 @@ func insightsEfficiencyServer(t *testing.T) (*httptest.Server, chan struct{}, *a
 }
 
 func TestInsightsRefreshesEfficiencyAtMostPerMinute(t *testing.T) {
+	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	srv, events, efficiencyRequests := insightsEfficiencyServer(t)
 
