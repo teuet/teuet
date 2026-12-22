@@ -134,7 +134,8 @@ A reply is `{state, external_ref, observed_commit, result_ref, reason,
 retry_after_seconds}`. `state` is `submitted`, `committed`, `rejected` or
 `unknown`. `submitted` and `committed` carry `external_ref`. `committed` also
 carries `result_ref`, the version at the target, and for a commit, never for
-files, `observed_commit`. A call that could not reach the system, was rate
+files, `observed_commit`. `submitted` may carry `observed_commit` for a commit:
+the commit the open change holds now. A call that could not reach the system, was rate
 limited or lacked credentials replies `{error: {class, message},
 retry_after_seconds}` instead, with class `transient`, `auth` or `invalid`.
 That means nothing was learned and the client never reads it as a state.
@@ -145,9 +146,14 @@ Rules, enforced by `TestPublisherContract`:
 - The same `op_id` with other content updates the same external change.
 - `unknown` is only for a change whose fate cannot be determined, including an
   `op_id` that was never published. It is not a rejection.
-- For a `committed` commit the publisher has fetched `observed_commit` into
-  `repository`, because an external merge may rewrite the commit. The node
+- The publisher has fetched `observed_commit` into `repository` before it
+  reports it, because an external merge may rewrite the commit. The node
   compares content itself.
+- While a change is open, report `observed_commit` with `submitted` when other
+  people can add commits to it, and keep that commit in `repository`. Content
+  that differs from the last published commit becomes the delivery of the item
+  and is reviewed. Never report a commit from before the last `publish`. Without
+  the field, such a commit is noticed only when the change lands.
 - For `committed` files a query has written what the target holds now into
   `observe_path`, including changes other people made. The node hashes that
   directory itself; the publisher reports no hash. A publish that is committed

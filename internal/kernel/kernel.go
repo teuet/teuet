@@ -468,6 +468,8 @@ type ResolveSideEffectRequest struct {
 	State     domain.SideEffectState
 	ResultRef string
 	Reason    string
+	// ObservedArtifact is the commit an external change holds instead of the delivery (SPEC §4.10).
+	ObservedArtifact *domain.Artifact `json:"observed_artifact,omitempty"`
 }
 
 // ApplyCoordinatorDecisionRequest submits one L2 decision from a leased coordinator run (SPEC §4.2, §4.5).

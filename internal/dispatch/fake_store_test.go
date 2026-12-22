@@ -243,8 +243,17 @@ func (f *fakeTx) Observations(_ context.Context, repo *domain.ID) ([]domain.Obse
 	}
 	return out, nil
 }
-func (f *fakeTx) Audit(_ context.Context, _ store.AuditFilter) ([]domain.AuditRow, error) {
-	return slices.Clone(f.audit), nil
+func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
+	if filter.DossierID == nil {
+		return slices.Clone(f.audit), nil
+	}
+	var out []domain.AuditRow
+	for _, row := range f.audit {
+		if row.DossierID == nil || *row.DossierID == *filter.DossierID {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeResult, error) {
 	return slices.Clone(f.probes), nil

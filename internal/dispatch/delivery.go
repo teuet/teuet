@@ -467,9 +467,12 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 	matches := make(map[domain.ID]bool)
 	seenDelivery := false
 	for _, ev := range rows {
-		if deliveryEvent(ev) {
+		if DeliveryEvent(ev) {
 			clear(matches)
 			seenDelivery = ev.Detail.ArtifactHashes[0] == artifact
+			if seenDelivery && ev.Detail.ReasonCode == ExternalCommitCode {
+				matches[ev.Detail.RelatedIDs[0]] = true // its change carries this content already
+			}
 		}
 		if ev.Kind == domain.EventRunLeased && seenDelivery &&
 			(slices.Contains(ev.Detail.ArtifactHashes, artifact) || (!pinned && len(ev.Detail.ArtifactHashes) == 0)) {
@@ -479,7 +482,22 @@ func deliveryRunMatches(rows []domain.AuditRow, artifact domain.Hash, pinned boo
 	return matches
 }
 
-func deliveryEvent(row domain.AuditRow) bool {
+// ExternalCommitCode marks a delivery whose content was changed on the external system (SPEC
+// §4.10). Its event relates the merge run that published the change, then the operation.
+const ExternalCommitCode = "external_commit"
+
+// DeliveryEvent reports whether row made its one artifact the delivery of the item.
+func DeliveryEvent(row domain.AuditRow) bool {
 	return row.Kind == domain.EventDossierStateChanged && len(row.Detail.ArtifactHashes) == 1 &&
-		(row.Detail.ReasonCode == "run_receipt" || row.Detail.ReasonCode == "observed_commit")
+		slices.Contains([]string{"run_receipt", "observed_commit", ExternalCommitCode}, row.Detail.ReasonCode)
+}
+
+// DeliveredOutside reports whether the last delivery in rows was changed on the external system.
+func DeliveredOutside(rows []domain.AuditRow) bool {
+	for _, row := range slices.Backward(rows) {
+		if DeliveryEvent(row) {
+			return row.Detail.ReasonCode == ExternalCommitCode
+		}
+	}
+	return false
 }

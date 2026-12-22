@@ -279,18 +279,15 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		// pathConflicts needs every dossier's runs, not just this one's, to tell whether a
-		// claim it finds is held by another ACTIVE MERGE run (SPEC §4.9).
+		// mergeHolds needs every item's runs to tell whether a claim it finds is held by
+		// another active leased merge run (SPEC §4.9).
 		allRuns, err := r.Runs(ctx, nil)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		pathHolds, err := pathConflicts(ctx, r, map[domain.ID]domain.Dossier{d.ID: d}, allRuns, claims)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
+		holds := mergeHolds(map[domain.ID]domain.Dossier{d.ID: d}, allRuns, claims)
 		var wait *domain.DossierWait
-		if waits := dossierWaits(group, rows, asks, groupEffects, pathHolds); len(waits) > 0 && waits[0].DossierID == d.ID {
+		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
 			if err := markVendorWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf); err != nil {
 				return domain.DossierView{}, err
 			}
@@ -356,6 +353,10 @@ func deriveDossierChange(
 	links []domain.ArtifactLink,
 	rows []domain.AuditRow,
 ) (*domain.ChangeSummary, error) {
+	if dispatch.DeliveredOutside(rows) {
+		// The summary, files and patch on record describe the worker's delivery, not this one.
+		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: "Changed on the external system"}}, nil
+	}
 	var closeout *domain.ApproachCloseout
 	for _, a := range slices.Backward(attempts) {
 		if a.IntentRev != d.Intent.Rev {
@@ -544,12 +545,9 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		byDossier := indexDossiers(dossiers)
-		conflicts, err := pathConflicts(ctx, r, byDossier, runs, claims)
-		if err != nil {
-			return domain.NowView{}, err
-		}
+		holds := mergeHolds(byDossier, runs, claims)
 
-		waits := dossierWaits(dossiers, rows, asks, sideEffects, conflicts)
+		waits := dossierWaits(dossiers, rows, asks, sideEffects, holds)
 		if err := markVendorWaits(ctx, r, waits, byDossier, runs, asOf); err != nil {
 			return domain.NowView{}, err
 		}
@@ -897,11 +895,10 @@ func heldPredicates(sideEffects []domain.SideEffect) map[domain.ID]string {
 	return held
 }
 
-// pathConflicts names, for each dossier whose queued merge run would be skipped by an active
-// path conflict, the WaitDetail reporting it: it reuses dispatch.ActivePathConflict, the same
-// check PullLease uses to order merge runs, so the explanation cannot drift (SPEC §4.9, §1.3 K7).
-// Path claims only ever order merge runs, so a queued worker's wait never names one.
-func pathConflicts(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, claims []domain.PathClaim) (map[domain.ID]*domain.WaitDetail, error) {
+// mergeHolds names, for each item whose queued merge run waits behind another active leased
+// merge in the same repository, the WaitDetail reporting it: it reuses dispatch.ActiveRepoMerge,
+// the same check PullLease uses, so the explanation cannot drift (SPEC §4.9, §1.3 K7).
+func mergeHolds(byDossier map[domain.ID]domain.Dossier, runs []domain.Run, claims []domain.PathClaim) map[domain.ID]*domain.WaitDetail {
 	out := make(map[domain.ID]*domain.WaitDetail)
 	for _, run := range runs {
 		if run.DossierID == nil || run.EndedAt != nil || run.LeaseEpoch != 0 {
@@ -917,23 +914,16 @@ func pathConflicts(ctx context.Context, r store.Reader, byDossier map[domain.ID]
 		if !ok {
 			continue
 		}
-		var changed []string
-		if len(d.RepoTargets) == 1 {
-			var err error
-			if changed, err = dispatch.DeliveredPaths(ctx, r, d); err != nil {
-				return nil, err
-			}
-		}
-		conflict := dispatch.ActivePathConflict(d, run.ID, claims, changed, runs)
-		if conflict == nil {
+		hold := dispatch.ActiveRepoMerge(d, run.ID, claims, runs)
+		if hold == nil {
 			continue
 		}
 		out[d.ID] = &domain.WaitDetail{
-			Ref:   conflict.DossierID,
-			Token: "path_conflict:" + string(conflict.DossierID) + ":" + conflict.Path,
+			Ref:   hold.DossierID,
+			Token: "merge_busy:" + string(hold.DossierID) + ":" + string(hold.RepoID),
 		}
 	}
-	return out, nil
+	return out
 }
 
 func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, conflicts map[domain.ID]*domain.WaitDetail) []domain.DossierWait {

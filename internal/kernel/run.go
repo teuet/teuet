@@ -518,19 +518,23 @@ func (c command) recordReceiptArtifact(a domain.Artifact, dossierID *domain.ID) 
 	return nil
 }
 
+// linkRunArtifact links hash to the item through runID; related names more of its origin.
+func (c command) linkRunArtifact(id, runID domain.ID, rev domain.Revision, hash domain.Hash, related ...domain.ID) error {
+	link := domain.ArtifactLink{
+		ID: c.s.ids.NewID(), ArtifactSHA256: hash, DossierID: id, IntentRev: rev, RunID: &runID, LinkedAt: c.at,
+	}
+	ev := c.event(domain.EventArtifactLinked, domain.EntityLink, link.ID, &id)
+	ev.Detail.RelatedIDs = append([]domain.ID{runID}, related...)
+	ev.Detail.ArtifactHashes = []domain.Hash{hash}
+	return c.tx.InsertArtifactLink(c.ctx, link, ev)
+}
+
 func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
 	for _, hash := range evidence.hashes {
 		if err := c.recordReceiptArtifact(evidence.artifacts[hash], &d.ID); err != nil {
 			return domain.Run{}, err
 		}
-		link := domain.ArtifactLink{
-			ID: c.s.ids.NewID(), ArtifactSHA256: hash, DossierID: d.ID,
-			IntentRev: run.IntentRev, RunID: &run.ID, LinkedAt: c.at,
-		}
-		ev := c.event(domain.EventArtifactLinked, domain.EntityLink, link.ID, &d.ID)
-		ev.Detail.RelatedIDs = []domain.ID{run.ID}
-		ev.Detail.ArtifactHashes = []domain.Hash{hash}
-		if err := c.tx.InsertArtifactLink(c.ctx, link, ev); err != nil {
+		if err := c.linkRunArtifact(d.ID, run.ID, run.IntentRev, hash); err != nil {
 			return domain.Run{}, err
 		}
 	}
@@ -629,6 +633,16 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				return domain.Run{}, err
 			}
 			return run, c.touch(d)
+		}
+		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
+			req.ErrorClass == string(plugin.ErrorEnvironment) {
+			staleBase, err := c.hasStaleBaseRejection(d.ID, run.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			if staleBase {
+				req.ErrorClass = string(plugin.ErrorFailure)
+			}
 		}
 		if run.Role == domain.RunMerge && req.Outcome == domain.RunFailed &&
 			(req.ErrorClass == "" || req.ErrorClass == "failure") {
@@ -876,6 +890,17 @@ func (c command) receiptCompletion(run domain.Run) (domain.AuditRow, error) {
 	return domain.AuditRow{}, nil
 }
 
+func (c command) hasStaleBaseRejection(dossierID, runID domain.ID) (bool, error) {
+	effects, err := c.tx.SideEffects(c.ctx, &dossierID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+		return se.RunID == runID && se.Action == domain.ActionMerge &&
+			se.State == domain.SideEffectFenceRejected && se.Reason == merge.ReasonStaleBase
+	}), nil
+}
+
 func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Dossier, error) {
 	// The broker's scope check is configuration. A node that still labels it auth
 	// must not open the credential circuit or take the quota retry path.
@@ -929,7 +954,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
+						se.Reason == merge.ReasonStaleBase || merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}
@@ -1079,8 +1104,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		return d, err
 	}
 	if !slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
-		return (row.Detail.ReasonCode == "run_receipt" || row.Detail.ReasonCode == "observed_commit") &&
-			slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256)
+		return dispatch.DeliveryEvent(row) && row.Detail.ArtifactHashes[0] == d.Delivery.ArtifactSHA256
 	}) {
 		return d, nil
 	}

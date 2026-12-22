@@ -79,7 +79,7 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs
 		d.Delivery.IntentRev == d.Intent.Rev && d.Delivery.ArtifactSHA256 == hash {
 		return d, nil
 	}
-	if c.s.cfg.Dispatch != nil && reason == "run_receipt" && len(d.RepoTargets) > 0 && d.Weight == domain.WeightLight {
+	if c.s.cfg.Dispatch != nil && (reason == "run_receipt" || reason == dispatch.ExternalCommitCode) && len(d.RepoTargets) > 0 && d.Weight == domain.WeightLight {
 		var err error
 		d, err = c.upgradeWeight(d, "irreversible_side_effect")
 		if err != nil {

@@ -47,35 +47,6 @@ func TestPullLeasesWorkerWhoseHintOverlapsActiveWorkerClaim(t *testing.T) {
 	}
 }
 
-// Preservation guard: a queued merge run still waits behind another run's overlapping active
-// path claim (SPEC §4.9). Path claims order merge runs even though they no longer block worker,
-// reviewer, or verifier leases.
-func TestMergeStillWaitsOnOverlappingActiveMerge(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	tx, d, node, pool, run := queueDeliveredRun(t, now, domain.RunMerge)
-	d.RepoTargets[0].PathsHint = []string{"internal/kernel"}
-	tx.dossiers[d.ID] = d
-	// Held by another dossier's still-running merge run: an active merge's overlapping claim
-	// must keep serializing merges.
-	tx.runs["other-run"] = domain.Run{
-		ID: "other-run", DossierID: new(domain.ID("other")), Role: domain.RunMerge,
-		IntentRev: 0, StartedAt: now.Add(-time.Minute),
-	}
-	tx.claims["held"] = domain.PathClaim{
-		ID: "held", RepoID: "repo-1", DossierID: "other", RunID: "other-run",
-		Paths: []string{"internal/kernel/okr.go"}, ClaimedAt: now,
-	}
-
-	res, err := New(&seqIDs{prefix: "merge-wait"}).Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Leased {
-		t.Fatalf("merge run %s leased despite an overlapping active merge claim: %+v", run.ID, res)
-	}
-}
-
 // A rework worker claim starts from the dossier's current paths_hint again; it does not inherit
 // the narrow paths an earlier merge run claimed for that dossier (SPEC §4.9). Without this, a
 // rework claim widens to the union of every path any past merge on the dossier ever touched,

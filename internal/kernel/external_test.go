@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
@@ -306,4 +308,160 @@ func TestExternalPlace(t *testing.T) {
 	if _, err := ff.svc.CreateDossier(ctx, owner, draft); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a Git item for the place = %v, want invalid", err)
 	}
+}
+
+// externalEdit is an item whose reviewed delivery waits as change-1 on the external system.
+type externalEdit struct {
+	*fleetFixture
+	d      domain.Dossier
+	report ResolveSideEffectRequest // of the unchanged open change
+}
+
+func newExternalEdit(t *testing.T) *externalEdit {
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	const target = "example.invalid/alice/project:main"
+	ff.db.tx.repositories[0].Targets = []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}
+	x := &externalEdit{fleetFixture: ff, d: d}
+	x.review(commit, domain.DecisionApprove)
+	completeReviewProbe(t, ff, *pullReviewFixtureRole(t, ff, domain.RunVerifier).Run, commit.SHA256)
+	merging := pullReviewFixtureRole(t, ff, domain.RunMerge)
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+	permit := unwrap(ff.svc.CheckSideEffect(t.Context(), ff.nodeAct, CheckSideEffectRequest{
+		OpID: op, DossierID: d.ID, RunID: merging.Run.ID, LeaseEpoch: merging.Run.LeaseEpoch, LeaseNonce: merging.LeaseNonce,
+		IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+	}))(t)
+	equal(t, "publication refused because of", permit.Reason, "")
+	unwrap(ff.svc.RecordSideEffect(t.Context(), ff.nodeAct, RecordSideEffectRequest{
+		OpID: op, RunID: merging.Run.ID, LeaseEpoch: merging.Run.LeaseEpoch, LeaseNonce: merging.LeaseNonce,
+		State: domain.SideEffectSubmitted, ResultRef: "change-1",
+	}))(t)
+	unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, RunReceipt{RunID: merging.Run.ID, LeaseEpoch: merging.Run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+	x.report = ResolveSideEffectRequest{OpID: op, RunID: merging.Run.ID, State: domain.SideEffectSubmitted, ResultRef: "change-1"}
+	return x
+}
+
+// review finishes the queued review of commit.
+func (x *externalEdit) review(commit domain.Artifact, decision domain.Decision) {
+	x.t.Helper()
+	run := pullReviewFixtureRole(x.t, x.fleetFixture, domain.RunReviewer).Run
+	req := dispositionReceipt(x.t, *run, commit.SHA256, decision)
+	req.Review.Reason = "Cover the second case"
+	req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review of "+string(commit.SHA256))}
+	unwrap(x.svc.RecordReceipt(x.t.Context(), x.nodeAct, req))(x.t)
+}
+
+// land reports that content landed for the change, and returns it.
+func (x *externalEdit) land(name string) domain.Artifact {
+	x.t.Helper()
+	content := artifact(domain.ArtifactCommit, name)
+	x.report.State, x.report.ResultRef, x.report.ObservedArtifact = domain.SideEffectCommitted, strings.Repeat("a", 40), &content
+	unwrap(x.svc.ResolveSideEffect(x.t.Context(), x.nodeAct, x.report))(x.t)
+	return content
+}
+
+func (x *externalEdit) runs(role domain.RunRole) (n int) {
+	for _, run := range x.db.tx.runs {
+		if run.Role == role {
+			n++
+		}
+	}
+	return n
+}
+
+// TestExternalEditIsReviewedDirectly: bob solves a conflict and adds a commit outside, and one
+// review of that content is all the item needs.
+func TestExternalEditIsReviewedDirectly(t *testing.T) {
+	x := newExternalEdit(t)
+	ctx := t.Context()
+	author := domain.PoolVendor(unwrap(genome.AuthorPool(ctx, &x.db.tx, x.dossier(x.d.ID), domain.RunReviewer))(t))
+	reviews, workers, merges := x.runs(domain.RunReviewer), x.runs(domain.RunWorker), x.runs(domain.RunMerge)
+
+	content := x.land("bob's solution and one more commit")
+	d := x.dossier(x.d.ID)
+	equal(t, "item", d.State, domain.DossierDelivered)
+	equal(t, "delivery", d.Delivery.ArtifactSHA256, content.SHA256)
+	equal(t, "goal revision", d.Delivery.IntentRev, x.d.Intent.Rev)
+	if author == "" {
+		t.Fatal("the worker's delivery had no author")
+	}
+	equal(t, "vendor of the author", domain.PoolVendor(unwrap(genome.AuthorPool(ctx, &x.db.tx, d, domain.RunReviewer))(t)), "")
+	equal(t, "origin", unwrap(x.svc.DossierView(ctx, d.ID))(t).Change.Closeout.Changed, "Changed on the external system")
+	links := unwrap(x.db.tx.ArtifactLinks(ctx, d.ID))(t)
+	if !slices.ContainsFunc(links, func(l domain.ArtifactLink) bool {
+		return l.ArtifactSHA256 == content.SHA256 && *l.RunID == x.report.RunID
+	}) {
+		t.Fatalf("links = %+v, want the content under the publishing run", links)
+	}
+
+	x.review(content, domain.DecisionApprove)
+	equal(t, "item before its check", x.dossier(d.ID).State, domain.DossierDelivered)
+	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
+	equal(t, "item", x.dossier(d.ID).State, domain.DossierConfirmed)
+	equal(t, "further reviews", x.runs(domain.RunReviewer)-reviews, 1)
+	equal(t, "further worker runs", x.runs(domain.RunWorker)-workers, 0)
+	equal(t, "further merge runs", x.runs(domain.RunMerge)-merges, 0)
+}
+
+// TestExternalEditNeedsItsReview: passed checks alone do not confirm changed content, neither
+// without a review nor after one that asked for changes.
+func TestExternalEditNeedsItsReview(t *testing.T) {
+	for _, decision := range []domain.Decision{"", domain.DecisionReject} {
+		t.Run("decision "+string(decision), func(t *testing.T) {
+			x := newExternalEdit(t)
+			ctx := t.Context()
+			x.svc.(*service).cfg.Coord = coord.New(x.ids)
+			content := x.land("bob's commit")
+
+			// The landed commit is also seen on the local branch. That makes it nobody's own commit.
+			x.claimObservedCommit(x.dossier(x.d.ID), content)
+			c := command{s: x.svc.(*service), ctx: ctx, tx: &x.db.tx}
+			equal(t, "own delivery", unwrap(c.ownDelivery(x.dossier(x.d.ID)))(t), false)
+
+			review := pullReviewFixtureRole(t, x.fleetFixture, domain.RunReviewer).Run
+			completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
+			check(t, x.svc.Sweep(ctx))
+			equal(t, "item without a review", x.dossier(x.d.ID).State, domain.DossierDelivered)
+			if decision == "" {
+				return
+			}
+			req := dispositionReceipt(t, *review, content.SHA256, decision)
+			req.Review.Reason = "Cover the second case"
+			req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, "review of bob's commit")}
+			unwrap(x.svc.RecordReceipt(ctx, x.nodeAct, req))(t)
+			check(t, x.svc.Sweep(ctx))
+			d := x.dossier(x.d.ID)
+			equal(t, "item after the review", d.State, domain.DossierRunning)
+			equal(t, "wait", d.WaitingOn, domain.WaitL2) // routes the rework to a worker, as for any delivery
+
+			// The next delivery is a further change, not an update of the one that landed.
+			worker := x.start(d, domain.RunWorker)
+			unwrap(x.svc.RecordReceipt(ctx, actorFor(worker), receipt(worker, artifact(domain.ArtifactCommit, "second case"))))(t)
+			d = x.dossier(d.ID)
+			target := unwrap(dispatch.PublicationTarget(ctx, &x.db.tx, d, x.db.tx.repositories[0], "refs/heads/main"))(t)
+			equal(t, "target", target, "example.invalid/alice/project:main@"+string(d.Delivery.ArtifactSHA256))
+		})
+	}
+}
+
+// TestExternalEditRepeatedAndStale: a repeated report writes nothing, and a parked item takes
+// the content when it resumes.
+func TestExternalEditRepeatedAndStale(t *testing.T) {
+	x := newExternalEdit(t)
+	ctx := t.Context()
+	open := artifact(domain.ArtifactCommit, "bob's first commit")
+	x.report.ObservedArtifact = &open
+	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
+	equal(t, "wait", x.dossier(x.d.ID).WaitingOn, domain.WaitExternal)
+	events := len(x.db.tx.events)
+	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
+	equal(t, "events after a repeated report", len(x.db.tx.events), events)
+
+	x.steer(x.dossier(x.d.ID), domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Wait for bob"}})
+	landed := x.land("bob's second commit")
+	equal(t, "delivery while parked", x.dossier(x.d.ID).Delivery.ArtifactSHA256, open.SHA256)
+	equal(t, "change while parked", x.db.tx.sideEffects[x.report.OpID].State, domain.SideEffectSubmitted)
+	x.steer(x.dossier(x.d.ID), domain.SteerReactivate, domain.SteerPayload{})
+	x.land("bob's second commit")
+	equal(t, "delivery after resuming", x.dossier(x.d.ID).Delivery.ArtifactSHA256, landed.SHA256)
+	equal(t, "change after resuming", x.db.tx.sideEffects[x.report.OpID].State, domain.SideEffectCommitted)
 }
