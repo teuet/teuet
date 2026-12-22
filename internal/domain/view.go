@@ -262,6 +262,7 @@ type DossierView struct {
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`
 	Runs          []Run          `json:"runs"`
+	FoldedRuns    []Run          `json:"folded_runs,omitempty"`
 	Artifacts     []Artifact     `json:"artifacts"`
 	ArtifactLinks []ArtifactLink `json:"artifact_links"`
 	ProbeResults  []ProbeResult  `json:"probe_results"`

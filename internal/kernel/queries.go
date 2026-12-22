@@ -298,7 +298,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				return domain.DossierView{}, err
 			}
 		}
-		folded, err := foldedAttempts(ctx, r, d.ID)
+		folded, foldedRuns, err := foldedAttempts(ctx, r, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -321,6 +321,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Deliveries:      tally.Deliveries,
 			GoalRevisions:   tally.GoalRevisions,
 			Runs:            domain.NonNilSlice(runs),
+			FoldedRuns:      foldedRuns,
 			Artifacts:       artifacts,
 			ArtifactLinks:   domain.NonNilSlice(links),
 			ProbeResults:    domain.NonNilSlice(probes),
