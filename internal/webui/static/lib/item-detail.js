@@ -560,6 +560,9 @@ function paintNote(sec, cell, stage) {
   glyph.textContent = GLYPH[status] || GLYPH.pending;
   glyph.setAttribute("aria-label", word(status));
   const bodyEl = sec.querySelector(".ip-stage-body");
+  const key = JSON.stringify([st.from || "", st.artifacts || []]);
+  if (sec.dataset.noteKey === key && bodyEl.childElementCount > 0 && !bodyEl.dataset.skeleton) return;
+  sec.dataset.noteKey = key;
   bodyEl.replaceChildren();
   if (st.from) bodyEl.append(el("p", { class: "ip-note-from muted small" }, t("detail.note.from", { handle: st.from })));
   if (st.artifacts?.length) {
@@ -863,7 +866,7 @@ function paintShell(ctx) {
 
 function skeletons() {
   for (const body of S.panel.querySelectorAll(".ip-stage-body")) {
-    if (body.closest("[data-status=skipped]")) continue;
+    if (body.closest("[data-status=skipped], .ip-note")) continue;
     body.dataset.skeleton = "";
     body.replaceChildren(el("div", { class: "skeleton skeleton-line" }), el("div", { class: "skeleton skeleton-line" }));
   }
