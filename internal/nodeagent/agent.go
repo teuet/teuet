@@ -3984,7 +3984,8 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	backoff := time.Second
 	for claimCtx.Err() == nil {
 		_, room := a.capacity()
-		pull, err := a.pullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
+		// A drain waits for the answer: L0 may have granted the lease already.
+		pull, err := a.pullLease(runCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
 		if err == nil && pull.Leased && pull.Run != nil && (runCtx.Err() == nil || context.Cause(runCtx) == ErrInterrupted) {
 			done := a.countRun(pull.Run.Role)
 			runs.Go(func() {

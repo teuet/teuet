@@ -80,7 +80,7 @@ func (rt router) handle(pattern string, permitted access, handler func(http.Resp
 				writeError(w, errUnauthorized)
 				return
 			}
-			writeError(w, err)
+			failCall(w, r, err)
 			return
 		}
 		actorRole := role(auth)

@@ -362,6 +362,33 @@ func TestM1ReclaimPreservesUnknownMergeOutcome(t *testing.T) {
 	pairedEvents(t, f.db)
 }
 
+// The owner of a merge is lost between its first grant and the permission to publish.
+func TestM1ReclaimRetriesUnpublishedMerge(t *testing.T) {
+	f := newFleet(t)
+	f.setCap(1000)
+	g, _, _ := protectableRepo(t)
+	repo := f.registerRepo(g)
+	node := f.registerNode("node-merge", []domain.ID{repo.ID})
+	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
+	d := f.openDossier("Land the change", nil, []domain.RepoTarget{{RepoID: repo.ID}}, nil)
+	run, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	grant := f.sideEffect(owner, run, d, run.LeaseEpoch)
+	equal(t, "merge granted", grant.Allowed, true)
+	f.advance(dispatch.LeaseTTL)
+	f.sweep()
+
+	f.view(func(r store.Reader) error {
+		saved, err := r.SideEffect(f.ctx(), grant.SideEffect.OpID)
+		equal(t, "nothing was applied", saved.State, domain.SideEffectFenceRejected)
+		return err
+	})
+	equal(t, "nobody is asked", len(f.asks(&d.ID)), 0)
+	f.reportProbe(node.ID, "pool-merge", 8, true, "", nil)
+	next, _ := f.pullRole(node.ID, domain.RunMerge)
+	equal(t, "the next merge may publish", f.sideEffect(owner, next, f.dossier(d.ID), next.LeaseEpoch).Allowed, true)
+	pairedEvents(t, f.db)
+}
+
 func TestM1StaleEpochSideEffect(t *testing.T) {
 	f := newFleet(t)
 	f.setCap(1000)

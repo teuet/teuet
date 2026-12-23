@@ -1359,6 +1359,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: root}, {ID: "repo-2", Root: unrelated}}
 		se := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t).SideEffect
 		equal(t, "merge grant issued", se.State, domain.SideEffectRequested)
+		se.ResultRef = strings.Repeat("b", 40) // the final fence request was granted
+		put(&ff.db.tx.sideEffects, se.OpID, se)
 		base := commitTree(t, root, "", "base")
 		tip := commitTree(t, root, base, "delivery")
 		mustGit(t, root, "update-ref", "refs/heads/main", base)
