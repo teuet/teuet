@@ -88,6 +88,38 @@ func TestCapabilityWaitNamesWhatNoNodeOffers(t *testing.T) {
 	}
 }
 
+// An item that waited before the node joined keeps its recorded reason, so both orders are read.
+func TestWaitSaysThatNoNodeOffersAModel(t *testing.T) {
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ctx := t.Context()
+	report := func(models ...string) {
+		t.Helper()
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+			PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", Models: models, OK: true, AllowedRepos: []domain.ID{"repo-1"},
+		}))(t)
+	}
+	create := func() domain.ID {
+		t.Helper()
+		id := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t).ID
+		check(t, ff.svc.Sweep(ctx))
+		return id
+	}
+	before := create()
+	report()
+	after := create()
+	for name, id := range map[string]domain.ID{"before": before, "after": after} {
+		if w := unwrap(ff.svc.DossierView(ctx, id))(t).Wait; w == nil || w.Detail == nil || w.Detail.Token != NoModelWait {
+			t.Errorf("wait of the item created %s the pool = %+v", name, w)
+		}
+	}
+	report("fake-model")
+	check(t, ff.svc.Sweep(ctx))
+	if w := unwrap(ff.svc.DossierView(ctx, after))(t).Wait; w != nil {
+		t.Errorf("wait with a model = %+v", w)
+	}
+}
+
 func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	f := newL3HoldFixture(t)
 	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{

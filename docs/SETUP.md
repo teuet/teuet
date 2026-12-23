@@ -73,7 +73,11 @@ checked out locally, and `--runtime <name>=<command>` for each coding-agent
 adapter built or installed on this machine (for example
 `--runtime claude=teuet-runtime-claude`; the adapter execs the vendor CLI
 itself, so point `--runtime` at the adapter binary, never the vendor CLI
-directly), so the node can take work right away.
+directly). Join gives each runtime a pool of its own. The node takes work once
+`models` in `node.json` names at least one model for the runtime.
+
+A node gets a capability that items ask for with `--capability` when it is registered; a further node joins from its own home:
+`teuet --home <dir> join <server> --member <member> --token-file <token file> --capability browser`.
 
 Join saves the runtimes and checkouts in `node.json` in this node's teuet home
 (the directory selected by `--home`), and keeps runtimes the file already

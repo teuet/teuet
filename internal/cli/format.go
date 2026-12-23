@@ -502,7 +502,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	}
 	token := w.Detail.Token
 	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
-		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) {
+		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {

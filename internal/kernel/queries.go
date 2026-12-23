@@ -1405,18 +1405,26 @@ func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.Dossier
 // CapabilityWaitPrefix precedes the required capabilities that no live node offers.
 const CapabilityWaitPrefix = "no node offers the capability "
 
-// markCapabilityWaits names the missing capabilities on each item that found no node. The
+// NoModelWait is the wait while no pool of a live node names a model.
+const NoModelWait = "no node offers a model"
+
+// markCapabilityWaits names the missing capabilities or models on each item that found no node. The
 // recorded reason can predate the nodes of today, so it is only the hint to look.
 func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier) error {
 	var offered map[string]bool
+	var noModel bool
 	for i, w := range waits {
 		if w.WaitingOn != domain.WaitNode || w.Detail == nil ||
-			w.Detail.Token != string(dispatch.RejectCapabilities) && w.Detail.Token != string(dispatch.RejectNoPool) {
+			w.Detail.Token != string(dispatch.RejectCapabilities) && w.Detail.Token != string(dispatch.RejectNoPool) &&
+				!strings.HasPrefix(w.Detail.Token, string(dispatch.RejectModelTier)) {
 			continue
 		}
 		if offered == nil {
 			var err error
 			if offered, err = offeredCapabilities(ctx, r); err != nil {
+				return err
+			}
+			if noModel, err = poolsWithoutModels(ctx, r); err != nil {
 				return err
 			}
 		}
@@ -1432,9 +1440,34 @@ func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.Dos
 		}
 		if len(missing) > 0 {
 			waits[i].Detail = &domain.WaitDetail{Token: CapabilityWaitPrefix + strings.Join(missing, ", ")}
+		} else if noModel {
+			waits[i].Detail = &domain.WaitDetail{Token: NoModelWait}
 		}
 	}
 	return nil
+}
+
+// poolsWithoutModels reports that live nodes have pools and none of them names a model.
+func poolsWithoutModels(ctx context.Context, r store.Reader) (bool, error) {
+	pools, err := r.Pools(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, p := range pools {
+		node, err := r.Node(ctx, p.NodeID)
+		if err != nil {
+			return false, err
+		}
+		if p.Unavailable != "" || node.LostAt != nil {
+			continue
+		}
+		if len(p.Models) > 0 {
+			return false, nil
+		}
+		found = true
+	}
+	return found, nil
 }
 
 // offeredCapabilities holds what satisfies a plain routing entry (SPEC §4.3): a capability of a

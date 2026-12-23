@@ -85,7 +85,7 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 			if err := writePrivateLine(token, "test-token"); err != nil {
 				t.Fatal(err)
 			}
-			writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"runtimes":[{"name":"fake","command":"sh"}]}`, tc.isolate))
+			writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, tc.isolate))
 			cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
 			deps := defaultNodeRunDeps()
 			deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }

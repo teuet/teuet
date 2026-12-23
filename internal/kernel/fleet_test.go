@@ -545,6 +545,16 @@ func TestReportProbeCircuitAndAlertLifecycle(t *testing.T) {
 	})
 	equal(t, "wrong node forbidden", errors.Is(err, ErrForbidden), true)
 
+	// The pool of another node is refused by name.
+	bob := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{ID: "bob-node", TokenHash: domain.SHA256Hex([]byte("bob"))}))(t)
+	bobPool := ReportProbeRequest{PoolID: "bob-pool", NodeID: bob.ID, Runtime: "fake", OK: true}
+	unwrap(ff.svc.ReportProbe(ctx, domain.Principal{ID: bob.ID, Kind: domain.PrincipalNode}, bobPool))(t)
+	bobPool.NodeID = ff.node.ID
+	_, err = ff.svc.ReportProbe(ctx, ff.nodeAct, bobPool)
+	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), `pool "bob-pool" belongs to another node; use another home or pool_id`) {
+		t.Errorf("pool of another node = %v", err)
+	}
+
 	// Healthy initial probe.
 	snap := unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 		PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"m-mid"},

@@ -376,3 +376,55 @@ func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
 		t.Fatalf("probes = %+v, want the declared pool and model", client.probes)
 	}
 }
+
+// A runtime given as name=command gets a pool of its own, and join and doctor name the models
+// that only the owner can add.
+func TestJoinedRuntimeGetsPoolAndNamesMissingModels(t *testing.T) {
+	home, cfg := nodeConfigFixture(t, "{}")
+	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
+		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
+			Node: &domain.Node{ID: req.Node.ID}}, nil
+	}}
+	dial := func(api.ClientConfig) (commandClient, error) { return fake, nil }
+	discover := joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime {
+		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice",
+		"--node", "alice-node", "--runtime", "alpha=sh alpha", "--runtime", "beta=sh beta", "--text"}, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+	const hint = `set "models": ["<model name>"] for runtime "alpha" in node.json`
+	if !strings.Contains(stdout.String(), hint) || !strings.Contains(stdout.String(), "fix the checks above") {
+		t.Errorf("join does not name the missing models:\n%s", &stdout)
+	}
+
+	client := &configNodeClient{}
+	deps := configNodeDeps(&configHost{}, client)
+	runConfigNode(t, home, cfg, deps)
+	if len(client.probes) != 2 || client.probes[0].PoolID == "" || client.probes[1].PoolID == "" || client.probes[0].PoolID == client.probes[1].PoolID {
+		t.Fatalf("pool reports = %+v, want one pool for each runtime", client.probes)
+	}
+	doctor := func() doctorCheck {
+		t.Helper()
+		checks, err := runNodeDoctor(t.Context(), home, nodeDoctorConfig{nodeRunConfig: cfg}, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findDoctorCheck(t, checks, "runtime alpha")
+	}
+	if check := doctor(); check.OK || !strings.Contains(check.Hint, hint) {
+		t.Errorf("doctor without models = %+v", check)
+	}
+	path := filepath.Join(home, nodeagent.NodeConfigName)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.ReplaceAll(saved, []byte(`"models": null`), []byte(`"models": ["fast"]`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if check := doctor(); !check.OK {
+		t.Errorf("doctor with a model = %+v", check)
+	}
+}

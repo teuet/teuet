@@ -99,6 +99,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A node sends its first heartbeat before it qualifies its runtimes.
 - The web UI no longer shows the server as unreachable before the first health check.
 - Tables in a rendered report keep words and inline code whole and scroll in their own box.
+- A node joined with `--runtime name=command` gets a pool for it, and join, `teuet node doctor` and the item say when no model is named.
+- A pool ID that belongs to another node is refused by name, with what to change.
+- The guides say how a node gets a capability and how an adapter sees the repository of a worker run.
 
 ### Breaking
 

@@ -345,6 +345,11 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	if len(settings.Runtimes) == 0 {
 		settings.Runtimes = cfg.runtimes
 	}
+	for i := range settings.Runtimes {
+		if settings.Runtimes[i].PoolID == "" { // without a pool the server never offers it work
+			settings.Runtimes[i].PoolID = localIDs{}.NewID()
+		}
+	}
 	if len(cfg.repoRoots) > 0 {
 		settings.RepoRoots = cfg.repoRoots
 	}

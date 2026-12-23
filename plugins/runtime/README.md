@@ -353,7 +353,10 @@ expected. A real model follows it. A runtime without a model has to build the an
 itself. The answer is the `output` text; the examples show that text, not the wire line.
 
 **Worker.** The answer is free text. The delivery is the new commit in `cwd`. For an
-item without a repository it is the files in `TEUET_OUTPUT_DIR`.
+item without a repository it is the files in `TEUET_OUTPUT_DIR`. An item over several
+repositories starts one worker run for each repository that has not landed, one after
+the other and with the same `run_id`. `cwd` is the checkout of that repository, and
+`prompt` names its ID in the line `For this run, implement only the changes for repository <REPO_ID>.`
 
 **Reviewer.** Name at least one file the delivery changed, best as `file:line`. The
 last line is exactly `Review-Disposition: approve` or
