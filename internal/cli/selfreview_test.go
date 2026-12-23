@@ -1154,7 +1154,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"Active policy: v3 (policy-v3",
 		"rolled_back_from=v2",
 		"Proposals (1)",
-		"Global rules (1/15)",
+		"Global rules (1, at most 15 for each reader)",
 		"[deletion_candidate]",
 		"Anti-patterns (1)",
 		"Verifier scripts (1)",
@@ -1292,6 +1292,74 @@ func deliverRuleItem(t *testing.T, node directKernelClient, worker *domain.Run) 
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestCLIRemotePersonRule passes the words of alice on from a remote supervisor, repeats them and vetoes.
+func TestCLIRemotePersonRule(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	clock := &stepClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
+	ids := localIDs{"alice"}
+	cfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
+	cfg.VerifyMessage = func(_ context.Context, human domain.ID, msg, _ string, _ time.Time) (bool, error) {
+		return human == "alice" && msg == "msg-1", nil
+	}
+	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	secrets := map[domain.ID]string{alice.ID: strings.Repeat("a", 64), bob.ID: strings.Repeat("b", 64)}
+	for _, who := range []domain.Principal{alice, bob} {
+		if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: who, Owner: alice.ID, TokenHash: api.TokenHash(secrets[who.ID])}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, err := api.NewServer(api.Config{Service: svc, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := httptest.NewServer(server.Handler(api.TransportHTTP))
+	defer httpSrv.Close()
+	dir := t.TempDir()
+	run := func(who domain.ID, want string, args ...string) string {
+		t.Helper()
+		file := filepath.Join(dir, string(who))
+		if err := os.WriteFile(file, []byte(secrets[who]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		Run(ctx, append([]string{"--server", httpSrv.URL, "--token-file", file, "--text"}, args...), nil, &out, &errOut)
+		if text := out.String() + errOut.String(); !strings.Contains(text, want) {
+			t.Fatalf("%s %v: want %q in\n%s", who, args, want, text)
+		}
+		return out.String()
+	}
+	said := []string{"--from", "alice", "--source-msg-id", "msg-1", "--quote", "one line please"}
+	out := run("bob", "Tell alice: rule", append([]string{"rule", "add", "Answer in one line", "--for", "supervisor"}, said...)...)
+	if last := out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:]; !strings.HasPrefix(last, "Tell alice:") || !strings.Contains(last, "To veto it: teuet rule drop ") {
+		t.Fatalf("the command must end with the line to pass on: %q", out)
+	}
+	out = run("bob", "added (active, for=supervisor", append([]string{"rule", "add", "Be brief", "--for", "supervisor,worker"}, said...)...)
+	if !strings.HasPrefix(out, "Rules (1)\n") || !strings.Contains(out, "Answer in one line") {
+		t.Fatalf("existing rules must come first: %q", out)
+	}
+	run("bob", "did not confirm", "rule", "add", "Invented", "--for", "worker", "--from", "alice", "--source-msg-id", "msg-2", "--quote", "x")
+	rules, err := svc.Rules(ctx)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("rules = (%+v, %v)", rules, err)
+	}
+	id := string(rules[0].Rule.ID)
+	run("bob", "repeated (not reached): said 2x", append([]string{"rule", "again", id}, said...)...)
+	run("bob", "Rules (2)\n", "l3", "brief")
+	run("bob", "repeated (not followed): said 3x", append([]string{"rule", "again", id}, said...)...)
+	run("alice", `from=alice quote="one line please"  said 3x`, "rules")
+	run("bob", "alice, who must approve", "rule", "drop", id)
+	run("alice", "added (active, for=reviewer", "rule", "add", "Check the tests", "--for", "reviewer")
+	run("alice", "dropped", "rule", "drop", id)
+	run("bob", "Tell alice: rule", append([]string{"rule", "drop", string(rules[1].Rule.ID)}, said...)...)
 }
 
 func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {

@@ -532,6 +532,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return ruleDecideOperation(p, rest, true)
 	case "rule drop":
 		return ruleDecideOperation(p, rest, false)
+	case "rule again":
+		return ruleAgainOperation(p, rest)
 	case "rule rollback":
 		return rollbackGenomeOperation(p, append([]string{"--track", string(domain.TrackPolicyPack)}, rest...))
 	case "node retire":

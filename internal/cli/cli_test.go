@@ -65,7 +65,7 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"eval cold-start",
 		"proposal show|replay|approve|reject",
 		"rules",
-		"rule add|keep|drop|rollback",
+		"rule add|again|keep|drop|rollback",
 		"genome export|import",
 		"genome rollback",
 		"autonomy show|set",

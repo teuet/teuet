@@ -367,7 +367,7 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 		}
 	}
 
-	fmt.Fprintf(&b, "\nGlobal rules (%d/%d)\n", len(view.GlobalRules), genome.MaxGlobalRules)
+	fmt.Fprintf(&b, "\nGlobal rules (%d, at most %d for each reader)\n", len(view.GlobalRules), genome.MaxGlobalRules)
 	if len(view.GlobalRules) == 0 {
 		b.WriteString("  none\n")
 	}

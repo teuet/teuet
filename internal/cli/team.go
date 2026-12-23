@@ -385,6 +385,11 @@ func formatBrief(b domain.L3Brief) string {
 	if b.Known != nil && len(b.Known.Entries) > 0 {
 		text += domain.RenderKnown(*b.Known)
 	}
+	if len(b.Rules) > 0 {
+		text += formatRows("Rules", b.Rules, func(r domain.BriefRule) string {
+			return strings.TrimSpace(fmt.Sprintf("%s %s  %s", nodeDisplayID(r.ID), r.Text, r.RuleRepeats))
+		})
+	}
 	if len(b.RecentKnownChanges) > 0 {
 		text += formatRows("Recent space context changes", b.RecentKnownChanges, func(c domain.KnownChange) string {
 			line := fmt.Sprintf("v%d by %s: %s", c.Version, c.Author.ID, c.What)

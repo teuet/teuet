@@ -1,7 +1,7 @@
 // View 6: Evolution (SPEC §6, §14.1–§14.2). Answers: what changed in the harness recently, is anything being tried now,
 // did changes help. Order: Live now, Timeline, In the funnel, Held and why; unused components collapse into one line.
-// Read-only (K4): every row expands in place to its evidence inset; nothing here writes.
-import { getEvolution } from '../lib/api.js';
+// Every row expands in place to its evidence inset; the only write is the veto of a rule.
+import { getEvolution, getRules } from '../lib/api.js';
 import { shortID, shortHash, fmtTime, fmtRelative, fmtUSD, fmtPct, fmtNum } from '../lib/format.js';
 import {
   el,
@@ -15,7 +15,6 @@ import {
   renderSubheading,
   renderEvidenceButton,
   renderSectionHeader,
-  renderBarRow,
   renderEmptyState,
   renderAwaitingHuman,
   renderWorkRow,
@@ -31,7 +30,6 @@ import { t } from '../lib/i18n.js';
 const trackLabel = (track) => humanToken('evolution.track', track);
 const layerLabel = (layer) => humanToken('evolution.layer', layer);
 
-const MAX_GLOBAL_RULES = 15;
 const STAGES = ['draft', 'awaiting_approval', 'promoted', 'rejected', 'expired', 'rolled_back'];
 
 // A row of small secondary facts: muted label/value pairs that wrap on narrow screens.
@@ -58,7 +56,10 @@ const lede = (text, attr) => el('p', { class: 'small muted', 'data-prose': attr 
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 
-export const fetchData = () => getEvolution();
+export async function fetchData() {
+  const [view, rules] = await Promise.all([getEvolution(), getRules()]);
+  return { ...view, rules };
+}
 
 export function build(view, ctx) {
   ctx?.setFreshness?.(view);
@@ -66,7 +67,7 @@ export function build(view, ctx) {
   const proposals = arr(view.proposals);
   const routerVersions = arr(view.router_trajectory);
   const policyVersions = arr(view.policy_versions);
-  const rules = arr(view.global_rules);
+  const rules = arr(view.rules);
   const antiPatterns = arr(view.anti_patterns);
   const scripts = arr(view.verifier_scripts);
   const lenses = arr(view.audit_lenses);
@@ -89,7 +90,7 @@ export function build(view, ctx) {
     funnelSection(proposals, view.proposal_blockers || {}, asOf),
     heldSection(view.track_status || {}, view.top_blockers, arr(view.forbidden_zone)),
   );
-  if (rules.length > 0) page.appendChild(renderRulesSection(rules, asOf));
+  if (rules.length > 0) page.appendChild(renderRulesSection(rules, asOf, ctx));
   if (antiPatterns.length + scripts.length + lenses.length > 0) page.appendChild(renderInventorySection(antiPatterns, scripts, lenses, asOf));
 
   // Components with nothing in them collapse into one quiet line instead of a box each.
@@ -384,45 +385,48 @@ function renderShadowReport(s) {
   );
 }
 
-function renderRulesSection(rules, asOf) {
+// Every rule with whose it is, their words and the date. A person can veto each one except another person's.
+function renderRulesSection(rules, asOf, ctx) {
   const sec = el('section', { class: 'section', 'data-section': 'global-rules' });
-  sec.appendChild(renderSectionHeader(
-    t('evolution.rulesTitle', { n: rules.length, max: MAX_GLOBAL_RULES }),
-    { subtitle: t('evolution.rulesSubtitle') },
-  ));
-
-  const tone = rules.length >= MAX_GLOBAL_RULES ? 'warn' : 'rsi';
-  sec.appendChild(renderBarRow(t('evolution.ruleBudget'), Math.min(1, rules.length / MAX_GLOBAL_RULES), `${rules.length} / ${MAX_GLOBAL_RULES}`, tone));
-
-  const table = el('table', { class: 'table' },
-    el('thead', {},
-      el('tr', {},
-        el('th', { scope: 'col' }, 'ID'),
-        el('th', { scope: 'col' }, t('evolution.thRule')),
-        el('th', { scope: 'col' }, t('evolution.thSourceProposal')),
-        el('th', { scope: 'col' }, t('evolution.thHits')),
-        el('th', { scope: 'col' }, t('evolution.thLastMatched')),
-        el('th', { scope: 'col' }, t('evolution.thStatus')),
-      ),
-    ),
-    el('tbody', {},
-      ...rules.map((r) => el('tr', {
-        'data-rule-id': r.id,
-        'data-deletion-candidate': r.deletion_candidate ? 'true' : 'false',
-      },
+  sec.appendChild(renderSectionHeader(t('evolution.rulesTitle', { n: rules.length }), { subtitle: t('evolution.rulesSubtitle') }));
+  const me = ctx?.me?.auth?.principal;
+  const head = ['ID', t('evolution.thRule'), t('evolution.thFor'), t('evolution.thFrom'), t('evolution.thSaid'), t('evolution.thStatus'), ''];
+  sec.appendChild(el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
+    el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { scope: 'col' }, h)))),
+    el('tbody', {}, ...rules.map((row) => {
+      const r = row.rule;
+      const person = r.relay?.on_behalf_of;
+      const mayVeto = me?.kind === 'human' && (!person || person === me.id);
+      return el('tr', { 'data-key': `rule:${r.id}`, 'data-rule-id': r.id, 'data-deletion-candidate': r.deletion_candidate ? 'true' : 'false' },
         el('td', { class: 'mono' }, shortID(r.id)),
         el('td', {}, r.text || '—'),
-        el('td', { class: 'mono' }, r.source_proposal_id ? shortID(r.source_proposal_id) : t('evolution.metaSeed')),
-        el('td', { class: 'tabular' }, String(r.hit_count ?? 0)),
-        el('td', { class: 'muted' }, r.last_matched_at ? fmtRelative(r.last_matched_at, asOf) : t('evolution.never')),
+        el('td', {}, r.role || (row.kind === 'rule' ? '—' : humanToken('evolution.kind', row.kind))),
+        el('td', {},
+          person ? el('strong', {}, person) : null, person && r.author?.id !== person ? ` ${t('evolution.via')} ` : null,
+          r.author?.id !== person ? principal(r.author) : null, ' · ',
+          el('span', { class: 'muted', title: fmtTime(r.added_at) }, fmtRelative(r.added_at, asOf)),
+          r.relay?.quote ? el('div', { class: 'small muted' }, `“${r.relay.quote}”`) : null),
+        el('td', {}, row.times_said ? t('evolution.said', {
+          n: row.times_said, last: fmtRelative(row.last_said_at, asOf), missed: row.not_reached || 0, ignored: row.not_followed || 0,
+        }) : '—'),
         el('td', {}, r.deletion_candidate
           ? renderTonePill(t('evolution.deletionCandidate'), 'danger')
-          : renderTonePill(t('evolution.active'), 'ok')),
-      )),
-    ),
-  );
-  sec.appendChild(el('div', { class: 'table-wrap' }, table));
+          : renderStatusPill(r.state || 'active')),
+        el('td', {}, mayVeto ? el('button', { type: 'button', class: 'btn btn-sm', 'data-action': 'veto-rule', onclick: (ev) => vetoRule(ev, ctx) }, t('evolution.veto')) : null));
+    })),
+  )));
   return sec;
+}
+
+async function vetoRule(ev, ctx) {
+  const button = ev.currentTarget;
+  const ruleId = button.closest('[data-rule-id]').dataset.ruleId; // the row may have been morphed since it was built
+  button.disabled = true;
+  const { begin, send, vetoRuleRequest } = await import('../lib/actions.js');
+  const res = await send(begin(`veto:${ruleId}`, t('evolution.veto')), vetoRuleRequest({ ruleId }));
+  const done = res.phase === 'done';
+  button.disabled = done;
+  ctx?.toast?.(t(done ? 'evolution.vetoed' : 'evolution.vetoFailed', { error: res.message || res.phase }));
 }
 
 function renderInventorySection(antiPatterns, scripts, lenses, asOf) {

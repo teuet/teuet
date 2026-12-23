@@ -659,7 +659,7 @@ Evolution changes the harness — routing, templates, lenses, rules — never mo
 | Track | Contents | Attribution | Change path |
 |---|---|---|---|
 | `router_state` (fast) | Routing table, capability posteriors, reviewer weights | Per run | Online bandit, auto-applied within bounds, auto-rollback |
-| `policy_pack` (slow) | Brief templates, review and audit lenses, rules (≤15), tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per dossier (pinned at creation) | Comparison (§6.5) or human approval (§6.7) |
+| `policy_pack` (slow) | Brief templates, review and audit lenses, rules, tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per dossier (pinned at creation) | Comparison (§6.5) or human approval (§6.7) |
 
 Each version: `{track, ver (monotonic), sha256, parent_ver, created_by, created_at, diff}`. The team shares one genome lineage; individuals MAY override only notification and authorization preferences. `policy_pack` versions SHOULD be exportable as shareable packages.
 
@@ -672,28 +672,27 @@ Verdicts (including relayed, weighted per §7.5), overturned AI decisions, activ
 - At most **3** proposals per week; proposals expire after **14 days**; there is no "defer".
 - Every proposal MUST name the historical failures (dossier ids) it would have blocked and its ladder rung (§6.9), except stale-rule deletions which name the rule id.
 
-Proposal fields: `id`, `track`, `layer ∈ {routing, policy, audit}`, `ladder_rung`, `diff`, `named_failures[]`, `replay_report?`, `shadow_report?`, `state ∈ {draft, awaiting_approval, promoted, rejected, expired, rolled_back}`, `expires_at`.
-
 ### 6.4 Evidence
 Offline replay and paired shadow runs provide optional evidence. Neither decides whether a change enters comparison or receives approval.
 
 ### 6.5 Comparing changes
-A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing` or `pending_approval`). A rule for reviewers, including an unscoped rule, requires human approval before it reaches a reviewer.
+A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing` or `pending_approval`). A rule names one or more readers: `worker`, `reviewer`, `coordinator`, `supervisor`. Each reader has at most **15** rules, compared ones included. Rules for supervisors stand in the L3 brief (§8.3) and are never compared.
 
-- A supervisor can start a comparison with `teuet rule add "<text>" --for worker|reviewer|coordinator --why <items>`. With `--all` the rule applies to all new items after any required approval. A comparison with `--replace` requires the same role. Control items get the original rule and treatment items get its replacement. Only one replacement may be pending per rule. Both count toward the **15-rule** cap.
-- `teuet rules` lists changes with author, reason, version and item count. A supervisor can keep or drop a change with `teuet rule keep|drop <id>`. The owner can veto by dropping a change. Keeping a replacement removes the original. Dropping it or letting it expire leaves the original in place.
-- At most **2** changes across all kinds may be compared at once. Automatic proposals adding anti-patterns, lenses or rules that exclude reviewers enter comparison without a command or approval. When both places are taken, further automatic proposals wait in `draft`.
-- After **7 days** without a decision, the sweep or the next item creation removes the change for new items. The version and owner's daily digest record the reason for expiry, drop or veto. All rule commands, including `teuet rule rollback`, work locally and via `--server` and take the author from the credential.
+- **Rule of a person.** `teuet rule add "<text>" --for <readers>` by a person, or by a supervisor with `--from <member> --quote --source-msg-id` verified as in §7.5, applies to every new item and brief at once. It is never compared or expired. Only that person's command or verified message removes, replaces or rewrites it, also for a proposal; a rollback keeps it.
+- **Reviews.** A rule that reaches reviewers waits for a person's approval, for a rule of a person that person's own command. It applies at once when a person adds it, or when the supervisor quoting a person states with `--stricter` that it loosens no review. A message is not enough to remove it.
+- **Rule of a supervisor.** `--why <items>` starts a comparison; `--all` applies it to all new items. `--replace` in a comparison requires the same readers: control items get the original, treatment items the replacement, one at a time per rule. `teuet rule keep|drop <id>` decides; keeping a replacement removes the original. At most **2** changes of all kinds are compared at once. Automatic proposals take a free place unless the rule reaches reviewers or supervisors, and otherwise wait in `draft`. After **7 days** without a decision the change ends for new items.
+- **Said again.** `teuet rule again <id> [--item <item>]` records a repetition on the rule as `not_followed` when the brief carried it and `not_reached` otherwise: by the version pinned to the item, or for a supervisor by the version its last brief carried. L0 compares no texts; `rule add` shows the existing rules of the same readers.
+- **Seen by people.** `teuet rules`, the Evolution page, the digest and the L3 brief show how often a rule was said, the last date and both cases, the most repeated first. On the page or with `rule drop`, a person can veto every rule but another person's. A supervisor's rule command ends with the line to pass on at once.
 
 ### 6.6 Pinning
-Item creation fixes both the policy pack version and the half selected by `hash(item, change)` for each 50/50 comparison. Worker, reviewer, coordinator and auditor briefs and `teuet rules` counts use the same selection. Audits without a single item omit comparing lenses.
+Item creation fixes both the policy pack version and the half selected by `hash(item, change)` for each 50/50 comparison. Every brief and the `teuet rules` counts use the same selection. Audits without a single item omit comparing lenses.
 
 ### 6.7 Promotion tiers
 
 | Change | Gate | Approver |
 |---|---|---|
 | `router_state` weight updates | Online bandit, clamped to step cap (≤10% relative/hour) | Automatic, with human approval for recurring overflow proposals |
-| Rules, anti-patterns and lenses | Comparison or explicit activation (§6.5) | Supervisor or owner, with human approval for rules reaching reviewers |
+| Rules, anti-patterns and lenses | §6.5 | §6.5 |
 | Other proposals (templates, thresholds, routing, autonomy, verifier scripts, deletions) | No comparison | Human approval |
 | Forbidden zone | Human edit only | Never proposed automatically |
 
@@ -705,9 +704,7 @@ Every proposal MUST try rungs in order and justify skipping any:
 1. Deterministic script or probe (zero tokens).
 2. Routing adjustment.
 3. Anti-pattern injected only for matching repo/stack tags.
-4. Global rule — at most **15** rules (including rules under comparison), **one-in-one-out**; a rule unmatched for **30 days** is proposed for deletion.
-
-The Evolution view derives read-only `blocked_on` headlines and `top_blockers` counts for in-flight proposals in L0; terminal proposals carry no blocker.
+4. Global rule — **one-in-one-out** at the cap (§6.5); one of no person unmatched for **30 days** is proposed for deletion.
 
 ### 6.10 Forbidden zone (human-only)
 Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
@@ -766,7 +763,7 @@ Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates n
 `deadman_notifier` in `node.json` (§9.3) runs the same check inside `teuet node run`.
 
 ### 7.5 Relayed verdict verification and daily deny
-- `human-relayed` verdicts, relayed goal writes (§2.6.1), and person-attributed space-context entries (`teuet known`, §1.4) written by a supervisor MUST carry `on_behalf_of`, `source_msg_id`, and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several goal writes; each records the supervisor, person, message ID, and quote. `teuet watch --verify-message` runs a separate command, not the notifier (§12.1), shared by all checks. It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write. Verdict, goal, and space-context checks pass the quote; steer checks do not. If unset or unverified, the write is rejected (goal CLI commands state the reason and how a person runs it without relay flags; a supervisor may record a space-context entry as its own conclusion instead). A negative reply may report `reason` as `mismatch` or `unsupported`, which the refusal shows; a reason on success is invalid.
+- `human-relayed` verdicts, relayed goal writes (§2.6.1), rules of a person (§6.5), and person-attributed space-context entries (`teuet known`, §1.4) written by a supervisor MUST carry `on_behalf_of`, `source_msg_id`, and `quote`; relayed steers MUST carry `source_msg_id`. One message may back several writes; each records the supervisor, person, message ID, and quote. `teuet watch --verify-message` runs a separate command, not the notifier (§12.1), shared by all checks. It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write. All but steer checks pass the quote. If unset or unverified, the write is rejected with the reason (a supervisor may record a space-context entry as its own conclusion instead). A negative reply may give `reason` `mismatch` or `unsupported`, which the refusal shows.
 - When a notifier is configured, the kernel sends each human a daily digest of relayed and delegated verdicts and of steers recorded on their behalf. The human MAY deny a **verdict** within **7 days**. Denial sets `denied_at` and invalidates the signal for evolution. A confirmed dossier records `defect.reported` (reason `verdict_denied`). A still-reversible rejection, with no later run or attempt, is restored to `delivered`. Denying a steer is not yet implemented.
 - The person MAY take back an exact relayed goal event from the Activity page or with `okr revert <event-id>` while it is still the last change of that goal: an edit restores prior values, moving back requires an open prior Objective, and a newly added goal is closed (later changes or already-reverted events are refused without changing anything). Active work already under a closed goal is kept and parked with the reason.
 - A random **10%** of relayed verdicts are spot-checked by asking the human to confirm. Unchecked relayed verdicts carry weight **0.5** in evolution signals.
@@ -905,7 +902,7 @@ A separate host service omits `Runtimes` and `pool_ids` (or sends null) and send
 - The host rejects member names containing `.` or `:` before invoking tmux because these characters separate target components. It targets the exact tmux session (`=teuet-l3-<member>`, with a trailing `:` for pane commands).
 - A human may attach to the tmux window (`tmux attach -t =teuet-l3-<member>`) and type to the L3 directly; that is the human's own session from that point, so input there is not mediated by the kernel. Fleet shows each hosted member's L3: which node, up since when, its restart count, and its last wake (from the same L3 presence read as §7.6).
 - **Context management.** The hosting node applies its context policy locally on its own clock (K1). A versioned journal preserves a checkpoint for compaction or for a fresh session, whose capped brief carries the latest version.
-  - **Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB; 0 when none exists) as the next append-only version in `l3_journals` (mismatch returns conflict; `--ready` marks it fit for soft compaction/rotation); the same table stores the space's shared context under reserved `space:known` (§1.4). `teuet l3 brief` folds the owner's latest journal, the current space context (when non-empty) and other members' recent space-context changes into capped kernel summaries (top 5 per list, KR counts only, target **10 KiB** JSON; only journal `body` is capped at 4000 bytes, and `intent_guidance` is dropped first if over target).
+  - **Journal and brief.** `teuet l3 journal set --expected-version <version> [--ready]` stores stdin (up to 256 KiB; 0 when none exists) as the next append-only version in `l3_journals` (mismatch returns conflict; `--ready` marks it fit for soft compaction/rotation); the same table stores the space's shared context under reserved `space:known` (§1.4). `teuet l3 brief` folds the rules for supervisors (§6.5), the owner's latest journal, the current space context (when non-empty) and other members' recent space-context changes into capped kernel summaries (top 5 per list, KR counts only, target **10 KiB** JSON; only journal `body` is capped at 4000 bytes, and `intent_guidance` is dropped first if over target).
   - **Thresholds.** Both require a known context window (K7). The soft threshold is context-left at or below **35%**. The hard threshold is at or below **12%**. Soft preparation is sent once per crossing as soon as context-left is at or below 35%, even while the session is busy; the runtime queues the message and reads it between steps. Compaction and rotation at both thresholds still require an idle session. A session is idle when its matched registration file reports `status` `"idle"`, or when `teuet l3 wait` is running in its pane; a missing or unknown `status` counts as not idle, so only `teuet l3 wait` applies. A non-hosted session can apply the same thresholds to its own reported usage.
   - **`context_policy`** accepts `compact` (also the default when omitted), `rotate`, or `off`. At the soft threshold, `compact` and `rotate` send the same preparation message once per crossing. It asks the session to review progress against its goals, update the journal and any lasting rule, store the journal as ready, and resume waiting. After sending preparation, the host reads the latest journal version from the brief, using 0 if none exists. If the read fails, the host retries on the next qualifying idle tick. The host acts only when the latest stored journal is ready and its version is strictly higher than this baseline. A journal saved before the baseline read completes may require another ready save. The host rechecks that the session is idle after finding the ready version. A reading above 35% re-arms the soft sequence. A host restart can resend a pending preparation message.
     - **`compact`** completes the soft sequence by sending `/compact`. The optional `wake_command` supplies a program and arguments for all context wakes. The host runs it directly with the wake message as the final argument, the session launch environment and working directory, and a 60-second timeout. The message carries no session proof, and the proof file path is conveyed through the environment. Without a wake command, the host uses tmux to clear partial input, type the literal message, and press Enter. At the hard threshold it sends the same command directly, once per hard crossing, and starts a **2 min** settle timer after successful delivery. The host rotates only after that timer elapses and a known idle reading is still at or below 12%. A reading above 12% clears the pending fallback. A successful hard compaction command also satisfies the soft crossing. After either compaction, the host uses the first reading above 35%, even while the session is busy, to refresh the brief file and send one reminder naming it so the session rereads the project guidance, journal, and space context, then continues.
@@ -1262,9 +1259,9 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 | **Dossier** | What happened and why | Intent revision diffs, attempts with failure classes, run timeline, artifacts and verdicts with provenance, findings, cost |
 | **Team** | What each person and L3 did in whose name | Steers, delegated and relayed verdicts, relayed goal changes, deny and take-back actions |
 | **Efficiency** | Is it saving human effort without hurting quality | §13 primary, diagnostic, weight metrics |
-| **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow reports, promotions/rollbacks, rule list with source, hit count, deletion candidates |
+| **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow reports, promotions/rollbacks, rules (§6.5), deletion candidates |
 
-Human writes available in views: verdicts, Ask answers, proposal approval/rollback, park/reactivate, claim unclaimed work, deny relayed entries, O-priority edits. Work shows the space's current "what holds now" entries read-only when non-empty; Activity records each change with who, what, and why (§1.4).
+Human writes available in views: verdicts, Ask answers, proposal approval/rollback, park/reactivate, claim unclaimed work, deny relayed entries, veto rules, O-priority edits. Work shows the space's current "what holds now" entries read-only when non-empty; Activity records each change with who, what, and why (§1.4).
 
 The Board's per-dossier pipeline read is the fixed six stages (work, verify, review, audit, merge, confirm; no merge for an item without a repository) plus, only when they happened, three more: a **Requirement** step and a **Design** step before Work, each when a `plan` or `design` artifact is linked to the item (or `--design-first` is set, deriving status, review verdict, and decider `supervisor`/`worker` from the design artifact, its verdict, and the goal revision) or to an item it directly depends on (with that item's handle and live status); and a **Feedback** step after Confirm, when the item records `defect.reported` or `dossier.reopened`.
 
@@ -1326,7 +1323,6 @@ Every JSON response and SSE event a viewer receives passes through one response-
 |---|---|---|
 | Core objects | ≤ 5 | Add one ⇒ remove one |
 | Dossier states | ≤ 6 | No sub-states or phase machines |
-| Global rules | ≤ 15 | One-in-one-out; 30-day unmatched ⇒ deletion proposal |
 | Failure classes | ≤ 8 | Forbidden-zone change |
 | Kernel size | Observed by `make size` (tests excluded; the data plane, plugins, and the CLI are separate groups), not a gate | Review whether data-plane or plugin logic leaked into the kernel |
 
@@ -1384,7 +1380,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Proposal cap / expiry | 3 / week; 14 d | No dead queues | Pol |
 | Comparison window | 7 d, 50/50 hash split, ≤2 changes at once | Limit exposure to undecided changes | Pol |
 | Shadow cold start | 2 weeks | Evidence before change | Op |
-| Max global rules | 15 | Prevent bloat | H |
+| Max global rules for each reader | 15 | Prevent bloat | H |
 | Rule expiry | 30 d unmatched | Subtract, not accumulate | Pol |
 | Steer rate limit | 2 interrupting approach or goal corrections / 30 min / author / item (§7.1) | Protect running work from repeated interruption | Op |
 | P1 digest interval | 4 h in the addressee's timezone (§7.4) | Fewer interruptions | H (visibility) |
@@ -1432,12 +1428,12 @@ These are the audit events the kernel writes. A name marked below is not emitted
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded` |
 | Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.started`, `run.leased`, `run.receipt`, `run.completed`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2) |
-| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`. `l3.brief_generated` is not emitted; the brief is a read (`l3 brief`, `GET /api/v1/l3/brief`). |
+| L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`, `l3.brief_generated` (once per policy version a supervisor's own brief carried) |
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |
 | Asks & inbox | `ask.opened`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `host_l3.leased`, `alert.opened`, `alert.resolved`. |
 | Audit | `detector.alert`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.expired`, `finding.noted` (a draft kept out of the finding lifecycle, §5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`, `audit.lens_evaluated`. `correction.recorded` is not emitted. An active correction is `detail.active_correction` on `steer.applied` or `verdict.recorded`. |
-| Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `shadow.recorded`, `forbidden_zone.blocked` |
+| Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `rule.repeated`, `shadow.recorded`, `forbidden_zone.blocked` |
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
 | Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |

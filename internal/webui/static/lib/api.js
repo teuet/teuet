@@ -211,6 +211,10 @@ export function getEvolution(opts) {
   return requestJSON("/api/v1/views/evolution", opts);
 }
 
+export function getRules(opts) {
+  return requestJSON("/api/v1/rules", opts);
+}
+
 export function getAudit({ dossier_id, kinds, from, to, after_rev, through_rev, event_ids } = {}, opts) {
   const qs = buildQuery({ dossier_id, kinds, from, to, after_rev, through_rev, event_ids });
   return requestJSON(`/api/v1/audit${qs}`, opts);

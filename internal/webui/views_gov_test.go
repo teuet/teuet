@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/testutil/cdp"
 	"github.com/teuet/teuet/internal/webui"
 )
@@ -217,7 +218,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			"Live now", "Timeline", "In the funnel",
 			"Tighten SQLite timeout guidance",
 			"Offline Replay", "Paired Shadow",
-			"Global Rules (2 / 15)", "deletion candidate · ≥30d unmatched",
+			"Rules (2)", "deletion candidate · ≥30d unmatched",
 			"Tag-Scoped Anti-Patterns", "Deterministic Verifier Scripts", "Audit Lenses",
 			"human-only parameters ›",
 		} {
@@ -258,7 +259,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Errorf("recording-only banner must not mention cold-start until: %q", offText)
 		}
 		mock.evolution.LearnedRouting = true
-		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-view="evolution"] [data-action], [data-view="evolution"] input, [data-view="evolution"] textarea').length)`); n != "0" {
+		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-view="evolution"] [data-action]:not([data-action="veto-rule"]), [data-view="evolution"] input, [data-view="evolution"] textarea').length)`); n != "0" {
 			t.Errorf("evolution view rendered %s write controls, want 0", n)
 		}
 
@@ -291,6 +292,20 @@ func TestWebGovBrowserViews(t *testing.T) {
 		}
 		if got := browser.EvalString(t, `document.querySelector('`+row+` .evidence-inset').innerText`); !strings.Contains(got, "Cross-repo invariant") {
 			t.Errorf("expanded inset missing proposal evidence: %q", got)
+		}
+
+		// A person can veto every rule but another person's; the click sends the decision on that rule.
+		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-rule-id="rule-2"] [data-action="veto-rule"]').length)`); n != "0" {
+			t.Error("the rule of another person offers a veto")
+		}
+		browser.Eval(t, `document.querySelector('[data-rule-id="rule-1"] [data-action="veto-rule"]').click()`)
+		select {
+		case id := <-mock.vetoed:
+			if id != "rule-1" {
+				t.Errorf("vetoed %q, want rule-1", id)
+			}
+		case <-time.After(testutil.WaitTimeout):
+			t.Fatal("the veto sent no decision")
 		}
 
 		browser.AssertClean(t)
@@ -335,6 +350,7 @@ type govMockState struct {
 	team               domain.TeamView
 	efficiency         domain.EfficiencyView
 	evolution          domain.EvolutionView
+	vetoed             chan string
 	dossierRev         domain.Revision
 	lastDeniedID       string
 	lastResolvedConfID string
@@ -643,7 +659,7 @@ func newGovMockState() *govMockState {
 		},
 		GlobalRules: []domain.GlobalRule{
 			{ID: "rule-1", Text: "Always pin base_rev on state-mutating steers", SourceProposalID: &prop1ID, AddedAt: now.Add(-10 * 24 * time.Hour), HitCount: 14, LastMatchedAt: &recentAt},
-			{ID: "rule-2", Text: "Legacy CSV escaping checklist", AddedAt: staleAt, HitCount: 0, DeletionCandidate: true},
+			{ID: "rule-2", Text: "Legacy CSV escaping checklist", AddedAt: staleAt, Relay: &domain.MessageRelay{OnBehalfOf: "bob"}, DeletionCandidate: true},
 		},
 		AntiPatterns: []domain.AntiPattern{
 			{ID: "ap-1", Tags: []string{"go", "sqlite"}, Text: "Set busy_timeout before opening concurrent readers", MatchCount: 7, LastMatchedAt: &recentAt, AddedAt: now.Add(-5 * 24 * time.Hour)},
@@ -660,6 +676,7 @@ func newGovMockState() *govMockState {
 
 	return &govMockState{
 		role:       domain.PrincipalHuman,
+		vetoed:     make(chan string, 1),
 		team:       team,
 		efficiency: eff,
 		evolution:  evo,
@@ -776,6 +793,7 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 		writeStatic(w, "text/javascript; charset=utf-8", testFakeLibFormatJS)
 	})
 	mux.Handle("/lib/components.js", webui.Handler())
+	mux.Handle("/lib/actions.js", webui.Handler())
 	mux.Handle("/lib/live.js", webui.Handler())
 	mux.Handle("/lib/motion.js", webui.Handler())
 	mux.Handle("/lib/gesture.js", webui.Handler())
@@ -821,6 +839,19 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 		v := m.evolution
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("/api/v1/rules", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		rows := []domain.RuleSummary{}
+		for _, rule := range m.evolution.GlobalRules {
+			rows = append(rows, domain.RuleSummary{Kind: "rule", Rule: rule})
+		}
+		m.mu.Unlock()
+		writeJSON(w, http.StatusOK, rows)
+	})
+	mux.HandleFunc("POST /api/v1/rules/{id}/decide", func(w http.ResponseWriter, r *http.Request) {
+		m.vetoed <- r.PathValue("id")
+		writeJSON(w, http.StatusOK, map[string]any{})
 	})
 	mux.HandleFunc("/api/v1/views/dossiers/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/api/v1/views/dossiers/")
@@ -1105,6 +1136,7 @@ export const getTeam = (f) => req('GET', '/api/v1/views/team' + qs(f));
 export const getGoals = () => req('GET', '/api/v1/views/goals');
 export const getEfficiency = (w) => req('GET', '/api/v1/views/efficiency' + qs(w));
 export const getEvolution = () => req('GET', '/api/v1/views/evolution');
+export const getRules = () => req('GET', '/api/v1/rules');
 export const getDossier = (id) => req('GET', '/api/v1/views/dossiers/' + encodeURIComponent(id));
 export const denyVerdict = (id, body) => req('POST', '/api/v1/verdicts/' + encodeURIComponent(id) + '/deny', body || {});
 export const applySteer = (id, body) => req('POST', '/api/v1/dossiers/' + encodeURIComponent(id) + '/steer', body || {});

@@ -380,20 +380,34 @@ func rulesListOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "Rules (%d)\n", len(rows))
-		for _, r := range rows {
-			items := pick(r.Rule.State == domain.RuleComparing, fmt.Sprintf("items=%d/%d", r.Items, r.Items+r.ControlItems), fmt.Sprintf("items=%d", r.Items))
-			scope := orDash(string(r.Rule.Role))
-			if r.Kind != "" && r.Kind != "rule" {
-				scope = r.Kind
-			}
-			fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  by=%s  %s  why=%q  %q\n",
-				nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope,
-				r.Rule.Version, orDash(string(r.Rule.Author.ID)), items, r.Rule.Reason, r.Rule.Text)
-		}
-		return opResult{data: rows, text: b.String()}, nil
+		return opResult{data: rows, text: formatRules(rows)}, nil
 	})
+}
+
+func formatRules(rows []domain.RuleSummary) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Rules (%d)\n", len(rows))
+	for _, r := range rows {
+		items := pick(r.Rule.State == domain.RuleComparing, fmt.Sprintf("items=%d/%d", r.Items, r.Items+r.ControlItems), fmt.Sprintf("items=%d", r.Items))
+		scope := orDash(string(r.Rule.Role))
+		if r.Kind != "" && r.Kind != "rule" {
+			scope = r.Kind
+		}
+		said := ""
+		if person := r.Rule.Person(); person != "" {
+			said = fmt.Sprintf("  from=%s", person)
+			if r.Rule.Relay.Quote != "" {
+				said += fmt.Sprintf(" quote=%q", r.Rule.Relay.Quote)
+			}
+		}
+		if r.TimesSaid > 0 {
+			said += "  " + r.RuleRepeats.String()
+		}
+		fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  %s  by=%s%s  %s  why=%q  %q\n",
+			nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope, r.Rule.Version,
+			r.Rule.AddedAt.UTC().Format(time.DateOnly), orDash(string(r.Rule.Author.ID)), said, items, r.Rule.Reason, r.Rule.Text)
+	}
+	return b.String()
 }
 
 func requireOnePositional(p *options, msg string) func() error {
@@ -406,25 +420,88 @@ func requireOnePositional(p *options, msg string) func() error {
 	}
 }
 
+// ruleRelay registers the flags that name the person whose words a supervisor passes on.
+func ruleRelay(p *options) func(context.Context, *operator) (domain.MessageRelay, error) {
+	from := p.String("from", "", "member whose words these are (supervisor only)")
+	source := p.String("source-msg-id", "", "message ID of those words")
+	quote := p.String("quote", "", "the exact words")
+	return func(ctx context.Context, s *operator) (domain.MessageRelay, error) {
+		relay := domain.MessageRelay{OnBehalfOf: domain.ID(strings.TrimSpace(*from)), SourceMsgID: strings.TrimSpace(*source), Quote: strings.TrimSpace(*quote)}
+		var err error
+		if relay.OnBehalfOf != "" {
+			relay.OnBehalfOf, err = resolveID(ctx, s, domain.EntityMember, relay.OnBehalfOf)
+		}
+		return relay, err
+	}
+}
+
+// ruleID resolves a full or short rule ID among rows.
+func ruleID(rows []domain.RuleSummary, raw string) (domain.ID, error) {
+	return matchID(domain.EntityGenome, domain.ID(strings.TrimSpace(raw)), mapList(rows, func(r domain.RuleSummary) domain.ID { return r.Rule.ID }))
+}
+
+// ruleChanged is the result of a rule command. For a supervisor it ends with the line to pass on.
+func ruleChanged(s *operator, gv domain.GenomeVersion, rule domain.GlobalRule, relay domain.MessageRelay, existing []domain.RuleSummary, did string) opResult {
+	out := struct {
+		domain.GenomeVersion
+		Rule     domain.GlobalRule    `json:"rule"`
+		Existing []domain.RuleSummary `json:"existing_rules,omitempty"`
+		Tell     string               `json:"tell,omitempty"`
+	}{GenomeVersion: gv, Rule: rule, Existing: existing}
+	text := fmt.Sprintf("rule %s %s\n", nodeDisplayID(rule.ID), did)
+	if len(existing) > 0 {
+		text = formatRules(existing) + "If one of these already says it, drop the new one and use teuet rule again.\n" + text
+	}
+	if s.actor.Kind == domain.PrincipalL3 {
+		out.Tell = fmt.Sprintf("Tell %s: rule %s %s: %q.", cmp.Or(string(relay.OnBehalfOf), "the person you work for"), nodeDisplayID(rule.ID), did, rule.Text)
+		if relay.Quote != "" {
+			out.Tell += fmt.Sprintf(" Quote: %q.", relay.Quote)
+		}
+		if rule.Stricter {
+			out.Tell += " It only makes reviews stricter."
+		}
+		switch {
+		case strings.HasPrefix(did, "dropped"):
+		case rule.State == domain.RulePendingApproval:
+			out.Tell += fmt.Sprintf(" It waits for your approval: teuet rule keep %s", nodeDisplayID(rule.ID))
+		default:
+			out.Tell += fmt.Sprintf(" To veto it: teuet rule drop %s", nodeDisplayID(rule.ID))
+		}
+		text += out.Tell + "\n"
+	}
+	return opResult{data: out, text: text}
+}
+
 func ruleAddOperation(p *options, args []string) (parsedOp, error) {
-	role, why := p.text("for", "worker, reviewer, or coordinator"), p.text("why", "items or reason")
+	role, why := p.text("for", "readers, comma-separated: worker, reviewer, coordinator, supervisor"), p.String("why", "", "items or reason; a person's rule needs none")
 	forAll, replace := p.Bool("all", false, "apply to all new items"), p.String("replace", "", "rule ID to replace")
+	stricter := p.Bool("stricter", false, "state that a person's rule for reviewers makes no review looser; without it the rule waits for their approval")
+	relayOf := ruleRelay(p)
 	checkPos := requireOnePositional(p, "rule add requires rule text")
 	return p.build(args, func() error {
 		if err := checkPos(); err != nil {
 			return err
 		}
-		if !genome.ValidRuleRole(domain.RunRole(strings.TrimSpace(*role))) {
-			return errors.New("--for must be worker, reviewer, or coordinator")
+		if _, ok := genome.ParseRuleRole(domain.RunRole(*role)); !ok {
+			return errors.New("--for must be worker, reviewer, coordinator, or supervisor")
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
-		req := kernel.AddRuleRequest{Text: strings.TrimSpace(p.positionals[0]), Role: domain.RunRole(strings.TrimSpace(*role)), Why: strings.TrimSpace(*why), ForAll: *forAll}
+		relay, err := relayOf(ctx, s)
+		if err != nil {
+			return opResult{}, err
+		}
+		rows, err := s.l0.Rules(ctx)
+		if err != nil {
+			return opResult{}, err
+		}
+		req := kernel.AddRuleRequest{
+			MessageRelay: relay, Text: strings.TrimSpace(p.positionals[0]), Role: domain.RunRole(*role),
+			Why: strings.TrimSpace(*why), ForAll: *forAll, Stricter: *stricter,
+		}
 		if id := domain.ID(strings.TrimSpace(*replace)); id != "" {
-			if rows, err := s.l0.Rules(ctx); err == nil {
-				if resolved, err := matchID(domain.EntityGenome, id, mapList(rows, func(r domain.RuleSummary) domain.ID { return r.Rule.ID })); err == nil {
-					id = resolved
-				}
+			if resolved, err := ruleID(rows, *replace); err == nil {
+				id = resolved
 			}
 			req.ReplaceRuleID = &id
 		}
@@ -432,26 +509,67 @@ func ruleAddOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		return summary(gv, "rule %s added (%s, for=%s, %s)", nodeDisplayID(rule.ID), rule.State, rule.Role, gv.Label), nil
+		existing := slices.DeleteFunc(rows, func(r domain.RuleSummary) bool {
+			return r.Kind != "rule" || !slices.ContainsFunc(genome.RuleReaders, func(reader domain.RunRole) bool {
+				return r.Rule.ReadBy(reader) && rule.ReadBy(reader)
+			})
+		})
+		return ruleChanged(s, gv, rule, relay, existing, fmt.Sprintf("added (%s, for=%s, %s)", rule.State, rule.Role, gv.Label)), nil
+	})
+}
+
+func ruleAgainOperation(p *options, args []string) (parsedOp, error) {
+	item := p.String("item", "", "item it was said about (not needed for a rule for supervisors)")
+	relayOf := ruleRelay(p)
+	return p.build(args, requireOnePositional(p, "rule ID is required"), func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		relay, err := relayOf(ctx, s)
+		if err != nil {
+			return opResult{}, err
+		}
+		rows, err := s.l0.Rules(ctx)
+		if err != nil {
+			return opResult{}, err
+		}
+		req := kernel.RepeatRuleRequest{MessageRelay: relay}
+		if req.RuleID, err = ruleID(rows, p.positionals[0]); err != nil {
+			return opResult{}, err
+		}
+		if raw := domain.ID(strings.TrimSpace(*item)); raw != "" {
+			id, err := resolveID(ctx, s, domain.EntityDossier, raw)
+			if err != nil {
+				return opResult{}, err
+			}
+			req.DossierID = &id
+		}
+		out, err := s.l0.RepeatRule(ctx, s.actor, req)
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(out, "rule %s repeated (%s): %s", nodeDisplayID(req.RuleID), strings.ReplaceAll(out.Case, "_", " "), out.Rule.RuleRepeats), nil
 	})
 }
 
 func ruleDecideOperation(p *options, args []string, keep bool) (parsedOp, error) {
 	reason := p.String("reason", "", "optional reason")
+	relayOf := ruleRelay(p)
 	return p.build(args, requireOnePositional(p, "rule ID is required"), func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		relay, err := relayOf(ctx, s)
+		if err != nil {
+			return opResult{}, err
+		}
 		rows, err := s.l0.Rules(ctx)
 		if err != nil {
 			return opResult{}, err
 		}
-		id, err := matchID(domain.EntityGenome, domain.ID(strings.TrimSpace(p.positionals[0])), mapList(rows, func(r domain.RuleSummary) domain.ID { return r.Rule.ID }))
+		id, err := ruleID(rows, p.positionals[0])
 		if err != nil {
 			return opResult{}, err
 		}
-		_, gv, err := s.l0.DecideRule(ctx, s.actor, id, keep, strings.TrimSpace(*reason))
+		rule, gv, err := s.l0.DecideRule(ctx, s.actor, id, keep, strings.TrimSpace(*reason), relay)
 		if err != nil {
 			return opResult{}, err
 		}
-		return summary(gv, "rule %s %s (%s)", nodeDisplayID(id), pick(keep, "kept", "dropped"), gv.Label), nil
+		return ruleChanged(s, gv, rule, relay, nil, fmt.Sprintf("%s (%s)", pick(keep, "kept", "dropped"), gv.Label)), nil
 	})
 }
 

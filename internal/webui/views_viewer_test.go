@@ -94,6 +94,7 @@ func (f *viewerFixture) start(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/views/evolution", func(w http.ResponseWriter, r *http.Request) {
 		writeTestJSON(w, http.StatusOK, domain.EvolutionView{ContractVersion: domain.ReadContractVersion, AsOf: time.Now()})
 	})
+	mux.HandleFunc("/api/v1/rules", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, http.StatusOK, []domain.RuleSummary{}) })
 	mux.HandleFunc("/api/v1/events/stream", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)

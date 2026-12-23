@@ -14,13 +14,14 @@ export const TIMING = { sending: 4000, slow: 20000, hard: 30000 };
 const STORE = "teuet.actions";
 const enc = encodeURIComponent;
 
-// The only write routes this module may call (actions 1-8), plus the token lookup read.
+// The only write routes this module may call (actions 1-9), plus the token lookup read.
 export const ROUTES = Object.freeze({
   answerAsk: (askId) => `/api/v1/asks/${enc(askId)}/answer`,
   verdict: () => "/api/v1/verdicts",
   steer: (dossierId) => `/api/v1/dossiers/${enc(dossierId)}/steer`,
   decideFinding: (findingId) => `/api/v1/findings/${enc(findingId)}/decide`,
   revertRelayedGoal: (eventId) => `/api/v1/okr/relayed/${enc(eventId)}/revert`,
+  decideRule: (ruleId) => `/api/v1/rules/${enc(ruleId)}/decide`,
   lookup: (token) => `/api/v1/actions/${enc(token)}`,
 });
 
@@ -57,6 +58,12 @@ export const revertRelayedGoalRequest = ({ eventId }) => ({
   path: ROUTES.revertRelayedGoal(eventId),
   field: "action_token",
   body: {},
+});
+
+export const vetoRuleRequest = ({ ruleId }) => ({
+  path: ROUTES.decideRule(ruleId),
+  field: "action_token",
+  body: { keep: false },
 });
 
 // ---- intents held in session storage -------------------------------------------------------------------------------

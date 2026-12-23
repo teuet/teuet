@@ -876,8 +876,8 @@ func TestRulesReplacementComparisonKeepDropExpiry(t *testing.T) {
 		}
 	}
 
-	// Both stored rules count toward the cap of 15.
-	cur := unwrap(f.svc.Rules(ctx))(t)
+	// Both stored rules count toward the cap of 15 for their reader.
+	cur := slices.DeleteFunc(unwrap(f.svc.Rules(ctx))(t), func(r domain.RuleSummary) bool { return !r.Rule.ReadBy(domain.RunWorker) })
 	for i := len(cur); i < genome.MaxGlobalRules; i++ {
 		_, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
 			Text: fmt.Sprintf("Filler rule %d", i), Role: domain.RunWorker, Why: "fill cap", ForAll: true,
