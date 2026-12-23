@@ -353,7 +353,13 @@ func watchSigningSecret(home, path string) ([]byte, error) {
 }
 
 func buildKernelConfig(db store.Store, clock domain.Clock, ids domain.IDGenerator, notify inbox.NotifyFunc, scanInterval time.Duration) kernel.Config {
-	return kernel.NewFleetConfig(db, clock, ids, notify, scanInterval)
+	cfg := kernel.NewFleetConfig(db, clock, ids, notify, scanInterval)
+	// Proposer signals build over hours; reading the whole audit log every sweep held the
+	// ledger's write lock long enough to time out merges on a large ledger.
+	if scanInterval == 0 || scanInterval >= time.Second {
+		cfg.ProposerCheckInterval = 10 * time.Minute
+	}
+	return cfg
 }
 
 func commandNotifier(cmd string, args []string) inbox.NotifyFunc {

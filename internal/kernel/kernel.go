@@ -49,6 +49,9 @@ type Config struct {
 	// fleet at, or rolling it forward to, a version other than the one L0 itself happens to
 	// be running.
 	TargetVersion string
+	// ProposerCheckInterval bounds how often the sweep looks for proposer triggers: collecting
+	// signals reads the whole audit log inside the sweep's write transaction. 0 checks every sweep.
+	ProposerCheckInterval time.Duration
 	// ScanInterval is the observer scan interval (teuet serve --interval); 0 disables repo-scan staleness.
 	ScanInterval  time.Duration
 	LocalExecutor *LocalExecutor

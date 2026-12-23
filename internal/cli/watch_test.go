@@ -24,6 +24,26 @@ import (
 	"github.com/teuet/teuet/internal/work"
 )
 
+func TestBuildKernelConfigProposerCheckInterval(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		scan time.Duration
+		want time.Duration
+	}{
+		{"default", 0, 10 * time.Minute},
+		{"normal", 5 * time.Second, 10 * time.Minute},
+		{"one second", time.Second, 10 * time.Minute},
+		{"sub-second", 50 * time.Millisecond, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := buildKernelConfig(nil, fixedClock{}, &testIDs{}, nil, tt.scan)
+			if cfg.ProposerCheckInterval != tt.want {
+				t.Errorf("ProposerCheckInterval = %s, want %s", cfg.ProposerCheckInterval, tt.want)
+			}
+		})
+	}
+}
+
 func startTestWatcher(t *testing.T, home string, s *operator, ticks <-chan time.Time) func() {
 	t.Helper()
 	lock, err := acquireWriter(home)

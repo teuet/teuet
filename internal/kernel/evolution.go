@@ -905,6 +905,10 @@ func (c command) sweepProposerTriggers() error {
 			failed[r.ID] = true
 		}
 	}
+	if last := c.s.proposerCheck.Load(); last != 0 && c.at.Sub(time.Unix(0, last)) < c.s.cfg.ProposerCheckInterval && !c.at.Before(time.Unix(0, last)) {
+		return nil
+	}
+	c.s.proposerCheck.Store(c.at.UnixNano())
 	triggers, err := c.s.cfg.Evolution.CheckProposerTriggers(c.ctx, c.tx, c.at)
 	if err != nil {
 		return err
