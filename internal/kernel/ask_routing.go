@@ -17,7 +17,7 @@ const supervisorAskWindow = 4 * time.Hour
 
 func supervisorQuestion(a domain.Ask) bool {
 	return a.State == domain.AskOpen && a.Kind == domain.AskProductTradeoff && a.Tier != domain.InboxP0 &&
-		(isEscalated(a.RootCauseKey) || slices.ContainsFunc([]string{
+		(isEscalated(a.RootCauseKey) || domain.WorkRequestAsk(a) || slices.ContainsFunc([]string{
 			domain.PostMergeRegressionAskPrefix, domain.ReworkCapAskPrefix, mergeRetryLimitAskPrefix,
 		}, func(prefix string) bool { return strings.HasPrefix(a.RootCauseKey, prefix) }))
 }

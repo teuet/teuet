@@ -67,7 +67,7 @@ Commands:
   approve <dossier>         Approve a dossier's current delivery
   reject <dossier>          Reject a dossier's current delivery (--reason required)
   reopen <item>             Reopen a confirmed item (--reason, --evidence; --close to close as right)
-  ask open|answer|withdraw  Manage an Ask
+  ask open|request|answer|withdraw  Manage an Ask or cross-member work request
   side-effect resolve       Record a verified outcome for an irreversible action
   defect report             Report a post-confirmation defect
   finding ack|act|dismiss   Decide on an audit finding

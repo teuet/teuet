@@ -249,3 +249,116 @@ func TestStatusShowsAnAskWithTheSupervisor(t *testing.T) {
 		t.Errorf("wait lines = %+v, want %+v", res.Status, view.Status)
 	}
 }
+
+// TestStatusPeopleMutualWaitsRisksAndNoDates covers `teuet status --people` and the Work page's
+// People view: two members waiting on each other's items, all three risk kinds (overdue,
+// dep_later, dep_overdue), critical path, no dates, and exact agreement between Now and BoardView.
+func TestStatusPeopleMutualWaitsRisksAndNoDates(t *testing.T) {
+	f := newStatusFixture(t)
+	today := f.clock.at.UTC()
+	past := today.AddDate(0, 0, -2).Format(time.DateOnly)
+	soon := today.AddDate(0, 0, 2).Format(time.DateOnly)
+	later := today.AddDate(0, 0, 5).Format(time.DateOnly)
+
+	for _, id := range []domain.ID{"alice", "bob"} {
+		put(&f.db.tx.members, id, domain.TeamMember{ID: id, Timezone: "UTC", JoinedAt: today.Add(-time.Hour), UpdatedAt: today})
+	}
+	addItem := func(id, who domain.ID, title, due string, state domain.DossierState, on domain.WaitingOn, deps ...domain.ID) domain.Dossier {
+		d := f.item(id, state, on, deps...)
+		d.Owner, d.DueOn, d.Intent.Title = who, due, title
+		put(&f.db.tx.dossiers, id, d)
+		return d
+	}
+
+	// Mutual wait + all three risk kinds:
+	// - bob's b-over is overdue (past) and running -> bob has "overdue", running "Index"
+	// - alice's a-wait (due soon) depends on b-later (due later) and b-over (past) -> alice waits for bob, has "dep_later" & "dep_overdue"
+	// - bob's b-wait (no date) depends on a-run (running, due soon) -> bob waits for alice, alice is waited by bob
+	bOver := addItem("b-over", "bob", "Index", past, domain.DossierRunning, domain.WaitNone)
+	bLater := addItem("b-later", "bob", "Export", later, domain.DossierOpen, domain.WaitNone)
+	aRun := addItem("a-run", "alice", "Login", soon, domain.DossierRunning, domain.WaitNone)
+	addItem("a-wait", "alice", "Search", soon, domain.DossierOpen, domain.WaitDeps, bLater.ID, bOver.ID)
+	addItem("b-wait", "bob", "Logout", "", domain.DossierOpen, domain.WaitDeps, aRun.ID)
+
+	startRun := func(d domain.Dossier, role domain.RunRole) {
+		id := d.ID + "-run"
+		leased := today.Add(-time.Minute)
+		put(&f.db.tx.runs, id, domain.Run{ID: id, DossierID: &d.ID, Role: role, IntentRev: 1, LeaseEpoch: 1, QueuedAt: leased, LeasedAt: &leased})
+	}
+	startRun(aRun, domain.RunWorker)
+	startRun(bOver, domain.RunVerifier)
+
+	nowView := unwrap(f.svc.Now(t.Context()))(t)
+	boardView := unwrap(f.svc.BoardView(t.Context()))(t)
+	if !reflect.DeepEqual(nowView.People, boardView.People) {
+		t.Fatalf("Now.People != BoardView.People:\nnow:   %+v\nboard: %+v", nowView.People, boardView.People)
+	}
+	byID := map[domain.ID]domain.PersonStatus{}
+	for _, p := range nowView.People {
+		byID[p.Member] = p
+	}
+	alice, bob := byID["alice"], byID["bob"]
+	if len(alice.Running) != 1 || alice.Running[0].Title != "Login" || alice.Running[0].Stage != domain.StageWork {
+		t.Errorf("alice.Running = %+v", alice.Running)
+	}
+	if !reflect.DeepEqual(alice.WaitsFor, []domain.ID{"bob"}) || !reflect.DeepEqual(alice.WaitedBy, []domain.ID{"bob"}) {
+		t.Errorf("alice waits = for:%v by:%v", alice.WaitsFor, alice.WaitedBy)
+	}
+	if alice.NextDue != soon || !alice.AtRisk || !reflect.DeepEqual(alice.RiskReasons, []string{"dep_later", "dep_overdue"}) {
+		t.Errorf("alice due/risk = due:%q risk:%v reasons:%v", alice.NextDue, alice.AtRisk, alice.RiskReasons)
+	}
+	if len(bob.Running) != 1 || bob.Running[0].Title != "Index" || bob.Running[0].Stage != domain.StageVerify {
+		t.Errorf("bob.Running = %+v", bob.Running)
+	}
+	if !reflect.DeepEqual(bob.WaitsFor, []domain.ID{"alice"}) || !reflect.DeepEqual(bob.WaitedBy, []domain.ID{"alice"}) {
+		t.Errorf("bob waits = for:%v by:%v", bob.WaitsFor, bob.WaitedBy)
+	}
+	if bob.NextDue != past || !bob.AtRisk || !reflect.DeepEqual(bob.RiskReasons, []string{"overdue"}) {
+		t.Errorf("bob due/risk = due:%q risk:%v reasons:%v", bob.NextDue, bob.AtRisk, bob.RiskReasons)
+	}
+	if !alice.OnCriticalPath || !bob.OnCriticalPath {
+		t.Errorf("expected both members on critical path: alice=%v bob=%v", alice.OnCriticalPath, bob.OnCriticalPath)
+	}
+
+	// No dates case: a fresh fixture with no due dates sets NextDue == "" and AtRisk == false.
+	f2 := newStatusFixture(t)
+	put(&f2.db.tx.members, "alice", domain.TeamMember{ID: "alice", Timezone: "UTC", JoinedAt: today, UpdatedAt: today})
+	dNoDate := f2.item("nodate", domain.DossierOpen, domain.WaitNone)
+	dNoDate.Owner = "alice"
+	put(&f2.db.tx.dossiers, dNoDate.ID, dNoDate)
+	noDateView := unwrap(f2.svc.Now(t.Context()))(t)
+	if len(noDateView.People) != 1 || noDateView.People[0].NextDue != "" || noDateView.People[0].AtRisk || len(noDateView.People[0].RiskReasons) != 0 {
+		t.Errorf("no-date people = %+v", noDateView.People)
+	}
+}
+
+// TestStatusPeopleUnattachedWorkRequest verifies that an open work-request Ask without --for
+// (no item IDs) still records the requester waiting on the addressee in both Now and BoardView.
+func TestStatusPeopleUnattachedWorkRequest(t *testing.T) {
+	f := newStatusFixture(t)
+	today := f.clock.at.UTC()
+	for _, id := range []domain.ID{"alice", "bob"} {
+		put(&f.db.tx.members, id, domain.TeamMember{ID: id, Timezone: "UTC", JoinedAt: today.Add(-time.Hour), UpdatedAt: today})
+	}
+	alice := domain.Principal{Kind: domain.PrincipalHuman, ID: "alice"}
+	unwrap(f.svc.OpenAsk(t.Context(), alice, AskRequest{
+		Addressee: "bob",
+		Work:      &domain.WorkRequest{Goal: "Prepare export"},
+	}))(t)
+
+	nowView := unwrap(f.svc.Now(t.Context()))(t)
+	boardView := unwrap(f.svc.BoardView(t.Context()))(t)
+	if !reflect.DeepEqual(nowView.People, boardView.People) {
+		t.Fatalf("Now.People != BoardView.People:\nnow:   %+v\nboard: %+v", nowView.People, boardView.People)
+	}
+	byID := map[domain.ID]domain.PersonStatus{}
+	for _, p := range nowView.People {
+		byID[p.Member] = p
+	}
+	if !reflect.DeepEqual(byID["alice"].WaitsFor, []domain.ID{"bob"}) || len(byID["alice"].WaitedBy) != 0 {
+		t.Errorf("alice waits = for:%v by:%v, want for:[bob] by:[]", byID["alice"].WaitsFor, byID["alice"].WaitedBy)
+	}
+	if len(byID["bob"].WaitsFor) != 0 || !reflect.DeepEqual(byID["bob"].WaitedBy, []domain.ID{"alice"}) {
+		t.Errorf("bob waits = for:%v by:%v, want for:[] by:[alice]", byID["bob"].WaitsFor, byID["bob"].WaitedBy)
+	}
+}

@@ -352,7 +352,7 @@ func formatMember(m domain.TeamMember) string {
 func formatTeam(v domain.TeamView) string {
 	text := fmt.Sprintf("Team as of %s\n", v.AsOf.UTC().Format(time.RFC3339))
 	text += formatRows("Members", v.Members, func(m domain.TeamMemberStatus) string {
-		return fmt.Sprintf("%s · %d online nodes, %d active L3s, %d dossiers", formatMember(m.Member), m.OnlineNodes, m.ActiveL3Count, m.OwnedDossiers)
+		return fmt.Sprintf("%s · %d online nodes, %d active L3s", formatMember(m.Member), m.OnlineNodes, m.ActiveL3Count)
 	})
 	text += formatRows("Nodes", v.Nodes, formatTeamNode)
 	formatSteer := func(s domain.TeamSteerRow) string {

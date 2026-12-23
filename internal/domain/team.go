@@ -154,8 +154,7 @@ func AcceptanceGrantExcludes(excluded []string, d Dossier) bool {
 }
 
 // TeamMemberStatus summarizes one teammate's profile and active fleet footprint in TeamView (SPEC §7.6, §14.1).
-// InFlight is the member's non-terminal owned dossiers (reusing the Dossier-landing MineRow projection), most
-// recently active first; LastActivityAt is the latest LastEventAt among them, nil when the member owns none.
+// LastActivityAt is the latest LastEventAt among the member's items, nil when the member owns none.
 // L3LastSeen is the member's L3 presence (SPEC §7.6, §8.3, §1.3 K7): Value set and not Stale means present;
 // Value set and Stale (older than audit.L3AbsentAfter) means idle, with its own age; Unavailable set means
 // this member's L3 has never authenticated a call. It aggregates every L3 and headless-L3 principal the
@@ -164,8 +163,6 @@ type TeamMemberStatus struct {
 	Member         TeamMember         `json:"member"`
 	OnlineNodes    int                `json:"online_nodes"`
 	ActiveL3Count  int                `json:"active_l3_count"`
-	OwnedDossiers  int                `json:"owned_dossiers"`
-	InFlight       []MineRow          `json:"in_flight"`
 	LastActivityAt *time.Time         `json:"last_activity_at,omitempty"`
 	L3LastSeen     Reading[time.Time] `json:"l3_last_seen"`
 	// HostedL3 is this member's teuet-hosted L3 session, nil when nobody is hosting one for

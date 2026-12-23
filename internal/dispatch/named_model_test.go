@@ -60,6 +60,28 @@ func TestNamedModelListedUnlistedAndBelowMinTier(t *testing.T) {
 		}
 	})
 
+	t.Run("continued session of a named effort-in-model run records no unapplied effort", func(t *testing.T) {
+		tx, d, node, pool := seedBasicFixture(now)
+		node.Runtimes, pool.Runtime, pool.EffortInModel = []string{"alice-runtime"}, "alice-runtime", true
+		pool.Models = []string{"gemini-2.5-pro"}
+		pool.ModelCapabilities = []domain.ModelCapability{{Name: "gemini-2.5-pro", Tier: domain.TierHigh, Efforts: []domain.EffortProfile{{Name: "high", Tier: domain.TierHigh}}}}
+		d.RequiredCapabilities = []string{"alice-runtime/gemini-2.5-pro"}
+		tx.nodes[node.ID], tx.pools[pool.ID], tx.dossiers[d.ID] = node, pool, d
+		model, failed := "gemini-2.5-pro", domain.RunFailed
+		prior := domain.Run{ID: "prior", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "alice-runtime", Model: &model, Effort: "high", NodeID: node.ID,
+			IntentRev: d.Intent.Rev, SessionID: "sess-1", EndedAt: &now, Outcome: &failed}
+		next := domain.Run{ID: "next", DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, QueuedAt: now.Add(-time.Minute),
+			RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer, SessionID: "sess-1", ResumeNodeID: node.ID, ResumeRunID: prior.ID}
+		tx.runs[prior.ID], tx.runs[next.ID] = prior, next
+		pulled, err := New(&seqIDs{prefix: "nm"}).Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(time.Second)})
+		if err != nil || !pulled.Leased {
+			t.Fatalf("Pull: %+v err=%v", pulled, err)
+		}
+		if run := *pulled.Run; run.SessionID != "sess-1" || run.Effort != "" {
+			t.Fatalf("continued run: session %q effort %q, want sess-1 and no effort", run.SessionID, run.Effort)
+		}
+	})
+
 	t.Run("unlisted model runs unchanged with empty tier, effort and reserved cost", func(t *testing.T) {
 		pulled := pullWorker(t, "codex", false, []string{"codex/gpt-99-preview"}, nil)
 		run := *pulled.Run

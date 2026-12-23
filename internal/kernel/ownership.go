@@ -43,7 +43,7 @@ func (c command) requireMayChangeItem(owner domain.ID) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: owned by %s; ask them with `teuet ask open`", ErrForbidden, owner)
+		return fmt.Errorf("%w: owned by %s; ask them with `teuet ask request --to %s --goal \"...\"`", ErrForbidden, owner, owner)
 	}
 	return nil
 }

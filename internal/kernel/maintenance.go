@@ -136,6 +136,9 @@ func (s *service) Sweep(ctx context.Context) error {
 		if s.retentionHour.Load() == hour {
 			return nil
 		}
+		if err := c.sweepTokenWaste(); err != nil {
+			return err
+		}
 		retention = hour
 		if err := c.tx.PruneOutbox(ctx, c.at.Add(-outboxRetention)); err != nil || s.cfg.CAS == nil {
 			return err
@@ -446,15 +449,15 @@ func (c command) sweepTimeouts() error {
 	if err != nil {
 		return err
 	}
-	// Local timeout processing also records activity on affected dossiers.
-	if c.s.cfg.Inbox == nil {
-		for _, ask := range result.TimedOut {
+	for _, ask := range result.TimedOut {
+		// Local timeout processing also records activity on affected dossiers.
+		if c.s.cfg.Inbox == nil || domain.WorkRequestAsk(ask) {
 			if err := c.refreshAskDossiers(ask, ""); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return c.sweepWorkRequestReminders()
 }
 
 // sweepDigests emits each addressee's daily dead-man digest and, unless their configured quiet
@@ -485,7 +488,7 @@ func (c command) sweepDigests() error {
 		// Always record a daily dead-man digest, including on an empty ledger.
 		addressees = []domain.ID{"fleet"}
 	}
-	tokenLine := sync.OnceValue(c.digestTokenLine)
+	tokenWaste := sync.OnceValues(c.tokenWaste)
 	for _, addressee := range addressees {
 		member, err := c.notificationMember(addressee)
 		if err != nil {
@@ -500,8 +503,14 @@ func (c command) sweepDigests() error {
 			return err
 		}
 		if _, err := c.s.cfg.Inbox.Digest(c.ctx, tx, inbox.DigestRequest{
-			Supplement: tokenLine,
-			Kind:       inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
+			Headline: func() string {
+				waste, err := tokenWaste()
+				if err != nil {
+					return "Tokens: no data (the ledger could not be read)"
+				}
+				return waste.DigestLine(addressee)
+			},
+			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}

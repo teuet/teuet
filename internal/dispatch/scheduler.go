@@ -197,8 +197,8 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 		if resumed.Runtime != "" && arm.pool.Runtime == resumed.Runtime && modelName(arm.model) == modelName(resumed.Model) && !arm.returning && !run.LowestEffort {
 			arm.previous = arm.effort == resumed.Effort
 			for _, cap := range arm.pool.ModelCapabilities {
-				if cap.Name != modelName(arm.model) {
-					continue
+				if cap.Name != modelName(arm.model) || arm.namedModel && arm.pool.EffortInModel {
+					continue // the adapter passes the named model as it is, so no effort applies
 				}
 				for _, profile := range cap.Efforts {
 					tier, cost := cap.EffortTierCost(profile)

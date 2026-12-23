@@ -183,8 +183,8 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 						t.Errorf("%s by %s: err = %v, want ErrForbidden", tc.name, st.name, err)
 						continue
 					}
-					if !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask open") {
-						t.Errorf("%s by %s: err %q must name owner %q and `teuet ask open`", tc.name, st.name, err, alice.ID)
+					if !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask request") {
+						t.Errorf("%s by %s: err %q must name owner %q and `teuet ask request`", tc.name, st.name, err, alice.ID)
 					}
 				}
 				equal(t, "nothing written", len(f.db.tx.events), beforeEvents)
@@ -383,8 +383,8 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 		// Apply by stranger or stranger's supervisor is refused; item, run, and evidence stay present.
 		for _, actor := range []domain.Principal{bob, bobSup} {
 			_, err := svc.OKRPrune(ctx, actor, true)
-			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask open") {
-				t.Fatalf("prune by %s: err = %v, want ErrForbidden naming alice and teuet ask open", actor.ID, err)
+			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask request") {
+				t.Fatalf("prune by %s: err = %v, want ErrForbidden naming alice and teuet ask request", actor.ID, err)
 			}
 		}
 		view := unwrap(svc.DossierView(ctx, dAlice.ID))(t)
@@ -406,7 +406,7 @@ func TestItemOwnershipAndAuthority(t *testing.T) {
 			want  domain.ID
 		}{{alice, bob.ID}, {bob, alice.ID}} {
 			_, err := svc.OKRPrune(ctx, tc.actor, true)
-			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(tc.want)) || !strings.Contains(err.Error(), "teuet ask open") {
+			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(tc.want)) || !strings.Contains(err.Error(), "teuet ask request") {
 				t.Fatalf("mixed-owner prune by %s: err = %v, want ErrForbidden naming %s", tc.actor.ID, err, tc.want)
 			}
 			// Neither item was deleted.

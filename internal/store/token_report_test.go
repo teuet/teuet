@@ -70,7 +70,7 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 			return tx.UpdateDossier(ctx, 1, d, dossierEvent("confirmed", domain.EventDossierStateChanged, d))
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: at.Add(time.Second)}, false)
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: at.Add(time.Second)})
 		})
 		var total int64
 		var share float64
@@ -133,7 +133,7 @@ func TestTokenReportAvailability(t *testing.T) {
 			return tx.AppendEvent(ctx, e)
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}, false)
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
 		})
 		groups := map[string]domain.TokenGroup{}
 		for _, group := range append(report.Stages, report.Waste...) {
@@ -189,7 +189,7 @@ func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
 			return nil
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}, false)
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)})
 		})
 		equal(t, *report.Total, int64(1000))
 		causes := map[string]domain.TokenGroup{}

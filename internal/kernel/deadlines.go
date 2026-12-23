@@ -173,7 +173,7 @@ func (c command) sweepDeadlines(dossiers []domain.Dossier) error {
 			add(d.ID, d.Owner, d.Deadline, d.Handle.Handle, []domain.ID{d.ID})
 		}
 	}
-	return audit.ReconcileDeadlineAlerts(c.ctx, c.tx, c.s.ids, desired, c.at)
+	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertOverdue, desired, c.at)
 }
 
 func (c command) resolveDeadline(id domain.ID, oldDate string) error {

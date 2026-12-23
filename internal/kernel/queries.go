@@ -33,7 +33,10 @@ func (s *service) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
 			return domain.Ask{}, err
 		}
 		asks := []domain.Ask{a}
-		err = routeAsks(ctx, r, asks, utc(s.clock.Now()))
+		if err = routeAsks(ctx, r, asks, utc(s.clock.Now())); err != nil {
+			return domain.Ask{}, err
+		}
+		err = attachWorkSummaries(ctx, r, asks)
 		return asks[0], err
 	})
 }
@@ -175,6 +178,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		asks = append([]domain.Ask{}, asks...)
 		if err := routeAsks(ctx, r, asks, asOf); err != nil {
+			return domain.DossierView{}, err
+		}
+		if err := attachWorkSummaries(ctx, r, asks); err != nil {
 			return domain.DossierView{}, err
 		}
 		for i := range asks {
@@ -598,6 +604,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
 			Status:          statusLines(w),
+			People:          peopleLines(w),
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
@@ -967,7 +974,11 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 	}
 	if kind == domain.WaitHuman || legacyTimedPark {
 		if a := blockingAsk(asks, d.ID); a != nil {
-			return domain.WaitHuman, &domain.WaitDetail{Ref: a.ID, Token: string(a.Kind)}
+			token := string(a.Kind)
+			if strings.HasPrefix(a.RootCauseKey, domain.WorkRequestAskPrefix) {
+				token = "waiting for " + string(a.Addressee) + " to answer"
+			}
+			return domain.WaitHuman, &domain.WaitDetail{Ref: a.ID, Token: token}
 		}
 		if kind == domain.WaitHuman && (d.State == domain.DossierDelivered || (d.State == domain.DossierParked && d.Delivery != nil)) {
 			if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Required }) {

@@ -354,6 +354,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return verdictOperation(p, rest, domain.DecisionReject, true)
 	case "ask open":
 		return openAskOperation(p, rest)
+	case "ask request":
+		return requestAskOperation(p, rest)
 	case "side-effect resolve":
 		opID := p.text("op-id", "operation SHA-256 from the resolution Ask")
 		outcome := p.text("outcome", "verified target outcome (committed or not_applied)")
@@ -390,8 +392,11 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		id := p.text("ask", "Ask ID")
 		option := p.String("option", "", "selected option (required when answering)")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "why the supervisor answers under a grant or transfers to the owner")
+		reason := p.String("reason", "", "why the supervisor answers under a grant, transfers to the owner, refuses, or explains")
 		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
+		kr := optional(p, "kr", "Key Result ID for an accepted work request", nonempty[domain.ID])
+		goal := p.String("goal", "", "changed goal for an accepted work request")
+		ansChecks := checks(p)
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			if !*toOwner && strings.TrimSpace(*option) == "" {
@@ -405,12 +410,29 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
+			var krID domain.ID
+			if *kr != nil {
+				if krID, err = resolveID(ctx, s, domain.EntityKeyResult, **kr); err != nil {
+					return opResult{}, err
+				}
+			}
+			var ansCheckList []domain.Check
+			if len(*ansChecks) > 0 {
+				ansCheckList = *ansChecks
+			}
+			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{
+				AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID,
+				Reason: *reason, ActionToken: strings.TrimSpace(*token),
+				KRID: krID, Goal: *goal, Checks: ansCheckList,
+			})
 			if err != nil {
 				return opResult{}, err
 			}
 			if *toOwner {
 				return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
+			}
+			if a.AnswerSummary != "" {
+				return summary(a, "ask %s answered: %q — %s", shortID(a.ID), *option, a.AnswerSummary), nil
 			}
 			return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
 		}
@@ -513,6 +535,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return retireNodeOperation(p, rest)
 	case "status":
 		all := p.Bool("all", false, "show every line, and retired nodes in JSON")
+		people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
 		since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			view, err := readNow(ctx, s.l0, *all)
@@ -521,6 +544,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			}
 			if view.Status == nil {
 				return opResult{}, errors.New("this server does not report the status yet; upgrade it first")
+			}
+			if *people {
+				return opResult{data: encodeNow(view), text: formatPeople(view.People, view.AsOf)}, nil
 			}
 			if *since != nil {
 				from := (*since).from(view.AsOf)
@@ -1087,6 +1113,48 @@ func openAskOperation(p *options, args []string) (parsedOp, error) {
 		}
 		return summary(a, "ask %s opened [%s] (%s, due %s): %q",
 			shortID(a.ID), a.Tier, a.Kind, relativeTime(a.Deadline, s.now()), a.Question), nil
+	})
+}
+
+func requestAskOperation(p *options, args []string) (parsedOp, error) {
+	to := p.String("to", "", "member to request work from")
+	forItem := optional(p, "for", "your item that waits for the requested work", nonempty[domain.ID])
+	goal := p.String("goal", "", "goal of the requested item")
+	title := p.String("title", "", "short title for the requested item")
+	reqChecks := checks(p)
+	back := optional(p, "back", "landed item owned by another member that did not meet what was needed", nonempty[domain.ID])
+	reason := p.String("reason", "", "why the landed item did not meet what was needed")
+	deadline := optional(p, "deadline", "deadline in RFC3339 (defaults in L0)", date)
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		var forID, backID domain.ID
+		var err error
+		if *forItem != nil {
+			if forID, err = resolveID(ctx, s, domain.EntityDossier, **forItem); err != nil {
+				return opResult{}, err
+			}
+		}
+		if *back != nil {
+			if backID, err = resolveID(ctx, s, domain.EntityDossier, **back); err != nil {
+				return opResult{}, err
+			}
+		}
+		a, err := s.l0.OpenAsk(ctx, s.actor, kernel.AskRequest{
+			Addressee: domain.ID(strings.TrimSpace(*to)),
+			Deadline:  *deadline,
+			Work: &domain.WorkRequest{
+				ForDossierID:  forID,
+				BackDossierID: backID,
+				Title:         *title,
+				Goal:          *goal,
+				Checks:        *reqChecks,
+				Reason:        *reason,
+			},
+		})
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(a, "request %s sent to %s (due %s): %s",
+			shortID(a.ID), a.Addressee, relativeTime(a.Deadline, s.now()), a.Question), nil
 	})
 }
 

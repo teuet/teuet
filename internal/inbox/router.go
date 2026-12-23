@@ -131,8 +131,8 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 		}
 	}
 	itemCount, tier, text := digestSummary(req, mine)
-	if req.Supplement != nil {
-		text += "\n" + req.Supplement()
+	if req.Headline != nil {
+		text = req.Headline() + "\n" + text
 	}
 
 	at := domain.UTC(req.Now)

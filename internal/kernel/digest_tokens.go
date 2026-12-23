@@ -1,57 +1,39 @@
 package kernel
 
 import (
-	"fmt"
-	"math"
-	"slices"
-	"strings"
-	"time"
-
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 )
 
-func (c command) digestTokenLine() string {
-	week := 7 * 24 * time.Hour
-	reports := [2]domain.TokenReport{}
-	for i := range reports {
-		to := c.at.Add(-time.Duration(i) * week)
-		report, err := c.tx.TokenReport(c.ctx, domain.TimeRange{From: to.Add(-week), To: to}, true)
-		if err != nil {
-			return "Tokens per confirmed item unavailable"
-		}
-		reports[i] = report
+func (c command) tokenWaste() (metrics.TokenWaste, error) {
+	dossiers, err := c.tx.Dossiers(c.ctx)
+	if err != nil {
+		return metrics.TokenWaste{}, err
 	}
-	return weeklyTokenLine(reports[0], reports[1])
+	runs, err := c.tx.Runs(c.ctx, nil)
+	return metrics.NewTokenWaste(dossiers, runs, c.at), err
 }
 
-func weeklyTokenLine(current, prior domain.TokenReport) string {
-	a, b := current.Confirmed, prior.Confirmed
-	if a.Count < 5 || b.Count < 5 || a.Mean == nil || b.Mean == nil {
-		return fmt.Sprintf("Tokens per confirmed item unavailable (fewer than five measured items in a week: %d vs %d)", a.Count, b.Count)
+// sweepTokenWaste opens and closes the token_waste alerts. An open alert keeps its first text,
+// because each update would wake the supervisor again for the same cause.
+func (c command) sweepTokenWaste() error {
+	waste, err := c.tokenWaste()
+	if err != nil {
+		return err
 	}
-	stages := map[string]float64{}
-	for i, report := range []domain.TokenReport{current, prior} {
-		for _, group := range report.Stages {
-			if group.Tokens != nil {
-				stages[group.Name] += float64(*group.Tokens) / float64(report.Confirmed.Count) * float64(1-2*i)
+	open := domain.AlertOpen
+	existing, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	alerts := waste.Alerts()
+	for i := range alerts {
+		for _, current := range existing {
+			if current.Kind == alerts[i].Kind && current.RootCauseKey == alerts[i].RootCauseKey {
+				alerts[i].Message, alerts[i].DossierIDs = current.Message, current.DossierIDs
 			}
 		}
 	}
-	names := make([]string, 0, len(stages))
-	for name := range stages {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	biggest := "no stage change"
-	var shift float64
-	for _, name := range names {
-		if n := math.Abs(stages[name]); n > shift {
-			biggest, shift = strings.ReplaceAll(name, "_", " "), n
-		}
-	}
-	change := "percent unavailable (prior mean zero)"
-	if *b.Mean > 0 {
-		change = fmt.Sprintf("%+.1f%%", 100*(*a.Mean / *b.Mean - 1))
-	}
-	return fmt.Sprintf("Tokens per confirmed item, last 7 days vs prior 7: %.0f vs %.0f (%s), largest change: %s", *a.Mean, *b.Mean, change, biggest)
+	return audit.ReconcileAlerts(c.ctx, c.tx, c.s.ids, domain.AlertTokenWaste, alerts, c.at)
 }

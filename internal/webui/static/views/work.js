@@ -45,7 +45,8 @@ const hashParts = () => {
   // id is lowercased for matching cells/tree nodes case-insensitively; rawId keeps what the
   // reader actually typed, for the one place nothing was found and the panel reports the
   // handle back to them (goal item 1: as typed, never lowercased).
-  return { view, id: raw.toLowerCase(), rawId: raw, stage: new URLSearchParams(query || "").get("stage") || "" };
+  const params = new URLSearchParams(query || "");
+  return { view, id: raw.toLowerCase(), rawId: raw, stage: params.get("stage") || "", mode: params.get("view") || "" };
 };
 const cellOf = (id) => [...W.cells.values()].find((c) => [c.handle, c.alias, c.dossier_id].some((v) => v && v.toLowerCase() === id));
 const rowOf = (c) => c && W.tree.querySelector(`.w-row[data-key="w:${CSS.escape(c.dossier_id)}"]`);
@@ -222,6 +223,7 @@ const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openL
 
 // scrollToKR brings a Key Result's block into view (from a meter segment or the rail), unfolding it first.
 function scrollToKR(id) {
+  if (W.viewMode === "people") setViewMode("goal");
   const blk = W.tree.querySelector(`.kr[data-kr-id="${CSS.escape(String(id))}"]`);
   if (!blk) return;
   unfoldKR(blk);
@@ -229,6 +231,7 @@ function scrollToKR(id) {
 }
 
 function jumpTo(target) {
+  if (W.viewMode === "people") setViewMode("goal");
   settle();
   if (W.view) paint(W.view, Infinity, makeFx(false));
   const obj = W.tree.querySelector(`[data-key="${CSS.escape(target)}"]`);
@@ -289,13 +292,14 @@ function paint(view, budget, fx) {
   W.scopeBar.querySelector('[data-scope="open"]').textContent = t("work.scope.open", { n: open });
   W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });
   W.scopeBar.hidden = archived === 0 && W.scope === "open";
-  W.empty.hidden = lanes.length > 0;
+  W.empty.hidden = W.viewMode === "people" || lanes.length > 0;
   if (W._lastLandedView !== view) {
     W._lastLandedView = view;
     W._lastLandedText = lastLandedText(view);
   }
   patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastLandedText, fx, pickLine);
   paintKnown(view.known);
+  paintPeople(view.people);
   const left = { n: budget };
   let complete = true;
   const plans = lanes.map((lane) => {
@@ -345,6 +349,60 @@ function paintKnown(known) {
         el("div", { class: "known-text" }, e.text),
         el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
   }));
+}
+
+function paintPeople(people) {
+  const rows = people || [];
+  const sig = JSON.stringify(rows);
+  if (W._peopleSig === sig) return;
+  W._peopleSig = sig;
+  if (!rows.length) {
+    W.people.replaceChildren(el("p", { class: "people-empty muted" }, t("work.people.empty")));
+    return;
+  }
+  const listSep = t("work.people.sep");
+  W.people.replaceChildren(...rows.map((p) => {
+    const running = (p.running || []).length
+      ? p.running.flatMap((it, i) => [
+        i ? el("span", { class: "muted" }, listSep) : null,
+        el("button", {
+          type: "button", class: "people-item", on: {
+            click: () => {
+              const c = W.cells.get(it.dossier_id);
+              if (c) pick(c);
+              else if (it.handle) window.location.hash = `#/work/${encodeURIComponent(it.handle)}`;
+            },
+          },
+        }, it.stage ? `${it.title} (${stageName(it.stage)})` : it.title),
+      ])
+      : [el("span", { class: "muted" }, t("work.people.idle"))];
+    const waits = [
+      (p.waits_for || []).length ? el("span", { class: "people-wait" }, t("work.people.waitsFor", { names: p.waits_for.join(listSep) })) : null,
+      (p.waited_by || []).length ? el("span", { class: "people-wait" }, t("work.people.waitedBy", { names: p.waited_by.join(listSep) })) : null,
+    ].filter(Boolean);
+    const meta = [
+      p.next_due ? el("span", { class: "people-due mono" }, t("planning.due", { date: p.next_due })) : null,
+      p.on_critical_path ? el("span", { class: "people-tag people-critical" }, t("work.people.critical")) : null,
+      p.at_risk ? el("span", { class: "people-tag people-risk" }, t("work.people.atRisk", {
+        reasons: (p.risk_reasons || []).map((r) => t(`work.people.risk.${r}`)).join(listSep),
+      })) : null,
+    ].filter(Boolean);
+    return el("div", { class: "people-row", dataset: { member: p.member, risk: String(Boolean(p.at_risk)) } },
+      el("span", { class: "people-member mono" }, p.member),
+      el("span", { class: "people-running" }, ...running),
+      waits.length ? el("span", { class: "people-waits muted" }, ...waits) : el("span", { class: "people-waits" }),
+      el("span", { class: "people-meta" }, ...meta));
+  }));
+}
+
+function setViewMode(mode) {
+  const next = mode === "people" ? "people" : "goal";
+  if (W.viewMode === next) return;
+  W.viewMode = next;
+  W.viewBar.querySelectorAll("[data-view-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.viewMode === next)));
+  W.tree.hidden = next === "people";
+  W.people.hidden = next !== "people";
+  W.empty.hidden = next === "people" || !W.view || lanesOf(W.view).length > 0;
 }
 
 // showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
@@ -522,12 +580,18 @@ function build(root, ctx) {
     el("span", { class: "known-ver mono muted" }));
   const knownStrip = el("section", { class: "known-strip", dataset: { section: "known" }, "aria-label": t("work.known.heading"), hidden: true },
     knownHead, knownList);
+  const viewBar = el("div", { class: "work-view-bar", role: "group", "aria-label": t("work.view.label") },
+    ["goal", "people"].map((m) => el("button", {
+      type: "button", class: "scope-btn", dataset: { viewMode: m }, "aria-pressed": String(m === "goal"),
+      on: { click: () => setViewMode(m) },
+    }, t(`work.view.${m}`))));
+  const people = el("section", { class: "work-people", dataset: { section: "people" }, "aria-label": t("work.view.people"), hidden: true });
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, tree, empty);
+  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, viewBar, people, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, scopeBar, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  W = { root, ctx, rail, scopeBar, viewBar, people, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", viewMode: "goal", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   pullToRefresh(root, () => refresh(true).catch(fail));
@@ -550,7 +614,8 @@ function treeTarget(view, id) {
 // panel without a second navigation; an Objective or Key Result address instead scrolls to and highlights that
 // node, closing any open item panel (goal item 2: a real route for each, not just items).
 function followHash() {
-  const { id, rawId, stage } = hashParts();
+  const { id, rawId, stage, mode } = hashParts();
+  if (mode === "people") setViewMode("people");
   const c = id && cellOf(id);
   if (c) {
     if (W.selected !== c.dossier_id) {

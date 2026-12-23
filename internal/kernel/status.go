@@ -31,6 +31,7 @@ type workFacts struct {
 	released map[domain.ID]bool
 	waits    []domain.DossierWait
 	groups   []domain.InboxGroup
+	members  []domain.TeamMember
 }
 
 func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, kinds ...domain.EventKind) (w workFacts, err error) {
@@ -51,7 +52,7 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w.rows, err = r.Audit(ctx, store.AuditFilter{Kinds: append(kinds,
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 		domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet,
-		domain.EventIntentRevised, domain.EventRunCompleted,
+		domain.EventIntentRevised, domain.EventRunCompleted, domain.EventAskOpened,
 	)}); err != nil {
 		return w, err
 	}
@@ -75,6 +76,9 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	}
 	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds, w.released)
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
+		return w, err
+	}
+	if w.members, err = r.TeamMembers(ctx); err != nil {
 		return w, err
 	}
 	w.groups, err = s.inboxGroups(ctx, ownerInboxReader{r, w.asks}, asOf)
@@ -478,4 +482,152 @@ func quotaLines(pools []domain.PoolSnapshot) []domain.StatusLine {
 		return cmp.Or(cmp.Compare(a.Title, b.Title), cmp.Compare(a.Ref, b.Ref))
 	})
 	return lines
+}
+
+// peopleLines summarizes each member's running items, cross-member waits, earliest due date,
+// critical path presence, and schedule risk from the shared ledger (SPEC §14.1, K4).
+func peopleLines(w workFacts) []domain.PersonStatus {
+	nodes := make(map[domain.ID]domain.DAGNode, len(w.goals.DAG))
+	for _, n := range w.goals.DAG {
+		nodes[n.DossierID] = n
+	}
+	titles := dagTitles(w.goals.DAG)
+	title := func(d domain.Dossier) string { return cmp.Or(titles[d.ID], d.DisplayTitle()) }
+	unreleased := func(id domain.ID) (domain.Dossier, bool) {
+		dep, ok := w.byID[id]
+		return dep, ok && dep.State != domain.DossierConfirmed && !w.released[dep.ID]
+	}
+	type acc struct {
+		running              []domain.PersonItem
+		waitsFor, waitedBy   map[domain.ID]bool
+		nextDue              string
+		critical, overdue    bool
+		depLater, depOverdue bool
+	}
+	byMember := map[domain.ID]*acc{}
+	ensure := func(id domain.ID) *acc {
+		if id == "" {
+			return nil
+		}
+		if a := byMember[id]; a != nil {
+			return a
+		}
+		a := &acc{waitsFor: map[domain.ID]bool{}, waitedBy: map[domain.ID]bool{}}
+		byMember[id] = a
+		return a
+	}
+	for _, m := range w.members {
+		ensure(m.ID)
+	}
+	addWait := func(waiter, target domain.ID) {
+		if waiter != "" && target != "" && waiter != target {
+			ensure(waiter).waitsFor[target] = true
+			ensure(target).waitedBy[waiter] = true
+		}
+	}
+	var walkDeps func(id domain.ID, seen map[domain.ID]bool, fn func(domain.Dossier))
+	walkDeps = func(id domain.ID, seen map[domain.ID]bool, fn func(domain.Dossier)) {
+		for _, depID := range w.byID[id].DependsOn {
+			if seen[depID] {
+				continue
+			}
+			if dep, ok := unreleased(depID); ok {
+				seen[depID] = true
+				fn(dep)
+				walkDeps(depID, seen, fn)
+			}
+		}
+	}
+	for _, d := range w.dossiers {
+		if !isRemainingDossier(d) {
+			continue
+		}
+		a := ensure(d.Owner)
+		if a == nil {
+			continue
+		}
+		node := nodes[d.ID]
+		a.critical = a.critical || node.OnCriticalPath
+		if f := w.facts[d.ID]; f != nil {
+			if active := activeRuns(f.runs); len(active) > 0 {
+				run := slices.MinFunc(active, func(x, y domain.Run) int {
+					return cmp.Or(x.WorkStart().Compare(y.WorkStart()), cmp.Compare(x.ID, y.ID))
+				})
+				a.running = append(a.running, domain.PersonItem{
+					DossierID: d.ID, Handle: d.Handle.Handle, Title: title(d),
+					Stage: runStage(run.Role), OnCriticalPath: node.OnCriticalPath,
+				})
+			}
+		}
+		for _, depID := range d.Holding() {
+			if dep, ok := unreleased(depID); ok {
+				addWait(d.Owner, dep.Owner)
+			}
+		}
+		if dl := node.Deadline; dl != nil && dl.DueOn != "" {
+			if a.nextDue == "" || dl.DueOn < a.nextDue {
+				a.nextDue = dl.DueOn
+			}
+			a.overdue = a.overdue || dl.Overdue
+		}
+		walkDeps(d.ID, map[domain.ID]bool{d.ID: true}, func(dep domain.Dossier) {
+			ddl := nodes[dep.ID].Deadline
+			if ddl == nil || ddl.DueOn == "" {
+				return
+			}
+			a.depOverdue = a.depOverdue || ddl.Overdue
+			if dl := node.Deadline; dl != nil && dl.DueOn != "" && ddl.DueOn > dl.DueOn {
+				a.depLater = true
+			}
+		})
+	}
+	var askRequester map[domain.ID]domain.ID
+	for _, ask := range w.asks {
+		if ask.State != domain.AskOpen || ask.Addressee == "" {
+			continue
+		}
+		if domain.WorkRequestAsk(ask) {
+			if askRequester == nil {
+				askRequester = map[domain.ID]domain.ID{}
+				for _, row := range w.rows {
+					if row.Kind != domain.EventAskOpened {
+						continue
+					}
+					if wr, ok, err := workRequestFromAudit(row); err == nil && ok && wr.Requester != "" {
+						askRequester[row.EntityID] = wr.Requester
+					}
+				}
+			}
+			if req := askRequester[ask.ID]; req != "" {
+				addWait(req, ask.Addressee)
+			}
+		}
+		for _, id := range ask.DossierIDs {
+			if d, ok := w.byID[id]; ok && isRemainingDossier(d) {
+				addWait(d.Owner, ask.Addressee)
+			}
+		}
+	}
+	out := make([]domain.PersonStatus, 0, len(byMember))
+	for _, id := range slices.Sorted(maps.Keys(byMember)) {
+		a := byMember[id]
+		slices.SortFunc(a.running, func(x, y domain.PersonItem) int {
+			return cmp.Or(naturalCompare(x.Handle, y.Handle), cmp.Compare(x.Title, y.Title), cmp.Compare(x.DossierID, y.DossierID))
+		})
+		var risks []string
+		for _, r := range []struct {
+			on   bool
+			code string
+		}{{a.overdue, "overdue"}, {a.depLater, "dep_later"}, {a.depOverdue, "dep_overdue"}} {
+			if r.on {
+				risks = append(risks, r.code)
+			}
+		}
+		out = append(out, domain.PersonStatus{
+			Member: id, Running: a.running, WaitsFor: slices.Sorted(maps.Keys(a.waitsFor)),
+			WaitedBy: slices.Sorted(maps.Keys(a.waitedBy)), NextDue: a.nextDue,
+			OnCriticalPath: a.critical, AtRisk: len(risks) > 0, RiskReasons: risks,
+		})
+	}
+	return out
 }

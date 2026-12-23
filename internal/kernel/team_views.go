@@ -501,17 +501,8 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	for _, hb := range hostedL3Heartbeats {
 		hostedHeartbeat[hb.MemberID] = hb
 	}
-	owned := make(map[domain.ID]int)
-	inFlight := make(map[domain.ID][]domain.MineRow)
 	lastActivity := make(map[domain.ID]time.Time)
 	for _, d := range dossiers {
-		owned[d.Owner]++
-		if !terminal(d.State) {
-			inFlight[d.Owner] = append(inFlight[d.Owner], domain.MineRow{
-				DossierID: d.ID, Handle: d.Handle.Handle, Alias: d.Alias, Goal: redact(d.Intent.Goal), Title: redact(d.DisplayTitle()),
-				State: d.State, WaitingOn: d.WaitingOn, Since: d.LastEventAt, Owner: d.Owner,
-			})
-		}
 		if d.LastEventAt.After(lastActivity[d.Owner]) {
 			lastActivity[d.Owner] = d.LastEventAt
 		}
@@ -522,13 +513,8 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 			continue
 		}
 		member.NotificationPrefs, member.AuthorizationPrefs = nil, nil
-		items := inFlight[member.ID]
-		slices.SortFunc(items, func(a, b domain.MineRow) int {
-			return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.DossierID, b.DossierID))
-		})
 		status := domain.TeamMemberStatus{
-			Member: member, OnlineNodes: online[member.ID], ActiveL3Count: len(active[member.ID]), OwnedDossiers: owned[member.ID],
-			InFlight: items,
+			Member: member, OnlineNodes: online[member.ID], ActiveL3Count: len(active[member.ID]),
 		}
 		if last := lastActivity[member.ID]; !last.IsZero() {
 			status.LastActivityAt = &last

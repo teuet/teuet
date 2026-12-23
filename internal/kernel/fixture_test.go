@@ -350,7 +350,7 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	return nil
 }
 
-func (tx *testTx) TokenReport(context.Context, domain.TimeRange, bool) (domain.TokenReport, error) {
+func (tx *testTx) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
 	return domain.TokenReport{}, nil
 }
 

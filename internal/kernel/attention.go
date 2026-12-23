@@ -107,7 +107,7 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 		if d.WaitingOn != domain.WaitHuman || d.State == domain.DossierCancelled || d.State == domain.DossierConfirmed {
 			continue
 		}
-		if a := blockingAsk(asks, d.ID); a != nil && a.SupervisorSince != nil {
+		if a := blockingAsk(asks, d.ID); a != nil && (a.SupervisorSince != nil || a.Addressee != owner) {
 			continue
 		}
 		kind := domain.AttentionConfirm
@@ -127,6 +127,9 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 			fleet = append(fleet, it)
 		} else if d, ok := firstLive(byID, a.DossierIDs); ok {
 			it = item(d, domain.AttentionAsk)
+		} else if strings.HasPrefix(a.RootCauseKey, domain.WorkRequestBackAskPrefix) {
+			it = &domain.AttentionItem{Kind: domain.AttentionAsk, Title: a.Question, Summary: a.Question, Options: []string{}}
+			fleet = append(fleet, it)
 		} else {
 			continue
 		}

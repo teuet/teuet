@@ -103,3 +103,93 @@ codex|剩余 40% · just now|`,
 	page.Eval(t, `document.querySelector('.now-row[data-key="now:ask-1"]').click()`)
 	page.Wait(t, `location.hash.includes("ask=ask-1")`)
 }
+
+// TestWorkPeopleView: the Work page's People view sits beside the default order by goal, shows the
+// same per-member lines as `teuet status --people` (mutual waits, all three risk kinds, critical
+// path, and no dates), and renders cleanly in both languages at 1280 and 390 pixels.
+func TestWorkPeopleView(t *testing.T) {
+	t.Parallel()
+	view := workBoard([]wObj{{title: "Objective", krs: []wKR{{title: "KR", items: []wItem{
+		{state: domain.DossierRunning, title: "Login"},
+		{state: domain.DossierRunning, title: "Index"},
+	}}}}})
+	rows := view.Lanes[0].KeyResults[0].Rows
+	view.People = []domain.PersonStatus{
+		{
+			Member:         "alice",
+			Running:        []domain.PersonItem{{DossierID: rows[0].DossierID, Handle: rows[0].Handle, Title: rows[0].Title, Stage: domain.StageWork, OnCriticalPath: true}},
+			WaitsFor:       []domain.ID{"bob"},
+			WaitedBy:       []domain.ID{"bob"},
+			NextDue:        "2026-01-05",
+			OnCriticalPath: true,
+			AtRisk:         true,
+			RiskReasons:    []string{"dep_later", "dep_overdue"},
+		},
+		{
+			Member:      "bob",
+			Running:     []domain.PersonItem{{DossierID: rows[1].DossierID, Handle: rows[1].Handle, Title: rows[1].Title, Stage: domain.StageVerify}},
+			WaitsFor:    []domain.ID{"alice"},
+			WaitedBy:    []domain.ID{"alice"},
+			NextDue:     "2026-01-01",
+			AtRisk:      true,
+			RiskReasons: []string{"overdue"},
+		},
+		{
+			Member: "carol",
+		},
+	}
+
+	h := newWorkShell(t, view)
+	page, cancel := workBrowser(t)
+	defer cancel()
+	setViewport(t, page, 1280, 900, false)
+	page.Navigate(t, h.srv.URL+"/#/work")
+	page.Wait(t, `document.querySelector('[data-view-mode="goal"]') !== null`)
+
+	for lang, want := range map[string]string{
+		"en": `alice|Login (Build)|Waits for bob Waited by bob|Due 2026-01-05 Critical path At risk: dependency due later, dependency past due
+bob|Index (Verify)|Waits for alice Waited by alice|Due 2026-01-01 At risk: past due
+carol|Idle||`,
+		"zh": `alice|Login (构建)|等待 bob 被 bob 等待|截止 2026-01-05 关键路径 有风险：依赖截止更晚、依赖已逾期
+bob|Index (验证)|等待 alice 被 alice 等待|截止 2026-01-01 有风险：已逾期
+carol|空闲||`,
+	} {
+		for _, width := range []int{1280, 390} {
+			name := fmt.Sprintf("%s-%d", lang, width)
+			setViewport(t, page, width, 900, width == 390)
+			page.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, lang))
+			page.Navigate(t, "about:blank")
+			page.Navigate(t, h.srv.URL+"/#/work")
+			page.Wait(t, `document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
+			// Default is order by goal; People view is hidden until chosen.
+			if hidden := page.EvalString(t, `String(document.querySelector(".work-people").hidden)`); hidden != "true" {
+				t.Errorf("%s: default people hidden = %s, want true", name, hidden)
+			}
+			page.Eval(t, `document.querySelector('[data-view-mode="people"]').click()`)
+			page.Wait(t, `!document.querySelector(".work-people").hidden && document.querySelectorAll(".people-row").length === 3`)
+			page.AssertClean(t)
+			got := page.EvalString(t, `[...document.querySelectorAll(".people-row")].map((r) =>
+				[".people-member", ".people-running", ".people-waits", ".people-meta"].map((s) =>
+					[...r.querySelector(s).childNodes].map((n) => n.textContent.trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim()
+				).join("|")).join("\n")`)
+			if got != want {
+				t.Errorf("%s: people =\n%s\nwant\n%s", name, got, want)
+			}
+			if overflow := page.EvalString(t, `document.documentElement.scrollWidth > innerWidth ? "page" :
+				[...document.querySelectorAll(".people-row *")].filter((n) => n.getBoundingClientRect().right > innerWidth + 1).map((n) => n.textContent).join()`); overflow != "" {
+				t.Errorf("%s: overflows: %s", name, overflow)
+			}
+		}
+	}
+
+	page.Eval(t, `document.querySelector('.people-row[data-member="alice"] .people-item').click()`)
+	page.Wait(t, `location.hash === "#/work/`+rows[0].Handle+`"`)
+
+	// Clicking an objective in the visible Work rail while in By person mode switches back to goal view.
+	setViewport(t, page, 1280, 900, false)
+	page.Eval(t, `document.querySelector('[data-view-mode="people"]').click()`)
+	page.Wait(t, `!document.querySelector(".work-people").hidden && document.querySelector(".work-tree").hidden`)
+	page.Eval(t, `document.querySelector('.work-rail [data-target]').click()`)
+	page.Wait(t, `!document.querySelector(".work-tree").hidden && document.querySelector(".work-people").hidden && document.querySelector('[data-view-mode="goal"][aria-pressed="true"]') !== null`)
+	page.AssertClean(t)
+}

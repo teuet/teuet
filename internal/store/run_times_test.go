@@ -173,7 +173,7 @@ func TestTokenReportStageWorkingAndWaiting(t *testing.T) {
 			return tx.InsertRun(ctx, cancelled, event("ev-c", domain.EventRunQueued, domain.EntityRun, cancelled.ID))
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
-			return r.TokenReport(ctx, domain.TimeRange{From: t0, To: t0.Add(time.Hour)}, false)
+			return r.TokenReport(ctx, domain.TimeRange{From: t0, To: t0.Add(time.Hour)})
 		})
 		byStage := map[string]domain.TokenGroup{}
 		for _, g := range report.Stages {

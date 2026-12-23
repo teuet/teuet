@@ -141,6 +141,8 @@ type waitNoticeRef struct {
 	kind      string
 	dossierID domain.ID
 	steerID   domain.ID
+	askID     domain.ID // an answered or expired request of the caller for work
+	handle    string
 	author    domain.Principal
 	text      string
 	at        time.Time
@@ -155,6 +157,30 @@ func waitNotice(ev domain.AuditRow) (waitNoticeRef, bool) {
 		return waitNoticeRef{kind: "transfer", dossierID: ev.EntityID, author: ev.Actor, text: ev.Detail.ReasonCode, at: ev.At}, true
 	}
 	return waitNoticeRef{}, false
+}
+
+// workRequestNotice reads the answer or expiry of a request for work that owner made.
+func workRequestNotice(ctx context.Context, r store.Reader, owner domain.ID, ev domain.AuditRow) (waitNoticeRef, bool, error) {
+	if ev.EntityKind != domain.EntityAsk || ev.Kind != domain.EventAskAnswered && ev.Kind != domain.EventAskTimedOut {
+		return waitNoticeRef{}, false, nil
+	}
+	ask, err := r.Ask(ctx, ev.EntityID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !domain.WorkRequestAsk(ask) {
+		return waitNoticeRef{}, false, nil
+	} else if err != nil {
+		return waitNoticeRef{}, false, err
+	}
+	w, ok, err := workRequestOf(ctx, r, ask.ID)
+	if err != nil || !ok || w.Requester != owner {
+		return waitNoticeRef{}, false, err
+	}
+	ref := waitNoticeRef{kind: string(ev.Kind), askID: ask.ID, dossierID: cmp.Or(w.ForDossierID, w.BackDossierID), author: ev.Actor, at: ev.At}
+	if ev.Kind == domain.EventAskAnswered {
+		ref.text, err = askAnswerSummary(ctx, r, ask.ID)
+	} else {
+		ref.text = workRequestTimeoutMessage(ctx, r, ask, w)
+	}
+	return ref, err == nil, err
 }
 
 // filed reports whether an item belongs to a real key result rather than the unfiled one.
@@ -386,6 +412,13 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 				noticeRefs = append(noticeRefs, ref)
 				continue
 			}
+			if ref, ok, err := workRequestNotice(ctx, r, owner, ev); err != nil {
+				return waitCheck{}, err
+			} else if ok {
+				ref.handle = wc.byID[ref.dossierID].Handle.Handle
+				noticeRefs = append(noticeRefs, ref)
+				continue
+			}
 			did := eventDossierID(ev)
 			if did == "" {
 				if wc.l2OffGoalEvent(ev) {
@@ -612,6 +645,14 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 		dossiers := map[domain.ID]*domain.Dossier{}
 		steersByDossier := map[domain.ID]map[domain.ID]string{}
 		for _, ref := range noticeRefs {
+			if ref.askID != "" {
+				result.Notices = append(result.Notices, domain.WaitNotice{
+					Kind: ref.kind, DossierID: ref.dossierID, Handle: ref.handle,
+					Author: ref.author, Text: ref.text, At: ref.at,
+				})
+				wake(ref.askID, ref.dossierID)
+				continue
+			}
 			d, seen := dossiers[ref.dossierID]
 			if !seen {
 				loaded, err := r.Dossier(ctx, ref.dossierID)
