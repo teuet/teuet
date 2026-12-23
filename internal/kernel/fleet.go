@@ -2004,6 +2004,16 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
 		}
 	}
+	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil {
+		landed, err := dispatch.Landed(c.ctx, c.tx, *dp)
+		if err != nil {
+			return dispatch.EnqueueResult{}, err
+		}
+		if len(landed) > 0 && len(landed) == len(dp.RepoTargets) {
+			_, err := c.openFixForwardFinding(*dp)
+			return dispatch.EnqueueResult{WaitReason: domain.WaitL3, Cause: "every repository has landed"}, err
+		}
+	}
 	req.Now = c.at
 	res, err := c.s.cfg.Dispatch.Enqueue(c.ctx, c.tx, req)
 	if err != nil || dp == nil || req.ShadowProposalID != nil || req.Role == domain.RunAuditor {

@@ -257,6 +257,9 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		} else if reason != "" {
 			return reason, "", nil
 		}
+		if wait, err := c.earlierNotLanded(d, req.Target); err != nil || wait {
+			return "earlier_repository_not_landed", "", err
+		}
 	}
 	if fenced {
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
@@ -811,7 +814,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	if err != nil {
 		return d, err
 	}
-	prevCommit, err := c.previousDeliveryCommit(d)
+	prevCommit, err := c.previousDeliveryCommit(d, se)
 	if err != nil {
 		return d, err
 	}
@@ -874,11 +877,16 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 // OID, so the OID is read back from the same immutable, content-addressed bytes (K2). It
 // returns "" when the commit cannot be resolved (no CAS configured, no delivery yet, or the
 // artifact is not a single-commit envelope), in which case the caller falls back to a locator.
-func (c command) previousDeliveryCommit(d domain.Dossier) (string, error) {
+// Of several repositories it is the commit for the one se publishes.
+func (c command) previousDeliveryCommit(d domain.Dossier, se domain.SideEffect) (string, error) {
 	if c.s.cfg.CAS == nil || d.Delivery == nil || d.Delivery.ArtifactSHA256 == "" {
 		return "", nil
 	}
-	hash := d.Delivery.ArtifactSHA256
+	entry, _, err := publishedEntry(c.ctx, c.tx, d, se)
+	if err != nil {
+		return "", err
+	}
+	hash := entry.CommitSHA256
 	artifact, err := c.tx.Artifact(c.ctx, hash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

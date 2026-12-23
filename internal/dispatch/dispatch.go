@@ -116,8 +116,9 @@ type PullResult struct {
 	LeaseNonce string
 	Brief      string
 	PathClaims []domain.PathClaim
-	// RepoIDs are the dossier's explicit repo targets in brief order; BaseRefs maps each
-	// repository to its resolved protected ref (worker/reviewer leases only). The node
+	// RepoIDs are the dossier's explicit repo targets in brief order, or in publication order for a
+	// worker on several; BaseRefs maps each repository the run works on to its resolved protected
+	// ref (worker/reviewer leases only). The node
 	// resolves repo and worktree base from these, never from brief prose.
 	RepoIDs  []domain.ID
 	BaseRefs map[domain.ID]string
@@ -127,9 +128,10 @@ type PullResult struct {
 	// reviewer lease it is the place the reviewed files leave for (see leasePlace).
 	Place string
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
-	// delivery pins there (reviewer leases only): the node checks the reviewer's worktree
-	// out at this exact commit instead of leaving it at BaseRefs, so review evidence is
-	// never taken from a checkout that never saw the delivery.
+	// delivery pins there: the node checks the reviewer's worktree out at this exact commit
+	// instead of leaving it at BaseRefs, so review evidence is never taken from a checkout that
+	// never saw the delivery. A worker on several repositories starts from these commits and
+	// repeats the entry of each repository without a path claim, because that one landed.
 	DeliverySHA256s map[domain.ID]domain.Hash
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.

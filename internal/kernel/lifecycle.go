@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -63,14 +64,15 @@ func (c command) deliverObserved(d domain.Dossier, link domain.ArtifactLink) (do
 			return domain.Dossier{}, err
 		}
 	}
-	d, err = c.deliver(d, link.ArtifactSHA256, "observed_commit", link.ID, *link.ObservationID)
+	d, err = c.deliver(d, link.ArtifactSHA256, "observed_commit", nil, link.ID, *link.ObservationID)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
 	return c.reconcileDelivery(d, nil)
 }
 
-func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs ...domain.ID) (domain.Dossier, error) {
+// deliver makes hash the delivery of d. A manifest that no receipt recorded comes as repos.
+func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, repos []domain.RepositoryDelivery, refs ...domain.ID) (domain.Dossier, error) {
 	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
 		return domain.Dossier{}, invalid("delivery requires running or delivered work")
 	}
@@ -81,9 +83,15 @@ func (c command) deliver(d domain.Dossier, hash domain.Hash, reason string, refs
 	next := d
 	next.State = domain.DossierDelivered
 	next.Delivery = &domain.Delivery{ArtifactSHA256: hash, IntentRev: d.Intent.Rev, DeliveredAt: c.at}
-	next, err := c.save(d, next, domain.EventDossierStateChanged, domain.EventDetail{
-		ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash},
-	})
+	detail := domain.EventDetail{ReasonCode: reason, RelatedIDs: refs, ArtifactHashes: []domain.Hash{hash}}
+	if len(repos) > 0 {
+		raw, err := json.Marshal(repos)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		detail.Changes = []domain.FieldChange{{Field: dispatch.RepoDeliveriesField, After: raw}}
+	}
+	next, err := c.save(d, next, domain.EventDossierStateChanged, detail)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
@@ -119,7 +127,7 @@ func (c command) reconcile(d domain.Dossier, reactivated bool) (domain.Dossier, 
 			if err != nil {
 				return domain.Dossier{}, err
 			}
-			return c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery")
+			return c.deliver(d, d.Delivery.ArtifactSHA256, "retained_delivery", nil)
 		}
 		if decision.rejection != nil {
 			// reactivate() already left d.State outside Delivered (it reset to Open before

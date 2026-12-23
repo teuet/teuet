@@ -93,6 +93,9 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 			if out, err := merge.RunGit(ctx, wt.Path, "merge-base", "HEAD", r.targetOID); err == nil {
 				base = strings.TrimSpace(out)
 			}
+			if base == r.oid {
+				base = "landed: the merge target already contains this commit, so take its changes from its history"
+			}
 			bases += "- " + r.dir + ": " + base + "\n"
 		}
 	}

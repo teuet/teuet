@@ -323,11 +323,16 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		stageArtifacts := groupStageArtifacts(runs, links, artifacts)
+		publications, err := repositoryPublications(ctx, r, d, sideEffects)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		return domain.DossierView{
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
 			Dossier:         d,
 			NoTarget:        len(d.RepoTargets) == 0,
+			Repositories:    publications,
 			Operation:       operationStatus(d, sideEffects, asks),
 			Outcome:         itemOutcome(d, sideEffects),
 			MergeName:       d.MergeName(),

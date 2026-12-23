@@ -967,7 +967,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		}
 	}
 
-	t.Run("a bound repository refuses its local branch and several repositories", func(t *testing.T) {
+	t.Run("a bound repository refuses its local branch, also beside another repository", func(t *testing.T) {
 		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		const external = "example.invalid/alice/project:main"
@@ -980,7 +980,8 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "external target refused", refused(external), false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
 		ff.smallDelivery(d)
-		for _, target := range []string{external, "repo-1:refs/heads/main", "repo-1:" + external} {
+		equal(t, "external target of the first of several refused", refused(external), false)
+		for _, target := range []string{"repo-1:refs/heads/main", "repo-1:" + external} {
 			equal(t, "several repositories refuse "+target, refused(target), true)
 		}
 	})

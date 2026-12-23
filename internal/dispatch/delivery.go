@@ -180,19 +180,45 @@ func smallDeliveryEligible(d domain.Dossier) bool {
 		!d.Bundled() && d.Intent.HasRequiredCommandCheck()
 }
 
-func smallDeliverySkipsReviewer(d domain.Dossier, raw json.RawMessage) (bool, error) {
-	if !smallDeliveryEligible(d) || raw == nil {
+// smallDeliverySkipsReviewer judges the whole delivery. The stats of a manifest cover only what its
+// worker changed, so the stats of every earlier delivery it repeats an entry of count as well;
+// content changed outside has none and is always reviewed.
+func smallDeliverySkipsReviewer(d domain.Dossier, history []domain.AuditRow) (bool, error) {
+	if !smallDeliveryEligible(d) {
 		return false, nil
 	}
-	var stats []domain.FileStat
-	if err := json.Unmarshal(raw, &stats); err != nil || len(stats) == 0 {
-		return false, err
-	}
 	changed := 0
-	for _, s := range stats {
-		changed += s.Added + s.Deleted
+	for _, artifact := range entrySources(history, d.Delivery.ArtifactSHA256) {
+		var stats []domain.FileStat
+		raw := deliveryChangeFromHistory(history, artifact, FileStatsField)
+		if raw == nil {
+			return false, nil
+		}
+		if err := json.Unmarshal(raw, &stats); err != nil || len(stats) == 0 {
+			return false, err
+		}
+		for _, s := range stats {
+			changed += s.Added + s.Deleted
+		}
 	}
 	return changed <= SmallDeliveryMaxChangedLines, nil
+}
+
+// entrySources lists artifact and the deliveries before it, back to the first one whose manifest
+// shares no entry with the next.
+func entrySources(history []domain.AuditRow, artifact domain.Hash) []domain.Hash {
+	sources, manifest := []domain.Hash{artifact}, manifestFromHistory(history, artifact)
+	for _, row := range slices.Backward(history) {
+		if !DeliveryEvent(row) || slices.Contains(sources, row.Detail.ArtifactHashes[0]) {
+			continue
+		}
+		earlier := manifestFromHistory(history, row.Detail.ArtifactHashes[0])
+		if !slices.ContainsFunc(earlier, func(entry domain.RepositoryDelivery) bool { return slices.Contains(manifest, entry) }) {
+			break
+		}
+		sources, manifest = append(sources, row.Detail.ArtifactHashes[0]), earlier
+	}
+	return sources
 }
 
 // DeliveryProgress derives fleet acceptance prerequisites from the current delivery
@@ -236,14 +262,58 @@ func OperationDone(ctx context.Context, tx store.Reader, d domain.Dossier) (bool
 	return se.State == domain.SideEffectCommitted, err
 }
 
+// PublishesRepository reports whether se publishes repo for the current goal of d.
+func PublishesRepository(d domain.Dossier, repo domain.Repository, se domain.SideEffect) bool {
+	_, external := repo.ExternalTarget(se.Target)
+	return se.DossierID == d.ID && se.Action == domain.ActionMerge && se.IntentRev == d.Intent.Rev &&
+		(external || strings.HasPrefix(se.Target, merge.RepositoryTarget(repo.ID, "")))
+}
+
+// Landed returns the publication that landed for each repository of an item over several, for the
+// current goal. It is final: later deliveries repeat its entry (SPEC §4.9). An item with one
+// repository has none, because its next delivery is a new publication.
+func Landed(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]domain.SideEffect, error) {
+	if len(d.RepoTargets) <= 1 {
+		return nil, nil
+	}
+	effects, err := tx.SideEffects(ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	effects = slices.DeleteFunc(slices.Clone(effects), func(se domain.SideEffect) bool { return se.State != domain.SideEffectCommitted })
+	if len(effects) == 0 {
+		return nil, nil
+	}
+	out := make(map[domain.ID]domain.SideEffect)
+	for _, target := range d.RepoTargets {
+		repo, err := tx.Repository(ctx, target.RepoID)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(effects, func(se domain.SideEffect) bool { return PublishesRepository(d, repo, se) }); i >= 0 {
+			out[repo.ID] = effects[i]
+		}
+	}
+	return out, nil
+}
+
 // PublicationTarget identifies a protected ref, or the external target of its branch,
 // within a delivery. Rework on the same intent gets a new operation only when a previous
-// delivery landed or its external change was closed.
+// delivery landed or its external change was closed. A repository that landed for an item over
+// several keeps its operation.
 func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, repo domain.Repository, ref string) (string, error) {
+	landed, err := Landed(ctx, tx, d)
+	if err != nil {
+		return "", err
+	}
+	if se, ok := landed[repo.ID]; ok {
+		return se.Target, nil
+	}
+	if entry, _ := repo.Target(ref); entry.PublishTo != "" { // the fence refuses an unlisted branch
+		return externalTarget(ctx, tx, d, entry)
+	}
 	if len(d.RepoTargets) > 1 {
 		ref = merge.RepositoryTarget(repo.ID, ref)
-	} else if entry, _ := repo.Target(ref); entry.PublishTo != "" { // the fence refuses an unlisted branch
-		return externalTarget(ctx, tx, d, entry)
 	}
 	base := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)
 	prior, err := tx.SideEffect(ctx, base)
@@ -323,6 +393,16 @@ func ItemBranch(repo domain.Repository, d domain.Dossier) (ref string, selected 
 // PublishedTargets maps every published repository to its protected commit for this delivery,
 // and an external place to the delivery itself: the node compared what the place holds with it.
 func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
+	if len(d.RepoTargets) > 1 {
+		landed, err := Landed(ctx, tx, d)
+		out := make(map[domain.ID]string, len(landed))
+		for id, se := range landed {
+			if domain.ValidOID(se.ResultRef) {
+				out[id] = se.ResultRef
+			}
+		}
+		return out, err
+	}
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
 		return nil, err
@@ -381,7 +461,7 @@ func SamePublishedTree(ctx context.Context, tx store.Reader, d domain.Dossier, m
 	}
 	delivered := map[domain.ID]domain.Hash{d.RepoTargets[0].RepoID: d.Delivery.ArtifactSHA256}
 	if len(d.RepoTargets) > 1 {
-		repos, err := repositoryDeliveries(ctx, tx, d)
+		repos, err := RepositoryDeliveries(ctx, tx, d)
 		if err != nil {
 			return false, err
 		}
@@ -427,13 +507,32 @@ func deliveryChangeFromHistory(rows []domain.AuditRow, artifact domain.Hash, fie
 	return nil
 }
 
-func repositoryDeliveries(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.RepositoryDelivery, error) {
-	raw, err := deliveryChange(ctx, tx, d, "repo_deliveries")
-	if raw == nil || err != nil {
-		return nil, err
+// RepoDeliveriesField names the change that records the manifest of a delivery over several
+// repositories: on run_completed, or on the delivery itself when it was changed outside.
+const RepoDeliveriesField = "repo_deliveries"
+
+// RepositoryDeliveries returns the manifest of the current delivery, in publication order. The
+// delivery of one repository has none.
+func RepositoryDeliveries(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.RepositoryDelivery, error) {
+	if d.Delivery == nil {
+		return nil, nil
 	}
-	var repos []domain.RepositoryDelivery
-	return repos, json.Unmarshal(raw, &repos)
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted, domain.EventDossierStateChanged}})
+	return manifestFromHistory(rows, d.Delivery.ArtifactSHA256), err
+}
+
+func manifestFromHistory(rows []domain.AuditRow, artifact domain.Hash) (repos []domain.RepositoryDelivery) {
+	for _, row := range rows {
+		if !slices.Contains(row.Detail.ArtifactHashes, artifact) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field == RepoDeliveriesField && json.Unmarshal(change.After, &repos) == nil {
+				return repos // the artifact is the hash of its manifest, so every record is the same
+			}
+		}
+	}
+	return nil
 }
 
 // ChangedPathsField names the run_completed change that records the paths a delivery changed.

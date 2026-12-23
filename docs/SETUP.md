@@ -403,6 +403,20 @@ A target stays as it is while an external change made under it is open.
 `teuet repo bind` is for commits you make by hand on a branch without a publisher.
 On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
 
+An item can change several repositories, which land in the order you name them:
+
+```sh
+teuet dossier add --kr <KR_ID> --goal "Rename the field in both services" \
+  --repo-target '{"repo_id":"<ALICE_REPO_ID>"}' --repo-target '{"repo_id":"<BOB_REPO_ID>"}'
+```
+
+Each goes to the target of its own branch, and the next starts only when the one
+before has landed. `teuet dossier show` has one line for each. Outside systems
+give no transaction over several repositories, so the first may have landed while
+the second is still open, was closed, or never starts because you cancelled the
+item. What landed stays. If the parts must not depend on each other this way,
+create one item for each repository and tie them with `--depends-on`.
+
 A place without a checkout is registered by name:
 
 ```sh

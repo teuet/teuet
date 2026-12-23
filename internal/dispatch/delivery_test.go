@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -48,6 +49,33 @@ func TestRequiredProbeGatesMerge(t *testing.T) {
 		got, err := MutationAllowsMerge(ctx, tc.r, d)
 		if err != nil || got != tc.want {
 			t.Fatalf("%s: allows=%v err=%v, want %v", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// TestSmallDeliveryCountsRepeatedEntries: a manifest that repeats an entry is as large as the
+// deliveries its entries come from.
+func TestSmallDeliveryCountsRepeatedEntries(t *testing.T) {
+	tier := domain.ComplexityS
+	d := domain.Dossier{ID: "item", ComplexityTier: &tier, RepoTargets: []domain.RepoTarget{{RepoID: "a"}, {RepoID: "b"}}, Delivery: &domain.Delivery{ArtifactSHA256: "second"}}
+	d.Intent.Acceptance = []domain.Check{{ID: "check", Kind: domain.CheckProbe, Required: true, Spec: "true"}}
+	delivery := func(artifact, a, b domain.Hash, lines int) []domain.AuditRow {
+		repos, _ := json.Marshal([]domain.RepositoryDelivery{{RepoID: "a", CommitSHA256: a}, {RepoID: "b", CommitSHA256: b}})
+		stats, _ := json.Marshal([]domain.FileStat{{Path: "x", Added: lines}})
+		return []domain.AuditRow{
+			{Kind: domain.EventRunCompleted, Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{artifact}, Changes: []domain.FieldChange{
+				{Field: RepoDeliveriesField, After: repos}, {Field: FileStatsField, After: stats}}}},
+			{Kind: domain.EventDossierStateChanged, Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{artifact}}},
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		first domain.Hash // the entry of a in the first delivery
+		want  bool
+	}{{"repeated", "a1", false}, {"both new", "a0", true}} {
+		history := append(delivery("first", tc.first, "b1", SmallDeliveryMaxChangedLines), delivery("second", "a1", "b2", 1)...)
+		if got, err := smallDeliverySkipsReviewer(d, history); err != nil || got != tc.want {
+			t.Errorf("%s: small = %v, %v, want %v", tc.name, got, err, tc.want)
 		}
 	}
 }

@@ -935,7 +935,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 			mergeRunIDs := MergeRunIDs(dossierRuns)
-			for _, target := range dossierPtr.RepoTargets {
+			targets, err := openTargets(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+			for _, target := range targets {
 				claim := domain.PathClaim{
 					ID:        s.ids.NewID(),
 					RepoID:    target.RepoID,
@@ -1863,12 +1867,20 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	for _, t := range d.RepoTargets {
 		ids = append(ids, t.RepoID)
 	}
-	slices.Sort(ids)
+	delivers := run.Role == domain.RunWorker && run.ShadowProposalID == nil && len(ids) > 1
+	if !delivers { // the manifest of a worker names the repositories in publication order
+		slices.Sort(ids)
+	}
 	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
 		return ids, nil, nil, nil
 	}
+	open, err := openTargets(ctx, tx, *d, run)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	refs := map[domain.ID]string{}
-	for _, id := range ids {
+	for _, t := range open {
+		id := t.RepoID
 		repo, err := tx.Repository(ctx, id)
 		if err != nil {
 			continue
@@ -1878,8 +1890,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		}
 	}
 	var deliveries map[domain.ID]domain.Hash
-	if run.Role == domain.RunReviewer && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-		var err error
+	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
 			return nil, nil, nil, err
 		}
@@ -1942,6 +1953,18 @@ func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	return b.String(), nil
 }
 
+// openTargets lists the repositories a run may change: for a worker those that have not landed.
+func openTargets(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) ([]domain.RepoTarget, error) {
+	if run.Role != domain.RunWorker || run.ShadowProposalID != nil || tx == nil {
+		return d.RepoTargets, nil
+	}
+	landed, err := Landed(ctx, tx, d)
+	return slices.DeleteFunc(slices.Clone(d.RepoTargets), func(t domain.RepoTarget) bool {
+		_, done := landed[t.RepoID]
+		return done
+	}), err
+}
+
 // reviewerDeliveryCommits resolves, per repository target, the commit artifact hash a
 // reviewer's worktree must be checked out at: the single delivery artifact itself when the
 // dossier has at most one repo target (mirroring renderLeaseBrief's RunVerifier case), or
@@ -1961,7 +1984,7 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 		}
 		return out, nil
 	}
-	repos, err := repositoryDeliveries(ctx, tx, d)
+	repos, err := RepositoryDeliveries(ctx, tx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -2053,7 +2076,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 					}
 				} else if beforeMerge {
 					// Several repositories: the verifier checks out each worker commit.
-					repos, err := repositoryDeliveries(ctx, tx, *d)
+					repos, err := RepositoryDeliveries(ctx, tx, *d)
 					if err != nil {
 						return "", err
 					}
@@ -2179,7 +2202,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Place: %s (an outside system, no repository)\n", place)
 	} else if !d.Bundled() {
 		b.WriteString("Repo targets:\n")
-		targets := slices.Clone(d.RepoTargets)
+		open, err := openTargets(ctx, tx, *d, run)
+		if err != nil {
+			return "", err
+		}
+		targets := slices.Clone(open)
 		slices.SortFunc(targets, func(x, y domain.RepoTarget) int {
 			return strings.Compare(string(x.RepoID), string(y.RepoID))
 		})
@@ -2190,6 +2217,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			} else {
 				fmt.Fprintf(&b, "- %s: %s\n", t.RepoID, strings.Join(hints, ", "))
 			}
+		}
+		if len(open) < len(d.RepoTargets) {
+			b.WriteString("The other repositories of this item have landed and cannot change.\n")
 		}
 	}
 	shadow := run.ShadowProposalID != nil
@@ -2663,17 +2693,27 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		}
 		return build(repoID, artifact)
 	}
-	repos, err := repositoryDeliveries(ctx, tx, *d)
+	repos, err := RepositoryDeliveries(ctx, tx, *d)
+	if err != nil {
+		return nil, err
+	}
+	landed, err := Landed(ctx, tx, *d)
 	if err != nil {
 		return nil, err
 	}
 	payload := struct{ Batches []leaseMergeBatch }{}
-	for _, repo := range repos {
+	for i, repo := range repos {
+		if _, done := landed[repo.RepoID]; done && i < len(repos)-1 {
+			continue
+		}
 		batch, err := build(repo.RepoID, repo.CommitSHA256)
 		if err != nil {
 			return nil, err
 		}
 		payload.Batches = append(payload.Batches, batch)
+		if batch.PublishTo != "" {
+			break // the next repository starts once this one landed
+		}
 	}
 	return payload, nil
 }

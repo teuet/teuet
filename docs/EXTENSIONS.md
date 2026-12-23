@@ -223,8 +223,11 @@ Rules, checked by `teuet publisher check` as far as it can (see below):
 The client (`NewCommandPublisher` in `internal/plugin`) runs each call under a
 deadline, checks the handshake and version, limits the output to 64 KiB, and
 rejects unknown states, missing fields and an `observed_commit` that is not a
-commit ID. Several repositories per item are not covered. Exit status is not
-part of the contract; the reply is.
+commit ID. Exit status is not part of the contract; the reply is.
+
+An item over several repositories publishes them one after another. Each is a
+change of its own with its own `op_id` and `target`, and the publisher sees the
+same requests as for an item with one repository. It is not told about the others.
 
 ```json
 {

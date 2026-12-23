@@ -200,3 +200,26 @@ func TestPublishStageIsNamed(t *testing.T) {
 		t.Errorf("row of a merge = %q", got)
 	}
 }
+
+// TestEachRepositoryHasALine: the item page says for every repository of an item over several how far it is.
+func TestEachRepositoryHasALine(t *testing.T) {
+	t.Parallel()
+	f := newChangeDetailFixture()
+	f.viewOverride = func(v map[string]any) {
+		if v["dossier"].(map[string]any)["id"] == "d-w8" {
+			v["repositories"] = []any{
+				map[string]any{"repo_id": "repo-1", "name": "alice", "state": "landed", "ref": "0123abcd"},
+				map[string]any{"repo_id": "repo-2", "name": "bob", "state": "closed", "ref": "change-2", "reason": "needs a <b>test</b>"},
+			}
+		}
+	}
+	srv := f.startChange(t)
+	b := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
+	b.Navigate(t, srv.URL+"/h.html#/work")
+	b.Wait(t, `window.__detail`)
+	b.Eval(t, `window.__detail.openItem(window.__ctx, "O4.KR2.W8")`)
+	b.Wait(t, `[...document.querySelectorAll("[data-repository]")].map((line) => line.textContent).join("|") ===
+		"alice · landed · 0123abcd|bob · closed · change-2 · needs a <b>test</b>"`)
+	b.Eval(t, `window.__detail.openItem(window.__ctx, "O4.KR2.W9")`)
+	b.Wait(t, `!document.querySelector("[data-repository]")`)
+}

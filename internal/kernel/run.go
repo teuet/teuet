@@ -425,7 +425,11 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			return domain.Run{}, invalid("dossier cannot accept receipts")
 		}
 		if evidence.delivery != nil {
-			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence); err != nil {
+			landed, err := c.landedEntries(d)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence, landed); err != nil {
 				return domain.Run{}, err
 			}
 			if err := c.refuseRepeatedBundle(d, evidence); err != nil {
@@ -763,7 +767,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	if evidence.delivery != nil {
-		d, err = c.deliver(d, *evidence.delivery, "run_receipt", run.ID)
+		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
 	} else {
 		d, err = c.refreshWait(d)
 		if err == nil && len(req.Probes) > 0 {
@@ -877,7 +881,9 @@ func (c command) restoresApproved(d domain.Dossier, bundle domain.Hash) (bool, e
 	return approved, nil
 }
 
-func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDelivery, evidence receiptEvidence) error {
+// validateRepositoryDelivery checks a delivery against the targets of d. A repository in fixed keeps
+// its entry; the commit of any other comes with the receipt or is the one already delivered.
+func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDelivery, evidence receiptEvidence, fixed map[domain.ID]domain.Hash) error {
 	bundle := evidence.artifacts[*evidence.delivery].Type == domain.ArtifactBundle
 	switch {
 	case d.Bundled() && !bundle:
@@ -892,6 +898,12 @@ func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDeliv
 		return invalid("delivery requires a manifest covering every repository target")
 	}
 	for i, repo := range repos {
+		if want, ok := fixed[repo.RepoID]; ok && repo.RepoID == d.RepoTargets[i].RepoID {
+			if repo.CommitSHA256 != want {
+				return invalid(fmt.Sprintf("delivery manifest changes the entry of repository %s, which is final", repo.RepoID))
+			}
+			continue
+		}
 		if repo.RepoID != d.RepoTargets[i].RepoID || evidence.artifacts[repo.CommitSHA256].Type != domain.ArtifactCommit {
 			return invalid("delivery manifest must pin each target's commit in publication order")
 		}
@@ -978,7 +990,7 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		if err != nil {
 			return domain.Run{}, err
 		}
-		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: "repo_deliveries", After: raw})
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.RepoDeliveriesField, After: raw})
 	}
 	if err := c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, ev); err != nil {
 		return domain.Run{}, err

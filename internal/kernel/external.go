@@ -3,7 +3,9 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +24,7 @@ type ExternalChange struct {
 	PublishTo      string
 	LocalRef       string
 	DeliverySHA256 domain.Hash // the content the change holds as far as L0 knows
+	Manifest       string      `json:",omitempty"` // of several repositories, all entries of that delivery as JSON
 	ExternalRef    string      `json:",omitempty"`
 	Withdraw       bool        `json:",omitempty"`
 	AskNow         bool        `json:",omitempty"` // a person says it landed, so the publisher is asked at once
@@ -79,9 +82,39 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 				change.DeliverySHA256 = row.Detail.ArtifactHashes[0]
 			}
 		}
+		published := d
+		published.Delivery = &domain.Delivery{ArtifactSHA256: change.DeliverySHA256}
+		own, manifest, err := publishedEntry(ctx, r, published, se)
+		if err != nil {
+			return nil, err
+		}
+		if len(manifest) > 0 {
+			raw, _ := json.Marshal(manifest)
+			change.DeliverySHA256, change.Manifest = own.CommitSHA256, string(raw)
+		}
 		out = append(out, change)
 	}
 	return out, nil
+}
+
+// publishedEntry returns the entry of d's delivery that se publishes, and the whole manifest when
+// the delivery has one. Without a manifest the delivery is the entry.
+func publishedEntry(ctx context.Context, r store.Reader, d domain.Dossier, se domain.SideEffect) (domain.RepositoryDelivery, []domain.RepositoryDelivery, error) {
+	manifest, err := dispatch.RepositoryDeliveries(ctx, r, d)
+	if err != nil || len(manifest) == 0 {
+		return domain.RepositoryDelivery{CommitSHA256: d.Delivery.ArtifactSHA256}, nil, err
+	}
+	d.Intent.Rev = se.IntentRev // a change of an earlier goal is about the same repository
+	for _, entry := range manifest {
+		repo, err := r.Repository(ctx, entry.RepoID)
+		if err != nil {
+			return domain.RepositoryDelivery{}, nil, err
+		}
+		if dispatch.PublishesRepository(d, repo, se) {
+			return entry, manifest, nil
+		}
+	}
+	return domain.RepositoryDelivery{}, manifest, nil
 }
 
 // publishingRepo finds the repository and the entry the change of se was published under.
@@ -226,12 +259,9 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req ResolveSideEffectRequest) (taken, delivered bool, err error) {
 	content := *req.ObservedArtifact
 	evidence, err := validateReceipt(domain.Run{Role: domain.RunWorker}, RunReceipt{
-		Outcome: domain.RunSucceeded, DeliverySHA256: &content.SHA256, BundleFiles: req.BundleFiles,
+		Outcome: domain.RunSucceeded, DeliverySHA256: &content.SHA256, BundleFiles: req.BundleFiles, RepoDeliveries: req.RepoDeliveries,
 		Artifacts: append([]domain.Artifact{content}, req.ObservedFiles...),
 	})
-	if err == nil {
-		err = validateRepositoryDelivery(d, nil, evidence)
-	}
 	if err != nil {
 		return false, false, err
 	}
@@ -241,6 +271,17 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	}
 	if domain.TerminalState(d.State) || se.IntentRev != d.Intent.Rev || !matches[se.RunID] || d.Delivery.ArtifactSHA256 == content.SHA256 {
 		return true, false, nil
+	}
+	own, _, err := publishedEntry(c.ctx, c.tx, d, se)
+	if err != nil {
+		return false, false, err
+	}
+	fixed, err := c.fixedEntries(d, func(id domain.ID) bool { return id != own.RepoID })
+	if err == nil {
+		err = validateRepositoryDelivery(d, req.RepoDeliveries, evidence, fixed)
+	}
+	if err != nil {
+		return false, false, err
 	}
 	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
 		return false, false, nil
@@ -273,11 +314,32 @@ func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req Res
 	if d, err = c.returnToDelivered(d, "external_change", nil); err != nil {
 		return false, false, err
 	}
-	if d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, se.RunID, domain.ID(se.OpID)); err != nil {
+	if d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, req.RepoDeliveries, se.RunID, domain.ID(se.OpID)); err != nil {
 		return false, false, err
 	}
 	_, err = c.reconcileDelivery(d, nil)
 	return err == nil, err == nil, err
+}
+
+// fixedEntries maps each repository of the current manifest that keep names to its commit.
+func (c command) fixedEntries(d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.Hash, error) {
+	manifest, err := dispatch.RepositoryDeliveries(c.ctx, c.tx, d)
+	fixed := make(map[domain.ID]domain.Hash)
+	for _, entry := range manifest {
+		if keep(entry.RepoID) {
+			fixed[entry.RepoID] = entry.CommitSHA256
+		}
+	}
+	return fixed, err
+}
+
+// landedEntries are the entries that landed, which every later delivery repeats.
+func (c command) landedEntries(d domain.Dossier) (map[domain.ID]domain.Hash, error) {
+	landed, err := dispatch.Landed(c.ctx, c.tx, d)
+	if err != nil || len(landed) == 0 {
+		return nil, err
+	}
+	return c.fixedEntries(d, func(id domain.ID) bool { _, done := landed[id]; return done })
 }
 
 // askExternal tells the owner one thing about the external change of se, once per operation.
@@ -321,6 +383,48 @@ func externalHoldsMerge(d domain.Dossier, effects []domain.SideEffect, matches m
 		return merge.ExternalOpen(se) && se.IntentRev != d.Intent.Rev ||
 			matches[se.RunID] && (se.State == domain.SideEffectSubmitted || merge.NeedsNewDelivery(se))
 	})
+}
+
+// repositoryPublications derives the state of each repository of an item over several from the
+// recorded operations of its current goal.
+func repositoryPublications(ctx context.Context, r store.Reader, d domain.Dossier, effects []domain.SideEffect) ([]domain.RepositoryPublication, error) {
+	landed, err := dispatch.Landed(ctx, r, d)
+	if err != nil || len(d.RepoTargets) <= 1 {
+		return nil, err
+	}
+	repos, err := r.Repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.RepositoryPublication
+	for _, target := range d.RepoTargets {
+		repo := domain.Repository{ID: target.RepoID, Root: string(target.RepoID)}
+		if i := slices.IndexFunc(repos, func(known domain.Repository) bool { return known.ID == repo.ID }); i >= 0 {
+			repo = repos[i]
+		}
+		status := domain.RepositoryPublication{RepoID: repo.ID, Name: path.Base(repo.Root), State: "not_started"}
+		var last domain.SideEffect
+		for _, se := range effects {
+			if dispatch.PublishesRepository(d, repo, se) && !se.RequestedAt.Before(last.RequestedAt) {
+				last = se
+			}
+		}
+		if se, done := landed[repo.ID]; done {
+			last = se
+		}
+		switch {
+		case last.State == domain.SideEffectCommitted:
+			status.State, status.Ref = "landed", last.ResultRef
+		case last.State == domain.SideEffectOutcomeUnknown:
+			status.State, status.Ref = string(last.State), last.ResultRef
+		case merge.ExternalOpen(last):
+			status.State, status.Ref = string(domain.SideEffectSubmitted), last.ResultRef
+		case merge.ExternalClosed(last) || last.Reason == merge.ReasonRebaseConflict || merge.IsCombinedFailure(last.Reason):
+			status.State, status.Ref, status.Reason = "closed", last.ResultRef, last.Reason
+		}
+		out = append(out, status)
+	}
+	return out, nil
 }
 
 // submittedChange returns the external change among effects that waits for people, or nil.
@@ -408,6 +512,14 @@ func (c command) setTargets(repo domain.Repository, targets []domain.Publication
 		_, before := repo.Target(branch)
 		if _, after := next.Target(branch); before == nil && after != nil {
 			return domain.Repository{}, fmt.Errorf("open item %s uses branch %s: %w: %w", d.ID, branch, after, store.ErrConflict)
+		}
+		landed, err := dispatch.Landed(c.ctx, c.tx, d)
+		if err != nil {
+			return domain.Repository{}, err
+		}
+		// What landed is known by its target, and must not be published again elsewhere.
+		if se, ok := landed[repo.ID]; ok && !dispatch.PublishesRepository(d, next, se) {
+			return domain.Repository{}, fmt.Errorf("open item %s landed on %s: %w", d.ID, se.Target, store.ErrConflict)
 		}
 	}
 	ev := c.event(domain.EventRepoBound, domain.EntityRepository, repo.ID, nil)

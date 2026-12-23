@@ -26,3 +26,16 @@ func TestDossierShowWordsTheOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestDossierShowsEachRepository(t *testing.T) {
+	got := formatDossierView(encodeDossier(domain.DossierView{Repositories: []domain.RepositoryPublication{
+		{RepoID: "repo-1", Name: "alice", State: "landed", Ref: "0123abcd"},
+		{RepoID: "repo-2", Name: "bob", State: "closed", Ref: "change-2", Reason: "external_closed: needs a test"},
+		{RepoID: "repo-3", Name: "site", State: "not_started"},
+	}}), time.Unix(0, 0))
+	for _, line := range []string{"- alice  landed  0123abcd\n", "- bob  closed  change-2  reason=\"external_closed: needs a test\"\n", "- site  not started\n"} {
+		if !strings.Contains(got, line) {
+			t.Errorf("view lacks %q:\n%s", line, got)
+		}
+	}
+}

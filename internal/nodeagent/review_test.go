@@ -109,3 +109,22 @@ func TestReviewWorkspaceOfSeveralRepositories(t *testing.T) {
 		})
 	}
 }
+
+// TestReviewOfALandedRepository: a merge target that contains the delivery is no base to compare with.
+func TestReviewOfALandedRepository(t *testing.T) {
+	landed, open := testRepository(t), testRepository(t)
+	base := testGit(t, open, "rev-parse", "main")
+	var reviews []reviewCheckout
+	for dir, root := range map[string]string{"1-app": landed, "2-app": open} {
+		oid := commitFiles(t, root, "main", "main.go=package app")
+		if root == landed {
+			testGit(t, root, "merge", "--ff-only", oid)
+		}
+		reviews = append(reviews, reviewCheckout{root: root, dir: dir, oid: oid, targetRef: "refs/heads/main", targetOID: testGit(t, root, "rev-parse", "main")})
+	}
+	a := &agent{worktrees: NewGitWorktreeManager(t.TempDir())}
+	_, bases, err := a.prepareReview(t.Context(), domain.Run{ID: "review-1"}, reviews)
+	if err != nil || !strings.Contains(bases, "- 1-app: landed: ") || !strings.Contains(bases, "- 2-app: "+base+"\n") {
+		t.Fatalf("bases = %q, %v", bases, err)
+	}
+}

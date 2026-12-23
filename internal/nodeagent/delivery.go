@@ -3,6 +3,8 @@ package nodeagent
 import (
 	"context"
 	"path"
+	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -16,7 +18,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			return environmentFailure("repository %q is not configured on node %s", claim.RepoID, a.cfg.NodeID)
 		}
 	}
-	if len(claims) <= 1 {
+	if len(claims) <= 1 && len(pull.DeliverySHA256s) == 0 {
 		return a.executeRuntimeRun(ctx, run, pull, roots)
 	}
 	run.SessionID = ""
@@ -25,12 +27,27 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	var cost float64
 	basis := domain.BasisMeasured
 	tokensKnown, costKnown := true, true
-	pathsKnown, statsKnown := true, true // a list that leaves out a repository is no list of the delivery
+	// Paths that leave out a repository are no list of the delivery. Stats cover what this run
+	// changed: L0 adds those of the deliveries whose entries are repeated (SPEC §4.9).
+	pathsKnown, statsKnown := true, true
+	changed := len(pull.DeliverySHA256s) == 0
+	// Repositories land in order, so the landed ones, which no claim names, come first. Their
+	// entries are repeated.
+	for _, id := range pull.RepoIDs {
+		entry := domain.RepositoryDelivery{RepoID: id, CommitSHA256: pull.DeliverySHA256s[id]}
+		if entry.CommitSHA256 != "" && !slices.ContainsFunc(claims, func(claim domain.PathClaim) bool { return claim.RepoID == id }) {
+			receipt.RepoDeliveries = append(receipt.RepoDeliveries, entry)
+			pathsKnown = false
+		}
+	}
 	for _, claim := range claims {
+		earlier := pull.DeliverySHA256s[claim.RepoID]
 		one := pull
+		one.ReviewArtifact = earlier
 		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one.PathClaims = []domain.PathClaim{claim}
 		part := a.executeRuntimeRun(ctx, run, one, roots)
+		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, noCommitMessage)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
@@ -43,6 +60,16 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			if *part.CostBasis == domain.BasisEstimated {
 				basis = domain.BasisEstimated
 			}
+		}
+		if repeated {
+			// The rework is about another repository: this one keeps its commit.
+			kept, err := a.keptCommit(earlier)
+			if err != nil {
+				return environmentFailure("read earlier delivery of repository %s: %v", claim.RepoID, err)
+			}
+			part = kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{kept}, DeliverySHA256: &kept.SHA256}
+		} else {
+			changed = true
 		}
 		if part.Outcome != domain.RunSucceeded {
 			receipt.Outcome, receipt.ErrorClass = part.Outcome, part.ErrorClass
@@ -61,7 +88,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		for _, p := range part.ChangedPaths {
 			receipt.ChangedPaths = append(receipt.ChangedPaths, path.Join(pull.RepoDirs[claim.RepoID], p))
 		}
-		statsKnown = statsKnown && len(part.FileStats) > 0
+		statsKnown = statsKnown && (repeated || len(part.FileStats) > 0)
 		for _, stat := range part.FileStats {
 			stat.Path = path.Join(pull.RepoDirs[claim.RepoID], stat.Path)
 			receipt.FileStats = append(receipt.FileStats, stat)
@@ -69,6 +96,9 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		if part.PatchWithheld != "" && receipt.PatchWithheld == "" {
 			receipt.PatchWithheld = part.PatchWithheld
 		}
+	}
+	if !changed {
+		failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitMessage)
 	}
 	if tokensKnown {
 		receipt.Tokens = &tokens
@@ -95,4 +125,13 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	receipt.Artifacts = append(receipt.Artifacts, artifact)
 	receipt.DeliverySHA256 = &artifact.SHA256
 	return receipt
+}
+
+// keptCommit is the stored commit artifact of an earlier delivery.
+func (a *agent) keptCommit(earlier domain.Hash) (domain.Artifact, error) {
+	oid, err := plugin.ReadCommit(a.cfg.CASRoot, earlier)
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	return plugin.PutCommit(a.cfg.CASRoot, oid)
 }

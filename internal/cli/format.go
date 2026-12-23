@@ -521,6 +521,16 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if view.Dossier.Place() != "" {
 		fmt.Fprintf(&b, "  Outside target: %s\n", view.Dossier.Place())
 	}
+	dossierSection(&b, "Repositories", view.Repositories, func(repo domain.RepositoryPublication) {
+		fmt.Fprintf(&b, "    - %s  %s", cmp.Or(repo.Name, shortID(repo.RepoID)), strings.ReplaceAll(repo.State, "_", " "))
+		if repo.Ref != "" {
+			fmt.Fprintf(&b, "  %s", repo.Ref)
+		}
+		if repo.Reason != "" {
+			fmt.Fprintf(&b, "  reason=%q", repo.Reason)
+		}
+		b.WriteByte('\n')
+	})
 	if text := outcomeText(view.Outcome); text != "" {
 		fmt.Fprintf(&b, "  Outcome:    %s\n", text)
 	}

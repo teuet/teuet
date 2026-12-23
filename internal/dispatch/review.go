@@ -67,7 +67,7 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	if result.Failed {
 		return result, nil
 	}
-	result.Small, err = smallDeliverySkipsReviewer(d, deliveryChangeFromHistory(history, current, FileStatsField))
+	result.Small, err = smallDeliverySkipsReviewer(d, history)
 	// A previous one-checkout approval is not proof for the other repositories.
 	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
 		result.Approvers = f.retainedApprovers(history, current)
