@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -387,6 +388,9 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			prev := scan
 			scan = row.Cursor
 			ev := row.Event
+			if ev.Kind == domain.EventInboxAggregated && strings.HasPrefix(ev.Detail.ReasonCode, metrics.TokenWasteRoot) {
+				continue // only its list of items changed
+			}
 			if dossierID != "" && eventDossierID(ev) == dossierID {
 				if _, ok := wc.byID[dossierID]; ok {
 					if _, changed := changeString(ev, "state"); changed || ev.Kind == domain.EventDossierStateChanged || ev.Kind == domain.EventDossierAutoParked {

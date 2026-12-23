@@ -579,9 +579,31 @@ func filterArms(
 }
 
 // WorkerEligibility explains enqueue-time eligibility from the same snapshot used for admission.
+// An item that only waits for a quota with a known reset is eligible. When only a pool without
+// a known reset meets the model tier, the quota is the cause.
 func WorkerEligibility(d domain.Dossier, nodes []domain.Node, pools []domain.PoolSnapshot, budget BudgetFacts, now time.Time) Rejection {
 	const role = domain.RunWorker
-	return filterArms(nodes, pools, &d, role, false, budget.capReached(d, role, false), nil, now, nil, nil).rejection
+	eligible := func(returns func(domain.PoolSnapshot) bool) Rejection {
+		returning := map[domain.ID]bool{}
+		for _, p := range pools {
+			returning[p.ID] = returns(p)
+		}
+		return filterArms(nodes, pools, &d, role, false, budget.capReached(d, role, false), nil, now, nil, returning).rejection
+	}
+	rejection := eligible(func(p domain.PoolSnapshot) bool { return resetKnown(p, now) })
+	if rejection == RejectModelTier && eligible(func(domain.PoolSnapshot) bool { return true }) == "" {
+		return RejectQuota
+	}
+	return rejection
+}
+
+// resetKnown reports whether the pool's quota has a reset ahead or just due. A retry within
+// BackoffCap is only the broker's own backoff.
+func resetKnown(p domain.PoolSnapshot, now time.Time) bool {
+	if p.ResetsAt != nil {
+		return now.Before(p.ResetsAt.Add(QuotaWaitOverdueGrace))
+	}
+	return p.RetryAt != nil && p.RetryAt.After(now.Add(broker.BackoffCap))
 }
 
 // WorkerStateReady is the state and coordination check shared by the sweep and detector.

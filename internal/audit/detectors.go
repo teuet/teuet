@@ -342,8 +342,11 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			}
 			ids := byOwner[owner]
 			message := fmt.Sprintf("Ready dossiers unrunnable due to %s (%d affected)", cause, len(ids))
-			if cause == "model_tier" {
+			switch cause {
+			case "model_tier":
 				message = fmt.Sprintf("No offered model meets the required tier (%d affected)", len(ids))
+			case "quota_used_up":
+				message = fmt.Sprintf("The quota is used up and no reset time is known (%d affected)", len(ids))
 			}
 			addSpec(domain.Alert{
 				Kind: domain.AlertReadyUnrunnable, RootCauseKey: root, Addressee: owner, Tier: domain.InboxP1,
@@ -901,7 +904,7 @@ func checkReadyUnrunnable(
 	case dispatch.RejectCapabilities:
 		return "missing_capability"
 	case dispatch.RejectQuota:
-		return "invalid_account"
+		return "quota_used_up"
 	case dispatch.RejectModelTier:
 		return "model_tier"
 	case dispatch.RejectBudget:

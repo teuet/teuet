@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,4 +102,69 @@ func TestTokenWasteAlertLifecycle(t *testing.T) {
 	equal(t, "one alert left", len(left), 1)
 	equal(t, "for bob", left["bob"].ID, first["bob"].ID)
 	equal(t, "alice's is resolved", sweep(domain.AlertResolved)["alice"].ID, first["alice"].ID)
+}
+
+func TestTokenWasteLeavesOutItemsClosedBeforeTheRule(t *testing.T) {
+	ctx, f := t.Context(), newFixture(t)
+	kr := unwrap(f.svc.CreateKeyResult(ctx, owner, unwrap(f.svc.CreateObjective(ctx, owner, "Objective", 1))(t).ID, "Result"))(t)
+	closeItem := func(cause domain.RunCause, tokens int64) domain.ID {
+		t.Helper()
+		d := unwrap(f.svc.CreateDossier(ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Work"}}))(t)
+		at := f.clock.at
+		r := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", Cause: cause, IntentRev: 1,
+			NodeID: "node", LeaseEpoch: 1, QueuedAt: at, LeasedAt: &at, EndedAt: &at, Outcome: new(domain.RunSucceeded), Tokens: &tokens}
+		check(t, f.db.Update(ctx, func(tx store.Tx) error {
+			return tx.InsertRun(ctx, r, processorEvent(f.ids, domain.EventRunQueued, domain.EntityRun, r.ID, &d.ID, at))
+		}))
+		return closeAsSystem(t, f, d).ID
+	}
+	closedItems := func() []domain.Alert {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(time.Hour)
+		check(t, f.svc.Sweep(ctx))
+		alerts := unwrap(read(ctx, f.db, func(r store.Reader) ([]domain.Alert, error) { return r.Alerts(ctx, new(domain.AlertOpen)) }))(t)
+		return slices.DeleteFunc(alerts, func(a domain.Alert) bool {
+			return a.Kind != domain.AlertTokenWaste || !strings.Contains(a.Message, "median")
+		})
+	}
+	for range 7 {
+		closeItem(domain.RunCauseFirst, 100)
+	}
+	closeItem(domain.RunCauseRejected, 1000)
+	closeItem(domain.RunCauseRejected, 1000)
+	equal(t, "alerts of the first sweep", len(closedItems()), 0)
+	fleet := New(f.db, f.clock, f.ids, NewFleetConfig(f.db, f.clock, f.ids, nil, time.Minute), nil, nil).(*service)
+	latest := func() int64 {
+		return unwrap(read(ctx, f.db, func(r store.Reader) (int64, error) { return r.LatestOutboxCursor(ctx) }))(t)
+	}
+	wakes := func(cursor int64, id domain.ID) bool {
+		t.Helper()
+		woke := unwrap(read(ctx, f.db, func(r store.Reader) (waitCheck, error) {
+			return fleet.checkWaitInbox(ctx, r, "alice", cursor, "")
+		}))(t)
+		return slices.ContainsFunc(woke.result.Alerts, func(a domain.Alert) bool { return a.ID == id })
+	}
+	cursor := latest()
+	late := closeItem(domain.RunCauseRejected, 1000)
+	alerts := closedItems()
+	equal(t, "alerts after a new closed item", len(alerts), 1)
+	equal(t, "items of the alert", len(alerts[0].DossierIDs), 1)
+	equal(t, "the new item", alerts[0].DossierIDs[0], late)
+	equal(t, "the new alert wakes the supervisor", wakes(cursor, alerts[0].ID), true)
+
+	// While the alert is open its items stay current, without a new text or a wake.
+	cursor = latest()
+	f.clock.at = f.clock.at.Add(12 * time.Hour)
+	later := closeItem(domain.RunCauseRejected, 1000)
+	for _, want := range [][]domain.ID{{late, later}, {later}} {
+		updated := closedItems()
+		equal(t, "open alerts", len(updated), 1)
+		equal(t, "same alert", updated[0].ID, alerts[0].ID)
+		equal(t, "same text", updated[0].Message, alerts[0].Message)
+		if !slices.Equal(updated[0].DossierIDs, domain.OrderedIDs(want)) {
+			t.Fatalf("items of the alert = %v, want %v", updated[0].DossierIDs, want)
+		}
+		f.clock.at = f.clock.at.Add(11 * time.Hour)
+	}
+	equal(t, "its new items wake the supervisor", wakes(cursor, alerts[0].ID), false)
 }

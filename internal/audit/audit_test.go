@@ -751,6 +751,59 @@ func TestReadyAlertReportsModelTier(t *testing.T) {
 	})
 }
 
+func TestReadyAlertLeavesOutAKnownQuotaReset(t *testing.T) {
+	now := baseTime.Add(audit.ReadyUnrunnableAfter)
+	for _, tc := range []struct {
+		name            string
+		resets, retries *time.Time
+		smaller         bool // a second pool has quota, but only a model below the required tier
+		open            bool
+	}{
+		{"reset ahead", new(now.Add(5 * time.Hour)), nil, false, false},
+		{"reset just due", new(now.Add(-time.Minute)), nil, false, false},
+		{"retry at the reset", nil, new(now.Add(5 * time.Hour)), false, false},
+		{"no reset", nil, nil, false, true},
+		{"broker backoff only", nil, new(now.Add(2 * time.Second)), false, true},
+		{"reset long past", new(now.Add(-time.Hour)), nil, false, true},
+		{"reset ahead beside a smaller model", new(now.Add(5 * time.Hour)), nil, true, false},
+		{"no reset beside a smaller model", nil, nil, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAuditFixture(t)
+			f.insertDossier(domain.Dossier{ID: "alice-work", Owner: "alice", State: domain.DossierOpen, WaitingOn: domain.WaitQuota,
+				MinModelTier: new(domain.TierHigh)})
+			f.update(func(tx store.Tx) error {
+				node := domain.Node{ID: "alice-node", Owner: "alice", Rev: 1, Runtimes: []string{"fake"},
+					TokenHash: domain.Hash(strings.Repeat("a", 64)), RegisteredAt: now}
+				if err := tx.InsertNode(t.Context(), node, f.ev(domain.EventNodeRegistered, domain.EntityNode, node.ID, nil, now)); err != nil {
+					return err
+				}
+				pool := domain.PoolSnapshot{ID: "alice-pool", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "large", Tier: domain.TierHigh}},
+					Circuit: domain.CircuitOpen, RemainingUnits: domain.Measured(0, now), RetryAt: tc.retries,
+					QuotaWindow: domain.QuotaWindow{ResetsAt: tc.resets}}
+				pools := []domain.PoolSnapshot{pool}
+				if tc.smaller {
+					pools = append(pools, domain.PoolSnapshot{ID: "alice-small", NodeID: node.ID, Runtime: "fake", Models: []string{"mid"}})
+				}
+				result, err := f.eng.RunDetectors(t.Context(), tx, pools, now, nil)
+				if err != nil {
+					return err
+				}
+				var got []string
+				for _, alert := range result.Opened {
+					if alert.Kind == domain.AlertReadyUnrunnable {
+						got = append(got, alert.Message)
+					}
+				}
+				if (len(got) == 1) != tc.open || tc.open && !strings.Contains(got[0], "quota is used up") {
+					t.Fatalf("ready_unrunnable alerts = %q, want open = %v", got, tc.open)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func TestDispatchStallNamesRoleWhenRuntimeUnassigned(t *testing.T) {
 	f := newAuditFixture(t)
 	now := baseTime.Add(time.Hour)

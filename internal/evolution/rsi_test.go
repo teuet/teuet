@@ -62,10 +62,23 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 		NodeID: node.ID, PoolID: "rsi-pool", InstructionSurfaceDigest: "fixture", Runtime: runtime, Models: []string{"sonnet", "opus"}, OK: true,
 	})
 	check(err)
+	receipt := func(run *domain.Run, cost float64) {
+		t.Helper()
+		_, err := l0.RecordReceipt(ctx, node, kernel.RunReceipt{
+			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Cost: &cost, CostBasis: new(domain.BasisMeasured),
+		})
+		check(err)
+	}
 	pull := func(role domain.RunRole) kernel.PullLeaseResult {
 		t.Helper()
 		lease, err := l0.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
 		check(err)
+		// The daily random audit goes by item ID and may draw one of these items.
+		for role != domain.RunAuditor && lease.Leased && lease.Run.TriggerKind == string(domain.TriggerRandomSample) {
+			receipt(lease.Run, 0)
+			lease, err = l0.PullLease(ctx, node, kernel.PullLeaseRequest{NodeID: node.ID})
+			check(err)
+		}
 		if !lease.Leased || lease.Run == nil || lease.Run.Role != role {
 			t.Fatalf("want %s lease, got %+v", role, lease)
 		}
@@ -73,13 +86,6 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 			t.Fatalf("expected mid-tier %s, got %+v", role, lease.Run)
 		}
 		return lease
-	}
-	receipt := func(run *domain.Run, cost float64) {
-		t.Helper()
-		_, err := l0.RecordReceipt(ctx, node, kernel.RunReceipt{
-			RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded, Cost: &cost, CostBasis: new(domain.BasisMeasured),
-		})
-		check(err)
 	}
 	completedWorker := func(d domain.Dossier, at time.Time, cost float64) {
 		t.Helper()

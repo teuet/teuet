@@ -502,6 +502,7 @@ const (
 
 	// Self-review and evolution events (SPEC Appendix B, §5, §6).
 	EventDetectorAlert       EventKind = "detector.alert"
+	EventDetectorStarted     EventKind = "detector.started" // a rule took effect; it ignores what was before
 	EventFindingOpened       EventKind = "finding.opened"
 	EventFindingAcknowledged EventKind = "finding.acknowledged"
 	EventFindingActed        EventKind = "finding.acted"
