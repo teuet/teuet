@@ -1,21 +1,29 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
 
-// waitOutboxBatch bounds the number of outbox rows consumed per check (SPEC §7.4, §11.2).
-const waitOutboxBatch = 500
+// waitOutboxBatch bounds outbox rows per page; summaryInterval and summaryMaxLines bound the
+// L0-computed supervisor summary (SPEC §4.2, §7.4, §11.2).
+const (
+	waitOutboxBatch = 500
+	summaryInterval = 30 * time.Minute
+	summaryMaxLines = 40
+)
 
-// WaitInboxRequest asks WaitInbox to block on the caller's own outbox cursor until the inbox
-// router would address a new item to Owner, or (optionally) DossierID's state changes (SPEC §7.4).
-// Timeout is transport metadata only: WaitInbox itself just honors ctx, which the caller (the CLI,
-// or the API route from its own ?timeout=) is expected to bound by the same duration.
+// WaitInboxRequest asks WaitInbox to block on the caller's own outbox cursor until an immediate
+// wake event appears, a 30-minute summary is due, or (optionally) DossierID's state changes (SPEC §7.4).
 type WaitInboxRequest struct {
 	Owner     domain.ID
 	Cursor    int64
@@ -23,12 +31,43 @@ type WaitInboxRequest struct {
 	Timeout   time.Duration
 }
 
+// AwaitDossier marks an item so its result wakes the caller's supervisor in `teuet l3 wait` (SPEC §7.4).
+func (s *service) AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error) {
+	var out domain.Dossier
+	err := s.plannerUpdate(ctx, actor, func(c command) error {
+		d, err := c.tx.Dossier(c.ctx, dossierID)
+		if err != nil {
+			return err
+		}
+		owner := c.actor.ID
+		if c.actor.Kind == domain.PrincipalL3 {
+			if owner, err = c.l3TokenOwner(owner); err != nil {
+				return err
+			}
+		}
+		ev := c.event(domain.EventDossierAwaited, domain.EntityDossier, d.ID, &d.ID)
+		ev.Detail.ReasonCode = string(owner)
+		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+			return err
+		}
+		out = d
+		return nil
+	})
+	return out, err
+}
+
+type waitCheck struct {
+	result        domain.WaitInboxResult
+	scanCursor    int64
+	pendingCursor int64
+	summaryDueAt  time.Time
+}
+
 // WaitInbox is a read, not a command (K1, K2, K4): it adds no object and makes no decision. It
-// long-polls the existing outbox cursor and reports the first item the inbox router (Aggregate)
-// would address to the caller's principal — an open Ask, a P0/P1 finding or alert, or a contested
-// steer they own — plus, when DossierID is set, that dossier's next state change (e.g. delivered),
-// covering "wait until delivered" scripting. It blocks until a match appears or ctx ends, in which
-// case it reports TimedOut. The cursor itself stays client-side; this only reports the next value.
+// long-polls the outbox cursor and returns at once only for the causes in domain.WakeRules whose
+// Who is "l3" (or any event of a goal with L2 off, or any state change of req.DossierID). Routine
+// work goes into one summary delivered with the next wake or after 30 minutes when there is
+// something to say. On TimedOut, Cursor never advances past unreported summary events.
 func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error) {
 	if !authenticated(actor) || !canPlan(actor) {
 		return domain.WaitInboxResult{}, ErrForbidden
@@ -42,26 +81,36 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 	}
 	cursor := req.Cursor
 	for {
-		result, err := read(ctx, s.db, func(r store.Reader) (domain.WaitInboxResult, error) {
+		chk, err := read(ctx, s.db, func(r store.Reader) (waitCheck, error) {
 			return s.checkWaitInbox(ctx, r, owner, cursor, req.DossierID)
 		})
 		if err != nil {
 			return domain.WaitInboxResult{}, err
 		}
-		cursor = result.Cursor
-		if result.Count > 0 {
-			s.explain(ctx, result.Status)
-			return result, nil
+		if chk.result.Count > 0 {
+			s.explain(ctx, chk.result.Status)
+			return chk.result, nil
 		}
-		if result.HasMore {
-			continue
+		cursor = chk.pendingCursor
+		waitCtx, cancel := ctx, func() {}
+		if !chk.summaryDueAt.IsZero() {
+			remaining := chk.summaryDueAt.Sub(utc(s.clock.Now()))
+			if remaining <= 0 {
+				continue
+			}
+			waitCtx, cancel = context.WithTimeout(ctx, remaining)
 		}
-		if err := s.waitOutbox(ctx, cursor); err != nil {
+		err = s.waitOutbox(waitCtx, chk.scanCursor)
+		cancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				return domain.WaitInboxResult{
 					ContractVersion: domain.ReadContractVersion, AsOf: utc(s.clock.Now()),
-					Owner: owner, Cursor: cursor, TimedOut: true,
+					Owner: owner, Cursor: chk.pendingCursor, TimedOut: true,
 				}, nil
+			}
+			if waitCtx.Err() != nil {
+				continue
 			}
 			return domain.WaitInboxResult{}, err
 		}
@@ -97,93 +146,462 @@ type waitNoticeRef struct {
 	at        time.Time
 }
 
-// checkWaitInbox reads a page and matches it in the same ledger snapshot, so a
-// lagging replica cannot hide an item after its outbox cursor has been consumed.
-func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, cursor int64, dossierID domain.ID) (domain.WaitInboxResult, error) {
-	rows, err := r.Outbox(ctx, cursor, waitOutboxBatch+1)
+// waitNotice reads a remark or a transfer from one outbox event.
+func waitNotice(ev domain.AuditRow) (waitNoticeRef, bool) {
+	switch {
+	case ev.EntityKind == domain.EntitySteer && ev.Kind == domain.EventSteerApplied && ev.Detail.ReasonCode == "remark" && ev.DossierID != nil:
+		return waitNoticeRef{kind: "remark", dossierID: *ev.DossierID, steerID: ev.EntityID, author: ev.Actor, at: ev.At}, true
+	case ev.EntityKind == domain.EntityDossier && ev.Kind == domain.EventDossierTransferred:
+		return waitNoticeRef{kind: "transfer", dossierID: ev.EntityID, author: ev.Actor, text: ev.Detail.ReasonCode, at: ev.At}, true
+	}
+	return waitNoticeRef{}, false
+}
+
+// filed reports whether an item belongs to a real key result rather than the unfiled one.
+func filed(d domain.Dossier) bool {
+	return d.KRID != "" && d.KRID != domain.UnfiledKR
+}
+
+type waitContext struct {
+	owner     domain.ID
+	byID      map[domain.ID]domain.Dossier
+	krOpen    map[domain.ID]int
+	krTitles  map[domain.ID]string
+	krMine    map[domain.ID]bool
+	objTitles map[domain.ID]string
+	objMine   map[domain.ID]bool
+	l3Owner   map[domain.ID]domain.ID
+	awaited   map[domain.ID]bool
+	switches  map[domain.ID]domain.AuditRow
+	krObj     map[domain.ID]domain.ID
+}
+
+func loadWaitContext(ctx context.Context, r store.Reader, owner domain.ID) (waitContext, error) {
+	dossiers, err := r.Dossiers(ctx)
 	if err != nil {
-		return domain.WaitInboxResult{}, err
+		return waitContext{}, err
 	}
-	hasMore := len(rows) > waitOutboxBatch
-	if hasMore {
-		rows = rows[:waitOutboxBatch]
+	wc := waitContext{
+		owner:     owner,
+		byID:      make(map[domain.ID]domain.Dossier, len(dossiers)),
+		krOpen:    map[domain.ID]int{},
+		krTitles:  map[domain.ID]string{},
+		krMine:    map[domain.ID]bool{},
+		objTitles: map[domain.ID]string{},
+		objMine:   map[domain.ID]bool{},
+		l3Owner:   map[domain.ID]domain.ID{},
+		awaited:   map[domain.ID]bool{},
+		switches:  map[domain.ID]domain.AuditRow{},
+		krObj:     map[domain.ID]domain.ID{},
 	}
-	changed := map[domain.ID]bool{}
-	var noticeRefs []waitNoticeRef
-	dossierChanged := false
-	for _, row := range rows {
-		cursor = row.Cursor
-		switch row.Event.EntityKind {
-		case domain.EntityAsk:
-			if row.Event.Kind == domain.EventAskOpened {
-				changed[row.Event.EntityID] = true
+	for _, d := range dossiers {
+		wc.byID[d.ID] = d
+		if filed(d) {
+			if !domain.TerminalState(d.State) {
+				wc.krOpen[d.KRID]++
 			}
-		case domain.EntityAlert, domain.EntityFinding:
-			changed[row.Event.EntityID] = true
-		case domain.EntitySteer:
-			if row.Event.Kind == domain.EventSteerApplied && row.Event.Detail.ReasonCode == "remark" && row.Event.DossierID != nil {
-				noticeRefs = append(noticeRefs, waitNoticeRef{
-					kind: "remark", dossierID: *row.Event.DossierID, steerID: row.Event.EntityID,
-					author: row.Event.Actor, at: row.Event.At,
-				})
-			}
-		case domain.EntityDossier:
-			if row.Event.Kind == domain.EventDossierTransferred {
-				noticeRefs = append(noticeRefs, waitNoticeRef{
-					kind: "transfer", dossierID: row.Event.EntityID,
-					author: row.Event.Actor, text: row.Event.Detail.ReasonCode, at: row.Event.At,
-				})
-			}
-			if dossierID != "" && row.Event.EntityID == dossierID && row.Event.Kind == domain.EventDossierStateChanged {
-				dossierChanged = true
+			if d.Owner == owner {
+				wc.krMine[d.KRID] = true
 			}
 		}
 	}
-
-	result := domain.WaitInboxResult{Cursor: cursor, HasMore: hasMore}
-	if len(changed) != 0 || len(noticeRefs) != 0 || dossierChanged {
-		err = s.matchWaitInbox(ctx, r, owner, changed, noticeRefs, dossierID, dossierChanged, &result)
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierAwaited, domain.EventL2Switched}})
+	if err != nil {
+		return waitContext{}, err
 	}
-	return result, err
+	for _, row := range rows {
+		switch row.Kind {
+		case domain.EventDossierAwaited:
+			if domain.ID(row.Detail.ReasonCode) == owner {
+				wc.awaited[row.EntityID] = true
+			}
+		case domain.EventL2Switched:
+			wc.switches[row.EntityID] = row
+		}
+	}
+	objs, err := r.Objectives(ctx)
+	if err != nil {
+		return waitContext{}, err
+	}
+	for _, obj := range objs {
+		wc.objTitles[obj.ID] = obj.Title
+		if obj.Owner == owner || obj.CreatedBy.ID == owner {
+			wc.objMine[obj.ID] = true
+		}
+	}
+	krs, err := r.KeyResults(ctx)
+	if err != nil {
+		return waitContext{}, err
+	}
+	for _, kr := range krs {
+		wc.krObj[kr.ID] = kr.ObjectiveID
+		wc.krTitles[kr.ID] = kr.Title
+		if kr.Owner == owner || kr.CreatedBy.ID == owner || wc.objMine[kr.ObjectiveID] {
+			wc.krMine[kr.ID] = true
+		}
+	}
+	tokens, err := r.Tokens(ctx, nil)
+	if err != nil {
+		return waitContext{}, err
+	}
+	for _, tok := range tokens {
+		if tok.Principal.Kind == domain.PrincipalL3 {
+			wc.l3Owner[tok.Principal.ID] = tok.Owner
+		}
+	}
+	return wc, nil
+}
+
+func (wc waitContext) isCreator(d domain.Dossier) bool {
+	if d.CreatedBy.ID == wc.owner {
+		return true
+	}
+	return d.CreatedBy.Kind == domain.PrincipalL3 && wc.l3Owner[d.CreatedBy.ID] == wc.owner
+}
+
+func (wc waitContext) l2OffForOwner(d domain.Dossier) bool {
+	off := func(scope domain.ID) bool { return wc.switches[scope].Detail.ReasonCode == l2Off }
+	mine := d.Owner == wc.owner || wc.isCreator(d)
+	if (mine || wc.awaited[d.ID]) && off(d.ID) {
+		return true
+	}
+	objID := wc.krObj[d.KRID]
+	// The unfiled key result belongs to nobody, so only the item itself makes its events the caller's.
+	goalMine := wc.krMine[d.KRID] || wc.objMine[objID] || (!filed(d) && mine)
+	return goalMine && (off(d.KRID) || off(objID))
+}
+
+func (wc waitContext) l2OffGoalEvent(ev domain.AuditRow) bool {
+	if len(wc.switches) == 0 {
+		return false
+	}
+	krOff := func(krID domain.ID) bool {
+		objID := wc.krObj[krID]
+		if !wc.krMine[krID] && !wc.objMine[objID] {
+			return false
+		}
+		return wc.switches[krID].Detail.ReasonCode == l2Off ||
+			(objID != "" && wc.switches[objID].Detail.ReasonCode == l2Off)
+	}
+	switch ev.EntityKind {
+	case domain.EntityObjective:
+		return wc.objMine[ev.EntityID] && wc.switches[ev.EntityID].Detail.ReasonCode == l2Off
+	case domain.EntityKeyResult, domain.EntityLimit:
+		return krOff(ev.EntityID)
+	case domain.EntityBudget:
+		return len(ev.Detail.RelatedIDs) > 0 && krOff(ev.Detail.RelatedIDs[0])
+	default:
+		return false
+	}
+}
+
+// checkWaitInbox reads outbox pages and matches them in the same ledger snapshot, so a lagging
+// replica cannot hide an item after its outbox cursor has been consumed.
+func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, cursor int64, dossierID domain.ID) (waitCheck, error) {
+	at := utc(s.clock.Now())
+	wc, err := loadWaitContext(ctx, r, owner)
+	if err != nil {
+		return waitCheck{}, err
+	}
+	inboxChanged := map[domain.ID]bool{}
+	var pressingLoaded bool
+	var pressingGroups []domain.InboxGroup
+	var pressingIDs map[domain.ID]bool
+	noteInboxCandidate := func(id domain.ID) error {
+		if !pressingLoaded {
+			groups, err := s.inboxGroups(ctx, r, at)
+			if err != nil {
+				return err
+			}
+			pressingLoaded = true
+			pressingIDs = map[domain.ID]bool{}
+			for _, g := range groups {
+				if g.Addressee != wc.owner || !pressing(g) {
+					continue
+				}
+				pressingGroups = append(pressingGroups, g)
+				for _, a := range g.Asks {
+					pressingIDs[a.ID] = true
+				}
+				for _, al := range g.Alerts {
+					pressingIDs[al.ID] = true
+				}
+				for _, f := range g.Findings {
+					pressingIDs[f.ID] = true
+				}
+			}
+		}
+		if pressingIDs[id] {
+			inboxChanged[id] = true
+		}
+		return nil
+	}
+	wokeDossiers := map[domain.ID]domain.WakeCause{}
+	wokeKRs := map[domain.ID]bool{}
+	wokeGoals := map[domain.ID]domain.AuditRow{}
+	var summaryRows []domain.OutboxRow
+	var noticeRefs []waitNoticeRef
+	dossierChanged := false
+	scan := cursor
+	pendingCursor := cursor
+	sawSummary := false
+	var firstSummaryAt time.Time
+	hasMore := false
+
+	for {
+		rows, err := r.Outbox(ctx, scan, waitOutboxBatch+1)
+		if err != nil {
+			return waitCheck{}, err
+		}
+		batchMore := len(rows) > waitOutboxBatch
+		if batchMore {
+			rows = rows[:waitOutboxBatch]
+		}
+		for _, row := range rows {
+			prev := scan
+			scan = row.Cursor
+			ev := row.Event
+			if dossierID != "" && eventDossierID(ev) == dossierID {
+				if _, ok := wc.byID[dossierID]; ok {
+					if _, changed := changeString(ev, "state"); changed || ev.Kind == domain.EventDossierStateChanged || ev.Kind == domain.EventDossierAutoParked {
+						dossierChanged = true
+					}
+				}
+			}
+			switch ev.EntityKind {
+			case domain.EntityAsk:
+				if ev.Kind == domain.EventAskOpened && domain.WakeRules[domain.WakeInbox].Who == "l3" {
+					if err := noteInboxCandidate(ev.EntityID); err != nil {
+						return waitCheck{}, err
+					}
+				}
+			case domain.EntityAlert, domain.EntityFinding:
+				if domain.WakeRules[domain.WakeInbox].Who == "l3" {
+					if err := noteInboxCandidate(ev.EntityID); err != nil {
+						return waitCheck{}, err
+					}
+				}
+			}
+			if ref, ok := waitNotice(ev); ok && wc.byID[ref.dossierID].Owner == owner && domain.WakeRules[domain.WakeInbox].Who == "l3" {
+				noticeRefs = append(noticeRefs, ref)
+				continue
+			}
+			did := eventDossierID(ev)
+			if did == "" {
+				if wc.l2OffGoalEvent(ev) {
+					wokeGoals[ev.EntityID] = ev
+				}
+				continue
+			}
+			d, ok := wc.byID[did]
+			if !ok {
+				continue
+			}
+			detached := slices.Contains(d.Tags, domain.TagDetached)
+			mine := d.Owner == owner || wc.awaited[d.ID] || ((!filed(d) || detached) && wc.isCreator(d))
+			krClosed := !detached && filed(d) && wc.krOpen[d.KRID] == 0 && wc.krMine[d.KRID]
+			afterState, hasState := changeString(ev, "state")
+			closedKRHere := hasState && domain.TerminalState(domain.DossierState(afterState)) && krClosed
+			off := wc.l2OffForOwner(d)
+			if !mine && !off {
+				if closedKRHere {
+					if _, seen := wokeDossiers[d.ID]; !seen {
+						wokeDossiers[d.ID] = domain.WakeKRClosed
+					}
+					wokeKRs[d.KRID] = true
+				}
+				continue
+			}
+			cause, settled := classifyWaitEvent(ev, d, wc.awaited[d.ID], krClosed)
+			rule := domain.WakeRules[cause]
+			switch {
+			case rule.Who == "l3" || off:
+				if _, seen := wokeDossiers[d.ID]; !seen {
+					wokeDossiers[d.ID] = cause
+				}
+				if closedKRHere || (cause == domain.WakeKRClosed && d.KRID != "") {
+					wokeKRs[d.KRID] = true
+				}
+			case rule.Who == "summary" || settled:
+				if !sawSummary {
+					sawSummary = true
+					pendingCursor = prev
+					firstSummaryAt = utc(ev.At)
+				}
+				summaryRows = append(summaryRows, row)
+			}
+		}
+		if !sawSummary {
+			pendingCursor = scan
+		}
+		if !batchMore {
+			break
+		}
+		if len(inboxChanged) > 0 || len(noticeRefs) > 0 || dossierChanged || len(wokeDossiers) > 0 || len(wokeGoals) > 0 {
+			hasMore = true
+			break
+		}
+	}
+
+	result := domain.WaitInboxResult{
+		ContractVersion: domain.ReadContractVersion, AsOf: at, Owner: owner,
+		Cursor: scan, HasMore: hasMore,
+	}
+	if len(inboxChanged) > 0 || len(noticeRefs) > 0 || dossierChanged || len(wokeDossiers) > 0 || len(wokeGoals) > 0 {
+		if err := s.matchWaitInbox(ctx, r, wc, pressingGroups, inboxChanged, noticeRefs, dossierID, dossierChanged, wokeDossiers, wokeKRs, wokeGoals, summaryRows, cursor, &result); err != nil {
+			return waitCheck{}, err
+		}
+		if result.Count > 0 {
+			return waitCheck{result: result, scanCursor: result.Cursor, pendingCursor: result.Cursor}, nil
+		}
+	}
+	if len(summaryRows) > 0 {
+		dueAt := firstSummaryAt.Add(summaryInterval)
+		if !at.Before(dueAt) {
+			w, err := s.readWork(ctx, r, at)
+			if err != nil {
+				return waitCheck{}, err
+			}
+			summary, cutoff := buildWaitSummary(wc, summaryRows, w, nil, nil)
+			result.Summary = summary
+			result.Count = len(result.Summary)
+			if cutoff > cursor && cutoff < result.Cursor {
+				result.Cursor = cutoff
+				result.HasMore = true
+			}
+			return waitCheck{result: result, scanCursor: result.Cursor, pendingCursor: result.Cursor}, nil
+		}
+		return waitCheck{result: result, scanCursor: scan, pendingCursor: pendingCursor, summaryDueAt: dueAt}, nil
+	}
+	return waitCheck{result: result, scanCursor: scan, pendingCursor: scan}, nil
+}
+
+func eventDossierID(ev domain.AuditRow) domain.ID {
+	if ev.DossierID != nil && *ev.DossierID != "" {
+		return *ev.DossierID
+	}
+	if ev.EntityKind == domain.EntityDossier {
+		return ev.EntityID
+	}
+	return ""
+}
+
+func changeString(ev domain.AuditRow, field string) (string, bool) {
+	for _, ch := range ev.Detail.Changes {
+		if ch.Field == field && len(ch.After) > 0 {
+			var s string
+			if json.Unmarshal(ch.After, &s) == nil {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
+func hasRoutingChange(ev domain.AuditRow) bool {
+	return slices.ContainsFunc(ev.Detail.Changes, func(ch domain.FieldChange) bool {
+		return ch.Field == "required_capabilities" || ch.Field == "min_model_tier"
+	})
+}
+
+func isL2RouteSteer(ev domain.AuditRow) bool {
+	return ev.Kind == domain.EventDossierSteered && ev.Actor.Kind == domain.PrincipalRun && ev.Detail.ReasonCode == string(domain.CoordRoute)
+}
+
+// classifyWaitEvent maps one dossier-scoped audit row to its WakeCause in domain.WakeRules and
+// reports whether it is a routine settled event for the supervisor summary.
+func classifyWaitEvent(ev domain.AuditRow, d domain.Dossier, isAwaited, krClosed bool) (domain.WakeCause, bool) {
+	switch ev.Kind {
+	case domain.EventL3Escalated, domain.EventL2BudgetExhausted:
+		if ev.Detail.ReasonCode == upstreamEscalatedReason {
+			return "", false // the coalesced upstream alert wakes the owner (§4.2)
+		}
+		return domain.WakeL2Transfer, false
+	case domain.EventDossierAutoParked:
+		return domain.WakeItemStopped, false
+	case domain.EventL2Decision:
+		switch domain.CoordinatorAction(ev.Detail.ReasonCode) {
+		case domain.CoordEscalateIntent:
+			if cause, _ := changeString(ev, domain.L2CauseField); cause == string(domain.WakeUpstreamChanged) {
+				return "", false
+			}
+			return domain.WakeL2Transfer, false
+		case domain.CoordStop:
+			return domain.WakeItemStopped, false
+		case domain.CoordRoute:
+			return domain.WakeRuntimeChanged, true
+		default:
+			return domain.WakeL3Request, true
+		}
+	case domain.EventRuleApplied:
+		cause, did, _ := strings.Cut(ev.Detail.ReasonCode, ":")
+		settled := did != "" && did != ruleWokeL2 && did != ruleEscalated
+		return domain.WakeCause(cause), settled
+	case domain.EventL2WakeRequested:
+		return domain.WakeCause(ev.Detail.ReasonCode), false
+	case domain.EventRunFailover:
+		return domain.WakeRuntimeChanged, true
+	}
+	if after, ok := changeString(ev, "state"); ok {
+		st := domain.DossierState(after)
+		if isAwaited && (st == domain.DossierDelivered || domain.TerminalState(st) || st == domain.DossierParked) {
+			return domain.WakeAwaited, false
+		}
+		if st == domain.DossierParked {
+			return domain.WakeItemStopped, false
+		}
+		if domain.TerminalState(st) {
+			if krClosed {
+				return domain.WakeKRClosed, false
+			}
+			return domain.WakeItemClosed, true
+		}
+	}
+	if after, ok := changeString(ev, "waiting_on"); ok && domain.WaitingOn(after) == domain.WaitL3 {
+		return domain.WakeItemStopped, false
+	}
+	if ev.Actor.Kind == domain.PrincipalHuman {
+		switch ev.Kind {
+		case domain.EventSteerApplied, domain.EventDossierSteered, domain.EventAskAnswered, domain.EventVerdictRecorded, domain.EventIntentRevised:
+			return domain.WakeHumanWord, false
+		}
+	}
+	if (ev.Kind == domain.EventDossierSteered || ev.Kind == domain.EventIntentRevised) && hasRoutingChange(ev) && !isL2RouteSteer(ev) {
+		return domain.WakeRuntimeChanged, true
+	}
+	return "", false
 }
 
 // matchWaitInbox reuses the inbox router's own Aggregate (no second "addressed to me" rule to
 // drift from Now's inbox or the digest): a group counts when it is addressed to owner and pressing.
-// Status then holds the lines of the status that show what matched.
-func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, noticeRefs []waitNoticeRef, dossierID domain.ID, dossierChanged bool, result *domain.WaitInboxResult) error {
-	at := utc(s.clock.Now())
-	result.ContractVersion, result.AsOf, result.Owner = domain.ReadContractVersion, at, owner
+// Status then holds the lines of the status that show what matched, Notices the remarks and transfers on
+// items the owner holds, and Summary any routine activity accumulated since the previous cursor.
+func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitContext, pressingGroups []domain.InboxGroup, inboxChanged map[domain.ID]bool, noticeRefs []waitNoticeRef, dossierID domain.ID, dossierChanged bool, wokeDossiers map[domain.ID]domain.WakeCause, wokeKRs map[domain.ID]bool, wokeGoals map[domain.ID]domain.AuditRow, summaryRows []domain.OutboxRow, startCursor int64, result *domain.WaitInboxResult) error {
+	at := result.AsOf
 	woke := map[domain.ID]bool{}
 	wake := func(ref domain.ID, dossiers ...domain.ID) {
 		woke[ref] = true
-		if len(dossiers) == 1 { // as statusLines ties an entry to its item
+		if len(dossiers) == 1 {
 			woke[dossiers[0]] = true
 		}
 	}
 
-	if len(changed) > 0 {
-		groups, err := s.inboxGroups(ctx, r, at)
-		if err != nil {
-			return err
-		}
-		for _, g := range groups {
-			if g.Addressee != owner || !pressing(g) {
-				continue
-			}
+	if len(inboxChanged) > 0 {
+		for _, g := range pressingGroups {
 			for _, a := range g.Asks {
-				if changed[a.ID] {
+				if inboxChanged[a.ID] {
 					result.Asks = append(result.Asks, a)
 					wake(a.ID, a.DossierIDs...)
 				}
 			}
 			for _, al := range g.Alerts {
-				if changed[al.ID] {
+				if inboxChanged[al.ID] {
 					result.Alerts = append(result.Alerts, al)
 					wake(al.ID, al.DossierIDs...)
 				}
 			}
 			for _, f := range g.Findings {
-				if changed[f.ID] {
+				if inboxChanged[f.ID] {
 					result.Findings = append(result.Findings, f)
 					wake(f.ID, f.DossierID)
 				}
@@ -207,7 +625,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 					dossiers[ref.dossierID] = d
 				}
 			}
-			if d == nil || d.Owner != owner {
+			if d == nil || d.Owner != wc.owner {
 				continue
 			}
 			text := ref.text
@@ -247,7 +665,13 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 			result.Count++
 		}
 	}
-	result.Count += len(result.Asks) + len(result.Alerts) + len(result.Findings) + len(result.Notices)
+	result.Count += len(result.Asks) + len(result.Alerts) + len(result.Findings) + len(result.Notices) + len(wokeGoals)
+	for id := range wokeDossiers {
+		if !woke[id] { // an item already named by an alert, ask or notice counts once
+			result.Count++
+		}
+		wake(id)
+	}
 	if result.Count == 0 {
 		return nil
 	}
@@ -255,13 +679,257 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 	if err != nil {
 		return err
 	}
-	delete(woke, "") // an entry without an item names no line
+	delete(woke, "")
+	inStatus := map[domain.ID]bool{}
 	for _, line := range statusLines(w) {
 		if woke[line.DossierID] || woke[line.Ref] {
 			result.Status = append(result.Status, line)
+			if line.DossierID != "" {
+				inStatus[line.DossierID] = true
+			}
 		}
 	}
+	// Terminal or non-status woke items (awaited closing, KR all closed, human word on closed item)
+	// get a concise line in Summary so the wake always explains itself.
+	var extra []string
+	for krID := range wokeKRs {
+		title := wc.krTitles[krID]
+		if title == "" {
+			if kr, err := r.KeyResult(ctx, krID); err == nil {
+				title = kr.Title
+			}
+		}
+		extra = append(extra, fmt.Sprintf("key result closed: %s [%s] — all items closed", cmp.Or(title, string(krID)), shortWaitID(krID)))
+	}
+	for id, ev := range wokeGoals {
+		title := wc.objTitles[id]
+		switch ev.EntityKind {
+		case domain.EntityKeyResult, domain.EntityLimit:
+			title = wc.krTitles[id]
+		case domain.EntityBudget:
+			if len(ev.Detail.RelatedIDs) > 0 {
+				title = wc.krTitles[ev.Detail.RelatedIDs[0]]
+			}
+		}
+		extra = append(extra, fmt.Sprintf("goal event (%s): %s [%s]", ev.Kind, cmp.Or(title, string(id)), shortWaitID(id)))
+	}
+	for id, cause := range wokeDossiers {
+		if inStatus[id] {
+			continue
+		}
+		if d, ok := wc.byID[id]; ok {
+			extra = append(extra, fmt.Sprintf("%s: %s [%s] — %s", cmp.Or(string(cause), "event"), d.DisplayTitle(), shortWaitID(d.ID), d.State))
+		}
+	}
+	slices.Sort(extra)
+	if len(summaryRows) > 0 || len(extra) > 0 {
+		summary, cutoff := buildWaitSummary(wc, summaryRows, w, inStatus, extra)
+		if cutoff > startCursor && cutoff < result.Cursor {
+			result.Cursor = cutoff
+			result.HasMore = true
+		}
+		result.Summary = summary
+	}
 	return nil
+}
+
+// buildWaitSummary computes at most 40 lines from ledger records (no model): what L2 and the rules
+// settled by cause, changes of runtime, what closed, and what is still open and needs a decision.
+// Detached and unfiled closings are placed ahead of ordinary closings so bulk closings never crowd
+// them out; if even detached closings exceed the remaining cap, cutoffCursor is set just before the
+// first undelivered detached closing so the caller receives it on the next poll.
+func buildWaitSummary(wc waitContext, rows []domain.OutboxRow, w workFacts, alreadyShown map[domain.ID]bool, extra []string) ([]string, int64) {
+	type causeGroup struct {
+		count int
+		items []string
+	}
+	settled := map[string]*causeGroup{}
+	var settledKeys []string
+	addSettled := func(key, item string) {
+		g := settled[key]
+		if g == nil {
+			g = &causeGroup{}
+			settled[key] = g
+			settledKeys = append(settledKeys, key)
+		}
+		g.count++
+		if len(g.items) < 2 && !slices.Contains(g.items, item) {
+			g.items = append(g.items, item)
+		}
+	}
+
+	var runtimeLines []string
+	seenRuntime := map[string]bool{}
+	type detachedClosing struct {
+		line   string
+		cursor int64
+	}
+	var detachedClosed []detachedClosing
+	var closedLines []string
+	seenClosed := map[domain.ID]bool{}
+	type l2Key struct {
+		dossier domain.ID
+		run     domain.ID
+		action  string
+	}
+	seenL2 := map[l2Key]bool{}
+
+	for _, row := range rows {
+		ev := row.Event
+		d, ok := wc.byID[eventDossierID(ev)]
+		if !ok {
+			continue
+		}
+		label := fmt.Sprintf("%s [%s]", d.DisplayTitle(), shortWaitID(d.ID))
+		switch ev.Kind {
+		case domain.EventRuleApplied:
+			cause, did, _ := strings.Cut(ev.Detail.ReasonCode, ":")
+			if did != "" && did != ruleWokeL2 && did != ruleEscalated {
+				addSettled(cause+" ("+did+")", label)
+			}
+		case domain.EventL2Decision:
+			if ev.Detail.ReasonCode == "stale_base_rev" {
+				break
+			}
+			runID := ev.Actor.ID
+			if len(ev.Detail.RelatedIDs) > 0 {
+				runID = ev.Detail.RelatedIDs[0]
+			}
+			key := l2Key{dossier: d.ID, run: runID, action: ev.Detail.ReasonCode}
+			if seenL2[key] {
+				break
+			}
+			seenL2[key] = true
+			dec := domain.CoordinatorAction(ev.Detail.ReasonCode)
+			if dec == domain.CoordRoute {
+				line := fmt.Sprintf("runtime: %s — L2 routed (%s)", label, cmp.Or(l2DecisionReason(ev), "route"))
+				if !seenRuntime[line] {
+					seenRuntime[line] = true
+					runtimeLines = append(runtimeLines, line)
+				}
+			} else if dec != domain.CoordEscalateIntent && dec != domain.CoordStop {
+				if cause, ok := changeString(ev, domain.L2CauseField); ok && cause != "" {
+					addSettled(cause+" (l2 "+string(dec)+")", label)
+				} else {
+					addSettled("l2 "+string(dec), label)
+				}
+			}
+		case domain.EventRunFailover:
+			line := fmt.Sprintf("runtime: %s — failover (%s)", label, cmp.Or(ev.Detail.ReasonCode, "pool"))
+			if !seenRuntime[line] {
+				seenRuntime[line] = true
+				runtimeLines = append(runtimeLines, line)
+			}
+		case domain.EventDossierSteered, domain.EventIntentRevised:
+			if hasRoutingChange(ev) && !isL2RouteSteer(ev) {
+				line := fmt.Sprintf("runtime: %s — routing changed (%s)", label, cmp.Or(ev.Detail.ReasonCode, string(ev.Actor.ID)))
+				if !seenRuntime[line] {
+					seenRuntime[line] = true
+					runtimeLines = append(runtimeLines, line)
+				}
+			}
+		}
+		if after, ok := changeString(ev, "state"); ok && domain.TerminalState(domain.DossierState(after)) && !seenClosed[d.ID] {
+			seenClosed[d.ID] = true
+			result := after
+			if d.ConfirmBasis != nil && *d.ConfirmBasis != "" {
+				result += " (" + string(*d.ConfirmBasis) + ")"
+			}
+			line := fmt.Sprintf("closed: %s — %s", label, result)
+			if !filed(d) || slices.Contains(d.Tags, domain.TagDetached) {
+				detachedClosed = append(detachedClosed, detachedClosing{line: line, cursor: row.Cursor})
+			} else {
+				closedLines = append(closedLines, line)
+			}
+		}
+	}
+
+	var rest []string
+	slices.Sort(settledKeys)
+	for _, k := range settledKeys {
+		g := settled[k]
+		tail := strings.Join(g.items, ", ")
+		if g.count > len(g.items) {
+			tail += fmt.Sprintf(" (+%d more)", g.count-len(g.items))
+		}
+		rest = append(rest, fmt.Sprintf("settled (%s): %d — %s", k, g.count, tail))
+	}
+	rest = append(rest, runtimeLines...)
+
+	// What is still open and needs a decision.
+	var openDecision []string
+	for _, sl := range statusLines(w) {
+		if sl.Group != domain.StatusNeedsYou && sl.Group != domain.StatusStopped {
+			continue
+		}
+		if sl.DossierID != "" {
+			if alreadyShown[sl.DossierID] {
+				continue
+			}
+			if d, ok := wc.byID[sl.DossierID]; ok && d.Owner != wc.owner && !wc.awaited[d.ID] {
+				continue
+			}
+		}
+		reason := cmp.Or(sl.Question, sl.Reason, sl.Why)
+		openDecision = append(openDecision, fmt.Sprintf("needs decision: %s [%s] — %s", sl.Title, shortWaitID(cmp.Or(sl.DossierID, sl.Ref)), reason))
+	}
+	// Put detached/unfiled closings first so bulk closings or open decisions never crowd them out,
+	// and cap the cursor before any undelivered detached closing when the 40-line cap is exceeded.
+	rest = append(rest, openDecision...)
+	rest = append(rest, closedLines...)
+
+	total := len(extra) + len(detachedClosed) + len(rest)
+	if total <= summaryMaxLines {
+		lines := make([]string, 0, total)
+		lines = append(lines, extra...)
+		for _, dc := range detachedClosed {
+			lines = append(lines, dc.line)
+		}
+		lines = append(lines, rest...)
+		return lines, 0
+	}
+	avail := summaryMaxLines - 1
+	extraBudget := min(len(extra), avail-min(len(detachedClosed), (avail+1)/2))
+	detachedLimit := avail - extraBudget
+	var cutoff int64
+	if len(detachedClosed) > detachedLimit {
+		cutoff = detachedClosed[detachedLimit].cursor - 1
+		detachedClosed = detachedClosed[:detachedLimit]
+	}
+	lines := make([]string, 0, total)
+	lines = append(lines, extra[:extraBudget]...)
+	for _, dc := range detachedClosed {
+		lines = append(lines, dc.line)
+	}
+	lines = append(lines, rest...)
+	lines = append(lines, extra[extraBudget:]...)
+	return capSummaryLines(lines), cutoff
+}
+
+func capSummaryLines(lines []string) []string {
+	if len(lines) <= summaryMaxLines {
+		return lines
+	}
+	rest := len(lines) - (summaryMaxLines - 1)
+	out := make([]string, summaryMaxLines)
+	copy(out, lines[:summaryMaxLines-1])
+	out[summaryMaxLines-1] = fmt.Sprintf("… and %d more", rest)
+	return out
+}
+
+func l2DecisionReason(ev domain.AuditRow) string {
+	if dec := domain.L2DecisionOf(ev); dec != nil {
+		return dec.Reason()
+	}
+	return ""
+}
+
+func shortWaitID(id domain.ID) string {
+	s := string(id)
+	if len(s) > 8 {
+		return s[len(s)-8:]
+	}
+	return s
 }
 
 // waitOutbox blocks until a new outbox row appears after cursor or ctx ends. It reuses the

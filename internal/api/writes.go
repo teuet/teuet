@@ -138,6 +138,9 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/dossiers/{id}/first", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req settingRequest) (domain.Dossier, error) {
 		return svc.SetFirst(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.setting())
 	})
+	post(rt, "POST /api/v1/dossiers/{id}/await", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (domain.Dossier, error) {
+		return svc.AwaitDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
+	})
 	post(rt, "POST /api/v1/limits", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req limitRequest) (success, error) {
 		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())
 		return success{OK: err == nil}, err

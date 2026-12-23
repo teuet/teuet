@@ -98,6 +98,21 @@ func (h *harness) dossier(id domain.ID) domain.Dossier {
 	return dossier
 }
 
+func TestNoteTriggerRejectsNonL2Causes(t *testing.T) {
+	h := newHarness(t)
+	d := testDossier("d-1", "kr-1")
+	h.save(d)
+	for _, cause := range []domain.WakeCause{domain.WakeL2Transfer, domain.WakeItemStopped, domain.WakeItemClosed, domain.WakeMergeConflict} {
+		h.do(func(tx *ledgerTx) error {
+			_, err := h.w.NoteTrigger(h.ctx(), tx, TriggerRequest{DossierID: d.ID, Cause: cause, Now: epoch})
+			if !errors.Is(err, ErrInvalidTrigger) {
+				t.Errorf("NoteTrigger(%s) = %v, want ErrInvalidTrigger", cause, err)
+			}
+			return nil
+		})
+	}
+}
+
 func (h *harness) note(id domain.ID, cause domain.WakeCause, detail string, at time.Time) NoteResult {
 	h.t.Helper()
 	var result NoteResult

@@ -117,3 +117,21 @@ func l2Operation(p *options, args []string) (parsedOp, error) {
 		return summary(success{true}, "L2 is %s for %s", p.positionals[0], p.positionals[1]), nil
 	})
 }
+
+// awaitOperation parses `teuet await <item>` (SPEC §7.4).
+func awaitOperation(p *options, args []string) (parsedOp, error) {
+	p.positionalUsage, p.maxPositional = "<item>", 1
+	return p.build(args, func() error {
+		if len(p.positionals) != 1 {
+			return errors.New("usage: teuet await <item>")
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		id, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(p.positionals[0]))
+		if err != nil {
+			return opResult{}, err
+		}
+		d, err := s.l0.AwaitDossier(ctx, s.actor, id)
+		return summary(d, "awaiting %s", shortID(id)), notFound(domain.EntityDossier, id, err)
+	})
+}

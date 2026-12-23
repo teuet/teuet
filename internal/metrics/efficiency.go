@@ -598,3 +598,91 @@ func mergeEvidence(items ...domain.Evidence) domain.Evidence {
 	ev.ArtifactHashes = slices.Compact(ev.ArtifactHashes)
 	return ev
 }
+
+// actionCounts tallies order, runtime, restart and replay actions in window by supervisor, L2 and rules.
+func actionCounts(actions []domain.AuditRow, asks []domain.Ask, window domain.TimeRange) []domain.ActionCounts {
+	out := []domain.ActionCounts{{Kind: "order"}, {Kind: "runtime"}, {Kind: "restart"}, {Kind: "replay"}}
+	byKind := map[string]*domain.ActionCounts{"order": &out[0], "runtime": &out[1], "restart": &out[2], "replay": &out[3]}
+	add := func(kind string, actor domain.Principal) {
+		row := byKind[kind]
+		switch actor.Kind {
+		case domain.PrincipalL3:
+			row.Supervisor++
+		case domain.PrincipalRun:
+			row.L2++
+		case domain.PrincipalKernel:
+			row.Rules++
+		}
+	}
+	askByID := make(map[domain.ID]domain.Ask, len(asks))
+	for _, a := range asks {
+		askByID[a.ID] = a
+	}
+	for _, ev := range actions {
+		if !InWindow(ev.At, window) {
+			continue
+		}
+		switch ev.Kind {
+		case domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventLimitSet:
+			add("order", ev.Actor)
+		case domain.EventRunFailover:
+			add("runtime", domain.Principal{Kind: domain.PrincipalKernel})
+		case domain.EventDossierSteered, domain.EventIntentRevised:
+			if slices.ContainsFunc(ev.Detail.Changes, func(ch domain.FieldChange) bool {
+				return ch.Field == "required_capabilities" || ch.Field == "min_model_tier"
+			}) {
+				add("runtime", ev.Actor)
+			} else if ev.Kind == domain.EventDossierSteered && ev.Actor.Kind == domain.PrincipalL3 &&
+				(ev.Detail.ReasonCode == string(domain.SteerReactivate) || ev.Detail.ReasonCode == string(domain.SteerApproach)) {
+				add("restart", ev.Actor)
+			}
+		case domain.EventRunRevoked:
+			if ev.Actor.Kind == domain.PrincipalRun {
+				switch ev.Detail.ReasonCode {
+				case "coordinator_restart", "coordinator_patch", "coordinator_redesign":
+					add("restart", ev.Actor)
+				}
+			}
+		case domain.EventRuleApplied:
+			_, did, _ := strings.Cut(ev.Detail.ReasonCode, ":")
+			switch did {
+			case "restarted", "resumed", "requeued":
+				add("restart", domain.Principal{Kind: domain.PrincipalKernel})
+			case "replayed":
+				add("replay", domain.Principal{Kind: domain.PrincipalKernel})
+			}
+		case domain.EventL2Decision:
+			if ev.Detail.ReasonCode == string(domain.CoordCloseCheck) {
+				add("replay", ev.Actor)
+			} else if (ev.Detail.ReasonCode == string(domain.CoordPatch) || ev.Detail.ReasonCode == string(domain.CoordRedesign)) &&
+				l2CauseContains(ev, string(domain.WakeMergeConflict)) {
+				add("replay", ev.Actor)
+			}
+		case domain.EventAskAnswered:
+			if ev.Actor.Kind != domain.PrincipalL3 {
+				continue
+			}
+			ask := askByID[ev.EntityID]
+			if ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
+				if strings.HasPrefix(ask.RootCauseKey, "merge_retry_limit:") {
+					add("replay", ev.Actor)
+				} else {
+					add("restart", ev.Actor)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func l2CauseContains(ev domain.AuditRow, cause string) bool {
+	for _, ch := range ev.Detail.Changes {
+		if ch.Field == domain.L2CauseField {
+			var s string
+			if json.Unmarshal(ch.After, &s) == nil {
+				return strings.Contains(s, cause)
+			}
+		}
+	}
+	return false
+}

@@ -286,5 +286,11 @@ func formatWaitResult(res domain.WaitInboxResult) string {
 	if d := res.Dossier; d != nil && domain.TerminalState(d.State) {
 		fmt.Fprintf(&b, "  %s [%s]  is now %s\n", d.DisplayTitle(), shortID(d.ID), d.State)
 	}
+	if len(res.Summary) > 0 {
+		fmt.Fprintf(&b, "Summary (%d):\n", len(res.Summary))
+		for _, line := range res.Summary {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
+	}
 	return b.String()
 }

@@ -515,7 +515,12 @@ func TestRuleWakeCausesMigration(t *testing.T) {
 			must(t, err)
 			_, err = db.ExecContext(t.Context(), string(script))
 			must(t, err)
-			for cause := range domain.WakeRules {
+			l2Causes := 0
+			for cause, rule := range domain.WakeRules {
+				if rule.Who == "l3" || rule.Who == "summary" {
+					continue
+				}
+				l2Causes++
 				must(t, insert(string(cause), string(cause)))
 			}
 			if insert("unknown", "unknown") == nil {
@@ -523,7 +528,7 @@ func TestRuleWakeCausesMigration(t *testing.T) {
 			}
 			var n int
 			must(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM wake_triggers WHERE detail='alice'`).Scan(&n))
-			equal(t, n, len(domain.WakeRules)+1)
+			equal(t, n, l2Causes+1)
 		})
 	}
 }

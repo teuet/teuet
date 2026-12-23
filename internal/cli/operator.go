@@ -336,6 +336,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return routeOperation(p, rest)
 	case "l2":
 		return l2Operation(p, rest)
+	case "await":
+		return awaitOperation(p, rest)
 	case "order", "limit", "first":
 		return settingOperation(p, name, rest)
 	case "steer":

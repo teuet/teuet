@@ -238,6 +238,16 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		writeCheckTimings(&b, *view.CheckTimings)
 	}
 
+	if len(view.Actions) > 0 {
+		b.WriteString("\nActions\n")
+		atw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(atw, "  KIND\tSUPERVISOR\tL2\tRULES")
+		for _, row := range view.Actions {
+			fmt.Fprintf(atw, "  %s\t%d\t%d\t%d\n", row.Kind, row.Supervisor, row.L2, row.Rules)
+		}
+		_ = atw.Flush()
+	}
+
 	if len(view.ModelUse) > 0 {
 		fmt.Fprintf(&b, "\nModel use (%d)\n", len(view.ModelUse))
 		mtw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)

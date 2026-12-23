@@ -796,14 +796,23 @@ type PoolProfileHeadline struct {
 	MedianDispatchToConfirmed Reading[float64] `json:"median_dispatch_to_confirmed_seconds"`
 }
 
+// ActionCounts counts routine actions in the efficiency window by kind and source (SPEC §13).
+type ActionCounts struct {
+	Kind       string `json:"kind"`
+	Supervisor int    `json:"supervisor"`
+	L2         int    `json:"l2"`
+	Rules      int    `json:"rules"`
+}
+
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
-	TokenReport     *TokenReport  `json:"token_report,omitempty"`
-	CheckTimings    *CheckTimings `json:"check_timings,omitempty"`
-	ContractVersion int           `json:"contract_version"`
-	MetricDefVer    int           `json:"metric_def_ver"`
-	AsOf            time.Time     `json:"as_of"`
-	Window          TimeRange     `json:"window"`
+	TokenReport     *TokenReport   `json:"token_report,omitempty"`
+	CheckTimings    *CheckTimings  `json:"check_timings,omitempty"`
+	Actions         []ActionCounts `json:"actions,omitempty"`
+	ContractVersion int            `json:"contract_version"`
+	MetricDefVer    int            `json:"metric_def_ver"`
+	AsOf            time.Time      `json:"as_of"`
+	Window          TimeRange      `json:"window"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).
@@ -941,5 +950,6 @@ type WaitInboxResult struct {
 	Findings        []AuditFinding `json:"findings,omitempty"`
 	Notices         []WaitNotice   `json:"notices,omitempty"`
 	Dossier         *Dossier       `json:"dossier,omitempty"`
-	Status          []StatusLine   `json:"status,omitempty"` // the lines of the status for what matched
+	Status          []StatusLine   `json:"status,omitempty"`  // the lines of the status for what matched
+	Summary         []string       `json:"summary,omitempty"` // at most 40 lines computed by L0
 }

@@ -371,6 +371,10 @@ type DossierDraft struct {
 	RequiredCapabilities []string     `json:"required_capabilities,omitempty"`
 }
 
+// TagDetached marks an item created with `teuet do --detach` so its closing goes to the
+// supervisor summary rather than waking the supervisor on its own (SPEC §7.4).
+const TagDetached = "detached"
+
 // Setting says who set an order, a first place or a limit, when and why (SPEC §7.3).
 type Setting struct {
 	By     Principal `json:"by"`

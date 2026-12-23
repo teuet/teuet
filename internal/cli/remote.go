@@ -179,6 +179,7 @@ type operatorLedger interface {
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
@@ -255,6 +256,7 @@ type commandClient interface {
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
@@ -370,6 +372,10 @@ func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, d
 
 func (r remoteLedger) SetFirst(ctx context.Context, _ domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
 	return r.commandClient.SetFirst(ctx, dossierID, set)
+}
+
+func (r remoteLedger) AwaitDossier(ctx context.Context, _ domain.Principal, dossierID domain.ID) (domain.Dossier, error) {
+	return r.commandClient.AwaitDossier(ctx, dossierID)
 }
 
 func (r remoteLedger) SwitchL2(ctx context.Context, _ domain.Principal, scope domain.ID, on bool, set domain.Setting) error {

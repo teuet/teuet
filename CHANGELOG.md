@@ -51,6 +51,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key result, and close a question about a check that failed after the merge once that check passes on main. L0 refuses
   what a person or the supervisor decided. `teuet l2 off|on` switches L2 for an item, key result or objective, and
   `teuet show` lists the last actions with their reasons.
+- `teuet l3 wait` wakes at once only for L2 transfers, stopped items, `teuet await <item>` results, key results whose
+  items are all closed, words from a person, remarks or transfers on their items, and pressing alerts or questions
+  (or any event where L2 is off, or `--dossier`). Ordinary closings and routine settlements collect into one 40-line
+  L0 summary delivered with the next wake or after 30 minutes without losing events across restarts. `teuet efficiency` counts order, runtime, restart,
+  and replay actions by supervisor, L2, and rules.
 
 ### Changed
 

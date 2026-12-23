@@ -39,7 +39,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, err
 	}
-	if req.DossierID == "" || domain.WakeRules[req.Cause].Wakes == "" {
+	if req.DossierID == "" || domain.WakeRules[req.Cause].Who != "l2" || domain.WakeRules[req.Cause].Wakes == "" {
 		return NoteResult{}, fmt.Errorf("coord: dossier %q cause %q: %w", req.DossierID, req.Cause, ErrInvalidTrigger)
 	}
 	dossier, err := tx.Dossier(ctx, req.DossierID)

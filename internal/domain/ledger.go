@@ -392,6 +392,7 @@ const (
 	EventOKRPruned             EventKind = "okr.pruned"
 	EventDossierMoved          EventKind = "dossier.moved"
 	EventDossierCreated        EventKind = "dossier.created"
+	EventDossierAwaited        EventKind = "dossier.awaited"
 	EventDependencyChanged     EventKind = "dossier.dependency_changed"
 	EventDossierFirstSet       EventKind = "dossier.first_set"
 	EventLimitSet              EventKind = "limit.set"

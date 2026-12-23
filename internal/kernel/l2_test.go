@@ -445,7 +445,8 @@ func (f *l2Fixture) waitInboxCheck(who domain.ID, cursor int64) domain.WaitInbox
 	f.t.Helper()
 	svc := f.svc.(*service)
 	return unwrap(read(f.ctx, svc.db, func(r store.Reader) (domain.WaitInboxResult, error) {
-		return svc.checkWaitInbox(f.ctx, r, who, cursor, "")
+		chk, err := svc.checkWaitInbox(f.ctx, r, who, cursor, "")
+		return chk.result, err
 	}))(f.t)
 }
 

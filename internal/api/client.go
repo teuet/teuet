@@ -287,6 +287,10 @@ func (c *Client) SetFirst(ctx context.Context, dossierID domain.ID, set domain.S
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/first"), settingRequest{set.Reason, set.Pin})
 }
 
+func (c *Client) AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/await"), struct{}{})
+}
+
 func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error {
 	return c.json(ctx, http.MethodPost, "/api/v1/limits", nil, limitRequest{Scope: scope, Max: most, settingRequest: settingRequest{set.Reason, set.Pin}}, nil)
 }
