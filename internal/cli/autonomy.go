@@ -52,7 +52,23 @@ func formatAutonomy(label string, a domain.AutonomyPolicy) string {
 		wait = fmt.Sprintf("%d min", cmp.Or(a.OtherVendorWaitMinutes, int(dispatch.QuotaWaitWindow/time.Minute)))
 	}
 	fmt.Fprintf(&b, "  a review waits for another vendor: %s\n", wait)
+	learned := "off (recording only)"
+	if a.LearnedRoutingEnabled() {
+		learned = "on"
+	}
+	fmt.Fprintf(&b, "  learned routing: %s\n", learned)
 	return b.String()
+}
+
+func onOff(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on", "true":
+		return true, nil
+	case "off", "false":
+		return false, nil
+	default:
+		return false, errors.New("value must be on or off")
+	}
 }
 
 func vendorWait(raw string) (int, error) {
@@ -83,6 +99,7 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 	window := optional(p, "window-hours", "irreversible-action budget window in hours", positiveInt64)
 	tolerance := p.String("tolerance", "", "least reversible effect allowed: reversible, staged-reversible, or irreversible")
 	wait := optional(p, "other-vendor-wait", "minutes a review waits for a vendor other than the author's (0 for the default, -1 without end)", vendorWait)
+	learned := optional(p, "learned-routing", "publish and use learned routing (on or off)", onOff)
 	var next domain.AutonomyPolicy
 	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		_, current, err := activeAutonomy(ctx, s)
@@ -90,10 +107,11 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		next = current
+		next.LearnedRouting = nil
 		set := map[string]bool{}
 		p.Visit(func(f *flag.Flag) { set[f.Name] = true })
-		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || set["tolerance"] || *wait != nil) {
-			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --tolerance, --other-vendor-wait")
+		if !(set["accept"] || set["max-irreversible"] || set["window-hours"] || set["tolerance"] || *wait != nil || *learned != nil) {
+			return opResult{}, errors.New("autonomy set requires at least one of --accept, --max-irreversible, --window-hours, --tolerance, --other-vendor-wait, --learned-routing")
 		}
 		if set["accept"] {
 			if next.Envelope.AcceptableUncertainties, next.Taxonomy, err = parseAccept(*accept); err != nil {
@@ -116,11 +134,20 @@ func autonomySetOperation(p *options, args []string) (parsedOp, error) {
 		if *wait != nil {
 			next.OtherVendorWaitMinutes = **wait
 		}
+		if *learned != nil {
+			v := **learned
+			next.LearnedRouting = &v
+		}
 		gv, err := s.l0.SetAutonomy(ctx, s.actor, next)
 		if err != nil {
 			return opResult{}, err
 		}
-		return summary(gv, "%s", strings.TrimSuffix(formatAutonomy(gv.Label, next), "\n")), nil
+		stored := next
+		var payload domain.PolicyPackPayload
+		if gv.PayloadJSON != "" && json.Unmarshal([]byte(gv.PayloadJSON), &payload) == nil {
+			stored = payload.Autonomy
+		}
+		return summary(gv, "%s", strings.TrimSuffix(formatAutonomy(gv.Label, stored), "\n")), nil
 	})
 }
 

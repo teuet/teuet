@@ -168,9 +168,13 @@ func TestIsColdStart(t *testing.T) {
 type scoringRouter struct {
 	store.Reader
 	version domain.GenomeVersion
+	policy  *domain.GenomeVersion
 }
 
 func (r scoringRouter) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {
+	if track == domain.TrackPolicyPack && r.policy != nil {
+		return *r.policy, nil
+	}
 	if track != r.version.Track {
 		return domain.GenomeVersion{}, store.ErrNotFound
 	}
@@ -181,7 +185,26 @@ func routerForScoring(t *testing.T, label string, payload domain.RouterStatePayl
 	t.Helper()
 	raw, err := marshalJSON(payload)
 	requireNoError(t, err)
-	return scoringRouter{version: domain.GenomeVersion{Track: domain.TrackRouterState, Label: label, PayloadJSON: raw}}
+	policy := defaultPolicyPackPayload()
+	on := true
+	policy.Autonomy.LearnedRouting = &on
+	policyRaw, err := marshalJSON(policy)
+	requireNoError(t, err)
+	return scoringRouter{
+		version: domain.GenomeVersion{Track: domain.TrackRouterState, Label: label, PayloadJSON: raw},
+		policy:  &domain.GenomeVersion{Track: domain.TrackPolicyPack, Label: "policy-v1", PayloadJSON: policyRaw},
+	}
+}
+
+func setLearnedRouting(t *testing.T, ctx context.Context, mgr Manager, tx store.Tx, enabled bool, at time.Time) {
+	t.Helper()
+	_, autonomy, err := ReadAutonomyPolicy(ctx, tx, "")
+	requireNoError(t, err)
+	autonomy.LearnedRouting = &enabled
+	_, err = mgr.PromotePolicyPack(ctx, tx, humanActor, PromotePolicyRequest{
+		Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe, Diff: domain.PolicyDiff{Autonomy: &autonomy},
+	}, at)
+	requireNoError(t, err)
 }
 
 func TestScoreArmsStaticWarmupAndCrossVendor(t *testing.T) {
@@ -406,6 +429,7 @@ func TestUpdateRouterStateColdStartAndStepCap(t *testing.T) {
 		if err := mgr.EnsureSeeded(ctx, tx, t0); err != nil {
 			t.Fatalf("EnsureSeeded: %v", err)
 		}
+		setLearnedRouting(t, ctx, mgr, tx, true, t0)
 
 		dossier := genomeDossier("dos-upd", seedKeyResult(t, tx, t0), t0)
 		dossier.ComplexityTier = ptrTier(domain.ComplexityS)
@@ -535,6 +559,7 @@ func TestUpdateRouterStateOverflowEvidenceAndNarrowPromotion(t *testing.T) {
 		mgr := New(&seqIDs{prefix: "ov"})
 		t0 := baseTime()
 		requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+		setLearnedRouting(t, ctx, mgr, tx, true, t0)
 
 		dossier := genomeDossier("dos-overflow", seedKeyResult(t, tx, t0), t0)
 		insertGenomeDossier(t, tx, dossier)
@@ -643,6 +668,7 @@ func TestCheckRouterRegression(t *testing.T) {
 			withGenomeTx(t, func(ctx context.Context, tx store.Tx) {
 				mgr := New(&seqIDs{prefix: "ev"})
 				requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+				setLearnedRouting(t, ctx, mgr, tx, true, t0)
 				v1, err := mgr.Active(ctx, tx, domain.TrackRouterState)
 				requireNoError(t, err)
 				v2, applied, err := mgr.UpdateRouterState(ctx, tx, RouterUpdateInput{
@@ -1117,10 +1143,11 @@ func TestAutonomyPolicyForbiddenZone(t *testing.T) {
 	}
 	taxonomy := func(a *domain.AutonomyPolicy) { a.Taxonomy[domain.UncertaintyDirectionIntent] = true }
 	vendorWait := func(a *domain.AutonomyPolicy) { a.OtherVendorWaitMinutes = -1 }
+	learnedRouting := func(a *domain.AutonomyPolicy) { on := true; a.LearnedRouting = &on }
 	params := func(a *domain.AutonomyPolicy) { a.Params.MaxRecoveryAttempts++ }
 
 	for name, mut := range map[string]func(*domain.AutonomyPolicy){
-		"raise budget": budget, "raise tolerance": tolerance, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy, "vendor wait": vendorWait,
+		"raise budget": budget, "raise tolerance": tolerance, "widen uncertainties": uncertainty, "edit taxonomy": taxonomy, "vendor wait": vendorWait, "learned routing": learnedRouting,
 	} {
 		for _, actor := range []domain.Principal{l3Actor, runActor, nodeActor, kernelActor} {
 			if _, err := mgr.ValidatePolicyDiff(cur, actor, req(mut)); !errors.Is(err, ErrForbiddenZone) {
@@ -1204,6 +1231,7 @@ func TestReviewerVendorWeightAndExplore(t *testing.T) {
 		withGenomeTx(t, func(ctx context.Context, tx store.Tx) {
 			mgr := New(&seqIDs{prefix: "rv"})
 			requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+			setLearnedRouting(t, ctx, mgr, tx, true, t0)
 
 			node := domain.Node{
 				ID: "alice", Rev: 1, Owner: "alice", TokenHash: domain.SHA256Hex([]byte("alice-token")),
@@ -1291,5 +1319,189 @@ func TestReviewerVendorWeightAndExplore(t *testing.T) {
 				t.Fatalf("same-vendor reviewer weight = %v, want %v", got, defaultSameVendorWeight)
 			}
 		})
+	})
+}
+
+func TestLearnedRoutingSetting(t *testing.T) {
+	withGenomeTx(t, func(ctx context.Context, tx store.Tx) {
+		mgr := New(&seqIDs{prefix: "lr"})
+		t0 := baseTime()
+		requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+
+		dossier := genomeDossier("dos-lr", seedKeyResult(t, tx, t0), t0)
+		dossier.ComplexityTier = ptrTier(domain.ComplexityS)
+		dossier.TaskType = "fix"
+		insertGenomeDossier(t, tx, dossier)
+		candidates := []ArmCandidate{
+			{NodeID: "n1", PoolID: "p1", Runtime: "claude", Model: "sonnet", Tier: domain.TierMid},
+			{NodeID: "n2", PoolID: "p2", Runtime: "codex", Model: "gpt-mid", Tier: domain.TierMid},
+		}
+
+		// After the cold start with the setting absent: observations are recorded,
+		// no learned version is published, and scoring stays static.
+		tLive := t0.Add(ShadowColdStartWindow + time.Hour)
+		for i := range MinRunsForAutoRouting {
+			gv, applied, err := mgr.UpdateRouterState(ctx, tx, RouterUpdateInput{
+				Run:     domain.Run{ID: domain.ID(fmt.Sprintf("obs-off-%d", i)), Role: domain.RunWorker, Runtime: "claude", Model: ptrString("sonnet")},
+				Dossier: dossier, FirstPassOK: true, Now: tLive.Add(time.Duration(i) * time.Minute),
+			})
+			requireNoError(t, err)
+			if applied || gv.Version != 1 {
+				t.Fatalf("absent setting applied obs %d: applied=%v ver=%d", i, applied, gv.Version)
+			}
+		}
+		_, err := mgr.CheckRouterRegression(ctx, tx, tLive.Add(time.Hour))
+		requireNoError(t, err)
+		active, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if active.Version != 1 {
+			t.Fatalf("absent setting published version %d", active.Version)
+		}
+		scored, err := mgr.ScoreArms(ctx, tx, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-off", Candidates: candidates, Now: tLive})
+		requireNoError(t, err)
+		if !scored[0].StaticUsed {
+			t.Fatalf("absent setting used learned order: %+v", scored)
+		}
+
+		// Switch on: accumulated observations publish and scoring uses the learned order.
+		tOn := tLive.Add(2 * time.Hour)
+		setLearnedRouting(t, ctx, mgr, tx, true, tOn)
+		_, err = mgr.CheckRouterRegression(ctx, tx, tOn)
+		requireNoError(t, err)
+		published, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if published.Version != 2 {
+			t.Fatalf("enabling setting published version %d, want 2", published.Version)
+		}
+		scored, err = mgr.ScoreArms(ctx, tx, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-on", Candidates: candidates, Now: tOn})
+		requireNoError(t, err)
+		if scored[0].StaticUsed {
+			t.Fatalf("enabled setting stayed static: %+v", scored)
+		}
+
+		// Switch off again with a published learned version: static order is used,
+		// the published version is kept, and new observations record without publishing.
+		tOff := tOn.Add(time.Hour)
+		setLearnedRouting(t, ctx, mgr, tx, false, tOff)
+		kept, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if kept.Version != published.Version || kept.SHA256 != published.SHA256 {
+			t.Fatalf("switching off lost published version: got %+v, want %+v", kept, published)
+		}
+		scored, err = mgr.ScoreArms(ctx, tx, ScoreRequest{Dossier: dossier, Role: domain.RunWorker, RunID: "run-off-again", Candidates: candidates, Now: tOff})
+		requireNoError(t, err)
+		if !scored[0].StaticUsed {
+			t.Fatalf("switched off again still used learned order: %+v", scored)
+		}
+		gv, applied, err := mgr.UpdateRouterState(ctx, tx, RouterUpdateInput{
+			Run:     domain.Run{ID: "obs-off-after", Role: domain.RunWorker, Runtime: "codex", Model: ptrString("gpt-mid")},
+			Dossier: dossier, FirstPassOK: true, Now: tOff.Add(time.Minute),
+		})
+		requireNoError(t, err)
+		if applied || gv.Version != published.Version {
+			t.Fatalf("switched off again published: applied=%v ver=%d", applied, gv.Version)
+		}
+		_, err = mgr.CheckRouterRegression(ctx, tx, tOff.Add(2*time.Minute))
+		requireNoError(t, err)
+		kept, err = mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if kept.Version != published.Version {
+			t.Fatalf("CheckRouterRegression while off changed version to %d", kept.Version)
+		}
+
+		// Switching back on resumes from the preserved version and folds observations recorded while off.
+		tResume := tOff.Add(time.Hour)
+		setLearnedRouting(t, ctx, mgr, tx, true, tResume)
+		_, err = mgr.CheckRouterRegression(ctx, tx, tResume)
+		requireNoError(t, err)
+		resumed, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if resumed.Version != 3 || resumed.ParentVer == nil || *resumed.ParentVer != published.Version {
+			t.Fatalf("re-enabling did not fold off-period observation onto v2: %+v", resumed)
+		}
+	})
+}
+
+func TestLearnedRoutingOffBlocksRollbackAndIgnoresStaticRuns(t *testing.T) {
+	withGenomeTx(t, func(ctx context.Context, tx store.Tx) {
+		mgr := New(&seqIDs{prefix: "lr-rb"})
+		t0 := baseTime()
+		requireNoError(t, mgr.EnsureSeeded(ctx, tx, t0))
+		setLearnedRouting(t, ctx, mgr, tx, true, t0)
+
+		v1, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		v2, applied, err := mgr.UpdateRouterState(ctx, tx, RouterUpdateInput{
+			Run:         domain.Run{ID: "run-v2-seed", Role: domain.RunWorker, Runtime: "claude", Model: ptrString("sonnet")},
+			Dossier:     domain.Dossier{Intent: domain.Intent{Rev: 1}},
+			FirstPassOK: true, Now: t0.Add(ShadowColdStartWindow + 24*time.Hour),
+		})
+		if err != nil || !applied || v2.Version != 2 {
+			t.Fatalf("create v2: applied=%v ver=%d err=%v", applied, v2.Version, err)
+		}
+
+		addRuns := func(prefix, ver string, count, failures int, startedAt time.Time) {
+			for i := range count {
+				endedAt := startedAt.Add(time.Minute)
+				outcome := domain.RunSucceeded
+				if i < failures {
+					outcome = domain.RunFailed
+				}
+				r := domain.Run{
+					ID: domain.ID(fmt.Sprintf("run-%s-%02d", prefix, i)), Role: domain.RunCoordinator, Runtime: "claude",
+					NodeID: nodeActor.ID, LeaseEpoch: 1, RouterStateVer: ver, PolicyPackVer: "policy-v1",
+					StartedAt: startedAt, EndedAt: &endedAt, Outcome: &outcome,
+				}
+				requireNoError(t, tx.InsertRun(ctx, r, fixtureEvent(domain.EventRunCompleted, domain.EntityRun, r.ID, endedAt)))
+			}
+		}
+
+		// Baseline runs on router-v1 (10% failure rate).
+		addRuns("base", v1.Label, 10, 1, t0.Add(10*24*time.Hour))
+
+		// Switch learned routing off; 10 failed static-order runs still carry router-v2's label.
+		tOff := t0.Add(ShadowColdStartWindow + 48*time.Hour)
+		setLearnedRouting(t, ctx, mgr, tx, false, tOff)
+		addRuns("off", v2.Label, 10, 10, tOff.Add(10*time.Minute))
+
+		// While off, CheckRouterRegression must publish nothing and open no rollback alert.
+		restored, err := mgr.CheckRouterRegression(ctx, tx, tOff.Add(20*time.Minute))
+		requireNoError(t, err)
+		if restored != nil {
+			t.Fatalf("CheckRouterRegression rolled back while off: %+v", restored)
+		}
+		active, err := mgr.Active(ctx, tx, domain.TrackRouterState)
+		requireNoError(t, err)
+		if active.Version != v2.Version {
+			t.Fatalf("active router changed while off: got v%d, want v%d", active.Version, v2.Version)
+		}
+		open := domain.AlertOpen
+		alerts, err := tx.Alerts(ctx, &open)
+		requireNoError(t, err)
+		if len(alerts) != 0 {
+			t.Fatalf("opened %d alerts while off, want 0", len(alerts))
+		}
+
+		// Switch back on: off-period static-order runs must still not trigger a rollback.
+		tOn := tOff.Add(time.Hour)
+		setLearnedRouting(t, ctx, mgr, tx, true, tOn)
+		restored, err = mgr.CheckRouterRegression(ctx, tx, tOn.Add(5*time.Minute))
+		requireNoError(t, err)
+		if restored != nil {
+			t.Fatalf("CheckRouterRegression rolled back from off-period runs: %+v", restored)
+		}
+
+		// Enough bad runs leased after switching back on do trigger a rollback.
+		addRuns("on-bad", v2.Label, 10, 5, tOn.Add(10*time.Minute))
+		restored, err = mgr.CheckRouterRegression(ctx, tx, tOn.Add(20*time.Minute))
+		requireNoError(t, err)
+		if restored == nil || restored.Version != 3 || restored.RolledBackFrom == nil || *restored.RolledBackFrom != v2.Version {
+			t.Fatalf("post-reenable regression did not roll back: %+v", restored)
+		}
+		alerts, err = tx.Alerts(ctx, &open)
+		requireNoError(t, err)
+		if len(alerts) != 1 || alerts[0].Kind != domain.AlertFailover {
+			t.Fatalf("post-reenable rollback alerts = %+v, want 1 failover alert", alerts)
+		}
 	})
 }

@@ -304,14 +304,19 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	for _, spec := range cfg.Runtimes {
 		checks = append(checks, modelTierChecks(spec, deps.clock.Now())...)
 	}
+	var viewer *api.Client
 	var node *domain.NodeStatus
 	if regErr == nil {
-		node = readNodeStatus(ctx, home, cfg.NodeID, target, options.viewerTokenFile)
+		if viewerTarget, err := resolveTarget(home, targetOptions{server: target.BaseURL, tokenFile: options.viewerTokenFile}, domain.PrincipalHuman); err == nil && (viewerTarget.UnixSocket != "" || viewerTarget.Token != "") {
+			viewer, _ = api.NewClient(viewerTarget.ClientConfig)
+		}
+		node = readNodeStatus(ctx, viewer, cfg.NodeID)
 	}
 	checks = append(checks, checkRunLimit(node))
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
 		checks = append(checks, doctorInstructionChecks(ctx, cfg, node, deps.newHost)...)
 	}
+	checks = append(checks, doctorLearnedRoutingCheck(ctx, viewer))
 	report := nodeagent.InspectRoots(filepath.Join(home, worktreeDir), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
 		checks = append(checks, doctorCheck{Name: "root bytes", OK: true, Detail: fmt.Sprintf("%s: %d bytes", path, size)})
@@ -342,19 +347,29 @@ func checkRuntimeQualification(ctx context.Context, host plugin.Host, spec nodea
 	return check
 }
 
-// readNodeStatus reads the node as the Fleet view shows it, which takes a viewer token. It returns
-// nil if that fails.
-func readNodeStatus(ctx context.Context, home string, id domain.ID, target clientTarget, viewerTokenFile string) *domain.NodeStatus {
+func doctorLearnedRoutingCheck(ctx context.Context, viewer *api.Client) doctorCheck {
+	check := doctorCheck{Name: "learned routing", OK: true, Detail: "state unavailable"}
+	if viewer == nil {
+		return check
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	viewerTarget, err := resolveTarget(home, targetOptions{server: target.BaseURL, tokenFile: viewerTokenFile}, domain.PrincipalHuman)
+	view, err := viewer.EvolutionView(ctx)
 	if err != nil {
+		return check
+	}
+	check.Detail = learnedRoutingDetail(view)
+	return check
+}
+
+// readNodeStatus reads the node as the Fleet view shows it, which takes a viewer token. It returns
+// nil if that fails.
+func readNodeStatus(ctx context.Context, viewer *api.Client, id domain.ID) *domain.NodeStatus {
+	if viewer == nil {
 		return nil
 	}
-	viewer, err := api.NewClient(viewerTarget.ClientConfig)
-	if err != nil {
-		return nil
-	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	view, err := viewer.NowAll(ctx)
 	if err != nil || view.Nodes.Value == nil {
 		return nil

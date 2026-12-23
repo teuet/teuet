@@ -35,6 +35,8 @@ func TestWorkerFeedbackUsesResolvedDelivery(t *testing.T) {
 			check(t, db.Update(ctx, func(tx store.Tx) error {
 				return genome.New(ids).EnsureSeeded(ctx, tx, clock.at.Add(-genome.ShadowColdStartWindow))
 			}))
+			on := true
+			unwrap(svc.SetAutonomy(ctx, owner, domain.AutonomyPolicy{LearnedRouting: &on}))(t)
 			objective := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
 			kr := unwrap(svc.CreateKeyResult(ctx, owner, objective.ID, "Meet acceptance"))(t)
 			draft := domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Ship the change"}}

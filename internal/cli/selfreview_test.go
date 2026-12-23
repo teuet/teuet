@@ -1031,6 +1031,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		AsOf:             testTime,
 		ColdStartActive:  true,
 		ColdStartUntil:   ptr(testTime.Add(7 * 24 * time.Hour)),
+		LearnedRouting:   true,
 		ActiveRouter:     &activeRouter,
 		ActivePolicy:     &activePolicy,
 		RouterTrajectory: []domain.GenomeVersion{activeRouter, observedRouter},
@@ -1202,6 +1203,17 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		if !strings.Contains(evoText, want) {
 			t.Errorf("evolution v3 text missing %q:\n%s", want, evoText)
 		}
+	}
+
+	k.evolutionView.LearnedRouting = false
+	offText := runRenderCommand(t, home, "evolution", "--text")
+	for _, want := range []string{"recording only", "teuet autonomy set --learned-routing on"} {
+		if !strings.Contains(offText, want) {
+			t.Errorf("evolution text with learned routing off missing %q:\n%s", want, offText)
+		}
+	}
+	if strings.Contains(strings.ToLower(offText), "cold start") {
+		t.Errorf("evolution text with learned routing off must not say cold start:\n%s", offText)
 	}
 }
 

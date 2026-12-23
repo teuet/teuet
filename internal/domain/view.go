@@ -831,6 +831,7 @@ type EvolutionView struct {
 	AsOf              time.Time        `json:"as_of"`
 	ColdStartActive   bool             `json:"cold_start_active"`
 	ColdStartUntil    *time.Time       `json:"cold_start_until,omitempty"`
+	LearnedRouting    bool             `json:"learned_routing"`
 	ActiveRouter      *GenomeVersion   `json:"active_router,omitempty"`
 	ActivePolicy      *GenomeVersion   `json:"active_policy,omitempty"`
 	RouterTrajectory  []GenomeVersion  `json:"router_trajectory"`

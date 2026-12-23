@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -73,5 +74,98 @@ func TestAutonomySetsVendorWait(t *testing.T) {
 	}
 	if got := policy(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a refused change was stored: %+v", got)
+	}
+
+	if out, err := run(testActor, "show"); err != nil || !strings.Contains(out, "learned routing: off (recording only)\n") {
+		t.Fatalf("default show = %q, %v", out, err)
+	}
+	for _, tc := range []struct {
+		value string
+		on    bool
+		text  string
+	}{{"on", true, "on"}, {"off", false, "off (recording only)"}} {
+		if _, err := run(testActor, "set", "--learned-routing", tc.value); err != nil {
+			t.Fatal(err)
+		}
+		v := tc.on
+		want.LearnedRouting = &v
+		if got := policy(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("after --learned-routing %s: policy = %+v, want %+v", tc.value, got, want)
+		}
+		if out, err := run(testActor, "show"); err != nil || !strings.Contains(out, "learned routing: "+tc.text+"\n") {
+			t.Fatalf("show after %s = %q, %v", tc.value, out, err)
+		}
+	}
+	if _, err := run(testActor, "set", "--learned-routing", "maybe"); err == nil {
+		t.Fatal("invalid --learned-routing was accepted")
+	}
+	if _, err := run(domain.Principal{ID: "bob", Kind: domain.PrincipalL3}, "set", "--learned-routing", "on"); !errors.Is(err, kernel.ErrForbidden) {
+		t.Fatalf("l3 --learned-routing: err = %v, want ErrForbidden", err)
+	}
+}
+
+type interleavedAutonomyL0 struct {
+	operatorLedger
+	afterRead func()
+}
+
+func (i *interleavedAutonomyL0) EvolutionView(ctx context.Context) (domain.EvolutionView, error) {
+	view, err := i.operatorLedger.EvolutionView(ctx)
+	if err == nil && i.afterRead != nil {
+		fn := i.afterRead
+		i.afterRead = nil
+		fn()
+	}
+	return view, err
+}
+
+func TestAutonomyInterleavedEditsPreserveLearnedRouting(t *testing.T) {
+	db, err := store.OpenSQLite(t.Context(), filepath.Join(newTestLedgerHome(t), ledgerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	ids := localIDs{alice.ID}
+	svc := kernel.New(db, fixedClock{}, ids, kernel.NewFleetConfig(db, fixedClock{}, ids, nil, 0), nil, nil)
+	run := func(l0 operatorLedger, actor domain.Principal, args ...string) (string, error) {
+		parsed, err := parseOperator(append([]string{"autonomy"}, args...))
+		if err != nil {
+			return "", err
+		}
+		res, err := parsed.run(t.Context(), &operator{l0: l0, actor: actor, clock: fixedClock{}}, "")
+		return res.text, err
+	}
+
+	// Alice enables learned routing.
+	if out, err := run(svc, alice, "set", "--learned-routing", "on"); err != nil || !strings.Contains(out, "learned routing: on") {
+		t.Fatalf("alice enable = %q, %v", out, err)
+	}
+
+	// Alice starts a vendor-wait edit (reads policy with learned_routing=true);
+	// before Alice writes, Bob switches learned_routing off.
+	wrapped := &interleavedAutonomyL0{
+		operatorLedger: svc,
+		afterRead: func() {
+			if _, err := run(svc, bob, "set", "--learned-routing", "off"); err != nil {
+				t.Errorf("bob disable: %v", err)
+			}
+		},
+	}
+	out, err := run(wrapped, alice, "set", "--other-vendor-wait", "45")
+	if err != nil {
+		t.Fatalf("alice vendor-wait edit: %v", err)
+	}
+	if !strings.Contains(out, "a review waits for another vendor: 45 min") || !strings.Contains(out, "learned routing: off (recording only)") {
+		t.Fatalf("alice output did not reflect stored policy: %q", out)
+	}
+
+	_, got, err := activeAutonomy(t.Context(), &operator{l0: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OtherVendorWaitMinutes != 45 || got.LearnedRouting == nil || *got.LearnedRouting {
+		t.Fatalf("stored autonomy = %+v, want wait=45 and learned_routing=false", got)
 	}
 }

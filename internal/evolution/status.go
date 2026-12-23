@@ -15,9 +15,12 @@ import (
 func WithTrackStatus(ctx context.Context, r store.Reader, view domain.EvolutionView) (domain.EvolutionView, error) {
 	router := "Waiting for the router seed."
 	switch {
+	case view.ActiveRouter == nil:
+	case !view.LearnedRouting:
+		router = "Recording only; using static order. Switch on with `teuet autonomy set --learned-routing on`."
 	case view.ColdStartUntil != nil:
 		router = fmt.Sprintf("Learning in shadow until %s. L0 then publishes the accumulated learning automatically.", view.ColdStartUntil.Format("2006-01-02 15:04 UTC"))
-	case view.ActiveRouter != nil:
+	default:
 		ready, minimum, err := genome.RouterReadiness(*view.ActiveRouter)
 		if err != nil {
 			return domain.EvolutionView{}, err

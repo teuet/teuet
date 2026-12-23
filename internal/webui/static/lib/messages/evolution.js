@@ -1,9 +1,4 @@
-// Evolution view strings (en/zh). Domain tokens (states, severities, SPEC refs, canary, shadow,
-// replay, genome, ITT, SPRT) stay canonical English in both languages and are never routed
-// through t(). The genome track ("router_state"/"policy_pack") and the experiment layer
-// ("routing"/"policy"/"audit") are the ledger's own internal codes, not reader vocabulary: every
-// place a row or its evidence inset would otherwise print one of those raw instead goes through
-// evolution.track.* / evolution.layer.* (humanToken, via evolution.js's trackLabel/layerLabel).
+// Evolution view strings (en/zh). Domain tokens stay canonical English.
 
 export const messages = {
   "evolution.liveTitle": { en: "Live now", zh: "当前生效" },
@@ -36,6 +31,8 @@ export const messages = {
   "evolution.subtitle": { en: "What changed in the harness, what is being tried, and whether it helped", zh: "harness 近期有何变化、正在尝试什么、是否有效" },
   "evolution.evidenceTitle": { en: "Evolution view evidence", zh: "演进视图证据" },
   "evolution.coldStartUntil": { en: " until {time} ({relative})", zh: "，直至 {time}（{relative}）" },
+  "evolution.recordingOnly": { en: "recording only", zh: "仅记录" },
+  "evolution.recordingOnlyBody": { en: "Switch on with {cmd}.", zh: "用 {cmd} 开启。" },
   "evolution.coldStartActive": { en: "Cold-start shadow mode active", zh: "冷启动 shadow 模式已启用" },
   "evolution.coldStartBody": { en: ". Auto-promotion is withheld during the 2-week shadow window; proposals argue from named cases, not statistics.", zh: "。2 周 shadow 窗口内不会自动晋升；提案依据具名案例而非统计数据论证。" },
   "evolution.coldStartDone": { en: "cold start complete", zh: "冷启动已完成" },

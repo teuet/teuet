@@ -63,6 +63,9 @@ func TestM2RouterBanditAndRegression(t *testing.T) {
 	equal(t, "cold bucket uses the static router", score(1)[0].StaticUsed, true)
 
 	f.advance(genome.ShadowColdStartWindow)
+	on := true
+	_, err := f.l0.SetAutonomy(f.ctx(), owner, domain.AutonomyPolicy{LearnedRouting: &on})
+	check(t, err)
 	var parent domain.GenomeVersion
 	// The first observation was accumulated in shadow during cold start.
 	for i := 1; i < genome.MinRunsForAutoRouting; i++ {
