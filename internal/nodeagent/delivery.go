@@ -24,6 +24,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	run.SessionID = ""
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	var tokens int64
+	var tokenParts domain.TokenParts
 	var cost float64
 	basis := domain.BasisMeasured
 	tokensKnown, costKnown := true, true
@@ -40,13 +41,18 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			pathsKnown = false
 		}
 	}
-	for _, claim := range claims {
+	for i, claim := range claims {
 		earlier := pull.DeliverySHA256s[claim.RepoID]
 		one := pull
 		one.ReviewArtifact = earlier
 		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one.PathClaims = []domain.PathClaim{claim}
 		part := a.executeRuntimeRun(ctx, run, one, roots)
+		if i == 0 {
+			tokenParts = part.TokenParts
+		} else {
+			tokenParts = tokenParts.Add(part.TokenParts)
+		}
 		repeated := earlier != "" && strings.HasPrefix(part.ErrorMessage, noCommitMessage)
 		if part.Tokens == nil {
 			tokensKnown = false
@@ -100,6 +106,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	if !changed {
 		failReceipt(&receipt, plugin.ErrorFailure, "%s", noCommitMessage)
 	}
+	receipt.TokenParts = tokenParts
 	if tokensKnown {
 		receipt.Tokens = &tokens
 	}

@@ -9,6 +9,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
+- Efficiency breaks down token use by stage and token part, includes hosted supervisor
+  usage, and adds a weekly comparison to the daily digest.
+
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.

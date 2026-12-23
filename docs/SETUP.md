@@ -587,3 +587,14 @@ no switch to send it back to a worker instead. You see one more review, and the 
 carries the note "Changed on the external system". When that review is rejected, the
 item goes to a worker. Files that teuet cannot store, for example with a secret in
 them, get no review and go to a worker directly.
+
+
+## Inspect token use
+
+Open **Insights → Efficiency** or run `teuet efficiency --text` for the same
+stage totals, first writing and rework, costs per confirmed item, wasted usage,
+and ten highest-token runs. Use `--json` to read the underlying values.
+Working time starts at lease, and queue wait is shown separately. Model use
+shows each row's share within its runtime. The supervisor row covers sessions
+hosted by teuet. The daily digest compares tokens per confirmed item with
+the previous seven days when both weeks have enough measured items.

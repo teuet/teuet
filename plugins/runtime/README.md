@@ -265,7 +265,7 @@ tool updates): the node shows it in the live stream and counts it as activity
 for silent-run detection, but does not add it to the final `output` or parsed
 answer. The codex, claude, grok and agy adapters send one short line per row that shows work (never command output, never error or retry rows); the first three also send one line a minute while a command or tool call is open. An adapter that does not send `progress` stays valid. `output` carries
 the final answer once (with optional `approach` alongside it). `usage` is
-`{tokens?, cost?, basis?}`, where `cost` and `basis` appear together and
+`{tokens?, input?, cache_read?, output?, turns?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has
 `{class, message, retry_at?}` with `class` one of `quota`, `auth`,
 `environment`, `failure`, `refused` (the model platform stopped the run for safety
@@ -286,7 +286,11 @@ with `output`. These are the lines for the request with `id` `2`:
 
 - `session_id` is a string. A later `resume` request carries it.
 - `output` is text. Several `output` events are joined with line breaks.
-- `usage` is the total of this request so far, not the increase. The last one counts.
+- `usage` is cumulative for the request. The last reading counts. Keep the adapter's
+  existing `tokens` total. Report `input` including cache writes and excluding cache reads,
+  `cache_read` for cached input, and `output` for output tokens. Report `turns` when the
+  runtime supplies a count. An omitted field means unavailable. Old adapters can continue
+  to report just the measurements they support.
   Leave out what you cannot measure. A negative number is an invalid event.
 - `error` makes the run fail, also when `exit` has code 0. `retry_at` is a time in
   RFC 3339 format.

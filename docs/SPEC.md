@@ -885,6 +885,16 @@ A separate host service omits `Runtimes` and `pool_ids` (or sends null) and send
     - **`rotate`** completes the soft sequence by starting a fresh session. At the hard threshold it rotates immediately with the latest journal, including a saved draft.
     - **`off`** reports context without sending wakes or rotating. Crash restarts still apply.
   - **Context-left reporting.** The host walks the tmux pane's process tree to find a Claude session registration in `~/.claude/sessions/<pid>.json`, regardless of the configured runtime name. The registration's `procStart` must match the live process's start time. The registration's `sessionId` must match exactly one transcript at `~/.claude/projects/*/<sessionId>.jsonl`. If the pane, registration, or transcript usage is unavailable, the host reports a reason. The host compares the transcript's latest usage with the optional positive `context_window` declared in `host_l3` in tokens. A Claude `compact_boundary` supersedes earlier usage. Its positive `compactMetadata.postTokens` supplies the token count until a later `message.usage` appears. A missing or nonpositive count at the boundary is reported as `compacted_usage_unavailable`. Without a declared window the host reports `context_window_undeclared`. An unavailable reading prevents compaction and rotation. Context wake delivery errors, including an unavailable tmux session, are logged and retried on the next qualifying tick. Only successful delivery marks a crossing as woken. The hosted L3 status carries the reading or the reason.
+  - **Hosted usage reporting.** The same transcript scan reports cumulative session tokens and
+    optional parts, deduplicating assistant message IDs and retaining usage across compaction.
+    L0 records an increase against the member and transcript session ID in
+    `hosted_l3.token_usage` at most hourly, with a final reading at session end when available.
+    After losing its lease, an active node may send final usage for its owner under a positive
+    epoch no newer than the current lease epoch. L0 applies only the final usage, leaving the
+    lease, hosted instance, hosted heartbeat, alerts and asks unchanged.
+    The audit event retains the cumulative high-water reading so a resumed or repeated
+    session report cannot recount earlier tokens. Transcript reads that fail carry a reason.
+
   - **Fixed first prompt.** On first start, restart and rotation the host sends a fixed opening message with paths to the brief and an optional operator-maintained `l3-guidance-<member>.md` beside it. The guide can point to project roots and durable local decisions. Its contents stay on the node, outside the brief and ledger. Read the brief (journal first on rotation), any guide and applicable project `AGENTS.md` in full. Check live state, dispatch authority and holds before acting. Report missing required context or conflicts and withhold dispatch until resolved. Resume `teuet l3 wait` when idle. These instructions grant no permissions. Operators taking over outside the host follow the same checks. The brief file a hosted session starts from is the node's `teuet l3 brief --json` output, the same capped JSON a plain restart or a human reattaching would read. The node decides and acts on its own clock (K1); its heartbeat reports the rotation alongside the ordinary hosted-L3 facts above. A rotation is an orderly hosting-lease event under the same epoch, not a crash: it never advances the restart counter above and never counts toward the three-consecutive-failure P0.
 - **Attention signal.** A hosted L3 session runs with its member's normal permissions and no one attached, so a permission or input prompt can stall it. The runtime adapter contract carries an optional `attention` signal (`awaiting_approval` | `awaiting_input`): for `claude`, the session's own notification hook calls `teuet l3 attention --kind awaiting_approval|awaiting_input` to record the signal node-locally; adapters without hooks may classify only the recent lines of the pane tail. The hosting node forwards the signal to L0 on its heartbeat and never answers the prompt. After **5 min** still waiting, L0 opens one P1 `authorization` Ask to the member, root cause `l3_attention:<member>`, with a Fleet deep link (`#/fleet`) and the `teuet node attach` command. The Ask closes as `answered` when the session reports activity again.
 
@@ -1139,6 +1149,11 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 | Verifier | Acceptance checks and deterministic mutation checks | A local command. The node stores the evidence in CAS. Merge execution is the node merge runner, not a verifier plugin. |
 
 ### 12.2 Process model and contract outline
+
+Runtime usage can include optional `input` (including cache writes), `cache_read`,
+`output`, and `turns` alongside the existing cumulative `tokens` field. Run receipts
+persist these measurements beside the original total. Missing parts from older
+runs or adapters are unavailable (K7).
 - A probe is a read-only health/quota read and never starts a model turn. Each periodic probe starts a short-lived adapter process of its own and closes it after reporting, never sharing the process that serves runs.
 - Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Plugin packages are outside the kernel group reported by `make size`.
 - **Handshake:** `{kind, contract_version, capabilities[]}`. Unknown kinds and any contract version other than `1.0` are refused.
@@ -1240,7 +1255,28 @@ L0 names how a confirmed item ended in `outcome` of the item view and of its boa
 
 The Efficiency model table groups worker runs by work type and complexity tier (S, M, L, or unspecified for older dossiers). Each confirmed intent revision counts once for the profile of its first successful worker run with a recorded delivery, in the window containing that run's completion. It passes only if that first delivery was confirmed without a rejection, failed check or worker rework for that revision. Open revisions are excluded. Other roles retain completed-run success rate. Each profile's declared cost share is its window run count times the current declared cost for its runtime, model and effort, divided by the sum of those weights across priced profiles. Missing or conflicting declarations make the profile's share unavailable with a reason.
 
-The Efficiency view also carries `model_use` for the selected window: one row per `(runtime, model, effort, role)` sorted by tokens descending (available rows first). Verifier and merge runs use no model and are excluded. Each row reports run count, total tokens, share of its runtime's tokens, worker first-pass rate (reusing the same first-pass computation as the profile comparison and reminder; unavailable for non-worker roles), and tokens and cost per confirmed item across all runs of confirmed items (failed and cancelled runs included). A run without a usage report counts as a run and not as zero tokens; when fewer than 80% of a row's runs reported usage, its token totals and runtime token share are unavailable with a reason (K7). `teuet efficiency --text` and `--json` print `model_use`, and the Efficiency web view renders it as a single table that scrolls horizontally inside its own container on narrow viewports.
+The Efficiency view also carries `model_use` for the selected window: one row per `(runtime, model, effort, role)` sorted by tokens descending (available rows first). Verifier and merge runs use no model and are excluded. Each row reports run count, total tokens, runtime token share (the row's tokens divided by the recorded model-run tokens for that runtime in the window), worker first-pass rate (reusing the same first-pass computation as the profile comparison and reminder; unavailable for non-worker roles), and tokens and cost per confirmed item across all runs of confirmed items (failed and cancelled runs included). A run without a usage report counts as a run and not as zero tokens; when fewer than 80% of a row's runs reported usage, its token totals and runtime token share are unavailable with a reason (K7). `teuet efficiency --text` and `--json` print `model_use`, and the Efficiency web view renders it as a single table that scrolls horizontally inside its own container on narrow viewports.
+
+**Token use.** The Efficiency view and `teuet efficiency` group runs by first
+writing, rework, review, model checks, audit, coordination, supervisor, and other.
+A worker run is rework when it was queued after the first delivery of its intent revision
+or was recorded as rework after rejection. A goal revision starts a new delivery history.
+Stage shares use all recorded tokens in the window, including hosted supervisor increases.
+The supervisor row counts distinct hosted sessions. Only sessions hosted by teuet are
+included. A stage sums each part when every run with a token total reports that part
+and at least one run has a total. A supervisor stage with only unavailable readings
+shows the recorded reason for the missing total and parts. Failed, cancelled,
+and lost runs take precedence over rejected deliveries when counting wasted tokens.
+The ten largest recorded runs show available turns, input per turn, working time
+from `run.leased`, and queue wait before that event. A run cancelled while queued
+has zero working time and queue wait through cancellation.
+
+For items confirmed in the window, token statistics use all their runs ended before the
+window closes, including runs from earlier revisions. Items with recorded usage contribute
+to the count, mean, median, and mean of the highest tenth (rounded up). The daily digest
+compares two consecutive seven-day confirmation cohorts and names the stage with the
+largest absolute change in tokens per measured item. It reports insufficient data when
+either cohort has fewer than five measured items. This reading does not affect decisions.
 
 Every `MetricReading` in the Efficiency view carries `Prior`: the same metric measured over the window of equal length immediately preceding this one's (`[From-len, From)` for a window `[From, To)` of length `len = To-From`). `Prior` is unavailable with a reason when that earlier window has no samples, or when the current window has no fixed length to mirror.
 

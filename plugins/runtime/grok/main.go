@@ -115,6 +115,7 @@ func parseGrokLine(line []byte) runtimecli.Line {
 		Error             json.RawMessage  `json:"error"`
 		Errors            json.RawMessage  `json:"errors"`
 		Usage             runtimecli.Spend `json:"usage"`
+		Turns             *int64           `json:"num_turns"`
 		CostIsPartial     bool             `json:"cost_is_partial"`
 		UsageIsIncomplete bool             `json:"usage_is_incomplete"`
 	}
@@ -152,6 +153,7 @@ func parseGrokLine(line []byte) runtimecli.Line {
 	// end.total_tokens stays authoritative because each row replaces the last.
 	if (row.Type == "usage" || result.Terminal || result.Failure != "") && !row.UsageIsIncomplete {
 		result.Usage = runtimecli.ReportedUsage(row.Spend, row.Usage)
+		result.Usage.Turns = row.Turns
 		if row.CostIsPartial {
 			result.Usage.Cost, result.Usage.Basis = nil, nil
 		}

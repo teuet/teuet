@@ -190,6 +190,18 @@ func versionModules(name string, data []byte) []byte {
 // Text assets are compressed when the client accepts gzip.
 var textExt = map[string]bool{".html": true, ".css": true, ".js": true, ".mjs": true, ".json": true}
 
+var compressedStartup = sync.OnceValue(func() []byte {
+	return gzipAsset(startupBundle().script, gzip.BestCompression)
+})
+
+func gzipAsset(data []byte, level int) []byte {
+	var buf bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&buf, level)
+	_, _ = gz.Write(data)
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
 func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, shell bool) {
 	deferred := path.Ext(name) == ".js" && r.URL.Query().Has("bundle")
 	if deferred && r.URL.Query().Get("v") != AssetsVersion() {
@@ -244,11 +256,11 @@ func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name 
 	}
 	body := data
 	if textExt[strings.ToLower(path.Ext(name))] && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
-		_, _ = gz.Write(data)
-		_ = gz.Close()
-		body = buf.Bytes()
+		if name == startupAsset {
+			body = compressedStartup()
+		} else {
+			body = gzipAsset(data, gzip.DefaultCompression)
+		}
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Add("Vary", "Accept-Encoding")
 	}

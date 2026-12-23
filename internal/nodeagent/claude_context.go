@@ -14,18 +14,30 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// claudeUsage is the subset of a Claude CLI transcript entry's `message.usage` object this
-// probe reads (SPEC §8.3, requirement 4): the same fields the runtime itself
-// reports for billing, already summed by the CLI to include cache reads/writes.
 type claudeUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
+	Input  *int64 `json:"input_tokens"`
+	Write  *int64 `json:"cache_creation_input_tokens"`
+	Read   *int64 `json:"cache_read_input_tokens"`
+	Output *int64 `json:"output_tokens"`
 }
 
-func (u claudeUsage) total() int {
-	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens + u.OutputTokens
+func (u claudeUsage) parts() (int64, domain.TokenParts) {
+	var input, total int64
+	for _, n := range []*int64{u.Input, u.Write, u.Read, u.Output} {
+		if n != nil {
+			total += *n
+		}
+	}
+	var combined *int64
+	if u.Input != nil || u.Write != nil {
+		for _, n := range []*int64{u.Input, u.Write} {
+			if n != nil {
+				input += *n
+			}
+		}
+		combined = &input
+	}
+	return total, domain.TokenParts{Input: combined, CacheRead: u.Read, Output: u.Output}
 }
 
 type claudeTranscriptEntry struct {
@@ -35,6 +47,7 @@ type claudeTranscriptEntry struct {
 		PostTokens int `json:"postTokens"`
 	} `json:"compactMetadata"`
 	Message *struct {
+		ID    string       `json:"id"`
 		Usage *claudeUsage `json:"usage"`
 	} `json:"message"`
 }
@@ -67,13 +80,15 @@ func claudeSession(root string, pids []int) (claudeSessionRegistration, bool) {
 
 // lastClaudeContextTokens reads the latest usage or compaction boundary.
 // Unparseable lines are skipped because the transcript may be mid-write.
-func lastClaudeContextTokens(path string) (int, string) {
+func readClaudeTranscript(path string) (int, string, domain.HostedTokenUsage) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, "transcript_unavailable"
+		return 0, "transcript_unavailable", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
 	}
 	defer f.Close()
 	var tokens int
+	var anonymous []claudeUsage
+	messages := map[string]claudeUsage{}
 	reason := "transcript_unavailable"
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -89,14 +104,46 @@ func lastClaudeContextTokens(path string) (int, string) {
 				reason = "compacted_usage_unavailable"
 			}
 		case entry.Message != nil && entry.Message.Usage != nil:
-			tokens, reason = entry.Message.Usage.total(), ""
+			total, _ := entry.Message.Usage.parts()
+			tokens, reason = int(total), ""
+			if entry.Message.ID == "" {
+				anonymous = append(anonymous, *entry.Message.Usage)
+			} else {
+				messages[entry.Message.ID] = *entry.Message.Usage
+			}
 		}
 	}
-	return tokens, reason
+	usage := domain.HostedTokenUsage{}
+	add := func(u claudeUsage) {
+		total, parts := u.parts()
+		if usage.Tokens == nil {
+			usage.Tokens, usage.TokenParts = &total, parts
+		} else {
+			*usage.Tokens += total
+			usage.TokenParts = usage.TokenParts.Add(parts)
+		}
+	}
+	for _, u := range anonymous {
+		add(u)
+	}
+	for _, u := range messages {
+		add(u)
+	}
+	if scanner.Err() != nil {
+		return 0, "transcript_unavailable", domain.HostedTokenUsage{Unavailable: "transcript_unavailable"}
+	}
+	if usage.Tokens == nil {
+		usage.Unavailable = "transcript_unavailable"
+	}
+	return tokens, reason, usage
 }
 
 func claudeContextLeftPct(path string, window int) (*float64, string) {
-	tokens, reason := lastClaudeContextTokens(path)
+	tokens, reason, _ := readClaudeTranscript(path)
+	return contextLeftPct(tokens, reason, window)
+}
+
+func contextLeftPct(tokens int, reason string, window int) (*float64, string) {
 	if reason != "" {
 		return nil, reason
 	}
@@ -192,30 +239,47 @@ func runsL3Wait(pid int) bool {
 
 // claudeContextProbe uses process registrations to identify the hosted session,
 // including when its runtime command is a launcher.
-func claudeContextProbe(spec HostL3Spec) hostL3ContextProbe {
+func claudeContextProbe(spec HostL3Spec, observe ...func(string, domain.HostedTokenUsage)) hostL3ContextProbe {
 	return func(ctx context.Context) (*float64, bool, string) {
-		if spec.ContextWindow <= 0 {
+		if spec.ContextWindow <= 0 && len(observe) == 0 {
 			return nil, false, "context_window_undeclared"
+		}
+		unavailable := func(session, reason string) (*float64, bool, string) {
+			for _, report := range observe {
+				report("", domain.HostedTokenUsage{Session: session, Unavailable: reason})
+			}
+			if spec.ContextWindow <= 0 {
+				reason = "context_window_undeclared"
+			}
+			return nil, false, reason
 		}
 		pids := paneProcesses(ctx, spec.Member)
 		if len(pids) == 0 {
-			return nil, false, "pane_process_unavailable"
+			return unavailable("", "pane_process_unavailable")
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, false, "session_registration_unavailable"
+			return unavailable("", "session_registration_unavailable")
 		}
 		root := filepath.Join(home, ".claude")
 		session, ok := claudeSession(root, pids)
 		if !ok {
-			return nil, false, "session_registration_unavailable"
+			return unavailable("", "session_registration_unavailable")
 		}
 		escape := strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 		matches, err := filepath.Glob(filepath.Join(escape.Replace(root), "projects", "*", escape.Replace(session.SessionID)+".jsonl"))
 		if err != nil || len(matches) != 1 {
-			return nil, false, "transcript_unavailable"
+			return unavailable(session.SessionID, "transcript_unavailable")
 		}
-		pct, reason := claudeContextLeftPct(matches[0], spec.ContextWindow)
+		tokens, reason, usage := readClaudeTranscript(matches[0])
+		usage.Session = session.SessionID
+		for _, report := range observe {
+			report(matches[0], usage)
+		}
+		if spec.ContextWindow <= 0 {
+			return nil, false, "context_window_undeclared"
+		}
+		pct, reason := contextLeftPct(tokens, reason, spec.ContextWindow)
 		return pct, session.Status == "idle" || slices.ContainsFunc(pids, runsL3Wait), reason
 	}
 }

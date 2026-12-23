@@ -307,7 +307,8 @@ func New(
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
-		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, claudeContextProbe(*cfg.HostL3))
+		a.hostL3 = newHostL3Supervisor(cfg, *cfg.HostL3, client, clock, renderL3Brief, readL3Journal, nil)
+		a.hostL3.probe = claudeContextProbe(*cfg.HostL3, a.hostL3.observeUsage)
 		a.hostL3.proof = rand.Text() + rand.Text()
 	}
 	return a
@@ -1226,7 +1227,7 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 	}
 	failed := kernel.RunReceipt{
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
-		Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		TokenParts: receipt.TokenParts, Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
@@ -1744,6 +1745,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// tool-call summaries, and errors — for upload as a log artifact regardless of
 	// how the run ends (SPEC §9.1, §11.3).
 	tee := &transcriptTee{}
+	var retryParts *domain.TokenParts
 	onEvent := func(ev plugin.Event) error {
 		a.touchLastEvent(run.ID, run.LeaseEpoch, a.now())
 		watchSilence(ev)
@@ -1768,6 +1770,12 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
+			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
+				receipt.TokenParts = ev.Usage.TokenParts
+				if retryParts != nil {
+					receipt.TokenParts = retryParts.Add(receipt.TokenParts)
+				}
+			}
 			if ev.Usage.Tokens != nil {
 				receipt.Tokens = new(baseTokens + *ev.Usage.Tokens)
 			}
@@ -1884,6 +1892,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
 	if receipt.Outcome == domain.RunSucceeded && !isShadow && errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
 		retry := startReq
+		retryParts = new(receipt.TokenParts)
+		receipt.TokenParts = domain.TokenParts{}
 		retry.SessionID, retry.Prompt = receipt.SessionID, outputFormatFollowUp
 		if retry.SessionID == "" {
 			retry.Prompt = prompt + "\n\n" + outputFormatFollowUp
@@ -2928,13 +2938,17 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	if a.client == nil {
 		return nil
 	}
+	h := a.hostL3
+	if h != nil {
+		h.heartbeatMu.Lock()
+		defer h.heartbeatMu.Unlock()
+	}
 	draining := a.Draining() || a.upgradePending.Load()
 	if !draining {
 		a.maybeReloadConfig(ctx)
 	}
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string
-	h := a.hostL3
 	if h != nil {
 		hostRuntime = &h.spec.Runtime
 	}
@@ -3003,6 +3017,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	if hostedL3 != nil {
+		h.finishedUsage = nil
 	}
 	if register {
 		h.instance = a.instance

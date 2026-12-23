@@ -855,6 +855,45 @@ func TestHostedLeaseLossStopsOwnSession(t *testing.T) {
 	}
 }
 
+func TestHostedLeaseLossRetriesFinalUsage(t *testing.T) {
+	client := &hostL3TestClient{fakeKernelClient: &fakeKernelClient{}}
+	cfg := Config{NodeID: "alice-node", StateDir: t.TempDir(),
+		HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}, Stderr: new(bytes.Buffer)}
+	a := New(cfg, client, nil, nil, nil, nil, nil, fixedClock{at: baseTime}).(*agent)
+	h := a.hostL3
+	h.brief = nil
+	h.launchOverride = func(context.Context, string) error { return nil }
+	beat := func(wantErr error) *domain.HostedL3Report {
+		t.Helper()
+		if err := a.sendHeartbeat(t.Context()); !errors.Is(err, wantErr) {
+			t.Fatalf("heartbeat returned %v, want %v", err, wantErr)
+		}
+		return client.heartbeats[len(client.heartbeats)-1].HostedL3
+	}
+	beat(nil)
+	epoch := h.leaseEpoch
+	path := filepath.Join(t.TempDir(), "alice.jsonl")
+	writeContextFixture(t, path, []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
+	h.observeUsage(path, domain.HostedTokenUsage{Session: "alice"})
+	client.hostL3Err = kernel.ErrStaleEpoch
+	client.heartbeatErr = context.DeadlineExceeded
+	failed := beat(context.DeadlineExceeded)
+	client.heartbeatErr = nil
+	retry := beat(nil)
+	for _, report := range []*domain.HostedL3Report{failed, retry} {
+		if report == nil || report.MemberID != "alice" || report.Epoch != epoch || len(report.Usage) != 1 {
+			t.Fatalf("report = %+v, want one reading for epoch %d", report, epoch)
+		}
+		usage := report.Usage[0]
+		if !usage.Final || usage.Session != "alice" || usage.Tokens == nil || *usage.Tokens != 9 {
+			t.Fatalf("usage = %+v, want final reading for alice", usage)
+		}
+	}
+	if report := beat(nil); report != nil || client.hostRequests != 2 {
+		t.Fatalf("acknowledged report was sent again or lease was retried: %+v", report)
+	}
+}
+
 func hostedRestartTicker(t *testing.T, h *hostL3Supervisor, clock *movingClock) func(time.Duration) domain.HostedL3Report {
 	return func(after time.Duration) domain.HostedL3Report {
 		t.Helper()

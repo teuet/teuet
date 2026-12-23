@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/coord"
@@ -491,6 +492,7 @@ func (c command) sweepDigests() error {
 		// Always record a daily dead-man digest, including on an empty ledger.
 		addressees = []domain.ID{"fleet"}
 	}
+	tokenLine := sync.OnceValue(c.digestTokenLine)
 	for _, addressee := range addressees {
 		member, err := c.notificationMember(addressee)
 		if err != nil {
@@ -505,7 +507,8 @@ func (c command) sweepDigests() error {
 			return err
 		}
 		if _, err := c.s.cfg.Inbox.Digest(c.ctx, tx, inbox.DigestRequest{
-			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
+			Supplement: tokenLine,
+			Kind:       inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}

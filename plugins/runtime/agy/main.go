@@ -260,6 +260,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 			}
 		}
 		if line.Usage.Tokens != nil {
+			usage.TokenParts = line.Usage.TokenParts
 			t := *line.Usage.Tokens
 			if usage.Tokens == nil || *usage.Tokens != t {
 				usage.Tokens = &t
@@ -371,6 +372,7 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	// of reporting them at the top level. Recognize that shape first and fall
 	// back to the older flat format otherwise.
 	var nested struct {
+		Turns    *int64           `json:"num_turns"`
 		Status   string           `json:"status"`
 		Response string           `json:"response"`
 		Usage    runtimecli.Spend `json:"usage"`
@@ -380,6 +382,7 @@ func parseAgyLine(line []byte) runtimecli.Line {
 			Terminal: true,
 			Usage:    runtimecli.ReportedUsage(nested.Usage, row.Spend, row.Usage, row.Stats),
 		}
+		result.Usage.Turns = nested.Turns
 		if match := conversationID.FindSubmatch(line); len(match) > 0 {
 			result.SessionID = string(match[1])
 		}

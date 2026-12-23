@@ -72,10 +72,15 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
   ALTER TABLE key_results DROP COLUMN target_value;
   ALTER TABLE key_results DROP COLUMN current_value;
   ALTER TABLE dossiers DROP COLUMN due_on;
+
   ALTER TABLE dossier_dependencies DROP COLUMN kind;
   ALTER TABLE dossiers DROP COLUMN order_json;
   ALTER TABLE dossiers DROP COLUMN first_json;
   DROP TABLE run_limits;
+  ALTER TABLE runs DROP COLUMN input_tokens;
+  ALTER TABLE runs DROP COLUMN cache_read_tokens;
+  ALTER TABLE runs DROP COLUMN output_tokens;
+  ALTER TABLE runs DROP COLUMN turns;
   DELETE FROM schema_migrations WHERE version >= 14;
  `)
 	fail(err)

@@ -1218,6 +1218,11 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		MetricDefVer:    1,
 		AsOf:            now,
 		Window:          domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
+		TokenReport: &domain.TokenReport{Stages: []domain.TokenGroup{{
+			Name: "rework", Runs: 1,
+			TokenTally: domain.TokenTally{Tokens: new(int64(1000)), TokenParts: domain.TokenParts{Input: new(int64(400)), CacheRead: new(int64(500)), Output: new(int64(100))}},
+			Share:      new(1.0),
+		}, {Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}}}},
 		ModelUse: []domain.ModelUseRow{
 			{
 				Runtime:            "claude",
@@ -1246,9 +1251,14 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		t.Fatalf("efficiency --json model_use = %+v", got.ModelUse)
 	}
 
+	if got.TokenReport == nil || len(got.TokenReport.Stages) != 2 || *got.TokenReport.Stages[0].CacheRead != 500 ||
+		got.TokenReport.Stages[1].Tokens != nil || got.TokenReport.Stages[1].Unavailable != "transcript_unavailable" {
+		t.Fatalf("efficiency --json token_report = %+v", got.TokenReport)
+	}
 	effText := runRenderCommand(t, home, "efficiency", "--text")
 	for _, want := range []string{
-		"Model use (1)",
+		"Model use (1)", "RUNTIME TOKEN SHARE", "Tokens by stage", "CACHE READ", "rework", "100.0%",
+		"unavailable (transcript unavailable)",
 		"claude",
 		"alice-pro@high",
 		"worker",

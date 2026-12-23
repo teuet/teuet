@@ -236,7 +236,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err != nil {
 		return receiptEvidence{}, err
 	}
-	if (req.Tokens != nil && *req.Tokens < 0) || (req.Cost == nil) != (req.CostBasis == nil) ||
+	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
 		return receiptEvidence{}, invalid("invalid receipt usage")
 	}
@@ -944,6 +944,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
 	ended := later(c.at, run.StartedAt)
 	run.EndedAt, run.Outcome = &ended, &req.Outcome
+	run.TokenParts = req.TokenParts
 	run.Tokens, run.Cost, run.CostBasis = req.Tokens, req.Cost, req.CostBasis
 	if req.SessionID != "" {
 		run.SessionID = req.SessionID

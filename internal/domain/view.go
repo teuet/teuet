@@ -785,10 +785,11 @@ type PoolProfileHeadline struct {
 
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
-	ContractVersion int       `json:"contract_version"`
-	MetricDefVer    int       `json:"metric_def_ver"`
-	AsOf            time.Time `json:"as_of"`
-	Window          TimeRange `json:"window"`
+	TokenReport     *TokenReport `json:"token_report,omitempty"`
+	ContractVersion int          `json:"contract_version"`
+	MetricDefVer    int          `json:"metric_def_ver"`
+	AsOf            time.Time    `json:"as_of"`
+	Window          TimeRange    `json:"window"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).

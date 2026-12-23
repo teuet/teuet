@@ -604,6 +604,10 @@ func TestAgyUsageIncludesCacheReadTokens(t *testing.T) {
 	for _, ev := range events {
 		if ev.Usage != nil && ev.Usage.Tokens != nil {
 			usages = append(usages, *ev.Usage.Tokens)
+			u := ev.Usage
+			if u.Input == nil || *u.Input != 19208 || u.CacheRead == nil || *u.CacheRead != 14682 || u.Output == nil || *u.Output != 94 || u.Turns == nil || *u.Turns != 1 {
+				t.Fatalf("parts = %+v", u)
+			}
 		}
 	}
 	// result.usage reports input_tokens=19208, output_tokens=94, cache_read_tokens=14682,

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 func hostedContextFixture(t *testing.T, panePID int) string {
@@ -192,6 +194,31 @@ func TestHostedContextReportsUnavailableReason(t *testing.T) {
 	check("transcript_unavailable")
 }
 
+func TestHostedUsageTracksUnavailableTranscriptBySession(t *testing.T) {
+	pid := os.Getpid()
+	root := hostedContextFixture(t, pid)
+	h := &hostL3Supervisor{}
+	probe := claudeContextProbe(HostL3Spec{Member: "alice"}, h.observeUsage)
+	registerClaudeSession(t, root, "", "alice", pid)
+	probe(t.Context())
+	checkMissing := func(got domain.HostedTokenUsage, session string) {
+		t.Helper()
+		if got.Session != session || got.Tokens != nil || got.Unavailable != "transcript_unavailable" || got.Final {
+			t.Fatalf("usage = %+v, want unavailable reading for %s", got, session)
+		}
+	}
+	checkMissing(h.report(false, false, false).Usage[0], "alice")
+	writeContextFixture(t, filepath.Join(root, "projects", "example", "alice.jsonl"), []byte(`{"message":{"usage":{"input_tokens":9}}}`), 0o600)
+	probe(t.Context())
+	registerClaudeSession(t, root, "", "bob", pid)
+	probe(t.Context())
+	readings := h.report(false, false, false).Usage
+	if len(readings) != 2 || readings[0].Session != "alice" || !readings[0].Final || readings[0].Tokens == nil || *readings[0].Tokens != 9 {
+		t.Fatalf("usage = %+v, want final reading for alice and current reading for bob", readings)
+	}
+	checkMissing(readings[1], "bob")
+}
+
 // The sanitized fixture retains the real CLI's usage records and a trailing user turn.
 func TestContextLeftFromRealSessionTranscript(t *testing.T) {
 	const window = 1_000_000
@@ -292,5 +319,30 @@ func TestRegistrationStatusMarksSessionIdle(t *testing.T) {
 				t.Fatalf("idle = %t, want %t", idle, tc.want)
 			}
 		})
+	}
+}
+
+func TestClaudeTokenUsageAcrossCompaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	data := `{"type":"assistant","message":{"id":"first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
+{"type":"assistant","message":{"id":"first","usage":{"input_tokens":2,"cache_creation_input_tokens":4,"cache_read_input_tokens":10,"output_tokens":3}}}
+{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":5}}
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contextTokens, reason, usage := readClaudeTranscript(path)
+	if contextTokens != 5 || reason != "" || usage.Tokens == nil || *usage.Tokens != 19 ||
+		*usage.Input != 6 || *usage.CacheRead != 10 || *usage.Output != 3 {
+		t.Fatalf("context %d (%s), usage %+v", contextTokens, reason, usage)
+	}
+	data += `{"type":"assistant","message":{"id":"second","usage":{"input_tokens":7,"cache_read_input_tokens":0,"output_tokens":2}}}
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, usage = readClaudeTranscript(path)
+	if usage.Tokens == nil || *usage.Tokens != 28 || *usage.Input != 13 || *usage.CacheRead != 10 || *usage.Output != 5 {
+		t.Fatalf("usage after resume %+v", usage)
 	}
 }

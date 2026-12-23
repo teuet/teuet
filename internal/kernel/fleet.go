@@ -818,20 +818,23 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	if req.Draining && hb.HostInstance != req.Instance {
-		return 0, nil
-	}
 	lease, err := l3Lease(c.ctx, c.tx, owner)
 	if err != nil {
 		return 0, err
 	}
 	// Selection can change while the heartbeat waits for this transaction.
 	// An unselected service must leave both the binding and grant untouched.
-	if req.HostRuntime != nil && (!hasText(*req.HostRuntime) || !allowsHostRuntime(lease, *req.HostRuntime)) {
-		return 0, nil
+	runtimeAllowed := req.HostRuntime == nil || hasText(*req.HostRuntime) && allowsHostRuntime(lease, *req.HostRuntime)
+	if report := req.HostedL3; report != nil {
+		live := runtimeAllowed && report.MemberID == owner && lease.Mode == domain.L3Hosted &&
+			lease.NodeID == req.NodeID && lease.Instance == req.Instance && lease.Epoch == report.Epoch &&
+			c.at.Before(lease.ExpiresAt) && c.hostLive(hb, req.Instance)
+		if err := c.recordHostedL3Report(req, hb, lease, live && !req.Draining); err != nil || !req.Draining || !live {
+			return 0, err
+		}
 	}
-	if !req.Draining && req.HostedL3 != nil {
-		return 0, c.recordHostedL3Report(req, hb, lease)
+	if !runtimeAllowed || req.Draining && hb.HostInstance != req.Instance {
+		return 0, nil
 	}
 	if !req.Draining && !req.Hosting {
 		// A migrated lease has no runtime. While waiting for its expiry the
@@ -950,24 +953,33 @@ func (s *service) recordNodeConfigError(ctx context.Context, node domain.Node, r
 }
 
 // The hosted facts and their effects share the lease's writer transaction.
-// A stale report is ignored independently of the node's ordinary heartbeat.
-func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease) error {
+// A report without a live grant can only contribute final usage.
+func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease, live bool) error {
 	report := *req.HostedL3
 	if !hasText(string(report.MemberID)) || report.Epoch <= 0 {
 		return invalid("hosted L3 report requires a member ID and positive epoch")
 	}
-	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
-		return invalid("unknown hosted L3 attention kind")
-	}
-	if report.MemberID != lease.MemberID || lease.Mode != domain.L3Hosted || lease.NodeID != req.NodeID ||
-		lease.Instance != req.Instance || lease.Epoch != report.Epoch || !c.at.Before(lease.ExpiresAt) || !c.hostLive(node, req.Instance) {
+	if report.MemberID != lease.MemberID || report.Epoch > lease.Epoch {
 		return nil
+	}
+	if !live {
+		report.Usage = slices.DeleteFunc(slices.Clone(report.Usage), func(usage domain.HostedTokenUsage) bool { return !usage.Final })
+		if len(report.Usage) == 0 {
+			return nil
+		}
 	}
 	if err := c.requireActiveNode(req.NodeID); err != nil {
 		if errors.Is(err, ErrForbidden) {
 			return nil
 		}
 		return err
+	}
+	if !live {
+		c.actor = l0
+		return c.recordHostedUsage(report)
+	}
+	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
+		return invalid("unknown hosted L3 attention kind")
 	}
 	node.HostSeenAt = c.at
 	if err := c.tx.RecordHostInstance(c.ctx, node); err != nil {
@@ -994,6 +1006,9 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		}
 	}
 	c.actor = l0
+	if err := c.recordHostedUsage(report); err != nil {
+		return err
+	}
 	if outcome.openAttentionAsk {
 		_, err := c.openL3AttentionAsk(report.MemberID, req.NodeID, hb.SessionID, hb.AttentionKind)
 		return err

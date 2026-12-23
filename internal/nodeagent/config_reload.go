@@ -373,7 +373,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 	if a.hostL3 != nil {
 		// The heartbeats of a host run one at a time, so no tick reads the spec now. The live session keeps
 		// running; its launch settings apply when it next starts.
-		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3)
+		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3, a.hostL3.observeUsage)
 	}
 
 	for _, rt := range toClose {

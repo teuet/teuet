@@ -84,6 +84,7 @@ type StartRequest struct {
 
 // Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
 type Usage struct {
+	domain.TokenParts
 	Tokens *int64        `json:"tokens,omitempty"`
 	Cost   *float64      `json:"cost,omitempty"`
 	Basis  *domain.Basis `json:"basis,omitempty"`

@@ -381,15 +381,24 @@ type HostedL3Heartbeat struct {
 // AttentionKind, when non-empty, forwards the session's attention signal (from its
 // notification hook or recent pane-tail classification) to L0 without answering the prompt.
 // An alive report with empty AttentionKind signals activity, clearing any pending wait.
+type HostedTokenUsage struct {
+	TokenParts
+	Session     string `json:"session"`
+	Tokens      *int64 `json:"tokens,omitempty"`
+	Final       bool   `json:"final,omitempty"`
+	Unavailable string `json:"unavailable,omitempty"`
+}
+
 type HostedL3Report struct {
-	MemberID         ID              `json:"member_id"`
-	Epoch            int64           `json:"epoch"`
-	SessionID        string          `json:"session_id,omitempty"`
-	Exited           bool            `json:"exited,omitempty"`
-	RestartAttempted bool            `json:"restart_attempted,omitempty"`
-	RestartOK        bool            `json:"restart_ok,omitempty"`
-	Rotated          bool            `json:"rotated,omitempty"`
-	AttentionKind    L3AttentionKind `json:"attention_kind,omitempty"`
+	Usage            []HostedTokenUsage `json:"usage,omitempty"`
+	MemberID         ID                 `json:"member_id"`
+	Epoch            int64              `json:"epoch"`
+	SessionID        string             `json:"session_id,omitempty"`
+	Exited           bool               `json:"exited,omitempty"`
+	RestartAttempted bool               `json:"restart_attempted,omitempty"`
+	RestartOK        bool               `json:"restart_ok,omitempty"`
+	Rotated          bool               `json:"rotated,omitempty"`
+	AttentionKind    L3AttentionKind    `json:"attention_kind,omitempty"`
 	// ContextLeftPct and ContextUnavailableReason forward this heartbeat's context-left
 	// reading from the hosting node's runtime adapter, or why none is available (SPEC §8.3,
 	// requirement 4; K7).

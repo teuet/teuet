@@ -216,10 +216,14 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 			formatReadingFloat(cs.Precision, "%.2f"), formatReadingFloat(cs.CatchRate, "%.2f"))
 	}
 
+	if view.TokenReport != nil {
+		writeTokenReport(&b, *view.TokenReport)
+	}
+
 	if len(view.ModelUse) > 0 {
 		fmt.Fprintf(&b, "\nModel use (%d)\n", len(view.ModelUse))
 		mtw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(mtw, "  RUNTIME\tMODEL\tROLE\tRUNS\tTOKENS\tSHARE\tFIRST PASS\tTOKENS/ITEM\tCOST/ITEM")
+		fmt.Fprintln(mtw, "  RUNTIME\tMODEL\tROLE\tRUNS\tTOKENS\tRUNTIME TOKEN SHARE\tFIRST PASS\tTOKENS/ITEM\tCOST/ITEM")
 		for _, row := range view.ModelUse {
 			model := row.Model
 			if row.Effort != "" {

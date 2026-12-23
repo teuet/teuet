@@ -238,6 +238,10 @@ func (s *snapshot) View(ctx context.Context, f func(store.Reader) error) error {
 	return f(s.reader)
 }
 
+func (r *reader) TokenReport(context.Context, domain.TimeRange, bool) (domain.TokenReport, error) {
+	return domain.TokenReport{}, nil
+}
+
 type reader struct {
 	store.Reader
 	dossiers     []domain.Dossier
