@@ -156,3 +156,28 @@ func slicesHas[T comparable](list []T, want T) bool {
 	}
 	return false
 }
+
+func TestUnfiledItemsShareOneDestinationOutsideGoals(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	draft := f.draft()
+	draft.KRID = ""
+	alice := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	draft.Owner = bob.ID
+	other := unwrap(f.svc.CreateDossier(ctx, bob, draft))(t)
+	equal(t, "shared destination", other.KRID, alice.KRID)
+	equal(t, "standing key result", alice.KRID, domain.UnfiledKR)
+	view := unwrap(f.svc.GoalsView(ctx))(t)
+	equal(t, "unfiled count", len(view.Unfiled), 2)
+	equal(t, "objective count", len(view.Objectives), 1)
+	equal(t, "goal progress", view.Objectives[0].KeyResults[0].TotalDossiers, 0)
+	if err := f.svc.SetKeyResultClosed(ctx, owner, alice.KRID, true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("close Unfiled: %v", err)
+	}
+	filed := unwrap(f.svc.MoveDossier(ctx, owner, alice.ID, alice.Rev, f.kr.ID))(t)
+	equal(t, "filed item", filed.KRID, f.kr.ID)
+	unfiled := unwrap(f.svc.MoveDossier(ctx, owner, alice.ID, filed.Rev, ""))(t)
+	equal(t, "unfiled item", unfiled.KRID, alice.KRID)
+	equal(t, "same intent", unfiled.Intent.SHA256, alice.Intent.SHA256)
+}

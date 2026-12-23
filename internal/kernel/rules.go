@@ -159,6 +159,17 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if here {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
+		if stopped.ResumeRunID != "" && stopped.ResumeNodeID == stopped.NodeID {
+			previous, err := c.tx.Run(c.ctx, stopped.ResumeRunID)
+			if err != nil {
+				return d, err
+			}
+			// A resumed run can stop again in the original worktree.
+			if stopped.WorktreePath == previous.WorktreePath ||
+				stopped.WorktreePath == "" && stopped.SessionID == previous.SessionID {
+				req.ResumeRunID = previous.ID
+			}
+		}
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 			probes, err := c.tx.ProbeResults(c.ctx, d.ID)
 			if err != nil {

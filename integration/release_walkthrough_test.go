@@ -142,6 +142,8 @@ type walkView struct {
 		State    domain.DossierState
 		Rev      domain.Revision
 		Deadline *domain.Deadline
+		Owner    domain.ID
+		Priority *int
 	}
 	Wait         *domain.DossierWait
 	Repositories []domain.RepositoryPublication
@@ -483,7 +485,7 @@ func walkOptions(t *testing.T) {
 	all := create("Use the options that stop nothing here", append([]string{
 		"--depends-on", string(first), "--title", "Options", "--tag", "go", "--task-type", "feature", "--complexity", "L",
 		"--min-model-tier", "high", "--capability", "fake-example", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "1h",
-		"--due", "2099-01-01",
+		"--due", "2099-01-01", "--owner", "alice", "--priority", "2",
 	}, base...)...)
 	held := create("Use up the tokens", append([]string{"--tokens-cap", "100", "--complexity", "M"}, base...)...)
 	report := create("Write a report", "--no-repo")
@@ -496,7 +498,12 @@ func walkOptions(t *testing.T) {
 	if _, stderr, err := add("Weigh", "--weight", "light"); err == nil || !strings.Contains(stderr, "weight") {
 		t.Errorf("--weight was removed, but: %v, %s", err, stderr)
 	}
-	deadline := w.confirmed(all).Dossier.Deadline
+	item := w.confirmed(all).Dossier
+	equal(t, "item owner", item.Owner, domain.ID("alice"))
+	if item.Priority == nil || *item.Priority != 2 {
+		t.Fatalf("item priority = %v, want 2", item.Priority)
+	}
+	deadline := item.Deadline
 	if deadline == nil || deadline.DueOn != "2099-01-01" || deadline.Own == nil || !*deadline.Own {
 		t.Fatalf("item due date = %+v, want its own date of 2099-01-01", deadline)
 	}

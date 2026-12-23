@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"flag"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,7 +23,21 @@ func run() int {
 	// one context for claiming new leases and a second, longer-lived one for runs
 	// already leased. Every other command keeps the single-stage cancellation
 	// signal.NotifyContext gives below.
-	if !isNodeRun(args) {
+	if isDo(args) {
+		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+		signals := make(chan os.Signal, 2)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(signals)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			<-signals
+			cancel()
+			<-signals
+			os.Exit(130)
+		}()
+	} else if !isNodeRun(args) {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -43,4 +59,15 @@ func isNodeRun(args []string) bool {
 		}
 	}
 	return i+1 < len(args) && args[i] == "node" && args[i+1] == "run"
+}
+
+func isDo(args []string) bool {
+	flags := flag.NewFlagSet("teuet", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	for _, name := range []string{"home", "server", "token-file", "l3-session"} {
+		flags.String(name, "", "")
+	}
+	flags.Bool("json", false, "")
+	flags.Bool("text", false, "")
+	return flags.Parse(args) == nil && flags.Arg(0) == "do"
 }

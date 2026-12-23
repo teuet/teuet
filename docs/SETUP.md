@@ -1,4 +1,30 @@
-# Join a team
+# Start work in a project space
+
+In an existing Git checkout with teuet and an authenticated agent CLI on your PATH, run
+
+```sh
+teuet do "show an error message on the login page"
+```
+
+The command finds the project space for the checkout and creates one if needed.
+It follows the item through the normal work, review, checks, and protected merge.
+An available background service can take the work in a local or joined project
+space. If none can take it, this machine can serve while the command runs.
+Closing the terminal lets the command finish its work. Ctrl-C stops runs
+started by this command and saves their sessions and changes for
+`teuet do --continue [ITEM]`. A second Ctrl-C exits immediately.
+
+Use `--space NAME` to select an existing project space, and `teuet home` to list
+local space names and repositories. Give several quoted goals to create several
+items. Use `--check 'COMMAND'` to supply a check. When no check command is
+configured, review decides acceptance. A Go module defaults to scoped tests.
+
+Use `--detach` to create an item for a background service without following it.
+Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
+reaches a running worker. Without `--kr`, items go to **Unfiled**.
+Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
+
+## Join a team
 
 ## 1. Install
 

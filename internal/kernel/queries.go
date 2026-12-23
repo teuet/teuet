@@ -903,6 +903,7 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.
 const acceptanceReview = "acceptance_review"
+const humanDecisionWait = "human_decision"
 
 // ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 const ApprovalWait = "no required check: a person has to approve or reject the delivery"
@@ -938,7 +939,7 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 			if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Required }) {
 				return kind, &domain.WaitDetail{Token: ApprovalWait}
 			}
-			return kind, &domain.WaitDetail{Token: "human_decision"}
+			return kind, &domain.WaitDetail{Token: humanDecisionWait}
 		}
 	}
 	if kind == domain.WaitDeps || legacyTimedPark {
@@ -1092,6 +1093,10 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		}
 		if wait.SecondaryDetail == nil && wait.WaitingOn != domain.WaitDeps {
 			wait.SecondaryDetail = openDependency(d, states)
+		}
+		if d.State == domain.DossierDelivered && hold.Detail != nil && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) &&
+			wait.Detail != nil && (wait.Detail.Token == acceptanceReview || wait.Detail.Token == humanDecisionWait) {
+			wait.WaitingOn, wait.Detail = hold.WaitingOn, hold.Detail
 		}
 		if d.Delivery != nil && !slices.Contains(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 			wait.Evidence.ArtifactHashes = append(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256)

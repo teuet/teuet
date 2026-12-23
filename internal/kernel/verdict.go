@@ -605,6 +605,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		required = true
 		command = command || (check.Kind.IsCommand() && hasText(check.Spec))
 		switch check.Kind {
+		case domain.CheckReview:
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
 			postMerge := check.Kind == domain.CheckProbe && publishedRuns != nil && !samePublishedTree
@@ -678,7 +679,10 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	// command check; weight and declared checks can raise the evidence required, never lower it.
 	// A human's own commit has no verifier to owe it, so its approval confirms it (T4). The floor
 	// never adds a human: who is involved is policy, and the policy already gated the effect (§9.10).
-	if risk.Class != domain.RiskDocsMechanical && !command {
+	reviewOnly := !command && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		return check.Kind == domain.CheckReview && check.Required
+	})
+	if risk.Class != domain.RiskDocsMechanical && !command && !reviewOnly {
 		own, err := c.ownDelivery(d)
 		if err != nil {
 			return acceptanceDecision{}, err

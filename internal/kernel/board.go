@@ -300,9 +300,16 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	slices.SortStableFunc(lanes, func(a, b domain.BoardLane) int {
 		return cmp.Or(cmp.Compare(statusRank(a.Status), statusRank(b.Status)), cmp.Compare(a.Objective.Priority, b.Objective.Priority), cmp.Compare(a.Objective.Ordinal, b.Objective.Ordinal))
 	})
-	return domain.BoardView{
+	board := domain.BoardView{
 		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: archived,
 	}
+	if rows := rowsKR[domain.UnfiledKR]; len(rows) > 0 {
+		board.Unfiled = new(buildLane(domain.ObjectiveProgress{
+			Objective:  domain.Objective{ID: unfiledObjective, Title: "Unfiled"},
+			KeyResults: []domain.KRProgress{{KeyResult: domain.KeyResult{ID: domain.UnfiledKR, Title: "Unfiled"}}},
+		}))
+	}
+	return board
 }
 
 // Folded dossiers keep their numbers even though their attempts appear under another row.

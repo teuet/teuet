@@ -2251,6 +2251,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Published      map[domain.ID]string      `json:"published,omitempty"`
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
+			ScopedBase     string                    `json:"scoped_base,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 		}
@@ -2305,6 +2306,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				// of a failed post-merge check runs on the head of the item's branch instead, which
 				// it does name (SPEC §4.5).
 				var err error
+				if slices.ContainsFunc(verifier.Checks, func(check domain.Check) bool { return check.ID == domain.ScopedCheckID }) {
+					if verifier.ScopedBase, err = scopedProbeBase(ctx, tx, *d); err != nil {
+						return "", err
+					}
+				}
 				if verifier.MainHead, err = repeatsPostMergeCheck(ctx, tx, *d); err != nil {
 					return "", err
 				}
@@ -2925,6 +2931,11 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
 			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
+		}
+		for _, t := range d.RepoTargets {
+			if t.RepoID == repoID {
+				candidate.PreserveDirtyCheckout = t.PreserveDirtyCheckout
+			}
 		}
 		target, err := PublicationTarget(ctx, tx, *d, repo, ref)
 		if err != nil {

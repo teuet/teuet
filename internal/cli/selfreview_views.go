@@ -52,6 +52,14 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 		}
 	}
 
+	if len(view.Unfiled) > 0 {
+		fmt.Fprintf(&b, "\nUnfiled (%d)\n", len(view.Unfiled))
+		for _, n := range view.DAG {
+			if n.KRID == domain.UnfiledKR {
+				fmt.Fprintf(&b, "  %s  %s  (%s)\n", n.Handle, n.Goal, n.State)
+			}
+		}
+	}
 	if len(view.Closed) > 0 {
 		fmt.Fprintf(&b, "\nClosed (%d)\n", len(view.Closed))
 		for _, op := range view.Closed {

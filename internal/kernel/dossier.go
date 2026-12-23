@@ -59,7 +59,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 			if item.FailOnBase && !oneRepository {
 				return domain.Intent{}, invalid("fail_on_base checks require a single repository")
 			}
-		case domain.CheckHuman:
+		case domain.CheckHuman, domain.CheckReview:
 		case domain.CheckMutation:
 			if !oneRepository {
 				return domain.Intent{}, invalid("mutation checks require a single repository")
@@ -295,6 +295,9 @@ func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
 }
 
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	if draft.Priority < 0 {
+		return domain.Dossier{}, invalid("priority must be nonnegative")
+	}
 	if draft.DueOn != "" && c.actor.Kind != domain.PrincipalHuman {
 		return domain.Dossier{}, ErrForbidden
 	}
@@ -308,8 +311,15 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		}
 		draft.Owner = owner
 	}
-	if strings.TrimSpace(string(draft.KRID)) == "" || strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
-		return domain.Dossier{}, invalid("dossier requires a key result and human owner")
+	if strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
+		return domain.Dossier{}, invalid("dossier requires a human owner")
+	}
+	if draft.KRID == "" {
+		var err error
+		draft.KRID, err = c.unfiled()
+		if err != nil {
+			return domain.Dossier{}, err
+		}
 	}
 	if err := c.requireOpenKR(draft.KRID); err != nil {
 		return domain.Dossier{}, err
@@ -364,7 +374,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	}
 	required := 0
 	for _, item := range draft.Intent.Acceptance {
-		if item.Required {
+		if item.Required && item.Kind != domain.CheckReview {
 			required++
 		}
 	}
@@ -392,6 +402,9 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		TaskType: strings.TrimSpace(draft.TaskType), Tags: draft.Tags,
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
+	}
+	if draft.Priority != 0 {
+		d.Priority = &draft.Priority
 	}
 	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
 	if err != nil {

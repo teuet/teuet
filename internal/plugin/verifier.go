@@ -115,6 +115,9 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 	case req.Unavailable != "":
 		evidence.Result = domain.VerificationInconclusive
 		evidence.commandEvidence = &commandEvidence{Error: req.Unavailable, FailureClass: domain.FailureEnvironment}
+	case req.Check.ID == domain.ScopedCheckID && req.Check.Spec == domain.ScopedCheckSpec:
+		evidence.Result = domain.VerificationPass
+		evidence.commandEvidence = &commandEvidence{Stdout: "No affected Go packages. No command ran."}
 	case req.Check.Kind == domain.CheckMutation:
 		evidence.Result, evidence.Mutation = v.verifyMutation(ctx, req, env)
 	case req.Check.Kind == domain.CheckProbe && req.Check.FailOnBase:

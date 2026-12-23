@@ -26,7 +26,7 @@ Commands:
   init --owner ID           Create the local ledger
   watch|serve               Run L0 with a Unix socket and optional authenticated HTTP
   join                     Join a team on this machine
-  home                     Show which ledger this command uses
+  home                     List project spaces and their repositories
   calibrate                 Report whether a default is binding over a lookback window (--window, --propose)
   budget set                Set the team spend reference (cost never gates)
   node register|run|retire  Register, run, or retire a pull-only node
@@ -45,6 +45,7 @@ Commands:
   okr prune                 List or remove (--apply) orphaned Objective/KR records
   alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
+  do [options] "work"        Create and follow work in the current project space
   dossier add|show          Create a dossier, or print its view as JSON
   dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
@@ -97,7 +98,7 @@ Commands:
 Run teuet <command> --help for options.
 Operator commands print compact text when stdout is a TTY and JSON otherwise; pass --text or --json to override.
 Short IDs (last 8 characters) are accepted wherever an ID is expected.
-Use teuet home to see which ledger your checkout uses.
+Use teuet home to list the project spaces on this machine.
 l3 wait exits 0 with new items, a distinct nonzero status on --timeout, or 1/2 on a real error.
 `
 
@@ -187,12 +188,12 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 	var runOut func(string, bool) error
 	subMode := outputAuto
 	switch {
+	case args[0] == "do":
+		return doCLI(ctx, args[1:], *home, targetFlags, session, rootMode, stdout, stderr, dial, watchDeps)
 	case args[0] == "home":
-		dir, why, err := selectHome(ctx, *home, reason, args[0])
-		if err != nil {
+		if err := listProjectSpaces(ctx, *home, stdout); err != nil {
 			return printError(stderr, err, 1)
 		}
-		fmt.Fprintf(stdout, "%s (%s)\n", dir, why)
 		return 0
 	case args[0] == "ledger":
 		return ledgerCLI(ctx, args[1:], selected, targetFlags, rootMode, stdout, stderr)
@@ -466,7 +467,11 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 				return runRemoteOperator(ctx, target, parsed, stdout, jsonOut, dial)
 			}
 			req := request{Args: args, session: target.L3Session, JournalContent: parsed.journalContent}
-			return callLocal(ctx, home, req, stdout, jsonOut)
+			err = callLocal(ctx, home, req, stdout, jsonOut)
+			if errors.Is(err, errWatcherUnavailable) && (args[0] == "show" || len(args) > 1 && args[0] == "dossier" && args[1] == "show") {
+				return showOffline(ctx, home, parsed, stdout, jsonOut, watchDeps)
+			}
+			return err
 		}
 	}
 	if runOut != nil {

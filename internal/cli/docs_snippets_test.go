@@ -345,7 +345,12 @@ func runDocsCommandSafely(t *testing.T, cmdline string, tokens []string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
-	code := runCLI(ctx, args, &stdout, &stderr, docsSafeDial(), watchDeps{}, docsSafeDiscover())
+	deps, dial := watchDeps{}, docsSafeDial()
+	if len(tokens) > 1 && tokens[1] == "do" {
+		args = append(args, "--no-repo", "--detach")
+		deps, dial = defaultWatchDeps(), dialCommand
+	}
+	code := runCLI(ctx, args, &stdout, &stderr, dial, deps, docsSafeDiscover())
 	if code == 2 {
 		t.Errorf("%s: looks like a flag the CLI does not recognize (exit 2): %s", cmdline, stderr.String())
 	}

@@ -568,6 +568,9 @@ const MaxPackagesBrokenOnBase = 20
 // when that is not the merged commit of the item (SPEC §4.5).
 const TestedCommitField = "tested_commit"
 
+// ScopedBaseField names the base snapshot used to select the affected Go packages.
+const ScopedBaseField = "scoped_base"
+
 const EventHostedTokenUsage EventKind = "hosted_l3.token_usage"
 
 type EventDetail struct {

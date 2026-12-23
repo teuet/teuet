@@ -435,6 +435,7 @@ type WaitChain struct {
 
 // GoalsView is the L0-computed Goals & Dependencies read contract for CLI and web SPA (SPEC §1.3 K4, §14.1–§14.2).
 type GoalsView struct {
+	Unfiled         []ID                `json:"unfiled,omitempty"`
 	HistorySince    *time.Time          `json:"history_since,omitempty"`
 	ContractVersion int                 `json:"contract_version"`
 	AsOf            time.Time           `json:"as_of"`
@@ -654,6 +655,7 @@ type BoardView struct {
 	AsOf            time.Time         `json:"as_of"`
 	Stages          []BoardStageCount `json:"stages"`
 	Lanes           []BoardLane       `json:"lanes"`
+	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
 	Archived []BoardLane  `json:"archived"`
 	Status   []StatusLine `json:"status"`

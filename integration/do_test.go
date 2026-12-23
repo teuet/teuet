@@ -1,0 +1,782 @@
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/testutil"
+)
+
+type doFixture struct {
+	bin, home string
+	env       []string
+}
+
+func newDoFixture(t *testing.T) doFixture {
+	t.Helper()
+	bin, err := buildTeuet()
+	check(t, err)
+	home := testutil.SocketDir(t)
+	commands := filepath.Join(home, "bin")
+	check(t, os.Mkdir(commands, 0o700))
+	check(t, os.Symlink(fakeBinary(t), filepath.Join(commands, "teuet-runtime-codex")))
+	check(t, os.Symlink("/bin/true", filepath.Join(commands, "codex")))
+	script := filepath.Join(home, "deliver.sh")
+	check(t, os.WriteFile(script, []byte(`case "$TEUET_RUN_ROLE" in
+worker)
+    if [ -n "$TEUET_FAKE_DO_GATE" ]; then
+        gate="$TEUET_FAKE_DO_GATE/$TEUET_DOSSIER_ID"
+        if [ ! -f "$gate.started" ]; then
+            printf '%s\n' retained > progress.txt
+            touch "$gate.started"
+        fi
+        printf '%s\n' "$$" > "$gate.worker"
+        while [ ! -f "$gate.release" ]; do sleep 0.05; done
+        test "$(cat progress.txt)" = retained || exit 1
+        rm progress.txt
+    fi
+    if [ -f go.mod ]; then
+        file=answer.go
+        printf '%s\n' 'package sample' 'func answer() int { return 6 * 7 }' > "$file"
+    else
+        file="delivery-$TEUET_DOSSIER_ID.txt"
+        printf '%s\n' delivered > "$file"
+    fi
+    git add -- "$file"
+    git -c user.name=alice -c user.email=alice@example.invalid commit -m "Write delivery"
+    ;;
+reviewer)
+    if [ -f go.mod ]; then
+        printf '%s\n' 'Reviewed answer.go:2.' 'Review-Disposition: approve'
+    else
+        printf 'Reviewed delivery-%s.txt:1.\nReview-Disposition: approve\n' "$TEUET_DOSSIER_ID"
+    fi
+    ;;
+esac
+`), 0o700))
+	return doFixture{bin, home, append(os.Environ(), "HOME="+home, "USER=alice",
+		"PATH="+commands+string(os.PathListSeparator)+os.Getenv("PATH"), "TEUET_FAKE_SCRIPT="+script,
+		"TEUET_FAKE_REMAINING_UNITS=100", "TEUET_FAKE_CAPACITY_UNITS=100")}
+}
+
+func (f doFixture) command(ctx context.Context, repo gitRepo, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--json"}, args...)...)
+	cmd.Dir, cmd.Env = repo.root, f.env
+	return cmd
+}
+
+func doEventItem(t *testing.T, out []byte, eventName string) domain.Dossier {
+	t.Helper()
+	for line := range bytes.SplitSeq(bytes.TrimSpace(out), []byte("\n")) {
+		var event struct {
+			Event string          `json:"event"`
+			Data  json.RawMessage `json:"data"`
+		}
+		if len(line) == 0 || line[0] != '{' {
+			continue // combined subprocess log may include diagnostics
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatalf("unexpected event output %q: %v", line, err)
+		}
+		if event.Event == eventName {
+			var item domain.Dossier
+			check(t, json.Unmarshal(event.Data, &item))
+			return item
+		}
+	}
+	t.Fatalf("no %s event in %s", eventName, tail(out, 2000))
+	return domain.Dossier{}
+}
+
+func TestDoFreshCheckout(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	for _, dirty := range []bool{false, true} {
+		base := g.run("rev-parse", "HEAD")
+		index := g.run("write-tree")
+		local := filepath.Join(g.root, "local.txt")
+		if dirty {
+			check(t, os.WriteFile(local, []byte("local change\n"), 0o600))
+			g.run("add", "local.txt")
+			index = g.run("write-tree")
+		}
+		cmd := f.command(ctx, g, "do", "Write the delivery file")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("teuet do: %v\n%s\n%s", err, stderr.String(), tail(out, 6500))
+		}
+		notice, result := bytes.Index(out, []byte("No check command is configured")), bytes.LastIndex(out, []byte("no check ran"))
+		if notice < 0 || notice > bytes.Index(out, []byte(`"event":"created"`)) ||
+			result < bytes.LastIndex(bytes.TrimSpace(out), []byte("\n")) || !bytes.Contains(out, []byte("(same vendor)")) {
+			t.Fatalf("missing review-only or same-vendor reporting: %s", out)
+		}
+		created := doEventItem(t, out, "created")
+		closed := doEventItem(t, out, "result")
+		equal(t, "standing key result", created.KRID, domain.UnfiledKR)
+		equal(t, "same item", created.ID, closed.ID)
+		equal(t, "closed", closed.State, domain.DossierConfirmed)
+		if head := g.run("rev-parse", "HEAD"); head == base {
+			t.Fatalf("checkout branch did not advance from %s", base)
+		}
+		if dirty {
+			got, err := os.ReadFile(local)
+			check(t, err)
+			equal(t, "uncommitted file", string(got), "local change\n")
+			equal(t, "index untouched", g.run("write-tree"), index)
+			if !bytes.Contains(out, []byte("git read-tree -m -u")) {
+				t.Fatalf("missing checkout instructions: %s", tail(out, 2000))
+			}
+		} else {
+			equal(t, "clean checkout", g.run("status", "--porcelain"), "")
+		}
+		view, err := f.command(ctx, g, "dossier", "show", string(closed.ID)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("inspect stopped project space: %v\n%s", err, view)
+		}
+	}
+}
+
+func TestDoConcurrentCheckout(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	type running struct {
+		command  *exec.Cmd
+		out, err bytes.Buffer
+	}
+	var runs [5]running
+	for i := range runs {
+		r := &runs[i]
+		r.command = f.command(ctx, g, "do", "Write one delivery")
+		r.command.Stdout, r.command.Stderr = &r.out, &r.err
+		check(t, r.command.Start())
+	}
+	ids := map[domain.ID]bool{}
+	for i := range runs {
+		r := &runs[i]
+		if err := r.command.Wait(); err != nil {
+			t.Fatalf("teuet do %d: %v\n%s\n%s", i, err, &r.err, tail(r.out.Bytes(), 3500))
+		}
+		item := doEventItem(t, r.out.Bytes(), "result")
+		equal(t, "closed", item.State, domain.DossierConfirmed)
+		ids[item.ID] = true
+	}
+	equal(t, "separate items", len(ids), len(runs))
+	equal(t, "clean checkout", strings.TrimSpace(g.run("status", "--porcelain")), "")
+	sockets, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "watch.sock"))
+	check(t, err)
+	equal(t, "no watcher left", len(sockets), 0)
+}
+
+func TestDoSpaceAssignmentAndDetach(t *testing.T) {
+	first, second := newGitRepo(t), newGitRepo(t)
+	first.commit("base")
+	second.commit("base")
+	secondRoot := filepath.Join(filepath.Dir(second.root), "bob")
+	check(t, os.Rename(second.root, secondRoot))
+	second.root = secondRoot
+	f := newDoFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	run := func(g gitRepo, args ...string) []byte {
+		t.Helper()
+		cmd := f.command(ctx, g, args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("teuet %v: %v\n%s\n%s", args, err, raw, &stderr)
+		}
+		return raw
+	}
+	for _, g := range []gitRepo{first, second} {
+		out := run(g, "do", "--detach", "Write the delivery")
+		item := doEventItem(t, out, "created")
+		equal(t, "detached work remains open", item.State, domain.DossierOpen)
+		if !bytes.Contains(out, []byte("starts when a machine can take it")) {
+			t.Fatalf("missing queue message in %s", out)
+		}
+	}
+	raw := run(second, "do", "--space", "checkout", "--detach", "Use the first space")
+	doEventItem(t, raw, "created")
+	for _, args := range [][]string{{"do", "--detach", "Ambiguous"}, {"do", "--detach", "--space", "unknown", "Unknown space"}} {
+		if raw, err := f.command(ctx, second, args...).CombinedOutput(); err == nil || !bytes.Contains(raw, []byte("project space")) {
+			t.Fatalf("teuet %v = %v, %s", args, err, raw)
+		}
+	}
+	spaces := run(first, "home")
+	for _, path := range []string{first.root, second.root} {
+		if !bytes.Contains(spaces, []byte(path)) {
+			t.Fatalf("missing repository %s in %s", path, spaces)
+		}
+	}
+}
+
+func TestDoRemoteDetach(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	fleet := newM2Fleet(t, t.TempDir())
+	repo := fleet.registerRepo(g)
+	const token = "fixture-do-token"
+	issueTeamToken(t, fleet.l0, owner, owner.ID, token, domain.TokenScope{})
+	server, err := api.NewServer(api.Config{Mode: "team", Service: fleet.l0, Clock: fleet.clock})
+	check(t, err)
+	remote := httptest.NewServer(server.Handler(api.TransportHTTP))
+	defer remote.Close()
+	f := newDoFixture(t)
+	tokenPath := filepath.Join(f.home, "operator.token")
+	check(t, os.WriteFile(tokenPath, []byte(token+"\n"), 0o600))
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	cmd := f.command(ctx, g, "--server", remote.URL, "--token-file", tokenPath, "do", "--detach", "Write a delivery remotely")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("remote teuet do: %v\n%s\n%s", err, out, &stderr)
+	}
+	item := doEventItem(t, out, "created")
+	stored, err := fleet.l0.Dossier(ctx, item.ID)
+	check(t, err)
+	equal(t, "remote item is open", stored.State, domain.DossierOpen)
+	equal(t, "remote repository selected", stored.RepoTargets[0].RepoID, repo.ID)
+	equal(t, "remote item is unfiled", stored.KRID, domain.UnfiledKR)
+	_, err = os.Stat(filepath.Join(f.home, ".teuet"))
+	if !os.IsNotExist(err) {
+		t.Fatalf("remote detach initialized local state: %v", err)
+	}
+}
+
+func TestDoScopedGoCheck(t *testing.T) {
+	g := newGitRepo(t)
+	for name, content := range map[string]string{
+		"go.mod":         "module example.invalid/sample\n\ngo 1.24\n",
+		"answer.go":      "package sample\nfunc answer() int { return 42 }\n",
+		"answer_test.go": "package sample\nimport \"testing\"\nfunc TestAnswer(t *testing.T) { if answer() != 42 { t.Fail() } }\n",
+	} {
+		check(t, os.WriteFile(filepath.Join(g.root, name), []byte(content), 0o600))
+	}
+	g.run("add", ".")
+	g.run("commit", "-m", "Initial module")
+	f := newDoFixture(t)
+	cache, err := exec.Command("go", "env", "GOCACHE").Output()
+	check(t, err)
+	f.env = append(f.env, "GOCACHE="+strings.TrimSpace(string(cache)))
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	cmd := f.command(ctx, g, "do", "Update the answer")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("scoped verification: %v\n%s\n%s", err, &stderr, tail(out, 4500))
+	}
+	item := doEventItem(t, out, "result")
+	equal(t, "scoped item closed", item.State, domain.DossierConfirmed)
+	raw, err := f.command(ctx, g, "dossier", "show", string(item.ID)).Output()
+	check(t, err)
+	var view struct {
+		ProbeResults []domain.ProbeResult `json:"probe_results"`
+		Verdicts     []domain.Verdict     `json:"verdicts"`
+	}
+	check(t, json.Unmarshal(raw, &view))
+	var scoped, reviewed bool
+	for _, probe := range view.ProbeResults {
+		scoped = scoped || probe.CheckID == domain.ScopedCheckID && probe.Result == domain.VerificationPass
+	}
+	for _, verdict := range view.Verdicts {
+		reviewed = reviewed || verdict.Provenance == domain.VerdictAgent && verdict.Decision == domain.DecisionApprove
+	}
+	equal(t, "default Go probe passed", scoped, true)
+	equal(t, "small delivery reviewed", reviewed, true)
+	got, err := os.ReadFile(filepath.Join(g.root, "answer.go"))
+	check(t, err)
+	if !bytes.Contains(got, []byte("6 * 7")) {
+		t.Fatalf("delivery did not land: %s", got)
+	}
+}
+
+func (f doFixture) run(t *testing.T, g gitRepo, args ...string) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	defer cancel()
+	cmd := f.command(ctx, g, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("teuet %v: %v\n%s\n%s", args, err, tail(raw, 5000), &stderr)
+	}
+	return raw
+}
+
+type doProcess struct {
+	cmd *exec.Cmd
+	log string
+}
+
+func (f doFixture) start(t *testing.T, g gitRepo, args ...string) doProcess {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+	log, err := os.CreateTemp(f.home, "do-log-")
+	check(t, err)
+	cmd := f.command(ctx, g, args...)
+	cmd.Stdout = log
+	cmd.Stderr = log
+	t.Cleanup(cancel)
+	check(t, cmd.Start())
+	check(t, log.Close())
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	})
+	return doProcess{cmd, log.Name()}
+}
+
+func (p doProcess) output() []byte {
+	raw, _ := os.ReadFile(p.log)
+	return raw
+}
+
+func (p doProcess) wait(t *testing.T, code int) []byte {
+	t.Helper()
+	err := p.cmd.Wait()
+	raw := p.output()
+	if p.cmd.ProcessState.ExitCode() != code {
+		t.Fatalf("teuet exited with %v, expected %d\n%s", err, code, tail(raw, 6000))
+	}
+	return raw
+}
+
+func (p doProcess) created(t *testing.T) domain.Dossier {
+	t.Helper()
+	var raw []byte
+	(&cliFixture{t: t, watcherLog: p.log}).poll("the created item", func() bool {
+		raw = p.output()
+		return bytes.Contains(raw, []byte(`"event":"created"`)) && bytes.HasSuffix(raw, []byte("\n"))
+	})
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		if bytes.Contains(line, []byte(`"event":"created"`)) {
+			return doEventItem(t, line, "created")
+		}
+	}
+	t.Fatal("missing created event")
+	return domain.Dossier{}
+}
+
+func (f doFixture) gated(t *testing.T) (doFixture, string) {
+	t.Helper()
+	gate := t.TempDir()
+	f.env = append(slices.Clone(f.env), "TEUET_FAKE_DO_GATE="+gate)
+	return f, gate
+}
+
+func doGate(t *testing.T, gate string, id domain.ID, action string) {
+	t.Helper()
+	path := filepath.Join(gate, string(id)+"."+action)
+	if action == "release" {
+		check(t, os.WriteFile(path, nil, 0o600))
+		return
+	}
+	(&cliFixture{t: t}).poll("worker entering its worktree", func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
+}
+
+type doView struct {
+	domain.DossierView
+	Runs []struct {
+		domain.Run
+		Tokens domain.Reading[int64]   `json:"tokens"`
+		Cost   domain.Reading[float64] `json:"cost"`
+	} `json:"runs"`
+}
+
+func (f doFixture) view(t *testing.T, g gitRepo, id domain.ID) doView {
+	t.Helper()
+	return decodeJSON[doView](t, f.run(t, g, "dossier", "show", string(id)))
+}
+
+func (f doFixture) watcher(t *testing.T) *cliFixture {
+	t.Helper()
+	homes, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "ledger.sqlite"))
+	check(t, err)
+	equal(t, "one project space", len(homes), 1)
+	p := &cliFixture{t: t, home: filepath.Dir(homes[0]), bin: f.bin}
+	p.start("50ms")
+	return p
+}
+
+func (f doFixture) keyResult(t *testing.T, g gitRepo) domain.ID {
+	t.Helper()
+	o := decodeID(t, f.run(t, g, "objective", "add", "--title", "Finish the delivery"))
+	return decodeID(t, f.run(t, g, "kr", "add", "--objective", string(o), "--title", "Write the change"))
+}
+
+func TestDoInterruptAndTerminalClose(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			g := newGitRepo(t)
+			g.commit("base")
+			f := newDoFixture(t)
+			f, gate := f.gated(t)
+			if sig == syscall.SIGHUP {
+				ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
+				defer cancel()
+				r, w, err := os.Pipe()
+				check(t, err)
+				defer r.Close()
+				cmd := f.command(ctx, g, "do", "Write a delivery")
+				cmd.Stdout, cmd.Stderr = w, w
+				check(t, cmd.Start())
+				defer func() { cancel(); _ = cmd.Wait() }()
+				check(t, w.Close())
+				lines := bufio.NewScanner(r)
+				for lines.Scan() && !bytes.Contains(lines.Bytes(), []byte(`"event":"created"`)) {
+				}
+				check(t, lines.Err())
+				item := doEventItem(t, lines.Bytes(), "created")
+				doGate(t, gate, item.ID, "worker")
+				check(t, cmd.Process.Signal(sig))
+				check(t, r.Close())
+				doGate(t, gate, item.ID, "release")
+				check(t, cmd.Wait())
+				equal(t, "closed with terminal and pipe gone", f.view(t, g, item.ID).Dossier.State, domain.DossierConfirmed)
+				return
+			}
+			p := f.start(t, g, "do", "Write a delivery")
+			item := p.created(t)
+			doGate(t, gate, item.ID, "worker")
+			check(t, p.cmd.Process.Signal(sig))
+
+			p.wait(t, 1)
+			before := f.view(t, g, item.ID)
+			equal(t, "interrupted item stays in progress", before.Dossier.State, domain.DossierRunning)
+			if before.Dossier.Delivery != nil {
+				t.Fatal("interruption recorded a delivery")
+			}
+			var stopped domain.Run
+			for _, run := range before.Runs {
+				if run.Outcome != nil {
+					stopped = run.Run
+				}
+			}
+			if stopped.SessionID == "" || stopped.WorktreePath == "" || stopped.Outcome == nil || *stopped.Outcome != domain.RunCancelled {
+				t.Fatalf("missing interrupted receipt: %+v", stopped)
+			}
+			raw, err := os.ReadFile(filepath.Join(stopped.WorktreePath, "progress.txt"))
+			check(t, err)
+			equal(t, "unfinished change kept", string(raw), "retained\n")
+
+			watcher := f.watcher(t)
+			client, err := api.NewClient(api.ClientConfig{UnixSocket: filepath.Join(watcher.home, "watch.sock")})
+			check(t, err)
+			kr := f.keyResult(t, g)
+			check(t, os.Remove(filepath.Join(gate, string(item.ID)+".worker")))
+			resumed := f.start(t, g, "do", "--continue")
+			doGate(t, gate, item.ID, "worker")
+			active, err := client.DossierView(t.Context(), item.ID)
+			check(t, err)
+			var last domain.Run
+			for _, run := range active.Runs {
+				if run.Outcome == nil && run.LeaseEpoch > 0 {
+					last = run
+				}
+			}
+			equal(t, "active session", last.SessionID, stopped.SessionID)
+			if len(active.ArtifactLinks) == 0 {
+				t.Fatal("resumed item has no recorded evidence")
+			}
+			if last.LeaseEpoch == 0 || last.Outcome != nil {
+				t.Fatalf("resumed run is not leased: %+v", last)
+			}
+			for _, destination := range []domain.ID{kr, domain.UnfiledKR} {
+				arg := string(destination)
+				if destination == domain.UnfiledKR {
+					arg = "none"
+				}
+				f.run(t, g, "dossier", "move", string(item.ID), "--kr", arg)
+				moved, err := client.DossierView(t.Context(), item.ID)
+				check(t, err)
+				equal(t, "moved running item", moved.Dossier.KRID, destination)
+				if !slices.EqualFunc(active.Runs, moved.Runs, func(a, b domain.Run) bool {
+					// Heartbeats can update timing while the item moves.
+					a.LeaseExpiresAt, b.LeaseExpiresAt = nil, nil
+					a.LastEventAt, b.LastEventAt = nil, nil
+					return reflect.DeepEqual(a, b)
+				}) {
+					t.Fatal("move altered the runs")
+				}
+				if !reflect.DeepEqual(active.ArtifactLinks, moved.ArtifactLinks) ||
+					!reflect.DeepEqual(active.Artifacts, moved.Artifacts) {
+					t.Fatal("move altered recorded evidence")
+				}
+			}
+			check(t, resumed.cmd.Process.Signal(sig))
+			resumed.wait(t, 1)
+			doGate(t, gate, item.ID, "release")
+			equal(t, "resumed item closed", doEventItem(t, f.run(t, g, "do", "--continue"), "result").ID, item.ID)
+			after := f.view(t, g, item.ID)
+			for _, run := range after.Runs {
+				if run.Role == domain.RunWorker && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
+					equal(t, "completed session", run.SessionID, stopped.SessionID)
+					equal(t, "completed in retained worktree", run.WorktreePath, stopped.WorktreePath)
+					return
+				}
+			}
+			t.Fatal("no completed worker")
+		})
+	}
+}
+
+func TestDoTakeover(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f, gate := newDoFixture(t).gated(t)
+	blocked := doEventItem(t, f.run(t, g, "do", "--detach", "--capability", "unavailable", "Hold the second item"), "created")
+	first := f.start(t, g, "do", "Write the first delivery")
+	a := first.created(t)
+	doGate(t, gate, a.ID, "worker")
+	second := f.start(t, g, "do", "--depends-on", string(blocked.ID), "Write the second delivery")
+	b := second.created(t)
+	doGate(t, gate, a.ID, "release")
+	equal(t, "first item closed", doEventItem(t, first.wait(t, 0), "result").ID, a.ID)
+	homes, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "watch.sock"))
+	check(t, err)
+	if len(homes) == 0 {
+		dirs, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "ledger.sqlite"))
+		check(t, err)
+		equal(t, "one space after takeover", len(dirs), 1)
+		homes = []string{filepath.Join(filepath.Dir(dirs[0]), "watch.sock")}
+	}
+	client, err := api.NewClient(api.ClientConfig{UnixSocket: homes[0]})
+	check(t, err)
+	(&cliFixture{t: t, watcherLog: second.log}).poll("second command serving the ledger", func() bool {
+		_, err := client.Me(t.Context())
+		return err == nil
+	})
+	equal(t, "second stays open after first exits", f.view(t, g, b.ID).Dossier.State, domain.DossierOpen)
+	f.run(t, g, "order", string(b.ID), "--after", "none")
+	doGate(t, gate, b.ID, "release")
+	equal(t, "second item closed", doEventItem(t, second.wait(t, 0), "result").ID, b.ID)
+}
+
+func TestDoOptionsAndWorktree(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	base := doEventItem(t, f.run(t, g, "do", "--detach", "Establish the project space"), "created")
+	f.watcher(t)
+	kr := f.keyResult(t, g)
+	linked := gitRepo{t: t, root: filepath.Join(t.TempDir(), "bob")}
+	g.run("worktree", "add", "--detach", linked.root, "HEAD")
+	repoTarget := fmt.Sprintf(`{"repo_id":%q,"paths_hint":["delivery.txt"]}`, base.RepoTargets[0].RepoID)
+	args := []string{"--goal", "Write a filed delivery", "--title", "Write delivery", "--kr", string(kr),
+		"--depends-on", string(base.ID), "--repo-target", repoTarget, "--check", "test -f delivery.txt",
+		"--check", `{"id":"read","kind":"human","spec":"alice reads the file","required":true}`,
+		"--complexity", "M", "--task-type", "implementation", "--tag", "sample", "--capability", "codex",
+		"--min-model-tier", "mid", "--owner", "alice", "--due", "2030-01-03", "--tokens-cap", "2000",
+		"--wall-cap", "15m", "--cost-cap", "1", "--priority", "4"}
+	added := decodeJSON[domain.Dossier](t, f.run(t, g, append([]string{"dossier", "add"}, args...)...))
+	started := doEventItem(t, f.run(t, linked, append([]string{"do", "--detach"}, args...)...), "created")
+	equal(t, "do files into the selected key result", started.KRID, kr)
+	equal(t, "both worktrees use the same repository and space", started.RepoTargets[0].RepoID, base.RepoTargets[0].RepoID)
+	a, b := f.view(t, g, added.ID).Dossier, f.view(t, linked, started.ID).Dossier
+	// do adds a required delivery review and preserves a dirty checkout, which
+	// also changes its intent fingerprint. The caller supplied the repository and checks.
+	checks := b.Intent.Acceptance
+	if len(checks) != len(a.Intent.Acceptance)+1 || checks[len(checks)-1].Kind != domain.CheckReview ||
+		!checks[len(checks)-1].Required || !b.RepoTargets[0].PreserveDirtyCheckout {
+		t.Fatalf("missing do defaults: %+v, %+v", checks, b.RepoTargets)
+	}
+	b.Intent.Acceptance = checks[:len(checks)-1]
+	b.RepoTargets[0].PreserveDirtyCheckout = false
+	for _, item := range []*domain.Dossier{&a, &b} {
+		item.ID, item.Handle, item.Intent.SHA256 = "", domain.Handle{}, ""
+		item.CreatedAt, item.LastEventAt = time.Time{}, time.Time{}
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("creation options differ:\nadd: %+v\ndo:  %+v", a, b)
+	}
+}
+
+func TestDoWaitsForOtherVendor(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	f.run(t, g, "do", "Land with one vendor")
+	f.watcher(t)
+	f.run(t, g, "autonomy", "set", "--other-vendor-wait", "-1")
+	raw := f.start(t, g, "do", "Wait at review").wait(t, 1)
+	setting := bytes.Index(raw, []byte("autonomy set --other-vendor-wait -1"))
+	if setting < 0 || setting > bytes.Index(raw, []byte(`"event":"created"`)) ||
+		!bytes.Contains(raw, []byte("waiting for another vendor")) {
+		t.Fatalf("missing review wait policy or result: %s", raw)
+	}
+	item := doEventItem(t, raw, "result")
+	equal(t, "remains at review", item.State, domain.DossierDelivered)
+}
+
+func doOnlineInstance(t *testing.T, p *cliFixture, client *api.Client, id domain.ID, previous string) string {
+	t.Helper()
+	var instance string
+	p.poll("background service heartbeat", func() bool {
+		view, err := client.Now(t.Context())
+		if err != nil || view.Nodes.Value == nil {
+			return false
+		}
+		for _, node := range *view.Nodes.Value {
+			if node.ID == id && node.Healthy {
+				instance = node.Instance
+				return instance != "" && instance != previous
+			}
+		}
+		return false
+	})
+	return instance
+}
+
+func TestDoLocalBackgroundService(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	f := newDoFixture(t)
+	raw := f.run(t, g, "do", "--detach", "Queue a delivery before a machine is online")
+	item := doEventItem(t, raw, "created")
+	if !bytes.Contains(raw, []byte("starts when a machine can take it")) {
+		t.Fatalf("missing offline message: %s", raw)
+	}
+	p := f.watcher(t)
+	const nodeID = "this-machine"
+	repo := item.RepoTargets[0].RepoID
+	p.run("node", "register", "--id", nodeID, "--repo", string(repo), "--runtime", "codex")
+	node := p.startNode(nodeID, "codex", "alice-pool", fixtureModels(domain.TierMid), f.env, repo, g)
+	p.watcherLog = node.logPath
+	client, err := api.NewClient(api.ClientConfig{UnixSocket: filepath.Join(p.home, "watch.sock")})
+	check(t, err)
+	instance := doOnlineInstance(t, p, client, nodeID, "")
+	p.poll("detached item to close by itself", func() bool {
+		d, err := client.DossierView(t.Context(), item.ID)
+		return err == nil && d.Dossier.State == domain.DossierConfirmed
+	})
+	followed := doEventItem(t, f.run(t, g, "do", "Follow the background service"), "result")
+	view := f.view(t, g, followed.ID)
+	for _, run := range view.Runs {
+		equal(t, "work belongs to the background service", run.NodeID, domain.ID(nodeID))
+	}
+	equal(t, "same background instance", doOnlineInstance(t, p, client, nodeID, ""), instance)
+}
+
+func TestDoJoinedBackgroundServiceAndRemoteFollow(t *testing.T) {
+	g := newGitRepo(t)
+	g.commit("base")
+	_, objects := newFixtureS3(t)
+	fleet := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
+	repo := fleet.registerRepo(g)
+	const invite, token = "fixture-do-invite", "fixture-do-operator"
+	const nodeID domain.ID = "bob"
+	inviteToken := issueTeamToken(t, fleet.l0, owner, "alice", invite, domain.TokenScope{InviteOnly: true})
+	issueTeamToken(t, fleet.l0, owner, owner.ID, token, domain.TokenScope{})
+	server := teamServer(t, api.Config{Service: fleet.l0, CAS: objects, Clock: fleet.clock})
+	client := teamClient(t, server, token)
+	f := newDoFixture(t)
+	runtime := fakeRuntimeJSON(t, "codex", "bob-pool", fixtureModels(domain.TierMid))
+	joinRaw := f.run(t, g, "join", server.URL, "--no-service", "--bind-l3", "--token-file", writeJoinInput(t, invite),
+		"--member", "alice", "--node", string(nodeID), "--runtime", runtime, "--repo", string(repo.ID)+"="+g.root)
+	profiles, err := filepath.Glob(filepath.Join(f.home, ".teuet", "projects", "*", "remote.json"))
+	check(t, err)
+	equal(t, "one joined project space", len(profiles), 1)
+	joinedHome := filepath.Dir(profiles[0])
+
+	gated, gate := f.gated(t)
+	p := gated.start(t, g, "do", "Interrupt joined foreground work")
+	item := p.created(t)
+	(&cliFixture{t: t, watcherLog: p.log}).poll("the joined worker entering its worktree", func() bool {
+		fleet.sweep()
+		_, err := os.Stat(filepath.Join(gate, string(item.ID)+".worker"))
+		return err == nil
+	})
+	check(t, p.cmd.Process.Signal(syscall.SIGINT))
+	p.wait(t, 1)
+	before, err := client.DossierView(t.Context(), item.ID)
+	check(t, err)
+	var stopped domain.Run
+	for _, run := range before.Runs {
+		if run.Outcome != nil {
+			stopped = run
+		}
+	}
+	if stopped.SessionID == "" || stopped.Outcome == nil {
+		t.Fatalf("missing joined interruption receipt: %+v", stopped)
+	}
+	resumed := f.start(t, g, "do", "--continue")
+	poll := &cliFixture{t: t, home: joinedHome, bin: f.bin, watcherLog: resumed.log}
+	poll.poll("joined item to close after immediate resume", func() bool {
+		fleet.sweep()
+		d, err := client.DossierView(t.Context(), item.ID)
+		return err == nil && d.Dossier.State == domain.DossierConfirmed
+	})
+	resumed.wait(t, 0)
+	after, err := client.DossierView(t.Context(), item.ID)
+	check(t, err)
+	for _, run := range after.Runs {
+		if run.Role == domain.RunWorker {
+			equal(t, "joined worker retains its session", run.SessionID, stopped.SessionID)
+		}
+	}
+
+	previous := doOnlineInstance(t, poll, client, nodeID, "")
+	background := poll.startProcess("joined-service", f.env, "node", "run", "--heartbeat-interval", "100ms", "--poll-interval", "50ms")
+	poll.watcherLog = background.logPath
+	instance := doOnlineInstance(t, poll, client, nodeID, previous)
+	joined := decodeJSON[kernel.JoinResult](t, joinRaw)
+	credentials := assertJoinedCredentials(t, fleet, poll, joinRaw, joined, inviteToken)
+	remote := newDoFixture(t)
+	tokenPath := writeJoinInput(t, credentials[domain.PrincipalHuman])
+	for _, follower := range []doProcess{
+		f.start(t, g, "do", "Follow the joined background service"),
+		remote.start(t, g, "--server", server.URL, "--token-file", tokenPath, "do", "Follow work from another machine"),
+	} {
+		item := follower.created(t)
+		poll.poll("background service to close followed work", func() bool {
+			fleet.sweep()
+			d, err := client.DossierView(t.Context(), item.ID)
+			return err == nil && d.Dossier.State == domain.DossierConfirmed
+		})
+		follower.wait(t, 0)
+		view, err := client.DossierView(t.Context(), item.ID)
+		check(t, err)
+		for _, run := range view.Runs {
+			equal(t, "runs stay on the background machine", run.NodeID, nodeID)
+		}
+		equal(t, "joined background instance stays in charge", doOnlineInstance(t, poll, client, nodeID, ""), instance)
+	}
+	if _, err := os.Stat(filepath.Join(remote.home, ".teuet", "node-state")); !os.IsNotExist(err) {
+		t.Fatalf("remote follower started a worker: %v", err)
+	}
+}

@@ -154,13 +154,14 @@ func IsFleetBranch(ref string) bool {
 
 // Candidate is one ready dossier delivery branch queued for merge onto TargetRef (SPEC §4.9).
 type Candidate struct {
-	DossierID       domain.ID
-	IntentRev       domain.Revision
-	RunID           domain.ID
-	Branch          string
-	CommitOID       string
-	TargetRef       string
-	OperationTarget string `json:",omitempty"`
+	DossierID             domain.ID
+	IntentRev             domain.Revision
+	RunID                 domain.ID
+	Branch                string
+	CommitOID             string
+	TargetRef             string
+	OperationTarget       string `json:",omitempty"`
+	PreserveDirtyCheckout bool   `json:",omitempty"`
 }
 
 // Batch is the merge brief of one repository. It carries exactly one candidate; the list is

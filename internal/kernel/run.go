@@ -541,6 +541,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
 		}
+		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
+			return invalid("probe scoped base is not valid for the check")
+		}
 		seen[p.CheckID] = true
 	}
 	return nil
@@ -600,6 +603,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// Like reused_from, the commit is a diagnostic of this result, kept on its audit event.
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
+		}
+		if input.ScopedBase != "" {
+			raw, _ := json.Marshal(input.ScopedBase)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ScopedBaseField, After: raw})
 		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
@@ -774,6 +781,14 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		if operationUnknown && qualityReceipt(req.ErrorClass) {
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
+		}
+		if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
+			evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
+			d, err := c.continueStopped(d, run, true)
+			if err != nil {
+				return run, err
+			}
+			return run, c.touch(d)
 		}
 		if stopped {
 			if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {

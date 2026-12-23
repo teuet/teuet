@@ -99,7 +99,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `owner` | principal (human) | Sole human with change authority over the item (§7.1). When an L3 with a registered token owner creates an item, L0 sets `owner` to that human regardless of the requested owner. Delegated approvals also cover older items whose `owner` is the grant's grantee. |
 | `rev` | int | Monotonic; incremented by every state-mutating change. Target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev:int, goal:text, acceptance:[]Check, sha256}`. A change creates a new `intent_rev` and hash; no approval is required. |
-| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. The kind `spot_check` was removed and is refused; an older list that carries one is still shown, and a required one needs human approval. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; before the merge the verifier runs the probe on both the protected branch and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. After the merge there is no base: the probe runs on the merged commit alone and that result decides. Absent, it defaults to `false` and the probe checks only the delivery (§4.11). |
+| `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human,review}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. The kind `spot_check` was removed and is refused; an older list that carries one is still shown, and a required one needs human approval. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; before the merge the verifier runs the probe on both the protected branch and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. After the merge there is no base: the probe runs on the merged commit alone and that result decides. Absent, it defaults to `false` and the probe checks only the delivery (§4.11). |
 | `complexity_tier` | enum{S, M, L}? | L0 stores the creator's tier when supplied and derives it otherwise (Appendix A). Routing (§4.3) and predictability (§13.2) use it. Older dossiers may lack a tier. |
 | `task_type` | string? | Routing context (§4.3). `requirement` and `design` mark an item filed so another item can depend on its plan/design note (§14.1); no other value is structured. |
 | `tags` | []string | Routing context (§4.3). |
@@ -797,17 +797,34 @@ Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates n
 
 ### 7.7 Ledger selection and onboarding
 
-`--home` overrides `TEUET_HOME`. Otherwise use the current repository's common Git
-directory as its identity across worktrees. Prefer its joined profile, then its
-project ledger, then the ledger at `~/.teuet` if that ledger serves the repository.
-Outside a repository, use the default home if it contains a ledger or joined
-profile. If a command needs a local ledger and none exists, suggest
-`teuet init --owner <name>` or `teuet join`. Commands that use no local ledger
-can run without one, including commands that connect to an explicit server.
-`teuet home` prints the selection and reason. Project homes live under
-`~/.teuet/projects/` with mode 0700 and a readable, distinct name. A single
-locked, atomically replaced assignment file records paths outside the worktree.
-A moved repository or conflicting claims stop selection and identify both paths.
+People and L3 use `teuet do "work"` to create an item. The command accepts the
+creation options of `dossier add`, including repeatable `--check` commands or
+JSON checks. Multiple goals create multiple items. When a Go module supplies
+the default check, the verifier computes the affected packages from the
+delivery. When there is no executable check, the CLI declares review as the
+required acceptance evidence. Standard dispatch, review and protected merge
+apply. Without `--kr`, the kernel uses one standing Unfiled key result per
+project space, outside objective progress. `dossier move ITEM --kr none` moves
+an item there and keeps its execution and evidence.
+
+`--home` overrides `TEUET_HOME`. Otherwise use the repository's common Git
+directory as its identity across worktrees. Select the joined project space
+when it serves the repository. `teuet do` creates a local project space if
+needed and can designate an existing one with `--space NAME`. Multiple space
+assignments require an explicit choice. `teuet home` lists space names and
+repositories. A locked, atomically replaced assignment file lives outside the
+worktree.
+
+By default `do` follows its items and reports the result. In a local project
+or joined project space, it follows work served by an available background
+service. If none can take the work, it can run the ordinary claim loop on this
+machine while following. The background service and foreground worker share
+access to the machine's worker state. On normal completion, the foreground
+worker finishes runs already started for other items before releasing it.
+Closing the terminal leaves the command running until its work finishes.
+Ctrl-C stops local runs started by this command and records their sessions for
+`--continue [ITEM]`. A second Ctrl-C exits immediately. `--detach` records work
+and returns without running a worker.
 
 `teuet join` accepts the full invitation at a hidden terminal prompt or with
 `--link-file`. Existing member-and-token invitation links and the explicit

@@ -326,7 +326,11 @@ func strictJSON[T any](reader io.Reader) (T, error) {
 }
 
 func checks(p *options) *[]domain.Check {
-	return repeated(p, "check", `acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
+	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
+		if command := strings.TrimSpace(raw); command != "" && !strings.HasPrefix(command, "{") {
+			digest := sha256.Sum256([]byte(command))
+			return domain.Check{ID: domain.ID(fmt.Sprintf("check-%x", digest[:8])), Kind: domain.CheckProbe, Spec: command, Required: true}, nil
+		}
 		check, err := strictJSON[domain.Check](strings.NewReader(raw))
 		if err == nil && check.Kind == domain.CheckMutation && check.ID == "" {
 			digest := sha256.Sum256([]byte(check.Spec))
@@ -361,7 +365,7 @@ func dossierFlags(p *options, add bool) dossierOptions {
 		noRepo = p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks")
 	}
 	return dossierOptions{
-		kr:         p.String("kr", "", "Key Result ID (required for a new dossier)"),
+		kr:         p.String("kr", "", "Key Result ID (optional)"),
 		goal:       p.String("goal", "", "goal (required for a new dossier)"),
 		title:      p.String("title", "", "short title, at most 80 characters (optional; derived from the goal when empty)"),
 		acceptance: checks(p),
@@ -390,8 +394,8 @@ func dossierFlags(p *options, add bool) dossierOptions {
 }
 
 func (d dossierOptions) validate() error {
-	if strings.TrimSpace(*d.kr) == "" || strings.TrimSpace(*d.goal) == "" {
-		return errors.New("a new dossier requires --kr and --goal")
+	if strings.TrimSpace(*d.goal) == "" {
+		return errors.New("a new dossier requires a goal")
 	}
 	if *d.noRepo && len(*d.targets) > 0 {
 		return errors.New("--no-repo and --repo-target exclude each other")

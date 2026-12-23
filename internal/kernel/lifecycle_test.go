@@ -49,7 +49,6 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 		edit func(*domain.DossierDraft)
 		want error
 	}{
-		{"empty KR", func(d *domain.DossierDraft) { d.KRID = "" }, ErrInvalid},
 		{"unknown KR", func(d *domain.DossierDraft) { d.KRID = "missing" }, store.ErrNotFound},
 		{"empty goal", func(d *domain.DossierDraft) { d.Intent.Goal = " " }, ErrInvalid},
 		{"unknown complexity", func(d *domain.DossierDraft) { d.ComplexityTier = ptr(domain.ComplexityTier("XL")) }, ErrInvalid},

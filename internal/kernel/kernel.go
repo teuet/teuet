@@ -98,6 +98,7 @@ type ProbeEvidence struct {
 	// TestedCommit is the commit the check ran on when the node chose it instead of the
 	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
 	TestedCommit string `json:",omitempty"`
+	ScopedBase   string `json:",omitempty"`
 }
 
 // ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).

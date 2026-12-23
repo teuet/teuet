@@ -30,6 +30,7 @@ export const messages = {
   "work.scope.label": { en: "Scope", zh: "范围" },
   "work.scope.open": { en: "Open {n}", zh: "进行中 {n}" },
   "work.scope.archived": { en: "Archived {n}", zh: "已归档 {n}" },
+  "work.unfiled": { en: "Unfiled", zh: "未归类" },
   "work.empty": { en: "No objectives recorded yet.", zh: "暂无已记录的目标。" },
   "work.status.in_progress": { en: "● In progress", zh: "● 进行中" },
   "work.status.idle": { en: "○ Idle · {n} KRs open", zh: "○ 空闲 · {n} 个关键结果待完成" },

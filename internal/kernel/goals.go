@@ -188,6 +188,11 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	}
 	view := buildGoalsView(objectives, krs, dossiers, rows, at)
 	view.FormerHandles = former
+	for _, d := range dossiers {
+		if d.KRID == domain.UnfiledKR && d.FoldedInto == nil {
+			view.Unfiled = append(view.Unfiled, d.ID)
+		}
+	}
 	return view, nil
 }
 
@@ -201,7 +206,9 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 	krToObj := make(map[domain.ID]domain.ID, len(krs))
 	for _, kr := range krs {
 		krsByObj[kr.ObjectiveID] = append(krsByObj[kr.ObjectiveID], kr)
-		krToObj[kr.ID] = kr.ObjectiveID
+		if kr.ID != domain.UnfiledKR {
+			krToObj[kr.ID] = kr.ObjectiveID
+		}
 	}
 	for objID := range krsByObj {
 		slices.SortFunc(krsByObj[objID], func(a, b domain.KeyResult) int {
@@ -239,6 +246,9 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 	objProgress := make([]domain.ObjectiveProgress, 0, len(sortedObjs))
 	closedProgress := []domain.ObjectiveProgress{}
 	for _, obj := range sortedObjs {
+		if obj.ID == unfiledObjective {
+			continue
+		}
 		objKRs := krsByObj[obj.ID]
 		krProg := make([]domain.KRProgress, 0, len(objKRs))
 		for _, kr := range objKRs {

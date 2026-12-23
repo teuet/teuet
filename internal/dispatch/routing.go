@@ -176,6 +176,7 @@ type armCandidate struct {
 	tagMatches   int
 	cost         *float64
 	score        *genome.ScoredArm
+	preferred    bool
 	units        *int // remaining units less the leased runs, nil when unmeasured
 
 	returning   bool // its pool is closed for a quota that returns soon
@@ -312,6 +313,7 @@ func entriesAllow(entries []domain.RoutingEntry, role domain.RunRole, runtime, m
 	}
 	for _, e := range entries {
 		switch {
+		case e.Prefer || e.Machine != "":
 		case e.Not:
 			if e.Covers(runtime, model) {
 				return false
@@ -326,6 +328,9 @@ func entriesAllow(entries []domain.RoutingEntry, role domain.RunRole, runtime, m
 
 func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role domain.RunRole, rebase bool, fleetRuntimes map[string]bool) bool {
 	for _, e := range entries {
+		if e.Machine != "" && role == domain.RunWorker && arm.node.ID != e.Machine {
+			return false
+		}
 		if e.Plain() && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
 			return false
 		}
@@ -477,6 +482,9 @@ func filterArms(
 			for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
 				if entriesAllow(entries, role, arm.pool.Runtime, modelName(choice.model), fleetRuntimes) {
 					choice.band = min(tierRank(choice.tier), target)
+					choice.preferred = role == domain.RunWorker && slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
+						return e.Prefer && e.Covers(choice.pool.Runtime, modelName(choice.model))
+					})
 					out = append(out, choice)
 				}
 			}
@@ -563,6 +571,7 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 			trueFirst(a.otherVendor, b.otherVendor),
 			trueFirst(a.previous, b.previous),
 			cmp.Compare(b.band, a.band),
+			trueFirst(a.preferred, b.preferred),
 			trueFirst(a.workTagMatch, b.workTagMatch),
 			cmp.Compare(b.resume, a.resume),
 			cmp.Compare(a.failed, b.failed),

@@ -1057,6 +1057,11 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	return true, a.runClaimedLease(ctx, pull)
 }
 
+// ErrInterrupted stops foreground work while leaving its session available for resume.
+var ErrInterrupted = errors.New("interrupted by the person running teuet do")
+
+const interruptedReceiptTimeout = 5 * time.Second
+
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
 	if errors.Is(err, errRunEnded) {
@@ -1071,6 +1076,11 @@ func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult
 		return err
 	}
 	err = a.recordReceipt(ctx, receipt)
+	if err != nil && context.Cause(ctx) == ErrInterrupted {
+		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptedReceiptTimeout)
+		defer cancel()
+		err = a.recordReceipt(receiptCtx, receipt)
+	}
 	_, _ = a.reportReserved(ctx, pull.Run.Runtime)
 	return err
 }
@@ -1130,24 +1140,39 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
 		return receipt, errRunEnded
 	}
+	interrupted := context.Cause(runCtx) == ErrInterrupted
+	uploadCtx := ctx
+	if interrupted {
+		receipt = interruptedRunReceipt(run, receipt)
+		var cancel context.CancelFunc
+		uploadCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), interruptedReceiptTimeout)
+		defer cancel()
+	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
-		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
-			if ctx.Err() != nil {
+		if err := a.uploadReceiptArtifacts(uploadCtx, &receipt); err != nil {
+			switch {
+			case interrupted:
+				receipt.Artifacts = nil
+			case context.Cause(ctx) == ErrInterrupted:
+				receipt = interruptedRunReceipt(run, receipt)
+				receipt.Artifacts = nil
+			case ctx.Err() != nil:
 				return receipt, ctx.Err()
+			default:
+				message, _ := domain.RedactText(err.Error())
+				var withheld *evidenceWithheldError
+				if errors.As(err, &withheld) && (run.Role == domain.RunVerifier || withheld.checkID != "") {
+					receipt.Outcome = domain.RunFailed
+					receipt.ErrorClass = string(domain.FailureVerificationDefect)
+					receipt.ErrorMessage = message
+				} else {
+					failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
+				}
+				receipt.Artifacts, receipt.Probes = nil, nil
+				receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+				receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil
+				receipt.FileStats, receipt.ChangedPaths, receipt.BundleFiles = nil, nil, nil
 			}
-			message, _ := domain.RedactText(err.Error())
-			var withheld *evidenceWithheldError
-			if errors.As(err, &withheld) && (run.Role == domain.RunVerifier || withheld.checkID != "") {
-				receipt.Outcome = domain.RunFailed
-				receipt.ErrorClass = string(domain.FailureVerificationDefect)
-				receipt.ErrorMessage = message
-			} else {
-				failReceipt(&receipt, plugin.ErrorEnvironment, "upload receipt artifacts: %s", message)
-			}
-			receipt.Artifacts, receipt.Probes = nil, nil
-			receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
-			receipt.PatchIdentity, receipt.PatchWithheld, receipt.Review = "", "", nil
-			receipt.FileStats, receipt.ChangedPaths, receipt.BundleFiles = nil, nil, nil
 		}
 	}
 	receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
@@ -1155,6 +1180,17 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		receipt.InstructionSurfaceDigest = a.runtimeInstructionSurfaceDigest(run.Runtime)
 	}
 	return receipt, nil
+}
+
+// Keep the session and transcript. Any commit stays in the worktree for resume.
+func interruptedRunReceipt(run domain.Run, receipt kernel.RunReceipt) kernel.RunReceipt {
+	return kernel.RunReceipt{
+		Outcome: domain.RunCancelled, ErrorMessage: ErrInterrupted.Error(),
+		SessionID: cmp.Or(receipt.SessionID, run.SessionID), WorktreePath: cmp.Or(receipt.WorktreePath, run.WorktreePath),
+		UsageScope: receipt.UsageScope, Tokens: receipt.Tokens, TokenParts: receipt.TokenParts,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		Artifacts: slices.DeleteFunc(receipt.Artifacts, func(a domain.Artifact) bool { return a.Type != domain.ArtifactLog }),
+	}
 }
 
 // runtimeInstructionSurfaceDigest reports the qualified adapter's own handshake digest for
@@ -1887,7 +1923,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 	}
-	if context.Cause(ctx) == errRunEnded {
+	if cause := context.Cause(ctx); cause == errRunEnded || cause == ErrInterrupted {
+		if cause == ErrInterrupted {
+			tee.writeLine(ErrInterrupted.Error())
+			if art, err := a.storeTranscript(tee); err == nil && art != nil {
+				receipt.Artifacts = append(receipt.Artifacts, *art)
+			}
+		}
 		receipt.Outcome = domain.RunCancelled
 		return receipt
 	}
@@ -2280,6 +2322,7 @@ type verifyBriefPayload struct {
 	Published      map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef        string                    `json:"base_ref,omitempty"`
+	ScopedBase     string                    `json:"scoped_base,omitempty"`
 	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 }
@@ -2481,7 +2524,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	// including the recorded base on fix-forward). After the merge, it keeps
 	// baseOID. A worktree with no Go module, no base, or no merge base runs only
 	// the checks above, same as before.
-	scopedBaseOID := baseOID
+	scopedBaseOID := cmp.Or(payload.ScopedBase, baseOID)
 	if len(payload.Published) == 0 {
 		var err error
 		scopedBaseOID, err = scopedVerifyBase(ctx, worktreePath, protectedTipOID)
@@ -2489,21 +2532,21 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			return environmentFailure("resolve scoped verify base: %v", err)
 		}
 	}
+	declaredScope := slices.ContainsFunc(checks, func(c domain.Check) bool { return c.ID == domain.ScopedCheckID })
 	if scoped, err := ScopedVerifyCheck(ctx, worktreePath, scopedBaseOID); err != nil {
 		return environmentFailure("compute scoped verify packages: %v", err)
+	} else if declaredScope {
+		for i, check := range checks {
+			if check.ID == domain.ScopedCheckID && scoped != nil {
+				checks[i] = *scoped
+			}
+		}
 	} else if scoped != nil {
-		// Re-stabilize mutation-last order (checks was already sorted above): a
-		// scoped probe appended at the end must still run before any mutation check.
-		checks = append(checks, *scoped)
-		slices.SortStableFunc(checks, func(a, b domain.Check) int {
-			if a.Kind == domain.CheckMutation && b.Kind != domain.CheckMutation {
-				return 1
-			}
-			if b.Kind == domain.CheckMutation && a.Kind != domain.CheckMutation {
-				return -1
-			}
-			return 0
-		})
+		index := slices.IndexFunc(checks, func(c domain.Check) bool { return c.Kind == domain.CheckMutation })
+		if index < 0 {
+			index = len(checks)
+		}
+		checks = slices.Insert(checks, index, *scoped)
 	}
 
 	seenArtifacts := make(map[domain.Hash]bool)
@@ -2512,6 +2555,10 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 	probesPassed := true
 	var brokenOnBase []string
 	for _, check := range checks {
+		if declaredScope && check.ID == domain.ScopedCheckID && check.Spec == domain.ScopedCheckSpec &&
+			(worktreePath == "" || !domain.ValidOID(scopedBaseOID)) {
+			return environmentFailure("cannot identify the delivery base for scoped Go tests")
+		}
 		if check.Kind == domain.CheckMutation && !probesPassed {
 			break
 		}
@@ -2552,7 +2599,7 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				artifacts = append(artifacts, art)
 			}
 		}
-		if check.ID == domain.ScopedCheckID && !reportsRegression(check, res) {
+		if check.ID == domain.ScopedCheckID && !declaredScope && !reportsRegression(check, res) {
 			// The scoped check is the verifier's own addition, not a declared acceptance
 			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, but only
 			// a regression is reported as a failed probe; L0 rejects any other receipt
@@ -2567,6 +2614,9 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 			ReusedFrom:     res.ReusedFrom,
 			TestedCommit:   testedCommit,
 		})
+		if declaredScope && check.ID == domain.ScopedCheckID {
+			probes[len(probes)-1].ScopedBase = scopedBaseOID
+		}
 	}
 
 	slices.Sort(brokenOnBase)
@@ -3689,7 +3739,7 @@ func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGrou
 	for claimCtx.Err() == nil {
 		_, room := a.capacity()
 		pull, err := a.pullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
-		if err == nil && pull.Leased && pull.Run != nil && runCtx.Err() == nil {
+		if err == nil && pull.Leased && pull.Run != nil && (runCtx.Err() == nil || context.Cause(runCtx) == ErrInterrupted) {
 			done := a.countRun(pull.Run.Role)
 			runs.Go(func() {
 				defer done()

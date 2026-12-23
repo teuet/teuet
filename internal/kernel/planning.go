@@ -79,6 +79,9 @@ func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, o
 	if strings.TrimSpace(title) == "" {
 		return domain.KeyResult{}, invalid("key result requires a title")
 	}
+	if objectiveID == unfiledObjective {
+		return domain.KeyResult{}, invalid("Unfiled is maintained by the project space")
+	}
 	return write(ctx, s, actor, func(c command) (domain.KeyResult, error) {
 		parent, err := c.tx.Objective(ctx, objectiveID)
 		if err != nil {

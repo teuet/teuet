@@ -87,11 +87,19 @@ func acquireWriter(home string) (*os.File, error) {
 	if err := requireLedgerHome(home); err != nil {
 		return nil, err
 	}
-	lock, err := openPrivate(filepath.Join(home, lockName), os.O_CREATE|os.O_RDWR)
+	return acquireFileLock(filepath.Join(home, lockName))
+}
+
+func acquireFileLock(path string) (*os.File, error) {
+	return lockFile(path, syscall.LOCK_EX)
+}
+
+func lockFile(path string, mode int) (*os.File, error) {
+	lock, err := openPrivate(path, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(lock.Fd()), mode|syscall.LOCK_NB); err != nil {
 		lock.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			return nil, errWriterActive

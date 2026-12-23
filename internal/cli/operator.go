@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -236,29 +237,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title), nil
 		}
 	case "dossier add":
-		draft := dossierFlags(p, true)
-		due := p.String("due", "", "calendar date (YYYY-MM-DD)")
-		validate = draft.validate
-		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			built, err := resolveDraftIDs(ctx, s, draft.draft(s.actor.ID))
-			if err != nil {
-				return opResult{}, err
-			}
-			if *due != "none" {
-				built.DueOn = *due
-			}
-			d, err := s.l0.CreateDossier(ctx, s.actor, built)
-			if err != nil {
-				return opResult{}, err
-			}
-			note := ""
-			if len(d.RepoTargets) == 0 {
-				note = ". " + noTargetText
-			} else if d.Place() != "" {
-				note = ". Outside target: " + d.Place()
-			}
-			return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
-		}
+		_, validate, op = createItemOptions(p)
 	case "show", "dossier show":
 		dossierFlag := p.dossierArg()
 		var rawID domain.ID
@@ -548,10 +527,42 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	return parsed, err
 }
 
+func createItemOptions(p *options) (dossierOptions, func() error, operation) {
+	draft := dossierFlags(p, true)
+	owner := p.String("owner", "", "item owner (default: your identity)")
+	due := p.String("due", "", "calendar date (YYYY-MM-DD)")
+	priority := p.Int("priority", 0, "item priority within its objective")
+	validate := draft.validate
+	op := func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		built, err := resolveDraftIDs(ctx, s, draft.draft(cmp.Or(domain.ID(*owner), s.actor.ID)))
+		if err != nil {
+			return opResult{}, err
+		}
+		if *due != "none" {
+			built.DueOn = *due
+		}
+		built.Priority = *priority
+		d, err := s.l0.CreateDossier(ctx, s.actor, built)
+		if err != nil {
+			return opResult{}, err
+		}
+		note := ""
+		if len(d.RepoTargets) == 0 {
+			note = ". " + noTargetText
+		} else if d.Place() != "" {
+			note = ". Outside target: " + d.Place()
+		}
+		return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
+	}
+	return draft, validate, op
+}
+
 func resolveDraftIDs(ctx context.Context, s *operator, draft domain.DossierDraft) (domain.DossierDraft, error) {
 	var err error
-	if draft.KRID, err = resolveID(ctx, s, domain.EntityKeyResult, draft.KRID); err != nil {
-		return domain.DossierDraft{}, err
+	if draft.KRID != "" {
+		if draft.KRID, err = resolveID(ctx, s, domain.EntityKeyResult, draft.KRID); err != nil {
+			return domain.DossierDraft{}, err
+		}
 	}
 	if draft.DependsOn, err = resolveIDs(ctx, s, domain.EntityDossier, draft.DependsOn); err != nil {
 		return domain.DossierDraft{}, err
