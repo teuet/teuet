@@ -63,6 +63,13 @@ const (
 	// BaseBrokenWindow is how long a verifier receipt's report of packages failing on the
 	// base keeps the base_broken alert open (SPEC §5.1).
 	BaseBrokenWindow = 24 * time.Hour
+	// The token_waste rules (SPEC §5.1): the share of a person's tokens in the window, a closed
+	// item against the median of its kind, and a worker's tokens before its first write.
+	TokenWasteWindow    = 24 * time.Hour
+	TokenWastePercent   = 15
+	TokenWasteItemRatio = 5
+	TokenWasteFirstStep = 30_000
+	TokenWasteMinSample = 5
 	// RunSilentAfterDefault is the Appendix A default for run_silent (SPEC §5.1, §8.3):
 	// unlike the other detector thresholds above (visibility-only, human forbidden
 	// zone), it is an operator flag, so it is a var (RunSilentAfter), not a const.

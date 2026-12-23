@@ -599,6 +599,7 @@ A node's verifier and merge execution stay bounded as team throughput grows, ins
 | `node_flapping` | A node has gone `node.lost` 3 or more times within 1 h, for any reason (§8.3). Root cause `node_flapping:<node>`; P1 to the node's owner |
 | `base_broken` | A verifier receipt of an item with one repository reported packages that also fail on the base commit within the last 24 h (§4.11). One alert per repository, root cause `base_broken:<repository id>`, FYI to the owner of the latest item that reported it; the message names the packages reported in the last 24 h. Not repeated while open; resolves once no receipt reported such a package for 24 h, so it stays open up to 24 h after a repair |
 | `node_duplicate` | A node ID's heartbeat replacing one non-draining instance with another, by itself, is an ordinary restart without drain (crash, `kill`, `systemd restart`) and raises nothing: the first sighting of a new instance can't tell a dead old process from a live one. Raised once the superseded instance still sends a non-draining heartbeat while the current one is live (within one lease TTL of its last heartbeat) more than 5 min after the first instance change of the overlap: that lets a rolling restart start the new process before draining the old one (§8.1) while still catching two processes genuinely alternating (§8.3, §9.3). Root cause `node_duplicate:<node>`; P0 to the node's owner. Resolves on its own, reason `single_instance`, once one instance has heartbeated alone for a full lease TTL. A fresh instance replacing a draining one never raises this |
+| `token_waste` | Checked hourly on recorded tokens, one alert per cause to the item's owner; it holds no run. Over the last 24 h: repeated rounds (`cause` rejected, conflict or failed_check), repeated reviews and rounds without a result take over 15 % of the tokens of a person's items, given at least 5 finished rounds; an item closes with over 5 times the median of closed items of its work type and tier (at least 5 measured); a worker uses over 30 000 tokens before its first write, where reported. An item delivered without a repeat never counts in the last two. The alert names item, round, tokens and likely cause, counts runs without a number, keeps its first text while open and resolves when the condition ends |
 
 Detector alerts are routed through the inbox (§7.4) with root-cause aggregation.
 
@@ -1294,9 +1295,8 @@ output, and `teuet efficiency` lists the window's slowest checks and packages wi
 For items confirmed in the window, token statistics use all their runs ended before the
 window closes, including runs from earlier revisions. Items with recorded usage contribute
 to the count, mean, median, and mean of the highest tenth (rounded up). The daily digest
-compares two consecutive seven-day confirmation cohorts and names the stage with the
-largest absolute change in tokens per measured item. It reports insufficient data when
-either cohort has fewer than five measured items. This reading does not affect decisions.
+begins with one line for its addressee: median tokens and count of items closed in seven
+days, and the 24 h share of `token_waste` (§5.1), each or "no data" with the reason.
 
 Every `MetricReading` in the Efficiency view carries `Prior`: the same metric measured over the window of equal length immediately preceding this one's (`[From-len, From)` for a window `[From, To)` of length `len = To-From`). `Prior` is unavailable with a reason when that earlier window has no samples, or when the current window has no fixed length to mirror.
 
@@ -1369,7 +1369,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Failure classes | 8 fixed | Comparable attribution | H |
 | `unclaimed_ttl` | 7 d | No permanent backlog | Op |
 | Supervisor-first Ask window | 4 h | Give the supervisor time to investigate an operational question | — (fixed in code) |
-| Detector thresholds | idle 2 h (L2) / 8 h (L3); delivered-unconfirmed 72 h; ready-unrunnable 15 min; dispatch stall 15 min; `l3_absent` 2 h | Surface silent stalls | H (visibility) |
+| Detector thresholds | idle 2 h (L2) / 8 h (L3); delivered-unconfirmed 72 h; ready-unrunnable 15 min; dispatch stall 15 min; `l3_absent` 2 h; `token_waste` 15 %, 5 times, 30 000 tokens | Surface silent stalls | H (visibility) |
 | `run_silent_after` | 20 min | Catch a hung adapter well before the 2 h wall cap | Op |
 | Audit triggers | 2nd rework, delivered, 50% of a token/wall cap, 5%/day random | Event-driven, no full sweeps | H |
 | `finding_ttl` | 72 h (expiry = false positive) | Ignored findings are noise | H |

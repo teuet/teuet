@@ -50,7 +50,8 @@ type DigestRequest struct {
 	Now       time.Time
 	Notify    NotifyFunc
 
-	Supplement func() string
+	// Headline, when set, supplies the first line of a new digest.
+	Headline func() string
 }
 
 // DigestResult reports the durable digest row and whether a new digest was recorded (SPEC §7.4, §8.2).

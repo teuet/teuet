@@ -81,7 +81,7 @@ func (r *ledgerReader) tokenFacts() string {
  )`)
 }
 
-func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, cohortOnly bool) (view domain.TokenReport, err error) {
+func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (view domain.TokenReport, err error) {
 	from, to := int64(math.MinInt64), int64(math.MaxInt64)
 	if !w.From.IsZero() {
 		from = auditBound(w.From)
@@ -108,11 +108,6 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
   AVG(CASE WHEN rank IN ((n+1)/2,(n+2)/2) THEN tokens END),
   AVG(CASE WHEN rank <= (n+9)/10 THEN tokens END) FROM ranked`, to, from, to, to)
 	if err != nil {
-		return view, err
-	}
-	if cohortOnly {
-		view.Stages, err = readList(ctx, r.tx, scanTokenGroup, confirmed+
-			"SELECT stage, 0, SUM(tokens), NULL, NULL, NULL, '', NULL, NULL FROM cohort GROUP BY stage", to, from, to, to)
 		return view, err
 	}
 	hosted := func(object, field string) string {

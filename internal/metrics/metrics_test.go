@@ -237,7 +237,7 @@ func (s *snapshot) View(ctx context.Context, f func(store.Reader) error) error {
 	return f(s.reader)
 }
 
-func (r *reader) TokenReport(context.Context, domain.TimeRange, bool) (domain.TokenReport, error) {
+func (r *reader) TokenReport(context.Context, domain.TimeRange) (domain.TokenReport, error) {
 	return domain.TokenReport{}, nil
 }
 

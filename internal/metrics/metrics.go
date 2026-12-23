@@ -204,7 +204,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			efficiency.Actions = actionCounts(actions, asks, window)
 		}
 		if err == nil && tokens {
-			usage, usageErr := rd.TokenReport(ctx, window, false)
+			usage, usageErr := rd.TokenReport(ctx, window)
 			efficiency.TokenReport, err = &usage, usageErr
 		}
 		return err

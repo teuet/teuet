@@ -431,5 +431,5 @@ stage totals, first writing and rework, costs per confirmed item, wasted usage,
 and ten highest-token runs. Use `--json` to read the underlying values.
 Working time starts at lease, and queue wait is shown separately. Model use
 shows each row's share within its runtime. The supervisor row covers sessions
-hosted by teuet. The daily digest compares tokens per confirmed item with
-the previous seven days when both weeks have enough measured items.
+hosted by teuet. The daily digest begins with your tokens per closed item and
+the share of repeated rounds.

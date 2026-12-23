@@ -600,7 +600,11 @@ func SideEffectOpID(dossierID ID, intentRev Revision, action SideEffectAction, t
 // AlertKind names the deterministic detector and operational alerts routed through the unified inbox (SPEC §5.1, §7.4, §8.1, §8.5, §10.1).
 type AlertKind string
 
-const AlertOverdue AlertKind = "overdue"
+const (
+	AlertOverdue AlertKind = "overdue"
+	// AlertTokenWaste tells a supervisor of tokens spent without a matching result (SPEC §5.1).
+	AlertTokenWaste AlertKind = "token_waste"
+)
 
 const (
 	AlertCredentialInvalid    AlertKind = "credential_invalid"

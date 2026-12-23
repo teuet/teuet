@@ -1,7 +1,6 @@
 package kernel
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -82,25 +81,4 @@ func TestHeartbeatRecordsOnlyFinalUsageAfterHostedTakeover(t *testing.T) {
 	equal(t, "hosted heartbeat", f.db.tx.hostedL3Heartbeats[alice.ID], before)
 	equal(t, "old host binding", f.db.tx.heartbeats[old.NodeID].HostSeenAt, oldHB.HostSeenAt)
 	equal(t, "new host binding", f.db.tx.heartbeats[replacement.NodeID].HostSeenAt, newHB.HostSeenAt)
-}
-
-func TestWeeklyTokenDigest(t *testing.T) {
-	cohort := func(count int, mean float64) domain.TokenReport {
-		return domain.TokenReport{
-			Confirmed: domain.ConfirmedTokenCost{Count: count, Mean: &mean},
-			Stages:    []domain.TokenGroup{{Name: "rework", TokenTally: domain.TokenTally{Tokens: new(int64(float64(count) * mean))}}},
-		}
-	}
-	for _, tc := range []struct {
-		a, b domain.TokenReport
-		want string
-	}{
-		{cohort(6, 150), cohort(5, 100), "150 vs 100 (+50.0%), largest change: rework"},
-		{cohort(5, 100), cohort(6, 200), "100 vs 200 (-50.0%), largest change: rework"},
-		{cohort(4, 100), cohort(5, 200), "fewer than five measured items"},
-	} {
-		if got := weeklyTokenLine(tc.a, tc.b); !strings.Contains(got, tc.want) {
-			t.Fatalf("got %q, want %q", got, tc.want)
-		}
-	}
 }
