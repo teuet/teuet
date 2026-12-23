@@ -102,6 +102,7 @@ const escalationPrefix = "human_context_escalation:"
 //   - human_context_escalation: (escalationPrefix)
 //   - side_effect_authorization: (sideEffectAuthorizationPrefix)
 var reservedAskRootCausePrefixes = []string{
+	commentAsk,
 	domain.RelayedSpotCheckAskPrefix,
 	domain.ConsolidateIntentAskPrefix,
 	domain.ReworkCapAskPrefix,
@@ -551,6 +552,11 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	}
 	needsGrant := retryNeedsGrant(ask.RootCauseKey)
 	switch {
+	case strings.HasPrefix(ask.RootCauseKey, commentAsk) && !strings.Contains(ask.RootCauseKey, ":owner:"):
+		if req.Option != "park" {
+			return nil, nil
+		}
+		return nil, ErrForbidden
 	case isEscalated(ask.RootCauseKey):
 		if req.Option != "retry" {
 			return nil, ErrForbidden
@@ -673,14 +679,17 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 func (c command) applyAnswer(ask domain.Ask, option string) error {
 	checkID, sha, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
 	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
+	comments := strings.HasPrefix(ask.RootCauseKey, commentAsk)
 	stopped := option == "deny" && strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix) ||
 		option == "park" && strings.HasPrefix(ask.RootCauseKey, outcomeUnknownAskPrefix)
-	if len(ask.DossierIDs) != 1 || (!regression && !external && !stopped && !domain.HoldAsk(ask)) {
+	if len(ask.DossierIDs) != 1 || (!regression && !external && !comments && !stopped && !domain.HoldAsk(ask)) {
 		return nil
 	}
 	d, err := c.tx.Dossier(c.ctx, ask.DossierIDs[0])
 	switch {
 	case err != nil || (!regression && domain.TerminalState(d.State)):
+	case comments:
+		return c.answerCommentAsk(d, ask, option)
 	case stopped:
 		if d.Operation() != "" && d.State != domain.DossierParked {
 			_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "The owner stopped the operation on " + d.Operation()}, domain.EventDetail{ReasonCode: "ask_answered:" + option})

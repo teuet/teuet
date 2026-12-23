@@ -508,6 +508,16 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		return domain.Dossier{}, err
 	}
 	for _, run := range replaced {
+		if run.CommentReview() {
+			batch, err := dispatch.ReviewComments(c.ctx, c.tx, run)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if err := c.enqueueCommentReview(saved, batch, &run.ID); err != nil {
+				return domain.Dossier{}, err
+			}
+			continue
+		}
 		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
 			DossierID: d.ID, Role: run.Role, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,

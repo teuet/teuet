@@ -102,6 +102,9 @@ type ProbeEvidence struct {
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
+	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
+	Assessment     string                 `json:",omitempty"`
+	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
 	Reason         string `json:",omitempty"`
@@ -428,6 +431,7 @@ type MergeRefUpdate struct {
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
 type CheckSideEffectResult struct {
+	Answers    *[]domain.CommentAnswer `json:",omitempty"`
 	Allowed    bool
 	SideEffect domain.SideEffect
 	Reason     string
@@ -435,6 +439,7 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
+	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
 	OpID       domain.Hash
 	RunID      domain.ID
 	LeaseEpoch int64
@@ -457,6 +462,7 @@ type RecordSideEffectRequest struct {
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
 // A node uses it to report an external change, naming the run it asked for (RunID).
 type ResolveSideEffectRequest struct {
+	Comments  *[]domain.PublicationComment `json:"comments,omitempty"`
 	OpID      domain.Hash
 	RunID     domain.ID `json:",omitempty"`
 	State     domain.SideEffectState

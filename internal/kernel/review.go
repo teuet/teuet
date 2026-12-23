@@ -29,6 +29,9 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 		return false, err
 	}
 
+	if run.CommentReview() {
+		return c.judgeComments(d, run, r)
+	}
 	v := domain.Verdict{
 		ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, ArtifactSHA256: r.ArtifactSHA256,
 		Decision: r.Decision, Provenance: domain.VerdictAgent,

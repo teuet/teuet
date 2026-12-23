@@ -174,6 +174,19 @@ it; for a delivery form the error class is `invalid`. The publisher keeps no
 state in memory, because every call is a new process. A breaking change of the
 contract raises `contract_version`.
 
+Add `comments` to the handshake capabilities to report unresolved comments in
+query replies. Report only people the publisher trusts, and never report the
+publisher's own replies. Give each comment a stable ID. For example:
+
+```text
+{"state":"submitted","external_ref":"change-1","comments":[{"id":"note-1","author":"alice","text":"Could this name be clearer?","version":"outdated","path":"docs/setup.md","line":12}]}
+```
+
+Version is for display. Later requests for this change may include
+`"answers":[{"id":"note-1","decision":"adopt","reason":"Clarify the name in the setup guide."}]`.
+Answers repeat while the unresolved comment is reported. Deduplicate by ID if
+you use them to reply externally. Opted-in queries allow replies up to 512 KiB.
+
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
 that serves the repository, and give a branch of the repository the target
 `<name>=<target>` (see [Setup](SETUP.md)). A branch sends commits. A place

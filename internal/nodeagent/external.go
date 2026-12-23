@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,14 +93,14 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 	if err := errors.Join(lookErr, err, os.Mkdir(observe, 0o700)); err != nil {
 		return environmentFailure("prepare publication: %v", err)
 	}
-	fence := NewFence(a.client)
-	check, err := fence.Check(ctx, req)
+	fence := &clientFence{client: a.client}
+	check, err := fence.check(ctx, req, &call.Answers)
 	if err != nil {
 		return environmentFailure("check publication: %v", err)
 	}
 	answer := kernel.ResolveSideEffectRequest{State: check.State, Reason: check.Reason}
 	if check.Allowed {
-		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery})
+		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery, Answers: call.Answers})
 		if delivery.Files != nil && reply.State == plugin.PublisherCommitted {
 			reply.State = plugin.PublisherSubmitted // only a query shows what the place holds; it follows
 		}
@@ -119,7 +120,9 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 			// submitted it stays on the list this node asks about.
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectSubmitted, ResultRef: reply.ExternalRef}
 		}
-		if err := fence.RecordOutcome(ctx, req.OpID, run.ID, run.LeaseEpoch, answer.State, answer.ResultRef, answer.Reason); err != nil {
+		if err := fence.record(ctx, kernel.RecordSideEffectRequest{OpID: req.OpID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+			LeaseNonce: leaseNonce(ctx), State: answer.State, ResultRef: answer.ResultRef, Reason: answer.Reason,
+			Comments: reply.Comments}); err != nil {
 			return environmentFailure("record publication: %v", err)
 		}
 		if refused != nil {
@@ -145,7 +148,7 @@ func (a *agent) askExternal(ctx context.Context) error {
 	watches := make(map[domain.Hash]externalWatch, len(changes))
 	for _, change := range changes {
 		watch := a.externalWatches[change.OpID]
-		if watch.change != change {
+		if !reflect.DeepEqual(watch.change, change) {
 			watch = externalWatch{change: change, reported: watch.reported}
 		}
 		if from > watch.reported && !a.now().Before(watch.next) {
@@ -201,6 +204,9 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 		return answer, 0, err
 	}
 	call.ExternalRef = change.ExternalRef
+	if change.Answers != nil {
+		call.Answers = *change.Answers
+	}
 	var reply plugin.PublisherReply
 	if change.Withdraw && change.ExternalRef != "" {
 		reply, err = publisher.Withdraw(ctx, call)
@@ -228,7 +234,7 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 // to be reviewed. A landed commit counts as committed only once the local branch contains it.
 func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherRequest, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
 	root := call.Repository
-	out := kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
+	out := kernel.ResolveSideEffectRequest{Comments: reply.Comments, State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
 	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
 		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
 		if err != nil {

@@ -458,6 +458,13 @@ This also skips your other hooks for that command.
 
 ## Publish to an external system
 
+When the publisher reports comments, teuet reviews unresolved comments together
+after two quiet queries. It sends adopted feedback as one correction to the
+same open change. If a decision needs you or your L3, answer the Ask before
+rework begins. The item page and `teuet dossier show` display the author,
+decision, reason and delivery for each comment.
+
+
 When deliveries are reviewed and merged elsewhere, bind the repository to a
 [publisher](EXTENSIONS.md#publisher) on the machine that holds the
 ledger:

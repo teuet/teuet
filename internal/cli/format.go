@@ -541,6 +541,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	})
+	dossierSection(&b, "External comments", view.Comments, func(comment domain.JudgedComment) {
+		fmt.Fprintf(&b, "    - %q: %q (%s %s) %q\n", comment.Author, comment.Text, cmp.Or(comment.Decision, "pending"), comment.Delivery, comment.Reason)
+	})
 	if text := outcomeText(view.Outcome); text != "" {
 		fmt.Fprintf(&b, "  Outcome:    %s\n", text)
 	}

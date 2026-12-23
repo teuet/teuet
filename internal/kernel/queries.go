@@ -340,7 +340,13 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		var comments []domain.JudgedComment
+		historyComments := readComments(rows, "")
+		for _, id := range historyComments.Order {
+			comments = append(comments, historyComments.Entries[id].JudgedComment)
+		}
 		return domain.DossierView{
+			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
 			Dossier:         d,

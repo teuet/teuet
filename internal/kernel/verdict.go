@@ -367,7 +367,7 @@ func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownAr
 	if err != nil {
 		return err
 	}
-	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.ShadowProposalID != nil ||
+	if r.DossierID == nil || *r.DossierID != d.ID || r.IntentRev != d.Intent.Rev || r.ShadowProposalID != nil || r.CommentReview() ||
 		(r.Role != domain.RunReviewer && r.Role != domain.RunVerifier) ||
 		(r.Outcome != nil && *r.Outcome != domain.RunSucceeded) || d.State == domain.DossierParked {
 		return ErrForbidden

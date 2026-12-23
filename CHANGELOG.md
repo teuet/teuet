@@ -11,6 +11,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.
+- Review comments from opted-in publishers together and apply adopted feedback as one correction to the same external change.
 
 ### Changed
 

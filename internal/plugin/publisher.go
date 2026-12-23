@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/teuet/teuet/internal/domain"
 )
 
 // Publisher operations and states (SPEC §12.3).
@@ -52,13 +54,14 @@ type PublisherState string
 // PublisherRequest is the one request line. Which fields apply depends on Op. A query names
 // Repository for a commit, or ObservePath, an empty directory the publisher fills, for files.
 type PublisherRequest struct {
-	Op          string             `json:"op"`
-	OpID        string             `json:"op_id"`
-	Target      string             `json:"target"`
-	Delivery    *PublisherDelivery `json:"delivery,omitempty"`
-	Repository  string             `json:"repository,omitempty"`
-	ObservePath string             `json:"observe_path,omitempty"`
-	ExternalRef string             `json:"external_ref,omitempty"`
+	Answers     []domain.CommentAnswer `json:"answers,omitempty"`
+	Op          string                 `json:"op"`
+	OpID        string                 `json:"op_id"`
+	Target      string                 `json:"target"`
+	Delivery    *PublisherDelivery     `json:"delivery,omitempty"`
+	Repository  string                 `json:"repository,omitempty"`
+	ObservePath string                 `json:"observe_path,omitempty"`
+	ExternalRef string                 `json:"external_ref,omitempty"`
 }
 
 // PublisherDelivery is the finished work: exactly one of Commit and Files.
@@ -93,13 +96,14 @@ func (r PublisherRequest) form() string {
 
 // PublisherReply is the one reply line: a state, or an Error and nothing else.
 type PublisherReply struct {
-	State             PublisherState  `json:"state,omitempty"`
-	ExternalRef       string          `json:"external_ref,omitempty"`
-	ObservedCommit    string          `json:"observed_commit,omitempty"`
-	ResultRef         string          `json:"result_ref,omitempty"`
-	Reason            string          `json:"reason,omitempty"`
-	Error             *PublisherError `json:"error,omitempty"`
-	RetryAfterSeconds int             `json:"retry_after_seconds,omitempty"`
+	Comments          *[]domain.PublicationComment `json:"comments,omitempty"`
+	State             PublisherState               `json:"state,omitempty"`
+	ExternalRef       string                       `json:"external_ref,omitempty"`
+	ObservedCommit    string                       `json:"observed_commit,omitempty"`
+	ResultRef         string                       `json:"result_ref,omitempty"`
+	Reason            string                       `json:"reason,omitempty"`
+	Error             *PublisherError              `json:"error,omitempty"`
+	RetryAfterSeconds int                          `json:"retry_after_seconds,omitempty"`
 }
 
 // PublisherError is a call that learned nothing: class is transient, auth or invalid.
@@ -153,20 +157,31 @@ func (p *CommandPublisher) call(ctx context.Context, req PublisherRequest) (Publ
 
 // exchange sends a request as it is; the publisher check also sends one that is not valid.
 func (p *CommandPublisher) exchange(ctx context.Context, req PublisherRequest) (PublisherReply, error) {
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return PublisherReply{}, err
-	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, publisherDeadline)
 		defer cancel()
 	}
 	var reply PublisherReply
-	err = ExchangeDetachedCommand(ctx, "", MergeEnv(nil, nil), func(stdin io.WriteCloser, stdout io.Reader) error {
-		out := bufio.NewReader(io.LimitReader(stdout, publisherReplyLimit+1))
+	err := ExchangeDetachedCommand(ctx, "", MergeEnv(nil, nil), func(stdin io.WriteCloser, stdout io.Reader) error {
+		limit := publisherReplyLimit
+		bounded := &io.LimitedReader{R: stdout, N: int64(limit + 1)}
+		out := bufio.NewReader(bounded)
 		handshake, _ := out.ReadString('\n')
-		if err := checkPublisherHandshake(req, handshake); err != nil {
+		hs, err := checkPublisherHandshake(req, handshake)
+		if err != nil {
+			return err
+		}
+		reports := slices.Contains(hs.Capabilities, "comments")
+		if reports && req.Op == PublisherQuery {
+			bounded.N += 7 * publisherReplyLimit
+			limit *= 8
+		}
+		if !reports {
+			req.Answers = nil
+		}
+		payload, err := json.Marshal(req)
+		if err != nil {
 			return err
 		}
 		// A failed write shows as a missing reply.
@@ -176,10 +191,16 @@ func (p *CommandPublisher) exchange(ctx context.Context, req PublisherRequest) (
 		if err != nil {
 			return err
 		}
-		if len(handshake)+len(rest) > publisherReplyLimit {
+		if len(handshake)+len(rest) > limit {
 			return errPublisherOutput
 		}
 		reply, err = parsePublisherReply(req, string(rest))
+		if !reports || req.Op != "query" || reply.Error != nil {
+			reply.Comments = nil
+		} else if reply.Comments == nil {
+			empty := []domain.PublicationComment{}
+			reply.Comments = &empty
+		}
 		return err
 	}, p.command, p.args...)
 	if err != nil {
@@ -220,21 +241,21 @@ func validatePublisherRequest(req PublisherRequest) error {
 }
 
 // checkPublisherHandshake refuses a request the publisher does not list, before it is sent.
-func checkPublisherHandshake(req PublisherRequest, line string) error {
+func checkPublisherHandshake(req PublisherRequest, line string) (Handshake, error) {
 	var hs Handshake
 	if err := json.Unmarshal([]byte(line), &hs); err != nil {
-		return fmt.Errorf("%w: %v", ErrBadHandshake, err)
+		return hs, fmt.Errorf("%w: %v", ErrBadHandshake, err)
 	}
 	if err := ValidateHandshake(hs, KindPublisher); err != nil {
-		return err
+		return hs, err
 	}
 	if !slices.Contains(hs.Capabilities, req.Op) {
-		return fmt.Errorf("%w: %s", ErrPublisherUnsupported, req.Op)
+		return hs, fmt.Errorf("%w: %s", ErrPublisherUnsupported, req.Op)
 	}
 	if form := req.form(); form != "" && !slices.Contains(hs.Deliveries, form) {
-		return &PublisherError{Class: "invalid", Message: "publisher does not take " + form + " deliveries"}
+		return hs, &PublisherError{Class: "invalid", Message: "publisher does not take " + form + " deliveries"}
 	}
-	return nil
+	return hs, nil
 }
 
 func parsePublisherReply(req PublisherRequest, line string) (PublisherReply, error) {

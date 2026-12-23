@@ -589,9 +589,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
-	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && req.Review != nil {
+	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && (req.Review != nil || run.CommentReview()) {
 		recorded := false
-		if req.ErrorClass == "" {
+		if req.ErrorClass == "" && req.Review != nil {
 			recorded, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
 			if err != nil {
 				return domain.Run{}, err
@@ -646,6 +646,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 					return domain.Run{}, err
 				}
 			}
+		}
+		if run.CommentReview() && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+			return run, c.finishCommentReview(d, run, req)
 		}
 		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
 			d, err = c.settle(d, "")

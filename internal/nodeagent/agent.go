@@ -1882,7 +1882,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		switch {
 		case reviewerReportsNoDelivery(output):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
-		case !reviewCitesChangedFile(output, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
+		case !run.CommentReview() && !reviewCitesChangedFile(output, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			answer := strings.ReplaceAll(output, wt.Path+"/", "")
@@ -1895,6 +1895,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 			if decision != "" && pull.ReviewArtifact != "" {
 				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision, Reason: reason}
+				if run.CommentReview() {
+					readCommentReview(answer, receipt.Review)
+				}
 			}
 		}
 	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
@@ -3673,4 +3676,20 @@ func resolveMergeTarget(ctx context.Context, repoRoot, targetRef string) (refNam
 		return "", strings.TrimSpace(oid), nil
 	}
 	return fullRef, strings.TrimSpace(oid), nil
+}
+
+func readCommentReview(output string, review *kernel.ReviewDisposition) {
+	for _, line := range strings.Split(output, "\n") {
+		switch key, value, _ := strings.Cut(strings.TrimSpace(line), ": "); key {
+		case "Comment-Assessment":
+			review.Assessment = value
+		case "Correction":
+			review.Correction = value
+		case "Comment-Decision":
+			parts := strings.SplitN(value, " | ", 3)
+			if len(parts) == 3 {
+				review.CommentAnswers = append(review.CommentAnswers, domain.CommentAnswer{ID: parts[0], Decision: parts[1], Reason: parts[2]})
+			}
+		}
+	}
 }
