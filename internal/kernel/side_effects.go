@@ -704,7 +704,13 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 			if err != nil {
 				return domain.SideEffect{}, err
 			}
-			if repo, _, shared := sharedGitRepo(ctx, c.tx, repos, se); shared && !pending && nodeServesRepo(ctx, c.tx, actor.ID, repo.ID) {
+			run, err := c.tx.Run(ctx, se.RunID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return domain.SideEffect{}, err
+			}
+			repo, _, shared := sharedGitRepo(ctx, c.tx, repos, se)
+			landed := run.NodeID == actor.ID && landingUnrecorded(se)
+			if !pending && (landed || shared && nodeServesRepo(ctx, c.tx, actor.ID, repo.ID)) {
 				next, err := c.resolveSideEffect(req.OpID, req.State, req.ResultRef, req.Reason)
 				if err != nil {
 					return domain.SideEffect{}, err
@@ -726,7 +732,6 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 				}
 				return next, nil
 			}
-			run, err := c.tx.Run(ctx, se.RunID)
 			if err != nil {
 				return domain.SideEffect{}, err
 			}
@@ -767,7 +772,9 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 			return se, nil
 		}
 	}
-	if se.State != domain.SideEffectOutcomeUnknown {
+	// A person can say that a merge landed without naming the commit. The commit is added later.
+	named := landingUnrecorded(se) && state == domain.SideEffectCommitted && domain.ValidOID(resultRef)
+	if se.State != domain.SideEffectOutcomeUnknown && !named {
 		return domain.SideEffect{}, store.ErrConflict
 	}
 	next := se
@@ -788,7 +795,7 @@ func (c command) resolveSideEffect(opID domain.Hash, state domain.SideEffectStat
 	}
 	ev := c.event(kind, domain.EntitySideEffect, domain.ID(next.OpID), &next.DossierID)
 	ev.Detail.ReasonCode = reason
-	if err := c.tx.UpdateSideEffect(c.ctx, domain.SideEffectOutcomeUnknown, next, ev); err != nil {
+	if err := c.tx.UpdateSideEffect(c.ctx, se.State, next, ev); err != nil {
 		return domain.SideEffect{}, err
 	}
 	return next, nil

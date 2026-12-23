@@ -95,6 +95,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Merges that landed while L0 was away close by themselves: the node reads the landed commit back from the local branch and L0 records it, also after a person answered only that it landed. Before, such an item merged again and again.
+- A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.
+- The run times migration takes well under a second on a ledger where it took almost a minute.
 - Start the next worker round of an item from a stopped round's commit on any machine, even when that commit did not become the item's delivery.
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.

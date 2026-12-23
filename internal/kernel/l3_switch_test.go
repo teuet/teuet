@@ -202,13 +202,20 @@ func TestL3MemberSwitchFence(t *testing.T) {
 	f.pull(a, kernel.ErrStaleEpoch)
 	f.call("alice", old, "l3/journal", journal, "stale_epoch")
 	f.at = f.at.Add(dispatch.LeaseTTL)
+	f.call("planner", fmt.Sprintf("%d.%s", status.Epoch, fresh), "l3/journal", journal, "stale_epoch")
+	if f.pull(next, nil) != 6 {
+		t.Fatal("a late renewal that nobody overtook must keep the session")
+	}
+	f.call("planner", fmt.Sprintf("%d.%s", status.Epoch, fresh), "l3/journal", journal, "")
+	f.at = f.at.Add(dispatch.LeaseTTL)
 	beat(a.NodeID, a.Instance)
-	f.pull(next, kernel.ErrStaleEpoch)
 	f.pull(initial, kernel.ErrStaleEpoch)
+	overtaken := next
 	next.Acquire, next.ProofHash = true, api.TokenHash("after expiry")
 	if f.pull(next, nil) != 7 {
 		t.Fatal("same-node acquisition reused epoch")
 	}
+	f.pull(overtaken, kernel.ErrStaleEpoch)
 
 	proof := strings.Repeat("m", 32)
 	results := make(chan int, 2)
@@ -554,11 +561,12 @@ func TestHostedWorkerHeartbeats(t *testing.T) {
 	f.pull(pull, nil)
 	f.at = f.at.Add(time.Minute)
 	beat(worker)
-	f.pull(pull, kernel.ErrStaleEpoch)
 	plan("stale_epoch")
+	// The host comes back later than the lease lasted, and nobody took over.
+	f.pull(pull, nil)
+	plan("")
 	beat(host)
-	f.pull(pull, kernel.ErrStaleEpoch)
-	f.at = f.at.Add(time.Minute)
+	f.at = f.at.Add(2 * time.Minute)
 	host.HostedL3 = nil
 	host.Instance = "replacement"
 	reg = kernel.RegistrationEpochForTest(t, beat(host))
