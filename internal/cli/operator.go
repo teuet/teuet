@@ -1155,6 +1155,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	base := optional(p, "base-rev", "dossier revision (required for state changes)", revision)
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
+	designFirst := p.Bool("design-first", false, "ask for a one-page design and review before coding on the new goal revision")
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
 	minTier := optional(p, "min-model-tier", "minimum worker model tier for scope goal_acceptance (none to clear)", modelTier)
 	now := p.Bool("now", false, "end affected leased runs immediately")
@@ -1245,8 +1246,11 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 				payload.DependsOn = &list
 			}
 			payload.MinModelTier = *minTier
+			if *goal == nil && *designFirst {
+				return errors.New("--design-first requires --goal")
+			}
 			if *goal != nil {
-				intent := &domain.IntentDraft{Goal: **goal, Acceptance: *acceptance}
+				intent := &domain.IntentDraft{Goal: **goal, Acceptance: *acceptance, DesignFirst: *designFirst}
 				if titleGiven {
 					intent.Title = **title
 				}
@@ -1410,7 +1414,8 @@ func decisionsOperation(p *options, args []string) (parsedOp, error) {
 
 var steerPayloadScopes = map[string]domain.SteerScope{
 	"note": domain.SteerInfo, "goal": domain.SteerGoalAcceptance, "check": domain.SteerGoalAcceptance,
-	"title": domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance, "min-model-tier": domain.SteerGoalAcceptance,
+	"design-first": domain.SteerGoalAcceptance,
+	"title":        domain.SteerGoalAcceptance, "repo-target": domain.SteerGoalAcceptance, "min-model-tier": domain.SteerGoalAcceptance,
 	"capability": domain.SteerGoalAcceptance, "depends-on": domain.SteerGoalAcceptance, "approach": domain.SteerApproach, "priority": domain.SteerPriority,
 	"reason": domain.SteerPark, "reactivate-at": domain.SteerPark,
 }

@@ -477,6 +477,15 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if !ready || (d.State != domain.DossierRunning && d.State != domain.DossierDelivered) {
 				return domain.Run{}, invalid("dossier cannot accept delivery")
 			}
+			if run.ShadowProposalID == nil {
+				design, err := dispatch.DesignState(ctx, c.tx, d)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				if design.AwaitingDesign() || design.AwaitingReview() || design.GoalWrong() {
+					return domain.Run{}, invalid("design review is required before code delivery")
+				}
+			}
 		}
 		if err := validateProbes(d, req.Probes, evidence); err != nil {
 			return domain.Run{}, err
@@ -576,6 +585,24 @@ func (c command) linkRunArtifact(id, runID domain.ID, rev domain.Revision, hash 
 }
 
 func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
+	var designHash domain.Hash
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded && evidence.delivery == nil {
+		for _, hash := range evidence.hashes {
+			if evidence.artifacts[hash].Type == domain.ArtifactDesign {
+				designHash = hash
+				break
+			}
+		}
+	}
+	var priorDesign dispatch.DesignStatus
+	if run.Role == domain.RunWorker || (run.Role == domain.RunReviewer && d.State == domain.DossierRunning) {
+		var err error
+		if priorDesign, err = dispatch.DesignState(c.ctx, c.tx, d); err != nil {
+			return domain.Run{}, err
+		}
+	}
+	isDesignRun := designHash != "" && (priorDesign.AwaitingDesign() || priorDesign.CanWorkerChooseDesign())
+	isLateDesign := designHash != "" && !isDesignRun
 	for _, hash := range evidence.hashes {
 		if err := c.recordReceiptArtifact(evidence.artifacts[hash], &d.ID); err != nil {
 			return domain.Run{}, err
@@ -634,10 +661,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
+	var isDesignReview bool
 	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && (req.Review != nil || run.CommentReview()) {
 		recorded := false
 		if req.ErrorClass == "" && req.Review != nil {
-			recorded, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
+			recorded, isDesignReview, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
 			if err != nil {
 				return domain.Run{}, err
 			}
@@ -648,7 +676,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	stopped := c.s.fleetMode() && run.Role == domain.RunWorker && d.Operation() == "" &&
 		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
-	if stopped {
+	if stopped && !priorDesign.AwaitingDesign() && !priorDesign.AwaitingReview() && !priorDesign.GoalWrong() {
 		if evidence.stopped, err = c.stoppedCommit(d, evidence); err != nil {
 			return domain.Run{}, err
 		}
@@ -672,8 +700,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if err != nil {
 		return domain.Run{}, err
 	}
-	// A worker with delivery evidence is scored when that delivery is judged.
-	if evidence.delivery == nil && evidence.stopped == "" {
+	// A worker with delivery evidence is scored when that delivery is judged;
+	// a design-only or late-design note run is not a code delivery and does not count in first-pass rate.
+	if evidence.delivery == nil && evidence.stopped == "" && !isDesignRun && !isLateDesign {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -702,7 +731,54 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if run.CommentReview() && (req.ErrorClass == "" || req.ErrorClass == "failure") {
 			return run, c.finishCommentReview(d, run, req)
 		}
+		if isDesignRun {
+			pools, err := c.currentPools()
+			if err != nil {
+				return domain.Run{}, err
+			}
+			if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+				return domain.Run{}, err
+			}
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
+		if isLateDesign {
+			d, err = c.refreshWait(d)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
+		if isDesignReview && req.Outcome == domain.RunSucceeded && req.Review != nil {
+			if req.Review.Decision == domain.DecisionModify {
+				if err := c.escalateDesignGoalWrong(d, redact(req.Review.Reason)); err != nil {
+					return domain.Run{}, err
+				}
+			} else {
+				if err := c.continueAfterDesignReview(d, priorDesign.WorkerRunID, req.Review.Decision, redact(req.Review.Reason)); err != nil {
+					return domain.Run{}, err
+				}
+			}
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
 		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+			if priorDesign.AwaitingReview() {
+				if err := c.retryOrEscalateDesignReview(d); err != nil {
+					return domain.Run{}, err
+				}
+				d, err = c.tx.Dossier(c.ctx, d.ID)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				return run, c.touch(d)
+			}
 			d, err = c.settle(d, "")
 			if err != nil {
 				return domain.Run{}, err

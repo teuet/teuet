@@ -99,3 +99,35 @@ func TestDetailRunShowsEffort(t *testing.T) {
 	p.eq("work stage run row shows model and effort", `document.querySelector('[data-stage="work"] .ip-row').innerText.replace(/\s+/g, " ").trim()`, "gemini-4-neon · medium · node 4YYM ↗ no transcript yet succeeded")
 	p.eq("attempt row shows model and effort", `document.querySelector('.ip-attempt .ip-attempt-worker').textContent`, "gemini-4-neon · medium · node 4YYM")
 }
+
+func TestDetailDesignPanelShowsMetadata(t *testing.T) {
+	t.Parallel()
+	f := newDetailFixture()
+	p := openDetailPage(t, f, "#/work", 900)
+	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => {
+		const r = await o(u, ...a);
+		const url = String(u);
+		if (url.includes("/views/board")) {
+			const b = await r.json();
+			const w8 = b.lanes[0].key_results[0].rows[0];
+			w8.pipeline.unshift({
+				stage: "design",
+				status: "flagged",
+				design_by: "supervisor",
+				review_decision: "reject",
+				review_reason: "Drop the extra layer and keep one helper.",
+				artifacts: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+			});
+			return new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+		}
+		if (url.includes("/artifacts/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) {
+			return new Response(JSON.stringify({ text: "One-page design by alice." }), { status: 200, headers: { "content-type": "application/json" } });
+		}
+		return r;
+	}; return true; })()`)
+	p.open("O4.KR2.W8", "")
+
+	p.eq("design stage shows who requested it", `document.querySelector('[data-stage="design"] .ip-design-by').textContent`, "Requested by supervisor")
+	p.eq("design stage shows review decision", `document.querySelector('[data-stage="design"] .ip-design-review').textContent`, "Design review: changes requested")
+	p.eq("design stage shows review findings", `document.querySelector('[data-stage="design"] .ip-design-reason').textContent`, "Drop the extra layer and keep one helper.")
+}

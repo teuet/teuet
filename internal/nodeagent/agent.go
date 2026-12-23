@@ -1478,7 +1478,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 
 	// An operation, or a lease that names no repository to check out, delivers a bundle instead of a commit.
 	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
-	reviewsCommit := liveReview && !bundled
+	reviewsCommit := liveReview && !bundled && !pull.DesignReview
 	repoID, repoRoot := resolveRepo(roots, claims, pull.RepoIDs)
 	var reviews []reviewCheckout
 	if reviewsCommit {
@@ -1509,13 +1509,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		wt.Path = dir
 		if liveReview {
-			// The review must cite one of the files in front of the reviewer.
-			if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
-				err = makeReadOnly(dir)
-			}
-			if err == nil && pull.Place != "" {
-				exposed, err = plugin.ExposureHits(dir)
-				prompt += exposurePrompt(pull.Place, exposed)
+			if !pull.DesignReview {
+				// The review must cite one of the files in front of the reviewer.
+				if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
+					err = makeReadOnly(dir)
+				}
+				if err == nil && pull.Place != "" {
+					exposed, err = plugin.ExposureHits(dir)
+					prompt += exposurePrompt(pull.Place, exposed)
+				}
 			}
 		} else {
 			outputDir = filepath.Join(dir, "output")
@@ -1741,7 +1743,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// Only a real resume (non-empty sessionID) replaces the full prompt with the delta; any
 	// fresh start with a delta gets the full brief followed by the delta (SPEC §8.7).
 	delta := ""
-	if run.Role == domain.RunWorker && !isShadow {
+	if run.Role == domain.RunWorker && !isShadow && !pull.DesignRun {
 		delta = run.ResumeBriefDelta
 	}
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
@@ -1751,7 +1753,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
-	if run.Role == domain.RunReviewer && !run.CommentReview() &&
+	if run.Role == domain.RunReviewer && !pull.DesignReview && !run.CommentReview() &&
 		slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
 		startReq.OutputSchema = reviewOutputSchema
 	}
@@ -2031,12 +2033,12 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		switch {
 		case reviewerReportsNoDelivery(reviewText):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
-		case !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
+		case !pull.DesignReview && !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			answer := strings.ReplaceAll(output, wt.Path+"/", "")
 			structured := json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", ""))
-			review := ParseReview(answer, structured)
+			review := ParseReview(answer, structured, pull.DesignReview)
 			if review != nil {
 				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
 					review = nil // a review without a conclusion runs again
@@ -2055,7 +2057,37 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	case !readOnly && receipt.Outcome == domain.RunSucceeded && run.DossierID != nil && wt.Path != "" &&
 		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil):
+		if pull.DesignRun {
+			if bundled {
+				if !dirEmpty(outputDir) {
+					failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
+				} else if designText, ok := designRequest(output); ok {
+					a.attachDesignArtifact(designText, &receipt)
+				} else {
+					failReceipt(&receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
+				}
+				break
+			}
+			tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
+			tip = strings.TrimSpace(tip)
+			if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
+				err = errNoNewCommit
+			}
+			status, serr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
+			if !errors.Is(err, errNoNewCommit) || serr != nil || strings.TrimSpace(status) != "" {
+				failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
+			} else if designText, ok := designRequest(output); ok {
+				a.attachDesignArtifact(designText, &receipt)
+			} else {
+				failReceipt(&receipt, plugin.ErrorFailure, "design run did not end with %s", dispatch.DesignReviewRequestLine)
+			}
+			break
+		}
 		if bundled {
+			if designText, ok := designRequest(output); ok && dirEmpty(outputDir) {
+				a.attachDesignArtifact(designText, &receipt)
+				break
+			}
 			a.deliverBundle(outputDir, pull.ReviewArtifact, output, &receipt)
 			break
 		}
@@ -2063,6 +2095,17 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		tip = strings.TrimSpace(tip)
 		if err == nil && noNewCommit(tip, cmp.Or(patchBase, preHEAD), priorDeliveryOID, replayedOID) {
 			err = errNoNewCommit
+		}
+		if errors.Is(err, errNoNewCommit) {
+			if designText, ok := designRequest(output); ok {
+				status, serr := merge.RunGit(ctx, wt.Path, "status", "--porcelain")
+				if serr != nil || strings.TrimSpace(status) != "" {
+					failReceipt(&receipt, plugin.ErrorFailure, "worker touched the repository during a design run")
+				} else {
+					a.attachDesignArtifact(designText, &receipt)
+				}
+				break
+			}
 		}
 		var art domain.Artifact
 		if err == nil {
@@ -2080,7 +2123,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
 		}
 	}
-	if !readOnly && !bundled && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) && a.cfg.CASRoot != "" {
+	if !readOnly && !bundled && !pull.DesignRun && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) && a.cfg.CASRoot != "" {
 		// The worker stopped, but it may have left a commit: L0 has it checked (SPEC §4.5).
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
 		tip = strings.TrimSpace(tip)
@@ -2872,16 +2915,16 @@ var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties
 // ParseReview extracts a reviewer's conclusion from one source: structured JSON output
 // when present (without scanning text for markers), or the Review-Disposition marker lines
 // otherwise. Long reasons and conclusions are cut from the middle after reading the result.
-func ParseReview(output string, structured json.RawMessage) *kernel.ReviewDisposition {
+func ParseReview(output string, structured json.RawMessage, allowGoalWrong ...bool) *kernel.ReviewDisposition {
 	if raw := strings.TrimSpace(string(structured)); raw != "" {
-		return parseStructuredReview([]byte(raw))
+		return parseStructuredReview([]byte(raw), allowGoalWrong...)
 	}
 	if trimmed := stripJSONFence(strings.TrimSpace(output)); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		if parsed := parseStructuredReview([]byte(trimmed)); parsed != nil {
+		if parsed := parseStructuredReview([]byte(trimmed), allowGoalWrong...); parsed != nil {
 			return parsed
 		}
 	}
-	decision, reason := reviewDecision(output)
+	decision, reason := reviewDecision(output, allowGoalWrong...)
 	if decision == "" {
 		return nil
 	}
@@ -2895,7 +2938,7 @@ func stripJSONFence(s string) string {
 	return s
 }
 
-func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
+func parseStructuredReview(raw []byte, allowGoalWrong ...bool) *kernel.ReviewDisposition {
 	var payload struct {
 		Disposition string                 `json:"disposition"`
 		Findings    []kernel.ReviewFinding `json:"findings"`
@@ -2904,7 +2947,18 @@ func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
 	if json.Unmarshal(raw, &payload) != nil {
 		return nil
 	}
-	decision := map[string]domain.Decision{"approve": domain.DecisionApprove, "request_changes": domain.DecisionReject}[strings.TrimSpace(payload.Disposition)]
+	goalWrong := len(allowGoalWrong) > 0 && allowGoalWrong[0]
+	var decision domain.Decision
+	switch strings.TrimSpace(payload.Disposition) {
+	case "approve":
+		decision = domain.DecisionApprove
+	case "request_changes":
+		decision = domain.DecisionReject
+	case "goal_wrong":
+		if goalWrong {
+			decision = domain.DecisionModify
+		}
+	}
 	if decision == "" {
 		return nil
 	}
@@ -2926,7 +2980,7 @@ func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
 		}
 	}
 	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings}
-	if decision == domain.DecisionReject {
+	if decision == domain.DecisionReject || decision == domain.DecisionModify {
 		if conclusion != "" {
 			reasonLines = append(reasonLines, conclusion)
 		}
@@ -2935,27 +2989,91 @@ func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
 	return out
 }
 
+// designRequest returns the design text when a worker ends its output with the
+// standalone Design-Review: request line.
+func designRequest(output string) (string, bool) {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[len(lines)-1]) != dispatch.DesignReviewRequestLine {
+		return "", false
+	}
+	text := strings.TrimSpace(strings.Join(lines[:len(lines)-1], "\n"))
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func dirEmpty(dir string) bool {
+	if dir == "" {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) == 0
+}
+
+func (a *agent) attachDesignArtifact(text string, receipt *kernel.RunReceipt) {
+	if a.cfg.CASRoot == "" {
+		failReceipt(receipt, plugin.ErrorEnvironment, "CASRoot is required to stage design artifacts")
+		return
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(domain.ArtifactDesign, []byte(text))
+	if status == domain.ScanBlocked {
+		failReceipt(receipt, plugin.ErrorFailure, "design artifact blocked by secret scan")
+		return
+	}
+	framed, digest := cas.Envelope(domain.ArtifactDesign, 1, sanitized)
+	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+		failReceipt(receipt, plugin.ErrorEnvironment, "stage design artifact: %v", err)
+		return
+	}
+	receipt.Artifacts = append(receipt.Artifacts, domain.Artifact{
+		SHA256:         digest,
+		Type:           domain.ArtifactDesign,
+		SchemaVer:      1,
+		CASRef:         "cas:sha256:" + string(digest),
+		Size:           int64(len(framed)),
+		RetentionClass: "evidence",
+		SecretScan:     status,
+	})
+}
+
 // reviewDecision accepts matching dispositions ending the reviewer output.
-func reviewDecision(output string) (domain.Decision, string) {
+func reviewDecision(output string, allowGoalWrong ...bool) (domain.Decision, string) {
+	goalWrong := len(allowGoalWrong) > 0 && allowGoalWrong[0]
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	last := len(lines) - 1
 	final := strings.TrimSpace(lines[last])
 	start := 0
 	for i, line := range lines[:last] {
 		switch disposition := strings.TrimSpace(line); disposition {
-		case "Review-Disposition: approve", "Review-Disposition: request_changes":
+		case "Review-Disposition: approve", "Review-Disposition: request_changes", "Review-Disposition: goal_wrong":
+			if disposition == "Review-Disposition: goal_wrong" && !goalWrong {
+				continue
+			}
 			if disposition != final {
 				return "", ""
 			}
 			start = i + 1
 		}
 	}
+	extractReason := func() string {
+		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
+		return plugin.CutMiddle(reason, reviewReasonLimit)
+	}
 	switch final {
 	case "Review-Disposition: approve":
 		return domain.DecisionApprove, ""
 	case "Review-Disposition: request_changes":
-		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
-		return domain.DecisionReject, plugin.CutMiddle(reason, reviewReasonLimit)
+		return domain.DecisionReject, extractReason()
+	case "Review-Disposition: goal_wrong":
+		if goalWrong {
+			return domain.DecisionModify, extractReason()
+		}
+		return "", ""
 	default:
 		return "", ""
 	}

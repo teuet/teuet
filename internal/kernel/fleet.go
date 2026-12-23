@@ -539,7 +539,8 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if s.cfg.Dispatch == nil {
 		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
+	var designArtifact domain.Hash
+	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
 			return PullLeaseResult{}, err
 		}
@@ -565,6 +566,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{Leased: false}, nil
 		}
 		run := pulled.Run
+		designArtifact = pulled.DesignArtifact
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && run.ShadowProposalID == nil && !run.SampleReview() {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
@@ -598,8 +600,16 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
 			Reference:       pulled.Reference,
+			DesignRun:       pulled.DesignRun,
+			DesignReview:    pulled.DesignReview,
 		}, nil
 	})
+	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
+		if _, body, berr := s.artifactBody(ctx, designArtifact); berr == nil {
+			result.Brief = dispatch.InjectDesignText(result.Brief, redact(string(body)))
+		}
+	}
+	return result, err
 }
 
 func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req HeartbeatRequest) (HeartbeatResult, error) {

@@ -344,6 +344,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			return nil, err
 		}
 		draft := d.Intent.IntentDraft
+		draft.DesignFirst = false // a new goal revision asks for a new design only when the switch is given again
 		if event.Payload.Intent != nil {
 			draft = *event.Payload.Intent
 			if draft.Title == "" {
@@ -701,7 +702,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 // resumeRevisedWorker uses the last leased worker and the intent audit when the
 // next worker is queued, including after a lease expires or capacity returns.
 func (c command) resumeRevisedWorker(d domain.Dossier, req *dispatch.EnqueueRequest) error {
-	if d.Intent.Rev <= 1 {
+	if d.Intent.Rev <= 1 || d.Intent.DesignFirst {
 		return nil
 	}
 	runs, err := c.tx.Runs(c.ctx, &d.ID)
@@ -813,7 +814,9 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 		if err := c.resumeRevisedWorker(d, &req); err != nil {
 			return domain.Dossier{}, err
 		}
-		req.ResumeBriefDelta += "\n" + d.Approach
+		if req.ResumeRunID != "" {
+			req.ResumeBriefDelta += "\n" + d.Approach
+		}
 	} else if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
 		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)

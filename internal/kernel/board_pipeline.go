@@ -58,13 +58,16 @@ func itemOutcome(d domain.Dossier, effects []domain.SideEffect) *domain.Outcome 
 // hashes linked to it, oldest first, and when the note belongs to an upstream dependency rather
 // than the item's own run, that item's handle and live status. A zero value means it did not happen.
 type noteFacts struct {
-	hashes  []domain.Hash
-	endedAt *time.Time
-	from    string
-	status  domain.PipelineStatus
+	hashes   []domain.Hash
+	endedAt  *time.Time
+	from     string
+	status   domain.PipelineStatus
+	by       string
+	decision domain.Decision
+	reason   string
 }
 
-func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" }
+func (n noteFacts) empty() bool { return len(n.hashes) == 0 && n.from == "" && n.by == "" }
 
 // mergeFoldedFacts folds a child's runs, probes, verdicts, side effects, and findings into its
 // parent's facts (SPEC §2.6): a folded dossier never renders its own row, so its evidence counts
@@ -147,7 +150,9 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 		}
 	}
 	for _, d := range dossiers {
-		facts[d.ID].outcome = itemOutcome(d, facts[d.ID].effects)
+		f := facts[d.ID]
+		f.outcome = itemOutcome(d, f.effects)
+		enrichDesignStep(d, f, links[d.ID], artifactTypes)
 	}
 	findings, err := r.AuditFindings(ctx, nil)
 	if err != nil {
@@ -421,17 +426,93 @@ func pipeline(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts)
 	return steps
 }
 
+// enrichDesignStep derives Design stage status, review outcome, and decider for an item
+// that used --design-first or a worker-chosen design run on its current intent revision.
+func enrichDesignStep(d domain.Dossier, f *dossierFacts, dlinks []domain.ArtifactLink, artifactTypes map[domain.Hash]domain.ArtifactType) {
+	var firstWorker *domain.Run
+	for i := range f.runs {
+		rn := &f.runs[i]
+		if rn.Role == domain.RunWorker && rn.IntentRev == d.Intent.Rev && rn.ShadowProposalID == nil {
+			if firstWorker == nil || rn.StartedAt.Before(firstWorker.StartedAt) || (rn.StartedAt.Equal(firstWorker.StartedAt) && rn.ID < firstWorker.ID) {
+				firstWorker = rn
+			}
+		}
+	}
+	var first *domain.ArtifactLink
+	for i := range dlinks {
+		l := &dlinks[i]
+		if l.IntentRev == d.Intent.Rev && l.RunID != nil && artifactTypes[l.ArtifactSHA256] == domain.ArtifactDesign {
+			if !d.Intent.DesignFirst && (firstWorker == nil || *l.RunID != firstWorker.ID) {
+				continue
+			}
+			if first == nil || l.LinkedAt.Before(first.LinkedAt) || (l.LinkedAt.Equal(first.LinkedAt) && l.ID < first.ID) {
+				first = l
+			}
+		}
+	}
+	if !d.Intent.DesignFirst && first == nil {
+		return
+	}
+	if d.Intent.DesignFirst {
+		f.design.by = "supervisor"
+	} else {
+		f.design.by = "worker"
+	}
+	if first == nil {
+		f.design.status = domain.PipelinePending
+		for _, r := range f.runs {
+			if r.Role == domain.RunWorker && r.IntentRev == d.Intent.Rev && r.EndedAt == nil {
+				f.design.status = domain.PipelineRunning
+				break
+			}
+		}
+		return
+	}
+	var latest *domain.Verdict
+	for i := range f.verdicts {
+		v := &f.verdicts[i]
+		if v.IntentRev == d.Intent.Rev && v.ArtifactSHA256 == first.ArtifactSHA256 &&
+			v.Provenance == domain.VerdictAgent && v.DeniedAt == nil {
+			if latest == nil || v.CreatedAt.After(latest.CreatedAt) {
+				latest = v
+			}
+		}
+	}
+	if latest != nil {
+		f.design.decision = latest.Decision
+		f.design.reason = latest.Reason
+		switch latest.Decision {
+		case domain.DecisionApprove:
+			f.design.status = domain.PipelinePassed
+		case domain.DecisionReject:
+			f.design.status = domain.PipelineFlagged
+		case domain.DecisionModify:
+			f.design.status = domain.PipelineFailed
+		}
+		return
+	}
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		f.design.status = domain.PipelineRunning
+	} else {
+		f.design.status = domain.PipelinePassed
+	}
+}
+
 // noteStepOut renders noteFacts as a PipelineStep: passed with its hashes when a note exists, else
 // the upstream dependency's live status while it works toward one. ok is false when nothing happened.
 func noteStepOut(stage domain.PipelineStage, n noteFacts) (domain.PipelineStep, bool) {
 	if n.empty() {
 		return domain.PipelineStep{}, false
 	}
-	st := domain.PipelineStep{Stage: stage, From: n.from, Attempts: 1}
+	st := domain.PipelineStep{
+		Stage: stage, From: n.from, Attempts: 1,
+		DesignBy: n.by, ReviewDecision: n.decision, ReviewReason: n.reason,
+	}
 	if len(n.hashes) > 0 {
 		st.Artifacts, st.EndedAt, st.Attempts = n.hashes, n.endedAt, len(n.hashes)
 		st.Status = domain.PipelinePassed
-	} else {
+	}
+	if n.status != "" {
 		st.Status = n.status
 	}
 	return st, true

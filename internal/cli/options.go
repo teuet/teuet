@@ -351,6 +351,7 @@ type dossierOptions struct {
 	dependsOn    *[]domain.ID
 	targets      *[]domain.RepoTarget
 	noRepo       *bool
+	designFirst  *bool
 	tokens       **int64
 	cost         **float64
 	wall         **time.Duration
@@ -360,9 +361,11 @@ type dossierOptions struct {
 
 func dossierFlags(p *options, add bool) dossierOptions {
 	noRepo := new(bool) // a claim always has the repository of its commit
+	designFirst := new(bool)
 	if add {
 		p.Func("weight", "removed", func(string) error { return errors.New(domain.WeightRemoved) })
 		noRepo = p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks")
+		designFirst = p.Bool("design-first", false, "ask the first worker run for a one-page design artifact and one design review before writing code")
 	}
 	return dossierOptions{
 		kr:         p.String("kr", "", "Key Result ID (optional)"),
@@ -376,7 +379,7 @@ func dossierFlags(p *options, add bool) dossierOptions {
 		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"release/1","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {
 			return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 		}),
-		noRepo: noRepo,
+		noRepo: noRepo, designFirst: designFirst,
 		tokens: optional(p, "tokens-cap", "dossier token cap", func(raw string) (int64, error) {
 			return strconv.ParseInt(raw, 10, 64)
 		}),
@@ -418,7 +421,7 @@ func (d dossierOptions) draft(owner domain.ID) domain.DossierDraft {
 	}
 	return domain.DossierDraft{
 		KRID: domain.ID(*d.kr), Owner: owner,
-		Intent:         domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance},
+		Intent:         domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance, DesignFirst: *d.designFirst},
 		ComplexityTier: *d.complexity, TaskType: strings.TrimSpace(*d.taskType), Tags: tags,
 		DependsOn: *d.dependsOn, RepoTargets: targets,
 		Budget:       domain.Budget{TokensCap: *d.tokens, CostCap: *d.cost, WallCap: *d.wall},

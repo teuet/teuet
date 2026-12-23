@@ -312,6 +312,10 @@ type PullLeaseResult struct {
 	WallCap *time.Duration `json:",omitempty"`
 	// Reference is the block about upstream items and decisions; the node adds it once to the prompt.
 	Reference dispatch.Reference `json:",omitzero"`
+	// DesignRun is true when a worker lease asks for a design-only run before code.
+	DesignRun bool `json:",omitempty"`
+	// DesignReview is true when a reviewer lease reviews a design artifact rather than code.
+	DesignReview bool `json:",omitempty"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition

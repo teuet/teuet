@@ -15,6 +15,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for a background service. Items can start in the project space's Unfiled list
   and be filed under a goal later.
 
+- Optional design-first step inside an item via `teuet dossier add --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - Efficiency breaks down token use by stage and token part, includes hosted supervisor
   usage, and adds a weekly comparison to the daily digest.

@@ -178,9 +178,10 @@ const MaxTitleRunes = 80
 // Title is an optional short name (at most MaxTitleRunes) set by whoever files the work. It is presentation, not
 // acceptance: it is not part of the content hash and `dossier retitle` changes it without a new revision.
 type IntentDraft struct {
-	Goal       string  `json:"goal"`
-	Title      string  `json:"title,omitempty"`
-	Acceptance []Check `json:"acceptance"`
+	Goal        string  `json:"goal"`
+	Title       string  `json:"title,omitempty"`
+	Acceptance  []Check `json:"acceptance"`
+	DesignFirst bool    `json:"design_first,omitempty"`
 }
 
 // HasMutationCheck reports whether the author opted in to mutation verification.

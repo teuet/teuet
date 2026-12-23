@@ -298,40 +298,59 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		dossierPtr = &dossierVal
 	}
 
-	if role == domain.RunReviewer && dossierPtr != nil {
-		delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
+	if role == domain.RunWorker && dossierPtr != nil && !isShadow {
+		design, err := DesignState(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if !delivered {
-			return EnqueueResult{
-				Queued:     false,
-				WaitReason: domain.WaitNone,
-				Cause:      "delivery artifact required before review",
-			}, nil
+		if design.AwaitingReview() {
+			return EnqueueResult{Queued: false, WaitReason: domain.WaitNone, Cause: "design review pending"}, nil
 		}
-		if isSample {
-			for _, run := range dossierRuns {
-				if run.SampleReview() && run.EndedAt != nil &&
-					now.Before(run.EndedAt.Add(6*time.Hour)) {
-					return EnqueueResult{Cause: "sample review retry backoff"}, nil
-				}
-			}
-			_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return EnqueueResult{}, err
-			}
-			if len(commits) == 0 || len(commits) != len(dossierPtr.RepoTargets) || len(refs) != len(commits) {
-				return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
-			}
+		if design.GoalWrong() {
+			return EnqueueResult{Queued: false, WaitReason: domain.WaitL3, Cause: "design review found goal wrong"}, nil
 		}
-		if !isShadow && !isSample && req.TriggerKind != string(domain.TriggerDelivered) {
-			review, err := DeliveryReview(ctx, tx, *dossierPtr)
+	}
+
+	if role == domain.RunReviewer && dossierPtr != nil {
+		design, err := DesignState(ctx, tx, *dossierPtr)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if !design.AwaitingReview() {
+			delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
 			if err != nil {
 				return EnqueueResult{}, err
 			}
-			if review.Cleared || review.Failed {
-				return EnqueueResult{Cause: "review already resolved for this delivery"}, nil
+			if !delivered {
+				return EnqueueResult{
+					Queued:     false,
+					WaitReason: domain.WaitNone,
+					Cause:      "delivery artifact required before review",
+				}, nil
+			}
+			if isSample {
+				for _, run := range dossierRuns {
+					if run.SampleReview() && run.EndedAt != nil &&
+						now.Before(run.EndedAt.Add(6*time.Hour)) {
+						return EnqueueResult{Cause: "sample review retry backoff"}, nil
+					}
+				}
+				_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return EnqueueResult{}, err
+				}
+				if len(commits) == 0 || len(commits) != len(dossierPtr.RepoTargets) || len(refs) != len(commits) {
+					return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
+				}
+			}
+			if !isShadow && !isSample && req.TriggerKind != string(domain.TriggerDelivered) {
+				review, err := DeliveryReview(ctx, tx, *dossierPtr)
+				if err != nil {
+					return EnqueueResult{}, err
+				}
+				if review.Cleared || review.Failed {
+					return EnqueueResult{Cause: "review already resolved for this delivery"}, nil
+				}
 			}
 		}
 	}
@@ -1009,7 +1028,19 @@ queue:
 		if leased.PoolID != "" {
 			leaseEv.Detail.RelatedIDs = []domain.ID{leased.PoolID}
 		}
-		if dossierPtr != nil && dossierPtr.Delivery != nil &&
+		var design DesignStatus
+		if dossierPtr != nil && leased.ShadowProposalID == nil && !leased.SampleReview() &&
+			(leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer) {
+			design, err = DesignState(ctx, tx, *dossierPtr)
+			if err != nil {
+				return PullResult{}, err
+			}
+		}
+		isDesignReview := leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview() && design.AwaitingReview()
+		isDesignRun := leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && design.AwaitingDesign()
+		if isDesignReview {
+			leaseEv.Detail.ArtifactHashes = []domain.Hash{design.Artifact}
+		} else if dossierPtr != nil && dossierPtr.Delivery != nil &&
 			(leased.Role == domain.RunReviewer || leased.Role == domain.RunMerge || leased.Role == domain.RunVerifier) {
 			leaseEv.Detail.ArtifactHashes = []domain.Hash{dossierPtr.Delivery.ArtifactSHA256}
 		}
@@ -1091,7 +1122,7 @@ queue:
 			}
 		}
 		var reviewChangedPaths []string
-		if dossierPtr != nil && leased.Role == domain.RunReviewer {
+		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview {
 			if reviewChangedPaths, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 				return PullResult{}, err
 			}
@@ -1111,7 +1142,9 @@ queue:
 			}
 		}
 		var reviewArtifact domain.Hash
-		if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
+		if isDesignReview {
+			reviewArtifact = design.Artifact
+		} else if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
 			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
 		} else if dossierPtr != nil {
 			reviewArtifact, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
@@ -1140,6 +1173,9 @@ queue:
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
 			Reference:       reference,
+			DesignRun:       isDesignRun,
+			DesignReview:    isDesignReview,
+			DesignArtifact:  design.Artifact,
 		}, nil
 	}
 
@@ -1359,9 +1395,15 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	// and merge runs are short and read-mostly, so only the worker carries one.
 	var hint EnqueueRequest
 	if lost.Role == domain.RunWorker && lost.SessionID != "" && lost.NodeID != "" {
-		hint = EnqueueRequest{
-			ResumeSessionID: lost.SessionID, ResumeNodeID: lost.NodeID, ResumeRunID: lost.ID,
-			ResumeBriefDelta: fmt.Sprintf("Intent rev %d\nYour lease expired before you finished; resume where you left off.", d.Intent.Rev),
+		design, err := DesignState(ctx, tx, d)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if !design.AwaitingDesign() {
+			hint = EnqueueRequest{
+				ResumeSessionID: lost.SessionID, ResumeNodeID: lost.NodeID, ResumeRunID: lost.ID,
+				ResumeBriefDelta: fmt.Sprintf("Intent rev %d\nYour lease expired before you finished; resume where you left off.", d.Intent.Rev),
+			}
 		}
 	}
 	tripped := consecutive >= environmentFailureCircuitThreshold
@@ -2433,30 +2475,51 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
+	var design DesignStatus
+	if d != nil && !shadow && !run.SampleReview() && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		var derr error
+		design, derr = DesignState(ctx, tx, *d)
+		if derr != nil {
+			return "", derr
+		}
+	}
+	isDesignReview := run.Role == domain.RunReviewer && !run.CommentReview() && design.AwaitingReview()
+	isDesignRun := run.Role == domain.RunWorker && !rebaseOnly && design.AwaitingDesign()
+
 	if run.Role == domain.RunReviewer {
-		if place := d.Operation(); place != "" {
-			fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
-		} else if d.Bundled() {
-			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+		if isDesignReview {
+			fmt.Fprintf(&b, "Review this design artifact (%s) before any code is written. Judge whether the approach meets the goal, is simple enough, and leaves nothing out.%s"+
+				"Keep your review prose and findings. End with exactly one standalone final line: "+
+				"Review-Disposition: approve, Review-Disposition: request_changes, or Review-Disposition: goal_wrong (use goal_wrong only when the goal itself is wrong or contradicts itself).\n",
+				design.Artifact, designTextMarker)
 		} else {
-			note, err := reviewCheckoutNote(ctx, tx, *d, baseRefs)
-			if err != nil {
-				return "", err
+			if place := d.Operation(); place != "" {
+				fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
+			} else if d.Bundled() {
+				b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+			} else {
+				note, err := reviewCheckoutNote(ctx, tx, *d, baseRefs)
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(note + "\n")
 			}
-			b.WriteString(note + "\n")
-		}
-		if len(reviewChangedPaths) > 0 {
-			b.WriteString("Changed files in this delivery:\n")
-			for _, p := range reviewChangedPaths {
-				fmt.Fprintf(&b, "- %s\n", p)
+			if len(reviewChangedPaths) > 0 {
+				b.WriteString("Changed files in this delivery:\n")
+				for _, p := range reviewChangedPaths {
+					fmt.Fprintf(&b, "- %s\n", p)
+				}
 			}
-		}
-		if !run.CommentReview() {
-			b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
-				"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
-				reviewRealPathNote +
-				"Keep your review prose and findings. End with exactly one standalone final line: " +
-				"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+			if !run.CommentReview() && design.Artifact != "" {
+				fmt.Fprintf(&b, "Design (%s):%sSay where the delivery departs from this design without a reason.\n", design.Artifact, designTextMarker)
+			}
+			if !run.CommentReview() {
+				b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
+					"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
+					reviewRealPathNote +
+					"Keep your review prose and findings. End with exactly one standalone final line: " +
+					"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+			}
 		}
 	}
 	if run.CommentReview() {
@@ -2554,43 +2617,59 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}
-		if !rebaseOnly {
+		if isDesignRun {
 			b.WriteString(leanReadingNote)
-			switch strings.ToLower(strings.TrimSpace(d.TaskType)) {
-			case "requirement":
-				b.WriteString("This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes.\n")
-			case "design":
-				b.WriteString("This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes.\n")
-			}
-			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
-		}
-		if place := d.Operation(); place != "" {
-			done, err := OperationDone(ctx, tx, *d)
-			if err != nil {
-				return "", err
-			}
-			if done {
-				fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
-			} else {
-				fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
-			}
-			b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
-		} else if d.Bundled() {
-			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+			b.WriteString("Write a one-page design for this goal before writing code: approach, what changes and what is deleted, what was rejected and why, risks, and how each acceptance check will be met.\n")
+			b.WriteString("Do not touch the repository or make a commit. End with one standalone final line: " + DesignReviewRequestLine + "\n")
 		} else {
-			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+			if !rebaseOnly {
+				b.WriteString(leanReadingNote)
+				if design.Artifact != "" {
+					fmt.Fprintf(&b, "Design (%s):%s", design.Artifact, designTextMarker)
+					if design.Verdict != nil {
+						if design.Verdict.Decision == domain.DecisionReject {
+							fmt.Fprintf(&b, "Design review requested changes (work these into the code; do not submit another design):\n%s\n", strings.TrimSpace(design.Verdict.Reason))
+						} else if design.Verdict.Decision == domain.DecisionApprove {
+							b.WriteString("Design review: approved.\n")
+						}
+					}
+				}
+				switch strings.ToLower(strings.TrimSpace(d.TaskType)) {
+				case "requirement":
+					b.WriteString("This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes.\n")
+				case "design":
+					b.WriteString("This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes.\n")
+				}
+				b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact (or leave the repository untouched and end with one standalone final line: " + DesignReviewRequestLine + " to request one design review); otherwise go straight to the work.\n")
+			}
+			if place := d.Operation(); place != "" {
+				done, err := OperationDone(ctx, tx, *d)
+				if err != nil {
+					return "", err
+				}
+				if done {
+					fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
+				} else {
+					fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
+				}
+				b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
+			} else if d.Bundled() {
+				b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+			} else {
+				b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+			}
+			if d.Bundled() {
+				b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
+			}
+			// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
+			// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
+			// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
+			b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
+			b.WriteString("Changed: <user-visible effect>\n")
+			b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
+			b.WriteString("Evidence: <named tests or probes that prove it>\n")
+			b.WriteString("Risk: <remaining risk, or \"none\">\n")
 		}
-		if d.Bundled() {
-			b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
-		}
-		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
-		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
-		// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
-		b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
-		b.WriteString("Changed: <user-visible effect>\n")
-		b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
-		b.WriteString("Evidence: <named tests or probes that prove it>\n")
-		b.WriteString("Risk: <remaining risk, or \"none\">\n")
 	}
 
 	if shadow {

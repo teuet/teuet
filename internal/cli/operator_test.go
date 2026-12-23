@@ -348,8 +348,13 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
 		{args: "dossier add --kr kr-1 --goal Ship --no-repo", want: []any{"dossier add", testActor, noRepoDraft}},
+		{args: "dossier add --kr kr-1 --goal Ship --design-first", want: []any{"dossier add", testActor, domain.DossierDraft{
+			KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}, DesignFirst: true}, DependsOn: []domain.ID{},
+		}}},
 		{args: "dossier add --kr kr-1 --goal Ship", want: []any{"dossier add", testActor, newDraft}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
+		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --design-first", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}, DesignFirst: true}}}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
 		{args: "steer d-1 --scope info --note Update", want: []any{"steer", testActor,

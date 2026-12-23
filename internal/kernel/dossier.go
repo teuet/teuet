@@ -37,9 +37,10 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 		FailOnBase bool             `json:"fail_on_base,omitempty"`
 	}
 	canonical := struct {
-		Goal       string  `json:"goal"`
-		Acceptance []check `json:"acceptance"`
-	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance))}
+		Goal        string  `json:"goal"`
+		Acceptance  []check `json:"acceptance"`
+		DesignFirst bool    `json:"design_first,omitempty"`
+	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance)), DesignFirst: draft.DesignFirst}
 	seen := make(map[domain.ID]bool)
 	oneRepository := len(targets) == 1 && targets[0].Place == ""
 	for _, item := range draft.Acceptance {

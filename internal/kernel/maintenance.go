@@ -633,6 +633,21 @@ func (c command) sweepEnqueue() error {
 			}
 			continue
 		}
+		if d.State == domain.DossierRunning {
+			design, err := dispatch.DesignState(c.ctx, c.tx, d)
+			if err != nil {
+				return err
+			}
+			if design.AwaitingReview() {
+				if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+					return err
+				}
+				continue
+			}
+			if design.GoalWrong() {
+				continue
+			}
+		}
 		if err := c.enqueueWorker(d, pools); err != nil {
 			return err
 		}

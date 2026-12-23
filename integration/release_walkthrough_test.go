@@ -24,6 +24,7 @@ const walkScript = `brief=$(cat)
 case $TEUET_RUN_ROLE in
 worker)
 	case $brief in *"never ends"*) exec sleep 600 ;; esac
+	case $brief in *"Write a one-page design for this goal before writing code"*) printf 'Approach: write one file.\nDesign-Review: request\n'; exit 0 ;; esac
 	file=${TEUET_OUTPUT_DIR:-.}/$TEUET_DOSSIER_ID.md
 	if [ -e "$file" ]; then text=corrected
 	else case $brief in *"starts wrong"*) text=wrong ;; *) text=right ;; esac; fi
@@ -485,7 +486,7 @@ func walkOptions(t *testing.T) {
 	all := create("Use the options that stop nothing here", append([]string{
 		"--depends-on", string(first), "--title", "Options", "--tag", "go", "--task-type", "feature", "--complexity", "L",
 		"--min-model-tier", "high", "--capability", "fake-example", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "1h",
-		"--due", "2099-01-01", "--owner", "alice", "--priority", "2",
+		"--due", "2099-01-01", "--owner", "alice", "--priority", "2", "--design-first",
 	}, base...)...)
 	held := create("Use up the tokens", append([]string{"--tokens-cap", "100", "--complexity", "M"}, base...)...)
 	report := create("Write a report", "--no-repo")

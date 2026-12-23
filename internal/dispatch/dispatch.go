@@ -135,6 +135,12 @@ type PullResult struct {
 	WallCap *time.Duration
 	// Reference is kept out of Brief and of the resume delta, so the node adds it once to either.
 	Reference Reference
+	// DesignRun is true when a worker lease asks for a design-only run before code.
+	DesignRun bool
+	// DesignReview is true when a reviewer lease reviews a design artifact rather than code.
+	DesignReview bool
+	// DesignArtifact is the current intent revision's design artifact hash when one exists.
+	DesignArtifact domain.Hash
 }
 
 // LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.

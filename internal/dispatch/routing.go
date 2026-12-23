@@ -671,7 +671,16 @@ type vendorRule struct {
 // authorVendorRule reads the active policy, so a changed value also ends the wait of items
 // pinned to an older one.
 func authorVendorRule(ctx context.Context, r store.Reader, d domain.Dossier, role domain.RunRole) (vendorRule, error) {
-	author, err := genome.AuthorPool(ctx, r, d, role)
+	var author domain.PoolSnapshot
+	var err error
+	if role == domain.RunReviewer && (d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev) {
+		// Design review has no code delivery yet; resolve the design worker's pool.
+		dCopy := d
+		dCopy.Delivery = nil
+		author, err = genome.AuthorPool(ctx, r, dCopy, domain.RunAuditor)
+	} else {
+		author, err = genome.AuthorPool(ctx, r, d, role)
+	}
 	if err != nil || domain.PoolVendor(author) == "" {
 		return vendorRule{}, err
 	}
