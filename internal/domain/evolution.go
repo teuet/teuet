@@ -165,10 +165,16 @@ type ComparisonHalf struct {
 	FirstPassRate     Reading[float64] `json:"first_pass_rate"`
 	TokensPerClosed   Reading[float64] `json:"tokens_per_closed"`
 	PostMergeProblems Reading[float64] `json:"post_merge_problems"`
+	// NotFollowed counts the items whose brief carried the wording and that did not follow it.
+	NotFollowed int `json:"not_followed,omitempty"`
 }
+
+// ComparisonWording is the kind of a comparison of two wordings of a person's rule.
+const ComparisonWording = "wording"
 
 type RuleComparison struct {
 	ChangeID       ID               `json:"change_id"`
+	Person         ID               `json:"person,omitempty"` // whose rule has two wordings
 	Kind           string           `json:"kind,omitempty"`
 	Text           string           `json:"text,omitempty"`
 	With           ComparisonHalf   `json:"with"`
@@ -222,6 +228,32 @@ func (r RuleRepeats) String() string {
 		r.TimesSaid, r.LastSaidAt.UTC().Format(time.DateOnly), r.NotReached, r.NotFollowed)
 }
 
+// RuleUse is how often a rule was said again for the items that carried it.
+type RuleUse struct {
+	Repeated int `json:"repeated"`
+	Items    int `json:"items"`
+}
+
+// RuleMeasure measures a rule of a person: its repetitions before and since its last change.
+type RuleMeasure struct {
+	ChangedAt *time.Time `json:"changed_at,omitempty"`
+	Before    RuleUse    `json:"before"`
+	Since     RuleUse    `json:"since"`
+}
+
+func (m RuleMeasure) String() string {
+	use := func(u RuleUse) string {
+		if m.Before.Items+m.Since.Items == 0 { // a rule for supervisors has no items
+			return fmt.Sprintf("%dx", u.Repeated)
+		}
+		return fmt.Sprintf("%dx in %d items", u.Repeated, u.Items)
+	}
+	if m.ChangedAt == nil {
+		return "repeated " + use(m.Since)
+	}
+	return fmt.Sprintf("repeated %s since the change of %s, before %s", use(m.Since), m.ChangedAt.UTC().Format(time.DateOnly), use(m.Before))
+}
+
 type RuleSummary struct {
 	Kind         string     `json:"kind,omitempty"`
 	Rule         GlobalRule `json:"rule"`
@@ -229,6 +261,7 @@ type RuleSummary struct {
 	ControlItems int        `json:"control_items,omitempty"`
 	Wait         string     `json:"wait,omitempty"` // why a pending rule has no reviewer yet
 	RuleRepeats
+	Measure    *RuleMeasure    `json:"measure,omitempty"`
 	Comparison *RuleComparison `json:"comparison,omitempty"`
 }
 
@@ -236,6 +269,8 @@ type RuleSummary struct {
 type RuleRepetition struct {
 	Case string      `json:"case"`
 	Rule RuleSummary `json:"rule"`
+	// Widening is the proposal that would let the rule reach items like this one.
+	Widening *Proposal `json:"widening,omitempty"`
 }
 
 // VerifierScript is a ladder-rung-1 zero-token deterministic check specification (SPEC §6.1, §6.9).
@@ -244,6 +279,7 @@ type VerifierScript struct {
 	Name             string    `json:"name"`
 	Tags             []string  `json:"tags"`
 	Spec             string    `json:"spec"`
+	RuleID           *ID       `json:"rule_id,omitempty"` // the rule whose violations it finds
 	SourceProposalID *ID       `json:"source_proposal_id,omitempty"`
 	AddedAt          time.Time `json:"added_at"`
 }
@@ -315,6 +351,7 @@ type RouterWeightAdjustment struct {
 // TargetFields enumerates every configuration key touched so the forbidden-zone guard can reject violations before application.
 type PolicyDiff struct {
 	Reason                  string                   `json:"reason,omitempty"`
+	RuleID                  *ID                      `json:"rule_id,omitempty"` // the repeated rule this change answers; set by L0
 	TargetFields            []string                 `json:"target_fields,omitempty"`
 	AddVerifierScripts      []VerifierScript         `json:"add_verifier_scripts,omitempty"`
 	RemoveVerifierIDs       []ID                     `json:"remove_verifier_ids,omitempty"`

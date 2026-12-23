@@ -50,6 +50,7 @@ const (
 	SignalAttemptFailure   SignalKind = "attempt_failure"
 	SignalEscapedDefect    SignalKind = "escaped_defect"
 	SignalRouterOverflow   SignalKind = "router_overflow"
+	SignalRuleRepeated     SignalKind = "rule_repeated"
 )
 
 // SignalCluster groups recurring signals by pattern across dossiers (SPEC §6.2–§6.3).
@@ -66,12 +67,19 @@ type ProposerTrigger struct {
 	Cluster       SignalCluster
 	SuggestedRung domain.LadderRung
 	DeletesRuleID *domain.ID
+	RuleID        *domain.ID // the repeated rule, when that is the cause
 	Brief         string
 }
+
+// Cause names what the trigger is about, whatever evidence it has so far.
+func (t ProposerTrigger) Cause() string { return string(t.Cluster.Kind) + "|" + t.Cluster.PatternKey }
 
 // MatchesProposal reports whether the proposal names evidence from this trigger.
 // Callers still apply their own eligibility and lifecycle rules.
 func (t ProposerTrigger) MatchesProposal(p domain.Proposal) bool {
+	if t.RuleID != nil || p.Diff.RuleID != nil {
+		return t.RuleID != nil && p.Diff.RuleID != nil && *t.RuleID == *p.Diff.RuleID && p.ProposerRunID != nil
+	}
 	if t.DeletesRuleID != nil || p.DeletesRuleID != nil {
 		return t.DeletesRuleID != nil && p.DeletesRuleID != nil && *t.DeletesRuleID == *p.DeletesRuleID
 	}
@@ -86,14 +94,16 @@ type ProposalDraft struct {
 	Layer             domain.EvolutionLayer `json:"layer"`
 	LadderRung        domain.LadderRung     `json:"ladder_rung"`
 	SkipJustification string                `json:"skip_justification,omitempty"`
-	Title             string                `json:"title"`
-	Diff              domain.PolicyDiff     `json:"diff"`
-	NamedFailures     []domain.ID           `json:"named_failures"`
-	ReplaceRuleID     *domain.ID            `json:"replace_rule_id,omitempty"`
-	DeletesRuleID     *domain.ID            `json:"deletes_rule_id,omitempty"`
-	ProposerRunID     *domain.ID            `json:"proposer_run_id,omitempty"`
-	PolicyPackArchive json.RawMessage       `json:"policy_pack_archive,omitempty"`
-	AuthorRuntime     string                `json:"-"` // recorded by the kernel, never taken from the author
+	// SkipReasons says for a repeated rule why each rung left out cannot help.
+	SkipReasons       map[domain.LadderRung]string `json:"skip_reasons,omitempty"`
+	Title             string                       `json:"title"`
+	Diff              domain.PolicyDiff            `json:"diff"`
+	NamedFailures     []domain.ID                  `json:"named_failures"`
+	ReplaceRuleID     *domain.ID                   `json:"replace_rule_id,omitempty"`
+	DeletesRuleID     *domain.ID                   `json:"deletes_rule_id,omitempty"`
+	ProposerRunID     *domain.ID                   `json:"proposer_run_id,omitempty"`
+	PolicyPackArchive json.RawMessage              `json:"policy_pack_archive,omitempty"`
+	AuthorRuntime     string                       `json:"-"` // recorded by the kernel, never taken from the author
 }
 
 // ShadowInstructionPinDeviation compares the two executions within a pool.
@@ -141,7 +151,8 @@ type Engine interface {
 	// deletions), respecting <=3/week throttling and the 50-confirmed-dossier gate for global rules (SPEC §6.3, §6.9, §6.11).
 	CheckProposerTriggers(ctx context.Context, r store.Reader, now time.Time) ([]ProposerTrigger, error)
 	// CreateProposal validates forbidden zone, ladder rung, named failures, rule cap, weekly cap, and cold-start gate,
-	// persisting a draft with a 14-day expiry (SPEC §6.3, §6.9–§6.11). Automatic comparable proposals enter the active
+	// persisting a draft with a 14-day expiry (SPEC §6.3, §6.9–§6.11). A proposal whose diff names a repeated
+	// rule needs no recurrence and does not count toward the weekly cap. Automatic comparable proposals enter the active
 	// policy_pack under comparison immediately when one of the two comparison slots is free.
 	CreateProposal(ctx context.Context, tx store.Tx, actor domain.Principal, draft ProposalDraft, now time.Time) (domain.Proposal, error)
 	// TryStartWaiting places eligible waiting automatic proposals into the active policy_pack under comparison when a slot is free.
@@ -152,7 +163,7 @@ type Engine interface {
 	RunOfflineReplay(ctx context.Context, tx store.Tx, proposalID domain.ID, now time.Time) (domain.Proposal, error)
 	// RecordShadowObservation persists paired baseline-vs-shadow metrics as optional evidence (SPEC §6.4).
 	RecordShadowObservation(ctx context.Context, tx store.Tx, obs ShadowObservationDraft, now time.Time) (domain.ShadowObservation, domain.Proposal, error)
-	// ApproveProposal verifies human authority and promotes a proposal via genome.Manager (SPEC §6.7–§6.8).
+	// ApproveProposal promotes a proposal for the one who may (Approver, SPEC §6.7).
 	ApproveProposal(ctx context.Context, tx store.Tx, actor domain.Principal, req ApproveRequest, now time.Time) (domain.Proposal, domain.GenomeVersion, error)
 	// RejectProposal rejects a proposal (SPEC §6.3, §6.7).
 	RejectProposal(ctx context.Context, tx store.Tx, actor domain.Principal, proposalID domain.ID, reason string, now time.Time) (domain.Proposal, error)

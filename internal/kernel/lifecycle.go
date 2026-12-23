@@ -454,6 +454,9 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			if draft.Title == "" {
 				draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
 			}
+			if err := c.addRuleChecks(&draft, d.Intent.Acceptance, d.PolicyPackVer, d.Tags); err != nil {
+				return nil, err
+			}
 		}
 		targets := d.RepoTargets
 		if event.Payload.RepoTargets != nil {

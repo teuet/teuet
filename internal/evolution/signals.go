@@ -3,7 +3,6 @@ package evolution
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,18 +15,6 @@ import (
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/store"
 )
-
-// Fingerprint identifies the evidence independently of brief text and weight.
-func (t ProposerTrigger) Fingerprint() string {
-	raw, _ := json.Marshal(struct {
-		Kind         SignalKind  `json:"kind"`
-		PatternKey   string      `json:"pattern_key"`
-		DossierIDs   []domain.ID `json:"dossier_ids"`
-		EvidenceRefs []string    `json:"evidence_refs"`
-		DeletesRule  *domain.ID  `json:"deletes_rule,omitempty"`
-	}{t.Cluster.Kind, t.Cluster.PatternKey, t.Cluster.DossierIDs, t.Cluster.EvidenceRefs, t.DeletesRuleID})
-	return fmt.Sprintf("%x", sha256.Sum256(raw))
-}
 
 type clusterKey struct {
 	kind       SignalKind
@@ -210,7 +197,7 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 		}
 
 		v := verdictsByID[ev.EntityID]
-		if correction, ok := metrics.ClassifyCorrection(ev, steersByID[ev.EntityID], v, now); ok {
+		if correction, ok := metrics.ClassifyCorrection(ev, steersByID[ev.EntityID], v, now); ok && ev.EntityKind != domain.EntityGenome { // a repeated rule is a cause of its own
 			weight := 1.0
 			if ev.EntityKind == domain.EntityVerdict {
 				weight = verdictWeight(v, now)
@@ -304,7 +291,7 @@ func recentProposalCount(proposals []domain.Proposal, now time.Time) int {
 	cutoff := now.Add(-proposalThrottleWindow)
 	count := 0
 	for _, p := range proposals {
-		if !p.CreatedAt.Before(cutoff) && !p.CreatedAt.After(now) {
+		if p.Diff.RuleID == nil && !p.CreatedAt.Before(cutoff) && !p.CreatedAt.After(now) {
 			count++
 		}
 	}
@@ -520,6 +507,15 @@ func formatSignalBrief(c SignalCluster, rung domain.LadderRung, confirmed, minCo
 		strings.Join(dossiers, ","), strings.Join(c.EvidenceRefs, ","),
 		rung, ruleNote, tagsNote,
 	)
+}
+
+// FormatRuleBrief is the brief of a proposer run for a rule that was not followed again.
+func FormatRuleBrief(facts string) string {
+	return facts + "\nThe words were not enough, so go along the ladder from its deterministic end and stop at the first rung that helps: " +
+		"1 a script or check that finds the violation (add_verifier_scripts: name, tags, and spec, a shell command that fails on it), " +
+		"2 routing (router_weight_adjustments), 3 a hint for matching items (add_anti_patterns), 4 other words (one entry in add_global_rules, which replaces the rule). " +
+		"skip_reasons gives one reason for each lower rung you leave out, for example {\"1\": \"no command can see this\", \"2\": \"every model does it\"}. " +
+		"A text that only repeats or stresses the same words is refused. " + proposalOutputInstructions
 }
 
 // proposalOutputInstructions tells the proposer model exactly what shape to return. diff is a

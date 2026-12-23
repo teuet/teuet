@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
@@ -12,6 +13,9 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
 )
+
+// ruleReviewRetry is the wait after a reviewer run without an answer (SPEC §6.5).
+const ruleReviewRetry = time.Hour
 
 // authorRuntime returns the runtime behind a model author, or "" for a person or when unknown.
 func (c command) authorRuntime(author domain.Principal) (string, error) {
@@ -88,7 +92,7 @@ func (c command) reconcileRuleReviews() error {
 		return err
 	}
 	for _, run := range runs {
-		if run.EndedAt != nil && c.at.Sub(*run.EndedAt) < proposerFailureWait {
+		if run.EndedAt != nil && c.at.Sub(*run.EndedAt) < ruleReviewRetry {
 			busy[run.RuleReview()] = true
 		}
 	}

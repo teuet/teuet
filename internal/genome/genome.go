@@ -122,6 +122,7 @@ type PromotePolicyRequest struct {
 	ReplaceRuleID     *domain.ID
 	DeletesRuleID     *domain.ID
 	Relay             *domain.MessageRelay // the person behind the change, verified by the kernel
+	Correction        bool                 // a person states a new rule
 }
 
 // RollbackRequest rolls back either genome track to ToVersion or to its parent version when ToVersion is nil (SPEC §6.8).

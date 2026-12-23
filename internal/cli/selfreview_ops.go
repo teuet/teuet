@@ -404,6 +404,9 @@ func formatRules(rows []domain.RuleSummary) string {
 		if r.TimesSaid > 0 {
 			said += "  " + r.RuleRepeats.String()
 		}
+		if r.Measure != nil {
+			said += "  " + r.Measure.String()
+		}
 		fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  %s  by=%s%s  %s  why=%q  %q\n",
 			nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope, r.Rule.Version,
 			r.Rule.AddedAt.UTC().Format(time.DateOnly), orDash(string(r.Rule.Author.ID)), said, items, r.Rule.Reason, r.Rule.Text)
@@ -552,7 +555,11 @@ func ruleAgainOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		return summary(out, "rule %s repeated (%s): %s", nodeDisplayID(req.RuleID), strings.ReplaceAll(out.Case, "_", " "), out.Rule.RuleRepeats), nil
+		widen := ""
+		if out.Widening != nil {
+			widen = fmt.Sprintf("\n%s: teuet proposal approve %s", out.Widening.Title, out.Widening.ID)
+		}
+		return summary(out, "rule %s repeated (%s): %s%s", nodeDisplayID(req.RuleID), strings.ReplaceAll(out.Case, "_", " "), out.Rule.RuleRepeats, widen), nil
 	})
 }
 

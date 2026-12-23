@@ -37,20 +37,29 @@ const (
 	RepoWaitPrefix = "no node serves every repository of the item: "
 )
 
+// TriggerEvidence is what a proposer run is about and the evidence its brief shows.
+type TriggerEvidence struct {
+	Cause string   `json:"cause"`
+	Refs  []string `json:"refs"`
+}
+
+// TriggerField is the change of the queued event that holds the TriggerEvidence.
+const TriggerField = "trigger"
+
 // EnqueueRequest asks the scheduler to filter arms, check budgets, and queue a run for a ready dossier (SPEC §4.1, §4.3, §5.2, §6.4, §7.3).
 type EnqueueRequest struct {
-	DossierID          domain.ID
-	Role               domain.RunRole
-	Cause              domain.RunCause
-	FailoverFrom       *domain.ID
-	Provenance         domain.RunProvenance
-	Pools              []domain.PoolSnapshot
-	Now                time.Time
-	ShadowProposalID   *domain.ID
-	ShadowOfRunID      *domain.ID
-	TriggerKind        string
-	TriggerFingerprint string
-	BriefOverride      string
+	DossierID        domain.ID
+	Role             domain.RunRole
+	Cause            domain.RunCause
+	FailoverFrom     *domain.ID
+	Provenance       domain.RunProvenance
+	Pools            []domain.PoolSnapshot
+	Now              time.Time
+	ShadowProposalID *domain.ID
+	ShadowOfRunID    *domain.ID
+	TriggerKind      string
+	Trigger          *TriggerEvidence
+	BriefOverride    string
 	// LowestEffort asks the scheduler for the lowest effort the chosen model's runtime
 	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
 	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.

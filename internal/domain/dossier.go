@@ -158,6 +158,8 @@ type Check struct {
 	// FailOnBase asks the verifier to prove the probe fails on the dossier's base commit
 	// and passes on the delivery; valid only for kind=probe (SPEC §2.1, §3.4).
 	FailOnBase bool `json:"fail_on_base,omitempty"`
+	// RuleID names the rule L0 added the check for; it is empty on a check of the item's own.
+	RuleID ID `json:"rule_id,omitempty"`
 }
 
 // Validate reports whether the check's fields are mutually consistent (SPEC §2.1).

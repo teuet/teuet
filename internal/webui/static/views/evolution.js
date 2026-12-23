@@ -253,7 +253,7 @@ function comparisonsSection(comparisons) {
       concurrent.length > 0
         ? el('div', { class: 'small muted' }, t('evolution.alongside', { ids: concurrent.map(shortID).join(', ') }))
         : null,
-      el('div', { class: 'table-wrap' },
+      c.kind === 'wording' ? null : el('div', { class: 'table-wrap' },
         el('table', { class: 'table' },
           el('thead', {}, el('tr', {},
             el('th', { scope: 'col' }, t('evolution.thHalf')),
@@ -453,7 +453,7 @@ function renderRulesSection(rules, asOf, ctx) {
           r.relay?.quote ? el('div', { class: 'small muted' }, `“${r.relay.quote}”`) : null),
         el('td', {}, row.times_said ? t('evolution.said', {
           n: row.times_said, last: fmtRelative(row.last_said_at, asOf), missed: row.not_reached || 0, ignored: row.not_followed || 0,
-        }) : '—'),
+        }) : '—', row.measure ? el('div', { class: 'small muted', 'data-rule-measure': '' }, measureText(row.measure, asOf)) : null),
         el('td', {}, r.deletion_candidate
           ? renderTonePill(t('evolution.deletionCandidate'), 'danger')
           : renderStatusPill(r.state || 'active')),
@@ -462,6 +462,14 @@ function renderRulesSection(rules, asOf, ctx) {
   )));
   return sec;
 }
+
+const measureText = (m, asOf) => {
+  const key = m.before.items + m.since.items > 0 ? 'evolution.repeatedIn' : 'evolution.repeated'; // a rule for supervisors has no items
+  const use = (u) => t(key, { n: u.repeated, items: u.items });
+  return m.changed_at
+    ? t('evolution.repeatedSince', { since: use(m.since), changed: fmtRelative(m.changed_at, asOf), before: use(m.before) })
+    : use(m.since);
+};
 
 async function vetoRule(ev, ctx) {
   const button = ev.currentTarget;

@@ -710,8 +710,14 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 
 func (c command) sweepProposalExpiry() error {
 	if c.s.cfg.Evolution != nil {
-		if _, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at); err != nil {
+		expired, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at)
+		if err != nil {
 			return err
+		}
+		for _, p := range expired {
+			if err := c.resolveRuleComparisonAlerts(p.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

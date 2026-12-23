@@ -178,7 +178,7 @@ func TestRuleReviewWaitsForAnotherVendor(t *testing.T) {
 	unwrap(f.svc.RecordReceipt(t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
 	check(t, f.svc.Sweep(t.Context()))
 	equal(t, "repeated at once", f.pullLease().Leased, false)
-	f.clock.at = f.clock.at.Add(proposerFailureWait)
+	f.clock.at = f.clock.at.Add(ruleReviewRetry)
 	f.probe("other", "example")
 	check(t, f.svc.Sweep(t.Context()))
 	equal(t, "repeated after an hour", f.pullLease().Leased, true)

@@ -84,6 +84,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.
 - Corrections of a person become rules that hold for every new item and supervisor at once: `teuet rule add "<text>" --for worker|reviewer|coordinator|supervisor --from <member> --quote "…" --source-msg-id <id>`, without a quote when the person runs it. `teuet rule again` records that a rule was said again and whether the brief carried it. The cap of 15 holds for each reader, the Evolution page has a veto for each rule, and only the person removes their own rule.
 - `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. A reviewer of another vendor judges a rule for reviewers before its comparison, unless a person decides first; `teuet rules` says why one waits. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
+- A repeated correction leads to more than words. When a rule did not reach an item, L0 proposes more readers or tags; when it was not followed twice, a proposer run starts at once and looks for a check, then routing, then a hint, then other words. The supervisor approves what only makes work stricter with `teuet proposal approve`; everything else about a person's rule waits for that person. An approved check is required in every new item with its tags, beside the item's own checks. Two wordings of a rule are compared among items by how often each is not followed, and `teuet rules` shows the repetitions before and since the last change. Rules a person adds or repeats count as active corrections (`metric_def_ver` 3).
+- A proposer run starts only for evidence that no earlier run of the same cause has seen, and its brief shows what those runs concluded.
+- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. Rules reaching reviewers require human approval. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
 
 - Skip creating digests and push-only notifications when no `--notifier` command is configured; `teuet node doctor` notes that questions and reports are then seen only on the web page and by the supervisor.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
@@ -221,7 +224,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - One runtime without quota or login no longer blocks other changes to `node.json`.
 - A failing check counts as a regression only when the same test fails twice.
 - A change whose conflict a person resolved in a merge commit is no longer reviewed again
-  when it lands unchanged on a target that moved. A failed proposer run is retried after an hour.
+  when it lands unchanged on a target that moved.
 - `teuet publisher check --publish` withdraws every change the publisher named and lists each
   one that stays open.
 - Rework finds the current target commit in a resumed worktree, and a replacement run

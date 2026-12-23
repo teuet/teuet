@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1107,7 +1108,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
-		"Efficiency (def v2,",
+		"Efficiency (def v3,",
 		"1/5 (small sample) [3333cccc,4444dddd]",
 		"unavailable (no_mature_confirmations)",
 		"estimated",
@@ -1356,6 +1357,22 @@ func TestCLIRemotePersonRule(t *testing.T) {
 	run("alice", `from=alice quote="one line please"  said 3x`, "rules")
 	run("bob", "alice, who must approve", "rule", "drop", id)
 	run("alice", "added (active, for=reviewer", "rule", "add", "Check the tests", "--for", "reviewer")
+	obj, err := svc.CreateObjective(ctx, alice, "Objective", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "KR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Report"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneLine := rules[slices.IndexFunc(rules, func(r domain.RuleSummary) bool { return r.Rule.Role == domain.ReaderSupervisor })].Rule.ID
+	out = run("bob", "reach workers: teuet proposal approve ", append([]string{"rule", "again", string(oneLine), "--item", string(item.ID)}, said...)...)
+	run("bob", "approved; promoted policy_pack", "proposal", "approve", strings.TrimSpace(out[strings.LastIndex(out, " ")+1:]))
+	run("alice", "for=supervisor,worker", "rules")
 	run("alice", "dropped", "rule", "drop", id)
 	run("bob", "Tell alice: rule", append([]string{"rule", "drop", string(rules[1].Rule.ID)}, said...)...)
 }

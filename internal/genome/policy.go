@@ -102,9 +102,11 @@ func (bc BriefContext) ForItem(dossierID domain.ID) BriefContext {
 	return bc
 }
 
-// Carries reports whether the brief holds the rule, anti-pattern or lens with this ID.
+// Carries reports whether the brief holds the rule, in either wording, or the anti-pattern or lens with this ID.
 func (bc BriefContext) Carries(id domain.ID) bool {
-	return hasRuleID(bc.GlobalRules, id) ||
+	return slices.ContainsFunc(bc.GlobalRules, func(r domain.GlobalRule) bool {
+		return r.ID == id || r.ReplacesRuleID != nil && *r.ReplacesRuleID == id
+	}) ||
 		slices.ContainsFunc(bc.AntiPatterns, func(ap domain.AntiPattern) bool { return ap.ID == id }) ||
 		slices.ContainsFunc(bc.Lenses, func(l domain.Lens) bool { return l.ID == id })
 }
@@ -192,6 +194,18 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 		Autonomy:        payload.Autonomy,
 		VerifierScripts: verifiers,
 	}, nil
+}
+
+// RuleChecks returns the checks in effect for rules that an item with these tags must pass beside
+// its own.
+func RuleChecks(pack domain.PolicyPackPayload, tags []string) []domain.Check {
+	var checks []domain.Check
+	for _, vs := range pack.VerifierScripts {
+		if vs.RuleID != nil && (len(vs.Tags) == 0 || tagsOverlap(makeTagSet(tags), vs.Tags)) {
+			checks = append(checks, domain.Check{ID: "rule-check-" + vs.ID, Kind: domain.CheckProbe, Required: true, Spec: vs.Spec, RuleID: *vs.RuleID})
+		}
+	}
+	return checks
 }
 
 func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string) (BriefContext, error) {
@@ -326,6 +340,7 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		}
 		item := vs
 		item.Tags = normalizeTags(vs.Tags)
+		item.RuleID = req.Diff.RuleID
 		if item.ID == "" {
 			item.ID = derivedItemID("verifier", item.Name+"|"+item.Spec)
 		}
@@ -372,7 +387,10 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		}
 		removeRules = append(removeRules, *req.ReplaceRuleID)
 	}
-	next.GlobalRules = removeByID(next.GlobalRules, removeRules, func(g domain.GlobalRule) domain.ID { return g.ID })
+	next.GlobalRules = slices.DeleteFunc(next.GlobalRules, func(r domain.GlobalRule) bool {
+		target, trial := Wording(current.GlobalRules, r)
+		return slices.Contains(removeRules, r.ID) || trial && slices.Contains(removeRules, target.ID)
+	})
 	for _, gr := range req.Diff.AddGlobalRules {
 		if strings.TrimSpace(gr.Text) == "" {
 			return domain.PolicyPackPayload{}, errors.New("global rule requires non-empty text")
@@ -384,11 +402,17 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 				return domain.PolicyPackPayload{}, fmt.Errorf("invalid rule role %q", gr.Role)
 			}
 		}
-		if item.State == domain.RuleComparing && item.ReadBy(domain.ReaderSupervisor) {
+		if _, wording := Wording(current.GlobalRules, item); item.State == domain.RuleComparing && item.ReadBy(domain.ReaderSupervisor) &&
+			(!wording || item.Role == domain.ReaderSupervisor) {
 			return domain.PolicyPackPayload{}, fmt.Errorf("a rule for supervisors cannot be compared: %w", store.ErrConflict)
 		}
 		if req.ProposalID != nil {
-			item.Relay, item.Stricter = nil, false // a proposal speaks for no person
+			item.Relay, item.Stricter = nil, false // a proposal speaks for no person, but their rule stays theirs
+			for _, old := range current.GlobalRules {
+				if old.ID == item.ID || item.ReplacesRuleID != nil && old.ID == *item.ReplacesRuleID {
+					item.Relay, item.Stricter = old.Relay, old.Stricter
+				}
+			}
 		}
 		if item.ID == "" {
 			item.ID = derivedItemID("rule", string(item.Role)+"|"+item.Text)
@@ -418,6 +442,10 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 	if err := checkRuleCap(next.GlobalRules); err != nil {
 		return domain.PolicyPackPayload{}, err
 	}
+	// The checks of a rule go with it.
+	next.VerifierScripts = slices.DeleteFunc(next.VerifierScripts, func(v domain.VerifierScript) bool {
+		return v.RuleID != nil && slices.Contains(removeRules, *v.RuleID) && !hasRuleID(next.GlobalRules, *v.RuleID)
+	})
 
 	// Review and audit lenses.
 	next.ReviewLenses = removeByID(next.ReviewLenses, req.Diff.RemoveLensIDs, func(l domain.Lens) domain.ID { return l.ID })
@@ -512,7 +540,7 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		m.auditForbiddenZone(ctx, tx, actor, req, err, at)
 		return domain.GenomeVersion{}, err
 	}
-	if err := guardPersonRules(current.GlobalRules, nextPayload.GlobalRules, actor, req.Relay); err != nil {
+	if err := guardPersonRules(current, nextPayload, actor, req.Relay); err != nil {
 		return domain.GenomeVersion{}, err
 	}
 	stampPolicyAddedAt(&nextPayload, req.Diff, at, active.Version+1, actor)
@@ -549,7 +577,7 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		Detail: domain.EventDetail{
 			RelatedIDs: ptrIDSlice(req.ProposalID),
 			ReasonCode: cmp.Or(req.ReasonCode, string(layer)),
-			Relay:      req.Relay,
+			Relay:      req.Relay, ActiveCorrection: req.Correction,
 		},
 	})
 }
@@ -721,30 +749,103 @@ func canPromotePolicy(actor domain.Principal, req PromotePolicyRequest) bool {
 		return false
 	}
 	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalKernel ||
-		actor.Kind == domain.PrincipalL3 && isComparableOnlyDiff(req.Diff)
+		actor.Kind == domain.PrincipalL3 && (isComparableOnlyDiff(req.Diff) || req.Diff.RuleID != nil && slices.Equal(Rungs(req.Diff), []domain.LadderRung{domain.LadderProbe}))
+}
+
+// Wording returns the rule of a person that r words differently while both wordings are compared.
+func Wording(rules []domain.GlobalRule, r domain.GlobalRule) (domain.GlobalRule, bool) {
+	i := slices.IndexFunc(rules, func(old domain.GlobalRule) bool {
+		return r.State == domain.RuleComparing && r.ReplacesRuleID != nil && *r.ReplacesRuleID == old.ID && old.Person() != ""
+	})
+	if i < 0 {
+		return domain.GlobalRule{}, false
+	}
+	return rules[i], true
+}
+
+// Rungs lists the ladder rungs a diff uses, lowest first (SPEC §6.9). Whatever is neither a check,
+// routing nor a tagged hint counts as words for everyone.
+func Rungs(d domain.PolicyDiff) []domain.LadderRung {
+	var out []domain.LadderRung
+	if len(d.AddVerifierScripts) > 0 {
+		out = append(out, domain.LadderProbe)
+	}
+	if len(d.RouterWeightAdjustments) > 0 {
+		out = append(out, domain.LadderRouting)
+	}
+	if len(d.AddAntiPatterns) > 0 {
+		out = append(out, domain.LadderAntiPattern)
+	}
+	if len(out) == 0 || len(d.AddGlobalRules)+len(d.UpsertLenses)+len(d.BriefTemplates)+len(d.RemoveGlobalRuleIDs)+
+		len(d.RemoveAntiPatternIDs)+len(d.RemoveLensIDs)+len(d.RemoveVerifierIDs) > 0 ||
+		d.Thresholds != nil || d.Autonomy != nil || d.RouterOverrides != nil {
+		out = append(out, domain.LadderGlobalRule)
+	}
+	return out
+}
+
+// OnlyStricter reports whether a diff does nothing but add new checks, or let rules and hints with
+// unchanged words reach more readers or tags. More words for reviewers may loosen a review.
+func OnlyStricter(current domain.PolicyPackPayload, d domain.PolicyDiff) bool {
+	switch {
+	case slices.Equal(Rungs(d), []domain.LadderRung{domain.LadderProbe}):
+		return !slices.ContainsFunc(d.AddVerifierScripts, func(v domain.VerifierScript) bool {
+			return slices.ContainsFunc(current.VerifierScripts, func(old domain.VerifierScript) bool {
+				return old.ID == cmp.Or(v.ID, derivedItemID("verifier", v.Name+"|"+v.Spec))
+			})
+		})
+	case isComparableOnlyDiff(d) && len(d.AddAntiPatterns)+len(d.AddGlobalRules) == 1 &&
+		len(d.UpsertLenses)+len(d.RemoveGlobalRuleIDs)+len(d.RemoveAntiPatternIDs)+len(d.RemoveLensIDs) == 0:
+		if len(d.AddAntiPatterns) == 1 {
+			ap := d.AddAntiPatterns[0]
+			return slices.ContainsFunc(current.AntiPatterns, func(old domain.AntiPattern) bool {
+				return old.ID == ap.ID && old.Text == ap.Text && old.State == ap.State && containsAll(ap.Tags, old.Tags)
+			})
+		}
+		return slices.ContainsFunc(current.GlobalRules, func(old domain.GlobalRule) bool { return widens(old, d.AddGlobalRules[0]) })
+	}
+	return false
 }
 
 // guardPersonRules refuses a change that drops, rewrites or compares a rule of a person without
 // that person's approval: their own command or, below a review, their verified message (SPEC §6.5).
-func guardPersonRules(current, next []domain.GlobalRule, actor domain.Principal, relay *domain.MessageRelay) error {
-	for _, old := range current {
+// Ending the comparison of a second wording needs none, because the person's words stay.
+func guardPersonRules(current, next domain.PolicyPackPayload, actor domain.Principal, relay *domain.MessageRelay) error {
+	for _, old := range current.GlobalRules {
 		person := old.Person()
-		if person == "" || actor.Kind == domain.PrincipalHuman && actor.ID == person ||
+		_, trial := Wording(current.GlobalRules, old)
+		if person == "" || trial && !hasRuleID(next.GlobalRules, old.ID) || actor.Kind == domain.PrincipalHuman && actor.ID == person ||
 			relay != nil && relay.OnBehalfOf == person && !old.ReadBy(domain.RunReviewer) {
 			continue
 		}
-		kept := slices.ContainsFunc(next, func(r domain.GlobalRule) bool {
-			return r.ID == old.ID && r.Person() == person && r.Text == old.Text && r.Role == old.Role &&
-				(r.State == old.State || r.State == domain.RuleActive)
+		kept := slices.ContainsFunc(next.GlobalRules, func(r domain.GlobalRule) bool {
+			return r.Person() == person && (r.State == old.State || r.State == domain.RuleActive) && widens(old, r)
 		})
-		compared := slices.ContainsFunc(next, func(r domain.GlobalRule) bool {
-			return r.State == domain.RuleComparing && r.ReplacesRuleID != nil && *r.ReplacesRuleID == old.ID
+		compared := !trial && slices.ContainsFunc(next.GlobalRules, func(r domain.GlobalRule) bool {
+			target, ok := Wording(next.GlobalRules, r)
+			return ok && target.ID == old.ID && !hasRuleID(current.GlobalRules, r.ID)
 		})
-		if !kept || compared {
+		unchecked := slices.ContainsFunc(current.VerifierScripts, func(v domain.VerifierScript) bool {
+			return v.RuleID != nil && *v.RuleID == old.ID && !slices.ContainsFunc(next.VerifierScripts, func(n domain.VerifierScript) bool {
+				return n.ID == v.ID && n.Spec == v.Spec && slices.Equal(n.Tags, v.Tags)
+			})
+		})
+		if !kept || compared || unchecked {
 			return fmt.Errorf("rule %s is a rule of %s, who must approve its change or removal: %w", old.ID, person, store.ErrConflict)
 		}
 	}
 	return nil
+}
+
+// widens reports whether next is old for the same readers or more, reviewers excepted.
+func widens(old, next domain.GlobalRule) bool {
+	return next.ID == old.ID && next.Text == old.Text && (next.Role == old.Role ||
+		old.Role != "" && containsAll(strings.Split(string(next.Role), ","), strings.Split(string(old.Role), ",")) &&
+			next.ReadBy(domain.RunReviewer) == old.ReadBy(domain.RunReviewer))
+}
+
+func containsAll[T comparable](have, want []T) bool {
+	return !slices.ContainsFunc(want, func(w T) bool { return !slices.Contains(have, w) })
 }
 
 func checkRuleCap(rules []domain.GlobalRule) error {

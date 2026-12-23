@@ -120,7 +120,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	equal(t, "auditor failure adds no attempts", len(afterFail.Attempts), 0)
 
 	// 3. Proposer lease expiry: stale SubmitProposal/RecordReceipt rejected before and
-	// after sweep; sweep marks lease_lost and re-enqueues replacement proposer.
+	// after sweep; sweep marks lease_lost, and only new evidence starts another proposer.
 	var failures []domain.ID
 	for i := range 2 {
 		d := f.create(domain.DossierDraft{
@@ -178,11 +178,18 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	propAgent := f.agent("audit-node", auditRuntime, map[domain.ID]string{repo.ID: git.root}, propHost)
 	worked, err = propAgent.RunOnce(f.ctx())
 	check(t, err)
-	equal(t, "replacement proposer executed", worked, true)
+	equal(t, "a lost run is not repeated for the same evidence", worked, false)
+	more := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "The failure comes back"}, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}}})
+	more.Attempts = []domain.Attempt{{AttemptNo: 1, FailureClass: new(domain.FailureWrongApproach)}}
+	f.delivered(more, domain.DossierConfirmed)
+	f.sweep()
+	worked, err = propAgent.RunOnce(f.ctx())
+	check(t, err)
+	equal(t, "new evidence starts another proposer", worked, true)
 
 	props, err := f.l0.Proposals(f.ctx(), nil)
 	check(t, err)
-	equal(t, "single proposal submitted after retry", len(props), 1)
+	equal(t, "single proposal submitted", len(props), 1)
 	proposal, err := f.l0.RunProposalReplay(f.ctx(), owner, props[0].ID)
 	check(t, err)
 	equal(t, "proposal stays promoted after optional replay", proposal.State, domain.ProposalPromoted)
