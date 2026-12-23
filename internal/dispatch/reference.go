@@ -71,18 +71,18 @@ func leaseReference(ctx context.Context, tx store.Reader, d *domain.Dossier, run
 		for i, t := range pack.Triggered {
 			items[i] = t.Dossier
 		}
-		return renderReference(ctx, tx, items, false)
+		return renderReference(ctx, tx, items, false, false)
 	case d != nil && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer):
 		queued, lowest, err := queuedBrief(ctx, tx, run)
 		if err != nil || rebaseOnly(run, queued, lowest) {
 			return Reference{}, err
 		}
-		return renderReference(ctx, tx, []domain.Dossier{*d}, true)
+		return renderReference(ctx, tx, []domain.Dossier{*d}, true, run.Role == domain.RunWorker)
 	}
 	return Reference{}, nil
 }
 
-func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossier, withFiles bool) (Reference, error) {
+func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossier, withFiles, recall bool) (Reference, error) {
 	rank := map[domain.ID]int{} // the items themselves come first, then their upstream
 	krs := map[domain.ID]bool{}
 	var ids []domain.ID
@@ -109,6 +109,13 @@ func renderReference(ctx context.Context, tx store.Reader, items []domain.Dossie
 	decisions, err := referenceDecisions(ctx, tx, rank, krs)
 	if err != nil {
 		return Reference{}, err
+	}
+	if recall {
+		recalled, err := recallForItem(ctx, tx, items[0])
+		if err != nil {
+			return Reference{}, err
+		}
+		decisions += recalled
 	}
 	if len(upstream) == 0 && decisions == "" {
 		return Reference{}, nil
@@ -177,13 +184,13 @@ func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, withF
 			delivered = "commit " + marker
 		}
 	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &u.ID, Kinds: conclusionKinds})
+	if err != nil {
+		return "", err
+	}
 	conclusion := "none reported"
-	for _, a := range slices.Backward(u.Attempts) {
-		// Only an attempt without a failure class carries the worker's own text.
-		if a.FailureClass == nil && a.Approach != "" && a.Approach != domain.AttemptApproachNotReported {
-			conclusion = quoted(a.Approach)
-			break
-		}
+	if c := conclude(u.Attempts, rows); c != nil {
+		conclusion = quoted(c.report())
 	}
 	due := u.DueOn
 	if due == "" && u.KRID != "" {

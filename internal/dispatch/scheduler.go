@@ -2777,12 +2777,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 			// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
-			// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
+			// the receipt and L0 can parse its fields into DossierView.Change.
 			b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
 			b.WriteString("Changed: <user-visible effect>\n")
 			b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
 			b.WriteString("Evidence: <named tests or probes that prove it>\n")
 			b.WriteString("Risk: <remaining risk, or \"none\">\n")
+			b.WriteString("Then at most five lines \"Learned: <one fact with its place: file, symbol, address or setting>\". " +
+				"Write only what will be useful again, not what was done, and no line when there is nothing. " +
+				"A round that only replayed, solved a conflict or ran checks leaves out Decision and Learned: the earlier ones stay.\n")
 		}
 	}
 

@@ -477,6 +477,7 @@ Changed: <user-visible effect>
 Decision: <key choice and alternative rejected, if any>
 Evidence: <named tests or probes that prove it>
 Risk: <remaining risk, or "none">
+Then at most five lines "Learned: <one fact with its place: file, symbol, address or setting>". Write only what will be useful again, not what was done, and no line when there is nothing. A round that only replayed, solved a conflict or ran checks leaves out Decision and Learned: the earlier ones stay.
 `
 	if !slices.Equal(p1.RepoIDs, []domain.ID{"repo-1"}) {
 		t.Fatalf("RepoIDs = %v, want [repo-1]", p1.RepoIDs)

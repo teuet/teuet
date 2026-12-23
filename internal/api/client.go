@@ -179,6 +179,11 @@ func (c *Client) KnownShow(ctx context.Context) (domain.KnownPage, error) {
 	return get[domain.KnownPage](ctx, c, "/api/v1/known", nil)
 }
 
+// Recall reads GET /api/v1/recall.
+func (c *Client) Recall(ctx context.Context, words []string, limit int) (string, error) {
+	return get[string](ctx, c, "/api/v1/recall", url.Values{"word": words, "limit": {strconv.Itoa(limit)}})
+}
+
 // KnownHistory reads GET /api/v1/known/history.
 func (c *Client) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {
 	return get[[]domain.KnownVersion](ctx, c, "/api/v1/known/history", nil)

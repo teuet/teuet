@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
@@ -344,6 +345,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return steerOperation(p, rest)
 	case "say":
 		return sayOperation(p, rest)
+	case "recall":
+		return recallOperation(p, rest)
 	case "decisions":
 		return decisionsOperation(p, rest)
 	case "verdict":
@@ -1511,6 +1514,20 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 			target = "run " + shortID(*res.Steer.TargetRunID)
 		}
 		return opResult{data: res, text: fmt.Sprintf("said to dossier %s (%s)", shortID(dossierID), target)}, nil
+	})
+}
+
+func recallOperation(p *options, args []string) (parsedOp, error) {
+	p.maxPositional = 100
+	limit := p.Int("limit", dispatch.RecallCap, "bytes to show at most")
+	return p.build(args, func() error {
+		if len(p.positionals) == 0 {
+			return errors.New("recall requires a file, symbol or word")
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		text, err := s.l0.Recall(ctx, p.positionals, *limit)
+		return opResult{data: text, text: cmp.Or(strings.TrimSuffix(text, "\n"), "nothing recorded about this")}, err
 	})
 }
 

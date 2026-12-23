@@ -8,13 +8,18 @@ import (
 	"strings"
 )
 
-// ApproachCloseout holds the structured one-sentence close-out lines parsed from a worker's
+// MaxLearned is the number of facts one round may leave.
+const MaxLearned = 5
+
+// ApproachCloseout holds the structured close-out lines parsed from a worker's
 // "Approach:" section. Missing fields stay empty (omitted in JSON), never invented (K7).
 type ApproachCloseout struct {
 	Changed  string `json:"changed,omitempty"`
 	Decision string `json:"decision,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
 	Risk     string `json:"risk,omitempty"`
+	// Learned holds facts that will be useful again, one each with its place.
+	Learned []string `json:"learned,omitempty"`
 }
 
 // FileStat is one file's line-change count reported with a worker delivery (git diff --numstat).
@@ -58,18 +63,26 @@ type ChangeSummary struct {
 	Totals        *ChangeTotals     `json:"totals,omitempty"`
 }
 
-// ParseApproachCloseout extracts the structured close-out fields (Changed, Decision, Evidence, Risk)
-// from a worker's approach text. Missing fields remain empty and are never invented (K7).
-// Returns nil when none of the four fields are present.
+// ParseApproachCloseout extracts the structured close-out fields (Changed, Decision, Evidence, Risk,
+// and Learned as repeated lines or a list) from a worker's approach text. Missing fields remain
+// empty and are never invented (K7).
+// Returns nil when none of the fields are present.
 func ParseApproachCloseout(raw string) *ApproachCloseout {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == AttemptApproachNotReported {
 		return nil
 	}
 	var out ApproachCloseout
+	learning := false // unlabelled lines below Learned are facts too, up to a blank line
+	learn := func(fact string) {
+		if Said(fact) && len(out.Learned) < MaxLearned {
+			out.Learned = append(out.Learned, fact)
+		}
+	}
 	for line := range strings.SplitSeq(trimmed, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
+			learning = learning && len(out.Learned) == 0
 			continue
 		}
 		for _, bullet := range []string{"- ", "* ", "• "} {
@@ -78,32 +91,46 @@ func ParseApproachCloseout(raw string) *ApproachCloseout {
 				break
 			}
 		}
-		label, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
+		label, val, _ := strings.Cut(line, ":")
 		label = strings.Trim(strings.TrimSpace(label), "*_`")
 		val = strings.TrimSpace(val)
 		val = strings.TrimPrefix(val, "**")
 		val = strings.TrimSpace(val)
-		if val == "" {
-			continue
-		}
+		var field *string
 		switch strings.ToLower(label) {
 		case "changed":
-			out.Changed = val
+			field = &out.Changed
 		case "decision":
-			out.Decision = val
+			field = &out.Decision
 		case "evidence":
-			out.Evidence = val
+			field = &out.Evidence
 		case "risk":
-			out.Risk = val
+			field = &out.Risk
+		case "learned":
+			learning = true
+			learn(val)
+			continue
+		default:
+			if learning {
+				learn(line)
+			}
+			continue
+		}
+		learning = false
+		if val != "" {
+			*field = val
 		}
 	}
-	if out.Changed == "" && out.Decision == "" && out.Evidence == "" && out.Risk == "" {
+	if out.Changed == "" && out.Decision == "" && out.Evidence == "" && out.Risk == "" && len(out.Learned) == 0 {
 		return nil
 	}
 	return &out
+}
+
+// Said reports whether a close-out line says something: it is neither empty nor "none".
+func Said(line string) bool {
+	line = strings.ToLower(strings.Trim(line, " .*_`"))
+	return line != "" && line != "none" && line != "n/a"
 }
 
 // NormalizeChangePath returns a clean slash-separated relative path, or "" if empty.

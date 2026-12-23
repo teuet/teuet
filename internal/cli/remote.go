@@ -153,6 +153,7 @@ type operatorLedger interface {
 	L3JournalSet(context.Context, domain.Principal, kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(context.Context, domain.Principal, domain.ID) (domain.L3Journal, error)
 	KnownShow(context.Context) (domain.KnownPage, error)
+	Recall(context.Context, []string, int) (string, error)
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	KnownMutate(context.Context, domain.Principal, kernel.KnownMutationRequest) (domain.KnownPage, error)
 	ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
@@ -228,6 +229,7 @@ type commandClient interface {
 	L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error)
 	KnownShow(ctx context.Context) (domain.KnownPage, error)
+	Recall(ctx context.Context, words []string, limit int) (string, error)
 	KnownHistory(ctx context.Context) ([]domain.KnownVersion, error)
 	KnownMutate(ctx context.Context, req kernel.KnownMutationRequest) (domain.KnownPage, error)
 	WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error)
@@ -332,6 +334,10 @@ func (r remoteLedger) L3JournalShow(ctx context.Context, _ domain.Principal, own
 
 func (r remoteLedger) KnownShow(ctx context.Context) (domain.KnownPage, error) {
 	return r.commandClient.KnownShow(ctx)
+}
+
+func (r remoteLedger) Recall(ctx context.Context, words []string, limit int) (string, error) {
+	return r.commandClient.Recall(ctx, words, limit)
 }
 
 func (r remoteLedger) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {

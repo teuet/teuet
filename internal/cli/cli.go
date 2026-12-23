@@ -61,6 +61,8 @@ Commands:
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
   say <item> <text>         Append a note or decision (--decision, --replaces) to an item
+  recall WORD... [--limit BYTES]
+                            Find what earlier items concluded about a file, symbol or word
   decisions [--kr KR]       List valid decisions with author and date
   verdict                   Record a verdict
   verdict deny              Deny a relayed or delegated verdict

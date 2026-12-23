@@ -865,6 +865,8 @@ type Queries interface {
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)
 	// KnownShow returns the space's current "what holds now" page.
 	KnownShow(context.Context) (domain.KnownPage, error)
+	// Recall renders what the items of the space concluded about the words, in at most limit bytes.
+	Recall(ctx context.Context, words []string, limit int) (string, error)
 	// KnownHistory lists every version of the space's "what holds now" page.
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
