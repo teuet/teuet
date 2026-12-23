@@ -1194,7 +1194,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 
 ### 12.2 Process model and contract outline
 
-- Runtime usage carries optional `tokens`, `input` (including cache writes), `cache_read`, `output`, `turns`, `before_first_write`, and `cost`/`basis`; missing parts are unavailable (K7). An adapter declares `usage_scope` (`run`, default, or `session`) once in its handshake. When `usage_scope` is `session`, L0 subtracts the prior ended run's raw session total once: a smaller total means the vendor counter restarted (taken as-is), and an unknown earlier total makes the reading unavailable with a reason (K7).
+- Runtime usage fields are optional (K7). The adapter handshake declares `usage_scope` (`run` by default or `session`). L0 subtracts the preceding run's raw session total from cumulative usage. A smaller total starts a new count, and an unknown baseline makes usage unavailable with a reason. A late interrupted receipt adds no usage already charged by a later run.
 - A probe is a read-only health/quota read and never starts a model turn; each probe runs a short-lived adapter process of its own.
 - Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport.
 - **Handshake:** `{kind, contract_version, capabilities[], usage_scope?}`. Unknown kinds, unknown `usage_scope`, and any contract version other than `1.0` are refused.

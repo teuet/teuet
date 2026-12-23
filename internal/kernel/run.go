@@ -1823,9 +1823,18 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 			return err
 		}
 		var prior *domain.Run
+		alreadyCounted := false
 		for i := range runs {
 			r := &runs[i]
 			if r.ID == run.ID || r.SessionID != run.SessionID || r.EndedAt == nil {
+				continue
+			}
+			if r.StartedAt.After(run.StartedAt) {
+				// A later receipt can already have charged this part of the session.
+				if req.Tokens != nil && r.Tokens != nil && r.SessionUsage != nil && r.SessionUsage.Tokens != nil {
+					total := *r.SessionUsage.Tokens
+					alreadyCounted = alreadyCounted || total-*r.Tokens < *req.Tokens && *req.Tokens <= total
+				}
 				continue
 			}
 			if prior == nil || r.EndedAt.After(*prior.EndedAt) ||
@@ -1833,13 +1842,12 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 				prior = r
 			}
 		}
-		hasRaw := req.Tokens != nil || req.Cost != nil || req.TokenParts != (domain.TokenParts{})
-		var raw *domain.SessionUsage
-		if hasRaw {
-			raw = &domain.SessionUsage{TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost}
-			run.SessionUsage = raw
+		if req.Tokens != nil || req.Cost != nil || req.TokenParts != (domain.TokenParts{}) {
+			run.SessionUsage = &domain.SessionUsage{TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost}
 		}
-		if prior == nil {
+		if alreadyCounted {
+			subtractSessionUsage(run, req, run.SessionUsage)
+		} else if prior == nil {
 			run.Tokens, run.TokenParts = req.Tokens, req.TokenParts
 			run.Cost, run.CostBasis = req.Cost, req.CostBasis
 			run.TokensUnavailable = ""
