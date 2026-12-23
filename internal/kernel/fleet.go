@@ -433,8 +433,14 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		}
 		if decision.RaiseAlertKind != nil {
 			kind := *decision.RaiseAlertKind
-			tier, key, msg := poolAlertSpec(kind, snap.ID)
-			if _, err := c.upsertOperationalAlert(kind, key, node.Owner, tier, msg, nil, &snap.ID); err != nil {
+			if kind == domain.AlertFailover && req.ReservePercent != nil && *req.ReservePercent == 100 {
+				// The owner closed this pool on purpose, so nobody has to act (SPEC §8.5).
+				err = c.resolvePoolAlerts(snap.ID, "pool_reserved")
+			} else {
+				tier, key, msg := poolAlertSpec(kind, snap.ID)
+				_, err = c.upsertOperationalAlert(kind, key, node.Owner, tier, msg, nil, &snap.ID)
+			}
+			if err != nil {
 				return domain.PoolSnapshot{}, err
 			}
 		}
