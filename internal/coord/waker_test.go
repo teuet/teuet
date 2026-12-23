@@ -1374,3 +1374,44 @@ func TestCoordinatorRunUsesBaseTier(t *testing.T) {
 		t.Fatalf("tier = %v, want %s", tier, want)
 	}
 }
+
+// A cause with a rule wakes L2 twice, and only while the item has had fewer than eight wakes; the
+// budget of the other causes counts none of these wakes.
+func TestRuleCauseBudgets(t *testing.T) {
+	h := newHarness(t)
+	h.save(testDossier("dos-1", "kr-1"))
+	at := epoch
+	wake := func(cause domain.WakeCause) bool {
+		t.Helper()
+		at = at.Add(CoalesceWindow)
+		if h.note("dos-1", cause, "event", at).EscalatedToL3 {
+			return false
+		}
+		at = at.Add(CoalesceWindow)
+		runs := h.close("KR:kr-1", at).QueuedRuns
+		if len(runs) != 1 {
+			t.Fatalf("queued %d runs for %s, want 1", len(runs), cause)
+		}
+		h.decide(&recordingLife{}, runs[0], decisionFor(h.dossier("dos-1"), domain.CoordPatch), at)
+		h.finishRun(runs[0], at)
+		return true
+	}
+	expect := func(cause domain.WakeCause, want bool) {
+		t.Helper()
+		if got := wake(cause); got != want {
+			t.Fatalf("wake for %s = %v, want %v", cause, got, want)
+		}
+	}
+	for _, cause := range []domain.WakeCause{domain.WakeWorkerStopped, domain.WakeRunSilent} {
+		expect(cause, true)
+		expect(cause, true)
+		expect(cause, false)
+	}
+	for range MaxWakesPerDossierRev + 1 { // with the one extra wake
+		expect(domain.WakeAcceptanceFailure, true)
+	}
+	expect(domain.WakeAcceptanceFailure, false)
+	expect(domain.WakeMergeConflict, true) // the eighth
+	expect(domain.WakeMergeConflict, false)
+	expect(domain.WakePostMergeFailure, false)
+}

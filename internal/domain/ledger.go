@@ -419,9 +419,11 @@ const (
 	EventArtifactRestored            EventKind = "artifact.restored"
 	EventArtifactPurged              EventKind = "artifact.purged"
 	EventL2WakeRequested             EventKind = "l2.wake_requested"
-	EventL2Woken                     EventKind = "l2.woken"
-	EventL2Decision                  EventKind = "l2.decision"
-	EventL2BudgetExhausted           EventKind = "l2.budget_exhausted"
+	// EventRuleApplied records on the item which event of WakeRules L0 handled and what it did.
+	EventRuleApplied       EventKind = "rule.applied"
+	EventL2Woken           EventKind = "l2.woken"
+	EventL2Decision        EventKind = "l2.decision"
+	EventL2BudgetExhausted EventKind = "l2.budget_exhausted"
 	// EventL2WakeBudgetAutoRetried records L0 granting the one automatic extra wake per
 	// intent_rev it spends before opening an owner-facing Ask (SPEC §4.2): the first time a
 	// dossier's per-rev wake budget is exhausted, L0 grants this instead of escalating; only a

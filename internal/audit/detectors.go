@@ -444,10 +444,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	silentDossiersByPool := make(map[domain.ID][]domain.ID)
 	silentOwnersByPool := make(map[domain.ID][]domain.ID)
 	for _, r := range runs {
-		if !liveRunLease(r, at) || at.Sub(lastRunActivity(r, at)) < RunSilentAfter {
-			continue
-		}
-		if providerWait[r.ID] {
+		if !Silent(r, pools, at) {
 			continue
 		}
 		poolID := cmp.Or(r.PoolID, domain.ID("unknown"))
@@ -781,6 +778,13 @@ func hasNewID(before, after []domain.ID) bool {
 
 func liveRunLease(r domain.Run, now time.Time) bool {
 	return r.EndedAt == nil && r.LeaseEpoch > 0 && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+}
+
+// Silent reports whether r holds a live lease and showed no activity for RunSilentAfter, unless
+// its pool sits in an accepted retry window (SPEC §5.1 run_silent).
+func Silent(r domain.Run, pools []domain.PoolSnapshot, at time.Time) bool {
+	return liveRunLease(r, at) && at.Sub(lastRunActivity(r, at)) >= RunSilentAfter &&
+		!slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.ID == r.PoolID && broker.ProviderWait(p, at) })
 }
 
 func lastRunActivity(r domain.Run, now time.Time) time.Time {

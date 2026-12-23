@@ -652,6 +652,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		}
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
+		var pinned *domain.Run // the only node that has the commit of this run
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
@@ -691,12 +692,15 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			if run.Role == domain.RunMerge && d.Delivery == nil {
 				continue
 			}
+			if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
+				return PullResult{}, err
+			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
 				reviewed, published, err := DeliveryProgress(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
 				}
-				if !reviewed && run.ShadowProposalID == nil {
+				if !reviewed && run.ShadowProposalID == nil && pinned == nil {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -821,6 +825,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			return PullResult{}, err
 		}
 		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		if pinned != nil {
+			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+		}
 		if run.Role == domain.RunWorker {
 			filtered.survivors, _ = limitArms(reached, dossier.KRID, filtered.survivors)
 		}
@@ -1651,9 +1658,10 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 				if message == domain.SideEffectAuthorizationRequired {
 					continue
 				}
-			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected:
+			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
 				// The target moved out from under this candidate; neither a stale base nor a
 				// speculative rejection ever counts toward the merge retry limit (SPEC §4.9).
+				// A conflict has its own rule and wake budget (domain.WakeRules).
 				continue
 			}
 			failures++
@@ -2757,6 +2765,12 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 }
 
 func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) (domain.ID, error) {
+	if stopped, err := StoppedWorker(ctx, tx, *d); err != nil || stopped != nil {
+		if err != nil {
+			return "", err
+		}
+		return stopped.ID, nil // its checks passed, so its branch is merged
+	}
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {
 		return "", err

@@ -285,6 +285,8 @@ type LeaseHeartbeat struct {
 	// even though the run may later be revoked or crash before any receipt arrives, so a
 	// steer, rework, or wall/lease-loss resume hint can still copy it forward (SPEC §8.3).
 	SessionID string `json:"session_id,omitempty"`
+	// ProcessGone reports that the runtime process of a worker run no longer lives.
+	ProcessGone bool `json:"process_gone,omitempty"`
 }
 
 const (
@@ -678,7 +680,28 @@ const (
 	WakeCoordination      WakeCause = "coordination"
 	WakeReviewBlock       WakeCause = "review_block"
 	WakeL3Request         WakeCause = "l3_request"
+	WakeWorkerStopped     WakeCause = "worker_stopped"
+	WakeRunSilent         WakeCause = "run_silent"
+	WakeMergeConflict     WakeCause = "merge_conflict"
+	WakePostMergeFailure  WakeCause = "post_merge_failure"
+	WakeUpstreamChanged   WakeCause = "upstream_changed"
 )
+
+// WakeRule is what L0 does about an event before anything is woken (SPEC §4.2).
+type WakeRule struct {
+	Rule  string // what L0 does by itself
+	Times int    // for how many events per goal revision it acts instead of waking L2
+	Wakes string // what wakes L2, empty if nothing does
+}
+
+// WakeRules holds the causes L0 has a rule for. The other causes wake L2 at once.
+var WakeRules = map[WakeCause]WakeRule{
+	WakeWorkerStopped:    {"check the commit left behind, otherwise resume the session", 1, "the second stop, or a commit whose node is gone"},
+	WakeRunSilent:        {"end and requeue a run whose process is gone", 0, "a process that lives"},
+	WakeMergeConflict:    {"replay the commit on the current main", 1, "the second conflict"},
+	WakePostMergeFailure: {"repeat the check once", 0, "the repetition fails too"},
+	WakeUpstreamChanged:  {"record the change on each direct dependent", 0, ""},
+}
 
 // WakeTrigger records one pending or consumed L2 wake signal (SPEC §4.2).
 type WakeTrigger struct {

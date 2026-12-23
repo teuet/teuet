@@ -517,7 +517,7 @@ func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossie
 			}
 		}
 		if prior != nil || d.WaitingOn == domain.WaitL2 {
-			return c.resumeWorkerAfterApproachSteer(saved, prior)
+			return c.resumeWorkerWithApproach(saved, prior, domain.RunFromSteer)
 		}
 		return saved, nil
 	case domain.SteerPriority:
@@ -699,7 +699,7 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 }
 
 // Queue the revised approach immediately, resuming the prior worker's session when available.
-func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.Run) (domain.Dossier, error) {
+func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
 	if c.s.cfg.Dispatch == nil {
 		return d, nil
 	}
@@ -708,10 +708,16 @@ func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.
 		return domain.Dossier{}, err
 	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
 	}
-	if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
+	if prior != nil && prior.IntentRev != d.Intent.Rev {
+		// The session knows an earlier goal, so it needs the change of the goal as well.
+		if err := c.resumeRevisedWorker(d, &req); err != nil {
+			return domain.Dossier{}, err
+		}
+		req.ResumeBriefDelta += "\n" + d.Approach
+	} else if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
 		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)
 	}

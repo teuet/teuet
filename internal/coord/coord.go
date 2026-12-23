@@ -14,6 +14,8 @@ import (
 const (
 	CoalesceWindow          = 60 * time.Second
 	MaxWakesPerDossierRev   = 2
+	MaxWakesPerRuleCause    = 2 // for each cause of domain.WakeRules
+	MaxWakesWithRules       = 8 // all wakes of an item; a cause of domain.WakeRules adds none beyond it
 	DefaultContextCapTokens = 64000
 	HotShardActiveLimit     = 15
 	HotShardMergeBelow      = 5

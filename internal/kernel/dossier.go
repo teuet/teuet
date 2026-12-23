@@ -776,6 +776,9 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 			return domain.Dossier{}, err
 		}
 	}
+	if change := upstreamChange(before, after, detail.ReasonCode); change != "" {
+		return after, c.noteUpstream(after, change)
+	}
 	return after, nil
 }
 

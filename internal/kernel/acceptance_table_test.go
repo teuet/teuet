@@ -311,8 +311,10 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 			if !observed {
 				approach := "bob tries again"
 				ff.steer(d, domain.SteerApproach, domain.SteerPayload{Approach: &approach})
-				run := pullReviewFixtureRole(t, ff, domain.RunWorker).Run
-				unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed}))(t)
+				for range 2 { // the first stop resumes, the second wakes L2
+					run := pullReviewFixtureRole(t, ff, domain.RunWorker).Run
+					unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed}))(t)
+				}
 				d = ff.dossier(d.ID)
 			}
 			review := unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, d))(t)

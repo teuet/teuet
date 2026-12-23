@@ -2318,14 +2318,16 @@ func TestCoordinatorWakeIgnoresMetaSpend(t *testing.T) {
 		return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
 	}
 	check(t, ff.svc.Sweep(ctx))
-	worker := pull()
-	if !worker.Leased || worker.Run.Role != domain.RunWorker {
-		t.Fatalf("expected worker lease, got %+v", worker)
+	for range 2 { // the first stop resumes, the second wakes L2
+		worker := pull()
+		if !worker.Leased || worker.Run.Role != domain.RunWorker {
+			t.Fatalf("expected worker lease, got %+v", worker)
+		}
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
+		}))(t)
 	}
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
-		Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
-	}))(t)
 	equal(t, "dossier is waiting on a wake", ff.dossier(d.ID).WaitingOn, domain.WaitL2)
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 	check(t, ff.dispatch.insertRun(ctx, &ff.db.tx, domain.Run{
@@ -2337,6 +2339,18 @@ func TestCoordinatorWakeIgnoresMetaSpend(t *testing.T) {
 	if !leased.Leased || leased.Run.Role != domain.RunCoordinator || leased.Run.ReservedCost <= 0 {
 		t.Fatalf("expected coordinator lease and reservation, got %+v", leased)
 	}
+}
+
+// failAcceptance reports an acceptance failure of the item, which wakes L2 or meets the rework cap.
+func (ff *fleetFixture) failAcceptance(id domain.ID) {
+	ff.t.Helper()
+	check(ff.t, ff.svc.(*service).update(ff.t.Context(), l0, func(c command) error {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		return c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "acceptance failed")
+	}))
 }
 
 func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
@@ -2359,18 +2373,7 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 			stored.ReworkCount = tc.rework
 			stored.Attempts = countedAttempts(stored, tc.rework)
 			ff.db.tx.dossiers[d.ID] = stored
-			exp := ff.clock.at.Add(time.Hour)
-			run := domain.Run{
-				ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
-				NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &exp,
-				IntentRev: d.Intent.Rev, PolicyPackVer: d.PolicyPackVer,
-				RouterStateVer: dispatch.RouterStateVer, StartedAt: ff.clock.at,
-			}
-			put(&ff.db.tx.runs, run.ID, run)
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunFailed,
-				Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
-			}))(t)
+			ff.failAcceptance(d.ID)
 			got := ff.dossier(d.ID)
 			equal(t, "waiting", got.WaitingOn, tc.wait)
 			equal(t, "rework unchanged", got.ReworkCount, tc.rework)
@@ -2387,13 +2390,7 @@ func TestReworkCapEscalatesAcceptanceFailure(t *testing.T) {
 			if len(events) != 1 || events[0].Detail.ReasonCode != "rework_cap" || events[0].Actor != l0 {
 				t.Fatalf("expected one kernel l3.escalated rework_cap, got %+v", events)
 			}
-			run2 := run
-			run2.ID = ff.ids.NewID()
-			put(&ff.db.tx.runs, run2.ID, run2)
-			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-				RunID: run2.ID, LeaseEpoch: run2.LeaseEpoch, Outcome: domain.RunFailed,
-				Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
-			}))(t)
+			ff.failAcceptance(d.ID)
 			again := ff.dossier(d.ID)
 			equal(t, "still waiting on L3", again.WaitingOn, domain.WaitL3)
 			equal(t, "rework still unchanged", again.ReworkCount, tc.rework)

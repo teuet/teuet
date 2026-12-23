@@ -12,7 +12,7 @@ import (
 )
 
 // A delivery whose merge is rejected as a content conflict goes back to a worker with the
-// new base and its paths; the third conflict on one intent revision holds on a human.
+// new base and its paths; the second conflict on one intent revision wakes L2.
 func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -22,6 +22,9 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 		briefs = append(briefs, req.BriefOverride)
 		return plain.Enqueue(ctx, tx, req)
 	}
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
+	}))(t)
 	draft := ff.repoDraft()
 	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
@@ -60,37 +63,36 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 		}
 		return n
 	}
-	for round := range 2 {
-		conflict(round)
-		equal(t, "conflict reworks scheduled", reworkRuns(), round+1)
-		equal(t, "dossier back with a worker", d.State, domain.DossierRunning)
-		equal(t, "worker not waiting", d.WaitingOn, domain.WaitNone)
-		brief := briefs[len(briefs)-1]
-		for _, want := range []string{"cherry-pick", "onto " + base, "internal/kernel/board.go", "keeping both sides' intent"} {
-			if !strings.Contains(brief, want) {
-				t.Fatalf("round %d brief %q lacks %q", round, brief, want)
-			}
+	conflict(0)
+	equal(t, "conflict reworks scheduled", reworkRuns(), 1)
+	equal(t, "dossier back with a worker", d.State, domain.DossierRunning)
+	equal(t, "worker not waiting", d.WaitingOn, domain.WaitNone)
+	brief := briefs[len(briefs)-1]
+	for _, want := range []string{"cherry-pick", "onto " + base, "internal/kernel/board.go", "keeping both sides' intent"} {
+		if !strings.Contains(brief, want) {
+			t.Fatalf("brief %q lacks %q", brief, want)
 		}
 	}
 
-	conflict(2)
-	equal(t, "no third rework", reworkRuns(), 2)
-	equal(t, "third conflict holds the dossier", d.State, domain.DossierDelivered)
-	equal(t, "held on a human", d.WaitingOn, domain.WaitHuman)
-	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
-	equal(t, "one hold ask recorded", len(asks), 1)
-	if !strings.HasPrefix(asks[0].RootCauseKey, dispatch.MergeRetryLimit+":") {
-		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, dispatch.MergeRetryLimit+":")
-	}
+	conflict(1)
+	equal(t, "no second replay", reworkRuns(), 1)
+	equal(t, "second conflict leaves delivered", d.State, domain.DossierRunning)
+	equal(t, "second conflict wakes L2", d.WaitingOn, domain.WaitL2)
+	triggers := unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)
+	equal(t, "one wake", len(triggers), 1)
+	equal(t, "wake cause", triggers[0].Cause, domain.WakeMergeConflict)
+	equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
 }
 
-func TestMergeConflictLimitAsks(t *testing.T) {
+// A delivery that fails together with main keeps its limit of two reworks and then asks.
+func TestCombinedFailureLimitAsks(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	draft := ff.repoDraft()
 	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	base := strings.Repeat("c", 40)
+	combined := (&merge.CombinedFailure{Tip: base, Failures: []string{"example.invalid/pkg: TestWork"}}).Reason()
 
 	conflict := func(round int) {
 		t.Helper()
@@ -112,7 +114,7 @@ func TestMergeConflictLimitAsks(t *testing.T) {
 		})
 		unwrap(ff.svc.RecordSideEffect(ctx, ff.nodeAct, RecordSideEffectRequest{
 			OpID: opID, RunID: run.ID, LeaseEpoch: 1, LeaseNonce: nonce,
-			State: domain.SideEffectFenceRejected, ResultRef: base, Reason: merge.ReasonRebaseConflict,
+			State: domain.SideEffectFenceRejected, ResultRef: base, Reason: combined,
 		}))(t)
 		d = ff.dossier(d.ID)
 	}

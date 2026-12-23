@@ -115,6 +115,7 @@ type agent struct {
 	inUse          map[plugin.Runtime]int
 	retired        map[plugin.Runtime]bool
 	activeAdapter  map[domain.ID]plugin.Runtime
+	hadProcess     map[domain.ID]bool // the adapter of the run named a process when it started
 	activeLeases   map[domain.ID]int64
 	activeRuntimes map[domain.ID]activeRuntime
 	// lastEvent is the node-clock time of each active lease's last adapter stream
@@ -1542,10 +1543,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		a.activeAdapter = make(map[domain.ID]plugin.Runtime)
 	}
 	a.activeAdapter[run.ID] = rt
+	if a.hadProcess == nil {
+		a.hadProcess = make(map[domain.ID]bool)
+	}
+	_, a.hadProcess[run.ID] = rt.Pgid()
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.activeAdapter, run.ID)
+		delete(a.hadProcess, run.ID)
 		a.mu.Unlock()
 	}()
 	defer a.recordAdapterRun(rt, run)()
@@ -1978,21 +1984,40 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			receipt.Artifacts = []domain.Artifact{art}
 			receipt.DeliverySHA256 = &art.SHA256
 			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
-			if patchArt, stats, withheld, patchErr := a.collectWorkerChange(ctx, commitRoot, tip, patchBase); patchErr == nil {
-				if patchArt != nil {
-					receipt.Artifacts = append(receipt.Artifacts, *patchArt)
-				}
-				receipt.FileStats = stats
-				receipt.PatchWithheld = withheld
-			} else if len(stats) > 0 {
-				receipt.FileStats = stats
+			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
+		}
+	}
+	if !readOnly && !bundled && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) && a.cfg.CASRoot != "" {
+		// The worker stopped, but it may have left a commit: L0 has it checked (SPEC §4.5).
+		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
+		tip = strings.TrimSpace(tip)
+		if base := cmp.Or(patchBase, preHEAD); err == nil && !noNewCommit(tip, base, priorDeliveryOID, replayedOID) {
+			if art, err := plugin.PutCommit(a.cfg.CASRoot, tip); err == nil {
+				receipt.Artifacts = []domain.Artifact{art}
+				a.describeChange(ctx, commitRoot, tip, base, &receipt)
 			}
+		}
+		if output != "" && !strings.HasPrefix(receipt.ErrorMessage, noCommitMessage) {
+			receipt.ErrorMessage = withAnswer(receipt.ErrorMessage, output)
 		}
 	}
 	if art, err := a.storeTranscript(tee); err == nil && art != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *art)
 	}
 	return receipt
+}
+
+// describeChange adds the patch and file stats of a worker's commit to its receipt.
+func (a *agent) describeChange(ctx context.Context, root, tip, base string, receipt *kernel.RunReceipt) {
+	patch, stats, withheld, err := a.collectWorkerChange(ctx, root, tip, base)
+	receipt.FileStats = stats
+	if err != nil {
+		return
+	}
+	if patch != nil {
+		receipt.Artifacts = append(receipt.Artifacts, *patch)
+	}
+	receipt.PatchWithheld = withheld
 }
 
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
@@ -2887,9 +2912,20 @@ func (a *agent) snapshotLeases() []domain.LeaseHeartbeat {
 	for _, id := range slices.Sorted(maps.Keys(a.activeLeases)) {
 		leases = append(leases, domain.LeaseHeartbeat{
 			RunID: id, LeaseEpoch: a.activeLeases[id], LastEventAt: a.lastEvent[id], SessionID: a.sessionID[id],
+			ProcessGone: a.processGoneLocked(id),
 		})
 	}
 	return leases
+}
+
+// processGoneLocked answers whether the runtime process of a run is gone: its adapter named one at
+// the start and no longer does. An adapter that never named one counts as alive.
+func (a *agent) processGoneLocked(id domain.ID) bool {
+	if !a.hadProcess[id] {
+		return false
+	}
+	_, ok := a.activeAdapter[id].Pgid()
+	return !ok
 }
 
 // qualifiedRuntimes reports the runtime names this node can actually execute right

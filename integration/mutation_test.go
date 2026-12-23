@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -82,16 +80,12 @@ func TestAnswer(t *testing.T) {
 		g.run("log", "-1", "--format=%P %an %s", "HEAD"), concurrent+" alice delivery")
 	equal(t, "worker probe cannot confirm the published tree", f.dossier(d.ID).State, domain.DossierDelivered)
 	// The merge already landed, so the published probe's failure never reworks the dossier: it
-	// earns one re-run, and the failed re-run asks the owner about a fix-forward instead.
+	// earns one re-run, and the failed re-run wakes L2 instead.
 	for range 2 {
 		worked, err = agent.RunOnce(f.ctx())
 		check(t, err)
 		equal(t, "published commit verified", worked, true)
 		equal(t, "published probe detects the incompatibility", f.dossier(d.ID).State, domain.DossierDelivered)
 	}
-	if !slices.ContainsFunc(f.asks(&d.ID), func(a domain.Ask) bool {
-		return a.State == domain.AskOpen && strings.HasPrefix(a.RootCauseKey, "post_merge_regression:probe:")
-	}) {
-		t.Fatalf("no post-merge regression Ask for the published probe: %+v", f.asks(&d.ID))
-	}
+	equal(t, "L2 decides about the regression before the owner is asked", f.dossier(d.ID).WaitingOn, domain.WaitL2)
 }

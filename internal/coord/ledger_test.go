@@ -630,7 +630,8 @@ CREATE TABLE wake_triggers (
     dossier_id TEXT NOT NULL REFERENCES dossiers(id),
     intent_rev INTEGER NOT NULL CHECK (intent_rev > 0),
     cause TEXT NOT NULL CHECK (cause IN (
-        'acceptance_failure', 'inconclusive', 'coordination', 'review_block', 'l3_request'
+        'acceptance_failure', 'inconclusive', 'coordination', 'review_block', 'l3_request',
+        'worker_stopped', 'run_silent', 'merge_conflict', 'post_merge_failure', 'upstream_changed'
     )),
     detail TEXT NOT NULL,
     created_at INTEGER NOT NULL,

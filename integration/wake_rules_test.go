@@ -1,0 +1,445 @@
+package integration
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/coord"
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// ruleFleet is a fleet of two nodes that could both take the one item with a required check.
+type ruleFleet struct {
+	*fleet
+	d domain.Dossier
+}
+
+const alice, bob = domain.ID("node-alice"), domain.ID("node-bob")
+
+func newRuleFleet(t *testing.T) ruleFleet {
+	t.Helper()
+	f := ruleFleet{fleet: newFleet(t)}
+	f.setCap(1000)
+	g, _, _ := protectableRepo(t)
+	repo := f.registerRepo(g)
+	for _, node := range []domain.ID{alice, bob} {
+		f.registerNode(node, []domain.ID{repo.ID})
+		f.reportProbe(node, "pool-"+string(node), 8, true, "", nil)
+		f.heartbeat(node, nil)
+	}
+	f.d = f.openDossier("Change the fixture", []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+		[]domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"delivery.txt"}}}, nil)
+	f.sweep()
+	return f
+}
+
+// restart replaces L0 by a new process on the same ledger.
+func (f ruleFleet) restart() {
+	f.t.Helper()
+	check(f.t, f.db.Close())
+	f.db = openTestLedger(f.t, f.path)
+	gm := genome.New(f.ids)
+	f.configure(kernel.Config{Dispatch: dispatch.NewWithGenome(f.ids, gm), Genome: gm, Audit: audit.New(f.ids)})
+}
+
+// lease pulls one run of role on node, or reports that there is none.
+func (f ruleFleet) lease(node domain.ID, role domain.RunRole) (kernel.PullLeaseResult, bool) {
+	f.t.Helper()
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node, OnlyRoles: []domain.RunRole{role}})
+	check(f.t, err)
+	if res.Leased {
+		f.nonces[res.Run.ID] = res.LeaseNonce
+	}
+	return res, res.Leased
+}
+
+func (f ruleFleet) mustLease(node domain.ID, role domain.RunRole) kernel.PullLeaseResult {
+	f.t.Helper()
+	res, ok := f.lease(node, role)
+	if !ok {
+		f.t.Fatalf("no %s run for %s", role, node)
+	}
+	return res
+}
+
+const lastMessage = "I need the name of the new flag"
+
+// stop ends a worker run without a delivery receipt, with the commits it left behind.
+func (f ruleFleet) stop(node domain.ID, run domain.Run, commits ...domain.Artifact) {
+	f.t.Helper()
+	f.receipt(node, run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: lastMessage,
+		SessionID: "session-alice", Artifacts: commits, ChangedPaths: []string{"delivery.txt"}})
+}
+
+func (f ruleFleet) probe(node domain.ID, result domain.VerificationResult) {
+	f.t.Helper()
+	run := f.mustLease(node, domain.RunVerifier).Run
+	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "probe "+string(run.ID))
+	f.succeed(node, *run, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
+		DeliverySHA256: f.dossier(f.d.ID).Delivery.ArtifactSHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: result,
+	}}, 0)
+}
+
+func (f ruleFleet) rules(id domain.ID) (out []string) {
+	f.t.Helper()
+	for _, row := range f.audit() {
+		if row.Kind == domain.EventRuleApplied && row.EntityID == id {
+			out = append(out, row.Detail.ReasonCode)
+		}
+	}
+	return out
+}
+
+func (f ruleFleet) wantRules(want ...string) {
+	f.t.Helper()
+	if got := f.rules(f.d.ID); !slices.Equal(got, want) {
+		f.t.Fatalf("rules applied = %q, want %q", got, want)
+	}
+}
+
+// wake closes the window and returns the coordinator run with the detail of its one trigger.
+func (f ruleFleet) wake(node domain.ID) (domain.Run, domain.WakeTrigger) {
+	f.t.Helper()
+	f.advance(coord.CoalesceWindow)
+	f.heartbeat(node, nil)
+	f.sweep()
+	res := f.mustLease(node, domain.RunCoordinator)
+	var pack coord.ContextPack
+	check(f.t, json.Unmarshal([]byte(res.Brief), &pack))
+	equal(f.t, "triggers", len(pack.Triggers), 1)
+	return *res.Run, pack.Triggers[0]
+}
+
+func (f ruleFleet) decide(node domain.ID, run domain.Run, decision domain.CoordinatorAction) {
+	f.t.Helper()
+	res, err := f.l0.ApplyCoordinatorDecision(f.ctx(), nodePrincipal(node), kernel.ApplyCoordinatorDecisionRequest{
+		RunID: run.ID, LeaseEpoch: run.LeaseEpoch,
+		Decision: domain.CoordinatorDecision{DossierID: f.d.ID, BaseRev: f.dossier(f.d.ID).Rev, Decision: decision, Brief: "Take the other way"},
+	})
+	check(f.t, err)
+	equal(f.t, "decision applied", res.Applied, true)
+	f.succeed(node, run, nil, nil, nil, 0)
+}
+
+func (f ruleFleet) cancel(actor domain.Principal, id domain.ID) {
+	f.t.Helper()
+	d := f.dossier(id)
+	_, err := f.l0.ApplySteer(f.ctx(), actor, steer.Request{DossierID: id, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel})
+	check(f.t, err)
+}
+
+func (f ruleFleet) triggers() (out []domain.WakeTrigger) {
+	f.view(func(r store.Reader) (err error) { out, err = r.WakeTriggers(f.ctx(), "", false); return err })
+	return out
+}
+
+func TestStoppedWorkerCommitThatPassesIsTheDelivery(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	commit := fixtureArtifact(domain.ArtifactCommit, "left behind")
+	f.stop(alice, *worker, commit)
+	f.restart()
+	f.sweep()
+	f.wantRules("worker_stopped:checks_queued")
+	for _, node := range []domain.ID{alice, bob} {
+		if _, ok := f.lease(node, domain.RunReviewer); ok {
+			t.Fatal("the review must wait for the checks")
+		}
+	}
+	if _, ok := f.lease(bob, domain.RunVerifier); ok {
+		t.Fatal("only the node with the commit may check it")
+	}
+	f.probe(alice, domain.VerificationPass)
+	d := f.dossier(f.d.ID)
+	equal(t, "state", d.State, domain.DossierDelivered)
+	equal(t, "delivery", d.Delivery.ArtifactSHA256, commit.SHA256)
+	f.approveReview(bob, *f.mustLease(bob, domain.RunReviewer).Run, commit.SHA256, nil)
+	if brief := f.mustLease(alice, domain.RunMerge).Brief; !strings.Contains(brief, string(worker.ID)) {
+		t.Fatalf("merge brief %q does not name the branch of the stopped run", brief)
+	}
+	equal(t, "wakes", len(f.triggers()), 0)
+}
+
+func TestStoppedWorkerCommitThatFailsResumesTheSession(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	f.stop(alice, *worker, fixtureArtifact(domain.ArtifactCommit, "left behind"))
+	f.probe(alice, domain.VerificationFail)
+	f.restart()
+	f.sweep()
+	f.wantRules("worker_stopped:checks_queued", "worker_stopped:resumed")
+	if _, ok := f.lease(bob, domain.RunWorker); ok {
+		t.Fatal("only the node with the commit may continue it")
+	}
+	next := f.mustLease(alice, domain.RunWorker).Run
+	equal(t, "session", next.SessionID, "session-alice")
+	equal(t, "continues", next.ResumeRunID, worker.ID)
+	for _, want := range []string{"check probe: true", lastMessage} {
+		if !strings.Contains(next.ResumeBriefDelta, want) {
+			t.Fatalf("brief %q lacks %q", next.ResumeBriefDelta, want)
+		}
+	}
+	// A second commit does not get a second trial.
+	f.stop(alice, *next, fixtureArtifact(domain.ArtifactCommit, "left behind again"))
+	equal(t, "second stop", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
+}
+
+func TestSecondStopWakesL2(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	f.stop(alice, *worker)
+	f.restart()
+	f.sweep()
+	next := f.mustLease(alice, domain.RunWorker).Run
+	equal(t, "session", next.SessionID, "session-alice")
+	if !strings.Contains(next.ResumeBriefDelta, lastMessage) {
+		t.Fatalf("brief %q lacks the last message", next.ResumeBriefDelta)
+	}
+	f.stop(alice, *next)
+	f.restart()
+	f.wantRules("worker_stopped:resumed", "worker_stopped:woke_l2")
+	run, trigger := f.wake(alice)
+	equal(t, "cause", trigger.Cause, domain.WakeWorkerStopped)
+	if !strings.Contains(trigger.Detail, lastMessage) {
+		t.Fatalf("detail %q lacks the last message", trigger.Detail)
+	}
+	f.decide(alice, run, domain.CoordPatch)
+	f.sweep()
+	if brief := f.mustLease(alice, domain.RunWorker).Brief; !strings.Contains(brief, "Take the other way") {
+		t.Fatalf("worker brief %q lacks the decision", brief)
+	}
+}
+
+func TestStoppedCommitOnLostNodeStartsAgain(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.stop(alice, *f.mustLease(alice, domain.RunWorker).Run, fixtureArtifact(domain.ArtifactCommit, "left behind"))
+	f.advance(dispatch.LeaseTTL)
+	f.heartbeat(bob, nil)
+	f.restart()
+	f.sweep()
+	f.wantRules("worker_stopped:checks_queued", "worker_stopped:restarted", "worker_stopped:woke_l2")
+	equal(t, "waiting on", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
+	next := f.mustLease(bob, domain.RunWorker).Run
+	equal(t, "no session", next.SessionID, "")
+	if !strings.Contains(next.ResumeBriefDelta, lastMessage) {
+		t.Fatalf("brief %q lacks the last message", next.ResumeBriefDelta)
+	}
+	f.sweep()
+	equal(t, "handled once", len(f.rules(f.d.ID)), 3)
+}
+
+// A node that has the commit but cannot run its checks does not hold the item for ever.
+func TestStoppedCommitThatCannotBeCheckedStartsAgain(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.stop(alice, *f.mustLease(alice, domain.RunWorker).Run, fixtureArtifact(domain.ArtifactCommit, "left behind"))
+	for range 3 {
+		f.probe(alice, domain.VerificationInconclusive)
+		f.advance(15 * time.Minute)
+		f.heartbeat(alice, nil)
+		f.heartbeat(bob, nil)
+		f.sweep()
+	}
+	f.wantRules("worker_stopped:checks_queued", "worker_stopped:restarted", "worker_stopped:woke_l2")
+	equal(t, "state", f.dossier(f.d.ID).State, domain.DossierRunning)
+	f.mustLease(bob, domain.RunWorker)
+}
+
+func TestSilentRunAsksItsNode(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{true, false} {
+		t.Run(map[bool]string{true: "dead", false: "alive"}[gone], func(t *testing.T) {
+			f := newRuleFleet(t)
+			worker := f.mustLease(alice, domain.RunWorker).Run
+			lease := domain.LeaseHeartbeat{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice", ProcessGone: gone}
+			for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+				f.advance(dispatch.LeaseTTL / 2)
+				f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
+				f.heartbeat(bob, nil)
+			}
+			f.restart()
+			f.sweep()
+			f.wantRules() // the new process has not heard from the node yet
+			f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
+			f.sweep()
+			f.sweep()
+			if gone {
+				runs := f.runs(f.d.ID)
+				old := runs[slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == worker.ID })]
+				equal(t, "outcome", *old.Outcome, domain.RunLeaseLost)
+				equal(t, "continues", f.mustLease(alice, domain.RunWorker).Run.ResumeRunID, worker.ID)
+				equal(t, "wakes", len(f.triggers()), 0)
+				return
+			}
+			f.wantRules("run_silent:woke_l2")
+			f.advance(coord.CoalesceWindow)
+			f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
+			f.sweep()
+			f.decide(alice, *f.mustLease(alice, domain.RunCoordinator).Run, domain.CoordPatch)
+			next := f.mustLease(alice, domain.RunWorker).Run
+			equal(t, "the decision replaces the silent run", next.ResumeRunID, worker.ID)
+		})
+	}
+}
+
+// A worker that finishes its round on an earlier goal can fall silent too: the decision ends it.
+func TestSilentRunOnAnEarlierGoalIsReplaced(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	d := f.dossier(f.d.ID)
+	_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating,
+		Scope: domain.SteerGoalAcceptance, Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal"}}})
+	check(t, err)
+	lease := []domain.LeaseHeartbeat{{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice"}}
+	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.advance(dispatch.LeaseTTL / 2)
+		f.heartbeat(alice, lease)
+	}
+	f.sweep()
+	f.advance(coord.CoalesceWindow)
+	f.heartbeat(alice, lease)
+	f.sweep()
+	f.decide(alice, *f.mustLease(alice, domain.RunCoordinator).Run, domain.CoordPatch)
+	next := f.mustLease(alice, domain.RunWorker).Run
+	equal(t, "continues", next.ResumeRunID, worker.ID)
+	for _, want := range []string{"Another goal", "Take the other way"} {
+		if !strings.Contains(next.ResumeBriefDelta, want) {
+			t.Fatalf("brief %q lacks %q", next.ResumeBriefDelta, want)
+		}
+	}
+}
+
+func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	f.restart()
+	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.advance(dispatch.LeaseTTL / 2)
+		f.heartbeat(alice, []domain.LeaseHeartbeat{{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch}})
+	}
+	f.sweep()
+	equal(t, "waiting on", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
+	commit := fixtureArtifact(domain.ArtifactCommit, "late")
+	f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+	equal(t, "waiting on", f.dossier(f.d.ID).WaitingOn, domain.WaitNone)
+	f.advance(coord.CoalesceWindow)
+	f.heartbeat(alice, nil)
+	f.sweep()
+	if _, ok := f.lease(alice, domain.RunCoordinator); ok {
+		t.Fatal("the wake must end with the delivery")
+	}
+	f.mustLease(alice, domain.RunReviewer)
+}
+
+func TestSecondMergeConflictWakesL2(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	conflict := func(round string) {
+		t.Helper()
+		worker := f.mustLease(alice, domain.RunWorker).Run
+		commit := fixtureArtifact(domain.ArtifactCommit, "work "+round)
+		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+		f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
+		f.probe(alice, domain.VerificationPass)
+		run := f.mustLease(alice, domain.RunMerge).Run
+		op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+		if round == "one" {
+			ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
+				Kind: domain.AskAuthorization, DossierIDs: []domain.ID{f.d.ID}, RootCauseKey: "side_effect_authorization:" + string(op),
+				Question: "Approve fixture publication?", Options: []string{"approve", "deny"},
+			})
+			check(t, err)
+			_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
+			check(t, err)
+		}
+		permit := f.sideEffect(nodePrincipal(alice), *run, f.d, run.LeaseEpoch)
+		equal(t, "publication allowed "+permit.Reason, permit.Allowed, true)
+		_, err := f.l0.RecordSideEffect(f.ctx(), nodePrincipal(alice), kernel.RecordSideEffectRequest{
+			OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID],
+			State: domain.SideEffectFenceRejected, Reason: merge.ReasonRebaseConflict,
+		})
+		check(t, err)
+		f.receipt(alice, *run, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: "conflict"})
+	}
+	conflict("one")
+	f.restart()
+	f.sweep()
+	f.wantRules("merge_conflict:replayed")
+	conflict("two")
+	f.restart()
+	f.sweep()
+	f.wantRules("merge_conflict:replayed", "merge_conflict:woke_l2")
+	for _, ask := range f.asks(&f.d.ID) {
+		if ask.State == domain.AskOpen {
+			t.Fatalf("a question is open: %+v", ask)
+		}
+	}
+	_, trigger := f.wake(alice)
+	equal(t, "cause", trigger.Cause, domain.WakeMergeConflict)
+}
+
+func TestUpstreamChangeIsRecordedOnDirectDependents(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	dependent := func(goal string, on ...domain.ID) domain.ID {
+		d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{KRID: f.kr(), Owner: owner.ID,
+			Intent: domain.IntentDraft{Goal: goal}, DependsOn: on})
+		check(t, err)
+		return d.ID
+	}
+	direct, second := dependent("Direct", f.d.ID), dependent("Second", f.d.ID)
+	indirect, finished := dependent("Indirect", direct), dependent("Finished", f.d.ID)
+	f.cancel(owner, finished)
+	commit := fixtureArtifact(domain.ArtifactCommit, "work")
+	f.succeed(alice, *f.mustLease(alice, domain.RunWorker).Run, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
+	f.probe(alice, domain.VerificationFail)
+	f.probe(alice, domain.VerificationFail)
+	d := f.dossier(f.d.ID)
+	_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating,
+		Scope: domain.SteerGoalAcceptance, Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Another goal"}}})
+	check(t, err)
+	_, err = park(f.ctx(), f.l0, f.dossier(f.d.ID))
+	check(t, err)
+	f.restart()
+	f.cancel(owner, f.d.ID)
+	want := []string{"upstream_changed:rework", "upstream_changed:new_goal", "upstream_changed:held", "upstream_changed:cancelled"}
+	for _, id := range []domain.ID{direct, second} {
+		if got := f.rules(id); !slices.Equal(got, want) {
+			t.Fatalf("events on %s = %q, want %q", id, got, want)
+		}
+	}
+	equal(t, "indirect dependent", len(f.rules(indirect)), 0)
+	equal(t, "finished dependent", len(f.rules(finished)), 0)
+}
+
+func TestCancelledItemTriggersNoRule(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	f.mustLease(alice, domain.RunWorker)
+	supervisor := domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3}
+	issueTeamToken(t, f.l0, supervisor, owner.ID, "l3-alice-token", domain.TokenScope{})
+	f.cancel(supervisor, f.d.ID)
+	f.restart()
+	f.sweep()
+	f.wantRules()
+	equal(t, "wakes", len(f.triggers()), 0)
+	if _, ok := f.lease(alice, domain.RunWorker); ok {
+		t.Fatal("a cancelled item must not run again")
+	}
+}

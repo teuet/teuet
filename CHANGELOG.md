@@ -19,6 +19,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Use `teuet route` to change an item's runtime, model, or tier without consuming a correction. Leased work finishes its round on routing changes by default. Goal changes let leased workers finish and resume against the revised goal. Use `--now` to end affected work immediately.
 - Show goal owners, dates, key result values and item dates in Work, with due status
   and the source of inherited dates.
+- L0 handles routine events of worker sessions by itself. When a worker stops, its commit is
+  checked or its session resumed; a dead silent run and a first merge conflict are queued again.
+  L2 is woken only when that is not enough, also before the owner is asked about a check that
+  failed after the merge. The item's activity lists each step as `rule.applied`.
 
 ### Changed
 

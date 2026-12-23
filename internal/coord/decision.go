@@ -112,7 +112,11 @@ func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, tri
 	if len(triggers) == 0 {
 		return false, nil
 	}
-	escalate, err := w.wakeBudgetDecision(ctx, tx, d, now)
+	causes := make([]domain.WakeCause, len(triggers))
+	for i, trigger := range triggers {
+		causes[i] = trigger.Cause
+	}
+	escalate, err := w.wakeBudgetDecision(ctx, tx, d, causes, now)
 	if err != nil {
 		return false, err
 	}

@@ -128,6 +128,7 @@ type receiptEvidence struct {
 	paths       []string
 	fileStats   []domain.FileStat
 	fingerprint domain.Hash
+	stopped     domain.Hash // the commit of a worker that ended without a delivery
 }
 
 func normalizeFileStats(raw []domain.FileStat) ([]domain.FileStat, error) {
@@ -609,6 +610,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
+	stopped := c.s.fleetMode() && run.Role == domain.RunWorker && d.Operation() == "" &&
+		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
+	if stopped {
+		if evidence.stopped, err = c.stoppedCommit(d, evidence); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	operationUnknown := false
 	if run.Role == domain.RunWorker && d.Operation() != "" {
 		if operationUnknown, err = c.settleOperation(d, run, req); err != nil {
@@ -629,7 +637,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		return domain.Run{}, err
 	}
 	// A worker with delivery evidence is scored when that delivery is judged.
-	if evidence.delivery == nil {
+	if evidence.delivery == nil && evidence.stopped == "" {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -738,6 +746,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if operationUnknown && qualityReceipt(req.ErrorClass) {
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
+		if stopped {
+			d, err := c.workerStopped(d, run, evidence.stopped)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
 		if req.ErrorClass != "" {
 			d, err := c.handleFleetReceiptError(d, run, req, evidence)
 			if err != nil {
@@ -778,6 +793,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	if evidence.delivery != nil {
+		if d.WaitingOn == domain.WaitL2 {
+			// L2 was woken for this run, for example because it was silent; it has delivered since.
+			if err := c.endWakes(d, []domain.ID{run.ID}); err != nil {
+				return domain.Run{}, err
+			}
+		}
 		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
 	} else {
 		d, err = c.refreshWait(d)
@@ -970,6 +991,8 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		ev.Detail.ArtifactHashes = evidence.hashes
 	} else if evidence.delivery != nil {
 		ev.Detail.ArtifactHashes = []domain.Hash{*evidence.delivery}
+	} else if evidence.stopped != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{evidence.stopped}
 	}
 	if len(req.ChangedPaths) > 0 {
 		raw, _ := json.Marshal(req.ChangedPaths)
@@ -1291,6 +1314,10 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if active[domain.RunWorker] {
 		return d, nil
 	}
+	trial, err := dispatch.OnTrial(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
 	reviewed := review.Cleared
 	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
 	if err != nil {
@@ -1307,7 +1334,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// Review is queued unconditionally whenever it is still outstanding, whatever else is
 	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
 	// below decides the verifier/merge side independently, never gating this on it).
-	if !reviewed {
+	if !reviewed && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
@@ -1401,7 +1428,11 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				if err != nil {
 					return d, err
 				}
-				return c.tx.Dossier(c.ctx, d.ID)
+				d, err = c.tx.Dossier(c.ctx, d.ID)
+				if err == nil && trial != nil && d.WaitingOn == domain.WaitNode {
+					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
+				}
+				return d, err
 			}
 		}
 		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {

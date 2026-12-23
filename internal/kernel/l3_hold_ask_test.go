@@ -175,11 +175,13 @@ func TestHoldAskRetry(t *testing.T) {
 			equal(t, "waiting on after retry", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
 			equal(t, "open Asks after retry", len(unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t).OpenAsks), 0)
 
-			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-			equal(t, "retry lease", pull.Leased, true)
-			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
-				RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
-			}))(t)
+			for range 2 { // the first stop resumes, the second wakes L2
+				pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+				equal(t, "retry lease", pull.Leased, true)
+				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+					RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
+				}))(t)
+			}
 			equal(t, "next failure wakes L2 again", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitL2)
 		})
 	}

@@ -67,7 +67,7 @@ func (s *service) Sweep(ctx context.Context) error {
 	retention := int64(-1)
 	err := s.update(ctx, l0, func(c command) error {
 		if s.fleetMode() {
-			for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
+			for _, step := range []func() error{c.sweepExpiry, c.sweepProbes, c.sweepUnleasable, c.sweepStoppedCommits, c.sweepCoalesce, c.sweepPostMergeInvariant, c.sweepBatchSuite} {
 				if err := step(); err != nil {
 					return err
 				}
@@ -184,6 +184,9 @@ func (c command) sweepExpiry() error {
 	if c.s.cfg.Dispatch != nil {
 		pools, err := c.currentPools()
 		if err != nil {
+			return err
+		}
+		if err := c.sweepSilentRuns(pools); err != nil {
 			return err
 		}
 		expiries, err := c.s.cfg.Dispatch.HeartbeatExpiry(c.ctx, c.tx, pools, c.at)
@@ -630,7 +633,7 @@ func (c command) sweepEnqueue() error {
 			}
 			continue
 		}
-		if _, err := c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromScheduled, pools); err != nil {
+		if err := c.enqueueWorker(d, pools); err != nil {
 			return err
 		}
 	}

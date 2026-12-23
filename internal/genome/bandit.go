@@ -810,7 +810,7 @@ func crossVendorMultiplier(weights []domain.ReviewerWeight, role domain.RunRole,
 // AuthorPool returns the pool of the delivery's author, or for an auditor of
 // an item without a delivery, the latest eligible worker run (SPEC §4.3).
 // The author of a delivery is the worker that wrote the commit, identified by
-// the earliest artifact link with the delivery hash whose worker run succeeded
+// the earliest artifact link with the delivery hash whose worker run ended
 // (ties by link ID; a later run that links, repeats, or delivers the same
 // commit does not become the author). It reads the pool by ID from the ledger
 // (retired or not) and falls back to the run's runtime name only on
@@ -838,8 +838,9 @@ func AuthorPool(ctx context.Context, r store.Reader, d domain.Dossier, role doma
 			if err != nil {
 				return domain.PoolSnapshot{}, err
 			}
+			// A worker that stopped after its commit reports it with a failed run (SPEC §4.5).
 			if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Runtime == "" ||
-				run.Outcome == nil || *run.Outcome != domain.RunSucceeded {
+				run.Outcome == nil || *run.Outcome != domain.RunSucceeded && *run.Outcome != domain.RunFailed {
 				continue
 			}
 			if !found || link.LinkedAt.Before(bestLink.LinkedAt) ||

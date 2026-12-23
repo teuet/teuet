@@ -862,5 +862,5 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		executor := *cfg.LocalExecutor
 		cfg.LocalExecutor = &executor
 	}
-	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time)}
+	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time), processGone: make(map[domain.ID]map[domain.ID]bool)}
 }
