@@ -284,42 +284,69 @@ func (c command) refreshAskDossiers(ask domain.Ask, skip domain.ID) error {
 	return nil
 }
 
-// withdrawAsksOutlivedByCancel withdraws every open or timed-out Ask attached to
-// cancelledID whose dossiers are now all terminal (confirmed or cancelled), so an
-// ask such as "L2 unavailable … Retry the dossier?" does not outlive the dossier it
-// was about. cancelledID has just been saved as cancelled by the caller, so it is
-// skipped when refreshAskDossiers re-reads the ask's dossiers.
-func (c command) withdrawAsksOutlivedByCancel(cancelledID domain.ID) error {
-	asks, err := c.tx.Asks(c.ctx, &cancelledID)
+// withdrawEndedAsks withdraws every open or timed-out Ask whose items have all ended. The caller
+// names the item it just ended. Without one, the sweep applies the rule to every Ask opened before
+// its items ended. An Ask opened later is about what the end left behind and stays. So does a
+// relayed spot check, and an Ask about a side effect whose outcome is unknown.
+func (c command) withdrawEndedAsks(ended *domain.ID) error {
+	asks, err := c.tx.Asks(c.ctx, ended)
 	if err != nil {
 		return err
 	}
 	for _, ask := range asks {
-		if ask.State != domain.AskOpen && ask.State != domain.AskTimedOut {
+		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) || len(ask.DossierIDs) == 0 ||
+			strings.HasPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix) {
 			continue
 		}
-		allTerminal := true
-		for _, id := range ask.DossierIDs {
-			if id == cancelledID {
-				continue
-			}
-			d, err := c.tx.Dossier(c.ctx, id)
-			if err != nil {
-				return err
-			}
-			if !domain.TerminalState(d.State) {
-				allTerminal = false
-				break
-			}
+		outlived, err := c.askOutlived(ask, ended == nil)
+		if err != nil {
+			return err
 		}
-		if !allTerminal {
+		if !outlived {
 			continue
 		}
-		if _, err := c.closeAsk(ask, domain.AskWithdrawn, nil, nil, false, cancelledID); err != nil {
+		// The items have ended, so none has a wait to refresh or activity to record.
+		if _, err := c.recordClosedAsk(ask, domain.AskWithdrawn, nil, nil, false, "obsolete"); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// askOutlived reports whether every item of ask has ended and no side effect it asks about has an
+// unknown outcome. For the sweep, the Ask must also be older than the end of its last item.
+func (c command) askOutlived(ask domain.Ask, sweep bool) (bool, error) {
+	predates := !sweep
+	for _, id := range ask.DossierIDs {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil || !domain.TerminalState(d.State) {
+			return false, err
+		}
+		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+		if err != nil || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+			return se.State == domain.SideEffectOutcomeUnknown && strings.Contains(ask.RootCauseKey, string(se.OpID))
+		}) {
+			return false, err
+		}
+		if !predates {
+			at, err := c.endedAt(d)
+			if err != nil {
+				return false, err
+			}
+			predates = ask.OpenedAt.Before(at)
+		}
+	}
+	return predates, nil
+}
+
+// endedAt returns when the ended item d was confirmed or cancelled. Nothing follows an end, so
+// that is its last state change; the zero time means the ledger does not say.
+func (c command) endedAt(d domain.Dossier) (time.Time, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil || len(rows) == 0 {
+		return time.Time{}, err
+	}
+	return rows[len(rows)-1].At, nil
 }
 
 func waitingForAsk(asks []domain.Ask) bool {
@@ -698,6 +725,15 @@ func (c command) closeAsk(ask domain.Ask, state domain.AskState, option *string,
 }
 
 func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, skip domain.ID, reason string) (domain.Ask, error) {
+	ask, err := c.recordClosedAsk(ask, state, option, verdict, humanAction, reason)
+	if err != nil {
+		return domain.Ask{}, err
+	}
+	return ask, c.refreshAskDossiers(ask, skip)
+}
+
+// recordClosedAsk writes the end of ask and its event, and leaves its items alone.
+func (c command) recordClosedAsk(ask domain.Ask, state domain.AskState, option *string, verdict *domain.ID, humanAction bool, reason string) (domain.Ask, error) {
 	previous := ask.State
 	ask.State = state
 	if state == domain.AskAnswered { // a withdrawn Ask has no answer; its event names the verdict
@@ -720,10 +756,7 @@ func (c command) closeAskWithReason(ask domain.Ask, state domain.AskState, optio
 	if verdict != nil {
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *verdict)
 	}
-	if err := c.tx.UpdateAsk(c.ctx, previous, ask, ev); err != nil {
-		return domain.Ask{}, err
-	}
-	return ask, c.refreshAskDossiers(ask, skip)
+	return ask, c.tx.UpdateAsk(c.ctx, previous, ask, ev)
 }
 
 // closeHoldAsks withdraws the Asks that explain an L3 hold of the item once the hold has ended:

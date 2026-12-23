@@ -74,6 +74,9 @@ func (s *service) Sweep(ctx context.Context) error {
 			}
 		}
 
+		if err := c.withdrawEndedAsks(nil); err != nil {
+			return err
+		}
 		if err := c.sweepTimeouts(); err != nil {
 			return err
 		}

@@ -212,6 +212,8 @@ Invariant **V1**: only a human token can produce `provenance=human`. **V2**: a v
 
 Invariant **Q1**: authorization and irreversible actions are never executed by timeout.
 
+When an item is confirmed or cancelled, L0 withdraws in the same transaction, with reason `obsolete`, every open or timed-out Ask whose items have all ended, except a `relayed_spot_check:` Ask and an Ask about a side effect whose outcome is still unknown. The maintenance sweep applies the same rule to Asks opened before their items ended; an Ask opened afterwards stays.
+
 Callers of `OpenAsk` (humans, L3s, and runs) may not open an Ask with a kernel-reserved `root_cause_key` prefix (`relayed_spot_check:`, `consolidate_intent_revision:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `fix_forward_no_new_test:`, `platform_refused:`, `post_merge_regression:`, `outcome_unknown:`, `credential_invalid:`, `upgrade_available:`, `upgrade_rollback:`, `l3_attention:`, `merge_scope_rejected:`, `merge_retry_limit:`, `l2_unavailable:`); only L0 opens those Asks. The two exceptions are `human_context_escalation:` and `side_effect_authorization:`, which callers may open subject to escalation and authorization validation.
 
 ### 2.6 Relations
