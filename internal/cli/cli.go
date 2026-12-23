@@ -45,7 +45,7 @@ Commands:
   alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
   dossier add|show          Create or inspect a dossier view
-  dossier retitle <D>       Rename a dossier (--title); no new intent revision
+  dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
   claim                     Claim observed work (--item or --ref)

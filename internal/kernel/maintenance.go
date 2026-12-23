@@ -116,6 +116,10 @@ func (s *service) Sweep(ctx context.Context) error {
 			}
 		}
 
+		if err := c.sweepDeadlines(dossiers); err != nil {
+			return err
+		}
+
 		if err := c.sweepRelayedDigests(); err != nil {
 			return err
 		}

@@ -197,8 +197,16 @@ type NotifierStatus struct {
 	ConsecutiveFailures int  `json:"consecutive_failures"`
 }
 
+// DueEntry identifies an approaching or overdue date in Now.
+type DueEntry struct {
+	ID       ID        `json:"id"`
+	Handle   string    `json:"handle"`
+	Deadline *Deadline `json:"deadline"`
+}
+
 // NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
 type NowView struct {
+	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
 	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
@@ -392,6 +400,7 @@ type ObjectiveProgress struct {
 // web or CLI reader has ever needed the full text here. The full goal stays on the dossier's own
 // detail view.
 type DAGNode struct {
+	Deadline       *Deadline       `json:"deadline,omitempty"`
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
 	Alias          string          `json:"alias,omitempty"`
@@ -452,6 +461,7 @@ type BoardWorker struct {
 // it blank), so no web or CLI reader has ever needed the cell's full goal text, and at hundreds of rows it was the
 // largest thing on the board payload.
 type BoardCell struct {
+	Deadline       *Deadline       `json:"deadline,omitempty"`
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
 	Label          string          `json:"label"`

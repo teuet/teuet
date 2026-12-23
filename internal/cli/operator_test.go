@@ -50,7 +50,7 @@ type routes struct {
 
 func (r *routes) record(args ...any) { r.invoked = args }
 
-func (r *routes) CreateObjective(_ context.Context, p domain.Principal, title string, rank int) (domain.Objective, error) {
+func (r *routes) CreateObjective(_ context.Context, p domain.Principal, title string, rank int, fields ...domain.GoalFields) (domain.Objective, error) {
 	r.record("objective add", p, title, rank)
 	return domain.Objective{ID: "objective-1", Title: title, Priority: rank}, nil
 }
@@ -65,7 +65,7 @@ func (r *routes) SetObjectiveEmergency(_ context.Context, p domain.Principal, id
 	return nil
 }
 
-func (r *routes) CreateKeyResult(_ context.Context, p domain.Principal, id domain.ID, title string) (domain.KeyResult, error) {
+func (r *routes) CreateKeyResult(_ context.Context, p domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
 	r.record("kr add", p, id, title)
 	return domain.KeyResult{ID: "kr-1", ObjectiveID: id, Title: title}, nil
 }
@@ -75,7 +75,7 @@ func (r *routes) CreateDossier(_ context.Context, p domain.Principal, draft doma
 	return domain.Dossier{ID: "d-new", Rev: 1, State: domain.DossierOpen, Intent: domain.Intent{IntentDraft: draft.Intent, Rev: 1}}, nil
 }
 
-func (r *routes) RetitleDossier(_ context.Context, p domain.Principal, id domain.ID, title string) (domain.Dossier, error) {
+func (r *routes) RetitleDossier(_ context.Context, p domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {
 	r.record("dossier retitle", p, id, title)
 	return domain.Dossier{ID: id, Rev: 2, Intent: domain.Intent{IntentDraft: domain.IntentDraft{Title: title}}}, nil
 }

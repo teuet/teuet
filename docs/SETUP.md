@@ -379,6 +379,15 @@ runs at the same time count separately. Coordinator and audit runs do not count.
 limit of a single run counts from the start of its runtime; without a wall cap it is two
 hours. No command changes a cap later.
 
+## Set goal and item due dates
+
+Use `objective add|edit` or `kr add|edit` with `--owner MEMBER` and
+`--due YYYY-MM-DD`. Key Results also take `--target TEXT` and `--current TEXT`.
+Use `dossier add --due` or `dossier retitle <id> --due` to give an item its own
+date. Pass `none` to clear a field and `--reason` when moving or clearing a set
+date or changing or clearing a set owner. Without its own date, an item follows
+its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
+
 ## Require a reviewer of another vendor
 
 By default a review waits 30 minutes for a vendor other than the author's, then

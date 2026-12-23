@@ -119,7 +119,7 @@ func (f *teamClientFake) ApplySteer(_ context.Context, req steer.Request) (steer
 	return steer.Result{Outcome: steer.Stale, CurrentRev: 3, Delta: []domain.AuditRow{{EventID: "delta-1"}}}, store.ErrConflict
 }
 
-func (f *teamClientFake) CreateObjective(_ context.Context, title string, priority int) (domain.Objective, error) {
+func (f *teamClientFake) CreateObjective(_ context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
 	f.objective = title
 	return domain.Objective{ID: "objective-1", Title: title, Priority: priority}, nil
 }

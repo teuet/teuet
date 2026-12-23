@@ -38,13 +38,16 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 			if op.Objective.Emergency {
 				rank = "[P0]"
 			}
-			fmt.Fprintf(&b, "  %s %s  %s  (%s)\n", rank, shortID(op.Objective.ID), op.Objective.Title, op.Status)
+			fmt.Fprintf(&b, "  %s %s  %s  (%s)%s%s\n", rank, shortID(op.Objective.ID), op.Objective.Title, op.Status,
+				goalValue("owner", string(op.Objective.Owner)), deadlineText(op.Objective.Deadline))
 			for _, kr := range op.KeyResults {
 				paused := pick(kr.KeyResult.Paused, " (paused)", "")
 				ratio := formatReadingFloat(kr.ConfirmedRatio, "%.2f")
-				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s\n",
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s\n",
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
-					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio)
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio,
+					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
+					goalValue("current", kr.KeyResult.CurrentValue), deadlineText(kr.KeyResult.Deadline))
 			}
 		}
 	}
@@ -75,6 +78,7 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 		fmt.Fprintf(&b, "\nDAG (%d)\n", len(view.DAG))
 		for _, n := range view.DAG {
 			fmt.Fprintf(&b, "  %s  %s  waiting_on=%s  kr=%s", shortID(n.DossierID), n.State, n.WaitingOn, shortID(n.KRID))
+			b.WriteString(deadlineText(n.Deadline))
 			if n.ComplexityTier != nil {
 				fmt.Fprintf(&b, "  tier=%s", *n.ComplexityTier)
 			}

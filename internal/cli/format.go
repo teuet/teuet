@@ -105,6 +105,12 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 		fmt.Fprintf(&b, "Now (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
 	}
 
+	if len(view.Deadlines) > 0 {
+		fmt.Fprintf(&b, "\nDue dates (%d)\n", len(view.Deadlines))
+		for _, entry := range view.Deadlines {
+			fmt.Fprintf(&b, "  %s%s\n", entry.Handle, deadlineText(entry.Deadline))
+		}
+	}
 	var empty []string
 	nowSection(&b, &empty, "Inbox", view.Inbox, true, func(groups []domain.InboxGroup) {
 		count := 0
@@ -386,6 +392,9 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 		fmt.Fprintf(&b, "  State:      %s (waiting_on: %s)\n", d.State, d.WaitingOn)
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
+	}
+	if d.Deadline != nil {
+		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(deadlineText(d.Deadline)))
 	}
 	var meta []string
 	if d.KRID != "" {
@@ -813,4 +822,28 @@ func aliasSuffix(alias string) string {
 		return ""
 	}
 	return " (alias " + alias + ")"
+}
+
+func deadlineText(d *domain.Deadline) string {
+	if d == nil {
+		return ""
+	}
+	text := "  due " + d.DueOn
+	if d.Own != nil && !*d.Own {
+		text += " (inherited)"
+	}
+	switch {
+	case d.Overdue:
+		text += " [overdue]"
+	case d.DueSoon:
+		text += " [due soon]"
+	}
+	return text
+}
+
+func goalValue(name, value string) string {
+	if value == "" {
+		return ""
+	}
+	return fmt.Sprintf("  %s=%q", name, value)
 }

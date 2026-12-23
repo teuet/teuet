@@ -649,7 +649,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		addSpec(alert)
 	}
 
-	return e.reconcileDetectorAlerts(ctx, tx, desired, at)
+	return e.reconcileAlerts(ctx, tx, desired, IsDetectorAlert, at)
 }
 
 // baseBrokenAlerts builds one alert per repository from the receipts that reported packages
@@ -704,7 +704,7 @@ func baseBrokenAlerts(receipts []domain.AuditRow, dossierByID map[domain.ID]doma
 	return alerts
 }
 
-func (e *engine) reconcileDetectorAlerts(ctx context.Context, tx store.Tx, desired map[alertKey]domain.Alert, at time.Time) (DetectorResult, error) {
+func (e *engine) reconcileAlerts(ctx context.Context, tx store.Tx, desired map[alertKey]domain.Alert, manages func(domain.Alert) bool, at time.Time) (DetectorResult, error) {
 	open := domain.AlertOpen
 	existing, err := tx.Alerts(ctx, &open)
 	if err != nil {
@@ -739,7 +739,7 @@ func (e *engine) reconcileDetectorAlerts(ctx context.Context, tx store.Tx, desir
 		}
 	}
 	for _, alert := range existing {
-		if kept[alert.ID] || !IsDetectorAlert(alert) {
+		if kept[alert.ID] || !manages(alert) {
 			continue
 		}
 		resolved, _, err := e.writeAlert(ctx, tx, kernelActor, alert, domain.Alert{}, at, "condition_cleared")

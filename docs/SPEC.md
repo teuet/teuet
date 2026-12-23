@@ -231,6 +231,21 @@ Humans and L3 (never runs, nodes, or the kernel) may reorganise the tree; each c
 - `kr move <KR> --objective <O>` (`okr.moved`): the KR takes the next KR ordinal under the target Objective, and its dossiers' handles follow.
 - `okr prune [--apply]` (human or L3 only; `okr.pruned`): lists (default) or removes a closed Objective or Key Result that is otherwise permanently stuck in the `closed` group. A closed Key Result qualifies when every dossier it currently holds, if any, is `cancelled` and named by no open Ask, finding, or alert — a confirmed or delivered dossier always blocks it, and an open or running one already blocked closing the KR in the first place, so only all-`cancelled` (including none at all) ever qualifies. A closed Objective qualifies when every Key Result under it qualifies too, so removing both together never orphans a live Key Result. Removing such a Key Result also removes its cancelled dossiers and every row that exists only because of them — runs, probe results, artifact links, steers, side effects, and any already-closed Ask or finding that named only this dossier — so the delete needs no new schema beyond dropping the one foreign key (on `audit_events.dossier_id`/`outbox.rev_dossier_id`) that would otherwise block it; audit history is untouched (K3, §11.2), it simply stops resolving by dossier id, the same way a pruned Objective or Key Result's history already stops resolving by entity id. The removal's audit event carries the handle, the title, and the ids and titles of every dossier removed with it, so that history survives in the log even once every one of these records is gone; each removed dossier also gets its own paired removal event. This also prunes a shell whose dossiers were long ago moved to the current OKRs: the event also carries those dossiers' ids (from the `dossier.moved` trail), without needing any of them to still exist. Idempotent: a removed record cannot be found again, so a second run is a no-op.
 
+Objectives and Key Results accept an optional member `owner` and calendar `due_on`.
+Key Results also accept optional `target_value` and `current_value` as single-line text
+of up to 120 characters. People set these fields, and a Key Result owner's L3 may
+also update its current value. Changing or clearing a set owner or date requires a
+reason. Existing create and edit events record the actor, time, changes and reason.
+
+Items keep only their own date and otherwise read the current Key Result date.
+L0 marks due dates through three calendar days ahead as due soon and dates before
+today as overdue, using the effective owner's time zone or UTC without one.
+A set Key Result owner takes precedence over the owner derived from its open items.
+Closed goals and finished items carry no due status. Maintenance keeps one open
+overdue alert per ID and resolves it when the date moves, the item ends or the goal
+closes. Inheriting items rely on the Key Result alert, which reports its open item
+count. Alerts for overdue records without an owner go to `operator`.
+
 #### 2.6.2 Display state (KRState and ObjectiveStatus)
 Progress and status are L0-computed read-model fields, never stored, derived fresh on every read (K4):
 - `KRState ∈ {achieved, paused, in_progress, landed_open, no_work}` (`BoardKR.State`). First match wins: a closed

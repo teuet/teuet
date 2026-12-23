@@ -674,14 +674,14 @@ type LeaderConfig struct {
 // Commands is the sole mutation entry point. Principals come from trusted in-process
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
-	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int) (domain.Objective, error)
+	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
-	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) (domain.KeyResult, error)
-	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) error
+	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
+	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
-	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string) error
+	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
 	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
@@ -692,7 +692,7 @@ type Commands interface {
 	OKRPrune(ctx context.Context, actor domain.Principal, apply bool) (domain.OKRPruneReport, error)
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, dependencies []domain.ID) (domain.Dossier, error)
-	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string) (domain.Dossier, error)
+	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error
 	RecordVerdict(context.Context, domain.Principal, VerdictRequest) (domain.Verdict, error)

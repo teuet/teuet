@@ -158,20 +158,20 @@ type operatorLedger interface {
 	Grants(context.Context, *domain.ID) ([]domain.AuthorizationGrant, error)
 	Audit(context.Context, store.AuditFilter) ([]domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
-	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int) (domain.Objective, error)
+	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
-	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) (domain.KeyResult, error)
-	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) error
+	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
+	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
-	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string) error
+	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
 	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
-	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string) (domain.Dossier, error)
+	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, actor domain.Principal, req kernel.VerdictRequest) (domain.Verdict, error)
 	DenyVerdict(ctx context.Context, actor domain.Principal, req kernel.DenyVerdictRequest) (domain.Verdict, error)
@@ -219,20 +219,20 @@ type commandClient interface {
 	Outbox(ctx context.Context, afterCursor int64, limit int) ([]domain.OutboxRow, error)
 	Join(ctx context.Context, req kernel.JoinRequest) (kernel.JoinResult, error)
 	IssueToken(ctx context.Context, req kernel.IssueTokenRequest) (domain.PrincipalToken, error)
-	CreateObjective(ctx context.Context, title string, priority int) (domain.Objective, error)
+	CreateObjective(ctx context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int) error
 	SetObjectiveEmergency(ctx context.Context, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string) error
-	CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string) (domain.KeyResult, error)
-	EditObjective(ctx context.Context, objectiveID domain.ID, title string) error
+	CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
+	EditObjective(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, objectiveID domain.ID, closed bool) error
-	EditKeyResult(ctx context.Context, keyResultID domain.ID, title string) error
+	EditKeyResult(ctx context.Context, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
 	SetKeyResultClosed(ctx context.Context, keyResultID domain.ID, closed bool) error
 	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
-	RetitleDossier(ctx context.Context, dossierID domain.ID, title string) (domain.Dossier, error)
+	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, req kernel.VerdictRequest) (domain.Verdict, error)
 	DenyVerdict(ctx context.Context, req kernel.DenyVerdictRequest) (domain.Verdict, error)
@@ -298,8 +298,8 @@ func (r remoteLedger) L3JournalShow(ctx context.Context, _ domain.Principal, own
 	return r.commandClient.L3JournalShow(ctx, owner)
 }
 
-func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, title string, priority int) (domain.Objective, error) {
-	return r.commandClient.CreateObjective(ctx, title, priority)
+func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
+	return r.commandClient.CreateObjective(ctx, title, priority, fields...)
 }
 
 func (r remoteLedger) SetObjectivePriority(ctx context.Context, _ domain.Principal, objectiveID domain.ID, priority int) error {
@@ -314,16 +314,16 @@ func (r remoteLedger) SetAlias(ctx context.Context, _ domain.Principal, kind dom
 	return r.commandClient.SetAlias(ctx, kind, id, alias)
 }
 
-func (r remoteLedger) CreateKeyResult(ctx context.Context, _ domain.Principal, objectiveID domain.ID, title string) (domain.KeyResult, error) {
-	return r.commandClient.CreateKeyResult(ctx, objectiveID, title)
+func (r remoteLedger) CreateKeyResult(ctx context.Context, _ domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
+	return r.commandClient.CreateKeyResult(ctx, objectiveID, title, fields...)
 }
 
 func (r remoteLedger) CreateDossier(ctx context.Context, _ domain.Principal, draft domain.DossierDraft) (domain.Dossier, error) {
 	return r.commandClient.CreateDossier(ctx, draft)
 }
 
-func (r remoteLedger) RetitleDossier(ctx context.Context, _ domain.Principal, dossierID domain.ID, title string) (domain.Dossier, error) {
-	return r.commandClient.RetitleDossier(ctx, dossierID, title)
+func (r remoteLedger) RetitleDossier(ctx context.Context, _ domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {
+	return r.commandClient.RetitleDossier(ctx, dossierID, title, fields...)
 }
 
 func (r remoteLedger) ApplySteer(ctx context.Context, _ domain.Principal, req steer.Request) (steer.Result, error) {
@@ -446,16 +446,16 @@ func redactedError(err error) error {
 	return errors.New(message)
 }
 
-func (r remoteLedger) EditObjective(ctx context.Context, _ domain.Principal, id domain.ID, title string) error {
-	return r.commandClient.EditObjective(ctx, id, title)
+func (r remoteLedger) EditObjective(ctx context.Context, _ domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
+	return r.commandClient.EditObjective(ctx, id, title, fields...)
 }
 
 func (r remoteLedger) SetObjectiveClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool) error {
 	return r.commandClient.SetObjectiveClosed(ctx, id, closed)
 }
 
-func (r remoteLedger) EditKeyResult(ctx context.Context, _ domain.Principal, id domain.ID, title string) error {
-	return r.commandClient.EditKeyResult(ctx, id, title)
+func (r remoteLedger) EditKeyResult(ctx context.Context, _ domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
+	return r.commandClient.EditKeyResult(ctx, id, title, fields...)
 }
 
 func (r remoteLedger) SetKeyResultClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool) error {

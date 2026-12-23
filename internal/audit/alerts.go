@@ -169,3 +169,15 @@ func (e *engine) writeAlert(ctx context.Context, tx store.Tx, actor domain.Princ
 	}
 	return next, opened || (next.Tier == domain.InboxP0 && current.Tier != domain.InboxP0), nil
 }
+
+// ReconcileDeadlineAlerts uses the same deduplication and lifecycle as detector alerts.
+func ReconcileDeadlineAlerts(ctx context.Context, tx store.Tx, ids domain.IDGenerator, alerts []domain.Alert, at time.Time) error {
+	desired := make(map[alertKey]domain.Alert, len(alerts))
+	for _, alert := range alerts {
+		desired[detectorKey(alert)] = alert
+	}
+	_, err := (&engine{ids: ids}).reconcileAlerts(ctx, tx, desired, func(alert domain.Alert) bool {
+		return alert.Kind == domain.AlertOverdue
+	}, at)
+	return err
+}

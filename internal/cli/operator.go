@@ -120,11 +120,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	var op operation
 	switch name {
 	case "objective add":
+		fields := goalFlags(p, false)
 		title := p.text("title", "Objective title")
 		priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
 		emergency := p.Bool("emergency", false, "mark P0 work: dispatched ahead of all ranked work (human-only)")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			o, err := s.l0.CreateObjective(ctx, s.actor, *title, *priority)
+			o, err := s.l0.CreateObjective(ctx, s.actor, *title, *priority, fields())
 			if err != nil {
 				return opResult{}, err
 			}
@@ -214,6 +215,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(success{true}, "%s %s alias set to %q", *kind, shortID(id), *alias), nil
 		}
 	case "kr add":
+		fields := goalFlags(p, true)
 		objective := p.text("objective", "parent Objective ID")
 		title := p.text("title", "Key Result title")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -221,7 +223,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			kr, err := s.l0.CreateKeyResult(ctx, s.actor, objID, *title)
+			kr, err := s.l0.CreateKeyResult(ctx, s.actor, objID, *title, fields())
 			if err != nil {
 				return opResult{}, err
 			}
@@ -229,11 +231,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "dossier add":
 		draft := dossierFlags(p, true)
+		due := p.String("due", "", "calendar date (YYYY-MM-DD)")
 		validate = draft.validate
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			built, err := resolveDraftIDs(ctx, s, draft.draft(s.actor.ID))
 			if err != nil {
 				return opResult{}, err
+			}
+			if *due != "none" {
+				built.DueOn = *due
 			}
 			d, err := s.l0.CreateDossier(ctx, s.actor, built)
 			if err != nil {
@@ -268,13 +274,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "dossier retitle":
 		dossierFlag := p.dossierArg()
-		title := p.String("title", "", "new title, at most 80 characters (required)")
+		title := p.String("title", "", "new title, at most 80 characters")
+		due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
+		reason := p.String("reason", "", "reason for changing or clearing the date")
 		var rawID domain.ID
 		validate = func() (err error) {
 			if rawID, err = resolveDossierArg(*dossierFlag, p.positionals); err != nil {
 				return err
 			}
-			if strings.TrimSpace(*title) == "" {
+			if strings.TrimSpace(*title) == "" && *due == nil {
 				return errors.New("--title is required")
 			}
 			return nil
@@ -284,9 +292,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title)
+			d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title, domain.GoalFields{DueOn: *due, Reason: *reason})
 			if err != nil {
 				return opResult{}, err
+			}
+			if *due != nil && *title == "" {
+				return summary(d, "dossier %s due date updated", shortID(d.ID)), nil
 			}
 			return summary(d, "dossier %s retitled: %q", shortID(d.ID), d.Intent.Title), nil
 		}

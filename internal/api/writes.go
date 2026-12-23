@@ -12,6 +12,7 @@ import (
 )
 
 type objectiveRequest struct {
+	domain.GoalFields
 	Title    string `json:"title"`
 	Priority int    `json:"priority"`
 }
@@ -31,6 +32,7 @@ type aliasRequest struct {
 }
 
 type keyResultRequest struct {
+	domain.GoalFields
 	ObjectiveID domain.ID `json:"objective_id"`
 	Title       string    `json:"title"`
 }
@@ -69,7 +71,7 @@ func (rt router) writes() {
 	svc := rt.cfg.Service
 	rt.okrWrites()
 	command(rt, "POST /api/v1/objectives", human, func(ctx context.Context, actor domain.Principal, req objectiveRequest) (domain.Objective, error) {
-		return svc.CreateObjective(ctx, actor, req.Title, req.Priority)
+		return svc.CreateObjective(ctx, actor, req.Title, req.Priority, req.GoalFields)
 	}, nil)
 	post(rt, "POST /api/v1/objectives/{id}/priority", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req priorityRequest) (success, error) {
 		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority)
@@ -84,14 +86,14 @@ func (rt router) writes() {
 		return success{OK: err == nil}, err
 	})
 	command(rt, "POST /api/v1/key-results", human, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
-		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title)
+		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title, req.GoalFields)
 	}, nil)
 	command(rt, "POST /api/v1/dossiers", planners, svc.CreateDossier, nil)
 	post(rt, "POST /api/v1/dossiers/{id}/dependencies", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req dependenciesRequest) (domain.Dossier, error) {
 		return svc.SetDependencies(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.BaseRev, req.Dependencies)
 	})
-	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req titleRequest) (domain.Dossier, error) {
-		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title)
+	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {
+		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title, req.GoalFields)
 	})
 	rt.handle("POST /api/v1/dossiers/{id}/steer", viewers, rt.applySteer)
 	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)

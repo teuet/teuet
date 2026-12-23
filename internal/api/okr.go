@@ -9,7 +9,8 @@ import (
 
 // OKR restructuring writes (SPEC §2.6): planners (human, L3) only, one audited event each.
 
-type titleRequest struct {
+type editFieldsRequest struct {
+	domain.GoalFields
 	Title string `json:"title"`
 }
 
@@ -34,16 +35,16 @@ type foldDossierRequest struct {
 func (rt router) okrWrites() {
 	svc := rt.cfg.Service
 	id := func(r *http.Request) domain.ID { return domain.ID(r.PathValue("id")) }
-	post(rt, "POST /api/v1/objectives/{id}/edit", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req titleRequest) (success, error) {
-		err := svc.EditObjective(r.Context(), auth.Principal, id(r), req.Title)
+	post(rt, "POST /api/v1/objectives/{id}/edit", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (success, error) {
+		err := svc.EditObjective(r.Context(), auth.Principal, id(r), req.Title, req.GoalFields)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/objectives/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req closedRequest) (success, error) {
 		err := svc.SetObjectiveClosed(r.Context(), auth.Principal, id(r), req.Closed)
 		return success{OK: err == nil}, err
 	})
-	post(rt, "POST /api/v1/key-results/{id}/edit", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req titleRequest) (success, error) {
-		err := svc.EditKeyResult(r.Context(), auth.Principal, id(r), req.Title)
+	post(rt, "POST /api/v1/key-results/{id}/edit", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (success, error) {
+		err := svc.EditKeyResult(r.Context(), auth.Principal, id(r), req.Title, req.GoalFields)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/key-results/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req closedRequest) (success, error) {
@@ -62,16 +63,16 @@ func (rt router) okrWrites() {
 	})
 }
 
-func (c *Client) EditObjective(ctx context.Context, id domain.ID, title string) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/edit"), nil, titleRequest{Title: title}, nil)
+func (c *Client) EditObjective(ctx context.Context, id domain.ID, title string, fields ...domain.GoalFields) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/edit"), nil, editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title}, nil)
 }
 
 func (c *Client) SetObjectiveClosed(ctx context.Context, id domain.ID, closed bool) error {
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/closed"), nil, closedRequest{Closed: closed}, nil)
 }
 
-func (c *Client) EditKeyResult(ctx context.Context, id domain.ID, title string) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/edit"), nil, titleRequest{Title: title}, nil)
+func (c *Client) EditKeyResult(ctx context.Context, id domain.ID, title string, fields ...domain.GoalFields) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/edit"), nil, editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title}, nil)
 }
 
 func (c *Client) SetKeyResultClosed(ctx context.Context, id domain.ID, closed bool) error {

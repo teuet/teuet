@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -18,14 +19,28 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 	}
 	rawArg := p.idArg(group, group)
 	var apply func(context.Context, *operator, domain.ID) (string, error)
+	var validateEdit func() error
 	switch {
 	case verb == "edit":
-		title := p.text("title", "new title")
-		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
-			if kind == domain.EntityObjective {
-				return "title updated", s.l0.EditObjective(ctx, s.actor, id, *title)
+		title := p.String("title", "", "new title")
+		fields := goalFlags(p, kind == domain.EntityKeyResult)
+		validateEdit = func() error {
+			patch := fields()
+			if strings.TrimSpace(*title) == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil {
+				return errors.New("--title is required")
 			}
-			return "title updated", s.l0.EditKeyResult(ctx, s.actor, id, *title)
+			return nil
+		}
+		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
+			msg := "title updated"
+			patch := fields()
+			if patch.Owner != nil || patch.DueOn != nil || patch.TargetValue != nil || patch.CurrentValue != nil {
+				msg = "updated"
+			}
+			if kind == domain.EntityObjective {
+				return msg, s.l0.EditObjective(ctx, s.actor, id, *title, patch)
+			}
+			return msg, s.l0.EditKeyResult(ctx, s.actor, id, *title, patch)
 		}
 	case verb == "close" || verb == "reopen":
 		closed := verb == "close"
@@ -69,6 +84,11 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 	}
 	var raw domain.ID
 	parsed, err = p.build(args, func() (err error) {
+		if validateEdit != nil {
+			if err := validateEdit(); err != nil {
+				return err
+			}
+		}
 		raw, err = resolveIDArg(group, group, *rawArg, p.positionals)
 		return err
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -83,4 +103,25 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		return summary(success{true}, "%s %s: %s", group, shortID(id), msg), nil
 	})
 	return parsed, true, err
+}
+
+func clearable[T ~string](raw string) (T, error) {
+	if raw == "none" {
+		return "", nil
+	}
+	return nonempty[T](raw)
+}
+
+func goalFlags(p *options, kr bool) func() domain.GoalFields {
+	owner := optional(p, "owner", "member ID, or none", clearable[domain.ID])
+	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
+	reason := p.String("reason", "", "reason for changing or clearing an owner or date")
+	target, current := new(*string), new(*string)
+	if kr {
+		target = optional(p, "target", "target value, or none", clearable[string])
+		current = optional(p, "current", "current value, or none", clearable[string])
+	}
+	return func() domain.GoalFields {
+		return domain.GoalFields{Owner: *owner, DueOn: *due, TargetValue: *target, CurrentValue: *current, Reason: *reason}
+	}
 }
