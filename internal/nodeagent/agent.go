@@ -3010,7 +3010,11 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	// L0 retires a pool that is missing here and forgets its probe.
-	poolIDs = append(poolIDs, a.joiningPools...)
+	for _, id := range a.joiningPools {
+		if !slices.Contains(poolIDs, id) {
+			poolIDs = append(poolIDs, id)
+		}
+	}
 	hosting := a.cfg.HostL3 != nil
 	configErr := a.configError
 	if a.leaseError != "" {
