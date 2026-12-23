@@ -54,6 +54,7 @@ Work reviewed and merged on an external system can finish without a local protec
 
 - Define the experimental publisher contract with a client, a fake and conformance tests, then run a second independent publisher on it.
 - Submit a delivery to the external system, track it without holding a lease, and compare the merged content before confirming.
+- The next real target is an online document system, started when somebody who needs it provides an account; an author can build it from the [extension guide](EXTENSIONS.md#publisher-experimental) alone.
 
 **Exit** — A delivery is submitted to an external system, waits there without a lease, and is confirmed only after its content was compared.
 

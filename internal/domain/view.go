@@ -252,7 +252,9 @@ type DossierView struct {
 	// NoTarget reports an item without a repository: it ends with its review and checks.
 	NoTarget bool `json:"no_target"`
 	// Operation is set for an item that is an operation on an outside place.
-	Operation     *OperationStatus `json:"operation,omitempty"`
+	Operation *OperationStatus `json:"operation,omitempty"`
+	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
+	MergeName     string           `json:"merge_name,omitempty"`
 	Risk          Risk             `json:"risk"`
 	Wait          *DossierWait     `json:"wait,omitempty"`
 	IntentHistory []IntentRevision `json:"intent_history"`
@@ -441,6 +443,7 @@ type BoardCell struct {
 // (zero when the stage left no timestamp). BlockedBy lists the handles of the dependencies it waits on.
 type CellHeadline struct {
 	Stage              PipelineStage  `json:"stage"`
+	Name               string         `json:"name,omitempty"` // PipelineStep.Name of that stage
 	Status             PipelineStatus `json:"status"`
 	FailureDisposition string         `json:"failure_disposition,omitempty"`
 	Since              time.Time      `json:"since,omitzero"`
@@ -504,6 +507,9 @@ const (
 	StageFeedback    PipelineStage = "feedback"
 )
 
+// StageNamePublish names the merge stage of an item that publishes to an external place.
+const StageNamePublish = "publish"
+
 // PipelineStatus is where a stage stands. Skipped means the stage did not apply or left no record.
 type PipelineStatus string
 
@@ -520,7 +526,9 @@ const (
 // PipelineStep is one stage of a dossier's pipeline: its status, how many times it ran (retries and rework), and
 // the latest run behind it. Worker names that run's executor when there is one.
 type PipelineStep struct {
-	Stage           PipelineStage  `json:"stage"`
+	Stage PipelineStage `json:"stage"`
+	// Name is what clients call the stage when it differs from Stage (StageNamePublish).
+	Name            string         `json:"name,omitempty"`
 	Status          PipelineStatus `json:"status"`
 	Attempts        int            `json:"attempts"`
 	RunID           ID             `json:"run_id,omitempty"`

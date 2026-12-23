@@ -39,7 +39,7 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 			return true, c.openOutcomeAsk(d, se)
 		}
 	}
-	opID, place := d.OperationID(), d.Place()
+	opID, place := d.OperationID(), d.Operation()
 	done, err := dispatch.OperationDone(c.ctx, c.tx, d)
 	if err != nil || done || approvedSideEffect(asks, d.Owner, opID) {
 		return false, err
@@ -70,7 +70,7 @@ func (c command) settleOperation(d domain.Dossier, run domain.Run, req RunReceip
 	if i < 0 {
 		done, err := dispatch.OperationDone(c.ctx, c.tx, d)
 		if err == nil && delivered && !done {
-			err = invalid("the run took no permission for its operation on " + d.Place())
+			err = invalid("the run took no permission for its operation on " + d.Operation())
 		}
 		return false, err
 	}
@@ -84,10 +84,10 @@ func (c command) settleOperation(d domain.Dossier, run domain.Run, req RunReceip
 
 // operationStatus names the state of the item's operation for its view, or is nil without one.
 func operationStatus(d domain.Dossier, effects []domain.SideEffect, asks []domain.Ask) *domain.OperationStatus {
-	if d.Place() == "" {
+	if d.Operation() == "" {
 		return nil
 	}
-	status := &domain.OperationStatus{Place: d.Place(), State: "not_started"}
+	status := &domain.OperationStatus{Place: d.Operation(), State: "not_started"}
 	if slices.ContainsFunc(asks, func(ask domain.Ask) bool {
 		return isSideEffectAuthorizationAsk(ask, d.Owner, d.OperationID()) && ask.State != domain.AskAnswered && ask.State != domain.AskWithdrawn
 	}) {

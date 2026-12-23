@@ -31,7 +31,8 @@ import (
 const externalProject = "example.invalid/alice/project:main"
 
 // fakePublisherBin builds the fake once as teuet-publisher-fake, next to teuet-publisher-keep,
-// which is the fake without the withdraw operation.
+// which is the fake without the withdraw operation, and teuet-publisher-drop, which deletes a
+// withdrawn change.
 var fakePublisherBin = sync.OnceValues(func() (string, error) {
 	dir, err := os.MkdirTemp("", "teuet-publisher-*")
 	if err != nil {
@@ -42,7 +43,9 @@ var fakePublisherBin = sync.OnceValues(func() (string, error) {
 		return "", errors.New(string(out))
 	}
 	keep := "#!/bin/sh\n'" + fake + "' | while read -r line; do printf '%s\\n' \"$line\" | sed 's/,\"withdraw\"//'; done\n"
-	return dir, os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755)
+	drop := "#!/bin/sh\n'" + fake + "'\ngrep -ls withdrawn \"$TEUET_FAKE_PUBLISHER_DIR\"/changes/* | xargs rm -f\n"
+	return dir, errors.Join(os.WriteFile(filepath.Join(dir, "teuet-publisher-keep"), []byte(keep), 0o755),
+		os.WriteFile(filepath.Join(dir, "teuet-publisher-drop"), []byte(drop), 0o755))
 })
 
 // emptyLedger is one migrated ledger file. Every drill starts from a copy, because the
@@ -86,6 +89,19 @@ type externalDrill struct {
 
 func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 	t.Helper()
+	x := newLedgerDrill(t)
+	x.root = testRepository(t)
+	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
+	x.ok(err)
+	x.repo = repo
+	x.bind(publisher + "=" + externalProject)
+	x.node = x.join("node-1")
+	return x
+}
+
+// newLedgerDrill is a drill without a repository and without a node.
+func newLedgerDrill(t *testing.T) *externalDrill {
+	t.Helper()
 	bin, err := fakePublisherBin()
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +109,7 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
 	x := &externalDrill{
-		t: t, ctx: t.Context(), root: testRepository(t), fake: filepath.Join(bin, "teuet-publisher-fake"),
+		t: t, ctx: t.Context(), fake: filepath.Join(bin, "teuet-publisher-fake"),
 		clock: &drillClock{baseTime}, owner: domain.Principal{ID: "alice", Kind: domain.PrincipalHuman},
 	}
 	ledger, err := emptyLedger()
@@ -112,10 +128,6 @@ func newExternalDrill(t *testing.T, publisher string) *externalDrill {
 	x.ok(err)
 	x.kr, err = x.l0.CreateKeyResult(x.ctx, x.owner, obj.ID, "Land reviewed deliveries")
 	x.ok(err)
-	x.repo, err = x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
-	x.ok(err)
-	x.bind(publisher + "=" + externalProject)
-	x.node = x.join("node-1")
 	return x
 }
 
@@ -630,8 +642,8 @@ func TestExternalNodeDiesAfterPublish(t *testing.T) {
 	x.ok(x.l0.Sweep(x.ctx))
 	x.expect(d, domain.DossierDelivered, domain.WaitHuman, domain.SideEffectOutcomeUnknown)
 	asks := x.asks(d, "outcome_unknown:")
-	if len(asks) != 1 || slices.Contains(asks[0].Options, "resolved_committed") {
-		t.Fatalf("questions = %+v, want one that does not offer committed", asks)
+	if len(asks) != 1 {
+		t.Fatalf("questions = %+v, want one", asks)
 	}
 	x.pass(x.node, time.Second)
 	x.expect(d, domain.DossierDelivered, domain.WaitExternal, domain.SideEffectSubmitted)
@@ -846,6 +858,16 @@ func TestExternalWithdraw(t *testing.T) {
 		x.pass(x.node, askDue)
 		x.equal("external change", x.change(x.effect(d)), "rejected")
 		x.equal("questions after closing", len(x.asks(d, "")), 0)
+	})
+	t.Run("deleted by the withdrawal", func(t *testing.T) {
+		x, d := cancelled(t, "drop")
+		x.pass(x.node, askDue)
+		x.expect(d, domain.DossierCancelled, domain.WaitNone, domain.SideEffectFenceRejected)
+		x.equal("reason", x.effect(d).Reason, merge.ReasonExternalWithdrawn)
+		x.equal("questions", len(x.asks(d, "")), 0)
+		left, err := filepath.Glob(filepath.Join(os.Getenv("TEUET_FAKE_PUBLISHER_DIR"), "changes", "*"))
+		x.ok(err)
+		x.equal("changes left outside", len(left), 0)
 	})
 	t.Run("landed after the item was cancelled", func(t *testing.T) {
 		x, d := cancelled(t, "fake")

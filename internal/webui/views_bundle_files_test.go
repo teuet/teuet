@@ -159,3 +159,37 @@ func TestBundleFilesOpenInTheItemPage(t *testing.T) {
 	b.Wait(t, `document.querySelector('[data-stage="work"] + [data-operation]')?.textContent === "Operation on example.invalid/notes: may have happened, needs your answer" &&
 		!document.querySelector('[data-stage="merge"]').checkVisibility() && !document.querySelector("[data-no-target]")`)
 }
+
+// TestPublishStageIsNamed: the page and the row of an item for an external place call the merge stage by the name L0
+// sent, and the page shows the whole version at the place.
+func TestPublishStageIsNamed(t *testing.T) {
+	t.Parallel()
+	f := newChangeDetailFixture()
+	f.viewOverride = func(v map[string]any) {
+		if v["dossier"].(map[string]any)["id"] != "d-w8" {
+			return
+		}
+		v["merge_name"] = "publish"
+		v["side_effects"] = []any{map[string]any{
+			"op_id": "op-1", "action": "merge", "target": "example.invalid/alice/notes", "state": "committed", "result_ref": "version-12", "irreversible": true,
+		}}
+	}
+	srv := f.startChange(t)
+	b := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
+	b.Navigate(t, srv.URL+"/h.html#/work")
+	b.Wait(t, `window.__detail`)
+	b.Eval(t, `window.__detail.openItem(window.__ctx, "O4.KR2.W8")`)
+	b.Wait(t, `document.querySelector('[data-stage="merge"] .ip-word')?.textContent === "Publish"`)
+	if got := b.EvalString(t, `document.querySelector('[data-stage="merge"]').textContent`); !strings.Contains(got, "Published to example.invalid/alice/notes as version-12") {
+		t.Errorf("publish stage = %q", got)
+	}
+	b.Eval(t, `(() => { import("/lib/tree.js?v=`+webui.AssetsVersion()+`").then((m) => { window.__tree = m; }); })()`)
+	b.Wait(t, `window.__tree`)
+	row := `{ state: "running", headline: { stage: "merge", status: "running", waiting_on: "none", blocked_by: []%s } }`
+	if got := b.EvalString(t, `__tree.phrase(`+fmt.Sprintf(row, `, name: "publish"`)+`)`); !strings.Contains(got, "Publish") {
+		t.Errorf("row of a publication = %q", got)
+	}
+	if got := b.EvalString(t, `__tree.phrase(`+fmt.Sprintf(row, "")+`)`); !strings.Contains(got, "Merge") {
+		t.Errorf("row of a merge = %q", got)
+	}
+}

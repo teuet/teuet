@@ -2066,7 +2066,7 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	if c.s.cfg.Dispatch == nil {
 		return dispatch.EnqueueResult{}, nil
 	}
-	if dp != nil && dp.Place() != "" && req.Role == domain.RunWorker {
+	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
 		if req.ShadowProposalID != nil {
 			return dispatch.EnqueueResult{Cause: "an operation has no shadow run"}, nil
 		}

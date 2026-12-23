@@ -755,7 +755,7 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 		return "", err
 	}
 	if acc.missing == "" {
-		if !d.Bundled() && !acc.merged {
+		if d.HasMerge() && !acc.merged {
 			return "waiting for the merge", nil
 		}
 		return "the delivery is not yet ready to close", nil

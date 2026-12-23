@@ -101,6 +101,9 @@ type AutonomyPolicy struct {
 	// HumanChecksGateMerge makes a required human check hold the merge. Unset (the ratified default),
 	// it is acceptance evidence that holds only the delivered to confirmed transition.
 	HumanChecksGateMerge bool `json:"human_checks_gate_merge,omitempty"`
+	// OtherVendorWaitMinutes is how long a review waits for a vendor other than the author's
+	// (SPEC §4.3): 0 is the default, -1 waits without end. Human-only.
+	OtherVendorWaitMinutes int `json:"other_vendor_wait_minutes,omitempty"`
 }
 
 // AutonomyParams are the deterministic policy function's tunable values; none is compiled in as a constant.

@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -271,7 +272,7 @@ func TestUnlistedBranchIsRefused(t *testing.T) {
 	}
 }
 
-// TestExternalPlace registers a place without a checkout. No item merges into it.
+// TestExternalPlace registers a place without a checkout. An item for it is no Git item.
 func TestExternalPlace(t *testing.T) {
 	ff := targetFixture(t)
 	ctx := t.Context()
@@ -305,8 +306,191 @@ func TestExternalPlace(t *testing.T) {
 	equal(t, "merge into the place", unwrap(c.invalidMergeTarget(d, "refs/heads/main"))(t), "invalid_merge_target")
 	draft := ff.draft()
 	draft.RepoTargets = d.RepoTargets
+	d = unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+	equal(t, "outside target", view.Dossier.Place(), "notes")
+	equal(t, "name of the merge stage", view.MergeName, domain.StageNamePublish)
+	equal(t, "no target", view.NoTarget, false)
+
+	draft.RepoTargets = append(draft.RepoTargets, domain.RepoTarget{RepoID: "repo-1"})
 	if _, err := ff.svc.CreateDossier(ctx, owner, draft); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a Git item for the place = %v, want invalid", err)
+		t.Fatalf("a place beside a repository = %v, want invalid", err)
+	}
+	draft.RepoTargets = d.RepoTargets
+	draft.Intent.Acceptance = []domain.Check{{ID: "base", Kind: domain.CheckProbe, Spec: "true", Required: true, FailOnBase: true}}
+	if _, err := ff.svc.CreateDossier(ctx, owner, draft); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a check against a base commit = %v, want invalid", err)
+	}
+}
+
+// submittedItem is an item for the one target of repo whose delivery content waits as change-1,
+// published by run under op.
+func submittedItem(t *testing.T, repo domain.Repository, content domain.Artifact) (*fleetFixture, domain.Dossier, domain.Run, domain.Hash) {
+	t.Helper()
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	ff.db.tx.repositories = []domain.Repository{repo}
+	draft := ff.draft()
+	draft.Weight, draft.RepoTargets = domain.WeightLight, []domain.RepoTarget{{RepoID: repo.ID}}
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: content.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
+	put(&ff.db.tx.dossiers, d.ID, d)
+	run := domain.Run{
+		ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1,
+		IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: &ff.clock.at, Outcome: ptr(domain.RunSucceeded),
+	}
+	put(&ff.db.tx.runs, run.ID, run)
+	delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
+	delivered.Detail.ReasonCode, delivered.Detail.ArtifactHashes = "run_receipt", []domain.Hash{content.SHA256}
+	check(t, ff.db.tx.AppendEvent(ctx, delivered))
+	leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
+	leased.Detail.ArtifactHashes = []domain.Hash{content.SHA256}
+	check(t, ff.db.tx.AppendEvent(ctx, leased))
+	_, target, _ := strings.Cut(repo.Targets[0].PublishTo, "=")
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+	put(&ff.db.tx.sideEffects, op, domain.SideEffect{
+		OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+		Irreversible: true, State: domain.SideEffectSubmitted, ResultRef: "change-1", RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at,
+	})
+	return ff, d, run, op
+}
+
+// TestObservedBundleIsChecked: files found outside are checked like the receipt of a worker, and
+// an item takes only the form it delivers itself.
+func TestObservedBundleIsChecked(t *testing.T) {
+	const target = "example.invalid/alice/notes"
+	repository := domain.Repository{ID: "repo-1", Root: "/alice/project", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}}
+	place := domain.Repository{ID: "repo-1", Root: "external:notes", Rev: 1, Targets: []domain.PublicationTarget{{PublishTo: "fake=" + target}}}
+	commit := artifact(domain.ArtifactCommit, "bob's commit")
+	for _, tc := range []struct {
+		name   string
+		repo   domain.Repository
+		change func(*ResolveSideEffectRequest)
+		want   error
+	}{
+		{"wrong hash", place, func(r *ResolveSideEffectRequest) { r.BundleFiles[0].Path = "other.txt" }, ErrInvalid},
+		{"no file list", place, func(r *ResolveSideEffectRequest) { r.BundleFiles = nil }, ErrInvalid},
+		{"missing file", place, func(r *ResolveSideEffectRequest) { r.ObservedFiles = nil }, ErrInvalid},
+		{"unscanned file", place, func(r *ResolveSideEffectRequest) { r.ObservedFiles[0].SecretScan = "" }, ErrInvalid},
+		{"commit for files", place, func(r *ResolveSideEffectRequest) {
+			r.ObservedArtifact, r.ObservedFiles, r.BundleFiles = &commit, nil, nil
+		}, ErrInvalid},
+		{"files for a commit", repository, func(*ResolveSideEffectRequest) {}, ErrInvalid},
+		{"valid", place, func(*ResolveSideEffectRequest) {}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			kind := domain.ArtifactBundle
+			if !tc.repo.External() {
+				kind = domain.ArtifactCommit
+			}
+			ff, d, run, op := submittedItem(t, tc.repo, artifact(kind, "alice's delivery"))
+			artifacts, files := testutil.Bundle(t, "bob's edit")
+			req := ResolveSideEffectRequest{
+				OpID: op, RunID: run.ID, State: domain.SideEffectCommitted, ResultRef: "version-2",
+				ObservedArtifact: &artifacts[0], ObservedFiles: artifacts[1:], BundleFiles: files,
+			}
+			tc.change(&req)
+			before := len(ff.db.tx.events)
+			_, err := ff.svc.ResolveSideEffect(ctx, ff.nodeAct, req)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			equal(t, "operation", ff.db.tx.sideEffects[op].State, domain.SideEffectSubmitted)
+			if tc.want != nil {
+				equal(t, "delivery", ff.dossier(d.ID).Delivery.ArtifactSHA256, d.Delivery.ArtifactSHA256)
+				equal(t, "events", len(ff.db.tx.events), before)
+				return
+			}
+			equal(t, "delivery", ff.dossier(d.ID).Delivery.ArtifactSHA256, artifacts[0].SHA256)
+			links := unwrap(ff.db.tx.ArtifactLinks(ctx, d.ID))(t)
+			for _, a := range artifacts {
+				equal(t, "linked", slices.ContainsFunc(links, func(l domain.ArtifactLink) bool {
+					return l.ArtifactSHA256 == a.SHA256 && *l.RunID == run.ID
+				}), true)
+			}
+			listed := unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t).External
+			equal(t, "listed changes", len(listed), 1)
+			equal(t, "content to compare with", listed[0].DeliverySHA256, artifacts[0].SHA256)
+		})
+	}
+}
+
+// TestResolvedByHandStillCompares: a person who says that an unknown publication landed only
+// makes a node ask the publisher. What the node compared settles the item.
+func TestResolvedByHandStillCompares(t *testing.T) {
+	const target = "example.invalid/alice/notes"
+	repository := domain.Repository{ID: "repo-1", Root: "/alice/project", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}}
+	place := domain.Repository{ID: "repo-1", Root: "external:notes", Rev: 1, Targets: []domain.PublicationTarget{{PublishTo: "fake=" + target}}}
+	for name, tc := range map[string]struct {
+		repo     domain.Repository
+		content  domain.ArtifactType
+		version  string
+		answered bool // through the Ask, not side-effect resolve
+	}{
+		"commit, answer":  {repository, domain.ArtifactCommit, strings.Repeat("a", 40), true},
+		"commit, resolve": {repository, domain.ArtifactCommit, strings.Repeat("a", 40), false},
+		"files, answer":   {place, domain.ArtifactBundle, "version-1", true},
+		"files, resolve":  {place, domain.ArtifactBundle, "version-1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			ff, d, run, op := submittedItem(t, tc.repo, artifact(tc.content, "alice's delivery"))
+			report := func(state domain.SideEffectState, ref, reason string) {
+				t.Helper()
+				unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, ResolveSideEffectRequest{OpID: op, RunID: run.ID, State: state, ResultRef: ref, Reason: reason}))(t)
+			}
+			listed := func() ExternalChange {
+				t.Helper()
+				changes := unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t).External
+				equal(t, "listed changes", len(changes), 1)
+				return changes[0]
+			}
+			sayLanded := func() {
+				t.Helper()
+				if !tc.answered {
+					unwrap(ff.svc.ResolveSideEffect(ctx, owner, ResolveSideEffectRequest{
+						OpID: op, State: domain.SideEffectCommitted, ResultRef: tc.version, Reason: "bob saw it",
+					}))(t)
+					return
+				}
+				asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+				i := slices.IndexFunc(asks, func(ask domain.Ask) bool { return ask.State == domain.AskOpen })
+				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: asks[i].ID, Option: "resolved_committed"}))(t)
+			}
+			published := func() int {
+				t.Helper()
+				matches := unwrap(dispatch.DeliveryRuns(ctx, &ff.db.tx, ff.dossier(d.ID)))(t)
+				return len(unwrap(dispatch.PublishedTargets(ctx, &ff.db.tx, ff.dossier(d.ID), matches))(t))
+			}
+
+			report(domain.SideEffectOutcomeUnknown, "", "external_unreachable")
+			equal(t, "asked at once before anybody answers", listed().AskNow, false)
+			sayLanded()
+			equal(t, "operation", ff.db.tx.sideEffects[op].State, domain.SideEffectSubmitted)
+			equal(t, "external reference", ff.db.tx.sideEffects[op].ResultRef, "change-1")
+			equal(t, "item", ff.dossier(d.ID).State, domain.DossierDelivered)
+			equal(t, "wait", ff.dossier(d.ID).WaitingOn, domain.WaitExternal)
+			equal(t, "published targets", published(), 0)
+			equal(t, "asked at once", listed().AskNow, true)
+
+			// Without a node the item stays and says so.
+			wait := func() string { return unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait.Detail.Token }
+			equal(t, "wait with a node", wait(), "change-1")
+			node := ff.db.tx.nodes[ff.node.ID]
+			lost := node
+			lost.LostAt = &ff.clock.at
+			put(&ff.db.tx.nodes, node.ID, lost)
+			equal(t, "wait without a node", wait(), "change-1: no node can ask the publisher")
+			put(&ff.db.tx.nodes, node.ID, node)
+
+			// The publisher still does not know: the question comes back.
+			report(domain.SideEffectOutcomeUnknown, "", "external_unreachable")
+			sayLanded()
+			report(domain.SideEffectCommitted, tc.version, "external content compared")
+			equal(t, "operation after the comparison", ff.db.tx.sideEffects[op].State, domain.SideEffectCommitted)
+			equal(t, "published targets after the comparison", published(), 1)
+		})
 	}
 }
 

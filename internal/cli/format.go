@@ -507,6 +507,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		asOf = now
 	}
 	b.WriteString(formatDossier(view.Dossier, asOf))
+	if view.Dossier.Place() != "" {
+		fmt.Fprintf(&b, "  Outside target: %s\n", view.Dossier.Place())
+	}
 	if view.Deliveries > 0 || view.GoalRevisions > 0 {
 		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
 	}

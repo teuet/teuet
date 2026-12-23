@@ -415,7 +415,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 		f.review("run-1")
 		return f
 	}
-	const endless = `{"thresholds":{"other_vendor_wait_minutes":-1}}`
+	const endless = `{"autonomy":{"other_vendor_wait_minutes":-1}}`
 	const reason = "waiting for a reviewer of another vendor than openai"
 
 	for _, role := range []domain.RunRole{domain.RunReviewer, domain.RunAuditor} {
@@ -451,7 +451,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 	t.Run("a changed value ends the wait", func(t *testing.T) {
 		f := setup(t, endless)
 		f.waits("alice", time.Hour)
-		f.tx.policyPack = `{"thresholds":{"other_vendor_wait_minutes":30}}`
+		f.tx.policyPack = `{"autonomy":{"other_vendor_wait_minutes":30}}`
 		f.reason(time.Hour, "")
 		f.leases("alice", "run-1", time.Hour)
 	})
@@ -460,10 +460,10 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 		wait   time.Duration
 	}{
 		"no policy": {"", QuotaWaitWindow},
-		"absent":    {`{"thresholds":{}}`, QuotaWaitWindow},
-		"zero":      {`{"thresholds":{"other_vendor_wait_minutes":0}}`, QuotaWaitWindow},
-		"shorter":   {`{"thresholds":{"other_vendor_wait_minutes":10}}`, 10 * time.Minute},
-		"longer":    {`{"thresholds":{"other_vendor_wait_minutes":90}}`, 90 * time.Minute},
+		"absent":    {`{"autonomy":{}}`, QuotaWaitWindow},
+		"zero":      {`{"autonomy":{"other_vendor_wait_minutes":0}}`, QuotaWaitWindow},
+		"shorter":   {`{"autonomy":{"other_vendor_wait_minutes":10}}`, 10 * time.Minute},
+		"longer":    {`{"autonomy":{"other_vendor_wait_minutes":90}}`, 90 * time.Minute},
 	} {
 		t.Run("limited "+name, func(t *testing.T) {
 			f := setup(t, tc.policy)
@@ -480,7 +480,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 		})
 	}
 	t.Run("a stronger tier keeps its own window", func(t *testing.T) {
-		f := setup(t, `{"thresholds":{"other_vendor_wait_minutes":10}}`)
+		f := setup(t, `{"autonomy":{"other_vendor_wait_minutes":10}}`)
 		f.online("bob", true)
 		arms := []armCandidate{
 			{node: f.tx.nodes["bob"], pool: f.tx.pools["pool-bob"], band: 1, otherVendor: true},

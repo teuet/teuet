@@ -85,8 +85,11 @@ func rejectReworkNote(v domain.Verdict, d domain.Dossier) string {
 
 // deliveryPlace says where a worker finds the previous delivery.
 func deliveryPlace(d domain.Dossier) string {
-	if place := d.Place(); place != "" {
+	if place := d.Operation(); place != "" {
 		return "is the evidence of the operation on " + place + ", which must not be repeated"
+	}
+	if d.HasMerge() && d.Bundled() {
+		return "is a bundle for " + d.Place()
 	}
 	if d.Bundled() {
 		return "is a bundle that reached no outside target"

@@ -23,8 +23,9 @@ type dossierFacts struct {
 	effects       []domain.SideEffect
 	findings      []domain.AuditFinding
 	confirmedAt   *time.Time
-	bundled       bool // an item that delivers a bundle has no merge stage
-	probed        bool // the intent declares probe checks, so a verify stage applies
+	noMerge       bool   // an item without a merge run has no merge stage
+	mergeName     string // domain.Dossier.MergeName
+	probed        bool   // the intent declares probe checks, so a verify stage applies
 	requirement   noteFacts
 	design        noteFacts
 	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
@@ -82,7 +83,7 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 
 	facts := make(map[domain.ID]*dossierFacts, len(dossiers))
 	for _, d := range dossiers {
-		f := &dossierFacts{confirmedAt: d.ConfirmedAt, bundled: d.Bundled()}
+		f := &dossierFacts{confirmedAt: d.ConfirmedAt, noMerge: !d.HasMerge(), mergeName: d.MergeName()}
 		f.reviewUnsupported = !domain.TerminalState(d.State) && dispatch.UnsupportedReview(d, domain.RunReviewer)
 		for _, c := range d.Intent.Acceptance {
 			f.probed = f.probed || c.Kind.IsCommand()
@@ -326,7 +327,7 @@ func ptrID(p *domain.ID) domain.ID {
 }
 
 // pipeline derives one dossier's stages from its state and facts (K2: pure, no clock). The six fixed stages
-// always appear, except the merge of an item that delivers a bundle; a stage that left no record is pending while the dossier can still reach it and skipped once
+// always appear, except the merge of an item without a merge run; a stage that left no record is pending while the dossier can still reach it and skipped once
 // it is confirmed or cancelled. Requirement, Design, and Feedback are emitted only when they happened: a
 // Requirement/Design step appears before Work when a plan/design note exists (its own or an upstream
 // dependency's), and a Feedback step appears after Confirm when a defect was reported against this item.
@@ -343,7 +344,7 @@ func pipeline(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts)
 		steps = append(steps, s)
 	}
 	steps = append(steps, workStep(state, f), verifyStep(f), reviewStep(f), auditStep(f))
-	if !f.bundled {
+	if !f.noMerge {
 		steps = append(steps, mergeStep(f))
 	}
 	steps = append(steps, confirmStep(state, wait, f))
@@ -623,6 +624,7 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 func mergeStep(f *dossierFacts) domain.PipelineStep {
 	runs := roleRuns(f, domain.RunMerge)
 	st := step(domain.StageMerge, domain.PipelinePending, max(len(runs), len(f.effects)), lastRun(runs))
+	st.Name = f.mergeName
 	if len(f.effects) > 0 {
 		e := slices.MaxFunc(f.effects, func(a, b domain.SideEffect) int {
 			return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.OpID, b.OpID))
@@ -688,7 +690,7 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 			break
 		}
 	}
-	h := domain.CellHeadline{Stage: steps[at].Stage, Status: steps[at].Status, WaitingOn: wait, BlockedBy: []string{}}
+	h := domain.CellHeadline{Stage: steps[at].Stage, Name: steps[at].Name, Status: steps[at].Status, WaitingOn: wait, BlockedBy: []string{}}
 	if h.Status == domain.PipelineFailed {
 		switch {
 		case wait == domain.WaitNode:

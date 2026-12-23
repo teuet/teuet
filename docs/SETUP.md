@@ -276,6 +276,23 @@ Tell the person who invited you: the `<NODE_ID>` from step 3, and the full
 output of every verify command above. They can confirm you joined with
 `teuet team --member <member>` from the server.
 
+## Require a reviewer of another vendor
+
+By default a review waits 30 minutes for a vendor other than the author's, then
+the author's vendor may take it. To let it wait without end, first declare a
+`vendor` for every runtime in the `node.json` of every node (for example
+`"vendor": "example"`), with the same word for runtimes of one vendor. A runtime
+without one takes no review while the wait has no end. Then the owner sets it on the
+team server:
+
+```sh
+teuet autonomy set --other-vendor-wait -1
+teuet autonomy show
+```
+
+The change applies at once, also to queued reviews. A number sets the wait in
+minutes, and `0` returns to the default.
+
 ## Publish to an external system
 
 When deliveries are reviewed and merged elsewhere, bind the repository to a
@@ -309,5 +326,17 @@ A place without a checkout is registered by name:
 teuet repo add --external notes --target "fake=example.invalid/alice/notes"
 ```
 
-A node serves it with an empty path in `repo_roots`: `{"<REPO_ID>": ""}`. Items
-cannot target such a place yet.
+A node serves it with an empty path in `repo_roots`: `{"<REPO_ID>": ""}`. Put
+`teuet-publisher-<name>` on the `PATH` of that node; its handshake has to list
+`files`. The node needs no Git repository for the place.
+
+With a target, the place takes published files. Without one, an item for it is
+an operation ([SPEC §4.10](SPEC.md)).
+
+Create an item with the place as its only target,
+`--repo-target '{"repo_id":"<REPO_ID>"}'`. The answer ends with
+`Outside target: notes`. The worker delivers files, and after their review and
+checks the node publishes them. The item is confirmed when the node has read the
+files back from the place and they are the reviewed ones.
+Otherwise a worker gets the item again. If you say yourself that a publication
+with an unknown outcome landed, the node still reads the files back first.

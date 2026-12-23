@@ -9,6 +9,7 @@ export const messages = {
   "board.stage.review": { en: "Review", zh: "审阅" },
   "board.stage.audit": { en: "Audit", zh: "审计" },
   "board.stage.merge": { en: "Merge", zh: "合并" },
+  "board.stage.publish": { en: "Publish", zh: "发布" },
   "board.stage.confirm": { en: "Confirm", zh: "确认" },
   "board.stage.requirement": { en: "Requirement", zh: "需求" },
   "board.stage.design": { en: "Design", zh: "设计" },

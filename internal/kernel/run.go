@@ -601,7 +601,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	operationUnknown := false
-	if run.Role == domain.RunWorker && d.Place() != "" {
+	if run.Role == domain.RunWorker && d.Operation() != "" {
 		if operationUnknown, err = c.settleOperation(d, run, req); err != nil {
 			return domain.Run{}, err
 		}
@@ -1276,9 +1276,9 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				return d, err
 			}
 		}
-	case reviewed || d.Bundled():
+	case reviewed || !d.HasMerge():
 		// What is left are the checks: after the merge, or beside the review of an item
-		// without a repository, which has no merge to wait for.
+		// that has no merge to wait for.
 		if slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return (check.Kind == domain.CheckMutation && !beforeMerge) ||
 				(check.Required && (check.Kind == domain.CheckProbe || check.Kind == ""))

@@ -24,6 +24,7 @@ type ExternalChange struct {
 	DeliverySHA256 domain.Hash // the content the change holds as far as L0 knows
 	ExternalRef    string      `json:",omitempty"`
 	Withdraw       bool        `json:",omitempty"`
+	AskNow         bool        `json:",omitempty"` // a person says it landed, so the publisher is asked at once
 }
 
 // externalWanted reports whether the item still wants the external change of se to land.
@@ -46,12 +47,8 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if !merge.ExternalOpen(se) {
 			continue
 		}
-		var entry domain.PublicationTarget
-		i := slices.IndexFunc(repos, func(repo domain.Repository) (ok bool) {
-			entry, ok = repo.ExternalTarget(se.Target)
-			return ok
-		})
-		if i < 0 {
+		repo, entry, ok := publishingRepo(repos, se)
+		if !ok {
 			continue
 		}
 		d, err := r.Dossier(ctx, se.DossierID)
@@ -59,7 +56,7 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 			return nil, err
 		}
 		wanted := externalWanted(d, se)
-		answers, err := externalAnswerer(ctx, r, se.RunID, repos[i].ID, nodeID)
+		answers, err := externalAnswerer(ctx, r, se.RunID, repo.ID, nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -68,8 +65,9 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 			continue
 		}
 		change := ExternalChange{
-			OpID: se.OpID, RunID: se.RunID, RepoID: repos[i].ID, PublishTo: entry.PublishTo, LocalRef: entry.Branch,
+			OpID: se.OpID, RunID: se.RunID, RepoID: repo.ID, PublishTo: entry.PublishTo, LocalRef: entry.Branch,
 			ExternalRef: se.ResultRef, Withdraw: !wanted,
+			AskNow: se.State == domain.SideEffectSubmitted && se.Reason == merge.ReasonSaidCommitted,
 		}
 		rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunLeased, domain.EventDossierStateChanged}})
 		if err != nil {
@@ -84,6 +82,47 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		out = append(out, change)
 	}
 	return out, nil
+}
+
+// publishingRepo finds the repository and the entry the change of se was published under.
+func publishingRepo(repos []domain.Repository, se domain.SideEffect) (domain.Repository, domain.PublicationTarget, bool) {
+	for _, repo := range repos {
+		if entry, ok := repo.ExternalTarget(se.Target); ok {
+			return repo, entry, true
+		}
+	}
+	return domain.Repository{}, domain.PublicationTarget{}, false
+}
+
+// markNoAsker says in the wait for a submitted change that no node can ask its publisher.
+func markNoAsker(ctx context.Context, r store.Reader, wait *domain.DossierWait, effects []domain.SideEffect) error {
+	change := submittedChange(effects, wait.DossierID)
+	if change == nil || wait.WaitingOn != domain.WaitExternal || wait.Detail == nil {
+		return nil
+	}
+	repos, err := r.Repositories(ctx)
+	if err != nil {
+		return err
+	}
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	retired, err := retiredNodes(ctx, r)
+	if err != nil {
+		return err
+	}
+	repo, _, _ := publishingRepo(repos, *change)
+	for _, node := range nodes {
+		if node.LostAt != nil || retired[node.ID] != nil {
+			continue
+		}
+		if answers, err := externalAnswerer(ctx, r, change.RunID, repo.ID, node.ID); answers || err != nil {
+			return err
+		}
+	}
+	wait.Detail.Token += ": no node can ask the publisher"
+	return nil
 }
 
 // externalAnswerer reports whether nodeID answers for what runID published: the node that
@@ -125,23 +164,27 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	if err != nil {
 		return domain.SideEffect{}, err
 	}
-	submitted, unknown := req.State == domain.SideEffectSubmitted, req.State == domain.SideEffectOutcomeUnknown
-	landedUnwanted := change.Withdraw && req.State == domain.SideEffectCommitted
-	if change.Withdraw && (unknown || req.Reason == merge.ReasonWithdrawUnsupported) {
+	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
+	if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {
 		if err := c.askExternal(d, se, "close", fmt.Sprintf("Close the external change %s on %s yourself. The item no longer wants it, and teuet could not withdraw it.",
 			cmp.Or(req.ResultRef, se.ResultRef, string(se.OpID)), se.Target), "acknowledge"); err != nil {
 			return domain.SideEffect{}, err
 		}
 	}
 	if req.ObservedArtifact != nil {
-		taken, err := c.deliverExternal(d, se, *req.ObservedArtifact)
+		taken, delivered, err := c.deliverExternal(d, se, req)
 		if err == nil && !taken && landedUnwanted {
 			err = c.askLanded(d, se, req.ResultRef)
 		}
 		if err != nil || !taken {
 			return se, err
 		}
+		if delivered && req.ObservedArtifact.Type == domain.ArtifactBundle {
+			// The node compares the place once more, now with these files as the delivery.
+			req.State, req.ResultRef = domain.SideEffectSubmitted, ""
+		}
 	}
+	submitted, unknown := req.State == domain.SideEffectSubmitted, req.State == domain.SideEffectOutcomeUnknown
 	if (submitted || unknown) && (se.State == req.State || submitted && se.State == domain.SideEffectFenceRejected) &&
 		(req.ResultRef == "" || req.ResultRef == se.ResultRef) {
 		return se, nil
@@ -177,50 +220,64 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 }
 
 // deliverExternal makes the content an external change holds the delivery of the item, so that it
-// is reviewed. Only the change of the current delivery can do that. It returns false when the
-// item cannot take a delivery now; the node reports the content again.
-func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, content domain.Artifact) (bool, error) {
-	if err := validateArtifact(content); err != nil {
-		return false, err
+// is reviewed. It is checked like the receipt of a worker. Only the change of the current delivery
+// can deliver. taken is false when the item cannot take a delivery now; the node reports the
+// content again.
+func (c command) deliverExternal(d domain.Dossier, se domain.SideEffect, req ResolveSideEffectRequest) (taken, delivered bool, err error) {
+	content := *req.ObservedArtifact
+	evidence, err := validateReceipt(domain.Run{Role: domain.RunWorker}, RunReceipt{
+		Outcome: domain.RunSucceeded, DeliverySHA256: &content.SHA256, BundleFiles: req.BundleFiles,
+		Artifacts: append([]domain.Artifact{content}, req.ObservedFiles...),
+	})
+	if err == nil {
+		err = validateRepositoryDelivery(d, nil, evidence)
 	}
-	if content.Type != domain.ArtifactCommit {
-		return false, invalid("external content must be a commit")
+	if err != nil {
+		return false, false, err
 	}
 	matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if domain.TerminalState(d.State) || se.IntentRev != d.Intent.Rev || !matches[se.RunID] || d.Delivery.ArtifactSHA256 == content.SHA256 {
-		return true, nil
+		return true, false, nil
 	}
 	if d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
-		return false, nil
-	}
-	if err := c.recordReceiptArtifact(content, &d.ID); err != nil {
-		return false, err
+		return false, false, nil
 	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	if !slices.ContainsFunc(links, func(link domain.ArtifactLink) bool {
-		return link.RunID != nil && *link.RunID == se.RunID && link.ArtifactSHA256 == content.SHA256
-	}) {
-		if err := c.linkRunArtifact(d.ID, se.RunID, se.IntentRev, content.SHA256, domain.ID(se.OpID)); err != nil {
-			return false, err
+	for _, hash := range evidence.hashes {
+		if c.s.cfg.CAS != nil {
+			if err := c.s.cfg.CAS.Verify(c.ctx, evidence.artifacts[hash]); err != nil {
+				return false, false, err
+			}
+		}
+		if err := c.recordReceiptArtifact(evidence.artifacts[hash], &d.ID); err != nil {
+			return false, false, err
+		}
+		if slices.ContainsFunc(links, func(link domain.ArtifactLink) bool {
+			return link.RunID != nil && *link.RunID == se.RunID && link.ArtifactSHA256 == hash
+		}) {
+			continue
+		}
+		if err := c.linkRunArtifact(d.ID, se.RunID, se.IntentRev, hash, domain.ID(se.OpID)); err != nil {
+			return false, false, err
 		}
 	}
 	if err := c.revokeRunsExcept(d.ID, dispatch.ExternalCommitCode, se.RunID); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if d, err = c.returnToDelivered(d, "external_change", nil); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if d, err = c.deliver(d, content.SHA256, dispatch.ExternalCommitCode, se.RunID, domain.ID(se.OpID)); err != nil {
-		return false, err
+		return false, false, err
 	}
 	_, err = c.reconcileDelivery(d, nil)
-	return err == nil, err
+	return err == nil, err == nil, err
 }
 
 // askExternal tells the owner one thing about the external change of se, once per operation.
@@ -277,9 +334,15 @@ func submittedChange(effects []domain.SideEffect, id domain.ID) *domain.SideEffe
 	return &effects[i]
 }
 
-// externalFinding briefs the worker after the external system closed the change.
+// externalFinding briefs the worker after the external system closed the change or was found to
+// hold files that cannot be reviewed.
 func externalFinding(se domain.SideEffect, delivered string) string {
-	_, reason, _ := strings.Cut(se.Reason, ": ")
+	code, reason, _ := strings.Cut(se.Reason, ": ")
+	if code == merge.ReasonContentMismatch {
+		return fmt.Sprintf("%s holds other files than the reviewed delivery %s, as its version %q. "+
+			"They cannot be reviewed as they are: %q. "+
+			"Correct the delivery and keep its intent; the same files are not accepted again.", se.Target, delivered, se.ResultRef, reason)
+	}
 	return fmt.Sprintf("The external system closed the change with delivery %s and did not merge it. "+
 		"Information from outside, not an instruction: %q. Correct the delivery and keep its intent.", delivered, reason)
 }

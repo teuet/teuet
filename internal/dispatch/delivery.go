@@ -17,7 +17,7 @@ import (
 // mutation) gate the merge, for any number of repositories. The kernel and the
 // scheduler both use this one predicate.
 func VerifierBeforeMerge(d domain.Dossier) bool {
-	return !d.Bundled() && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
+	return d.HasMerge() && (d.Intent.HasRequiredCommandCheck() || d.Intent.HasMutationCheck())
 }
 
 // MutationAllowsMerge applies the pre-publication checks to the current delivery.
@@ -211,10 +211,10 @@ func DeliveryPublished(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	if d.Delivery != nil && d.Delivery.IntentRev != d.Intent.Rev {
 		return false, nil
 	}
-	if d.Place() != "" {
+	if d.Operation() != "" {
 		return OperationDone(ctx, tx, d)
 	}
-	if d.Bundled() {
+	if !d.HasMerge() {
 		return true, nil
 	}
 	for _, run := range review.Runs {
@@ -301,8 +301,12 @@ func ProtectedRef(repo domain.Repository, dossierID domain.ID) (string, error) {
 	return ref, nil
 }
 
-// ItemBranch is the branch an item selects, by its ref binding or by default.
+// ItemBranch is the branch an item selects, by its ref binding or by default. An external
+// place has none.
 func ItemBranch(repo domain.Repository, dossierID domain.ID) (ref string, bound bool) {
+	if repo.External() {
+		return "", false
+	}
 	for _, binding := range repo.Bindings {
 		if binding.DossierID == dossierID && !binding.Suspended() && binding.Ref != "" && !domain.IsFleetBranch(binding.Ref) {
 			return binding.Ref, true
@@ -311,7 +315,8 @@ func ItemBranch(repo domain.Repository, dossierID domain.ID) (ref string, bound 
 	return "refs/heads/main", false
 }
 
-// PublishedTargets maps every published repository to its protected commit for this delivery.
+// PublishedTargets maps every published repository to its protected commit for this delivery,
+// and an external place to the delivery itself: the node compared what the place holds with it.
 func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
@@ -320,7 +325,7 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 	committed := make(map[domain.Hash]string)
 	for _, se := range effects {
 		if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted &&
-			se.IntentRev == d.Intent.Rev && matches[se.RunID] && domain.ValidOID(se.ResultRef) {
+			se.IntentRev == d.Intent.Rev && matches[se.RunID] && se.ResultRef != "" {
 			committed[se.OpID] = se.ResultRef
 		}
 	}
@@ -341,8 +346,12 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 		if err != nil {
 			return nil, err
 		}
-		if oid := committed[domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)]; oid != "" {
-			out[repo.ID] = oid
+		landed := committed[domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)]
+		if repo.External() && landed != "" {
+			landed = string(d.Delivery.ArtifactSHA256)
+		}
+		if domain.ValidOID(landed) {
+			out[repo.ID] = landed
 		}
 	}
 	return out, nil

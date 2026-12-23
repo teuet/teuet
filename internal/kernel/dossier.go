@@ -176,17 +176,18 @@ func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.
 		}
 	}
 	for i := range targets {
-		targets[i].Place = "" // only L0 names a place
+		targets[i].Place, targets[i].Publishes = "", false // only L0 names a place
 	}
 	for _, repo := range repos {
 		i := slices.IndexFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
 		if i < 0 {
 			continue
 		}
-		if repo.External() && len(repo.Targets) == 0 {
+		if repo.External() {
 			if len(targets) > 1 {
-				return nil, invalid("an operation on " + repo.Root + " is an item of its own: name no other repository")
+				return nil, invalid(repo.Root + " is an external place: its item names no other repository")
 			}
+			targets[i].Publishes = len(repo.Targets) > 0
 			targets[i].Place = strings.TrimPrefix(repo.Root, domain.ExternalRootPrefix)
 			continue
 		}

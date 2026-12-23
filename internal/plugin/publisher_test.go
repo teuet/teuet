@@ -453,8 +453,11 @@ func TestPublisherContract(t *testing.T) {
 		for _, file := range files {
 			t.Run(strings.TrimSuffix(filepath.Base(file), ".jsonl"), func(t *testing.T) {
 				replayPublisherTranscript(t, file, newPubBackend(t, false, DeliveryCommit, repo), true)
-				if ext := os.Getenv("TEUET_TEST_PUBLISHER"); ext != "" {
-					replayPublisherTranscript(t, file, newPubBackend(t, true, DeliveryCommit, repo), false)
+				if os.Getenv("TEUET_TEST_PUBLISHER") == "" {
+					return
+				}
+				if b := newPubBackend(t, true, DeliveryCommit, repo); slices.Contains(b.handshake().Deliveries, DeliveryCommit) {
+					replayPublisherTranscript(t, file, b, false)
 				}
 			})
 		}

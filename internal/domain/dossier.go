@@ -211,12 +211,13 @@ type Intent struct {
 type RepoTarget struct {
 	RepoID    ID       `json:"repo_id"`
 	PathsHint []string `json:"paths_hint"`
-	// Place is set by L0 when the repository is an external place without a publisher: the item is
-	// one operation on the place it names (SPEC §4.10).
-	Place string `json:"place,omitempty"`
+	// Place is the name of the repository when it is an external place, and Publishes whether that
+	// place had a publisher when L0 set both (SPEC §4.10).
+	Place     string `json:"place,omitempty"`
+	Publishes bool   `json:"publishes,omitempty"`
 }
 
-// Place names the outside system the item operates on, or is empty when the item is no operation.
+// Place names the external place the item is for, or is empty.
 func (d Dossier) Place() string {
 	if len(d.RepoTargets) != 1 {
 		return ""
@@ -227,7 +228,27 @@ func (d Dossier) Place() string {
 // Bundled reports whether the item delivers a bundle of files instead of a commit.
 func (d Dossier) Bundled() bool { return len(d.RepoTargets) == 0 || d.Place() != "" }
 
-// OperationID identifies the one operation the current goal allows on Place.
+// Operation names the place the item is one operation on, or is empty. A place with a publisher
+// takes the reviewed bundle from a merge run instead.
+func (d Dossier) Operation() string {
+	if d.Place() == "" || d.RepoTargets[0].Publishes {
+		return ""
+	}
+	return d.Place()
+}
+
+// HasMerge reports whether a merge run brings the reviewed delivery to its target.
+func (d Dossier) HasMerge() bool { return len(d.RepoTargets) > 0 && d.Operation() == "" }
+
+// MergeName is what clients call the merge stage when it is not a merge, or is empty.
+func (d Dossier) MergeName() string {
+	if d.HasMerge() && d.Bundled() {
+		return StageNamePublish
+	}
+	return ""
+}
+
+// OperationID identifies the one operation the current goal allows on its place.
 func (d Dossier) OperationID() Hash {
 	return SideEffectOpID(d.ID, d.Intent.Rev, ActionDeploy, d.Place())
 }
