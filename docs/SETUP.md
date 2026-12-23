@@ -301,10 +301,13 @@ teuet autonomy show
 The change applies at once, also to queued reviews. A number sets the wait in
 minutes, and `0` returns to the default.
 
+This is one setting for the whole ledger, not for a repository or a kind of work.
+Work that needs another rule belongs in a ledger of its own.
+
 ## Publish to an external system
 
 When deliveries are reviewed and merged elsewhere, bind the repository to a
-[publisher](EXTENSIONS.md#publisher-experimental) on the machine that holds the
+[publisher](EXTENSIONS.md#publisher) on the machine that holds the
 ledger:
 
 ```sh
@@ -352,3 +355,9 @@ A file with a key, a token, a password or an address with a login refuses the de
 Links, email addresses, IP addresses and paths are allowed. Before publication the reviewer
 has to judge each email address, IP address, internal host name and local path. If you say yourself that a publication
 with an unknown outcome landed, the node still reads the files back first.
+
+Content that somebody changed at the target is always reviewed as it is. There is
+no switch to send it back to a worker instead. You see one more review, and the item
+carries the note "Changed on the external system". When that review is rejected, the
+item goes to a worker. Files that teuet cannot store, for example with a secret in
+them, get no review and go to a worker directly.

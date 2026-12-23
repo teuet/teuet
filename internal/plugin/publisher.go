@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Publisher operations and states (SPEC §12.3). The contract is experimental.
+// Publisher operations and states (SPEC §12.3).
 const (
 	PublisherPublish  = "publish"
 	PublisherQuery    = "query"
