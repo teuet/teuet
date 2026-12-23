@@ -18,7 +18,6 @@ import {
   renderEmptyState,
   renderAwaitingHuman,
   renderWorkRow,
-  renderFactStrip,
   renderEvidenceInset,
   evidenceLabel,
 } from '../lib/components.js';
@@ -29,8 +28,6 @@ import { t } from '../lib/i18n.js';
 // inset would otherwise print the raw code (SPEC §6.1, §6.5).
 const trackLabel = (track) => humanToken('evolution.track', track);
 const layerLabel = (layer) => humanToken('evolution.layer', layer);
-
-const STAGES = ['draft', 'awaiting_approval', 'promoted', 'rejected', 'expired', 'rolled_back'];
 
 // A row of small secondary facts: muted label/value pairs that wrap on narrow screens.
 function metaRow(...children) {
@@ -65,6 +62,7 @@ export function build(view, ctx) {
   ctx?.setFreshness?.(view);
   const asOf = view.as_of;
   const proposals = arr(view.proposals);
+  const comparisons = arr(view.comparisons);
   const routerVersions = arr(view.router_trajectory);
   const policyVersions = arr(view.policy_versions);
   const rules = arr(view.rules);
@@ -86,8 +84,9 @@ export function build(view, ctx) {
 
   page.append(
     liveSection(view, proposals, { router_state: routerVersions, policy_pack: policyVersions }, asOf),
+    ...(comparisons.length > 0 ? [comparisonsSection(comparisons)] : []),
     timelineSection(routerVersions, policyVersions, proposals, asOf),
-    funnelSection(proposals, view.proposal_blockers || {}, asOf),
+    proposalsSection(proposals, view.proposal_blockers || {}, asOf),
     heldSection(view.track_status || {}, view.top_blockers, arr(view.forbidden_zone)),
   );
   if (rules.length > 0) page.appendChild(renderRulesSection(rules, asOf, ctx));
@@ -234,9 +233,60 @@ function evoDot(gv, versions, propById, asOf) {
       el('span', { class: 'muted' }, changeLine(gv, versions, propById))));
 }
 
-// ---- In the funnel: proposals by stage, only when any exist ----
+// ---- Under comparison: live 50/50 rule comparisons computed by L0 ----
 
-function funnelSection(proposals, blockers, asOf) {
+function comparisonsSection(comparisons) {
+  const sec = el('section', { class: 'section stack-sm', 'data-section': 'comparisons' });
+  sec.appendChild(renderSectionHeader(t('evolution.comparisonsTitle'), { subtitle: t('evolution.comparisonsSubtitle') }));
+  for (const c of comparisons) {
+    const tone = c.verdict === 'propose_keep' ? 'ok'
+      : c.verdict === 'stop_worse' ? 'danger'
+        : c.verdict === 'propose_remove' ? 'warn' : 'muted';
+    const concurrent = arr(c.concurrent);
+    const box = el('div', { class: 'stack-sm report', 'data-comparison-id': c.change_id, 'data-verdict': c.verdict },
+      el('div', { class: 'row wrap' },
+        el('strong', {}, c.text || shortID(c.change_id)),
+        el('span', { class: 'mono muted small' }, shortID(c.change_id)),
+        renderTonePill(c.verdict.replaceAll('_', ' '), tone),
+      ),
+      el('div', { class: 'small' }, c.summary),
+      concurrent.length > 0
+        ? el('div', { class: 'small muted' }, t('evolution.alongside', { ids: concurrent.map(shortID).join(', ') }))
+        : null,
+      el('div', { class: 'table-wrap' },
+        el('table', { class: 'table' },
+          el('thead', {}, el('tr', {},
+            el('th', { scope: 'col' }, t('evolution.thHalf')),
+            el('th', { scope: 'col' }, t('evolution.thItems')),
+            el('th', { scope: 'col' }, t('evolution.thFirstPass')),
+            el('th', { scope: 'col' }, t('evolution.thTokensClosed')),
+            el('th', { scope: 'col' }, t('evolution.thPostMerge')),
+          )),
+          el('tbody', {},
+            comparisonHalfRow(t('evolution.halfWith'), c.with),
+            comparisonHalfRow(t('evolution.halfWithout'), c.without),
+          ),
+        ),
+      ),
+    );
+    sec.appendChild(box);
+  }
+  return sec;
+}
+
+function comparisonHalfRow(label, half) {
+  return el('tr', {},
+    el('td', {}, label),
+    el('td', { class: 'tabular' }, `${half?.compared_items ?? 0} / ${half?.items ?? 0}`),
+    el('td', { class: 'tabular' }, renderReading(half?.first_pass_rate, fmtPct)),
+    el('td', { class: 'tabular' }, renderReading(half?.tokens_per_closed, (v) => fmtNum(v, 0))),
+    el('td', { class: 'tabular' }, renderReading(half?.post_merge_problems, fmtPct)),
+  );
+}
+
+// ---- Proposals: awaiting decision or comparison slot ----
+
+function proposalsSection(proposals, blockers, asOf) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'proposed' });
   sec.appendChild(renderSectionHeader(t('evolution.funnelTitle'), { subtitle: t('evolution.funnelSubtitle') }));
 
@@ -246,25 +296,20 @@ function funnelSection(proposals, blockers, asOf) {
     return sec;
   }
 
-  if (inFlight.length > 0) {
-    const counts = Object.fromEntries(STAGES.map((s) => [s, 0]));
-    for (const p of inFlight) if (p.state in counts) counts[p.state] += 1;
-    sec.appendChild(renderFactStrip(STAGES.filter((s) => counts[s] > 0).map((s) => ({ label: s, value: String(counts[s]) }))));
-    const awaiting = inFlight.filter((p) => p.state === 'awaiting_approval');
-    const rest = inFlight.filter((p) => p.state !== 'awaiting_approval');
-    if (awaiting.length > 0) {
-      sec.append(
-        renderSubheading(t('evolution.awaitingApproval', { n: awaiting.length })),
-        el('p', { class: 'small muted' }, t('evolution.awaitingApprovalNote')),
-        el('div', { class: 'stack-sm', 'data-key': 'awaiting' }, awaiting.map((p) => proposalRow(p, blockers[p.id], asOf, true))),
-      );
-    }
-    if (rest.length > 0) {
-      sec.append(
-        renderSubheading(t('evolution.inFunnel', { n: rest.length })),
-        el('div', { class: 'stack-sm', 'data-key': 'funnel' }, rest.map((p) => proposalRow(p, blockers[p.id], asOf, false))),
-      );
-    }
+  const awaiting = inFlight.filter((p) => p.state === 'awaiting_approval');
+  const rest = inFlight.filter((p) => p.state !== 'awaiting_approval');
+  if (awaiting.length > 0) {
+    sec.append(
+      renderSubheading(t('evolution.awaitingApproval', { n: awaiting.length })),
+      el('p', { class: 'small muted' }, t('evolution.awaitingApprovalNote')),
+      el('div', { class: 'stack-sm', 'data-key': 'awaiting' }, awaiting.map((p) => proposalRow(p, blockers[p.id], asOf, true))),
+    );
+  }
+  if (rest.length > 0) {
+    sec.append(
+      renderSubheading(t('evolution.inFunnel', { n: rest.length })),
+      el('div', { class: 'stack-sm', 'data-key': 'funnel' }, rest.map((p) => proposalRow(p, blockers[p.id], asOf, false))),
+    );
   }
   return sec;
 }
@@ -396,7 +441,7 @@ function renderRulesSection(rules, asOf, ctx) {
     el('tbody', {}, ...rules.map((row) => {
       const r = row.rule;
       const person = r.relay?.on_behalf_of;
-      const mayVeto = me?.kind === 'human' && (!person || person === me.id);
+      const mayVeto = r.state !== 'stopped' && me?.kind === 'human' && (!person || person === me.id);
       return el('tr', { 'data-key': `rule:${r.id}`, 'data-rule-id': r.id, 'data-deletion-candidate': r.deletion_candidate ? 'true' : 'false' },
         el('td', { class: 'mono' }, shortID(r.id)),
         el('td', {}, r.text || '—'),

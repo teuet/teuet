@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 )
 
@@ -358,6 +359,13 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	}
 	writeActiveGenome("Active router", view.ActiveRouter)
 	writeActiveGenome("Active policy", view.ActivePolicy)
+
+	if len(view.Comparisons) > 0 {
+		fmt.Fprintf(&b, "\nComparisons (%d)\n", len(view.Comparisons))
+		for _, comp := range view.Comparisons {
+			fmt.Fprintf(&b, "  %s  %q  %s\n", shortID(comp.ChangeID), comp.Text, evolution.FormatComparison(comp))
+		}
+	}
 
 	if len(view.Proposals) > 0 {
 		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))

@@ -867,6 +867,7 @@ type EvolutionView struct {
 	RouterTrajectory []GenomeVersion  `json:"router_trajectory"`
 	PolicyVersions   []GenomeVersion  `json:"policy_versions"`
 	Proposals        []Proposal       `json:"proposals"`
+	Comparisons      []RuleComparison `json:"comparisons,omitempty"`
 	GlobalRules      []GlobalRule     `json:"global_rules"`
 	AntiPatterns     []AntiPattern    `json:"anti_patterns"`
 	VerifierScripts  []VerifierScript `json:"verifier_scripts"`

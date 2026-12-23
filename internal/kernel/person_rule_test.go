@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -92,8 +93,15 @@ func TestPersonRuleReachesEveryItemBesideTwoComparisons(t *testing.T) {
 	f.clock.at = f.clock.at.Add(genome.RuleExpiryAfter)
 	check(t, f.svc.Sweep(t.Context()))
 	rules := unwrap(f.svc.Rules(t.Context()))(t)
-	if len(rules) != 1 || rules[0].Rule.ID != rule.ID || rules[0].Rule.DeletionCandidate {
-		t.Fatalf("after 30 days only the rule of the person stands, unexpired: %+v", rules)
+	equal(t, "rules after 30 days", len(rules), 3)
+	for _, r := range rules {
+		if r.Rule.ID == rule.ID {
+			if r.Rule.State != domain.RuleActive || r.Rule.DeletionCandidate || r.Comparison != nil {
+				t.Fatalf("the rule of the person must stand, unexpired and not compared: %+v", r)
+			}
+		} else if r.Comparison == nil || r.Comparison.Verdict != evolution.ComparisonVerdictProposeRemove {
+			t.Fatalf("trial without an effect must be proposed for removal: %+v", r)
+		}
 	}
 }
 

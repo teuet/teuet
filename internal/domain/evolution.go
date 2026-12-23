@@ -63,6 +63,7 @@ const (
 	RuleActive          RuleState = "active"
 	RuleComparing       RuleState = "comparing"
 	RulePendingApproval RuleState = "pending_approval"
+	RuleStopped         RuleState = "stopped"
 )
 
 // RouterArmState stores the exponentially decayed Beta posterior for one (runtime, model,
@@ -156,6 +157,28 @@ type GlobalRule struct {
 	DeletionCandidate bool       `json:"deletion_candidate,omitempty"`
 }
 
+type ComparisonHalf struct {
+	Items             int              `json:"items"`
+	ComparedItems     int              `json:"compared_items"`
+	FirstPassRate     Reading[float64] `json:"first_pass_rate"`
+	TokensPerClosed   Reading[float64] `json:"tokens_per_closed"`
+	PostMergeProblems Reading[float64] `json:"post_merge_problems"`
+}
+
+type RuleComparison struct {
+	ChangeID       ID               `json:"change_id"`
+	Kind           string           `json:"kind,omitempty"`
+	Text           string           `json:"text,omitempty"`
+	With           ComparisonHalf   `json:"with"`
+	Without        ComparisonHalf   `json:"without"`
+	Verdict        string           `json:"verdict"`
+	Summary        string           `json:"summary"`
+	DetectableDiff Reading[float64] `json:"detectable_diff"`
+	Concurrent     []ID             `json:"concurrent,omitempty"`
+	WindowEndsAt   time.Time        `json:"window_ends_at,omitempty"`
+	StoppedAt      *time.Time       `json:"stopped_at,omitempty"`
+}
+
 // ReaderSupervisor is the reader of rules that stand in the L3 brief; no run has this role.
 const ReaderSupervisor RunRole = "supervisor"
 
@@ -203,6 +226,7 @@ type RuleSummary struct {
 	Items        int        `json:"items"`
 	ControlItems int        `json:"control_items,omitempty"`
 	RuleRepeats
+	Comparison *RuleComparison `json:"comparison,omitempty"`
 }
 
 // RuleRepetition is one recorded repetition: its case and the rule with its new counts.

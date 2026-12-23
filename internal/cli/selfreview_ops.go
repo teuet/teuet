@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
@@ -388,7 +389,7 @@ func formatRules(rows []domain.RuleSummary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Rules (%d)\n", len(rows))
 	for _, r := range rows {
-		items := pick(r.Rule.State == domain.RuleComparing, fmt.Sprintf("items=%d/%d", r.Items, r.Items+r.ControlItems), fmt.Sprintf("items=%d", r.Items))
+		items := pick(r.Comparison != nil, fmt.Sprintf("items=%d/%d", r.Items, r.Items+r.ControlItems), fmt.Sprintf("items=%d", r.Items))
 		scope := orDash(string(r.Rule.Role))
 		if r.Kind != "" && r.Kind != "rule" {
 			scope = r.Kind
@@ -406,6 +407,9 @@ func formatRules(rows []domain.RuleSummary) string {
 		fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  %s  by=%s%s  %s  why=%q  %q\n",
 			nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope, r.Rule.Version,
 			r.Rule.AddedAt.UTC().Format(time.DateOnly), orDash(string(r.Rule.Author.ID)), said, items, r.Rule.Reason, r.Rule.Text)
+		if r.Comparison != nil {
+			fmt.Fprintf(&b, "    %s\n", evolution.FormatComparison(*r.Comparison))
+		}
 	}
 	return b.String()
 }
@@ -510,7 +514,7 @@ func ruleAddOperation(p *options, args []string) (parsedOp, error) {
 			return opResult{}, err
 		}
 		existing := slices.DeleteFunc(rows, func(r domain.RuleSummary) bool {
-			return r.Kind != "rule" || !slices.ContainsFunc(genome.RuleReaders, func(reader domain.RunRole) bool {
+			return r.Kind != "rule" || r.Rule.State == domain.RuleStopped || !slices.ContainsFunc(genome.RuleReaders, func(reader domain.RunRole) bool {
 				return r.Rule.ReadBy(reader) && rule.ReadBy(reader)
 			})
 		})

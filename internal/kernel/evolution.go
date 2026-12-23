@@ -371,7 +371,10 @@ func findLens(p domain.PolicyPackPayload, id domain.ID) (domain.Lens, bool) {
 
 func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string, relays ...domain.MessageRelay) (domain.GlobalRule, domain.GenomeVersion, error) {
 	var decided domain.GlobalRule
-	gv, err := s.writeRule(ctx, actor, domain.FirstRelay(relays), []string{reason}, func(_ command, payload domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+	gv, err := s.writeRule(ctx, actor, domain.FirstRelay(relays), []string{reason}, func(c command, payload domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+		if err := c.resolveRuleComparisonAlerts(ruleID); err != nil {
+			return genome.PromotePolicyRequest{}, err
+		}
 		reason = strings.TrimSpace(reason)
 		dropReasonFor := func(author domain.Principal) string {
 			if reason == "" && actor.Kind == domain.PrincipalHuman && author.Kind != domain.PrincipalHuman {
@@ -665,9 +668,24 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 				}
 			}
 		}
+		comparisons, err := evolution.EvaluateComparisons(ctx, r, utc(s.clock.Now()))
+		if err != nil {
+			return nil, err
+		}
 		out := ruleSummaries(active)
 		for i := range out {
 			out[i].Items, out[i].ControlItems = items[out[i].Rule.ID], controls[out[i].Rule.ID]
+		}
+		for i := range comparisons {
+			comp := &comparisons[i]
+			if at := slices.IndexFunc(out, func(row domain.RuleSummary) bool { return row.Rule.ID == comp.ChangeID }); at >= 0 {
+				out[at].Comparison = comp
+			} else if comp.StoppedAt != nil {
+				out = append(out, domain.RuleSummary{
+					Kind: comp.Kind, Rule: domain.GlobalRule{ID: comp.ChangeID, Text: comp.Text, State: domain.RuleStopped, AddedAt: comp.WindowEndsAt.Add(-genome.RuleCompareWindow)},
+					Items: comp.With.Items, ControlItems: comp.Without.Items, Comparison: comp,
+				})
+			}
 		}
 		return withRepeats(ctx, r, out)
 	})
@@ -677,42 +695,101 @@ func (c command) sweepComparingChanges() error {
 	if c.s.cfg.Genome == nil {
 		return nil
 	}
-	_, payload, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
+	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
 	if err != nil {
 		return err
 	}
-	expired := func(state domain.RuleState, addedAt time.Time) bool {
-		return state == domain.RuleComparing && !addedAt.IsZero() && !c.at.Before(addedAt.Add(genome.RuleCompareWindow))
-	}
 	var diff domain.PolicyDiff
-	for _, r := range payload.GlobalRules {
-		if expired(r.State, r.AddedAt) {
-			diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, r.ID)
+	var reasons []string
+	var stopped []domain.RuleComparison
+	for _, comp := range comparisons {
+		if comp.StoppedAt != nil {
+			continue
+		}
+		switch comp.Verdict {
+		case evolution.ComparisonVerdictStopWorse:
+			switch comp.Kind {
+			case "rule":
+				diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, comp.ChangeID)
+			case "anti_pattern":
+				diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, comp.ChangeID)
+			default:
+				diff.RemoveLensIDs = append(diff.RemoveLensIDs, comp.ChangeID)
+			}
+			reasons = append(reasons, comp.Summary)
+			stopped = append(stopped, comp)
+		case evolution.ComparisonVerdictProposeKeep, evolution.ComparisonVerdictProposeRemove:
+			if err := c.notifyRuleComparison(comp); err != nil {
+				return err
+			}
 		}
 	}
-	for _, ap := range payload.AntiPatterns {
-		if expired(ap.State, ap.AddedAt) {
-			diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, ap.ID)
-		}
-	}
-	for _, l := range slices.Concat(payload.ReviewLenses, payload.AuditLenses) {
-		if expired(l.State, l.AddedAt) {
-			diff.RemoveLensIDs = append(diff.RemoveLensIDs, l.ID)
-		}
-	}
-	if len(diff.RemoveGlobalRuleIDs)+len(diff.RemoveAntiPatternIDs)+len(diff.RemoveLensIDs) == 0 {
+	if len(stopped) == 0 {
 		return nil
 	}
-	const reason = "comparison_window_ended_undecided"
+	reason := evolution.ComparisonStoppedPrefix + strings.Join(reasons, "; ")
 	diff.Reason = reason
-	_, err = c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
+	if _, err := c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
 		Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
 		SkipJustification: reason, ReasonCode: reason, Diff: diff,
-	}, c.at)
-	return err
+	}, c.at); err != nil {
+		return err
+	}
+	for _, comp := range stopped {
+		if err := c.notifyRuleComparison(comp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) digestComparisonLine() string {
+	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
+	if err != nil || len(comparisons) == 0 {
+		return ""
+	}
+	parts := make([]string, len(comparisons))
+	for i, comp := range comparisons {
+		parts[i] = fmt.Sprintf("%s: %s", comp.ChangeID, evolution.FormatComparison(comp))
+	}
+	return "Rule comparisons: " + strings.Join(parts, "; ")
+}
+
+func (c command) notifyRuleComparison(comp domain.RuleComparison) error {
+	owners, err := c.digestAddressees()
+	if err != nil || len(owners) == 0 {
+		return err
+	}
+	rootKey := "rule_comparison:" + string(comp.ChangeID) + ":" + comp.Verdict
+	msg := "Rule " + string(comp.ChangeID) + ": " + evolution.FormatComparison(comp)
+	for _, owner := range owners {
+		if _, err := c.upsertOperationalAlert(domain.AlertRuleComparison, rootKey, owner, domain.InboxP1, msg, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) resolveRuleComparisonAlerts(ruleID domain.ID) error {
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	prefix := "rule_comparison:" + string(ruleID) + ":"
+	for _, alert := range alerts {
+		if alert.Kind != domain.AlertRuleComparison || !strings.HasPrefix(alert.RootCauseKey, prefix) {
+			continue
+		}
+		resolvedAt := c.at
+		alert.State, alert.ResolvedAt = domain.AlertResolved, &resolvedAt
+		ev := c.event(domain.EventAlertResolved, domain.EntityAlert, alert.ID, nil)
+		ev.Detail.ReasonCode = "rule_decided"
+		if err := c.tx.UpdateAlert(c.ctx, domain.AlertOpen, alert, ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validProposalState(state domain.ProposalState) bool {
@@ -826,6 +903,11 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			blockers = nil
 		}
 
+		comparisons, err := evolution.EvaluateComparisons(ctx, r, asOf)
+		if err != nil {
+			return domain.EvolutionView{}, err
+		}
+
 		return evolution.WithTrackStatus(ctx, r, domain.EvolutionView{
 			ContractVersion:  domain.ReadContractVersion,
 			AsOf:             asOf,
@@ -837,6 +919,7 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			RouterTrajectory: domain.NonNilSlice(routerVersions),
 			PolicyVersions:   domain.NonNilSlice(policyVersions),
 			Proposals:        domain.NonNilSlice(proposals),
+			Comparisons:      comparisons,
 			GlobalRules:      domain.NonNilSlice(policy.GlobalRules),
 			AntiPatterns:     domain.NonNilSlice(policy.AntiPatterns),
 			VerifierScripts:  domain.NonNilSlice(policy.VerifierScripts),

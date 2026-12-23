@@ -655,6 +655,9 @@ const (
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
 	AlertBudgetStop AlertKind = "budget_stop"
+
+	// AlertRuleComparison notifies the supervisor when a rule comparison stops a worse rule or needs a decision.
+	AlertRuleComparison AlertKind = "rule_comparison"
 )
 
 // AlertState tracks an operational inbox alert (SPEC §7.4).

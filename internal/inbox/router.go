@@ -134,6 +134,11 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 	if req.Headline != nil {
 		text = req.Headline() + "\n" + text
 	}
+	if req.Supplement != nil {
+		if line := req.Supplement(); line != "" {
+			text += "\n" + line
+		}
+	}
 
 	at := domain.UTC(req.Now)
 	const reason = "delivery_pending"

@@ -489,6 +489,7 @@ func (c command) sweepDigests() error {
 		addressees = []domain.ID{"fleet"}
 	}
 	tokenWaste := sync.OnceValues(c.tokenWaste)
+	comparisons := sync.OnceValue(c.digestComparisonLine)
 	for _, addressee := range addressees {
 		member, err := c.notificationMember(addressee)
 		if err != nil {
@@ -510,7 +511,8 @@ func (c command) sweepDigests() error {
 				}
 				return waste.DigestLine(addressee)
 			},
-			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
+			Supplement: comparisons,
+			Kind:       inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}

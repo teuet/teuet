@@ -215,8 +215,10 @@ func TestWebGovBrowserViews(t *testing.T) {
 		for _, want := range []string{
 			"Cold-start shadow mode active",
 			"router-v2", "policy-v2",
-			"Live now", "Timeline", "In the funnel",
+			"Live now", "Under comparison", "Timeline", "Proposals",
 			"Tighten SQLite timeout guidance",
+			"no difference shown after 7 days (could detect >= 48 pp)",
+			"Alongside:",
 			"Offline Replay", "Paired Shadow",
 			"Rules (2)", "deletion candidate · ≥30d unmatched",
 			"Tag-Scoped Anti-Patterns", "Deterministic Verifier Scripts", "Audit Lenses",
@@ -224,6 +226,11 @@ func TestWebGovBrowserViews(t *testing.T) {
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("evolution view missing %q", want)
+			}
+		}
+		for _, gone := range []string{"In the funnel", "Proposals by stage", "Still in the funnel"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("evolution view must not show removed stage label %q", gone)
 			}
 		}
 
@@ -628,6 +635,27 @@ func newGovMockState() *govMockState {
 		ActivePolicy:     &pv2,
 		RouterTrajectory: []domain.GenomeVersion{rv1, rv2},
 		PolicyVersions:   []domain.GenomeVersion{pv1, pv2},
+		Comparisons: []domain.RuleComparison{
+			{
+				ChangeID: "rule-cmp-1", Kind: "rule", Text: "Run focused tests before commit",
+				With: domain.ComparisonHalf{
+					Items: 12, ComparedItems: 11,
+					FirstPassRate:     domain.Measured(0.75, now),
+					TokensPerClosed:   domain.Measured(1200.0, now),
+					PostMergeProblems: domain.Measured(0.0, now),
+				},
+				Without: domain.ComparisonHalf{
+					Items: 12, ComparedItems: 11,
+					FirstPassRate:     domain.Measured(0.67, now),
+					TokensPerClosed:   domain.Measured(1350.0, now),
+					PostMergeProblems: domain.Measured(0.08, now),
+				},
+				Verdict:        "propose_remove",
+				Summary:        "no difference shown after 7 days (could detect >= 48 pp) — propose to remove",
+				DetectableDiff: domain.Measured(0.48, now),
+				Concurrent:     []domain.ID{"rule-cmp-2"},
+			},
+		},
 		Proposals: []domain.Proposal{
 			{
 				ID: prop1ID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy,
