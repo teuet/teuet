@@ -23,7 +23,7 @@ type alertKey struct {
 
 // RunDetectors evaluates all ten SPEC §5.1 deterministic detectors, opening or updating
 // root-cause-keyed alerts and auto-resolving detector alerts whose conditions cleared.
-func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) (DetectorResult, error) {
+func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time, awaitingApproval func(domain.Dossier, []domain.Ask) (bool, error)) (DetectorResult, error) {
 	if err := ctx.Err(); err != nil {
 		return DetectorResult{}, err
 	}
@@ -203,7 +203,16 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			!slices.ContainsFunc(d.DependsOn, func(id domain.ID) bool { return dossierByID[id].ID == "" })
 		if active {
 			// 1. idle_wait (SPEC §5.1)
-			if msg, ok := checkIdleWait(d, openAsksByDossier[d.ID], activeExecRun[d.ID], coordinatorProviderWait[d.ID], at); ok {
+			openAsks := openAsksByDossier[d.ID]
+			msg, idle := checkIdleWait(d, openAsks, activeExecRun[d.ID], coordinatorProviderWait[d.ID], at)
+			if idle && d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitHuman && len(openAsks) == 0 && awaitingApproval != nil {
+				pending, err := awaitingApproval(d, asks)
+				if err != nil {
+					return DetectorResult{}, err
+				}
+				idle = !pending
+			}
+			if idle {
 				addSpec(domain.Alert{
 					Kind:         domain.AlertIdleWait,
 					RootCauseKey: fmt.Sprintf("idle_wait:%s:%s", d.WaitingOn, d.ID),

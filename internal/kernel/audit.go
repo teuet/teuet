@@ -382,7 +382,7 @@ func (c command) sweepDetectors() error {
 	if err != nil {
 		return err
 	}
-	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, pools, c.at)
+	res, err := c.s.cfg.Audit.RunDetectors(c.ctx, c.tx, pools, c.at, c.awaitingApproval)
 	if err != nil {
 		return err
 	}
@@ -392,6 +392,14 @@ func (c command) sweepDetectors() error {
 		}
 	}
 	return nil
+}
+
+func (c command) awaitingApproval(d domain.Dossier, asks []domain.Ask) (bool, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || blockingAsk(asks, d.ID) != nil {
+		return false, nil
+	}
+	acc, err := c.acceptance(d)
+	return acc.missing == missingApproval || acc.missing != missingCommandCheck && acc.pendingHumanCheck(d), err
 }
 
 // sweepBlindSamples draws the samples of the last complete week and queues one reviewer run for

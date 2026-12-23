@@ -624,8 +624,8 @@ func TestPullLeaseHeartbeatNonAuditAndRollback(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/foo.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/foo.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
 	// Sweep enqueues a run.
@@ -1162,8 +1162,9 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 	t.Run("new dependency holds an existing merge lease", func(t *testing.T) {
 		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
-		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, []domain.ID{"upstream"}))(t)
-		equal(t, "delivery decision takes precedence", waiting.WaitingOn, domain.WaitHuman)
+		upstream := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
+		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, []domain.ID{upstream.ID}))(t)
+		equal(t, "dependency holds delivery", waiting.WaitingOn, domain.WaitDeps)
 		res := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		equal(t, "dependent merge denied", res.Allowed, false)
 	})
@@ -1644,8 +1645,8 @@ func TestFleetReceipts(t *testing.T) {
 	t.Run("records session worktree and changed paths", func(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := t.Context()
-		draft := ff.draft()
-		draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"a.go"}}}
+		draft := ff.repoDraft()
+		draft.RepoTargets[0].PathsHint = []string{"a.go"}
 		d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 		check(t, ff.svc.Sweep(ctx))
 		pulled := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)

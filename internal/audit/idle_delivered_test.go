@@ -42,7 +42,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
 		return err
 	})
 
@@ -77,7 +77,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	})
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now.Add(time.Minute))
+		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now.Add(time.Minute), nil)
 		return err
 	})
 	for _, a := range res.Opened {

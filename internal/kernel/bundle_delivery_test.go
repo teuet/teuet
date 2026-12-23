@@ -145,6 +145,9 @@ func TestBundleReceiptIsChecked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			draft := f.draft()
+			if len(tc.targets) != 0 {
+				f.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
+			}
 			draft.RepoTargets = tc.targets
 			d := unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t)
 			run := f.start(d, domain.RunWorker)

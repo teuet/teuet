@@ -213,7 +213,7 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now, nil)
 		return err
 	})
 
@@ -242,7 +242,7 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 	pools[0].Circuit = domain.CircuitClosed
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now.Add(time.Minute))
+		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now.Add(time.Minute), nil)
 		return err
 	})
 	if !slices.ContainsFunc(res.Resolved, func(a domain.Alert) bool { return a.Kind == domain.AlertCredentialInvalid }) {
@@ -663,7 +663,7 @@ func TestBudgetAlertReusesLegacyIdentityThroughStopAndRecovery(t *testing.T) {
 		if len(open) != 1 {
 			t.Fatalf("open alerts = %+v", open)
 		}
-		result, err := f.eng.RunDetectors(ctx, tx, nil, baseTime.Add(time.Minute))
+		result, err := f.eng.RunDetectors(ctx, tx, nil, baseTime.Add(time.Minute), nil)
 		if err != nil {
 			return err
 		}
@@ -705,7 +705,7 @@ func TestReadyAlertsKeepRecipientMembershipWhenAnotherOwnerRecovers(t *testing.T
 		if err := tx.UpsertBudgetPolicy(ctx, policy, f.ev(domain.EventBudgetSet, domain.EntityBudget, "team", nil, baseTime)); err != nil {
 			return err
 		}
-		first, err := f.eng.RunDetectors(ctx, tx, nil, now)
+		first, err := f.eng.RunDetectors(ctx, tx, nil, now, nil)
 		if err != nil {
 			return err
 		}
@@ -729,7 +729,7 @@ func TestReadyAlertsKeepRecipientMembershipWhenAnotherOwnerRecovers(t *testing.T
 		pool := domain.PoolSnapshot{ID: "alice-pool", NodeID: node.ID, Runtime: "fake", Models: []string{"mid"}}
 		// Alice can run again despite the stale budget wait. Bob now fails the declaration
 		// step and stays the sole recipient of his own alert.
-		second, err := f.eng.RunDetectors(ctx, tx, []domain.PoolSnapshot{pool}, now)
+		second, err := f.eng.RunDetectors(ctx, tx, []domain.PoolSnapshot{pool}, now, nil)
 		if err != nil {
 			return err
 		}
@@ -759,7 +759,7 @@ func TestReadyAlertReportsModelTier(t *testing.T) {
 			return err
 		}
 		pool := domain.PoolSnapshot{ID: "alice-pool", NodeID: node.ID, Runtime: "fake", Models: []string{"alice"}}
-		result, err := f.eng.RunDetectors(t.Context(), tx, []domain.PoolSnapshot{pool}, now)
+		result, err := f.eng.RunDetectors(t.Context(), tx, []domain.PoolSnapshot{pool}, now, nil)
 		if err != nil {
 			return err
 		}
@@ -792,7 +792,7 @@ func TestDispatchStallNamesRoleWhenRuntimeUnassigned(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
 		return err
 	})
 	var stalls []domain.Alert
@@ -828,7 +828,7 @@ func TestRunSilentFiresAfterNoRuntimeEvents(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
 		return err
 	})
 
@@ -858,7 +858,7 @@ func TestRunSilentSuppressedDuringAcceptedBackoff(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now)
+		res, err = f.eng.RunDetectors(t.Context(), tx, pools, now, nil)
 		return err
 	})
 
@@ -879,7 +879,7 @@ func TestRunSilentAutoResolvesOnNextEvent(t *testing.T) {
 	var opened audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		opened, err = f.eng.RunDetectors(t.Context(), tx, nil, now)
+		opened, err = f.eng.RunDetectors(t.Context(), tx, nil, now, nil)
 		return err
 	})
 	if !slices.ContainsFunc(opened.Opened, func(a domain.Alert) bool { return a.Kind == domain.AlertRunSilent }) {
@@ -897,7 +897,7 @@ func TestRunSilentAutoResolvesOnNextEvent(t *testing.T) {
 	var res audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		res, err = f.eng.RunDetectors(t.Context(), tx, nil, fresh)
+		res, err = f.eng.RunDetectors(t.Context(), tx, nil, fresh, nil)
 		return err
 	})
 	if !slices.ContainsFunc(res.Resolved, func(a domain.Alert) bool { return a.Kind == domain.AlertRunSilent }) {

@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -76,6 +77,9 @@ func WithL3Session(ctx context.Context, epoch int64, hash domain.Hash) context.C
 }
 
 type browserHumanKey struct{}
+
+// Keep the same fencing error for planner commands that give no verdict-specific guidance.
+var errHostedL3OnDuty = fmt.Errorf("%w", ErrStaleEpoch)
 
 // WithBrowserHuman marks a human authenticated by the portal session.
 func WithBrowserHuman(ctx context.Context) context.Context {
@@ -188,6 +192,9 @@ func (c command) plannerLease(planning bool) (*domain.HostedL3Lease, error) {
 	}
 	if lease.Epoch == 0 && !supplied {
 		return &lease, nil
+	}
+	if !supplied && c.actor.Kind == domain.PrincipalHuman && lease.Mode == domain.L3Hosted {
+		return nil, errHostedL3OnDuty
 	}
 	if lease.Mode == domain.L3Paused || proof.epoch != lease.Epoch || proof.hash == "" ||
 		proof.hash != lease.ProofHash || !c.at.Before(lease.ExpiresAt) {

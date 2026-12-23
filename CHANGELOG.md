@@ -20,6 +20,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Remove stray `null` text next to the full-goal link on the item page.
 - Translate the external-change message on the item page in Chinese.
 - Include the joined home directory in the node run command printed by `teuet join`.
+- Reject unregistered repositories and nonexistent dependencies when creating or restating an item, naming each invalid reference.
+- Direct people to the web page to approve or reject while a hosted L3 is on duty.
+- Suppress idle-wait alerts for delivered items awaiting approval.
 
 ## [0.3.0] - 2026-12-23
 

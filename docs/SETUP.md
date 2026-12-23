@@ -398,7 +398,7 @@ confirmation: the reviewed delivery is merged or published first, then the item 
 `human` until `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
 does not take back what was published. When a person has to agree before anything is
 visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
-approval itself.
+approval itself. While a hosted L3 is on duty, approve or reject on the web page.
 
 ## Protected branches in your checkout
 

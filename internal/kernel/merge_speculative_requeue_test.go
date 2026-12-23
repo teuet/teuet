@@ -22,8 +22,8 @@ func TestSpeculativeMergeRejectionRequeuesMerge(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	base := strings.Repeat("c", 40)
 
@@ -135,8 +135,8 @@ func TestSpeculativeConflictReworkOnFirstRejection(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	introRev := d.Intent.Rev
 
@@ -178,8 +178,8 @@ func TestSpeculativeTransientRejectBacksOff(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
 	for round := 0; round < 3; round++ {

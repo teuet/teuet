@@ -622,7 +622,18 @@ func readRPCError(res *http.Response, result any) error {
 		}
 	}
 	if cause != nil {
+		if cause == kernel.ErrStaleEpoch && message != cause.Error() {
+			return &reportedError{message: message, cause: cause}
+		}
 		return fmt.Errorf("%s: %w", message, cause)
 	}
 	return &rpcError{status: res.StatusCode, code: envelope.Code, message: message}
 }
+
+type reportedError struct {
+	message string
+	cause   error
+}
+
+func (e *reportedError) Error() string { return e.message }
+func (e *reportedError) Unwrap() error { return e.cause }

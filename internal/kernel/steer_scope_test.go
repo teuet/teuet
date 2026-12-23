@@ -18,6 +18,7 @@ import (
 // The dossier's handle and attempt history must survive the correction untouched (SPEC §2.7).
 func TestGoalSteerCanChangeRepoTargetsAndChecksInPlace(t *testing.T) {
 	f := newFixture(t)
+	f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
 	draft := domain.DossierDraft{
 		KRID: f.kr.ID, Owner: owner.ID,
 		Intent: domain.IntentDraft{Goal: "Fix the write amplification", Acceptance: []domain.Check{

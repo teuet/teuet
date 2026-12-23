@@ -8,7 +8,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// preMergeFixture builds a dossier with one required probe check and no repository target, and
+// preMergeFixture builds a dossier with one required probe check and optional repository targets, and
 // carries it through worker delivery. With no repository target, VerifierBeforeMerge is false
 // (SPEC §3.4), so there is no merge to gate and dispatch.PublishedVerifierRuns always reports
 // nil: every probe result recorded from here on is judged on the pre-merge leg.
@@ -18,7 +18,10 @@ func preMergeFixture(t *testing.T, targets ...domain.RepoTarget) (*fleetFixture,
 	ctx := t.Context()
 
 	draft := ff.draft()
-	draft.RepoTargets = append(draft.RepoTargets, targets...)
+	for _, target := range targets {
+		ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: target.RepoID})
+	}
+	draft.RepoTargets = targets
 	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
