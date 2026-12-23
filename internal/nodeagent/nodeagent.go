@@ -293,7 +293,7 @@ type Config struct {
 	MergeConcurrency int
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the
-	// lease_lost path). Values at or below zero use a 20-minute default.
+	// lease_lost path). Values at or below zero use DefaultDrainTimeout.
 	DrainTimeout time.Duration
 	// StateDir holds the node-local 0600 adapter process registry (SPEC §9.11): one
 	// row per run currently executing through an adapter, so a node restarted after a

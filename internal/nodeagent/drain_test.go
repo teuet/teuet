@@ -113,6 +113,39 @@ func TestNodeDrainFinishesInFlightRunAndStopsClaiming(t *testing.T) {
 	}
 }
 
+// TestDrainFinishesRunningCheckAndLeavesWaitingOne drains a node with one verifier slot and the
+// default limit: the running check may take as long as the longest measured run, and the check
+// that waits for the slot is never leased, so another node can take it (SPEC §8.1).
+func TestDrainFinishesRunningCheckAndLeavesWaitingOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newPerRunGate("v-alice", "v-bob")
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{gatedVerifierPull(t, "v-alice"), gatedVerifierPull(t, "v-bob")}}
+		ag := New(Config{NodeID: "node-alice", Concurrency: 1, VerifierConcurrency: 1},
+			client, nil, nil, nil, nil, &gatedVerifier{gate: gate}, wallClock{})
+		claimCtx, drain := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(claimCtx, t.Context()) }()
+		<-gate.started
+
+		drain()
+		time.Sleep(70 * time.Minute)
+		synctest.Wait()
+		if gate.activeCount() != 1 {
+			t.Fatal("the running check was cancelled before the drain limit")
+		}
+		gate.release("v-alice")
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].RunID != "v-alice" || client.receipts[0].Outcome != domain.RunSucceeded {
+			t.Fatalf("receipts = %+v, want v-alice succeeded", client.receipts)
+		}
+		if len(client.pulls) != 1 || client.pulls[0].Run.ID != "v-bob" {
+			t.Fatalf("queued = %+v, want v-bob not leased", client.pulls)
+		}
+	})
+}
+
 type directLedgerClient struct {
 	*fakeKernelClient
 	svc  kernel.Service
