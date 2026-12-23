@@ -34,7 +34,7 @@ Commands:
   node runs                 List this node's active runs (dossier, role, runtime, age)
   node attach <run>         Follow a run's live event stream (--tmux, or --all --tmux)
   node service              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)
-  publisher check COMMAND   Check a publisher against the contract (--target, --publish, --repository)
+  publisher check COMMAND   Check a publisher against the contract (--target, --form, --publish, --repository)
   mcp                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node
   deadman                   Check daily digest liveness and alert if missing
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)

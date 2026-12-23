@@ -403,45 +403,47 @@ func TestNowUnclaimedGroupingAndListing(t *testing.T) {
 	}
 }
 
-func TestNowTextListsDeliveredAwaitingApproveReject(t *testing.T) {
-	const (
-		delivered domain.ID = "id-dossier-deliv123"
-		also      domain.ID = "id-dossier-also9999"
-		open      domain.ID = "id-dossier-open5678"
-	)
-	since := testTime.Add(-5 * time.Minute)
-	encoded := encodeNow(domain.NowView{
-		AsOf: testTime,
-		Waiting: measured([]domain.DossierWait{
-			{DossierID: delivered, State: domain.DossierDelivered, WaitingOn: domain.WaitNone, Since: since},
-			{DossierID: open, State: domain.DossierOpen, WaitingOn: domain.WaitDeps, Since: since},
-			{DossierID: also, State: domain.DossierDelivered, WaitingOn: domain.WaitHuman, Since: since},
-		}),
-	})
-	text := formatNowWithOptions(encoded, false)
-	want := "awaiting approve/reject: deliv123, also9999"
-	if !strings.Contains(text, want) {
-		t.Fatalf("now text missing %q:\n%s", want, text)
+func TestTerminalSaysWhatIsNeeded(t *testing.T) {
+	now := func(waits ...domain.DossierWait) string {
+		return formatNowWithOptions(encodeNow(domain.NowView{AsOf: testTime, Waiting: measured(waits)}), false)
 	}
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, "open5678") && strings.Contains(line, "awaiting approve/reject") {
-			t.Fatalf("non-delivered wait listed as awaiting approve/reject: %q", line)
-		}
+	delivered := func(id domain.ID, on domain.WaitingOn) domain.DossierWait {
+		return domain.DossierWait{DossierID: id, State: domain.DossierDelivered, WaitingOn: on, Since: testTime}
 	}
-	raw, err := json.Marshal(encoded.Waiting)
-	if err != nil {
-		t.Fatal(err)
+	noNode := domain.DossierWait{DossierID: "gpu-item", State: domain.DossierOpen, WaitingOn: domain.WaitNode, Since: testTime,
+		Detail: &domain.WaitDetail{Token: kernel.CapabilityWaitPrefix + "gpu"}}
+	item := func(changed string, independence domain.ReviewerIndependence, wait *domain.DossierWait) string {
+		return formatDossierView(encodeDossier(domain.DossierView{
+			AsOf:    testTime,
+			Dossier: domain.Dossier{Delivery: &domain.Delivery{ArtifactSHA256: "abc", IntentRev: 1, DeliveredAt: testTime}},
+			Change:  &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: changed}},
+			Runs:    []domain.Run{{ID: "review", Role: domain.RunReviewer, ReviewerIndependence: independence}},
+			Wait:    wait,
+		}), testTime)
 	}
-	if !strings.Contains(string(raw), `"waiting_on":"none"`) || !strings.Contains(string(raw), `"waiting_on":"human"`) || strings.Contains(string(raw), "awaiting approve/reject") {
-		t.Fatalf("waiting JSON contract changed: %s", raw)
-	}
+	var help strings.Builder
+	Run(t.Context(), []string{"dossier", "add", "--help"}, nil, &help, &help)
 
-	none := formatNowWithOptions(encodeNow(domain.NowView{
-		AsOf:    testTime,
-		Waiting: measured([]domain.DossierWait{{DossierID: open, State: domain.DossierOpen, WaitingOn: domain.WaitDeps, Since: since}}),
-	}), false)
-	if strings.Contains(none, "awaiting approve/reject") {
-		t.Fatalf("approve/reject line without a delivered dossier:\n%s", none)
+	const outside, sameVendor = "(intent rev 1, just now)  Changed on the external system\n", "same vendor as the author"
+	for _, tc := range []struct{ name, text, want, not string }{
+		{"decisions of a person only", now(
+			delivered("alice-item", domain.WaitHuman), delivered("review-item", domain.WaitNone),
+			delivered("node-item", domain.WaitNode), delivered("outside-item", domain.WaitExternal),
+			domain.DossierWait{DossierID: "open-item", State: domain.DossierOpen, WaitingOn: domain.WaitHuman, Since: testTime},
+			delivered("bob-item", domain.WaitHuman)),
+			"  awaiting approve/reject: " + "ice-item, bob-item\n", ""},
+		{"no decision due", now(delivered("review-item", domain.WaitNone)), "waiting_on=none", "awaiting approve/reject"},
+		{"delivery from outside", item(kernel.ChangedOutside, "", nil), outside, sameVendor},
+		{"delivery of a worker", item("Adds a flag", domain.ReviewerSessionOnly, nil), sameVendor, "external system"},
+		{"missing capability in now", now(noNode), "reason=no node offers the capability gpu\n", ""},
+		{"missing capability of the item", item("", "", &noNode), "Reason:     no node offers the capability gpu\n", ""},
+		{"cost cap", help.String(), "it limits nothing", "spend cap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.text, tc.want) || tc.not != "" && strings.Contains(tc.text, tc.not) {
+				t.Fatalf("want %q and not %q in:\n%s", tc.want, tc.not, tc.text)
+			}
+		})
 	}
 }
 

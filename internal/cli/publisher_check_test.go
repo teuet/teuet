@@ -81,6 +81,24 @@ func TestPublisherCheckCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("one form", func(t *testing.T) {
+		code, out, errOut, changes := run(t, `exec "$FAKE"`, append(publish, "--form", "files")...)
+		if code != 0 || len(changes) != 1 || !strings.Contains(out, "passed       publish creates a change (files)\n") {
+			t.Fatalf("exit %d, changes %q: %s%s", code, changes, out, errOut)
+		}
+		for line := range strings.Lines(out) {
+			if strings.Contains(line, "(commit)") && !strings.HasPrefix(line, "not checked  ") {
+				t.Errorf("rule of the other form: %s", line)
+			}
+		}
+		if !strings.Contains(out, "not checked  an empty target is refused with class invalid (commit): left out by --form files\n") {
+			t.Errorf("the other form is not listed: %s", out)
+		}
+		if code, _, errOut, _ := run(t, `exec "$FAKE"`, "--form", "file"); code == 0 || !strings.Contains(errOut, `not "file"`) {
+			t.Errorf("unknown form: exit %d: %s", code, errOut)
+		}
+	})
+
 	const handshake = `{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query"],"deliveries":["files"]}`
 	for _, tc := range []struct {
 		name, script string
@@ -94,6 +112,8 @@ func TestPublisherCheckCommand(t *testing.T) {
 			"failed       an operation that was never published is unknown, with a reason (files): expected state unknown with a reason, got state submitted"},
 		{"no deliveries", `printf '%s\n' '` + strings.Replace(handshake, `["files"]`, `[]`, 1) + `'; cat >"$S/changes"`, nil, 1,
 			"failed       the handshake names kind, version, operations and deliveries: expected commit, files or both in deliveries, got []"},
+		{"a form the publisher does not list", `printf '%s\n' '` + handshake + `'; cat >"$S/changes"`, []string{"--form", "commit"}, 1,
+			"the publisher does not list the form commit"},
 		{"too long an answer", `printf '%s\n' '` + handshake + `'; read -r line; printf '%070000d\n' 0`, nil, 1,
 			"failed       answers stay within the limits (files): publisher query: invalid publisher reply: output exceeds 65536 bytes"},
 		{"forgets a withdrawn change", `"$FAKE"; grep -ls withdrawn "$S"/changes/* | xargs rm -f`, publish, 0,
@@ -105,7 +125,7 @@ func TestPublisherCheckCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errOut, _ := run(t, tc.script, tc.args...)
-			if code != tc.code || !strings.Contains(out, tc.want) {
+			if code != tc.code || !strings.Contains(out+errOut, tc.want) {
 				t.Fatalf("exit %d, want %d and %q in:\n%s%s", code, tc.code, tc.want, out, errOut)
 			}
 		})

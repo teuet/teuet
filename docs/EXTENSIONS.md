@@ -264,6 +264,9 @@ correct publisher writes nothing outside. The handshake has to arrive within 10
 seconds. The target is refused when it is empty; test the malformed targets of
 your own system yourself.
 
+When commits and files need differently shaped targets, check one form per run with
+`--form commit` or `--form files`; the rules of the other form are then `not checked`.
+
 With `--publish` it creates a change at the target for each listed form, sends
 the same content again, then other content, queries the change and withdraws it.
 Use a target where that is welcome. Files are one small text file. Commits add

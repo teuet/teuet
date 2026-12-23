@@ -61,6 +61,32 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 	}
 }
 
+func TestCapabilityWaitNamesWhatNoNodeOffers(t *testing.T) {
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ctx := t.Context()
+	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+		PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+		AllowedRepos: []domain.ID{"repo-1"},
+	}))(t)
+	node := ff.db.tx.nodes[ff.node.ID]
+	node.Capabilities = []string{"browser"}
+	put(&ff.db.tx.nodes, node.ID, node)
+	draft := ff.draft()
+	draft.RequiredCapabilities = []string{"browser", "fake", "gpu", "not:other"}
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+
+	const want = CapabilityWaitPrefix + "gpu"
+	if w := unwrap(ff.svc.DossierView(ctx, d.ID))(t).Wait; w == nil || w.WaitingOn != domain.WaitNode || w.Detail == nil || w.Detail.Token != want {
+		t.Errorf("item wait = %+v", w)
+	}
+	waits := *unwrap(ff.svc.Now(ctx))(t).Waiting.Value
+	if len(waits) != 1 || waits[0].Detail == nil || waits[0].Detail.Token != want {
+		t.Errorf("now waits = %+v", waits)
+	}
+}
+
 func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	f := newL3HoldFixture(t)
 	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{

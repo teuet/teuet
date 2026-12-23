@@ -369,7 +369,7 @@ func dossierFlags(p *options, add bool) dossierOptions {
 		tokens: optional(p, "tokens-cap", "dossier token cap", func(raw string) (int64, error) {
 			return strconv.ParseInt(raw, 10, 64)
 		}),
-		cost: optional(p, "cost-cap", "dossier spend cap in USD", dollars),
+		cost: optional(p, "cost-cap", "dossier reference cost in USD that scales cost in routing rewards; it limits nothing", dollars),
 		wall: optional(p, "wall-cap", "dossier wall time cap (Go duration)", time.ParseDuration),
 		minModelTier: optional(p, "min-model-tier", "minimum worker model tier (low, mid, high, or strong)", func(raw string) (domain.ModelTier, error) {
 			tier := domain.ModelTier(raw)
