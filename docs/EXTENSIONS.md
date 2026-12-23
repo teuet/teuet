@@ -86,9 +86,10 @@ ends it at once and touches no other token.
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
   `GET /api/v1/views/attention` returns the caller's attention view. Require
-  `contract_version: 4` on versioned views. Send only declared fields. Check
-  status and `error`/`code` on failure. Some node and deadman POSTs wrap success
-  in `result`.
+  `contract_version: 4` on versioned views. Send only declared fields; a refused
+  body is answered with the field and what was expected, never its value. Durations
+  are whole nanoseconds. Check status and `error`/`code` on failure. Some node
+  and deadman POSTs wrap success in `result`.
 - **Events.** Page `GET /api/v1/events?after=0&limit=100` or subscribe to
   `GET /api/v1/events/stream`. SSE `id` is the decimal cursor, `event` the kind,
   and `data` the JSON row with `cursor` and `event`. Deduplicate by `event.event_id`.

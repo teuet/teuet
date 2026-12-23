@@ -83,7 +83,8 @@ func (s *fixtureS3) object(hash domain.Hash) []byte {
 	return s.objects[hash]
 }
 
-func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
+func newFixtureS3(t *testing.T) (*fixtureS3, cas.Store) {
+	t.Helper()
 	s3 := &fixtureS3{objects: make(map[domain.Hash][]byte)}
 	s3Server := httptest.NewServer(s3)
 	t.Cleanup(s3Server.Close)
@@ -92,6 +93,11 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 		AccessKeyID: "fixture-access", SecretAccessKey: "fixture-signing-key", UsePathStyle: true, Clock: &clock{at: fleetStart},
 	})
 	check(t, err)
+	return s3, objects
+}
+
+func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
+	s3, objects := newFixtureS3(t)
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
 	g := newGitRepo(t)
 	g.commit("Remote node starting point")

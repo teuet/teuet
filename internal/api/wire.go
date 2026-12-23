@@ -3,9 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -99,16 +99,28 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func readJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	body := http.MaxBytesReader(w, r.Body, maxRequest)
 	defer body.Close()
-	var value *T
-	err := jsonv2.UnmarshalRead(body, &value, jsonv2.RejectUnknownMembers(true), jsonv2.MatchCaseInsensitiveNames(true))
-	if err == nil && value != nil {
-		return *value, nil
-	}
+	data, err := io.ReadAll(body)
 	var sizeError *http.MaxBytesError
 	if errors.As(err, &sizeError) {
 		return *new(T), errTooLarge
 	}
-	return *new(T), errBadRequest
+	if err != nil {
+		return *new(T), errBadRequest
+	}
+	var value *T
+	err = domain.DecodeJSON(data, &value, domain.RejectUnknownFields, domain.IgnoreFieldCase)
+	var refused *domain.JSONError
+	if errors.As(err, &refused) {
+		return *new(T), invalidBody(refused.Problem)
+	}
+	if value == nil {
+		return *new(T), invalidBody("document: expected a value, not null")
+	}
+	return *value, nil
+}
+
+func invalidBody(problem string) error {
+	return &rpcError{errBadRequest.status, errBadRequest.code, errBadRequest.message + ": " + problem}
 }
 
 func query[T any](rt router, pattern string, permitted access, read func(*http.Request, domain.AuthenticatedPrincipal) (T, error)) {

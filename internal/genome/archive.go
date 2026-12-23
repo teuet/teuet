@@ -3,7 +3,6 @@ package genome
 import (
 	"bytes"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -56,7 +55,7 @@ func ExportPolicyPack(v domain.GenomeVersion) ([]byte, error) {
 // DecodePolicyPackArchive verifies the format and content digest before use.
 func DecodePolicyPackArchive(data []byte) (PolicyPackArchive, error) {
 	var archive PolicyPackArchive
-	if err := jsonv2.Unmarshal(data, &archive, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := domain.DecodeJSON(data, &archive, domain.RejectUnknownFields); err != nil {
 		return PolicyPackArchive{}, fmt.Errorf("decode policy pack archive: %w", err)
 	}
 	return archive, archive.verify()
@@ -118,7 +117,7 @@ func (a PolicyPackArchive) Delta(current domain.PolicyPackPayload) (*domain.Poli
 		return nil, err
 	}
 	var next domain.PolicyPackPayload
-	if err := jsonv2.Unmarshal(content, &next, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := domain.DecodeJSON(content, &next, domain.RejectUnknownFields); err != nil {
 		return nil, fmt.Errorf("decode policy pack content: %w", err)
 	}
 

@@ -177,6 +177,7 @@ type agent struct {
 	lastConfigExists bool
 	lastConfigErrKey string
 	configError      string
+	leaseError       string // why the last granted lease could not be read; guarded by mu
 
 	// instance is a random id generated once for this `node run` process (SPEC §8.3, §9.3):
 	// it lets the kernel tell this instance from the one that ran before or after it on the
@@ -1019,7 +1020,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
 	if err != nil {
 		return false, err
 	}
@@ -2887,8 +2888,11 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	concZero := a.concurrency == 0
 	configErr := a.configError
+	if a.leaseError != "" {
+		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
+	}
 	if a.supersededLocked() {
-		configErr = "" // node.json belongs to the process that took over
+		configErr = "" // the process that took over reports its own
 	}
 	failure := a.upgradeFailure
 	var upgrade *domain.NodeUpgradeReport
@@ -3450,6 +3454,27 @@ func notifySlotLocked(notify *chan struct{}) {
 	*notify = make(chan struct{})
 }
 
+// pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
+// the heartbeat until a lease could be read: an answer without a lease does not show that the next
+// one is readable (SPEC §8.3).
+func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	pull, err := a.client.PullLease(ctx, req)
+	problem := ""
+	if errors.Is(err, kernel.ErrUnreadable) {
+		problem = "lease request: " + err.Error()
+	} else if err != nil || !pull.Leased || pull.Run == nil {
+		return pull, err
+	}
+	a.mu.Lock()
+	changed := problem != a.leaseError
+	a.leaseError = problem
+	a.mu.Unlock()
+	if changed && problem != "" {
+		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
+	}
+	return pull, err
+}
+
 // claimLease issues one PullLease RPC, reporting the grant only to its own caller:
 // idle.poll coalesces this call itself across idle slots with the same role
 // filter, sending one request per class per round (SPEC §4.1, §8.3).
@@ -3461,7 +3486,7 @@ func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{
 		NodeID: a.cfg.NodeID, OnlyRoles: onlyRoles, ExcludeRoles: excludeRoles,
 	})
 	if err != nil {

@@ -909,7 +909,7 @@ func (s *service) recordNodeConfigError(ctx context.Context, node domain.Node, r
 		}
 		question := ""
 		if reason != "" {
-			question = fmt.Sprintf("Node %s rejected a config change: %s", node.ID, reason)
+			question = fmt.Sprintf("Node %s reported a problem: %s", node.ID, reason)
 		}
 		opt := nodeUpgradeAskAcknowledgeOption
 		alreadyOpen := false

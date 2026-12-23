@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -327,7 +328,7 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
 			asks, err := r.Asks(x.ctx, nil)
 			for _, ask := range asks {
-				if ask.State == domain.AskOpen && strings.Contains(ask.Question, "rejected a config change") {
+				if ask.State == domain.AskOpen && strings.Contains(ask.Question, "reported a problem") {
 					open++
 				}
 			}
@@ -368,4 +369,52 @@ type heartbeatRecorder struct {
 func (c *heartbeatRecorder) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
 	c.last = req
 	return c.KernelClient.Heartbeat(ctx, req)
+}
+
+type cannedLeases struct {
+	KernelClient
+	pull func() (kernel.PullLeaseResult, error)
+}
+
+func (c cannedLeases) PullLease(context.Context, kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	return c.pull()
+}
+
+// TestUnreadableLeaseIsReported: a node that cannot read a lease logs each new cause once and shows it
+// in the ledger until it has read a lease (SPEC §8.3).
+func TestUnreadableLeaseIsReported(t *testing.T) {
+	x, _ := configuredLedger(t)
+	path := filepath.Join(t.TempDir(), NodeConfigName)
+	writeConfigFile(t, path, `{`+aliceRuntime+`}`)
+	a := configuredNode(x, path)
+	log := a.cfg.Stderr.(*syncBuffer)
+	var answer kernel.PullLeaseResult
+	var failure error
+	a.client = cannedLeases{a.client, func() (kernel.PullLeaseResult, error) { return answer, failure }}
+	step := func(name string, pull kernel.PullLeaseResult, err error, lines int, shown string) {
+		t.Helper()
+		answer, failure = pull, err
+		for range 3 {
+			_, _ = a.claimLease(x.ctx, nil, nil)
+			x.ok(a.sendHeartbeat(x.ctx))
+		}
+		x.equal(name+": lines in the log", strings.Count(log.String(), "lease request:"), lines)
+		now, err := x.l0.Now(x.ctx)
+		x.ok(err)
+		var open []string
+		for _, entry := range *now.Inbox.Value {
+			for _, ask := range entry.Asks {
+				open = append(open, ask.Question)
+			}
+		}
+		if shown == "" && len(open) != 0 || shown != "" && (len(open) != 1 || !strings.Contains(open[0], shown)) {
+			t.Fatalf("%s: now shows %q, want %q", name, open, shown)
+		}
+	}
+	unreadable := func(field string) error { return fmt.Errorf("%w: field %q", kernel.ErrUnreadable, field) }
+	step("unreachable server", kernel.PullLeaseResult{}, errors.New("connection refused"), 0, "")
+	step("unreadable", kernel.PullLeaseResult{}, unreadable("WallCap"), 1, "WallCap")
+	step("nothing to lease", kernel.PullLeaseResult{}, nil, 1, "WallCap")
+	step("another cause", kernel.PullLeaseResult{}, unreadable("Brief"), 2, "Brief")
+	step("a lease", kernel.PullLeaseResult{Leased: true, Run: &domain.Run{ID: "run"}}, nil, 2, "")
 }
