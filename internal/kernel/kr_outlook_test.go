@@ -21,9 +21,9 @@ func TestKROutlookOwnerAndETA(t *testing.T) {
 		}
 		put(&tx.dossiers, id, domain.Dossier{ID: id, State: domain.DossierConfirmed, ComplexityTier: &tier, ConfirmedAt: &confirmed})
 		elapsed := []time.Duration{10, 20, 4, 90}[i] * time.Minute
-		put(&tx.runs, id, domain.Run{ID: id, DossierID: &id, StartedAt: before.Add(-elapsed), EndedAt: &before})
+		put(&tx.runs, id, domain.Run{ID: id, DossierID: &id, QueuedAt: before.Add(-elapsed), LeasedAt: new(before.Add(-elapsed)), EndedAt: &before})
 	}
-	put(&tx.runs, "shadow", domain.Run{ID: "shadow", DossierID: ptr(domain.ID("history-1")), ShadowProposalID: ptr(domain.ID("proposal")), StartedAt: before.Add(-time.Hour), EndedAt: &before})
+	put(&tx.runs, "shadow", domain.Run{ID: "shadow", DossierID: ptr(domain.ID("history-1")), ShadowProposalID: ptr(domain.ID("proposal")), QueuedAt: before.Add(-time.Hour), EndedAt: &before})
 	for _, d := range []domain.Dossier{
 		{ID: "open-1", Owner: "bob", State: domain.DossierOpen, ComplexityTier: ptr(domain.ComplexityM)},
 		{ID: "open-2", Owner: "bob", State: domain.DossierOpen, ComplexityTier: ptr(domain.ComplexityM)},
@@ -61,7 +61,7 @@ func TestKROutlookOwnerAndETA(t *testing.T) {
 			ComplexityTier: ptr(domain.ComplexityM), ConfirmedAt: &before,
 		})
 		put(&f.db.tx.runs, history, domain.Run{
-			ID: history, DossierID: &history, StartedAt: before.Add(-15 * time.Minute), EndedAt: &before,
+			ID: history, DossierID: &history, QueuedAt: before.Add(-15 * time.Minute), LeasedAt: new(before.Add(-15 * time.Minute)), EndedAt: &before,
 		})
 		draft := f.draft()
 		draft.KRID, draft.ComplexityTier = kr.ID, ptr(domain.ComplexityM)

@@ -121,7 +121,7 @@ func TestActionTokenFindingReplay(t *testing.T) {
 	}
 	run := domain.Run{
 		ID: "audit-run", DossierID: &f.d.ID, IntentRev: f.d.Intent.Rev, Role: domain.RunAuditor, Runtime: "audit",
-		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: "p", StartedAt: finding.CreatedAt,
+		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: "p", QueuedAt: finding.CreatedAt,
 	}
 	finding.AuditorRunID = run.ID
 	check(t, f.db.Update(ctx, func(tx store.Tx) error {

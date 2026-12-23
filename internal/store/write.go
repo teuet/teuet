@@ -647,7 +647,7 @@ func runValues(d domain.Run) []any {
 		unixMicro(d.LeaseExpiresAt), unixMicro(d.LastEventAt), nullString(d.SessionID), nullString(string(d.PoolID)),
 		nullString(d.ShardKey), nullString(d.WorktreePath), nullString(string(d.ReviewerIndependence)),
 		d.RouterStateVer, d.PolicyPackVer, d.IntentRev, d.Tokens, d.ReservedCost, d.Cost, d.CostBasis,
-		d.StartedAt.UnixMicro(), unixMicro(d.EndedAt), d.Outcome, d.FailoverFrom, d.Provenance,
+		d.QueuedAt.UnixMicro(), unixMicro(d.LeasedAt), unixMicro(d.EndedAt), d.Outcome, d.FailoverFrom, d.Provenance,
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
 		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns,
@@ -678,8 +678,13 @@ func (t *ledgerTx) InsertArtifactLink(ctx context.Context, d domain.ArtifactLink
 }
 
 func (t *ledgerTx) InsertProbeResult(ctx context.Context, d domain.ProbeResult, e domain.AuditRow) error {
+	var pkgDurs map[string]int64
+	if len(d.PackageDurations) > 0 {
+		pkgDurs = d.PackageDurations
+	}
 	return t.insertRecord(ctx, e, domain.EntityProbe, d.ID, "probe_results", probeColumns,
-		d.ID, d.DossierID, d.IntentRev, d.DeliverySHA256, d.CheckID, d.RunID, d.EvidenceSHA256, d.Result, d.RecordedAt.UnixMicro())
+		d.ID, d.DossierID, d.IntentRev, d.DeliverySHA256, d.CheckID, d.RunID, d.EvidenceSHA256, d.Result, d.RecordedAt.UnixMicro(),
+		d.DurationMs, jsonColumn{value: pkgDurs, nullable: true})
 }
 
 func (t *ledgerTx) InsertVerdict(ctx context.Context, d domain.Verdict, e domain.AuditRow) error {

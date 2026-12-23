@@ -19,7 +19,7 @@ func TestProposalSubmissionFencesBeforeBootstrap(t *testing.T) {
 	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
 	run := domain.Run{
 		ID: ids.NewID(), Role: domain.RunProposer, NodeID: "node", Runtime: "fake",
-		LeaseEpoch: 2, LeaseExpiresAt: new(clock.at.Add(time.Minute)), StartedAt: clock.at,
+		LeaseEpoch: 2, LeaseExpiresAt: new(clock.at.Add(time.Minute)), QueuedAt: clock.at,
 		RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {

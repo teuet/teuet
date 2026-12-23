@@ -23,11 +23,11 @@ var metricReasonCases = []struct {
 	{"no_window_observations", nil},
 	{"no_window_observations_baseline_excluded", map[string]any{"excluded": 15}},
 	{"no_window_observations_fleet_excluded", nil},
-	{"no_historical_tier_measurements_wall_time", nil},
+	{"no_historical_tier_measurements_working_time", nil},
 	{"no_historical_tier_measurements_token", nil},
-	{"no_window_tier_measurements_wall_time", nil},
+	{"no_window_tier_measurements_working_time", nil},
 	{"no_window_tier_measurements_token", nil},
-	{"tier_expected_median_zero_wall_time", nil},
+	{"tier_expected_median_zero_working_time", nil},
 	{"tier_expected_median_zero_token", nil},
 }
 

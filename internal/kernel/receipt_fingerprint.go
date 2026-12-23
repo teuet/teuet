@@ -55,13 +55,15 @@ type receiptFingerprintDelivery struct {
 }
 
 type receiptFingerprintProbe struct {
-	DeliverySHA256 domain.Hash
-	CheckID        domain.ID
-	EvidenceSHA256 domain.Hash
-	Result         domain.VerificationResult
-	ReusedFrom     domain.Hash
-	TestedCommit   string `json:",omitempty"`
-	ScopedBase     string `json:",omitempty"`
+	DeliverySHA256   domain.Hash
+	CheckID          domain.ID
+	EvidenceSHA256   domain.Hash
+	Result           domain.VerificationResult
+	ReusedFrom       domain.Hash
+	TestedCommit     string           `json:",omitempty"`
+	ScopedBase       string           `json:",omitempty"`
+	DurationMs       *int64           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
 // fingerprintReceipt receives the validated, normalized receipt.

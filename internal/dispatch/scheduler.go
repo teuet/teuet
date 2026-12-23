@@ -241,7 +241,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	static := true
 	if s.genome != nil && !isDeterministicRole(run.Role) {
 		scored, err := s.genome.ScoreArms(ctx, r, genome.ScoreRequest{
-			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: avoid.Runtime, WorkerVendor: avoid.Vendor, Candidates: candidates, Now: run.StartedAt,
+			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: avoid.Runtime, WorkerVendor: avoid.Vendor, Candidates: candidates, Now: run.QueuedAt,
 		})
 		if err != nil {
 			return nil, err
@@ -544,7 +544,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
 		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
-		StartedAt:        now,
+		QueuedAt:         now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
 		ShadowProposalID: shadowProposalID,
@@ -973,7 +973,7 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		ranked, held := vendor.hold(ranked, now.Sub(run.StartedAt))
+		ranked, held := vendor.hold(ranked, now.Sub(run.QueuedAt))
 		if req.Target != nil {
 			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
 		}
@@ -1016,6 +1016,9 @@ queue:
 		leased.RouterStateVer = selected.routerVersion()
 		leased.NodeID = req.NodeID
 		leased.LeaseEpoch = 1
+		if leased.LeasedAt == nil {
+			leased.LeasedAt = &now
+		}
 		nonce := string(s.ids.NewID())
 		leased.LeaseNonceHash = LeaseNonceHash(nonce)
 		leased.LeaseExpiresAt = &expires
@@ -1339,8 +1342,8 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 
 		oldEpoch := run.LeaseEpoch
 		ended := now
-		if ended.Before(run.StartedAt) {
-			ended = run.StartedAt
+		if ended.Before(run.QueuedAt) {
+			ended = run.QueuedAt
 		}
 		if unknownRuns == nil {
 			effects, err := tx.SideEffects(ctx, nil)
@@ -2907,7 +2910,7 @@ func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (
 		if c := b.EndedAt.Compare(*a.EndedAt); c != 0 {
 			return c
 		}
-		return b.StartedAt.Compare(a.StartedAt)
+		return b.QueuedAt.Compare(a.QueuedAt)
 	})
 	return stopped, nil
 }
@@ -3430,7 +3433,7 @@ func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) 
 		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Outcome == nil || *run.Outcome != domain.RunSucceeded || run.IntentRev != d.Intent.Rev {
 			continue
 		}
-		if best.ID == "" || run.StartedAt.After(best.StartedAt) || (run.StartedAt.Equal(best.StartedAt) && run.ID > best.ID) {
+		if best.ID == "" || run.QueuedAt.After(best.QueuedAt) || (run.QueuedAt.Equal(best.QueuedAt) && run.ID > best.ID) {
 			best = run
 		}
 	}

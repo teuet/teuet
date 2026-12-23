@@ -12,7 +12,7 @@ func TestBoardPipelineAuditFlagged(t *testing.T) {
 	ended := at.Add(time.Hour)
 	failed := domain.RunFailed
 	auditor := func(outcome *domain.RunOutcome) []domain.Run {
-		return []domain.Run{{ID: "a1", Role: domain.RunAuditor, StartedAt: at, EndedAt: &ended, Outcome: outcome}}
+		return []domain.Run{{ID: "a1", Role: domain.RunAuditor, QueuedAt: at, EndedAt: &ended, Outcome: outcome}}
 	}
 	finding := func(s domain.FindingState) domain.AuditFinding {
 		return domain.AuditFinding{AuditorRunID: "a1", State: s}

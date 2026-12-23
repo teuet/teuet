@@ -354,7 +354,9 @@ type VerifyResult struct {
 	Regression bool `json:"regression,omitempty"`
 	// BrokenOnBase lists the packages the scoped check skipped because they also fail on
 	// the base commit (SPEC §4.11, requirement 1).
-	BrokenOnBase []string `json:"broken_on_base,omitempty"`
+	BrokenOnBase     []string         `json:"broken_on_base,omitempty"`
+	DurationMs       *int64           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
 // Verifier runs one deterministic acceptance check out of process (SPEC §12.1–§12.2).

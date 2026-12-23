@@ -93,7 +93,7 @@ func TestCoordinatorAvoidsRuntimeExcludedByItsItems(t *testing.T) {
 		claude := codex
 		claude.ID, claude.Runtime = "pool-b", "claude"
 		tx.pools[claude.ID] = claude
-		run := domain.Run{ID: "run-coord", Role: domain.RunCoordinator, ShardKey: "KR:kr-1", StartedAt: now}
+		run := domain.Run{ID: "run-coord", Role: domain.RunCoordinator, ShardKey: "KR:kr-1", QueuedAt: now}
 		tx.runs[run.ID] = run
 		for i, caps := range items {
 			d := base

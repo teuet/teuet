@@ -433,7 +433,7 @@ func enrichDesignStep(d domain.Dossier, f *dossierFacts, dlinks []domain.Artifac
 	for i := range f.runs {
 		rn := &f.runs[i]
 		if rn.Role == domain.RunWorker && rn.IntentRev == d.Intent.Rev && rn.ShadowProposalID == nil {
-			if firstWorker == nil || rn.StartedAt.Before(firstWorker.StartedAt) || (rn.StartedAt.Equal(firstWorker.StartedAt) && rn.ID < firstWorker.ID) {
+			if firstWorker == nil || rn.QueuedAt.Before(firstWorker.QueuedAt) || (rn.QueuedAt.Equal(firstWorker.QueuedAt) && rn.ID < firstWorker.ID) {
 				firstWorker = rn
 			}
 		}
@@ -537,7 +537,7 @@ func roleRuns(f *dossierFacts, role domain.RunRole) []domain.Run {
 			out = append(out, r)
 		}
 	}
-	slices.SortFunc(out, func(a, b domain.Run) int { return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID)) })
+	slices.SortFunc(out, func(a, b domain.Run) int { return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID)) })
 	return out
 }
 
@@ -550,9 +550,18 @@ func step(stage domain.PipelineStage, status domain.PipelineStatus, attempts int
 	s := domain.PipelineStep{Stage: stage, Status: status, Attempts: attempts}
 	if run != nil {
 		s.RunID, s.EndedAt = run.ID, run.EndedAt
-		if run.EndedAt != nil && !run.StartedAt.IsZero() && !run.EndedAt.Before(run.StartedAt) {
-			seconds := run.EndedAt.Sub(run.StartedAt).Seconds()
-			s.DurationSeconds = &seconds
+		if run.EndedAt != nil {
+			if d, ok := run.WorkingTime(*run.EndedAt); ok {
+				seconds := d.Seconds()
+				s.WorkingSeconds = &seconds
+			}
+			if !run.QueuedAt.IsZero() {
+				waiting := run.WaitingTime(*run.EndedAt).Seconds()
+				s.WaitingSeconds = &waiting
+			}
+		} else if run.LeasedAt != nil && !run.QueuedAt.IsZero() {
+			waiting := run.WaitingTime(*run.LeasedAt).Seconds()
+			s.WaitingSeconds = &waiting
 		}
 		if status == domain.PipelineSkipped && runCancelled(run) {
 			s.SkipReason = "run_cancelled"

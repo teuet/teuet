@@ -100,8 +100,10 @@ type ProbeEvidence struct {
 	ReusedFrom domain.Hash `json:",omitempty"`
 	// TestedCommit is the commit the check ran on when the node chose it instead of the
 	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
-	TestedCommit string `json:",omitempty"`
-	ScopedBase   string `json:",omitempty"`
+	TestedCommit     string           `json:",omitempty"`
+	ScopedBase       string           `json:",omitempty"`
+	DurationMs       *int64           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
 // ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).

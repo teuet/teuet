@@ -21,16 +21,16 @@ func TestWorkerHistoryThirdRoundAndReviewerIsolation(t *testing.T) {
 	// Round 1 by claude/sonnet-4: rejected by reviewer.
 	r1 := domain.Run{
 		ID: "run-w1", DossierID: &d.ID, Role: domain.RunWorker,
-		Runtime: "claude", Model: strPtr("sonnet-4"), IntentRev: d.Intent.Rev, StartedAt: now,
+		Runtime: "claude", Model: strPtr("sonnet-4"), IntentRev: d.Intent.Rev, QueuedAt: now,
 	}
 	// Round 2 by codex/gpt-5: failed required check + rejected by reviewer.
 	r2 := domain.Run{
 		ID: "run-w2", DossierID: &d.ID, Role: domain.RunWorker,
-		Runtime: "codex", Model: strPtr("gpt-5"), IntentRev: d.Intent.Rev, StartedAt: now.Add(time.Minute),
+		Runtime: "codex", Model: strPtr("gpt-5"), IntentRev: d.Intent.Rev, QueuedAt: now.Add(time.Minute),
 	}
 	v2 := domain.Run{
 		ID: "run-v2", DossierID: &d.ID, Role: domain.RunVerifier,
-		IntentRev: d.Intent.Rev, StartedAt: now.Add(2 * time.Minute),
+		IntentRev: d.Intent.Rev, QueuedAt: now.Add(2 * time.Minute),
 		ErrorMessage: "TestParserEmpty failed: nil pointer dereference",
 	}
 	tx.runs[r1.ID], tx.runs[r2.ID], tx.runs[v2.ID] = r1, r2, v2
@@ -262,7 +262,7 @@ func TestWorkerBriefKeepsNewestAnswerWhenHistoryIsCut(t *testing.T) {
 		id := domain.ID(fmt.Sprintf("run-%d", i))
 		tx.runs[id] = domain.Run{
 			ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-			StartedAt: now.Add(time.Duration(i) * time.Minute),
+			QueuedAt: now.Add(time.Duration(i) * time.Minute),
 		}
 		d.Attempts = append(d.Attempts, domain.Attempt{
 			AttemptNo: i, IntentRev: d.Intent.Rev, RunIDs: []domain.ID{id},
@@ -423,10 +423,10 @@ func TestCoordinatorReworkDoesNotBleedRejectionsOrChecks(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	tx, d, _, _ := seedBasicFixture(now)
 
-	r1 := domain.Run{ID: "run-w1", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "claude", Model: strPtr("sonnet-4"), IntentRev: d.Intent.Rev, StartedAt: now}
-	r2 := domain.Run{ID: "run-w2", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex", Model: strPtr("gpt-5"), IntentRev: d.Intent.Rev, StartedAt: now.Add(2 * time.Minute)}
-	v1 := domain.Run{ID: "run-v1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, StartedAt: now.Add(time.Minute), ErrorMessage: "delivery-1 check boom"}
-	v2 := domain.Run{ID: "run-v2", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, StartedAt: now.Add(3 * time.Minute)}
+	r1 := domain.Run{ID: "run-w1", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "claude", Model: strPtr("sonnet-4"), IntentRev: d.Intent.Rev, QueuedAt: now}
+	r2 := domain.Run{ID: "run-w2", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex", Model: strPtr("gpt-5"), IntentRev: d.Intent.Rev, QueuedAt: now.Add(2 * time.Minute)}
+	v1 := domain.Run{ID: "run-v1", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, QueuedAt: now.Add(time.Minute), ErrorMessage: "delivery-1 check boom"}
+	v2 := domain.Run{ID: "run-v2", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev, QueuedAt: now.Add(3 * time.Minute)}
 	tx.runs[r1.ID], tx.runs[r2.ID], tx.runs[v1.ID], tx.runs[v2.ID] = r1, r2, v1, v2
 
 	h1, h2 := domain.Hash("sha-deliv-1"), domain.Hash("sha-deliv-2")
@@ -543,7 +543,7 @@ func TestWorkerHistoryAndObjectionsCutByAgeNotID(t *testing.T) {
 		rid := domain.ID(fmt.Sprintf("run-r%d", i))
 		tx.runs[rid] = domain.Run{
 			ID: rid, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "claude", Model: strPtr("sonnet-4"),
-			IntentRev: d.Intent.Rev, StartedAt: now.Add(time.Duration(i) * 10 * time.Minute),
+			IntentRev: d.Intent.Rev, QueuedAt: now.Add(time.Duration(i) * 10 * time.Minute),
 		}
 		d.Attempts = append(d.Attempts, domain.Attempt{
 			AttemptNo: i, IntentRev: d.Intent.Rev,

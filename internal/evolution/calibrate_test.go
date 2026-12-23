@@ -30,7 +30,7 @@ func seedCalibration(t *testing.T, n int) (*evoFixture, time.Time) {
 			ctx := t.Context()
 			run := domain.Run{
 				ID: id + "-worker", DossierID: &id, Role: domain.RunWorker, IntentRev: 1,
-				StartedAt: baseTime, EndedAt: ptr(baseTime.Add(time.Hour)),
+				QueuedAt: baseTime, EndedAt: ptr(baseTime.Add(time.Hour)),
 				Cost: ptr(float64(i)), CostBasis: ptr(domain.BasisMeasured), Outcome: ptr(domain.RunSucceeded),
 			}
 			if err := tx.InsertRun(ctx, run, f.ev(domain.EventRunCompleted, domain.EntityRun, run.ID, &id, *run.EndedAt)); err != nil {
@@ -42,7 +42,7 @@ func seedCalibration(t *testing.T, n int) (*evoFixture, time.Time) {
 				{ID: id + "-probe", Role: domain.RunVerifier, Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)},
 				{ID: id + "-future", Role: domain.RunWorker, Cost: ptr(500.0), CostBasis: ptr(domain.BasisMeasured), EndedAt: ptr(now.Add(time.Hour))},
 			} {
-				extra.DossierID, extra.IntentRev, extra.StartedAt, extra.Outcome = &id, 1, run.StartedAt, run.Outcome
+				extra.DossierID, extra.IntentRev, extra.QueuedAt, extra.Outcome = &id, 1, run.QueuedAt, run.Outcome
 				if extra.EndedAt == nil {
 					extra.EndedAt = run.EndedAt
 				}
@@ -331,7 +331,7 @@ func TestCalibrationFutileReworkRecommendsCut(t *testing.T) {
 			}
 			run := domain.Run{
 				ID: id + "-worker", DossierID: &id, Role: domain.RunWorker, IntentRev: 1,
-				StartedAt: at, EndedAt: ptr(at.Add(30 * time.Minute)),
+				QueuedAt: at, EndedAt: ptr(at.Add(30 * time.Minute)),
 				Cost: ptr(1.5), CostBasis: ptr(domain.BasisMeasured), Outcome: ptr(domain.RunFailed),
 				Provenance: ptr(domain.RunFromRework),
 			}

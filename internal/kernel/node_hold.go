@@ -52,7 +52,7 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 		if run.EndedAt == nil {
 			return d, nil
 		}
-		if last == nil || run.StartedAt.After(last.StartedAt) {
+		if last == nil || run.QueuedAt.After(last.QueuedAt) {
 			last = &runs[i]
 		}
 	}

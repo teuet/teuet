@@ -62,7 +62,7 @@ func TestSessionlessWorkerFailuresBackOffAndPark(t *testing.T) {
 
 		run := domain.Run{ID: "w-1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, PoolID: pool.ID, IntentRev: d.Intent.Rev}
 		expires := now.Add(2 * time.Minute)
-		run.LeaseEpoch, run.LeaseExpiresAt, run.StartedAt = 1, &expires, now
+		run.LeaseEpoch, run.LeaseExpiresAt, run.QueuedAt = 1, &expires, now
 		tx.runs[run.ID] = run
 
 		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires)
@@ -132,7 +132,7 @@ func TestSessionlessWorkerFailuresBackOffAndPark(t *testing.T) {
 
 		run := domain.Run{ID: "w-5", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, PoolID: pool.ID, IntentRev: d.Intent.Rev}
 		expires := now.Add(2 * time.Minute)
-		run.LeaseEpoch, run.LeaseExpiresAt, run.StartedAt = 1, &expires, now
+		run.LeaseEpoch, run.LeaseExpiresAt, run.QueuedAt = 1, &expires, now
 		tx.runs[run.ID] = run
 
 		results, err := s.HeartbeatExpiry(ctx, tx, pools, expires)
@@ -172,7 +172,7 @@ func TestEnqueueAppliesLeaseEligibility(t *testing.T) {
 		{Name: "claude-mid", Tier: domain.TierMid},
 	}
 	tx.pools[poolB.ID] = poolB
-	tx.runs["run-busy"] = domain.Run{ID: "run-busy", Role: domain.RunWorker, Runtime: "codex", PoolID: poolA.ID, NodeID: node.ID, LeaseEpoch: 1, StartedAt: now}
+	tx.runs["run-busy"] = domain.Run{ID: "run-busy", Role: domain.RunWorker, Runtime: "codex", PoolID: poolA.ID, NodeID: node.ID, LeaseEpoch: 1, QueuedAt: now}
 
 	sched := New(&seqIDs{})
 	res, err := enqueueRouted(t, sched, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})

@@ -22,7 +22,7 @@ func TestQueueOrder(t *testing.T) {
 		started   bool
 	}
 	entryOf := func(role domain.RunRole, objective int, queued time.Duration, mutate ...func(*entry)) entry {
-		e := entry{run: domain.Run{ID: "run-m", Role: role, DossierID: &item, StartedAt: now.Add(queued)}, objective: objective}
+		e := entry{run: domain.Run{ID: "run-m", Role: role, DossierID: &item, QueuedAt: now.Add(queued)}, objective: objective}
 		if role == domain.RunCoordinator || role == domain.RunProposer {
 			e.run.DossierID = nil
 		}
@@ -81,7 +81,7 @@ func TestQueueOrder(t *testing.T) {
 		add := func(id domain.ID, mutate func(*domain.Dossier, *domain.Run)) {
 			d := base
 			d.ID = "item-" + id
-			run := domain.Run{ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, StartedAt: now}
+			run := domain.Run{ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, QueuedAt: now}
 			mutate(&d, &run)
 			tx.dossiers[d.ID] = d
 			tx.runs[id] = run
@@ -95,8 +95,8 @@ func TestQueueOrder(t *testing.T) {
 		})
 		add("d-priority", func(d *domain.Dossier, _ *domain.Run) { d.Priority = new(3) })
 		add("e-emergency", func(d *domain.Dossier, _ *domain.Run) { d.KRID = "kr-0" })
-		tx.runs["f-coordinator"] = domain.Run{ID: "f-coordinator", Role: domain.RunCoordinator, ShardKey: "KR:kr-1#2", StartedAt: now}
-		tx.runs["g-split-objective"] = domain.Run{ID: "g-split-objective", Role: domain.RunCoordinator, ShardKey: "O:obj-1#2", StartedAt: now}
+		tx.runs["f-coordinator"] = domain.Run{ID: "f-coordinator", Role: domain.RunCoordinator, ShardKey: "KR:kr-1#2", QueuedAt: now}
+		tx.runs["g-split-objective"] = domain.Run{ID: "g-split-objective", Role: domain.RunCoordinator, ShardKey: "O:obj-1#2", QueuedAt: now}
 
 		s := New(&seqIDs{prefix: "order"})
 		var got []domain.ID

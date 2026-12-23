@@ -37,7 +37,7 @@ func TestEfficiencyViewBoundedWorkLiveSize(t *testing.T) {
 		cost := float64(i%97) + 1
 		run := domain.Run{
 			ID: domain.ID(fmt.Sprintf("run-%05d", i)), DossierID: &id, Role: domain.RunWorker, Runtime: "local",
-			StartedAt: confirmedAt.Add(-time.Minute), EndedAt: &confirmedAt, Cost: &cost, CostBasis: &measured,
+			QueuedAt: confirmedAt.Add(-time.Minute), EndedAt: &confirmedAt, Cost: &cost, CostBasis: &measured,
 		}
 		put(&f.db.tx.runs, run.ID, run)
 	}

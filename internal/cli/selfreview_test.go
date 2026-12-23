@@ -831,7 +831,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		Waiting: measured([]domain.DossierWait{}),
 		ActiveRuns: measured([]domain.ActiveRun{{Run: domain.Run{
 			ID: runID, DossierID: ptr(dos1ID), Role: domain.RunWorker, Runtime: "fake", NodeID: "node-1",
-			LeaseEpoch: 1, StartedAt: testTime.Add(-time.Minute), PolicyPackVer: "policy-v2",
+			LeaseEpoch: 1, QueuedAt: testTime.Add(-time.Minute), PolicyPackVer: "policy-v2",
 			ShadowProposalID: ptr(shdProp), TriggerKind: "shadow",
 		}}}),
 		Unclaimed:      measured([]domain.UnclaimedItem{}),
@@ -939,14 +939,14 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 			},
 		},
 		Predictability: []domain.TierPredictability{{
-			Tier:              domain.ComplexityM,
-			SampleSize:        12,
-			ExpectedWallSec:   measured(60.0),
-			ExpectedTokens:    domain.Unavailable[float64]("tokens_missing", testTime),
-			MedianWallRatio:   measured(1.05),
-			P95WallRatio:      measured(1.80),
-			MedianTokensRatio: domain.Unavailable[float64]("tokens_missing", testTime),
-			P95TokensRatio:    domain.Unavailable[float64]("tokens_missing", testTime),
+			Tier:               domain.ComplexityM,
+			SampleSize:         12,
+			ExpectedWorkingSec: measured(60.0),
+			ExpectedTokens:     domain.Unavailable[float64]("tokens_missing", testTime),
+			MedianWorkingRatio: measured(1.05),
+			P95WorkingRatio:    measured(1.80),
+			MedianTokensRatio:  domain.Unavailable[float64]("tokens_missing", testTime),
+			P95TokensRatio:     domain.Unavailable[float64]("tokens_missing", testTime),
 		}},
 		AuditHealth: domain.AuditHealthReading{
 			Precision: domain.MetricReading{
@@ -1118,7 +1118,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"wrong_share:             reviewed=5, wrong=1, dismissed_by_l3=1, share=20% (95% interval 4%-62%) [4444dddd]",
 		"l3_provisional=1, human_verbatim=2, expired=1",
 		"cold_start_eval:         policy-v1 passed (held_out=10, precision=0.90 (measured), catch_rate=0.80 (measured))",
-		"tier=M  n=12  wall_med=1.05 (measured)",
+		"tier=M  n=12  working_med=1.05 (measured)",
 		"tokens_med=unavailable (tokens_missing)",
 		"cost=$1.50 (measured)  meta=$0.20 (estimated)  runs=2",
 		"9999cccc (scanned 4m ago)",
@@ -1568,7 +1568,7 @@ func TestCLIRulesDecideAutoChanges(t *testing.T) {
 				t.Helper()
 				run := domain.Run{
 					ID: ids.NewID(), Role: domain.RunProposer, NodeID: node.ID, Runtime: "fake",
-					LeaseEpoch: 1, LeaseExpiresAt: ptr(clock.at.Add(time.Hour)), StartedAt: clock.at,
+					LeaseEpoch: 1, LeaseExpiresAt: ptr(clock.at.Add(time.Hour)), QueuedAt: clock.at,
 					RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
 				}
 				if err := db.Update(ctx, func(tx store.Tx) error {

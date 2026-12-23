@@ -56,7 +56,7 @@ func TestDefaultPolicyPackCarriesIntentGuidance(t *testing.T) {
 		provenance := domain.RunFromScheduled
 		run := domain.Run{
 			ID: ids.NewID(), Role: domain.RunCoordinator, ModelTier: &tier, ShardKey: "KR:shard",
-			RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", Provenance: &provenance, StartedAt: clock.at,
+			RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", Provenance: &provenance, QueuedAt: clock.at,
 		}
 		pack := unwrap(json.Marshal(coord.ContextPack{ShardKey: run.ShardKey}))(t)
 		brief := unwrap(json.Marshal(string(pack)))(t)

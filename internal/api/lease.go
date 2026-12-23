@@ -19,8 +19,8 @@ type leaseRun struct {
 	LeaseEpoch                                                                    int64
 	IntentRev                                                                     domain.Revision
 	ModelTier                                                                     *string
-	LeaseExpiresAt, EndedAt                                                       *time.Time
-	StartedAt                                                                     time.Time
+	LeaseExpiresAt, LeasedAt, EndedAt                                             *time.Time
+	QueuedAt                                                                      time.Time
 	SessionID, ShardKey, WorktreePath, RouterStateVer, PolicyPackVer, TriggerKind string
 	ReviewerIndependence                                                          domain.ReviewerIndependence
 	ReservedCost                                                                  float64
@@ -41,7 +41,7 @@ func (res leaseResponse) MarshalJSON() ([]byte, error) {
 			Run: *r, DossierID: r.DossierID, NodeID: r.NodeID, LeaseEpoch: r.LeaseEpoch, LeaseExpiresAt: r.LeaseExpiresAt,
 			ModelTier: r.ModelTier, PoolID: r.PoolID, SessionID: r.SessionID, ShardKey: r.ShardKey, WorktreePath: r.WorktreePath,
 			ReviewerIndependence: r.ReviewerIndependence, RouterStateVer: r.RouterStateVer, PolicyPackVer: r.PolicyPackVer,
-			IntentRev: r.IntentRev, ReservedCost: r.ReservedCost, CostBasis: r.CostBasis, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
+			IntentRev: r.IntentRev, ReservedCost: r.ReservedCost, CostBasis: r.CostBasis, QueuedAt: r.QueuedAt, LeasedAt: r.LeasedAt, EndedAt: r.EndedAt,
 			FailoverFrom: r.FailoverFrom, ShadowProposalID: r.ShadowProposalID, ShadowOfRunID: r.ShadowOfRunID, TriggerKind: r.TriggerKind,
 		}
 	}

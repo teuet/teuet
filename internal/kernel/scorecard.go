@@ -73,8 +73,8 @@ func scorecardSamples(runs []domain.Run, dossiers map[domain.ID]domain.Dossier, 
 			s.firstPass, s.counted = firstPass[r.ID]
 		}
 		s.rework = r.Provenance != nil && *r.Provenance == domain.RunFromRework
-		if d.ConfirmedAt != nil && d.ConfirmedAt.After(r.StartedAt) {
-			s.hasDispatch, s.dispatchSec = true, d.ConfirmedAt.Sub(r.StartedAt).Seconds()
+		if d.ConfirmedAt != nil && d.ConfirmedAt.After(r.QueuedAt) {
+			s.hasDispatch, s.dispatchSec = true, d.ConfirmedAt.Sub(r.QueuedAt).Seconds()
 		}
 		if r.Cost != nil && r.CostBasis != nil && *r.CostBasis == domain.BasisMeasured {
 			s.hasCost, s.cost = true, *r.Cost
@@ -241,7 +241,7 @@ func poolProfileHeadlines(pools []domain.PoolSnapshot, runs []domain.Run, dossie
 			continue
 		}
 		prior := latest[run.PoolID]
-		if prior.ID == "" || run.StartedAt.After(prior.StartedAt) || (run.StartedAt.Equal(prior.StartedAt) && run.ID > prior.ID) {
+		if prior.ID == "" || run.QueuedAt.After(prior.QueuedAt) || (run.QueuedAt.Equal(prior.QueuedAt) && run.ID > prior.ID) {
 			latest[run.PoolID] = run
 		}
 	}

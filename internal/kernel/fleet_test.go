@@ -52,7 +52,7 @@ func processorEvent(ids domain.IDGenerator, kind domain.EventKind, entity domain
 }
 
 func (d *fakeDispatch) insertRun(ctx context.Context, tx store.Tx, run domain.Run) error {
-	ev := processorEvent(d.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.StartedAt)
+	ev := processorEvent(d.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.QueuedAt)
 	if run.FailoverFrom != nil {
 		ev.Kind = domain.EventRunFailover
 		ev.Detail.RelatedIDs = []domain.ID{*run.FailoverFrom}
@@ -95,7 +95,7 @@ func (d *fakeDispatch) Enqueue(ctx context.Context, tx store.Tx, req dispatch.En
 		IntentRev:      dos.Intent.Rev,
 		ReservedCost:   1.0,
 		LowestEffort:   req.LowestEffort,
-		StartedAt:      req.Now,
+		QueuedAt:       req.Now,
 		FailoverFrom:   req.FailoverFrom,
 		Provenance:     &prov,
 	}
@@ -235,7 +235,7 @@ func (d *fakeDispatch) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools [
 				PolicyPackVer:  r.PolicyPackVer,
 				IntentRev:      r.IntentRev,
 				ReservedCost:   r.ReservedCost,
-				StartedAt:      now,
+				QueuedAt:       now,
 				Provenance:     &prov,
 			}
 			if err := d.insertRun(ctx, tx, nr); err != nil {
@@ -274,7 +274,7 @@ func (d *fakeDispatch) ClassifyKernelFailure(ctx context.Context, tx store.Tx, r
 		PolicyPackVer:  req.Dossier.PolicyPackVer,
 		IntentRev:      req.Dossier.Intent.Rev,
 		ReservedCost:   req.Run.ReservedCost,
-		StartedAt:      req.Now,
+		QueuedAt:       req.Now,
 		FailoverFrom:   &from,
 		Provenance:     &prov,
 	}
@@ -811,7 +811,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &exp,
 			LeaseNonceHash: dispatch.LeaseNonceHash(nonce),
 			RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer,
-			IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+			IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		}
 		if !batchRun {
 			mergeRun.DossierID = &d.ID
@@ -1699,7 +1699,7 @@ func TestApplyCoordinatorDecisionAndShardRelease(t *testing.T) {
 		ID: ff.ids.NewID(), Role: domain.RunCoordinator, Runtime: "fake",
 		NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &exp,
 		ShardKey: shardKey, RouterStateVer: dispatch.RouterStateVer,
-		PolicyPackVer: dispatch.PolicyPackVer, StartedAt: ff.clock.at,
+		PolicyPackVer: dispatch.PolicyPackVer, QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, coordRun.ID, coordRun)
 	put(&ff.db.tx.shardLocks, shardKey, domain.ShardLock{
@@ -2176,9 +2176,9 @@ func TestNowBudgetCountsRecentSettlementsAndLiveReservations(t *testing.T) {
 	unwrap(ff.svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
 	at := ff.clock.at
 	old := at.Add(-48 * time.Hour)
-	put(&ff.db.tx.runs, "settled", domain.Run{ID: "settled", Role: domain.RunWorker, StartedAt: old,
+	put(&ff.db.tx.runs, "settled", domain.Run{ID: "settled", Role: domain.RunWorker, QueuedAt: old,
 		EndedAt: &at, Outcome: ptr(domain.RunSucceeded), Cost: ptr(20.0), CostBasis: ptr(domain.BasisMeasured)})
-	put(&ff.db.tx.runs, "pending", domain.Run{ID: "pending", Role: domain.RunWorker, StartedAt: old, ReservedCost: 5})
+	put(&ff.db.tx.runs, "pending", domain.Run{ID: "pending", Role: domain.RunWorker, QueuedAt: old, ReservedCost: 5})
 	reading := unwrap(ff.svc.Now(ctx))(t).Budget
 	if reading.Value == nil || *reading.Value != 75 {
 		t.Fatalf("remaining USD = %+v, want 75", reading)
@@ -2223,7 +2223,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 	put(&ff.db.tx.runs, "meta-1", domain.Run{
 		ID: "meta-1", Role: domain.RunCoordinator, Runtime: "fake", LeaseEpoch: 1, NodeID: ff.node.ID,
 		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: dispatch.PolicyPackVer,
-		ReservedCost: 10.0, Cost: ptr(10.0), CostBasis: ptr(domain.BasisMeasured), StartedAt: ff.clock.at,
+		ReservedCost: 10.0, Cost: ptr(10.0), CostBasis: ptr(domain.BasisMeasured), QueuedAt: ff.clock.at,
 	})
 
 	// Remove the auto-queued reviewer run reservation so we check exact $80 remaining execution budget.
@@ -2262,7 +2262,7 @@ func TestNowV2AndDossierView(t *testing.T) {
 	put(&ff.db.tx.runs, "run-nocost", domain.Run{
 		ID: "run-nocost", DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "fake",
 		NodeID: ff.node.ID, LeaseEpoch: 1, RouterStateVer: dispatch.RouterStateVer,
-		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		EndedAt: &endedMissing, Outcome: ptr(domain.RunSucceeded),
 	})
 	dvNoCost := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
@@ -2313,7 +2313,7 @@ func TestCoordinatorWakeIgnoresMetaSpend(t *testing.T) {
 	equal(t, "dossier is waiting on a wake", ff.dossier(d.ID).WaitingOn, domain.WaitL2)
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 	check(t, ff.dispatch.insertRun(ctx, &ff.db.tx, domain.Run{
-		ID: ff.ids.NewID(), Role: domain.RunProposer, StartedAt: ff.clock.at, EndedAt: ptr(ff.clock.at),
+		ID: ff.ids.NewID(), Role: domain.RunProposer, QueuedAt: ff.clock.at, EndedAt: ptr(ff.clock.at),
 		Outcome: ptr(domain.RunSucceeded), Cost: ptr(1000.0), CostBasis: ptr(domain.BasisMeasured),
 	}))
 	check(t, ff.svc.Sweep(ctx))
@@ -2388,7 +2388,7 @@ func TestCoalescePreservesCoordWakeEpoch(t *testing.T) {
 		return domain.Run{
 			ID: id, Role: domain.RunCoordinator, ShardKey: shard,
 			RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: dispatch.PolicyPackVer,
-			StartedAt: ff.clock.at,
+			QueuedAt: ff.clock.at,
 		}
 	}
 	countWakes := func(ff *fleetFixture, id domain.ID) (int, string) {

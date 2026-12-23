@@ -22,7 +22,7 @@ func TestMergeNotBlockedByActiveWorkerClaim(t *testing.T) {
 	// Another dossier's still-running worker holds a broad, overlapping, unreleased claim.
 	tx.runs["other-worker"] = domain.Run{
 		ID: "other-worker", DossierID: new(domain.ID("other")), Role: domain.RunWorker,
-		IntentRev: 0, StartedAt: now.Add(-time.Minute),
+		IntentRev: 0, QueuedAt: now.Add(-time.Minute),
 	}
 	tx.claims["held"] = domain.PathClaim{
 		ID: "held", RepoID: "repo-1", DossierID: "other", RunID: "other-worker",
@@ -54,7 +54,7 @@ func TestEndedRunClaimsReleased(t *testing.T) {
 			outcome := outcome
 			tx.runs["ended-merge"] = domain.Run{
 				ID: "ended-merge", DossierID: new(domain.ID("other")), Role: domain.RunMerge,
-				IntentRev: 0, StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
+				IntentRev: 0, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
 			}
 			// The claim row is deliberately left unreleased to prove the merge wait does not
 			// depend on that bookkeeping: an ended run's claim is treated as inactive regardless.

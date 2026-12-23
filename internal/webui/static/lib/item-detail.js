@@ -454,7 +454,8 @@ function attemptWorker(a, view) {
 }
 
 function attemptWhen(a, view) {
-  const at = attemptRun(a, view)?.ended_at || attemptRun(a, view)?.started_at;
+  const run = attemptRun(a, view);
+  const at = run?.ended_at || run?.leased_at || run?.queued_at;
   return at ? fmtRelative(at) : "";
 }
 
@@ -872,7 +873,10 @@ function paintShell(ctx) {
     glyph.textContent = GLYPH[status] || GLYPH.pending;
     glyph.setAttribute("aria-label", word(status));
     sec.querySelector(".ip-meta").textContent = status === "skipped" ? (step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word("skipped")) : "";
-    sec.querySelector(".ip-dur").textContent = step?.duration_seconds != null ? fmtDurationSec(step.duration_seconds) : "";
+    const dur = [];
+    if (step?.working_seconds != null) dur.push(`working ${fmtDurationSec(step.working_seconds)}`);
+    if (step?.waiting_seconds != null && (step.waiting_seconds > 0 || step.working_seconds == null)) dur.push(`waiting ${fmtDurationSec(step.waiting_seconds)}`);
+    sec.querySelector(".ip-dur").textContent = dur.join(" · ");
   }
   paintRail(cell);
   syncNoteSections(cell);

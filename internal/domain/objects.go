@@ -97,7 +97,8 @@ type Run struct {
 	// Cost is observed only and never limits a run (SPEC §10.1).
 	Cost             *float64       `json:"cost,omitempty"`
 	CostBasis        *Basis         `json:"cost_basis,omitempty"`
-	StartedAt        time.Time      `json:"started_at"`
+	QueuedAt         time.Time      `json:"queued_at"`
+	LeasedAt         *time.Time     `json:"leased_at,omitempty"`
 	EndedAt          *time.Time     `json:"ended_at,omitempty"`
 	Outcome          *RunOutcome    `json:"outcome,omitempty"`
 	ErrorClass       string         `json:"error_class,omitempty"`
@@ -119,6 +120,41 @@ type Run struct {
 	// ResumeBriefDelta is the steer text or rework finding plus the new intent revision: the
 	// prompt a resumed run sends instead of the full brief (empty when there is no hint).
 	ResumeBriefDelta string `json:"resume_brief_delta,omitempty"`
+}
+
+// WaitingTime returns how long the run waited in the queue before its first lease,
+// or before end/now if it was never leased.
+func (r Run) WaitingTime(now time.Time) time.Duration {
+	if r.QueuedAt.IsZero() {
+		return 0
+	}
+	end := now
+	if r.LeasedAt != nil {
+		end = *r.LeasedAt
+	} else if r.EndedAt != nil {
+		end = *r.EndedAt
+	}
+	return max(0, end.Sub(r.QueuedAt))
+}
+
+// WorkingTime returns how long the run worked after its first lease, and false if it was never leased.
+func (r Run) WorkingTime(now time.Time) (time.Duration, bool) {
+	if r.LeasedAt == nil {
+		return 0, false
+	}
+	end := now
+	if r.EndedAt != nil {
+		end = *r.EndedAt
+	}
+	return max(0, end.Sub(*r.LeasedAt)), true
+}
+
+// WorkStart returns the run's lease time when leased, otherwise its queue time.
+func (r Run) WorkStart() time.Time {
+	if r.LeasedAt != nil {
+		return *r.LeasedAt
+	}
+	return r.QueuedAt
 }
 
 // ArtifactType is part of an artifact's content-hash namespace (SPEC §2.3).
@@ -171,15 +207,17 @@ type ArtifactLink struct {
 
 // ProbeResult binds trusted verifier evidence to one check in a delivery's intent (SPEC §3.2, §4.7).
 type ProbeResult struct {
-	ID             ID                 `json:"id"`
-	DossierID      ID                 `json:"dossier_id"`
-	IntentRev      Revision           `json:"intent_rev"`
-	DeliverySHA256 Hash               `json:"delivery_sha256"`
-	CheckID        ID                 `json:"check_id"`
-	RunID          ID                 `json:"run_id"`
-	EvidenceSHA256 Hash               `json:"evidence_sha256"`
-	Result         VerificationResult `json:"result"`
-	RecordedAt     time.Time          `json:"recorded_at"`
+	ID               ID                 `json:"id"`
+	DossierID        ID                 `json:"dossier_id"`
+	IntentRev        Revision           `json:"intent_rev"`
+	DeliverySHA256   Hash               `json:"delivery_sha256"`
+	CheckID          ID                 `json:"check_id"`
+	RunID            ID                 `json:"run_id"`
+	EvidenceSHA256   Hash               `json:"evidence_sha256"`
+	Result           VerificationResult `json:"result"`
+	RecordedAt       time.Time          `json:"recorded_at"`
+	DurationMs       *int64             `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64   `json:"package_durations,omitempty"`
 }
 
 // Decision is a verdict's judgment (SPEC §2.4).

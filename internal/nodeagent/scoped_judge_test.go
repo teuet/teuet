@@ -265,6 +265,15 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "-q", "-m", "alice fix-forward breaks broken")
 	deliveryFixForwardOID := gitIn(t, repo, "rev-parse", "HEAD")
+	// Clean delivery builds on main and touches clean (which passes).
+	// Log a per-run string in clean_test.go so Go's test cache does not turn the duration into "(cached)".
+	gitIn(t, repo, "checkout", "-q", "-b", "alice-pass", "main")
+	writeFiles(t, repo, map[string]string{
+		"clean/clean_test.go": "package clean\n\nimport \"testing\"\n\nfunc TestPass(t *testing.T) { t.Log(\"" + t.TempDir() + "\") }\n",
+	})
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "alice clean change")
+	deliveryPassOID := gitIn(t, repo, "rev-parse", "HEAD")
 	gitIn(t, repo, "checkout", "-q", "main")
 
 	casRoot := t.TempDir()
@@ -376,6 +385,31 @@ func TestScopedCheckIgnoresFailuresRepairedOnMain(t *testing.T) {
 		_, ev := scopedEvidenceForReceipt(t, casRoot, receipt)
 		if !strings.Contains(ev, `"regressions":["example.invalid/alice/broken"]`) {
 			t.Fatalf("evidence missing broken regression:\n%s", ev)
+		}
+	})
+
+	t.Run("passing scoped go test reports timing probe", func(t *testing.T) {
+		receipt := runVerify("run-pass", "d-alice", deliveryPassOID, "refs/heads/main", defaultChecks)
+		if receipt.Outcome != domain.RunSucceeded {
+			t.Fatalf("outcome = %v (%+v), want succeeded", receipt.Outcome, receipt)
+		}
+		var scoped *kernel.ProbeEvidence
+		for i := range receipt.Probes {
+			if receipt.Probes[i].CheckID == domain.ScopedCheckID {
+				scoped = &receipt.Probes[i]
+			}
+		}
+		if scoped == nil {
+			t.Fatalf("expected passing scoped probe in receipt: %+v", receipt.Probes)
+		}
+		if scoped.Result != domain.VerificationPass {
+			t.Fatalf("scoped probe result = %v, want pass", scoped.Result)
+		}
+		if scoped.DurationMs == nil || *scoped.DurationMs < 0 {
+			t.Fatalf("scoped probe DurationMs = %v, want non-nil >= 0", scoped.DurationMs)
+		}
+		if _, ok := scoped.PackageDurations["example.invalid/alice/clean"]; !ok {
+			t.Fatalf("scoped probe PackageDurations = %v, want example.invalid/alice/clean", scoped.PackageDurations)
 		}
 	})
 }

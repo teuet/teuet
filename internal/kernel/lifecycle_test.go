@@ -99,7 +99,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 	seedRun := func(f *fixture, d domain.Dossier, id domain.ID, role domain.RunRole, leased bool) {
 		run := domain.Run{
 			ID: id, DossierID: &d.ID, Role: role, Runtime: "codex",
-			IntentRev: d.Intent.Rev, StartedAt: f.clock.at,
+			IntentRev: d.Intent.Rev, QueuedAt: f.clock.at,
 		}
 		if leased {
 			run.NodeID = "node-1"
@@ -225,7 +225,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 			revRun := domain.Run{
 				ID: runID, DossierID: &cur.ID, Role: domain.RunReviewer, Runtime: "codex",
 				NodeID: "node-1", LeaseEpoch: 1, IntentRev: cur.Intent.Rev,
-				StartedAt: f.clock.at, EndedAt: &ended, Outcome: &out,
+				QueuedAt: f.clock.at, EndedAt: &ended, Outcome: &out,
 			}
 			put(&f.db.tx.runs, revRun.ID, revRun)
 			f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
@@ -268,7 +268,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 			prop := domain.ID("prop-1")
 			run := domain.Run{
 				ID: id, DossierID: &cur.ID, Role: domain.RunWorker, Runtime: "codex",
-				IntentRev: cur.Intent.Rev, StartedAt: f.clock.at, ShadowProposalID: &prop,
+				IntentRev: cur.Intent.Rev, QueuedAt: f.clock.at, ShadowProposalID: &prop,
 			}
 			if leased {
 				run.NodeID = "node-1"

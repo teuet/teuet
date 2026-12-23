@@ -331,7 +331,7 @@ type cliNow struct {
 		Role       domain.RunRole
 		NodeID     domain.ID `json:"node_id"`
 		LeaseEpoch int64     `json:"lease_epoch"`
-		StartedAt  time.Time `json:"started_at"`
+		QueuedAt   time.Time `json:"queued_at"`
 		Cost       domain.Reading[float64]
 	}] `json:"active_runs"`
 	Unclaimed    domain.Reading[[]cliUnclaimed]
@@ -500,7 +500,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	}
 	runs := readValue(t, "active runs", online.ActiveRuns)
 	if len(runs) != 1 || runs[0].ID != run.ID || runs[0].DossierID != *run.DossierID || runs[0].Role != run.Role ||
-		runs[0].NodeID != run.NodeID || runs[0].LeaseEpoch != run.LeaseEpoch || !runs[0].StartedAt.Equal(run.StartedAt) {
+		runs[0].NodeID != run.NodeID || runs[0].LeaseEpoch != run.LeaseEpoch || !runs[0].QueuedAt.Equal(run.QueuedAt) {
 		t.Fatalf("CLI active run %+v differs from L0 run %+v", runs, run)
 	}
 	unavailable(t, "run cost", runs[0].Cost)

@@ -1415,8 +1415,12 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	}
 	nodePID := os.Getpid()
 	nodeStart, _ := processStartTime(nodePID)
+	leasedAt := a.now()
+	if run.LeasedAt != nil {
+		leasedAt = *run.LeasedAt
+	}
 	row := ActiveRun{
-		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, StartedAt: run.StartedAt,
+		RunID: run.ID, DossierID: dossierID, Role: string(run.Role), Runtime: run.Runtime, LeasedAt: leasedAt,
 		NodePID: nodePID, NodeStartTime: nodeStart,
 	}
 	if err := a.activeRuns.record(row); err != nil {
@@ -2759,20 +2763,22 @@ func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, 
 				artifacts = append(artifacts, art)
 			}
 		}
-		if check.ID == domain.ScopedCheckID && !declaredScope && !reportsRegression(check, res) {
+		if check.ID == domain.ScopedCheckID && !declaredScope && res.Result != domain.VerificationPass && !reportsRegression(check, res) {
 			// The scoped check is the verifier's own addition, not a declared acceptance
-			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, but only
-			// a regression is reported as a failed probe; L0 rejects any other receipt
-			// for an undeclared check.
+			// check (SPEC §4.11, requirement 1): its evidence is uploaded above, and it is
+			// reported as a probe when it passes (for timing) or reports a regression,
+			// never for a non-regression failure.
 			continue
 		}
 		probes = append(probes, kernel.ProbeEvidence{
-			DeliverySHA256: payload.DeliverySHA256,
-			CheckID:        check.ID,
-			EvidenceSHA256: evidenceHash,
-			Result:         res.Result,
-			ReusedFrom:     res.ReusedFrom,
-			TestedCommit:   testedCommit,
+			DeliverySHA256:   payload.DeliverySHA256,
+			CheckID:          check.ID,
+			EvidenceSHA256:   evidenceHash,
+			Result:           res.Result,
+			ReusedFrom:       res.ReusedFrom,
+			TestedCommit:     testedCommit,
+			DurationMs:       res.DurationMs,
+			PackageDurations: res.PackageDurations,
 		})
 		if declaredScope && check.ID == domain.ScopedCheckID {
 			probes[len(probes)-1].ScopedBase = scopedBaseOID

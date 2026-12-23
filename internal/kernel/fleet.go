@@ -2175,7 +2175,7 @@ func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
 		return true
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].At.Before(run.StartedAt) {
+		if rows[i].At.Before(run.QueuedAt) {
 			break
 		}
 		for _, ch := range rows[i].Detail.Changes {
@@ -2396,7 +2396,7 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 		if r.Role != domain.RunWorker || r.ShadowProposalID != nil {
 			continue
 		}
-		if last == nil || r.StartedAt.After(last.StartedAt) || (r.StartedAt.Equal(last.StartedAt) && r.ID > last.ID) {
+		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {
 			last = r
 		}
 	}

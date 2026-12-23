@@ -56,7 +56,7 @@ func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, runs [
 	if len(remaining) > 0 && len(runs) > 0 {
 		// An empty window ending at the snapshot time yields just the historical medians.
 		for _, stats := range metrics.TierPredictability(dossiers, runs, domain.TimeRange{From: at, To: at}, at) {
-			medians[stats.Tier] = stats.ExpectedWallSec.Value
+			medians[stats.Tier] = stats.ExpectedWorkingSec.Value
 		}
 	}
 	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {

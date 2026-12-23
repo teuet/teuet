@@ -202,11 +202,11 @@ func place(line *domain.StatusLine, d domain.Dossier, wait domain.DossierWait, f
 		}
 	case len(active) > 0:
 		run := slices.MinFunc(active, func(a, b domain.Run) int {
-			return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID))
+			return cmp.Or(a.WorkStart().Compare(b.WorkStart()), cmp.Compare(a.ID, b.ID))
 		})
 		// What failed before is the reason for this run, not for a stop.
 		line.Reason, line.ReasonUnavailable, line.Evidence = "", "", ""
-		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(run.Role), run.StartedAt
+		line.Group, line.Why, line.Stage, line.Since = domain.StatusRunning, "running", runStage(run.Role), run.WorkStart()
 		at := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == line.Stage })
 		line.Next = nextStage(steps[at+1:])
 	case wait.CancelledDependency():

@@ -46,7 +46,7 @@ func (ff *fleetFixture) deliverSeveral(d domain.Dossier, manifest domain.Artifac
 	if approved {
 		revRun := domain.Run{
 			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "claude", NodeID: ff.node.ID,
-			LeaseEpoch: 1, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: ptr(ff.clock.at), Outcome: ptr(domain.RunSucceeded),
+			LeaseEpoch: 1, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at, EndedAt: ptr(ff.clock.at), Outcome: ptr(domain.RunSucceeded),
 		}
 		put(&ff.db.tx.runs, revRun.ID, revRun)
 		leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, revRun.ID, &d.ID, ff.clock.at)
@@ -87,7 +87,7 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	d = ff.deliverSeveral(d, old, repos, true)
 	expires := ff.clock.at.Add(dispatch.LeaseTTL)
 	run := domain.Run{ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &expires,
-		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), IntentRev: d.Intent.Rev, PolicyPackVer: d.PolicyPackVer, StartedAt: ff.clock.at}
+		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), IntentRev: d.Intent.Rev, PolicyPackVer: d.PolicyPackVer, QueuedAt: ff.clock.at}
 	put(&ff.db.tx.runs, run.ID, run)
 	lease := func() {
 		leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)

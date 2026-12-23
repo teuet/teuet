@@ -22,7 +22,7 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 			add := func(id domain.ID, rev domain.Revision, role domain.RunRole, outcome domain.RunOutcome, tokens int64) {
 				at = at.Add(time.Second)
 				run := domain.Run{ID: id, DossierID: &d.ID, Role: role, Runtime: "claude", Model: new("example"), IntentRev: rev,
-					StartedAt: at, EndedAt: new(at.Add(3 * time.Second)), Outcome: &outcome, Tokens: &tokens}
+					QueuedAt: at, EndedAt: new(at.Add(3 * time.Second)), Outcome: &outcome, Tokens: &tokens}
 				if id != "old-run" {
 					run.TokenParts = domain.TokenParts{Input: new(tokens - 2), CacheRead: new(int64(1)), Output: new(int64(1)), Turns: new(int64(2))}
 				}
@@ -30,6 +30,7 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 				run.LeaseEpoch = 1
 				if outcome != domain.RunCancelled {
 					run.NodeID = "alice"
+					run.LeasedAt = new(at.Add(time.Second))
 				}
 				queued := event(id+"-queued", domain.EventRunQueued, domain.EntityRun, id)
 				queued.At = at
@@ -95,12 +96,12 @@ func TestTokenReportStagesAndWaste(t *testing.T) {
 		equal(t, *report.Waste[3].Tokens, int64(0))
 		most, old, cancelled := report.Expensive[0], report.Expensive[3], report.Expensive[4]
 		equal(t, *most.WorkingSeconds, 2.0)
-		equal(t, *most.QueueSeconds, 1.0)
+		equal(t, *most.WaitingSeconds, 1.0)
 		equal(t, *most.InputPerTurn, 34.0)
 		equal(t, old.TokenParts, domain.TokenParts{})
 		equal(t, old.Unavailable, "token_parts_not_reported")
-		equal(t, *cancelled.WorkingSeconds, 0.0)
-		equal(t, *cancelled.QueueSeconds, 3.0)
+		equal(t, cancelled.WorkingSeconds, nil)
+		equal(t, *cancelled.WaitingSeconds, 3.0)
 	})
 }
 
@@ -114,7 +115,7 @@ func TestTokenReportAvailability(t *testing.T) {
 		must(t, db.Update(ctx, func(tx Tx) error {
 			add := func(id domain.ID, role domain.RunRole, outcome *domain.RunOutcome, tokens *int64, parts domain.TokenParts) {
 				run := domain.Run{ID: id, DossierID: &d.ID, IntentRev: 1, Role: role, Runtime: "claude",
-					StartedAt: testTime, Outcome: outcome, Tokens: tokens, TokenParts: parts}
+					QueuedAt: testTime, Outcome: outcome, Tokens: tokens, TokenParts: parts}
 				if outcome != nil {
 					run.EndedAt, run.LeaseEpoch = &testTime, 1
 				}
@@ -176,7 +177,7 @@ func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
 			add := func(id domain.ID, cause domain.RunCause, tokens int64, beforeWrite *int64) {
 				run := domain.Run{
 					ID: id, DossierID: &d.ID, IntentRev: 1, Role: domain.RunWorker, Runtime: "claude",
-					Cause: cause, StartedAt: testTime, EndedAt: &testTime, LeaseEpoch: 1,
+					Cause: cause, QueuedAt: testTime, EndedAt: &testTime, LeaseEpoch: 1,
 					Outcome: new(domain.RunSucceeded), Tokens: new(tokens), TokensBeforeFirstWrite: beforeWrite,
 				}
 				must(t, tx.InsertRun(ctx, run, event(id, domain.EventRunQueued, domain.EntityRun, id)))

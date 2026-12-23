@@ -19,7 +19,7 @@ func compactFixture() domain.NowView {
 	a, b := domain.ID("d-a"), domain.ID("d-b")
 	model := "sonnet"
 	run := func(id string, dos *domain.ID, role domain.RunRole, mins int) domain.Run {
-		return domain.Run{ID: domain.ID(id), DossierID: dos, Role: role, Runtime: "claude", Model: &model, NodeID: "node-1", StartedAt: at.Add(-time.Duration(mins) * time.Minute)}
+		return domain.Run{ID: domain.ID(id), DossierID: dos, Role: role, Runtime: "claude", Model: &model, NodeID: "node-1", QueuedAt: at.Add(-time.Duration(mins) * time.Minute)}
 	}
 	view.ActiveRuns = domain.Measured([]domain.ActiveRun{
 		{Run: run("r1", &a, domain.RunReviewer, 10), Handle: "O4.KR2.W11", Title: "Board: everything expanded by default", Stage: domain.StageReview},

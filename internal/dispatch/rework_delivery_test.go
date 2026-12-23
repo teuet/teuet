@@ -52,7 +52,7 @@ func TestWorkerLeaseNamesUnmergedDelivery(t *testing.T) {
 		tx.runs[mergeRunID] = domain.Run{
 			ID: mergeRunID, DossierID: &d.ID, Role: domain.RunMerge, Runtime: "codex",
 			NodeID: node.ID, PoolID: pool.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
-			StartedAt: now.Add(-2 * time.Minute), EndedAt: &ended, Outcome: &succeeded,
+			QueuedAt: now.Add(-2 * time.Minute), EndedAt: &ended, Outcome: &succeeded,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 		}
 		tx.audit = append(tx.audit,
@@ -178,7 +178,7 @@ func TestWorkerLeaseNamesStoppedCommit(t *testing.T) {
 		tx.runs[runID] = domain.Run{
 			ID: runID, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
 			NodeID: nodeID, PoolID: "pool-" + nodeID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
-			StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
+			QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 		}
 		tx.artifacts[commit] = domain.Artifact{SHA256: commit, Type: domain.ArtifactCommit}
@@ -292,7 +292,7 @@ func TestWorkerLeaseNamesStoppedCommit(t *testing.T) {
 		tx.runs[runID] = domain.Run{
 			ID: runID, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
 			NodeID: alice.ID, PoolID: pool.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
-			StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
+			QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 		}
 		tx.artifacts[c1] = domain.Artifact{SHA256: c1, Type: domain.ArtifactCommit}

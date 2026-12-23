@@ -638,7 +638,20 @@ export function outputRows(view, rel, wrap = (row) => row) {
   for (const l of view?.artifact_links || []) linksBySha.set(l.artifact_sha256, [...(linksBySha.get(l.artifact_sha256) || []), l]);
 
   const runs = (view?.runs || []).map((r) => {
-    const secs = r.started_at && r.ended_at ? fmtDurationSec(Math.max(0, Math.round((new Date(r.ended_at) - new Date(r.started_at)) / 1000))) : t("dossier.durationRunning");
+    const parts = [];
+    if (r.leased_at && r.ended_at) {
+      parts.push(`working ${fmtDurationSec(Math.max(0, Math.round((new Date(r.ended_at) - new Date(r.leased_at)) / 1000)))}`);
+    } else if (r.leased_at) {
+      parts.push("working");
+    }
+    if (r.queued_at && (r.leased_at || r.ended_at)) {
+      const w = Math.max(0, Math.round((new Date(r.leased_at || r.ended_at) - new Date(r.queued_at)) / 1000));
+      if (w > 0 || !r.leased_at) parts.push(`waiting ${fmtDurationSec(w)}`);
+    } else if (!r.leased_at && !r.ended_at) {
+      parts.push("waiting");
+    }
+    const secs = parts.join(" · ") || t("dossier.durationRunning");
+    const since = r.leased_at || r.queued_at;
     const unlisted = Boolean(r.model && !r.model_tier);
     const tier = r.model_tier ? ` (${r.model_tier})` : (unlisted ? ` (${t("dossier.runTierUnavailable")})` : "");
     const tokens = renderReading(r.tokens == null ? { unavailable: t("dossier.runTokensUnavailable") } : { value: r.tokens }, (v) => fmtNum(v));
@@ -648,7 +661,7 @@ export function outputRows(view, rel, wrap = (row) => row) {
       handle: shortID(r.id),
       status: r.outcome || (r.lease_epoch ? "active" : "queued"),
       summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${tier}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
-      meta: [r.started_at ? `${rel(r.started_at)} (${secs})` : secs, el("span", { class: "num" }, tokens), el("span", { class: "num" }, cost)],
+      meta: [since ? `${rel(since)} (${secs})` : secs, el("span", { class: "num" }, tokens), el("span", { class: "num" }, cost)],
       detail: renderEvidenceInset(record({ id: r.id, node: `${r.node_id || "-"} · e${r.lease_epoch ?? 0}`, provenance: r.provenance, reviewer_independence: r.reviewer_independence, tokens, cost })),
     });
   });

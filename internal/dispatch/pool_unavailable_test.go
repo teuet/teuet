@@ -41,7 +41,7 @@ func TestRoutingSkipsPoolNodeNoLongerServes(t *testing.T) {
 	nodePool := p
 	queued := domain.Run{
 		ID: "run-queued", DossierID: &d.ID, Role: domain.RunWorker, PoolID: p.ID,
-		IntentRev: d.Intent.Rev, StartedAt: now,
+		IntentRev: d.Intent.Rev, QueuedAt: now,
 	}
 	tx.runs[queued.ID] = queued
 	pull, err := s.Pull(ctx, tx, PullRequest{NodeID: n.ID, Pools: []domain.PoolSnapshot{nodePool}, Now: now})

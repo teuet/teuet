@@ -230,7 +230,7 @@ func (r *ledgerReader) ActiveDossiers(ctx context.Context) ([]domain.Dossier, er
 const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, node_id, lease_epoch,
 	lease_expires_at, last_event_at, session_id, pool_id, shard_key, worktree_path, reviewer_independence,
 	router_state_ver, policy_pack_ver, intent_rev, tokens, reserved_cost, cost, cost_basis,
-	started_at, ended_at, outcome, failover_from, provenance,
+	queued_at, leased_at, ended_at, outcome, failover_from, provenance,
 	shadow_proposal_id, shadow_of_run_id, trigger_kind, lease_nonce_hash,
 	resume_node_id, resume_run_id, resume_brief_delta, instruction_surface_digest, input_tokens, cache_read_tokens, output_tokens, turns,
 	cause, tokens_before_first_write, tokens_unavailable, session_usage_json, known_version`
@@ -242,7 +242,7 @@ func scanRun(row scanner) (domain.Run, error) {
 		timestampColumn{&d.LeaseExpiresAt}, timestampColumn{&d.LastEventAt}, textColumn(&d.SessionID), textColumn(&d.PoolID), textColumn(&d.ShardKey),
 		textColumn(&d.WorktreePath), textColumn(&d.ReviewerIndependence),
 		&d.RouterStateVer, &d.PolicyPackVer, &d.IntentRev, &d.Tokens, &d.ReservedCost, &d.Cost, &d.CostBasis,
-		timestampColumn{&d.StartedAt}, timestampColumn{&d.EndedAt}, &d.Outcome, &d.FailoverFrom, &d.Provenance,
+		timestampColumn{&d.QueuedAt}, timestampColumn{&d.LeasedAt}, timestampColumn{&d.EndedAt}, &d.Outcome, &d.FailoverFrom, &d.Provenance,
 		&d.ShadowProposalID, &d.ShadowOfRunID, textColumn(&d.TriggerKind), &d.LeaseNonceHash,
 		textColumn(&d.ResumeNodeID), textColumn(&d.ResumeRunID), textColumn(&d.ResumeBriefDelta),
 		textColumn(&d.InstructionSurfaceDigest), &d.Input, &d.CacheRead, &d.Output, &d.Turns,
@@ -300,11 +300,11 @@ func (r *ledgerReader) AllArtifactLinks(ctx context.Context) ([]domain.ArtifactL
 	return readList(ctx, r.tx, scanArtifactLink, "SELECT "+artifactLinkColumns+" FROM artifact_links ORDER BY id")
 }
 
-const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at"
+const probeColumns = "id, dossier_id, intent_rev, delivery_sha256, check_id, run_id, evidence_sha256, result, recorded_at, duration_ms, package_durations_json"
 
 func scanProbe(row scanner) (domain.ProbeResult, error) {
 	var d domain.ProbeResult
-	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt})
+	err := row.Scan(&d.ID, &d.DossierID, &d.IntentRev, &d.DeliverySHA256, &d.CheckID, &d.RunID, &d.EvidenceSHA256, &d.Result, timestampColumn{&d.RecordedAt}, &d.DurationMs, jsonColumn{value: &d.PackageDurations, nullable: true})
 	return d, err
 }
 

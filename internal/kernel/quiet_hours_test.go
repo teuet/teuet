@@ -222,7 +222,7 @@ func TestNotifierGatedDigestsAndPushes(t *testing.T) {
 		auditorRun := domain.Run{
 			ID: "run-auditor-1", DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunAuditor,
 			Runtime: "fake", Model: ptr("test"), PoolID: "pool-1", LeaseEpoch: 1,
-			NodeID: "node-1", RouterStateVer: "router-v1", PolicyPackVer: "p", StartedAt: clock.at,
+			NodeID: "node-1", RouterStateVer: "router-v1", PolicyPackVer: "p", QueuedAt: clock.at,
 		}
 		check(t, db.Update(ctx, func(tx store.Tx) error {
 			return tx.InsertRun(ctx, auditorRun, domain.AuditRow{

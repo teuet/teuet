@@ -278,7 +278,7 @@ func cheaperProfileReminder(runs []domain.Run, dossiers map[domain.ID]domain.Dos
 		if run.Role != domain.RunVerifier && run.Role != domain.RunMerge &&
 			run.ShadowOfRunID == nil && run.ShadowProposalID == nil &&
 			run.Tokens != nil && *run.Tokens >= 0 {
-			when := run.StartedAt
+			when := run.QueuedAt
 			if run.EndedAt != nil {
 				when = *run.EndedAt
 			}

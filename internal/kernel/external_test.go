@@ -32,7 +32,7 @@ func TestSubmittedChange(t *testing.T) {
 	put(&ff.db.tx.dossiers, d.ID, d)
 	run := domain.Run{
 		ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1,
-		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, run.ID, run)
 	leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
@@ -155,7 +155,7 @@ func TestTwoBranchesPublishIndependently(t *testing.T) {
 		expires := ff.clock.at.Add(dispatch.LeaseTTL)
 		run := domain.Run{
 			ID: id, DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &expires,
-			LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+			LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		}
 		put(&ff.db.tx.runs, run.ID, run)
 		leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
@@ -337,7 +337,7 @@ func submittedItem(t *testing.T, repo domain.Repository, content domain.Artifact
 	put(&ff.db.tx.dossiers, d.ID, d)
 	run := domain.Run{
 		ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1,
-		IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: &ff.clock.at, Outcome: ptr(domain.RunSucceeded),
+		IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at, EndedAt: &ff.clock.at, Outcome: ptr(domain.RunSucceeded),
 	}
 	put(&ff.db.tx.runs, run.ID, run)
 	delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)

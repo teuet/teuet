@@ -48,11 +48,11 @@ func (ff *fleetFixture) insertVerifierRun(d domain.Dossier) domain.Run {
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunVerifier, Runtime: "fake",
 		NodeID: ff.node.ID, LeaseEpoch: 1, RouterStateVer: dispatch.RouterStateVer,
 		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, ReservedCost: 1,
-		StartedAt: ff.clock.at,
+		QueuedAt: ff.clock.at,
 	}
 	check(ff.t, ff.db.Update(ff.t.Context(), func(tx store.Tx) error {
 		return tx.InsertRun(ff.t.Context(), run,
-			processorEvent(ff.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.StartedAt))
+			processorEvent(ff.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.QueuedAt))
 	}))
 	return run
 }

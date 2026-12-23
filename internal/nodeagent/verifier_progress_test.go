@@ -78,7 +78,7 @@ func TestVerifierOutputKeepsLeaseActive(t *testing.T) {
 			}
 			pull.Brief = string(brief)
 			clock := &verifierProgressClock{}
-			pull.Run.StartedAt, pull.Run.NodeID = baseTime, "node-1"
+			pull.Run.QueuedAt, pull.Run.NodeID = baseTime, "node-1"
 			pull.Run.LastEventAt = ptr(baseTime)
 			pull.Run.Runtime, pull.Run.PoolID = "fake", "pool-1"
 			pull.Run.LeaseExpiresAt = ptr(baseTime.Add(2 * time.Minute))

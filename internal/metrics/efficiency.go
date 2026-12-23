@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,6 +168,10 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
 	}
+	probes, err := rd.AllProbeResults(ctx)
+	if err != nil {
+		return domain.EfficiencyView{}, fmt.Errorf("read probe results: %w", err)
+	}
 	overturns := aiOverturnRate(events, corrections, decisions.byDossier, findings, evidence, window, asOf)
 	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	byName := map[Name]Measurement{ActiveGlobalRuleCount: rules, AIOverturnRate: overturns}
@@ -198,6 +203,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		ModelUse:           ModelUse(dossiers, runs, passes, window, asOf),
 		AuditHealth:        health,
 		MetaOverheadTotals: metaOverheadTotals,
+		CheckTimings:       checkTimings(probes, window),
 	}
 	allEvidence := []domain.Evidence{auditEvidence}
 	for _, group := range [][]domain.MetricReading{view.Primary, view.Diagnostic, view.Weight} {
@@ -209,7 +215,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	return view, nil
 }
 
-// TierPredictability computes per-complexity-tier actual/expected distributions for wall time and tokens (SPEC §13.2).
+// TierPredictability computes per-complexity-tier actual/expected distributions for working time and tokens (SPEC §13.2).
 // Expected is the historical median across confirmed dossiers in the tier up to window.To.
 func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window domain.TimeRange, asOf time.Time) []domain.TierPredictability {
 	runsByDossier := make(map[domain.ID][]domain.Run)
@@ -223,8 +229,8 @@ func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window dom
 	tiers := []domain.ComplexityTier{domain.ComplexityS, domain.ComplexityM, domain.ComplexityL}
 	out := make([]domain.TierPredictability, 0, len(tiers))
 	for _, tier := range tiers {
-		var histWall, histTokens []float64
-		var winWall, winTokens []float64
+		var histWorking, histTokens []float64
+		var winWorking, winTokens []float64
 		var named []domain.ID
 
 		for _, d := range dossiers {
@@ -234,17 +240,17 @@ func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window dom
 			if !window.To.IsZero() && !d.ConfirmedAt.Before(window.To) {
 				continue
 			}
-			wallSec, hasWall, tokens, hasTokens := dossierExecutionTotals(runsByDossier[d.ID])
-			if hasWall {
-				histWall = append(histWall, wallSec)
+			workingSec, hasWorking, tokens, hasTokens := dossierExecutionTotals(runsByDossier[d.ID])
+			if hasWorking {
+				histWorking = append(histWorking, workingSec)
 			}
 			if hasTokens {
 				histTokens = append(histTokens, tokens)
 			}
 			if InWindow(*d.ConfirmedAt, window) {
 				named = append(named, d.ID)
-				if hasWall {
-					winWall = append(winWall, wallSec)
+				if hasWorking {
+					winWorking = append(winWorking, workingSec)
 				}
 				if hasTokens {
 					winTokens = append(winTokens, tokens)
@@ -253,35 +259,37 @@ func TierPredictability(dossiers []domain.Dossier, runs []domain.Run, window dom
 		}
 
 		slices.Sort(named)
-		expWall, medWall, p95Wall := ratioDistribution(histWall, winWall, "wall-time", asOf)
+		expWorking, medWorking, p95Working := ratioDistribution(histWorking, winWorking, "working-time", asOf)
 		expTok, medTok, p95Tok := ratioDistribution(histTokens, winTokens, "token", asOf)
 		out = append(out, domain.TierPredictability{
-			Tier:              tier,
-			SampleSize:        len(named),
-			ExpectedWallSec:   expWall,
-			MedianWallRatio:   medWall,
-			P95WallRatio:      p95Wall,
-			ExpectedTokens:    expTok,
-			MedianTokensRatio: medTok,
-			P95TokensRatio:    p95Tok,
-			NamedDossiers:     named,
+			Tier:               tier,
+			SampleSize:         len(named),
+			ExpectedWorkingSec: expWorking,
+			MedianWorkingRatio: medWorking,
+			P95WorkingRatio:    p95Working,
+			ExpectedTokens:     expTok,
+			MedianTokensRatio:  medTok,
+			P95TokensRatio:     p95Tok,
+			NamedDossiers:      named,
 		})
 	}
 	return out
 }
 
-func dossierExecutionTotals(runs []domain.Run) (wallSec float64, hasWall bool, tokens float64, hasTokens bool) {
+func dossierExecutionTotals(runs []domain.Run) (workingSec float64, hasWorking bool, tokens float64, hasTokens bool) {
 	if len(runs) == 0 {
 		return 0, false, 0, false
 	}
-	hasWall = true
+	hasWorking = true
+	leasedAny := false
 	var tokSum int64
 	for _, run := range runs {
 		if run.EndedAt == nil {
-			hasWall = false
-		} else if hasWall {
-			if elapsed := run.EndedAt.Sub(run.StartedAt).Seconds(); elapsed > 0 {
-				wallSec += elapsed
+			hasWorking = false
+		} else if hasWorking {
+			if elapsed, ok := run.WorkingTime(*run.EndedAt); ok {
+				leasedAny = true
+				workingSec += elapsed.Seconds()
 			}
 		}
 		if run.Tokens != nil && *run.Tokens >= 0 {
@@ -289,7 +297,59 @@ func dossierExecutionTotals(runs []domain.Run) (wallSec float64, hasWall bool, t
 			tokSum += *run.Tokens
 		}
 	}
-	return wallSec, hasWall, float64(tokSum), hasTokens
+	return workingSec, hasWorking && leasedAny, float64(tokSum), hasTokens
+}
+
+func checkTimings(probes []domain.ProbeResult, window domain.TimeRange) *domain.CheckTimings {
+	checkMs, checkRuns := map[string]int64{}, map[string]int{}
+	pkgMs, pkgRuns := map[string]int64{}, map[string]int{}
+	var totalCheckMs, totalPkgMs int64
+	for _, p := range probes {
+		if !InWindow(p.RecordedAt, window) {
+			continue
+		}
+		if p.DurationMs != nil && *p.DurationMs >= 0 {
+			checkMs[string(p.CheckID)] += *p.DurationMs
+			checkRuns[string(p.CheckID)]++
+			totalCheckMs += *p.DurationMs
+		}
+		for pkg, ms := range p.PackageDurations {
+			if ms < 0 {
+				continue
+			}
+			pkgMs[pkg] += ms
+			pkgRuns[pkg]++
+			totalPkgMs += ms
+		}
+	}
+	if len(checkMs) == 0 && len(pkgMs) == 0 {
+		return nil
+	}
+	top := func(totals map[string]int64, counts map[string]int, sum int64) []domain.DurationShare {
+		out := make([]domain.DurationShare, 0, len(totals))
+		for name, ms := range totals {
+			share := 0.0
+			if sum > 0 {
+				share = float64(ms) / float64(sum)
+			}
+			out = append(out, domain.DurationShare{
+				Name: name, Runs: counts[name], WorkingSeconds: float64(ms) / 1000.0, Share: share,
+			})
+		}
+		slices.SortFunc(out, func(a, b domain.DurationShare) int {
+			return cmp.Or(cmp.Compare(b.WorkingSeconds, a.WorkingSeconds), cmp.Compare(a.Name, b.Name))
+		})
+		if len(out) > 10 {
+			out = out[:10]
+		}
+		return out
+	}
+	return &domain.CheckTimings{
+		TotalCheckSeconds:   float64(totalCheckMs) / 1000.0,
+		SlowestChecks:       top(checkMs, checkRuns, totalCheckMs),
+		TotalPackageSeconds: float64(totalPkgMs) / 1000.0,
+		SlowestPackages:     top(pkgMs, pkgRuns, totalPkgMs),
+	}
 }
 
 func ratioDistribution(hist, win []float64, kind string, asOf time.Time) (expected, medianRatio, p95Ratio domain.Reading[float64]) {

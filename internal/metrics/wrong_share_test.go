@@ -96,12 +96,12 @@ func TestSampleReviewIsOutsideItemMeasurements(t *testing.T) {
 	window := domain.TimeRange{From: now.Add(-time.Hour), To: now.Add(time.Hour)}
 	item := domain.Dossier{ID: "alice-item", State: domain.DossierConfirmed, ConfirmedAt: &now, ComplexityTier: new(domain.ComplexityS)}
 	worker := domain.Run{ID: "alice-worker", DossierID: &item.ID, Role: domain.RunWorker,
-		StartedAt: now.Add(-time.Minute), EndedAt: &now, Tokens: new(int64(10))}
+		QueuedAt: now.Add(-time.Minute), LeasedAt: new(now.Add(-time.Minute)), EndedAt: &now, Tokens: new(int64(10))}
 	review := domain.Run{ID: "bob-review", DossierID: &item.ID, Role: domain.RunReviewer, Model: new("mid"),
-		TriggerKind: string(domain.TriggerRandomSample), StartedAt: now.Add(-time.Minute), EndedAt: &now, Tokens: new(int64(20))}
+		TriggerKind: string(domain.TriggerRandomSample), QueuedAt: now.Add(-time.Minute), LeasedAt: new(now.Add(-time.Minute)), EndedAt: &now, Tokens: new(int64(20))}
 	dossiers, runs := []domain.Dossier{item}, []domain.Run{worker, review}
 	got := TierPredictability(dossiers, runs, window, now)[0]
-	if *got.ExpectedTokens.Value != 10 || *got.ExpectedWallSec.Value != 60 {
+	if *got.ExpectedTokens.Value != 10 || *got.ExpectedWorkingSec.Value != 60 {
 		t.Errorf("sample review contributed to item totals: %+v", got)
 	}
 	if !isMetaRun(review) || isMetaRun(worker) {

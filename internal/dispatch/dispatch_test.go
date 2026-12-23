@@ -841,7 +841,7 @@ func TestReviewScheduling(t *testing.T) {
 			ID: "worker-1", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
 			NodeID: node.ID, LeaseEpoch: 1, PoolID: poolCodex.ID,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer, IntentRev: 1,
-			StartedAt: now.Add(-5 * time.Minute), EndedAt: &wEnd, Outcome: &wOut,
+			QueuedAt: now.Add(-5 * time.Minute), EndedAt: &wEnd, Outcome: &wOut,
 		}
 		d.State = domain.DossierDelivered
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: wEnd}
@@ -908,7 +908,7 @@ func TestReviewScheduling(t *testing.T) {
 			ID: "worker-1", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
 			NodeID: node.ID, LeaseEpoch: 1, PoolID: poolCodex.ID,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer, IntentRev: 1,
-			StartedAt: now.Add(-5 * time.Minute), EndedAt: &wEnd, Outcome: &wOut,
+			QueuedAt: now.Add(-5 * time.Minute), EndedAt: &wEnd, Outcome: &wOut,
 		}
 		d.State = domain.DossierDelivered
 		d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("commit-1"), IntentRev: 1, DeliveredAt: wEnd}
@@ -984,7 +984,7 @@ func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeT
 	ended := now
 	tx.runs[workerID] = domain.Run{
 		ID: workerID, DossierID: &d.ID, Role: domain.RunWorker, Outcome: &succeeded,
-		IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: node.ID, StartedAt: now.Add(-time.Minute), EndedAt: &ended,
+		IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: node.ID, QueuedAt: now.Add(-time.Minute), EndedAt: &ended,
 		RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID,
@@ -1012,7 +1012,7 @@ func queueDeliveredRun(t *testing.T, now time.Time, role domain.RunRole) (*fakeT
 		ResultRef: strings.Repeat("a", 40), Action: domain.ActionMerge, State: domain.SideEffectCommitted}}
 	run := domain.Run{
 		ID: domain.ID("queued-" + string(role)), DossierID: &d.ID, Role: role, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, StartedAt: now, RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
+		LeaseEpoch: 0, QueuedAt: now, RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	tx.runs[run.ID] = run
 	return tx, d, node, pool, run
@@ -1154,7 +1154,7 @@ func TestStrandedVerifierRequeuesReviewer(t *testing.T) {
 	// A verifier queued for this delivery, with no reviewer run ever queued alongside it.
 	stranded := domain.Run{
 		ID: "stale-verifier", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, StartedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
+		LeaseEpoch: 0, QueuedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	tx.runs[stranded.ID] = stranded
 
@@ -1232,11 +1232,11 @@ func TestReviewerAndVerifierRunConcurrently(t *testing.T) {
 
 	reviewer := domain.Run{
 		ID: "queued-reviewer", DossierID: &d.ID, Role: domain.RunReviewer, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, StartedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
+		LeaseEpoch: 0, QueuedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	verifier := domain.Run{
 		ID: "queued-verifier", DossierID: &d.ID, Role: domain.RunVerifier, IntentRev: d.Intent.Rev,
-		LeaseEpoch: 0, StartedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
+		LeaseEpoch: 0, QueuedAt: now.Add(-time.Minute), RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	tx.runs[reviewer.ID] = reviewer
 	tx.runs[verifier.ID] = verifier

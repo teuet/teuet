@@ -28,7 +28,7 @@ func seedMergeReady(t *testing.T, ff *fleetFixture, name, pathHint string, queue
 	workerRun := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
 		IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: ff.node.ID,
-		StartedAt: queuedAt.Add(-2 * time.Minute), EndedAt: &queuedAt, Outcome: ptr(domain.RunSucceeded),
+		QueuedAt: queuedAt.Add(-2 * time.Minute), EndedAt: &queuedAt, Outcome: ptr(domain.RunSucceeded),
 	}
 	put(&ff.db.tx.runs, workerRun.ID, workerRun)
 	deliveredEv := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, queuedAt)
@@ -38,7 +38,7 @@ func seedMergeReady(t *testing.T, ff *fleetFixture, name, pathHint string, queue
 	revRun := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "fake",
 		IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: ff.node.ID,
-		StartedAt: queuedAt.Add(-time.Minute), EndedAt: &queuedAt, Outcome: ptr(domain.RunSucceeded),
+		QueuedAt: queuedAt.Add(-time.Minute), EndedAt: &queuedAt, Outcome: ptr(domain.RunSucceeded),
 	}
 	put(&ff.db.tx.runs, revRun.ID, revRun)
 	leasedEv := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, revRun.ID, &d.ID, queuedAt)
@@ -63,7 +63,7 @@ func seedMergeReady(t *testing.T, ff *fleetFixture, name, pathHint string, queue
 	check(t, ff.db.tx.AppendEvent(ctx, processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probe.ID, &d.ID, queuedAt)))
 	mergeRun := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge",
-		IntentRev: d.Intent.Rev, StartedAt: queuedAt,
+		IntentRev: d.Intent.Rev, QueuedAt: queuedAt,
 		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 	}
 	put(&ff.db.tx.runs, mergeRun.ID, mergeRun)

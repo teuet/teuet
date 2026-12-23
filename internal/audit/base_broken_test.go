@@ -14,7 +14,7 @@ import (
 // reportBrokenBase records a verifier run of the item whose receipt reported packages.
 func (f *auditFixture) reportBrokenBase(item domain.ID, packages []string, at time.Time) {
 	f.t.Helper()
-	run := domain.Run{ID: domain.ID("r-" + string(item) + at.Format("150405")), DossierID: &item, Role: domain.RunVerifier, Runtime: "fake", NodeID: "node-1", LeaseEpoch: 1, IntentRev: 1, StartedAt: at}
+	run := domain.Run{ID: domain.ID("r-" + string(item) + at.Format("150405")), DossierID: &item, Role: domain.RunVerifier, Runtime: "fake", NodeID: "node-1", LeaseEpoch: 1, IntentRev: 1, QueuedAt: at}
 	f.insertRun(run)
 	run.EndedAt, run.Outcome = &at, ptr(domain.RunSucceeded)
 	raw, _ := json.Marshal(packages)

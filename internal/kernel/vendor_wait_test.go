@@ -29,11 +29,11 @@ func TestVendorWaitShowsOnItemAndNow(t *testing.T) {
 	d.Delivery = &domain.Delivery{ArtifactSHA256: sha, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
 	put(&ff.db.tx.dossiers, d.ID, d)
 	work := domain.Run{ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", PoolID: "pool-1",
-		IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: ptr(ff.clock.at), LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded)}
+		IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at, EndedAt: ptr(ff.clock.at), LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded)}
 	put(&ff.db.tx.runs, work.ID, work)
 	link := domain.ArtifactLink{ID: ff.ids.NewID(), ArtifactSHA256: sha, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &work.ID, LinkedAt: ff.clock.at}
 	ff.db.tx.links = append(ff.db.tx.links, link)
-	review := domain.Run{ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at.Add(-time.Hour)}
+	review := domain.Run{ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at.Add(-time.Hour)}
 	put(&ff.db.tx.runs, review.ID, review)
 
 	waits := func() map[string]*domain.DossierWait {
@@ -161,7 +161,7 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	equal(t, "vendor on the review step by default", step(domain.StageReview).OtherVendorThan, "")
 	set(-1)
 	f.write(t, func(c command) error {
-		audit := domain.Run{ID: "audit", DossierID: &d.ID, Role: domain.RunAuditor, IntentRev: d.Intent.Rev, StartedAt: c.at}
+		audit := domain.Run{ID: "audit", DossierID: &d.ID, Role: domain.RunAuditor, IntentRev: d.Intent.Rev, QueuedAt: c.at}
 		return c.tx.InsertRun(c.ctx, audit, c.event(domain.EventRunQueued, domain.EntityRun, audit.ID, &d.ID))
 	})
 	equal(t, "held without end", held(), true)

@@ -51,7 +51,7 @@ func TestModelUse(t *testing.T) {
 			Tokens:    tokens,
 			Cost:      cost,
 			CostBasis: basis,
-			StartedAt: at,
+			QueuedAt:  at,
 			EndedAt:   &ended,
 			Outcome:   &outcome,
 		}

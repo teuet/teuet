@@ -153,7 +153,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			"Metric definition v1", "3 by probe", "1 by human",
 			"Findings / 100 items", "18.5",
 			"no reviewed blind samples", "Auditor Cold-Start Held-Out Eval",
-			"1.45×", "no historical wall-time measurements for tier",
+			"1.45×", "no historical working-time measurements for tier",
 			"Observation scope",
 			"run cost is unavailable for run-open-9",
 		} {
@@ -541,18 +541,18 @@ func newGovMockState() *govMockState {
 		Predictability: []domain.TierPredictability{
 			{
 				Tier: domain.ComplexityS, SampleSize: 3,
-				ExpectedWallSec: domain.Measured(120.0, now), MedianWallRatio: domain.Measured(1.12, now), P95WallRatio: domain.Measured(1.45, now),
+				ExpectedWorkingSec: domain.Measured(120.0, now), MedianWorkingRatio: domain.Measured(1.12, now), P95WorkingRatio: domain.Measured(1.45, now),
 				ExpectedTokens: domain.Measured(12000.0, now), MedianTokensRatio: domain.Measured(0.95, now), P95TokensRatio: domain.Measured(1.20, now),
 				NamedDossiers: []domain.ID{"dos-alpha-001"},
 			},
 			{
 				Tier: domain.ComplexityM, SampleSize: 0,
-				ExpectedWallSec:   domain.Unavailable[float64]("no historical wall-time measurements for tier", now),
-				MedianWallRatio:   domain.Unavailable[float64]("no historical wall-time measurements for tier", now),
-				P95WallRatio:      domain.Unavailable[float64]("no historical wall-time measurements for tier", now),
-				ExpectedTokens:    domain.Unavailable[float64]("no historical token measurements for tier", now),
-				MedianTokensRatio: domain.Unavailable[float64]("no historical token measurements for tier", now),
-				P95TokensRatio:    domain.Unavailable[float64]("no historical token measurements for tier", now),
+				ExpectedWorkingSec: domain.Unavailable[float64]("no historical working-time measurements for tier", now),
+				MedianWorkingRatio: domain.Unavailable[float64]("no historical working-time measurements for tier", now),
+				P95WorkingRatio:    domain.Unavailable[float64]("no historical working-time measurements for tier", now),
+				ExpectedTokens:     domain.Unavailable[float64]("no historical token measurements for tier", now),
+				MedianTokensRatio:  domain.Unavailable[float64]("no historical token measurements for tier", now),
+				P95TokensRatio:     domain.Unavailable[float64]("no historical token measurements for tier", now),
 			},
 		},
 		DossierCosts: []domain.DossierCostRow{

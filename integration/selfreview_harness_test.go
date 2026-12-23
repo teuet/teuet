@@ -107,8 +107,8 @@ func (f *m2Fleet) recordSnapshot(d domain.Dossier) domain.Dossier {
 func (f *m2Fleet) insertRun(run domain.Run) domain.Run {
 	f.t.Helper()
 	run.ID = f.ids.NewID()
-	if run.StartedAt.IsZero() {
-		run.StartedAt = f.clock.Now()
+	if run.QueuedAt.IsZero() {
+		run.QueuedAt = f.clock.Now()
 	}
 	ev := f.event(domain.EventRunStarted, domain.EntityRun, run.ID, run.DossierID)
 	f.update(func(tx store.Tx) error { return tx.InsertRun(f.ctx(), run, ev) })

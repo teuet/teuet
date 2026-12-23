@@ -18,7 +18,7 @@ func TestCostMetrics(t *testing.T) {
 	other := domain.ID("d-other")
 
 	open := func(id domain.ID, started time.Time, cost *float64) domain.Run {
-		return domain.Run{ID: id, DossierID: &dossier, Role: domain.RunWorker, StartedAt: started, Cost: cost, CostBasis: &measured}
+		return domain.Run{ID: id, DossierID: &dossier, Role: domain.RunWorker, QueuedAt: started, Cost: cost, CostBasis: &measured}
 	}
 
 	worker := settledRun("worker", domain.RunWorker, &dossier, start, end, 4)
@@ -99,7 +99,7 @@ func TestCostMetrics(t *testing.T) {
 			name: "nil cost on a finished run is unavailable",
 			runs: []domain.Run{{
 				ID: "missing-usage", DossierID: &dossier, Role: domain.RunWorker,
-				StartedAt: start, EndedAt: &end, Outcome: new(domain.RunSucceeded),
+				QueuedAt: start, EndedAt: &end, Outcome: new(domain.RunSucceeded),
 			}},
 			dossiers:   []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
 			costReason: "missing-usage", shareReason: "missing-usage", costN: 1, shareN: 1,
@@ -109,7 +109,7 @@ func TestCostMetrics(t *testing.T) {
 			runs: []domain.Run{
 				worker,
 				settledRun("ancient", domain.RunWorker, &dossier, from.Add(-2*day), from.Add(-time.Microsecond), 100),
-				{ID: "ancient-open-cost", Role: domain.RunWorker, StartedAt: from.Add(-3 * day), EndedAt: new(from.Add(-time.Hour))},
+				{ID: "ancient-open-cost", Role: domain.RunWorker, QueuedAt: from.Add(-3 * day), EndedAt: new(from.Add(-time.Hour))},
 			},
 			dossiers: []domain.Dossier{confirmed(dossier, end, domain.ConfirmHuman)},
 			cost:     new(4.0), share: new(0.0), costN: 1, shareN: 1,

@@ -214,7 +214,7 @@ func seedCoordinatorRun(ctx context.Context, tx *ledgerTx, id domain.ID, shard s
 	return insertRun(ctx, tx.tx, domain.Run{
 		ID: id, Role: domain.RunCoordinator, ModelTier: &tier, NodeID: "",
 		ShardKey: shard, RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy,
-		Provenance: &provenance, StartedAt: started,
+		Provenance: &provenance, QueuedAt: started,
 		EndedAt: &started, Outcome: new(domain.RunSucceeded),
 	})
 }
@@ -283,8 +283,8 @@ func assertCoordinatorRun(t *testing.T, run domain.Run, shard string, at time.Ti
 	if run.ShardKey != shard || run.RouterStateVer != coordinatorRouter || run.PolicyPackVer != coordinatorPolicy {
 		t.Fatalf("routing = %+v", run)
 	}
-	if run.Provenance == nil || *run.Provenance != domain.RunFromScheduled || !run.StartedAt.Equal(at) {
-		t.Fatalf("provenance = %v started = %s", run.Provenance, run.StartedAt)
+	if run.Provenance == nil || *run.Provenance != domain.RunFromScheduled || !run.QueuedAt.Equal(at) {
+		t.Fatalf("provenance = %v started = %s", run.Provenance, run.QueuedAt)
 	}
 }
 

@@ -23,7 +23,7 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 	running := unwrap(ff.svc.CreateDossier(ctx, owner, runningDraft))(t)
 	runningRun := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &running.ID, Role: domain.RunMerge, Runtime: "merge",
-		IntentRev: running.Intent.Rev, StartedAt: ff.clock.at, LeaseEpoch: 1, NodeID: ff.node.ID,
+		IntentRev: running.Intent.Rev, QueuedAt: ff.clock.at, LeaseEpoch: 1, NodeID: ff.node.ID,
 	}
 	put(&ff.db.tx.runs, runningRun.ID, runningRun)
 	runningClaim := domain.PathClaim{

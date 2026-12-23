@@ -23,7 +23,7 @@ type ActiveRun struct {
 	DossierID     domain.ID `json:"dossier_id,omitempty"`
 	Role          string    `json:"role"`
 	Runtime       string    `json:"runtime"`
-	StartedAt     time.Time `json:"started_at"`
+	LeasedAt      time.Time `json:"leased_at"`
 	NodePID       int       `json:"node_pid,omitempty"`
 	NodeStartTime uint64    `json:"node_start_time,omitempty"`
 }

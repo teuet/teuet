@@ -274,7 +274,7 @@ func attachCurrentRuns(nodes []domain.NodeStatus, dossiers []domain.Dossier, run
 		byID[d.ID] = d
 	}
 	active := activeRuns(runs)
-	slices.SortFunc(active, func(a, b domain.Run) int { return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID)) })
+	slices.SortFunc(active, func(a, b domain.Run) int { return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID)) })
 	byNode := make(map[domain.ID]domain.Run, len(active))
 	for _, run := range active {
 		if run.ShadowOfRunID != nil || run.DossierID == nil {

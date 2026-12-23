@@ -40,7 +40,7 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 		run := domain.Run{
 			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
 			LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
-			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		}
 		put(&ff.db.tx.runs, run.ID, run)
 		opID := domain.Hash(strings.Repeat(string(rune('a'+round)), 64))
@@ -103,7 +103,7 @@ func TestCombinedFailureLimitAsks(t *testing.T) {
 		run := domain.Run{
 			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
 			LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
-			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+			PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 		}
 		put(&ff.db.tx.runs, run.ID, run)
 		opID := domain.Hash(strings.Repeat(string(rune('a'+round)), 64))

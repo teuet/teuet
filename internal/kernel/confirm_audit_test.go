@@ -40,7 +40,7 @@ func TestConfirmKeepsRunningDeliveryAuditor(t *testing.T) {
 	auditorRun := domain.Run{
 		ID: "auditor-run", DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunAuditor, Runtime: "audit",
 		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: "p",
-		StartedAt: clock.at, TriggerKind: string(domain.TriggerDelivered),
+		QueuedAt: clock.at, TriggerKind: string(domain.TriggerDelivered),
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		return tx.InsertRun(ctx, auditorRun, domain.AuditRow{

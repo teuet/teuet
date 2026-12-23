@@ -479,7 +479,7 @@ func (m *manager) CheckRouterRegression(ctx context.Context, tx store.Tx, now ti
 		}
 		switch r.RouterStateVer {
 		case active.Label:
-			if !r.EndedAt.Before(windowStart) && !r.StartedAt.Before(enabledSince) {
+			if !r.EndedAt.Before(windowStart) && !r.QueuedAt.Before(enabledSince) {
 				currentRuns = append(currentRuns, r)
 			}
 		case parent.Label:
@@ -891,8 +891,8 @@ func latestWorkerRun(runs []domain.Run, intentRev *domain.Revision) (domain.Run,
 		if r.Outcome != nil && *r.Outcome == domain.RunLeaseLost {
 			continue
 		}
-		if best == nil || r.StartedAt.After(best.StartedAt) ||
-			(r.StartedAt.Equal(best.StartedAt) && r.ID > best.ID) {
+		if best == nil || r.QueuedAt.After(best.QueuedAt) ||
+			(r.QueuedAt.Equal(best.QueuedAt) && r.ID > best.ID) {
 			best = r
 		}
 	}

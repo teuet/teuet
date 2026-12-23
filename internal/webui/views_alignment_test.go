@@ -85,9 +85,9 @@ func alignmentFleetFixture() domain.NowView {
 		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{}, at),
 		ActiveRuns: domain.Measured([]domain.ActiveRun{
-			{Run: domain.Run{ID: "run-1", DossierID: &dosA, Role: domain.RunWorker, Runtime: "claude-code", Model: &model, NodeID: "node-1", StartedAt: at.Add(-8 * time.Minute)}, Handle: "O1.KR1.W1", Title: "short", Stage: domain.StageWork},
-			{Run: domain.Run{ID: "run-2", DossierID: &dosB, Role: domain.RunReviewer, Runtime: "claude-code", Model: &model, NodeID: "node-1", StartedAt: at.Add(-3 * time.Minute)}, Handle: "O12.KR34.W567", Title: "A considerably longer delivery title that forces ellipsis", Stage: domain.StageReview},
-			{Run: domain.Run{ID: "run-3", DossierID: &dosC, Role: domain.RunWorker, Runtime: "gemini", Model: &model, NodeID: "node-3", StartedAt: at.Add(-50 * time.Second)}, Handle: "O2.KR1.W9", Title: "another item", Stage: domain.StageAudit},
+			{Run: domain.Run{ID: "run-1", DossierID: &dosA, Role: domain.RunWorker, Runtime: "claude-code", Model: &model, NodeID: "node-1", QueuedAt: at.Add(-8 * time.Minute)}, Handle: "O1.KR1.W1", Title: "short", Stage: domain.StageWork},
+			{Run: domain.Run{ID: "run-2", DossierID: &dosB, Role: domain.RunReviewer, Runtime: "claude-code", Model: &model, NodeID: "node-1", QueuedAt: at.Add(-3 * time.Minute)}, Handle: "O12.KR34.W567", Title: "A considerably longer delivery title that forces ellipsis", Stage: domain.StageReview},
+			{Run: domain.Run{ID: "run-3", DossierID: &dosC, Role: domain.RunWorker, Runtime: "gemini", Model: &model, NodeID: "node-3", QueuedAt: at.Add(-50 * time.Second)}, Handle: "O2.KR1.W9", Title: "another item", Stage: domain.StageAudit},
 		}, at),
 		Nodes: domain.Measured([]domain.NodeStatus{
 			{ID: "node-1", Owner: "alice", Runtimes: []string{"claude-code"}, LastHeartbeat: domain.Measured(at.Add(-5*time.Second), at), Healthy: true},

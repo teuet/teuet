@@ -10,7 +10,7 @@ import (
 func covRun(id domain.ID, tokens *int64, cost *float64) domain.Run {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end, basis := start.Add(time.Minute), domain.BasisMeasured
-	return domain.Run{ID: id, Role: domain.RunWorker, StartedAt: start, EndedAt: &end, Tokens: tokens, Cost: cost, CostBasis: &basis}
+	return domain.Run{ID: id, Role: domain.RunWorker, QueuedAt: start, EndedAt: &end, Tokens: tokens, Cost: cost, CostBasis: &basis}
 }
 
 func TestCoverageTokensCountRunsThatHaveThem(t *testing.T) {

@@ -38,7 +38,7 @@ func verifyKnownStoreRoundTrip(t *testing.T, db Store) {
 		run := domain.Run{
 			ID: "run-known-1", Role: domain.RunCoordinator, Runtime: "claude", NodeID: "node-1",
 			LeaseEpoch: 1, RouterStateVer: "r1", PolicyPackVer: "p1", KnownVersion: 2,
-			IntentRev: 1, StartedAt: now,
+			IntentRev: 1, QueuedAt: now,
 		}
 		return tx.InsertRun(ctx, run, event("ev-run-k1", domain.EventRunStarted, domain.EntityRun, run.ID))
 	}))

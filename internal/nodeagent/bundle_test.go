@@ -398,12 +398,12 @@ func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
 			ID: id, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
 			NodeID: "node-alice", LeaseEpoch: 1, SessionID: "sess-alice", IntentRev: d.Intent.Rev,
 			Cause: domain.RunCauseFirst, RouterStateVer: "r1", PolicyPackVer: "p1",
-			StartedAt: baseTime.Add(time.Duration(offset) * time.Minute),
+			QueuedAt: baseTime.Add(time.Duration(offset) * time.Minute),
 		}
 		if err := db.Update(ctx, func(tx store.Tx) error {
 			return tx.InsertRun(ctx, r, domain.AuditRow{
 				EventID: ids.NewID(), Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
-				EntityID: r.ID, DossierID: &d.ID, Actor: alice, At: r.StartedAt,
+				EntityID: r.ID, DossierID: &d.ID, Actor: alice, At: r.QueuedAt,
 			})
 		}); err != nil {
 			t.Fatal(err)

@@ -24,13 +24,19 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	name := func(s string) string { return strings.ReplaceAll(s, "_", " ") }
 	fmt.Fprintf(b, "\nTokens by stage (recorded total %s)\nSupervisor usage covers sessions hosted by teuet.\n", tokens(report.Total))
 	table := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "STAGE\tRUNS / SESSIONS\tTOTAL\tINPUT\tCACHE READ\tOUTPUT\tSHARE OF WINDOW TOKENS")
+	fmt.Fprintln(table, "STAGE\tRUNS / SESSIONS\tTOTAL\tINPUT\tCACHE READ\tOUTPUT\tSHARE OF WINDOW TOKENS\tWORKING\tWAITING")
+	seconds := func(v *float64) string {
+		if v == nil {
+			return "—"
+		}
+		return fmt.Sprintf("%.1fs", *v)
+	}
 	for _, g := range report.Stages {
 		total := tokens(g.Tokens)
 		if g.Tokens == nil && g.Name == "supervisor" && g.Unavailable != "" {
 			total = fmt.Sprintf("unavailable (%s)", name(g.Unavailable))
 		}
-		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}))
+		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}), seconds(g.WorkingSeconds), seconds(g.WaitingSeconds))
 	}
 	_ = table.Flush()
 	c := report.Confirmed
@@ -63,12 +69,29 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 		if run.WorkingSeconds != nil {
 			fmt.Fprintf(b, "  working=%ss", number(run.WorkingSeconds))
 		}
-		if run.QueueSeconds != nil {
-			fmt.Fprintf(b, "  queue wait=%ss", number(run.QueueSeconds))
+		if run.WaitingSeconds != nil {
+			fmt.Fprintf(b, "  waiting=%ss", number(run.WaitingSeconds))
 		}
 		if run.InputPerTurn != nil {
 			fmt.Fprintf(b, "  input/turn=%s", number(run.InputPerTurn))
 		}
 		fmt.Fprintln(b)
 	}
+}
+
+func writeCheckTimings(b *strings.Builder, ct domain.CheckTimings) {
+	writeTable := func(title, col string, total float64, rows []domain.DurationShare) {
+		if len(rows) == 0 {
+			return
+		}
+		fmt.Fprintf(b, "\n%s (recorded total %.1fs)\n", title, total)
+		tw := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		fmt.Fprintf(tw, "%s\tRUNS\tWORKING\tSHARE\n", col)
+		for _, r := range rows {
+			fmt.Fprintf(tw, "%s\t%d\t%.1fs\t%.1f%%\n", r.Name, r.Runs, r.WorkingSeconds, r.Share*100)
+		}
+		_ = tw.Flush()
+	}
+	writeTable("Slowest checks", "CHECK", ct.TotalCheckSeconds, ct.SlowestChecks)
+	writeTable("Slowest packages", "PACKAGE", ct.TotalPackageSeconds, ct.SlowestPackages)
 }

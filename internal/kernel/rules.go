@@ -298,7 +298,7 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 			return err
 		}
 		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.ShadowProposalID != nil })
-		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.StartedAt.Compare(b.StartedAt) })
+		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
 			_, err := c.continueStopped(d, *last, true)
 			return err

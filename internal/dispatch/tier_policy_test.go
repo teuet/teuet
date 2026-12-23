@@ -299,7 +299,7 @@ func TestReviewerTierAfterMiss(t *testing.T) {
 		rRun := domain.Run{
 			ID: runID, DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "codex",
 			NodeID: "node-1", PoolID: "pool-1", LeaseEpoch: 1, IntentRev: intentRev,
-			StartedAt: now.Add(-2 * time.Minute), EndedAt: &ended, Outcome: &outcome,
+			QueuedAt: now.Add(-2 * time.Minute), EndedAt: &ended, Outcome: &outcome,
 		}
 		tx.runs[rRun.ID] = rRun
 		tx.verdicts = append(tx.verdicts, domain.Verdict{

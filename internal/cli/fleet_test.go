@@ -1046,7 +1046,7 @@ func TestDossierShow(t *testing.T) {
 		Runs: []domain.Run{{
 			ID: "id-run-0000eeee5555", DossierID: &dosID, Role: domain.RunWorker,
 			Runtime: "codex", ModelTier: ptr("high"), NodeID: nodeID, LeaseEpoch: 1,
-			Outcome: &outcome, Cost: ptr(1.25), CostBasis: ptr(domain.BasisMeasured), StartedAt: testTime.Add(-5 * time.Minute),
+			Outcome: &outcome, Cost: ptr(1.25), CostBasis: ptr(domain.BasisMeasured), QueuedAt: testTime.Add(-5 * time.Minute),
 			ErrorClass: "failure", ErrorMessage: "runtime exited with code 1",
 		}},
 		Artifacts: []domain.Artifact{{

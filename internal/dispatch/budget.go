@@ -65,11 +65,9 @@ func NewBudgetFacts(dossiers []domain.Dossier, runs []domain.Run, now time.Time,
 		} else if run.EndedAt != nil {
 			u.missingTokens = true
 		}
-		end := now
-		if run.EndedAt != nil {
-			end = *run.EndedAt
+		if d, ok := run.WorkingTime(now); ok {
+			u.wall += d
 		}
-		u.wall += max(0, end.Sub(run.StartedAt))
 		b.usage[d.ID] = u
 	}
 	for tier, values := range samples {

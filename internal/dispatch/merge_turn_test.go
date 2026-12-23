@@ -44,7 +44,7 @@ func TestOneMergePerRepository(t *testing.T) {
 		workerID := domain.ID("worker-" + id)
 		tx.runs[workerID] = domain.Run{
 			ID: workerID, DossierID: &d.ID, Role: domain.RunWorker, Outcome: &succeeded,
-			IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: node.ID, StartedAt: now.Add(-time.Minute), EndedAt: &ended,
+			IntentRev: d.Intent.Rev, LeaseEpoch: 1, NodeID: node.ID, QueuedAt: now.Add(-time.Minute), EndedAt: &ended,
 			RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 		}
 		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventDossierStateChanged, DossierID: &d.ID,
@@ -66,7 +66,7 @@ func TestOneMergePerRepository(t *testing.T) {
 		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventProbeRecorded, EntityID: domain.ID("probe-" + id), DossierID: &d.ID})
 		run := domain.Run{
 			ID: domain.ID(runID), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge",
-			IntentRev: d.Intent.Rev, StartedAt: started, RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
+			IntentRev: d.Intent.Rev, QueuedAt: started, RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 		}
 		tx.runs[run.ID] = run
 		return d, run

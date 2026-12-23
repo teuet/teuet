@@ -187,7 +187,7 @@ func TestItemDetailStepsWithinKeyResultWithoutClosing(t *testing.T) {
 func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	workStep := map[string]any{"stage": "work", "status": "passed", "attempts": 2, "run_id": "run-w1", "duration_seconds": 65, "ended_at": "2026-12-16T10:01:05Z",
+	workStep := map[string]any{"stage": "work", "status": "passed", "attempts": 2, "run_id": "run-w1", "working_seconds": 65, "ended_at": "2026-12-16T10:01:05Z",
 		"worker": map[string]any{"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "runtime": "claude", "role": "worker",
 			"model": "claude-opus-5-5-extended-thinking-maximum-quality-review-variant"}}
 	rows := []any{cellOf("d-rail1", "O3.KR2.W1", "Rail item", "delivered", "confirm", "waiting_human", true,
@@ -207,7 +207,7 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 				map[string]any{"attempt_no": 2, "intent_rev": 1, "run_ids": []string{"run-w1"}, "verification": map[string]any{"result": "pass"}},
 			},
 			"runs": []any{map[string]any{"id": "run-w1", "role": "worker", "model": "claude-opus-5-5-extended-thinking-maximum-quality-review-variant",
-				"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "started_at": "2026-12-16T10:00:00Z", "ended_at": "2026-12-16T10:01:05Z"}},
+				"node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ", "outcome": "succeeded", "queued_at": "2026-12-16T10:00:00Z", "ended_at": "2026-12-16T10:01:05Z"}},
 			"artifacts": []any{}, "artifact_links": []any{}, "probe_results": []any{},
 			"verdicts": []any{
 				map[string]any{"id": "v1", "decision": "reject", "provenance": "human", "principal": map[string]any{"id": "alice", "kind": "human"}, "reason": "not yet", "created_at": now.Add(-65 * time.Minute).Format(time.RFC3339)},
@@ -228,7 +228,7 @@ func TestItemDetailStageRailDurationsAndTimedVerdicts(t *testing.T) {
 	  return String(rail.top <= first.top + 2 && rail.bottom >= last.bottom - 2);
 	})()`, "true")
 	p.eq("no stage head truncates its summary", `String([...document.querySelectorAll(".ip-stage-head")].every((h) => h.scrollWidth <= h.clientWidth + 1))`, "true")
-	p.eq("the bound stage shows a duration", `document.querySelector('[data-stage="work"] .ip-dur').textContent`, "1m 5s")
+	p.eq("the bound stage shows a duration", `document.querySelector('[data-stage="work"] .ip-dur').textContent`, "working 1m 5s")
 	p.eq("confirm lists approve before reject", `[...document.querySelectorAll('[data-stage="confirm"] .ip-verdict')].map((r) => r.dataset.decision).join()`, "approve,reject")
 	p.eq("both verdict lines carry a time", `String([...document.querySelectorAll('[data-stage="confirm"] .ip-verdict')].every((r) => /\d+[smhd] ago/.test(r.textContent)))`, "true")
 	p.eq("two work attempts fold to one earlier attempt, closed by default", `(() => {

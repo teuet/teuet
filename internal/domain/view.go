@@ -584,15 +584,16 @@ const (
 type PipelineStep struct {
 	Stage PipelineStage `json:"stage"`
 	// Name is what clients call the stage when it differs from Stage (StageNamePublish).
-	Name            string         `json:"name,omitempty"`
-	Status          PipelineStatus `json:"status"`
-	Attempts        int            `json:"attempts"`
-	RunID           ID             `json:"run_id,omitempty"`
-	EndedAt         *time.Time     `json:"ended_at,omitempty"`
-	Worker          *BoardWorker   `json:"worker,omitempty"`
-	DurationSeconds *float64       `json:"duration_seconds,omitempty"`
-	SkipReason      string         `json:"skip_reason,omitempty"`
-	ReviewDecision  Decision       `json:"review_decision,omitempty"`
+	Name           string         `json:"name,omitempty"`
+	Status         PipelineStatus `json:"status"`
+	Attempts       int            `json:"attempts"`
+	RunID          ID             `json:"run_id,omitempty"`
+	EndedAt        *time.Time     `json:"ended_at,omitempty"`
+	Worker         *BoardWorker   `json:"worker,omitempty"`
+	WorkingSeconds *float64       `json:"working_seconds,omitempty"`
+	WaitingSeconds *float64       `json:"waiting_seconds,omitempty"`
+	SkipReason     string         `json:"skip_reason,omitempty"`
+	ReviewDecision Decision       `json:"review_decision,omitempty"`
 	// ReviewReason holds the findings of a design review verdict when any.
 	ReviewReason string `json:"review_reason,omitempty"`
 	// DesignBy names who asked for a design step ("supervisor" or "worker").
@@ -691,17 +692,17 @@ type MetricReading struct {
 	Evidence       Evidence         `json:"evidence"`
 }
 
-// TierPredictability reports actual/expected wall time and token distributions per complexity tier (SPEC §13.2).
+// TierPredictability reports actual/expected working time and token distributions per complexity tier (SPEC §13.2).
 type TierPredictability struct {
-	Tier              ComplexityTier   `json:"tier"`
-	SampleSize        int              `json:"sample_size"`
-	ExpectedWallSec   Reading[float64] `json:"expected_wall_seconds"`
-	MedianWallRatio   Reading[float64] `json:"median_wall_ratio"`
-	P95WallRatio      Reading[float64] `json:"p95_wall_ratio"`
-	ExpectedTokens    Reading[float64] `json:"expected_tokens"`
-	MedianTokensRatio Reading[float64] `json:"median_tokens_ratio"`
-	P95TokensRatio    Reading[float64] `json:"p95_tokens_ratio"`
-	NamedDossiers     []ID             `json:"named_dossiers,omitempty"`
+	Tier               ComplexityTier   `json:"tier"`
+	SampleSize         int              `json:"sample_size"`
+	ExpectedWorkingSec Reading[float64] `json:"expected_working_seconds"`
+	MedianWorkingRatio Reading[float64] `json:"median_working_ratio"`
+	P95WorkingRatio    Reading[float64] `json:"p95_working_ratio"`
+	ExpectedTokens     Reading[float64] `json:"expected_tokens"`
+	MedianTokensRatio  Reading[float64] `json:"median_tokens_ratio"`
+	P95TokensRatio     Reading[float64] `json:"p95_tokens_ratio"`
+	NamedDossiers      []ID             `json:"named_dossiers,omitempty"`
 }
 
 // WrongShare is the share of reviewed confirmed items that a reviewer of another vendor judges
@@ -797,11 +798,12 @@ type PoolProfileHeadline struct {
 
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
-	TokenReport     *TokenReport `json:"token_report,omitempty"`
-	ContractVersion int          `json:"contract_version"`
-	MetricDefVer    int          `json:"metric_def_ver"`
-	AsOf            time.Time    `json:"as_of"`
-	Window          TimeRange    `json:"window"`
+	TokenReport     *TokenReport  `json:"token_report,omitempty"`
+	CheckTimings    *CheckTimings `json:"check_timings,omitempty"`
+	ContractVersion int           `json:"contract_version"`
+	MetricDefVer    int           `json:"metric_def_ver"`
+	AsOf            time.Time     `json:"as_of"`
+	Window          TimeRange     `json:"window"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).

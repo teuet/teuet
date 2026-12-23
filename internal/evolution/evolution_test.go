@@ -421,11 +421,11 @@ func TestProposalFunnelReplayShadowAndExpiry(t *testing.T) {
 
 	// 3. Record optional shadow evidence and verify ExpireProposals after 14d expires draft proposals.
 	f.update(func(tx store.Tx) error {
-		baseRun := domain.Run{ID: "r-base", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", NodeID: "n1", LeaseEpoch: 1, IntentRev: 1, StartedAt: now, EndedAt: ptr(now.Add(time.Minute)), Outcome: ptr(domain.RunSucceeded)}
+		baseRun := domain.Run{ID: "r-base", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", NodeID: "n1", LeaseEpoch: 1, IntentRev: 1, QueuedAt: now, EndedAt: ptr(now.Add(time.Minute)), Outcome: ptr(domain.RunSucceeded)}
 		if err := tx.InsertRun(t.Context(), baseRun, f.ev(domain.EventRunStarted, domain.EntityRun, baseRun.ID, baseRun.DossierID, now)); err != nil {
 			return err
 		}
-		shdRun := domain.Run{ID: "r-shd-open", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 0, IntentRev: 1, ShadowProposalID: ptr(passProp.ID), ShadowOfRunID: ptr(baseRun.ID), StartedAt: now.Add(4 * time.Minute)}
+		shdRun := domain.Run{ID: "r-shd-open", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 0, IntentRev: 1, ShadowProposalID: ptr(passProp.ID), ShadowOfRunID: ptr(baseRun.ID), QueuedAt: now.Add(4 * time.Minute)}
 		if err := tx.InsertRun(t.Context(), shdRun, f.ev(domain.EventRunQueued, domain.EntityRun, shdRun.ID, shdRun.DossierID, now.Add(4*time.Minute))); err != nil {
 			return err
 		}

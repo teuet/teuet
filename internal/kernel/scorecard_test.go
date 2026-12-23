@@ -13,6 +13,6 @@ func scorecardRun(id, dossierID domain.ID, runtime, model, effort string, outcom
 	cost := 1.5
 	return domain.Run{
 		ID: id, DossierID: &dossierID, Role: domain.RunWorker, Runtime: runtime, Model: &m, Effort: effort,
-		StartedAt: started, EndedAt: &ended, Outcome: &outcome, CostBasis: &measured, Cost: &cost,
+		QueuedAt: started, EndedAt: &ended, Outcome: &outcome, CostBasis: &measured, Cost: &cost,
 	}
 }

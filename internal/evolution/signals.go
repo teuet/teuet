@@ -108,7 +108,7 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 	}
 	runAt := make(map[domain.ID]time.Time, len(runs))
 	for _, run := range runs {
-		at := run.StartedAt
+		at := run.QueuedAt
 		if run.EndedAt != nil {
 			at = *run.EndedAt
 		}

@@ -459,16 +459,17 @@ function tokenReportSection(report, ctx, handles) {
   const explanation = (run) => [
     ['turns', run.turns, count],
     ['working', run.working_seconds, fmtDurationSec],
-    ['queue', run.queue_seconds, fmtDurationSec],
+    ['waiting', run.waiting_seconds, fmtDurationSec],
     ['perTurn', run.input_per_turn, count],
   ].filter(([, value]) => value != null)
     .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
   const writeCount = (value) => value == null ? msg('noData') : fmtNum(value, 0);
+  const dur = (value) => value == null ? dash : fmtDurationSec(value);
   return section('token-report', msg('byStage'), null, el('div', {},
     el('p', { class: 'muted small' }, msg('scope')),
     el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
-    table('byStage', ['stage', 'runs', ...columns, 'share'], (report.stages || []).map((g) =>
-      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share)])),
+    table('byStage', ['stage', 'runs', ...columns, 'share', 'workingCol', 'waitingCol'], (report.stages || []).map((g) =>
+      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share), dur(g.working_seconds), dur(g.waiting_seconds)])),
     el('h3', {}, msg('confirmed')),
     el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
       median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
@@ -620,11 +621,11 @@ function listSection(name, title, sub, rows, emptyKey) {
     : el('div', { class: 'stack-sm', 'data-key': 'rows' }, ...rows));
 }
 
-// Per tier: samples, expected wall and tokens, and how far the p95 overruns them.
+// Per tier: samples, expected working time and tokens, and how far the p95 overruns them.
 function predictabilitySection(rows, ctx, handles) {
   const cols = [
-    ['expectedWall', 'expected_wall_seconds', fmtDurationSec],
-    ['wallP95', 'p95_wall_ratio', fmtRatioX],
+    ['expectedWorking', 'expected_working_seconds', fmtDurationSec],
+    ['workingP95', 'p95_working_ratio', fmtRatioX],
     ['expectedTokens', 'expected_tokens', (v) => fmtNum(v, 0)],
     ['tokensP95', 'p95_tokens_ratio', fmtRatioX],
   ];

@@ -11,7 +11,7 @@ func TestBoardPipelineCancelledRunIsSkipped(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ended := at.Add(time.Hour)
 	run := func(id domain.ID, role domain.RunRole, start time.Time, o domain.RunOutcome) domain.Run {
-		return domain.Run{ID: id, Role: role, StartedAt: start, EndedAt: &ended, Outcome: &o}
+		return domain.Run{ID: id, Role: role, QueuedAt: start, EndedAt: &ended, Outcome: &o}
 	}
 	for _, tc := range []struct {
 		name string

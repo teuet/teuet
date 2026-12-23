@@ -398,11 +398,11 @@ func (l *ledgerTx) writeAudit(ctx context.Context, event domain.AuditRow) error 
 
 func insertRun(ctx context.Context, tx *sql.Tx, run domain.Run) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO runs (`+runSelect+`) VALUES
-		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, nullString(idString(run.DossierID)), run.Role, run.Runtime, run.Model, run.ModelTier, run.NodeID, run.LeaseEpoch,
 		nullTime(run.LeaseExpiresAt), nullString(run.SessionID), nullString(string(run.PoolID)), nullString(run.ShardKey),
 		nullString(run.WorktreePath), nullString(string(run.ReviewerIndependence)), run.RouterStateVer, run.PolicyPackVer,
-		run.IntentRev, run.Tokens, run.ReservedCost, run.Cost, run.CostBasis, run.StartedAt.UnixMicro(), nullTime(run.EndedAt),
+		run.IntentRev, run.Tokens, run.ReservedCost, run.Cost, run.CostBasis, run.QueuedAt.UnixMicro(), nullTime(run.LeasedAt), nullTime(run.EndedAt),
 		run.Outcome, nullString(idString(run.FailoverFrom)), run.Provenance)
 	return err
 }
@@ -410,7 +410,7 @@ func insertRun(ctx context.Context, tx *sql.Tx, run domain.Run) error {
 const runSelect = `id, dossier_id, role, runtime, model, model_tier, node_id, lease_epoch,
 	lease_expires_at, session_id, pool_id, shard_key, worktree_path, reviewer_independence,
 	router_state_ver, policy_pack_ver, intent_rev, tokens, reserved_cost, cost, cost_basis,
-	started_at, ended_at, outcome, failover_from, provenance`
+	queued_at, leased_at, ended_at, outcome, failover_from, provenance`
 
 const lockSelect = `shard_key, epoch, holder_run_id, lease_expires_at, buckets, under_merge_since, updated_at`
 
@@ -434,13 +434,13 @@ func scanRun(row rowScanner) (domain.Run, error) {
 	var run domain.Run
 	var dossier, session, pool, shard, worktree, reviewer, failover sql.NullString
 	var model, tier, basis, outcome, provenance sql.NullString
-	var lease, ended sql.NullInt64
+	var lease, leased, ended sql.NullInt64
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
-	var started int64
+	var queued int64
 	err := row.Scan(&run.ID, &dossier, &run.Role, &run.Runtime, &model, &tier, &run.NodeID, &run.LeaseEpoch,
 		&lease, &session, &pool, &shard, &worktree, &reviewer, &run.RouterStateVer, &run.PolicyPackVer,
-		&run.IntentRev, &tokens, &run.ReservedCost, &cost, &basis, &started, &ended, &outcome, &failover, &provenance)
+		&run.IntentRev, &tokens, &run.ReservedCost, &cost, &basis, &queued, &leased, &ended, &outcome, &failover, &provenance)
 	if err != nil {
 		return domain.Run{}, err
 	}
@@ -463,7 +463,8 @@ func scanRun(row rowScanner) (domain.Run, error) {
 		value := domain.Basis(basis.String)
 		run.CostBasis = &value
 	}
-	run.StartedAt = time.UnixMicro(started).UTC()
+	run.QueuedAt = time.UnixMicro(queued).UTC()
+	run.LeasedAt = timePtr(leased)
 	run.EndedAt = timePtr(ended)
 	if outcome.Valid {
 		value := domain.RunOutcome(outcome.String)
@@ -609,8 +610,9 @@ CREATE TABLE runs (
     reserved_cost REAL NOT NULL CHECK (reserved_cost >= 0),
     cost REAL CHECK (cost >= 0),
     cost_basis TEXT CHECK (cost_basis IN ('measured', 'estimated')),
-    started_at INTEGER NOT NULL,
-    ended_at INTEGER CHECK (ended_at >= started_at),
+    queued_at INTEGER NOT NULL,
+    leased_at INTEGER,
+    ended_at INTEGER CHECK (ended_at >= queued_at),
     outcome TEXT CHECK (outcome IN ('succeeded', 'failed', 'cancelled', 'lease_lost', 'outcome_unknown')),
     failover_from TEXT REFERENCES runs(id),
     provenance TEXT CHECK (provenance IN ('audit', 'steer', 'rework', 'scheduled')),

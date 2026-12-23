@@ -38,7 +38,7 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 					Owner: alice.ID, Principal: sup, TokenHash: domain.SHA256Hex([]byte(sup.ID)),
 				}))(t)
 			}
-			put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:" + string(f.kr.ID) + "#1", LeaseEpoch: 1, StartedAt: f.clock.at})
+			put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:" + string(f.kr.ID) + "#1", LeaseEpoch: 1, QueuedAt: f.clock.at})
 			createOwned := func() domain.Dossier {
 				draft := f.draft()
 				draft.Owner = alice.ID
@@ -66,7 +66,7 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 	t.Run("coordinator stays in its key result", func(t *testing.T) {
 		f := newFixture(t)
 		ctx := t.Context()
-		put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:elsewhere", LeaseEpoch: 1, StartedAt: f.clock.at})
+		put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:elsewhere", LeaseEpoch: 1, QueuedAt: f.clock.at})
 		_, err := f.svc.SetFirst(ctx, l2, f.create().ID, domain.Setting{})
 		equal(t, "refused", errors.Is(err, ErrForbidden), true)
 	})

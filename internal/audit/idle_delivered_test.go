@@ -36,7 +36,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	})
 	f.insertRun(domain.Run{
 		ID: "r-merge", DossierID: ptr(domain.ID("d-has-run")), Role: domain.RunMerge,
-		NodeID: "node-1", LeaseEpoch: 1, StartedAt: now.Add(-5 * time.Minute),
+		NodeID: "node-1", LeaseEpoch: 1, QueuedAt: now.Add(-5 * time.Minute),
 	})
 
 	var res audit.DetectorResult
@@ -73,7 +73,7 @@ func TestIdleDeliveredDossierRaisesAlert(t *testing.T) {
 	// Once a run is queued, the alert resolves.
 	f.insertRun(domain.Run{
 		ID: "r-recovery", DossierID: ptr(domain.ID("d-stuck")), Role: domain.RunMerge,
-		NodeID: "node-1", LeaseEpoch: 1, StartedAt: now,
+		NodeID: "node-1", LeaseEpoch: 1, QueuedAt: now,
 	})
 	f.update(func(tx store.Tx) error {
 		var err error

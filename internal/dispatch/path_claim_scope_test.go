@@ -63,7 +63,7 @@ func TestReworkClaimDoesNotInheritMergePaths(t *testing.T) {
 	ended := now.Add(-time.Hour)
 	mergeRun := domain.Run{
 		ID: "merge-run-1", DossierID: &d.ID, Role: domain.RunMerge, Outcome: &succeeded,
-		IntentRev: d.Intent.Rev, StartedAt: ended.Add(-time.Minute), EndedAt: &ended,
+		IntentRev: d.Intent.Rev, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended,
 	}
 	tx.runs[mergeRun.ID] = mergeRun
 	released := ended

@@ -43,7 +43,7 @@ func (f *statusFixture) item(id domain.ID, state domain.DossierState, on domain.
 func (f *statusFixture) endRun(d domain.Dossier, role domain.RunRole, outcome domain.RunOutcome, message string) domain.ID {
 	id, ended := d.ID+"-"+domain.ID(role), f.clock.at.Add(-time.Minute)
 	put(&f.db.tx.runs, id, domain.Run{ID: id, DossierID: &d.ID, Role: role, IntentRev: 1, LeaseEpoch: 1,
-		StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome})
+		QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome})
 	ev := processorEvent(f.ids, domain.EventRunCompleted, domain.EntityRun, id, &d.ID, ended)
 	ev.Detail.Changes = []domain.FieldChange{{Field: domain.ReceiptErrorMessageField, After: unwrap(json.Marshal(message))(f.t)}}
 	check(f.t, f.db.tx.AppendEvent(f.t.Context(), ev))
@@ -101,7 +101,7 @@ func TestStatusPlacesEveryItemInItsGroup(t *testing.T) {
 	f.item("orphan", domain.DossierOpen, domain.WaitDeps, "dropped")
 
 	working := f.item("working", domain.DossierRunning, domain.WaitNone)
-	put(&f.db.tx.runs, "active", domain.Run{ID: "active", DossierID: &working.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, StartedAt: at.Add(-time.Minute)})
+	put(&f.db.tx.runs, "active", domain.Run{ID: "active", DossierID: &working.ID, Role: domain.RunWorker, IntentRev: 1, LeaseEpoch: 1, QueuedAt: at.Add(-time.Minute)})
 
 	f.item("done", domain.DossierConfirmed, domain.WaitNone)
 	f.item("blocked", domain.DossierOpen, domain.WaitDeps, "done", "working", "failed")

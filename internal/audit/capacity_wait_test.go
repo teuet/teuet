@@ -16,10 +16,10 @@ func TestDispatchStallSkipsProviderCapacityWait(t *testing.T) {
 	retry := now.Add(10 * time.Minute)
 	f.update(func(tx store.Tx) error {
 		for _, r := range []domain.Run{
-			{ID: "r-wait", Role: domain.RunCoordinator, StartedAt: now.Add(-20 * time.Minute)},
-			{ID: "r-stuck", Role: domain.RunMerge, StartedAt: now.Add(-20 * time.Minute)},
+			{ID: "r-wait", Role: domain.RunCoordinator, QueuedAt: now.Add(-20 * time.Minute)},
+			{ID: "r-stuck", Role: domain.RunMerge, QueuedAt: now.Add(-20 * time.Minute)},
 		} {
-			if err := tx.InsertRun(t.Context(), r, f.ev(domain.EventRunQueued, domain.EntityRun, r.ID, nil, r.StartedAt)); err != nil {
+			if err := tx.InsertRun(t.Context(), r, f.ev(domain.EventRunQueued, domain.EntityRun, r.ID, nil, r.QueuedAt)); err != nil {
 				return err
 			}
 		}

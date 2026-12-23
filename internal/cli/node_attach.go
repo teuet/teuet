@@ -38,7 +38,7 @@ func runNodeRuns(stateDir string, stdout io.Writer, jsonOut bool, now time.Time)
 	if err != nil {
 		return err
 	}
-	slices.SortFunc(runs, func(a, b nodeagent.ActiveRun) int { return a.StartedAt.Compare(b.StartedAt) })
+	slices.SortFunc(runs, func(a, b nodeagent.ActiveRun) int { return a.LeasedAt.Compare(b.LeasedAt) })
 	if jsonOut {
 		return writeJSON(stdout, nodeRunsReport{Runs: runs})
 	}
@@ -55,11 +55,11 @@ func runNodeRuns(stateDir string, stdout io.Writer, jsonOut bool, now time.Time)
 }
 
 func formatActiveRun(r nodeagent.ActiveRun, now time.Time) string {
-	age := now.Sub(r.StartedAt)
-	if age < 0 {
-		age = 0
+	working := now.Sub(r.LeasedAt)
+	if working < 0 {
+		working = 0
 	}
-	return fmt.Sprintf("%s  dossier %s  %s  %s  age %s", shortID(r.RunID), shortID(r.DossierID), r.Role, r.Runtime, age.Round(time.Second))
+	return fmt.Sprintf("%s  dossier %s  %s  %s  working %s", shortID(r.RunID), shortID(r.DossierID), r.Role, r.Runtime, working.Round(time.Second))
 }
 
 type nodeAttachConfig struct {

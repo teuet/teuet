@@ -143,7 +143,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		}
 		activity := lastRunActivity(r, at)
 		if (r.Role == domain.RunWorker || r.Role == domain.RunVerifier) &&
-			liveRunLease(r, at) && activity.After(r.StartedAt) && at.Sub(activity) < RunSilentAfter {
+			liveRunLease(r, at) && activity.After(r.WorkStart()) && at.Sub(activity) < RunSilentAfter {
 			buildActivity[r.ID] = &runs[i]
 		}
 	}
@@ -401,7 +401,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	stalledCount := make(map[string]int)
 	stalledOwners := make(map[string][]domain.ID)
 	for _, r := range runs {
-		if r.LeaseEpoch == 0 && r.EndedAt == nil && !r.SampleReview() && at.Sub(r.StartedAt) >= DispatchStallAfter {
+		if r.LeaseEpoch == 0 && r.EndedAt == nil && !r.SampleReview() && at.Sub(r.QueuedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
 			}
@@ -788,10 +788,11 @@ func Silent(r domain.Run, pools []domain.PoolSnapshot, at time.Time) bool {
 }
 
 func lastRunActivity(r domain.Run, now time.Time) time.Time {
-	if r.LastEventAt != nil && r.LastEventAt.After(r.StartedAt) && !r.LastEventAt.After(now) {
+	base := r.WorkStart()
+	if r.LastEventAt != nil && r.LastEventAt.After(base) && !r.LastEventAt.After(now) {
 		return *r.LastEventAt
 	}
-	return r.StartedAt
+	return base
 }
 
 func checkIdleWait(d domain.Dossier, openAsks []domain.Ask, hasActiveRun, coordinatorProviderWait bool, now time.Time) (string, bool) {

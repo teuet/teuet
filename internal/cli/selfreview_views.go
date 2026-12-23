@@ -234,6 +234,9 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	if view.TokenReport != nil {
 		writeTokenReport(&b, *view.TokenReport)
 	}
+	if view.CheckTimings != nil {
+		writeCheckTimings(&b, *view.CheckTimings)
+	}
 
 	if len(view.ModelUse) > 0 {
 		fmt.Fprintf(&b, "\nModel use (%d)\n", len(view.ModelUse))
@@ -258,9 +261,9 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	if len(view.Predictability) > 0 {
 		fmt.Fprintf(&b, "\nPredictability (%d)\n", len(view.Predictability))
 		for _, tp := range view.Predictability {
-			fmt.Fprintf(&b, "  tier=%s  n=%d  wall_med=%s  wall_p95=%s  tokens_med=%s  tokens_p95=%s\n",
+			fmt.Fprintf(&b, "  tier=%s  n=%d  working_med=%s  working_p95=%s  tokens_med=%s  tokens_p95=%s\n",
 				tp.Tier, tp.SampleSize,
-				formatReadingFloat(tp.MedianWallRatio, "%.2f"), formatReadingFloat(tp.P95WallRatio, "%.2f"),
+				formatReadingFloat(tp.MedianWorkingRatio, "%.2f"), formatReadingFloat(tp.P95WorkingRatio, "%.2f"),
 				formatReadingFloat(tp.MedianTokensRatio, "%.2f"), formatReadingFloat(tp.P95TokensRatio, "%.2f"))
 		}
 	}

@@ -104,7 +104,7 @@ func costMetrics(runs []domain.Run, confirmed cohort, evidence evidenceIndex, wi
 }
 
 func runOverlaps(run domain.Run, window domain.TimeRange) bool {
-	if !window.To.IsZero() && !run.StartedAt.Before(window.To) {
+	if !window.To.IsZero() && !run.QueuedAt.Before(window.To) {
 		return false
 	}
 	if run.EndedAt == nil || window.From.IsZero() {

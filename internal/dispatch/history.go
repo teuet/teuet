@@ -184,7 +184,7 @@ func roundTime(g []domain.Attempt, runByID map[domain.ID]domain.Run) time.Time {
 			if !ok {
 				continue
 			}
-			t := r.StartedAt
+			t := r.QueuedAt
 			if r.EndedAt != nil && r.EndedAt.After(t) {
 				t = *r.EndedAt
 			}

@@ -29,7 +29,7 @@ func (k queueKey) compare(o queueKey) int {
 
 // newQueueKey places run in the queue. started reports that a worker was leased for its item before.
 func newQueueKey(run domain.Run, d domain.Dossier, objective int, started bool) queueKey {
-	key := queueKey{objective: objective, item: math.MaxInt, firstBy: 2, rank: 2, queuedAt: run.StartedAt, id: run.ID}
+	key := queueKey{objective: objective, item: math.MaxInt, firstBy: 2, rank: 2, queuedAt: run.QueuedAt, id: run.ID}
 	if run.Role == domain.RunCoordinator {
 		key.item = -1
 	} else if d.Priority != nil {

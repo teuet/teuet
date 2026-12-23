@@ -37,7 +37,7 @@ func (f *attemptsFixture) view(id string) map[string]any {
 	for i, rid := range []string{"run-1", "run-2", "run-3", "run-4"} {
 		start := time.Now().Add(-time.Duration(4-i) * time.Hour).UTC()
 		runs = append(runs, map[string]any{"id": rid, "role": "worker", "model": "sonnet", "node_id": "id-NODEXXXXXXXXXXXXXXXX4PMQ",
-			"outcome": "failed", "started_at": start.Format(time.RFC3339), "ended_at": start.Add(10 * time.Minute).Format(time.RFC3339)})
+			"outcome": "failed", "queued_at": start.Format(time.RFC3339), "ended_at": start.Add(10 * time.Minute).Format(time.RFC3339)})
 	}
 	attempts := []any{
 		attempt(1, "O6.KR3.W1", "run-1"),

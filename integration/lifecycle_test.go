@@ -387,7 +387,7 @@ func TestNowAndAutoPark(t *testing.T) {
 	runs := readValue(t, "active runs", v.ActiveRuns)
 	if len(runs) != 1 || runs[0].ID != activeRun.ID || runs[0].NodeID != activeRun.NodeID ||
 		runs[0].LeaseEpoch != activeRun.LeaseEpoch || runs[0].Role != domain.RunWorker ||
-		!runs[0].StartedAt.Equal(activeRun.StartedAt) || runs[0].Cost != nil {
+		!runs[0].QueuedAt.Equal(activeRun.QueuedAt) || runs[0].Cost != nil {
 		t.Fatalf("invalid L0 active-run projection: %+v", runs)
 	}
 	waits := readValue(t, "waiting dossiers", v.Waiting)
