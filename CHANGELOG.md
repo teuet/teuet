@@ -30,6 +30,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
+- Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
 
 - Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.

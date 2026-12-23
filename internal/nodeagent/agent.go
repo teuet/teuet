@@ -1053,6 +1053,14 @@ type activeRuntime struct {
 // itself (not the claim that produced it): cancelling it is the only thing that
 // aborts a run in progress.
 func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (kernel.RunReceipt, error) {
+	runCtx, stop := context.WithCancelCause(ctx)
+	active := activeRuntime{stop: stop, done: make(chan struct{})}
+	a.mu.Lock()
+	if a.activeRuntimes == nil {
+		a.activeRuntimes = make(map[domain.ID]activeRuntime)
+	}
+	a.activeRuntimes[run.ID] = active
+	a.mu.Unlock()
 	defer a.trackLease(run)()
 	defer a.recordActiveRun(run)()
 
@@ -1062,36 +1070,28 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	var receipt kernel.RunReceipt
 	switch run.Role {
 	case domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor, domain.RunProposer:
-		runtimeCtx, stop := context.WithCancelCause(ctx)
-		active := activeRuntime{stop: stop, done: make(chan struct{})}
-		a.mu.Lock()
-		if a.activeRuntimes == nil {
-			a.activeRuntimes = make(map[domain.ID]activeRuntime)
-		}
-		a.activeRuntimes[run.ID] = active
-		a.mu.Unlock()
 		if run.Role == domain.RunWorker {
-			receipt = a.executeWorkerRun(runtimeCtx, run, pull)
+			receipt = a.executeWorkerRun(runCtx, run, pull)
 		} else {
-			receipt = a.executeRuntimeRun(runtimeCtx, run, pull, a.repoRoots())
-		}
-		// A live-message response can arrive while the receipt is being prepared or sent.
-		a.mu.Lock()
-		delete(a.activeRuntimes, run.ID)
-		close(active.done)
-		a.mu.Unlock()
-		stop(nil)
-		if context.Cause(runtimeCtx) == errRunEnded {
-			return kernel.RunReceipt{}, errRunEnded
+			receipt = a.executeRuntimeRun(runCtx, run, pull, a.repoRoots())
 		}
 	case domain.RunVerifier:
-		receipt = a.executeVerifierRun(ctx, run, pull.Brief, pull.PathClaims)
+		receipt = a.executeVerifierRun(runCtx, run, pull.Brief, pull.PathClaims)
 		setZeroCost(&receipt)
 	case domain.RunMerge:
-		receipt = a.executeMergeRun(WithLeaseNonce(ctx, pull.LeaseNonce), run, pull.Brief)
+		receipt = a.executeMergeRun(WithLeaseNonce(runCtx, pull.LeaseNonce), run, pull.Brief)
 		setZeroCost(&receipt)
 	default:
 		receipt = environmentFailure("unsupported run role %q", run.Role)
+	}
+	// A live-message response can arrive while the receipt is being prepared or sent.
+	a.mu.Lock()
+	delete(a.activeRuntimes, run.ID)
+	close(active.done)
+	a.mu.Unlock()
+	stop(nil)
+	if context.Cause(runCtx) == errRunEnded {
+		return kernel.RunReceipt{}, errRunEnded
 	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
 		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
@@ -2281,6 +2281,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		if err != nil {
 			return environmentFailure("prepare verifier worktree: %v", err)
 		}
+		defer a.releaseVerifierWorktree(ctx, wt.Path)
 		worktreePath = wt.Path
 		if payload.BaseRef != "" {
 			base, err := merge.RunGit(ctx, worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
@@ -2309,6 +2310,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			if err != nil {
 				return environmentFailure("prepare verifier worktree: %v", err)
 			}
+			defer a.releaseVerifierWorktree(ctx, wt.Path)
 			worktreePath = wt.Path
 		}
 	}
@@ -3156,7 +3158,9 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runPeriodic(hbCtx, a.cfg.HeartbeatInterval, a.sendHeartbeat)
+		runPeriodic(hbCtx, a.cfg.HeartbeatInterval, func(ctx context.Context) error {
+			return errors.Join(a.sendHeartbeat(ctx), a.deliverLiveMessages(ctx))
+		})
 	}()
 	return func() {
 		cancel()

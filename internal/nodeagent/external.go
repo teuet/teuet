@@ -100,6 +100,10 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 	}
 	answer := kernel.ResolveSideEffectRequest{State: check.State, Reason: check.Reason}
 	if check.Allowed {
+		if err := ctx.Err(); err != nil {
+			return environmentFailure("begin publication: %v", err)
+		}
+		ctx = context.WithoutCancel(ctx)
 		reply, err := publisher.Publish(ctx, plugin.PublisherRequest{OpID: call.OpID, Target: call.Target, Delivery: delivery, Answers: call.Answers})
 		if delivery.Files != nil && reply.State == plugin.PublisherCommitted {
 			reply.State = plugin.PublisherSubmitted // only a query shows what the place holds; it follows

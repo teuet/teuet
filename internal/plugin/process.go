@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 )
 
 type boundedBuffer struct {
@@ -68,13 +69,16 @@ func startWithOutput(cmd *exec.Cmd) (*process, *os.File, error) {
 	return p, out, nil
 }
 
-// watch kills the process group if ctx cancels before the returned cleanup runs.
+// watch terminates the process group if ctx cancels before the returned cleanup runs.
 func (p *process) watch(ctx context.Context) func() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
 		case <-ctx.Done():
+			if terminateProcessGroup(p.cmd) {
+				time.Sleep(250 * time.Millisecond)
+			}
 			killProcessGroup(p.cmd)
 		case <-stop:
 		}
