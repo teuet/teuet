@@ -197,6 +197,7 @@ type AskRequest struct {
 	Deadline       *time.Time
 	TimeoutDefault domain.AskTimeout
 	Tier           domain.InboxTier
+	Work           *domain.WorkRequest `json:"work,omitempty"`
 }
 
 // AskAnswer selects an option, optionally anchored to a verdict (SPEC §2.5, §9.2).
@@ -208,6 +209,9 @@ type AskAnswer struct {
 	// Reason is required from an L3 that answers on a grant (SPEC §4.5); a person may omit it.
 	Reason      string
 	ActionToken string
+	KRID        domain.ID      `json:"kr_id,omitempty"`
+	Goal        string         `json:"goal,omitempty"`
+	Checks      []domain.Check `json:"checks,omitempty"`
 }
 
 // DefectReport records evidence against a confirmed dossier (SPEC §13.1).

@@ -335,4 +335,5 @@ type Ask struct {
 	ClosedAt        *time.Time `json:"closed_at,omitempty"`
 	SupervisorSince *time.Time `json:"supervisor_since,omitempty"`
 	OwnerReason     string     `json:"owner_reason,omitempty"`
+	AnswerSummary   string     `json:"answer_summary,omitempty"`
 }

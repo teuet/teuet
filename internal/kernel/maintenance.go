@@ -446,15 +446,15 @@ func (c command) sweepTimeouts() error {
 	if err != nil {
 		return err
 	}
-	// Local timeout processing also records activity on affected dossiers.
-	if c.s.cfg.Inbox == nil {
-		for _, ask := range result.TimedOut {
+	for _, ask := range result.TimedOut {
+		// Local timeout processing also records activity on affected dossiers.
+		if c.s.cfg.Inbox == nil || domain.WorkRequestAsk(ask) {
 			if err := c.refreshAskDossiers(ask, ""); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return c.sweepWorkRequestReminders()
 }
 
 // sweepDigests emits each addressee's daily dead-man digest and, unless their configured quiet

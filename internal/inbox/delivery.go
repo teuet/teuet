@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -33,7 +34,8 @@ func DeepLink(ctx context.Context) string {
 
 func deepLinkOf(ev domain.AuditRow) string {
 	if ev.EntityKind == domain.EntityAsk {
-		return "#/now?ask=" + string(ev.EntityID)
+		id, _, _ := strings.Cut(string(ev.EntityID), ":")
+		return "#/now?ask=" + id
 	}
 	return "#/now"
 }

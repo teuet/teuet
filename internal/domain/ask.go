@@ -34,7 +34,30 @@ const (
 
 	// PublicationCommentsAskPrefix keys L3/owner Asks carrying raw external publication comments (SPEC §4.10).
 	PublicationCommentsAskPrefix = "publication_comments:"
+
+	// WorkRequestAskPrefix keys an Ask requesting work from another member (SPEC §7.1).
+	WorkRequestAskPrefix = "work_request:"
+
+	// WorkRequestBackAskPrefix keys an Ask reporting that another member's landed item
+	// did not meet what was needed (SPEC §7.1).
+	WorkRequestBackAskPrefix = "work_request_back:"
 )
+
+// WorkRequest carries a cross-member work request or landed-item feedback on an Ask (SPEC §7.1).
+type WorkRequest struct {
+	Requester     ID      `json:"requester,omitempty"`
+	ForDossierID  ID      `json:"for_dossier_id,omitempty"`
+	BackDossierID ID      `json:"back_dossier_id,omitempty"`
+	Title         string  `json:"title,omitempty"`
+	Goal          string  `json:"goal,omitempty"`
+	Checks        []Check `json:"checks,omitempty"`
+	Reason        string  `json:"reason,omitempty"`
+}
+
+// WorkRequestAsk reports whether ask is a cross-member work request or landed-item feedback.
+func WorkRequestAsk(ask Ask) bool {
+	return hasAnyPrefix(ask, WorkRequestAskPrefix, WorkRequestBackAskPrefix)
+}
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when
 // it clears a rework-cap, wake-budget, or escalate-intent L3 hold (kernel.retryHeld).
@@ -52,7 +75,7 @@ func HoldAsk(ask Ask) bool {
 // from being enqueued or leased. Informational asks do not: they tell an owner why something
 // already happened, and answering them is not a precondition for the dossier to keep moving.
 func AskBlocksWork(ask Ask) bool {
-	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ExternalChangeAskPrefix)
+	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ExternalChangeAskPrefix, WorkRequestBackAskPrefix)
 }
 
 func hasAnyPrefix(ask Ask, prefixes ...string) bool {

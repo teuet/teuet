@@ -29,6 +29,22 @@ func askDuration(kind domain.AskKind) time.Duration {
 }
 
 func (s *service) OpenAsk(ctx context.Context, actor domain.Principal, req AskRequest) (domain.Ask, error) {
+	if req.Work != nil {
+		if req.RootCauseKey != "" {
+			return domain.Ask{}, invalid("work request sets its own root cause")
+		}
+		return plannerWrite(ctx, s, actor, func(c command) (domain.Ask, error) {
+			ask, w, err := c.prepareWorkRequest(req)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			changes, err := fieldChange[any](nil, workRequestField, nil, w)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			return c.insertAskWithChanges(ask, changes)
+		})
+	}
 	if !canPlan(actor) && actor.Kind != domain.PrincipalRun && actor != l0 {
 		return domain.Ask{}, ErrForbidden
 	}
@@ -111,6 +127,8 @@ var reservedAskRootCausePrefixes = []string{
 	domain.UnknownModelAskPrefix,
 	domain.PostMergeRegressionAskPrefix,
 	domain.ExternalChangeAskPrefix,
+	domain.WorkRequestAskPrefix,
+	domain.WorkRequestBackAskPrefix,
 	outcomeUnknownAskPrefix,
 	loginAskRootCausePrefix,
 	nodeUpgradeAvailableAskPrefix,
@@ -241,8 +259,14 @@ func (c command) openAsk(ask domain.Ask) (domain.Ask, error) {
 }
 
 func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
+	return c.insertAskWithChanges(ask, nil)
+}
+
+func (c command) insertAskWithChanges(ask domain.Ask, changes []domain.FieldChange) (domain.Ask, error) {
 	ask.ID = c.s.ids.NewID()
-	if err := c.tx.InsertAsk(c.ctx, ask, c.askEvent(ask, domain.EventAskOpened, "")); err != nil {
+	ev := c.askEvent(ask, domain.EventAskOpened, "")
+	ev.Detail.Changes = changes
+	if err := c.tx.InsertAsk(c.ctx, ask, ev); err != nil {
 		return domain.Ask{}, err
 	}
 	if supervisorQuestion(ask) {
@@ -258,6 +282,8 @@ func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
 				return domain.Ask{}, err
 			}
 			ask = routed
+		} else {
+			ask = asks[0]
 		}
 	}
 	// Pool sign-in challenges deliver the sign-in link directly in ReportLoginChallenge.
@@ -310,7 +336,8 @@ func (c command) withdrawEndedAsks(ended *domain.ID) error {
 	}
 	for _, ask := range asks {
 		if (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) || len(ask.DossierIDs) == 0 ||
-			strings.HasPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix) {
+			strings.HasPrefix(ask.RootCauseKey, domain.RelayedSpotCheckAskPrefix) ||
+			strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestBackAskPrefix) {
 			continue
 		}
 		outlived, err := c.askOutlived(ask, ended == nil)
@@ -378,7 +405,8 @@ func blockingAsk(asks []domain.Ask, dossierID domain.ID) *domain.Ask {
 		if ask.State == domain.AskOpen {
 			return ask
 		}
-		if ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting {
+		if ask.State == domain.AskTimedOut && ask.TimeoutDefault == domain.TimeoutKeepWaiting &&
+			!strings.HasPrefix(ask.RootCauseKey, domain.WorkRequestAskPrefix) {
 			superseded := slices.ContainsFunc(asks, func(other domain.Ask) bool {
 				return (dossierID == "" || slices.Contains(other.DossierIDs, dossierID)) &&
 					other.ID != ask.ID && ask.ClosedAt != nil && !other.OpenedAt.Before(*ask.ClosedAt) &&
@@ -489,11 +517,27 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 				}
 			}
 		}
+		var skip domain.ID
+		if option != nil && domain.WorkRequestAsk(ask) {
+			c.work, err = c.prepareWorkRequestAnswer(ask, req)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			if c.work != nil && c.work.createdID != nil && c.work.forDossier != nil {
+				skip = c.work.forDossier.ID
+			}
+		}
 		// Resume and steer reactivate share reactivate: a retained delivery is
 		// re-evaluated there even over the cap, and a new run is still refused.
-		closed, err := c.closeAsk(ask, domain.AskAnswered, option, req.VerdictID, req.VerdictID == nil && grant == nil, "")
+		closed, err := c.closeAsk(ask, domain.AskAnswered, option, req.VerdictID, req.VerdictID == nil && grant == nil, skip)
 		if err != nil {
 			return domain.Ask{}, err
+		}
+		if c.work != nil {
+			if err := c.finishWorkRequestAnswer(closed, c.work); err != nil {
+				return domain.Ask{}, err
+			}
+			closed.AnswerSummary = c.work.summary
 		}
 		// The Ask is closed first: dispatch queues no run while a blocking Ask is open.
 		if option != nil {
@@ -573,10 +617,28 @@ type delegatedAnswer struct {
 // token (it can end that hold with a steer anyway). It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
 // or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
 // approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
+func (c command) requireWorkRequestNotTransferred(ask domain.Ask) error {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskRoutedToOwner}})
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		return row.EntityID == ask.ID && row.Actor != l0
+	}) {
+		return fmt.Errorf("%w: work request was transferred to %s and requires their answer", ErrForbidden, ask.Addressee)
+	}
+	return nil
+}
+
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
 	if c.actor.Kind == domain.PrincipalHuman {
 		if c.actor.ID != ask.Addressee {
 			return nil, ErrForbidden
+		}
+		if c.planner != nil && domain.WorkRequestAsk(ask) {
+			if err := c.requireWorkRequestNotTransferred(ask); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	}
@@ -589,6 +651,8 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	}
 	needsGrant := retryNeedsGrant(ask.RootCauseKey)
 	switch {
+	case domain.WorkRequestAsk(ask):
+		return nil, c.requireWorkRequestNotTransferred(ask)
 	case strings.HasPrefix(ask.RootCauseKey, commentAsk) && !strings.Contains(ask.RootCauseKey, ":owner:"):
 		if req.Option != "park" {
 			return nil, nil
@@ -793,6 +857,12 @@ func (c command) recordClosedAsk(ask domain.Ask, state domain.AskState, option *
 		ev.Detail.ReasonCode = delegatedAnswerCode
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, c.answer.grant)
 		ev.Detail.Changes, _ = fieldChange[any](nil, "reason", nil, c.answer.reason)
+	}
+	if c.work != nil && state == domain.AskAnswered {
+		ev.Detail.Changes = append(ev.Detail.Changes, c.work.changes...)
+		if c.work.createdID != nil {
+			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *c.work.createdID)
+		}
 	}
 	if verdict != nil {
 		ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, *verdict)

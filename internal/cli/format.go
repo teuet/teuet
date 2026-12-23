@@ -575,6 +575,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		} else if a.OwnerReason != "" {
 			fmt.Fprintf(&b, "  %s", a.OwnerReason)
 		}
+		if a.AnswerSummary != "" {
+			fmt.Fprintf(&b, "  %s", a.AnswerSummary)
+		}
 		b.WriteByte('\n')
 	})
 	dossierSection(&b, "Findings", view.Findings, func(f domain.AuditFinding) {
