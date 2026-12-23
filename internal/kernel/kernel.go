@@ -182,6 +182,7 @@ type AskRequest struct {
 // AskAnswer selects an option, optionally anchored to a verdict (SPEC §2.5, §9.2).
 type AskAnswer struct {
 	AskID     domain.ID
+	ToOwner   bool `json:"to_owner,omitempty"`
 	Option    string
 	VerdictID *domain.ID
 	// Reason is required from an L3 that answers on a grant (SPEC §4.5); a person may omit it.

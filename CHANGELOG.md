@@ -18,6 +18,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
+
 - Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
 
 - A draining node waits up to 75 minutes for its runs instead of 20. The service

@@ -209,6 +209,7 @@ type NowView struct {
 	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
+	SupervisorAsks  []Ask                       `json:"supervisor_asks,omitempty"`
 	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
 	Waiting         Reading[[]DossierWait]      `json:"waiting"`
 	ActiveRuns      Reading[[]ActiveRun]        `json:"active_runs"`

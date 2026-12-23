@@ -43,6 +43,7 @@ type AttentionItem struct {
 	AskKind       AskKind       `json:"ask_kind,omitempty"`
 	UniquelyHuman string        `json:"uniquely_human,omitempty"` // non-empty only for an EVHI human-context escalation
 	FindingID     ID            `json:"finding_id,omitempty"`
+	OwnerReason   string        `json:"owner_reason,omitempty"`
 	Question      string        `json:"question,omitempty"`
 	Options       []string      `json:"options"`
 	Since         time.Time     `json:"since"`
@@ -60,7 +61,7 @@ func (it AttentionItem) NeedsOwner() bool {
 	if it.AskID == "" {
 		return false
 	}
-	return it.UniquelyHuman != "" || it.AskKind == AskIrreversibleRisk || it.AskKind == AskAuthorization
+	return it.OwnerReason != "" || it.UniquelyHuman != "" || it.AskKind == AskIrreversibleRisk || it.AskKind == AskAuthorization
 }
 
 // AttentionIdle is the calm state: how much is running and what landed last.

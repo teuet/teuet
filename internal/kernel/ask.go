@@ -246,6 +246,21 @@ func (c command) insertAsk(ask domain.Ask) (domain.Ask, error) {
 	if err := c.tx.InsertAsk(c.ctx, ask, c.askEvent(ask, domain.EventAskOpened, "")); err != nil {
 		return domain.Ask{}, err
 	}
+	if supervisorQuestion(ask) {
+		asks := []domain.Ask{ask}
+		if err := routeAsks(c.ctx, c.tx, asks, c.at); err != nil {
+			return domain.Ask{}, err
+		}
+		if asks[0].OwnerReason != "" {
+			route := c
+			route.actor = l0
+			routed, err := route.transferAsk(ask, asks[0].OwnerReason)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			ask = routed
+		}
+	}
 	// Pool sign-in challenges deliver the sign-in link directly in ReportLoginChallenge.
 	if len(ask.DossierIDs) != 0 || !strings.HasPrefix(ask.RootCauseKey, loginAskRootCause("")) {
 		if err := c.queueP0Push(domain.EntityAsk, ask.ID, domain.FirstIDPtr(ask.DossierIDs),
@@ -415,6 +430,29 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if err != nil {
 			return domain.Ask{}, err
 		}
+		if req.ToOwner {
+			if actor.Kind != domain.PrincipalL3 && (c.planner == nil || c.planner.Mode != domain.L3Hosted) {
+				return domain.Ask{}, ErrForbidden
+			}
+			owner, err := resolveL3Owner(ctx, c.tx, actor, "", c.at)
+			if err != nil {
+				return domain.Ask{}, err
+			}
+			if owner != ask.Addressee {
+				return domain.Ask{}, ErrForbidden
+			}
+			if !hasText(req.Reason) || req.Option != "" || req.VerdictID != nil || token != "" {
+				return domain.Ask{}, invalid("--to-owner requires a reason and no answer or action token")
+			}
+			asks := []domain.Ask{ask}
+			if err := routeAsks(ctx, c.tx, asks, c.at); err != nil {
+				return domain.Ask{}, err
+			}
+			if asks[0].SupervisorSince == nil {
+				return domain.Ask{}, store.ErrConflict
+			}
+			return c.transferAsk(ask, strings.TrimSpace(req.Reason))
+		}
 		grant, err := c.requireAnswerer(ask, req)
 		if err != nil {
 			return domain.Ask{}, err
@@ -578,7 +616,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		return nil, err
 	}
 	if grant == "" {
-		return nil, ErrForbidden
+		return nil, fmt.Errorf("%w: missing acceptance grant; use --to-owner to transfer a question with the supervisor", ErrForbidden)
 	}
 	if !hasText(req.Reason) {
 		return nil, invalid("an L3 answering under a grant must give a reason")

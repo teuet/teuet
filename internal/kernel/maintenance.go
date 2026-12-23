@@ -79,6 +79,9 @@ func (s *service) Sweep(ctx context.Context) error {
 		if err := c.sweepTimeouts(); err != nil {
 			return err
 		}
+		if err := c.sweepAskRouting(); err != nil {
+			return err
+		}
 		if s.intake != nil {
 			if err := s.intake.Expire(ctx, c.tx, c.at); err != nil {
 				return err
@@ -471,6 +474,14 @@ func (c command) sweepDigests() error {
 	if c.s.cfg.Inbox == nil {
 		return nil
 	}
+	asks, err := c.tx.Asks(c.ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := routeAsks(c.ctx, c.tx, asks, c.at); err != nil {
+		return err
+	}
+	tx := ownerDigestTx{c.tx, asks}
 	addressees, err := c.digestAddressees()
 	if err != nil {
 		return err
@@ -493,7 +504,7 @@ func (c command) sweepDigests() error {
 		if err != nil {
 			return err
 		}
-		if _, err := c.s.cfg.Inbox.Digest(c.ctx, c.tx, inbox.DigestRequest{
+		if _, err := c.s.cfg.Inbox.Digest(c.ctx, tx, inbox.DigestRequest{
 			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
@@ -509,7 +520,7 @@ func (c command) sweepDigests() error {
 		if err != nil {
 			return err
 		}
-		if _, err := c.s.cfg.Inbox.Digest(c.ctx, c.tx, inbox.DigestRequest{
+		if _, err := c.s.cfg.Inbox.Digest(c.ctx, tx, inbox.DigestRequest{
 			Kind: inbox.DigestP1Batch, Addressee: addressee, Recipient: recipient, PeriodKey: p1Key, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err

@@ -505,26 +505,11 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read l3 heartbeats: %w", err)
 	}
-	l3LastSeen := make(map[domain.ID]time.Time, len(l3Heartbeats))
-	for _, hb := range l3Heartbeats {
-		if hb.LastSeenAt.After(l3LastSeen[hb.Owner]) {
-			l3LastSeen[hb.Owner] = hb.LastSeenAt
-		}
-	}
-	// A hosted L3 authenticates with the same human token as the member's own interactive L3
-	// (SPEC §8.3), so l3.go never records an l3_heartbeats row for it; its liveness lives only
-	// in hosted_l3_heartbeats, aggregated in by owner the same as above (HostedL3Present).
 	hostedHeartbeats, err := tx.HostedL3Heartbeats(ctx)
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
 	}
-	hostedBefore := make(map[domain.ID]bool)
-	for _, hb := range hostedHeartbeats {
-		hostedBefore[hb.MemberID] = hostedBefore[hb.MemberID] || !hb.StartedAt.IsZero()
-		if HostedL3Present(hb, at) && hb.LastSeenAt.After(l3LastSeen[hb.MemberID]) {
-			l3LastSeen[hb.MemberID] = hb.LastSeenAt
-		}
-	}
+	presence := MemberL3Presence(l3Heartbeats, hostedHeartbeats, at)
 	waitingDossiers := make(map[domain.ID][]domain.ID)
 	waitingSince := make(map[domain.ID]time.Time)
 	for _, a := range asks {
@@ -545,11 +530,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 		if !hasL3Token[addr] {
 			continue
 		}
-		seen, ok := l3LastSeen[addr]
-		if !ok && !hostedBefore[addr] {
-			seen = waitingSince[addr] // never seen: absent only once work has waited that long
-		}
-		if at.Sub(seen) < L3AbsentAfter {
+		if !presence[addr].Absent(at, waitingSince[addr]) {
 			continue
 		}
 		ids := domain.OrderedIDs(waitingDossiers[addr])

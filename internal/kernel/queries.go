@@ -28,7 +28,15 @@ func (s *service) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, er
 }
 
 func (s *service) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
-	return read(ctx, s.db, func(r store.Reader) (domain.Ask, error) { return r.Ask(ctx, id) })
+	return read(ctx, s.db, func(r store.Reader) (domain.Ask, error) {
+		a, err := r.Ask(ctx, id)
+		if err != nil {
+			return domain.Ask{}, err
+		}
+		asks := []domain.Ask{a}
+		err = routeAsks(ctx, r, asks, utc(s.clock.Now()))
+		return asks[0], err
+	})
 }
 
 func (s *service) Repositories(ctx context.Context) ([]domain.Repository, error) {
@@ -143,6 +151,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			return domain.DossierView{}, err
 		}
 		asks = append([]domain.Ask{}, asks...)
+		if err := routeAsks(ctx, r, asks, asOf); err != nil {
+			return domain.DossierView{}, err
+		}
 		for i := range asks {
 			asks[i].DossierIDs = append([]domain.ID{}, asks[i].DossierIDs...)
 			asks[i].Options = append([]string{}, asks[i].Options...)
@@ -625,7 +636,15 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		} else if !s.fleetMode() {
 			inboxReader = localInboxReader{r}
 		}
-		groups, err := s.inboxRouter().Aggregate(ctx, inboxReader, asOf)
+		if err := routeAsks(ctx, r, asks, asOf); err != nil {
+			return domain.NowView{}, err
+		}
+		for _, a := range asks {
+			if a.SupervisorSince != nil {
+				view.SupervisorAsks = append(view.SupervisorAsks, a)
+			}
+		}
+		groups, err := s.inboxRouter().Aggregate(ctx, ownerInboxReader{inboxReader, asks}, asOf)
 		if err != nil {
 			return domain.NowView{}, err
 		}

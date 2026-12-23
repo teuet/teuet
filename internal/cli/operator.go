@@ -359,11 +359,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "ask answer":
 		id := p.text("ask", "Ask ID")
-		option := p.text("option", "selected option")
+		option := p.String("option", "", "selected option (required when answering)")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "why an L3 answers under its grant (required for an L3)")
+		reason := p.String("reason", "", "why the supervisor answers under a grant or transfers to the owner")
+		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			if !*toOwner && strings.TrimSpace(*option) == "" {
+				return opResult{}, errors.New("--option is required")
+			}
 			askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
 			if err != nil {
 				return opResult{}, err
@@ -372,9 +376,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
+			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
 			if err != nil {
 				return opResult{}, err
+			}
+			if *toOwner {
+				return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
 			}
 			return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
 		}

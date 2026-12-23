@@ -20,6 +20,9 @@ func inboxBrowser(t *testing.T, width int, lang string, check func(*cdp.Page, st
 	chromium := cdp.RequireChromium(t)
 	var resolved atomic.Bool
 	fixture := detailFixture{kind: "human"}
+	since := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
+	held := domain.Ask{ID: "alice-held", Addressee: "alice", State: domain.AskOpen,
+		Question: "Review the retry logs?", Options: []string{"Retry"}, SupervisorSince: &since}
 	conflict := func() domain.SteerConflict {
 		c := domain.SteerConflict{ID: "dispute", DossierID: "d-w8", Owner: "alice"}
 		if resolved.Load() {
@@ -37,7 +40,7 @@ func inboxBrowser(t *testing.T, width int, lang string, check func(*cdp.Page, st
 			}})
 		case r.URL.Path == "/api/v1/views/now":
 			asks := []domain.Ask{
-				{ID: "ask-first", Addressee: "alice", Question: "Resume work?", Options: []string{"Yes"}},
+				{ID: "ask-first", Addressee: "alice", Question: "Resume work?", Options: []string{"Yes"}, OwnerReason: "The retry logs were checked."},
 				{ID: "ask-second", Addressee: "alice", Question: "Ready to resume?", Options: []string{"Go"}},
 			}
 			groups := []any{
@@ -50,12 +53,13 @@ func inboxBrowser(t *testing.T, width int, lang string, check func(*cdp.Page, st
 					"dossier_ids": []domain.ID{"d-w8"}, "dossier_handles": []string{"O4.KR2.W8"},
 				},
 			}
-			writeTestJSON(w, 200, map[string]any{"inbox": domain.Measured(groups, time.Time{})})
+			writeTestJSON(w, 200, map[string]any{"inbox": domain.Measured(groups, time.Time{}), "supervisor_asks": []domain.Ask{held}})
 		case r.URL.Path == "/api/v1/views/board":
 			writeTestJSON(w, 200, fixture.board())
 		case strings.HasPrefix(r.URL.Path, "/api/v1/views/dossiers/"):
 			view := fixture.view("d-w8")
 			view["conflicts"] = []domain.SteerConflict{conflict()}
+			view["asks"] = []domain.Ask{held}
 			writeTestJSON(w, 200, view)
 		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
 			writeTestJSON(w, 200, map[string]any{})
@@ -145,4 +149,28 @@ func TestInboxModelTierInChinese(t *testing.T) {
 		page.Navigate(t, base+"/#/now?inbox")
 		page.Wait(t, `document.querySelector('[data-inbox-entry="ready_unrunnable:model_tier"] h2')?.textContent === '没有可用模型达到所需等级（影响 1 个工作项）'`)
 	})
+}
+
+func TestSupervisorAskInBothViews(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		for _, width := range []int{1280, 390} {
+			t.Run(fmt.Sprintf("%s/%d", lang, width), func(t *testing.T) {
+				inboxBrowser(t, width, lang, func(page *cdp.Page, base string, _ *atomic.Bool) {
+					label := "With the supervisor since"
+					if lang == "zh" {
+						label = "起由主管处理"
+					}
+					page.Navigate(t, base+"/#/now?inbox")
+					page.Wait(t, fmt.Sprintf(`document.querySelectorAll('[data-inbox-entry]').length === 3 &&
+						document.querySelector('[data-supervisor-ask]')?.textContent.includes(%q) &&
+						document.querySelector('[data-supervisor-ask] [data-option="Retry"]') &&
+						document.querySelector('[data-inbox-entry="quota"]')?.textContent.includes("The retry logs were checked.") &&
+						document.documentElement.scrollWidth <= innerWidth`, label))
+					page.Navigate(t, base+"/#/work/O4.KR2.W8")
+					page.Wait(t, fmt.Sprintf(`document.querySelector('[data-item-panel]')?.textContent.includes(%q) &&
+						document.documentElement.scrollWidth <= innerWidth`, label))
+				})
+			})
+		}
+	}
 }

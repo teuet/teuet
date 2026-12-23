@@ -694,3 +694,20 @@ func TestOperatorTextSummaries(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisorAskExcludedFromInboxCount(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
+	view := domain.NowView{
+		AsOf:           at,
+		SupervisorAsks: []domain.Ask{{ID: "alice-held", Question: "Review the retry logs?", SupervisorSince: &at}},
+		Inbox: domain.Measured([]domain.InboxGroup{{Addressee: "alice", Asks: []domain.Ask{
+			{ID: "alice-owner", Question: "Decide whether to retry.", OwnerReason: "The logs were checked."},
+		}}}, at),
+	}
+	got := formatNowWithOptions(encodeNow(view), false)
+	for _, want := range []string{"Inbox (1)", "with the supervisor since", "The logs were checked."} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %s", want, got)
+		}
+	}
+}

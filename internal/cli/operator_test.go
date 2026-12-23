@@ -343,6 +343,7 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
 			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
 		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
+		{args: "ask answer --ask a-1 --to-owner --reason reviewed", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", ToOwner: true, Reason: "reviewed"}}},
 		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},
 		{args: "defect report --dossier d-1 --evidence hash --follow-up d-2", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash")), FollowUpDossierID: ptr(domain.ID("d-2"))}}},
 		{args: "now", want: []any{"now"}},

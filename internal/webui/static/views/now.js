@@ -1,6 +1,6 @@
 import { getAudit, getNow } from "../lib/api.js";
 import { el } from "../lib/components.js";
-import { openAskSheet } from "../lib/action-sheet.js";
+import { openAskSheet, askRoutingText } from "../lib/action-sheet.js";
 import { t } from "../lib/i18n.js";
 
 const closeEvents = ["ask.answered", "ask.timed_out", "ask.withdrawn"];
@@ -8,7 +8,7 @@ const closeEvents = ["ask.answered", "ask.timed_out", "ask.withdrawn"];
 export async function render(root, ctx) {
   const id = ctx.route.query.get("ask");
   root.append(el("h1", {}, id ? "Now" : t("inbox.title")));
-  const { inbox } = await getNow();
+  const { inbox, supervisor_asks: supervisorAsks = [] } = await getNow();
   const groups = (inbox?.value || []).flatMap(group => {
     // Without a cause key, each Ask is its own cause.
     if (group.root_cause_key || (group.asks?.length || 0) < 2) return [group];
@@ -17,6 +17,7 @@ export async function render(root, ctx) {
       ...group.asks.map(ask => ({ addressee: group.addressee, asks: [ask] })),
     ];
   });
+  groups.push(...supervisorAsks.map(ask => ({ addressee: ask.addressee, asks: [ask] })));
   const target = groups.flatMap(group => group.asks || []).find(ask => ask.id === id);
   const addressee = ctx.me?.auth?.principal?.id;
   const status = key => root.append(el("p", { role: "status", dataset: { askStatus: "" } }, t(key)));
@@ -29,6 +30,7 @@ export async function render(root, ctx) {
   if (target && target.addressee !== addressee) return status("inbox.otherAsk");
 
   const list = el("ul", { class: "queue-list" });
+  const supervisor = el("ul", { class: "queue-list", dataset: { supervisorAsks: "" } });
   for (const group of groups) {
     if (group.addressee !== addressee) continue;
     const asks = group.asks || [];
@@ -46,8 +48,10 @@ export async function render(root, ctx) {
     const title = ask?.question || alertTitle || findings[0]?.recommended_action ||
       t(openConflict ? "inbox.conflict" : "inbox.dissent");
     const face = el("article", { class: "queue-face", style: { overflowWrap: "anywhere" },
-      dataset: { inboxEntry: group.root_cause_key || "" } },
+      dataset: ask?.supervisor_since ? { supervisorAsk: "" } : { inboxEntry: group.root_cause_key || "" } },
       el("h2", { dataset: openConflict && title === t("inbox.conflict") ? { steerConflict: "" } : {} }, title));
+    const routing = ask && askRoutingText(ask);
+    if (routing) face.append(el("p", { class: "muted small" }, routing));
     if (openConflict && title !== t("inbox.conflict")) {
       face.append(el("span", { class: "pill pill-warn", dataset: { steerConflict: "" } }, t("inbox.conflict")));
     }
@@ -82,7 +86,8 @@ export async function render(root, ctx) {
     if (!ask && alerts.length && !handles.length) {
       face.append(el("a", { class: "link", href: "#/fleet" }, t("shell.view.fleet")));
     }
-    list.append(el("li", {}, face));
+    (ask?.supervisor_since ? supervisor : list).append(el("li", {}, face));
   }
   root.append(list.children.length ? list : el("p", {}, t("inbox.empty")));
+  if (supervisor.children.length) root.append(supervisor);
 }

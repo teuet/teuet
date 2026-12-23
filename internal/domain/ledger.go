@@ -370,6 +370,7 @@ const (
 	EventProbeRecorded         EventKind = "probe.result"
 	EventVerdictRecorded       EventKind = "verdict.recorded"
 	EventAskOpened             EventKind = "ask.opened"
+	EventAskRoutedToOwner      EventKind = "ask.routed_to_owner"
 	EventAskAnswered           EventKind = "ask.answered"
 	EventAskTimedOut           EventKind = "ask.timed_out"
 	EventAskWithdrawn          EventKind = "ask.withdrawn"

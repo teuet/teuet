@@ -130,6 +130,9 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 				if ask.Question != "" {
 					fmt.Fprintf(&b, "  %q", ask.Question)
 				}
+				if ask.OwnerReason != "" {
+					fmt.Fprintf(&b, "  %s", ask.OwnerReason)
+				}
 				if len(ask.Options) > 0 {
 					fmt.Fprintf(&b, "  [%s]", strings.Join(ask.Options, "/"))
 				}
@@ -163,6 +166,9 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 		}
 	})
 
+	for _, ask := range view.SupervisorAsks {
+		fmt.Fprintf(&b, "  %s  %q  with the supervisor since %s\n", shortID(ask.ID), ask.Question, ask.SupervisorSince.UTC().Format(time.RFC3339))
+	}
 	nowSection(&b, &empty, "Waiting", view.Waiting, true, func(rows []waitJSON) {
 		var approveReject []string
 		for _, w := range rows {
@@ -643,7 +649,13 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		b.WriteByte('\n')
 	})
 	dossierSection(&b, "Asks", view.Asks, func(a domain.Ask) {
-		fmt.Fprintf(&b, "    - [%s] %s  %s  state=%s  %q\n", a.Tier, shortID(a.ID), a.Kind, a.State, a.Question)
+		fmt.Fprintf(&b, "    - [%s] %s  %s  state=%s  %q", a.Tier, shortID(a.ID), a.Kind, a.State, a.Question)
+		if a.SupervisorSince != nil {
+			fmt.Fprintf(&b, "  with the supervisor since %s", a.SupervisorSince.UTC().Format(time.RFC3339))
+		} else if a.OwnerReason != "" {
+			fmt.Fprintf(&b, "  %s", a.OwnerReason)
+		}
+		b.WriteByte('\n')
 	})
 	dossierSection(&b, "Conflicts", view.Conflicts, func(c domain.SteerConflict) {
 		fmt.Fprintf(&b, "    - %s  effective=%s vs %s\n", shortID(c.ID), shortID(c.EffectiveSteerID), shortID(c.ChallengingSteerID))

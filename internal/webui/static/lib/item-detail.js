@@ -11,6 +11,7 @@ import { drag } from "./gesture.js";
 import { el, oneLine, renderInlineCode } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative, fmtUSD, shortHash } from "./format.js";
+import { askRoutingText } from "./action-sheet.js";
 import { actionBar } from "./action-bar.js";
 import { act } from "./optimistic.js";
 import { parseUnifiedDiff, renderDiffViewer, renderMarkdown } from "./diff.js";
@@ -419,7 +420,9 @@ function stageBody(ctx, item, stage, cell) {
       ...humanVerdicts(view).slice().sort(byNewest).map((v) => el("div", { class: "ip-row ip-verdict", dataset: { decision: v.decision } },
         tone(v.decision, v.decision === "approve" ? "ok" : "warn"), el("span", { class: "muted small mono" }, v.created_at ? fmtRelative(v.created_at, view.as_of) : ""),
         el("span", {}, v.principal?.id || ""), el("span", {}, oneLine(v.reason || "", 100)))),
-      ...(view.asks || []).filter((a) => a.state === "open").map((a) => row(tone(t("detail.needsYou"), "warn"), oneLine(a.question, 110))),
+      ...(view.asks || []).filter((a) => a.state === "open").map((a) => row(tone(a.supervisor_since ? t("inbox.withSupervisor") : t("detail.needsYou"), a.supervisor_since ? "muted" : "warn"),
+        el("span", { style: { overflowWrap: "anywhere" } }, oneLine(a.question, 110),
+          askRoutingText(a) && el("span", { class: "muted small" }, " · ", askRoutingText(a))))),
     ];
   }
   // A stage not reached yet, or whose own run failed with nothing else to show, says so instead of whatever
