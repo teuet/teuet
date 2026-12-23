@@ -116,8 +116,14 @@ func NamedWorkerModel(list []string) (runtime, model string) {
 	if err != nil {
 		return "", ""
 	}
+	return NamedModel(entries)
+}
+
+// NamedModel is NamedWorkerModel for parsed entries. A preference names no model: it only
+// ranks the declared ones.
+func NamedModel(entries []RoutingEntry) (runtime, model string) {
 	for _, e := range entries {
-		if e.Not || e.Model == "" {
+		if e.Not || e.Prefer || e.Model == "" {
 			continue
 		}
 		if model != "" && (runtime != e.Runtime || model != e.Model) {

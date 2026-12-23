@@ -371,7 +371,9 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
-			result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
+			if !req.Now && len(effects.continuing) > 0 {
+				result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
+			}
 		}
 		return result, err
 	})
@@ -504,6 +506,14 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			if _, err := c.dependencyDepth(d.ID, plan.next.DependsOn); err != nil {
 				return nil, err
 			}
+		}
+		if len(plan.changes) == 0 && c.now && steer.RoutingOnly(event) {
+			// The same routing with --now still ends the runs it forbids, and is recorded.
+			same, err := json.Marshal(domain.NonNilSlice(d.RequiredCapabilities))
+			if err != nil {
+				return nil, err
+			}
+			plan.changes = []domain.FieldChange{{Field: "required_capabilities", Before: same, After: same}}
 		}
 		if len(plan.changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
 			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(plan.next.DependsOn, d.DependsOn) {
@@ -742,6 +752,10 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	nodes, err := c.tx.Nodes(c.ctx)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
 	runs, err := c.tx.Runs(c.ctx, &d.ID)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -762,7 +776,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		if binding.Runtime != "" || binding.ModelTier != nil {
 			binding.LeaseEpoch = 1
 		}
-		if dispatch.RunForbidden(saved, binding, pools) {
+		if dispatch.RunForbidden(saved, binding, nodes, pools) {
 			forbidden[run.ID] = true
 			replaced = append(replaced, run)
 		}
@@ -789,7 +803,9 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 			return domain.Dossier{}, err
 		}
 	}
-	if saved.WaitingOn == domain.WaitL3 {
+	// The same routing again would only offer a refused model once more.
+	changed := !slices.Equal(d.RequiredCapabilities, saved.RequiredCapabilities) || !sameOptional(d.MinModelTier, saved.MinModelTier)
+	if changed && saved.WaitingOn == domain.WaitL3 {
 		asks, err := c.tx.Asks(c.ctx, &d.ID)
 		if err != nil {
 			return domain.Dossier{}, err

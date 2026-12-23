@@ -965,6 +965,9 @@ queue:
 		}
 		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
+			if runtime := checkingPreference(dossier, fleetNodes, room, filtered.survivors); runtime != "" {
+				filtered = filterOutcome{waitReason: domain.WaitNode, cause: "waiting for the first check of " + runtime}
+			}
 			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
 		if len(filtered.survivors) == 0 && waits == nil {

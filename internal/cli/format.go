@@ -756,9 +756,11 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 	}
 	dos := shortID(target)
 	runs := ""
+	if res.NewRouting != nil || len(res.EndedRuns)+len(res.ContinuingRuns) > 0 {
+		runs = fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n", mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID))
+	}
 	if res.RunNotice != "" {
-		runs = fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n%s\n",
-			mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID), res.RunNotice)
+		runs += res.RunNotice + "\n"
 	}
 	switch res.Outcome {
 	case steer.Applied:

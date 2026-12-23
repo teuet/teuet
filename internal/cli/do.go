@@ -30,7 +30,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 	draft, validate, create := createItemOptions(p)
 	detach := p.Bool("detach", false, "create work for a background service and return")
 	resume := p.Bool("continue", false, "follow an existing item")
-	runtime := p.String("runtime", "", "preferred runtime")
+	runtime := p.String("runtime", "", "preferred runtime, or runtime/model to run exactly that model")
 	space := p.String("space", "", "project space")
 	machine := p.String("on", "", "machine to run the work")
 	if err := p.parse(args); err != nil {
@@ -161,7 +161,11 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		}
 	}
 	if *runtime != "" {
-		*draft.capabilities = append(*draft.capabilities, "prefer:"+*runtime)
+		entry := *runtime
+		if !strings.Contains(entry, "/") {
+			entry = "prefer:" + entry // a runtime alone is a preference, a named model is not
+		}
+		*draft.capabilities = append(*draft.capabilities, entry)
 	}
 	localNode := cmp.Or(target.profile.NodeID, doNodeID)
 	if *machine != "" && *machine != string(localNode) && *machine != "this machine" {
@@ -189,6 +193,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 	_, policy, _ := activePolicy(ctx, s)
 	waitForVendor := policy.Autonomy.OtherVendorWaitMinutes < 0
 	var ids []domain.ID
+	named, _ := domain.NamedWorkerModel(*draft.capabilities)
 	if *resume {
 		if len(goals) == 0 {
 			goals = []string{""}
@@ -197,9 +202,11 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		if err != nil {
 			return printError(stderr, err, 1)
 		}
-		if _, err := s.l0.Dossier(ctx, id); err != nil {
+		item, err := s.l0.Dossier(ctx, id)
+		if err != nil {
 			return printError(stderr, err, 1)
 		}
+		named, _ = domain.NamedWorkerModel(item.RequiredCapabilities)
 		ids = append(ids, id)
 	} else {
 		if waitForVendor {
@@ -216,6 +223,11 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		}
 		if *detach && !slices.Contains(*draft.tags, domain.TagDetached) {
 			*draft.tags = append(*draft.tags, domain.TagDetached)
+		}
+		if named != "" && !*detach && (target.BaseURL == "" || target.profile.NodeID != "") {
+			if err := registerDoNode(ctx, home, root, target.profile.MemberID, repo, client, *machine, named, localNode); err != nil {
+				return printError(stderr, err, 1)
+			}
 		}
 		for _, goal := range goals {
 			*draft.goal = goal
@@ -238,7 +250,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 	}
 	if *detach {
 		view, _ := client.Now(ctx)
-		if !doOnline(view, repo, "", *machine) {
+		if !doOnline(view, target.profile.MemberID, repo, "", *machine, named) {
 			emit("waiting", ids, "Created, starts when a machine can take it. Use %s do --continue %s to follow and serve it.", inspect, ids[len(ids)-1])
 		}
 		return 0
@@ -249,7 +261,7 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			nodeErr <- serveDoNode(workerCtx, ctx, home, root, repo, client, *machine, target.profile.NodeID)
+			nodeErr <- serveDoNode(workerCtx, ctx, home, root, target.profile.MemberID, repo, client, *machine, named, target.profile.NodeID)
 		}()
 		defer func() { cancel(); <-done }()
 	}

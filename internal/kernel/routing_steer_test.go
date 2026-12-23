@@ -234,3 +234,58 @@ func TestSteerImmediateStops(t *testing.T) {
 		}
 	}
 }
+
+// A runtime counts as one from the node's declaration on, before its first check opens a pool.
+func TestRouteNowEndsRunsBeforeTheRuntimeIsChecked(t *testing.T) {
+	for _, checked := range []bool{false, true} {
+		t.Run(fmt.Sprint("checked=", checked), func(t *testing.T) { testRouteNow(t, checked) })
+	}
+}
+
+func testRouteNow(t *testing.T, checked bool) {
+	f := newRefusalFixture(t, "alice-1")
+	run, _ := f.lease(t)
+	f.write(t, func(c command) error {
+		node, err := c.tx.Node(c.ctx, run.NodeID)
+		if err != nil {
+			return err
+		}
+		rev := node.Rev
+		node.Rev, node.Runtimes = rev+1, append(node.Runtimes, "codex")
+		return c.tx.UpdateNode(c.ctx, rev, node, c.event(domain.EventNodeDeclarationChanged, domain.EntityNode, node.ID, nil))
+	})
+	if checked {
+		actor := domain.Principal{ID: run.NodeID, Kind: domain.PrincipalNode}
+		unwrap(f.svc.ReportProbe(f.ctx, actor, ReportProbeRequest{
+			PoolID: "codex-pool", NodeID: run.NodeID, Runtime: "codex", Models: []string{"codex-mid"}, AllowedRepos: []domain.ID{"*"},
+			OK: true, RemainingUnits: ptr(8), CapacityUnits: ptr(10),
+		}))(t)
+	}
+	route := func(now bool) steer.Result {
+		t.Helper()
+		d := f.item(t)
+		return unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: now,
+			Payload: domain.SteerPayload{RequiredCapabilities: &[]string{"codex"}},
+		}))(t)
+	}
+	result := route(false)
+	equal(t, "run continues", slices.Equal(result.ContinuingRuns, []domain.ID{run.ID}), true)
+	equal(t, "notice names --now", strings.Contains(result.RunNotice, "--now"), true)
+	result = route(true) // the same routing again
+	equal(t, "run ended", slices.Equal(result.EndedRuns, []domain.ID{run.ID}), true)
+	equal(t, "no notice after --now", result.RunNotice, "")
+	equal(t, "nothing left to end", len(route(true).EndedRuns), 0)
+}
+
+func TestRouteNowPrintsNoNoticeForAllowedRuns(t *testing.T) {
+	f := newRefusalFixture(t, "alice-1")
+	run, _ := f.lease(t)
+	d := f.item(t)
+	result := unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: true,
+		Payload: domain.SteerPayload{RequiredCapabilities: &[]string{"not:unused"}},
+	}))(t)
+	equal(t, "allowed run continues", slices.Equal(result.ContinuingRuns, []domain.ID{run.ID}), true)
+	equal(t, "no notice with --now", result.RunNotice, "")
+}

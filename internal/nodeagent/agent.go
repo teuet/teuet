@@ -469,11 +469,18 @@ func (a *agent) startQualified(ctx context.Context, spec RuntimeSpec) error {
 	}
 	toClose := a.retireAdapterLocked(a.runtimes[spec.Name])
 	a.runtimes[spec.Name] = rt
-	delete(a.failed, spec.Name)
 	a.mu.Unlock()
 	if toClose != nil {
 		_ = toClose.Close()
 	}
+	// The check ends with the report that opens the pool.
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.runtimes[spec.Name] == rt {
+			delete(a.failed, spec.Name)
+		}
+	}()
 
 	if a.client != nil && spec.PoolID != "" {
 		if _, err := a.probeSpec(ctx, spec, rt, true, nil); err != nil {
@@ -538,17 +545,17 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time, cause er
 	a.failed[spec.Name] = &failedRuntime{reason: reason, nextAt: next, backoff: backoff}
 }
 
-// hasUncheckedRuntimes reports whether any configured runtime has not finished
-// its first qualification check yet.
-func (a *agent) hasUncheckedRuntimes() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, fr := range a.failed {
+// uncheckedRuntimesLocked names the configured runtimes that have not finished
+// their first qualification check yet.
+func (a *agent) uncheckedRuntimesLocked() []string {
+	var names []string
+	for name, fr := range a.failed {
 		if fr.backoff == 0 {
-			return true
+			names = append(names, name)
 		}
 	}
-	return false
+	slices.Sort(names)
+	return names
 }
 
 // dueRequalifications snapshots the specs whose scheduled retry time has arrived,
@@ -3918,7 +3925,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 			return
 		}
 		a.reportStartDeclaration(claimCtx)
-		if a.hasUncheckedRuntimes() {
+		a.mu.Lock()
+		unchecked := len(a.uncheckedRuntimesLocked()) > 0
+		a.mu.Unlock()
+		if unchecked {
 			err := a.requalifyFailed(claimCtx)
 			if err != nil && claimCtx.Err() == nil && runCtx.Err() == nil {
 				_ = a.sendHeartbeat(runCtx)
@@ -4007,7 +4017,7 @@ func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
 		c = RunCapacity{Reason: "waiting for runtime qualification"}
 	}
-	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason,
+	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason, Checking: a.uncheckedRuntimesLocked(),
 		Verifying: a.activeVerifiers, Verifiers: max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)}
 }
 

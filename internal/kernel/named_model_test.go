@@ -134,6 +134,19 @@ func TestUnknownModelStopsWithoutRetryOrL2AndTellsNamer(t *testing.T) {
 		t.Fatalf("asks = %+v, want one Ask addressed to %s with %q", view.Asks, owner.ID, wantReason)
 	}
 
+	// The same route with --now ends nothing here, and the refused model is not tried again.
+	unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &after.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: true,
+		Payload: domain.SteerPayload{RequiredCapabilities: &caps},
+	}))(t)
+	check(t, f.svc.Sweep(f.ctx))
+	view = unwrap(f.svc.DossierView(f.ctx, d.ID))(t)
+	if view.Dossier.WaitingOn != domain.WaitL3 || view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Token != wantReason ||
+		len(view.Runs) != 1 || len(view.Asks) != 1 || view.Asks[0].State != domain.AskOpen {
+		t.Fatalf("same route with --now: wait %+v, runs %d, asks %+v, want the hold and its Ask unchanged", view.Wait, len(view.Runs), view.Asks)
+	}
+	after = view.Dossier
+
 	// Fixing the route withdraws the Ask and queues a fresh worker.
 	fixed := []string{"test/test-model"}
 	unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{

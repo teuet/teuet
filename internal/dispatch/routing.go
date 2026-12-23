@@ -271,25 +271,17 @@ func nodeAcceptsDossier(node domain.Node, dossier *domain.Dossier, runtime strin
 	if runtime != "" && !slices.Contains(node.Runtimes, runtime) {
 		return false
 	}
-	if dossier == nil {
-		return true
-	}
-	// Quota sharing defaults to own_only (SPEC §9.3).
-	sharing := node.QuotaSharing
-	if sharing == "" {
-		sharing = domain.QuotaOwnOnly
-	}
-	if dossier.Owner != node.Owner && sharing != domain.QuotaTeamPool {
+	return dossier == nil || AcceptsOwner(node.Owner, node.QuotaSharing, node.AcceptFrom, dossier.Owner) && allowsRepos(node.Repos, dossier.RepoTargets)
+}
+
+// AcceptsOwner reports whether a node takes the items of owner. Without team sharing it serves only
+// its own owner (SPEC §9.3).
+func AcceptsOwner(node domain.ID, sharing domain.QuotaSharing, acceptFrom []domain.ID, owner domain.ID) bool {
+	if owner != node && sharing != domain.QuotaTeamPool {
 		return false
 	}
-	ownerAccepted := slices.Contains(node.AcceptFrom, dossier.Owner) ||
-		slices.Contains(node.AcceptFrom, domain.ID("team")) ||
-		slices.Contains(node.AcceptFrom, domain.ID("*")) ||
-		(len(node.AcceptFrom) == 0 && dossier.Owner == node.Owner)
-	if !ownerAccepted {
-		return false
-	}
-	return allowsRepos(node.Repos, dossier.RepoTargets)
+	return slices.Contains(acceptFrom, owner) || slices.Contains(acceptFrom, "team") || slices.Contains(acceptFrom, "*") ||
+		len(acceptFrom) == 0 && owner == node
 }
 
 // routingEntries parses a dossier's required_capabilities. A list that no longer parses
@@ -327,20 +319,46 @@ func entriesAllow(entries []domain.RoutingEntry, role domain.RunRole, runtime, m
 	return true
 }
 
+// fleetRuntimes is the set of names that are runtimes, not node capabilities. A node declares
+// its runtimes before their first check opens a pool.
+func fleetRuntimes(nodes []domain.Node, pools []domain.PoolSnapshot) map[string]bool {
+	names := map[string]bool{}
+	for _, n := range nodes {
+		for _, rt := range n.Runtimes {
+			names[rt] = true
+		}
+	}
+	for _, p := range pools {
+		names[p.Runtime] = true
+	}
+	delete(names, "")
+	return names
+}
+
+// checkingPreference names a preferred runtime that an accepting node still checks for the
+// first time, unless a preferred arm is ready. The item waits for that check.
+func checkingPreference(d domain.Dossier, nodes []domain.Node, room map[domain.ID]domain.NodeCapacity, arms []armCandidate) string {
+	checking := func(node domain.ID, runtime string) bool { return slices.Contains(room[node].Checking, runtime) }
+	if slices.ContainsFunc(arms, func(a armCandidate) bool { return a.preferred && !checking(a.node.ID, a.pool.Runtime) }) {
+		return ""
+	}
+	entries := routingEntries(d.RequiredCapabilities)
+	for _, e := range entries {
+		if e.Prefer && slices.ContainsFunc(nodes, func(n domain.Node) bool {
+			return checking(n.ID, e.Runtime) && nodeAcceptsDossier(n, &d, e.Runtime) &&
+				!slices.ContainsFunc(entries, func(m domain.RoutingEntry) bool { return m.Machine != "" && m.Machine != n.ID })
+		}) {
+			return e.Runtime
+		}
+	}
+	return ""
+}
+
 func namedWorkerModel(entries []domain.RoutingEntry, role domain.RunRole) (runtime, model string) {
 	if role != domain.RunWorker {
 		return "", ""
 	}
-	for _, e := range entries {
-		if e.Not || e.Model == "" {
-			continue
-		}
-		if model != "" && (runtime != e.Runtime || model != e.Model) {
-			return "", ""
-		}
-		runtime, model = e.Runtime, e.Model
-	}
-	return runtime, model
+	return domain.NamedModel(entries)
 }
 
 func poolAllowsModel(pool domain.PoolSnapshot, model string) bool {
@@ -400,11 +418,8 @@ func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role do
 
 // RunForbidden reports whether the dossier's routing entries no longer allow a leased model
 // run, so a routing steer can replace it. A queued run is routed when a node asks for it.
-func RunForbidden(d domain.Dossier, run domain.Run, pools []domain.PoolSnapshot) bool {
-	fleet := map[string]bool{}
-	for _, p := range pools {
-		fleet[p.Runtime] = true
-	}
+func RunForbidden(d domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot) bool {
+	fleet := fleetRuntimes(nodes, pools)
 	entries := routingEntries(d.RequiredCapabilities)
 	_, named := namedWorkerModel(entries, run.Role)
 	return run.LeaseEpoch > 0 &&
@@ -444,14 +459,9 @@ func filterArms(
 	returning map[domain.ID]bool,
 ) filterOutcome {
 	var candidates []armCandidate
-	fleetRuntimes := make(map[string]bool)
+	runtimes := fleetRuntimes(nodes, pools)
 	nodeByID := make(map[domain.ID]domain.Node, len(nodes))
 	for _, n := range nodes {
-		for _, rt := range n.Runtimes {
-			if rt != "" {
-				fleetRuntimes[rt] = true
-			}
-		}
 		if n.LostAt != nil {
 			continue
 		}
@@ -462,9 +472,6 @@ func filterArms(
 	}
 
 	for _, p := range pools {
-		if p.Runtime != "" {
-			fleetRuntimes[p.Runtime] = true
-		}
 		n, ok := nodeByID[p.NodeID]
 		if !ok || p.Unavailable != "" || isDeterministicRole(role) {
 			continue
@@ -502,7 +509,7 @@ func filterArms(
 	}{
 		{RejectDataPolicy, domain.WaitNode, func(c armCandidate) bool { return allowsRepos(c.pool.AllowedRepos, targets) }},
 		{RejectDeclaration, domain.WaitNode, func(c armCandidate) bool { return nodeAcceptsDossier(c.node, dossier, c.pool.Runtime) }},
-		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return armHasCapabilities(c, entries, role, rebase, fleetRuntimes) }},
+		{RejectCapabilities, domain.WaitNode, func(c armCandidate) bool { return armHasCapabilities(c, entries, role, rebase, runtimes) }},
 		{RejectQuota, domain.WaitQuota, func(c armCandidate) bool {
 			return c.returning || poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now)
 		}},
@@ -543,7 +550,7 @@ func filterArms(
 	if _, model := namedWorkerModel(entries, role); model != "" {
 		var arms []armCandidate
 		for _, arm := range candidates {
-			if entriesAllow(entries, role, arm.pool.Runtime, model, fleetRuntimes) && poolAllowsModel(arm.pool, model) {
+			if entriesAllow(entries, role, arm.pool.Runtime, model, runtimes) && poolAllowsModel(arm.pool, model) {
 				choice := namedModelArm(arm, model, target, desired, workTags)
 				choice.band = max(min(tierRank(choice.tier), target), 0)
 				arms = append(arms, choice)
@@ -554,7 +561,7 @@ func filterArms(
 	choices := func(floor, target int) (out []armCandidate) {
 		for _, arm := range candidates {
 			for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {
-				if entriesAllow(entries, role, arm.pool.Runtime, modelName(choice.model), fleetRuntimes) {
+				if entriesAllow(entries, role, arm.pool.Runtime, modelName(choice.model), runtimes) {
 					choice.band = min(tierRank(choice.tier), target)
 					choice.preferred = role == domain.RunWorker && slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool {
 						return e.Prefer && e.Covers(choice.pool.Runtime, modelName(choice.model))
