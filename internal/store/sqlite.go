@@ -33,6 +33,9 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 			return nil, fmt.Errorf("resolve ledger path: %w", err)
 		}
 		dsn.Path = filepath.ToSlash(absolute)
+		if err := createSQLite(absolute); err != nil {
+			return nil, fmt.Errorf("create ledger: %w", err)
+		}
 	}
 	// In WAL mode, synchronous NORMAL syncs at checkpoints rather than on every
 	// commit. A process crash loses nothing; a power loss or OS crash can roll
@@ -51,6 +54,10 @@ func OpenSQLite(ctx context.Context, path string) (Database, error) {
 	if inMemory {
 		// A private in-memory database lives on one connection.
 		db.SetMaxOpenConns(1)
+		if err := loadNewSQLite(ctx, db); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("create ledger: %w", err)
+		}
 	} else {
 		var journal string
 		err = db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&journal)
