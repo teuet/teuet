@@ -72,7 +72,7 @@ Operators can spot a blocker quickly and small changes land with little overhead
 Daily work demonstrates that self-review catches drift and improves policy (P0 and P2).
 
 - Track every change without manual status entry and review corrections, escaped defects and cost per confirmation weekly.
-- Promote a policy pack with evidence and human approval, roll it back and verify router publication after cold start.
+- Put a rule into effect with evidence, veto one with effect on work already underway, roll it back and verify router publication after cold start. A person approves first only when a rule makes review looser or its effect is unclear.
 
 **Exit** — Two weeks of ledger evidence show complete coverage, a real finding caught before escape, safe rollback and human-reviewed calibration.
 
@@ -81,6 +81,7 @@ Daily work demonstrates that self-review catches drift and improves policy (P0 a
 Validate additional planning, routing and observation needs with independent users.
 
 - Trial exact write paths, capability matching and planning controls only where a real workload needs them.
+- Let one person run several supervisors at once, each with its own goals. Until then each person has one, and this step starts by moving the supervisor's lease from the person to the goals.
 - Test external runtime and observation recipes against the published contracts.
 - Connect an online document system as the next real target, started when somebody who needs it provides an account and buildable from the [extension guide](EXTENSIONS.md#publisher) alone.
 
