@@ -53,8 +53,8 @@ func (s *ledgerDB) View(ctx context.Context, fn func(Reader) error) error {
 	}
 	return s.transact(ctx, &options, func(tx ledgerSQL) error {
 		// Pin the snapshot before passing control to the caller.
-		var version int
-		if err := tx.QueryRowContext(ctx, "SELECT max(version) FROM schema_migrations").Scan(&version); err != nil {
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 			return fmt.Errorf("pin ledger snapshot: %w", err)
 		}
 		return fn(&ledgerReader{tx: tx})

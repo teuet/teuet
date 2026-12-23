@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,31 +10,67 @@ import (
 	"strings"
 )
 
-// rejectDuplicateMigrationVersions refuses to start the migration runner when two
-// embedded migration files under dir share the same numeric version, naming both files
-// so the collision is obvious instead of surfacing as the generic "invalid ledger
-// migration name" the main application loop below would otherwise report for whichever
-// file happens to land out of its expected sequence position.
-func rejectDuplicateMigrationVersions(dir string, files []fs.DirEntry) error {
-	seen := make(map[int]string, len(files))
-	for _, file := range files {
-		prefix, _, found := strings.Cut(file.Name(), "_")
-		if !found || len(prefix) != 4 {
-			continue
-		}
-		version, err := strconv.Atoi(prefix)
-		if err != nil {
-			continue
-		}
-		if other, ok := seen[version]; ok {
-			return fmt.Errorf("migration runner: %s has two migrations at version %d: %s and %s", dir, version, other, file.Name())
-		}
-		seen[version] = file.Name()
-	}
-	return nil
+type migrationFile struct {
+	version int64
+	name    string
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB) (err error) {
+func parseMigrationVersion(name string) (int64, bool) {
+	prefix, _, found := strings.Cut(name, "_")
+	if !found || (len(prefix) != 4 && len(prefix) != 12) {
+		return 0, false
+	}
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] < '0' || prefix[i] > '9' {
+			return 0, false
+		}
+	}
+	version, err := strconv.ParseInt(prefix, 10, 64)
+	return version, err == nil && version > 0
+}
+
+func parseMigrationFiles(dir string, files []fs.DirEntry) ([]migrationFile, map[int64]string, error) {
+	parsed := make([]migrationFile, 0, len(files))
+	seen := make(map[int64]string, len(files))
+	for _, file := range files {
+		version, ok := parseMigrationVersion(file.Name())
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid ledger migration name %q", file.Name())
+		}
+		if other, dup := seen[version]; dup {
+			return nil, nil, fmt.Errorf("migration runner: %s has two migrations at version %d: %s and %s", dir, version, other, file.Name())
+		}
+		seen[version] = file.Name()
+		parsed = append(parsed, migrationFile{version: version, name: file.Name()})
+	}
+	return parsed, seen, nil
+}
+
+func readRecordedMigrations(ctx context.Context, tx ledgerSQL, known map[int64]string) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT version FROM schema_migrations")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	recorded := make(map[int64]bool)
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		if _, ok := known[version]; !ok {
+			return nil, fmt.Errorf("ledger has migration version %d that this binary does not know: the ledger is newer than this binary", version)
+		}
+		recorded[version] = true
+	}
+	return recorded, rows.Err()
+}
+
+func migrateSQLite(ctx context.Context, db *sql.DB) error {
+	return migrateSQLiteFrom(ctx, db, migrations, "migrations")
+}
+
+func migrateSQLiteFrom(ctx context.Context, db *sql.DB, scripts fs.FS, dir string) (err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire migration connection: %w", err)
@@ -54,7 +89,7 @@ func migrateSQLite(ctx context.Context, db *sql.DB) (err error) {
 		return fmt.Errorf("reserve migration writer: %w", err)
 	}
 	defer tx.Rollback()
-	changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, migrations, "migrations")
+	changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, scripts, dir)
 	if err != nil {
 		return err
 	}
@@ -82,49 +117,48 @@ func checkSQLiteForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-func applyMigrations(ctx context.Context, tx ledgerSQL, scripts embed.FS, dir string) (bool, error) {
-	files, err := scripts.ReadDir(dir)
+func applyMigrations(ctx context.Context, tx ledgerSQL, scripts fs.FS, dir string) (bool, error) {
+	files, err := fs.ReadDir(scripts, dir)
 	if err != nil {
 		return false, err
 	}
-	if err := rejectDuplicateMigrationVersions(dir, files); err != nil {
+	parsed, known, err := parseMigrationFiles(dir, files)
+	if err != nil {
 		return false, err
 	}
-	ddl := "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0))"
-	if tx.dialect == sqliteDialect {
-		ddl += " STRICT"
+	ddl := "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT"
+	if tx.dialect == postgresDialect {
+		ddl = "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY CHECK (version > 0))"
 	}
 	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return false, err
 	}
+	if tx.dialect == postgresDialect {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE schema_migrations ALTER COLUMN version TYPE BIGINT"); err != nil {
+			return false, err
+		}
+	}
 
-	var current, count, first int
-	if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(version), 0), count(*), coalesce(min(version), 1) FROM schema_migrations").
-		Scan(&current, &count, &first); err != nil {
+	recorded, err := readRecordedMigrations(ctx, tx, known)
+	if err != nil {
 		return false, err
 	}
-	if first != 1 || current != count || current > len(files) {
-		return false, fmt.Errorf("unsupported ledger migration history at version %d (supported baseline: version 1)", current)
-	}
-	for i, file := range files {
-		prefix, _, found := strings.Cut(file.Name(), "_")
-		version, err := strconv.Atoi(prefix)
-		if !found || len(prefix) != 4 || err != nil || version != i+1 {
-			return false, fmt.Errorf("invalid ledger migration name %q", file.Name())
-		}
-		if version <= current {
+	changed := false
+	for _, file := range parsed {
+		if recorded[file.version] {
 			continue
 		}
-		script, err := scripts.ReadFile(dir + "/" + file.Name())
+		script, err := fs.ReadFile(scripts, dir+"/"+file.name)
 		if err != nil {
 			return false, err
 		}
 		if _, err := tx.Tx.ExecContext(ctx, string(script)); err != nil {
-			return false, fmt.Errorf("apply %s: %w", file.Name(), err)
+			return false, fmt.Errorf("apply %s: %w", file.name, err)
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", version); err != nil {
-			return false, fmt.Errorf("record %s: %w", file.Name(), err)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", file.version); err != nil {
+			return false, fmt.Errorf("record %s: %w", file.name, err)
 		}
+		changed = true
 	}
-	return current < len(files), nil
+	return changed, nil
 }

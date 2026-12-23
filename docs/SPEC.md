@@ -1184,7 +1184,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 
 ### 11.7 Schema baseline
 
-`internal/store/migrations/0001_baseline.sql` (SQLite) and `internal/store/pgmigrations/0001_baseline.sql` (Postgres) each hold the baseline ledger schema as a single file, squashed once from the original incremental migration sequences (SQLite 0001–0035, Postgres 0001–0029) after every ledger in the field had migrated past them. The subsequent migrations are `0002_node_upgrade.sql` and `0003_l3_journal.sql`; the append-only rule in `AGENTS.md` applies to the baseline file itself.
+`internal/store/migrations/0001_baseline.sql` (SQLite) and `internal/store/pgmigrations/0001_baseline.sql` (Postgres) each hold the baseline ledger schema as a single file, squashed once from the original incremental migration sequences (SQLite 0001–0035, Postgres 0001–0029) after every ledger in the field had migrated past them. Files `0001` through `0017` keep their names; new migrations are named `YYYYMMDDHHMM_<what>.sql` (the minute written) in both directories, and the append-only rule in `AGENTS.md` applies to the baseline file itself.
 
 ---
 

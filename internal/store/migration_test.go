@@ -1,18 +1,24 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/teuet/teuet/internal/domain"
 )
 
 //go:embed testdata/dup_versions/*.sql
 var dupVersionMigrations embed.FS
+
+//go:embed testdata/out_of_order/*.sql
+var outOfOrderMigrations embed.FS
 
 // TestRunnerRefusesDuplicateMigrationVersions covers the case three parallel deliveries
 // hit in production: two embedded migration files landed on the same numeric version.
@@ -116,11 +122,10 @@ func TestPreBaselineHistoryRejected(t *testing.T) {
 				must(t, err)
 			}
 
-			// Both migration sets share the history check, before any backend-specific script runs.
+			// Both migration sets refuse unknown recorded versions before any backend-specific script runs.
 			changed, err := applyMigrations(ctx, ledgerSQL{Tx: tx}, store.scripts, store.dir)
-			want := fmt.Sprintf("unsupported ledger migration history at version %d (supported baseline: version 1)", store.version)
-			if changed || err == nil || err.Error() != want {
-				t.Errorf("applyMigrations = (%v, %v), want (false, %q)", changed, err, want)
+			if changed || err == nil || !strings.Contains(err.Error(), "newer than this binary") {
+				t.Errorf("applyMigrations = (%v, %v), want (false, newer-ledger error)", changed, err)
 			}
 			var version, count int
 			must(t, tx.QueryRowContext(ctx, "SELECT max(version), count(*) FROM schema_migrations").Scan(&version, &count))
@@ -138,10 +143,10 @@ func TestFreshAndCurrentLedgersOpen(t *testing.T) {
 	for _, state := range []string{"fresh", "current"} {
 		t.Run(state, func(t *testing.T) {
 			db := openTestLedger(t, path)
-			var first, version, count int
-			must(t, db.db.QueryRowContext(t.Context(), "SELECT min(version), max(version), count(*) FROM schema_migrations").Scan(&first, &version, &count))
-			if first != 1 || version != len(files) || count != len(files) {
-				t.Fatalf("history spans %d through %d with %d rows, want versions 1 through %d", first, version, count, len(files))
+			var first, count int
+			must(t, db.db.QueryRowContext(t.Context(), "SELECT min(version), count(*) FROM schema_migrations").Scan(&first, &count))
+			if first != 1 || count != len(files) {
+				t.Fatalf("history starts at %d with %d rows, want start 1 and %d rows", first, count, len(files))
 			}
 
 			ctx := t.Context()
@@ -521,4 +526,129 @@ func TestRuleWakeCausesMigration(t *testing.T) {
 			equal(t, n, len(domain.WakeRules)+1)
 		})
 	}
+}
+
+func TestTimestampMigrations(t *testing.T) {
+	subset := func(t *testing.T, names ...string) fs.FS {
+		t.Helper()
+		m := make(fstest.MapFS, len(names))
+		for _, name := range names {
+			data, err := outOfOrderMigrations.ReadFile("testdata/out_of_order/" + name)
+			must(t, err)
+			m["migrations/"+name] = &fstest.MapFile{Data: data}
+		}
+		return m
+	}
+
+	type runner struct {
+		migrate func(fs.FS) error
+		query   func(string, ...any) []int64
+		exec    func(string, ...any) error
+	}
+	withRunner := func(t *testing.T, fn func(context.Context, runner)) {
+		t.Helper()
+		for _, backend := range []string{"sqlite", "postgres"} {
+			t.Run(backend, func(t *testing.T) {
+				ctx := t.Context()
+				driver, dsn := "sqlite", filepath.Join(t.TempDir(), "ledger.sqlite")
+				if backend == "postgres" {
+					driver, dsn = "pgx", testPostgresConfig(t).DSN
+				}
+				openRaw := func() *sql.DB {
+					db, err := sql.Open(driver, dsn)
+					must(t, err)
+					if backend == "sqlite" {
+						db.SetMaxOpenConns(1)
+					}
+					return db
+				}
+				r := runner{
+					migrate: func(scripts fs.FS) error {
+						db := openRaw()
+						defer db.Close()
+						if backend == "postgres" {
+							return (&pgDB{ledgerDB: newLedger(db, postgresDialect, false)}).migrate(ctx, scripts, "migrations")
+						}
+						return migrateSQLiteFrom(ctx, db, scripts, "migrations")
+					},
+					query: func(q string, args ...any) []int64 {
+						db := openRaw()
+						defer db.Close()
+						rows, err := db.QueryContext(ctx, q, args...)
+						must(t, err)
+						defer rows.Close()
+						var got []int64
+						for rows.Next() {
+							var v int64
+							must(t, rows.Scan(&v))
+							got = append(got, v)
+						}
+						must(t, rows.Err())
+						return got
+					},
+					exec: func(q string, args ...any) error {
+						db := openRaw()
+						defer db.Close()
+						_, err := db.ExecContext(ctx, q, args...)
+						return err
+					},
+				}
+				fn(ctx, r)
+			})
+		}
+	}
+
+	versionsFor := func(t *testing.T, names ...string) []int64 {
+		t.Helper()
+		want := make([]int64, 0, len(names))
+		for _, name := range names {
+			v, ok := parseMigrationVersion(name)
+			if !ok {
+				t.Fatalf("bad migration name %q", name)
+			}
+			want = append(want, v)
+		}
+		return want
+	}
+
+	t.Run("older_lands_after_newer", func(t *testing.T) {
+		withRunner(t, func(_ context.Context, r runner) {
+			must(t, r.migrate(subset(t, "0001_init.sql", "202602010000_newer.sql")))
+			full := []string{"0001_init.sql", "202601010000_older.sql", "202602010000_newer.sql"}
+			must(t, r.migrate(subset(t, full...)))
+			must(t, r.migrate(subset(t, full...)))
+
+			got := r.query("SELECT version FROM schema_migrations ORDER BY version")
+			equal(t, len(got), len(full))
+			for i, want := range versionsFor(t, full...) {
+				equal(t, got[i], want)
+			}
+			must(t, r.exec("INSERT INTO t_older (id) VALUES (1)"))
+		})
+	})
+
+	t.Run("pre_change_ledger_goes_on", func(t *testing.T) {
+		withRunner(t, func(_ context.Context, r runner) {
+			must(t, r.migrate(subset(t, "0001_init.sql")))
+			next := []string{"0001_init.sql", "202601010000_older.sql"}
+			must(t, r.migrate(subset(t, next...)))
+
+			got := r.query("SELECT version FROM schema_migrations ORDER BY version")
+			equal(t, len(got), len(next))
+			for i, want := range versionsFor(t, next...) {
+				equal(t, got[i], want)
+			}
+			must(t, r.exec("INSERT INTO t_older (id) VALUES (1)"))
+		})
+	})
+
+	t.Run("unknown_recorded_version_refused", func(t *testing.T) {
+		withRunner(t, func(_ context.Context, r runner) {
+			must(t, r.migrate(subset(t, "0001_init.sql", "202602010000_newer.sql")))
+			err := r.migrate(subset(t, "0001_init.sql"))
+			if err == nil || !strings.Contains(err.Error(), "the ledger is newer") {
+				t.Fatalf("got %v, want newer-ledger refusal", err)
+			}
+		})
+	})
 }

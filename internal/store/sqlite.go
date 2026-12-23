@@ -115,11 +115,11 @@ func SQLiteSchemaVersion(ctx context.Context, path string) (int, error) {
 		return 0, fmt.Errorf("open ledger snapshot: %w", err)
 	}
 	defer db.Close()
-	var version int
-	if err := db.QueryRowContext(ctx, "SELECT coalesce(max(version), 0) FROM schema_migrations").Scan(&version); err != nil {
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		return 0, fmt.Errorf("read ledger snapshot schema version: %w", err)
 	}
-	return version, nil
+	return count, nil
 }
 
 // SQLiteIntegrityCheck runs SQLite's own `PRAGMA integrity_check` against a standalone ledger

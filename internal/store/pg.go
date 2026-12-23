@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,15 +56,7 @@ func OpenPostgres(ctx context.Context, cfg PostgresConfig) (TeamDatabase, error)
 		return nil, fmt.Errorf("connect Postgres ledger: %w", err)
 	}
 	if !cfg.ReadOnly {
-		err := s.transact(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx ledgerSQL) error {
-			// Database-wide while booting, so even a brand-new ledger schema is safe to initialize.
-			if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1952806245, 1)"); err != nil {
-				return err
-			}
-			_, err := applyMigrations(ctx, tx, pgMigrations, "pgmigrations")
-			return err
-		})
-		if err != nil {
+		if err := s.migrate(ctx, pgMigrations, "pgmigrations"); err != nil {
 			s.Close()
 			return nil, fmt.Errorf("migrate Postgres ledger: %w", err)
 		}
@@ -72,6 +65,17 @@ func OpenPostgres(ctx context.Context, cfg PostgresConfig) (TeamDatabase, error)
 	s.listening = make(chan struct{})
 	go s.listen()
 	return s, nil
+}
+
+func (s *pgDB) migrate(ctx context.Context, scripts fs.FS, dir string) error {
+	return s.transact(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx ledgerSQL) error {
+		// Database-wide while booting, so even a brand-new ledger schema is safe to initialize.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1952806245, 1)"); err != nil {
+			return err
+		}
+		_, err := applyMigrations(ctx, tx, scripts, dir)
+		return err
+	})
 }
 
 func (s *pgDB) Close() error {
