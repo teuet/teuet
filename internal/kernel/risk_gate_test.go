@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -102,5 +104,47 @@ func TestRiskIsPure(t *testing.T) {
 	d := domain.Dossier{TaskType: " Deploy ", RepoTargets: []domain.RepoTarget{{RepoID: "r", PathsHint: []string{"a.go"}}}}
 	for range 3 {
 		equal(t, "stable", domain.DeriveRisk(d, false).Class, domain.RiskIrreversible)
+	}
+}
+
+// TestApprovalConfirmsFilesWithoutCheck: files for a place are no code, so an approval confirms
+// them. For an item with a repository the answer names the check to add.
+func TestApprovalConfirmsFilesWithoutCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, root, taskType string
+		confirmed            bool
+	}{
+		{"files", "external:notes", "", true},
+		{"release of files", "external:notes", "release", false},
+		{"commit", "/alice/project", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.db.tx.repositories = []domain.Repository{{ID: "repo-1", Root: tc.root, Rev: 1}}
+			if tc.confirmed || tc.taskType != "" {
+				f.db.tx.repositories[0].Targets = []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice/notes"}}
+			}
+			d := unwrap(f.svc.CreateDossier(t.Context(), owner, f.riskDraft("alice writes to bob", tc.taskType, []domain.RepoTarget{{RepoID: "repo-1"}}, false)))(t)
+			worker := f.start(d, domain.RunWorker)
+			req := receipt(worker, artifact(domain.ArtifactCommit, "change"))
+			if d.Bundled() {
+				req = bundleReceipt(t, worker, "Dear bob")
+			}
+			unwrap(f.svc.RecordReceipt(t.Context(), actorFor(worker), req))(t)
+			v := unwrap(f.svc.RecordVerdict(t.Context(), owner, verdict(f.dossier(d.ID), "approve", domain.DecisionApprove)))(t)
+			d = f.dossier(d.ID)
+			if tc.confirmed {
+				equal(t, "state", d.State, domain.DossierConfirmed)
+				equal(t, "basis", *d.ConfirmBasis, domain.ConfirmHuman)
+				equal(t, "open reason", v.OpenReason, "")
+				return
+			}
+			equal(t, "state", d.State, domain.DossierDelivered)
+			equal(t, "wait", d.WaitingOn, domain.WaitHuman)
+			command := fmt.Sprintf(`teuet steer %s --scope goal_acceptance --base-rev %d --goal "<goal>" --check '{"id":"check-1","kind":"probe"`, d.ID, d.Rev)
+			if !strings.Contains(v.OpenReason, command) {
+				t.Fatalf("open reason = %q, want the command %q", v.OpenReason, command)
+			}
+		})
 	}
 }

@@ -3,11 +3,14 @@ package nodeagent
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -377,4 +380,151 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+// poolReportCounter counts the pool reports of one process.
+type poolReportCounter struct {
+	directLedgerClient
+	reports atomic.Int64
+}
+
+func (c *poolReportCounter) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+	c.reports.Add(1)
+	return c.directLedgerClient.ReportProbe(ctx, req)
+}
+
+// TestDrainingNodeReportsNoPool drains an old process with an outdated reserve while a new one
+// has read the current one from node.json: only the new one speaks for the pool (SPEC §8.5).
+func TestDrainingNodeReportsNoPool(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	data, err := emptyLedger()
+	if err == nil {
+		err = os.WriteFile(path, data, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) { testDrainingNodeReportsNoPool(t, path) })
+}
+
+func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.OpenSQLite(ctx, ledger)
+	check(err)
+	defer db.Close()
+	clock, ids := wallClock{}, &atomicIDs{}
+	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	node := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
+	repoDir := testRepository(t)
+	repo, err := svc.RegisterRepository(ctx, alice, repoDir)
+	check(err)
+	_, err = svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+		ID: node.ID, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-token")),
+		AcceptFrom: []domain.ID{alice.ID}, Repos: []domain.ID{repo.ID}, Runtimes: []string{"alice", "bob"},
+	})
+	check(err)
+	obj, err := svc.CreateObjective(ctx, alice, "Rolling restart", 1)
+	check(err)
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Pools stay open")
+	check(err)
+	_, err = svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Long run"},
+		RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"alice.txt"}}},
+	})
+	check(err)
+
+	path := filepath.Join(t.TempDir(), NodeConfigName)
+	reserve := func(alice, bob int) {
+		writeConfigFile(t, path, fmt.Sprintf(`{"concurrency":1,"repo_roots":{%q:%q},"runtimes":[
+			{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":["a1"],"reserve":%d},
+			{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":["b1"],"reserve":%d}]}`, repo.ID, repoDir, alice, bob))
+	}
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	process := func() (*agent, *poolReportCounter) {
+		config, err := ParseNodeConfig(mustRead(t, path))
+		check(err)
+		client := &poolReportCounter{directLedgerClient: directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: node}}
+		probe := plugin.ProbeResponse{OK: true, RemainingPercent: new(80.0)}
+		host := &fakeHost{
+			runtimes: map[string]*fakeRuntime{"cmd-bob": {probeResp: probe}, "cmd-alice": {
+				probeResp: probe,
+				startHandler: func(ctx context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+					started <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "limit"}})
+				},
+			}},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}, "cmd-bob": {Passed: true}},
+		}
+		ag := New(Config{
+			NodeID: node.ID, NodeConfig: config, ConfigFile: path, StateDir: t.TempDir(), CASRoot: t.TempDir(), Stderr: io.Discard,
+			HeartbeatInterval: 15 * time.Second, PollInterval: time.Second, ProbeInterval: time.Minute, DrainTimeout: time.Hour,
+		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, clock).(*agent)
+		check(ag.Qualify(ctx))
+		return ag, client
+	}
+	pool := func(when string, id domain.ID, circuit domain.CircuitState, reserve *float64) {
+		t.Helper()
+		check(db.View(ctx, func(r store.Reader) error {
+			p, err := r.Pool(ctx, id)
+			if err == nil && (p.Circuit != circuit || !reflect.DeepEqual(p.ReservePercent, reserve)) {
+				t.Fatalf("%s: pool = %+v, want circuit %s", when, p, circuit)
+			}
+			return err
+		}))
+	}
+	// pass lets the timers of the old process fire for d and waits for what they start.
+	pass := func(d time.Duration) {
+		time.Sleep(d)
+		synctest.Wait()
+	}
+
+	reserve(20, 100) // the run can only go to alice
+	old, oldClient := process()
+	check(svc.Sweep(ctx))
+	claimCtx, drain := context.WithCancel(ctx)
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- old.Run(claimCtx, runCtx) }()
+	<-started
+	reserve(100, 30)
+	pass(20 * time.Second)
+
+	drain()
+	before := oldClient.reports.Load()
+	pass(time.Minute)
+	if oldClient.reports.Load() == before {
+		t.Fatal("a process that drains without a successor stopped reporting its pools")
+	}
+	pool("drain without a successor", "pool-alice", domain.CircuitOpen, new(100.0))
+	pool("drain without a successor", "pool-bob", domain.CircuitClosed, new(30.0))
+
+	next, _ := process()
+	check(next.sendHeartbeat(ctx))
+	pass(20 * time.Second) // the old process hears of the new one
+	reserve(10, 10)
+	check(next.sendHeartbeat(ctx))
+	before = oldClient.reports.Load()
+	pass(time.Minute)
+	pool("after the probe timer of the old process", "pool-alice", domain.CircuitClosed, new(10.0))
+	pool("after the probe timer of the old process", "pool-bob", domain.CircuitClosed, new(10.0))
+
+	close(release)
+	check(<-done)
+	pool("after a run that ended on quota", "pool-alice", domain.CircuitOpen, nil) // a receipt carries no reserve
+	if got := oldClient.reports.Load(); got != before {
+		t.Fatalf("the superseded process reported its pools %d times", got-before)
+	}
 }

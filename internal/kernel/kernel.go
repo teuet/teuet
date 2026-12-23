@@ -33,6 +33,8 @@ var (
 	ErrStaleEpoch = errors.New("stale lease epoch")
 	// ErrHostL3LeaseHeld means the selection or active lease prevents this pull (SPEC §8.3).
 	ErrHostL3LeaseHeld = errors.New("L3 selection or active lease prevents hosting")
+	// ErrUnreadable means a node could not decode the answer of the server (SPEC §8.3).
+	ErrUnreadable = errors.New("cannot read the answer of the server")
 )
 
 // Config wires local execution, fleet processors, and team services.
@@ -369,8 +371,8 @@ type HeartbeatRequest struct {
 	// under a notify policy or that an auto-upgrade attempt just rolled back. Nil on a node
 	// too old to report it.
 	Upgrade *domain.NodeUpgradeReport
-	// ConfigError reports the reason a live node.json reload was rejected so the node
-	// owner sees it while the running configuration stays untouched; empty once valid.
+	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
+	// so the node owner sees it; empty once neither holds.
 	ConfigError string `json:"config_error,omitempty"`
 }
 

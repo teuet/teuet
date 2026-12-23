@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -59,11 +58,11 @@ func readContractExamples(t *testing.T) map[string]contractExample {
 	return examples
 }
 
-// json/v2 matches struct tags case-sensitively and rejects unknown members.
+// DecodeJSON matches struct tags case-sensitively and rejects unknown members.
 func contractJSON[T any](t *testing.T, data []byte) T {
 	t.Helper()
 	var value T
-	if err := jsonv2.Unmarshal(data, &value, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := domain.DecodeJSON(data, &value, domain.RejectUnknownFields); err != nil {
 		t.Fatalf("decode %T from %s: %v", value, data, err)
 	}
 	return value

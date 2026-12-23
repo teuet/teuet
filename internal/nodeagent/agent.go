@@ -177,6 +177,7 @@ type agent struct {
 	lastConfigExists bool
 	lastConfigErrKey string
 	configError      string
+	leaseError       string // why the last granted lease could not be read; guarded by mu
 
 	// instance is a random id generated once for this `node run` process (SPEC §8.3, §9.3):
 	// it lets the kernel tell this instance from the one that ran before or after it on the
@@ -413,9 +414,13 @@ func (a *agent) unlessReserved(ctx context.Context, name string, call func() err
 }
 
 // reportReserved reports the pool of a completely reserved runtime as empty, without asking the
-// vendor, and says whether the runtime is reserved. No reset time is noted: only node.json
-// opens the pool again (SPEC §8.5).
+// vendor, and says whether the vendor must be left alone. No reset time is noted: only node.json
+// opens the pool again (SPEC §8.5). A superseded process leaves the vendor alone and reports
+// nothing, because its reserve may be out of date.
 func (a *agent) reportReserved(ctx context.Context, name string) (bool, error) {
+	if a.superseded() {
+		return true, nil
+	}
 	a.mu.Lock()
 	spec := a.specs[name]
 	a.mu.Unlock()
@@ -695,6 +700,9 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		var cancel context.CancelFunc
 		reportCtx, cancel = context.WithTimeout(reportCtx, probeReportTimeout)
 		defer cancel()
+	}
+	if a.superseded() { // the other process took over during the call to the vendor
+		return nil, nil
 	}
 	snapshot, err := a.client.ReportProbe(reportCtx, req)
 	if err != nil {
@@ -1012,7 +1020,7 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
 	if err != nil {
 		return false, err
 	}
@@ -1155,11 +1163,30 @@ func setZeroCost(receipt *kernel.RunReceipt) {
 // recordReceipt resubmits until the watcher accepts the receipt. A dropped
 // connection (watcher restart) must not abandon a finished lease: the same
 // receipt is idempotent, and the lease stays heartbeated while we retry.
+// A receipt L0 refuses as invalid would be refused again, so a failed receipt with
+// the reason ends the run instead of its lease.
 func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) error {
-	return retryTransient(ctx, func() error {
-		_, err := a.client.RecordReceipt(ctx, receipt)
+	submit := func(receipt kernel.RunReceipt) error {
+		err := retryTransient(ctx, func() error {
+			_, err := a.client.RecordReceipt(ctx, receipt)
+			return err
+		})
+		if errors.Is(err, kernel.ErrInvalid) {
+			fmt.Fprintf(a.stderr(), "receipt of run %s refused: %v\n", receipt.RunID, err)
+		}
 		return err
-	})
+	}
+	err := submit(receipt)
+	if !errors.Is(err, kernel.ErrInvalid) {
+		return err
+	}
+	failed := kernel.RunReceipt{
+		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
+		Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
+	}
+	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
+	return submit(failed)
 }
 
 func retryTransient(ctx context.Context, call func() error) error {
@@ -2861,8 +2888,11 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	concZero := a.concurrency == 0
 	configErr := a.configError
-	if draining && a.observedInstance != "" && a.observedInstance != a.instance {
-		configErr = "" // node.json belongs to the process that took over
+	if a.leaseError != "" {
+		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
+	}
+	if a.supersededLocked() {
+		configErr = "" // the process that took over reports its own
 	}
 	failure := a.upgradeFailure
 	var upgrade *domain.NodeUpgradeReport
@@ -3262,6 +3292,18 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 // for runs already in flight to finish (SPEC §8.1).
 func (a *agent) Draining() bool { return a.draining.Load() }
 
+// superseded reports whether this process drains because another process of the node took over.
+// node.json and the readings of the pools belong to that process.
+func (a *agent) superseded() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.supersededLocked()
+}
+
+func (a *agent) supersededLocked() bool {
+	return (a.Draining() || a.upgradePending.Load()) && a.observedInstance != "" && a.observedInstance != a.instance
+}
+
 var mergeOnlyRoles = []domain.RunRole{domain.RunMerge}
 
 // workerOnlyRoles restricts ordinary worker slots to merge runs while any
@@ -3412,6 +3454,27 @@ func notifySlotLocked(notify *chan struct{}) {
 	*notify = make(chan struct{})
 }
 
+// pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
+// the heartbeat until a lease could be read: an answer without a lease does not show that the next
+// one is readable (SPEC §8.3).
+func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	pull, err := a.client.PullLease(ctx, req)
+	problem := ""
+	if errors.Is(err, kernel.ErrUnreadable) {
+		problem = "lease request: " + err.Error()
+	} else if err != nil || !pull.Leased || pull.Run == nil {
+		return pull, err
+	}
+	a.mu.Lock()
+	changed := problem != a.leaseError
+	a.leaseError = problem
+	a.mu.Unlock()
+	if changed && problem != "" {
+		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
+	}
+	return pull, err
+}
+
 // claimLease issues one PullLease RPC, reporting the grant only to its own caller:
 // idle.poll coalesces this call itself across idle slots with the same role
 // filter, sending one request per class per round (SPEC §4.1, §8.3).
@@ -3423,7 +3486,7 @@ func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.client.PullLease(ctx, kernel.PullLeaseRequest{
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{
 		NodeID: a.cfg.NodeID, OnlyRoles: onlyRoles, ExcludeRoles: excludeRoles,
 	})
 	if err != nil {

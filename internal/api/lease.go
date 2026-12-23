@@ -2,8 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -68,6 +66,5 @@ func (res leaseResponse) MarshalJSON() ([]byte, error) {
 func (res *leaseResponse) UnmarshalJSON(data []byte) error {
 	// Older watchers emit the Go field names. New watchers send both spellings for renamed
 	// fields, which resolve to the same destination under case-insensitive matching.
-	return jsonv2.Unmarshal(data, (*kernel.PullLeaseResult)(res),
-		jsonv2.MatchCaseInsensitiveNames(true), jsontext.AllowDuplicateNames(true))
+	return domain.DecodeJSON(data, (*kernel.PullLeaseResult)(res), domain.IgnoreFieldCase, domain.AllowRepeatedFields)
 }

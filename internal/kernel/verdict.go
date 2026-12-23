@@ -681,7 +681,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		}
 		pending = pending || !own
 		if !own {
-			miss("a required command check")
+			miss(missingCommandCheck)
 		}
 	}
 	needHuman = needHuman || !required
@@ -702,6 +702,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	}
 	return result, nil
 }
+
+// missingCommandCheck is what acceptance owes when the risk floor applies and no check can meet it.
+const missingCommandCheck = "a required command check"
 
 // openReason says why an approved item is not closed: its state and wait when it is not
 // delivered, otherwise the first thing acceptance still owes. Empty once it is confirmed.
@@ -724,6 +727,11 @@ func (c command) openReason(d domain.Dossier) (string, error) {
 			return "waiting for the merge", nil
 		}
 		return "the delivery is not yet ready to close", nil
+	}
+	if acc.missing == missingCommandCheck {
+		return fmt.Sprintf(`waiting for %s; an approval cannot replace it. Add one, and repeat the checks that stay: `+
+			`teuet steer %s --scope goal_acceptance --base-rev %d --goal "<goal>" --check '{"id":"check-1","kind":"probe","spec":"<command>","required":true}'`,
+			acc.missing, d.ID, d.Rev), nil
 	}
 	return "waiting for " + acc.missing, nil
 }

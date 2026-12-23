@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -146,7 +145,7 @@ func parseNodeRunArgs(args []string) (nodeRunConfig, error) {
 			return errors.New("only one acceptance target is allowed")
 		}
 		cfg.Acceptance = new(dispatch.AcceptanceTarget)
-		return jsonv2.Unmarshal([]byte(raw), cfg.Acceptance, jsonv2.RejectUnknownMembers(true))
+		return domain.DecodeJSON([]byte(raw), cfg.Acceptance, domain.RejectUnknownFields)
 	})
 	p.BoolVar(&cfg.Once, "once", false, "qualify runtimes and execute at most one leased run, then exit")
 	p.BoolVar(&cfg.Hosting, "host-l3", false, "keep the L3 session of host_l3 in node.json alive, in a tmux window named teuet-l3-<member> (a plain child process without tmux), and take no worker leases")

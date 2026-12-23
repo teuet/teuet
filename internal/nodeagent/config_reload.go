@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -78,7 +77,7 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 // ParseNodeConfig decodes and validates node.json, refusing unknown keys.
 func ParseNodeConfig(data []byte) (NodeConfig, error) {
 	c := NodeConfig{Concurrency: 1}
-	err := jsonv2.Unmarshal(data, &c, jsonv2.RejectUnknownMembers(true))
+	err := domain.DecodeJSON(data, &c, domain.RejectUnknownFields)
 	if err == nil {
 		err = c.validate()
 	}

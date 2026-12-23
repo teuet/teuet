@@ -568,14 +568,20 @@ func (c *Client) json(ctx context.Context, method, path string, q url.Values, pa
 		return err
 	}
 	if legacyRPC(path) {
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			return err
+		}
 		var envelope rpcEnvelope
-		if err := json.NewDecoder(res.Body).Decode(&envelope); err != nil {
-			return fmt.Errorf("decode API response: %w", err)
+		if json.Unmarshal(body, &envelope) != nil || envelope.Error != "" || len(envelope.Result) == 0 {
+			return fmt.Errorf("%w: it is not a teuet node response", kernel.ErrUnreadable)
 		}
-		if envelope.Error != "" || len(envelope.Result) == 0 {
-			return errors.New("invalid RPC response")
+		err = json.Unmarshal(envelope.Result, result)
+		var refused *domain.JSONError
+		if errors.As(err, &refused) {
+			return fmt.Errorf("%w: %s", kernel.ErrUnreadable, refused.Problem)
 		}
-		return json.Unmarshal(envelope.Result, result)
+		return err
 	}
 	if err := json.NewDecoder(res.Body).Decode(result); err != nil {
 		return fmt.Errorf("decode API response: %w", err)
