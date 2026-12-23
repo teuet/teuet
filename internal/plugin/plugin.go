@@ -33,9 +33,10 @@ const (
 
 // Handshake is the opening JSON line emitted by a plugin on stdout over stdio (SPEC §12.2).
 type Handshake struct {
-	Kind            Kind     `json:"kind"`
-	ContractVersion string   `json:"contract_version"`
-	Capabilities    []string `json:"capabilities"`
+	DefaultModel    *domain.ModelCapability `json:"default_model,omitempty"`
+	Kind            Kind                    `json:"kind"`
+	ContractVersion string                  `json:"contract_version"`
+	Capabilities    []string                `json:"capabilities"`
 	// Deliveries lists the forms of finished work a publisher takes: commit, files or both.
 	Deliveries []string `json:"deliveries,omitempty"`
 	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed

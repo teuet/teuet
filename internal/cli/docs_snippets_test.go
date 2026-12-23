@@ -405,15 +405,15 @@ func TestDocsTeuetCommandsParse(t *testing.T) {
 // the bundled teuet-runtime-<name> adapter executable, never the vendor CLI directly —
 // parseRuntimeSpec's command is what the node execs, and that has to be the adapter.
 func TestDocsRuntimeExamplesUseAdapters(t *testing.T) {
-	setup := readRepoFile(t, "docs/SETUP.md")
+	setup := readRepoFile(t, "docs/DEPLOY.md")
 	for _, bad := range []string{"--runtime claude=claude", `"command":"claude"`, `"command": "claude"`} {
 		if strings.Contains(setup, bad) {
-			t.Errorf("docs/SETUP.md still points --runtime at the vendor CLI directly (%q); parseRuntimeSpec needs the teuet-runtime-<name> adapter executable there", bad)
+			t.Errorf("docs/DEPLOY.md still points --runtime at the vendor CLI directly (%q); parseRuntimeSpec needs the teuet-runtime-<name> adapter executable there", bad)
 		}
 	}
 	for _, good := range []string{"--runtime claude=teuet-runtime-claude", `"command":"teuet-runtime-claude"`} {
 		if !strings.Contains(setup, good) {
-			t.Errorf("docs/SETUP.md does not show the adapter-executable form %q", good)
+			t.Errorf("docs/DEPLOY.md does not show the adapter-executable form %q", good)
 		}
 	}
 
@@ -531,36 +531,12 @@ func TestDocsNoPreReleaseLeftovers(t *testing.T) {
 	}
 }
 
-// TestSetupJoinOutputWording covers requirement 2: `teuet join`'s own output puts the
-// "joined ..." summary first, with the per-check doctor lines and the next-step hint
-// following it — SETUP.md must describe that order, not claim the summary is the last line.
 func TestSetupJoinOutputWording(t *testing.T) {
 	setup := readRepoFile(t, "docs/SETUP.md")
-	if strings.Contains(setup, "Expected output ends with") {
-		t.Error(`docs/SETUP.md still claims the join summary "ends with" the output; it is the first line`)
-	}
-	if !strings.Contains(setup, "Expected output starts with") {
-		t.Error(`docs/SETUP.md does not say the joined summary starts the output`)
-	}
-	idx := strings.Index(setup, "joined <server> as <member> (node <NODE_ID>)")
-	if idx < 0 {
-		t.Fatal("docs/SETUP.md: joined-output example not found")
-	}
-	if !strings.Contains(setup[idx:], "doctor") {
-		t.Error("docs/SETUP.md does not describe the doctor: lines that follow the joined summary")
-	}
-
-	// Cross-check against the real CLI: the joined summary is genuinely the first line.
-	home := t.TempDir()
-	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", "https://team.invalid", "--token", "invite",
-		"--member", "member-1", "--node", "node-1", "--runtime", "fake=/bin/true"}
-	if code := runCLI(t.Context(), args, &stdout, &stderr, docsSafeDial(), watchDeps{}, docsSafeDiscover()); code != 0 {
-		t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
-	}
-	firstLine, _, _ := strings.Cut(stdout.String(), "\n")
-	if !strings.HasPrefix(firstLine, "joined https://team.invalid as member-1 (node node-1)") {
-		t.Fatalf("first line of join output = %q, want it to start with the joined summary", firstLine)
+	for _, want := range []string{"## 1. Install", "## 2. Join", "## 3. Done", "this machine is ready", "background service"} {
+		if !strings.Contains(setup, want) {
+			t.Errorf("setup guide missing %q", want)
+		}
 	}
 }
 

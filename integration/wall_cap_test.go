@@ -37,7 +37,7 @@ func TestWallCapOverHTTP(t *testing.T) {
 	invite := filepath.Join(t.TempDir(), "invite.token")
 	check(t, os.WriteFile(invite, []byte("invite-fixture\n"), 0o600))
 	runtime := fakeRuntimeJSON(t, m1Runtime, "alice-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh))
-	p.run("join", server.URL, "--token-file", invite, "--member", string(member),
+	p.run("join", server.URL, "--no-service", "--token-file", invite, "--member", string(member),
 		"--node", string(nodeID), "--runtime", runtime, "--repo", string(repo.ID)+"="+g.root)
 
 	created := decodeJSON[domain.Dossier](t, p.runJSON("dossier", "add", "--kr", string(f.keyResult), "--goal", "Stop at the cap", "--repo-target", `{"repo_id":"`+string(repo.ID)+`"}`,

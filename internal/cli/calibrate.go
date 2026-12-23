@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func calibrateCLI(ctx context.Context, args []string, home string, target targetOptions, mode outputMode, stdout, stderr io.Writer, dial commandDialer) int {
+func calibrateCLI(ctx context.Context, args []string, selectDir func() (string, error), target targetOptions, mode outputMode, stdout, stderr io.Writer, dial commandDialer) int {
 	p := newOperatorOptions("calibrate")
 	window := p.String("window", "14d", "telemetry lookback (e.g. 14d or 48h)")
 	propose := p.Bool("propose", false, "submit one policy_pack draft to the local watcher")
@@ -37,7 +37,7 @@ func calibrateCLI(ctx context.Context, args []string, home string, target target
 	if err != nil {
 		return printError(stderr, err, 2)
 	}
-	dir, err := homePath(home)
+	dir, err := selectDir()
 	if err == nil {
 		err = runCalibration(ctx, dir, lookback, *propose, jsonOut, stdout, dial, wallClock{})
 	}

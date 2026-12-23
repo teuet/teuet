@@ -48,19 +48,10 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 		"go install github.com/teuet/teuet/cmd/teuet@latest",
 		"teuet join " + srv.URL + " --member",
 		"--token-file",
-		"teuet node service install",
-		token, // the invite token, read from the fragment and rendered into the commands
+		"private file named invite.token",
 	} {
 		if body := text(); !strings.Contains(body, want) {
 			t.Errorf("join page missing %q in:\n%s", want, body)
-		}
-	}
-
-	// The agent block is a single self-contained prompt naming every step and its verify command.
-	agentBody := text()
-	for _, want := range []string{"Verify:", "environment", "Report back"} {
-		if !strings.Contains(agentBody, want) {
-			t.Errorf("agent prompt missing %q", want)
 		}
 	}
 
@@ -68,8 +59,8 @@ func TestJoinPageShowsCommandsFromFragment(t *testing.T) {
 	// everywhere, so the three tabs differ only in label, not in content).
 	browser.Click(t, `[role="tab"][data-platform="linux"]`)
 	browser.Wait(t, `document.querySelector('[data-panel]')?.dataset.panel === "linux"`)
-	if !strings.Contains(text(), token) {
-		t.Fatal("switching platform tabs lost the invite token")
+	if strings.Contains(text(), token) || !strings.Contains(text(), "--token-file") {
+		t.Fatal("switching platform tabs exposed the token or lost the join command")
 	}
 	for _, request := range browser.NetworkRequests(t) {
 		if strings.HasPrefix(request.URL, srv.URL+"/api/") {
@@ -152,7 +143,7 @@ func TestJoinPageFillsMemberFromFragment(t *testing.T) {
 	}
 
 	body := text()
-	if !strings.Contains(body, "teuet join "+srv.URL+" --member "+member+" --token-file") {
+	if !strings.Contains(body, "teuet join") || !strings.Contains(body, "this machine is ready") || strings.Contains(body, token) {
 		t.Errorf("join command did not fill in the member from the fragment:\n%s", body)
 	}
 	if strings.Contains(body, "<member>") {
@@ -169,8 +160,8 @@ func TestJoinPageFillsMemberFromFragment(t *testing.T) {
 	browser.Navigate(t, srv.URL+"/join#"+token)
 	browser.WaitSelector(t, `[data-view="join"]`)
 	body = text()
-	if !strings.Contains(body, token) {
-		t.Errorf("old-format fragment: token missing from page:\n%s", body)
+	if strings.Contains(body, token) {
+		t.Errorf("old-format fragment: token exposed on page")
 	}
 	if !strings.Contains(body, "--member <member>") {
 		t.Errorf("old-format fragment: expected a <member> placeholder:\n%s", body)

@@ -1205,6 +1205,7 @@ func TestDossierShow(t *testing.T) {
 }
 
 func TestNewCommandsHelpAndParseErrors(t *testing.T) {
+	t.Setenv("TEUET_HOME", t.TempDir())
 	for _, args := range []string{
 		"budget --help", "budget set --help",
 		"node --help", "node register --help", "node run --help",

@@ -130,17 +130,21 @@ cookie.
 
 ## 4. Onboard a node (you or a teammate)
 
+On the server, mint an invitation with `teuet token mint --invite --member alice`.
+Use [the setup guide](SETUP.md) on the contributor's machine. To run a node in
+the foreground for maintenance or under your own supervisor, use
+`teuet join --no-service` followed by `teuet node run`.
+
+The explicit form supports a token file, runtime adapters and repository mappings.
+
 ```sh
-# On the server (owner), mint an invite:
-teuet token mint --invite --member alice
-# On the contributor's machine (saving the invite to a private file first, instead of
-# passing it on the command line, keeps it out of shell history and the process list):
-(umask 077; cat > invite.token)  # paste the token, press Enter, then Ctrl-D
-teuet join https://fleet.example.com --token-file invite.token --member alice \
-  --repo REPO_ID=/their/local/checkout \
-  --runtime claude=/path/to/teuet-runtime-claude
-teuet node run
+teuet join https://fleet.example.com --token-file invite.token --member alice --no-service \
+  --repo REPO_ID=/path/to/checkout --runtime claude=teuet-runtime-claude
 ```
+
+For a second profile, mint a fresh invitation and join with a separate
+`--home`. Use that same `--home` with `teuet node run`, `teuet node doctor`
+and `teuet node service install|status|uninstall`.
 
 Before (or instead of) `node run`, `teuet node doctor --node NODE_ID` checks
 this machine's own environment — `node.json`, PATH tools, a short-enough
@@ -188,6 +192,10 @@ the node.
 
 ### Restart a node service
 
+Use `teuet node service status` in the profile to find its service name.
+When upgrading from a release with a shared service name, use the previous
+binary to uninstall that service before installing the profile's service.
+
 A plain restart or stop of the service drains the node first: it takes no new
 work and finishes the runs and checks it has started. This can take up to 75
 minutes, and no new process takes work in the meantime. Checks not yet started
@@ -197,8 +205,8 @@ repeated `teuet node service install` on Linux wait until the drain is over.
 A second signal ends the node at once and cancels its runs:
 
 ```sh
-systemctl --user kill teuet-node.service                      # Linux
-launchctl kill SIGTERM gui/$(id -u)/space.teuet.teuet-node      # macOS
+systemctl --user kill <unit>                      # Linux
+launchctl kill SIGTERM gui/$(id -u)/<label>      # macOS
 ```
 
 The service definition gives the node 80 minutes to stop before the service
@@ -222,6 +230,105 @@ commits onto it, keeping each commit's author and message (including
 `Co-Authored-By` trailers), and moves the ref to the replayed head. No merge or
 wrapper commit is created. A replay that conflicts fails the merge run without
 moving the ref, like any other failed merge.
+
+### Joined credentials
+
+Each join saves a profile in `remote.json` in the selected home. Its
+`token_dir` names the private subdirectory containing `human.token`,
+`l3.token`, and `node.token`. Use `human.token` in the owner terminal
+and give the supervisor the absolute path to `l3.token`. Its default
+principal is `<member>-l3`. The node selects `node.token` from the profile.
+Use explicit token paths for the supervisor's CLI calls. Keep the human
+credential and access to the server's local socket private to the operator.
+For isolated operation, run automation under a separate OS account and
+keep the join's human token outside that account.
+
+### Node configuration
+
+Join saves the runtimes and checkouts in `node.json` in this node's teuet home
+(the directory selected by `--home`), and keeps runtimes the file already
+declares. That file is the only place for the settings of a node: edit it for
+per-model routing control. For example, a node joined as `alice` at
+`https://example.invalid` could use these declarations. Keep the file mode
+`0600` and use the pool IDs for this node.
+
+```json
+{
+  "runtimes": [
+    {
+      "name": "claude",
+      "command":"teuet-runtime-claude",
+      "pool_id": "alice-claude",
+      "models": [
+        {"name":"claude-haiku","tier":"low","cost":0.2},
+        {"name":"claude-sonnet","tier":"mid","cost":1},
+        {"name":"claude-opus","tier":"strong","cost":6}
+      ]
+    },
+    {
+      "name": "codex",
+      "command": "teuet-runtime-codex",
+      "pool_id": "alice-codex",
+      "models": [
+        {"name":"gpt-5","efforts":[{"name":"medium","tier":"mid"},{"name":"high","tier":"strong"}],"tags":["review"],"cost":2}
+      ]
+    }
+  ],
+  "repo_roots": {"<REPO_ID>": "/path/to/checkout"}
+}
+```
+
+| Key | Meaning | Applies |
+|---|---|---|
+| `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
+| `concurrency` | optional upper limit on runs at once; omitted or `0` is automatic | next heartbeat |
+| `verifier_concurrency` | dedicated verifier runs at once on top of model runs; `0` or omitted follows usable CPU cores | next heartbeat |
+| `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
+| `isolate_user_config` | `true` runs agents with project-only settings | next run |
+| `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
+| `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
+| `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
+
+`teuet node run` reads `node.json` at startup and checks it on every heartbeat.
+A changed `concurrency` or `verifier_concurrency` applies at that heartbeat, and
+lowering it lets running work finish. The other changes apply as a whole once new
+or changed runtimes have qualified, while the node keeps working: removed runtimes
+stop taking new runs and retire their pools, and runs in progress finish with the
+configuration, checkout paths and adapter they started with. An applied change logs
+one line to stderr. An invalid file, an unknown key or a change that needs a restart
+changes nothing, and a runtime program that does not start refuses all but the two
+limits. The reason goes to stderr once per change and to the heartbeat until repaired.
+
+Adding a repository or an external place to a running setup takes two steps:
+register it with `teuet repo add`, then add the printed ID to `repo_roots`. The
+node reports its repositories to the server at startup and after each change.
+This list replaces the one given by `--repo` when the node was registered. An ID
+the server does not know is refused by name and tried again on every heartbeat.
+Whose work the node takes does not change.
+
+Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet; `100` keeps the fleet off the account completely: the node starts, qualifies and probes nothing for this runtime until you lower the value.
+Each model can be a name or an object with routing attributes. Nodes that share
+one home share the file; a node with other settings joins from its own home.
+
+Model `tags` express preferences. Within the selected tier band, dispatch
+prefers a model whose tags match the work's tags or task type. When no model
+matches, any otherwise eligible model can take the work. A model tagged only
+`rebase` is reserved for mechanical rebase work.
+
+`teuet node doctor` checks `node.json` and qualification using locally available
+credentials. Qualification can run a model turn. If one runtime fails,
+`teuet node run` skips its pool until it qualifies and keeps serving work
+through healthy pools.
+
+`cost` is optional and is your own relative scale for that model — a
+subscription drain multiplier, an API price, whatever you want to compare
+by — never a price the harness looks up on its own. When every model a role
+could route to declares one, routing picks the cheapest model that still
+meets the role's tier floor; declare it on none and routing prefers the nearest
+tier. Declaring it on only some of a pool's models leaves that pool's
+routing unchanged too, but adds a
+reminder to the attention view until the declaration is finished.
+
 
 ## 5. Landing confirmed work upstream
 

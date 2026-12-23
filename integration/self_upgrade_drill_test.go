@@ -70,7 +70,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	version := func(want string) { t.Helper(); equal(t, "installed version", run("version"), want) }
-	run("join", team.URL, "--token", invite, "--member", "alice", "--node", "bob")
+	run("join", team.URL, "--no-service", "--token-file", writeJoinInput(t, invite), "--member", "alice", "--node", "bob")
 	upgrade := []string{"node", "upgrade", "--to", newVersion, "--release-url", release.URL}
 	if out := run(append([]string{"--home", home}, upgrade...)...); !strings.Contains(out, oldVersion+" to "+newVersion) {
 		t.Fatalf("manual upgrade: %s", out)

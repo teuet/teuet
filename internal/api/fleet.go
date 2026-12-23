@@ -11,6 +11,7 @@ import (
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -75,6 +76,17 @@ func (rt router) fleet() {
 			ids[i] = repo.ID
 		}
 		return ids, nil
+	})
+	post(rt, "POST /node/match-repository", node, func(r *http.Request, _ domain.AuthenticatedPrincipal, key string) ([]domain.ID, error) {
+		ctx := r.Context()
+		repos, err := svc.Repositories(ctx)
+		ids := []domain.ID{}
+		for _, repo := range repos {
+			if key != "" && !repo.External() && observer.OriginKey(observer.Origin(ctx, repo.Root)) == key {
+				ids = append(ids, repo.ID)
+			}
+		}
+		return ids, err
 	})
 	post(rt, "POST /node/terminal-dossiers", node, func(r *http.Request, _ domain.AuthenticatedPrincipal, ids []domain.ID) ([]domain.ID, error) {
 		terminal := []domain.ID{}

@@ -794,8 +794,41 @@ Each notifier request includes the optional `recipient` ID of the member receivi
 - The kernel generates an L3 brief on demand (open escalations, findings, conflicts, Asks, KR progress) so a human can resume in a fresh session without replaying raw events. L3 sessions consume summaries, not the raw event stream.
 - The kernel records `last_seen_at` per L3 principal from every authenticated API call, including `l3 wait` (§7.4), in the same unaudited heartbeat shape as a node's (§8.3). The Fleet view — where supervision and runtime health already live, not Activity — shows each member's L3 presence in one compact row: **active** (with how long ago it was last seen), **idle** (ditto, once stale), or **not connected**, plus the member's own last activity when known. It aggregates across that member's L3 and any headless L3, so a covering headless L3 keeps the member present while their own L3 session is down. A member with no L3 ever seen and no node has nothing to report individually; such members collapse into one muted line naming them. The `l3_absent` detector (§5.1) uses the same 2 h bound and aggregation to decide when to alert.
 
-### 7.7 Onboarding: `teuet join <url>`
-`teuet join <url>` authenticates with an existing invite or human token (`--token` or `--token-file`), registers the node, and issues that member's human, L3, and node tokens. An explicit `--runtime` always wins: when it is set, join runs discovery and keyless probes on exactly those candidates. Without `--runtime`, join detects the agent CLIs on `PATH` that teuet ships an adapter for (the same `claude`, `codex`, `agy`, `grok` list `plugins/runtime` and the release build declare) and runs the same discovery and probes against each one found, declared with its bundled `teuet-runtime-<name>` adapter command; it reports which were found and which were skipped and why, and joining with none found is not itself an error — a node can still be useful for repos or a hosted L3 alone. If candidates were probed and none qualified, join fails. Git hook install, L3 binding, and IM binding are optional flags. Capability and acceptance declarations are the node registration fields (§9.3). The member uses the single team genome lineage (§6.1); join does not copy a private genome. Once the server confirms the join, join runs the same checks as `teuet node doctor` against the now-active profile and prints their summary plus the exact next command — `teuet node run` or `teuet node service install` — so onboarding is the one command that takes a new machine from an invite to knowing what to run next.
+### 7.7 Ledger selection and onboarding
+
+`--home` overrides `TEUET_HOME`. Otherwise use the current repository's common Git
+directory as its identity across worktrees. Prefer its joined profile, then its
+project ledger, then the ledger at `~/.teuet` if that ledger serves the repository.
+Outside a repository, use the default home if it contains a ledger or joined
+profile. If a command needs a local ledger and none exists, suggest
+`teuet init --owner <name>` or `teuet join`. Commands that use no local ledger
+can run without one, including commands that connect to an explicit server.
+`teuet home` prints the selection and reason. Project homes live under
+`~/.teuet/projects/` with mode 0700 and a readable, distinct name. A single
+locked, atomically replaced assignment file records paths outside the worktree.
+A moved repository or conflicting claims stop selection and identify both paths.
+
+`teuet join` accepts the full invitation at a hidden terminal prompt or with
+`--link-file`. Existing member-and-token invitation links and the explicit
+`teuet join <server> --member <member> --token-file <file>` form keep working.
+Join never passes an invitation secret as a process argument or prints it.
+
+Join detects installed vendor CLIs and qualifies their bundled adapters, or
+qualifies the `--runtime` candidates when specified. Join reports missing and failed adapters. If it probed
+candidates and has no qualified runtime to configure, it reports how to fix
+qualification. An adapter can announce a
+default model and tier in its handshake. Join retains existing runtime
+declarations and saves new qualified runtimes with their pool IDs and defaults.
+It authenticates with the invitation, registers the machine, and issues its
+human, L3 and machine credentials. It uses the shared team genome lineage (§6.1).
+Using the machine credential, it matches the checkout's normalized,
+credential-free origin to a registered repository and installs branch
+protection. Explicit repository mappings, capability declarations, and optional
+L3 and IM bindings remain available (§9.3). For an unregistered origin it tells the contributor to ask a team
+owner to register the checkout. Join then starts the profile's background
+service unless `--no-service` was given, and reports readiness using the doctor
+checks. Repeating join repairs incomplete steps using the existing profile or
+the credentials staged before the request.
 
 ---
 
@@ -900,7 +933,7 @@ A separate host service omits `Runtimes` and `pool_ids` (or sends null) and send
 
 **Node upgrades.** L0 advertises a target version in heartbeat responses. Release builds check it locally. `upgrade_policy` in `node.json` (§9.3) accepts `notify` (default, raises an attention item for an available upgrade), `auto`, or `pinned <version>` (reports only that target). Both `teuet node upgrade --to <version>` and auto download the release, verify its checksum, run the candidate's `node doctor` with the ledger home and node identity, then swap the installed binary and keep the previous one. Manual upgrades override policy and require a restart; a service manager or operator starts the new process first and then sends `SIGTERM` to the old process so the new one takes work immediately while the old one drains (§8.1). Auto uses the same order: after the swap it starts the new process with the same arguments and environment, waits for the new process to report a heartbeat within one lease TTL, and only then drains the old process. If the new process fails to start or does not report a heartbeat within one lease TTL, auto stops it, restores the previous binary, reports the failure through the existing owner attention item, and keeps the old process running. A checksum or doctor failure leaves the installation untouched. Manual upgrades report the failure on the command line, and auto reports it through the existing owner attention item. After a swap, the service manager or operator handles restarts, and `teuet node upgrade --rollback` restores the previous binary.
 
-**Node service.** `teuet node service install|uninstall|status [--host-l3]` writes and enables a per-user background service that runs `teuet node run` for the joined profile, so a node keeps pulling work after the terminal that started it closes: a systemd `--user` unit on Linux, including a WSL guest once systemd is enabled there (`systemd=true` under `[boot]` in `/etc/wsl.conf`); a launchd LaunchAgent plist on macOS. Native Windows has neither, so `install`, `uninstall`, and `status` there print the WSL instruction instead of touching anything. The unit/plist records the resolved home (`--home`) and the PATH this process had at install time, so the service uses the same profile and the agent CLIs and `go` that `node run` shells out to resolve the same way a service manager starts it as they did from an interactive shell. `--host-l3` installs a second, separate service, `teuet-node-l3`, running `teuet node run --host-l3` instead, so a machine's worker and its one hosted L3 session install, start, stop, and are removed independently of each other. The definition sends the stop signal to the node process only (`KillMode=mixed` on systemd) and sets a stop limit of 80 minutes (`TimeoutStopSec`, `ExitTimeOut`), longer than the drain limit (§8.1), so the service manager does not end a draining node first. Both `install` and `uninstall` are idempotent: installing over an already-installed service rewrites the unit/plist and restarts it; uninstalling an absent one is a no-op. `status` reports active or inactive and the command to follow its log (`journalctl --user -u <unit> -f` on Linux, `tail -f` the recorded log file on macOS).
+**Node service.** `teuet node service install|uninstall|status [--host-l3]` writes and enables a per-user background service that runs `teuet node run` for the joined profile, so a node keeps pulling work after the terminal that started it closes: a systemd `--user` unit on Linux, including a WSL guest once systemd is enabled there (`systemd=true` under `[boot]` in `/etc/wsl.conf`); a launchd LaunchAgent plist on macOS. Native Windows has neither, so `install`, `uninstall`, and `status` there print the WSL instruction instead of touching anything. The unit/plist records the resolved home (`--home`) and the PATH this process had at install time, so the service uses the same profile and the agent CLIs and `go` that `node run` shells out to resolve the same way a service manager starts it as they did from an interactive shell. `--host-l3` installs a second, separate service, running `teuet node run --host-l3` instead, so a machine's worker and its one hosted L3 session install, start, stop, and are removed independently of each other. The definition sends the stop signal to the node process only (`KillMode=mixed` on systemd) and sets a stop limit of 80 minutes (`TimeoutStopSec`, `ExitTimeOut`), longer than the drain limit (§8.1), so the service manager does not end a draining node first. Service names include the resolved profile identity. Both `install` and `uninstall` are idempotent: installing over an already-installed service rewrites the unit/plist and restarts it; uninstalling an absent one is a no-op. `status` reports active or inactive and the command to follow its log (`journalctl --user -u <unit> -f` on Linux, `tail -f` the recorded log file on macOS).
 
 ### 8.4 Orphan reclaim
 On lease expiry the kernel increments the epoch, marks the run `lease_lost`, and re-queues the work (class `environment`, no rework charge). The node stops the old run when it learns the lease has ended (§8.3). Any new side effect must still pass the fence (§4.10).

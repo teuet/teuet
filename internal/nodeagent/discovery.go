@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -31,7 +32,11 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 		if err != nil {
 			entry.Error = fmt.Sprintf("start adapter: %v", err)
 		} else {
-			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, spec.probeRequest(nil))
+			if model := rt.Handshake().DefaultModel; len(spec.Models) == 0 && model != nil {
+				entry.Spec.Models = []string{model.Name}
+				entry.Spec.ModelCapabilities = []domain.ModelCapability{*model}
+			}
+			entry.ProbeResult, err = qualifyRuntime(ctx, host, rt, entry.Spec.probeRequest(nil))
 			_ = rt.Close()
 			entry.Qualified = err == nil
 			if err != nil {

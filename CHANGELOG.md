@@ -23,6 +23,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
+- Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
 
 - `concurrency` in `node.json` is now optional and defaults to automatic (`0` or omitted): model runs start while a pool may take work and system memory has headroom, builds and tests share the process's live CPU set across active runs (at least 2 cores each) at lower scheduling priority so heartbeats keep going, and the Fleet view and `teuet node doctor` show what the running node reports to limit runs at once. A changed limit applies at the next heartbeat even while a new runtime in the same file still qualifies, and `teuet node run --once` fails with the reason when no model run may start.
 
@@ -49,7 +50,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
 - Remove stray `null` text next to the full-goal link on the item page.
 - Translate the external-change message on the item page in Chinese.
-- Include the joined home directory in the node run command printed by `teuet join`.
 - Reject unregistered repositories and nonexistent dependencies when creating or restating an item, naming each invalid reference.
 - Direct people to the web page to approve or reject while a hosted L3 is on duty.
 - Suppress idle-wait alerts for delivered items awaiting approval.

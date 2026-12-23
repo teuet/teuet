@@ -161,13 +161,13 @@ func TestFailedOptionalQualificationKeepsHealthyPools(t *testing.T) {
 	}
 }
 
-func TestSetupConfigExampleParses(t *testing.T) {
-	setup := readRepoFile(t, "docs/SETUP.md")
-	_, configSection, _ := strings.Cut(setup, "`node.json`")
+func TestDeployConfigExampleParses(t *testing.T) {
+	deploy := readRepoFile(t, "docs/DEPLOY.md")
+	_, configSection, _ := strings.Cut(deploy, "### Node configuration")
 	_, rest, ok := strings.Cut(configSection, "```json\n")
 	example, _, closed := strings.Cut(rest, "\n```")
 	if !ok || !closed {
-		t.Fatal("SETUP.md is missing a fenced JSON node config example")
+		t.Fatal("DEPLOY.md is missing a fenced JSON node config example")
 	}
 	home, cfg := nodeConfigFixture(t, example)
 	cfg, _, err := resolveNodeRunTarget(home, cfg)

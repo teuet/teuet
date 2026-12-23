@@ -14,6 +14,8 @@ package cli
 // touching the system.
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -69,7 +71,7 @@ func parseNodeServiceArgs(args []string) (nodeServiceConfig, error) {
 // the worker and hosted-L3 services distinct names (and so distinct unit/plist files),
 // which is what lets one be installed, started, or removed without touching the other.
 type serviceSpec struct {
-	Name        string // bare name, "teuet-node" or "teuet-node-l3"
+	Name        string
 	Description string
 	Args        []string // full argv; Args[0] is the resolved teuet binary's own path
 	Path        string   // the PATH value the unit/plist records, so adapters and go resolve
@@ -90,6 +92,11 @@ func buildServiceSpec(cfg nodeServiceConfig, teuetPath, path, home string) (serv
 		spec.Name, spec.Description = "teuet-node-l3", "teuet hosted L3 session"
 		spec.Args = append(spec.Args, "--host-l3")
 	}
+	if canonical, err := filepath.EvalSymlinks(absHome); err == nil {
+		absHome = canonical
+	}
+	hash := sha256.Sum256([]byte(absHome))
+	spec.Name += fmt.Sprintf("-%x", hash[:12])
 	spec.LogPath = filepath.Join(absHome, nodeServiceLogDirName, spec.Name+".log")
 	return spec, nil
 }
@@ -242,6 +249,9 @@ func runNodeService(home string, cfg nodeServiceConfig, stdout io.Writer) error 
 	case "darwin":
 		return runLaunchdService(cfg.Action, spec, stdout)
 	case "windows":
+		if cfg.Action == "ensure" {
+			return errors.New(windowsWSLInstruction)
+		}
 		fmt.Fprintln(stdout, windowsWSLInstruction)
 		return nil
 	default:
@@ -256,7 +266,13 @@ func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error 
 	}
 	unit := spec.Name + ".service"
 	switch action {
-	case "install":
+	case "ensure", "install":
+		definition := []byte(renderSystemdUnit(spec))
+		if current, _ := os.ReadFile(path); action == "ensure" && bytes.Equal(current, definition) &&
+			exec.Command("systemctl", "--user", "is-enabled", "--quiet", unit).Run() == nil &&
+			exec.Command("systemctl", "--user", "is-active", "--quiet", unit).Run() == nil {
+			return nil
+		}
 		if err := hasSystemdUser(); err != nil {
 			return err
 		}
@@ -266,7 +282,7 @@ func runSystemdService(action string, spec serviceSpec, stdout io.Writer) error 
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		if err := writeAtomicFile(path, []byte(renderSystemdUnit(spec)), false); err != nil {
+		if err := writeAtomicFile(path, definition, false); err != nil {
 			return err
 		}
 		if out, err := exec.Command("systemctl", "--user", "daemon-reload").CombinedOutput(); err != nil {
@@ -310,14 +326,19 @@ func runLaunchdService(action string, spec serviceSpec, stdout io.Writer) error 
 	}
 	label := launchdLabel(spec.Name)
 	switch action {
-	case "install":
+	case "ensure", "install":
+		definition := []byte(renderLaunchdPlist(spec))
+		if current, _ := os.ReadFile(path); action == "ensure" && bytes.Equal(current, definition) &&
+			exec.Command("launchctl", "print", "gui/"+strconv.Itoa(os.Getuid())+"/"+label).Run() == nil {
+			return nil
+		}
 		if err := ensurePrivateDir(filepath.Dir(spec.LogPath)); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err
 		}
-		if err := writeAtomicFile(path, []byte(renderLaunchdPlist(spec)), false); err != nil {
+		if err := writeAtomicFile(path, definition, false); err != nil {
 			return err
 		}
 		// unload before load makes this idempotent: loading an already-loaded plist

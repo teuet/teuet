@@ -398,7 +398,15 @@ func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (ke
 // RepositoryIDs lists the repositories currently registered with the kernel (N7).
 // A nil list means the watcher's node RPC has no repository listing route.
 func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
-	ids, err := send[[]domain.ID](ctx, c, "/node/repositories", struct{}{})
+	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
+}
+
+func (c *Client) MatchRepository(ctx context.Context, key string) ([]domain.ID, error) {
+	return optionalNodeList[domain.ID](ctx, c, "/node/match-repository", key)
+}
+
+func optionalNodeList[T any](ctx context.Context, c *Client, path string, body any) ([]T, error) {
+	ids, err := send[[]T](ctx, c, path, body)
 	var failure *rpcError
 	if errors.As(err, &failure) && failure.status == http.StatusNotFound && failure.code == "" {
 		return nil, nil

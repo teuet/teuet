@@ -134,7 +134,7 @@ EOF
 teuet node run --node local
 ```
 
-`node.json` in the ledger home holds the node's settings ([docs/SETUP.md](docs/SETUP.md#3-join-the-team)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet node run` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -206,22 +206,10 @@ teuet token mint --invite --member guest --label "guest laptop"
 teuet token mint --member lead --label "lead web"
 ```
 
-On the second machine (needs network access to the server), or by opening
-the join URL from step 3 in a browser, which walks through the same
-commands per platform and has a block to hand straight to a coding agent —
-see [docs/SETUP.md](docs/SETUP.md) for the same runbook written out:
-
-```sh
-# 5. Join with the invite. This registers the member and a pull-only node and saves a joined profile in the local home.
-#    Add --repo REPO_ID=/path/to/checkout and --runtime NAME=COMMAND to declare repositories and runtimes.
-(umask 077; cat > invite.token)  # paste the token, press Enter, then Ctrl-D
-teuet join http://server.example.com:8080 --member guest --token-file invite.token
-
-# 6. Run the node agent (--node defaults to the joined node)
-teuet node run
-```
-
-`teuet join` already registers a node. To register another node from the server instead, run `teuet node register [--id ID] [--repo REPO_ID] [--runtime NAME] [--token-file PATH]` there (at least one `--repo` or `--runtime`). It writes a private node token file (default `<home>/nodes/<node>.token`) and prints the node. Start the agent with `teuet --server http://server.example.com:8080 --token-file <PATH> node run --node <NODE_ID>`.
+On the second machine, run `teuet join` from the team's checkout and paste
+the invitation link at the hidden prompt. The command configures the agent
+CLIs, protects the registered checkout, starts the background service, and
+checks that the machine is ready. See [Setup](docs/SETUP.md).
 
 Open `http://server.example.com:8080/` in a browser and paste the human token from step 4 into the sign-in dialog. It becomes an HttpOnly session cookie. `teuet team` shows the same Team projection from the CLI.
 

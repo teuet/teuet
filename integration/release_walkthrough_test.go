@@ -129,7 +129,7 @@ func (w *walk) join(roots map[string]string) string {
 	check(w.t, os.WriteFile(file, []byte(invite.Token+"\n"), 0o600))
 	runtime, err := json.Marshal(walkRuntime(w.t, "example"))
 	check(w.t, err)
-	out := w.run("--text", "join", w.url, "--member", "alice", "--node", "node-alice", "--token-file", file, "--runtime", string(runtime))
+	out := w.run("--text", "join", w.url, "--no-service", "--member", "alice", "--node", "node-alice", "--token-file", file, "--runtime", string(runtime))
 	w.configure(roots, "example")
 	node := w.startProcess("node", w.env, "node", "run", "--heartbeat-interval", "200ms", "--poll-interval", "100ms")
 	w.watcherLog = node.logPath
@@ -279,7 +279,7 @@ func walkPlainItem(t *testing.T) {
 	g := w.checkout("project")
 	repo := w.register("--path", g.root)
 	joined := w.join(map[string]string{repo: g.root})
-	if !strings.HasPrefix(joined, "joined "+w.url+" as alice (node node-alice)\n") || strings.Contains(joined, "fail") {
+	if !strings.HasPrefix(joined, "this machine joined "+w.url+" as alice\n") || strings.Contains(joined, "fail") {
 		t.Fatalf("join printed:\n%s", joined)
 	}
 	if doctor := string(w.run("--text", "node", "doctor")); strings.Contains(doctor, "fail") {

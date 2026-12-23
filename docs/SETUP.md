@@ -1,240 +1,33 @@
-# Joining a team: a runbook for an agent
+# Join a team
 
-This is the same runbook the [`/join`](../README.md#team-mode-quickstart) page
-hands to a coding agent (Claude Code, Codex, Antigravity, or any agent that
-can run shell commands), written so the agent — or a person — can follow it
-unattended. Each step names the command to run and the command to verify it
-worked, plus the output that means success. Stop and ask the person who sent
-the link if a verify step does not match.
-
-You will need:
-
-- The team server's URL (for example `https://fleet.example.com`).
-- An invite token and member ID. If you reached this document from a
-  `/join#member=<member>&token=<token>` link, both are in the fragment after
-  `#` — copy them now, since the fragment is never sent to any server and
-  this page cannot read it for you.
-
-## 1. Install the CLI
+## 1. Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh
 ```
 
-Use this command on Linux or Windows under WSL. For the status of macOS
-binaries, see [Install in the README](../README.md#install).
+On Windows, run the installer in WSL with systemd enabled. See the
+[README](../README.md#install) for platform support and source builds.
 
-If you'd rather build from source (requires Go 1.27.5
-or newer; `go env GOPATH`/bin must be on `PATH`), `go install
-github.com/teuet/teuet/cmd/teuet@latest` works as a fallback.
+## 2. Join
 
-**Verify:**
+From your team's checkout, run `teuet join` and paste the entire invitation
+link at the hidden prompt. It has the form
+`https://fleet.example.com/join#member=<member>&token=<token>`.
+For unattended setup, save the whole link in a private file (mode `0600`)
+and run `teuet join --link-file invite.link`. Keep the invitation link private.
 
-```sh
-teuet version
-```
+## 3. Done
 
-Expected output: a version string (for example `v0.3.0` for an installed
-release, or `dev` for a source build), not an error such as
-`command not found`.
+When the command prints `this machine is ready`, it has configured the
+available agent CLIs, protected the registered checkout, and started the
+background service. If it gives a fix, apply it and run `teuet join` again.
+Run `teuet home` from any worktree to see which ledger it uses and why.
 
-## 2. Save the invite token to a file
+See [Deployment](DEPLOY.md#4-onboard-a-node-you-or-a-teammate) for operating
+the background service and running multiple profiles.
 
-Writing it to a private file, instead of passing it on the command line,
-keeps it out of your shell history and any process list.
-
-```sh
-(umask 077; cat > teuet-invite.token)
-```
-
-Paste the token, press Enter, then Ctrl-D.
-
-**Verify:**
-
-```sh
-test -s teuet-invite.token && echo ok
-```
-
-Expected output: `ok`.
-
-## 3. Join the team
-
-Replace `<server>` with the team server's URL and `<member>` with your
-member ID.
-
-```sh
-teuet join <server> --member <member> --token-file teuet-invite.token
-```
-
-On the machine of the server, the server already uses the default home, and join
-there ends with `a writer already owns this ledger`. Give the node a home of its own:
-
-```sh
-teuet --home <dir> join <server> --member <member> --token-file teuet-invite.token
-```
-
-Use the same `--home <dir>` with every later `teuet node` command for this node.
-
-Join registers you as a team member and registers one pull-only node for
-this machine in the same step, checking this machine's environment (PATH
-tools, a short-enough `TMPDIR`, every declared repository checkout, and
-that the server is reachable) along the way. Add
-`--repo <REPO_ID>=/path/to/checkout` for each repository you already have
-checked out locally. Include `--install-hooks` to verify their branch protection
-before starting the node. Add `--runtime <name>=<command>` for each coding-agent
-adapter built or installed on this machine (for example
-`--runtime claude=teuet-runtime-claude`; the adapter execs the vendor CLI
-itself, so point `--runtime` at the adapter binary, never the vendor CLI
-directly). Join gives each runtime a pool of its own. The node takes work once
-`models` in `node.json` names at least one model for the runtime.
-
-A node gets a capability that items ask for with `--capability` when it is registered; a further node joins from its own home:
-`teuet --home <dir> join <server> --member <member> --token-file <token file> --capability browser`.
-
-Join saves the runtimes and checkouts in `node.json` in this node's teuet home
-(the directory selected by `--home`), and keeps runtimes the file already
-declares. That file is the only place for the settings of a node: edit it for
-per-model routing control. For example, a node joined as `alice` at
-`https://example.invalid` could use these declarations. Keep the file mode
-`0600` and use the pool IDs for this node.
-
-```json
-{
-  "runtimes": [
-    {
-      "name": "claude",
-      "command":"teuet-runtime-claude",
-      "pool_id": "alice-claude",
-      "models": [
-        {"name":"claude-haiku","tier":"low","cost":0.2},
-        {"name":"claude-sonnet","tier":"mid","cost":1},
-        {"name":"claude-opus","tier":"strong","cost":6}
-      ]
-    },
-    {
-      "name": "codex",
-      "command": "teuet-runtime-codex",
-      "pool_id": "alice-codex",
-      "models": [
-        {"name":"gpt-5","efforts":[{"name":"medium","tier":"mid"},{"name":"high","tier":"strong"}],"tags":["review"],"cost":2}
-      ]
-    }
-  ],
-  "repo_roots": {"<REPO_ID>": "/path/to/checkout"}
-}
-```
-
-| Key | Meaning | Applies |
-|---|---|---|
-| `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
-| `concurrency` | optional upper limit on runs at once; omitted or `0` is automatic | next heartbeat |
-| `verifier_concurrency` | dedicated verifier runs at once on top of model runs; `0` or omitted follows usable CPU cores | next heartbeat |
-| `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
-| `isolate_user_config` | `true` runs agents with project-only settings | next run |
-| `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
-| `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
-| `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
-
-`teuet node run` reads `node.json` at startup and checks it on every heartbeat.
-A changed `concurrency` or `verifier_concurrency` applies at that heartbeat, and
-lowering it lets running work finish. The other changes apply as a whole once new
-or changed runtimes have qualified, while the node keeps working: removed runtimes
-stop taking new runs and retire their pools, and runs in progress finish with the
-configuration, checkout paths and adapter they started with. An applied change logs
-one line to stderr. An invalid file, an unknown key or a change that needs a restart
-changes nothing, and a runtime program that does not start refuses all but the two
-limits. The reason goes to stderr once per change and to the heartbeat until repaired.
-
-Adding a repository or an external place to a running setup takes two steps:
-register it with `teuet repo add`, then add the printed ID to `repo_roots`. The
-node reports its repositories to the server at startup and after each change.
-This list replaces the one given by `--repo` when the node was registered. An ID
-the server does not know is refused by name and tried again on every heartbeat.
-Whose work the node takes does not change.
-
-Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet; `100` keeps the fleet off the account completely: the node starts, qualifies and probes nothing for this runtime until you lower the value.
-Each model can be a name or an object with routing attributes. Nodes that share
-one home share the file; a node with other settings joins from its own home.
-
-Model `tags` express preferences. Within the selected tier band, dispatch
-prefers a model whose tags match the work's tags or task type. When no model
-matches, any otherwise eligible model can take the work. A model tagged only
-`rebase` is reserved for mechanical rebase work.
-
-`teuet node doctor` checks `node.json` and qualification using locally available
-credentials. Qualification can run a model turn. If one runtime fails,
-`teuet node run` skips its pool until it qualifies and keeps serving work
-through healthy pools.
-
-`cost` is optional and is your own relative scale for that model — a
-subscription drain multiplier, an API price, whatever you want to compare
-by — never a price the harness looks up on its own. When every model a role
-could route to declares one, routing picks the cheapest model that still
-meets the role's tier floor; declare it on none and routing prefers the nearest
-tier. Declaring it on only some of a pool's models leaves that pool's
-routing unchanged too, but adds a
-reminder to the attention view until the declaration is finished.
-
-**Verify:** the join command's text output (`--text` when piped). Expected output starts with:
-
-```
-joined <server> as <member> (node <NODE_ID>)
-```
-
-followed by a `doctor:` line for each environment check it reports, every
-one showing `ok`. A check marked `fail` names what to fix before
-step 4. Note the `<NODE_ID>` for step 7.
-
-Start a worker in the foreground with `teuet --home <dir> node run` after
-setting its models and repository mappings. Use the same home as the join.
-
-### Join another node
-
-On the server, mint a new single-use invite for the same member with
-`teuet token mint --invite --member alice`. Save it to a new private file as
-in [step 2](#2-save-the-invite-token-to-a-file), then repeat the join from a
-fresh home. For a supervisor host, leave off the worker's repository and
-runtime flags. For two nodes on one machine, use a different `--home` on
-each join and its matching node commands.
-
-### Joined credentials
-
-Each join saves a profile in `remote.json` in the selected home. Its
-`token_dir` names the private subdirectory containing `human.token`,
-`l3.token`, and `node.token`. Use `human.token` in the owner terminal
-and give the supervisor the absolute path to `l3.token`. Its default
-principal is `<member>-l3`. The node selects `node.token` from the profile.
-Use explicit token paths for the supervisor's CLI calls. Keep the human
-credential and access to the server's local socket private to the operator.
-For isolated operation, run automation under a separate OS account and
-keep the join's human token outside that account.
-
-## 4. Run as a background service
-
-On Linux or WSL with systemd enabled, keep this node running after the
-terminal closes:
-
-```sh
-teuet node service install
-teuet node service status
-```
-
-**Verify:** `service install` exits `0`; `service status` reports the
-service active.
-
-Nobody on the project has run the macOS launchd service yet.
-
-If you would rather not install a system service, run `teuet node run`
-instead, in a terminal or process supervisor of your own choosing, and keep
-it running.
-
-For a shared pool, set `"isolate_user_config": true` in `node.json`
-to use project-only settings on supported adapters while keeping credentials
-and tools available. `teuet node doctor` lists adapter-reported personal config
-files that shared runs would load. Use `--viewer-token-file` if doctor has no
-joined viewer credentials.
-
-## 5. Stay current
+## Stay current
 
 A release build of `teuet node run` checks the target version L0 advertises.
 The default `upgrade_policy` of `notify` in `node.json` raises an attention
@@ -306,7 +99,7 @@ same for a service and for a node started by a script.
    keep their form. Set the file mode to `0600`.
 3. Move each setting flag of `teuet node run` in the script to the `node.json`
    key of the same name, with `_` for `-`. Each `--runtime` becomes an entry of
-   `runtimes` in the JSON form shown in step 3 of this page, and each `--repo ID=PATH` an entry of `repo_roots`. The JSON of
+   `runtimes` in the JSON form in [Deployment](DEPLOY.md#node-configuration), and each `--repo ID=PATH` an entry of `repo_roots`. The JSON of
    `--host-l3` becomes the value of `host_l3`, and the flag stays without a
    value; that process needs no concurrency setting. Drop the drain
    and worktree flags: they are fixed now.
@@ -317,7 +110,7 @@ same for a service and for a node started by a script.
 6. Start the script, or run `teuet node service install`, and
    `teuet node service install --host-l3` for a supervisor.
 
-## 6. Use teuet from your agent
+## Use teuet from your agent
 See [Run an L3 supervisor](L3.md) for hosted and standalone supervision.
 
 A desktop or IDE agent (Claude Code, Codex, Antigravity, or any MCP client)
@@ -347,12 +140,6 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 
 **Verify:** your MCP client lists `next_item`, `heartbeat`, `submit`, and
 `ask` as available tools once it connects.
-
-## 7. Report back
-
-Tell the person who invited you: the `<NODE_ID>` from step 3, and the full
-output of every verify command above. They can confirm you joined with
-`teuet team --member <member>` from the server.
 
 ## Optional settings of an item
 

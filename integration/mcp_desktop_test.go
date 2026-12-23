@@ -220,7 +220,7 @@ func (f desktopFixture) qualifyFromGuide() {
 func (f desktopFixture) joinRecoveryFixture() {
 	f.t.Helper()
 	f.issueInvite()
-	f.cli.run("join", f.server.URL, "--member", "alice",
+	f.cli.run("join", f.server.URL, "--no-service", "--member", "alice",
 		"--token-file", f.invite, "--runtime", os.Getenv("TEUET_RUNTIME_SPEC"), "--repo", os.Getenv("TEUET_REPO"))
 	equal(f.t, "join does not report a pool", len(f.pools()), 0)
 	f.qualify(f.cli.bin, "--home", f.cli.home, "node", "run")

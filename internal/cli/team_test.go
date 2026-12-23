@@ -340,7 +340,7 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 		return []nodeagent.DiscoveredRuntime{{Spec: candidates[0], Qualified: true}, {Spec: candidates[1]}}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", invite, "--member", "member-1", "--node", "node-1",
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, invite), "--member", "member-1", "--node", "node-1",
 		"--runtime", "qualified=fake", "--runtime", "unqualified=fake", "--repo", "repo-1=" + home, "--bind-l3", "--bind-im", "notifier", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
@@ -384,23 +384,16 @@ func TestJoinStagesHashOnlyCredentialsAndPersistsTarget(t *testing.T) {
 		t.Fatalf("node run without explicit identity: %v", err)
 	}
 
-	// Simulate an ambiguous failure after the server may have committed.
-	active := profile.TokenDir
+	// The consumed invitation can be supplied again without another join request.
+	discover = joinDiscover(func(c nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntime { return nodeagent.DiscoveredRuntime{Spec: c} })
 	fake.join = func(kernel.JoinRequest) (kernel.JoinResult, error) {
-		return kernel.JoinResult{}, errors.New("connection closed before response")
+		t.Fatal("join resent the invitation after activation")
+		return kernel.JoinResult{}, nil
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 1 || !strings.Contains(stderr.String(), "staged profile") {
-		t.Fatalf("failed join exit=%d stderr=%s", code, &stderr)
-	}
-	profile, err = readRemote(home)
-	if err != nil || profile.TokenDir != active {
-		t.Fatal("failed join replaced the active profile")
-	}
-	staged, _ := filepath.Glob(filepath.Join(home, "join-*", remoteName))
-	if len(staged) != 2 {
-		t.Fatalf("staged profile was lost: %v", staged)
+	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
+		t.Fatalf("repeated join exit=%d stderr=%s", code, &stderr)
 	}
 }
 
@@ -426,12 +419,12 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 		return []nodeagent.DiscoveredRuntime{{Spec: candidates[0], Qualified: true}}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "member-1", "--node", "node-1", "--runtime", "qualified=fake", "--text"}
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "member-1", "--node", "node-1", "--runtime", "qualified=fake", "--text"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "joined "+server+" as member-1 (node node-1)") {
+	if !strings.Contains(out, "this machine joined "+server+" as member-1") {
 		t.Fatalf("join text missing header: %q", out)
 	}
 	for _, stray := range []string{"router_state", "policy_pack"} {
@@ -439,19 +432,10 @@ func TestJoinTextOutputIsClean(t *testing.T) {
 			t.Fatalf("join --text printed stray %q line:\n%s", stray, out)
 		}
 	}
-	var tmpdirLine string
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "doctor: tmpdir") {
-			tmpdirLine = line
-			break
-		}
+	if len(strings.Split(strings.TrimSpace(out), "\n")) != 5 {
+		t.Fatalf("join text must report one line per step: %q", out)
 	}
-	if tmpdirLine == "" {
-		t.Fatalf("join --text missing doctor tmpdir line:\n%s", out)
-	}
-	if !strings.Contains(tmpdirLine, "GiB free") || strings.Contains(tmpdirLine, "bytes)") {
-		t.Fatalf("doctor tmpdir line should report free space, not path length: %q", tmpdirLine)
-	}
+
 }
 
 func TestWatchHelpDoesNotPrintCredentialDefaults(t *testing.T) {

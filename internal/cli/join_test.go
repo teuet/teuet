@@ -32,6 +32,25 @@ func joinDiscover(outcome func(nodeagent.RuntimeSpec) nodeagent.DiscoveredRuntim
 	}
 }
 
+func TestInviteLinkDecodesMintedFragmentOnce(t *testing.T) {
+	const server, member, token = "https://team.example.invalid", "alice+bob&team", "fixture-invite"
+	gotServer, gotMember, gotToken, err := inviteLink(joinURL(server, member, token))
+	if err != nil || gotServer != server || gotMember != member || gotToken != token {
+		t.Fatal("could not decode the minted invitation")
+	}
+}
+
+// joinTokenFile also leaves the checkout: join looks up the origin of the repository it runs in.
+func joinTokenFile(t *testing.T, value string) string {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	path := filepath.Join(t.TempDir(), "invite")
+	if err := writePrivateLine(path, value); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestJoinRuntimeLinesStateOutcome covers requirement 1: each runtime line states whether the
 // runtime was declared or skipped, and why, instead of claiming "declared" for every vendor CLI.
 func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
@@ -58,7 +77,7 @@ func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1", "--text"}
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1", "--text"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
@@ -68,7 +87,7 @@ func TestJoinRuntimeLinesStateOutcome(t *testing.T) {
 		"runtime agy: skipped: adapter teuet-runtime-agy not found on PATH",
 		"runtime grok: skipped: probe failed: missing session_id",
 	} {
-		if !strings.Contains(out, line+"\n") {
+		if !strings.Contains(out, line) {
 			t.Fatalf("join output missing %q:\n%s", line, out)
 		}
 	}
@@ -88,7 +107,7 @@ func TestJoinNoRuntimesListsReasons(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1"}
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code == 0 {
 		t.Fatalf("join succeeded with no qualified runtimes; stdout=%s", &stdout)
 	}
@@ -161,7 +180,7 @@ func TestJoinJSONOmitsGenomePayload(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1",
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1",
 		"--runtime", "qualified=fake", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
@@ -183,7 +202,7 @@ func TestJoinJSONOmitsGenomePayload(t *testing.T) {
 	if out.ActivePolicy.Label != "policy-v4" || out.ActivePolicy.Version != 4 || out.ActivePolicy.SHA256 != "def456" {
 		t.Fatalf("active_policy = %+v", out.ActivePolicy)
 	}
-	if !strings.Contains(out.NextCommand, "node run --node 'node-1'") {
+	if !strings.Contains(out.NextCommand, "node doctor") {
 		t.Fatalf("next_command = %q", out.NextCommand)
 	}
 }
@@ -204,7 +223,7 @@ func TestJoinPrintsShortIDs(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", fullMember,
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", fullMember,
 		"--runtime", "qualified=fake", "--text"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
@@ -262,7 +281,7 @@ func TestJoinNextCommandRuns(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1",
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1",
 		"--runtime", "qualified=fake", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
@@ -275,8 +294,8 @@ func TestJoinNextCommandRuns(t *testing.T) {
 	}
 
 	cmds := backtickCommands(out.NextCommand)
-	if len(cmds) < 2 {
-		t.Fatalf("next_command = %q, want at least two quoted commands", out.NextCommand)
+	if len(cmds) != 1 {
+		t.Fatalf("next_command = %q, want one quoted command", out.NextCommand)
 	}
 	// Run the hint in a shell with a fake teuet to inspect the arguments it receives.
 	output, err := exec.CommandContext(t.Context(), "sh", "-c", `teuet() { printf '%s\n' "$@"; }
@@ -285,14 +304,8 @@ func TestJoinNextCommandRuns(t *testing.T) {
 		t.Fatalf("run hint: %v: %s", err, output)
 	}
 	fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
-	if !slices.Equal(fields, []string{"--home", home, "node", "run", "--node", "node-1"}) {
-		t.Fatalf("run hint arguments = %q", fields)
-	}
-	if _, err := parseNodeRunArgs(fields[4:]); err != nil {
-		t.Fatalf("run hint does not parse: %v", err)
-	}
-	if _, err := parseNodeServiceArgs(strings.Fields(cmds[1])[3:]); err != nil {
-		t.Fatalf("service hint does not parse: %v", err)
+	if !slices.Equal(fields, []string{"--home", home, "node", "doctor"}) {
+		t.Fatalf("repair command arguments = %q", fields)
 	}
 }
 
@@ -318,7 +331,7 @@ func TestJoinSkipReasonTruncated(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite-fixture", "--member", "alice", "--node", "node-1", "--text"}
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice", "--node", "node-1", "--text"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
@@ -333,7 +346,7 @@ func TestJoinSkipReasonTruncated(t *testing.T) {
 		if !strings.HasPrefix(line, "runtime ") || !strings.Contains(line, "skipped: probe failed:") {
 			continue
 		}
-		reason := line[strings.Index(line, "skipped: probe failed:")+len("skipped: probe failed: "):]
+		reason, _, _ := strings.Cut(line[strings.Index(line, "skipped: probe failed:")+len("skipped: probe failed: "):], ", runtime ")
 		if n := len([]rune(reason)); n > skipReasonMax {
 			t.Fatalf("skip reason is %d runes, want at most %d: %q", n, skipReasonMax, reason)
 		}
@@ -354,7 +367,7 @@ func TestSecondJoinKeepsDeclaredModels(t *testing.T) {
 	join := func() {
 		t.Helper()
 		var stderr bytes.Buffer
-		if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice",
+		if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice",
 			"--node", "alice-node", "--runtime", "grok=sh grok"}, io.Discard, &stderr, dial, watchDeps{}, discover); code != 0 {
 			t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 		}
@@ -390,13 +403,13 @@ func TestJoinedRuntimeGetsPoolAndNamesMissingModels(t *testing.T) {
 		return nodeagent.DiscoveredRuntime{Spec: c, Qualified: true}
 	})
 	var stdout, stderr bytes.Buffer
-	if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice",
+	if code := runCLI(t.Context(), []string{"--home", home, "join", "https://team.invalid", "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice",
 		"--node", "alice-node", "--runtime", "alpha=sh alpha", "--runtime", "beta=sh beta", "--text"}, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
 	}
 	const hint = `set "models": ["<model name>"] for runtime "alpha" in node.json`
-	if !strings.Contains(stdout.String(), hint) || !strings.Contains(stdout.String(), "fix the checks above") {
-		t.Errorf("join does not name the missing models:\n%s", &stdout)
+	if !strings.Contains(stdout.String(), "this machine needs attention for runtime alpha") {
+		t.Errorf("join does not name the first failing check:\n%s", &stdout)
 	}
 
 	client := &configNodeClient{}
@@ -438,7 +451,7 @@ func TestJoinOnServerNamesOwnHome(t *testing.T) {
 	}
 	defer lock.Close()
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice"}
+	args := []string{"--home", home, "join", "https://team.invalid", "--no-service", "--token-file", joinTokenFile(t, "invite-fixture"), "--member", "alice"}
 	code := runCLI(t.Context(), args, &stdout, &stderr, nil, watchDeps{}, nil)
 	if code == 0 || !strings.Contains(stderr.String(), errWriterActive.Error()) || !strings.Contains(stderr.String(), "teuet --home <dir> join") {
 		t.Fatalf("join exit=%d stderr=%s", code, &stderr)

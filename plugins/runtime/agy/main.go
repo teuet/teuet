@@ -483,6 +483,7 @@ func agyProgress(line []byte) (progress, fragment string) {
 
 func main() {
 	hs := plugin.Handshake{
+		DefaultModel:    &domain.ModelCapability{Name: "gemini-4-neon", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage"},

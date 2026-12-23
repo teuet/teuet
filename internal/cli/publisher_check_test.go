@@ -30,6 +30,10 @@ func TestPublisherCheckCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TEUET_HOME", "")
+	t.Chdir(dir)
 	// Each publisher is a script around the fake, whose state directory is $S.
 	const target = "example.invalid/alice/project:main"
 	run := func(t *testing.T, script string, args ...string) (code int, stdout, stderr string, changes []string) {
@@ -41,9 +45,8 @@ func TestPublisherCheckCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errOut bytes.Buffer
-		home := filepath.Join(state, "no-ledger")
-		code = Run(t.Context(), append([]string{"--home", home, "publisher", "check", command, "--target", target}, args...), nil, &out, &errOut)
-		if _, err := os.Stat(home); !os.IsNotExist(err) {
+		code = Run(t.Context(), append([]string{"publisher", "check", command, "--target", target}, args...), nil, &out, &errOut)
+		if _, err := os.Stat(filepath.Join(home, ".teuet")); !os.IsNotExist(err) {
 			t.Errorf("the check touched the ledger home: %v", err)
 		}
 		changes, _ = filepath.Glob(filepath.Join(state, "changes", "*"))

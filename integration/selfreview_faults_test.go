@@ -534,7 +534,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	address, _, _ = strings.Cut(address, "\n")
 	token, _, _ := strings.Cut(string(p.run("--text", "token", "mint", "--member", string(owner.ID))), "\n")
 	auditHome := &cliFixture{t: t, bin: p.bin, home: filepath.Join(t.TempDir(), "audit"), watcherLog: p.watcherLog}
-	auditHome.run("join", "http://"+address, "--member", string(owner.ID), "--token", token, "--node", "node-audit",
+	auditHome.run("join", "http://"+address, "--no-service", "--member", string(owner.ID), "--token-file", writeJoinInput(t, token), "--node", "node-audit",
 		"--runtime", fakeRuntimeJSON(t, "fake-audit", "pool-audit", fixtureModels(domain.TierMid)), "--repo", string(repo)+"="+g.root)
 
 	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{

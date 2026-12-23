@@ -608,6 +608,7 @@ func isExitError(err error) bool {
 
 func main() {
 	hs := plugin.Handshake{
+		DefaultModel:    &domain.ModelCapability{Name: "sonnet", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"claude", "session_assign", "stream_usage"},

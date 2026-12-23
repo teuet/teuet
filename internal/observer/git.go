@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +146,38 @@ func resolveCommit(ctx context.Context, root, ref string) (string, error) {
 		return "", errors.New("Git returned an invalid commit ID")
 	}
 	return oid, nil
+}
+
+func CommonDir(ctx context.Context, root string) (string, error) {
+	return gitPath(ctx, root, "--git-common-dir")
+}
+
+func Origin(ctx context.Context, root string) string {
+	raw, _ := runGit(ctx, root, "", "config", "--get", "remote.origin.url")
+	return strings.TrimSuffix(raw, "\n")
+}
+
+func OriginKey(raw string) string {
+	if !strings.Contains(raw, "://") {
+		host, path, ok := strings.Cut(raw, ":")
+		if !ok || strings.ContainsAny(host, "/\\") || len(host) <= 1 {
+			return ""
+		}
+		raw = "ssh://" + host + "/" + path
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.Scheme == "file" {
+		return ""
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if port != "" && port != map[string]string{"https": "443", "http": "80", "ssh": "22", "git": "9418"}[u.Scheme] {
+		host = net.JoinHostPort(host, port)
+	}
+	path := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+	if path == "" || path == "/" {
+		return ""
+	}
+	return host + path
 }
 
 func gitPath(ctx context.Context, dir, option string) (string, error) {
