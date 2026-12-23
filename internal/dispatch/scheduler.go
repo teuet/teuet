@@ -264,7 +264,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	shadowProposalID := normalizeIDPtr(req.ShadowProposalID)
 	shadowOfRunID := normalizeIDPtr(req.ShadowOfRunID)
 	isShadow := shadowProposalID != nil
-	isSample := (domain.Run{Role: role, TriggerKind: req.TriggerKind}).SampleReview()
+	asRun := domain.Run{Role: role, TriggerKind: req.TriggerKind}
+	isSample := asRun.SampleReview()
 
 	replaces := func(id domain.ID) bool { return req.FailoverFrom != nil && *req.FailoverFrom == id }
 
@@ -273,13 +274,13 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	var dossierRuns []domain.Run
 	var kr domain.KeyResult
 
-	if req.DossierID == "" && isSystemScopedRole(role) && !isShadow {
+	if req.DossierID == "" && (isSystemScopedRole(role) || asRun.RuleReview() != "") && !isShadow {
 		allRuns, err := tx.Runs(ctx, nil)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
 		for _, existing := range allRuns {
-			if existing.DossierID == nil && existing.Role == role && existing.EndedAt == nil && !replaces(existing.ID) {
+			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.EndedAt == nil && !replaces(existing.ID) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -429,7 +430,11 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, err
 	}
 	var exclude []string
-	if dossierPtr != nil && !isDeterministicRole(role) {
+	if dossierPtr == nil {
+		if exclude, err = triggeredExclusions(ctx, tx, asRun, pools); err != nil {
+			return EnqueueResult{}, err
+		}
+	} else if !isDeterministicRole(role) {
 		vendors, err := RefusedVendors(ctx, tx, dossierPtr.ID, role)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -446,7 +451,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
-	if len(filtered.survivors) == 0 && !(isSample && filtered.waitReason == domain.WaitQuota) {
+	if len(filtered.survivors) == 0 && !((isSample || asRun.RuleReview() != "") && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
 			if cause, err = repoWait(ctx, tx, filtered.missing); err != nil {
@@ -932,7 +937,7 @@ queue:
 			return PullResult{}, err
 		}
 		run.LowestEffort = raised && run.Role == domain.RunWorker
-		priced := dossierPtr != nil || domain.MetaRole(run.Role)
+		priced := dossierPtr != nil || run.SelfContained()
 		var budget BudgetFacts
 		if priced {
 			if dossierPtr != nil {
@@ -1056,7 +1061,7 @@ queue:
 				leased.SessionID = ""
 			}
 		}
-		if leased.Role == domain.RunReviewer || leased.Role == domain.RunAuditor {
+		if leased.Role == domain.RunReviewer && leased.RuleReview() == "" || leased.Role == domain.RunAuditor {
 			if leased.SampleReview() || selected.otherVendor {
 				leased.ReviewerIndependence = domain.ReviewerCrossVendor
 			} else {
@@ -1126,8 +1131,9 @@ queue:
 			}
 		}
 		var liveNotes string
-		if dossierPtr != nil && leased.Role == domain.RunWorker {
-			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, now)
+		if dossierPtr != nil && leased.ShadowProposalID == nil && (leased.Role == domain.RunWorker ||
+			leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview()) {
+			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, leased.Role, now)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -2338,12 +2344,15 @@ const reviewRealPathNote = "For each acceptance criterion, follow the real path 
 // takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
 // them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
 // fallback for a live message that never reached a running adapter, because none was active,
-// the runtime declared no CapabilityInject, or the run ended first. Order is send order,
-// oldest first.
-func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, now time.Time) (string, error) {
+// the runtime declared no CapabilityInject, or the run ended first. A reviewer takes only the
+// notes addressed to it. Order is send order, oldest first.
+func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, role domain.RunRole, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
 		return "", err
+	}
+	if role == domain.RunReviewer {
+		pending = slices.DeleteFunc(pending, func(m domain.Steer) bool { return !ForReviewer(m) })
 	}
 	if len(pending) == 0 {
 		return "", nil
@@ -2360,6 +2369,11 @@ func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 		return "", err
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// ForReviewer reports whether a message is only for the brief of the reviewer (SPEC §2.7).
+func ForReviewer(m domain.Steer) bool {
+	return m.Payload.Note != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*m.Payload.Note)), "for the reviewer")
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
@@ -2488,7 +2502,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	var queued string
 	var lowest bool
-	if run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator ||
+	if run.SelfContained() ||
 		run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 		var err error
 		if queued, lowest, err = queuedBrief(ctx, tx, run); err != nil {
@@ -2496,14 +2510,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	rebaseOnly := rebaseOnly(run, queued, lowest)
-	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
+	if queued != "" && run.SelfContained() {
 		if run.Role == domain.RunAuditor {
 			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
 		}
 		if run.Role == domain.RunCoordinator {
 			return withCoordinatorContext(ctx, tx, queued)
 		}
-		return queued, nil
+		return knownText + queued, nil
 	}
 
 	var b strings.Builder
@@ -2516,22 +2530,20 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
-	if !rebaseOnly {
-		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
-	}
 	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
-		reason, evidence, reopened, err := reopenedFinding(ctx, tx, *d)
+		finding, err := openRoundFinding(ctx, tx, *d)
 		if err != nil {
 			return "", err
 		}
-		if reason != "" {
-			fmt.Fprintf(&b, "Reopened finding (must be settled in this round): %s\n", reason)
-			if len(evidence) > 0 {
-				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(evidence, ", "))
+		if finding.reason != "" {
+			fmt.Fprintf(&b, "%s%s\n", findingHead, finding.reason)
+			if len(finding.evidence) > 0 {
+				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
 			}
+			b.WriteString(findingTail)
 			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
-				if reopened {
+				if finding.reopened {
 					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
 				}
 			}
@@ -2539,6 +2551,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
 			}
 		}
+	}
+	if !rebaseOnly {
+		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}
 	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
 		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
@@ -2837,45 +2852,58 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	return notes, nil
 }
 
-func reopenedFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (string, []string, bool, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID,
-		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventIntentRevised},
-	})
-	if err != nil {
-		return "", nil, false, err
-	}
-	reason, evidence, reopened := roundFinding(rows, d.Intent.Rev)
-	return reason, evidence, reopened, nil
+// roundFinding is what the latest reopened or repeated round of an item has to settle.
+type roundFinding struct {
+	reason   string
+	evidence []string
+	rev      domain.Revision // the intent revision that opened the round
+	reopened bool            // a confirmed item was reopened, not a landed one repeated
 }
 
-func roundFinding(rows []domain.AuditRow, intentRev domain.Revision) (string, []string, bool) {
-	for i := len(rows) - 1; i >= 0; i-- {
-		if row := rows[i]; row.Kind != domain.EventDossierReopened &&
+// openRoundFinding returns the finding of the latest round, or none once a delivery of that round
+// or a later revision has landed or the item is closed. Revisions in between change nothing.
+func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (roundFinding, error) {
+	if domain.TerminalState(d.State) {
+		return roundFinding{}, nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+	if err != nil {
+		return roundFinding{}, err
+	}
+	finding := latestRoundFinding(rows)
+	if finding.reason == "" {
+		return finding, nil
+	}
+	landed, err := deliveryLanded(ctx, tx, d, rows, func(se domain.SideEffect) bool { return se.IntentRev >= finding.rev })
+	if err != nil || landed {
+		return roundFinding{}, err
+	}
+	return finding, nil
+}
+
+func latestRoundFinding(rows []domain.AuditRow) roundFinding {
+	for _, row := range slices.Backward(rows) {
+		if row.Kind != domain.EventDossierReopened &&
 			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
 			continue
 		}
-		var rev domain.Revision
-		var reason string
-		var evidence []string
-		for _, ch := range rows[i].Detail.Changes {
+		finding := roundFinding{reopened: row.Kind == domain.EventDossierReopened}
+		for _, ch := range row.Detail.Changes {
 			switch ch.Field {
 			case "intent":
 				var after domain.Intent
 				if json.Unmarshal(ch.After, &after) == nil {
-					rev = after.Rev
+					finding.rev = after.Rev
 				}
 			case "reason":
-				_ = json.Unmarshal(ch.After, &reason)
+				_ = json.Unmarshal(ch.After, &finding.reason)
 			case "evidence":
-				_ = json.Unmarshal(ch.After, &evidence)
+				_ = json.Unmarshal(ch.After, &finding.evidence)
 			}
 		}
-		if rev == intentRev && reason != "" {
-			return reason, evidence, rows[i].Kind == domain.EventDossierReopened
-		}
+		return finding
 	}
-	return "", nil, false
+	return roundFinding{}
 }
 
 // lowestEffortField marks, on a run's queued event, that it was enqueued with
@@ -3161,7 +3189,7 @@ func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role doma
 // of a vendor that refused the item in this role, or what a coordinator run's items exclude.
 func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if run.DossierID == nil {
-		return triggeredExclusions(ctx, r, run)
+		return triggeredExclusions(ctx, r, run, pools)
 	}
 	if isDeterministicRole(run.Role) {
 		return nil, nil
@@ -3209,7 +3237,10 @@ func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools 
 // triggeredExclusions is the union of the not: entries of the items whose triggers built
 // a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
 // Every consumed trigger counts, even if its item has since started waiting on a human.
-func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run) ([]string, error) {
+func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+	if id := run.RuleReview(); id != "" {
+		return ruleReviewExclusions(ctx, r, id, pools)
+	}
 	if run.Role != domain.RunCoordinator {
 		return nil, nil
 	}

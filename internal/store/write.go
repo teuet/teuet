@@ -663,7 +663,16 @@ func (t *ledgerTx) UpdateRun(ctx context.Context, epoch int64, d domain.Run, e d
 		if d.LeaseEpoch < epoch {
 			return false, ErrConflict
 		}
-		return t.replace(ctx, "runs", runColumns, "lease_epoch = ?", epoch, runValues(d))
+		changed, err := t.replace(ctx, "runs", runColumns, "lease_epoch = ?", epoch, runValues(d))
+		if err != nil || !changed || d.Role != domain.RunWorker && d.Role != domain.RunReviewer || d.DossierID == nil || d.ShadowProposalID != nil ||
+			d.LeasedAt == nil || d.EndedAt == nil || d.Outcome == nil || *d.Outcome == domain.RunSucceeded {
+			return changed, err
+		}
+		// The lease of this run marked its messages delivered, but nothing shows that the runtime
+		// read them: they wait for the next run again (SPEC §2.7).
+		_, err = t.tx.ExecContext(ctx, "UPDATE steers SET delivered_at = NULL WHERE dossier_id = ? AND live = ? AND delivered_at = ?",
+			*d.DossierID, true, d.LeasedAt.UnixMicro())
+		return changed, err
 	})
 }
 

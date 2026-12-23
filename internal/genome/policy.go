@@ -145,7 +145,7 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 		if r.State == domain.RulePendingApproval {
 			continue
 		}
-		if !r.ReadBy(role) || role == domain.RunReviewer && r.State == domain.RuleComparing && r.Author.Kind != domain.PrincipalHuman {
+		if !r.ReadBy(role) {
 			continue
 		}
 		globalRules = append(globalRules, r)

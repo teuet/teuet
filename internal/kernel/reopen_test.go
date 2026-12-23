@@ -483,3 +483,148 @@ func TestReopenSeveralRepositories(t *testing.T) {
 	}))(t)
 	equal(t, "multi-repo delivered rev 2", ff.dossier(d.ID).State, domain.DossierDelivered)
 }
+
+// TestBreakerSparesTheRepairOfItsOwnDefect lands an item without a check command, reopens and
+// repairs it: the reviewed repair lands without a question. Another item with the same path is
+// still held, and says why in plain words.
+func TestBreakerSparesTheRepairOfItsOwnDefect(t *testing.T) {
+	ff, d, _ := confirmPostMergeItem(t)
+	ctx := t.Context()
+	pack := ff.db.tx.genomes[domain.TrackPolicyPack]
+	pack.PayloadJSON = strings.Replace(pack.PayloadJSON, `"breaker_clear_seconds":0`, `"breaker_clear_seconds":86400`, 1)
+	ff.db.tx.genomes[domain.TrackPolicyPack] = pack
+	targets := []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a"}}}
+	noChecks := func(id domain.ID) {
+		row := ff.dossier(id)
+		row.Intent.Acceptance, row.RepoTargets = nil, targets
+		put(&ff.db.tx.dossiers, id, row)
+	}
+	noChecks(d.ID)
+	d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{
+		DossierID: d.ID, Reason: "empty input crashes", Evidence: []string{"pkg/a/calc.go:42"},
+	}))(t)
+
+	// land delivers, reviews and tries to merge the item whose worker is queued.
+	land := func(name string) CheckSideEffectResult {
+		worker := pullRole(t, ff, domain.RunWorker)
+		commit := artifact(domain.ArtifactCommit, name)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
+		review := pullRole(t, ff, domain.RunReviewer)
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approveReceipt(*review.Run, commit)))(t)
+		m := pullRole(t, ff, domain.RunMerge)
+		return unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, CheckSideEffectRequest{
+			OpID:      domain.SideEffectOpID(*m.Run.DossierID, m.Run.IntentRev, domain.ActionMerge, "refs/heads/main"),
+			DossierID: *m.Run.DossierID, RunID: m.Run.ID, LeaseEpoch: m.Run.LeaseEpoch, LeaseNonce: m.LeaseNonce,
+			IntentRev: m.Run.IntentRev, Action: domain.ActionMerge, Target: "refs/heads/main",
+		}))(t)
+	}
+	equal(t, "the repair lands", land("repair").Allowed, true)
+	equal(t, "without a question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+
+	draft := ff.repoDraft()
+	draft.RepoTargets, draft.Intent.Acceptance = targets, nil
+	other := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	check(t, ff.svc.Sweep(ctx))
+	held := land("other work")
+	equal(t, "another item with the same path is held", held.Reason, authorizationRequired)
+
+	wait, _ := nowWait(t, ff.fixture, other.ID)
+	asks := unwrap(ff.db.tx.Asks(ctx, &other.ID))(t)
+	equal(t, "one question", len(asks), 1)
+	for _, text := range []string{wait.Detail.Token, asks[0].Question} {
+		for _, want := range []string{
+			"a person to approve this merge", d.Handle.Handle, "empty input crashes",
+			"found at 2030-06-01 10:00 UTC", "until 2030-06-02 10:00 UTC", "open question",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%q does not say %q", text, want)
+			}
+		}
+		if strings.Contains(text, "predicate") || strings.Contains(text, "unmet") {
+			t.Errorf("evaluator words in %q", text)
+		}
+	}
+
+	// As the text says, the end of the window does not answer the question.
+	ff.clock.at = ff.clock.at.Add(25 * time.Hour)
+	check(t, ff.svc.Sweep(ctx))
+	equal(t, "still waits for the answer after the window", waitingForAsk(unwrap(ff.db.tx.Asks(ctx, &other.ID))(t)), true)
+}
+
+// TestUpgradeReleasesHoldOfOwnDefect starts from a repair that an older L0 already held. Only a
+// hold that the item's own defect alone caused ends, and an answer of a person stands.
+func TestUpgradeReleasesHoldOfOwnDefect(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		other    string // when an overlapping item had a defect: before or after the hold
+		answer   string
+		released bool
+	}{
+		{"own defect alone", "", "", true},
+		{"a defect of another item too", "before", "", false},
+		{"a defect of another item later", "after", "", true},
+		{"a person denied it", "", "deny", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ff, d, _ := confirmPostMergeItem(t)
+			ctx := t.Context()
+			pack := ff.db.tx.genomes[domain.TrackPolicyPack]
+			pack.PayloadJSON = strings.Replace(pack.PayloadJSON, `"breaker_clear_seconds":0`, `"breaker_clear_seconds":86400`, 1)
+			ff.db.tx.genomes[domain.TrackPolicyPack] = pack
+			row := ff.dossier(d.ID)
+			row.Intent.Acceptance = nil
+			put(&ff.db.tx.dossiers, d.ID, row)
+			d = unwrap(ff.svc.ReopenDossier(ctx, owner, ReopenRequest{DossierID: d.ID, Reason: "empty input crashes", Evidence: []string{"pkg/a/calc.go:42"}}))(t)
+			worker := pullRole(t, ff, domain.RunWorker)
+			commit := artifact(domain.ArtifactCommit, "repair")
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, receipt(*worker.Run, commit)))(t)
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, approveReceipt(*pullRole(t, ff, domain.RunReviewer).Run, commit)))(t)
+			m := pullRole(t, ff, domain.RunMerge)
+			req := CheckSideEffectRequest{
+				OpID:      domain.SideEffectOpID(d.ID, m.Run.IntentRev, domain.ActionMerge, "refs/heads/main"),
+				DossierID: d.ID, RunID: m.Run.ID, LeaseEpoch: m.Run.LeaseEpoch, LeaseNonce: m.LeaseNonce,
+				IntentRev: m.Run.IntentRev, Action: domain.ActionMerge, Target: "refs/heads/main",
+			}
+			otherDefect := func(c command) error {
+				other := domain.ID("other")
+				named := ff.dossier(d.ID)
+				named.ID, named.State = other, domain.DossierConfirmed
+				put(&ff.db.tx.dossiers, other, named)
+				put(&ff.db.tx.sideEffects, "op-other", domain.SideEffect{OpID: "op-other", DossierID: other, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: d.CreatedAt, UpdatedAt: d.CreatedAt})
+				return c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, other, &other))
+			}
+			if tc.other == "before" {
+				runCmd(t, ff, otherDefect)
+			}
+			runCmd(t, ff, func(c command) error {
+				if _, err := c.persistSideEffectCheck(nil, ff.dossier(d.ID), *m.Run, req, true, authorizationRequired, breakerPredicate, nil); err != nil {
+					return err
+				}
+				return c.openAuthorizationAsk(ff.dossier(d.ID), req.OpID, "Authorize the protected merge to main?")
+			})
+			ff.useScheduler()
+			failed := receipt(*m.Run, artifact(domain.ArtifactLog, "held"))
+			failed.Outcome, failed.DeliverySHA256, failed.ErrorClass, failed.ErrorMessage = domain.RunFailed, nil, "failure", authorizationRequired
+			unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, failed))(t)
+			ask := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)[0]
+			if tc.answer != "" {
+				unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: tc.answer}))(t)
+			}
+
+			if tc.other == "after" {
+				ff.clock.at = ff.clock.at.Add(time.Hour)
+				runCmd(t, ff, otherDefect)
+			}
+			if tc.other != "" { // every window has passed
+				ff.clock.at = ff.clock.at.Add(25 * time.Hour)
+			}
+			check(t, ff.svc.Sweep(ctx))
+			se := unwrap(ff.db.tx.SideEffect(ctx, req.OpID))(t)
+			equal(t, "the hold is gone", se.HeldPredicate == "", tc.released)
+			ask = unwrap(ff.db.tx.Ask(ctx, ask.ID))(t)
+			equal(t, "the question is withdrawn", ask.State == domain.AskWithdrawn, tc.released)
+			next := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+			equal(t, "the repair goes on to merge", next.Leased && next.Run.Role == domain.RunMerge, tc.released)
+		})
+	}
+}

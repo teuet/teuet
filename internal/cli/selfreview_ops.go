@@ -410,6 +410,9 @@ func formatRules(rows []domain.RuleSummary) string {
 		if r.Comparison != nil {
 			fmt.Fprintf(&b, "    %s\n", evolution.FormatComparison(*r.Comparison))
 		}
+		if r.Wait != "" {
+			fmt.Fprintf(&b, "    waits: %s\n", r.Wait)
+		}
 	}
 	return b.String()
 }

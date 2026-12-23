@@ -128,8 +128,9 @@ type Steer struct {
 	// names the run it is aimed at: the dossier's active worker run when sent, or nil when
 	// none was active (the message then waits for the dossier's next run). DeliveredAt is
 	// set once the node acknowledges live injection or the message is folded into a run's
-	// brief, whichever comes first; neither path writes its own audit row (unaudited, like
-	// LeaseExpiresAt). Reply and RepliedAt carry the running adapter's response text, when
+	// brief, whichever comes first, and cleared when the run whose brief carried it ends
+	// without success; none of these writes its own audit row (unaudited, like LeaseExpiresAt).
+	// Reply and RepliedAt carry the running adapter's response text, when
 	// the node reports one, for display beside the message.
 	Live        bool        `json:"live,omitempty"`
 	TargetRunID *ID         `json:"target_run_id,omitempty"`
@@ -502,6 +503,7 @@ const (
 
 	// Self-review and evolution events (SPEC Appendix B, §5, §6).
 	EventDetectorAlert       EventKind = "detector.alert"
+	EventDetectorStarted     EventKind = "detector.started" // a rule took effect; it ignores what was before
 	EventFindingOpened       EventKind = "finding.opened"
 	EventFindingAcknowledged EventKind = "finding.acknowledged"
 	EventFindingActed        EventKind = "finding.acted"

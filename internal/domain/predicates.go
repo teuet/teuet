@@ -165,6 +165,21 @@ func (r Run) SampleReview() bool {
 	return r.Role == RunReviewer && r.TriggerKind == string(TriggerRandomSample)
 }
 
+// RuleReviewKind is the trigger kind of the reviewer run that judges a rule (SPEC §6.5).
+func RuleReviewKind(rule ID) string { return "rule_review:" + string(rule) }
+
+// RuleReview returns the rule a reviewer run judges, or "". Such a run has no item.
+func (r Run) RuleReview() ID {
+	rule, ok := strings.CutPrefix(r.TriggerKind, RuleReviewKind(""))
+	if !ok || r.Role != RunReviewer {
+		return ""
+	}
+	return ID(rule)
+}
+
+// SelfContained reports a run that gets only its brief: no checkout and no item budget.
+func (r Run) SelfContained() bool { return MetaRole(r.Role) || r.RuleReview() != "" }
+
 // SuspendedBindings returns the suspended bindings, sorted by ref.
 // Each result has its own SuspendedAt. The input is not modified.
 // The result is a non-nil empty slice when none are suspended.

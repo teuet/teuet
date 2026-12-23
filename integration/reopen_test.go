@@ -3,6 +3,8 @@ package integration
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -694,4 +696,83 @@ func TestL2PostMergePatchAfterFullLandingProductionScheduler(t *testing.T) {
 		equal(t, "contains first landing", slices.Contains(mergedRefs, strings.Repeat("a", 40)), true)
 		equal(t, "contains second landing", slices.Contains(mergedRefs, strings.Repeat("b", 40)), true)
 	})
+}
+
+// TestReopenedItemWithoutChecksLandsAgainInGit repairs a document item that was created without checks,
+// while the merge of the repair is already held by the item's own defect, as an older L0 left it.
+func TestReopenedItemWithoutChecksLandsAgainInGit(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	f.setCap(1000)
+	g, _, _ := protectableRepo(t)
+	check(t, os.Mkdir(filepath.Join(g.root, "docs"), 0o700))
+	write := func(text string) string {
+		t.Helper()
+		g.run("checkout", "-q", "-B", "fleet/m1-delivery", "main")
+		check(t, os.WriteFile(filepath.Join(g.root, "docs", "guide.md"), []byte(text), 0o600))
+		g.run("add", "docs/guide.md")
+		g.run("commit", "--quiet", "-m", "guide")
+		tip := g.run("rev-parse", "HEAD")
+		g.run("checkout", "-q", "main")
+		return tip
+	}
+	repo := f.registerRepo(g)
+	node := f.registerNode("node-delivery", []domain.ID{repo.ID})
+	f.reportProbe(node.ID, "pool-delivery", 8, true, "", nil)
+	f.heartbeat(node.ID, nil)
+	land := func(run domain.Run, tip string) {
+		t.Helper()
+		result, err := f.runner(node.ID).Execute(f.leaseContext(run), g.root, run.ID, run.LeaseEpoch, "", mergeCandidate(f.dossier(*run.DossierID), run, tip))
+		check(t, err)
+		equal(t, "merge", result.State, domain.SideEffectCommitted)
+		equal(t, "main", g.run("rev-parse", "main"), tip)
+		f.succeed(node.ID, run, nil, nil, nil, 0)
+	}
+
+	d := f.openDossier("Deliver the reviewed change", nil, []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"docs/guide.md"}}}, nil)
+	first, d, _ := f.deliverThroughMerge(node.ID, d, 0)
+	land(first, write("first\n"))
+	_, err := f.l0.RecordVerdict(f.ctx(), owner, approval(d, "approve-first"))
+	check(t, err)
+	equal(t, "closed", f.dossier(d.ID).State, domain.DossierConfirmed)
+
+	f.advance(time.Minute)
+	d, err = f.l0.ReopenDossier(f.ctx(), owner, kernel.ReopenRequest{DossierID: d.ID, Reason: "empty input crashes", Evidence: []string{"docs/guide.md:1"}})
+	check(t, err)
+	repair := write("repaired\n")
+
+	held, d, _ := f.deliverThroughMerge(node.ID, d, 0)
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
+	check(t, f.db.Update(f.ctx(), func(tx store.Tx) error {
+		return tx.InsertSideEffect(f.ctx(), domain.SideEffect{
+			OpID: op, DossierID: d.ID, RunID: held.ID, LeaseEpoch: held.LeaseEpoch, IntentRev: d.Intent.Rev,
+			Action: domain.ActionMerge, Target: "refs/heads/main", Irreversible: true,
+			State: domain.SideEffectFenceRejected, Reason: domain.SideEffectAuthorizationRequired,
+			HeldPredicate: "no further defect reported within the breaker window, or a human authorizes the effect",
+			RequestedAt:   f.clock.at, UpdatedAt: f.clock.at,
+		}, domain.AuditRow{
+			EventID: f.ids.NewID(), Kind: domain.EventSideEffectFenceRejected, EntityKind: domain.EntitySideEffect, EntityID: domain.ID(op),
+			DossierID: &d.ID, Actor: nodePrincipal(node.ID), At: f.clock.at,
+			Detail: domain.EventDetail{ReasonCode: domain.SideEffectAuthorizationRequired, RelatedIDs: []domain.ID{held.ID}},
+		})
+	}))
+	deadline := f.clock.at.Add(time.Hour)
+	_, err = f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
+		Kind: domain.AskAuthorization, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: "side_effect_authorization:" + string(op), Question: "Authorize the protected merge?",
+		Options: []string{"approve", "deny"}, Deadline: &deadline, TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1,
+	})
+	check(t, err)
+	f.receipt(node.ID, held, kernel.RunReceipt{Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: domain.SideEffectAuthorizationRequired})
+
+	waiting, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{NodeID: node.ID})
+	check(t, err)
+	equal(t, "the merge is held", waiting.Leased, false)
+
+	f.sweep()
+	again, _ := f.pullRole(node.ID, domain.RunMerge)
+	land(again, repair)
+	asks := f.asks(&d.ID)
+	equal(t, "one question", len(asks), 1)
+	equal(t, "nobody had to answer it", asks[0].State, domain.AskWithdrawn)
 }

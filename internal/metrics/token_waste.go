@@ -3,6 +3,7 @@ package metrics
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ type tokenItem struct {
 	runs    []tokenRun
 	tokens  int64
 	missing int
-	repeats int
+	causes  map[string]int64 // tokens by why they count as waste
 }
 
 type tokenRun struct {
@@ -37,7 +38,7 @@ func NewTokenWaste(dossiers []domain.Dossier, runs []domain.Run, at time.Time) T
 	byID := make(map[domain.ID]*tokenItem, len(dossiers))
 	w := TokenWaste{at: at}
 	for _, d := range dossiers {
-		item := &tokenItem{Dossier: d}
+		item := &tokenItem{Dossier: d, causes: map[string]int64{}}
 		byID[d.ID] = item
 		w.items = append(w.items, item)
 	}
@@ -83,15 +84,17 @@ func (d *tokenItem) classify() {
 			if noResult {
 				r.waste = "rounds without a result"
 			}
-			if r.waste != "" {
-				d.repeats++
-			}
 			if r.Tokens == nil {
 				d.missing++
 			}
 		}
+		var tokens int64
 		if r.Tokens != nil {
-			d.tokens += *r.Tokens
+			tokens = *r.Tokens
+		}
+		d.tokens += tokens
+		if r.waste != "" {
+			d.causes[r.waste] += tokens
 		}
 	}
 }
@@ -164,30 +167,59 @@ func (s tokenShare) missingRuns() string {
 	return fmt.Sprintf("; %d runs without a number: %s", len(s.missing), strings.Join(s.missing, ", "))
 }
 
-// Alerts returns the open conditions, one per cause.
-func (w TokenWaste) Alerts() []domain.Alert {
+// topCause names the cause that took the most tokens.
+func topCause(causes map[string]int64) string {
+	names := slices.Sorted(maps.Keys(causes))
+	return slices.MaxFunc(names, func(a, b string) int { return cmp.Compare(causes[a], causes[b]) })
+}
+
+// closedAlert describes one person's oversized closed items, the largest three by name.
+func closedAlert(items []*tokenItem) string {
+	slices.SortStableFunc(items, func(a, b *tokenItem) int { return cmp.Compare(b.tokens, a.tokens) })
+	var largest []string
+	missing := 0
+	for i, d := range items {
+		missing += d.missing
+		if i < 3 {
+			largest = append(largest, fmt.Sprintf("%s, %d tokens, likely cause: %s", d.runs[len(d.runs)-1].label, d.tokens, topCause(d.causes)))
+		}
+	}
+	text := fmt.Sprintf("Closed items over %d times the median tokens of their kind: %d", audit.TokenWasteItemRatio, len(items))
+	if missing > 0 {
+		text += fmt.Sprintf(" (%d runs without a number)", missing)
+	}
+	if len(items) > len(largest) {
+		text += "; all: `teuet status --json`"
+	}
+	return text + "; largest: " + strings.Join(largest, "; ")
+}
+
+// TokenWasteRoot begins the root cause of every token_waste alert.
+const TokenWasteRoot = "token_waste:"
+
+// Alerts returns the open conditions, one per cause and person. Items closed up to since, when
+// the rule took effect, are past.
+func (w TokenWaste) Alerts(since time.Time) []domain.Alert {
 	var alerts []domain.Alert
 	add := func(cause string, owner domain.ID, items []domain.ID, format string, args ...any) {
-		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: "token_waste:" + cause,
+		alerts = append(alerts, domain.Alert{Kind: domain.AlertTokenWaste, RootCauseKey: TokenWasteRoot + cause,
 			Addressee: owner, Tier: domain.InboxP1, DossierIDs: domain.OrderedIDs(items), Message: fmt.Sprintf(format, args...)})
 	}
 	medians := w.kindMedians()
+	closed := map[domain.ID][]*tokenItem{}
 	largeStart := map[domain.ID]*tokenRun{}
 	startItems := map[domain.ID][]domain.ID{}
 	var owners []domain.ID
 	for _, d := range w.items {
 		owners = append(owners, d.Owner)
 		done := d.State == domain.DossierDelivered || d.State == domain.DossierConfirmed
-		if done && d.repeats == 0 {
+		if done && len(d.causes) == 0 {
 			continue // delivered without a repeat: its size is no waste
 		}
 		median, ok := medians[tokenKind(d.Dossier)]
-		if ok && d.State == domain.DossierConfirmed && w.recent(d.ConfirmedAt, audit.TokenWasteWindow) &&
+		if ok && d.State == domain.DossierConfirmed && w.recent(d.ConfirmedAt, audit.TokenWasteWindow) && d.ConfirmedAt.After(since) &&
 			float64(d.tokens) > audit.TokenWasteItemRatio*median {
-			last := d.runs[len(d.runs)-1]
-			add("item:"+string(d.ID), d.Owner, []domain.ID{d.ID},
-				"%s closed with %d tokens, over %d times the median %.0f of its kind; likely cause: %d repeated or failed runs; %d runs without a number",
-				last.label, d.tokens, audit.TokenWasteItemRatio, median, d.repeats, d.missing)
+			closed[d.Owner] = append(closed[d.Owner], d)
 		}
 		for i := range d.runs {
 			r := &d.runs[i]
@@ -204,15 +236,17 @@ func (w TokenWaste) Alerts() []domain.Alert {
 	slices.Sort(owners)
 	for _, owner := range slices.Compact(owners) {
 		if s := w.share(owner); s.unavailable == "" && s.waste*100 > s.total*audit.TokenWastePercent {
-			var cause string
-			for name, tokens := range s.causes {
-				if tokens > s.causes[cause] || (tokens == s.causes[cause] && name < cause) {
-					cause = name
-				}
-			}
+			cause := topCause(s.causes)
 			add("share:"+string(owner), owner, s.items,
 				"%d of %d tokens in 24 h went to repeated rounds, repeated reviews and rounds without a result; largest: %s (%d tokens); likely cause: %s (%d tokens)%s",
 				s.waste, s.total, s.largest.label, *s.largest.Tokens, cause, s.causes[cause], s.missingRuns())
+		}
+		if items := closed[owner]; len(items) > 0 {
+			ids := make([]domain.ID, len(items))
+			for i, d := range items {
+				ids[i] = d.ID
+			}
+			add("closed_items:"+string(owner), owner, ids, "%s", closedAlert(items))
 		}
 		if r := largeStart[owner]; r != nil {
 			add("first_step:"+string(owner), owner, startItems[owner],

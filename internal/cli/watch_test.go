@@ -81,6 +81,39 @@ func startTestWatcher(t *testing.T, home string, s *operator, ticks <-chan time.
 	return stop
 }
 
+type stoppingKernel struct {
+	kernel.Service
+	entered chan struct{}
+}
+
+func (k stoppingKernel) RegisterNode(ctx context.Context, _ domain.Principal, _ kernel.RegisterNodeRequest) (domain.Node, error) {
+	close(k.entered)
+	<-ctx.Done()
+	return domain.Node{}, ctx.Err()
+}
+
+func (stoppingKernel) Sweep(context.Context) error { return nil }
+
+func (stoppingKernel) Repositories(context.Context) ([]domain.Repository, error) { return nil, nil }
+
+func TestStoppingWatcherRejectsNoCommand(t *testing.T) {
+	home := newTestLedgerHome(t)
+	entered := make(chan struct{})
+	stop := startTestWatcher(t, home, &operator{l0: stoppingKernel{entered: entered}, actor: testActor, clock: fixedClock{}}, nil)
+	failed := make(chan error, 1)
+	go func() {
+		_, err := commandResponse(t.Context(), home, request{Directory: home, Registration: &nodeRegistration{
+			ID: "node-alice", TokenHash: hashToken("token"), QuotaSharing: domain.QuotaOwnOnly,
+		}})
+		failed <- err
+	}()
+	<-entered
+	stop()
+	if err := <-failed; !errors.Is(err, io.EOF) {
+		t.Fatalf("err = %v, want a lost connection", err)
+	}
+}
+
 type scanKernel struct {
 	kernel.Service
 	mu      sync.Mutex

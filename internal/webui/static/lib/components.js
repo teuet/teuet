@@ -30,7 +30,7 @@ const VENDOR_WAIT_PREFIX = "waiting for a reviewer of another vendor than ";
 // Plain sentence for a kernel-derived wait; ask kinds, dependency states, and reason codes are translated.
 export function waitDetailText(w) {
   const { token, held_predicate: held } = w.detail;
-  if (held) return t("wait.detail.held", { token: held });
+  if (held) return t("wait.waitingFor", { what: held });
   if (token?.startsWith("limit:")) {
     const [, scope, max] = token.split(":");
     return t("wait.limit", { scope, max, by: w.detail.ref });

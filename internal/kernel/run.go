@@ -407,7 +407,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		// against main, with no dossier delivery to tie them to (SPEC §4, requirement 3).
 		batchSuite := run.DossierID == nil && run.ShadowProposalID == nil && run.Role == domain.RunVerifier
 		if dossierless {
-			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && !batchSuite {
+			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && run.RuleReview() == "" && !batchSuite {
 				return domain.Run{}, invalid("local run lacks a dossier")
 			}
 			if !batchSuite && (len(req.Probes) > 0 || evidence.delivery != nil ||
@@ -451,7 +451,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 				c.s.notifyBatchSuiteResult(ctx, req.Probes)
 			}
 			if dossierless {
-				return saved, nil
+				return saved, c.recordRuleReview(saved, req)
 			}
 			if saved.SampleReview() {
 				if err := c.recordSampleReview(saved, req); err != nil {
@@ -1046,6 +1046,13 @@ func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence
 	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
 	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 && rows[len(rows)-1].Detail.ReasonCode == unreadMessage {
+		return nil // taken back for a message, not for its content
+	}
 	links, err := c.tx.ArtifactLinks(c.ctx, d.ID)
 	if err != nil {
 		return err
@@ -1487,12 +1494,30 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if review.Failed {
 		return c.evaluateAcceptance(d, "")
 	}
+	if d, err = c.continueUnread(d); err != nil || d.State != domain.DossierDelivered {
+		return d, err
+	}
+	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
+	if err != nil {
+		return d, err
+	}
+	for _, se := range effects {
+		released, err := c.releaseOwnDefectHold(d, se)
+		if err != nil {
+			return d, err
+		}
+		if released {
+			if d, err = c.tx.Dossier(c.ctx, d.ID); err != nil {
+				return d, err
+			}
+			return c.reconcileDelivery(d, pools)
+		}
+	}
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil || waitingForAsk(asks) {
 		return d, err
 	}
-	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
-	if err != nil || slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
+	if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 		// An unknown external change of an earlier goal holds the publication, not the review.
 		return se.State == domain.SideEffectOutcomeUnknown && (!merge.IsExternal(se) || se.IntentRev == d.Intent.Rev)
 	}) {
@@ -1502,7 +1527,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	for _, se := range effects {
 		if matches[se.RunID] && awaitingSideEffectAuthorization(se, d) && !approvedSideEffect(asks, d.Owner, se.OpID) {
 			if needsReplacementAuthorization(asks, d.Owner, se.OpID) {
-				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target)); err != nil {
+				if err := c.openAuthorizationAsk(d, se.OpID, mergeQuestion(se.Target, se.HeldPredicate)); err != nil {
 					return d, err
 				}
 				return c.tx.Dossier(c.ctx, d.ID)

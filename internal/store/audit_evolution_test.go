@@ -817,13 +817,13 @@ func TestProposalsAndShadows(t *testing.T) {
 		t.Fatalf("duplicate shadow observation tuple = %v, want ErrConflict", err)
 	}
 
-	// Run trigger_kind CHECK constraint rejects unknown trigger_kind.
-	badRun := workerRun
-	badRun.ID = "run-bad-trigger"
-	badRun.TriggerKind = "periodic_full_audit"
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.InsertRun(ctx, badRun, event(ids.NewID(), domain.EventRunStarted, domain.EntityRun, badRun.ID))
-	}); err == nil {
-		t.Fatal("run with invalid trigger_kind was accepted")
+	// The review of a rule and the batch suite have no item.
+	for _, run := range []domain.Run{
+		{ID: "run-rule", Role: domain.RunReviewer, TriggerKind: domain.RuleReviewKind("rule-1"), QueuedAt: now},
+		{ID: "run-suite", Role: domain.RunVerifier, TriggerKind: "batch_suite", QueuedAt: now},
+	} {
+		must(t, db.Update(ctx, func(tx Tx) error {
+			return tx.InsertRun(ctx, run, event(ids.NewID(), domain.EventRunQueued, domain.EntityRun, run.ID))
+		}))
 	}
 }

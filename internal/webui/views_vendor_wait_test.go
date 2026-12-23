@@ -111,6 +111,8 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 
 			eq("machine limit", fmt.Sprintf(`import(%q).then((m) =>
                 m.waitDetailText({ waiting_on: "none", detail: { token: "limit:node/bob:2", ref: "alice" } }))`, bundledModuleURL("/lib/components.js")), want.limit)
+			eq("held effect", fmt.Sprintf(`import(%q).then((m) => String(
+				m.waitDetailText({ waiting_on: "none", detail: { token: "an answer", held_predicate: "an answer" } }).endsWith("an answer")))`, bundledModuleURL("/lib/components.js")), "true")
 
 			open := func(item int, stage, want string) {
 				t.Helper()

@@ -36,7 +36,7 @@ func testMigrationRunTimesAndOldRows(t *testing.T, backend string) {
 	_, err = tx.ExecContext(ctx, `CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY)`)
 	must(t, err)
 	for _, entry := range entries {
-		if entry.Name() == runTimesMigration {
+		if entry.Name() >= runTimesMigration {
 			continue
 		}
 		sqlBytes, readErr := scripts.ReadFile(dir + "/" + entry.Name())

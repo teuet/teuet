@@ -83,7 +83,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
 - Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.
 - Corrections of a person become rules that hold for every new item and supervisor at once: `teuet rule add "<text>" --for worker|reviewer|coordinator|supervisor --from <member> --quote "…" --source-msg-id <id>`, without a quote when the person runs it. `teuet rule again` records that a rule was said again and whether the brief carried it. The cap of 15 holds for each reader, the Evolution page has a veto for each rule, and only the person removes their own rule.
-- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. Rules reaching reviewers require human approval. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
+- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. A reviewer of another vendor judges a rule for reviewers before its comparison, unless a person decides first; `teuet rules` says why one waits. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
 
 - Skip creating digests and push-only notifications when no `--notifier` command is configured; `teuet node doctor` notes that questions and reports are then seen only on the web page and by the supervisor.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
@@ -107,6 +107,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A stopping `teuet do`, `teuet watch` or `teuet node run` no longer cuts the work of others: a node waits for the lease it has already asked for, a stopping watcher drops open calls instead of refusing them, and a merge that was never allowed to publish runs again without asking a person.
 - Merges that landed while L0 was away close by themselves: the node reads the landed commit back from the local branch and L0 records it, also after a person answered only that it landed. Before, such an item merged again and again.
 - A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.
 - The run times migration takes well under a second on a ledger where it took almost a minute.

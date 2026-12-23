@@ -84,6 +84,15 @@ func writeError(w http.ResponseWriter, err error) {
 	writeJSON(w, failure.status, rpcEnvelope{Error: failure.message, Code: failure.code})
 }
 
+// failCall answers a failed call. A stopping server cancels its open calls: it drops the connection,
+// so the caller does not take the lost server for a refusal.
+func failCall(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		panic(http.ErrAbortHandler)
+	}
+	writeError(w, err)
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -126,7 +135,7 @@ func query[T any](rt router, pattern string, permitted access, read func(*http.R
 	rt.handle(pattern, permitted, func(w http.ResponseWriter, r *http.Request, auth domain.AuthenticatedPrincipal) {
 		result, err := read(r, auth)
 		if err != nil {
-			writeError(w, err)
+			failCall(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
@@ -149,7 +158,7 @@ func post[Req, T any](rt router, pattern string, permitted access, call func(*ht
 		var evID domain.ID
 		result, err := call(r.WithContext(domain.CaptureEventID(r.Context(), &evID)), auth, req)
 		if err != nil {
-			writeError(w, err)
+			failCall(w, r, err)
 			return
 		}
 		if evID != "" {

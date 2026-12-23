@@ -92,6 +92,9 @@ func (s *operator) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeResponse(w, http.StatusConflict, response{Error: err.Error(), Code: "stale_epoch"})
 		return
 	}
+	if err != nil && r.Context().Err() != nil {
+		panic(http.ErrAbortHandler) // a stopping watcher refuses nothing
+	}
 	if err != nil {
 		writeResponse(w, http.StatusUnprocessableEntity, response{Error: err.Error()})
 		return

@@ -55,6 +55,9 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 		if actor.Kind != domain.PrincipalNode || req.Action != domain.ActionMerge {
 			return CheckSideEffectResult{}, ErrForbidden
 		}
+		if !domain.ValidOID(req.Publish.NewOID) {
+			return CheckSideEffectResult{}, invalid("a publication names its commit")
+		}
 		// A disconnected node cannot release the writer while Git can still commit.
 		if err := ctx.Err(); err != nil {
 			return CheckSideEffectResult{}, err
@@ -137,7 +140,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 				return CheckSideEffectResult{}, err
 			}
 			if rejectReason == authorizationRequired && req.Action != domain.ActionPush {
-				question := mergeQuestion(req.Target)
+				question := mergeQuestion(req.Target, held)
 				if req.Action == domain.ActionDeploy {
 					question = operationQuestion(d, req.Target)
 				}
@@ -366,8 +369,12 @@ func (c command) autoAuthorizeGreenMerge(d domain.Dossier, req CheckSideEffectRe
 	return true, nil
 }
 
-func mergeQuestion(target string) string {
-	return fmt.Sprintf("Authorize the protected merge to %s?", target)
+func mergeQuestion(target, held string) string {
+	question := fmt.Sprintf("Authorize the protected merge to %s?", target)
+	if held != "" {
+		question += " It waits for " + held
+	}
+	return question
 }
 
 func operationQuestion(d domain.Dossier, place string) string {
@@ -449,7 +456,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 	state := domain.SideEffectRequested
 	kind := domain.EventSideEffectRequested
 	pendingOID := ""
-	if reason == "" && req.Publish != nil && domain.ValidOID(req.Publish.NewOID) {
+	if reason == "" && req.Publish != nil {
 		pendingOID = req.Publish.NewOID
 	}
 	if reason != "" {
@@ -673,6 +680,10 @@ func (c command) reconcileIrreversibleGrant(se domain.SideEffect) (domain.SideEf
 	}
 	if err == nil && run.EndedAt == nil && sameSideEffectLease(se, run) && !leaseExpired(run, c.at) {
 		return se, nil
+	}
+	// Only the final fence request, which records the commit, lets a merge touch its target.
+	if se.Action == domain.ActionMerge && !merge.IsExternal(se) && se.ResultRef == "" {
+		return c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, "", "grant_owner_lost: nothing was published", false)
 	}
 	// The grant owner is lost. L0 holds no checkout to inspect, so the outcome stays
 	// undetermined until the node re-reports it or a human records it with

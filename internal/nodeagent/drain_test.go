@@ -561,3 +561,31 @@ func testDrainingNodeReportsNoPool(t *testing.T, ledger string) {
 		t.Fatalf("the superseded process reported its pools %d times", got-before)
 	}
 }
+
+// drainDuringPull starts the drain while L0 answers a pull.
+type drainDuringPull struct {
+	*fakeKernelClient
+	drain context.CancelFunc
+}
+
+func (c drainDuringPull) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
+	pull, err := c.fakeKernelClient.PullLease(ctx, req)
+	c.drain()
+	if ctx.Err() != nil {
+		return kernel.PullLeaseResult{}, ctx.Err() // L0 has granted the lease and the answer is lost
+	}
+	return pull, err
+}
+
+func TestDrainKeepsTheLeaseOfAPullOnItsWay(t *testing.T) {
+	run := domain.Run{ID: "run-1", Role: domain.RunMerge, LeaseEpoch: 1}
+	claimCtx, drain := context.WithCancel(t.Context())
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run}}}
+	ag := New(Config{NodeID: "node-1"}, drainDuringPull{client, drain}, nil, nil, nil, nil, nil, wallClock{})
+	if err := ag.Run(claimCtx, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].RunID != run.ID {
+		t.Fatalf("receipts = %+v, want one for the granted lease", client.receipts)
+	}
+}

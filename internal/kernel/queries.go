@@ -969,7 +969,7 @@ func openDependency(d domain.Dossier, states map[domain.ID]domain.DossierState, 
 func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, released map[domain.ID]bool, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
 	if held != "" {
-		return kind, &domain.WaitDetail{Token: "held: predicate " + held + " unmet", HeldPredicate: held}
+		return kind, &domain.WaitDetail{Token: held, HeldPredicate: held}
 	}
 	if d.State == domain.DossierDelivered && kind == domain.WaitNone {
 		return kind, &domain.WaitDetail{Token: acceptanceReview}

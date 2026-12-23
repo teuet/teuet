@@ -13,6 +13,7 @@ type wasteLedger struct {
 	dossiers []domain.Dossier
 	runs     []domain.Run
 	at       time.Time
+	since    time.Time // the start of the rule for closed items
 }
 
 func newWasteLedger() *wasteLedger {
@@ -42,7 +43,7 @@ func (l *wasteLedger) run(item domain.ID, role domain.RunRole, cause domain.RunC
 
 func (l *wasteLedger) alerts() map[string]domain.Alert {
 	byRoot := map[string]domain.Alert{}
-	for _, a := range NewTokenWaste(l.dossiers, l.runs, l.at).Alerts() {
+	for _, a := range NewTokenWaste(l.dossiers, l.runs, l.at).Alerts(l.since) {
 		byRoot[a.RootCauseKey] = a
 	}
 	return byRoot
@@ -116,7 +117,7 @@ func TestTokenWasteClosedItem(t *testing.T) {
 		l.run(l.item("alice", "T-1", domain.DossierConfirmed), domain.RunWorker, cause, domain.RunSucceeded, tokens)
 		return l
 	}
-	const root = "token_waste:item:T-1"
+	const root = "token_waste:closed_items:alice"
 	if a, ok := setup(500, domain.RunCauseRejected).alerts()[root]; ok {
 		t.Fatalf("five times the median opened %+v", a)
 	}
@@ -124,7 +125,7 @@ func TestTokenWasteClosedItem(t *testing.T) {
 	if !ok || a.Addressee != "alice" {
 		t.Fatalf("above five times the median: %+v", a)
 	}
-	wantText(t, a.Message, "T-1 round 1", "501 tokens", "likely cause")
+	wantText(t, a.Message, "T-1 round 1", "501 tokens", "likely cause: rounds repeated after rejected")
 
 	long := setup(1_000_000, domain.RunCauseFirst)
 	long.runs[5].TokensBeforeFirstWrite = new(int64(500_000))
@@ -140,6 +141,40 @@ func TestTokenWasteClosedItem(t *testing.T) {
 	old.at = old.at.Add(24 * time.Hour)
 	if _, ok := old.alerts()[root]; ok {
 		t.Fatal("alert outlives its day")
+	}
+}
+
+func TestTokenWasteClosedItemsShareOneAlert(t *testing.T) {
+	l := newWasteLedger()
+	for i := range 11 {
+		l.run(l.item("bob", fmt.Sprintf("B-%d", i), domain.DossierConfirmed), domain.RunWorker, domain.RunCauseFirst, domain.RunSucceeded, 100)
+	}
+	l.run(l.item("bob", "B-large", domain.DossierConfirmed), domain.RunWorker, domain.RunCauseConflict, domain.RunSucceeded, 900)
+	for i := range 5 {
+		item := l.item("alice", fmt.Sprintf("T-%d", i), domain.DossierConfirmed)
+		l.run(item, domain.RunWorker, domain.RunCauseRejected, domain.RunSucceeded, int64(1000+i))
+		l.run(item, domain.RunWorker, domain.RunCauseFailedCheck, domain.RunSucceeded, 10)
+	}
+	closed := map[domain.ID]domain.Alert{}
+	for _, a := range l.alerts() {
+		if strings.Contains(a.Message, "median") {
+			if _, twice := closed[a.Addressee]; twice {
+				t.Fatalf("two alerts about closed items for %s", a.Addressee)
+			}
+			closed[a.Addressee] = a
+		}
+	}
+	a := closed["alice"]
+	wantText(t, a.Message, "kind: 5;", "teuet status --json", "T-4 round 2, 1014 tokens, likely cause: rounds repeated after rejected; T-3 round 2, 1013", "T-2 round 2, 1012")
+	if strings.Contains(a.Message, "T-1 ") || len(a.DossierIDs) != 5 {
+		t.Fatalf("want the largest three named and all five listed: %+v", a)
+	}
+	wantText(t, closed["bob"].Message, "kind: 1;", "B-large round 1, 900 tokens")
+
+	// What closed before the rule took effect is past.
+	l.since = l.at.Add(-time.Hour)
+	if a, ok := l.alerts()["token_waste:closed_items:alice"]; ok {
+		t.Fatalf("items closed before the rule opened %+v", a)
 	}
 }
 

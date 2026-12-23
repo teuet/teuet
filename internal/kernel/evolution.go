@@ -56,6 +56,10 @@ func (s *service) SubmitProposal(ctx context.Context, actor domain.Principal, re
 		if err := c.ensureGenome(); err != nil {
 			return domain.Proposal{}, err
 		}
+		var err error
+		if draft.AuthorRuntime, err = c.authorRuntime(proposerActor); err != nil {
+			return domain.Proposal{}, err
+		}
 		return s.cfg.Evolution.CreateProposal(ctx, c.tx, proposerActor, draft, c.at)
 	})
 	if err != nil {
@@ -167,6 +171,10 @@ func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, r
 		version  domain.GenomeVersion
 	)
 	err := s.update(ctx, actor, func(c command) error {
+		// Only a person outside a supervisor session can approve.
+		if c.planner != nil {
+			return ErrForbidden
+		}
 		if err := c.ensureGenome(); err != nil {
 			return err
 		}
@@ -290,7 +298,11 @@ func (s *service) writeRule(ctx context.Context, actor domain.Principal, relay d
 			req.LadderRung = domain.LadderGlobalRule
 		}
 		req.Relay = c.relay
-		return s.cfg.Genome.PromotePolicyPack(ctx, c.tx, actor, req, c.at)
+		gv, err := s.cfg.Genome.PromotePolicyPack(ctx, c.tx, actor, req, c.at)
+		if err != nil {
+			return gv, err
+		}
+		return gv, c.reconcileRuleReviews()
 	})
 }
 
@@ -303,8 +315,12 @@ func (s *service) AddRule(ctx context.Context, actor domain.Principal, req AddRu
 	}
 	var saved domain.GlobalRule
 	gv, err := s.writeRule(ctx, actor, req.MessageRelay, []string{text, why}, func(c command, _ domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+		runtime, err := c.authorRuntime(actor)
+		if err != nil {
+			return genome.PromotePolicyRequest{}, err
+		}
 		saved = domain.GlobalRule{
-			ID: s.ids.NewID(), Text: text, Role: role, Author: actor, Relay: c.relay,
+			ID: s.ids.NewID(), Text: text, Role: role, Author: actor, AuthorRuntime: runtime, Relay: c.relay,
 			State: domain.RuleComparing, AddedAt: c.at,
 		}
 		reviews := saved.ReadBy(domain.RunReviewer) && actor.Kind != domain.PrincipalHuman
@@ -672,9 +688,20 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 		if err != nil {
 			return nil, err
 		}
+		pools, err := r.Pools(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		runs, err := r.ActiveRuns(ctx)
+		if err != nil {
+			return nil, err
+		}
 		out := ruleSummaries(active)
 		for i := range out {
 			out[i].Items, out[i].ControlItems = items[out[i].Rule.ID], controls[out[i].Rule.ID]
+			if out[i].Kind == "rule" {
+				out[i].Wait = ruleWait(active, out[i].Rule, pools, runs)
+			}
 		}
 		for i := range comparisons {
 			comp := &comparisons[i]
