@@ -88,10 +88,10 @@ func (m combinedModule) land(t *testing.T, name, oid string, wrap func(merge.Git
 	if wrap != nil {
 		git = wrap(git)
 	}
-	batch := merge.Batch{TargetRef: "refs/heads/main", Candidates: []merge.Candidate{{
-		DossierID: domain.ID(name), RunID: "worker", IntentRev: 1, Branch: "fleet/" + name, CommitOID: oid,
-	}}}
-	res, err := merge.NewRunner(merge.NewPlanner(), git, NewFence(client)).Execute(t.Context(), m.repo, "merge-1", 1, batch)
+	candidate := merge.Candidate{
+		DossierID: domain.ID(name), RunID: "worker", IntentRev: 1, Branch: "fleet/" + name, CommitOID: oid, TargetRef: "refs/heads/main",
+	}
+	res, err := merge.NewRunner(git, NewFence(client)).Execute(t.Context(), m.repo, "merge-1", 1, "", candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestReplayedOverlapIsTestedBeforePublish(t *testing.T) {
 	a, b := m.timeline(t)
 
 	res, client := m.land(t, "bob", b, nil)
-	if len(res.Committed) != 0 || len(res.Rejected) != 1 {
+	if res.State != domain.SideEffectFenceRejected {
 		t.Fatalf("result = %+v, want B rejected", res)
 	}
 	if got := testGit(t, m.repo, "rev-parse", "main"); got != a {
@@ -148,8 +148,8 @@ func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
 		m := newCombinedModule(t)
 		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
 		res, _ := m.land(t, "bob", b, nil)
-		if len(res.Committed) != 1 || m.runs(t) != 0 {
-			t.Fatalf("committed %d, go test runs %d; want a fast-forward and no test", len(res.Committed), m.runs(t))
+		if res.State != domain.SideEffectCommitted || m.runs(t) != 0 {
+			t.Fatalf("state %s, go test runs %d; want a fast-forward and no test", res.State, m.runs(t))
 		}
 	})
 	t.Run("disjoint packages", func(t *testing.T) {
@@ -157,8 +157,8 @@ func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
 		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
 		m.commit(t, "touch c", map[string]string{"c/c.go": "package c\n\nfunc One() int { return 1 + 0 }\n"})
 		res, _ := m.land(t, "bob", b, nil)
-		if len(res.Committed) != 1 || m.runs(t) != 0 {
-			t.Fatalf("committed %d, go test runs %d; want a replay and no test", len(res.Committed), m.runs(t))
+		if res.State != domain.SideEffectCommitted || m.runs(t) != 0 {
+			t.Fatalf("state %s, go test runs %d; want a replay and no test", res.State, m.runs(t))
 		}
 	})
 	t.Run("main moved without Go files", func(t *testing.T) {
@@ -166,8 +166,8 @@ func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
 		b := m.branch(t, "bob", "touch b", map[string]string{"b/b.go": "package b\n\nimport \"example.invalid/m/a\"\n\nfunc Double() int { return a.Limit() * 2 }\n"})
 		m.commit(t, "notes", map[string]string{"README.md": "notes\n"})
 		res, _ := m.land(t, "bob", b, nil)
-		if len(res.Committed) != 1 || m.runs(t) != 0 {
-			t.Fatalf("committed %d, go test runs %d; want a replay and no test", len(res.Committed), m.runs(t))
+		if res.State != domain.SideEffectCommitted || m.runs(t) != 0 {
+			t.Fatalf("state %s, go test runs %d; want a replay and no test", res.State, m.runs(t))
 		}
 	})
 	t.Run("no module at the root", func(t *testing.T) {
@@ -178,7 +178,7 @@ func TestReplayWithoutOverlapRunsNoTest(t *testing.T) {
 		testGit(t, repo, "checkout", "main")
 		testGit(t, repo, "merge", "--ff-only", "fleet/alice")
 		res, _ := combinedModule{repo: repo}.land(t, "bob", oid, nil)
-		if len(res.Committed) != 1 {
+		if res.State != domain.SideEffectCommitted {
 			t.Fatalf("result = %+v, want a plain replay", res)
 		}
 	})
@@ -226,8 +226,8 @@ func TestMainMovingDuringCombinedTest(t *testing.T) {
 			}
 		}
 		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
-		if len(res.Committed) != 1 || m.runs(t) != 2 {
-			t.Fatalf("committed %d, go test runs %d; want a retest after the overlapping move", len(res.Committed), m.runs(t))
+		if res.State != domain.SideEffectCommitted || m.runs(t) != 2 {
+			t.Fatalf("state %s, go test runs %d; want a retest after the overlapping move", res.State, m.runs(t))
 		}
 	})
 	t.Run("unrelated commit", func(t *testing.T) {
@@ -239,8 +239,8 @@ func TestMainMovingDuringCombinedTest(t *testing.T) {
 			}
 		}
 		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
-		if len(res.Committed) != 1 || m.runs(t) != 1 {
-			t.Fatalf("committed %d, go test runs %d; want no retest after an unrelated move", len(res.Committed), m.runs(t))
+		if res.State != domain.SideEffectCommitted || m.runs(t) != 1 {
+			t.Fatalf("state %s, go test runs %d; want no retest after an unrelated move", res.State, m.runs(t))
 		}
 	})
 	t.Run("limit", func(t *testing.T) {
@@ -248,7 +248,7 @@ func TestMainMovingDuringCombinedTest(t *testing.T) {
 		git := &movingGit{}
 		git.advance = func(call int) { move(m, "b/b.go", bBody)(call) }
 		res, _ := m.land(t, "bob", b, func(g merge.Git) merge.Git { git.Git = g; return git })
-		if len(res.Committed) != 0 || len(res.StaleBase) != 1 || m.runs(t) != git.calls || git.calls < 2 {
+		if res.State != domain.SideEffectFenceRejected || !res.StaleBase || m.runs(t) != git.calls || git.calls < 2 {
 			t.Fatalf("result = %+v, go test runs %d, builds %d; want a stale base after every overlapping move was retested", res, m.runs(t), git.calls)
 		}
 	})

@@ -88,7 +88,6 @@ type gitFake struct {
 	ops              map[domain.Hash]string
 	unknown          map[domain.Hash]bool
 	failApply        map[domain.ID]bool
-	failTogether     bool
 	unknownPushes    int
 	stampUnknown     bool
 	unknownAfterPush bool
@@ -114,7 +113,6 @@ type gitFake struct {
 	verifyCalls    map[domain.ID]int
 	pushes         []domain.Hash
 	live           map[string]bool
-	applied        map[string][]domain.ID
 	seq            int
 	// messages, keyed by dossier id, forces the commit message ApplyCandidate's oid
 	// carries; a dossier not listed gets an ordinary publishable message.
@@ -135,7 +133,6 @@ func newGitFake(tr *trace) *gitFake {
 		failVerifyFrom: map[domain.ID]int{},
 		verifyCalls:    map[domain.ID]int{},
 		live:           map[string]bool{},
-		applied:        map[string][]domain.ID{},
 		messages:       map[domain.ID]string{},
 		oidMessage:     map[string]string{},
 	}
@@ -169,7 +166,7 @@ func (g *gitFake) CreateTempRef(_ context.Context, _, baseOID string) (string, e
 	return ref, nil
 }
 
-func (g *gitFake) ApplyCandidate(_ context.Context, _, tempRef string, candidate Candidate) (string, error) {
+func (g *gitFake) ApplyCandidate(_ context.Context, _, _ string, candidate Candidate) (string, error) {
 	g.tr.add("apply %s", candidate.DossierID)
 	g.applyCalls[candidate.DossierID]++
 	if g.failApply[candidate.DossierID] {
@@ -178,7 +175,6 @@ func (g *gitFake) ApplyCandidate(_ context.Context, _, tempRef string, candidate
 	if from, ok := g.failApplyFrom[candidate.DossierID]; ok && g.applyCalls[candidate.DossierID] >= from {
 		return "", ErrApplyFailed
 	}
-	g.applied[tempRef] = append(g.applied[tempRef], candidate.DossierID)
 	oid := oidN(20 + g.seq)
 	msg, ok := g.messages[candidate.DossierID]
 	if !ok {
@@ -196,17 +192,11 @@ func (g *gitFake) CommitMessage(_ context.Context, _, oid string) (string, error
 	return g.oidMessage[oid], nil
 }
 
-func (g *gitFake) VerifyTempRef(_ context.Context, _, tempRef, _ string, _ Candidate) error {
+func (g *gitFake) VerifyTempRef(_ context.Context, _, tempRef, _ string, c Candidate) error {
 	g.tr.add("verify %s", tempRef)
-	if g.failTogether && len(g.applied[tempRef]) > 1 {
+	g.verifyCalls[c.DossierID]++
+	if from, ok := g.failVerifyFrom[c.DossierID]; ok && g.verifyCalls[c.DossierID] >= from {
 		return ErrVerifyFailed
-	}
-	if applied := g.applied[tempRef]; len(applied) > 0 {
-		id := applied[0]
-		g.verifyCalls[id]++
-		if from, ok := g.failVerifyFrom[id]; ok && g.verifyCalls[id] >= from {
-			return ErrVerifyFailed
-		}
 	}
 	return nil
 }
@@ -286,12 +276,12 @@ func newHarness() *harness {
 		tr:     tr,
 		git:    g,
 		fence:  f,
-		runner: NewRunner(NewPlanner(), g, f),
+		runner: NewRunner(g, f),
 	}
 }
 
-func (h *harness) run(ctx context.Context, batch Batch) (RunResult, error) {
-	return h.runner.Execute(ctx, "/tmp/repo", "merge-run", 7, batch)
+func (h *harness) run(ctx context.Context, c Candidate) (RunResult, error) {
+	return h.runner.Execute(ctx, "/tmp/repo", "merge-run", 7, "repo-1", c)
 }
 
 func oidN(n int) string {
@@ -307,19 +297,4 @@ func cand(id string, n int) Candidate {
 		CommitOID: oidN(n),
 		TargetRef: "refs/heads/main",
 	}
-}
-
-func ids(cs []Candidate) string {
-	if len(cs) == 0 {
-		return ""
-	}
-	out := string(cs[0].DossierID)
-	for _, c := range cs[1:] {
-		out += "," + string(c.DossierID)
-	}
-	return out
-}
-
-func batchOf(cs ...Candidate) Batch {
-	return Batch{RepoID: "repo-1", TargetRef: "refs/heads/main", Candidates: cs}
 }

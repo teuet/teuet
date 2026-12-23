@@ -399,7 +399,7 @@ func (c kernelClient) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
 
 func (f *fleet) runner(node domain.ID) merge.Runner {
 	client := kernelClient{f: f, node: nodePrincipal(node)}
-	return merge.NewRunner(merge.NewPlanner(), nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
+	return merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
 }
 
 func (f *fleet) registerRepo(g gitRepo) domain.Repository {
@@ -473,13 +473,10 @@ func protectableRepo(t *testing.T) (gitRepo, string, string) {
 	return g, base, tip
 }
 
-func mergeBatch(d domain.Dossier, run domain.Run, tip string) merge.Batch {
-	return merge.Batch{
-		TargetRef: "refs/heads/main",
-		Candidates: []merge.Candidate{{
-			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: run.ID,
-			Branch: "refs/heads/fleet/m1-delivery", CommitOID: tip, TargetRef: "refs/heads/main",
-		}},
+func mergeCandidate(d domain.Dossier, run domain.Run, tip string) merge.Candidate {
+	return merge.Candidate{
+		DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: run.ID,
+		Branch: "refs/heads/fleet/m1-delivery", CommitOID: tip, TargetRef: "refs/heads/main",
 	}
 }
 

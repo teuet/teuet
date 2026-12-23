@@ -167,7 +167,7 @@ func TestShared(t *testing.T) {
 			blockedChecks++
 		},
 	}
-	runner := merge.NewRunner(merge.NewPlanner(), nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
+	runner := merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
 	agent := nodeagent.New(nodeagent.Config{
 		NodeID:    node.ID,
 		CASRoot:   cas,

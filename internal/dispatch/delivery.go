@@ -360,11 +360,10 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 // SamePublishedTree reports whether every published repository's protected commit is the exact
 // commit a pre-merge verifier already checked for this delivery: the merge runner only ever
 // fast-forwards (SPEC §4.9), so a published commit identical to the delivered one proves the
-// runner moved the ref straight to it, with no rebase and no multi-candidate replay changing the
-// tree. A post-merge verifier adds nothing in that case -- the tree it would check is the one
-// already verified -- which is the dossier goal's "skip the post-merge verifier on a fast-forward
-// of the exact tree the pre-merge verifier passed" rule. Any repository published onto a
-// different commit (a rebase, or a replay combined with another candidate in the same batch)
+// runner moved the ref straight to it, with no rebase changing the tree. A post-merge verifier
+// adds nothing in that case -- the tree it would check is the one already verified -- which is
+// the dossier goal's "skip the post-merge verifier on a fast-forward of the exact tree the
+// pre-merge verifier passed" rule. Any repository published onto a different commit (a rebase)
 // means the tree changed, so the rule does not apply and a fresh post-merge verifier is still
 // owed. False, never an error, when nothing has published yet.
 func SamePublishedTree(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (bool, error) {

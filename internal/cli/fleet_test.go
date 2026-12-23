@@ -665,7 +665,7 @@ func (stubKeystore) Revoke(context.Context, domain.ID) error { return nil }
 
 type stubMergeRunner struct{}
 
-func (stubMergeRunner) Execute(context.Context, string, domain.ID, int64, merge.Batch) (merge.RunResult, error) {
+func (stubMergeRunner) Execute(context.Context, string, domain.ID, int64, domain.ID, merge.Candidate) (merge.RunResult, error) {
 	return merge.RunResult{}, nil
 }
 

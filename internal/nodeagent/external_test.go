@@ -185,7 +185,7 @@ func (x *externalDrill) restart(id domain.ID, casRoot string) *agent {
 	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: x.l0, actor: domain.Principal{ID: id, Kind: domain.PrincipalNode}}
 	a := New(Config{NodeID: id, CASRoot: casRoot, RepoRoots: map[domain.ID]string{x.repo.ID: x.root},
 		Runtimes: []RuntimeSpec{{Name: "fake", PoolID: "pool-" + id}}}, client, nil, nil, nil,
-		merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), NewFence(client)), nil, x.clock).(*agent)
+		merge.NewRunner(NewLocalGit(client), NewFence(client)), nil, x.clock).(*agent)
 	a.runtimes["fake"] = &fakeRuntime{}
 	return a
 }

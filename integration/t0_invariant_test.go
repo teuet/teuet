@@ -70,9 +70,9 @@ func TestT0NoHumanGate(t *testing.T) {
 	})
 	check(t, err)
 
-	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, mergeBatch(d, mergeRun, tip))
+	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, tip))
 	check(t, err)
-	if len(result.Committed) != 1 {
+	if result.State != domain.SideEffectCommitted {
 		t.Fatalf("merge result: %+v", result)
 	}
 	f.succeed(node.ID, mergeRun, nil, nil, nil, 0)

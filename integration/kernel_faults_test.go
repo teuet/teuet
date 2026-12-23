@@ -369,9 +369,9 @@ func TestM1StaleEpochSideEffect(t *testing.T) {
 	}
 	equal(t, "revoked outcome", mustOutcome(t, revoked), domain.RunCancelled)
 
-	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, epoch, mergeBatch(d, mergeRun, tip))
+	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, epoch, "", mergeCandidate(d, mergeRun, tip))
 	check(t, err)
-	if len(result.Rejected) != 1 || len(result.Committed) != 0 {
+	if result.State != domain.SideEffectFenceRejected {
 		t.Fatalf("stale runner result = %+v", result)
 	}
 	equal(t, "protected ref", g.run("rev-parse", "HEAD"), base)
@@ -436,12 +436,12 @@ func TestM1RevocationAfterFinalCheckCannotMoveProtectedRef(t *testing.T) {
 		check(t, err)
 		equal(t, "park", parked.Outcome, steer.Applied)
 	}}
-	runner := merge.NewRunner(merge.NewPlanner(), nodeagent.NewLocalGit(client), fence)
-	result, err := runner.Execute(f.leaseContext(run), g.root, run.ID, run.LeaseEpoch, mergeBatch(d, run, tip))
+	runner := merge.NewRunner(nodeagent.NewLocalGit(client), fence)
+	result, err := runner.Execute(f.leaseContext(run), g.root, run.ID, run.LeaseEpoch, "", mergeCandidate(d, run, tip))
 	equal(t, "protected ref after park", g.run("rev-parse", "HEAD"), base)
 	// The park revoked the lease, so the run cannot even record the refused publish (K6).
 	expectError(t, err, kernel.ErrStaleEpoch)
-	equal(t, "nothing published", len(result.Committed), 0)
+	equal(t, "nothing published", result.PublishedOID, "")
 	equal(t, "no operation marker", g.run("for-each-ref", "refs/teuet-ops"), "")
 }
 
@@ -585,9 +585,9 @@ func testMultiSteerConflict(t *testing.T, winner domain.Principal) {
 	if blocked.Allowed || blocked.Reason != "open_steer_contest" {
 		t.Fatalf("fence during contest = %+v", blocked)
 	}
-	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, epoch, mergeBatch(d, mergeRun, tip))
+	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, epoch, "", mergeCandidate(d, mergeRun, tip))
 	check(t, err)
-	if len(result.Committed) != 0 {
+	if result.State != domain.SideEffectFenceRejected {
 		t.Fatalf("contest allowed a publish: %+v", result)
 	}
 	equal(t, "protected ref during contest", g.run("rev-parse", "HEAD"), base)
@@ -653,9 +653,9 @@ func testMultiSteerConflict(t *testing.T, winner domain.Principal) {
 		t.Fatalf("fence after resolution = %+v", allowed)
 	}
 	// A merge is reversible by a normal revert, so the policy needs no authorization once the contest is resolved.
-	published, err := f.runner(node.ID).Execute(f.leaseContext(live), g.root, live.ID, epoch, mergeBatch(d, live, tip))
+	published, err := f.runner(node.ID).Execute(f.leaseContext(live), g.root, live.ID, epoch, "", mergeCandidate(d, live, tip))
 	check(t, err)
-	if len(published.Committed) != 1 {
+	if published.State != domain.SideEffectCommitted {
 		t.Fatalf("resolved contest did not publish: %+v", published)
 	}
 	equal(t, "protected ref after resolution", g.run("rev-parse", "HEAD"), tip)
