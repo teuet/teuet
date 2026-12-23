@@ -158,7 +158,7 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 	}
 	if req.Notify != nil {
 		ev := r.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, at)
-		if err := QueuePush(ctx, tx, ev, tier, text); err != nil {
+		if err := QueuePush(ctx, tx, ev, tier, text, req.Recipient); err != nil {
 			return DigestResult{}, err
 		}
 	}

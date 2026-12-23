@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -472,17 +471,26 @@ func (c command) sweepDigests() error {
 	if err != nil {
 		return err
 	}
+	fleet := len(addressees) == 0
+	if fleet {
+		// Always record a daily dead-man digest, including on an empty ledger.
+		addressees = []domain.ID{"fleet"}
+	}
 	for _, addressee := range addressees {
-		member, err := c.tx.TeamMember(c.ctx, addressee)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		member, err := c.notificationMember(addressee)
+		if err != nil {
 			return err
+		}
+		recipient := member.ID
+		if fleet {
+			recipient = ""
 		}
 		dailyKey, err := memberDailyPeriodKey(member, c.at)
 		if err != nil {
 			return err
 		}
 		if _, err := c.s.cfg.Inbox.Digest(c.ctx, c.tx, inbox.DigestRequest{
-			Kind: inbox.DigestDaily, Addressee: addressee, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
+			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}
@@ -498,7 +506,7 @@ func (c command) sweepDigests() error {
 			return err
 		}
 		if _, err := c.s.cfg.Inbox.Digest(c.ctx, c.tx, inbox.DigestRequest{
-			Kind: inbox.DigestP1Batch, Addressee: addressee, PeriodKey: p1Key, Now: c.at, Notify: c.s.cfg.Notifier,
+			Kind: inbox.DigestP1Batch, Addressee: addressee, Recipient: recipient, PeriodKey: p1Key, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}
@@ -545,12 +553,7 @@ func (c command) digestAddressees() ([]domain.ID, error) {
 			ids = append(ids, a.Addressee)
 		}
 	}
-	ids = domain.OrderedIDs(ids)
-	if len(ids) == 0 {
-		// SPEC §8.2: always record a daily dead-man digest even when empty.
-		return []domain.ID{"fleet"}, nil
-	}
-	return ids, nil
+	return domain.OrderedIDs(ids), nil
 }
 
 func (c command) sweepEnqueue() error {

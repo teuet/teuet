@@ -45,7 +45,11 @@ func (s *service) SubmitAuditFindings(ctx context.Context, actor domain.Principa
 			if f.Severity == domain.SeverityP0 && !f.HeldFromDigest && c.s.cfg.Notifier != nil {
 				msg := fmt.Sprintf("P0 audit finding (%s) on dossier %s: %s", f.Category, f.DossierID, f.RecommendedAction)
 				event := c.event(domain.EventInboxPushRequested, domain.EntityFinding, f.ID, &f.DossierID)
-				if err := inbox.QueuePush(ctx, c.tx, event, domain.InboxP0, msg); err != nil {
+				member, err := c.notificationMember(f.Addressee)
+				if err != nil {
+					return nil, err
+				}
+				if err := inbox.QueuePush(ctx, c.tx, event, domain.InboxP0, msg, member.ID); err != nil {
 					return nil, err
 				}
 			}

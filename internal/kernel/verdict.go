@@ -54,14 +54,14 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 	// Verify at most once even when the ledger retries a serializable write.
 	var once sync.Once
 	var verified bool
+	var verificationErr error
 	verify := func(at time.Time) bool {
 		once.Do(func() {
 			if s.cfg.VerifyMessage != nil {
-				ok, err := s.cfg.VerifyMessage(ctx, *req.OnBehalfOf, req.SourceMsgID, req.Quote, at)
-				verified = err == nil && ok
+				verified, verificationErr = s.cfg.VerifyMessage(ctx, *req.OnBehalfOf, req.SourceMsgID, req.Quote, at)
 			}
 		})
-		return verified
+		return verified && verificationErr == nil
 	}
 	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
 		return c.recordVerdict(req, verify)
@@ -70,9 +70,16 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 		return domain.Verdict{}, fmt.Errorf("a hosted L3 is on duty. Approve or reject on the web page: %w", ErrStaleEpoch)
 	}
 	if err == nil && v.ID == "" {
-		return domain.Verdict{}, ErrForbidden
+		return domain.Verdict{}, messageVerificationRefused(verificationErr)
 	}
 	return v, err
+}
+
+func messageVerificationRefused(err error) error {
+	if err == nil || errors.Is(err, ErrForbidden) {
+		return ErrForbidden
+	}
+	return fmt.Errorf("%v: %w", err, ErrForbidden)
 }
 
 func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {

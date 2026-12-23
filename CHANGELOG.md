@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
+
 ### Changed
 
 - Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).

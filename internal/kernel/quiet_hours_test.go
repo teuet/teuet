@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 )
 
 // TestP1BatchHeldDuringQuietHoursThenDelivered covers a P1 alert opened at 23:00 member-local
@@ -30,6 +31,13 @@ func TestP1BatchHeldDuringQuietHoursThenDelivered(t *testing.T) {
 		RootCauseKey: "rc-quiet-1", Question: "Pick an approach?", Options: []string{"a", "b"},
 	}))(t)
 
+	var batchRecipients []domain.ID
+	ff.svc.(*service).cfg.Notifier = func(ctx context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+		if strings.HasPrefix(text, "p1_batch ") {
+			batchRecipients = append(batchRecipients, inbox.Recipient(ctx))
+		}
+		return true, "", nil
+	}
 	check(t, ff.svc.Sweep(ctx))
 	held := unwrap(ff.svc.Digests(ctx, "p1_batch"))(t)
 	equal(t, "p1 batch held during quiet hours", len(held), 0)
@@ -41,6 +49,8 @@ func TestP1BatchHeldDuringQuietHoursThenDelivered(t *testing.T) {
 	equal(t, "p1 batch delivered after quiet ends", len(delivered), 1)
 	equal(t, "p1 batch period key uses member local time", delivered[0].PeriodKey, "2030-06-02-p1")
 	equal(t, "p1 batch folds the held item", delivered[0].ItemCount, 1)
+	equal(t, "p1 batch deliveries", len(batchRecipients), 1)
+	equal(t, "p1 batch recipient", batchRecipients[0], owner.ID)
 
 	// A later sweep inside the same local bucket must not add a second copy.
 	ff.clock.at = ff.clock.at.Add(time.Minute)
@@ -58,27 +68,34 @@ func TestP0IgnoresQuietHoursAndCopiesAwakeDeputy(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 	var pushed []string
-	ff.svc.(*service).cfg.Notifier = func(_ context.Context, tier domain.InboxTier, text string) (bool, string, error) {
+	var recipients []domain.ID
+	ff.svc.(*service).cfg.Notifier = func(ctx context.Context, tier domain.InboxTier, text string) (bool, string, error) {
 		pushed = append(pushed, string(tier)+":"+text)
+		recipients = append(recipients, inbox.Recipient(ctx))
 		return true, "", nil
 	}
 
 	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
-		MemberID: owner.ID, Timezone: "America/New_York", DeputyID: ptr(domain.ID("deputy")), // UTC-4 in June.
+		MemberID: "alice", Timezone: "America/New_York", DeputyID: ptr(domain.ID("bob")), // UTC-4 in June.
 		NotificationPrefs: json.RawMessage(`{"quiet":"22:00-07:30"}`),
 	}))(t)
 	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{
-		MemberID: "deputy", Timezone: "Asia/Dubai", // UTC+4 year-round, no quiet window configured.
+		MemberID: "bob", Timezone: "Asia/Dubai", // UTC+4 year-round, no quiet window configured.
+	}))(t)
+	node := unwrap(ff.svc.RegisterNode(ctx, owner, RegisterNodeRequest{
+		ID: "alice-node", Owner: "alice", TokenHash: domain.SHA256Hex([]byte("alice-node-token")), Runtimes: []string{"fake"},
 	}))(t)
 
 	// 03:00 member-local (inside the member's quiet window) = 07:00 UTC; the deputy's local time
 	// at the same instant is 11:00 (awake).
 	ff.clock.at = time.Date(2030, 6, 1, 7, 0, 0, 0, time.UTC)
-	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", OK: false, ErrorClass: "auth",
+	unwrap(ff.svc.ReportProbe(ctx, domain.Principal{Kind: domain.PrincipalNode, ID: node.ID}, ReportProbeRequest{
+		PoolID: "pool-1", NodeID: node.ID, Runtime: "fake", OK: false, ErrorClass: "auth",
 	}))(t)
 
 	equal(t, "P0 pushed to the member and copied to the awake deputy", len(pushed), 2)
+	equal(t, "alert recipient", recipients[0], "alice")
+	equal(t, "alert copy recipient", recipients[1], "bob")
 	for _, text := range pushed {
 		if !strings.HasPrefix(text, string(domain.InboxP0)+":") {
 			t.Fatalf("push not tiered P0: %q", text)
@@ -86,7 +103,7 @@ func TestP0IgnoresQuietHoursAndCopiesAwakeDeputy(t *testing.T) {
 	}
 	deputyCopies := 0
 	for _, text := range pushed {
-		if strings.Contains(text, "deputy copy for owner") {
+		if strings.Contains(text, "deputy copy for alice") {
 			deputyCopies++
 		}
 	}
@@ -133,8 +150,10 @@ func TestUrgentAskIsPushedOnOpen(t *testing.T) {
 	}))(t)
 
 	var pushed []string
-	ff.svc.(*service).cfg.Notifier = func(_ context.Context, tier domain.InboxTier, text string) (bool, string, error) {
+	var recipients []domain.ID
+	ff.svc.(*service).cfg.Notifier = func(ctx context.Context, tier domain.InboxTier, text string) (bool, string, error) {
 		pushed = append(pushed, string(tier)+":"+text)
+		recipients = append(recipients, inbox.Recipient(ctx))
 		return true, "", nil
 	}
 	req := AskRequest{
@@ -147,6 +166,8 @@ func TestUrgentAskIsPushedOnOpen(t *testing.T) {
 	equal(t, "push count after open", len(pushed), 2)
 	equal(t, "push during alice's quiet hours", pushed[0], "P0:"+req.Question)
 	equal(t, "push to bob", pushed[1], "P0:"+req.Question+" (deputy copy for alice)")
+	equal(t, "ask recipient", recipients[0], "alice")
+	equal(t, "ask copy recipient", recipients[1], "bob")
 
 	req.DossierIDs = []domain.ID{second.ID}
 	merged := unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)

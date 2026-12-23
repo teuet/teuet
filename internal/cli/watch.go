@@ -178,6 +178,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 	defer func() { err = errors.Join(err, db.Close()) }()
 	clock, ids := wallClock{}, localIDs{owner}
 	kcfg := buildKernelConfig(db, clock, ids, commandNotifier(cfg.notifier, cfg.notifierArgs), cfg.interval)
+	kcfg.LocalOwner = owner
 	kcfg.VerifyMessage = commandMessageVerifier(cfg.verifyMessage, cfg.verifyArgs)
 	// L0 advertises a target version in its heartbeat response (SPEC requirement 1), never
 	// pushing anything: "dev" (an unstamped build, cli.version.go) means no version, so an
@@ -186,12 +187,6 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		kcfg.BuildVersion = Version
 	}
 	kcfg.TargetVersion = cfg.targetVersion
-	var verifySteer steer.MessageVerifier
-	if kcfg.VerifyMessage != nil {
-		verifySteer = func(ctx context.Context, member domain.ID, id string, at time.Time) (bool, error) {
-			return kcfg.VerifyMessage(ctx, member, id, "", at)
-		}
-	}
 	if cfg.replica != "" {
 		replica, err := deps.postgres(ctx, store.PostgresConfig{DSN: cfg.replica, ReadOnly: true})
 		if err != nil {
@@ -239,7 +234,7 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		return fmt.Errorf("open CAS: %w", redactedError(err))
 	}
 	s := &operator{
-		l0:      kernel.New(db, clock, ids, kcfg, steer.NewWithVerifier(ids, verifySteer), work.New(ids)),
+		l0:      kernel.New(db, clock, ids, kcfg, steer.New(ids), work.New(ids)),
 		casRoot: casRoot,
 		git:     observer.NewGit(casRoot),
 		metrics: kcfg.Metrics,
@@ -365,7 +360,9 @@ func commandNotifier(cmd string, args []string) inbox.NotifyFunc {
 	}
 	n := plugin.NewCommandNotifier(cmd, args...)
 	return func(ctx context.Context, tier domain.InboxTier, text string) (bool, string, error) {
-		res, err := n.Notify(ctx, plugin.NotifyRequest{DeliveryID: inbox.DeliveryID(ctx), Link: inbox.DeepLink(ctx), Tier: tier, Text: text})
+		res, err := n.Notify(ctx, plugin.NotifyRequest{
+			DeliveryID: inbox.DeliveryID(ctx), Link: inbox.DeepLink(ctx), Recipient: inbox.Recipient(ctx), Tier: tier, Text: text,
+		})
 		if err != nil {
 			return false, "", err
 		}
@@ -394,15 +391,26 @@ func commandMessageVerifier(command string, args []string) kernel.VerifyMessageF
 		defer cancel()
 		result, err := plugin.RunDetachedCommand(ctx, "", plugin.MergeEnv(nil, nil), append(payload, '\n'), 4096, command, args...)
 		if err != nil || result.ExitCode != 0 {
-			return false, errors.New("message verifier command failed")
+			return false, kernel.ErrForbidden
 		}
 		reply, err := strictJSON[struct {
-			Verified bool `json:"verified"`
+			Verified *bool           `json:"verified"`
+			Reason   json.RawMessage `json:"reason"`
 		}](strings.NewReader(result.Stdout))
-		if err != nil {
-			return false, errors.New("message verifier returned invalid JSON")
+		if err != nil || reply.Verified == nil {
+			return false, kernel.ErrForbidden
 		}
-		return reply.Verified, nil
+		if reply.Reason == nil {
+			return *reply.Verified, nil
+		}
+		if *reply.Verified {
+			return false, errors.New("invalid message verifier reply: verified true with a reason")
+		}
+		var reason string
+		if json.Unmarshal(reply.Reason, &reason) != nil || (reason != "mismatch" && reason != "unsupported") {
+			return false, errors.New("invalid message verifier refusal reason")
+		}
+		return false, fmt.Errorf("message verification refused: %s", reason)
 	}
 }
 

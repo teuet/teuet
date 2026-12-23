@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -49,6 +50,7 @@ func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Princip
 	hash := string(domain.SHA256Hex([]byte(req.DeviceURL)))
 
 	var ask domain.Ask
+	var recipient domain.ID
 	isNew := false
 	err := s.update(ctx, actor, func(c command) error {
 		if !expiresAt.After(c.at) {
@@ -90,13 +92,20 @@ func (s *service) ReportLoginChallenge(ctx context.Context, actor domain.Princip
 			return err
 		}
 		ask = opened
+		if isNew && s.cfg.Notifier != nil {
+			member, err := c.notificationMember(node.Owner)
+			if err != nil {
+				return err
+			}
+			recipient = member.ID
+		}
 		return nil
 	})
 	if err != nil {
 		return domain.Ask{}, err
 	}
 	if isNew && s.cfg.Notifier != nil {
-		_, _, _ = s.cfg.Notifier(ctx, domain.InboxP0, fmt.Sprintf("%s Sign in: %s", ask.Question, req.DeviceURL))
+		_, _, _ = s.cfg.Notifier(inbox.WithRecipient(ctx, recipient), domain.InboxP0, fmt.Sprintf("%s Sign in: %s", ask.Question, req.DeviceURL))
 	}
 	return ask, nil
 }

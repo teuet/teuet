@@ -11,6 +11,18 @@ import (
 
 type deliveryIDKey struct{}
 type deepLinkKey struct{}
+type recipientKey struct{}
+
+// Recipient returns the member ID for this delivery, or empty for a shared notification.
+func Recipient(ctx context.Context) domain.ID {
+	id, _ := ctx.Value(recipientKey{}).(domain.ID)
+	return id
+}
+
+// WithRecipient supplies the member ID for a notification delivery.
+func WithRecipient(ctx context.Context, recipient domain.ID) context.Context {
+	return context.WithValue(ctx, recipientKey{}, recipient)
+}
 
 // DeepLink returns the portal hash route that opens the pushed item, for the notifier to append to its
 // base URL. It is a pointer for the operator, not authority: the notifier stays one-way.
@@ -34,7 +46,7 @@ func DeliveryID(ctx context.Context) domain.ID {
 }
 
 // QueuePush persists the notification body and identity with the originating write.
-func QueuePush(ctx context.Context, tx store.Tx, ev domain.AuditRow, tier domain.InboxTier, text string) error {
+func QueuePush(ctx context.Context, tx store.Tx, ev domain.AuditRow, tier domain.InboxTier, text string, recipient domain.ID) error {
 	rows, err := tx.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventInboxPushRequested}})
 	if err != nil {
 		return err
@@ -50,19 +62,30 @@ func QueuePush(ctx context.Context, tx store.Tx, ev domain.AuditRow, tier domain
 	}
 	ev.Detail.ReasonCode = string(tier)
 	ev.Detail.Changes = []domain.FieldChange{{Field: "text", After: raw}}
+	if recipient != "" {
+		raw, err := json.Marshal(recipient)
+		if err != nil {
+			return err
+		}
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: "recipient", After: raw})
+	}
 	return tx.AppendEvent(ctx, ev)
 }
 
 // SendPush sends a committed request. Its identity is stable across transports and retries.
 func SendPush(ctx context.Context, notify NotifyFunc, ev domain.AuditRow) (bool, string) {
 	var text string
+	var recipient domain.ID
 	for _, change := range ev.Detail.Changes {
 		if change.Field == "text" && json.Unmarshal(change.After, &text) != nil {
 			return false, "invalid_notification"
 		}
+		if change.Field == "recipient" && json.Unmarshal(change.After, &recipient) != nil {
+			return false, "invalid_notification"
+		}
 	}
 	ctx = context.WithValue(context.WithValue(ctx, deliveryIDKey{}, ev.EventID), deepLinkKey{}, deepLinkOf(ev))
-	accepted, reason, err := notify(ctx, domain.InboxTier(ev.Detail.ReasonCode), text)
+	accepted, reason, err := notify(WithRecipient(ctx, recipient), domain.InboxTier(ev.Detail.ReasonCode), text)
 	switch {
 	case err != nil:
 		return false, "notifier_failed"

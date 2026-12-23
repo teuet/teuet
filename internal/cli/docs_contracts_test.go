@@ -117,9 +117,14 @@ func TestContractExamplesMatchCode(t *testing.T) {
 				checkDocsHandshake(t, e.Handshake, plugin.KindNotifier)
 				req := contractJSON[plugin.NotifyRequest](t, e.Request)
 				want := contractJSON[plugin.NotifyResult](t, e.Failure)
-				notifier := plugin.NewCommandNotifier("sh", "-c", `printf '%s\n' "$1" "$2"`, "notifier", string(e.Handshake), string(e.Failure))
+				var request bytes.Buffer
+				if err := json.Compact(&request, e.Request); err != nil {
+					t.Fatal(err)
+				}
+				const command = `read -r line && [ "$line" = "$1" ] && printf '%s\n' "$2" "$3" || exit 1`
+				notifier := plugin.NewCommandNotifier("sh", "-c", command, "notifier", request.String(), string(e.Handshake), string(e.Failure))
 				got, err := notifier.Notify(t.Context(), req)
-				if err != nil || got != want || got.Accepted || got.Reason == "" {
+				if err != nil || got != want || got.Accepted || got.Reason == "" || req.Recipient != "alice" {
 					t.Fatalf("notifier decline = %+v, %v", got, err)
 				}
 			case "Message verifier and verifier scripts":
@@ -209,14 +214,8 @@ func checkDocsVerifiers(t *testing.T, e contractExample) {
 	}
 	const command = `read -r line && [ "$line" = "$1" ] && printf '%s\n' "$2"`
 	verify := commandMessageVerifier("sh", []string{"-c", command, "verifier", request.String(), string(e.Failure)})
-	if verified, err := verify(t.Context(), member, id, "", at); err != nil || verified {
+	if verified, err := verify(t.Context(), member, id, "", at); err == nil || !strings.HasSuffix(err.Error(), ": mismatch") || verified {
 		t.Fatalf("message verifier decline = %t, %v", verified, err)
-	}
-	reply := contractJSON[struct {
-		Verified *bool `json:"verified"`
-	}](t, e.Failure)
-	if reply.Verified == nil || *reply.Verified {
-		t.Fatal("expected an explicit negative reply")
 	}
 
 	probe := contractJSON[struct {

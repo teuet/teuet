@@ -67,6 +67,7 @@ type Config struct {
 	Evolution evolution.Engine
 	Metrics   metrics.Reporter
 	// Team services.
+	LocalOwner    domain.ID         // owner of the local ledger home, including before team registration
 	ReadDB        store.Store       // optional read-replica store for views/metrics (SPEC §11.1); defaults to primary db
 	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
 	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
@@ -840,7 +841,7 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		steering = steer.NewWithVerifier(ids, func(ctx context.Context, human domain.ID, message string, at time.Time) (bool, error) {
 			ok, err := cfg.VerifyMessage(ctx, human, message, "", at)
 			if err != nil || !ok {
-				return false, ErrForbidden
+				return false, messageVerificationRefused(err)
 			}
 			return true, nil
 		})

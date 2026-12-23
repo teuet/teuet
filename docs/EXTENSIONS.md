@@ -60,10 +60,12 @@ ends it at once and touches no other token.
   Correlate replies by request ID. Probe without a model turn. Stream events through
   `done`, handle cancellation during a run and require a session ID for resume.
   Advertise optional operations only if implemented. Qualify in a disposable checkout.
-- **Notifier.** Read one stdin line such as `{"tier":"P0","text":"Review Ask"}`.
+- **Notifier.** Read one JSON line on stdin.
   The tier is also in `TEUET_NOTIFY_TIER`. Deduplicate retries by optional `delivery_id`.
-  Resolve an optional `link` against a trusted origin. Use a private destination since
-  there is no recipient field. Emit a notifier handshake like the runtime example with
+  Resolve an optional `link` against a trusted origin. Map the optional `recipient`
+  member ID to an account in your integration. Each copy names its own recipient.
+  For requests without a recipient, use your configured private destination.
+  Emit a notifier handshake like the runtime example with
   kind `notifier`, then `{"accepted":true}` or `{"accepted":false,"reason":"offline"}`.
   A bare result works too. A parsed result takes precedence over exit status.
   Unrecognized output with exit zero can count as success.
@@ -71,6 +73,10 @@ ends it at once and touches no other token.
   `source_msg_id`, optional `quote` and `before` as JSON. Verify the paired sender,
   time and any verbatim quote against the original. Only then exit zero with
   `{"verified":true}` within five seconds and 4096 bytes. Steers omit the quote.
+  A negative reply may give `reason` as `mismatch` when the message exists but
+  fails the check, or `unsupported` when the verifier cannot check that kind of
+  message. The refusal shows that reason. Omit `reason` on success. A negative
+  reply without a reason, an invalid reply or a failed command also refuses the write.
 - **Verifier script.** Run trusted checks via `sh -c` in the worktree. Read
   `TEUET_CHECK_ID` and `TEUET_DELIVERY_SHA256` for context. Exit zero for success.
   Missing commands and empty Go test selections can be inconclusive. Passing
@@ -148,7 +154,7 @@ is offline. The handshake is optional.
 {
   "authority": "configured service account",
   "handshake": {"kind":"notifier","contract_version":"1.0","capabilities":[]},
-  "request": {"tier":"P0","text":"Review Ask"},
+  "request": {"recipient":"alice","tier":"P0","text":"Review Ask"},
   "failure": {"accepted":false,"reason":"offline"}
 }
 ```
@@ -309,7 +315,7 @@ and records a failed check when the command exits 1.
 {
   "authority": "configured local account",
   "request": {"on_behalf_of":"alice","source_msg_id":"msg-1","before":"2026-01-01T00:00:00Z"},
-  "failure": {"verified":false},
+  "failure": {"verified":false,"reason":"mismatch"},
   "probe": {"command":"exit 1","result":"fail"}
 }
 ```

@@ -16,15 +16,30 @@ func (c command) queueAlertPush(alert domain.Alert) error {
 		alert.Addressee, alert.Tier, alert.Message)
 }
 
+func (c command) notificationMember(addressee domain.ID) (domain.TeamMember, error) {
+	member, err := c.tx.TeamMember(c.ctx, addressee)
+	if errors.Is(err, store.ErrNotFound) {
+		if addressee == c.s.cfg.LocalOwner {
+			member.ID = addressee
+		}
+		return member, nil
+	}
+	return member, err
+}
+
 func (c command) queueP0Push(kind domain.EntityKind, id domain.ID, dossierID *domain.ID, addressee domain.ID, tier domain.InboxTier, message string) error {
 	if tier != domain.InboxP0 || c.s.cfg.Notifier == nil {
 		return nil
 	}
 	ev := c.event(domain.EventInboxPushRequested, kind, id, dossierID)
-	if err := inbox.QueuePush(c.ctx, c.tx, ev, tier, message); err != nil {
+	member, err := c.notificationMember(addressee)
+	if err != nil {
 		return err
 	}
-	return c.copyP0ToDeputy(kind, id, dossierID, addressee, message)
+	if err := inbox.QueuePush(c.ctx, c.tx, ev, tier, message, member.ID); err != nil {
+		return err
+	}
+	return c.copyP0ToDeputy(kind, id, dossierID, member, message)
 }
 
 // copyP0ToDeputy additionally pushes a P0 item to addressee's deputy (TeamMember.DeputyID), unless
@@ -34,17 +49,7 @@ func (c command) queueP0Push(kind domain.EntityKind, id domain.ID, dossierID *do
 // A member with no deputy, or an unregistered deputy (defaults to UTC, never quiet), is unaffected
 // or copied respectively. entityID is suffixed so this second push is never deduplicated against,
 // or mistaken for, the addressee's own push of the same underlying entity.
-func (c command) copyP0ToDeputy(entityKind domain.EntityKind, entityID domain.ID, dossierID *domain.ID, addressee domain.ID, message string) error {
-	if c.s.cfg.Notifier == nil {
-		return nil
-	}
-	member, err := c.tx.TeamMember(c.ctx, addressee)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
+func (c command) copyP0ToDeputy(entityKind domain.EntityKind, entityID domain.ID, dossierID *domain.ID, member domain.TeamMember, message string) error {
 	if member.DeputyID == nil {
 		return nil
 	}
@@ -60,7 +65,7 @@ func (c command) copyP0ToDeputy(entityKind domain.EntityKind, entityID domain.ID
 		return nil
 	}
 	ev := c.event(domain.EventInboxPushRequested, entityKind, entityID+":deputy:"+*member.DeputyID, dossierID)
-	return inbox.QueuePush(c.ctx, c.tx, ev, domain.InboxP0, fmt.Sprintf("%s (deputy copy for %s)", message, addressee))
+	return inbox.QueuePush(c.ctx, c.tx, ev, domain.InboxP0, fmt.Sprintf("%s (deputy copy for %s)", message, member.ID), *member.DeputyID)
 }
 
 func (s *service) flushNotifications(ctx context.Context) {

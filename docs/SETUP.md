@@ -424,6 +424,13 @@ does not take back what was published. When a person has to agree before anythin
 visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
 approval itself. While a hosted L3 is on duty, approve or reject on the web page.
 
+## Configure notification and message checks
+
+A notifier can map the optional `recipient` member ID to a private account,
+including for deputy copies. A `--verify-message` command can explain a refused
+relayed write with `mismatch` or `unsupported`. Existing commands can keep their
+current behavior. See the [extension contracts](EXTENSIONS.md#commands-and-data).
+
 ## Protected branches in your checkout
 
 A node installs a Git hook, `reference-transaction`, in every checkout in its
