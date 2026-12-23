@@ -10,6 +10,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // TestItemWithoutRepositoryIsConfirmed takes a bundle item through the real scheduler, with
@@ -212,4 +213,125 @@ func TestNodeReadsArtifactsOfItsLeases(t *testing.T) {
 	refused("unlinked artifact", node, domain.SHA256Hex([]byte("other")))
 	f.clock.at = f.clock.at.Add(time.Minute)
 	refused("expired lease", node, hash)
+}
+
+// TestRestoredBundleIsAccepted: bob breaks the published files outside, the review rejects that,
+// and the worker writes the approved files of alice back.
+func TestRestoredBundleIsAccepted(t *testing.T) {
+	f := newL3HoldFixture(t)
+	const target = "example.invalid/alice/notes"
+	f.write(t, func(c command) error {
+		return c.tx.InsertRepository(c.ctx, domain.Repository{
+			ID: "repo-1", Rev: 1, Root: "external:notes", RegisteredAt: c.at, Targets: []domain.PublicationTarget{{PublishTo: "fake=" + target}},
+		}, c.event(domain.EventRepoRegistered, domain.EntityRepository, "repo-1", nil))
+	})
+	unwrap(f.svc.SyncNodeDeclaration(f.ctx, f.nodeActor, SyncNodeDeclarationRequest{
+		NodeID: f.node.ID, Runtimes: []string{"test"}, Repos: []domain.ID{"repo-1"},
+	}))(t)
+	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{
+		NodeID: f.node.ID, PoolID: "pool", Runtime: "test", OK: true, Models: []string{"test-model"}, AllowedRepos: []domain.ID{"repo-1"},
+	}))(t)
+	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Inform readers", 1))(t)
+	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Publish the notes"))(t)
+	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
+		KRID: kr.ID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{{RepoID: "repo-1"}}, Intent: domain.IntentDraft{Goal: "alice writes to bob"},
+	}))(t)
+	item := func() domain.Dossier { return unwrap(f.svc.Dossier(f.ctx, d.ID))(t) }
+	pull := func(role domain.RunRole) PullLeaseResult {
+		t.Helper()
+		check(t, f.svc.Sweep(f.ctx))
+		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}}))(t)
+		if lease.Run == nil {
+			t.Fatalf("no %s to lease: %+v", role, item())
+		}
+		return lease
+	}
+	review := func(decision domain.Decision) {
+		t.Helper()
+		run := *pull(domain.RunReviewer).Run
+		req := dispositionReceipt(t, run, item().Delivery.ArtifactSHA256, decision)
+		req.Review.Reason = "result.txt:1 read"
+		req.Artifacts = []domain.Artifact{artifact(domain.ArtifactLog, string(run.ID))}
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, req))(t)
+	}
+	publish := func(target string) ResolveSideEffectRequest {
+		t.Helper()
+		lease := pull(domain.RunMerge)
+		run, op := lease.Run, domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+		permit := unwrap(f.svc.CheckSideEffect(f.ctx, f.nodeActor, CheckSideEffectRequest{
+			OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: lease.LeaseNonce,
+			IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+		}))(t)
+		equal(t, "publication refused because of", permit.Reason, "")
+		unwrap(f.svc.RecordSideEffect(f.ctx, f.nodeActor, RecordSideEffectRequest{
+			OpID: op, RunID: run.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: lease.LeaseNonce, State: domain.SideEffectSubmitted, ResultRef: "change",
+		}))(t)
+		unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+		return ResolveSideEffectRequest{OpID: op, RunID: run.ID, State: domain.SideEffectCommitted, ResultRef: "version"}
+	}
+	rework := func() domain.Run {
+		t.Helper()
+		approach := "the worker follows the review"
+		current := item()
+		equal(t, "item after a rejection", current.State, domain.DossierRunning)
+		unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+			DossierID: d.ID, BaseRev: &current.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: &approach},
+		}))(t)
+		return *pull(domain.RunWorker).Run
+	}
+
+	original := bundleReceipt(t, *pull(domain.RunWorker).Run, "alice's text")
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, original))(t)
+	review(domain.DecisionApprove)
+	landed := publish(target)
+	artifacts, files := testutil.Bundle(t, "bob's broken text")
+	landed.ObservedArtifact, landed.ObservedFiles, landed.BundleFiles = &artifacts[0], artifacts[1:], files
+	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, landed))(t)
+	equal(t, "delivery found outside", item().Delivery.ArtifactSHA256, artifacts[0].SHA256)
+	landed.ObservedArtifact, landed.ObservedFiles, landed.BundleFiles = nil, nil, nil
+	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, landed))(t)
+	review(domain.DecisionReject)
+
+	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, rework(), "alice's text")))(t)
+	equal(t, "restored delivery", item().Delivery.ArtifactSHA256, *original.DeliverySHA256)
+	equal(t, "item", item().State, domain.DossierDelivered)
+	review(domain.DecisionApprove)
+	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, publish(target+"@"+string(*original.DeliverySHA256))))(t)
+	unwrap(f.svc.RecordVerdict(f.ctx, owner, verdict(item(), "approve", domain.DecisionApprove)))(t)
+	equal(t, "item after publishing the restored files", item().State, domain.DossierConfirmed)
+}
+
+// TestReplacedBundleNeedsApproval: a bundle that another one replaced returns only when it was
+// approved and never rejected.
+func TestReplacedBundleNeedsApproval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decisions []domain.Decision
+		want      error
+	}{
+		"never reviewed":         {nil, ErrInvalid},
+		"rejected":               {[]domain.Decision{domain.DecisionReject}, ErrInvalid},
+		"approved":               {[]domain.Decision{domain.DecisionApprove}, nil},
+		"approved, now rejected": {[]domain.Decision{domain.DecisionApprove, domain.DecisionReject}, ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			d := riskDelivered(t, f, f.riskDraft("alice writes to bob", "", nil, true)) // delivers "change"
+			for _, decision := range tc.decisions {
+				unwrap(f.svc.RecordVerdict(t.Context(), owner, verdict(d, string(decision), decision)))(t)
+			}
+			deliver := func(content string) error {
+				run := f.start(f.dossier(d.ID), domain.RunWorker)
+				_, err := f.svc.RecordReceipt(t.Context(), actorFor(run), bundleReceipt(t, run, content))
+				return err
+			}
+			if err := deliver("change"); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("the current bundle again: err = %v, want ErrInvalid", err)
+			}
+			check(t, deliver("another change"))
+			if err := deliver("change"); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
 }

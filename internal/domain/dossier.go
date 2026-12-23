@@ -479,13 +479,13 @@ func DeriveRisk(d Dossier, irreversibleEffect bool) Risk {
 		return Risk{RiskIrreversible, "irreversible side effect recorded", "passing required probe; the policy authorizes the effect itself (SPEC §9.7, §9.10)"}
 	case irreversibleTaskTypes[taskType]:
 		return Risk{RiskIrreversible, "task_type " + taskType, "passing required probe; the policy authorizes the effect itself (SPEC §9.7, §9.10)"}
-	case allDocsTargets(d.RepoTargets):
+	case d.Bundled() || allDocsTargets(d.RepoTargets): // files without a checkout are no code
 		return Risk{RiskDocsMechanical, "docs/test-only or no repo change", "build/vet + any declared check"}
 	}
 	return Risk{RiskCodeConfig, "code or config paths", "passing required probe"}
 }
 
-// allDocsTargets is true when no repo is targeted, or every target names only docs/test paths.
+// allDocsTargets is true when every target names only docs/test paths.
 func allDocsTargets(targets []RepoTarget) bool {
 	for _, t := range targets {
 		if len(t.PathsHint) == 0 {

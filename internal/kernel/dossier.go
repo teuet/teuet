@@ -459,16 +459,17 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		}
 	}
 	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
-		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev &&
-		slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation
+		// only. So does a missing command check, which only a person can add.
+		humanCheck := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.Required && !check.Kind.IsCommand()
-		}) {
-		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation only.
+		})
 		res, err := c.acceptance(d)
 		if err != nil {
 			return "", err
 		}
-		if res.human.Decision == "" && !res.blockingReview {
+		if (humanCheck && res.human.Decision == "" && !res.blockingReview) || res.missing == missingCommandCheck {
 			return domain.WaitHuman, nil
 		}
 	}

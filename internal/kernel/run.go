@@ -820,7 +820,8 @@ func validateBundle(req RunReceipt, evidence receiptEvidence) error {
 }
 
 // refuseRepeatedBundle keeps the verdicts and check results of an earlier delivery of this
-// goal revision from counting again for the same bundle.
+// goal revision from counting again for the same bundle. An approval belongs to the content, so
+// an approved bundle may return after another delivery replaced it.
 func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence) error {
 	if evidence.artifacts[*evidence.delivery].Type != domain.ArtifactBundle {
 		return nil
@@ -838,10 +839,42 @@ func (c command) refuseRepeatedBundle(d domain.Dossier, evidence receiptEvidence
 			return err
 		}
 		if run.Role == domain.RunWorker && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
+			restored, err := c.restoresApproved(d, link.ArtifactSHA256)
+			if err != nil || restored {
+				return err
+			}
 			return invalid("this bundle was already delivered for the current goal; change its files or the goal")
 		}
 	}
 	return nil
+}
+
+// restoresApproved reports whether bundle was approved and never rejected on this goal revision,
+// and another delivery has replaced it since.
+func (c command) restoresApproved(d domain.Dossier, bundle domain.Hash) (bool, error) {
+	if d.Delivery == nil || d.Delivery.ArtifactSHA256 == bundle {
+		return false, nil
+	}
+	verdicts, err := c.tx.Verdicts(c.ctx, d.ID)
+	if err != nil {
+		return false, err
+	}
+	approved := false
+	for _, v := range verdicts {
+		if v.ArtifactSHA256 != bundle || v.IntentRev != d.Intent.Rev || v.DeniedAt != nil {
+			continue
+		}
+		advisory := v.Provenance == domain.VerdictAgent && !dispatch.BlockingReviewFinding(v) &&
+			!strings.HasPrefix(v.IdempotencyKey, dispatch.ReviewDispositionCode+":")
+		if advisory {
+			continue
+		}
+		if v.Decision != domain.DecisionApprove {
+			return false, nil
+		}
+		approved = true
+	}
+	return approved, nil
 }
 
 func validateRepositoryDelivery(d domain.Dossier, repos []domain.RepositoryDelivery, evidence receiptEvidence) error {

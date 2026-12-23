@@ -1162,11 +1162,30 @@ func setZeroCost(receipt *kernel.RunReceipt) {
 // recordReceipt resubmits until the watcher accepts the receipt. A dropped
 // connection (watcher restart) must not abandon a finished lease: the same
 // receipt is idempotent, and the lease stays heartbeated while we retry.
+// A receipt L0 refuses as invalid would be refused again, so a failed receipt with
+// the reason ends the run instead of its lease.
 func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) error {
-	return retryTransient(ctx, func() error {
-		_, err := a.client.RecordReceipt(ctx, receipt)
+	submit := func(receipt kernel.RunReceipt) error {
+		err := retryTransient(ctx, func() error {
+			_, err := a.client.RecordReceipt(ctx, receipt)
+			return err
+		})
+		if errors.Is(err, kernel.ErrInvalid) {
+			fmt.Fprintf(a.stderr(), "receipt of run %s refused: %v\n", receipt.RunID, err)
+		}
 		return err
-	})
+	}
+	err := submit(receipt)
+	if !errors.Is(err, kernel.ErrInvalid) {
+		return err
+	}
+	failed := kernel.RunReceipt{
+		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
+		Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
+	}
+	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
+	return submit(failed)
 }
 
 func retryTransient(ctx context.Context, call func() error) error {

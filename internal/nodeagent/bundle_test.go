@@ -2,6 +2,7 @@ package nodeagent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -318,5 +319,42 @@ func TestOutsideReviewNamesEveryHit(t *testing.T) {
 	if prompt != "" || receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject ||
 		!strings.Contains(receipt.Review.Reason, "list.csv:1 an email address; list.csv:2 ") || !strings.HasSuffix(receipt.Review.Reason, " more") {
 		t.Fatalf("51 hits: prompt = %q, receipt = %+v, review = %+v", prompt, receipt, receipt.Review)
+	}
+}
+
+// refusingClient refuses the first receipt as invalid, like L0 does.
+type refusingClient struct{ *fakeKernelClient }
+
+func (c refusingClient) RecordReceipt(ctx context.Context, req kernel.RunReceipt) (domain.Run, error) {
+	run, err := c.fakeKernelClient.RecordReceipt(ctx, req)
+	if err == nil && len(c.receipts) == 1 {
+		return domain.Run{}, fmt.Errorf("%w: bob's reason", kernel.ErrInvalid)
+	}
+	return run, err
+}
+
+// TestRefusedReceiptEndsRun: whatever the role, a refused receipt is logged and followed by a
+// failed one that ends the run and carries the reason.
+func TestRefusedReceiptEndsRun(t *testing.T) {
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunVerifier, domain.RunMerge, domain.RunCoordinator} {
+		t.Run(string(role), func(t *testing.T) {
+			var log strings.Builder
+			client := refusingClient{&fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &domain.Run{
+				ID: "run", DossierID: ptr(domain.ID("dossier")), Role: role, Runtime: "fake", LeaseEpoch: 3,
+			}}}}}
+			ag := New(Config{NodeID: "node", CASRoot: t.TempDir(), Stderr: &log}, client, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime})
+			if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || len(client.receipts) != 2 {
+				t.Fatalf("RunOnce = %v, %v, receipts = %+v, want the refused and the failed one", worked, err, client.receipts)
+			}
+			got := client.receipts[1]
+			if got.RunID != "run" || got.LeaseEpoch != 3 || got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) {
+				t.Errorf("failed receipt = %+v", got)
+			}
+			for where, text := range map[string]string{"receipt": got.ErrorMessage, "log": log.String()} {
+				if !strings.Contains(text, "bob's reason") {
+					t.Errorf("%s = %q, want the reason", where, text)
+				}
+			}
+		})
 	}
 }
