@@ -24,11 +24,15 @@ export function humanToken(prefix, token) {
 
 export const waitOnLabel = (on) => humanToken("wait.on", on || "none");
 
+// Mirrors dispatch.VendorWaitPrefix; the author's vendor follows it.
+const VENDOR_WAIT_PREFIX = "waiting for a reviewer of another vendor than ";
+
 // Plain sentence for a kernel-derived wait; ask kinds, dependency states, and reason codes are translated.
 export function waitDetailText(w) {
   const { token, held_predicate: held } = w.detail;
   if (held) return t("wait.detail.held", { token: held });
   const key = w.waiting_on === "human" || w.waiting_on === "deps" ? w.waiting_on : w.waiting_on === "none" ? "review" : "reason";
+  if (key === "reason" && token?.startsWith(VENDOR_WAIT_PREFIX)) return t("wait.otherVendor", { vendor: token.slice(VENDOR_WAIT_PREFIX.length) });
   const word = key === "human" ? humanToken("status", token) : humanToken("reason", token);
   return key === "reason" && !token ? t("wait.waitingFor", { what: waitOnLabel(w.waiting_on) }) : t(`wait.detail.${key}`, { token: word });
 }

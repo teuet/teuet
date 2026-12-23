@@ -571,6 +571,8 @@ type PipelineStep struct {
 	DurationSeconds *float64       `json:"duration_seconds,omitempty"`
 	SkipReason      string         `json:"skip_reason,omitempty"`
 	ReviewDecision  Decision       `json:"review_decision,omitempty"`
+	// OtherVendorThan is the author's vendor while the stage's queued run waits for another one (SPEC §4.3).
+	OtherVendorThan string `json:"other_vendor_than,omitempty"`
 	// Findings counts the audit stage's findings by state; set only when there are any.
 	Findings map[FindingState]int `json:"findings,omitempty"`
 	// Artifacts are the plan/design artifact hashes behind a Requirement or Design step, oldest first.

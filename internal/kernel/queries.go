@@ -1345,36 +1345,58 @@ func describeRuns(runs []domain.Run, dag []domain.DAGNode) []domain.ActiveRun {
 	return out
 }
 
-// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
-// more specific wait. An audit does not hold its item, so its wait is not the item's.
-func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
+// queuedStage is an item's queued review or audit.
+type queuedStage struct {
+	dossier domain.ID
+	role    domain.RunRole
+}
+
+// vendorWaits names the author's vendor for each queued review or audit of the given items that
+// waits for another one.
+func vendorWaits(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) (map[queuedStage]string, error) {
 	var nodes []domain.Node
 	var pools []domain.PoolSnapshot
+	held := map[queuedStage]string{}
 	for _, run := range runs {
-		if run.Role != domain.RunReviewer || run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil || run.DossierID == nil {
+		if run.Role != domain.RunReviewer && run.Role != domain.RunAuditor || run.SampleReview() ||
+			run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil {
 			continue
 		}
-		i := slices.IndexFunc(waits, func(w domain.DossierWait) bool {
-			return w.DossierID == *run.DossierID && w.Detail != nil && w.Detail.Token == acceptanceReview
-		})
-		if i < 0 || byDossier[*run.DossierID].Intent.Rev != run.IntentRev {
+		d, ok := byDossier[ptrID(run.DossierID)]
+		if !ok || domain.TerminalState(d.State) || d.Intent.Rev != run.IntentRev {
 			continue
 		}
 		if nodes == nil {
 			var err error
 			if nodes, err = r.Nodes(ctx); err != nil {
-				return err
+				return nil, err
 			}
 			if pools, err = r.Pools(ctx, nil); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		reason, err := dispatch.VendorWait(ctx, r, byDossier[*run.DossierID], run, nodes, pools, runs, now)
+		reason, err := dispatch.VendorWait(ctx, r, d, run, nodes, pools, runs, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if reason != "" {
-			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: reason}
+			held[queuedStage{d.ID, run.Role}] = strings.TrimPrefix(reason, dispatch.VendorWaitPrefix)
+		}
+	}
+	return held, nil
+}
+
+// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
+// more specific wait. An audit does not hold its item, so its wait is not the item's.
+func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
+	held, err := vendorWaits(ctx, r, byDossier, runs, now)
+	if err != nil {
+		return err
+	}
+	for i, w := range waits {
+		vendor := held[queuedStage{w.DossierID, domain.RunReviewer}]
+		if vendor != "" && w.Detail != nil && w.Detail.Token == acceptanceReview {
+			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: dispatch.VendorWaitPrefix + vendor}
 		}
 	}
 	return nil

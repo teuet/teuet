@@ -24,7 +24,8 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		if err != nil {
 			return domain.BoardView{}, err
 		}
-		goals, err := loadGoals(ctx, r, dossiers, nil, utc(s.clock.Now()))
+		asOf := utc(s.clock.Now())
+		goals, err := loadGoals(ctx, r, dossiers, nil, asOf)
 		if err != nil {
 			return domain.BoardView{}, err
 		}
@@ -32,6 +33,18 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		facts, err := collectFacts(ctx, r, dossiers, runs)
 		if err != nil {
 			return domain.BoardView{}, err
+		}
+		held, err := vendorWaits(ctx, r, indexDossiers(dossiers), runs, asOf)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		for stage, vendor := range held {
+			switch f := facts[stage.dossier]; stage.role {
+			case domain.RunReviewer:
+				f.reviewNot = vendor
+			case domain.RunAuditor:
+				f.auditNot = vendor
+			}
 		}
 		mergeFoldedFacts(dossiers, facts)
 		board := buildBoardView(goals, runs, facts)

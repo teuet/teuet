@@ -180,6 +180,7 @@ function summaryText(view, stage, cell) {
   const step = (cell?.pipeline || []).find((p) => p.stage === stage);
   const status = step?.status || "pending";
   if (status === "skipped") return step.skip_reason ? t(`detail.skip.${step.skip_reason}`) : word(status);
+  if (step?.other_vendor_than) return t("wait.otherVendor", { vendor: step.other_vendor_than });
   // A stage the pipeline has not reached yet carries no result to report; a stage whose run failed states why
   // it failed, not whatever zero-evidence phrasing its own case below would otherwise print (goal item 3).
   if (status === "pending") return t("detail.notReached");
@@ -323,7 +324,7 @@ function stageBody(ctx, item, stage, cell) {
   const view = item.view;
   const art = (sha, title) => evidence(t("detail.evidence"), () => ctx.openArtifact?.(sha, title));
   const none = () => [el("p", { class: "muted small" }, t("detail.nothing"))];
-  const status = (cell?.pipeline || []).find((p) => p.stage === stage)?.status;
+  const { status, other_vendor_than: held } = (cell?.pipeline || []).find((p) => p.stage === stage) || {};
   let rows = [];
   if (stage === "work") {
     const d = view.dossier;
@@ -383,7 +384,8 @@ function stageBody(ctx, item, stage, cell) {
   } else if (stage === "audit") {
     // Bug fix (goal item 3): an audit that ran and raised nothing still shows the auditor's own
     // run(s), never a blank body for "Nothing recorded for this stage" while runs succeeded.
-    const auditRuns = (view.runs || []).filter((r) => r.role === "auditor");
+    // A run held back for another vendor has not started; the summary says what it waits for.
+    const auditRuns = (view.runs || []).filter((r) => r.role === "auditor" && (r.outcome || !held));
     const findingRows = (view.findings || []).map((f) => {
       const open = f.state === "open" && ctx.isHuman;
       const go = (name) => act(ctx, item, name, { finding: f });

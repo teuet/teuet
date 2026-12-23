@@ -27,6 +27,8 @@ type dossierFacts struct {
 	probed        bool // the intent declares probe checks, so a verify stage applies
 	requirement   noteFacts
 	design        noteFacts
+	reviewNot     string            // the author's vendor while the queued review waits for another one
+	auditNot      string            // the same for the queued audit
 	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
 }
 
@@ -591,6 +593,8 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 	switch {
 	case anyActive(runs):
 		st.Status = domain.PipelineRunning
+	case f.reviewNot != "": // earlier verdicts do not speak for the review that waits
+		st.OtherVendorThan = f.reviewNot
 	case len(vs) > 0:
 		v := vs[len(vs)-1]
 		st.ReviewDecision = v.Decision
@@ -631,6 +635,8 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 		st.Status = domain.PipelineRunning
 	case open: // an open finding waits for the owner to acknowledge or dismiss it
 		st.Status = domain.PipelineWaitingHuman
+	case f.auditNot != "":
+		st.OtherVendorThan = f.auditNot
 	case len(f.findings) > 0: // the audit ran and raised findings; that is not a failed run
 		st.Status = domain.PipelineFlagged
 	case runFailed(lastRun(runs)):
@@ -695,7 +701,9 @@ func needsHuman(state domain.DossierState, wait domain.WaitingOn) bool {
 }
 
 // headline picks the stage that holds the item now: one waiting on a person, else one running, else a failed one,
-// else the first pending one; a finished item rests on its last stage. Since is when the stage before it ended.
+// else a pending one; a finished item rests on its last stage. Since is when the stage before it ended.
+// Of a delivered item's pending stages, a review or audit held back for another vendor comes before the first
+// (a check may be queued beside it), but an audit never speaks for a review that is only queued.
 // A confirmed item rests on Confirm, including when there is later feedback or a historical failure.
 func headline(state domain.DossierState, steps []domain.PipelineStep, wait domain.WaitingOn, blockedBy []domain.ID, handles map[domain.ID]string) domain.CellHeadline {
 	candidates := []domain.PipelineStatus{domain.PipelineWaitingHuman, domain.PipelineRunning, domain.PipelineFailed, domain.PipelinePending}
@@ -710,6 +718,14 @@ func headline(state domain.DossierState, steps []domain.PipelineStep, wait domai
 		if i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Status == status }); i >= 0 {
 			at = i
 			break
+		}
+	}
+	if state == domain.DossierDelivered && steps[at].Status == domain.PipelinePending {
+		i := slices.IndexFunc(steps, func(s domain.PipelineStep) bool {
+			return s.OtherVendorThan != "" || s.Stage == domain.StageReview && s.Status == domain.PipelinePending
+		})
+		if i >= 0 && steps[i].OtherVendorThan != "" {
+			at = i
 		}
 	}
 	h := domain.CellHeadline{Stage: steps[at].Stage, Name: steps[at].Name, Status: steps[at].Status, WaitingOn: wait, BlockedBy: []string{}}

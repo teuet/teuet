@@ -282,6 +282,7 @@
      the row wider than the screen (SPEC §14.1): it wraps to a second line instead of scrolling. */
   .w-row[data-landed="false"] .w-stages { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; justify-self: stretch; }
   .w-row[data-landed="false"] .w-early, .w-row[data-landed="false"] .w-track, .w-row[data-landed="false"] .w-flag { display: contents; }
+  .w-row[data-hl="waitingVendor"] .w-phrase { white-space: normal; overflow-wrap: anywhere; } /* the vendor's name comes last */
   .w-row[data-landed="false"] .w-reruns { flex: 1 1 44px; display: grid; place-items: center; height: 44px; }
   .w-row[data-landed="false"] .cell, .w-row[data-landed="false"] .w-mark { flex: 1 1 44px; width: auto; height: 44px; }
 }
