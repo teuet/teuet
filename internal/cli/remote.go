@@ -192,6 +192,9 @@ type operatorLedger interface {
 	ApproveProposal(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(ctx context.Context, actor domain.Principal, req kernel.RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(ctx context.Context, actor domain.Principal, req kernel.RollbackGenomeRequest) (domain.GenomeVersion, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
+	AddRule(ctx context.Context, actor domain.Principal, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, actor domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, actor domain.Principal, req kernel.DefectReport) error
 	SetRollingCap(ctx context.Context, actor domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
@@ -263,6 +266,9 @@ type commandClient interface {
 	ApproveProposal(ctx context.Context, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(ctx context.Context, req kernel.RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(ctx context.Context, req kernel.RollbackGenomeRequest) (domain.GenomeVersion, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
+	AddRule(ctx context.Context, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, req kernel.DefectReport) error
 	SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
@@ -414,6 +420,18 @@ func (r remoteLedger) RejectProposal(ctx context.Context, _ domain.Principal, re
 
 func (r remoteLedger) RollbackGenome(ctx context.Context, _ domain.Principal, req kernel.RollbackGenomeRequest) (domain.GenomeVersion, error) {
 	return r.commandClient.RollbackGenome(ctx, req)
+}
+
+func (r remoteLedger) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
+	return r.commandClient.Rules(ctx)
+}
+
+func (r remoteLedger) AddRule(ctx context.Context, _ domain.Principal, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error) {
+	return r.commandClient.AddRule(ctx, req)
+}
+
+func (r remoteLedger) DecideRule(ctx context.Context, _ domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error) {
+	return r.commandClient.DecideRule(ctx, ruleID, keep, reason)
 }
 
 func (r remoteLedger) SetAutonomy(ctx context.Context, _ domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error) {

@@ -33,6 +33,9 @@ func (rt router) reads() {
 	readView(rt, "GET /api/v1/views/goals", svc.GoalsView)
 	readView(rt, "GET /api/v1/views/board", svc.BoardView)
 	readView(rt, "GET /api/v1/views/evolution", svc.EvolutionView)
+	query(rt, "GET /api/v1/rules", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
+		return svc.Rules(r.Context())
+	})
 	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.DossierView, error) {
 		view, err := svc.DossierView(r.Context(), domain.ID(r.PathValue("id")))
 		if err != nil {

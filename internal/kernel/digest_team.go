@@ -17,7 +17,7 @@ func (c command) sweepRelayedDigests() error {
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
 			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied,
-			domain.EventDigestRelayedSent,
+			domain.EventPolicyPromoted, domain.EventDigestRelayedSent,
 		},
 	})
 	if err != nil {
@@ -39,7 +39,25 @@ func (c command) sweepRelayedDigests() error {
 	verdicts := make(map[domain.ID][]domain.Verdict)
 	steers := make(map[domain.ID][]domain.Steer)
 	for _, row := range rows {
-		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 || sent[row.EntityID] {
+		if sent[row.EntityID] {
+			continue
+		}
+		if row.Kind == domain.EventPolicyPromoted && (row.Actor.Kind == domain.PrincipalL3 || row.Actor.Kind == domain.PrincipalKernel || row.Detail.ReasonCode == "owner_veto") && row.Detail.ReasonCode != "seed" {
+			owners, err := c.digestAddressees()
+			if err != nil {
+				return err
+			}
+			summary := fmt.Sprintf("Policy %s updated by %s", row.EntityID, row.Actor.ID)
+			if row.Detail.ReasonCode != "" {
+				summary += " (" + row.Detail.ReasonCode + ")"
+			}
+			for _, human := range owners {
+				items[human] = append(items[human], item{row.EntityID, summary})
+			}
+			sent[row.EntityID] = true
+			continue
+		}
+		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 {
 			continue
 		}
 		dossierID := *row.DossierID

@@ -197,10 +197,6 @@ type Reader interface {
 	GenomeVersions(ctx context.Context, track domain.GenomeTrack) ([]domain.GenomeVersion, error)
 	Proposal(context.Context, domain.ID) (domain.Proposal, error)
 	Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error)
-	Experiment(context.Context, domain.ID) (domain.Experiment, error)
-	Experiments(ctx context.Context, activeOnly bool) ([]domain.Experiment, error)
-	ExperimentAssignments(ctx context.Context, experimentID domain.ID) ([]domain.ExperimentAssignment, error)
-	DossierAssignments(ctx context.Context, dossierID domain.ID) ([]domain.ExperimentAssignment, error)
 	ShadowObservations(ctx context.Context, proposalID domain.ID) ([]domain.ShadowObservation, error)
 
 	// Team reads (SPEC §2.4, §7.1–§7.7, §9.2, §9.7, §14.1).
@@ -317,7 +313,7 @@ type Tx interface {
 	UpsertBudgetPolicy(context.Context, domain.BudgetPolicy, domain.AuditRow) error
 
 	// Self-review and evolution writes; every mutation commits with its audit/outbox pair (SPEC §1.3 K3, §5, §6).
-	// UpdateAuditFinding, UpdateBlindSample, UpdateProposal, and UpdateExperiment compare expected current state;
+	// UpdateAuditFinding, UpdateBlindSample, and UpdateProposal compare expected current state;
 	// InsertGenomeVersion deactivates any prior active version for the same track when Active is true.
 	InsertAuditFinding(context.Context, domain.AuditFinding, domain.AuditRow) error
 	UpdateAuditFinding(context.Context, domain.FindingState, domain.AuditFinding, domain.AuditRow) error
@@ -327,10 +323,6 @@ type Tx interface {
 	InsertGenomeVersion(context.Context, domain.GenomeVersion, domain.AuditRow) error
 	InsertProposal(context.Context, domain.Proposal, domain.AuditRow) error
 	UpdateProposal(context.Context, domain.ProposalState, domain.Proposal, domain.AuditRow) error
-	InsertExperiment(context.Context, domain.Experiment, domain.AuditRow) error
-	UpdateExperiment(context.Context, domain.ExperimentState, domain.Experiment, domain.AuditRow) error
-	InsertExperimentAssignment(context.Context, domain.ExperimentAssignment, domain.AuditRow) error
-	IncrementAssignmentDeviation(ctx context.Context, experimentID, dossierID domain.ID, event domain.AuditRow) error
 	InsertShadowObservation(context.Context, domain.ShadowObservation, domain.AuditRow) error
 
 	// Team writes; every mutation commits with its audit/outbox pair (SPEC §1.3 K3, §7.5–§7.7, §9.2).

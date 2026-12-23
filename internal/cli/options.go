@@ -373,7 +373,7 @@ func dossierFlags(p *options, add bool) dossierOptions {
 		title:      p.String("title", "", "short title, at most 80 characters (optional; derived from the goal when empty)"),
 		acceptance: checks(p),
 		complexity: optional(p, "complexity", "complexity tier (S, M, or L)", nonempty[domain.ComplexityTier]),
-		taskType:   p.String("task-type", "", "task type for routing and canary stratification"),
+		taskType:   p.String("task-type", "", "task type for routing"),
 		tags:       repeated(p, "tag", "repo/stack tag for routing and anti-patterns (repeatable)", nonempty[string]),
 		dependsOn:  repeated(p, "depends-on", "dependency dossier ID (repeatable)", nonempty[domain.ID]),
 		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"release/1","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {

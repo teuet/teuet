@@ -62,7 +62,7 @@ func TestRequestsKeepEveryField(t *testing.T) {
 		MinModelTier: ptr(domain.TierMid), RequiredCapabilities: []string{"not:codex"},
 	})
 	keepsFields(t, domain.DossierDraft{RepoTargets: []domain.RepoTarget{}}) // --no-repo
-	keepsFields(t, kernel.StartExperimentRequest{ProposalID: "p", ObservationWindow: 14 * 24 * time.Hour})
+	keepsFields(t, kernel.AddRuleRequest{Text: "Run gofmt", Role: domain.RunWorker, Why: "item-1", ForAll: true})
 }
 
 func keepsFields[T any](t *testing.T, want T) {

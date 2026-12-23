@@ -185,26 +185,20 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	equal(t, "single proposal submitted after retry", len(props), 1)
 	proposal, err := f.l0.RunProposalReplay(f.ctx(), owner, props[0].ID)
 	check(t, err)
-	equal(t, "proposal entered shadowing", proposal.State, domain.ProposalShadowing)
+	equal(t, "proposal stays promoted after optional replay", proposal.State, domain.ProposalPromoted)
 
 	// 4. Shadow lease expiry: stale RecordShadowResult/RecordReceipt rejected before and
-	// after sweep; sweep marks lease_lost with zero dossier attempts and retries shadow run.
-	// A shadow pair re-runs live work, so it pairs a delivered dossier whose worker run ended
-	// after the replay, never the confirmed failures behind the proposal. That delivery's own
-	// audit runs on the audit node first, as in part 1.
+	// after sweep; sweep marks lease_lost with zero dossier attempts.
 	baseDossier := f.delivered(f.create(domain.DossierDraft{
 		Intent: domain.IntentDraft{Goal: "Live work for the shadow pair"}, RequiredCapabilities: []string{m1Runtime},
 		Tags: []string{"service"}, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
 	}), domain.DossierDelivered)
 	baselineRun := f.completedWorker(baseDossier, "router-v1", m1Runtime, false, 15)
 	attemptsBeforeShadow := len(f.dossier(baseDossier.ID).Attempts)
-	f.sweep()
-	liveAudit := mustPull(t, f.fleet, "audit-node")
-	equal(t, "live delivery audit", liveAudit.Role, domain.RunAuditor)
-	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal("audit-node"), kernel.RunReceipt{
-		RunID: liveAudit.ID, LeaseEpoch: liveAudit.LeaseEpoch, Outcome: domain.RunSucceeded,
+	f.enqueue(dispatch.EnqueueRequest{
+		DossierID: baseDossier.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled,
+		ShadowProposalID: &proposal.ID, ShadowOfRunID: &baselineRun.ID, TriggerKind: "shadow",
 	})
-	check(t, err)
 	firstShd := mustPull(t, f.fleet, "exec-node")
 	if firstShd.ShadowProposalID == nil || *firstShd.ShadowProposalID != proposal.ID {
 		t.Fatalf("expected shadow lease for %s, got %+v", proposal.ID, firstShd)
@@ -236,21 +230,6 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 		RunID: firstShd.ID, LeaseEpoch: firstShd.LeaseEpoch, Result: staleObs,
 	})
 	expectError(t, err, kernel.ErrStaleEpoch)
-
-	replacementShd := f.queuedRun(&baseDossier.ID, domain.RunWorker, true)
-	if replacementShd.ID == firstShd.ID {
-		t.Fatalf("expected fresh shadow run ID distinct from %s", firstShd.ID)
-	}
-	shdHost := &observedRuntimeHost{Host: plugin.NewHost(), t: t}
-	shdAgent := f.agent("exec-node", m1Runtime, map[domain.ID]string{repo.ID: git.root}, shdHost)
-	worked, err = shdAgent.RunOnce(f.ctx())
-	check(t, err)
-	equal(t, "replacement shadow executed", worked, true)
-
-	proposal = f.proposal(proposal.ID)
-	if proposal.ShadowReport == nil || !proposal.ShadowReport.Passed || proposal.ShadowReport.PairedCount != 1 {
-		t.Fatalf("expected passing shadow report after retry, got %+v", proposal.ShadowReport)
-	}
 	pairedEvents(t, f.db)
 }
 
@@ -308,14 +287,14 @@ func TestM2ShadowIsolation(t *testing.T) {
 	near(t, "baseline CostPerConfirmed", *costBefore.Reading.Value, 2.0)
 	near(t, "baseline dossier cost", *baseViewBefore.Cost.Value, 2.0)
 
-	// Advance proposal to ProposalShadowing.
+	// Submit proposal and run optional replay.
 	prop, err := f.l0.SubmitProposal(f.ctx(), owner, kernel.SubmitProposalRequest{
 		Draft: scopedProposal([]domain.ID{dBase.ID, dBase2.ID}),
 	})
 	check(t, err)
 	prop, err = f.l0.RunProposalReplay(f.ctx(), owner, prop.ID)
 	check(t, err)
-	equal(t, "shadowing state", prop.State, domain.ProposalShadowing)
+	equal(t, "proposal state after optional replay", prop.State, domain.ProposalDraft)
 
 	// Lease an active shadow run on dBase AND manually enqueue/lease a costly shadow run on dLive.
 	shdRun := f.enqueue(dispatch.EnqueueRequest{
@@ -438,58 +417,24 @@ func TestM2EmergencyRollbackOverridesActivePins(t *testing.T) {
 	check(t, err)
 	equal(t, "promoted label", promoted.Label, "policy-v2")
 
-	// Create one open dossier and one confirmed dossier pinned to policy-v2.
+	// Create one open, one running, and one confirmed dossier pinned to policy-v2.
 	dOpen := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Open work on policy-v2"}})
+	dRunning := f.delivered(f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Running work on policy-v2"}}), domain.DossierRunning)
 	dDone := f.delivered(f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Confirmed work on policy-v2"}}), domain.DossierConfirmed)
 	equal(t, "open dossier pinned to v2", dOpen.PolicyPackVer, "policy-v2")
+	equal(t, "running dossier pinned to v2", dRunning.PolicyPackVer, "policy-v2")
 	equal(t, "confirmed dossier pinned to v2", dDone.PolicyPackVer, "policy-v2")
-
-	// Also attach an experiment assignment pinned to policy-v2 to confirm ITT initial arm is
-	// preserved while PinDeviations increments on emergency rollback (SPEC §6.6).
-	propID := f.ids.NewID()
-	expID := f.ids.NewID()
-	f.update(func(tx store.Tx) error {
-		p := domain.Proposal{
-			ID: propID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe,
-			Title: "Rollback pin test", CreatedBy: owner, BaseGenomeVer: 2, State: domain.ProposalCanary,
-			CreatedAt: f.clock.Now(), ExpiresAt: f.clock.Now().Add(14 * 24 * time.Hour), UpdatedAt: f.clock.Now(),
-		}
-		if err := tx.InsertProposal(f.ctx(), p, f.event(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil)); err != nil {
-			return err
-		}
-		x := domain.Experiment{
-			ID: expID, ProposalID: propID, Layer: domain.LayerPolicy, State: domain.ExperimentActive,
-			ControlVer: "policy-v2", TreatmentVer: "proposal:" + string(propID), FrozenMetricDefVer: 1, FrozenOpposingVer: "policy-v2",
-			CanaryShare: 0.1, MinMeaningfulEffect: 0.05, ObservationWindow: 24 * time.Hour, StopLossLine: 0.2,
-			DefectMarginPP: 0.02, CorrectionMarginRel: 0.10, Alpha: 0.05,
-			StartedAt: f.clock.Now(), WindowEndsAt: f.clock.Now().Add(24 * time.Hour),
-		}
-		if err := tx.InsertExperiment(f.ctx(), x, f.event(domain.EventExperimentStarted, domain.EntityExperiment, x.ID, nil)); err != nil {
-			return err
-		}
-		a := domain.ExperimentAssignment{
-			ExperimentID: expID, DossierID: dOpen.ID, Arm: domain.ArmControl, ClusterKey: "KR:" + string(dOpen.KRID),
-			Stratum: "unspecified/", AssignedPolicyVer: "policy-v2", AssignedAt: f.clock.Now(),
-		}
-		return tx.InsertExperimentAssignment(f.ctx(), a, f.event(domain.EventExperimentStarted, domain.EntityExperiment, expID, &dOpen.ID))
-	})
 
 	rolled, err := f.l0.RollbackGenome(f.ctx(), owner, kernel.RollbackGenomeRequest{
 		Track: domain.TrackPolicyPack, Reason: "emergency rollback",
 	})
 	check(t, err)
 	equal(t, "rollback label", rolled.Label, "policy-v3")
-	equal(t, "open dossier pin overridden", f.dossier(dOpen.ID).PolicyPackVer, "policy-v3")
+	equal(t, "open dossier pin preserved", f.dossier(dOpen.ID).PolicyPackVer, "policy-v2")
+	equal(t, "running dossier pin preserved", f.dossier(dRunning.ID).PolicyPackVer, "policy-v2")
 	equal(t, "confirmed dossier pin unchanged", f.dossier(dDone.ID).PolicyPackVer, "policy-v2")
-
-	var assigns []domain.ExperimentAssignment
-	f.view(func(r store.Reader) (err error) {
-		assigns, err = r.DossierAssignments(f.ctx(), dOpen.ID)
-		return err
-	})
-	equal(t, "assignment count", len(assigns), 1)
-	equal(t, "ITT arm preserved", assigns[0].Arm, domain.ArmControl)
-	equal(t, "pin deviation counted", assigns[0].PinDeviations, 1)
+	dAfter := f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "New work after rollback"}})
+	equal(t, "new dossier gets rolled-back policy", dAfter.PolicyPackVer, "policy-v3")
 	pairedEvents(t, f.db)
 }
 
@@ -653,7 +598,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 			return false
 		}
 		propID = evo.Proposals[0].ID
-		return evo.Proposals[0].State == domain.ProposalDraft
+		return evo.Proposals[0].State == domain.ProposalPromoted
 	})
 	// CostPerConfirmed must be read after every non-shadow run has an outcome.
 	// A still-running auditor or proposer (the audit node charges $0.02) lands
@@ -703,54 +648,25 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	evoView := decodeJSON[domain.EvolutionView](t, p.runJSON("evolution"))
 	equal(t, "single proposal created for signal cluster", len(evoView.Proposals), 1)
 
-	// 3. Operator runs `teuet proposal replay <id>` -> enters shadowing. A shadow pair re-runs live
-	// work only, so new work arrives: a one-shot node runs its baseline worker, which commits nothing
-	// (a failed first pass at measured $0), then teuet watch enqueues the paired shadow run ->
-	// node-exec runs it in an isolated clone, where the candidate passes, and reports /node/shadow-result.
+	// 3. Operator runs `teuet proposal replay <id>` as optional evidence and checks that the
+	// auto-comparing anti-pattern is already active in policy-v2.
 	execNode.stop()
 	replayed := decodeJSON[domain.Proposal](t, p.runJSON("proposal", "replay", string(propID)))
-	equal(t, "replayed proposal state", replayed.State, domain.ProposalShadowing)
-	p.runJSON("dossier", "add", "--kr", string(kr), "--goal", "Live scoped feature",
-		"--tag", "service", "--repo-target", targetJSON, "--complexity", "S")
-	baseline := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
-		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=0", "TEUET_FAKE_MODE=noop",
-	}, repo, g, "--once")
-	<-baseline.done
-	p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
-		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=5.0",
-	}, repo, g)
-
-	p.poll("shadow run executes and updates ShadowReport", func() bool {
-		prop := decodeJSON[domain.Proposal](t, p.runJSON("proposal", "show", string(propID)))
-		return prop.ShadowReport != nil && prop.ShadowReport.PairedCount >= 1
-	})
-
-	// Verify shadow run caused zero side effects on git HEAD or primary CostPerConfirmed.
-	equal(t, "git HEAD unchanged after shadow run", g.run("rev-parse", "HEAD"), headBeforeShadow)
+	equal(t, "replayed proposal state", replayed.State, domain.ProposalPromoted)
+	if replayed.ReplayReport == nil || !replayed.ReplayReport.Passed {
+		t.Fatalf("expected passing optional replay report: %+v", replayed.ReplayReport)
+	}
+	equal(t, "git HEAD unchanged after optional replay", g.run("rev-parse", "HEAD"), headBeforeShadow)
 	effAfter := decodeJSON[domain.EfficiencyView](t, p.runJSON("efficiency"))
 	costAfter := metricByName(t, effAfter.Primary, metrics.CostPerConfirmed)
 	if costAfter.Reading.Value == nil {
-		t.Fatalf("expected measured CostPerConfirmed after shadow: %+v", costAfter)
+		t.Fatalf("expected measured CostPerConfirmed after replay: %+v", costAfter)
 	}
-	near(t, "primary CostPerConfirmed unchanged by shadow process run", *costAfter.Reading.Value, *costBefore.Reading.Value)
+	near(t, "primary CostPerConfirmed unchanged", *costAfter.Reading.Value, *costBefore.Reading.Value)
 
-	// 4. Operator starts canary via `teuet proposal canary <id>` if shadow passed; verify CLI path.
-	finalProp := decodeJSON[domain.Proposal](t, p.runJSON("proposal", "show", string(propID)))
-	if finalProp.ShadowReport == nil || !finalProp.ShadowReport.Passed {
-		var bc, cc float64
-		if finalProp.ShadowReport != nil && finalProp.ShadowReport.BaselineMeanCost.Value != nil {
-			bc = *finalProp.ShadowReport.BaselineMeanCost.Value
-		}
-		if finalProp.ShadowReport != nil && finalProp.ShadowReport.CandidateMeanCost.Value != nil {
-			cc = *finalProp.ShadowReport.CandidateMeanCost.Value
-		}
-		t.Fatalf("expected passing shadow report from process run: %+v (baseCost=%v candCost=%v)",
-			finalProp.ShadowReport, bc, cc)
-	}
-	exp := decodeJSON[domain.Experiment](t, p.runJSON("proposal", "canary", string(propID), "--minimum-effect", "0.01", "--stop-loss", "0.5"))
-	equal(t, "canary started via CLI", exp.State, domain.ExperimentActive)
-	if strings.TrimSpace(string(exp.ID)) == "" {
-		t.Fatalf("expected non-empty experiment ID: %+v", exp)
+	evoAfter := decodeJSON[domain.EvolutionView](t, p.runJSON("evolution"))
+	if evoAfter.ActivePolicy == nil || evoAfter.ActivePolicy.Label != "policy-v2" || len(evoAfter.AntiPatterns) != 1 || evoAfter.AntiPatterns[0].State != domain.RuleComparing {
+		t.Fatalf("expected comparing anti-pattern in policy-v2: %+v", evoAfter)
 	}
 	checkSQLPairs(t, sqlLedger(t, filepath.Join(p.home, "ledger.sqlite"), true))
 }

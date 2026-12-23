@@ -73,9 +73,6 @@ const STATUS_TONES = {
 
   parked: "warn",
   waiting: "warn",
-  replaying: "rsi",
-  shadowing: "rsi",
-  canary: "rsi",
   awaiting_approval: "warn",
   draft: "muted",
   inconclusive: "warn",

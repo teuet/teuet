@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -39,10 +40,6 @@ func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Ti
 	findings, err := r.AuditFindings(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("audit: read findings: %w", err)
-	}
-	policy, err := activeAuditorPolicy(ctx, r)
-	if err != nil {
-		return nil, fmt.Errorf("audit: read active policy pack: %w", err)
 	}
 
 	dossierByID := make(map[domain.ID]domain.Dossier, len(dossiers))
@@ -85,12 +82,19 @@ func (e *engine) SelectTriggers(ctx context.Context, r store.Reader, now time.Ti
 		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.DossierID, b.DossierID))
 	})
 
-	activeLenses, err := genome.LiveAuditLenses(ctx, r, genome.AuditLensContents(policy.Lenses))
-	if err != nil {
-		return nil, err
-	}
 	for i, trig := range candidates {
-		brief, err := buildAuditContextBrief(ctx, r, dossierByID[trig.DossierID], dossierByID, trig.Kind, activeLenses, policy.Autonomy)
+		d := dossierByID[trig.DossierID]
+		bc, err := genome.ResolveBrief(ctx, r, d.PolicyPackVer, domain.RunAuditor, d.Tags, d.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			bc = genome.BriefContext{}
+		} else if err != nil {
+			return nil, fmt.Errorf("audit: resolve policy pack for %s: %w", d.ID, err)
+		}
+		activeLenses, err := genome.LiveAuditLenses(ctx, r, genome.AuditLensContents(bc.Lenses))
+		if err != nil {
+			return nil, err
+		}
+		brief, err := buildAuditContextBrief(ctx, r, d, dossierByID, trig.Kind, activeLenses, bc.Autonomy)
 		if err != nil {
 			return nil, err
 		}

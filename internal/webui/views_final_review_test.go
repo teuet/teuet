@@ -19,7 +19,7 @@ import (
 // prints in visible text at all -- it churns on every restart and identifies nothing a person acts
 // on, so it stays reachable only as the title tooltip's copyable detail (Fleet raw-id review,
 // supersedes an earlier round that showed it shortened inline); only the node's own build still
-// shows. An Evolution proposal/experiment row — which has no human-chosen handle, only an opaque
+// shows. An Evolution proposal row — which has no human-chosen handle, only an opaque
 // id — never shows that id as if it were one.
 func TestNoRawIdsInViews(t *testing.T) {
 	t.Parallel()
@@ -60,9 +60,9 @@ func TestNoRawIdsInViews(t *testing.T) {
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/insights/evolution")
 		browser.WaitSelector(t, `[data-key="funnel"] .work-row`)
-		n := browser.EvalInt(t, `document.querySelectorAll('[data-key="funnel"] .work-row .handle, [data-key="experiments"] .work-row .handle').length`)
+		n := browser.EvalInt(t, `document.querySelectorAll('[data-key="funnel"] .work-row .handle').length`)
 		if n != 0 {
-			t.Fatalf("evolution proposal/experiment rows print %d bare handle spans, want proposals to carry no opaque id as if it were a handle", n)
+			t.Fatalf("evolution proposal rows print %d bare handle spans, want proposals to carry no opaque id as if it were a handle", n)
 		}
 		browser.AssertClean(t)
 	})
@@ -77,7 +77,7 @@ func init() {
 	for _, w := range []string{
 		"english", "epoch", "intent", "item", "json", "launchagent", "linux", "meta", "objective",
 		"opid", "owner", "posix", "pack", "policy", "powershell", "sha", "sprt", "token", "tokens",
-		"windows", "agent", "auditor", "boot", "canary", "check", "cmd", "exe", "cookie", "event",
+		"windows", "agent", "auditor", "boot", "check", "cmd", "exe", "cookie", "event",
 		"genome", "github", "com", "harness", "install", "invite", "latest", "launchd", "macos",
 		"mint", "node", "proposer", "replay", "router", "service", "shadow", "shell", "shutdown",
 		"spot", "steer", "systemd", "teuet", "true", "false", "user", "wsl", "conf", "kr", "okr",

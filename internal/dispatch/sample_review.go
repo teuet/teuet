@@ -101,6 +101,7 @@ func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d do
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", err
 		}
+		bc = bc.ForItem(d.ID)
 		if bc.Template != "" {
 			fmt.Fprintf(&b, "Role instructions:\n%s\n", bc.Template)
 		}

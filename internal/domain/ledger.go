@@ -367,7 +367,6 @@ const (
 	EntityEvalCase    EntityKind = "eval_case"
 	EntityGenome      EntityKind = "genome_version"
 	EntityProposal    EntityKind = "proposal"
-	EntityExperiment  EntityKind = "experiment"
 	EntityShadow      EntityKind = "shadow_observation"
 
 	// Team entities (SPEC §7.5–§7.7, §9.2, §9.7; auth/config records, not core objects).
@@ -522,8 +521,6 @@ const (
 	EventProposalCreated      EventKind = "proposal.created"
 	EventProposalStageChanged EventKind = "proposal.stage_changed"
 	EventProposalExpired      EventKind = "proposal.expired"
-	EventExperimentStarted    EventKind = "experiment.started"
-	EventExperimentStopped    EventKind = "experiment.stopped"
 	EventPolicyPromoted       EventKind = "policy.promoted"
 	EventPolicyRolledBack     EventKind = "policy.rolled_back"
 	EventShadowRecorded       EventKind = "shadow.recorded"

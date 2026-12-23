@@ -14,7 +14,7 @@ const (
 	TrackPolicyPack  GenomeTrack = "policy_pack"
 )
 
-// EvolutionLayer names the three orthogonal experiment isolation layers (SPEC §6.5).
+// EvolutionLayer names the part of the system a proposal changes (SPEC §6.3).
 type EvolutionLayer string
 
 const (
@@ -43,15 +43,12 @@ func (r LadderRung) Valid() bool {
 	return r >= LadderProbe && r <= LadderGlobalRule
 }
 
-// ProposalState tracks a slow-track evolution proposal through the evidence funnel (SPEC §6.3–§6.8).
+// ProposalState tracks a slow-track evolution proposal (SPEC §6.3–§6.8).
 // There is intentionally no "defer" state (SPEC §6.3).
 type ProposalState string
 
 const (
 	ProposalDraft            ProposalState = "draft"
-	ProposalReplaying        ProposalState = "replaying"
-	ProposalShadowing        ProposalState = "shadowing"
-	ProposalCanary           ProposalState = "canary"
 	ProposalAwaitingApproval ProposalState = "awaiting_approval"
 	ProposalPromoted         ProposalState = "promoted"
 	ProposalRejected         ProposalState = "rejected"
@@ -59,23 +56,12 @@ const (
 	ProposalRolledBack       ProposalState = "rolled_back"
 )
 
-// ExperimentState tracks an online canary experiment (SPEC §6.5–§6.6).
-type ExperimentState string
+type RuleState string
 
 const (
-	ExperimentActive    ExperimentState = "active"
-	ExperimentPassed    ExperimentState = "passed"
-	ExperimentFailed    ExperimentState = "failed"
-	ExperimentStopped   ExperimentState = "stopped"
-	ExperimentCancelled ExperimentState = "cancelled"
-)
-
-// ExperimentArm names the treatment assignment in a canary experiment (SPEC §6.6).
-type ExperimentArm string
-
-const (
-	ArmControl   ExperimentArm = "control"
-	ArmTreatment ExperimentArm = "treatment"
+	RuleActive          RuleState = "active"
+	RuleComparing       RuleState = "comparing"
+	RulePendingApproval RuleState = "pending_approval"
 )
 
 // RouterArmState stores the exponentially decayed Beta posterior for one (runtime, model,
@@ -116,14 +102,20 @@ type RouterStatePayload struct {
 // brief for its role (unscoped), but only a tag that intersects an eval case's pattern tags lets
 // the lens count as covering that case in offline replay (SPEC §6.3, §6.4).
 type Lens struct {
-	ID          ID            `json:"id"`
-	Name        string        `json:"name"`
-	Kind        string        `json:"kind"` // "review" or "audit"
-	Category    AuditCategory `json:"category,omitempty"`
-	Prompt      string        `json:"prompt"`
-	Tags        []string      `json:"tags,omitempty"`
-	Active      bool          `json:"active"`
-	ValidatedAt *time.Time    `json:"validated_at,omitempty"`
+	ID               ID            `json:"id"`
+	Name             string        `json:"name"`
+	Kind             string        `json:"kind"` // "review" or "audit"
+	Category         AuditCategory `json:"category,omitempty"`
+	Prompt           string        `json:"prompt"`
+	Tags             []string      `json:"tags,omitempty"`
+	Active           bool          `json:"active"`
+	ValidatedAt      *time.Time    `json:"validated_at,omitempty"`
+	Author           Principal     `json:"author,omitempty"`
+	Reason           string        `json:"reason,omitempty"`
+	Version          int64         `json:"version,omitempty"`
+	State            RuleState     `json:"state,omitempty"`
+	SourceProposalID *ID           `json:"source_proposal_id,omitempty"`
+	AddedAt          time.Time     `json:"added_at,omitempty"`
 }
 
 // AntiPattern is a ladder-rung-3 instruction injected only when repo/stack tags match (SPEC §6.1, §6.9).
@@ -131,6 +123,10 @@ type AntiPattern struct {
 	ID               ID         `json:"id"`
 	Tags             []string   `json:"tags"`
 	Text             string     `json:"text"`
+	Author           Principal  `json:"author,omitempty"`
+	Reason           string     `json:"reason,omitempty"`
+	Version          int64      `json:"version,omitempty"`
+	State            RuleState  `json:"state,omitempty"`
 	SourceProposalID *ID        `json:"source_proposal_id,omitempty"`
 	AddedAt          time.Time  `json:"added_at"`
 	MatchCount       int        `json:"match_count"`
@@ -141,11 +137,24 @@ type AntiPattern struct {
 type GlobalRule struct {
 	ID                ID         `json:"id"`
 	Text              string     `json:"text"`
+	Role              RunRole    `json:"role,omitempty"`
+	Author            Principal  `json:"author,omitempty"`
+	Reason            string     `json:"reason,omitempty"`
+	Version           int64      `json:"version,omitempty"`
+	State             RuleState  `json:"state,omitempty"`
+	ReplacesRuleID    *ID        `json:"replaces_rule_id,omitempty"`
 	SourceProposalID  *ID        `json:"source_proposal_id,omitempty"`
 	AddedAt           time.Time  `json:"added_at"`
 	HitCount          int        `json:"hit_count"`
 	LastMatchedAt     *time.Time `json:"last_matched_at,omitempty"`
 	DeletionCandidate bool       `json:"deletion_candidate,omitempty"`
+}
+
+type RuleSummary struct {
+	Kind         string     `json:"kind,omitempty"`
+	Rule         GlobalRule `json:"rule"`
+	Items        int        `json:"items"`
+	ControlItems int        `json:"control_items,omitempty"`
 }
 
 // VerifierScript is a ladder-rung-1 zero-token deterministic check specification (SPEC §6.1, §6.9).
@@ -175,8 +184,6 @@ type PolicyThresholds struct {
 	RuleProposalMinConfirmed  int     `json:"rule_proposal_min_confirmed,omitempty"`
 	ProposalWeeklyCap         int     `json:"proposal_weekly_cap,omitempty"`
 	ProposalExpiryDays        int     `json:"proposal_expiry_days,omitempty"`
-	ObservationWindowDays     int     `json:"observation_window_days,omitempty"`
-	PromotionCooldownDays     int     `json:"promotion_cooldown_days,omitempty"`
 	RuleExpiryDays            int     `json:"rule_expiry_days,omitempty"`
 }
 
@@ -226,6 +233,7 @@ type RouterWeightAdjustment struct {
 // PolicyDiff describes the structured candidate change carried by a proposal (SPEC §6.1, §6.3, §6.9–§6.10).
 // TargetFields enumerates every configuration key touched so the forbidden-zone guard can reject violations before application.
 type PolicyDiff struct {
+	Reason                  string                   `json:"reason,omitempty"`
 	TargetFields            []string                 `json:"target_fields,omitempty"`
 	AddVerifierScripts      []VerifierScript         `json:"add_verifier_scripts,omitempty"`
 	RemoveVerifierIDs       []ID                     `json:"remove_verifier_ids,omitempty"`
@@ -280,57 +288,7 @@ type ShadowReport struct {
 	EvaluatedAt         time.Time        `json:"evaluated_at"`
 }
 
-// ArmITTStats reports intention-to-treat outcomes across ALL enrolled dossiers in one arm (SPEC §6.6).
-// Parked, cancelled, and unfinished dossiers MUST be included.
-type ArmITTStats struct {
-	Arm           ExperimentArm `json:"arm"`
-	EnrolledCount int           `json:"enrolled_count"`
-	// ActivatedCount is enrolled dossiers that actually executed a non-shadow run under this
-	// arm's assigned policy pin (SPEC §6.6). A confirmed dossier whose runs all ran under a
-	// deviated or rolled-back pin, or that never ran at all, is enrolled but not activated:
-	// the candidate was never in force on it, so it carries no comparison signal.
-	ActivatedCount              int              `json:"activated_count"`
-	ConfirmedWithinWindow       int              `json:"confirmed_within_window"`
-	UnresolvedCount             int              `json:"unresolved_count"`
-	ConfirmedRate               Reading[float64] `json:"confirmed_rate"`
-	MeanCostUSD                 Reading[float64] `json:"mean_cost_usd"`
-	ActiveCorrections           int              `json:"active_corrections"`
-	CorrectionsPerConfirm       Reading[float64] `json:"corrections_per_confirmed"`
-	EscapedDefects              int              `json:"escaped_defects"`
-	DefectRate                  Reading[float64] `json:"defect_rate"`
-	PinDeviationCount           int              `json:"pin_deviation_count"`
-	InstructionDeviationCount   int              `json:"instruction_deviation_count,omitempty"`
-	InstructionUnavailableCount int              `json:"instruction_unavailable_count,omitempty"`
-	NamedDossiers               []ID             `json:"named_dossiers,omitempty"`
-}
-
-// SequentialTestResult records one always-valid mixture SPRT non-inferiority check (SPEC §6.6).
-type SequentialTestResult struct {
-	Metric       string  `json:"metric"`
-	Margin       float64 `json:"margin"`
-	Alpha        float64 `json:"alpha"`
-	EValue       float64 `json:"e_value"`
-	Threshold    float64 `json:"threshold"`
-	NonInferior  bool    `json:"non_inferior"`
-	Insufficient bool    `json:"insufficient_evidence"`
-}
-
-// CanaryReport summarizes stage-3 online canary evaluation under ITT and sequential non-inferiority (SPEC §6.5–§6.6).
-type CanaryReport struct {
-	ExperimentID       ID                   `json:"experiment_id"`
-	Control            ArmITTStats          `json:"control"`
-	Treatment          ArmITTStats          `json:"treatment"`
-	DefectTest         SequentialTestResult `json:"defect_test"`
-	CorrectionTest     SequentialTestResult `json:"correction_test"`
-	CostLowerOrSimpler bool                 `json:"cost_lower_or_simpler"`
-	StopLossTripped    bool                 `json:"stop_loss_tripped"`
-	InsufficientSample bool                 `json:"insufficient_sample"`
-	Passed             bool                 `json:"passed"`
-	Summary            string               `json:"summary"`
-	EvaluatedAt        time.Time            `json:"evaluated_at"`
-}
-
-// Proposal tracks one signal-triggered candidate harness change through replay, shadow, canary, and approval (SPEC §6.3–§6.9).
+// Proposal tracks one signal-triggered candidate harness change (SPEC §6.3–§6.9).
 type Proposal struct {
 	ID                ID             `json:"id"`
 	Track             GenomeTrack    `json:"track"`
@@ -348,48 +306,11 @@ type Proposal struct {
 	PromotedGenomeVer *int64         `json:"promoted_genome_ver,omitempty"`
 	ReplayReport      *ReplayReport  `json:"replay_report,omitempty"`
 	ShadowReport      *ShadowReport  `json:"shadow_report,omitempty"`
-	CanaryReport      *CanaryReport  `json:"canary_report,omitempty"`
 	State             ProposalState  `json:"state"`
 	DecisionReason    string         `json:"decision_reason,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
 	ExpiresAt         time.Time      `json:"expires_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
-}
-
-// Experiment records a pre-registered online canary experiment isolated by layer (SPEC §6.5–§6.6).
-type Experiment struct {
-	ID                  ID              `json:"id"`
-	ProposalID          ID              `json:"proposal_id"`
-	Layer               EvolutionLayer  `json:"layer"`
-	State               ExperimentState `json:"state"`
-	ControlVer          string          `json:"control_ver"`
-	TreatmentVer        string          `json:"treatment_ver"`
-	FrozenMetricDefVer  int             `json:"frozen_metric_def_ver"`
-	FrozenOpposingVer   string          `json:"frozen_opposing_ver"`
-	CanaryShare         float64         `json:"canary_share"`
-	MinMeaningfulEffect float64         `json:"min_meaningful_effect"`
-	ObservationWindow   time.Duration   `json:"observation_window"`
-	StopLossLine        float64         `json:"stop_loss_line"`
-	DefectMarginPP      float64         `json:"defect_margin_pp"`
-	CorrectionMarginRel float64         `json:"correction_margin_rel"`
-	Alpha               float64         `json:"alpha"`
-	StartedAt           time.Time       `json:"started_at"`
-	WindowEndsAt        time.Time       `json:"window_ends_at"`
-	EndedAt             *time.Time      `json:"ended_at,omitempty"`
-	StopReason          string          `json:"stop_reason,omitempty"`
-}
-
-// ExperimentAssignment pins one dossier's initial cluster-randomized arm for ITT analysis (SPEC §6.6).
-type ExperimentAssignment struct {
-	ExperimentID      ID            `json:"experiment_id"`
-	DossierID         ID            `json:"dossier_id"`
-	ClusterKey        string        `json:"cluster_key"`
-	Stratum           string        `json:"stratum"`
-	Arm               ExperimentArm `json:"arm"`
-	AssignedPolicyVer string        `json:"assigned_policy_ver"`
-	PoolID            *ID           `json:"pool_id,omitempty"`
-	AssignedAt        time.Time     `json:"assigned_at"`
-	PinDeviations     int           `json:"pin_deviations"`
 }
 
 // ShadowObservation records one paired baseline-vs-shadow execution measurement on the same dossier (SPEC §6.4).
@@ -433,6 +354,8 @@ var ForbiddenZoneTargets = []string{
 	"non_inferiority_margins",
 	"autonomy_envelope",
 	"autonomy_taxonomy",
+	"acceptance",
+	"permissions",
 }
 
 // IsForbiddenZoneTarget reports whether field names or sits under a human-only forbidden zone (SPEC §6.10).

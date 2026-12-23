@@ -828,33 +828,24 @@ type EfficiencyView struct {
 	Stale bool `json:"stale,omitempty"`
 }
 
-// LayerCooldown reports an active 7-day post-promotion regression watch window for one evolution layer (SPEC §6.8).
-type LayerCooldown struct {
-	Layer       EvolutionLayer `json:"layer"`
-	PromotedVer int64          `json:"promoted_ver"`
-	Until       time.Time      `json:"until"`
-}
-
 // EvolutionView is the L0-computed Evolution read contract for CLI and web SPA (SPEC §1.3 K4, §6, §14.1–§14.2).
 type EvolutionView struct {
-	ContractVersion   int              `json:"contract_version"`
-	AsOf              time.Time        `json:"as_of"`
-	ColdStartActive   bool             `json:"cold_start_active"`
-	ColdStartUntil    *time.Time       `json:"cold_start_until,omitempty"`
-	LearnedRouting    bool             `json:"learned_routing"`
-	ActiveRouter      *GenomeVersion   `json:"active_router,omitempty"`
-	ActivePolicy      *GenomeVersion   `json:"active_policy,omitempty"`
-	RouterTrajectory  []GenomeVersion  `json:"router_trajectory"`
-	PolicyVersions    []GenomeVersion  `json:"policy_versions"`
-	ActiveExperiments []Experiment     `json:"active_experiments"`
-	LayerCooldowns    []LayerCooldown  `json:"layer_cooldowns"`
-	Proposals         []Proposal       `json:"proposals"`
-	GlobalRules       []GlobalRule     `json:"global_rules"`
-	AntiPatterns      []AntiPattern    `json:"anti_patterns"`
-	VerifierScripts   []VerifierScript `json:"verifier_scripts"`
-	AuditLenses       []Lens           `json:"audit_lenses"`
-	ForbiddenZone     []string         `json:"forbidden_zone"`
-	Evidence          Evidence         `json:"evidence"`
+	ContractVersion  int              `json:"contract_version"`
+	AsOf             time.Time        `json:"as_of"`
+	ColdStartActive  bool             `json:"cold_start_active"`
+	ColdStartUntil   *time.Time       `json:"cold_start_until,omitempty"`
+	LearnedRouting   bool             `json:"learned_routing"`
+	ActiveRouter     *GenomeVersion   `json:"active_router,omitempty"`
+	ActivePolicy     *GenomeVersion   `json:"active_policy,omitempty"`
+	RouterTrajectory []GenomeVersion  `json:"router_trajectory"`
+	PolicyVersions   []GenomeVersion  `json:"policy_versions"`
+	Proposals        []Proposal       `json:"proposals"`
+	GlobalRules      []GlobalRule     `json:"global_rules"`
+	AntiPatterns     []AntiPattern    `json:"anti_patterns"`
+	VerifierScripts  []VerifierScript `json:"verifier_scripts"`
+	AuditLenses      []Lens           `json:"audit_lenses"`
+	ForbiddenZone    []string         `json:"forbidden_zone"`
+	Evidence         Evidence         `json:"evidence"`
 
 	// ProposalBlockers gives each in-flight proposal one plain-language reason it is not
 	// promoting right now, keyed by proposal id (terminal proposals are omitted). TopBlockers

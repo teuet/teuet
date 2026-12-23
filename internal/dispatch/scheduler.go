@@ -829,7 +829,7 @@ queue:
 				if err != nil {
 					return PullResult{}, err
 				}
-				if p.State != domain.ProposalShadowing || !now.Before(p.ExpiresAt) {
+				if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval && p.State != domain.ProposalPromoted) || !now.Before(p.ExpiresAt) {
 					continue
 				}
 			}
@@ -2415,7 +2415,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	rebaseOnly := rebaseOnly(run, queued, lowest)
 	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
 		if run.Role == domain.RunAuditor {
-			return gateQueuedAuditBrief(ctx, tx, queued)
+			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
 		}
 		if run.Role == domain.RunCoordinator {
 			return withCoordinatorContext(ctx, tx, queued)
@@ -2587,6 +2587,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", err
 		}
+		bc = bc.ForItem(d.ID)
 		if bc.Template != "" {
 			fmt.Fprintf(&b, "Role instructions:\n%s\n", bc.Template)
 		}
@@ -2939,31 +2940,59 @@ func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) 
 	return page.Version, domain.RenderKnown(page), nil
 }
 
-// A queued coordinator pack is stored before its lease; the active policy's intent guidance
-// is added at lease time.
+// A queued coordinator pack is stored before its lease; the active coordinator template and
+// each triggered item's pinned coordinator rules are added at lease time via genome.ResolveBrief.
 func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (string, error) {
-	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return brief, nil
-		}
-		return "", err
-	}
-	guidance, _ := domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
-	if guidance == "" {
-		return brief, nil
-	}
 	var pack coord.ContextPack
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
 	}
-	pack.IntentGuidance = guidance
+	var lines []string
+	if _, policy, err := genome.ReadPolicyPack(ctx, r, ""); err == nil {
+		if tmpl := strings.TrimSpace(policy.BriefTemplates[domain.RunCoordinator]); tmpl != "" {
+			lines = append(lines, tmpl)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	type scoped struct {
+		text  string
+		items []string
+	}
+	byRule := map[domain.ID]*scoped{}
+	for _, dc := range pack.Triggered {
+		bc, err := genome.ResolveBrief(ctx, r, dc.Dossier.PolicyPackVer, domain.RunCoordinator, dc.Dossier.Tags, dc.Dossier.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		for _, rule := range bc.GlobalRules {
+			if len(pack.Triggered) == 1 {
+				lines = append(lines, "Rule: "+rule.Text)
+				continue
+			}
+			entry := byRule[rule.ID]
+			if entry == nil {
+				entry = &scoped{text: rule.Text}
+				byRule[rule.ID] = entry
+			}
+			entry.items = append(entry.items, string(dc.Dossier.ID))
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(byRule)) {
+		entry := byRule[id]
+		lines = append(lines, fmt.Sprintf("Rule (for %s): %s", strings.Join(entry.items, ", "), entry.text))
+	}
+	pack.IntentGuidance, _ = domain.RedactText(strings.Join(lines, "\n"))
 	out, err := json.Marshal(pack)
 	return string(out), err
 }
 
-// A queued or failed-over auditor may carry a brief from before lens gating.
-func gateQueuedAuditBrief(ctx context.Context, r store.Reader, brief string) (string, error) {
+// Resolve audit lenses from the item's pinned pack and half (or non-comparing active lenses
+// when the audit has no single item) and keep only lenses with a passing evaluation.
+func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
 	var pack map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
@@ -2972,13 +3001,31 @@ func gateQueuedAuditBrief(ctx context.Context, r store.Reader, brief string) (st
 	if !ok {
 		return brief, nil
 	}
+	policyVer := run.PolicyPackVer
+	var tags []string
+	var dossierID domain.ID
+	if d != nil {
+		policyVer = cmp.Or(d.PolicyPackVer, run.PolicyPackVer)
+		tags = d.Tags
+		dossierID = d.ID
+	}
 	var lenses []genome.AuditLensBrief
-	if err := json.Unmarshal(raw, &lenses); err != nil {
+	bc, err := genome.ResolveBrief(ctx, r, policyVer, domain.RunAuditor, tags, dossierID)
+	if err == nil {
+		lenses = genome.AuditLensContents(bc.Lenses)
+	} else if errors.Is(err, store.ErrNotFound) {
+		if err := json.Unmarshal(raw, &lenses); err != nil {
+			return "", err
+		}
+	} else {
 		return "", err
 	}
 	live, err := genome.LiveAuditLenses(ctx, r, lenses)
-	if err != nil || len(live) == len(lenses) {
-		return brief, err
+	if err != nil {
+		return "", err
+	}
+	if live == nil {
+		live = []genome.AuditLensBrief{}
 	}
 	pack["audit_lenses"], err = json.Marshal(live)
 	if err != nil {

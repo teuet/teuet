@@ -374,7 +374,7 @@ func (t *ledgerTx) DeleteObjective(ctx context.Context, id domain.ID, e domain.A
 var dossierOwnedTables = []string{
 	"steers", "path_claims", "side_effects", "shadow_observations",
 	"probe_results", "artifact_links", "wake_triggers", "audit_findings", "blind_samples",
-	"eval_cases", "experiment_assignments", "dossier_dependencies", "alert_dossiers",
+	"eval_cases", "dossier_dependencies", "alert_dossiers",
 }
 
 // DeleteDossier removes a cancelled dossier `teuet okr prune` found nothing open points at (SPEC

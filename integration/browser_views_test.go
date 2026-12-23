@@ -100,7 +100,7 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 				&& document.querySelector('#view-root .reading-unavail-reason')`)
 		case "evolution":
 			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-rule-id="old-review-rule"][data-deletion-candidate="true"]')
-				&& ['replay', 'shadow', 'canary'].every(stage => document.querySelector('[data-proposal-id="%s"] [data-report="' + stage + '"]'))`, f.proposal.ID))
+				&& ['replay', 'shadow'].every(stage => document.querySelector('[data-proposal-id="%s"] [data-report="' + stage + '"]'))`, f.proposal.ID))
 		}
 		check(t, os.WriteFile(filepath.Join(artifacts, view.name+".png"), page.Screenshot(t), 0o600))
 		page.AssertClean(t)

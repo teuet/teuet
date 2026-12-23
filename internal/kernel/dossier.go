@@ -431,9 +431,11 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	var assignment *domain.ExperimentAssignment
 	if c.s.cfg.Genome != nil {
 		if err := c.ensureGenome(); err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.sweepComparingChanges(); err != nil {
 			return domain.Dossier{}, err
 		}
 		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
@@ -442,25 +444,8 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		}
 		d.PolicyPackVer = active.Label
 	}
-	if c.s.cfg.Evolution != nil {
-		pin, a, err := c.s.cfg.Evolution.AssignDossier(c.ctx, c.tx, d, c.at)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if pin != "" {
-			d.PolicyPackVer = pin
-		}
-		assignment = a
-	}
 	if err := c.tx.InsertDossier(c.ctx, d, ev); err != nil {
 		return domain.Dossier{}, err
-	}
-	if assignment != nil {
-		ev := c.event(domain.EventExperimentStarted, domain.EntityExperiment, assignment.ExperimentID, &d.ID)
-		ev.Detail.ReasonCode = "dossier_enrolled"
-		if err := c.tx.InsertExperimentAssignment(c.ctx, *assignment, ev); err != nil {
-			return domain.Dossier{}, err
-		}
 	}
 	return d, nil
 }

@@ -64,7 +64,7 @@ func TestReplayUnscopedLensCoversNoCase(t *testing.T) {
 	if prop.ReplayReport == nil {
 		t.Fatalf("expected a replay report, got %+v", prop)
 	}
-	if prop.ReplayReport.Passed || prop.State != domain.ProposalRejected {
+	if prop.ReplayReport.Passed || prop.State != domain.ProposalDraft {
 		t.Fatalf("unscoped lens must not pass replay: %+v", prop)
 	}
 	if len(prop.ReplayReport.NamedCasesImproved) != 0 {
@@ -122,7 +122,7 @@ func TestReplayScopedLensCoversOnlyMatchingTags(t *testing.T) {
 		return err
 	})
 
-	if prop.ReplayReport == nil || !prop.ReplayReport.Passed || prop.State != domain.ProposalShadowing {
+	if prop.ReplayReport == nil || !prop.ReplayReport.Passed || prop.State != domain.ProposalDraft {
 		t.Fatalf("scoped lens should pass replay via the matching case: %+v", prop)
 	}
 	if got := prop.ReplayReport.NamedCasesImproved; len(got) != 1 || got[0] != "ec-match" {

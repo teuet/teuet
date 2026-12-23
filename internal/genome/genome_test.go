@@ -87,7 +87,7 @@ func TestEnsureSeededAndActive(t *testing.T) {
 		if err := json.Unmarshal([]byte(policyV1.PayloadJSON), &pp); err != nil {
 			t.Fatalf("unmarshal policyV1 payload: %v", err)
 		}
-		if pp.Thresholds.PromotionCooldownDays != 7 || pp.Thresholds.RuleExpiryDays != 30 || pp.Thresholds.AutoParkDays != 7 {
+		if pp.Thresholds.RuleExpiryDays != 30 || pp.Thresholds.AutoParkDays != 7 {
 			t.Fatalf("unexpected policy seed thresholds: %+v", pp.Thresholds)
 		}
 		if pp.BriefTemplates[domain.RunWorker] == "" || pp.BriefTemplates[domain.RunAuditor] == "" {
@@ -727,7 +727,7 @@ func TestCheckRouterRegression(t *testing.T) {
 					addRuns("old", v2.Label, 5, 5, now.Add(-8*24*time.Hour), nil)
 					proposal := domain.Proposal{
 						ID: "prop-shadow", Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe,
-						Title: "Shadow policy", CreatedBy: humanActor, State: domain.ProposalShadowing,
+						Title: "Shadow policy", CreatedBy: humanActor, State: domain.ProposalDraft,
 						CreatedAt: t0, UpdatedAt: t0, ExpiresAt: now.Add(time.Hour),
 					}
 					requireNoError(t, tx.InsertProposal(ctx, proposal, fixtureEvent(domain.EventProposalCreated, domain.EntityProposal, proposal.ID, t0)))
@@ -991,7 +991,7 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 			ProposalID:        &propID,
 			Layer:             domain.LayerPolicy,
 			LadderRung:        domain.LadderGlobalRule,
-			SkipJustification: "verified via replay+shadow+canary",
+			SkipJustification: "supported by replay and shadow evidence",
 			Diff: domain.PolicyDiff{
 				AddVerifierScripts: []domain.VerifierScript{
 					{ID: "vs-all", Name: "lint", Spec: "lint ./..."},
@@ -1044,21 +1044,7 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 			t.Fatalf("pinned policy-v1 mismatch: bc=%+v err=%v", bcV1, err)
 		}
 
-		// Second promotion in policy layer within 7d fails with ErrCooldownActive.
-		cd, err := mgr.LayerCooldown(ctx, tx, domain.LayerPolicy, tPromote.Add(3*24*time.Hour))
-		if err != nil || cd == nil || cd.PromotedVer != 2 || !cd.Until.Equal(tPromote.Add(PromotionCooldown)) {
-			t.Fatalf("unexpected LayerCooldown: cd=%+v err=%v", cd, err)
-		}
-		_, err = mgr.PromotePolicyPack(ctx, tx, humanActor, PromotePolicyRequest{
-			Layer:      domain.LayerPolicy,
-			LadderRung: domain.LadderProbe,
-			Diff:       domain.PolicyDiff{AddVerifierScripts: []domain.VerifierScript{{ID: "vs-2", Name: "v2", Spec: "ok"}}},
-		}, tPromote.Add(3*24*time.Hour))
-		if !errors.Is(err, ErrCooldownActive) {
-			t.Fatalf("second promotion during cooldown = %v, want ErrCooldownActive", err)
-		}
-
-		// Promotion in audit layer (different layer!) succeeds via relayed L3 with verbatim proof.
+		// Promotion in audit layer succeeds via relayed L3 with verbatim proof (no layer cooldown).
 		v3, err := mgr.PromotePolicyPack(ctx, tx, l3Actor, PromotePolicyRequest{
 			Layer:       domain.LayerAudit,
 			LadderRung:  domain.LadderProbe,
@@ -1069,11 +1055,7 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 			},
 		}, tPromote.Add(3*24*time.Hour))
 		if err != nil || v3.Version != 3 {
-			t.Fatalf("audit layer promotion while policy in cooldown: v3=%+v err=%v", v3, err)
-		}
-		// Policy layer MUST STILL be in cooldown even after audit layer created v3.
-		if cdStill, _ := mgr.LayerCooldown(ctx, tx, domain.LayerPolicy, tPromote.Add(4*24*time.Hour)); cdStill == nil {
-			t.Fatal("policy cooldown cleared prematurely by unrelated audit promotion")
+			t.Fatalf("audit layer promotion: v3=%+v err=%v", v3, err)
 		}
 
 		// StaleRules at tPromote + 30d flags gr-stale (30d unmatched) but not gr-fresh (matched 10d ago).
@@ -1085,7 +1067,7 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 			t.Fatalf("unexpected StaleRules: %+v", stale)
 		}
 
-		// Manual rollback works even during active cooldown and preserves monotonic lineage.
+		// Manual rollback preserves monotonic lineage.
 		if _, err := mgr.Rollback(ctx, tx, l3Actor, RollbackRequest{Track: domain.TrackPolicyPack}, tPromote.Add(4*24*time.Hour)); err == nil {
 			t.Fatal("non-human Rollback succeeded, want error")
 		}
@@ -1103,20 +1085,15 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 			t.Fatalf("unexpected rollback version: %+v", rb)
 		}
 
-		// After 7 days, policy layer cooldown expires and promotion succeeds again.
-		if cdExp, _ := mgr.LayerCooldown(ctx, tx, domain.LayerPolicy, tPromote.Add(PromotionCooldown)); cdExp != nil {
-			t.Fatalf("expected expired cooldown at +7d, got %+v", cdExp)
-		}
+		// Without an explicit target, rollback restores the previous active payload.
 		v5, err := mgr.PromotePolicyPack(ctx, tx, humanActor, PromotePolicyRequest{
 			Layer:      domain.LayerPolicy,
 			LadderRung: domain.LadderProbe,
-			Diff:       domain.PolicyDiff{AddVerifierScripts: []domain.VerifierScript{{ID: "vs-5", Name: "post-cd", Spec: "ok"}}},
-		}, tPromote.Add(PromotionCooldown))
+			Diff:       domain.PolicyDiff{AddVerifierScripts: []domain.VerifierScript{{ID: "vs-5", Name: "post-rb", Spec: "ok"}}},
+		}, tPromote.Add(7*24*time.Hour))
 		if err != nil || v5.Version != 5 {
-			t.Fatalf("post-cooldown promotion failed: v5=%+v err=%v", v5, err)
+			t.Fatalf("post-rollback promotion failed: v5=%+v err=%v", v5, err)
 		}
-
-		// Without an explicit target, rollback restores the previous active payload.
 		previous, err := mgr.Rollback(ctx, tx, humanActor, RollbackRequest{Track: domain.TrackPolicyPack}, tPromote.Add(8*24*time.Hour))
 		requireNoError(t, err)
 		if previous.Version != 6 || previous.PayloadJSON != rb.PayloadJSON {

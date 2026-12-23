@@ -1,10 +1,10 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -151,24 +151,6 @@ func (s *service) RecordShadowResult(ctx context.Context, actor domain.Principal
 	})
 }
 
-func (s *service) StartExperiment(ctx context.Context, actor domain.Principal, req StartExperimentRequest) (domain.Experiment, error) {
-	if !canPlan(actor) && actor != l0 {
-		return domain.Experiment{}, ErrForbidden
-	}
-	if !hasText(string(req.ProposalID)) {
-		return domain.Experiment{}, invalid("experiment requires a proposal ID")
-	}
-	if s.cfg.Evolution == nil {
-		return domain.Experiment{}, invalid("evolution engine is unavailable")
-	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Experiment, error) {
-		if err := c.ensureGenome(); err != nil {
-			return domain.Experiment{}, err
-		}
-		return s.cfg.Evolution.StartExperiment(ctx, c.tx, actor, req, c.at)
-	})
-}
-
 func (s *service) ApproveProposal(ctx context.Context, actor domain.Principal, req ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.Proposal{}, domain.GenomeVersion{}, ErrForbidden
@@ -229,16 +211,7 @@ func (s *service) RollbackGenome(ctx context.Context, actor domain.Principal, re
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
 		}
-		restored, err := s.cfg.Genome.Rollback(ctx, c.tx, actor, req, c.at)
-		if err != nil {
-			return domain.GenomeVersion{}, err
-		}
-		if req.Track == domain.TrackPolicyPack && restored.RolledBackFrom != nil {
-			if err := c.overrideRolledBackPolicyPins(fmt.Sprintf("policy-v%d", *restored.RolledBackFrom), restored.Label); err != nil {
-				return domain.GenomeVersion{}, err
-			}
-		}
-		return restored, nil
+		return s.cfg.Genome.Rollback(ctx, c.tx, actor, req, c.at)
 	})
 }
 
@@ -261,42 +234,333 @@ func (s *service) SetAutonomy(ctx context.Context, actor domain.Principal, polic
 	})
 }
 
-func (c command) overrideRolledBackPolicyPins(rolledBackLabel, restoredLabel string) error {
-	dossiers, err := c.tx.Dossiers(c.ctx)
+func (s *service) writeRule(ctx context.Context, actor domain.Principal, fn func(command, domain.PolicyPackPayload) (genome.PromotePolicyRequest, error)) (domain.GenomeVersion, error) {
+	if !canPlan(actor) {
+		return domain.GenomeVersion{}, ErrForbidden
+	}
+	if s.cfg.Genome == nil {
+		return domain.GenomeVersion{}, invalid("genome manager is unavailable")
+	}
+	return plannerWrite(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
+		if err := c.ensureGenome(); err != nil {
+			return domain.GenomeVersion{}, err
+		}
+		_, payload, err := genome.ReadPolicyPack(ctx, c.tx, "")
+		if err != nil {
+			return domain.GenomeVersion{}, err
+		}
+		req, err := fn(c, payload)
+		if err != nil {
+			return domain.GenomeVersion{}, err
+		}
+		if req.Layer == "" {
+			req.Layer = domain.LayerPolicy
+		}
+		if req.LadderRung == 0 {
+			req.LadderRung = domain.LadderGlobalRule
+		}
+		return s.cfg.Genome.PromotePolicyPack(ctx, c.tx, actor, req, c.at)
+	})
+}
+
+func (s *service) AddRule(ctx context.Context, actor domain.Principal, req AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error) {
+	text, why := strings.TrimSpace(req.Text), strings.TrimSpace(req.Why)
+	if text == "" || !genome.ValidRuleRole(req.Role) || why == "" {
+		return domain.GlobalRule{}, domain.GenomeVersion{}, invalid("rule requires text, --for worker|reviewer|coordinator, and --why")
+	}
+	var saved domain.GlobalRule
+	gv, err := s.writeRule(ctx, actor, func(c command, _ domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+		state := domain.RuleComparing
+		switch {
+		case genome.RuleReachesReviewers(req.Role) && actor.Kind != domain.PrincipalHuman:
+			state = domain.RulePendingApproval
+		case req.ForAll:
+			state = domain.RuleActive
+		}
+		saved = domain.GlobalRule{
+			ID: s.ids.NewID(), Text: text, Role: req.Role, Author: actor, Reason: why,
+			State: state, AddedAt: c.at,
+		}
+		var replaceNow *domain.ID
+		if req.ReplaceRuleID != nil && *req.ReplaceRuleID != "" {
+			id := *req.ReplaceRuleID
+			if state == domain.RuleActive {
+				replaceNow = &id
+			} else {
+				saved.ReplacesRuleID = &id
+			}
+		}
+		return genome.PromotePolicyRequest{
+			SkipJustification: why, ReasonCode: why, ReplaceRuleID: replaceNow,
+			Diff: domain.PolicyDiff{Reason: why, TargetFields: req.TargetFields, AddGlobalRules: []domain.GlobalRule{saved}},
+		}, nil
+	})
+	saved.Version = gv.Version
+	return saved, gv, err
+}
+
+func antiPatternAsRule(ap domain.AntiPattern) domain.GlobalRule {
+	return domain.GlobalRule{
+		ID: ap.ID, Text: ap.Text, Author: ap.Author, Reason: ap.Reason,
+		Version: ap.Version, State: ap.State, SourceProposalID: ap.SourceProposalID, AddedAt: ap.AddedAt,
+	}
+}
+
+func lensAsRule(l domain.Lens) domain.GlobalRule {
+	role := domain.RunReviewer
+	if l.Kind == "audit" {
+		role = domain.RunAuditor
+	}
+	text := l.Prompt
+	if l.Name != "" {
+		text = l.Name + ": " + l.Prompt
+	}
+	return domain.GlobalRule{
+		ID: l.ID, Text: text, Role: role, Author: l.Author, Reason: l.Reason,
+		Version: l.Version, State: l.State, SourceProposalID: l.SourceProposalID, AddedAt: l.AddedAt,
+	}
+}
+
+func findLens(p domain.PolicyPackPayload, id domain.ID) (domain.Lens, bool) {
+	for _, l := range slices.Concat(p.ReviewLenses, p.AuditLenses) {
+		if l.ID == id {
+			return l, true
+		}
+	}
+	return domain.Lens{}, false
+}
+
+func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error) {
+	var decided domain.GlobalRule
+	gv, err := s.writeRule(ctx, actor, func(_ command, payload domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+		reason = strings.TrimSpace(reason)
+		dropReasonFor := func(author domain.Principal) string {
+			if reason == "" && actor.Kind == domain.PrincipalHuman && author.Kind != domain.PrincipalHuman {
+				return "owner_veto"
+			}
+			return cmp.Or(reason, "drop rule")
+		}
+		if idx := slices.IndexFunc(payload.GlobalRules, func(r domain.GlobalRule) bool { return r.ID == ruleID }); idx >= 0 {
+			rule := payload.GlobalRules[idx]
+			if keep {
+				if rule.State == domain.RulePendingApproval && actor.Kind != domain.PrincipalHuman {
+					return genome.PromotePolicyRequest{}, ErrForbidden
+				}
+				var removeIDs []domain.ID
+				if rule.ReplacesRuleID != nil && *rule.ReplacesRuleID != "" {
+					removeIDs = []domain.ID{*rule.ReplacesRuleID}
+					rule.ReplacesRuleID = nil
+				}
+				rule.State, rule.Reason = domain.RuleActive, cmp.Or(reason, rule.Reason)
+				keepReason := cmp.Or(reason, rule.Reason, "keep rule")
+				decided = rule
+				return genome.PromotePolicyRequest{
+					Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
+					SkipJustification: keepReason, ReasonCode: keepReason,
+					Diff: domain.PolicyDiff{
+						Reason:              keepReason,
+						AddGlobalRules:      []domain.GlobalRule{rule},
+						RemoveGlobalRuleIDs: removeIDs,
+					},
+				}, nil
+			}
+			dropReason := dropReasonFor(rule.Author)
+			decided = rule
+			return genome.PromotePolicyRequest{
+				Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
+				SkipJustification: dropReason, ReasonCode: dropReason,
+				Diff: domain.PolicyDiff{Reason: dropReason, RemoveGlobalRuleIDs: []domain.ID{ruleID}},
+			}, nil
+		}
+		if idx := slices.IndexFunc(payload.AntiPatterns, func(ap domain.AntiPattern) bool { return ap.ID == ruleID }); idx >= 0 {
+			ap := payload.AntiPatterns[idx]
+			if keep {
+				if ap.State == domain.RulePendingApproval && actor.Kind != domain.PrincipalHuman {
+					return genome.PromotePolicyRequest{}, ErrForbidden
+				}
+				ap.State, ap.Reason = domain.RuleActive, cmp.Or(reason, ap.Reason)
+				keepReason := cmp.Or(reason, ap.Reason, "keep anti-pattern")
+				decided = antiPatternAsRule(ap)
+				return genome.PromotePolicyRequest{
+					Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
+					SkipJustification: keepReason, ReasonCode: keepReason,
+					Diff: domain.PolicyDiff{Reason: keepReason, AddAntiPatterns: []domain.AntiPattern{ap}},
+				}, nil
+			}
+			dropReason := dropReasonFor(ap.Author)
+			decided = antiPatternAsRule(ap)
+			return genome.PromotePolicyRequest{
+				Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
+				SkipJustification: dropReason, ReasonCode: dropReason,
+				Diff: domain.PolicyDiff{Reason: dropReason, RemoveAntiPatternIDs: []domain.ID{ruleID}},
+			}, nil
+		}
+		if lens, ok := findLens(payload, ruleID); ok {
+			layer := domain.LayerPolicy
+			if lens.Kind == "audit" {
+				layer = domain.LayerAudit
+			}
+			if keep {
+				if lens.State == domain.RulePendingApproval && actor.Kind != domain.PrincipalHuman {
+					return genome.PromotePolicyRequest{}, ErrForbidden
+				}
+				lens.State, lens.Reason, lens.Active = domain.RuleActive, cmp.Or(reason, lens.Reason), true
+				keepReason := cmp.Or(reason, lens.Reason, "keep lens")
+				decided = lensAsRule(lens)
+				return genome.PromotePolicyRequest{
+					Layer: layer, LadderRung: domain.LadderProbe,
+					SkipJustification: keepReason, ReasonCode: keepReason,
+					Diff: domain.PolicyDiff{Reason: keepReason, UpsertLenses: []domain.Lens{lens}},
+				}, nil
+			}
+			dropReason := dropReasonFor(lens.Author)
+			decided = lensAsRule(lens)
+			return genome.PromotePolicyRequest{
+				Layer: layer, LadderRung: domain.LadderProbe,
+				SkipJustification: dropReason, ReasonCode: dropReason,
+				Diff: domain.PolicyDiff{Reason: dropReason, RemoveLensIDs: []domain.ID{ruleID}},
+			}, nil
+		}
+		return genome.PromotePolicyRequest{}, store.ErrNotFound
+	})
+	decided.Version = gv.Version
+	return decided, gv, err
+}
+
+func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
+	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.RuleSummary, error) {
+		_, active, err := genome.ReadPolicyPack(ctx, r, "")
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return []domain.RuleSummary{}, nil
+			}
+			return nil, err
+		}
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		roles := []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor}
+		gm := genome.New(nil)
+		cache := map[string]genome.BriefContext{}
+		brief := func(ver string, role domain.RunRole, tags []string) genome.BriefContext {
+			sortedTags := slices.Clone(tags)
+			slices.Sort(sortedTags)
+			key := ver + "|" + string(role) + "|" + strings.Join(sortedTags, ",")
+			if bc, ok := cache[key]; ok {
+				return bc
+			}
+			bc, _ := gm.BriefContext(ctx, r, ver, role, sortedTags)
+			cache[key] = bc
+			return bc
+		}
+		items, controls := map[domain.ID]int{}, map[domain.ID]int{}
+		tally := func(seen, applied map[domain.ID]bool, id domain.ID, state domain.RuleState) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			if applied[id] {
+				items[id]++
+			} else if state == domain.RuleComparing {
+				controls[id]++
+			}
+		}
+		for _, d := range dossiers {
+			if d.PolicyPackVer == "" {
+				continue
+			}
+			seen := map[domain.ID]bool{}
+			for _, role := range roles {
+				base := brief(d.PolicyPackVer, role, d.Tags)
+				applied := base.ForItem(d.ID)
+				appliedIDs := map[domain.ID]bool{}
+				for _, rule := range applied.GlobalRules {
+					appliedIDs[rule.ID] = true
+				}
+				for _, ap := range applied.AntiPatterns {
+					appliedIDs[ap.ID] = true
+				}
+				for _, l := range applied.Lenses {
+					appliedIDs[l.ID] = true
+				}
+				for _, rule := range base.GlobalRules {
+					tally(seen, appliedIDs, rule.ID, rule.State)
+				}
+				for _, ap := range base.AntiPatterns {
+					tally(seen, appliedIDs, ap.ID, ap.State)
+				}
+				for _, l := range base.Lenses {
+					tally(seen, appliedIDs, l.ID, l.State)
+				}
+			}
+		}
+		out := make([]domain.RuleSummary, 0, len(active.GlobalRules)+len(active.AntiPatterns))
+		for _, rule := range active.GlobalRules {
+			out = append(out, domain.RuleSummary{Kind: "rule", Rule: rule, Items: items[rule.ID], ControlItems: controls[rule.ID]})
+		}
+		for _, ap := range active.AntiPatterns {
+			out = append(out, domain.RuleSummary{Kind: "anti_pattern", Rule: antiPatternAsRule(ap), Items: items[ap.ID], ControlItems: controls[ap.ID]})
+		}
+		for _, l := range slices.Concat(active.ReviewLenses, active.AuditLenses) {
+			if l.State != domain.RuleComparing && l.State != domain.RulePendingApproval && l.Version == 0 && l.SourceProposalID == nil {
+				continue
+			}
+			kind := "review_lens"
+			if l.Kind == "audit" {
+				kind = "audit_lens"
+			}
+			out = append(out, domain.RuleSummary{Kind: kind, Rule: lensAsRule(l), Items: items[l.ID], ControlItems: controls[l.ID]})
+		}
+		return out, nil
+	})
+}
+
+func (c command) sweepComparingChanges() error {
+	if c.s.cfg.Genome == nil {
+		return nil
+	}
+	_, payload, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	for _, d := range dossiers {
-		if domain.TerminalState(d.State) || d.PolicyPackVer != rolledBackLabel {
-			continue
-		}
-		next := d
-		next.PolicyPackVer = restoredLabel
-		if _, err := c.save(d, next, domain.EventPolicyRolledBack, domain.EventDetail{ReasonCode: "emergency_pin_override"}); err != nil {
-			return err
-		}
-		assignments, err := c.tx.DossierAssignments(c.ctx, d.ID)
-		if err != nil {
-			return err
-		}
-		for _, a := range assignments {
-			if a.AssignedPolicyVer != rolledBackLabel {
-				continue
-			}
-			devEv := c.event(domain.EventPolicyRolledBack, domain.EntityExperiment, a.ExperimentID, &d.ID)
-			devEv.Detail.ReasonCode = "pin_deviation"
-			if err := c.tx.IncrementAssignmentDeviation(c.ctx, a.ExperimentID, d.ID, devEv); err != nil {
-				return err
-			}
+	expired := func(state domain.RuleState, addedAt time.Time) bool {
+		return state == domain.RuleComparing && !addedAt.IsZero() && !c.at.Before(addedAt.Add(genome.RuleCompareWindow))
+	}
+	var diff domain.PolicyDiff
+	for _, r := range payload.GlobalRules {
+		if expired(r.State, r.AddedAt) {
+			diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, r.ID)
 		}
 	}
-	return nil
+	for _, ap := range payload.AntiPatterns {
+		if expired(ap.State, ap.AddedAt) {
+			diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, ap.ID)
+		}
+	}
+	for _, l := range slices.Concat(payload.ReviewLenses, payload.AuditLenses) {
+		if expired(l.State, l.AddedAt) {
+			diff.RemoveLensIDs = append(diff.RemoveLensIDs, l.ID)
+		}
+	}
+	if len(diff.RemoveGlobalRuleIDs)+len(diff.RemoveAntiPatternIDs)+len(diff.RemoveLensIDs) == 0 {
+		return nil
+	}
+	const reason = "comparison_window_ended_undecided"
+	diff.Reason = reason
+	_, err = c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
+		Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
+		SkipJustification: reason, ReasonCode: reason, Diff: diff,
+	}, c.at)
+	return err
 }
 
 func validProposalState(state domain.ProposalState) bool {
 	switch state {
-	case domain.ProposalDraft, domain.ProposalReplaying, domain.ProposalShadowing,
-		domain.ProposalCanary, domain.ProposalAwaitingApproval, domain.ProposalPromoted,
+	case domain.ProposalDraft, domain.ProposalAwaitingApproval, domain.ProposalPromoted,
 		domain.ProposalRejected, domain.ProposalExpired, domain.ProposalRolledBack:
 		return true
 	default:
@@ -336,20 +600,10 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 
 		var coldStartActive bool
 		var coldStartUntil *time.Time
-		cooldowns := []domain.LayerCooldown{}
 		if s.cfg.Genome != nil {
 			coldStartActive, coldStartUntil, err = s.cfg.Genome.IsColdStart(ctx, r, asOf)
 			if err != nil {
 				return domain.EvolutionView{}, err
-			}
-			for _, layer := range []domain.EvolutionLayer{domain.LayerRouting, domain.LayerPolicy, domain.LayerAudit} {
-				cd, err := s.cfg.Genome.LayerCooldown(ctx, r, layer, asOf)
-				if err != nil {
-					return domain.EvolutionView{}, err
-				}
-				if cd != nil {
-					cooldowns = append(cooldowns, *cd)
-				}
 			}
 			stale, err := s.cfg.Genome.StaleRules(ctx, r, asOf)
 			if err != nil {
@@ -368,10 +622,6 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			}
 		}
 
-		experiments, err := r.Experiments(ctx, true)
-		if err != nil {
-			return domain.EvolutionView{}, err
-		}
 		proposals, err := r.Proposals(ctx, nil)
 		if err != nil {
 			return domain.EvolutionView{}, err
@@ -396,7 +646,6 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventRouterUpdated, domain.EventRouterRolledBack,
 			domain.EventProposalCreated, domain.EventProposalStageChanged, domain.EventProposalExpired,
-			domain.EventExperimentStarted, domain.EventExperimentStopped,
 			domain.EventPolicyPromoted, domain.EventPolicyRolledBack,
 			domain.EventShadowRecorded, domain.EventForbiddenZoneBlocked,
 		}})
@@ -411,7 +660,7 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 		blockers := map[domain.ID]string{}
 		tally := map[string]int{}
 		for _, p := range proposals {
-			reason := proposalBlocker(p, coldStartActive, coldStartUntil, cooldowns, experiments, asOf)
+			reason := proposalBlocker(p)
 			if reason == "" {
 				continue
 			}
@@ -433,78 +682,37 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 		}
 
 		return evolution.WithTrackStatus(ctx, r, domain.EvolutionView{
-			ContractVersion:   domain.ReadContractVersion,
-			AsOf:              asOf,
-			ColdStartActive:   coldStartActive,
-			ColdStartUntil:    coldStartUntil,
-			LearnedRouting:    policy.Autonomy.LearnedRoutingEnabled(),
-			ActiveRouter:      activeRouter,
-			ActivePolicy:      activePolicy,
-			RouterTrajectory:  domain.NonNilSlice(routerVersions),
-			PolicyVersions:    domain.NonNilSlice(policyVersions),
-			ActiveExperiments: domain.NonNilSlice(experiments),
-			LayerCooldowns:    cooldowns,
-			Proposals:         domain.NonNilSlice(proposals),
-			GlobalRules:       domain.NonNilSlice(policy.GlobalRules),
-			AntiPatterns:      domain.NonNilSlice(policy.AntiPatterns),
-			VerifierScripts:   domain.NonNilSlice(policy.VerifierScripts),
-			AuditLenses:       domain.NonNilSlice(policy.AuditLenses),
-			ForbiddenZone:     slices.Clone(domain.ForbiddenZoneTargets),
-			Evidence:          evidence,
-			ProposalBlockers:  blockers,
-			TopBlockers:       top,
+			ContractVersion:  domain.ReadContractVersion,
+			AsOf:             asOf,
+			ColdStartActive:  coldStartActive,
+			ColdStartUntil:   coldStartUntil,
+			LearnedRouting:   policy.Autonomy.LearnedRoutingEnabled(),
+			ActiveRouter:     activeRouter,
+			ActivePolicy:     activePolicy,
+			RouterTrajectory: domain.NonNilSlice(routerVersions),
+			PolicyVersions:   domain.NonNilSlice(policyVersions),
+			Proposals:        domain.NonNilSlice(proposals),
+			GlobalRules:      domain.NonNilSlice(policy.GlobalRules),
+			AntiPatterns:     domain.NonNilSlice(policy.AntiPatterns),
+			VerifierScripts:  domain.NonNilSlice(policy.VerifierScripts),
+			AuditLenses:      domain.NonNilSlice(policy.AuditLenses),
+			ForbiddenZone:    slices.Clone(domain.ForbiddenZoneTargets),
+			Evidence:         evidence,
+			ProposalBlockers: blockers,
+			TopBlockers:      top,
 		})
 	})
 }
 
-// proposalBlocker returns one plain-language reason an in-flight proposal is not promoting
-// right now, derived from its state, the funnel locks (cold start, layer cooldown), and its
-// active experiment. It returns "" for terminal proposals. It invents no vocabulary: the
-// reasons mirror the funnel stages and reuse the canary report the Evolution view already shows.
-func proposalBlocker(p domain.Proposal, coldStartActive bool, coldStartUntil *time.Time, cooldowns []domain.LayerCooldown, experiments []domain.Experiment, asOf time.Time) string {
+func proposalBlocker(p domain.Proposal) string {
 	switch p.State {
 	case domain.ProposalDraft:
-		return "awaiting replay"
-	case domain.ProposalReplaying:
-		return "replay in progress"
-	case domain.ProposalShadowing:
-		return "awaiting shadow evidence"
+		return "awaiting comparison slot"
 	case domain.ProposalAwaitingApproval:
 		return "awaiting human approval"
-	case domain.ProposalCanary:
-		// fall through to the canary-specific reasons below.
 	default:
-		return "" // terminal: promoted, rejected, expired, rolled back.
+		return ""
 	}
-	if coldStartActive {
-		return "router cold start in progress"
-	}
-	for _, cd := range cooldowns {
-		if cd.Layer == p.Layer && asOf.Before(cd.Until) {
-			return "layer cooldown"
-		}
-	}
-	var exp *domain.Experiment
-	for i := range experiments {
-		if experiments[i].ProposalID == p.ID {
-			exp = &experiments[i]
-			break
-		}
-	}
-	if exp == nil {
-		return "awaiting canary start"
-	}
-	switch {
-	case p.CanaryReport == nil:
-		return "canary gathering evidence"
-	case p.CanaryReport.InsufficientSample:
-		return "canary gathering samples"
-	case p.CanaryReport.Treatment.ActivatedCount == 0:
-		return "candidate not yet activated"
-	case asOf.Before(exp.WindowEndsAt):
-		return "canary window not elapsed"
-	}
-	return "canary evaluating"
 }
 
 func (c command) ensureGenome() error {
@@ -653,123 +861,6 @@ func (c command) observeRouter(d domain.Dossier, run domain.Run, firstPass bool)
 
 // Shadow pairing caps bound how much a single proposal can spend sweeping shadow runs: at most
 // maxConcurrentShadowPairs in flight at once, and maxTotalShadowPairs ever enqueued for it. The
-// shadow report scores whatever observations land inside the cap; it does not wait for more.
-const (
-	maxConcurrentShadowPairs = 3
-	maxTotalShadowPairs      = 10
-)
-
-// sweepShadowRuns enqueues paired shadow runs for proposals in ProposalShadowing. The shadow role
-// follows the proposal's layer (SPEC §6.4-§6.5): an audit-layer proposal shadows the dossier's
-// latest auditor run with another auditor run, a policy-layer proposal shadows the latest worker
-// run with another worker run, and a routing-layer proposal gets no shadow run at all because the
-// router already learns from every live dossier it routes, in shadow, without a dedicated pair.
-// Only dossiers still open, running, or delivered are eligible: a confirmed, cancelled, or parked
-// dossier is settled history that offline replay already covers, not a live pair to re-run.
-func (c command) sweepShadowRuns() error {
-	if c.s.cfg.Evolution == nil || c.s.cfg.Dispatch == nil {
-		return nil
-	}
-	shadowing := domain.ProposalShadowing
-	proposals, err := c.tx.Proposals(c.ctx, &shadowing)
-	if err != nil || len(proposals) == 0 {
-		return err
-	}
-	pools, err := c.currentPools()
-	if err != nil {
-		return err
-	}
-	dossiers, err := c.tx.Dossiers(c.ctx)
-	if err != nil {
-		return err
-	}
-	allRuns, err := c.tx.Runs(c.ctx, nil)
-	if err != nil {
-		return err
-	}
-	runsByDossier := make(map[domain.ID][]domain.Run, len(dossiers))
-	totalPairs := make(map[domain.ID]int, len(proposals))
-	concurrentPairs := make(map[domain.ID]int, len(proposals))
-	for _, r := range allRuns {
-		if r.DossierID != nil {
-			runsByDossier[*r.DossierID] = append(runsByDossier[*r.DossierID], r)
-		}
-		if r.ShadowProposalID == nil {
-			continue
-		}
-		totalPairs[*r.ShadowProposalID]++
-		if r.EndedAt == nil {
-			concurrentPairs[*r.ShadowProposalID]++
-		}
-	}
-	for _, d := range dossiers {
-		if d.State != domain.DossierOpen && d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
-			continue
-		}
-		runs := runsByDossier[d.ID]
-		var workerBaseline, auditorBaseline *domain.Run
-		for i := range runs {
-			r := &runs[i]
-			if r.ShadowProposalID != nil || r.IntentRev != d.Intent.Rev || r.EndedAt == nil ||
-				r.Outcome == nil || (*r.Outcome != domain.RunSucceeded && *r.Outcome != domain.RunFailed) {
-				continue
-			}
-			switch r.Role {
-			case domain.RunWorker:
-				if workerBaseline == nil || r.EndedAt.After(*workerBaseline.EndedAt) {
-					workerBaseline = r
-				}
-			case domain.RunAuditor:
-				if auditorBaseline == nil || r.EndedAt.After(*auditorBaseline.EndedAt) {
-					auditorBaseline = r
-				}
-			}
-		}
-		for _, p := range proposals {
-			var (
-				baseline *domain.Run
-				role     domain.RunRole
-			)
-			switch p.Layer {
-			case domain.LayerRouting:
-				continue // the router already learns in shadow; it gets no shadow run pair.
-			case domain.LayerAudit:
-				baseline, role = auditorBaseline, domain.RunAuditor
-			default:
-				baseline, role = workerBaseline, domain.RunWorker
-			}
-			if baseline == nil {
-				continue
-			}
-			if p.ShadowReport != nil && p.ShadowReport.Passed {
-				continue
-			}
-			if !slices.Contains(p.NamedFailures, d.ID) && (p.ReplayReport == nil || baseline.EndedAt.Before(p.ReplayReport.EvaluatedAt)) {
-				continue
-			}
-			if slices.ContainsFunc(runs, func(r domain.Run) bool {
-				return r.ShadowProposalID != nil && *r.ShadowProposalID == p.ID &&
-					r.ShadowOfRunID != nil && *r.ShadowOfRunID == baseline.ID &&
-					(r.Outcome == nil || *r.Outcome != domain.RunLeaseLost)
-			}) {
-				continue
-			}
-			if totalPairs[p.ID] >= maxTotalShadowPairs || concurrentPairs[p.ID] >= maxConcurrentShadowPairs {
-				continue
-			}
-			if _, err := c.enqueueRun(&d, dispatch.EnqueueRequest{
-				DossierID: d.ID, Role: role, Provenance: domain.RunFromScheduled,
-				Pools: pools, Now: c.at, ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID, TriggerKind: "shadow",
-			}); err != nil {
-				return err
-			}
-			totalPairs[p.ID]++
-			concurrentPairs[p.ID]++
-		}
-	}
-	return nil
-}
-
 // proposerDecodeFailureLimit is the number of failed-decode proposer runs a signal fingerprint
 // tolerates before it is treated as declined (no immediate re-queue) until its signal set
 // changes. A proposer run whose output could not be parsed into a ProposalDraft is otherwise
@@ -941,12 +1032,11 @@ func proposalCoversTrigger(proposals []domain.Proposal, tr evolution.ProposerTri
 	return false
 }
 
-func (c command) sweepCanaryEvaluation() error {
+func (c command) sweepWaitingProposals() error {
 	if c.s.cfg.Evolution == nil {
 		return nil
 	}
-	_, err := c.s.cfg.Evolution.EvaluateExperiments(c.ctx, c.tx, c.at)
-	return err
+	return c.s.cfg.Evolution.TryStartWaiting(c.ctx, c.tx, c.at)
 }
 
 func (c command) sweepRouterRegression() error {

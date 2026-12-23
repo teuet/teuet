@@ -334,21 +334,6 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	writeActiveGenome("Active router", view.ActiveRouter)
 	writeActiveGenome("Active policy", view.ActivePolicy)
 
-	if len(view.ActiveExperiments) > 0 {
-		fmt.Fprintf(&b, "\nActive experiments (%d)\n", len(view.ActiveExperiments))
-		for _, exp := range view.ActiveExperiments {
-			fmt.Fprintf(&b, "  %s  proposal=%s  layer=%s  state=%s  %s vs %s  share=%.2f  ends %s\n",
-				shortID(exp.ID), shortID(exp.ProposalID), exp.Layer, exp.State, exp.ControlVer, exp.TreatmentVer, exp.CanaryShare, relativeTime(exp.WindowEndsAt, asOf))
-		}
-	}
-
-	if len(view.LayerCooldowns) > 0 {
-		fmt.Fprintf(&b, "\nLayer cooldowns (%d)\n", len(view.LayerCooldowns))
-		for _, cd := range view.LayerCooldowns {
-			fmt.Fprintf(&b, "  %s  promoted=v%d  until %s\n", cd.Layer, cd.PromotedVer, relativeTime(cd.Until, asOf))
-		}
-	}
-
 	if len(view.Proposals) > 0 {
 		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))
 		for _, p := range view.Proposals {
@@ -448,11 +433,6 @@ func formatProposal(p domain.Proposal, now time.Time) string {
 	if sr := p.ShadowReport; sr != nil {
 		fmt.Fprintf(&b, "  Shadow:     %s (paired=%d, first_pass=%d->%d, blocking_p0_p1=%d->%d)\n",
 			pick(sr.Passed, "passed", "failed"), sr.PairedCount, sr.BaselineFirstPass, sr.CandidateFirstPass, sr.BaselineBlockingP01, sr.CandidateBlocking01)
-	}
-	if cr := p.CanaryReport; cr != nil {
-		fmt.Fprintf(&b, "  Canary:     %s (exp=%s, control_n=%d, treatment_n=%d, defect_ni=%t, corr_ni=%t, stop_loss=%t)\n",
-			pick(cr.Passed, "passed", "failed"), shortID(cr.ExperimentID), cr.Control.EnrolledCount, cr.Treatment.EnrolledCount,
-			cr.DefectTest.NonInferior, cr.CorrectionTest.NonInferior, cr.StopLossTripped)
 	}
 	return b.String()
 }

@@ -70,6 +70,16 @@ type proposalApproval struct {
 	Version  domain.GenomeVersion `json:"version"`
 }
 
+type ruleMutation struct {
+	Rule    domain.GlobalRule    `json:"rule"`
+	Version domain.GenomeVersion `json:"version"`
+}
+
+type ruleDecideRequest struct {
+	Keep   bool   `json:"keep"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type steerCommand interface {
 	ApplySteer(context.Context, domain.Principal, steer.Request) (steer.Result, error)
 }
@@ -154,6 +164,14 @@ func (rt router) writes() {
 		return svc.SubmitProposal(r.Context(), auth.Principal, req)
 	})
 	command(rt, "POST /api/v1/genome/rollback", human, svc.RollbackGenome, nil)
+	command(rt, "POST /api/v1/rules", planners, func(ctx context.Context, actor domain.Principal, req kernel.AddRuleRequest) (ruleMutation, error) {
+		rule, version, err := svc.AddRule(ctx, actor, req)
+		return ruleMutation{Rule: rule, Version: version}, err
+	}, nil)
+	post(rt, "POST /api/v1/rules/{id}/decide", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req ruleDecideRequest) (ruleMutation, error) {
+		rule, version, err := svc.DecideRule(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Keep, req.Reason)
+		return ruleMutation{Rule: rule, Version: version}, err
+	})
 	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
 	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)

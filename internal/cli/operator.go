@@ -87,7 +87,7 @@ func (p *options) build(args []string, validate func() error, run operation) (pa
 }
 
 var operatorGroups = []string{"node", "alias", "objective", "kr", "okr", "dossier", "repo", "ask", "side-effect", "defect",
-	"budget", "finding", "blind-sample", "eval", "proposal", "genome", "autonomy", "token", "member", "grant", "l3", "snapshot", "publisher"}
+	"budget", "finding", "blind-sample", "eval", "proposal", "rule", "genome", "autonomy", "token", "member", "grant", "l3", "snapshot", "publisher"}
 
 func localOperation(parsed parsedOp, err error) (parsedOp, error) {
 	parsed.localOnly = true
@@ -438,9 +438,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	case "proposal show":
 		return showProposalOperation(p, rest)
 	case "proposal replay":
-		return localOperation(proposalEvidenceOperation(p, rest, false))
-	case "proposal canary":
-		return localOperation(proposalEvidenceOperation(p, rest, true))
+		return localOperation(proposalReplayOperation(p, rest))
 	case "proposal approve":
 		return approveProposalOperation(p, rest)
 	case "proposal reject":
@@ -451,6 +449,16 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return autonomySetOperation(p, rest)
 	case "genome rollback":
 		return rollbackGenomeOperation(p, rest)
+	case "rules":
+		return rulesListOperation(p, rest)
+	case "rule add":
+		return ruleAddOperation(p, rest)
+	case "rule keep":
+		return ruleDecideOperation(p, rest, true)
+	case "rule drop":
+		return ruleDecideOperation(p, rest, false)
+	case "rule rollback":
+		return rollbackGenomeOperation(p, append([]string{"--track", string(domain.TrackPolicyPack)}, rest...))
 	case "node retire":
 		return retireNodeOperation(p, rest)
 	case "status":

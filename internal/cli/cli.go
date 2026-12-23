@@ -72,7 +72,9 @@ Commands:
   blind-sample review       Record review of a weekly blind sample
   eval add                  Add a human-curated evaluation case
   eval cold-start           Score a candidate audit lens against held-out eval cases
-  proposal show|replay|canary|approve|reject  Review and advance a proposal
+  proposal show|replay|approve|reject       Review and advance a proposal
+  rules                                     List active and comparing policy rules
+  rule add|keep|drop|rollback               Add, keep, drop, or roll back policy rules
   genome export|import      Share a policy pack
   genome rollback           Roll back router_state or policy_pack
   autonomy show|set         Read or set the autonomy envelope and taxonomy (human only)

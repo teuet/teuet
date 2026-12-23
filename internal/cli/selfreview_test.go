@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,14 +16,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -65,7 +70,6 @@ type m2KernelStub struct {
 	coldStartReport  domain.ColdStartEvalReport
 	coldStartErr     error
 	replayReq        []domain.ID
-	experimentReq    []kernel.StartExperimentRequest
 	approveReq       []kernel.ApproveProposalRequest
 	rejectReq        []kernel.RejectProposalRequest
 	rollbackReq      []kernel.RollbackGenomeRequest
@@ -280,30 +284,9 @@ func (m *m2KernelStub) RunProposalReplay(_ context.Context, actor domain.Princip
 		LadderRung:    domain.LadderAntiPattern,
 		Title:         "Avoid hidden retries in CLI",
 		BaseGenomeVer: 1,
-		State:         domain.ProposalShadowing,
+		State:         domain.ProposalDraft,
 		ExpiresAt:     testTime.Add(10 * 24 * time.Hour),
 		ReplayReport:  &domain.ReplayReport{TotalCases: 8, BaselineBlocked: 1, CandidateBlocked: 6, FalsePositives: 0, Passed: true},
-	}, nil
-}
-
-func (m *m2KernelStub) StartExperiment(_ context.Context, actor domain.Principal, req kernel.StartExperimentRequest) (domain.Experiment, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.principals = append(m.principals, actor)
-	m.experimentReq = append(m.experimentReq, req)
-	share := req.CanaryShare
-	if share == 0 {
-		share = 0.10
-	}
-	return domain.Experiment{
-		ID:                  "id-exp-0000eeee5555",
-		ProposalID:          req.ProposalID,
-		Layer:               domain.LayerPolicy,
-		State:               domain.ExperimentActive,
-		CanaryShare:         share,
-		MinMeaningfulEffect: req.MinMeaningfulEffect,
-		StopLossLine:        req.StopLossLine,
-		StartedAt:           testTime,
 	}, nil
 }
 
@@ -513,11 +496,10 @@ func TestM2NodeRPCsAndSentinelErrors(t *testing.T) {
 	for _, sentinel := range []error{
 		kernel.ErrStaleEpoch,
 		genome.ErrForbiddenZone,
-		genome.ErrCooldownActive,
 		genome.ErrRuleCapExceeded,
+		genome.ErrComparingCapExceeded,
 		genome.ErrColdStartActive,
 		evolution.ErrProposalThrottled,
-		evolution.ErrExperimentConflict,
 		evolution.ErrEvidenceGateUnmet,
 	} {
 		k.mu.Lock()
@@ -552,14 +534,6 @@ func TestM2OperatorCommands(t *testing.T) {
 		},
 		ShadowReport: &domain.ShadowReport{
 			PairedCount: 5, BaselineFirstPass: 3, CandidateFirstPass: 5, BaselineBlockingP01: 2, CandidateBlocking01: 0, Passed: true,
-		},
-		CanaryReport: &domain.CanaryReport{
-			ExperimentID:   "id-exp-0000eeee5555",
-			Control:        domain.ArmITTStats{Arm: domain.ArmControl, EnrolledCount: 18},
-			Treatment:      domain.ArmITTStats{Arm: domain.ArmTreatment, EnrolledCount: 12},
-			DefectTest:     domain.SequentialTestResult{NonInferior: true},
-			CorrectionTest: domain.SequentialTestResult{NonInferior: true},
-			Passed:         true,
 		},
 	}
 
@@ -680,7 +654,6 @@ func TestM2OperatorCommands(t *testing.T) {
 		"Failures:   cccc3333",
 		"Replay:     passed (cases=12, baseline_blocked=2, candidate_blocked=9, fp=0)",
 		"Shadow:     passed (paired=5, first_pass=3->5, blocking_p0_p1=2->0)",
-		"Canary:     passed (exp=eeee5555, control_n=18, treatment_n=12, defect_ni=true, corr_ni=true, stop_loss=false)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("proposal show text missing %q:\n%s", want, text)
@@ -695,20 +668,13 @@ func TestM2OperatorCommands(t *testing.T) {
 		t.Fatalf("missing proposal status=%d stderr=%q", status, &errOut)
 	}
 
-	// proposal replay & canary
+	// proposal replay
 	replayText := runRenderCommand(t, home, "proposal", "replay", "dddd4444", "--text")
-	if !strings.Contains(replayText, "Proposal dddd4444 (shadowing)") || !strings.Contains(replayText, "Replay:     passed (cases=8, baseline_blocked=1, candidate_blocked=6, fp=0)") {
+	if !strings.Contains(replayText, "Proposal dddd4444 (draft)") || !strings.Contains(replayText, "Replay:     passed (cases=8, baseline_blocked=1, candidate_blocked=6, fp=0)") {
 		t.Fatalf("proposal replay text = %q", replayText)
 	}
-	canaryText := runRenderCommand(t, home, "proposal", "canary", "dddd4444", "--share", "0.25", "--minimum-effect", "0.05", "--stop-loss", "0.2", "--window", "48h", "--text")
-	if !strings.Contains(canaryText, "canary eeee5555 started for proposal dddd4444") {
-		t.Fatalf("proposal canary text = %q", canaryText)
-	}
-	if len(k.replayReq) != 1 || k.replayReq[0] != propFull ||
-		len(k.experimentReq) != 1 || k.experimentReq[0].ProposalID != propFull ||
-		k.experimentReq[0].CanaryShare != 0.25 || k.experimentReq[0].MinMeaningfulEffect != 0.05 ||
-		k.experimentReq[0].StopLossLine != 0.2 || k.experimentReq[0].ObservationWindow != 48*time.Hour {
-		t.Fatalf("replay/experiment requests = %+v / %+v", k.replayReq, k.experimentReq)
+	if len(k.replayReq) != 1 || k.replayReq[0] != propFull {
+		t.Fatalf("replay requests = %+v", k.replayReq)
 	}
 
 	// proposal approve & reject
@@ -770,7 +736,8 @@ func TestM2HelpAndValidationErrors(t *testing.T) {
 		"finding --help", "finding ack --help", "finding act --help", "finding dismiss --help",
 		"blind-sample --help", "blind-sample review --help",
 		"eval --help", "eval add --help", "eval cold-start --help",
-		"proposal --help", "proposal show --help", "proposal replay --help", "proposal canary --help", "proposal approve --help", "proposal reject --help",
+		"proposal --help", "proposal show --help", "proposal replay --help", "proposal approve --help", "proposal reject --help",
+		"rules --help", "rule --help", "rule add --help", "rule keep --help", "rule drop --help", "rule rollback --help",
 		"genome --help", "genome rollback --help",
 		"goals --help", "efficiency --help", "evolution --help",
 	} {
@@ -799,12 +766,12 @@ func TestM2HelpAndValidationErrors(t *testing.T) {
 		"eval cold-start --lens lens-1 --split-at not-a-time --predictions /nonexistent",
 		"proposal show",
 		"proposal replay",
-		"proposal canary",
-		"proposal canary p-1",
-		"proposal canary p-1 --minimum-effect 0.05",
-		"proposal canary p-1 --minimum-effect 0.05 --stop-loss 0.2 --share 0.6",
 		"proposal approve",
 		"proposal reject",
+		"rule add",
+		"rule add hello --for invalid --why d-1",
+		"rule keep",
+		"rule drop",
 		"genome rollback",
 		"genome rollback --track unknown",
 		"genome rollback --track policy_pack --to-version 0",
@@ -829,7 +796,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		dos2ID  domain.ID = "id-dos-00004444dddd"
 		findID  domain.ID = "id-fnd-00005555eeee"
 		propID  domain.ID = "id-prp-00006666ffff"
-		expID   domain.ID = "id-exp-00007777aaaa"
 		ruleID  domain.ID = "id-rul-00008888bbbb"
 		repoID  domain.ID = "id-rep-00009999cccc"
 		runID   domain.ID = "id-run-0000aaaa1111"
@@ -1035,16 +1001,9 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		ActivePolicy:     &activePolicy,
 		RouterTrajectory: []domain.GenomeVersion{activeRouter, observedRouter},
 		PolicyVersions:   []domain.GenomeVersion{activePolicy},
-		ActiveExperiments: []domain.Experiment{{
-			ID: expID, ProposalID: propID, Layer: domain.LayerPolicy, State: domain.ExperimentActive,
-			ControlVer: "policy-v1", TreatmentVer: "policy-v2", CanaryShare: 0.10, WindowEndsAt: testTime.Add(14 * 24 * time.Hour),
-		}},
-		LayerCooldowns: []domain.LayerCooldown{{
-			Layer: domain.LayerPolicy, PromotedVer: 2, Until: testTime.Add(5 * 24 * time.Hour),
-		}},
 		Proposals: []domain.Proposal{{
 			ID: propID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderAntiPattern,
-			Title: "Tighten verifier prompt", NamedFailures: []domain.ID{dos1ID, dos2ID}, State: domain.ProposalCanary,
+			Title: "Tighten verifier prompt", NamedFailures: []domain.ID{dos1ID, dos2ID}, State: domain.ProposalAwaitingApproval,
 			ExpiresAt: testTime.Add(10 * 24 * time.Hour), ReplayReport: &domain.ReplayReport{
 				Passed: true, NamedCasesImproved: []domain.ID{}, NamedCasesRegress: []domain.ID{},
 			},
@@ -1188,9 +1147,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"Router trajectory (2)",
 		"Active policy: v3 (policy-v3",
 		"rolled_back_from=v2",
-		"Active experiments (1)",
-		"7777aaaa  proposal=6666ffff  layer=policy  state=active",
-		"Layer cooldowns (1)",
 		"Proposals (1)",
 		"Global rules (1/15)",
 		"[deletion_candidate]",
@@ -1277,5 +1233,522 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		if !strings.Contains(effText, want) {
 			t.Errorf("efficiency --text missing %q:\n%s", want, effText)
 		}
+	}
+}
+
+type stepClock struct{ at time.Time }
+
+func (c *stepClock) Now() time.Time { return c.at }
+
+func ruleNode(t *testing.T, svc kernel.Service, owner domain.Principal) directKernelClient {
+	t.Helper()
+	node, err := svc.RegisterNode(t.Context(), owner, kernel.RegisterNodeRequest{
+		ID: "node-alice", Owner: owner.ID, TokenHash: api.TokenHash("node-alice"),
+		AcceptFrom: []domain.ID{owner.ID}, Runtimes: []string{"fake", "other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := directKernelClient{svc: svc, actor: domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}}
+	for _, runtime := range node.Runtimes {
+		if _, err := client.ReportProbe(t.Context(), kernel.ReportProbeRequest{
+			NodeID: node.ID, PoolID: domain.ID("pool-" + runtime), Runtime: runtime, OK: true,
+			ModelCapabilities: []domain.ModelCapability{{Name: "mid", Tier: domain.TierMid}, {Name: "strong", Tier: domain.TierStrong}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client
+}
+
+func ruleLease(t *testing.T, node directKernelClient, role domain.RunRole) kernel.PullLeaseResult {
+	t.Helper()
+	if err := node.svc.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		lease, err := node.PullLease(t.Context(), kernel.PullLeaseRequest{NodeID: node.actor.ID})
+		if err != nil || !lease.Leased {
+			t.Fatalf("missing %s lease: %v", role, err)
+		}
+		if lease.Run.Role == role {
+			return lease
+		}
+	}
+}
+
+func deliverRuleItem(t *testing.T, node directKernelClient, worker *domain.Run) {
+	t.Helper()
+	artifacts, files := testutil.Bundle(t, string(worker.ID))
+	if _, err := node.RecordReceipt(t.Context(), kernel.RunReceipt{
+		RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: artifacts, BundleFiles: files, DeliverySHA256: &artifacts[0].SHA256, ChangedPaths: []string{files[0].Path},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLIRemoteRulesSupervisorAndOwner(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	clock := &stepClock{at: time.Date(2030, 5, 1, 9, 0, 0, 0, time.UTC)}
+	ids := localIDs{"alice"}
+	var pushed []string
+	notify := inbox.NotifyFunc(func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+		pushed = append(pushed, text)
+		return true, "", nil
+	})
+	cfg := kernel.NewFleetConfig(db, clock, ids, notify, 0)
+	svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := svc.CreateObjective(ctx, alice, "Remote rules goal", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Remote rules KR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceSecret := strings.Repeat("a", 64)
+	bobSecret := strings.Repeat("b", 64)
+	if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: alice, Owner: alice.ID, TokenHash: api.TokenHash(aliceSecret)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: bob, Owner: alice.ID, TokenHash: api.TokenHash(bobSecret)}); err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := api.NewServer(api.Config{Service: svc, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := httptest.NewServer(server.Handler(api.TransportHTTP))
+	defer httpSrv.Close()
+
+	tokenDir := t.TempDir()
+	runRemote := func(token string, args ...string) (int, string, string) {
+		t.Helper()
+		tf := filepath.Join(tokenDir, token[:8]+".tok")
+		if err := os.WriteFile(tf, []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		full := append([]string{"--server", httpSrv.URL, "--token-file", tf}, args...)
+		code := Run(ctx, full, nil, &out, &errBuf)
+		return code, out.String(), errBuf.String()
+	}
+
+	// Supervisor (bob) adds a rule over --server; author is taken from the credential.
+	code, out, errOut := runRemote(bobSecret, "rule", "add", "Keep diffs minimal", "--for", "worker", "--why", "item-1", "--text")
+	if code != 0 || !strings.Contains(out, "added (comparing, for=worker, policy-v2)") {
+		t.Fatalf("supervisor rule add: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, rulesJSON, errOut := runRemote(bobSecret, "rules", "--json")
+	if code != 0 {
+		t.Fatalf("rules --json: code=%d err=%q", code, errOut)
+	}
+	var rows []domain.RuleSummary
+	if err := json.Unmarshal([]byte(rulesJSON), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("rules = (%+v, %v)", rows, err)
+	}
+	if rows[0].Rule.Author != bob || rows[0].Rule.Reason != "item-1" || rows[0].Rule.Version != 2 {
+		t.Fatalf("unexpected rule metadata: %+v", rows[0].Rule)
+	}
+
+	code, _, errOut = runRemote(bobSecret, "rule", "add", "Move the check", "--for", "coordinator", "--why", "item-1", "--replace", string(rows[0].Rule.ID))
+	if code == 0 || !strings.Contains(errOut, "same role") {
+		t.Fatalf("cross-role replacement: code=%d err=%q", code, errOut)
+	}
+
+	// Supervisor drops the rule with a reason; author and reason persist in the resulting version.
+	code, out, errOut = runRemote(bobSecret, "rule", "drop", string(rows[0].Rule.ID), "--reason", "too noisy", "--text")
+	if code != 0 || !strings.Contains(out, "dropped (policy-v3)") {
+		t.Fatalf("supervisor rule drop: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Supervisor adds a second rule; owner (alice) vetoes it without --reason -> owner_veto.
+	code, _, errOut = runRemote(bobSecret, "rule", "add", "Second trial rule", "--for", "worker", "--why", "item-2", "--text")
+	if code != 0 {
+		t.Fatalf("second rule add: code=%d err=%q", code, errOut)
+	}
+	code, rulesJSON, _ = runRemote(aliceSecret, "rules", "--json")
+	if code != 0 || json.Unmarshal([]byte(rulesJSON), &rows) != nil || len(rows) != 1 {
+		t.Fatalf("rules after second add: code=%d rows=%+v", code, rows)
+	}
+	code, out, errOut = runRemote(aliceSecret, "rule", "drop", string(rows[0].Rule.ID), "--text")
+	if code != 0 || !strings.Contains(out, "dropped (policy-v5)") {
+		t.Fatalf("owner veto: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Verify both drop and veto reasons persisted in policy versions and appear in the daily digest.
+	evo, err := svc.EvolutionView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDrop, sawVeto bool
+	for _, gv := range evo.PolicyVersions {
+		var diff domain.PolicyDiff
+		if json.Unmarshal([]byte(gv.DiffJSON), &diff) != nil {
+			continue
+		}
+		if gv.Version == 3 && gv.CreatedBy == bob && diff.Reason == "too noisy" {
+			sawDrop = true
+		}
+		if gv.Version == 5 && gv.CreatedBy == alice && diff.Reason == "owner_veto" {
+			sawVeto = true
+		}
+	}
+	if !sawDrop || !sawVeto {
+		t.Fatalf("missing persisted drop/veto reasons in PolicyVersions: sawDrop=%v sawVeto=%v versions=%+v", sawDrop, sawVeto, evo.PolicyVersions)
+	}
+
+	const rule = "Record every changed path"
+	code, out, errOut = runRemote(bobSecret, "rule", "add", rule, "--for", "worker", "--all", "--why", "item-3")
+	if code != 0 {
+		t.Fatalf("add before rollback: out=%q err=%q", out, errOut)
+	}
+	create := func(goal string) domain.Dossier {
+		t.Helper()
+		item, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+			KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: goal},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	running := create("Already running")
+
+	clock.at = clock.at.Add(24 * time.Hour)
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	digestText := strings.Join(pushed, "\n")
+	if !strings.Contains(digestText, "too noisy") || !strings.Contains(digestText, "owner_veto") {
+		t.Fatalf("daily digest missing remote drop/veto reasons:\n%s", digestText)
+	}
+
+	// Supervisor cannot rollback; owner can.
+	code, _, _ = runRemote(bobSecret, "rule", "rollback", "--reason", "supervisor try")
+	if code == 0 {
+		t.Fatal("supervisor rule rollback must be forbidden")
+	}
+	node := ruleNode(t, svc, alice)
+	worker := ruleLease(t, node, domain.RunWorker)
+	if *worker.Run.DossierID != running.ID || worker.Run.PolicyPackVer != "policy-v6" || !strings.Contains(worker.Brief, rule) {
+		t.Fatalf("unexpected lease before rollback: %s", worker.Brief)
+	}
+	open := create("Unstarted before rollback")
+	code, out, errOut = runRemote(aliceSecret, "rule", "rollback", "--reason", "owner rollback", "--text")
+	if code != 0 || !strings.Contains(out, "rolled back to v7 (policy-v7)") {
+		t.Fatalf("owner rule rollback: code=%d out=%q err=%q", code, out, errOut)
+	}
+	for id, state := range map[domain.ID]domain.DossierState{running.ID: domain.DossierRunning, open.ID: domain.DossierOpen} {
+		got, err := svc.Dossier(ctx, id)
+		if err != nil || got.PolicyPackVer != "policy-v6" || got.State != state {
+			t.Fatalf("item %s after rollback: state=%s pack=%s err=%v", id, got.State, got.PolicyPackVer, err)
+		}
+	}
+	pending := ruleLease(t, node, domain.RunWorker)
+	if *pending.Run.DossierID != open.ID || pending.Run.PolicyPackVer != "policy-v6" || !strings.Contains(pending.Brief, rule) {
+		t.Fatalf("unstarted item lost its rule: %s", pending.Brief)
+	}
+	deliverRuleItem(t, node, worker.Run)
+	review := ruleLease(t, node, domain.RunReviewer)
+	if *review.Run.DossierID != running.ID || review.Run.PolicyPackVer != "policy-v6" {
+		t.Fatalf("running item's review lost its pin: %s", review.Brief)
+	}
+	fresh := create("Created after rollback")
+	next := ruleLease(t, node, domain.RunWorker)
+	if *next.Run.DossierID != fresh.ID || fresh.PolicyPackVer != "policy-v7" || next.Run.PolicyPackVer != fresh.PolicyPackVer || strings.Contains(next.Brief, rule) {
+		t.Fatalf("unexpected lease after rollback: %s", next.Brief)
+	}
+}
+
+func TestCLIRulesDecideAutoChanges(t *testing.T) {
+	ctx := t.Context()
+	for _, remote := range []bool{false, true} {
+		mode := "local"
+		if remote {
+			mode = "remote"
+		}
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			if !remote {
+				home = newTestLedgerHome(t)
+			}
+			dbPath := filepath.Join(home, ledgerName)
+			db, err := store.OpenSQLite(ctx, dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+
+			clock := &stepClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
+			ids := localIDs{"alice"}
+			cfg := kernel.NewFleetConfig(db, clock, ids, nil, 0)
+			svc := kernel.New(db, clock, ids, cfg, steer.New(ids), work.New(ids))
+
+			alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+			bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+			if _, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}); err != nil {
+				t.Fatal(err)
+			}
+			client := ruleNode(t, svc, alice)
+			node := client.actor
+			obj, err := svc.CreateObjective(ctx, alice, "Decide automatic changes", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Keep or drop anti-patterns and lenses")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Seed two confirmed items with 3 defects to satisfy proposal recurrence thresholds.
+			var failureIDs []domain.ID
+			for i := range 2 {
+				d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+					KRID: kr.ID, Owner: alice.ID, Tags: []string{"service"},
+					Intent: domain.IntentDraft{Goal: "Historical failure " + string(rune('A'+i))},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				art := domain.Artifact{
+					SHA256: domain.SHA256Hex([]byte("art-" + string(d.ID))), Type: domain.ArtifactCommit,
+					SchemaVer: 1, CASRef: "cas/" + string(d.ID), Size: 10, RetentionClass: "verdict",
+					SecretScan: domain.ScanClean,
+				}
+				if err := db.Update(ctx, func(tx store.Tx) error {
+					evArt := domain.AuditRow{EventID: ids.NewID(), Kind: domain.EventArtifactRecorded, EntityKind: domain.EntityArtifact, EntityID: domain.ID(art.SHA256), Actor: alice, At: clock.at}
+					if err := tx.InsertArtifact(ctx, art, evArt); err != nil {
+						return err
+					}
+					prevRev := d.Rev
+					d.Rev++
+					d.State = domain.DossierConfirmed
+					d.Delivery = &domain.Delivery{ArtifactSHA256: art.SHA256, IntentRev: 1, DeliveredAt: clock.at}
+					d.ConfirmedAt = &clock.at
+					basis := domain.ConfirmHuman
+					d.ConfirmBasis = &basis
+					ev := domain.AuditRow{EventID: ids.NewID(), Kind: domain.EventDossierStateChanged, EntityKind: domain.EntityDossier, EntityID: d.ID, DossierID: &d.ID, DossierRev: &d.Rev, Actor: alice, At: clock.at}
+					return tx.UpdateDossier(ctx, prevRev, d, ev)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				failureIDs = append(failureIDs, d.ID)
+			}
+			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[0]}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[1]}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[0], FollowUpDossierID: &failureIDs[1]}); err != nil {
+				t.Fatal(err)
+			}
+
+			submitAuto := func(title string, diff domain.PolicyDiff, layer domain.EvolutionLayer, rung domain.LadderRung) domain.Proposal {
+				t.Helper()
+				run := domain.Run{
+					ID: ids.NewID(), Role: domain.RunProposer, NodeID: node.ID, Runtime: "fake",
+					LeaseEpoch: 1, LeaseExpiresAt: ptr(clock.at.Add(time.Hour)), StartedAt: clock.at,
+					RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
+				}
+				if err := db.Update(ctx, func(tx store.Tx) error {
+					ev := domain.AuditRow{EventID: ids.NewID(), Kind: domain.EventRunLeased, EntityKind: domain.EntityRun, EntityID: run.ID, Actor: domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel}, At: clock.at}
+					return tx.InsertRun(ctx, run, ev)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				p, err := svc.SubmitProposal(ctx, node, kernel.SubmitProposalRequest{
+					RunID: &run.ID, LeaseEpoch: run.LeaseEpoch,
+					Draft: evolution.ProposalDraft{
+						Track: domain.TrackPolicyPack, Layer: layer, LadderRung: rung,
+						SkipJustification: "Recurring failure", Title: title,
+						NamedFailures: failureIDs, Diff: diff, ProposerRunID: &run.ID,
+					},
+				})
+				if err != nil {
+					t.Fatalf("SubmitProposal(%s): %v", title, err)
+				}
+				return p
+			}
+
+			var runCLI func(asHuman bool, args ...string) (int, string, string)
+			if remote {
+				aliceSecret := strings.Repeat("c", 64)
+				bobSecret := strings.Repeat("d", 64)
+				if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: alice, Owner: alice.ID, TokenHash: api.TokenHash(aliceSecret)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: bob, Owner: alice.ID, TokenHash: api.TokenHash(bobSecret)}); err != nil {
+					t.Fatal(err)
+				}
+				server, err := api.NewServer(api.Config{Service: svc, Clock: clock})
+				if err != nil {
+					t.Fatal(err)
+				}
+				httpSrv := httptest.NewServer(server.Handler(api.TransportHTTP))
+				t.Cleanup(httpSrv.Close)
+				tokenDir := t.TempDir()
+				aliceTok := filepath.Join(tokenDir, "alice.tok")
+				bobTok := filepath.Join(tokenDir, "bob.tok")
+				if err := os.WriteFile(aliceTok, []byte(aliceSecret), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(bobTok, []byte(bobSecret), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				runCLI = func(asHuman bool, args ...string) (int, string, string) {
+					tok := bobTok
+					if asHuman {
+						tok = aliceTok
+					}
+					var out, errBuf bytes.Buffer
+					full := append([]string{"--server", httpSrv.URL, "--token-file", tok}, args...)
+					code := Run(ctx, full, nil, &out, &errBuf)
+					return code, out.String(), errBuf.String()
+				}
+			} else {
+				op := &operator{l0: svc, actor: alice}
+				server, err := api.NewServer(api.Config{Service: svc, Clock: clock, LocalOwner: &alice, LocalCommand: http.HandlerFunc(op.handleCommand)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				listener, err := listenLocked(home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				httpd := &http.Server{Handler: server.Handler(api.TransportUnix)}
+				go httpd.Serve(listener)
+				t.Cleanup(func() { _ = httpd.Close() })
+				runCLI = func(_ bool, args ...string) (int, string, string) {
+					var out, errBuf bytes.Buffer
+					full := append([]string{"--home", home}, args...)
+					code := Run(ctx, full, nil, &out, &errBuf)
+					return code, out.String(), errBuf.String()
+				}
+			}
+
+			// 1. Submit automatic anti-pattern and automatic review lens -> both enter comparing.
+			apKeep := domain.AntiPattern{ID: "ap-keep-1", Tags: []string{"service"}, Text: "Keep SQL queries parameterized"}
+			lensKeep := domain.Lens{ID: "lens-keep-1", Kind: "review", Name: "SQL safety", Prompt: "Check every query binds parameters", Active: true}
+			pAP := submitAuto("Keep SQL safe", domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{apKeep}}, domain.LayerPolicy, domain.LadderAntiPattern)
+			pLens := submitAuto("Review SQL safety", domain.PolicyDiff{UpsertLenses: []domain.Lens{lensKeep}}, domain.LayerPolicy, domain.LadderProbe)
+			if pAP.State != domain.ProposalPromoted || pLens.State != domain.ProposalPromoted {
+				t.Fatalf("expected auto proposals to start comparing: ap=%s lens=%s", pAP.State, pLens.State)
+			}
+
+			// teuet rules shows both with their IDs.
+			code, out, errOut := runCLI(false, "rules", "--text")
+			if code != 0 || !strings.Contains(out, string(apKeep.ID)) || !strings.Contains(out, string(lensKeep.ID)) {
+				t.Fatalf("rules --text should list comparing anti-pattern and lens: code=%d out=%q err=%q", code, out, errOut)
+			}
+
+			// proposal approve and reject must not report success without effect; they name teuet rule keep|drop.
+			code, _, errOut = runCLI(true, "proposal", "approve", string(pAP.ID))
+			if code == 0 || !strings.Contains(errOut, "teuet rule keep") {
+				t.Fatalf("proposal approve on comparing change: code=%d err=%q", code, errOut)
+			}
+			code, _, errOut = runCLI(true, "proposal", "reject", string(pLens.ID), "--reason", "nope")
+			if code == 0 || !strings.Contains(errOut, "teuet rule drop") {
+				t.Fatalf("proposal reject on comparing change: code=%d err=%q", code, errOut)
+			}
+
+			// Keep both anti-pattern and lens via teuet rule keep <id>.
+			code, out, errOut = runCLI(false, "rule", "keep", string(apKeep.ID), "--reason", "verified helpful", "--text")
+			if code != 0 || !strings.Contains(out, "kept") {
+				t.Fatalf("rule keep anti-pattern: code=%d out=%q err=%q", code, out, errOut)
+			}
+			code, out, errOut = runCLI(false, "rule", "keep", string(lensKeep.ID), "--reason", "catches issues", "--text")
+			if code != 0 || !strings.Contains(out, "kept") {
+				t.Fatalf("rule keep lens: code=%d out=%q err=%q", code, out, errOut)
+			}
+
+			// Kept changes still reach new worker and reviewer leases after the comparison window.
+			clock.at = clock.at.Add(genome.RuleCompareWindow + time.Hour)
+			if err := svc.Sweep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, goal := range []string{"Check service reads", "Check service writes"} {
+				item, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+					KRID: kr.ID, Owner: alice.ID, Tags: []string{"service"},
+					Intent: domain.IntentDraft{Goal: goal},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				worker := ruleLease(t, client, domain.RunWorker)
+				if *worker.Run.DossierID != item.ID || !strings.Contains(worker.Brief, apKeep.Text) {
+					t.Fatalf("missing kept anti-pattern for %s: %s", item.ID, worker.Brief)
+				}
+				deliverRuleItem(t, client, worker.Run)
+				review := ruleLease(t, client, domain.RunReviewer)
+				if *review.Run.DossierID != item.ID || !strings.Contains(review.Brief, lensKeep.Prompt) {
+					t.Fatalf("missing kept review lens for %s: %s", item.ID, review.Brief)
+				}
+			}
+
+			// 2. Submit another automatic anti-pattern and lens (advance 8 days to reset weekly proposal cap),
+			// then drop one with an explicit reason and veto the other as owner.
+			clock.at = clock.at.Add(8 * 24 * time.Hour)
+			apDrop := domain.AntiPattern{ID: "ap-drop-1", Tags: []string{"service"}, Text: "Overbroad anti-pattern"}
+			lensDrop := domain.Lens{ID: "lens-drop-1", Kind: "audit", Name: "Noisy audit lens", Prompt: "Noisy check", Active: true}
+			submitAuto("Drop AP", domain.PolicyDiff{AddAntiPatterns: []domain.AntiPattern{apDrop}}, domain.LayerPolicy, domain.LadderAntiPattern)
+			submitAuto("Drop Lens", domain.PolicyDiff{UpsertLenses: []domain.Lens{lensDrop}}, domain.LayerAudit, domain.LadderProbe)
+
+			code, out, errOut = runCLI(false, "rule", "drop", string(apDrop.ID), "--reason", "too noisy for service", "--text")
+			if code != 0 || !strings.Contains(out, "dropped") {
+				t.Fatalf("rule drop anti-pattern: code=%d out=%q err=%q", code, out, errOut)
+			}
+			code, out, errOut = runCLI(true, "rule", "drop", string(lensDrop.ID), "--text")
+			if code != 0 || !strings.Contains(out, "dropped") {
+				t.Fatalf("owner veto lens: code=%d out=%q err=%q", code, out, errOut)
+			}
+
+			// Verify both reasons stand in the persisted policy versions and neither dropped item remains active.
+			evo, err := svc.EvolutionView(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sawDropReason, sawVetoReason bool
+			for _, gv := range evo.PolicyVersions {
+				var diff domain.PolicyDiff
+				if json.Unmarshal([]byte(gv.DiffJSON), &diff) != nil {
+					continue
+				}
+				if diff.Reason == "too noisy for service" {
+					sawDropReason = true
+				}
+				if diff.Reason == "owner_veto" {
+					sawVetoReason = true
+				}
+			}
+			if !sawDropReason || !sawVetoReason {
+				t.Fatalf("missing drop/veto reasons in PolicyVersions: drop=%v veto=%v", sawDropReason, sawVetoReason)
+			}
+			for _, ap := range evo.AntiPatterns {
+				if ap.ID == apDrop.ID {
+					t.Fatalf("dropped anti-pattern still in active pack: %+v", ap)
+				}
+			}
+			for _, l := range evo.AuditLenses {
+				if l.ID == lensDrop.ID {
+					t.Fatalf("vetoed lens still in active pack: %+v", l)
+				}
+			}
+		})
 	}
 }

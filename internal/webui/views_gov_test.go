@@ -214,11 +214,9 @@ func TestWebGovBrowserViews(t *testing.T) {
 		for _, want := range []string{
 			"Cold-start shadow mode active",
 			"router-v2", "policy-v2",
-			"Live now", "Timeline", "In the funnel", "policy layer",
+			"Live now", "Timeline", "In the funnel",
 			"Tighten SQLite timeout guidance",
-			"Stage 1 · Offline Replay", "Stage 2 · Paired Shadow", "Stage 3 · Online Canary (ITT + SPRT)",
-			"defect_rate", "non-inferior",
-			"Active Experiments (Layer-Isolated ITT / SPRT)",
+			"Offline Replay", "Paired Shadow",
 			"Global Rules (2 / 15)", "deletion candidate · ≥30d unmatched",
 			"Tag-Scoped Anti-Patterns", "Deterministic Verifier Scripts", "Audit Lenses",
 			"human-only parameters ›",
@@ -264,12 +262,11 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Errorf("evolution view rendered %s write controls, want 0", n)
 		}
 
-		// Instrument structure: distinct changed / proposed / held sections framed by prose, rows as work-rows.
+		// Instrument structure: distinct changed / trajectory / proposed sections framed by prose, rows as work-rows.
 		for _, sel := range []string{
 			`[data-view="evolution"] [data-section="changed"] .work-row .state-rail`,
 			`[data-view="evolution"] [data-section="trajectory"] [data-key="tracks"] .evo-dot-wrap`,
 			`[data-view="evolution"] [data-section="proposed"] .work-row[data-proposal-id="prop-2"] .work-row-summary`,
-			`[data-view="evolution"] [data-section="held"] .work-row[data-cooldown-layer="policy"]`,
 		} {
 			if n := browser.EvalString(t, `String(document.querySelectorAll('`+sel+`').length)`); n == "0" {
 				t.Errorf("evolution instrument structure missing %s", sel)
@@ -302,7 +299,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 
 	t.Run("EvolutionEmptyComponentsCollapse", func(t *testing.T) {
 		mock.setEvolution(func(v *domain.EvolutionView) {
-			v.Proposals, v.ActiveExperiments, v.GlobalRules = nil, nil, nil
+			v.Proposals, v.GlobalRules = nil, nil
 			v.AntiPatterns, v.VerifierScripts, v.AuditLenses = nil, nil, nil
 		})
 		browser.ResetErrors()
@@ -310,7 +307,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		browser.WaitSelector(t, `[data-view="evolution"] [data-not-in-use]`)
 		browser.AssertClean(t)
 
-		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-not-in-use]').innerText`); got != "Not in use: experiments, global rules, anti-patterns, verifier scripts, audit lenses" {
+		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-not-in-use]').innerText`); got != "Not in use: global rules, anti-patterns, verifier scripts, audit lenses" {
 			t.Errorf("not-in-use line = %q", got)
 		}
 		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-no-proposals], [data-view="evolution"] [data-key="no-proposals"]').innerText`); got != "No proposals in flight" {
@@ -616,18 +613,6 @@ func newGovMockState() *govMockState {
 		ActivePolicy:     &pv2,
 		RouterTrajectory: []domain.GenomeVersion{rv1, rv2},
 		PolicyVersions:   []domain.GenomeVersion{pv1, pv2},
-		LayerCooldowns: []domain.LayerCooldown{
-			{Layer: domain.LayerPolicy, PromotedVer: ver2, Until: now.Add(6 * 24 * time.Hour)},
-		},
-		ActiveExperiments: []domain.Experiment{
-			{
-				ID: "exp-2", ProposalID: "prop-2", Layer: domain.LayerAudit, State: domain.ExperimentActive,
-				ControlVer: "policy-v2", TreatmentVer: "policy-cand-2", FrozenMetricDefVer: 1, FrozenOpposingVer: "router-v2",
-				CanaryShare: 0.10, MinMeaningfulEffect: 0.05, ObservationWindow: 14 * 24 * time.Hour,
-				StopLossLine: 0.15, DefectMarginPP: 0.02, CorrectionMarginRel: 0.10, Alpha: 0.05,
-				StartedAt: now.Add(-48 * time.Hour), WindowEndsAt: now.Add(12 * 24 * time.Hour),
-			},
-		},
 		Proposals: []domain.Proposal{
 			{
 				ID: prop1ID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy,
@@ -647,34 +632,13 @@ func newGovMockState() *govMockState {
 					BaselineBlockingP01: 3, CandidateBlocking01: 1, Passed: true,
 					Summary: "Higher first-pass acceptance at lower cost", EvaluatedAt: now.Add(-24 * time.Hour),
 				},
-				CanaryReport: &domain.CanaryReport{
-					ExperimentID: "exp-1",
-					Control: domain.ArmITTStats{
-						Arm: domain.ArmControl, EnrolledCount: 14, ConfirmedWithinWindow: 12, UnresolvedCount: 2,
-						ConfirmedRate: domain.Measured(0.857, now), MeanCostUSD: domain.Measured(2.20, now),
-						CorrectionsPerConfirm: domain.Measured(0.25, now), DefectRate: domain.Measured(0.0, now),
-					},
-					Treatment: domain.ArmITTStats{
-						Arm: domain.ArmTreatment, EnrolledCount: 14, ConfirmedWithinWindow: 13, UnresolvedCount: 1,
-						ConfirmedRate: domain.Measured(0.929, now), MeanCostUSD: domain.Measured(1.90, now),
-						CorrectionsPerConfirm: domain.Measured(0.15, now), DefectRate: domain.Measured(0.0, now),
-					},
-					DefectTest: domain.SequentialTestResult{
-						Metric: "defect_rate", Margin: 0.02, Alpha: 0.05, EValue: 24.5, Threshold: 20.0, NonInferior: true,
-					},
-					CorrectionTest: domain.SequentialTestResult{
-						Metric: "corrections_per_confirmed", Margin: 0.10, Alpha: 0.05, EValue: 22.1, Threshold: 20.0, NonInferior: true,
-					},
-					CostLowerOrSimpler: true, Passed: true, Summary: "Non-inferior guardrails and lower mean cost",
-					EvaluatedAt: now.Add(-2 * time.Hour),
-				},
 			},
 			{
 				ID: "prop-2", Track: domain.TrackPolicyPack, Layer: domain.LayerAudit,
 				LadderRung: domain.LadderGlobalRule, SkipJustification: "Cross-repo invariant cannot be tag-scoped",
 				Title: "Audit lens for over-building", NamedFailures: []domain.ID{"dos-gamma-003"},
 				CreatedBy:     domain.Principal{ID: "proposer-2", Kind: domain.PrincipalRun},
-				BaseGenomeVer: ver2, State: domain.ProposalCanary,
+				BaseGenomeVer: ver2, State: domain.ProposalDraft,
 				CreatedAt: now.Add(-48 * time.Hour), ExpiresAt: now.Add(12 * 24 * time.Hour), UpdatedAt: now.Add(-1 * time.Hour),
 			},
 		},

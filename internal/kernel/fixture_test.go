@@ -1174,10 +1174,6 @@ func (tx *testTx) SetAlias(ctx context.Context, kind domain.EntityKind, id domai
 	return tx.AppendEvent(ctx, ev)
 }
 
-func (t *testTx) DossierAssignments(context.Context, domain.ID) ([]domain.ExperimentAssignment, error) {
-	return nil, nil
-}
-
 // The narrow SQLite planning fixture starts with no managed members.
 func (sqlitePlanningTx) HostedL3Lease(context.Context, domain.ID) (domain.HostedL3Lease, error) {
 	return domain.HostedL3Lease{}, store.ErrNotFound

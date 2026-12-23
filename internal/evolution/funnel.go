@@ -1,7 +1,9 @@
 package evolution
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -12,6 +14,124 @@ import (
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
 )
+
+func isComparableProposal(p domain.Proposal) bool {
+	d := p.Diff
+	hasComparable := len(d.AddGlobalRules) > 0 || len(d.AddAntiPatterns) > 0 || len(d.UpsertLenses) > 0
+	hasOther := len(d.BriefTemplates) > 0 || d.Thresholds != nil || d.Autonomy != nil ||
+		d.RouterOverrides != nil || len(d.RouterWeightAdjustments) > 0 ||
+		len(d.AddVerifierScripts) > 0 || len(d.RemoveVerifierIDs) > 0 ||
+		len(d.RemoveAntiPatternIDs) > 0 || len(d.RemoveGlobalRuleIDs) > 0 || len(d.RemoveLensIDs) > 0 ||
+		p.DeletesRuleID != nil
+	return hasComparable && !hasOther
+}
+
+func hasReviewerRule(diff domain.PolicyDiff) bool {
+	return slices.ContainsFunc(diff.AddGlobalRules, func(r domain.GlobalRule) bool {
+		return genome.RuleReachesReviewers(r.Role)
+	})
+}
+
+func comparingChangeIDs(ctx context.Context, r store.Reader, proposalID domain.ID) ([]domain.ID, error) {
+	_, payload, err := genome.ReadPolicyPack(ctx, r, "")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []domain.ID
+	matches := func(state domain.RuleState, src *domain.ID) bool {
+		return state == domain.RuleComparing && src != nil && *src == proposalID
+	}
+	for _, g := range payload.GlobalRules {
+		if matches(g.State, g.SourceProposalID) {
+			ids = append(ids, g.ID)
+		}
+	}
+	for _, ap := range payload.AntiPatterns {
+		if matches(ap.State, ap.SourceProposalID) {
+			ids = append(ids, ap.ID)
+		}
+	}
+	for _, l := range slices.Concat(payload.ReviewLenses, payload.AuditLenses) {
+		if matches(l.State, l.SourceProposalID) {
+			ids = append(ids, l.ID)
+		}
+	}
+	return ids, nil
+}
+
+func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
+	if p.State != domain.ProposalDraft || !now.Before(p.ExpiresAt) || p.CreatedBy.Kind == domain.PrincipalHuman ||
+		!isComparableProposal(p) || hasReviewerRule(p.Diff) {
+		return nil, nil
+	}
+	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")
+	if err != nil {
+		return nil, err
+	}
+	adding := len(p.Diff.AddGlobalRules) + len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
+	if genome.ComparingCount(payload)+adding > genome.MaxComparingChanges {
+		return nil, nil
+	}
+	reason := cmp.Or(p.Title, p.SkipJustification)
+	diff := p.Diff
+	diff.Reason = reason
+	diff.AddGlobalRules = slices.Clone(diff.AddGlobalRules)
+	for i := range diff.AddGlobalRules {
+		r := &diff.AddGlobalRules[i]
+		r.State, r.Author, r.Reason, r.AddedAt = domain.RuleComparing, p.CreatedBy, reason, now
+		if p.ReplaceRuleID != nil && *p.ReplaceRuleID != "" && r.ReplacesRuleID == nil {
+			id := *p.ReplaceRuleID
+			r.ReplacesRuleID = &id
+		}
+	}
+	diff.AddAntiPatterns = slices.Clone(diff.AddAntiPatterns)
+	for i := range diff.AddAntiPatterns {
+		ap := &diff.AddAntiPatterns[i]
+		ap.State, ap.Author, ap.Reason, ap.AddedAt = domain.RuleComparing, p.CreatedBy, reason, now
+	}
+	diff.UpsertLenses = slices.Clone(diff.UpsertLenses)
+	for i := range diff.UpsertLenses {
+		l := &diff.UpsertLenses[i]
+		l.State, l.Author, l.Reason, l.AddedAt, l.Active = domain.RuleComparing, p.CreatedBy, reason, now, true
+	}
+	req := genome.ProposalPromotion(p)
+	req.Diff = diff
+	req.ReplaceRuleID = nil
+	req.ReasonCode = reason
+	v, err := e.genome.PromotePolicyPack(ctx, tx, l0Actor, req, now)
+	if errors.Is(err, genome.ErrRuleCapExceeded) || errors.Is(err, genome.ErrComparingCapExceeded) || errors.Is(err, store.ErrConflict) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.PromotedGenomeVer = &v.Version
+	updated, err := e.updateProposal(ctx, tx, p, domain.ProposalPromoted, "comparing_in_policy_pack", l0Actor, now)
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+func (e *engine) TryStartWaiting(ctx context.Context, tx store.Tx, now time.Time) error {
+	draft := domain.ProposalDraft
+	proposals, err := tx.Proposals(ctx, &draft)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(proposals, func(a, b domain.Proposal) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	for _, p := range proposals {
+		if _, err := e.tryStartComparison(ctx, tx, p, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.Principal, draft ProposalDraft, now time.Time) (domain.Proposal, error) {
 	if err := e.genome.ValidateForbiddenZone(actor, draft.Diff); err != nil {
@@ -75,7 +195,15 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 		return domain.Proposal{}, ErrProposalThrottled
 	}
 	ev := e.newEvent(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, actor, now, domain.EventDetail{RelatedIDs: p.NamedFailures})
-	return p, tx.InsertProposal(ctx, p, ev)
+	if err := tx.InsertProposal(ctx, p, ev); err != nil {
+		return domain.Proposal{}, err
+	}
+	if started, err := e.tryStartComparison(ctx, tx, p, now); err != nil {
+		return domain.Proposal{}, err
+	} else if started != nil {
+		return *started, nil
+	}
+	return p, nil
 }
 
 func (e *engine) updateProposal(ctx context.Context, tx store.Tx, p domain.Proposal, state domain.ProposalState, reason string, actor domain.Principal, now time.Time) (domain.Proposal, error) {
@@ -118,7 +246,7 @@ func (e *engine) RunOfflineReplay(ctx context.Context, tx store.Tx, proposalID d
 	if p.ReplayReport != nil {
 		return p, nil
 	}
-	if p.State != domain.ProposalDraft || !now.Before(p.ExpiresAt) {
+	if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval && p.State != domain.ProposalPromoted) || !now.Before(p.ExpiresAt) {
 		return p, ErrEvidenceGateUnmet
 	}
 	base, err := tx.GenomeVersion(ctx, domain.TrackPolicyPack, p.BaseGenomeVer)
@@ -196,14 +324,12 @@ func (e *engine) RunOfflineReplay(ctx context.Context, tx store.Tx, proposalID d
 	if p.DeletesRuleID != nil {
 		report.Passed = report.TotalCases > 0 && len(report.NamedCasesRegress) == 0
 	}
-	state := domain.ProposalRejected
 	report.Summary = "offline_replay_failed"
 	if report.Passed {
-		state = domain.ProposalShadowing
 		report.Summary = "offline_replay_passed"
 	}
 	p.ReplayReport = &report
-	return e.updateProposal(ctx, tx, p, state, report.Summary, l0Actor, now)
+	return e.updateProposal(ctx, tx, p, p.State, report.Summary, l0Actor, now)
 }
 
 func (e *engine) RecordShadowObservation(ctx context.Context, tx store.Tx, draft ShadowObservationDraft, now time.Time) (domain.ShadowObservation, domain.Proposal, error) {
@@ -220,7 +346,7 @@ func (e *engine) RecordShadowObservation(ctx context.Context, tx store.Tx, draft
 			return old, p, nil
 		}
 	}
-	if p.State != domain.ProposalShadowing || !now.Before(p.ExpiresAt) ||
+	if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval && p.State != domain.ProposalPromoted) || !now.Before(p.ExpiresAt) ||
 		draft.BaselineRunID == "" || draft.ShadowRunID == "" || draft.DossierID == "" ||
 		!validCost(draft.BaselineCost) || !validCost(draft.ShadowCost) ||
 		draft.BaselineBlockingP0P1 < 0 || draft.ShadowBlockingP0P1 < 0 {
@@ -339,41 +465,40 @@ func (e *engine) ApproveProposal(ctx context.Context, tx store.Tx, actor domain.
 	if err != nil {
 		return p, domain.GenomeVersion{}, err
 	}
+	if ids, err := comparingChangeIDs(ctx, tx, p.ID); err != nil {
+		return p, domain.GenomeVersion{}, err
+	} else if len(ids) > 0 {
+		return p, domain.GenomeVersion{}, fmt.Errorf("%w: proposal %s is under comparison; use 'teuet rule keep %s'", ErrEvidenceGateUnmet, p.ID, ids[0])
+	}
 	if p.State == domain.ProposalPromoted && p.PromotedGenomeVer != nil {
+		if p.DecisionReason == "comparing_in_policy_pack" {
+			return p, domain.GenomeVersion{}, fmt.Errorf("%w: proposal %s entered policy comparison; use 'teuet rule keep|drop <id>'", ErrEvidenceGateUnmet, p.ID)
+		}
 		v, err := tx.GenomeVersion(ctx, p.Track, *p.PromotedGenomeVer)
 		return p, v, err
 	}
-	if p.State != domain.ProposalAwaitingApproval || !now.Before(p.ExpiresAt) ||
-		p.ReplayReport == nil || !p.ReplayReport.Passed || p.ShadowReport == nil || !p.ShadowReport.Passed ||
-		p.CanaryReport == nil || !p.CanaryReport.Passed {
+	if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval) || !now.Before(p.ExpiresAt) {
 		return p, domain.GenomeVersion{}, ErrEvidenceGateUnmet
 	}
-	active, err := tx.ActiveGenome(ctx, p.Track)
-	if err != nil {
-		return p, domain.GenomeVersion{}, err
+	promo := genome.ProposalPromotion(p)
+	promo.Diff.AddGlobalRules = slices.Clone(promo.Diff.AddGlobalRules)
+	for i := range promo.Diff.AddGlobalRules {
+		promo.Diff.AddGlobalRules[i].State = domain.RuleActive
+		promo.Diff.AddGlobalRules[i].ReplacesRuleID = nil
 	}
-	if active.Version != p.BaseGenomeVer {
-		return p, domain.GenomeVersion{}, store.ErrConflict
+	promo.Diff.AddAntiPatterns = slices.Clone(promo.Diff.AddAntiPatterns)
+	for i := range promo.Diff.AddAntiPatterns {
+		promo.Diff.AddAntiPatterns[i].State = domain.RuleActive
 	}
-	versions, err := tx.Experiments(ctx, true)
-	if err != nil {
-		return p, domain.GenomeVersion{}, err
+	promo.Diff.UpsertLenses = slices.Clone(promo.Diff.UpsertLenses)
+	for i := range promo.Diff.UpsertLenses {
+		promo.Diff.UpsertLenses[i].State = domain.RuleActive
 	}
-	if len(versions) > 0 {
-		return p, domain.GenomeVersion{}, ErrExperimentConflict
-	}
-	v, err := e.genome.PromotePolicyPack(ctx, tx, actor, genome.ProposalPromotion(p), now)
+	v, err := e.genome.PromotePolicyPack(ctx, tx, actor, promo, now)
 	if err != nil {
 		return p, v, err
 	}
 	p.PromotedGenomeVer = &v.Version
-	// Approval is one of the ways a proposal leaves shadowing (SPEC §6.4): the normal path (via
-	// StartExperiment) already revoked every shadow pair when the proposal entered canary, so this
-	// is a defensive no-op in the common case. It guards against any shadow run that is somehow
-	// still tagged to the proposal from being left to run, and burn money, past approval.
-	if err := e.cancelShadowRuns(ctx, tx, p.ID, "proposal_approved", actor, now); err != nil {
-		return p, domain.GenomeVersion{}, err
-	}
 	p, err = e.updateProposal(ctx, tx, p, domain.ProposalPromoted, "human_approved", actor, now)
 	return p, v, err
 }
@@ -383,6 +508,14 @@ func (e *engine) RejectProposal(ctx context.Context, tx store.Tx, actor domain.P
 	if err != nil || p.State == domain.ProposalRejected {
 		return p, err
 	}
+	if ids, err := comparingChangeIDs(ctx, tx, p.ID); err != nil {
+		return p, err
+	} else if len(ids) > 0 {
+		return p, fmt.Errorf("%w: proposal %s is under comparison; use 'teuet rule drop %s'", ErrEvidenceGateUnmet, p.ID, ids[0])
+	}
+	if p.State == domain.ProposalPromoted && p.DecisionReason == "comparing_in_policy_pack" {
+		return p, fmt.Errorf("%w: proposal %s entered policy comparison; use 'teuet rule drop <id>'", ErrEvidenceGateUnmet, p.ID)
+	}
 	if isTerminalProposal(p.State) || !now.Before(p.ExpiresAt) {
 		return p, ErrEvidenceGateUnmet
 	}
@@ -390,47 +523,5 @@ func (e *engine) RejectProposal(ctx context.Context, tx store.Tx, actor domain.P
 }
 
 func (e *engine) closeProposal(ctx context.Context, tx store.Tx, p domain.Proposal, state domain.ProposalState, reason string, actor domain.Principal, now time.Time) (domain.Proposal, error) {
-	cancelReason := reason
-	if state == domain.ProposalExpired {
-		cancelReason = "proposal_expired"
-	}
-	if err := e.cancelExperiment(ctx, tx, p.ID, cancelReason, actor, now); err != nil {
-		return p, err
-	}
-	if err := e.cancelShadowRuns(ctx, tx, p.ID, cancelReason, actor, now); err != nil {
-		return p, err
-	}
 	return e.updateProposal(ctx, tx, p, state, reason, actor, now)
-}
-
-func (e *engine) cancelShadowRuns(ctx context.Context, tx store.Tx, proposalID domain.ID, reason string, actor domain.Principal, now time.Time) error {
-	runs, err := tx.Runs(ctx, nil)
-	if err != nil {
-		return err
-	}
-	for _, r := range runs {
-		if r.EndedAt != nil || r.ShadowProposalID == nil || *r.ShadowProposalID != proposalID {
-			continue
-		}
-		epoch := r.LeaseEpoch
-		r.LeaseEpoch++
-		ended := now
-		if ended.Before(r.StartedAt) {
-			ended = r.StartedAt
-		}
-		outcome := domain.RunCancelled
-		r.EndedAt, r.Outcome = &ended, &outcome
-		if r.Cost == nil && epoch == 0 && r.NodeID == "" {
-			r.ReservedCost = 0
-			r.Cost = new(0.0)
-			r.CostBasis = new(domain.BasisMeasured)
-		}
-		ev := e.newEvent(domain.EventRunRevoked, domain.EntityRun, r.ID, r.DossierID, actor, now, domain.EventDetail{
-			RelatedIDs: []domain.ID{proposalID}, ReasonCode: reason,
-		})
-		if err := tx.UpdateRun(ctx, epoch, r, ev); err != nil {
-			return err
-		}
-	}
-	return nil
 }

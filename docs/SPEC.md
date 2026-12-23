@@ -663,74 +663,61 @@ Evolution changes the harness — routing, templates, lenses, rules — never mo
 | Track | Contents | Attribution | Change path |
 |---|---|---|---|
 | `router_state` (fast) | Routing table, capability posteriors, reviewer weights | Per run | Online bandit, auto-applied within bounds, auto-rollback |
-| `policy_pack` (slow) | Brief templates, review and audit lenses, rules (≤15), tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per dossier (pinned at creation) | Replay → shadow → canary → human one-click approval |
+| `policy_pack` (slow) | Brief templates, review and audit lenses, rules (≤15), tag-scoped anti-patterns, non-forbidden thresholds, verifier scripts | Per dossier (pinned at creation) | Comparison (§6.5) or human approval (§6.7) |
 
-Each version: `{track, ver (monotonic), sha256, parent_ver, created_by (proposal id or human), created_at, diff}`. The team shares exactly one genome lineage; individuals MAY override only notification and authorization preferences. `policy_pack` versions SHOULD be exportable as shareable packages.
+Each version: `{track, ver (monotonic), sha256, parent_ver, created_by, created_at, diff}`. The team shares one genome lineage; individuals MAY override only notification and authorization preferences. `policy_pack` versions SHOULD be exportable as shareable packages.
 
 ### 6.2 Signals
 Verdicts (including relayed, weighted per §7.5), overturned AI decisions, active corrections, audit misses and false positives, recurring attempt failures, post-confirmation defects, `router_state` step-cap overflow (§6.7).
 
 ### 6.3 Proposal generation and throttling
-- Proposals are signal-triggered, never scheduled. A proposal is generated only when the same failure pattern recurs **≥3 times across ≥2 dossiers**, or the equivalent count of corrections / audit misses accumulates. After a failed proposer run none is queued for one hour, whatever the evidence is.
+- Proposals are signal-triggered, never scheduled: **≥3** occurrences across **≥2** dossiers (after a failed proposer run none is queued for one hour).
 - Rule-type proposals are disabled until **50** confirmed dossiers exist.
 - At most **3** proposals per week; proposals expire after **14 days**; there is no "defer".
-- Every proposal MUST name the historical failures (dossier ids) it would have blocked, and its ladder rung (§6.9). Stale-rule deletion triggers are the exception: they name the rule id and may omit dossier ids.
+- Every proposal MUST name the historical failures (dossier ids) it would have blocked and its ladder rung (§6.9), except stale-rule deletions which name the rule id.
 
-Proposal fields: `id`, `track`, `layer ∈ {routing, policy, audit}`, `ladder_rung`, `diff`, `named_failures[]`, `replay_report?`, `shadow_report?`, `canary_report?`, `state ∈ {draft, replaying, shadowing, canary, awaiting_approval, promoted, rejected, expired, rolled_back}`, `expires_at`.
+Proposal fields: `id`, `track`, `layer ∈ {routing, policy, audit}`, `ladder_rung`, `diff`, `named_failures[]`, `replay_report?`, `shadow_report?`, `state ∈ {draft, awaiting_approval, promoted, rejected, expired, rolled_back}`, `expires_at`.
 
-### 6.4 Evidence channels (cheapest first)
-1. **Offline replay** (primary filter): evaluate against the labelled set of historical corrections and escaped defects.
-2. **Shadow run:** old and new policy run on the same dossier; only the old one's output takes effect. Paired design; measured on proximal metrics (first-pass acceptance, run-level cost, post-hoc confirmed P0/P1 rate).
-3. **Online canary:** clustered by KR/shard, stratified by complexity tier and task type; **sequential non-inferiority** (§6.6).
+### 6.4 Evidence
+Offline replay and paired shadow runs provide optional evidence. Neither decides whether a change enters comparison or receives approval.
 
-### 6.5 Experiment isolation
-- Three layers — routing, policy, audit — each with at most **one** active experiment.
-- Execution and audit MUST NOT co-evolve in the same window: while testing execution, audit config is frozen, and vice versa.
-- Promotion decisions use only external ground truth: confirmed rate, active corrections, escaped defects. AI-to-AI ratings MUST NOT be a primary metric.
-- Compare arms within 24 h enrollment slots measured from experiment start. This blocks by time before dispatch selects a credential pool. Stop-loss can trip in any slot, and promotion requires evidence in every enrolled slot. The report includes all enrolled dossiers in the arm totals.
+### 6.5 Comparing changes
+A rule, anti-pattern or lens in the active `policy_pack` carries its author, reason, version and state (`active`, `comparing` or `pending_approval`). A rule for reviewers, including an unscoped rule, requires human approval before it reaches a reviewer.
 
-### 6.6 Assignment, pinning, and intention-to-treat
-- New dossiers are randomized to arms at creation (cluster by KR/shard, stratify by tier and task type); initial canary share default **10%**.
-- `policy_pack_ver` is pinned at dossier creation and stays for the dossier's lifetime. The observation cutoff is the experiment window end (default **14 days** from experiment start), not 14 days after each dossier becomes terminal.
-- Each run records actual exposure (config, model, vendor switches, intent rev). An emergency policy rollback MAY rewrite non-terminal pins to the restored version and count those as `pin_deviation`. Analysis still uses the initial assignment.
-- **Intention-to-treat:** both arms include all enrolled dossiers — parked, cancelled, unfinished. Report per arm: enrolled count, **activated count**, confirmed-within-window rate, unresolved count, cost, interventions. Analyzing only confirmed dossiers is forbidden because it rewards parking hard work.
-- **Activation:** a dossier activates when a completed non-shadow run uses its assigned policy. Report `activated_count` per arm. If the sample is sufficient but no treatment dossier activated by window end, keep the baseline and report `uninformative`.
-- **Instruction drift** blocks evaluation. In each canary arm, compare each pool and adapter’s reporting runs with its first reported digest in run start order. Shadow compares the two runs only within the same pool and adapter. Missing digests are reported as unavailable (K7) and remain eligible evidence.
-- Before starting, each experiment MUST pre-register: minimum meaningful effect, observation window, stop-loss line, non-inferiority margins.
-- Non-inferiority defaults: post-confirmation defect rate margin +2 percentage points (absolute); active corrections per confirmed dossier margin +10% (relative); one-sided α = 0.05 with an always-valid sequential test (e.g., mixture SPRT). Pass = guardrails non-inferior **and** cost lower or process simpler **and** the treatment arm activated. If evidence is insufficient at window end, the baseline is kept.
+- A supervisor can start a comparison with `teuet rule add "<text>" --for worker|reviewer|coordinator --why <items>`. With `--all` the rule applies to all new items after any required approval. A comparison with `--replace` requires the same role. Control items get the original rule and treatment items get its replacement. Only one replacement may be pending per rule. Both count toward the **15-rule** cap.
+- `teuet rules` lists changes with author, reason, version and item count. A supervisor can keep or drop a change with `teuet rule keep|drop <id>`. The owner can veto by dropping a change. Keeping a replacement removes the original. Dropping it or letting it expire leaves the original in place.
+- At most **2** changes across all kinds may be compared at once. Automatic proposals adding anti-patterns, lenses or rules that exclude reviewers enter comparison without a command or approval. When both places are taken, further automatic proposals wait in `draft`.
+- After **7 days** without a decision, the sweep or the next item creation removes the change for new items. The version and owner's daily digest record the reason for expiry, drop or veto. All rule commands, including `teuet rule rollback`, work locally and via `--server` and take the author from the credential.
+
+### 6.6 Pinning
+Item creation fixes both the policy pack version and the half selected by `hash(item, change)` for each 50/50 comparison. Worker, reviewer, coordinator and auditor briefs and `teuet rules` counts use the same selection. Audits without a single item omit comparing lenses.
 
 ### 6.7 Promotion tiers
 
 | Change | Gate | Approver |
 |---|---|---|
-| `router_state` weight updates | Online bandit. Each weight change is clamped to the step cap (default ≤10% relative per hour) and stays on this track | Automatic |
-| `router_state` beyond the step cap | The excess is clamped, not applied, and the event records both the requested and the applied weight (below). Recurring excess on the same arm or reviewer pair becomes a `policy_pack` proposal through the normal funnel | Human one-click, via the proposal below |
-| `policy_pack` (templates, lenses, rules, thresholds) | Replay pass → shadow and/or canary pass | Human one-click (directly or relayed with verifiable `source_msg_id`) |
-| Forbidden zone | — | Human edit only; never proposed automatically |
+| `router_state` weight updates | Online bandit, clamped to step cap (≤10% relative/hour) | Automatic, with human approval for recurring overflow proposals |
+| Rules, anti-patterns and lenses | Comparison or explicit activation (§6.5) | Supervisor or owner, with human approval for rules reaching reviewers |
+| Other proposals (templates, thresholds, routing, autonomy, verifier scripts, deletions) | No comparison | Human approval |
+| Forbidden zone | Human edit only | Never proposed automatically |
 
-**`router_state` overflow.** The step cap in the row above is never weakened: the online bandit always clamps first. Each `router.updated` event additionally carries a `router_overflow` evidence list whenever a weight was clamped, naming the affected arm (`arm:<bucket>|<runtime>|<model>`) or reviewer pair (`reviewer:<worker>|<reviewer>`) and its requested vs. applied weight. Collecting these events (§6.2) clusters recurring overflow by that same key; ≥3 occurrences across ≥2 dossiers triggers a ladder-rung-2 (routing) proposer trigger exactly like any other signal (§6.3). A proposal answering it carries a `router_weight_adjustment` diff: a narrow change naming exactly one arm or reviewer pair and its target weight. Unlike a full `router_overrides` payload (still available for a direct human reset, and still a full-payload replace), promotion merges one adjustment into the *current* `router_state` and leaves every other arm, reviewer weight, and tuning field untouched. The proposal still passes through replay, shadow, and/or canary and still requires human one-click approval (§6.4, §6.7); nothing here bypasses the step cap, the 2-week cold start (§6.11), or that approval. Automatic drafting of the adjustment's target weight from the evidence (rather than a human or proposer run choosing it) is not yet implemented.
-
-### 6.8 Cooldown and rollback
-- After a `policy_pack` promotion: **7-day** regression watch; no further promotion in the same layer during it.
-- `router_state` auto-rollback to the last good version when, over a rolling 7-day window with n ≥ 10, the escaped-defect rate or first-pass failure rate exceeds baseline by more than 2×. Manual one-click rollback is always available for both tracks.
+### 6.8 Rollback
+Manual rollback is available for both tracks. Policy rollback writes a new version for new items. Existing items keep their version and half across updates, expiry and rollback. The router automatically restores the last good version when the escaped-defect rate or first-pass failure rate over 7 days (n ≥ 10) exceeds twice the baseline.
 
 ### 6.9 Minimum-weight ladder
 Every proposal MUST try rungs in order and justify skipping any:
 1. Deterministic script or probe (zero tokens).
 2. Routing adjustment.
 3. Anti-pattern injected only for matching repo/stack tags.
-4. Global rule — at most **15** rules, **one-in-one-out**; a rule unmatched for **30 days** is proposed for deletion.
+4. Global rule — at most **15** rules (including rules under comparison), **one-in-one-out**; a rule unmatched for **30 days** is proposed for deletion.
 
-The Evolution view derives, for each in-flight proposal, one plain-language `blocked_on` headline (awaiting replay / shadow evidence / canary start, router cold start, layer cooldown, canary gathering samples, candidate not yet activated, canary window not elapsed, awaiting human approval) and a `top_blockers` rollup counting those reasons across proposals, most common first. Both are derived read-only in L0 from proposal state, the funnel locks, and the canary report; terminal proposals carry no blocker. This reuses the `waiting_on` idiom (§2.1) rather than a parallel vocabulary, so a stalled loop is visible at a glance.
+The Evolution view derives read-only `blocked_on` headlines and `top_blockers` counts for in-flight proposals in L0; terminal proposals carry no blocker.
 
 ### 6.10 Forbidden zone (human-only)
-Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including the failure taxonomy and hit definition), **evaluation sets**, **visibility thresholds** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**. Metric definitions carry `metric_def_ver` and are frozen during experiments. The autonomy envelope and the writing of autonomy policy (§9.10) are likewise human-only; no automated policy-writer exists.
+Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including failure taxonomy and hit definition), **acceptance**, **permissions** (autonomy envelope and taxonomy, §9.10), **evaluation sets**, **what people are asked** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**.
 
 ### 6.11 Cold start
 Observations record from ledger seeding; the **2-week** shadow window counts from seeding. Learned routing defaults to recording only (no publish or rollback, static order kept; Evolution view and `teuet node doctor` report recording only and how to switch it on) until enabled with `teuet autonomy set --learned-routing on`, after which a post-window ledger can publish at once from recorded observations. With insufficient samples, proposals argue from named cases.
-
-### 6.12 Statistical power (illustrative calculation, not data)
-For a two-arm comparison of proportions reducing an overturn rate from 0.30 to 0.20 at two-sided α = 0.05 and power 0.8: `n ≈ (1.96 + 0.84)² · (0.30·0.70 + 0.20·0.80) / 0.10² ≈ 290` dossiers per arm. Small teams rarely reach this quickly, which is why replay, shadow (paired), proximal metrics, and non-inferiority are the primary instruments and distal burden metrics serve only as version-level guardrails.
 
 ---
 
@@ -1264,7 +1251,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 - Missing data is unavailable with a reason, never zero (K7).
 - Count rates with n < **10** keep the numerator, the denominator, and named dossiers, and do not publish a percentage. That rule covers active corrections, the defect rate, human interventions, the bypass rates, audit precision, catch rate, and the AI overturn rate. The versioned efficiency view also retains the blind-sample miss rate from the same reviewed samples under this rule. The judged-wrong share (§5.6) reports a percentage and its Wilson interval for any positive n.
 - Cost per confirmed dossier, meta-overhead share, findings per 100 dossiers, and Ask median and p95 stay numeric below n = 10. Each reading is labelled `measured` or `estimated`.
-- `metric_def_ver` is frozen during experiments (forbidden zone).
+- `metric_def_ver` is in the forbidden zone (human-only).
 - No estimated human-time metric exists.
 
 ---
@@ -1280,7 +1267,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 | **Dossier** | What happened and why | Intent revision diffs, attempts with failure classes, run timeline, artifacts and verdicts with provenance, findings, cost |
 | **Team** | What each person and L3 did in whose name | Steers, delegated and relayed verdicts, deny actions |
 | **Efficiency** | Is it saving human effort without hurting quality | §13 primary, diagnostic, weight metrics |
-| **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow/canary reports, promotions/rollbacks, rule list with source, hit count, deletion candidates |
+| **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow reports, promotions/rollbacks, rule list with source, hit count, deletion candidates |
 
 Human writes available in views: verdicts, Ask answers, proposal approval/rollback, park/reactivate, claim unclaimed work, deny relayed entries, O-priority edits. Work shows the space's current "what holds now" entries read-only when non-empty; Activity records each change with who, what, and why (§1.4).
 
@@ -1403,11 +1390,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Proposal trigger | ≥3 occurrences across ≥2 dossiers | Recurrence, not anecdotes | Pol |
 | Rule proposals enabled at | 50 confirmed dossiers | Cold start | Pol |
 | Proposal cap / expiry | 3 / week; 14 d | No dead queues | Pol |
-| Canary share | 10% initial | Limit exposure | Op |
-| Observation window | 14 d. Canary enrollment slots are fixed at 24 h from experiment start | Long-cycle attribution and shared-quota comparisons | Pol |
-| Non-inferiority margins | defects +2 pp; corrections +10% rel; α=0.05 one-sided | Safety-first promotion | H |
-| Promotion cooldown | 7 d per layer | Isolate effects | Pol |
-| Active experiments | 1 per layer | No crosstalk | Op |
+| Comparison window | 7 d, 50/50 hash split, ≤2 changes at once | Limit exposure to undecided changes | Pol |
 | Shadow cold start | 2 weeks | Evidence before change | Op |
 | Max global rules | 15 | Prevent bloat | H |
 | Rule expiry | 30 d unmatched | Subtract, not accumulate | Pol |
@@ -1429,7 +1412,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Metric window W / defect window D | 28 d / 30 d | Stable reporting | H |
 | Min sample for ratios | 10 | No small-n count rates (§13.4) | H |
 
-These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
+These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, the 7-day comparison window, the 2-change comparison limit, shadow cold start, the steer rate limit, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, and dead-man grace are operator flags that default to the table.
 
 ### Calibration
 
@@ -1462,7 +1445,7 @@ These are the audit events the kernel writes. A name marked below is not emitted
 | Asks & inbox | `ask.opened`, `ask.answered`, `ask.timed_out`, `ask.withdrawn`, `inbox.aggregated`, `inbox.pushed`, `inbox.push_requested`, `inbox.push_failed`, `digest.sent`, `digest.relayed_sent` |
 | Side effects | `side_effect.requested`, `side_effect.fence_rejected`, `side_effect.committed`, `side_effect.submitted`, `side_effect.outcome_unknown`, `path_claim.claimed`, `path_claim.released`, `shard.locked`, `shard.released`, `host_l3.leased`, `alert.opened`, `alert.resolved`. |
 | Audit | `detector.alert`, `finding.opened`, `finding.acknowledged`, `finding.acted`, `finding.dismissed`, `finding.expired`, `finding.noted` (a draft kept out of the finding lifecycle, §5.3), `blindsample.selected`, `blindsample.reviewed`, `eval_case.recorded`, `audit.lens_evaluated`. `correction.recorded` is not emitted. An active correction is `detail.active_correction` on `steer.applied` or `verdict.recorded`. |
-| Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `experiment.started`, `experiment.stopped`, `policy.promoted`, `policy.rolled_back`, `shadow.recorded`, `forbidden_zone.blocked` |
+| Evolution | `router.updated`, `router.rolled_back`, `proposal.created`, `proposal.stage_changed`, `proposal.expired`, `policy.promoted`, `policy.rolled_back`, `shadow.recorded`, `forbidden_zone.blocked` |
 | Cost | `budget.set` |
 | Team | `token.issued`, `token.revoked`, `member.updated`, `member.joined`, `grant.created`, `grant.revoked` |
 | Reliability & nodes | `node.registered`, `node.retired`, `node.declaration_changed`, `node.lost`, `node.recovered`, `probe.result`, `pool.probe_recorded`, `pool.circuit_opened`, `pool.circuit_closed`, `deadman.alert` |

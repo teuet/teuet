@@ -57,39 +57,18 @@ func TestProposalSubmissionFencesBeforeBootstrap(t *testing.T) {
 }
 
 func TestProposalBlockerHeadline(t *testing.T) {
-	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	later := base.Add(time.Hour)
-	expID := domain.ID("exp-1")
-	canaryProp := func(id domain.ID, report *domain.CanaryReport) domain.Proposal {
-		return domain.Proposal{ID: id, State: domain.ProposalCanary, Layer: domain.LayerPolicy, CanaryReport: report}
-	}
-	exps := []domain.Experiment{{ID: expID, ProposalID: "p-canary", WindowEndsAt: later.Add(time.Hour)}}
-	cooldowns := []domain.LayerCooldown{{Layer: domain.LayerPolicy, Until: later.Add(time.Hour)}}
 	for _, tc := range []struct {
-		name       string
-		p          domain.Proposal
-		coldStart  bool
-		cooldowns  []domain.LayerCooldown
-		experiment []domain.Experiment
-		want       string
+		name string
+		p    domain.Proposal
+		want string
 	}{
-		{"draft awaits replay", domain.Proposal{State: domain.ProposalDraft}, false, nil, nil, "awaiting replay"},
-		{"shadowing awaits evidence", domain.Proposal{State: domain.ProposalShadowing}, false, nil, nil, "awaiting shadow evidence"},
-		{"awaiting approval", domain.Proposal{State: domain.ProposalAwaitingApproval}, false, nil, nil, "awaiting human approval"},
-		{"promoted is not blocked", domain.Proposal{State: domain.ProposalPromoted}, false, nil, nil, ""},
-		{"rejected is not blocked", domain.Proposal{State: domain.ProposalRejected}, false, nil, nil, ""},
-		{"canary during cold start", canaryProp("p-canary", nil), true, nil, exps, "router cold start in progress"},
-		{"canary during layer cooldown", canaryProp("p-canary", nil), false, cooldowns, exps, "layer cooldown"},
-		{"canary before experiment starts", canaryProp("p-canary", nil), false, nil, nil, "awaiting canary start"},
-		{"canary gathering samples", canaryProp("p-canary", &domain.CanaryReport{InsufficientSample: true}), false, nil, exps, "canary gathering samples"},
-		{"canary sufficient but never activated", canaryProp("p-canary",
-			&domain.CanaryReport{Treatment: domain.ArmITTStats{ActivatedCount: 0}}), false, nil, exps, "candidate not yet activated"},
-		{"canary window still open", canaryProp("p-canary",
-			&domain.CanaryReport{Treatment: domain.ArmITTStats{ActivatedCount: 5}}), false, nil, exps, "canary window not elapsed"},
+		{"draft awaits slot", domain.Proposal{State: domain.ProposalDraft}, "awaiting comparison slot"},
+		{"awaiting approval", domain.Proposal{State: domain.ProposalAwaitingApproval}, "awaiting human approval"},
+		{"promoted is not blocked", domain.Proposal{State: domain.ProposalPromoted}, ""},
+		{"rejected is not blocked", domain.Proposal{State: domain.ProposalRejected}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := proposalBlocker(tc.p, tc.coldStart, nil, tc.cooldowns, tc.experiment, later)
-			equal(t, "blocked_on", got, tc.want)
+			equal(t, "blocked_on", proposalBlocker(tc.p), tc.want)
 		})
 	}
 }

@@ -589,16 +589,22 @@ type RecordShadowResultRequest struct {
 	Result     evolution.ShadowObservationDraft
 }
 
-// StartExperimentRequest pre-registers a stage-3 online canary experiment (SPEC §6.5–§6.6).
-type StartExperimentRequest = evolution.StartExperimentRequest
-
 // ApproveProposalRequest approves and promotes a gated policy_pack proposal (SPEC §6.7–§6.8).
 type ApproveProposalRequest = evolution.ApproveRequest
 
-// RejectProposalRequest rejects a proposal and stops any active experiment for it (SPEC §6.3, §6.7).
+// RejectProposalRequest rejects a proposal (SPEC §6.3, §6.7).
 type RejectProposalRequest struct {
 	ProposalID domain.ID
 	Reason     string
+}
+
+type AddRuleRequest struct {
+	Text          string         `json:"text"`
+	Role          domain.RunRole `json:"role"`
+	Why           string         `json:"why"`
+	ForAll        bool           `json:"for_all,omitempty"`
+	ReplaceRuleID *domain.ID     `json:"replace_rule_id,omitempty"`
+	TargetFields  []string       `json:"target_fields,omitempty"`
 }
 
 // RollbackGenomeRequest performs a human one-click rollback on router_state or policy_pack (SPEC §6.8).
@@ -782,11 +788,12 @@ type Commands interface {
 	SubmitProposal(context.Context, domain.Principal, SubmitProposalRequest) (domain.Proposal, error)
 	RunProposalReplay(ctx context.Context, actor domain.Principal, proposalID domain.ID) (domain.Proposal, error)
 	RecordShadowResult(context.Context, domain.Principal, RecordShadowResultRequest) (domain.ShadowObservation, error)
-	StartExperiment(context.Context, domain.Principal, StartExperimentRequest) (domain.Experiment, error)
 	ApproveProposal(context.Context, domain.Principal, ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(context.Context, domain.Principal, RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(context.Context, domain.Principal, RollbackGenomeRequest) (domain.GenomeVersion, error)
 	SetAutonomy(context.Context, domain.Principal, domain.AutonomyPolicy) (domain.GenomeVersion, error)
+	AddRule(context.Context, domain.Principal, AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 
 	// Team commands (SPEC §2.4, §7.5–§7.7, §9.2, §9.7).
 	IssueToken(context.Context, domain.Principal, IssueTokenRequest) (domain.PrincipalToken, error)
@@ -832,6 +839,7 @@ type Queries interface {
 	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)
 	Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
 	Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Repositories(context.Context) ([]domain.Repository, error)
 	AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error)

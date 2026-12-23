@@ -154,7 +154,6 @@ func (f *m2Fleet) seedWebProposal(d domain.Dossier) domain.Proposal {
 		NamedFailures: draft.NamedFailures, CreatedBy: owner, BaseGenomeVer: f.activeGenome(domain.TrackPolicyPack).Version,
 		ReplayReport: &domain.ReplayReport{Passed: true, TotalCases: 1, NamedCasesImproved: []domain.ID{d.ID}, EvaluatedAt: now},
 		ShadowReport: &domain.ShadowReport{Passed: true, PairedCount: 1, EvaluatedAt: now},
-		CanaryReport: &domain.CanaryReport{Passed: true, CostLowerOrSimpler: true, EvaluatedAt: now},
 		State:        domain.ProposalAwaitingApproval, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(24 * time.Hour),
 	}
 	f.update(func(tx store.Tx) error {
