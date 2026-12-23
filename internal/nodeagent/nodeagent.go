@@ -108,6 +108,9 @@ type RuntimeSpec struct {
 	profiles     []ModelProfile
 }
 
+// fullyReserved reports that the fleet uses nothing of this account through this runtime.
+func (s RuntimeSpec) fullyReserved() bool { return s.Reserve != nil && *s.Reserve == 100 }
+
 type runtimeSpecFields RuntimeSpec
 
 type runtimeJSON struct {
@@ -133,8 +136,8 @@ func (s *RuntimeSpec) UnmarshalJSON(data []byte) error {
 	}
 	*s = RuntimeSpec(raw.runtimeSpecFields)
 	s.declarations = &raw
-	if s.Reserve != nil && (*s.Reserve < 0 || *s.Reserve >= 100) {
-		return errors.New("reserve must be at least 0 and below 100")
+	if s.Reserve != nil && (*s.Reserve < 0 || *s.Reserve > 100) {
+		return errors.New("reserve must be at least 0 and at most 100")
 	}
 	if s.Date != "" {
 		if _, err := time.Parse(time.DateOnly, s.Date); err != nil {

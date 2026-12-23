@@ -395,6 +395,49 @@ func (a *agent) reportStartDeclaration(ctx context.Context) {
 }
 
 func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
+	return a.unlessReserved(ctx, spec.Name, func() error { return a.startQualified(ctx, spec) })
+}
+
+// unlessReserved calls the vendor of a runtime only while node.json leaves the fleet a share of
+// the account. It looks again afterwards, because a reload may have reserved the account
+// completely during the call, and the last report must say so.
+func (a *agent) unlessReserved(ctx context.Context, name string, call func() error) error {
+	if reserved, err := a.reportReserved(ctx, name); reserved {
+		return err
+	}
+	callErr := call()
+	if reserved, err := a.reportReserved(ctx, name); reserved {
+		return err
+	}
+	return callErr
+}
+
+// reportReserved reports the pool of a completely reserved runtime as empty, without asking the
+// vendor, and says whether the runtime is reserved. No reset time is noted: only node.json
+// opens the pool again (SPEC §8.5).
+func (a *agent) reportReserved(ctx context.Context, name string) (bool, error) {
+	a.mu.Lock()
+	spec := a.specs[name]
+	a.mu.Unlock()
+	if !spec.fullyReserved() {
+		return false, nil
+	}
+	if a.client != nil && spec.PoolID != "" {
+		req := a.probeReport(spec)
+		req.OK, req.RemainingPercent, req.ReservePercent = true, new(0.0), spec.Reserve
+		ctx, cancel := context.WithTimeout(ctx, probeReportTimeout)
+		defer cancel()
+		if _, err := a.client.ReportProbe(ctx, req); err != nil {
+			return true, err
+		}
+	}
+	a.mu.Lock()
+	delete(a.failed, name)
+	a.mu.Unlock()
+	return true, nil
+}
+
+func (a *agent) startQualified(ctx context.Context, spec RuntimeSpec) error {
 	if a.host == nil {
 		err := errors.New("plugin host is required to qualify runtimes")
 		a.scheduleRequalify(spec, nil, err)
@@ -468,7 +511,7 @@ func (a *agent) qualifyAdapter(ctx context.Context, spec RuntimeSpec, rt plugin.
 // a reload may have changed while a background qualification ran.
 func (a *agent) configuredLocked(spec RuntimeSpec) bool {
 	current, ok := a.specs[spec.Name]
-	return ok && sameAdapterIdentity(current, spec)
+	return ok && !current.fullyReserved() && sameAdapterIdentity(current, spec)
 }
 
 // scheduleRequalify records spec for a background requalification attempt
@@ -553,6 +596,10 @@ func (a *agent) requalifyFailed(ctx context.Context) error {
 // (SPEC §8.1, §12.2). One deadline (probeTimeout) covers start, probe, and any login
 // attempt; reporting uses its own short deadline (probeReportTimeout).
 func (a *agent) probePool(ctx context.Context, spec RuntimeSpec) error {
+	return a.unlessReserved(ctx, spec.Name, func() error { return a.probeQualified(ctx, spec) })
+}
+
+func (a *agent) probeQualified(ctx context.Context, spec RuntimeSpec) error {
 	if a.client == nil || a.host == nil {
 		return nil
 	}
@@ -617,15 +664,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	} else {
 		probeErr = errors.New("adapter unavailable")
 	}
-	req := kernel.ReportProbeRequest{
-		PoolID:            spec.PoolID,
-		NodeID:            a.cfg.NodeID,
-		Runtime:           spec.Name,
-		Vendor:            spec.Vendor,
-		Models:            slices.Clone(spec.Models),
-		ModelCapabilities: domain.CloneModelCapabilities(spec.ModelCapabilities),
-		AllowedRepos:      a.allowedRepos(),
-	}
+	req := a.probeReport(spec)
 	if rt != nil {
 		req.InstructionSurfaceDigest = rt.Handshake().InstructionSurfaceDigest
 	}
@@ -665,6 +704,19 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		a.noteQuotaReset(spec.PoolID, *reset)
 	}
 	return snapshot.RetryAt, nil
+}
+
+// probeReport is the declared part of a probe report, without any reading.
+func (a *agent) probeReport(spec RuntimeSpec) kernel.ReportProbeRequest {
+	return kernel.ReportProbeRequest{
+		PoolID:            spec.PoolID,
+		NodeID:            a.cfg.NodeID,
+		Runtime:           spec.Name,
+		Vendor:            spec.Vendor,
+		Models:            slices.Clone(spec.Models),
+		ModelCapabilities: domain.CloneModelCapabilities(spec.ModelCapabilities),
+		AllowedRepos:      a.allowedRepos(),
+	}
 }
 
 func quotaResetFromProbe(req kernel.ReportProbeRequest, snapshot domain.PoolSnapshot) *time.Time {
@@ -2780,17 +2832,14 @@ func (a *agent) qualifiedRuntimes() []string {
 // every qualified runtime, plus any configured runtime still awaiting its first
 // qualification check so the first heartbeat reports configured runtimes and
 // never marks existing pools unavailable during a rolling restart (SPEC §8.1, §12.2).
+// A completely reserved runtime stays listed, so that work waits for its quota (SPEC §8.5).
 func (a *agent) heartbeatRuntimes() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	names := make([]string, 0, len(a.specs))
-	for name, rt := range a.runtimes {
-		if rt != nil {
-			names = append(names, name)
-		}
-	}
-	for name, fr := range a.failed {
-		if fr.backoff == 0 && a.runtimes[name] == nil {
+	for name, spec := range a.specs {
+		fr := a.failed[name]
+		if a.runtimes[name] != nil || fr != nil && fr.backoff == 0 || spec.fullyReserved() {
 			names = append(names, name)
 		}
 	}
@@ -3426,6 +3475,8 @@ func (a *agent) runClaimedLease(runCtx context.Context, pull kernel.PullLeaseRes
 	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
 	if err == nil {
 		_ = a.recordReceipt(runCtx, receipt)
+		// A quota or login failure in the receipt replaced the reading of a reserved pool.
+		_, _ = a.reportReserved(runCtx, pull.Run.Runtime)
 	}
 	a.resetLeasePolls()
 }

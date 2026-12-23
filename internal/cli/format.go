@@ -242,6 +242,10 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 		chinese := locale == "zh" || strings.HasPrefix(locale, "zh_") || strings.HasPrefix(locale, "zh-")
 		for _, p := range pools {
 			fmt.Fprintf(&b, "  %s  node=%s  runtime=%s  circuit=%s", nodeDisplayID(p.ID), nodeDisplayID(p.NodeID), p.Runtime, p.Circuit)
+			if p.ReservePercent != nil && *p.ReservePercent == 100 {
+				fmt.Fprintf(&b, "  %s\n", pick(chinese, "完全预留", "reserved completely"))
+				continue
+			}
 			if p.RemainingUnits.Value != nil {
 				fmt.Fprintf(&b, "  units=%d", *p.RemainingUnits.Value)
 				if p.RemainingUnits.Stale {

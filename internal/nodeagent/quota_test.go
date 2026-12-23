@@ -3,8 +3,12 @@ package nodeagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,7 +44,7 @@ func TestReserveIsSubtractedFromProbe(t *testing.T) {
 	if !reflect.DeepEqual(restored.Reserve, new(10.0)) {
 		t.Fatalf("runtime reserve lost on save: %s", saved)
 	}
-	for _, raw := range []string{`{"reserve":-0.1}`, `{"reserve":100}`} {
+	for _, raw := range []string{`{"reserve":-0.1}`, `{"reserve":100.1}`} {
 		if err := json.Unmarshal([]byte(raw), &RuntimeSpec{}); err == nil {
 			t.Errorf("accepted out-of-range declaration %s", raw)
 		}
@@ -188,5 +192,134 @@ func TestQualificationQuotaFailureIsNotCredentialFailure(t *testing.T) {
 	if report.OK || report.ErrorClass != "quota" || report.RemainingPercent == nil || *report.RemainingPercent != 0 ||
 		report.RetryAt == nil || !report.RetryAt.Equal(reset) || report.ResetsAt == nil || !report.ResetsAt.Equal(reset) {
 		t.Fatalf("expected quota exhaustion with vendor reset, got %+v", report)
+	}
+}
+
+func TestReserveOfHundredTakesNoWork(t *testing.T) {
+	for name, probe := range map[string]plugin.ProbeResponse{
+		"with figures":    {OK: true, RemainingPercent: new(80.0)},
+		"without figures": {OK: true, QuotaUnavailable: "not_reported"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, repo := filepath.Join(t.TempDir(), NodeConfigName), testRepository(t)
+			reserve := func(percent int) {
+				writeConfigFile(t, path, withRepo(fmt.Sprintf(`{"runtimes":[
+					{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":["a1"],"reserve":%d},
+					{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}]}`, percent), repo))
+			}
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			alice := &fakeRuntime{probeResp: probe, startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				started <- struct{}{}
+				<-release
+				return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "limit"}})
+			}}
+			host := &fakeHost{
+				runtimes:   map[string]*fakeRuntime{"cmd-alice": alice, "cmd-bob": {probeResp: plugin.ProbeResponse{OK: true}}},
+				qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}, "cmd-bob": {Passed: true}},
+			}
+			reserve(100)
+			config, err := ParseNodeConfig(mustRead(t, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &fakeKernelClient{}
+			ag := New(Config{NodeID: "node-alice", NodeConfig: config, ConfigFile: path, Stderr: io.Discard},
+				client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+
+			// reports returns how often the pool of alice was reported, and the last report.
+			reports := func() (n int, last kernel.ReportProbeRequest) {
+				client.mu.Lock()
+				defer client.mu.Unlock()
+				for _, p := range client.probes {
+					if p.PoolID == "pool-alice" {
+						n, last = n+1, p
+					}
+				}
+				return n, last
+			}
+			empty := func(when string, want int) {
+				t.Helper()
+				n, last := reports()
+				if n != want || last.RemainingPercent == nil || *last.RemainingPercent != 0 || last.ReservePercent == nil || *last.ReservePercent != 100 {
+					t.Fatalf("%s: %d reports, last %+v; want %d and an empty pool, 100 %% reserved", when, n, last, want)
+				}
+				if got := ag.QualifiedRuntimes(); !slices.Equal(got, []string{"bob"}) {
+					t.Fatalf("%s: runtimes in use = %v, want [bob]", when, got)
+				}
+			}
+			heartbeat := func() {
+				t.Helper()
+				if err := ag.sendHeartbeat(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if last := client.heartbeats[len(client.heartbeats)-1]; last.ConfigError != "" || !slices.Equal(last.Runtimes, []string{"alice", "bob"}) {
+					t.Fatalf("heartbeat = %+v, want both runtimes and no error", last)
+				}
+			}
+
+			if err := ag.Qualify(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			empty("start", 1)
+			if err := ag.probePool(t.Context(), ag.specs["alice"]); err != nil {
+				t.Fatal(err)
+			}
+			empty("periodic probe", 2)
+			if results, err := DiscoverRuntimes(t.Context(), host, config.Runtimes[:1]); err != nil || !results[0].Qualified {
+				t.Fatalf("doctor = %+v, %v; want nothing to complain about", results, err)
+			}
+			if host.started["cmd-alice"] || alice.probeCount != 0 {
+				t.Fatal("a completely reserved runtime was started or probed")
+			}
+
+			reserve(10)
+			heartbeat()
+			if _, last := reports(); !last.OK || *last.ReservePercent != 10 || last.RemainingPercent != nil && *last.RemainingPercent != 70 {
+				t.Fatalf("report after lowering the reserve = %+v", last)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				ag.runClaimedLease(t.Context(), kernel.PullLeaseResult{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}},
+					Run: &domain.Run{ID: "run-1", DossierID: new(domain.ID("item-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}})
+			}()
+			select {
+			case <-started:
+			case <-done:
+				t.Fatalf("the run did not reach the runtime: %+v", client.receipts)
+			}
+
+			before, _ := reports()
+			reserve(100)
+			heartbeat()
+			empty("reserved during a run", before+1)
+			if alice.closed {
+				t.Fatal("the adapter was closed under a run in progress")
+			}
+			close(release)
+			<-done
+			if r := client.receipts[0]; r.ErrorClass != string(plugin.ErrorQuota) {
+				t.Fatalf("receipt = %+v, want the run's own end", r)
+			}
+			empty("after a run that ended on quota", before+2)
+			if !alice.closed {
+				t.Fatal("the adapter stayed open after its last run")
+			}
+		})
+	}
+}
+
+func TestReserveOfHundredDuringProbe(t *testing.T) {
+	client := &fakeKernelClient{}
+	alice := RuntimeSpec{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}
+	ag := New(Config{NodeID: "node-alice", Runtimes: []RuntimeSpec{alice}}, client, &fakeHost{}, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+	err := ag.unlessReserved(t.Context(), "alice", func() error {
+		reserved := alice
+		reserved.Reserve = new(100.0)
+		ag.specs["alice"] = reserved
+		return errors.New("late failure")
+	})
+	if err != nil || len(client.probes) != 1 || *client.probes[0].ReservePercent != 100 {
+		t.Fatalf("error %v, reports %+v; want the reserved pool as the last report", err, client.probes)
 	}
 }

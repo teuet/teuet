@@ -254,7 +254,7 @@ func TestHoldAsksCloseWithTheHold(t *testing.T) {
 			for _, ask := range unwrap(ff.db.tx.Asks(ctx, &d.ID))(t) {
 				switch {
 				case ask.ID == other.ID:
-					equal(t, "other Ask stays open", ask.State == domain.AskOpen, !(tc.state == domain.DossierCancelled && tc.from != tc.state))
+					equal(t, "other Ask stays open", ask.State == domain.AskOpen, !domain.TerminalState(tc.state) || tc.from == tc.state)
 				case tc.state == "":
 					equal(t, "hold Ask stays open", ask.State, domain.AskOpen)
 				case ask.State == domain.AskWithdrawn:

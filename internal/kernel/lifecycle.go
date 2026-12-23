@@ -603,10 +603,7 @@ func (c command) cancel(d domain.Dossier, detail domain.EventDetail) (domain.Dos
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if err := c.closeHoldAsks(saved.ID, nil); err != nil {
-		return domain.Dossier{}, err
-	}
-	return saved, c.withdrawAsksOutlivedByCancel(saved.ID)
+	return saved, c.withdrawEndedAsks(&saved.ID)
 }
 
 func (c command) reactivate(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {

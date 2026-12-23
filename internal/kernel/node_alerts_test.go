@@ -419,6 +419,31 @@ func TestQuotaProbeErrorIsFailoverNotCredential(t *testing.T) {
 	}
 }
 
+func TestCompleteReserveRaisesNoAlert(t *testing.T) {
+	f := newNodeAlertsFixture(t)
+	node := f.registerNode("node-alice")
+	report := func(remaining, reserve float64, circuit domain.CircuitState, alerted bool) {
+		t.Helper()
+		f.clock.at = f.clock.at.Add(time.Minute)
+		pool := unwrap(f.svc.ReportProbe(t.Context(), domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}, ReportProbeRequest{
+			PoolID: "pool-bob", NodeID: node.ID, Runtime: "fake", OK: true, RemainingPercent: &remaining,
+			QuotaWindow: domain.QuotaWindow{ReservePercent: &reserve},
+		}))(t)
+		equal(t, "circuit", pool.Circuit, circuit)
+		check(t, f.svc.Sweep(t.Context()))
+		_, open := f.openAlert(domain.AlertFailover, "quota_exhausted:pool-bob")
+		equal(t, "failover alert", open, alerted)
+		// The sweep must still see a quota closure, not a dead credential.
+		_, open = f.openAlert(domain.AlertCredentialInvalid, "credential_invalid:pool-bob")
+		equal(t, "credential alert", open, false)
+	}
+	report(0, 100, domain.CircuitOpen, false)
+	report(50, 10, domain.CircuitClosed, false)
+	report(0, 10, domain.CircuitOpen, true)
+	report(0, 100, domain.CircuitOpen, false)
+	report(0, 10, domain.CircuitOpen, true)
+}
+
 // TestDrainingInstanceOnlyRenewsItsLeases covers SPEC §8.1 and §8.3: once a new instance
 // becomes current for a node, a draining heartbeat from the superseded instance renews only
 // its own leases and changes nothing else about the node (not instance, draining, last_seen_at,

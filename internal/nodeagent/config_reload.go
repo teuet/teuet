@@ -243,6 +243,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	for _, spec := range next.Runtimes {
 		old, existed := oldSpecs[spec.Name]
+		if spec.fullyReserved() {
+			continue // reported below without a call to the vendor
+		}
 		// A runtime that waits with an unchanged entry stays with the background retry.
 		qualify := !existed || !sameAdapterIdentity(old, spec) ||
 			oldRuntimes[spec.Name] == nil && !sameRuntimeMetadata(old, spec)
@@ -250,8 +253,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 			needQualify = append(needQualify, spec)
 		}
 		// A probe also reports the repositories of the pool. The one that follows a qualification
-		// still names the old ones.
-		if spec.PoolID != "" && (reposChanged || !qualify && !sameRuntimeMetadata(old, spec)) {
+		// still names the old ones. A pool that was reserved completely opens only once the
+		// slots can serve it.
+		if spec.PoolID != "" && (reposChanged || old.fullyReserved() || !qualify && !sameRuntimeMetadata(old, spec)) {
 			needReprobe = append(needReprobe, spec)
 		}
 	}
@@ -293,7 +297,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	}
 	// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
 	for _, spec := range needQualify {
-		if rt := staged[spec.Name]; rt != nil && a.client != nil && spec.PoolID != "" {
+		if rt := staged[spec.Name]; rt != nil && a.client != nil && spec.PoolID != "" && !oldSpecs[spec.Name].fullyReserved() {
 			_, _ = a.probeSpec(ctx, spec, rt, true, nil)
 		}
 	}
@@ -315,7 +319,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		delete(a.failed, name)
 	}
 	for name := range a.specs {
-		if _, kept := nextSpecs[name]; !kept {
+		if spec, kept := nextSpecs[name]; !kept || spec.fullyReserved() {
 			retire(name)
 		}
 	}
@@ -353,6 +357,11 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		_ = rt.Close()
 	}
 	a.notifyProbeLoops()
+	var reservedErr error
+	for _, spec := range next.Runtimes {
+		_, err := a.reportReserved(ctx, spec.Name)
+		reservedErr = errors.Join(reservedErr, err)
+	}
 	var probes sync.WaitGroup
 	for _, spec := range needReprobe {
 		probes.Go(func() { _ = a.probePool(ctx, spec) })
@@ -360,7 +369,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	probes.Wait()
 	// L0 hears of a runtime or repository only once the slots can serve it. Everything above is
 	// already in place, so the next heartbeat repeats just a failed report.
-	if err := a.reportDeclaration(ctx); err != nil {
+	if err := errors.Join(reservedErr, a.reportDeclaration(ctx)); err != nil {
 		a.recordConfigError(nil, false, err)
 		return
 	}

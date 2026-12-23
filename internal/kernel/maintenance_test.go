@@ -116,48 +116,116 @@ func TestAskRootCauseGroupingAuthorityAndWithdrawal(t *testing.T) {
 	equal(t, "unsupported timeout rejected", errors.Is(err, ErrInvalid), true)
 }
 
-// TestCancelWithdrawsAskOutlivedByItsDossiers covers G4: a cancel steer withdraws
-// any open or timed-out Ask whose dossiers are now all terminal, so an Ask such as
-// the "L2 unavailable … Retry the dossier?" escalation does not linger forever in
-// the inbox for a dossier nobody is retrying anymore. An Ask spanning several
-// dossiers (merged by root cause) stays open until every one of them is terminal.
-func TestCancelWithdrawsAskOutlivedByItsDossiers(t *testing.T) {
-	f := newFixture(t)
-	ctx := t.Context()
+// TestEndedItemWithdrawsItsAsks: a confirmed or cancelled item takes the questions about it along,
+// and the sweep does the same for a ledger whose items ended before that rule.
+func TestEndedItemWithdrawsItsAsks(t *testing.T) {
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	const bob = domain.ID("bob")
+	confirm := func(f *fixture, d domain.Dossier) {
+		unwrap(f.svc.RecordVerdict(f.t.Context(), alice, verdict(f.dossier(d.ID), "confirm-"+string(d.ID), domain.DecisionApprove)))(f.t)
+		equal(f.t, "item", f.dossier(d.ID).State, domain.DossierConfirmed)
+	}
+	cancel := func(f *fixture, d domain.Dossier) {
+		f.steer(f.dossier(d.ID), domain.SteerCancel, domain.SteerPayload{})
+		equal(f.t, "item", f.dossier(d.ID).State, domain.DossierCancelled)
+	}
+	create := func(f *fixture) domain.Dossier {
+		draft := f.draft()
+		draft.Owner = alice.ID
+		return f.deliver(unwrap(f.svc.CreateDossier(f.t.Context(), owner, draft))(f.t))
+	}
+	// ask stores a question as L0 does, whatever the state of its items.
+	ask := func(f *fixture, key string, state domain.AskState, items ...domain.Dossier) domain.ID {
+		row := domain.Ask{
+			ID: f.ids.NewID(), Kind: domain.AskProductTradeoff, Addressee: bob, RootCauseKey: key, Question: "Go on?",
+			Options: []string{"acknowledge"}, Deadline: f.clock.at.Add(1000 * time.Hour), TimeoutDefault: domain.TimeoutKeepWaiting,
+			Tier: domain.InboxP1, State: state, OpenedAt: f.clock.at,
+		}
+		for _, d := range items {
+			row.DossierIDs = append(row.DossierIDs, d.ID)
+		}
+		put(&f.db.tx.asks, row.ID, row)
+		return row.ID
+	}
+	effect := func(f *fixture, d domain.Dossier, state domain.SideEffectState) string {
+		op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionPublish, "example.invalid")
+		put(&f.db.tx.sideEffects, op, domain.SideEffect{OpID: op, DossierID: d.ID, IntentRev: d.Intent.Rev,
+			Action: domain.ActionPublish, Target: "example.invalid", State: state, RequestedAt: f.clock.at, UpdatedAt: f.clock.at})
+		return string(op)
+	}
+	state := func(f *fixture, name string, id domain.ID, want domain.AskState) {
+		f.t.Helper()
+		equal(f.t, name, unwrap(f.svc.Ask(f.t.Context(), id))(f.t).State, want)
+	}
+	withdrawals := func(f *fixture, id domain.ID) (n int) {
+		for _, ev := range f.db.tx.events {
+			if ev.Kind == domain.EventAskWithdrawn && ev.EntityID == id {
+				equal(f.t, "reason", ev.Detail.ReasonCode, "obsolete")
+				n++
+			}
+		}
+		return n
+	}
+	const open, timedOut, withdrawn = domain.AskOpen, domain.AskTimedOut, domain.AskWithdrawn
 
-	t.Run("single dossier", func(t *testing.T) {
-		d := f.create()
-		req := askRequest(d)
-		req.RootCauseKey = "test_outlived:" + string(d.ID)
-		ask := unwrap(f.svc.OpenAsk(ctx, owner, req))(t)
-		equal(t, "ask opens", ask.State, domain.AskOpen)
-		d = f.dossier(d.ID)
-
-		f.steer(d, domain.SteerCancel, domain.SteerPayload{})
-
-		equal(t, "dossier cancelled", f.dossier(d.ID).State, domain.DossierCancelled)
-		closed := unwrap(f.svc.Ask(ctx, ask.ID))(t)
-		equal(t, "ask withdrawn once its only dossier is cancelled", closed.State, domain.AskWithdrawn)
-	})
-
-	t.Run("multi-dossier ask waits for every member", func(t *testing.T) {
-		a, b := f.create(), f.create()
-		first := askRequest(a)
-		first.RootCauseKey = "test_outlived:shared"
-		open := unwrap(f.svc.OpenAsk(ctx, owner, first))(t)
-		second := first
-		second.DossierIDs = []domain.ID{b.ID}
-		joined := unwrap(f.svc.OpenAsk(ctx, owner, second))(t)
-		equal(t, "merged into one ask", joined.ID, open.ID)
-		a, b = f.dossier(a.ID), f.dossier(b.ID)
-
-		f.steer(a, domain.SteerCancel, domain.SteerPayload{})
-		equal(t, "still open: b is not terminal yet", unwrap(f.svc.Ask(ctx, open.ID))(t).State, domain.AskOpen)
-
-		b = f.dossier(b.ID)
-		f.steer(b, domain.SteerCancel, domain.SteerPayload{})
-		equal(t, "withdrawn once every dossier is terminal", unwrap(f.svc.Ask(ctx, open.ID))(t).State, domain.AskWithdrawn)
-	})
+	for name, end := range map[string]func(*fixture, domain.Dossier){"confirm": confirm, "cancel": cancel} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			d, live := create(f), create(f)
+			consolidate := ask(f, domain.ConsolidateIntentAskPrefix+string(d.ID), open, d)
+			hold := ask(f, domain.EscalateIntentAskPrefix+string(d.ID), timedOut, d)
+			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
+			shared := ask(f, domain.ConsolidateIntentAskPrefix+"shared", open, d, live)
+			unknown := ask(f, domain.ExternalChangeAskPrefix+effect(f, d, domain.SideEffectOutcomeUnknown)+":close", open, d)
+			f.clock.at = f.clock.at.Add(time.Minute)
+			end(f, d)
+			state(f, "open question", consolidate, withdrawn)
+			state(f, "timed-out question", hold, withdrawn)
+			equal(t, "events", withdrawals(f, consolidate)+withdrawals(f, hold), 2)
+			state(f, "spot check", spot, open)
+			state(f, "question shared with a live item", shared, open)
+			state(f, "unknown outcome", unknown, open)
+			end(f, live)
+			state(f, "shared question once both ended", shared, withdrawn)
+			f.clock.at = f.clock.at.Add(time.Minute)
+			check(t, f.svc.Sweep(t.Context()))
+			state(f, "unknown outcome after a sweep", unknown, open)
+			effect(f, d, domain.SideEffectCommitted)
+			check(t, f.svc.Sweep(t.Context()))
+			state(f, "known outcome", unknown, withdrawn)
+			state(f, "spot check after a sweep", spot, open)
+		})
+		t.Run("sweep after "+name, func(t *testing.T) {
+			f := newFixture(t)
+			d, live := create(f), create(f)
+			opened := f.clock.at
+			f.clock.at = opened.Add(time.Minute)
+			end(f, d)
+			ended := f.dossier(d.ID)
+			f.clock.at = opened // the older kernel left these open
+			old := []domain.ID{
+				ask(f, domain.ReworkCapAskPrefix+string(d.ID), open, d),
+				ask(f, domain.ConsolidateIntentAskPrefix+string(d.ID), timedOut, d),
+			}
+			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
+			shared := ask(f, domain.ConsolidateIntentAskPrefix+"shared", open, d, live)
+			poolWide := ask(f, loginAskRootCause("pool"), open)
+			f.clock.at = opened.Add(2 * time.Minute)
+			after := ask(f, domain.ExternalChangeAskPrefix+"op:close", open, d)
+			for range 2 {
+				f.clock.at = f.clock.at.Add(time.Minute)
+				check(t, f.svc.Sweep(t.Context()))
+				for _, id := range old {
+					state(f, "old question", id, withdrawn)
+					equal(t, "withdrawn once", withdrawals(f, id), 1)
+				}
+				for _, id := range []domain.ID{spot, shared, poolWide, after} {
+					state(f, "question that stays", id, open)
+				}
+			}
+			equal(t, "the sweep is no activity on the item", f.dossier(d.ID).LastEventAt, ended.LastEventAt)
+		})
+	}
 }
 
 func TestVerdictAnswersAskAtomicallyAndCountsOneHumanAction(t *testing.T) {

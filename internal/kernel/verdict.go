@@ -1075,7 +1075,7 @@ func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, ev
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	if err := c.closeHoldAsks(next.ID, nil); err != nil {
+	if err := c.withdrawEndedAsks(&next.ID); err != nil {
 		return domain.Dossier{}, err
 	}
 	return next, c.reconcileDependents(d.ID)
