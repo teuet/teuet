@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking changes
 
+- **Versioned HTTP views require `contract_version: 5`; `TeamView` drops `in_flight` and `owned_dossiers`.** Per-member work now lives in `NowView.People` and `BoardView.People` (`teuet status --people` and the Work People view). The Go HTTP client rejects versioned view responses whose `contract_version` is not `5`; upgrade CLI binaries and custom Go HTTP clients together with the server.
 - **`teuet dossier add` is removed.** Invoking it fails in one line naming `teuet do --detach`.
   - Goal only: `teuet do --detach "…"`; under a Key Result: `teuet do --detach --kr <KR_ID> "…"` (or `--goal "…"`).
   - Repository target or no repository: `teuet do --detach --repo-target … "…"` or `teuet do --detach --no-repo "…"`.
@@ -17,6 +18,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Shared per-member status via `teuet status --people` and a People view on the Work page (beside the default order by goal): one line per member showing what runs, whom they wait for, who waits for them, the next due date, critical-path presence, and "at risk" when an item is past its date or depends on an unreleased item with a later date or past its own. `TeamView` drops `in_flight` and `owned_dossiers` so nothing is shown twice.
 - Request work from another member with `teuet ask request --to <member> [--for <item>] --goal "…" [--check "…"]` (and report landed-item gaps with `--back <item> --reason "…"`). Requests use Ask and its inbox, wake the addressee's supervisor first (or the person when no supervisor is assigned), hold the requester's item while open (one open request per item and member), and let the addressee or their supervisor accept under a Key Result (creating the item and dependency in one transaction, with goal/check diffs shown to the requester) or refuse with a required reason; timeouts remind the requester without accepting anything. Refusals of changes to another member's item now name `teuet ask request`.
 - Share current space decisions, limits, and known traps with `teuet known` (`add [--replaces <id>]`, `remove`, `history`), stored as append-only versions in `l3_journals` with a 3 KB rendered limit, relayed-message verification for person entries, supervisor brief and Activity visibility, and read-only display on Work. Workers, reviewers, and L2 receive the current page when each round starts and record the version seen on the run.
 - Register a shared Git branch with `teuet repo add --path . --target "main:git=<URL>#<branch>"` so nodes on different machines fetch before work, replay and test on the newest tip, fast-forward push using each user's Git configuration (never `--force`, no credentials in L0), and verify post-merge on the shared branch. Lost push answers are resolved by any node checking whether the shared branch contains the recorded commit; refused pushes go to the supervisor without retrying; multi-node repositories without a target warn once on join, node registration, and `teuet status` until a target (or `--target "main:local"`) is set.

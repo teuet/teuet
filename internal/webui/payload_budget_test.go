@@ -122,7 +122,6 @@ func liveTeamView(now time.Time) domain.TeamView {
 			Member:        domain.TeamMember{ID: id, Timezone: "UTC", JoinedAt: now.Add(-60 * 24 * time.Hour), UpdatedAt: now},
 			OnlineNodes:   1,
 			ActiveL3Count: 1,
-			OwnedDossiers: liveItems / members,
 		})
 		team.Nodes = append(team.Nodes, domain.NodeStatus{ID: domain.ID(fmt.Sprintf("node-%d", m)), Owner: id, Healthy: true})
 	}

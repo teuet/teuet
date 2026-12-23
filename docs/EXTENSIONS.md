@@ -92,7 +92,7 @@ ends it at once and touches no other token.
 
 - **HTTP.** Use a bearer token or session under `/api/v1`. For example,
   `GET /api/v1/views/attention` returns the caller's attention view. Require
-  `contract_version: 4` on versioned views. Send only declared fields; a refused
+  `contract_version: 5` on versioned views. Send only declared fields; a refused
   body is answered with the field and what was expected, never its value. Durations
   are whole nanoseconds. Check status and `error`/`code` on failure. Some node
   and deadman POSTs wrap success in `result`.
@@ -361,7 +361,7 @@ Alice uses a human bearer credential to read her attention view at
 {
   "authority": "human bearer credential",
   "route": "GET /api/v1/views/attention",
-  "reply": {"contract_version":4,"as_of":"2026-01-01T00:00:00Z","items":[],"owner":[],"l3":[]},
+  "reply": {"contract_version":5,"as_of":"2026-01-01T00:00:00Z","items":[],"owner":[],"l3":[]},
   "failure": {"status":401,"code":"unauthorized"}
 }
 ```

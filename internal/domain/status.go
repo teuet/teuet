@@ -59,3 +59,26 @@ type StatusBlocker struct {
 	Title     string       `json:"title"`
 	State     DossierState `json:"state,omitempty"`
 }
+
+// PersonItem names a live item running for a member in PersonStatus.
+type PersonItem struct {
+	DossierID      ID            `json:"dossier_id"`
+	Handle         string        `json:"handle,omitempty"`
+	Title          string        `json:"title"`
+	Stage          PipelineStage `json:"stage,omitempty"`
+	OnCriticalPath bool          `json:"on_critical_path,omitempty"`
+}
+
+// PersonStatus is one member's line in `teuet status --people` and the Work page's People view (SPEC §14.1).
+// L0 computes it once from the shared ledger; clients only translate the codes (K4).
+type PersonStatus struct {
+	Member         ID           `json:"member"`
+	Running        []PersonItem `json:"running,omitempty"`
+	WaitsFor       []ID         `json:"waits_for,omitempty"`
+	WaitedBy       []ID         `json:"waited_by,omitempty"`
+	NextDue        string       `json:"next_due,omitempty"`
+	OnCriticalPath bool         `json:"on_critical_path,omitempty"`
+	AtRisk         bool         `json:"at_risk,omitempty"`
+	// RiskReasons names why AtRisk is true: "overdue", "dep_later", "dep_overdue".
+	RiskReasons []string `json:"risk_reasons,omitempty"`
+}

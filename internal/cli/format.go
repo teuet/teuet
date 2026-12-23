@@ -113,6 +113,50 @@ func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, 
 	return b.String()
 }
 
+var riskWords = map[string]string{
+	"overdue": "past due", "dep_later": "dependency due later", "dep_overdue": "dependency past due",
+}
+
+func formatPeople(people []domain.PersonStatus, asOf time.Time) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "People (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	if len(people) == 0 {
+		b.WriteString("No members\n")
+		return b.String()
+	}
+	for _, p := range people {
+		parts := []string{string(p.Member)}
+		if len(p.Running) > 0 {
+			parts = append(parts, "runs: "+strings.Join(mapList(p.Running, func(it domain.PersonItem) string {
+				if it.Stage != "" {
+					return fmt.Sprintf("%s (%s)", it.Title, it.Stage)
+				}
+				return it.Title
+			}), ", "))
+		} else {
+			parts = append(parts, "idle")
+		}
+		if len(p.WaitsFor) > 0 {
+			parts = append(parts, "waits for: "+strings.Join(mapList(p.WaitsFor, func(id domain.ID) string { return string(id) }), ", "))
+		}
+		if len(p.WaitedBy) > 0 {
+			parts = append(parts, "waited by: "+strings.Join(mapList(p.WaitedBy, func(id domain.ID) string { return string(id) }), ", "))
+		}
+		if p.NextDue != "" {
+			parts = append(parts, "due: "+p.NextDue)
+		}
+		if p.OnCriticalPath {
+			parts = append(parts, "critical path")
+		}
+		if p.AtRisk {
+			reasons := mapList(p.RiskReasons, func(code string) string { return cmp.Or(riskWords[code], code) })
+			parts = append(parts, "at risk ("+strings.Join(reasons, ", ")+")")
+		}
+		fmt.Fprintf(&b, "  %s\n", strings.Join(parts, "  "))
+	}
+	return b.String()
+}
+
 var statusWhys = map[string]string{
 	"ask": "asks", "conflict": "contested steers", "alert": "alert", "finding": "audit finding", "decision": "waits for a decision",
 	"parked": "parked", "quota_reserved": "reserved completely", "quota_paused": "paused", "quota_unknown": "unknown",

@@ -190,20 +190,27 @@ func workRequestQuestion(requester, addressee domain.ID, forDossier *domain.Doss
 	return text
 }
 
+func workRequestFromAudit(row domain.AuditRow) (domain.WorkRequest, bool, error) {
+	for _, ch := range row.Detail.Changes {
+		if ch.Field == workRequestField {
+			var w domain.WorkRequest
+			if err := json.Unmarshal(ch.After, &w); err != nil {
+				return domain.WorkRequest{}, false, err
+			}
+			return w, true, nil
+		}
+	}
+	return domain.WorkRequest{}, false, nil
+}
+
 func workRequestOf(ctx context.Context, r store.Reader, askID domain.ID) (domain.WorkRequest, bool, error) {
 	rows, err := r.Audit(ctx, store.AuditFilter{EntityID: &askID, Kinds: []domain.EventKind{domain.EventAskOpened}})
 	if err != nil {
 		return domain.WorkRequest{}, false, err
 	}
 	for _, row := range rows {
-		for _, ch := range row.Detail.Changes {
-			if ch.Field == workRequestField {
-				var w domain.WorkRequest
-				if err := json.Unmarshal(ch.After, &w); err != nil {
-					return domain.WorkRequest{}, false, err
-				}
-				return w, true, nil
-			}
+		if w, ok, err := workRequestFromAudit(row); ok || err != nil {
+			return w, ok, err
 		}
 	}
 	return domain.WorkRequest{}, false, nil

@@ -6,7 +6,7 @@ import (
 )
 
 // ReadContractVersion identifies the visibility contract shared by CLI and web SPA (SPEC §14.2).
-const ReadContractVersion = 4
+const ReadContractVersion = 5
 
 // Reading contains a value or an unavailable reason, with freshness and basis when known (SPEC §14.2).
 // Value is a pointer so a known empty collection or zero can be distinguished from missing data.
@@ -209,6 +209,7 @@ type DueEntry struct {
 // NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
 type NowView struct {
 	Status          []StatusLine                `json:"status"`
+	People          []PersonStatus              `json:"people,omitempty"`
 	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
@@ -665,8 +666,9 @@ type BoardView struct {
 	Lanes           []BoardLane       `json:"lanes"`
 	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
-	Archived []BoardLane  `json:"archived"`
-	Status   []StatusLine `json:"status"`
+	Archived []BoardLane    `json:"archived"`
+	Status   []StatusLine   `json:"status"`
+	People   []PersonStatus `json:"people,omitempty"`
 	// Known is the space's current "what holds now" page, nil when empty.
 	Known *KnownPage `json:"known,omitempty"`
 }

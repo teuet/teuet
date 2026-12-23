@@ -604,6 +604,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
 			Status:          statusLines(w),
+			People:          peopleLines(w),
 			Deadlines:       dueEntries(w.goals),
 			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),

@@ -1200,7 +1200,7 @@ Before teuet 1.0, any release may break a contract. There is no backward compati
 | Publisher | Required handshake `contract_version: "1.0"`, kind `publisher` |
 | Message verifier and verifier scripts | Separate commands, neither has a wire version |
 | Policy pack | Archive `format: "teuet.policy_pack/v1"`, independent of genome revision |
-| HTTP API | `/api/v1`, with `contract_version: 4` on versioned views (§14.2) |
+| HTTP API | `/api/v1`, with `contract_version: 5` on versioned views (§14.2) |
 | Events watch | HTTP v1, no separate event version (§11.2) |
 | Operator and node MCP | JSON-RPC 2.0, protocol `2024-11-05`, server version `1`, no separate tool version |
 | Action tokens | HTTP v1, no separate token version |
@@ -1273,7 +1273,7 @@ L0 names how a confirmed item ended in `outcome` of the item view and of its boa
 
 L0 computes one list of status lines. `teuet status`, `teuet show`, `l3 wait` and the Work page show it and compute nothing themselves. Groups come in the order needs you, stopped, running, waiting, quota, and within a group the longest standing line first. Each live item has one line: title, ID, why it stands there, since when, and what comes next. An Ask or P0/P1 alert or finding moves its one item to "needs you", and has a line of its own when it names no item or several. An Ask that is with the supervisor (§7.4) keeps its line and says so. A waiting item names the titles it waits for and their states. Without `--all` the command prints at most 60 lines and counts the rest; `--since` keeps the lines that changed. The reason of a stop comes from the evidence of the current goal revision: the failed tests with the first lines of the error, the first P0/P1 finding of the review, or what the run said last. It is redacted (§9.9) and has at most 300 characters. When the evidence cannot be read, the line says so (K7).
 
-`TreeProgress.Failed` sub-counts, within `Waiting`/`Running`, the items whose headline status is failed; `BoardLane.Outcome` (`TreeOutcome`) tallies a lane's Key Results by `KRState` (§2.6.2); its five counts sum to `KRs`. `NowView.BudgetCapped` is false when no spend cap is configured at all (no team rolling cap and no local executor cap); the budget reading is then unavailable with reason `no cap`, never a sentinel amount.
+L0 computes one line per member for `teuet status --people` and the Work People view (beside goal order): running items, who waits on whom, next due date, critical path, and "at risk" when an item is past due or depends on an unreleased item due later or past due. Team omits per-member work counts and in-flight items so nothing appears twice. Without a spend cap, budget is unavailable (`no cap`).
 
 The Efficiency model table groups worker runs by work type and complexity tier (S, M, L, or unspecified for older dossiers). Each confirmed intent revision counts once for the profile of its first successful worker run with a recorded delivery, in the window containing that run's completion. It passes only if that first delivery was confirmed without a rejection, failed check or worker rework for that revision. Open revisions are excluded. Other roles retain completed-run success rate. Each profile's declared cost share is its window run count times the current declared cost for its runtime, model and effort, divided by the sum of those weights across priced profiles. Missing or conflicting declarations make the profile's share unavailable with a reason.
 
@@ -1306,7 +1306,7 @@ Every `MetricReading` in the Efficiency view carries `Prior`: the same metric me
 - Missing data renders as "unavailable" with a reason.
 - Data freshness is shown explicitly. A measured value is stale only when its reading has a natural bound and the value is older than that bound: a heartbeat or lease, a probe interval, or three scan intervals. Stale is visually distinct from a current measurement and from "unavailable" (K7).
 - Estimates and measurements are visually distinct (`basis` is `measured` or `estimated`).
-- The visualization reads a **versioned internal data contract**. The version that ships is **4**. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`. It serves this fleet only; external compatibility is not promised.
+- The visualization reads a **versioned internal data contract**. The version that ships is **5**. Each value is `{value | unavailable(reason), freshness, basis ∈ {measured, estimated}, stale}`. It serves this fleet only; external compatibility is not promised.
 
 ### 14.3 External snapshots
 Sharing outside the team uses an allowlisted static snapshot (`snapshot export` and `GET /api/v1/snapshot`, snapshot version 1). Titles and labels are redacted for private keys, bearer tokens, known secret prefixes, URLs, credential assignments, emails, local paths, IP addresses, and internal hostnames. The response includes `redactions_made`. Snapshot exports are read-only. Snapshots are separate from internal views and are not the versioned read contract.

@@ -24,6 +24,7 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 		board := buildBoardView(w.goals, w.runs, w.facts)
 		accountForItemNumbers(&board, w.dossiers)
 		board.Status = statusLines(w)
+		board.People = peopleLines(w)
 		if s.fleetMode() {
 			retired, err := retiredNodes(ctx, r)
 			if err != nil {

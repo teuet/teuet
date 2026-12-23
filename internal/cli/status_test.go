@@ -151,3 +151,45 @@ func TestStatusFitsTheScreen(t *testing.T) {
 		t.Errorf("status --all shows %d of %d lines", strings.Count(all, "Item ["), len(lines))
 	}
 }
+
+func TestStatusPeople(t *testing.T) {
+	home := t.TempDir()
+	people := []domain.PersonStatus{
+		{
+			Member:         "alice",
+			Running:        []domain.PersonItem{{DossierID: "d-1", Handle: "O1.KR1.W1", Title: "Login", Stage: domain.StageWork, OnCriticalPath: true}},
+			WaitsFor:       []domain.ID{"bob"},
+			WaitedBy:       []domain.ID{"bob"},
+			NextDue:        "2026-01-05",
+			OnCriticalPath: true,
+			AtRisk:         true,
+			RiskReasons:    []string{"dep_later", "dep_overdue"},
+		},
+		{
+			Member:      "bob",
+			WaitsFor:    []domain.ID{"alice"},
+			WaitedBy:    []domain.ID{"alice"},
+			NextDue:     "2026-01-01",
+			AtRisk:      true,
+			RiskReasons: []string{"overdue"},
+		},
+		{
+			Member: "carol",
+		},
+	}
+	view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Status: []domain.StatusLine{}, People: people}
+	startCommandSocket(t, home, &operator{l0: &projection{view: view}, actor: testActor, clock: fixedClock{}})
+
+	want := `People (as of 2026-01-02 03:04 UTC)
+  alice  runs: Login (work)  waits for: bob  waited by: bob  due: 2026-01-05  critical path  at risk (dependency due later, dependency past due)
+  bob  idle  waits for: alice  waited by: alice  due: 2026-01-01  at risk (past due)
+  carol  idle
+`
+	if got := runRenderCommand(t, home, "status", "--people", "--text"); got != want {
+		t.Errorf("status --people =\n%s\nwant\n%s", got, want)
+	}
+	var data domain.NowView
+	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "status", "--people", "--json")), &data); err != nil || len(data.People) != 3 {
+		t.Errorf("status --people --json = %+v, %v", data.People, err)
+	}
+}

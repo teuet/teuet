@@ -535,6 +535,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return retireNodeOperation(p, rest)
 	case "status":
 		all := p.Bool("all", false, "show every line, and retired nodes in JSON")
+		people := p.Bool("people", false, "show one line per member: what runs, waits, next date, and risk")
 		since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			view, err := readNow(ctx, s.l0, *all)
@@ -543,6 +544,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			}
 			if view.Status == nil {
 				return opResult{}, errors.New("this server does not report the status yet; upgrade it first")
+			}
+			if *people {
+				return opResult{data: encodeNow(view), text: formatPeople(view.People, view.AsOf)}, nil
 			}
 			if *since != nil {
 				from := (*since).from(view.AsOf)

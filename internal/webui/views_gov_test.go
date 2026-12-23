@@ -398,8 +398,7 @@ func newGovMockState() *govMockState {
 					ID: alice, Timezone: "America/Los_Angeles", DeputyID: &bob, HeadlessL3: true,
 					JoinedAt: now.Add(-30 * 24 * time.Hour), UpdatedAt: now.Add(-24 * time.Hour),
 				},
-				OnlineNodes: 2, ActiveL3Count: 1, OwnedDossiers: 5,
-				InFlight:       []domain.MineRow{{DossierID: "dos-alpha-001", Handle: "O1.KR1.W1", Goal: "Harden JSONL stream parser", State: domain.DossierRunning, WaitingOn: domain.WaitNone, Since: now.Add(-2 * time.Hour)}},
+				OnlineNodes: 2, ActiveL3Count: 1,
 				LastActivityAt: &aliceLastActive,
 			},
 			{
@@ -407,7 +406,7 @@ func newGovMockState() *govMockState {
 					ID: bob, Timezone: "Europe/Berlin", HeadlessL3: false,
 					JoinedAt: now.Add(-14 * 24 * time.Hour), UpdatedAt: now.Add(-48 * time.Hour),
 				},
-				OnlineNodes: 1, ActiveL3Count: 1, OwnedDossiers: 3,
+				OnlineNodes: 1, ActiveL3Count: 1,
 			},
 		},
 		Nodes: []domain.NodeStatus{
