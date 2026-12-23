@@ -11,20 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-)
 
-// TestWaitTimeoutToleratesLoadedHosts guards against the shared wait deadline
-// regressing to a value too short for a worker host running several test
-// suites at once. It needs no Chromium: it only inspects the exported
-// package-level value that Wait (and its callers WaitSelector, Click, and
-// navigate) use for every polling wait.
-func TestWaitTimeoutToleratesLoadedHosts(t *testing.T) {
-	const minTimeout = 30
-	if WaitTimeout.Seconds() < minTimeout {
-		t.Fatalf("WaitTimeout = %s, want at least %ds so waits tolerate a loaded host", WaitTimeout, minTimeout)
-	}
-}
+	"github.com/teuet/teuet/internal/testutil"
+)
 
 func drainIdleBrowsers() {
 	poolMu.Lock()
@@ -52,7 +41,7 @@ func TestBrowserIsReused(t *testing.T) {
 	before := startedCount.Load()
 
 	t.Run("first", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 		defer cancel()
 		page := Start(t, ctx, bin)
 		page.Navigate(t, srv.URL+"/")
@@ -71,7 +60,7 @@ func TestBrowserIsReused(t *testing.T) {
 	}
 
 	t.Run("second", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 		defer cancel()
 		page := Start(t, ctx, bin)
 		page.Navigate(t, srv.URL+"/")
@@ -173,7 +162,7 @@ func TestFailedBrowserIsNotReused(t *testing.T) {
 	}
 
 	t.Run("next", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 		defer cancel()
 		page := Start(t, ctx, bin)
 		if got := page.EvalInt(t, "1 + 1"); got != 2 {

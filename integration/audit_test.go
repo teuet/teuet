@@ -20,6 +20,7 @@ import (
 )
 
 func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	transitive := f.delivered(f.create(domain.DossierDraft{Intent: domain.IntentDraft{Goal: "Private transitive context"}}), domain.DossierConfirmed)
 	direct := f.delivered(f.create(domain.DossierDraft{
@@ -223,6 +224,7 @@ func (f *m2Fleet) auditTrigger(dossier domain.ID) audit.AuditTrigger {
 }
 
 func TestM2FindingQuotas(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	// One replayed auditor lease submits the batch through the real fenced kernel command.
 	run := f.insertRun(domain.Run{

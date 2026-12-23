@@ -21,6 +21,7 @@ import (
 )
 
 func TestM2LeaseExpiryRecovery(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	git := newGitRepo(t)
 	git.commit("baseline")
@@ -254,6 +255,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 }
 
 func TestM2ShadowIsolation(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	git := newGitRepo(t)
 	baseRef := git.commit("baseline")
@@ -423,6 +425,7 @@ func TestM2ShadowIsolation(t *testing.T) {
 }
 
 func TestM2EmergencyRollbackOverridesActivePins(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	// Promote policy-v2 so new dossiers pin to policy-v2.
 	promoted, err := f.promotePolicy(genome.PromotePolicyRequest{
@@ -490,17 +493,8 @@ func TestM2EmergencyRollbackOverridesActivePins(t *testing.T) {
 	pairedEvents(t, f.db)
 }
 
-// m2TimeoutScale stretches the wall-clock bounds in TestM2WatchAndNodeProcesses.
-// The auditor wait keys off the node-audit lease and the recorded finding; the
-// factor only covers the remaining polls when the host is loaded.
-const m2TimeoutScale = 4
-
-func m2Timeout(d time.Duration) time.Duration {
-	return raceScale(d) * m2TimeoutScale
-}
-
 func TestM2WatchAndNodeProcesses(t *testing.T) {
-	setFixtureInstructionSurface(t)
+	t.Parallel()
 	g := newGitRepo(t)
 	baseRef := g.commit("anchor")
 	p := newCLI(t)
@@ -547,7 +541,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=10.0",
 	}, repo, g)
 	// Only exec-node has the delivery in its store, so d2 must be merged before audit-node can lease.
-	p.poll("d1 confirmed and d2 merged on exec-node", m2Timeout(20*time.Second), func() bool {
+	p.poll("d1 confirmed and d2 merged on exec-node", func() bool {
 		d2View := p.showFleetDossier(d2)
 		merged := false
 		for _, r := range d2View.Runs {
@@ -576,7 +570,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	// Auditor base tier is mid, so only node-audit (model "mid") can take the lease.
 	// Wait for that lease and the finding it records, not for every other run to settle.
 	var auditorTier string
-	p.poll("auditor run leased by node-audit and finding recorded", m2Timeout(20*time.Second), func() bool {
+	p.poll("auditor run leased by node-audit and finding recorded", func() bool {
 		view := decodeJSON[struct {
 			Dossier struct {
 				State domain.DossierState `json:"state"`
@@ -645,14 +639,14 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		t.Fatalf("expected no pre-merge authorization Ask for d2: %+v", view.Asks)
 	}
 	p.runJSON("approve", string(d2))
-	p.poll("d2 published and confirmed", m2Timeout(15*time.Second), func() bool { return p.showFleetDossier(d2).Dossier.State == domain.DossierConfirmed })
+	p.poll("d2 published and confirmed", func() bool { return p.showFleetDossier(d2).Dossier.State == domain.DossierConfirmed })
 	headBeforeShadow = g.run("rev-parse", "HEAD")
 	p.runJSON("defect", "report", "--dossier", string(d1))
 	p.runJSON("defect", "report", "--dossier", string(d2))
 	p.runJSON("defect", "report", "--dossier", string(d1), "--follow-up", string(d2))
 
 	var propID domain.ID
-	p.poll("proposer submits proposal via plugin contract", m2Timeout(15*time.Second), func() bool {
+	p.poll("proposer submits proposal via plugin contract", func() bool {
 		evo := decodeJSON[domain.EvolutionView](t, p.runJSON("evolution"))
 		if len(evo.Proposals) == 0 {
 			return false
@@ -679,7 +673,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		return true
 	}
 	var effBefore domain.EfficiencyView
-	p.poll("non-shadow runs settled and CostPerConfirmed measured", m2Timeout(15*time.Second), func() bool {
+	p.poll("non-shadow runs settled and CostPerConfirmed measured", func() bool {
 		if !nonShadowSettled(d1) || !nonShadowSettled(d2) {
 			return false
 		}
@@ -687,7 +681,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		return metricByName(t, effBefore.Primary, metrics.CostPerConfirmed).Reading.Value != nil
 	})
 	auditNode.stop()
-	p.poll("in-flight meta runs settled after audit node stops", m2Timeout(15*time.Second), func() bool {
+	p.poll("in-flight meta runs settled after audit node stops", func() bool {
 		return nonShadowSettled(d1) && nonShadowSettled(d2)
 	})
 	effBefore = decodeJSON[domain.EfficiencyView](t, p.runJSON("efficiency"))
@@ -696,8 +690,15 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		t.Fatalf("expected measured CostPerConfirmed before shadow: %+v", costBefore)
 	}
 
-	// Confirm teuet watch did not spam duplicate proposals for the same in-flight cluster.
-	time.Sleep(m2Timeout(250 * time.Millisecond))
+	// Observe another maintenance cycle before checking the proposal count.
+	lastScan := func() time.Time {
+		repos := readValue(t, "repositories", cliJSON[cliNow](p, "now").Repositories)
+		return readValue(t, "last successful scan", repos[0].LastSuccess)
+	}
+	previousScan := lastScan()
+	p.poll("another repository scan", func() bool {
+		return lastScan().After(previousScan)
+	})
 	evoView := decodeJSON[domain.EvolutionView](t, p.runJSON("evolution"))
 	equal(t, "single proposal created for signal cluster", len(evoView.Proposals), 1)
 
@@ -718,7 +719,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		"TEUET_FAKE_REMAINING_UNITS=20", "TEUET_FAKE_CAPACITY_UNITS=20", "TEUET_FAKE_COST=5.0",
 	}, repo, g)
 
-	p.poll("shadow run executes and updates ShadowReport", m2Timeout(20*time.Second), func() bool {
+	p.poll("shadow run executes and updates ShadowReport", func() bool {
 		prop := decodeJSON[domain.Proposal](t, p.runJSON("proposal", "show", string(propID)))
 		return prop.ShadowReport != nil && prop.ShadowReport.PairedCount >= 1
 	})

@@ -2,8 +2,6 @@ package integration
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -40,7 +38,6 @@ func newM2Fleet(t *testing.T, root string) *m2Fleet {
 
 func newM2FleetWithConfig(t *testing.T, root string, cfg kernel.Config) *m2Fleet {
 	t.Helper()
-	setFixtureInstructionSurface(t)
 	f := &m2Fleet{fleet: openFleet(t, root, "m2")}
 	rt, err := plugin.NewHost().StartRuntime(f.ctx(), fakeBinary(t))
 	check(t, err)
@@ -236,11 +233,4 @@ func (f *m2Fleet) queuedRun(dossier *domain.ID, role domain.RunRole, shadow bool
 	}
 	f.t.Fatalf("missing queued %s run, shadow=%t: %+v", role, shadow, rows)
 	return domain.Run{}
-}
-
-func setFixtureInstructionSurface(t *testing.T) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "instructions.md")
-	check(t, os.WriteFile(path, []byte("Fixture instructions"), 0o600))
-	t.Setenv("TEUET_FAKE_INSTRUCTION_SURFACE_FILES", path)
 }

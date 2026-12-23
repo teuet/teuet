@@ -18,6 +18,7 @@ import (
 )
 
 func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
+	t.Parallel()
 	bin := cdp.RequireChromium(t)
 	f := seedBrowserLedger(t)
 	server := teamServer(t, api.Config{

@@ -43,10 +43,8 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
-      # The integration package needs close to 10 minutes under the race detector, which is
-      # the default go test limit for one package.
       - name: test -race
-        run: go test -race -timeout 20m ./...
+        run: go test -race ./...
 
   t0-invariant:
     # Anti-drag guard: an all-auto T=0 envelope must finish an objective with zero human touch.

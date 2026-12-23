@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 func RequireChromium(t testing.TB) string {
@@ -215,7 +217,7 @@ func (b *browserProcess) roundTrip(ctx context.Context, session, method string, 
 	})
 	defer stop()
 
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(testutil.WaitTimeout)
 	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
 		deadline = limit
 	}
@@ -347,7 +349,7 @@ func (p *Page) onContextDone() {
 	if p.browserContext == "" {
 		return
 	}
-	disposeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	disposeCtx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 	err := p.proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
 		"browserContextId": p.browserContext,
 	}, nil, nil)
@@ -378,7 +380,7 @@ func (p *Page) close(t testing.TB) {
 		return
 	}
 	if !disposed {
-		disposeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		disposeCtx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 		err := proc.roundTrip(disposeCtx, "", "Target.disposeBrowserContext", map[string]any{
 			"browserContextId": bc,
 		}, nil, nil)
@@ -688,17 +690,9 @@ func (p *Page) EvalInt(t testing.TB, expr string) int {
 	return int(number)
 }
 
-// WaitTimeout bounds every polling wait in this package (Wait and its callers
-// WaitSelector, Click, and navigate). It must tolerate a worker host running
-// several test suites at once, not just an idle machine, so waits that would
-// pass quickly on an idle host still pass under load; a passing condition
-// still returns as soon as it holds, so this only raises the ceiling for
-// slow hosts, not the typical run time.
-var WaitTimeout = 30 * time.Second
-
 func (p *Page) Wait(t testing.TB, expr string) {
 	t.Helper()
-	deadline := time.Now().Add(WaitTimeout)
+	deadline := time.Now().Add(testutil.WaitTimeout)
 	var exception string
 	for time.Now().Before(deadline) {
 		var value any

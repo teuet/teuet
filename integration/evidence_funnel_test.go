@@ -18,6 +18,7 @@ import (
 )
 
 func TestM2EvidenceFunnel(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	git := newGitRepo(t)
 	base := git.commit("Baseline")

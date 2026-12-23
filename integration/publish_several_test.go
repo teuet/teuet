@@ -17,8 +17,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-var buildPublisher = sync.OnceValues(func() (string, error) { return buildBinary("publisher", "./plugins/publisher/fake") })
-
 // committer is a runtime whose every run leaves one commit in the worktree it gets.
 type committer struct {
 	mu   sync.Mutex
@@ -77,7 +75,7 @@ func severalTarget(i int) string {
 // newSeveralDrill registers two repositories. One that is named in local merges locally.
 func newSeveralDrill(t *testing.T, local ...int) *severalDrill {
 	t.Helper()
-	fake, err := buildPublisher()
+	fake, err := buildFakePublisher()
 	check(t, err)
 	bin := t.TempDir()
 	x := &severalDrill{fleet: newFleet(t), node: "node-1", fake: fake, log: filepath.Join(bin, "requests"), runtime: &committer{}}
@@ -135,7 +133,7 @@ func (x *severalDrill) start() (stop func()) {
 	x.reportProbe(x.node, "pool-1", 99, true, "", nil)
 	client := kernelClient{f: x.fleet, node: nodePrincipal(x.node)}
 	agent := nodeagent.New(nodeagent.Config{
-		NodeID: x.node, CASRoot: x.cas, HeartbeatInterval: 10 * time.Millisecond, PollInterval: 10 * time.Millisecond,
+		NodeID: x.node, CASRoot: x.cas, HeartbeatInterval: 100 * time.Millisecond, PollInterval: 10 * time.Millisecond,
 		RepoRoots: map[domain.ID]string{x.repos[0].ID: x.git[0].root, x.repos[1].ID: x.git[1].root},
 		Runtimes:  []nodeagent.RuntimeSpec{{Name: m1Runtime, PoolID: "pool-1", Command: "in-process", ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
 	}, client, x.runtime, nil, nodeagent.NewGitWorktreeManager(x.t.TempDir()), x.runner(x.node), plugin.NewCommandVerifier(x.cas), x.clock)

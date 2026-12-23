@@ -15,6 +15,7 @@ import (
 )
 
 func TestM2Detectors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind    domain.AlertKind
 		tier    domain.InboxTier
@@ -155,6 +156,7 @@ func (f *m2Fleet) detectorAlerts() []domain.Alert {
 }
 
 func TestM2BlindSampling(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ eligible, selected int }{{0, 1}, {29, 2}} {
 		t.Run(fmt.Sprint(tc.eligible), func(t *testing.T) {
 			f := newM2Fleet(t, t.TempDir())

@@ -91,6 +91,7 @@ func (f *ledger) probe(d domain.Dossier, result domain.VerificationResult) {
 
 // P0-18–21: both acceptance sources are required, and prior intent evidence cannot confirm.
 func TestAcceptanceUsesCurrentEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		checks []domain.Check
@@ -192,6 +193,7 @@ func TestFailedProbeRequiresFreshDelivery(t *testing.T) {
 
 // P0-04, P0-17: rejected receipts must fail before storing or linking content.
 func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(*ledger, domain.Dossier, *kernel.RunReceipt)

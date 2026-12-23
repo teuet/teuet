@@ -25,6 +25,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -44,7 +45,7 @@ func isolatedPostgres(t *testing.T) store.PostgresConfig {
 	_, err = admin.Exec(t.Context(), "CREATE SCHEMA "+schema)
 	check(t, err)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 		defer cancel()
 		_, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
 		check(t, err)
@@ -118,7 +119,7 @@ func (r postgresReplica) start(t *testing.T) func() {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testutil.WaitTimeout):
 			t.Error("leader loop did not exit")
 		}
 	}
@@ -128,7 +129,7 @@ func (r postgresReplica) start(t *testing.T) func() {
 
 func TestM3PostgresLeaderAndSSE(t *testing.T) {
 	pg := isolatedPostgres(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
 	defer cancel()
 	deliveries := make(chan string, 20)
 	a := newPostgresReplica(t, pg, "replica-a", fleetStart, deliveries)
@@ -174,7 +175,7 @@ func TestM3PostgresLeaderAndSSE(t *testing.T) {
 	check(t, err)
 	stopStream := errors.New("received the cross-replica event")
 	received := make(chan streamResult, 1)
-	streamCtx, stop := context.WithTimeout(ctx, 4*time.Second)
+	streamCtx, stop := context.WithTimeout(ctx, testutil.WaitTimeout)
 	defer stop()
 	go func() {
 		var row domain.OutboxRow

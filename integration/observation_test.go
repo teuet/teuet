@@ -101,6 +101,7 @@ func TestIntakePrefersOrdinaryReachability(t *testing.T) {
 
 // P0-16, P0-36–43, P0-48: use actual Git refs and SQLite for the full intake path.
 func TestObservedWork(t *testing.T) {
+	t.Parallel()
 	f := newLedger(t)
 	g := newGitRepo(t)
 	history := g.commit("Seed the checkout before registration")
@@ -176,7 +177,7 @@ func TestObservedWork(t *testing.T) {
 		}
 		check(t, err)
 		if bytes.Contains(data, []byte(untrusted)) || bytes.Contains(data, []byte("fake-value")) ||
-			bytes.Contains(data, []byte("fixture@example.invalid")) {
+			bytes.Contains(data, []byte("alice@example.invalid")) {
 			t.Fatal("Git message or author fields entered the ledger")
 		}
 	}

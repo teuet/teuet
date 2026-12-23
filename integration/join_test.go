@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/cas"
@@ -97,6 +96,7 @@ func newFixtureS3(t *testing.T) (*fixtureS3, cas.Store) {
 }
 
 func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
+	t.Parallel()
 	s3, objects := newFixtureS3(t)
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
 	g := newGitRepo(t)
@@ -185,7 +185,7 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 			}
 		}
 	}()
-	p.poll("joined node to verify, publish and confirm", 10*time.Second, func() bool {
+	p.poll("joined node to verify, publish and confirm", func() bool {
 		f.sweep()
 		final, err = human.DossierView(f.ctx(), d.ID)
 		check(t, err)

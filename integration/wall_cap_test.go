@@ -50,7 +50,7 @@ func TestWallCapOverHTTP(t *testing.T) {
 
 	node := p.startProcess("node-alice", []string{"PATH=" + tools + ":" + os.Getenv("PATH")}, "node", "run", "--heartbeat-interval", "100ms", "--poll-interval", "50ms")
 	p.watcherLog = node.logPath
-	p.poll("the cap to stop the run", 45*time.Second, func() bool {
+	p.poll("the cap to stop the run", func() bool {
 		f.sweep()
 		for _, run := range f.runs(d.ID) {
 			if run.Role == domain.RunWorker && run.Outcome != nil {

@@ -16,6 +16,7 @@ import (
 )
 
 func TestM2RouterBanditAndRegression(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	d := f.create(domain.DossierDraft{
 		Intent: domain.IntentDraft{Goal: "Exercise a routing bucket"}, ComplexityTier: new(domain.ComplexityM),

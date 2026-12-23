@@ -173,6 +173,7 @@ func (f *severalFixture) deliveredAfter(old domain.Hash) func() bool {
 }
 
 func TestReviewSeveralRepositories(t *testing.T) {
+	t.Parallel()
 	t.Run("rejection, rework, approval and both merges", func(t *testing.T) {
 		f := newSeveralFixture(t)
 		mainA, mainB := f.a.run("rev-parse", "main"), f.b.run("rev-parse", "main")

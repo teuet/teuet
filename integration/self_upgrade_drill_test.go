@@ -26,6 +26,7 @@ import (
 )
 
 func TestNodeUpgradeWithRealBinaries(t *testing.T) {
+	t.Parallel()
 	const oldVersion, newVersion = "v0.1.0", "v0.2.0"
 	dir := t.TempDir()
 	build := func(name, version string) string {
@@ -120,7 +121,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 
 	corrupt.Store(true)
 	_, stop := startAuto()
-	poll.until("the checksum failure attention item", func() bool {
+	poll.poll("the checksum failure attention item", func() bool {
 		found := false
 		fleet.view(func(r store.Reader) error {
 			asks, err := r.Asks(t.Context(), nil)
@@ -139,7 +140,7 @@ func TestNodeUpgradeWithRealBinaries(t *testing.T) {
 
 	corrupt.Store(false)
 	node, _ := startAuto()
-	poll.until("bob to report the upgraded version", func() bool {
+	poll.poll("bob to report the upgraded version", func() bool {
 		view, err := fleet.l0.Now(t.Context())
 		check(t, err)
 		return view.Nodes.Value != nil && len(*view.Nodes.Value) == 1 &&

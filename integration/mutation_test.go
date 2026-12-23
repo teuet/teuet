@@ -79,7 +79,7 @@ func TestAnswer(t *testing.T) {
 	check(t, err)
 	equal(t, "delivery published", worked, true)
 	equal(t, "publication replayed the delivery onto the concurrent tip",
-		g.run("log", "-1", "--format=%P %an %s", "HEAD"), concurrent+" Fixture Author delivery")
+		g.run("log", "-1", "--format=%P %an %s", "HEAD"), concurrent+" alice delivery")
 	equal(t, "worker probe cannot confirm the published tree", f.dossier(d.ID).State, domain.DossierDelivered)
 	// The merge already landed, so the published probe's failure never reworks the dossier: it
 	// earns one re-run, and the failed re-run asks the owner about a fix-forward instead.
