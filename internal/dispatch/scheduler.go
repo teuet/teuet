@@ -2686,6 +2686,17 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString(history)
 	}
+	review := run.Role == domain.RunReviewer && !run.CommentReview() && !isDesignReview
+	if review || run.Role == domain.RunWorker && !shadow && !rebaseOnly {
+		claims, err := renderClaims(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(claims)
+		if review && claims != "" {
+			b.WriteString(claimsReview)
+		}
+	}
 	if s.genome != nil && !rebaseOnly {
 		bc, err := s.genome.BriefContext(ctx, tx, run.PolicyPackVer, run.Role, d.Tags)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {

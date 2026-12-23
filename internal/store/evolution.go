@@ -76,7 +76,7 @@ func normalizePolicyDiff(d domain.PolicyDiff) domain.PolicyDiff {
 
 const auditFindingColumns = `id, dossier_id, category, severity, evidence_refs_json, evidence_hash, dedupe_key,
 	recommended_action, scope, addressee, shard_key, auditor_run_id, policy_pack_ver, state, held_from_digest,
-	decision_by_id, decision_by_kind, dismissal_source, source_msg_id, quote, created_at, expires_at, decided_at`
+	decision_by_id, decision_by_kind, dismissal_source, source_msg_id, quote, created_at, decided_at`
 
 func scanAuditFinding(row scanner) (domain.AuditFinding, error) {
 	var d domain.AuditFinding
@@ -87,7 +87,7 @@ func scanAuditFinding(row scanner) (domain.AuditFinding, error) {
 		&d.AuditorRunID, &d.PolicyPackVer, &d.State, &d.HeldFromDigest,
 		&decisionByID, textColumn(&decisionByKind), textColumn(&d.DismissalSource),
 		textColumn(&d.SourceMsgID), textColumn(&d.Quote),
-		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.DecidedAt})
+		timestampColumn{&d.CreatedAt}, timestampColumn{&d.DecidedAt})
 	if err != nil {
 		return d, err
 	}
@@ -104,7 +104,7 @@ func auditFindingValues(d domain.AuditFinding) []any {
 		d.AuditorRunID, d.PolicyPackVer, d.State, d.HeldFromDigest,
 		decByID, decByKind, nullString(string(d.DismissalSource)),
 		nullString(d.SourceMsgID), nullString(d.Quote),
-		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), unixMicro(d.DecidedAt)}
+		d.CreatedAt.UnixMicro(), unixMicro(d.DecidedAt)}
 }
 
 func (r *ledgerReader) AuditFinding(ctx context.Context, id domain.ID) (domain.AuditFinding, error) {

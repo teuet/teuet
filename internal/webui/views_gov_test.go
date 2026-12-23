@@ -552,7 +552,7 @@ func newGovMockState() *govMockState {
 			WrongShare:              domain.WrongShare{Share: domain.Unavailable[float64]("no reviewed blind samples in the window", now), Evidence: domain.EmptyEvidence()},
 			L3ProvisionalDismissals: 2,
 			HumanVerbatimDismissals: 1,
-			ExpiredFindings:         3,
+			UndecidedFindings:       3,
 			ColdStartEval: &domain.ColdStartEvalReport{
 				PolicyPackVer: "policy-v2", SplitAt: now.Add(-7 * 24 * time.Hour),
 				TrainCount: 20, HeldOutCount: 10, TruePositives: 8, FalsePositives: 1, FalseNegatives: 2,

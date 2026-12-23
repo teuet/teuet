@@ -157,6 +157,11 @@ func statusLines(w workFacts) []domain.StatusLine {
 		for _, a := range g.Alerts {
 			entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
 		}
+		if n := len(g.Findings); n > 0 && g.Findings[0].PassedOn() {
+			since := slices.MinFunc(g.Findings, func(a, b domain.AuditFinding) int { return a.CreatedAt.Compare(b.CreatedAt) }).CreatedAt
+			entry(g.Findings[0].ID, "finding", "decide", fmt.Sprintf("Audit findings on closed items that need a decision: %d", n), since, g.DossierIDs...)
+			continue
+		}
 		for _, f := range g.Findings {
 			entry(f.ID, "finding", "acknowledge", cmp.Or(f.RecommendedAction, string(f.Category)), f.CreatedAt, f.DossierID)
 		}

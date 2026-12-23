@@ -126,7 +126,10 @@ func (c command) scheduleAuditRework(finding domain.AuditFinding) error {
 		return err
 	}
 	if domain.TerminalState(d.State) {
-		return invalid("cannot schedule rework on a terminal dossier")
+		if err := c.requireCanReopen(d); err != nil {
+			return err
+		}
+		return c.repairClosed(d, finding.RecommendedAction, finding)
 	}
 	if d.State == domain.DossierParked {
 		d, err = c.reactivate(d, domain.EventDetail{ReasonCode: "audit_rework", RelatedIDs: []domain.ID{finding.ID}})

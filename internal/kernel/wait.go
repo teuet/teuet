@@ -637,6 +637,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, wc waitCon
 				if inboxChanged[f.ID] {
 					result.Findings = append(result.Findings, f)
 					wake(f.ID, f.DossierID)
+					woke[g.Findings[0].ID] = true // findings passed on share one line
 				}
 			}
 		}

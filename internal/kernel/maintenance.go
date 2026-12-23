@@ -102,7 +102,7 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepFindingAndProposalExpiry, c.sweepBlindSamples,
+			c.sweepDetectors, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -708,12 +708,7 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 	return nil
 }
 
-func (c command) sweepFindingAndProposalExpiry() error {
-	if c.s.cfg.Audit != nil {
-		if _, err := c.s.cfg.Audit.ExpireFindings(c.ctx, c.tx, c.at); err != nil {
-			return err
-		}
-	}
+func (c command) sweepProposalExpiry() error {
 	if c.s.cfg.Evolution != nil {
 		if _, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at); err != nil {
 			return err

@@ -96,8 +96,38 @@ type AuditFinding struct {
 	SourceMsgID       string          `json:"source_msg_id,omitempty"`
 	Quote             string          `json:"quote,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
-	ExpiresAt         time.Time       `json:"expires_at"`
 	DecidedAt         *time.Time      `json:"decided_at,omitempty"`
+}
+
+// Undecided reports whether nobody has acted on the finding or dismissed it.
+func (f AuditFinding) Undecided() bool {
+	return f.State == FindingOpen || f.State == FindingAcknowledged
+}
+
+// Claim reports whether the finding waits for the next review of its item or, once the item is
+// closed, for L2. P0 findings and those of a blind sample go to the supervisor instead (SPEC §5.3).
+func (f AuditFinding) Claim() bool {
+	return f.State == FindingOpen && f.Severity != SeverityP0 &&
+		!slices.ContainsFunc(f.EvidenceRefs, func(ref string) bool { return strings.HasPrefix(ref, "blind_sample:") })
+}
+
+// PassedOn reports whether L0 left the finding of a closed item to the supervisor.
+func (f AuditFinding) PassedOn() bool {
+	return f.State == FindingAcknowledged && f.DecisionBy != nil && f.DecisionBy.Kind == PrincipalKernel
+}
+
+// ForSupervisor reports whether the finding waits for the supervisor now.
+func (f AuditFinding) ForSupervisor() bool {
+	return f.State == FindingOpen && !f.Claim() || f.PassedOn()
+}
+
+// Text is the finding as a reviewer, a worker or L2 reads it. It starts with the ID.
+func (f AuditFinding) Text() string {
+	text := fmt.Sprintf("%s (%s %s): %s", f.ID, f.Severity, f.Category, f.RecommendedAction)
+	if f.Scope != "" {
+		text += " Scope: " + f.Scope + "."
+	}
+	return text + " Evidence: " + strings.Join(f.EvidenceRefs, ", ")
 }
 
 // EvidenceSetHash computes a canonical SHA-256 over the sorted, deduplicated set of evidence references (SPEC §5.4).

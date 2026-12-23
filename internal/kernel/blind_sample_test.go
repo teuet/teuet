@@ -463,7 +463,7 @@ func (f sampleFixture) finding(c command, d domain.Dossier, run domain.Run, note
 		Category: domain.AuditOverBuilding, Severity: domain.SeverityP2, Addressee: d.Owner,
 		ShardKey: "dossier:" + string(d.ID), PolicyPackVer: "policy-v2",
 		EvidenceRefs: refs, EvidenceHash: hash, DedupeKey: domain.FindingDedupeKey(d.ID, domain.AuditOverBuilding, hash),
-		RecommendedAction: note, CreatedAt: c.at, ExpiresAt: c.at.Add(72 * time.Hour),
+		RecommendedAction: note, CreatedAt: c.at,
 	}
 	check(f.t, c.tx.InsertAuditFinding(c.ctx, v, c.event(domain.EventFindingOpened, domain.EntityFinding, v.ID, &d.ID)))
 }

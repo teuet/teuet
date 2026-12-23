@@ -275,11 +275,6 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 				continue
 			}
 			at = *f.DecidedAt
-		case domain.FindingExpired:
-			at = f.ExpiresAt
-			if f.DecidedAt != nil {
-				at = *f.DecidedAt
-			}
 		default:
 			continue
 		}

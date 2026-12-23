@@ -46,7 +46,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, fmt.Errorf("coord: load dossier %s: %w", req.DossierID, err)
 	}
-	if domain.TerminalState(dossier.State) {
+	if domain.TerminalState(dossier.State) != (req.Cause == domain.WakeClosedFindings) {
 		return NoteResult{}, fmt.Errorf("coord: dossier %s is %s: %w", dossier.ID, dossier.State, ErrNotWakeable)
 	}
 	if dossier.Intent.Rev <= 0 {

@@ -64,6 +64,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking** — Audit findings no longer expire. The next review of an open item says for each finding whether it holds; L2 decides the findings of closed items in batches (repair, dismiss or unsure), and the supervisor gets one line with the number of those left to it. P0 findings go to the supervisor at once as before. `teuet finding act --schedule-rework` also reopens a closed item. Audit precision counts only decided findings (`metric_def_ver` 2); `undecided_findings` replaces `expired_findings`, and findings drop `expires_at`.
 - L0 assigns agents and machines in item order. Fleet and `teuet status` show the machine total and its cause. Set or lift a cap with `teuet limit node/<ID> <n>|none`.
 - **Breaking** — Upgrade nodes and L0 together. Heartbeats and lease requests carry `capacity`. Ordinary pulls no longer select roles.
 

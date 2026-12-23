@@ -135,7 +135,6 @@ func (m *m2KernelStub) SubmitAuditFindings(_ context.Context, actor domain.Princ
 			AuditorRunID:      req.RunID,
 			State:             domain.FindingOpen,
 			CreatedAt:         testTime,
-			ExpiresAt:         testTime.Add(audit.FindingTTL),
 		})
 	}
 	return out, nil
@@ -204,7 +203,6 @@ func (m *m2KernelStub) DecideFinding(_ context.Context, actor domain.Principal, 
 		Severity:  domain.SeverityP1,
 		State:     req.Action,
 		CreatedAt: testTime.Add(-time.Hour),
-		ExpiresAt: testTime.Add(71 * time.Hour),
 	}
 	if req.Action == domain.FindingDismissed {
 		f.DismissalSource = domain.DismissalHumanVerbatim
@@ -811,7 +809,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 	finding := domain.AuditFinding{
 		ID: findID, DossierID: dos1ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
 		EvidenceRefs: []string{"ev-1"}, RecommendedAction: "Keep implementation minimal", State: domain.FindingOpen,
-		HeldFromDigest: true, CreatedAt: testTime.Add(-time.Hour), ExpiresAt: testTime.Add(71 * time.Hour),
+		HeldFromDigest: true, CreatedAt: testTime.Add(-time.Hour),
 	}
 
 	k := newM2KernelStub()
@@ -972,7 +970,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 			},
 			L3ProvisionalDismissals: 1,
 			HumanVerbatimDismissals: 2,
-			ExpiredFindings:         1,
+			UndecidedFindings:       1,
 			ColdStartEval: &domain.ColdStartEvalReport{
 				PolicyPackVer: "policy-v1", HeldOutCount: 10,
 				Precision: measured(0.90), CatchRate: measured(0.80), Passed: true,
@@ -1109,7 +1107,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		t.Fatalf("efficiency text must not display percentages for small cohorts:\n%s", effText)
 	}
 	for _, want := range []string{
-		"Efficiency (def v1,",
+		"Efficiency (def v2,",
 		"1/5 (small sample) [3333cccc,4444dddd]",
 		"unavailable (no_mature_confirmations)",
 		"estimated",
@@ -1118,7 +1116,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"catch_rate:              2/3 (small sample) [3333cccc]",
 		"findings_per_100:        12.50 (measured)",
 		"wrong_share:             reviewed=5, wrong=1, dismissed_by_l3=1, share=20% (95% interval 4%-62%) [4444dddd]",
-		"l3_provisional=1, human_verbatim=2, expired=1",
+		"l3_provisional=1, human_verbatim=2; undecided findings=1",
 		"cold_start_eval:         policy-v1 passed (held_out=10, precision=0.90 (measured), catch_rate=0.80 (measured))",
 		"tier=M  n=12  working_med=1.05 (measured)",
 		"tokens_med=unavailable (tokens_missing)",

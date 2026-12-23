@@ -740,7 +740,7 @@ type AuditHealthReading struct {
 	WrongShare              WrongShare           `json:"wrong_share"`
 	L3ProvisionalDismissals int                  `json:"l3_provisional_dismissals"`
 	HumanVerbatimDismissals int                  `json:"human_verbatim_dismissals"`
-	ExpiredFindings         int                  `json:"expired_findings"`
+	UndecidedFindings       int                  `json:"undecided_findings"`
 	ColdStartEval           *ColdStartEvalReport `json:"cold_start_eval,omitempty"`
 }
 

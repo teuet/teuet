@@ -355,7 +355,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	}
 }
 
-func TestFindingsLifecycleQuotasAndExpiry(t *testing.T) {
+func TestFindingsLifecycleAndQuotas(t *testing.T) {
 	f := newAuditFixture(t)
 	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: baseTime}
 	f.insertRun(audRun)
@@ -446,17 +446,6 @@ func TestFindingsLifecycleQuotasAndExpiry(t *testing.T) {
 		}
 		return nil
 	})
-
-	// Expiry after 72h expires remaining open findings (10 of 13).
-	var expired []domain.AuditFinding
-	f.update(func(tx store.Tx) error {
-		var err error
-		expired, err = f.eng.ExpireFindings(t.Context(), tx, baseTime.Add(audit.FindingTTL))
-		return err
-	})
-	if len(expired) != 10 {
-		t.Fatalf("expired findings = %d, want 10", len(expired))
-	}
 }
 
 // TestAuditDoesNotFileApproachReportParperwork covers the largest source of false-positive
@@ -527,18 +516,6 @@ func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 		}
 		return nil
 	})
-
-	// Open, undecided findings a decision never touches; expiry (72h) must not resurrect the
-	// noted drafts as findings either, so precision's denominator holds steady: no back-filling.
-	var expired []domain.AuditFinding
-	f.update(func(tx store.Tx) error {
-		var err error
-		expired, err = f.eng.ExpireFindings(t.Context(), tx, baseTime.Add(audit.FindingTTL))
-		return err
-	})
-	if len(expired) != 1 {
-		t.Fatalf("expired findings = %d, want 1 (the behavior-gap finding only)", len(expired))
-	}
 }
 
 func TestBlindSamplesAndColdStartEval(t *testing.T) {

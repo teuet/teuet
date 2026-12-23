@@ -117,6 +117,7 @@ type ReviewFinding struct {
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
 	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
+	FindingAnswers []domain.CommentAnswer `json:",omitempty"` // holds or does_not_hold for each open finding
 	Assessment     string                 `json:",omitempty"`
 	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash

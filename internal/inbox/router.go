@@ -470,26 +470,18 @@ func effectiveAlertTier(alert domain.Alert) domain.InboxTier {
 	return domain.InboxP1
 }
 
-// effectiveFindingTier routes active non-held P0 and P1 findings into the inbox (SPEC §5.3–§5.4, §7.4).
-// P0 findings are never capped or held; P2 findings remain in DossierView only.
+// effectiveFindingTier routes the findings that wait for the supervisor into the inbox (SPEC §5.3, §7.4).
 func effectiveFindingTier(finding domain.AuditFinding) (domain.InboxTier, bool) {
-	if finding.State != domain.FindingOpen {
-		return "", false
+	if finding.Severity == domain.SeverityP0 {
+		return domain.InboxP0, finding.ForSupervisor()
 	}
-	switch finding.Severity {
-	case domain.SeverityP0:
-		return domain.InboxP0, true
-	case domain.SeverityP1:
-		if finding.HeldFromDigest {
-			return "", false
-		}
-		return domain.InboxP1, true
-	default:
-		return "", false
-	}
+	return domain.InboxP1, finding.ForSupervisor()
 }
 
 func findingRootCauseKey(finding domain.AuditFinding) string {
+	if finding.PassedOn() {
+		return "closed_findings:" + finding.ShardKey
+	}
 	if finding.DossierID == "" || finding.Category == "" {
 		return ""
 	}

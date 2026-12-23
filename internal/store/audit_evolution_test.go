@@ -87,7 +87,6 @@ func makeFinding(id, dossierID, auditorRunID domain.ID, now time.Time) domain.Au
 		PolicyPackVer:     "policy-v1",
 		State:             domain.FindingOpen,
 		CreatedAt:         now,
-		ExpiresAt:         now.Add(72 * time.Hour),
 	}
 }
 
@@ -533,7 +532,6 @@ func TestAuditFindingLifecycleDedupeAndConstraints(t *testing.T) {
 		{"empty evidence_refs", func(f *domain.AuditFinding) { f.EvidenceRefs = nil }},
 		{"blank recommended_action", func(f *domain.AuditFinding) { f.RecommendedAction = "   " }},
 		{"invalid evidence_hash", func(f *domain.AuditFinding) { f.EvidenceHash = "not-a-sha256" }},
-		{"expires before created", func(f *domain.AuditFinding) { f.ExpiresAt = f.CreatedAt }},
 		{"open with decided_at", func(f *domain.AuditFinding) { f.DecidedAt = &later }},
 		{"acted without decided_at", func(f *domain.AuditFinding) { f.State = domain.FindingActed; f.DecidedAt = nil }},
 		{"dismissal_source when acted", func(f *domain.AuditFinding) {

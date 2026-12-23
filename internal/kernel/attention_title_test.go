@@ -19,7 +19,7 @@ func TestAttentionItemUsesTitleAndShortSummary(t *testing.T) {
 	dossiers := []domain.Dossier{mk("d1", "Explicit name", domain.DossierRunning), mk("d2", "", domain.DossierRunning)}
 	dossiers[0].WaitingOn = ""
 	rec := strings.Repeat("Fix the thing now ", 30) + ". Second sentence."
-	findings := []domain.AuditFinding{{ID: "f1", DossierID: "d1", Addressee: "u", State: domain.FindingOpen, Severity: domain.SeverityP1, RecommendedAction: rec}}
+	findings := []domain.AuditFinding{{ID: "f1", DossierID: "d1", Addressee: "u", State: domain.FindingOpen, Severity: domain.SeverityP0, RecommendedAction: rec}}
 	asks := []domain.Ask{{ID: "a1", DossierIDs: []domain.ID{"d2"}, Addressee: "u", State: domain.AskOpen, Question: "Ship it?"}}
 
 	view := buildAttentionView(dossiers, nil, asks, findings, "u", at)
@@ -33,7 +33,7 @@ func TestAttentionItemUsesTitleAndShortSummary(t *testing.T) {
 			t.Errorf("summary length %d: %q", n, it.Summary)
 		}
 	}
-	if by["d1"].Title != "Explicit name" || !strings.HasPrefix(by["d1"].Summary, "P1 · ") || strings.Contains(by["d1"].Summary, "Second") {
+	if by["d1"].Title != "Explicit name" || !strings.HasPrefix(by["d1"].Summary, "P0 · ") || strings.Contains(by["d1"].Summary, "Second") {
 		t.Errorf("finding item = %+v", by["d1"])
 	}
 	if by["d2"].Title != "Portal redesign wave 1 (owner-approved)" || by["d2"].Summary != "Ship it?" {

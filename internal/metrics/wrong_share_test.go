@@ -112,3 +112,21 @@ func TestSampleReviewIsOutsideItemMeasurements(t *testing.T) {
 		t.Errorf("sample review contributed to per-confirmed-item model use: %+v", rows)
 	}
 }
+
+func TestPrecisionCountsDecidedFindingsOnly(t *testing.T) {
+	now := time.Date(2030, 6, 1, 0, 0, 0, 0, time.UTC)
+	var findings []domain.AuditFinding
+	for state, n := range map[domain.FindingState]int{
+		domain.FindingActed: 6, domain.FindingDismissed: 4,
+		domain.FindingOpen: 3, domain.FindingAcknowledged: 2, domain.FindingExpired: 1,
+	} {
+		for range n {
+			findings = append(findings, domain.AuditFinding{State: state, CreatedAt: now})
+		}
+	}
+	window := domain.TimeRange{From: now.Add(-time.Hour), To: now.Add(time.Hour)}
+	got, _ := auditHealthMetrics(findings, nil, nil, cohort{}, evidenceIndex{}, window, now)
+	if r := got.Precision.Ratio; r == nil || r.Numerator != 6 || r.Denominator != 10 || got.UndecidedFindings != 6 {
+		t.Fatalf("precision %+v, undecided %d", got.Precision.Ratio, got.UndecidedFindings)
+	}
+}

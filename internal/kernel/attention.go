@@ -150,7 +150,7 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 	slices.SortFunc(findings, func(a, b domain.AuditFinding) int { return cmp.Compare(a.ID, b.ID) })
 	for _, f := range findings {
 		d, ok := byID[f.DossierID]
-		if f.Addressee != owner || f.State != domain.FindingOpen || !ok || terminal(d.State) {
+		if f.Addressee != owner || !f.ForSupervisor() || !ok || terminal(d.State) {
 			continue
 		}
 		it := item(d, domain.AttentionFinding)

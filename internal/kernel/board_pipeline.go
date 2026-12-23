@@ -731,7 +731,7 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 	}
 	for _, af := range f.findings {
 		ids[af.AuditorRunID] = true
-		open = open || af.State == domain.FindingOpen
+		open = open || af.ForSupervisor()
 		tally[af.State]++
 	}
 	st := step(domain.StageAudit, domain.PipelinePending, len(ids), lastRun(runs))
@@ -741,7 +741,7 @@ func auditStep(f *dossierFacts) domain.PipelineStep {
 	switch {
 	case anyActive(runs):
 		st.Status = domain.PipelineRunning
-	case open: // an open finding waits for the owner to acknowledge or dismiss it
+	case open: // a finding waits for the supervisor to decide it
 		st.Status = domain.PipelineWaitingHuman
 	case f.auditNot != "":
 		st.OtherVendorThan = f.auditNot

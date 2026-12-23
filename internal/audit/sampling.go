@@ -232,7 +232,7 @@ func (e *engine) openSampleFinding(ctx context.Context, tx store.Tx, actor domai
 		EvidenceRefs: refs, EvidenceHash: hash, DedupeKey: domain.FindingDedupeKey(d.ID, domain.AuditIntentDeviation, hash),
 		RecommendedAction: sample.Notes, Addressee: normalizeAddressee(d.Owner), ShardKey: "KR:" + string(d.KRID),
 		AuditorRunID: run.ID, PolicyPackVer: run.PolicyPackVer, State: domain.FindingOpen,
-		CreatedAt: at, ExpiresAt: at.Add(FindingTTL),
+		CreatedAt: at,
 	}
 	if d.KRID == "" {
 		finding.ShardKey = "dossier:" + string(d.ID)

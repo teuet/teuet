@@ -97,7 +97,7 @@ export const messages = {
   "efficiency.audit.dismissals": { en: "Dismissals & Expiry", zh: "驳回与过期" },
   "efficiency.audit.l3Provisional": { en: "L3 provisional", zh: "L3 暂定" },
   "efficiency.audit.humanVerbatim": { en: "Human verbatim", zh: "人工原文" },
-  "efficiency.audit.expired": { en: "Expired findings", zh: "已过期发现" },
+  "efficiency.audit.undecided": { en: "Undecided findings", zh: "未裁定发现" },
   "efficiency.audit.coldStart": { en: "Auditor Cold-Start Held-Out Eval", zh: "审计员冷启动留出评估" },
   "efficiency.audit.precision": { en: "Precision:", zh: "精确率：" },
   "efficiency.audit.catchRate": { en: "Catch rate:", zh: "查出率：" },

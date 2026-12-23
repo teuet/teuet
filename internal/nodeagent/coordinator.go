@@ -27,6 +27,9 @@ decision, brief (always: why you decide so), failure_class, hypothesis, evidence
   again and closes the question only when it passes and the owner has granted acceptance.
 - no_action: clearly not affected by upstream_changed; recorded, nobody is woken.
 - close_as_right: only for a reopened item when evidence proves the prior result was already right.
+- findings: for a closed_findings wake, whose items are closed. Decide no_action and answer every finding in the
+  trigger details in findings, a list of {id, decision, reason}. act: it holds, the item is reopened with your
+  reason as the repair to make. dismiss: it does not hold, or needs no repair. unsure: the supervisor decides.
 - escalate_intent: leave it to the supervisor, with your analysis in the brief. Do so whenever you are unsure,
   or when the goal, its acceptance, a new item, money or anything irreversible is involved.
 For an upstream_changed-only wake, decide only no_action or escalate_intent (never patch, redesign, stop, or other interrupting actions).

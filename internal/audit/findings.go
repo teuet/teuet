@@ -199,7 +199,6 @@ func (e *engine) SubmitFindings(ctx context.Context, tx store.Tx, run domain.Run
 			State:             domain.FindingOpen,
 			HeldFromDigest:    held,
 			CreatedAt:         at,
-			ExpiresAt:         at.Add(FindingTTL),
 		}
 		dID := finding.DossierID
 		ev := e.event(domain.EventFindingOpened, domain.EntityFinding, finding.ID, &dID, runActor, at)
@@ -224,6 +223,7 @@ func (e *engine) SubmitFindings(ctx context.Context, tx store.Tx, run domain.Run
 }
 
 // DecideFinding applies open -> acknowledged -> acted|dismissed and records dismissal provenance (SPEC §5.3).
+// The row names L0 for a reviewer, for L2 and for L0 itself; the event names the actor.
 func (e *engine) DecideFinding(ctx context.Context, tx store.Tx, actor domain.Principal, dec FindingDecision, now time.Time) (domain.AuditFinding, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.AuditFinding{}, err
@@ -231,8 +231,16 @@ func (e *engine) DecideFinding(ctx context.Context, tx store.Tx, actor domain.Pr
 	if err := e.requireIDs(); err != nil {
 		return domain.AuditFinding{}, err
 	}
-	if actor.ID == "" || (actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3) {
-		return domain.AuditFinding{}, fmt.Errorf("audit: finding decisions require human or L3 actor: %w", ErrForbidden)
+	decider := actor
+	switch actor.Kind {
+	case domain.PrincipalHuman, domain.PrincipalL3:
+	case domain.PrincipalRun, domain.PrincipalKernel:
+		decider = kernelActor
+	default:
+		return domain.AuditFinding{}, fmt.Errorf("audit: %s may not decide a finding: %w", actor.Kind, ErrForbidden)
+	}
+	if actor.ID == "" {
+		return domain.AuditFinding{}, fmt.Errorf("audit: a finding decision needs an actor: %w", ErrForbidden)
 	}
 	if dec.FindingID == "" {
 		return domain.AuditFinding{}, fmt.Errorf("audit: finding_id is required: %w", ErrInvalidInput)
@@ -253,7 +261,6 @@ func (e *engine) DecideFinding(ctx context.Context, tx store.Tx, actor domain.Pr
 	at := laterTime(now, current.CreatedAt)
 	updated := current
 	updated.State = dec.Action
-	decider := actor
 	updated.DecisionBy = &decider
 
 	var evKind domain.EventKind
@@ -277,7 +284,7 @@ func (e *engine) DecideFinding(ctx context.Context, tx store.Tx, actor domain.Pr
 		updated.Quote = quote
 		if actor.Kind == domain.PrincipalHuman || (srcMsg != "" && quote != "") {
 			updated.DismissalSource = domain.DismissalHumanVerbatim
-		} else {
+		} else if actor.Kind == domain.PrincipalL3 {
 			updated.DismissalSource = domain.DismissalL3Provisional
 		}
 		if reason == "" {
@@ -295,54 +302,6 @@ func (e *engine) DecideFinding(ctx context.Context, tx store.Tx, actor domain.Pr
 		return domain.AuditFinding{}, fmt.Errorf("audit: update finding %s: %w", updated.ID, err)
 	}
 	return updated, nil
-}
-
-// ExpireFindings expires open or acknowledged findings at or past ExpiresAt (72h TTL) (SPEC §5.3).
-func (e *engine) ExpireFindings(ctx context.Context, tx store.Tx, now time.Time) ([]domain.AuditFinding, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := e.requireIDs(); err != nil {
-		return nil, err
-	}
-	at := domain.UTC(now)
-
-	findings, err := tx.AuditFindings(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("audit: read findings for expiry: %w", err)
-	}
-	ordered := slices.Clone(findings)
-	slices.SortFunc(ordered, func(a, b domain.AuditFinding) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-	})
-
-	expired := []domain.AuditFinding{}
-	for _, f := range ordered {
-		if f.State != domain.FindingOpen && f.State != domain.FindingAcknowledged {
-			continue
-		}
-		if at.Before(f.ExpiresAt) {
-			continue
-		}
-		prevState := f.State
-		decidedAt := laterTime(at, f.CreatedAt)
-		decider := kernelActor
-		updated := f
-		updated.State = domain.FindingExpired
-		updated.DecisionBy = &decider
-		updated.DecidedAt = &decidedAt
-		updated.DismissalSource = ""
-
-		dID := updated.DossierID
-		ev := e.event(domain.EventFindingExpired, domain.EntityFinding, updated.ID, &dID, kernelActor, decidedAt)
-		ev.Detail.AuditCategory = updated.Category
-		ev.Detail.ReasonCode = "finding_ttl_expired"
-		if err := tx.UpdateAuditFinding(ctx, prevState, updated, ev); err != nil {
-			return nil, fmt.Errorf("audit: expire finding %s: %w", updated.ID, err)
-		}
-		expired = append(expired, updated)
-	}
-	return expired, nil
 }
 
 func validFindingSeverity(s domain.Severity) bool {

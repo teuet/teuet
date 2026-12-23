@@ -228,8 +228,8 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading.Basis))
 	fmt.Fprintf(&b, "  findings_per_100:        %s\n", formatReadingFloat(ah.FindingsPer100Dossiers, "%.2f"))
 	fmt.Fprintf(&b, "  wrong_share:             %s\n", formatWrongShare(ah.WrongShare))
-	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d, expired=%d\n",
-		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.ExpiredFindings)
+	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d; undecided findings=%d\n",
+		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.UndecidedFindings)
 	if ah.ColdStartEval != nil {
 		cs := ah.ColdStartEval
 		fmt.Fprintf(&b, "  cold_start_eval:         %s %s (held_out=%d, precision=%s, catch_rate=%s)\n",

@@ -232,7 +232,7 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		return brief, err
 	}
 	findings = slices.DeleteFunc(findings, func(f domain.AuditFinding) bool {
-		return f.Addressee != owner || f.State != domain.FindingOpen
+		return f.Addressee != owner || !f.ForSupervisor()
 	})
 	brief.Totals.OpenFindings = cappedCount(len(findings), limit)
 	brief.OpenFindings = []domain.BriefFinding{}

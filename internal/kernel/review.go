@@ -64,6 +64,13 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 			}
 		}
 	}
+	if !isDesign {
+		held, err := c.answerClaims(d, run, r)
+		if err != nil {
+			return false, false, err
+		}
+		v.Reason = strings.TrimSpace(v.Reason + held)
+	}
 	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID)
 	ev.Detail.ReasonCode = dispatch.ReviewDispositionCode
 	ev.Detail.RelatedIDs = []domain.ID{run.ID}

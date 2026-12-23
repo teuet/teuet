@@ -422,7 +422,6 @@ var ForbiddenZoneTargets = []string{
 	"detector_thresholds",
 	"inbox_tier_rules",
 	"audit_triggers",
-	"finding_ttl",
 	"finding_cooldown",
 	"finding_caps",
 	"blind_sample_rate",

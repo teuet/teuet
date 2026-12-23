@@ -485,7 +485,7 @@ func TestSingleTargetSurvivesMigration(t *testing.T) {
 	}
 }
 
-// TestRuleWakeCausesMigration: 0017 admits the causes of domain.WakeRules, keeps the recorded
+// TestRuleWakeCausesMigration: 0017 and the later finding batches admit the causes of domain.WakeRules, keeps the recorded
 // triggers and still rejects an unknown cause.
 func TestRuleWakeCausesMigration(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
@@ -511,10 +511,12 @@ func TestRuleWakeCausesMigration(t *testing.T) {
 				return err
 			}
 			must(t, insert("old", "review_block"))
-			script, err := scripts.ReadFile(dir + "/0017_rule_wake_causes.sql")
-			must(t, err)
-			_, err = db.ExecContext(t.Context(), string(script))
-			must(t, err)
+			for _, name := range []string{"0017_rule_wake_causes.sql", "202612240630_finding_batches.sql"} {
+				script, err := scripts.ReadFile(dir + "/" + name)
+				must(t, err)
+				_, err = db.ExecContext(t.Context(), string(script))
+				must(t, err)
+			}
 			l2Causes := 0
 			for cause, rule := range domain.WakeRules {
 				if rule.Who == "l3" || rule.Who == "summary" {

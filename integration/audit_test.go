@@ -259,7 +259,7 @@ func TestM2FindingQuotas(t *testing.T) {
 	accepted = append(accepted, p0...)
 
 	inbox := readValue(t, "inbox", f.now().Inbox)
-	var visible, held int
+	var free, held int
 	for _, finding := range accepted {
 		group := slices.IndexFunc(inbox, func(group domain.InboxGroup) bool {
 			return slices.ContainsFunc(group.Findings, func(item domain.AuditFinding) bool { return item.ID == finding.ID })
@@ -278,13 +278,11 @@ func TestM2FindingQuotas(t *testing.T) {
 				return item.ID == finding.ID && item.HeldFromDigest
 			}), true)
 		default:
-			visible++
-			if group < 0 {
-				t.Fatalf("non-held finding %s missing from inbox", finding.ID)
-			}
+			free++
+			equal(t, "a P1 finding of an open item waits for its review", group, -1)
 		}
 	}
-	equal(t, "visible P1 findings", visible, 10)
+	equal(t, "P1 findings within the daily cap", free, 10)
 	equal(t, "held P1 findings", held, 2)
 
 	original := drafts[0]

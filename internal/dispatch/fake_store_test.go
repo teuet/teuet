@@ -38,6 +38,7 @@ type fakeTx struct {
 	links      []domain.ArtifactLink
 
 	verdicts []domain.Verdict
+	findings []domain.AuditFinding
 	asks     map[domain.ID]domain.Ask
 
 	repos map[domain.ID]domain.Repository
@@ -235,6 +236,10 @@ func (f *fakeTx) Verdicts(_ context.Context, dossierID domain.ID) ([]domain.Verd
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeTx) AuditFindings(_ context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error) {
+	return slices.DeleteFunc(slices.Clone(f.findings), func(a domain.AuditFinding) bool { return dossierID != nil && a.DossierID != *dossierID }), nil
 }
 
 func (f *fakeTx) Asks(_ context.Context, dossierID *domain.ID) ([]domain.Ask, error) {

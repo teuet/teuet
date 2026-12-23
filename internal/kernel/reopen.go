@@ -144,7 +144,11 @@ func (c command) reopen(d domain.Dossier, reason string, evidence []string, samp
 	if err := c.revokeQueuedSampleReview(d.ID, "reopened"); err != nil {
 		return domain.Dossier{}, err
 	}
-	if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromRework, nil); err != nil {
+	provenance := domain.RunFromRework
+	if slices.ContainsFunc(evidence, func(ref string) bool { return strings.HasPrefix(ref, findingRef) }) {
+		provenance = domain.RunFromAudit
+	}
+	if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, provenance, nil); err != nil {
 		return domain.Dossier{}, err
 	}
 	return c.tx.Dossier(c.ctx, saved.ID)
@@ -235,7 +239,7 @@ func (c command) markSampleWronglyJudged(sampleID, dossierID domain.ID) error {
 	}
 	ref := "blind_sample:" + string(sampleID)
 	for _, f := range findings {
-		if (f.State == domain.FindingOpen || f.State == domain.FindingAcknowledged) && slices.Contains(f.EvidenceRefs, ref) {
+		if f.Undecided() && slices.Contains(f.EvidenceRefs, ref) {
 			updated := f
 			updated.State = domain.FindingDismissed
 			decider := l0
