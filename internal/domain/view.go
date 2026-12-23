@@ -375,6 +375,7 @@ type KRProgress struct {
 	ParkedCount    int              `json:"parked_count"`
 	CancelledCount int              `json:"cancelled_count"`
 	ReopenedCount  int              `json:"reopened_count,omitempty"`
+	Checks         ClosedChecks     `json:"checks,omitzero"`
 	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
 	DossierIDs     []ID             `json:"dossier_ids"`
 	Owner          ID               `json:"owner"`
@@ -383,6 +384,15 @@ type KRProgress struct {
 	// Next is the dossier that moves the KR next, or nil when nothing remains.
 	Remaining int     `json:"remaining"`
 	Next      *KRNext `json:"next,omitempty"`
+}
+
+// ClosedChecks splits the confirmed items of a Key Result by what a blind check found: closed
+// alone does not mean right (SPEC §5.6).
+type ClosedChecks struct {
+	Right      int `json:"right"`
+	Wrong      int `json:"wrong"`
+	NotYet     int `json:"not_yet"`
+	Impossible int `json:"impossible"` // no repository or several, so no reviewer can check it out
 }
 
 // KRNext names the single dossier that moves a Key Result next: Why is "running", "delivered"

@@ -199,16 +199,8 @@ func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal,
 		if err != nil {
 			return domain.BlindSample{}, err
 		}
-		runs, err := c.tx.Runs(ctx, &sample.DossierID)
-		if err != nil {
+		if err := c.revokeQueuedSampleReview(sample.DossierID, "sample_reviewed_by_person"); err != nil {
 			return domain.BlindSample{}, err
-		}
-		for _, run := range runs {
-			if run.SampleReview() && run.EndedAt == nil && run.LeaseEpoch == 0 {
-				if err := c.revokeRun(run, "sample_reviewed_by_person"); err != nil {
-					return domain.BlindSample{}, err
-				}
-			}
 		}
 		if sample.State == domain.BlindSampleMissedDrift && req.StillOnTarget {
 			d, err := c.tx.Dossier(ctx, sample.DossierID)
@@ -423,6 +415,21 @@ func (c command) awaitingApproval(d domain.Dossier, asks []domain.Ask) (bool, er
 	return acc.missing == missingApproval || acc.missing != missingCommandCheck && acc.pendingHumanCheck(d), err
 }
 
+func (c command) revokeQueuedSampleReview(id domain.ID, reason string) error {
+	runs, err := c.tx.Runs(c.ctx, &id)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.SampleReview() && run.EndedAt == nil && run.LeaseEpoch == 0 {
+			if err := c.revokeRun(run, reason); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // sweepBlindSamples draws the samples of the last complete week and queues one reviewer run for
 // every open sample that has none live. Dispatch applies the retry delay and leaves quota waits
 // queued (SPEC §5.6).
@@ -470,8 +477,10 @@ func (c command) sweepBlindSamples() error {
 }
 
 // recordSampleReview turns the receipt of a sample review run into the result of its sample:
-// approve is reviewed_clean, request_changes is missed_drift with one finding for the L3. The
-// item itself is not touched (SPEC §5.6). A sample a person has already reviewed stays as it is.
+// approve is reviewed_clean, request_changes is missed_drift with one finding for the L3, and
+// reopens the item when the target still has the error. An item drawn at its close and judged
+// wrong before stays closed: the L3 decides on the finding instead of a further round (SPEC §5.6).
+// A sample a person has already reviewed stays as it is.
 func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
 	r := req.Review
 	if c.s.cfg.Audit == nil || req.Outcome != domain.RunSucceeded || r == nil || run.DossierID == nil {
@@ -507,6 +516,11 @@ func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
 	sample, err := c.s.cfg.Audit.ReviewBlindSample(c.ctx, c.tx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, review, c.at)
 	if err != nil || sample.State != domain.BlindSampleMissedDrift || d.State != domain.DossierConfirmed || !sampleStillOnTarget(r) {
 		return err
+	}
+	if sample.AtClose() && slices.ContainsFunc(samples, func(s domain.BlindSample) bool {
+		return s.DossierID == d.ID && s.State == domain.BlindSampleMissedDrift
+	}) {
+		return nil
 	}
 	prev := c.actor
 	c.actor = l0

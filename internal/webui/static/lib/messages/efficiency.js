@@ -161,6 +161,7 @@ export const messages = {
   "efficiency.tokens.review": { en: "Review", zh: "评审" },
   "efficiency.tokens.checks": { en: "Model checks", zh: "模型检查" },
   "efficiency.tokens.audit": { en: "Audit", zh: "审计" },
+  "efficiency.tokens.recheck": { en: "Checks of closed items", zh: "已关闭事项的复查" },
   "efficiency.tokens.coordination": { en: "Coordination", zh: "协调" },
   "efficiency.tokens.supervisor": { en: "Supervisor", zh: "监督者" },
   "efficiency.tokens.other": { en: "Other", zh: "其他" },

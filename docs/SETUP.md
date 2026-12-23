@@ -192,7 +192,8 @@ hours. No command changes a cap later.
 ## Set goal and item due dates
 
 Use `objective add|edit` or `kr add|edit` with `--owner MEMBER` and
-`--due YYYY-MM-DD`. Key Results also take `--target TEXT` and `--current TEXT`.
+`--due YYYY-MM-DD`. Key Results also take `--target TEXT`, `--current TEXT` and
+`--recheck PERCENT` (closing items checked again by another vendor).
 Use `do --due` or `dossier retitle <id> --due` to give an item its own
 date. Pass `none` to clear a field and `--reason` when moving or clearing a set
 date or changing or clearing a set owner. Without its own date, an item follows

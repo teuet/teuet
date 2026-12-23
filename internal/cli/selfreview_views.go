@@ -47,11 +47,16 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 				if kr.ReopenedCount > 0 {
 					reopened = fmt.Sprintf("  reopened=%d", kr.ReopenedCount)
 				}
-				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s\n",
+				checks := ""
+				if n := kr.Checks; n != (domain.ClosedChecks{}) {
+					checks = fmt.Sprintf("  closed=%d (checked right=%d judged wrong=%d not checked yet=%d cannot be checked=%d)",
+						kr.ConfirmedCount, n.Right, n.Wrong, n.NotYet, n.Impossible)
+				}
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s%s%s\n",
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
-					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened,
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened, checks,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
-					goalValue("current", kr.KeyResult.CurrentValue), deadlineText(kr.KeyResult.Deadline))
+					goalValue("current", kr.KeyResult.CurrentValue), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline))
 			}
 		}
 	}

@@ -873,7 +873,8 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 			KeyResults: []domain.KRProgress{
 				{
 					KeyResult:     domain.KeyResult{ID: krID, ObjectiveID: objID, Title: "Ship visibility views"},
-					TotalDossiers: 2, RunningCount: 1, OpenCount: 1,
+					TotalDossiers: 7, RunningCount: 1, OpenCount: 1, ConfirmedCount: 5,
+					Checks:         domain.ClosedChecks{Right: 2, Wrong: 1, NotYet: 1, Impossible: 1},
 					ConfirmedRatio: measured(0.0), DossierIDs: []domain.ID{dos1ID, dos2ID},
 				},
 				{
@@ -1070,6 +1071,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		"Goals (as of 2026-01-02 03:04 UTC)",
 		"[1] 1111aaaa  Deliver Phase 2",
 		"KR 2222bbbb  Ship visibility views",
+		"closed=5 (checked right=2 judged wrong=1 not checked yet=1 cannot be checked=1)",
 		"Paused KR (paused)",
 		"unavailable (no_dossiers)",
 		"Critical path (2)",

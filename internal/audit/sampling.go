@@ -3,11 +3,10 @@ package audit
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 // SelectBlindSamples deterministically selects 5% (min 1) of the items confirmed in the last
 // complete ISO week, whether or not they had findings (SPEC §5.6). The population of a complete
 // week no longer changes, so the draw does not depend on when in the week an item was confirmed.
+// Items of a key result with its own rate are drawn when they close instead.
 func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -33,79 +33,117 @@ func (e *engine) SelectBlindSamples(ctx context.Context, tx store.Tx, now time.T
 	if err != nil {
 		return nil, fmt.Errorf("audit: read dossiers for blind sampling: %w", err)
 	}
-	existing, err := tx.BlindSamples(ctx, weekKey)
+	krs, err := tx.KeyResults(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("audit: read existing blind samples for %s: %w", weekKey, err)
+		return nil, fmt.Errorf("audit: read key results for blind sampling: %w", err)
 	}
-	alreadySampled := make(map[domain.ID]bool, len(existing))
-	for _, s := range existing {
-		alreadySampled[s.DossierID] = true
+	ownRate := make(map[domain.ID]bool)
+	for _, kr := range krs {
+		ownRate[kr.ID] = kr.Recheck != ""
 	}
-
-	type candidate struct {
-		dossierID domain.ID
-		rankHash  string
-	}
-	var eligible []candidate
+	var population []domain.Dossier
+	byID := make(map[domain.ID]domain.Dossier)
 	for _, d := range dossiers {
-		if d.State != domain.DossierConfirmed || d.ConfirmedAt == nil {
+		if d.State != domain.DossierConfirmed || d.ConfirmedAt == nil || ownRate[d.KRID] {
 			continue
 		}
-		dy, dw := d.ConfirmedAt.UTC().ISOWeek()
-		if dy != year || dw != week {
-			continue
+		if dy, dw := d.ConfirmedAt.UTC().ISOWeek(); dy == year && dw == week {
+			population = append(population, d)
+			byID[d.ID] = d
 		}
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|blind-sample", weekKey, d.ID)))
-		eligible = append(eligible, candidate{
-			dossierID: d.ID,
-			rankHash:  hex.EncodeToString(sum[:]),
-		})
 	}
-	if len(eligible) == 0 {
+	if len(population) == 0 {
 		return []domain.BlindSample{}, nil
 	}
-
-	target := max(1, int(math.Round(BlindSampleRate*float64(len(eligible)))))
-	needed := target - len(existing)
-	if needed <= 0 {
-		return []domain.BlindSample{}, nil
+	existing, err := tx.BlindSamples(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("audit: read existing blind samples: %w", err)
 	}
-
-	slices.SortFunc(eligible, func(a, b candidate) int {
-		return cmp.Or(cmp.Compare(a.rankHash, b.rankHash), cmp.Compare(a.dossierID, b.dossierID))
+	drawn := 0
+	alreadySampled := make(map[domain.ID]bool)
+	for _, s := range existing {
+		if s.WeekKey == weekKey {
+			drawn++
+		}
+		if s.WeekKey == weekKey || s.AtClose() && s.Covers(byID[s.DossierID]) {
+			alreadySampled[s.DossierID] = true
+		}
+	}
+	needed := max(1, int(math.Round(BlindSampleRate*float64(len(population))))) - drawn
+	slices.SortFunc(population, func(a, b domain.Dossier) int {
+		return cmp.Or(cmp.Compare(sampleRank(weekKey, a.ID), sampleRank(weekKey, b.ID)), cmp.Compare(a.ID, b.ID))
 	})
-
-	selected := make([]domain.BlindSample, 0, needed)
-	for _, c := range eligible {
+	selected := []domain.BlindSample{}
+	for _, d := range population {
 		if len(selected) >= needed {
 			break
 		}
-		if alreadySampled[c.dossierID] {
+		if alreadySampled[d.ID] {
 			continue
 		}
-		sample := domain.BlindSample{
-			ID:           e.ids.NewID(),
-			WeekKey:      weekKey,
-			DossierID:    c.dossierID,
-			State:        domain.BlindSampleOpen,
-			EvidenceRefs: []string{},
-			SelectedAt:   at,
+		sample, err := e.insertSample(ctx, tx, weekKey, d.ID, at)
+		if err != nil {
+			return nil, err
 		}
-		dID := sample.DossierID
-		sID := sample.ID
-		ev := e.event(domain.EventBlindSampleSelected, domain.EntityBlindSample, sample.ID, &dID, kernelActor, at)
-		ev.Detail.BlindSampleID = &sID
-		ev.Detail.ReasonCode = weekKey
-		if err := tx.InsertBlindSample(ctx, sample, ev); err != nil {
-			return nil, fmt.Errorf("audit: insert blind sample %s: %w", sample.ID, err)
-		}
-		alreadySampled[c.dossierID] = true
 		selected = append(selected, sample)
 	}
 	return selected, nil
 }
 
-// ReviewBlindSample records human or cross-vendor review of a weekly blind sample (SPEC §5.6).
+func (e *engine) SampleAtClose(ctx context.Context, tx store.Tx, d domain.Dossier, now time.Time) error {
+	kr, err := tx.KeyResult(ctx, d.KRID)
+	if err != nil {
+		return fmt.Errorf("audit: read key result %s: %w", d.KRID, err)
+	}
+	// An item without one repository to check out has no reviewer; the counts of its key result say so.
+	if kr.Recheck == "" || kr.Recheck == "0" || len(d.RepoTargets) != 1 {
+		return nil
+	}
+	percent, err := strconv.Atoi(kr.Recheck)
+	if err != nil {
+		return fmt.Errorf("audit: read recheck rate of key result %s: %w", kr.ID, err)
+	}
+	samples, err := tx.BlindSamples(ctx, "")
+	if err != nil {
+		return fmt.Errorf("audit: read blind samples: %w", err)
+	}
+	key := domain.CloseKey(d.Intent.Rev)
+	draw := 100*sampleRank(key, d.ID) < float64(percent)
+	for _, s := range samples {
+		if s.DossierID != d.ID {
+			continue
+		}
+		if s.Covers(d) {
+			return nil
+		}
+		// The repair of an item judged wrong is always checked.
+		draw = draw || s.State == domain.BlindSampleMissedDrift
+	}
+	if draw {
+		_, err = e.insertSample(ctx, tx, key, d.ID, domain.UTC(now))
+	}
+	return err
+}
+
+func sampleRank(key string, dossierID domain.ID) float64 {
+	return hashFraction(fmt.Sprintf("%s|%s|blind-sample", key, dossierID))
+}
+
+func (e *engine) insertSample(ctx context.Context, tx store.Tx, key string, dossierID domain.ID, at time.Time) (domain.BlindSample, error) {
+	sample := domain.BlindSample{
+		ID: e.ids.NewID(), WeekKey: key, DossierID: dossierID,
+		State: domain.BlindSampleOpen, EvidenceRefs: []string{}, SelectedAt: at,
+	}
+	ev := e.event(domain.EventBlindSampleSelected, domain.EntityBlindSample, sample.ID, &sample.DossierID, kernelActor, at)
+	ev.Detail.BlindSampleID = &sample.ID
+	ev.Detail.ReasonCode = key
+	if err := tx.InsertBlindSample(ctx, sample, ev); err != nil {
+		return domain.BlindSample{}, fmt.Errorf("audit: insert blind sample %s: %w", sample.ID, err)
+	}
+	return sample, nil
+}
+
+// ReviewBlindSample records human or cross-vendor review of a blind sample (SPEC §5.6).
 // Blind-sample reviews never set ActiveCorrection=true so they are excluded from active-correction counts.
 func (e *engine) ReviewBlindSample(ctx context.Context, tx store.Tx, actor domain.Principal, rev BlindSampleReview, now time.Time) (domain.BlindSample, error) {
 	if err := ctx.Err(); err != nil {

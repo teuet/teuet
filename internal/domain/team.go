@@ -371,6 +371,8 @@ type BriefKeyResult struct {
 	ParkedCount    int    `json:"parked_count"`
 	CancelledCount int    `json:"cancelled_count"`
 	Remaining      int    `json:"remaining"`
+
+	Checks ClosedChecks `json:"checks,omitzero"`
 }
 
 // BriefFinding is an open audit finding in the L3 brief: its id, severity, category and one

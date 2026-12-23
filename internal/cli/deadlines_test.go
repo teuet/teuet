@@ -104,7 +104,7 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 	fail(err)
 	remote := remoteLedger{client}
 	run(remote, "objective edit O1 --owner alice --due 2026-01-04")
-	run(remote, "kr edit O1.KR1 --target 12 --current 8 --due 2026-01-01")
+	run(remote, "kr edit O1.KR1 --target 12 --current 8 --due 2026-01-01 --recheck 25")
 	run(remote, "dossier retitle O1.KR1.W1 --due 2026-01-05")
 	requireText := func(command string, expected ...string) {
 		t.Helper()
@@ -115,7 +115,11 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 			}
 		}
 	}
-	requireText("goals", "[overdue]", "[due soon]", `target="12"`, `current="8"`)
+	requireText("goals", "[overdue]", "[due soon]", `target="12"`, `current="8"`, `recheck="25"`)
+	run(remote, "kr edit O1.KR1 --recheck none")
+	if output := run(remote, "goals").text; strings.Contains(output, "recheck=") {
+		t.Errorf("removed rate still shown in %s", output)
+	}
 	requireText("show O1.KR1.W1", "due 2026-01-05 [due soon]")
 	run(remote, "dossier retitle O1.KR1.W1 --due none --reason Align")
 	requireText("show O1.KR1.W1", "due 2026-01-01 (inherited) [overdue]")

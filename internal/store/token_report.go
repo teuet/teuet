@@ -69,7 +69,7 @@ func (r *ledgerReader) tokenFacts() string {
    CASE r.role
     WHEN 'worker' THEN CASE WHEN r.provenance='rework' OR
       COALESCE(t.queued_seq > d.seq, r.queued_at > d.at, FALSE) THEN 'rework' ELSE 'first_writing' END
-    WHEN 'reviewer' THEN 'review'
+    WHEN 'reviewer' THEN CASE WHEN r.trigger_kind='random_sample' THEN 'recheck' ELSE 'review' END
     WHEN 'verifier' THEN CASE WHEN r.model IS NOT NULL THEN 'checks' ELSE 'other' END
     WHEN 'auditor' THEN 'audit'
     WHEN 'coordinator' THEN 'coordination' ELSE 'other' END AS stage,
@@ -142,7 +142,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange) (vie
 		byName[group.Name] = group
 	}
 	var total int64
-	stages := []string{"first_writing", "rework", "review", "checks", "audit", "coordination", "supervisor", "other"}
+	stages := []string{"first_writing", "rework", "review", "checks", "audit", "recheck", "coordination", "supervisor", "other"}
 	for _, name := range stages {
 		if n := byName[name].Tokens; n != nil {
 			view.Total = &total

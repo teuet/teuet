@@ -140,6 +140,10 @@ func (c command) reopen(d domain.Dossier, reason string, evidence []string, samp
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	// A queued check of the earlier revision can no longer start.
+	if err := c.revokeQueuedSampleReview(d.ID, "reopened"); err != nil {
+		return domain.Dossier{}, err
+	}
 	if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromRework, nil); err != nil {
 		return domain.Dossier{}, err
 	}

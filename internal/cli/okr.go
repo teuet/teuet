@@ -28,7 +28,7 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		fields := goalFlags(p, kind == domain.EntityKeyResult)
 		validateEdit = func() error {
 			patch := fields()
-			if strings.TrimSpace(*title) == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil {
+			if strings.TrimSpace(*title) == "" && patch.Empty() {
 				return errors.New("--title is required")
 			}
 			return nil
@@ -36,7 +36,7 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
 			msg := "title updated"
 			patch := fields()
-			if patch.Owner != nil || patch.DueOn != nil || patch.TargetValue != nil || patch.CurrentValue != nil {
+			if !patch.Empty() {
 				msg = "updated"
 			}
 			if kind == domain.EntityObjective {
@@ -147,10 +147,11 @@ func goalFlags(p *options, kr bool) func() domain.GoalFields {
 	owner := optional(p, "owner", "member ID, or none", clearable[domain.ID])
 	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
 	reason := p.String("reason", "", "reason for changing or clearing an owner or date")
-	target, current := new(*string), new(*string)
+	target, current, recheck := new(*string), new(*string), new(*string)
 	if kr {
 		target = optional(p, "target", "target value, or none", clearable[string])
 		current = optional(p, "current", "current value, or none", clearable[string])
+		recheck = optional(p, "recheck", "percent of closing items checked again (0-100), or none for the weekly draw", clearable[string])
 	}
 	return func() domain.GoalFields {
 		return domain.GoalFields{
@@ -159,6 +160,7 @@ func goalFlags(p *options, kr bool) func() domain.GoalFields {
 			DueOn:        *due,
 			TargetValue:  *target,
 			CurrentValue: *current,
+			Recheck:      *recheck,
 			Reason:       *reason,
 		}
 	}

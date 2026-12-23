@@ -5,6 +5,12 @@ export const messages = {
   "planning.inherited": { en: "Due {date} (from key result)", zh: "截止 {date}（来自关键结果）" },
   "planning.current": { en: "Current {value}", zh: "当前值 {value}" },
   "planning.target": { en: "Target {value}", zh: "目标值 {value}" },
+  "planning.recheck": { en: "Recheck {percent}%", zh: "复查 {percent}%" },
+  "planning.closed": { en: "Closed {n}: {parts}", zh: "已关闭 {n}：{parts}" },
+  "planning.checks.right": { en: "{n} checked right", zh: "{n} 复查正确" },
+  "planning.checks.wrong": { en: "{n} judged wrong", zh: "{n} 判为错误" },
+  "planning.checks.not_yet": { en: "{n} not checked yet", zh: "{n} 尚未复查" },
+  "planning.checks.impossible": { en: "{n} cannot be checked", zh: "{n} 无法复查" },
   "planning.soon": { en: "Due soon", zh: "即将到期" },
   "planning.overdue": { en: "Overdue", zh: "已逾期" },
   // Pipeline stage and stage-status names (the tree, the detail panel and Fleet share them). "Build" so the

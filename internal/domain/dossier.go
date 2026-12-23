@@ -30,6 +30,7 @@ type KeyResult struct {
 	DueOn        string     `json:"due_on,omitempty"`
 	TargetValue  string     `json:"target_value,omitempty"`
 	CurrentValue string     `json:"current_value,omitempty"`
+	Recheck      string     `json:"recheck,omitempty"` // percent of closing items checked again (SPEC §5.6), empty for the weekly draw
 	Deadline     *Deadline  `json:"deadline,omitempty"`
 	ID           ID         `json:"id"`
 	ObjectiveID  ID         `json:"objective_id"`

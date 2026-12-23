@@ -122,7 +122,7 @@ func FindingDedupeKey(dossierID ID, category AuditCategory, evidenceHash Hash) s
 	return fmt.Sprintf("%s|%s|%s", dossierID, category, evidenceHash)
 }
 
-// BlindSampleState tracks a weekly blind-sampled confirmed dossier (SPEC §5.6).
+// BlindSampleState tracks a blind-sampled confirmed dossier (SPEC §5.6).
 type BlindSampleState string
 
 const (
@@ -135,7 +135,7 @@ const (
 // BlindSample records a confirmed dossier sampled to discover missed process drift (SPEC §5.6).
 type BlindSample struct {
 	ID             ID               `json:"id"`
-	WeekKey        string           `json:"week_key"`
+	WeekKey        string           `json:"week_key"` // the ISO week of the weekly draw, or the CloseKey of the closing
 	DossierID      ID               `json:"dossier_id"`
 	State          BlindSampleState `json:"state"`
 	MissedCategory *AuditCategory   `json:"missed_category,omitempty"`
@@ -144,6 +144,20 @@ type BlindSample struct {
 	Reviewer       *Principal       `json:"reviewer,omitempty"`
 	SelectedAt     time.Time        `json:"selected_at"`
 	ReviewedAt     *time.Time       `json:"reviewed_at,omitempty"`
+}
+
+const closeKeyPrefix = "close-"
+
+// CloseKey keys the sample drawn when an item closed on goal revision rev.
+func CloseKey(rev Revision) string { return fmt.Sprintf("%s%d", closeKeyPrefix, rev) }
+
+// AtClose reports whether the sample was drawn when its item closed, not by the weekly draw.
+func (s BlindSample) AtClose() bool { return strings.HasPrefix(s.WeekKey, closeKeyPrefix) }
+
+// Covers reports whether the sample speaks for the present delivery of its item d: it is still
+// open, or its result came after that delivery.
+func (s BlindSample) Covers(d Dossier) bool {
+	return s.ReviewedAt == nil || d.Delivery == nil || !s.ReviewedAt.Before(d.Delivery.DeliveredAt)
 }
 
 // EvalCaseSource identifies the ground-truth origin of a human-curated evaluation case (SPEC §5.6–§5.7, §6.4).

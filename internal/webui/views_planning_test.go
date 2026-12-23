@@ -62,6 +62,45 @@ func TestWorkPlanningFields(t *testing.T) {
 		})
 		return planningValue(t, d, err)
 	}
+	checked, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Check what closed", domain.GoalFields{Recheck: new("100")})
+	checked = planningValue(t, checked, err)
+	check(db.Update(ctx, func(tx store.Tx) error {
+		event := func(kind domain.EventKind, entity domain.EntityKind, id domain.ID) domain.AuditRow {
+			return domain.AuditRow{EventID: ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id, Actor: alice, At: clock.at}
+		}
+		a := domain.Artifact{SHA256: domain.SHA256Hex([]byte("closed")), Type: domain.ArtifactCommit, SchemaVer: 1,
+			CASRef: "cas://closed", Size: 1, RetentionClass: "standard", SecretScan: domain.ScanClean}
+		if err := tx.InsertArtifact(ctx, a, event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256))); err != nil {
+			return err
+		}
+		for i, state := range []domain.BlindSampleState{domain.BlindSampleReviewedClean, domain.BlindSampleMissedDrift, domain.BlindSampleOpen, ""} {
+			id := domain.ID(fmt.Sprintf("closed-%d", i))
+			d := domain.Dossier{ID: id, Rev: 1, KRID: checked.ID, Owner: alice.ID, State: domain.DossierConfirmed, WaitingOn: domain.WaitNone,
+				Intent:      domain.Intent{Rev: 1, SHA256: domain.SHA256Hex([]byte(id)), IntentDraft: domain.IntentDraft{Goal: "Closed release check"}},
+				Handle:      domain.NewHandle(checked.Handle.Handle, "W", i+1),
+				Delivery:    &domain.Delivery{ArtifactSHA256: a.SHA256, IntentRev: 1, DeliveredAt: clock.at},
+				ConfirmedAt: &clock.at, ConfirmBasis: new(domain.ConfirmHuman), CreatedBy: alice, CreatedAt: clock.at, LastEventAt: clock.at}
+			if state != "" {
+				d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
+			}
+			created := event(domain.EventDossierCreated, domain.EntityDossier, id)
+			created.DossierID, created.DossierRev = &d.ID, &d.Rev
+			if err := tx.InsertDossier(ctx, d, created); err != nil || state == "" {
+				return err
+			}
+			s := domain.BlindSample{ID: "sample-" + id, WeekKey: domain.CloseKey(1), DossierID: id, State: state, EvidenceRefs: []string{}, SelectedAt: clock.at}
+			if state != domain.BlindSampleOpen {
+				s.ReviewedAt, s.Reviewer = &clock.at, &alice
+			}
+			if state == domain.BlindSampleMissedDrift {
+				s.MissedCategory = new(domain.AuditIntentDeviation)
+			}
+			if err := tx.InsertBlindSample(ctx, s, event(domain.EventBlindSampleSelected, domain.EntityBlindSample, s.ID)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 	inherited := item(kr.ID, "Check packaged releases")
 	own := item(kr.ID, "Check source releases")
 	plain := item(unset.ID, "Keep the existing smoke test")
@@ -99,12 +138,14 @@ func TestWorkPlanningFields(t *testing.T) {
 	defer cancel()
 
 	for _, lang := range []struct {
-		id, objective, result, inherited, own string
+		id, objective, result, inherited, own, checks string
 	}{
 		{"en", "Owner: alice · Due 2030-01-17", "Owner: bob · Due 2030-01-12 · Current 4 checks · Target 10 checks · Due soon",
-			"Due 2030-01-12 (from key result) · Due soon", "Due 2030-01-09 · Overdue"},
+			"Due 2030-01-12 (from key result) · Due soon", "Due 2030-01-09 · Overdue",
+			"Recheck 100% · Closed 4: 1 checked right, 1 judged wrong, 1 not checked yet, 1 cannot be checked"},
 		{"zh", "负责人：alice · 截止 2030-01-17", "负责人：bob · 截止 2030-01-12 · 当前值 4 checks · 目标值 10 checks · 即将到期",
-			"截止 2030-01-12（来自关键结果） · 即将到期", "截止 2030-01-09 · 已逾期"},
+			"截止 2030-01-12（来自关键结果） · 即将到期", "截止 2030-01-09 · 已逾期",
+			"复查 100% · 已关闭 4：1 复查正确, 1 判为错误, 1 尚未复查, 1 无法复查"},
 	} {
 		for _, width := range []int{1280, 390} {
 			t.Run(fmt.Sprintf("%s-%d", lang.id, width), func(t *testing.T) {
@@ -138,6 +179,7 @@ func TestWorkPlanningFields(t *testing.T) {
 
 				expect(".o-head > .planning", lang.objective)
 				expect(".kr-band-inner > .planning", lang.result)
+				expect(fmt.Sprintf(`.kr[data-kr-id="%s"] .kr-band-inner > .planning`, checked.ID), lang.checks)
 				expect(row(inherited)+" .planning", lang.inherited)
 				expect(row(own)+" .planning", lang.own)
 				browser.Wait(t, fmt.Sprintf(`document.querySelector(%q) !== null`, row(plain)))

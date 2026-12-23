@@ -138,11 +138,11 @@ func (r *ledgerReader) Objective(ctx context.Context, id domain.ID) (domain.Obje
 	return readOne(ctx, r.tx, scanObjective, "SELECT "+objectiveColumns+" FROM objectives WHERE id = ?", id)
 }
 
-const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, alias, closed, closed_at, owner, due_on, target_value, current_value"
+const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, alias, closed, closed_at, owner, due_on, target_value, current_value, recheck"
 
 func scanKeyResult(row scanner) (domain.KeyResult, error) {
 	var d domain.KeyResult
-	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed, timestampColumn{&d.ClosedAt}, textColumn(&d.Owner), textColumn(&d.DueOn), textColumn(&d.TargetValue), textColumn(&d.CurrentValue))
+	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed, timestampColumn{&d.ClosedAt}, textColumn(&d.Owner), textColumn(&d.DueOn), textColumn(&d.TargetValue), textColumn(&d.CurrentValue), textColumn(&d.Recheck))
 	return d, err
 }
 

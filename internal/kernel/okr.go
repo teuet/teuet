@@ -21,7 +21,7 @@ import (
 
 func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
 	patch := domain.FirstGoalFields(fields)
-	if title != "" || (patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil) {
+	if title != "" || patch.Empty() {
 		if err := requireTitle(title); err != nil {
 			return err
 		}
@@ -80,13 +80,13 @@ func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal
 
 func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
 	patch := domain.FirstGoalFields(fields)
-	if title != "" || (patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil) {
+	if title != "" || patch.Empty() {
 		if err := requireTitle(title); err != nil {
 			return err
 		}
 	}
-	currentOnly := title == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue != nil
-	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, currentOnly, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
+	ownerL3 := title == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil
+	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, ownerL3, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
 			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
@@ -545,6 +545,7 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 		restoreString(orig.Detail.Changes, "due_on", &next.DueOn)
 		restoreString(orig.Detail.Changes, "target_value", &next.TargetValue)
 		restoreString(orig.Detail.Changes, "current_value", &next.CurrentValue)
+		restoreString(orig.Detail.Changes, "recheck", &next.Recheck)
 	case domain.EventOKRMoved:
 		beforeObj, ok := changeBefore[domain.ID](orig.Detail.Changes, "objective_id")
 		if !ok {
@@ -574,6 +575,7 @@ func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow
 		{"objective_id", kr.ObjectiveID, next.ObjectiveID}, {"handle", kr.Handle.Handle, next.Handle.Handle},
 		{"owner", kr.Owner, next.Owner}, {"due_on", kr.DueOn, next.DueOn},
 		{"target_value", kr.TargetValue, next.TargetValue}, {"current_value", kr.CurrentValue, next.CurrentValue},
+		{"recheck", kr.Recheck, next.Recheck},
 	} {
 		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, f.name, f.before, f.after); err != nil {
 			return err
@@ -655,7 +657,7 @@ func (c command) setObjective(o domain.Objective, kind domain.EventKind, change 
 	if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "handle", o.Handle.Handle, next.Handle.Handle); err != nil {
 		return err
 	}
-	if err := c.applyGoalFields(domain.FirstGoalFields(fields), &next.Owner, &next.DueOn, nil, nil, &ev.Detail); err != nil {
+	if err := c.applyGoalFields(domain.FirstGoalFields(fields), &next.Owner, &next.DueOn, nil, nil, nil, &ev.Detail); err != nil {
 		return err
 	}
 	if len(ev.Detail.Changes) == 0 {
@@ -695,7 +697,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 	}
 	ev.Detail.RelatedIDs = []domain.ID{kr.ObjectiveID, next.ObjectiveID}
 	patch := domain.FirstGoalFields(fields)
-	if patch.CurrentValue != nil && c.actor.Kind == domain.PrincipalL3 && c.relay == nil {
+	if (patch.CurrentValue != nil || patch.Recheck != nil) && c.actor.Kind == domain.PrincipalL3 && c.relay == nil {
 		owner := kr.Owner
 		if owner == "" {
 			dossiers, err := c.tx.Dossiers(c.ctx)
@@ -708,7 +710,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 			return ErrForbidden
 		}
 	}
-	if err := c.applyGoalFields(patch, &next.Owner, &next.DueOn, &next.TargetValue, &next.CurrentValue, &ev.Detail); err != nil {
+	if err := c.applyGoalFields(patch, &next.Owner, &next.DueOn, &next.TargetValue, &next.CurrentValue, &next.Recheck, &ev.Detail); err != nil {
 		return err
 	}
 	if len(ev.Detail.Changes) == 0 {

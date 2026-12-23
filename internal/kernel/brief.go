@@ -166,7 +166,7 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 			ID: kr.KeyResult.ID, Title: briefText(kr.KeyResult.Title),
 			TotalDossiers: kr.TotalDossiers, OpenCount: kr.OpenCount, RunningCount: kr.RunningCount,
 			DeliveredCount: kr.DeliveredCount, ConfirmedCount: kr.ConfirmedCount, ParkedCount: kr.ParkedCount,
-			CancelledCount: kr.CancelledCount, Remaining: kr.Remaining,
+			CancelledCount: kr.CancelledCount, Remaining: kr.Remaining, Checks: kr.Checks,
 		})
 	}
 	return out
