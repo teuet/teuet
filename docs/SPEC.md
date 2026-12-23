@@ -475,7 +475,7 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 - An observer that sees a commit not bound to any dossier MUST create an unclaimed-work item. Sessions are not collected (§13.3).
 - Items can be claimed into an existing dossier or converted into a new dossier in one action.
 - Unclaimed items expire after `unclaimed_ttl` (default **7 days**); expiry is counted in the bypass metric (§13.3).
-- The list leaves out a commit that is the result of a committed merge or publication: teuet landed it itself.
+- The unclaimed and Now views omit commits recorded as any delivery or as the landed result of a committed merge or publication.
 
 ### 4.9 Merge coordination and multi-repo
 - The merge queue is **not** part of the kernel. A code-host native merge queue is not implemented. A node runs a deterministic `merge` run.
@@ -1142,7 +1142,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 
 ### 13.3 Weight metrics
 - **Meta-overhead share** = `(coordinator + auditor + proposer + shadow settled measured cost) / settled measured cost in W`. A zero settled total is unavailable, not 0%. A run that overlaps W and is not settled measured makes the share unavailable (K7).
-- **Bypass** rates share one denominator: observed Git commits on registered repositories. *Linkage* = auto-linked units / observed units; *backfill* = claimed units / observed units; *expired-unclaimed* = expired units / observed units. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits, unlinked fleet-only commits and unlinked commits that are the result of a committed merge or publication are excluded. Work that produces no commit is out of scope. A missing unclaimed record makes backfill and expired-unclaimed unavailable; linkage can still be reported.
+- **Bypass** rates share one denominator: observed Git commits on registered repositories. *Linkage* = auto-linked units / observed units; *backfill* = claimed units / observed units; *expired-unclaimed* = expired units / observed units. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits, unlinked fleet-only commits and commits without an auto-link or claim that are recorded as any delivery or as the landed result of a committed merge or publication are excluded. Work that produces no commit is out of scope. A missing unclaimed record makes backfill and expired-unclaimed unavailable; linkage can still be reported.
 - **Structure:** `active_global_rule_count` (global rules on the active policy pack; unavailable when no pack is active) and `core_object_count` (the constant 5). Concept count is not a metric. Kernel lines are `make size`, not a metric reading.
 
 ### 13.4 Statistical discipline

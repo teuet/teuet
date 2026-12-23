@@ -205,6 +205,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		tally := domain.TallyDeliveries(rows)
 		moves := []domain.DossierMove{}
 		for _, row := range rows {
+			if row.Detail.ReasonCode == dispatch.ExternalCommitCode && dispatch.DeliveryEvent(row) {
+				tally.Deliveries++
+			}
 			if row.Kind != domain.EventDossierMoved {
 				continue
 			}
@@ -548,7 +551,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
 			domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventIntentRevised,
-			domain.EventObservationRecorded, domain.EventUnclaimedDetected,
+			domain.EventObservationRecorded, domain.EventUnclaimedDetected, domain.EventRunCompleted,
 		}})
 		if err != nil {
 			return domain.NowView{}, err
@@ -563,7 +566,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		if err != nil {
 			return domain.NowView{}, err
 		}
-		unclaimed := unclaimedItems(items, observations, repos, rows, metrics.LandedCommits(sideEffects), asOf)
+		unclaimed := unclaimedItems(items, observations, repos, rows, metrics.DeliveredCommits(sideEffects, rows), asOf)
 		status := make([]domain.RepositoryStatus, 0, len(repos))
 		for _, repo := range repos {
 			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
@@ -815,7 +818,7 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, landed map[string]bool, asOf time.Time) []domain.UnclaimedItem {
+func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, delivered func(domain.Observation) bool, asOf time.Time) []domain.UnclaimedItem {
 	obsByID := make(map[domain.ID]domain.Observation, len(observations))
 	for _, obs := range observations {
 		obsByID[obs.ID] = obs
@@ -841,7 +844,7 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 
 	out := []domain.UnclaimedItem{}
 	for _, item := range items {
-		if !asOf.Before(item.ExpiresAt) || landed[obsByID[item.ObservationID].GitOID] {
+		if !asOf.Before(item.ExpiresAt) || delivered(obsByID[item.ObservationID]) {
 			continue
 		}
 		evidence := domain.EmptyEvidence()

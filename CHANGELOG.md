@@ -13,6 +13,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the agent CLIs keep running. Run `teuet node service install` again to update an
   installed service. See [DEPLOY](docs/DEPLOY.md#restart-a-node-service).
 
+### Fixed
+
+- Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
+- Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
+- Remove stray `null` text next to the full-goal link on the item page.
+- Translate the external-change message on the item page in Chinese.
+- Include the joined home directory in the node run command printed by `teuet join`.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

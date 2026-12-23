@@ -641,6 +641,7 @@ func TestExternalEditNeedsItsReview(t *testing.T) {
 func TestExternalEditRepeatedAndStale(t *testing.T) {
 	x := newExternalEdit(t)
 	ctx := t.Context()
+	earlier := x.d.Delivery.ArtifactSHA256
 	open := artifact(domain.ArtifactCommit, "bob's first commit")
 	x.report.ObservedArtifact = &open
 	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
@@ -648,6 +649,18 @@ func TestExternalEditRepeatedAndStale(t *testing.T) {
 	events := len(x.db.tx.events)
 	unwrap(x.svc.ResolveSideEffect(ctx, x.nodeAct, x.report))(t)
 	equal(t, "events after a repeated report", len(x.db.tx.events), events)
+	equal(t, "delivery history", unwrap(x.svc.DossierView(ctx, x.d.ID))(t).Deliveries, 2)
+
+	for id, hash := range map[domain.ID]domain.Hash{"earlier": earlier, "outside": open.SHA256, "unrelated": "unrelated-hash"} {
+		x.db.tx.observations = append(x.db.tx.observations, domain.Observation{ID: id, RepoID: "repo-1", ArtifactSHA256: hash})
+		x.db.tx.unclaimed = append(x.db.tx.unclaimed, domain.UnclaimedWork{
+			ID: id, ObservationID: id, State: domain.UnclaimedOpen, ExpiresAt: x.clock.at.Add(time.Hour),
+		})
+	}
+	now := unwrap(x.svc.Now(ctx))(t)
+	if items := *now.Unclaimed.Value; len(items) != 1 || items[0].ID != "unrelated" {
+		t.Fatalf("unclaimed = %+v, want the unrelated commit only", items)
+	}
 
 	x.steer(x.dossier(x.d.ID), domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Wait for bob"}})
 	landed := x.land("bob's second commit")

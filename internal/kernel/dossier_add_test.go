@@ -35,7 +35,7 @@ func TestLandedCommitIsNotUnclaimed(t *testing.T) {
 		{ID: "alice", ObservationID: "alice-seen", ExpiresAt: at.Add(time.Hour)},
 	}
 	observations := []domain.Observation{{ID: "merge-seen", GitOID: landed}, {ID: "alice-seen", GitOID: strings.Repeat("b", 40)}}
-	got := unclaimedItems(items, observations, nil, nil, map[string]bool{landed: true}, at)
+	got := unclaimedItems(items, observations, nil, nil, func(obs domain.Observation) bool { return obs.GitOID == landed }, at)
 	if len(got) != 1 || got[0].ID != "alice" {
 		t.Fatalf("unclaimed = %+v, want the commit of alice only", got)
 	}
