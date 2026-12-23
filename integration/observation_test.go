@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -250,7 +249,6 @@ func TestObservedWork(t *testing.T) {
 	newReq := work.ClaimRequest{ItemID: newItem.ID, NewDossier: &draft}
 	newClaim, err := f.l0.Claim(ctx, owner, newReq)
 	check(t, err)
-	equal(t, "new claim weight", newClaim.Dossier.Weight, domain.WeightLight)
 	equal(t, "new claim KR", newClaim.Dossier.KRID, f.kr)
 	equal(t, "new claim author", newClaim.Dossier.CreatedBy, owner)
 	equal(t, "new claim policy", newClaim.Dossier.PolicyPackVer, "phase0-v1")
@@ -275,7 +273,6 @@ func TestObservedWork(t *testing.T) {
 	}
 	check(t, f.l0.Sweep(ctx))
 	expiryBaseline := []domain.Dossier{f.dossier(delivered.ID), f.dossier(claim.Dossier.ID), f.dossier(newClaim.Dossier.ID)}
-	equal(t, "light claim awaits spot check", expiryBaseline[2].WaitingOn, domain.WaitHuman)
 	_, _, beforeDeadline := f.observed(repo.ID, unboundOID)
 	equal(t, "claimable immediately before deadline", beforeDeadline.State, domain.UnclaimedOpen)
 	recentOID := g.commit("Keep a recent item claimable after the sweep")
@@ -310,21 +307,6 @@ func TestObservedWork(t *testing.T) {
 		return err
 	})
 
-	audit = pairedEvents(t, f.db)
-	sample := slices.IndexFunc(audit, func(row domain.AuditRow) bool {
-		return row.Kind == domain.EventSpotCheckBatchSampled && row.EntityID == f.kr
-	})
-	if sample < 0 {
-		t.Fatal("missing spot-check round for the observed delivery")
-	}
-	members := audit[sample].Detail.SpotCheck.Members
-	equal(t, "only light delivery sampled", len(members), 1)
-	equal(t, "sample pins observed delivery", members[0].Delivery.ArtifactSHA256, newObs.ArtifactSHA256)
-	_, err = f.l0.AnswerAsk(ctx, owner, kernel.AskAnswer{AskID: members[0].AskID, Option: "approve"})
-	check(t, err)
-	confirmed := f.dossier(newClaim.Dossier.ID)
-	equal(t, "claimed delivery confirmed", confirmed.State, domain.DossierConfirmed)
-	equal(t, "claimed delivery basis", *confirmed.ConfirmBasis, domain.ConfirmSpotCheck)
 	audit = pairedEvents(t, f.db)
 	for _, tc := range []struct {
 		kind domain.EventKind

@@ -437,7 +437,6 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 
 	expectedPrefixes := []string{
 		"relayed_spot_check:",
-		"delivery_spot_check:",
 		"consolidate_intent_revision:",
 		"rework_cap:",
 		"l2_wake_budget_exhausted:",

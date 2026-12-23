@@ -60,6 +60,19 @@ func TestPolicyPackForbiddenFieldRejected(t *testing.T) {
 	}
 }
 
+func TestOldPolicyPackWithSpotCheckRateImports(t *testing.T) {
+	content := `{"thresholds":{"auto_park_days":9,"spot_check_rate":0.2}}`
+	data := fmt.Appendf(nil, `{"format":%q,"track":"policy_pack","ver":1,"diff":{},"content":%s,"sha256":%q}`, policyPackFormat, content, domain.SHA256Hex([]byte(content)))
+	archive, err := DecodePolicyPackArchive(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := archive.Delta(domain.PolicyPackPayload{})
+	if err != nil || diff.Thresholds == nil || diff.Thresholds.AutoParkDays != 9 {
+		t.Fatalf("delta = %+v, %v; want auto_park_days 9", diff, err)
+	}
+}
+
 func TestPolicyPackFormatMismatchRejected(t *testing.T) {
 	for _, format := range []string{"teuet.policy_pack/v0", "teuet.policy_pack/v2", ""} {
 		data := fmt.Appendf(nil, `{"format":%q,"track":"policy_pack","ver":1,"content":{},"sha256":%q}`, format, domain.SHA256Hex([]byte("{}")))

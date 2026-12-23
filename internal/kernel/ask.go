@@ -103,7 +103,6 @@ const escalationPrefix = "human_context_escalation:"
 //   - side_effect_authorization: (sideEffectAuthorizationPrefix)
 var reservedAskRootCausePrefixes = []string{
 	domain.RelayedSpotCheckAskPrefix,
-	deliverySpotCheckPrefix,
 	domain.ConsolidateIntentAskPrefix,
 	domain.ReworkCapAskPrefix,
 	domain.L2WakeBudgetAskPrefix,
@@ -401,9 +400,7 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		if req.Option != "" {
 			option = &req.Option
 		}
-		deliverySpotCheck := strings.HasPrefix(ask.RootCauseKey, deliverySpotCheckPrefix)
-		if ask.State == domain.AskAnswered && sameOptional(option, ask.AnswerOption) &&
-			(sameOptional(req.VerdictID, ask.AnswerVerdict) || (deliverySpotCheck && option != nil && req.VerdictID == nil)) {
+		if ask.State == domain.AskAnswered && sameOptional(option, ask.AnswerOption) && sameOptional(req.VerdictID, ask.AnswerVerdict) {
 			return ask, nil
 		}
 		if ask.State != domain.AskOpen || !c.at.Before(ask.Deadline) || c.at.Before(ask.OpenedAt) {
@@ -411,12 +408,6 @@ func (s *service) AnswerAsk(ctx context.Context, actor domain.Principal, req Ask
 		}
 		if (option == nil && req.VerdictID == nil) || (option != nil && !slices.Contains(ask.Options, *option)) {
 			return domain.Ask{}, invalid("Ask answer requires a listed option or applicable verdict")
-		}
-		if deliverySpotCheck {
-			if option == nil || req.VerdictID != nil {
-				return domain.Ask{}, invalid("delivery spot check requires approve or reject")
-			}
-			return c.answerDeliverySpotCheck(ask, domain.Decision(*option))
 		}
 		if req.VerdictID != nil {
 			if err := c.validateAskVerdict(ask, *req.VerdictID); err != nil {

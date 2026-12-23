@@ -77,7 +77,6 @@ func (f *m2Fleet) create(draft domain.DossierDraft) domain.Dossier {
 		draft.KRID = f.keyResult
 	}
 	draft.Owner = owner.ID
-	draft.Weight = domain.WeightStandard
 	d, err := f.l0.CreateDossier(f.ctx(), owner, draft)
 	check(f.t, err)
 	return d

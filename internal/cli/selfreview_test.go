@@ -877,7 +877,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		AsOf:            testTime,
 		Dossier: domain.Dossier{
 			ID: dos1ID, KRID: krID, Owner: testActor.ID, Rev: 2, State: domain.DossierRunning,
-			WaitingOn: domain.WaitNone, Weight: domain.WeightStandard, ComplexityTier: &tierM,
+			WaitingOn: domain.WaitNone, ComplexityTier: &tierM,
 			TaskType: "feature", Tags: []string{"go", "cli"}, PolicyPackVer: "policy-v2",
 			Intent: domain.Intent{Rev: 1, IntentDraft: domain.IntentDraft{Goal: "Render v3 views"}},
 		},

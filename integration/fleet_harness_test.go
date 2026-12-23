@@ -168,7 +168,7 @@ func (f *fleet) reportProbe(node domain.ID, pool string, remaining int, ok bool,
 func (f *fleet) openDossier(goal string, checks []domain.Check, targets []domain.RepoTarget, min *domain.ModelTier) domain.Dossier {
 	f.t.Helper()
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
-		KRID: f.kr(), Owner: owner.ID, Weight: domain.WeightStandard,
+		KRID: f.kr(), Owner: owner.ID,
 		Intent:       domain.IntentDraft{Goal: goal, Acceptance: checks},
 		RepoTargets:  targets,
 		MinModelTier: min,

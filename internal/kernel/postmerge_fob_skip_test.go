@@ -15,9 +15,7 @@ import (
 // TestPostMergeVerifierRunsOnlyDeliveryLegOfFailOnBase covers requirement 1 of the dossier
 // goal: post-merge, a fail_on_base probe runs only the delivery leg (the base leg was proven
 // before merge on the same artifact and is recorded there); its result alone decides the
-// post-merge check. The old behaviour -- guessing no base means nothing can be proven -- made
-// this Inconclusive forever once a dossier merged before its pre-publish tip was recorded
-// (SPEC §3.4, K7).
+// post-merge check. (SPEC §2.1).
 func TestPostMergeVerifierRunsOnlyDeliveryLegOfFailOnBase(t *testing.T) {
 	repo := t.TempDir()
 	git := func(args ...string) string {
@@ -47,7 +45,7 @@ func TestPostMergeVerifierRunsOnlyDeliveryLegOfFailOnBase(t *testing.T) {
 	casRoot := t.TempDir()
 	result, err := plugin.NewCommandVerifier(casRoot).Verify(t.Context(), plugin.VerifyRequest{
 		Check:    domain.Check{Kind: domain.CheckProbe, Required: true, Spec: `test -f fixed.txt`, FailOnBase: true},
-		Worktree: repo, // BaseOID intentionally empty: a post-merge run with no recorded base
+		Worktree: repo, // BaseOID intentionally empty: a post-merge run has no base
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +55,8 @@ func TestPostMergeVerifierRunsOnlyDeliveryLegOfFailOnBase(t *testing.T) {
 	}
 }
 
-// mergedWithoutBase is a merged item with a fail_on_base check whose merge recorded no base.
-func mergedWithoutBase(t *testing.T) (*fleetFixture, domain.Dossier) {
+// mergedFailOnBase is a merged item with a fail_on_base check.
+func mergedFailOnBase(t *testing.T) (*fleetFixture, domain.Dossier) {
 	t.Helper()
 	ff, d, _ := postMergeFixtureChecks(t, "check")
 	d.Intent.Acceptance[0].FailOnBase = true
@@ -78,7 +76,7 @@ func mergedWithoutBase(t *testing.T) (*fleetFixture, domain.Dossier) {
 // delivery leg passes.
 func TestPostMergeMissingBaseNeverHoldsNode(t *testing.T) {
 	t.Run("repeated inconclusive rounds never escalate to a node hold", func(t *testing.T) {
-		ff, d := mergedWithoutBase(t)
+		ff, d := mergedFailOnBase(t)
 		ctx := t.Context()
 
 		inconclusive := func() {
@@ -122,7 +120,7 @@ func TestPostMergeMissingBaseNeverHoldsNode(t *testing.T) {
 	})
 
 	t.Run("a hold already on file for that reason releases on the next sweep", func(t *testing.T) {
-		ff, d := mergedWithoutBase(t)
+		ff, d := mergedFailOnBase(t)
 		ctx := t.Context()
 		// The required probe's verifier is already auto-queued after the worker delivery; lease
 		// and complete it with the only result that fix-forward over 7b5f337 could ever produce

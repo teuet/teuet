@@ -247,7 +247,7 @@ func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain
 			continue
 		}
 		reworks.add(float64(d.ReworkCount), *d.ConfirmedAt)
-		if last := latestWorker[d.ID]; d.Weight == domain.WeightStandard && !last.IsZero() {
+		if last := latestWorker[d.ID]; !last.IsZero() {
 			count := 0
 			for _, started := range reviewsByDossier[d.ID] {
 				if !started.Before(last) {

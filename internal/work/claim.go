@@ -222,7 +222,6 @@ func claimDraft(dossierID *domain.ID, baseRev *domain.Revision, newDossier *doma
 			return nil, fmt.Errorf("new dossier claim requires a key result")
 		}
 		draft := *newDossier
-		draft.Weight = domain.WeightLight
 		return &draft, nil
 	default:
 		return nil, fmt.Errorf("claim requires exactly one destination")

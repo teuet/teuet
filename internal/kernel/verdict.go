@@ -87,11 +87,10 @@ func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {
 func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) (domain.Verdict, error) {
 	existing, err := c.tx.VerdictByKey(c.ctx, c.actor.ID, req.IdempotencyKey)
 	if err == nil {
-		spotCheck, err := c.replayVerdict(existing, req)
-		if err != nil {
+		if err := c.replayVerdict(existing, req); err != nil {
 			return existing, err
 		}
-		if existing.Decision == domain.DecisionApprove && !spotCheck {
+		if existing.Decision == domain.DecisionApprove {
 			d, err := c.tx.Dossier(c.ctx, existing.DossierID)
 			if err != nil {
 				return domain.Verdict{}, err
@@ -162,21 +161,10 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 		}
 	}
 	var ask domain.Ask
-	var round domain.AuditRow
 	if req.AskID != nil {
 		ask, err = c.solicitedAsk(*req.AskID, d.ID)
 		if err != nil {
 			return domain.Verdict{}, err
-		}
-		if strings.HasPrefix(ask.RootCauseKey, deliverySpotCheckPrefix) {
-			round, err = c.deliverySpotCheckRound(ask, d)
-			if err != nil {
-				return domain.Verdict{}, err
-			}
-			if req.ArtifactSHA256 != d.Delivery.ArtifactSHA256 ||
-				(req.Decision != domain.DecisionApprove && req.Decision != domain.DecisionReject) {
-				return domain.Verdict{}, invalid("delivery spot check requires approve or reject on the sampled artifact")
-			}
 		}
 	}
 	v := domain.Verdict{
@@ -189,9 +177,6 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID)
 	ev.Detail.ArtifactHashes = []domain.Hash{v.ArtifactSHA256}
 	ev.Detail.ReasonCode, ev.Detail.RelatedIDs = verdictReferences(req)
-	if round.EventID != "" && v.Decision == domain.DecisionApprove {
-		ev.Detail.ReasonCode = deliverySpotCheckApproval + ev.Detail.ReasonCode
-	}
 	ev.Detail.HumanIntervention = v.Provenance == domain.VerdictHuman || v.Provenance == domain.VerdictHumanRelayed
 	ev.Detail.ActiveCorrection = ev.Detail.HumanIntervention && agentOutput && v.Unsolicited &&
 		(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify)
@@ -207,20 +192,11 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 		}
 	}
 	if req.AskID != nil {
-		var option *string
-		if round.EventID != "" {
-			opt := string(v.Decision)
-			option = &opt
-		}
-		if _, err := c.closeAsk(ask, domain.AskAnswered, option, &v.ID, false, d.ID); err != nil {
+		if _, err := c.closeAsk(ask, domain.AskAnswered, nil, &v.ID, false, d.ID); err != nil {
 			return domain.Verdict{}, err
 		}
 	}
-	decision := v.ID
-	if round.EventID != "" {
-		decision = "" // a sampled item is confirmed with its batch
-	}
-	if d, err = c.settle(d, decision); err != nil {
+	if d, err = c.settle(d, v.ID); err != nil {
 		return domain.Verdict{}, err
 	}
 	if req.AskID != nil {
@@ -229,13 +205,7 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 			return domain.Verdict{}, err
 		}
 	}
-	if round.EventID != "" {
-		if err := c.touch(d); err != nil {
-			return domain.Verdict{}, err
-		}
-		return v, c.advanceSpotCheckRound(round)
-	}
-	if v.Decision == domain.DecisionApprove && round.EventID == "" {
+	if v.Decision == domain.DecisionApprove {
 		if v.OpenReason, err = c.openReason(d); err != nil {
 			return domain.Verdict{}, err
 		}
@@ -399,26 +369,25 @@ func (c command) authorizeAgentVerdict(d domain.Dossier, hash domain.Hash, ownAr
 	return nil
 }
 
-func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) (spotCheck bool, err error) {
+func (c command) replayVerdict(v domain.Verdict, req VerdictRequest) error {
 	if v.Principal != c.actor || v.DossierID != req.DossierID || v.IntentRev != req.IntentRev ||
 		v.ArtifactSHA256 != req.ArtifactSHA256 || v.Decision != req.Decision || !sameOptional(v.Severity, req.Severity) ||
 		v.Reason != req.Reason || v.ProductionScenario != req.ProductionScenario || v.Provenance != req.Provenance ||
 		(req.Provenance != domain.VerdictL3Delegated || req.OnBehalfOf != nil) && !sameOptional(v.OnBehalfOf, req.OnBehalfOf) ||
 		v.SourceMsgID != req.SourceMsgID || v.Quote != req.Quote || v.GrantRef != req.GrantRef {
-		return false, verdictKeyConflict()
+		return verdictKeyConflict()
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &v.DossierID, Kinds: []domain.EventKind{domain.EventVerdictRecorded}})
 	if err != nil {
-		return false, err
+		return err
 	}
 	code, refs := verdictReferences(req)
 	for _, ev := range rows {
-		if ev.EntityID == v.ID && strings.TrimPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval) == code &&
-			slices.Equal(ev.Detail.RelatedIDs, refs) {
-			return strings.HasPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval), nil
+		if ev.EntityID == v.ID && ev.Detail.ReasonCode == code && slices.Equal(ev.Detail.RelatedIDs, refs) {
+			return nil
 		}
 	}
-	return false, verdictKeyConflict()
+	return verdictKeyConflict()
 }
 
 func verdictKeyConflict() error {
@@ -540,8 +509,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		case domain.EventFindingDismissed:
 			dismissed = append(dismissed, ev.EntityID)
 		}
-		if v, ok := verdictByID[ev.EntityID]; ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode != spotCheckConfirmed &&
-			!strings.HasPrefix(ev.Detail.ReasonCode, deliverySpotCheckApproval) && ok {
+		if v, ok := verdictByID[ev.EntityID]; ev.Kind == domain.EventVerdictRecorded && ev.Detail.ReasonCode != spotCheckConfirmed && ok {
 			switch v.Provenance {
 			case domain.VerdictHuman, domain.VerdictHumanRelayed:
 				if v.Decision == domain.DecisionApprove || v.Decision == domain.DecisionReject {
@@ -633,8 +601,6 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		required = true
 		command = command || (check.Kind.IsCommand() && hasText(check.Spec))
 		switch check.Kind {
-		case domain.CheckHuman, domain.CheckSpotCheck:
-			needHuman = true
 		case domain.CheckProbe, domain.CheckMutation:
 			p := probe[check.ID]
 			postMerge := check.Kind == domain.CheckProbe && publishedRuns != nil && !samePublishedTree
@@ -693,9 +659,8 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 				pending = true
 				miss("required check " + string(check.ID))
 			}
-		default:
-			pending = true
-			miss("required check " + string(check.ID))
+		default: // human, or a kind an older list still carries
+			needHuman = true
 		}
 	}
 	// A scoped regression (SPEC §4.11) already failed twice on the delivery and passed on the

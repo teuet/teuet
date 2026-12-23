@@ -99,6 +99,17 @@ func (a PolicyPackArchive) Delta(current domain.PolicyPackPayload) (*domain.Poli
 			return nil, fmt.Errorf("decode policy pack thresholds: %w", err)
 		}
 	}
+	content := a.Content
+	if _, ok := thresholdFields["spot_check_rate"]; ok { // removed; an older pack still imports
+		delete(thresholdFields, "spot_check_rate")
+		var err error
+		if fields["thresholds"], err = json.Marshal(thresholdFields); err != nil {
+			return nil, err
+		}
+		if content, err = json.Marshal(fields); err != nil {
+			return nil, err
+		}
+	}
 	targets := slices.Clone(recorded.TargetFields)
 	targets = append(targets, slices.Sorted(maps.Keys(fields))...)
 	targets = append(targets, slices.Sorted(maps.Keys(thresholdFields))...)
@@ -107,7 +118,7 @@ func (a PolicyPackArchive) Delta(current domain.PolicyPackPayload) (*domain.Poli
 		return nil, err
 	}
 	var next domain.PolicyPackPayload
-	if err := jsonv2.Unmarshal(a.Content, &next, jsonv2.RejectUnknownMembers(true)); err != nil {
+	if err := jsonv2.Unmarshal(content, &next, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode policy pack content: %w", err)
 	}
 

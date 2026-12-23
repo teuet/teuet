@@ -47,7 +47,7 @@ func insertShadowDossier(t *testing.T, db store.Database, ids domain.IDGenerator
 	t.Helper()
 	id := ids.NewID()
 	d := domain.Dossier{
-		ID: id, KRID: krID, Owner: owner.ID, Rev: 1, Weight: domain.WeightStandard,
+		ID: id, KRID: krID, Owner: owner.ID, Rev: 1,
 		Intent: domain.Intent{
 			Rev: 1, SHA256: domain.Hash(strings.Repeat("a", 64)),
 			IntentDraft: domain.IntentDraft{Goal: "Deliver " + string(id)},

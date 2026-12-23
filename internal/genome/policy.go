@@ -686,8 +686,7 @@ func derivedItemID(prefix, content string) domain.ID {
 }
 
 func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThresholds, error) {
-	if delta.AutoParkDays < 0 || delta.SpotCheckRate < 0 || delta.SpotCheckRate > 1 ||
-		delta.L2WakesPerDossierRev < 0 || delta.L2ContextCapTokens < 0 ||
+	if delta.AutoParkDays < 0 || delta.L2WakesPerDossierRev < 0 || delta.L2ContextCapTokens < 0 ||
 		delta.CapabilityHalfLifeDays < 0 || delta.MinRunsForAutoRouting < 0 ||
 		delta.RouterStepCap < 0 || delta.RouterStepCap > 1 || delta.RouterRollbackMultiplier < 0 ||
 		delta.ReviewRoundsMax < 0 || delta.ReworkEscalationThreshold < 0 ||
@@ -701,7 +700,6 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 		return domain.PolicyThresholds{}, errors.New("l2_context_cap_tokens must be between 16000 and 128000")
 	}
 	cur.AutoParkDays = overrideThreshold(cur.AutoParkDays, delta.AutoParkDays)
-	cur.SpotCheckRate = overrideThreshold(cur.SpotCheckRate, delta.SpotCheckRate)
 	cur.L2WakesPerDossierRev = overrideThreshold(cur.L2WakesPerDossierRev, delta.L2WakesPerDossierRev)
 	cur.L2ContextCapTokens = overrideThreshold(cur.L2ContextCapTokens, delta.L2ContextCapTokens)
 	cur.CapabilityHalfLifeDays = overrideThreshold(cur.CapabilityHalfLifeDays, delta.CapabilityHalfLifeDays)

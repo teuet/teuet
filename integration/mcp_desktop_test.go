@@ -307,7 +307,7 @@ func (f desktopFixture) dispatch(checks ...domain.Check) domain.Dossier {
 	operator := f.operatorMCP()
 	var d domain.Dossier
 	operator.call("dispatch", domain.DossierDraft{
-		KRID: f.kr(), Owner: "alice", Weight: domain.WeightStandard,
+		KRID: f.kr(), Owner: "alice",
 		Intent:         domain.IntentDraft{Goal: "Deliver the desktop change", Acceptance: checks},
 		RepoTargets:    []domain.RepoTarget{{RepoID: f.repo.ID, PathsHint: []string{"fixture.txt"}}},
 		ComplexityTier: new(domain.ComplexityS),

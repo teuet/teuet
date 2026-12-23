@@ -286,13 +286,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if UnsupportedReview(*dossierPtr, role) {
 			return EnqueueResult{Cause: MultiRepoReviewUnsupported}, nil
 		}
-		if dossierPtr.Weight == domain.WeightLight && !isSample {
-			return EnqueueResult{
-				Queued:     false,
-				WaitReason: domain.WaitNone,
-				Cause:      "light dossier schedules no reviewer",
-			}, nil
-		}
 		delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -760,6 +753,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				}
 			}
 			if run.SampleReview() {
+				// At most one sample review of the ledger holds a live lease (SPEC §5.6).
+				if slices.ContainsFunc(allRuns, func(r domain.Run) bool {
+					return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+				}) {
+					continue
+				}
 				review, err := DeliveryReview(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
@@ -1373,7 +1372,6 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 const (
 	MergeScopeRejected = "merge_scope_rejected"
 	MergeRetryLimit    = "merge_retry_limit"
-	MergeBaseOIDField  = "merge_base_oid"
 )
 
 // environmentFailureCircuitThreshold is how many consecutive environment-class
@@ -1649,28 +1647,6 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 	}
 	if failures+len(failed) >= ReworkEscalationThreshold {
 		return MergeRetryLimit, nil
-	}
-	return "", nil
-}
-
-// MergeBaseOID returns the pre-publish target tip recorded on the dossier's first committed
-// merge side effect, the base a fail_on_base verifier must compare against instead of
-// guessing the delivery's first parent or current main (SPEC §3.4, K7). A dossier can commit
-// more than one merge when an earlier delivery already landed and a reject or goal_acceptance
-// steer sent it back for fix-forward rework: the base that still proves the whole changeset
-// adds the behaviour is the tip before the dossier's *first* publish, not the most recent one
-// (which, after that first merge, is on or past the delivery and would make the probe
-// trivially pass "on base"). Rows read in commit order (store.Reader.Audit), so the first
-// valid base found is the earliest. It is "" when no committed merge has recorded one yet.
-func MergeBaseOID(ctx context.Context, tx store.Reader, dossierID domain.ID) (string, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventSideEffectCommitted}})
-	if err != nil {
-		return "", err
-	}
-	for _, row := range rows {
-		if base := auditString(row, MergeBaseOIDField); domain.ValidOID(base) {
-			return base, nil
-		}
 	}
 	return "", nil
 }
@@ -2033,46 +2009,20 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				}
 			}
 			if beforeMerge && verifier.CommitSHA256 != "" {
-				// An earlier delivery on this same dossier may already have a committed merge
-				// (a reject or goal_acceptance steer sent it back for fix-forward rework): the
-				// protected ref now sits on or past that first merge, so a fail_on_base probe
-				// run against it would find its named checks already passing there and never
-				// prove the fix-forward's own change (SPEC §3.4, K7). Prefer the first merge's
-				// recorded base when one exists; only a dossier with no committed merge yet
-				// falls back to the protected ref (there is nothing else to compare against).
-				base, err := MergeBaseOID(ctx, tx, d.ID)
+				repo, err := tx.Repository(ctx, verifier.RepoID)
 				if err != nil {
 					return "", err
 				}
-				if base == "" {
-					repo, err := tx.Repository(ctx, verifier.RepoID)
-					if err != nil {
-						return "", err
-					}
-					base, err = ProtectedRef(repo, d.ID)
-					if err != nil {
-						return "", err
-					}
+				if verifier.BaseRef, err = ProtectedRef(repo, d.ID); err != nil {
+					return "", err
 				}
-				verifier.BaseRef = base
-			} else if !beforeMerge && verifier.CommitSHA256 != "" {
-				// Post-merge: the protected ref has already moved to (or past) the delivery, so
-				// it no longer names the pre-publish tip. Send the merge side effect's recorded
-				// base instead of guessing the delivery's first parent, which for a multi-commit
-				// delivery replayed onto the target is still one of the delivery's own commits
-				// (SPEC §3.4, K7). Left empty when no base was recorded: the verifier plugin
-				// reports fail_on_base inconclusive rather than guess one.
-				//
-				// A repetition of a failed post-merge check runs on main's head instead and
-				// needs no base (SPEC §4.5).
+			} else if verifier.CommitSHA256 != "" {
+				// After the merge the protected ref already contains the delivery, so the brief
+				// names no base: fail_on_base runs on the delivery alone (SPEC §2.1). A repetition
+				// of a failed post-merge check runs on main's head instead (SPEC §4.5).
 				var err error
 				if verifier.MainHead, err = repeatsPostMergeCheck(ctx, tx, *d); err != nil {
 					return "", err
-				}
-				if !verifier.MainHead {
-					if verifier.BaseRef, err = MergeBaseOID(ctx, tx, d.ID); err != nil {
-						return "", err
-					}
 				}
 			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
@@ -2132,7 +2082,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		fmt.Fprintf(&b, "Run: %s | Shard: %s\n", run.ID, run.ShardKey)
 		return b.String(), nil
 	}
-	fmt.Fprintf(&b, "Dossier: %s (intent rev %d, weight %s)\n", d.ID, d.Intent.Rev, d.Weight)
+	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}

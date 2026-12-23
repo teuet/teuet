@@ -384,19 +384,15 @@ const (
 	EventDefectReported        EventKind = "defect.reported"
 	EventUncertaintyDeclared   EventKind = "uncertainty.declared"
 
-	EventSpotCheckBatchSampled   EventKind = "spotcheck.batch_sampled"
-	EventSpotCheckBatchConfirmed EventKind = "spotcheck.batch_confirmed"
-
 	// Fleet execution events (SPEC Appendix B, §4, §7.4, §8, §10).
 	// EventProbeRecorded ("probe.result") remains the acceptance-check event.
-	EventDossierWeightUpgraded EventKind = "dossier.weight_upgraded"
-	EventRunQueued             EventKind = "run.queued"
-	EventRunLeased             EventKind = "run.leased"
-	EventRunReceipt            EventKind = "run.receipt"
-	EventRunLeaseLost          EventKind = "run.lease_lost"
-	EventRunFailover           EventKind = "run.failover"
-	EventAttemptRecorded       EventKind = "attempt.recorded"
-	EventReworkDecided         EventKind = "rework.decided"
+	EventRunQueued       EventKind = "run.queued"
+	EventRunLeased       EventKind = "run.leased"
+	EventRunReceipt      EventKind = "run.receipt"
+	EventRunLeaseLost    EventKind = "run.lease_lost"
+	EventRunFailover     EventKind = "run.failover"
+	EventAttemptRecorded EventKind = "attempt.recorded"
+	EventReworkDecided   EventKind = "rework.decided"
 	// EventProbeFlakyNoted marks a required pre-merge probe check as flaky after it failed once
 	// on a delivery and then passed on L0's one re-run (SPEC §4.5): a passive record
 	// for L3, not an Ask, so it never gates waitingForAsk or reaches the owner's Needs-you list.
@@ -538,8 +534,7 @@ type EventDetail struct {
 	Reclaim           *ReclaimReceipt    `json:"reclaim,omitempty"`
 	Action            *ActionMark        `json:"action,omitempty"`
 
-	SpotCheck *SpotCheckRound `json:"spot_check,omitempty"`
-	Decision  *DecisionLog    `json:"decision,omitempty"`
+	Decision *DecisionLog `json:"decision,omitempty"`
 }
 
 // ActionMark ties the one event an operator action wrote to its client-minted token and request
@@ -548,19 +543,6 @@ type EventDetail struct {
 type ActionMark struct {
 	Token  string `json:"token"`
 	Digest string `json:"digest"`
-}
-
-// SpotCheckRound pins the batch to deliveries and the sample to their inbox Asks.
-type SpotCheckRound struct {
-	Rate     float64           `json:"rate"`
-	Replaces ID                `json:"replaces,omitempty"`
-	Members  []SpotCheckMember `json:"members"`
-}
-
-type SpotCheckMember struct {
-	DossierID ID       `json:"dossier_id"`
-	Delivery  Delivery `json:"delivery"`
-	AskID     ID       `json:"ask_id,omitempty"`
 }
 
 // AuditRow records a semantic mutation or protocol decision. DossierRev denotes a revision written

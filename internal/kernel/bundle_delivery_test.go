@@ -29,7 +29,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Inform readers", 1))(t)
 	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Publish the report"))(t)
 	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID, Weight: domain.WeightLight, RepoTargets: []domain.RepoTarget{},
+		KRID: kr.ID, Owner: owner.ID, RepoTargets: []domain.RepoTarget{},
 		Intent: domain.IntentDraft{Goal: "alice writes the report", Acceptance: []domain.Check{
 			{ID: "check", Kind: domain.CheckProbe, Spec: "test -s result.txt", Required: true},
 		}},
@@ -66,7 +66,6 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	}
 	first := bundleReceipt(t, *worker.Run, "first draft")
 	record(first)
-	equal(t, "a delivery is always reviewed", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).Weight, domain.WeightStandard)
 
 	// Review and checks are owed at once.
 	reviewer, verifier := pull(domain.RunReviewer), pull(domain.RunVerifier)

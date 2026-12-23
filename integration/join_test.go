@@ -140,7 +140,7 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 
 	const probeSecret = "fixture-secret-1234567890"
 	d, err := human.CreateDossier(f.ctx(), domain.DossierDraft{
-		KRID: f.keyResult, Owner: member, Weight: domain.WeightStandard,
+		KRID: f.keyResult, Owner: member,
 		Intent: domain.IntentDraft{Goal: "Deliver through the joined node", Acceptance: []domain.Check{{
 			ID: "redaction-probe", Kind: domain.CheckProbe,
 			Spec:     "test -f delivery.txt && printf 'fixture probe: Authorization: Bearer %s%s\\n' fixture-secret- 1234567890",

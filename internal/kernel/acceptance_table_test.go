@@ -292,7 +292,6 @@ func TestApprovalKeepsReworkedDelivery(t *testing.T) {
 				PoolID: "pool-strong", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"strong"}, OK: true,
 			}))(t)
 			draft := ff.repoDraft()
-			draft.Weight = domain.WeightStandard
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 			check(t, ff.svc.Sweep(ctx))
 			commit := artifact(domain.ArtifactCommit, "alice-work")

@@ -381,7 +381,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	stalledCount := make(map[string]int)
 	stalledOwners := make(map[string][]domain.ID)
 	for _, r := range runs {
-		if r.LeaseEpoch == 0 && r.EndedAt == nil && at.Sub(r.StartedAt) >= DispatchStallAfter {
+		if r.LeaseEpoch == 0 && r.EndedAt == nil && !r.SampleReview() && at.Sub(r.StartedAt) >= DispatchStallAfter {
 			if providerWait[r.ID] {
 				continue // idle is not stalled: the run waits on provider capacity
 			}

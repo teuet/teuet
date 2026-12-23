@@ -91,9 +91,6 @@ func (f *auditFixture) insertDossier(d domain.Dossier) {
 	if d.Rev == 0 {
 		d.Rev = 1
 	}
-	if d.Weight == "" {
-		d.Weight = domain.WeightStandard
-	}
 	if d.WaitingOn == "" {
 		d.WaitingOn = domain.WaitNone
 	}

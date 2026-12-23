@@ -70,11 +70,10 @@ export const messages = {
   "efficiency.confirmedByBasis": { en: "Confirmed by basis:", zh: "按依据统计的已确认数：" },
   "efficiency.noneInWindow": { en: "none in window", zh: "窗口内无" },
   // The footer's basis chips (confirmed_by_basis, domain.ConfirmBasis) and metric definition version print
-  // as plain English/Chinese words, never the raw ledger token (SPEC review: "human: 178 probe: 154
-  // spot_check: 0" and "metric_def v1" shown verbatim).
+  // as plain English/Chinese words, never the raw ledger token (SPEC review: "human: 178 probe: 154"
+  // and "metric_def v1" shown verbatim).
   "efficiency.basis.human": { en: "by human", zh: "人工确认" },
   "efficiency.basis.probe": { en: "by probe", zh: "探针确认" },
-  "efficiency.basis.spot_check": { en: "by spot check", zh: "抽查确认" },
   "efficiency.metricDef": { en: "Metric definition v{ver}", zh: "指标定义 v{ver}" },
   "efficiency.primary.title": { en: "Primary Metrics", zh: "主要指标" },
   "efficiency.primary.sub": { en: "Window W headline outcomes; denominators count confirmed items only", zh: "窗口 W 的核心结果；分母仅统计已确认工作项" },

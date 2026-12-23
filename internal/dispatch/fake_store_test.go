@@ -441,6 +441,19 @@ func hashHex(seed string) domain.Hash {
 	return domain.SideEffectOpID(domain.ID(seed), 1, domain.ActionPush, seed)
 }
 
+// smallDelivery stores d as delivered with a change small enough to need no reviewer.
+func (tx *fakeTx) smallDelivery(d domain.Dossier, now time.Time) domain.Dossier {
+	tier := domain.ComplexityS
+	d.ComplexityTier, d.State = &tier, domain.DossierDelivered
+	d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery"), IntentRev: d.Intent.Rev, DeliveredAt: now}
+	tx.dossiers[d.ID] = d
+	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &d.ID, Detail: domain.EventDetail{
+		ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
+		Changes:        []domain.FieldChange{{Field: FileStatsField, After: []byte(`[{"path":"a.go","added":1}]`)}},
+	}})
+	return d
+}
+
 func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, domain.PoolSnapshot) {
 	tx := newFakeTx()
 	human := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
@@ -467,7 +480,6 @@ func seedBasicFixture(now time.Time) (*fakeTx, domain.Dossier, domain.Node, doma
 			Rev:    1,
 			SHA256: hashHex("intent-1"),
 		},
-		Weight:        domain.WeightStandard,
 		RepoTargets:   []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/dispatch"}}},
 		State:         domain.DossierOpen,
 		WaitingOn:     domain.WaitNone,

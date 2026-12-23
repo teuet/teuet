@@ -106,7 +106,7 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepSpotChecks, c.sweepDetectors, c.sweepFindingAndProposalExpiry, c.sweepBlindSamples,
+			c.sweepDetectors, c.sweepFindingAndProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepCanaryEvaluation, c.sweepRouterRegression, c.sweepShadowRuns,
 		} {
 			if err := step(); err != nil {

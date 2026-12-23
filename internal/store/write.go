@@ -501,7 +501,7 @@ func dossierValues(d domain.Dossier) []any {
 	}
 
 	return []any{d.ID, d.KRID, d.Owner, d.Rev, d.Intent.Rev, d.Intent.Goal, d.Intent.Title, jsonArray(d.Intent.Acceptance), d.Intent.SHA256,
-		d.Weight, d.ComplexityTier, nullString(d.TaskType), jsonArray(d.Tags), jsonArray(targets), d.State, d.WaitingOn, jsonArray(attempts), d.ReworkCount,
+		"standard", d.ComplexityTier, nullString(d.TaskType), jsonArray(d.Tags), jsonArray(targets), d.State, d.WaitingOn, jsonArray(attempts), d.ReworkCount,
 		d.PolicyPackVer, d.Budget.TokensCap, d.Budget.CostCap, d.Budget.WallCap,
 		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},
 		parkKind, parkText, reactivate,

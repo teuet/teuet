@@ -10,7 +10,7 @@ import (
 )
 
 func TestPullAcceptanceTarget(t *testing.T) {
-	ff, d, first := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, first := reviewFixture(t, domain.ComplexityM, 250)
 	target := dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: first.SHA256}
 	miss := func(want dispatch.AcceptanceTarget, invalid bool) {
 		t.Helper()
@@ -48,7 +48,7 @@ func TestPullAcceptanceTarget(t *testing.T) {
 }
 
 func TestMultiRepoReviewRefused(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
 	target := dispatch.AcceptanceTarget{
 		Role: domain.RunReviewer, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
@@ -108,7 +108,7 @@ func TestMultiRepoReviewRefused(t *testing.T) {
 		}
 	}
 
-	single, sd, artifact := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	single, sd, artifact := reviewFixture(t, domain.ComplexityM, 250)
 	control := dispatch.AcceptanceTarget{
 		Role: domain.RunReviewer, DossierID: sd.ID, IntentRev: sd.Intent.Rev, ArtifactSHA256: artifact.SHA256,
 	}

@@ -559,7 +559,7 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		},
 		qualifyRes: map[string]plugin.ProbeSuiteResult{
 			"cmd-alice": {Passed: true},
-			"cmd-bob":   {Passed: false, FailureReason: "bob failed probe"},
+			"cmd-bob":   {Passed: true},
 		},
 	}
 	client := &fakeKernelClient{}
@@ -623,19 +623,19 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 	}
 	ag.mu.Unlock()
 
-	// 2. Write a syntactically valid file adding bob, which fails qualification.
+	// 2. Write a syntactically valid file adding bob, whose program is missing.
 	writeConfigFile(t, cfgPath, `{"concurrency":3,"runtimes":[
 		{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"},
-		{"name":"bob","command":"cmd-bob","pool_id":"pool-bob"}
+		{"name":"bob","command":"cmd-missing","pool_id":"pool-bob"}
 	]}`)
-	waitUntil(t, "heartbeat reporting bob qualification failure", func() bool {
+	waitUntil(t, "heartbeat reporting missing program", func() bool {
 		client.mu.Lock()
 		defer client.mu.Unlock()
 		if len(client.heartbeats) == 0 {
 			return false
 		}
 		hb := client.heartbeats[len(client.heartbeats)-1]
-		return strings.Contains(hb.ConfigError, "bob failed probe") &&
+		return strings.Contains(hb.ConfigError, "cmd-missing") &&
 			slices.Equal(hb.Runtimes, []string{"alice"}) &&
 			slices.Equal(hb.PoolIDs, []domain.ID{"pool-alice"})
 	})
@@ -644,25 +644,22 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		defer client.mu.Unlock()
 		return len(client.heartbeats)
 	}()
-	waitUntil(t, "two more heartbeats on unchanged failed qualification", func() bool {
+	waitUntil(t, "two more heartbeats on unchanged missing program", func() bool {
 		client.mu.Lock()
 		defer client.mu.Unlock()
 		return len(client.heartbeats) >= hbCount+2
 	})
-	if n := strings.Count(stderr.String(), "bob failed probe"); n != 1 {
-		t.Fatalf("stderr logged bob qualification failure %d times, want 1:\n%s", n, stderr.String())
+	if n := strings.Count(stderr.String(), "cmd-missing"); n != 1 {
+		t.Fatalf("stderr logged missing program %d times, want 1:\n%s", n, stderr.String())
 	}
 	ag.mu.Lock()
 	if ag.concurrency != 2 {
 		ag.mu.Unlock()
-		t.Fatalf("concurrency changed on failed qualification to %d, want 2", ag.concurrency)
+		t.Fatalf("concurrency changed on missing program to %d, want 2", ag.concurrency)
 	}
 	ag.mu.Unlock()
 
-	// 3. Repair bob's qualification and write a repaired config file: applies atomically and clears ConfigError.
-	host.mu.Lock()
-	host.qualifyRes["cmd-bob"] = plugin.ProbeSuiteResult{Passed: true}
-	host.mu.Unlock()
+	// 3. Name bob's real program: the file applies atomically and clears ConfigError.
 	writeConfigFile(t, cfgPath, `{"concurrency":3,"runtimes":[
 		{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"},
 		{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":["b1"]}
@@ -841,6 +838,108 @@ func TestConfigReloadLogsAppliedChange(t *testing.T) {
 	ag.maybeReloadConfig(t.Context())
 	if got := strings.Count(stderr.String(), "config applied"); got != 1 || !strings.Contains(stderr.String(), "config reload failed") {
 		t.Fatalf("refused change stderr = %q", stderr.String())
+	}
+}
+
+// TestReloadKeepsTheRestWhenARuntimeHasNoQuota applies a file whose new runtime has no quota, as
+// a start would, and still refuses a wrong file as a whole (SPEC §9.3).
+func TestReloadKeepsTheRestWhenARuntimeHasNoQuota(t *testing.T) {
+	const (
+		alice = `{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}`
+		bob   = `{"name":"bob","command":"cmd-bob","pool_id":"pool-bob"}`
+		carol = `{"name":"carol","command":"cmd-carol","pool_id":"pool-carol"}`
+	)
+	path := filepath.Join(t.TempDir(), NodeConfigName)
+	file := func(concurrency int, runtimes ...string) string {
+		return fmt.Sprintf(`{"concurrency":%d,"runtimes":[%s]}`, concurrency, strings.Join(runtimes, ","))
+	}
+	writeConfigFile(t, path, file(4, alice))
+	noQuota := &plugin.RuntimeError{Class: plugin.ErrorQuota, Message: "usage limit"}
+	aliceRT := &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+	host := &fakeHost{
+		runtimes: map[string]*fakeRuntime{
+			"cmd-alice": aliceRT,
+			"cmd-bob":   {probeResp: plugin.ProbeResponse{Error: noQuota}},
+			"cmd-carol": {probeResp: plugin.ProbeResponse{OK: true}},
+		},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{
+			"cmd-alice": {Passed: true},
+			"cmd-bob":   {FailureReason: "usage limit", RuntimeError: noQuota},
+			"cmd-carol": {Passed: true},
+		},
+	}
+	client := &fakeKernelClient{}
+	clock := &mutableClock{at: baseTime}
+	var stderr syncBuffer
+	a := New(Config{
+		NodeID: "node-alice", Concurrency: 4, ConfigFile: path, Stderr: &stderr,
+		Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
+	}, client, host, &fakeKeystore{}, nil, nil, nil, clock).(*agent)
+	if err := a.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// beat sends two heartbeats, so that a repeated message or probe shows.
+	beat := func(step string, concurrency int, refused string, qualifications int, runtimes ...string) {
+		t.Helper()
+		for range 2 {
+			if err := a.sendHeartbeat(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hb := client.heartbeats[len(client.heartbeats)-1]
+		if a.concurrency != concurrency || !slices.Equal(hb.Runtimes, runtimes) || len(host.qualifyReqs) != qualifications {
+			t.Fatalf("%s: concurrency %d, runtimes %v, %d qualifications; want %d, %v, %d",
+				step, a.concurrency, hb.Runtimes, len(host.qualifyReqs), concurrency, runtimes, qualifications)
+		}
+		if (hb.ConfigError != "") != (refused != "") || !strings.Contains(hb.ConfigError, refused) {
+			t.Fatalf("%s: reported %q, want %q", step, hb.ConfigError, refused)
+		}
+	}
+
+	writeConfigFile(t, path, file(1, alice, bob, carol))
+	beat("bob has no quota", 1, "", 3, "alice", "carol")
+	if n := strings.Count(stderr.String(), "runtime bob waits: "); n != 1 || !strings.Contains(stderr.String(), "usage limit") {
+		t.Fatalf("message names bob %d times, want once with the reason:\n%s", n, stderr.String())
+	}
+	if !slices.ContainsFunc(client.probes, func(p kernel.ReportProbeRequest) bool {
+		return p.PoolID == "pool-bob" && !p.OK && p.ErrorClass == string(plugin.ErrorQuota)
+	}) {
+		t.Fatalf("no quota failure reported for pool-bob: %+v", client.probes)
+	}
+
+	probes := len(client.probes)
+	writeConfigFile(t, path, file(5, alice, strings.Replace(bob, "pool-bob", "pool-new", 1),
+		`{"name":"dave","command":"cmd-missing"}`))
+	beat("a missing program", 1, "cmd-missing", 3, "alice", "carol")
+	writeConfigFile(t, path, strings.Replace(file(5, alice), "{", `{"unknown_knob":true,`, 1))
+	beat("an unknown field", 1, "unknown_knob", 3, "alice", "carol")
+	if len(client.probes) != probes {
+		t.Fatalf("a refused file reported pools: %+v", client.probes[probes:])
+	}
+
+	// Neither the running nor the waiting runtimes are probed for a change that is not theirs.
+	writeConfigFile(t, path, file(2, alice, bob, carol))
+	beat("only the concurrency", 2, "", 3, "alice", "carol")
+	if aliceRT.closed {
+		t.Fatal("the adapter of alice was replaced")
+	}
+
+	clock.Advance(defaultRequalifyBackoff)
+	if err := a.requalifyFailed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	beat("bob joins", 2, "", 4, "alice", "bob", "carol")
+
+	// A running runtime whose changed entry fails its probe stops working; removed, it is forgotten.
+	host.qualifyErr = map[string]error{"cmd-dave": plugin.ErrProbeFailed}
+	host.runtimes["cmd-dave"] = &fakeRuntime{}
+	writeConfigFile(t, path, file(2, alice, strings.Replace(bob, "cmd-bob", "cmd-dave", 1), carol))
+	beat("bob changes", 2, "", 5, "alice", "carol")
+	writeConfigFile(t, path, file(2, alice, carol))
+	beat("bob is removed", 2, "", 5, "alice", "carol")
+	clock.Advance(defaultRequalifyBackoff)
+	if due := a.dueRequalifications(); len(due) != 0 {
+		t.Fatalf("a removed runtime is retried: %v", due)
 	}
 }
 

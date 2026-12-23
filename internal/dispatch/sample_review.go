@@ -67,7 +67,7 @@ func reviewRunPool(ctx context.Context, tx store.Reader, run domain.Run) (domain
 func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, changed []string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
-	fmt.Fprintf(&b, "Dossier: %s (intent rev %d, weight %s)\n", d.ID, d.Intent.Rev, d.Weight)
+	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])

@@ -36,7 +36,7 @@ type BindRequest struct {
 }
 
 // ClaimRequest selects exactly one target. BaseRev is required with DossierID.
-// A new dossier is created as light, with planning and ownership from NewDossier.
+// A new dossier is created with planning and ownership from NewDossier.
 // IdempotencyKey is an optional actor-scoped replay key (SPEC §3.2 T1, §4.8).
 type ClaimRequest struct {
 	ItemID         domain.ID
@@ -53,7 +53,7 @@ type ClaimResult struct {
 }
 
 // ClaimRefRequest claims all currently open, unexpired unclaimed items observed on Ref into one
-// existing dossier or one newly created light dossier in a single L0 transaction (SPEC §4.8).
+// existing dossier or one newly created dossier in a single L0 transaction (SPEC §4.8).
 // RepoID is optional when only one registered repository has matching open items on Ref.
 type ClaimRefRequest struct {
 	RepoID         *domain.ID

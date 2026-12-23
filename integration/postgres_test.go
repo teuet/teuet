@@ -144,7 +144,7 @@ func TestM3PostgresLeaderAndSSE(t *testing.T) {
 	kr, err := clientA.CreateKeyResult(ctx, o.ID, "Preserve the event cursor")
 	check(t, err)
 	_, err = clientA.CreateDossier(ctx, domain.DossierDraft{
-		KRID: kr.ID, Owner: owner.ID, Weight: domain.WeightStandard, Intent: domain.IntentDraft{Goal: "Trigger the daily digest"},
+		KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{Goal: "Trigger the daily digest"},
 	})
 	check(t, err)
 

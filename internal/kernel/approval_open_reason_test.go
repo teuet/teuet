@@ -86,7 +86,7 @@ func TestApprovalReportsWhyItemStaysOpen(t *testing.T) {
 
 func TestApprovalNamesTheMerge(t *testing.T) {
 	ctx := t.Context()
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	review := pullReviewFixtureRole(t, ff, domain.RunReviewer)
 	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
 	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
@@ -108,7 +108,7 @@ func TestReplayedApprovalKeepsOpenReason(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("replay updates reason and writes nothing", func(t *testing.T) {
-		ff, d, commit := reviewFixture(t, domain.ComplexityM, domain.WeightStandard, 250)
+		ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 		req := verdict(ff.dossier(d.ID), "replay-open", domain.DecisionApprove)
 		v := unwrap(ff.svc.RecordVerdict(ctx, owner, req))(t)
 		equal(t, "initial reason", v.OpenReason, "waiting for the review")
@@ -202,36 +202,5 @@ func TestReplayedApprovalKeepsOpenReason(t *testing.T) {
 		replayed := unwrap(f.svc.RecordVerdict(ctx, alice, req))(t)
 		equal(t, "same verdict", replayed.ID, v.ID)
 		equal(t, "earlier rev reason empty", replayed.OpenReason, "")
-	})
-
-	t.Run("spot check round keeps empty reason on replay", func(t *testing.T) {
-		f, draft := spotCheckFixture(t, 0)
-		d := f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
-		f.clock.at = f.clock.at.Add(24 * time.Hour)
-		_ = f.deliver(unwrap(f.svc.CreateDossier(ctx, owner, draft))(t))
-		check(t, f.svc.Sweep(ctx))
-
-		rows := sampleRows(f, domain.EventSpotCheckBatchSampled)
-		equal(t, "sampled", len(rows), 1)
-		var askID domain.ID
-		var sampledID domain.ID
-		for _, m := range rows[0].Detail.SpotCheck.Members {
-			if m.AskID != "" {
-				askID = m.AskID
-				sampledID = m.DossierID
-				break
-			}
-		}
-		if askID == "" {
-			t.Fatalf("expected a sampled ask for %s", d.ID)
-		}
-		req := verdict(f.dossier(sampledID), "replay-spotcheck", domain.DecisionApprove)
-		req.AskID = &askID
-		v := unwrap(f.svc.RecordVerdict(ctx, owner, req))(t)
-		equal(t, "initial spot check reason empty", v.OpenReason, "")
-
-		replayed := unwrap(f.svc.RecordVerdict(ctx, owner, req))(t)
-		equal(t, "same verdict", replayed.ID, v.ID)
-		equal(t, "replayed spot check reason empty", replayed.OpenReason, "")
 	})
 }

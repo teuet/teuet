@@ -106,7 +106,7 @@ FAKE=$(pwd)/bin/teuet-runtime-fake
 In the registered checkout, with `teuet watch` still running:
 
 ```sh
-teuet dossier add --kr <KR_ID> --goal "Write a file and merge it" --weight standard \
+teuet dossier add --kr <KR_ID> --goal "Write a file and merge it" \
   --check '{"id":"probe-1","kind":"probe","spec":"true","required":true}' \
   --repo-target '{"repo_id":"<REPO_ID>","paths_hint":["delivery.txt"]}'
 teuet node register --id local --runtime fake --repo <REPO_ID>
@@ -117,7 +117,7 @@ EOF
 teuet node run --node local
 ```
 
-`node.json` in the ledger home holds the node's settings ([docs/SETUP.md](docs/SETUP.md#3-join-the-team)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped even at `--weight standard` ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
+`node.json` in the ledger home holds the node's settings ([docs/SETUP.md](docs/SETUP.md#3-join-the-team)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet node run` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -241,8 +241,8 @@ teuet dossier show <dossier> --json
 
 Fields that show up on `teuet dossier show`, `teuet now`, and `teuet metrics`:
 
-- `waiting_on` is derived visibility, not a state: `none`, `deps`, `node`, `quota`, `budget`, `l2`, `l3`, or `human` ([SPEC §2.1](docs/SPEC.md), [§3.2](docs/SPEC.md)).
-- `weight` is `light` (review off by default) or `standard` (one review by default). `complexity_tier` is `S`, `M`, or `L`, declared or derived at creation ([SPEC §4.3](docs/SPEC.md), [§4.4](docs/SPEC.md), [Appendix A](docs/SPEC.md)).
+- `waiting_on` is derived visibility, not a state: `none`, `deps`, `node`, `quota`, `budget`, `l2`, `l3`, `human`, `time`, or `external` ([SPEC §2.1](docs/SPEC.md), [§3.2](docs/SPEC.md)).
+- `complexity_tier` is `S`, `M`, or `L`, declared or derived at creation ([SPEC §4.3](docs/SPEC.md), [§4.4](docs/SPEC.md), [Appendix A](docs/SPEC.md)).
 - The genome is `router_state` (chosen per run) plus `policy_pack` (pinned on the dossier as `policy_pack_ver`). A new ledger seeds `router-v1` and `policy-v1` ([SPEC §6.1](docs/SPEC.md)).
 - An L3 token is what a supervisor session uses to steer and to relay verdicts. `teuet l3 brief` is the deterministic summary for resuming that session ([SPEC §1.2](docs/SPEC.md), [§9.2](docs/SPEC.md)).
 - Cold start is the period before automatic change: auditor lenses are scored on held-out history first, and evolution stays in shadow before auto-promotion. Until a complexity tier has 10 measured samples, run cost estimates use fixed tier defaults ([SPEC §5.7](docs/SPEC.md), [§6.11](docs/SPEC.md), [§10.1](docs/SPEC.md)).

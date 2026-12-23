@@ -348,7 +348,6 @@ func TestObservedClaimReconcilesAfterDependencyConfirmation(t *testing.T) {
 	draft := f.draft(dep.ID)
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 	got := unwrap(f.svc.Claim(ctx, owner, work.ClaimRequest{ItemID: "work", NewDossier: &draft}))(t).Dossier
-	equal(t, "claim creates light work", got.Weight, domain.WeightLight)
 	equal(t, "blocked claim remains open", got.State, domain.DossierOpen)
 	equal(t, "blocked claim wait", got.WaitingOn, domain.WaitDeps)
 	dep = f.deliver(dep)

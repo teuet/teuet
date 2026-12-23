@@ -1444,14 +1444,8 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 	}
 	last := verifiers[len(verifiers)-1]
 	if n >= len(environmentRetryBackoff) {
-		if missingBase, err := c.failOnBaseMissingMergeBase(d, last.ID); err != nil {
+		if exempt, err := c.postMergeFailOnBase(d, last.ID); err != nil || exempt {
 			return false, nil, err
-		} else if missingBase {
-			// Never hold on a fail_on_base check with no recorded merge base: its post-merge
-			// leg can only be Inconclusive from the delivery leg itself, never from the base it
-			// no longer runs (SPEC §3.4, K7), so retrying it every sweep is never an environment
-			// problem worth parking the dossier for.
-			return false, nil, nil
 		}
 		if d.WaitingOn != domain.WaitNode {
 			_, err = c.setWaiting(d, domain.WaitNode, "environment_probe_inconclusive")

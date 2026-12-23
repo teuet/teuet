@@ -82,9 +82,9 @@ teuet mcp
    desktop node online before pulling.
 2. Ask the operator to use `dispatch` on their human MCP connection. Supply
    `kr_id` for the active Key Result, `owner` set to your member ID,
-   `weight: "standard"`, and `repo_targets` with the registered `repo_id`
-   and `paths_hint`. Set the goal and required probe checks in `intent.goal`
-   and `intent.acceptance`.
+   and `repo_targets` with the registered `repo_id` and `paths_hint`.
+   Set the goal and required probe checks in `intent.goal` and
+   `intent.acceptance`.
    Each probe has an `id`, `kind: "probe"`, `required: true`, and a command
    in `spec`. For a small change, use `complexity_tier: "S"`. Ask for the
    returned dossier ID.

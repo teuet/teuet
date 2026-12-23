@@ -64,13 +64,9 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 		return d, nil
 	}
 	if !force {
-		if missingBase, err := c.failOnBaseMissingMergeBase(d, last.ID); err != nil {
+		// A post-merge fail_on_base run never holds, so a hold on file for one is released at once.
+		if force, err = c.postMergeFailOnBase(d, last.ID); err != nil {
 			return d, err
-		} else if missingBase {
-			// This hold can only be the no-base-recorded case verifyFailOnBase's post-merge
-			// path now answers from the delivery leg alone (SPEC §3.4, K7): a hold already on
-			// file for it predates that fix and must not wait out the usual backoff or heartbeat.
-			force = true
 		}
 	}
 	if !force {
@@ -98,20 +94,12 @@ func (c command) releaseNodeHold(d domain.Dossier, force bool) (domain.Dossier, 
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// failOnBaseMissingMergeBase reports whether runID is a post-merge verifier run that could only
-// turn Inconclusive because d carries a required fail_on_base probe check with no merge base
-// recorded (dispatch.MergeBaseOID returns empty). verifyFailOnBaseDeliveryOnly runs only the
-// delivery leg for exactly that case (SPEC §3.4, K7) and that leg alone decides the result, so
-// such a run can no longer turn Inconclusive from a missing base; any Inconclusive already on
-// file for it predates that fix, says nothing about the node, and must never count toward, or
-// extend, a node-environment hold.
-//
-// A single-repo dossier's pre-merge run never qualifies: renderLeaseBrief always supplies a base
-// there (falling back to the protected ref), so a pre-merge Inconclusive on a fail_on_base check
-// is a real environment signal from the probe itself and must still go through the bounded
-// backoff and node hold like any other inconclusive probe. Only a run that actually checked the
-// published commit (dispatch.PublishedVerifierRuns) can be the post-merge, no-base-recorded case.
-func (c command) failOnBaseMissingMergeBase(d domain.Dossier, runID domain.ID) (bool, error) {
+// postMergeFailOnBase reports whether runID checked the published commit of an item with a
+// required fail_on_base probe. Such a run has no base and runs only the delivery leg (SPEC §2.1),
+// so its inconclusive result never counts toward, or extends, a node-environment hold. A run
+// before the merge always has a base, so an inconclusive result there takes the ordinary backoff
+// and hold.
+func (c command) postMergeFailOnBase(d domain.Dossier, runID domain.ID) (bool, error) {
 	if c.s.cfg.Dispatch == nil {
 		return false, nil
 	}
@@ -122,9 +110,5 @@ func (c command) failOnBaseMissingMergeBase(d domain.Dossier, runID domain.ID) (
 		return false, nil
 	}
 	published, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
-	if err != nil || !published[runID] {
-		return false, err
-	}
-	base, err := dispatch.MergeBaseOID(c.ctx, c.tx, d.ID)
-	return err == nil && base == "", err
+	return published[runID], err
 }
