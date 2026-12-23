@@ -40,11 +40,11 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 }
 
 // latestCommandResults returns, for the dossier's current delivery, each command check's most
-// recent probe result among the runs named by eligible (nil eligible matches every run), keyed
-// by check ID. Rows are read in commit order (store.Reader.Audit) so a later result for a check
-// overwrites an earlier one from a different run: completeness is judged from a check's most
-// recent applicable receipt, never from whether some one run as a whole completed (SPEC K7).
-func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool) (map[domain.ID]domain.VerificationResult, error) {
+// recent probe result among the runs matched by keep (nil matches every run), keyed by check ID.
+// Rows are read in commit order (store.Reader.Audit) so a later result for a check overwrites an
+// earlier one from a different run: completeness is judged from a check's most recent applicable
+// receipt, never from whether some one run as a whole completed (SPEC K7).
+func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier, keep func(domain.ID) bool) (map[domain.ID]domain.VerificationResult, error) {
 	probes, err := tx.ProbeResults(ctx, d.ID)
 	if err != nil {
 		return nil, err
@@ -54,7 +54,7 @@ func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 		if p.IntentRev != d.Intent.Rev || d.Delivery == nil || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 {
 			continue
 		}
-		if eligible != nil && !eligible[p.RunID] {
+		if keep != nil && !keep(p.RunID) {
 			continue
 		}
 		byID[p.ID] = p
@@ -79,7 +79,11 @@ func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 // K7): a later retry that lands Inconclusive or Fail on a required check must not be masked by an
 // earlier Pass on that same check from a different run.
 func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool) (bool, error) {
-	results, err := latestCommandResults(ctx, tx, d, eligible)
+	var keep func(domain.ID) bool
+	if eligible != nil {
+		keep = func(id domain.ID) bool { return eligible[id] }
+	}
+	results, err := latestCommandResults(ctx, tx, d, keep)
 	if err != nil {
 		return false, err
 	}
@@ -172,53 +176,85 @@ func PublishedVerifierRuns(ctx context.Context, tx store.Reader, d domain.Dossie
 }
 
 // SmallDeliveryMaxChangedLines bounds "small" diffs for the complexity-S reviewer skip below
-// (dossier goal: lighter pipeline). A fixed Appendix-A-style policy constant, not a tunable.
+// (SPEC §4.4). A fixed Appendix-A-style policy constant, not a tunable.
 const SmallDeliveryMaxChangedLines = 200
 
-func smallDeliveryEligible(d domain.Dossier) bool {
-	return d.ComplexityTier != nil && *d.ComplexityTier == domain.ComplexityS &&
-		!d.Bundled() && d.Intent.HasRequiredCommandCheck()
-}
+// Reason codes explaining why a complexity-S delivery skipped or required review.
+const (
+	ReasonSmallDeliverySkipsReviewer      = "small_delivery_skips_reviewer"
+	ReasonSmallDeliveryNoFailOnBase       = "small_delivery_no_fail_on_base"
+	ReasonSmallDeliveryOverLineLimit      = "small_delivery_over_line_limit"
+	ReasonSmallDeliveryFailOnBaseUnproven = "small_delivery_fail_on_base_unproven"
+)
 
-// smallDeliverySkipsReviewer judges the whole delivery. The stats of a manifest cover only what its
-// worker changed, so the stats of every earlier delivery it repeats an entry of count as well;
-// content changed outside has none and is always reviewed.
-func smallDeliverySkipsReviewer(d domain.Dossier, history []domain.AuditRow) (bool, error) {
-	if !smallDeliveryEligible(d) {
-		return false, nil
+// smallDeliveryReview decides whether a complexity-S single-repository delivery skips review,
+// is waiting on its fail_on_base check before deciding, or requires review (with a reason code).
+func smallDeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier, history []domain.AuditRow, runs []domain.Run, matches map[domain.ID]bool) (small, pending bool, reason string, err error) {
+	if d.ComplexityTier == nil || *d.ComplexityTier != domain.ComplexityS || d.Bundled() || len(d.RepoTargets) != 1 {
+		return false, false, "", nil
+	}
+	if !d.Intent.HasRequiredFailOnBaseCheck() {
+		return false, false, ReasonSmallDeliveryNoFailOnBase, nil
+	}
+	raw := deliveryChangeFromHistory(history, d.Delivery.ArtifactSHA256, FileStatsField)
+	if raw == nil {
+		return false, false, ReasonSmallDeliveryOverLineLimit, nil
+	}
+	var stats []domain.FileStat
+	if err := json.Unmarshal(raw, &stats); err != nil {
+		return false, false, "", err
 	}
 	changed := 0
-	for _, artifact := range entrySources(history, d.Delivery.ArtifactSHA256) {
-		var stats []domain.FileStat
-		raw := deliveryChangeFromHistory(history, artifact, FileStatsField)
-		if raw == nil {
-			return false, nil
-		}
-		if err := json.Unmarshal(raw, &stats); err != nil || len(stats) == 0 {
-			return false, err
-		}
-		for _, s := range stats {
-			changed += s.Added + s.Deleted
+	for _, s := range stats {
+		changed += s.Added + s.Deleted
+	}
+	if len(stats) == 0 || changed > SmallDeliveryMaxChangedLines {
+		return false, false, ReasonSmallDeliveryOverLineLimit, nil
+	}
+	published, err := PublishedVerifierRuns(ctx, tx, d)
+	if err != nil {
+		return false, false, "", err
+	}
+	probes, err := tx.ProbeResults(ctx, d.ID)
+	if err != nil {
+		return false, false, "", err
+	}
+	fob := make(map[domain.ID]bool)
+	for _, check := range d.Intent.Acceptance {
+		if check.Required && check.Kind.IsCommand() && check.FailOnBase {
+			fob[check.ID] = true
 		}
 	}
-	return changed <= SmallDeliveryMaxChangedLines, nil
-}
-
-// entrySources lists artifact and the deliveries before it, back to the first one whose manifest
-// shares no entry with the next.
-func entrySources(history []domain.AuditRow, artifact domain.Hash) []domain.Hash {
-	sources, manifest := []domain.Hash{artifact}, manifestFromHistory(history, artifact)
-	for _, row := range slices.Backward(history) {
-		if !DeliveryEvent(row) || slices.Contains(sources, row.Detail.ArtifactHashes[0]) {
+	passedRun := make(map[domain.ID]bool)
+	var fobProbes []domain.ProbeResult
+	for _, p := range probes {
+		if p.IntentRev != d.Intent.Rev || p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || published[p.RunID] || !fob[p.CheckID] {
 			continue
 		}
-		earlier := manifestFromHistory(history, row.Detail.ArtifactHashes[0])
-		if !slices.ContainsFunc(earlier, func(entry domain.RepositoryDelivery) bool { return slices.Contains(manifest, entry) }) {
-			break
+		fobProbes = append(fobProbes, p)
+		if p.Result == domain.VerificationPass {
+			passedRun[p.RunID] = true
 		}
-		sources, manifest = append(sources, row.Detail.ArtifactHashes[0]), earlier
 	}
-	return sources
+	// Once a pre-merge verifier run ends without proving a required fail_on_base check,
+	// or records a non-pass result on one, fallback review is required and only an
+	// approval of this delivery clears it (a later passing retry must not).
+	for _, r := range runs {
+		if r.Role == domain.RunVerifier && r.IntentRev == d.Intent.Rev &&
+			r.ShadowProposalID == nil && r.EndedAt != nil && matches[r.ID] && !published[r.ID] &&
+			!passedRun[r.ID] {
+			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
+		}
+	}
+	for _, p := range fobProbes {
+		if p.Result != domain.VerificationPass && !passedRun[p.RunID] {
+			return false, false, ReasonSmallDeliveryFailOnBaseUnproven, nil
+		}
+	}
+	if len(passedRun) > 0 {
+		return true, false, ReasonSmallDeliverySkipsReviewer, nil
+	}
+	return false, true, "", nil
 }
 
 // DeliveryProgress derives fleet acceptance prerequisites from the current delivery

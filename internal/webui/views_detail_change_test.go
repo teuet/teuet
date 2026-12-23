@@ -114,6 +114,13 @@ func (f *changeDetailFixture) startChange(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(body))
 	})
+	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		rows := f.auditOverride
+		if rows == nil {
+			rows = historyRows(r.URL.Query().Get("dossier_id"), 17)
+		}
+		writeTestJSON(w, 200, rows)
+	})
 	mux.HandleFunc("/api/v1/actions/", func(w http.ResponseWriter, r *http.Request) { writeTestJSON(w, 200, map[string]any{"found": false}) })
 	mux.Handle("/", webui.Handler())
 	srv := httptest.NewServer(mux)

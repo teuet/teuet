@@ -505,20 +505,21 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	kr := decodeID(t, p.runJSON("kr", "add", "--objective", string(obj), "--title", "End to end M2"))
 	repo := decodeID(t, p.runJSON("repo", "add", "--path", g.root, "--all"))
 	targetJSON := `{"repo_id":"` + string(repo) + `","paths_hint":["delivery.txt"]}`
-	probeCheck := `{"id":"probe-1","kind":"probe","spec":"true","required":true}`
+	probe1 := `{"id":"probe-1","kind":"probe","spec":"test -f delivery.txt","required":true,"fail_on_base":true}`
+	probe2 := `{"id":"probe-1","kind":"probe","spec":"test $(git rev-list --count HEAD) -ge 3","required":true,"fail_on_base":true}`
 
 	// Create d1 and d2 while only exec-node (model low) is online so exec-node deterministically
 	// runs both workers at baseline $10/run without stealing node-audit's mid-tier auditor/proposer
-	// runs. Complexity S keeps the workers at the low base tier.
+	// runs. Complexity S with fail_on_base keeps the workers at the low base tier and skips review.
 	d1 := decodeID(t, p.runJSON(
 		"dossier", "add", "--kr", string(kr), "--goal", "Primary scoped feature",
-		"--tag", "service", "--check", probeCheck, "--repo-target", targetJSON, "--complexity", "S",
+		"--tag", "service", "--check", probe1, "--repo-target", targetJSON, "--complexity", "S",
 	))
 	// d2 is code too, so it owes a passing probe as well as the human sign-off.
 	humanCheck := `{"id":"human-1","kind":"human","spec":"human signoff","required":true}`
 	d2 := decodeID(t, p.runJSON(
 		"dossier", "add", "--kr", string(kr), "--goal", "Audited scoped feature", "--tag", "service",
-		"--check", probeCheck, "--check", humanCheck, "--repo-target", targetJSON, "--depends-on", string(d1), "--complexity", "S",
+		"--check", probe2, "--check", humanCheck, "--repo-target", targetJSON, "--depends-on", string(d1), "--complexity", "S",
 	))
 	p.authorizeMerge(d1, "refs/heads/main")
 

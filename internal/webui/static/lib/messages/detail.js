@@ -82,6 +82,7 @@ export const messages = {
   "detail.skip.done_before_stage": { en: "skipped (done before this stage)", zh: "已跳过（事项已完成）" },
   "detail.skip.item_cancelled": { en: "skipped (item cancelled)", zh: "已跳过（事项已取消）" },
   "detail.skip.no_command_checks": { en: "skipped (no command checks)", zh: "已跳过（无命令检查）" },
+  "detail.skip.small_delivery_skips_reviewer": { en: "skipped (proven by fail_on_base check)", zh: "已跳过（已由基线失败检查证明）" },
   "detail.skip.run_interrupted": { en: "run interrupted", zh: "运行已中断" },
   "detail.skip.run_cancelled": { en: "run cancelled", zh: "运行已取消" },
   "detail.attempts.workerReport": { en: "Worker report", zh: "执行者报告" },

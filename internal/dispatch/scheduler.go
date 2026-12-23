@@ -732,11 +732,16 @@ queue:
 				return PullResult{}, err
 			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
-				reviewed, published, err := DeliveryProgress(ctx, tx, d)
+				review, err := DeliveryReview(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
 				}
-				if grant != nil && !reviewed && run.ShadowProposalID == nil && pinned == nil {
+				published, err := DeliveryPublished(ctx, tx, d, review)
+				if err != nil {
+					return PullResult{}, err
+				}
+				reviewed := review.Cleared
+				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue

@@ -402,11 +402,11 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	return ff
 }
 
-// smallDelivery stores the delivered d as a change small enough to need no reviewer, with its check passed.
+// smallDelivery stores the delivered d as a change small enough to need no reviewer, with its fail_on_base check passed.
 func (ff *fleetFixture) smallDelivery(d domain.Dossier) domain.Dossier {
 	ff.t.Helper()
 	d.ComplexityTier = ptr(domain.ComplexityS)
-	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."})
+	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./...", FailOnBase: true})
 	put(&ff.db.tx.dossiers, d.ID, d)
 	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, "worker", &d.ID, ff.clock.at)
 	done.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
@@ -993,7 +993,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "local branch refused", refused("refs/heads/main"), true)
 		equal(t, "external target refused", refused(external), false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-		ff.smallDelivery(d)
+		put(&ff.db.tx.dossiers, d.ID, d)
 		equal(t, "external target of the first of several refused", refused(external), false)
 		for _, target := range []string{"repo-1:refs/heads/main", "repo-1:" + external} {
 			equal(t, "several repositories refuse "+target, refused(target), true)

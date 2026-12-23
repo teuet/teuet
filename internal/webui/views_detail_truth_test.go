@@ -108,3 +108,44 @@ func TestCardCountsAccountForNumberGaps(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewSkipReasonAndHistoryReasonCode(t *testing.T) {
+	t.Parallel()
+	f := newChangeDetailFixture()
+	revProven := step("review", "skipped", 0)
+	revProven["skip_reason"] = "small_delivery_skips_reviewer"
+	revLanded := step("review", "skipped", 0)
+	revLanded["skip_reason"] = "landed_before_stage"
+	f.boardOverride = f.board()
+	kr := f.boardOverride["lanes"].([]any)[0].(map[string]any)["key_results"].([]any)[0].(map[string]any)
+	kr["rows"] = []any{
+		cellOf("d-w9", "O4.KR1.W1", "Small item proven by check", "confirmed", "confirm", "passed", false, revProven),
+		cellOf("d-w10", "O4.KR1.W2", "Item landed before review", "confirmed", "confirm", "passed", false, revLanded),
+	}
+	f.auditOverride = []map[string]any{
+		{
+			"event_id": "ev-skip", "kind": "dossier_touched", "entity_kind": "dossier",
+			"entity_id": "d-w9", "dossier_id": "d-w9", "actor": map[string]any{"id": "l0", "kind": "system"},
+			"at":     "2026-12-01T08:00:00Z",
+			"detail": map[string]any{"reason_code": "small_delivery_skips_reviewer", "artifact_hashes": []string{hashA}},
+		},
+		{
+			"event_id": "ev-unproven", "kind": "dossier_touched", "entity_kind": "dossier",
+			"entity_id": "d-w9", "dossier_id": "d-w9", "actor": map[string]any{"id": "l0", "kind": "system"},
+			"at":     "2026-12-01T07:00:00Z",
+			"detail": map[string]any{"reason_code": "small_delivery_fail_on_base_unproven", "artifact_hashes": []string{changePatchHash}},
+		},
+	}
+
+	p := openChangePage(t, f, 1280, 900, false)
+	p.open("O4.KR1.W1", "review")
+	p.eq("check-proven skip text", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "skipped (proven by fail_on_base check)")
+
+	p.Click(t, `[data-history] summary`)
+	p.Wait(t, `document.querySelectorAll("[data-history] [data-event]").length === 2`)
+	p.eq("skip reason in History", `String(/small delivery skips reviewer/.test(document.querySelector("[data-history]").textContent))`, "true")
+	p.eq("unproven reason in History", `String(/small delivery fail on base unproven/.test(document.querySelector("[data-history]").textContent))`, "true")
+
+	p.open("O4.KR1.W2", "review")
+	p.eq("landed-before-stage text", `document.querySelector('[data-stage="review"] .ip-meta').textContent`, "skipped (landed before this stage)")
+}

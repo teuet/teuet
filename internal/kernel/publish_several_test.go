@@ -22,12 +22,13 @@ func manifestOf(commits ...domain.Artifact) (domain.Artifact, []domain.Repositor
 	return out, repos
 }
 
-// deliverSeveral records a small worker delivery of repos, whose required check passed.
-func (ff *fleetFixture) deliverSeveral(d domain.Dossier, manifest domain.Artifact, repos []domain.RepositoryDelivery) domain.Dossier {
+// deliverSeveral records a multi-repo worker delivery of repos, whose required check passed.
+func (ff *fleetFixture) deliverSeveral(d domain.Dossier, manifest domain.Artifact, repos []domain.RepositoryDelivery, approved bool) domain.Dossier {
 	ff.t.Helper()
 	ctx := ff.t.Context()
 	d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: manifest.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-	d = ff.smallDelivery(d)
+	d.Intent.Acceptance = []domain.Check{{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."}}
+	put(&ff.db.tx.dossiers, d.ID, d)
 	raw := unwrap(json.Marshal(repos))(ff.t)
 	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, "worker", &d.ID, ff.clock.at)
 	done.Detail.ArtifactHashes, done.Detail.Changes = []domain.Hash{manifest.SHA256}, []domain.FieldChange{
@@ -36,6 +37,33 @@ func (ff *fleetFixture) deliverSeveral(d domain.Dossier, manifest domain.Artifac
 	delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
 	delivered.Detail.ReasonCode, delivered.Detail.ArtifactHashes = "run_receipt", []domain.Hash{manifest.SHA256}
 	check(ff.t, ff.db.tx.AppendEvent(ctx, delivered))
+	probe := domain.ProbeResult{
+		ID: ff.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: manifest.SHA256,
+		CheckID: "check-1", RunID: "run-1", Result: domain.VerificationPass, RecordedAt: ff.clock.at,
+	}
+	ff.db.tx.probes = append(ff.db.tx.probes, probe)
+	check(ff.t, ff.db.tx.AppendEvent(ctx, processorEvent(ff.ids, domain.EventProbeRecorded, domain.EntityProbe, probe.ID, &d.ID, ff.clock.at)))
+	if approved {
+		revRun := domain.Run{
+			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, Runtime: "claude", NodeID: ff.node.ID,
+			LeaseEpoch: 1, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: ptr(ff.clock.at), Outcome: ptr(domain.RunSucceeded),
+		}
+		put(&ff.db.tx.runs, revRun.ID, revRun)
+		leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, revRun.ID, &d.ID, ff.clock.at)
+		leased.Detail.ArtifactHashes = []domain.Hash{manifest.SHA256}
+		check(ff.t, ff.db.tx.AppendEvent(ctx, leased))
+		v := domain.Verdict{
+			ID: ff.ids.NewID(), DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: manifest.SHA256,
+			Principal: domain.Principal{ID: revRun.ID, Kind: domain.PrincipalRun}, Provenance: domain.VerdictAgent,
+			Decision: domain.DecisionApprove, IdempotencyKey: dispatch.ReviewDispositionKey(revRun), CreatedAt: ff.clock.at,
+		}
+		ff.db.tx.verdicts = append(ff.db.tx.verdicts, v)
+		ev := processorEvent(ff.ids, domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID, ff.clock.at)
+		ev.Detail.ReasonCode = dispatch.ReviewDispositionCode
+		ev.Detail.RelatedIDs = []domain.ID{revRun.ID}
+		ev.Detail.ArtifactHashes = []domain.Hash{manifest.SHA256, manifest.SHA256}
+		check(ff.t, ff.db.tx.AppendEvent(ctx, ev))
+	}
 	return d
 }
 
@@ -56,7 +84,7 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	alice, bob, edited := artifact(domain.ArtifactCommit, "alice"), artifact(domain.ArtifactCommit, "bob"), artifact(domain.ArtifactCommit, "edited outside")
 	old, repos := manifestOf(alice, bob)
-	d = ff.deliverSeveral(d, old, repos)
+	d = ff.deliverSeveral(d, old, repos, true)
 	expires := ff.clock.at.Add(dispatch.LeaseTTL)
 	run := domain.Run{ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1, LeaseExpiresAt: &expires,
 		LeaseNonceHash: dispatch.LeaseNonceHash("nonce"), IntentRev: d.Intent.Rev, PolicyPackVer: d.PolicyPackVer, StartedAt: ff.clock.at}
@@ -111,7 +139,7 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 	// A small rework of the second repository repeats content nobody approved: still reviewed.
 	fixed := artifact(domain.ArtifactCommit, "bob's correction")
 	rework, entries := manifestOf(edited, fixed)
-	d = ff.deliverSeveral(d, rework, entries)
+	d = ff.deliverSeveral(d, rework, entries, false)
 	equal(t, "rework cleared by its size", unwrap(dispatch.DeliveryReview(ctx, &ff.db.tx, d))(t).Cleared, false)
 
 	c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}

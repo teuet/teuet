@@ -618,12 +618,14 @@ function historyRow(e) {
     .map((c) => ({ field: c.field, before: fmtChangeValue(c.before), after: fmtChangeValue(c.after) }))
     .filter((c) => c.before !== null && c.after !== null)
     .slice(0, 4);
+  const parts = [];
+  if (e.detail?.reason_code) parts.push(String(e.detail.reason_code).replace(/_/g, " "));
+  if (changes.length) parts.push(changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join("; "));
   return el("div", { class: "ip-row ip-history-row", dataset: { event: e.event_id } },
     el("span", { class: "muted small mono", title: e.at }, e.at ? fmtRelative(e.at) : ""),
     el("span", { class: "ip-history-kind" }, String(e.kind || "").replace(/_/g, " ")),
     el("span", { class: "muted small" }, e.actor?.id || ""),
-    changes.length ? el("span", { class: "ip-history-changes muted small" },
-      changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join("; ")) : null);
+    parts.length ? el("span", { class: "ip-history-changes muted small" }, parts.join(" · ")) : null);
 }
 
 // renderHistoryRows folds every event but the latest HISTORY_PAGE behind a disclosure, same

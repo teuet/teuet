@@ -449,16 +449,37 @@ func hashHex(seed string) domain.Hash {
 	return domain.SideEffectOpID(domain.ID(seed), 1, domain.ActionPush, seed)
 }
 
-// smallDelivery stores d as delivered with a change small enough to need no reviewer.
+// smallDelivery stores d as delivered with a change small enough to need no reviewer, proven by a fail_on_base check.
 func (tx *fakeTx) smallDelivery(d domain.Dossier, now time.Time) domain.Dossier {
 	tier := domain.ComplexityS
 	d.ComplexityTier, d.State = &tier, domain.DossierDelivered
 	d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery"), IntentRev: d.Intent.Rev, DeliveredAt: now}
+	var checkID domain.ID
+	d.Intent.Acceptance = append([]domain.Check(nil), d.Intent.Acceptance...)
+	for i := range d.Intent.Acceptance {
+		if d.Intent.Acceptance[i].Required && d.Intent.Acceptance[i].Kind == domain.CheckProbe {
+			d.Intent.Acceptance[i].FailOnBase = true
+			checkID = d.Intent.Acceptance[i].ID
+			break
+		}
+	}
+	if checkID == "" {
+		checkID = "chk-fob"
+		d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: checkID, Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true})
+	}
 	tx.dossiers[d.ID] = d
-	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &d.ID, Detail: domain.EventDetail{
-		ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
-		Changes:        []domain.FieldChange{{Field: FileStatsField, After: []byte(`[{"path":"a.go","added":1}]`)}},
-	}})
+	probeID := domain.ID("probe-" + string(d.ID))
+	tx.probes = append(tx.probes, domain.ProbeResult{
+		ID: probeID, DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256,
+		CheckID: checkID, RunID: "verify-1", Result: domain.VerificationPass, RecordedAt: now,
+	})
+	tx.audit = append(tx.audit,
+		domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &d.ID, Detail: domain.EventDetail{
+			ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
+			Changes:        []domain.FieldChange{{Field: FileStatsField, After: []byte(`[{"path":"a.go","added":1}]`)}},
+		}},
+		domain.AuditRow{Kind: domain.EventProbeRecorded, EntityID: probeID, DossierID: &d.ID},
+	)
 	return d
 }
 

@@ -199,6 +199,16 @@ func (d IntentDraft) HasRequiredCommandCheck() bool {
 	return false
 }
 
+// HasRequiredFailOnBaseCheck reports whether a required command check declares fail_on_base.
+func (d IntentDraft) HasRequiredFailOnBaseCheck() bool {
+	for _, check := range d.Acceptance {
+		if check.Required && check.Kind.IsCommand() && check.FailOnBase {
+			return true
+		}
+	}
+	return false
+}
+
 // Intent is a kernel-numbered, content-hashed goal and checklist (SPEC §2.1).
 type Intent struct {
 	IntentDraft

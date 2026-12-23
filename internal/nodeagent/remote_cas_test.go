@@ -262,7 +262,7 @@ func TestWithheldEvidenceIsNotEnvironment(t *testing.T) {
 			Intent: domain.IntentDraft{
 				Goal: "Verify evidence withholding",
 				Acceptance: []domain.Check{{
-					ID: "unit-check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true,
+					ID: "unit-check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true,
 				}},
 			},
 			RepoTargets: []domain.RepoTarget{{RepoID: repo.ID, PathsHint: []string{"alice.txt"}}},

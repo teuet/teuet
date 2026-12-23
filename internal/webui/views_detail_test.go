@@ -21,13 +21,14 @@ const strictCSP = "default-src 'self'; style-src 'self'; script-src 'self'"
 // detailFixture fakes L0 for the item detail panel: one board with four items, their dossier views, and the write
 // routes, recording every write with its arrival time. A page that mounts the real lib modules is served beside it.
 type detailFixture struct {
-	mu        sync.Mutex
-	kind      string        // principal kind served by /auth/me
-	mode      string        // write answer: ok | refuse | hang
-	hold      chan struct{} // while non-nil, dossier views wait for it to close
-	holdWrite chan struct{} // while non-nil, write responses wait for it to close
-	posts     []detailPost
-	gets      map[string]int
+	mu            sync.Mutex
+	kind          string        // principal kind served by /auth/me
+	mode          string        // write answer: ok | refuse | hang
+	hold          chan struct{} // while non-nil, dossier views wait for it to close
+	holdWrite     chan struct{} // while non-nil, write responses wait for it to close
+	posts         []detailPost
+	gets          map[string]int
+	auditOverride []map[string]any
 }
 
 type detailPost struct {
@@ -415,8 +416,12 @@ func (f *detailFixture) start(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.gets["/api/v1/audit"]++
+		rows := f.auditOverride
 		f.mu.Unlock()
-		writeTestJSON(w, 200, historyRows(r.URL.Query().Get("dossier_id"), 17))
+		if rows == nil {
+			rows = historyRows(r.URL.Query().Get("dossier_id"), 17)
+		}
+		writeTestJSON(w, 200, rows)
 	})
 	write := func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any

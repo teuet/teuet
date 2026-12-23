@@ -28,7 +28,6 @@ import (
 const (
 	reasonReviewerVerifierConcurrent       = "reviewer_verifier_concurrent"
 	reasonPostMergeVerifierSkippedSameTree = "postmerge_verifier_skipped_same_tree"
-	reasonSmallDeliverySkipsReviewer       = "small_delivery_skips_reviewer"
 )
 
 // noteDecision records a deterministic pipeline-latency policy decision on the dossier's audit
@@ -46,11 +45,26 @@ func (c command) noteDecision(d domain.Dossier, reasonCode string) error {
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return row.Detail.ReasonCode == reasonCode }) {
+	var art domain.Hash
+	if d.Delivery != nil {
+		art = d.Delivery.ArtifactSHA256
+	}
+	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		if row.Detail.ReasonCode != reasonCode {
+			return false
+		}
+		if art == "" {
+			return len(row.Detail.ArtifactHashes) == 0
+		}
+		return slices.Contains(row.Detail.ArtifactHashes, art)
+	}) {
 		return nil
 	}
 	ev := c.event(domain.EventDossierTouched, domain.EntityDossier, d.ID, &d.ID)
 	ev.Detail.ReasonCode = reasonCode
+	if art != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{art}
+	}
 	return c.tx.AppendEvent(c.ctx, ev)
 }
 
@@ -1323,18 +1337,17 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	if review.Small {
-		if err := c.noteDecision(d, reasonSmallDeliverySkipsReviewer); err != nil {
+	if review.SmallReason != "" {
+		if err := c.noteDecision(d, review.SmallReason); err != nil {
 			return d, err
 		}
 	}
 
 	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
-	// Review is queued unconditionally whenever it is still outstanding, whatever else is
-	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
-	// below decides the verifier/merge side independently, never gating this on it).
-	if !reviewed && trial == nil {
+	// Review is queued unconditionally whenever it is still outstanding, except while a
+	// complexity-S delivery waits for its fail_on_base check to prove the change (SPEC §4.4).
+	if !reviewed && !review.SmallPending && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
