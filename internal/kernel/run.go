@@ -293,7 +293,16 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
 	if req.DeliverySHA256 == nil && len(req.RepoDeliveries) > 0 {
-		return receiptEvidence{}, invalid("repository commits require a delivery manifest")
+		if req.Outcome != domain.RunFailed {
+			return receiptEvidence{}, invalid("repository commits require a delivery manifest")
+		}
+		seen := make(map[domain.ID]bool, len(req.RepoDeliveries))
+		for _, repo := range req.RepoDeliveries {
+			if seen[repo.RepoID] || evidence.artifacts[repo.CommitSHA256].Type != domain.ArtifactCommit {
+				return receiptEvidence{}, invalid("stopped repository commits must pin distinct commit artifacts")
+			}
+			seen[repo.RepoID] = true
+		}
 	}
 	req.ChangedPaths = paths
 	req.FileStats = fileStats

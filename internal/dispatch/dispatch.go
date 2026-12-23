@@ -129,6 +129,9 @@ type PullResult struct {
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	// CommitBundles lists CAS bundle artifacts (ArtifactOther) carrying git objects for
+	// stopped-worker commits so another node can unbundle before replaying.
+	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): named in the brief as the reviewer's required citation evidence.
 	ChangedPaths []string

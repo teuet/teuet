@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1613,7 +1614,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					preparedBase = strings.TrimSpace(h)
 				}
 				if priorDeliveryOID != "" && preparedBase != "" {
-					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID)
+					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID, pull.CommitBundles)
 				}
 			}
 		}
@@ -2154,18 +2155,27 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			failReceipt(&receipt, plugin.ErrorEnvironment, "record worker HEAD: %v", err)
 		default:
 			receipt.Artifacts = []domain.Artifact{art}
+			if len(pull.RepoIDs) > 1 {
+				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, patchBase, commitRef); err == nil {
+					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
+				}
+			}
 			receipt.DeliverySHA256 = &art.SHA256
 			receipt.PatchIdentity = merge.PatchIdentity(ctx, commitRoot, patchBase, tip)
 			a.describeChange(ctx, commitRoot, tip, patchBase, &receipt)
 		}
 	}
-	if !readOnly && !bundled && !pull.DesignRun && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) && a.cfg.CASRoot != "" {
+	if !readOnly && !bundled && !pull.DesignRun && receipt.Outcome == domain.RunFailed && receipt.ErrorClass == string(plugin.ErrorFailure) &&
+		(a.cfg.CASRoot != "" || a.cfg.CASPresigner != nil) {
 		// The worker stopped, but it may have left a commit: L0 has it checked (SPEC §4.5).
 		tip, err := merge.RunGit(ctx, commitRoot, "rev-parse", "--verify", commitRef+"^{commit}")
 		tip = strings.TrimSpace(tip)
 		if base := cmp.Or(patchBase, preHEAD); err == nil && !noNewCommit(tip, base, priorDeliveryOID, replayedOID) {
-			if art, err := plugin.PutCommit(a.cfg.CASRoot, tip); err == nil {
+			if art, err := a.putCommit(tip); err == nil {
 				receipt.Artifacts = []domain.Artifact{art}
+				if bundleArt, err := a.putCommitBundle(ctx, commitRoot, base, commitRef); err == nil {
+					receipt.Artifacts = append(receipt.Artifacts, bundleArt)
+				}
 				a.describeChange(ctx, commitRoot, tip, base, &receipt)
 			}
 		}
@@ -2198,14 +2208,14 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
 
 // replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
-// when its Git object exists on this node and replays cleanly. Missing commits or conflicts
-// leave the fresh worktree at its prepared base (SPEC §8.7).
-func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID string) string {
+// when its Git object exists on this node (or can be applied from a scanned CAS patch) and
+// replays cleanly. Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID string, bundles []domain.Hash) string {
 	if commitOID == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
 		return ""
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
-		return ""
+		return a.applyCommitFromBundles(ctx, wtPath, baseOID, commitOID, bundles)
 	}
 	replayedOID, err := replay(ctx, repoRoot, baseOID, commitOID)
 	if err != nil || replayedOID == "" || replayedOID == baseOID {
@@ -2219,6 +2229,77 @@ func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, bas
 		return ""
 	}
 	return replayedOID
+}
+
+func (a *agent) putCommitBundle(ctx context.Context, root, base, ref string) (domain.Artifact, error) {
+	tip, err := merge.RunGit(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	tip = strings.TrimSpace(tip)
+	args := []string{"format-patch", "--stdout", "--binary"}
+	if base != "" {
+		args = append(args, base+".."+tip)
+	} else {
+		args = append(args, "-1", tip)
+	}
+	patchOut, err := merge.RunGit(ctx, root, args...)
+	if err != nil {
+		return domain.Artifact{}, err
+	}
+	if strings.TrimSpace(patchOut) == "" {
+		return domain.Artifact{}, errors.New("empty commit patch")
+	}
+	scan := a.scanContent
+	if scan == nil {
+		scan = cas.ScanContent
+	}
+	sanitized, status := scan(domain.ArtifactPatch, []byte(patchOut))
+	if status == domain.ScanBlocked {
+		return domain.Artifact{}, errors.New(domain.PatchWithheldSecretScan)
+	}
+	framed, digest := cas.Envelope(domain.ArtifactOther, 1, sanitized)
+	return a.putArtifact(domain.ArtifactOther, framed, digest, "evidence", status)
+}
+
+func (a *agent) applyCommitFromBundles(ctx context.Context, wtPath, baseOID, commitOID string, bundles []domain.Hash) string {
+	prefix := []byte("other\x001\x00")
+	marker := []byte("From " + commitOID + " ")
+	for _, hash := range bundles {
+		content, err := a.store.get(ctx, a.cfg.CASRoot, a.client, hash)
+		if err != nil {
+			continue
+		}
+		raw, ok := bytes.CutPrefix(content, prefix)
+		if !ok || !bytes.Contains(raw, marker) {
+			continue
+		}
+		tmp, err := os.CreateTemp("", "teuet-patch-*.mbox")
+		if err != nil {
+			continue
+		}
+		tmpPath := tmp.Name()
+		_, writeErr := tmp.Write(raw)
+		closeErr := tmp.Close()
+		if writeErr == nil && closeErr == nil {
+			_, amErr := merge.RunGit(ctx, wtPath, "-c", "core.hooksPath="+os.DevNull,
+				"-c", "user.name=teuet", "-c", "user.email=teuet@example.invalid",
+				"-c", "commit.gpgsign=false", "am", "--3way", tmpPath)
+			if amErr == nil {
+				_ = os.Remove(tmpPath)
+				if head, err := merge.RunGit(ctx, wtPath, "rev-parse", "--verify", "HEAD"); err == nil {
+					if head = strings.TrimSpace(head); head != "" && head != baseOID {
+						return head
+					}
+				}
+				return ""
+			}
+			_, _ = merge.RunGit(ctx, wtPath, "am", "--abort")
+			_, _ = merge.RunGit(ctx, wtPath, "reset", "--hard", baseOID)
+		}
+		_ = os.Remove(tmpPath)
+	}
+	return ""
 }
 
 func noNewCommit(tip, base, priorDelivery, replayed string) bool {

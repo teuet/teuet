@@ -81,6 +81,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Start the next worker round of an item from a stopped round's commit on any machine, even when that commit did not become the item's delivery.
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
 - **Security fix.** Keep protected branches guarded when Git sets `core.hooksPath`,

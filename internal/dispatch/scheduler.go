@@ -341,7 +341,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 						return EnqueueResult{Cause: "sample review retry backoff"}, nil
 					}
 				}
-				_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+				_, refs, commits, _, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return EnqueueResult{}, err
 				}
@@ -1147,7 +1147,7 @@ queue:
 			}
 		}
 
-		repoIDs, baseRefs, deliverySHA256s, sharedTargets, err := leaseTargets(ctx, tx, dossierPtr, leased)
+		repoIDs, baseRefs, deliverySHA256s, sharedTargets, commitBundles, err := leaseTargets(ctx, tx, dossierPtr, leased)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1183,10 +1183,12 @@ queue:
 		} else if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
 			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
 		} else if dossierPtr != nil {
-			reviewArtifact, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
+			var singleBundles []domain.Hash
+			reviewArtifact, singleBundles, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
 			if err != nil {
 				return PullResult{}, err
 			}
+			commitBundles = append(commitBundles, singleBundles...)
 		}
 		var transfer Transfer
 		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && leased.ResumeRunID != "" {
@@ -1217,6 +1219,7 @@ queue:
 			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
+			CommitBundles:   commitBundles,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
 			NamedModel:      selected.namedModel,
@@ -2064,7 +2067,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer whose worktree stays on its base ref never
 // sees the delivery it was leased to review, and a review drawn from that checkout is not
 // a review result.
-func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, error) {
+func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, []domain.Hash, error) {
 	if d == nil {
 		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
 			shared := map[domain.ID]string{}
@@ -2078,13 +2081,13 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 				}
 			}
 			if len(shared) > 0 {
-				return nil, nil, nil, shared, nil
+				return nil, nil, nil, shared, nil, nil
 			}
 		}
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	if d.Bundled() {
-		return nil, nil, nil, nil, nil // the lease names repositories to check out only
+		return nil, nil, nil, nil, nil, nil // the lease names repositories to check out only
 	}
 	var ids []domain.ID
 	for _, t := range d.RepoTargets {
@@ -2127,11 +2130,11 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		if len(shared) == 0 {
 			shared = nil
 		}
-		return ids, nil, nil, shared, nil
+		return ids, nil, nil, shared, nil, nil
 	}
 	open, err := openTargets(ctx, tx, *d, run)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	refs := map[domain.ID]string{}
 	for _, t := range open {
@@ -2148,13 +2151,27 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	var deliveries map[domain.ID]domain.Hash
 	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
+		}
+	}
+	var commitBundles []domain.Hash
+	if delivers {
+		var stopped map[domain.ID]domain.Hash
+		stopped, commitBundles, err = latestStoppedRepoCommits(ctx, tx, *d)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		if len(stopped) > 0 {
+			if deliveries == nil {
+				deliveries = make(map[domain.ID]domain.Hash, len(stopped))
+			}
+			maps.Copy(deliveries, stopped)
 		}
 	}
 	if len(shared) == 0 {
 		shared = nil
 	}
-	return ids, refs, deliveries, shared, nil
+	return ids, refs, deliveries, shared, commitBundles, nil
 }
 
 // repoDirs names the directory of each repository of an item with several, in the workspace of
@@ -2743,22 +2760,180 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 // EnqueueRequest.LowestEffort (a mechanical merge-conflict rebase rework).
 const lowestEffortField = "lowest_effort"
 
-// workerDeliveryArtifact returns the item's latest delivery hash when a worker lease
-// should start from that delivery: non-shadow worker, same intent revision, and either a
-// bundle or an unmerged commit of a single repository.
-func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, error) {
-	if run.Role != domain.RunWorker || run.ShadowProposalID != nil ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) > 1 {
-		return "", nil
+// workerDeliveryArtifact returns the item's latest delivery or stopped-worker commit hash
+// (and any CAS git-bundle hashes for a stopped commit) when a worker lease should start
+// from it: non-shadow worker, same intent revision, and either a bundle or an unmerged
+// commit of a single repository.
+func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, []domain.Hash, error) {
+	if run.Role != domain.RunWorker || run.ShadowProposalID != nil || len(d.RepoTargets) > 1 {
+		return "", nil, nil
 	}
 	if d.Bundled() {
-		return d.Delivery.ArtifactSHA256, nil
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			return d.Delivery.ArtifactSHA256, nil, nil
+		}
+		return "", nil, nil
+	}
+	if stopped, bundles, err := latestStoppedCommit(ctx, tx, d); err != nil || stopped != "" {
+		return stopped, bundles, err
+	}
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return "", nil, nil
 	}
 	_, published, err := DeliveryProgress(ctx, tx, d)
 	if err != nil || published {
-		return "", err
+		return "", nil, err
 	}
-	return d.Delivery.ArtifactSHA256, nil
+	return d.Delivery.ArtifactSHA256, nil, nil
+}
+
+// stoppedWorkerRuns returns failed non-shadow worker runs of d.Intent.Rev that ended after
+// any current delivery of the same intent revision, sorted newest first.
+func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Run, error) {
+	runs, err := tx.Runs(ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	var after time.Time
+	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		after = d.Delivery.DeliveredAt
+	}
+	var stopped []domain.Run
+	for _, r := range runs {
+		if r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.IntentRev == d.Intent.Rev &&
+			r.Outcome != nil && *r.Outcome == domain.RunFailed && r.EndedAt != nil &&
+			(after.IsZero() || r.EndedAt.After(after)) {
+			stopped = append(stopped, r)
+		}
+	}
+	slices.SortStableFunc(stopped, func(a, b domain.Run) int {
+		if c := b.EndedAt.Compare(*a.EndedAt); c != 0 {
+			return c
+		}
+		return b.StartedAt.Compare(a.StartedAt)
+	})
+	return stopped, nil
+}
+
+func runArtifactMap(links []domain.ArtifactLink, intentRev domain.Revision) map[domain.ID][]domain.Hash {
+	byRun := make(map[domain.ID][]domain.Hash)
+	for _, link := range links {
+		if link.RunID != nil && link.IntentRev == intentRev {
+			byRun[*link.RunID] = append(byRun[*link.RunID], link.ArtifactSHA256)
+		}
+	}
+	return byRun
+}
+
+func runBundleHashes(ctx context.Context, tx store.Reader, hashes []domain.Hash) ([]domain.Hash, error) {
+	var bundles []domain.Hash
+	for _, hash := range hashes {
+		art, err := tx.Artifact(ctx, hash)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if art.Type == domain.ArtifactOther {
+			bundles = append(bundles, hash)
+		}
+	}
+	return bundles, nil
+}
+
+// latestStoppedCommit returns the latest commit artifact left by a failed worker run of
+// the current goal revision when it is newer than any current delivery, along with any
+// git-bundle artifacts attached to that run.
+func latestStoppedCommit(ctx context.Context, tx store.Reader, d domain.Dossier) (domain.Hash, []domain.Hash, error) {
+	links, err := tx.ArtifactLinks(ctx, d.ID)
+	if err != nil || len(links) == 0 {
+		return "", nil, err
+	}
+	stopped, err := stoppedWorkerRuns(ctx, tx, d)
+	if err != nil || len(stopped) == 0 {
+		return "", nil, err
+	}
+	byRun := runArtifactMap(links, d.Intent.Rev)
+	for _, r := range stopped {
+		for _, hash := range byRun[r.ID] {
+			art, err := tx.Artifact(ctx, hash)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return "", nil, err
+			}
+			if art.Type == domain.ArtifactCommit {
+				bundles, err := runBundleHashes(ctx, tx, byRun[r.ID])
+				return hash, bundles, err
+			}
+		}
+	}
+	return "", nil, nil
+}
+
+// latestStoppedRepoCommits returns, per repository, the newest commit artifact left by a
+// failed multi-repository worker run of the current goal revision after any current
+// delivery, along with any git-bundle artifacts attached to those runs.
+func latestStoppedRepoCommits(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]domain.Hash, []domain.Hash, error) {
+	stopped, err := stoppedWorkerRuns(ctx, tx, d)
+	if err != nil || len(stopped) == 0 {
+		return nil, nil, err
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return nil, nil, err
+	}
+	byRunRepos := make(map[domain.ID][]domain.RepositoryDelivery)
+	for _, row := range rows {
+		for _, change := range row.Detail.Changes {
+			if change.Field == RepoDeliveriesField {
+				var repos []domain.RepositoryDelivery
+				if json.Unmarshal(change.After, &repos) == nil && len(repos) > 0 {
+					byRunRepos[row.EntityID] = repos
+				}
+			}
+		}
+	}
+	if len(byRunRepos) == 0 {
+		return nil, nil, nil
+	}
+	out := make(map[domain.ID]domain.Hash)
+	var usedRuns []domain.ID
+	for _, r := range stopped {
+		repos := byRunRepos[r.ID]
+		if len(repos) == 0 {
+			continue
+		}
+		used := false
+		for _, rd := range repos {
+			if out[rd.RepoID] == "" && rd.CommitSHA256 != "" {
+				out[rd.RepoID] = rd.CommitSHA256
+				used = true
+			}
+		}
+		if used {
+			usedRuns = append(usedRuns, r.ID)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil, nil
+	}
+	links, err := tx.ArtifactLinks(ctx, d.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	byRun := runArtifactMap(links, d.Intent.Rev)
+	var bundles []domain.Hash
+	for _, runID := range usedRuns {
+		bs, err := runBundleHashes(ctx, tx, byRun[runID])
+		if err != nil {
+			return nil, nil, err
+		}
+		bundles = append(bundles, bs...)
+	}
+	return out, bundles, nil
 }
 
 // queuedBrief returns the brief the enqueuing decision attached to the run, if any, and

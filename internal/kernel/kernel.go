@@ -305,6 +305,8 @@ type PullLeaseResult struct {
 	DeliverySHA256s map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
+	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): the brief lists it as the reviewer's required citation evidence, and the node
 	// rejects a review receipt that cites none of it.

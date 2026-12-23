@@ -88,6 +88,15 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		if part.Outcome != domain.RunSucceeded {
 			receipt.Outcome, receipt.ErrorClass = part.Outcome, part.ErrorClass
 			receipt.ErrorMessage, receipt.RetryAt = part.ErrorMessage, part.RetryAt
+			receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
+			for _, art := range part.Artifacts {
+				if art.Type == domain.ArtifactCommit {
+					receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
+						RepoID: claim.RepoID, CommitSHA256: art.SHA256,
+					})
+					break
+				}
+			}
 			break
 		}
 		if part.DeliverySHA256 == nil {
@@ -134,7 +143,12 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.FileStats = nil
 	}
 	if receipt.Outcome != domain.RunSucceeded {
-		receipt.RepoDeliveries, receipt.ChangedPaths, receipt.FileStats = nil, nil, nil
+		receipt.ChangedPaths, receipt.FileStats = nil, nil
+		receipt.RepoDeliveries = slices.DeleteFunc(receipt.RepoDeliveries, func(rd domain.RepositoryDelivery) bool {
+			return !slices.ContainsFunc(receipt.Artifacts, func(a domain.Artifact) bool {
+				return a.SHA256 == rd.CommitSHA256 && a.Type == domain.ArtifactCommit
+			})
+		})
 		return receipt
 	}
 	artifact, err := a.putDelivery(receipt.RepoDeliveries)
