@@ -733,15 +733,16 @@ type LeaderConfig struct {
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
-	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
+	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
-	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
+	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
-	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
+	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
+	RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
@@ -914,6 +915,9 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		steering = steer.NewWithVerifier(ids, func(ctx context.Context, human domain.ID, message string, at time.Time) (bool, error) {
 			ok, err := cfg.VerifyMessage(ctx, human, message, "", at)
 			if err != nil || !ok {
+				if err == nil {
+					err = errMessageNotConfirmed
+				}
 				return false, messageVerificationRefused(err)
 			}
 			return true, nil

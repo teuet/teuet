@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -51,17 +50,16 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 	if strings.HasPrefix(req.IdempotencyKey, dispatch.ReviewDispositionCode+":") || !hasText(req.IdempotencyKey) || !validHash(req.ArtifactSHA256) {
 		return domain.Verdict{}, invalid("verdict requires an idempotency key and artifact hash")
 	}
-	// Verify at most once even when the ledger retries a serializable write.
-	var once sync.Once
-	var verified bool
+	var relay domain.MessageRelay
+	if req.OnBehalfOf != nil {
+		relay = domain.MessageRelay{OnBehalfOf: *req.OnBehalfOf, SourceMsgID: req.SourceMsgID, Quote: req.Quote}
+	}
+	baseVerify := s.messageVerifier(ctx, relay)
 	var verificationErr error
-	verify := func(at time.Time) bool {
-		once.Do(func() {
-			if s.cfg.VerifyMessage != nil {
-				verified, verificationErr = s.cfg.VerifyMessage(ctx, *req.OnBehalfOf, req.SourceMsgID, req.Quote, at)
-			}
-		})
-		return verified && verificationErr == nil
+	verify := func(at time.Time) (bool, error) {
+		ok, err := baseVerify(at)
+		verificationErr = err
+		return ok, err
 	}
 	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
 		return c.recordVerdict(req, verify)
@@ -76,8 +74,11 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 }
 
 func messageVerificationRefused(err error) error {
-	if err == nil || errors.Is(err, ErrForbidden) {
+	if err == nil {
 		return ErrForbidden
+	}
+	if errors.Is(err, ErrForbidden) {
+		return err
 	}
 	return fmt.Errorf("%v: %w", err, ErrForbidden)
 }
@@ -90,7 +91,7 @@ func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {
 	return code, refs
 }
 
-func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) (domain.Verdict, error) {
+func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) (bool, error)) (domain.Verdict, error) {
 	existing, err := c.tx.VerdictByKey(c.ctx, c.actor.ID, req.IdempotencyKey)
 	if err == nil {
 		if err := c.replayVerdict(existing, req); err != nil {

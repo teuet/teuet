@@ -3,9 +3,11 @@ package kernel
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/domain"
@@ -24,49 +26,56 @@ func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id 
 			return err
 		}
 	}
-	return s.restructure(ctx, actor, func(c command) error {
+	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, false, domain.EntityObjective, id, nil, func(c command) (struct{}, error) {
 		if id == unfiledObjective {
-			return invalid("Unfiled is maintained by the project space")
+			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
 		o, err := c.tx.Objective(ctx, id)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
-		return c.setObjective(o, domain.EventOKREdited, func(next *domain.Objective) {
+		return struct{}{}, c.setObjective(o, domain.EventOKREdited, func(next *domain.Objective) {
 			if title != "" {
 				next.Title = title
 			}
 		}, patch)
 	})
+	return err
 }
 
-func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool) error {
-	return s.restructure(ctx, actor, func(c command) error {
+func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityObjective, id, nil, func(c command) (struct{}, error) {
 		if id == unfiledObjective {
-			return invalid("Unfiled is maintained by the project space")
+			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
 		o, err := c.tx.Objective(ctx, id)
-		if err != nil || o.Closed == closed {
-			return err
+		if err != nil {
+			return struct{}{}, err
 		}
 		kind := domain.EventOKRReopened
 		if closed {
 			kind = domain.EventOKRClosed
+		}
+		if o.Closed == closed {
+			return struct{}{}, c.setObjective(o, kind, func(*domain.Objective) {})
+		}
+		if closed {
 			krs, err := c.krsOf(id)
 			if err != nil {
-				return err
+				return struct{}{}, err
 			}
 			if err := c.requireNoOpenWork(o.Handle.Handle, krs...); err != nil {
-				return err
+				return struct{}{}, err
 			}
 			for _, kr := range krs {
 				if err := c.resolveDeadline(kr.ID, kr.DueOn); err != nil {
-					return err
+					return struct{}{}, err
 				}
 			}
 		}
-		return c.setObjective(o, kind, func(o *domain.Objective) { o.Closed = closed })
+		return struct{}{}, c.setObjective(o, kind, func(o *domain.Objective) { o.Closed = closed })
 	})
+	return err
 }
 
 func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
@@ -76,44 +85,51 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 			return err
 		}
 	}
-	return s.restructure(ctx, actor, func(c command) error {
+	currentOnly := title == "" && patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue != nil
+	_, err := goalMutation(ctx, s, actor, patch.MessageRelay, currentOnly, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
-			return invalid("Unfiled is maintained by the project space")
+			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
 		kr, err := c.tx.KeyResult(ctx, id)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
-		return c.setKeyResult(kr, domain.EventOKREdited, func(next *domain.KeyResult) {
+		return struct{}{}, c.setKeyResult(kr, domain.EventOKREdited, func(next *domain.KeyResult) {
 			if title != "" {
 				next.Title = title
 			}
 		}, patch)
 	})
+	return err
 }
 
 // SetKeyResultClosed closes or reopens a Key Result. Closing ACHIEVES it (SPEC §2.6): allowed
 // whenever its remaining dossiers are all confirmed or cancelled (no open, running, or delivered
 // ones). ClosedAt records when; it is cleared on reopen. Achieved Key Results stay visible
 // everywhere, never hidden.
-func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool) error {
-	return s.restructure(ctx, actor, func(c command) error {
+func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityKeyResult, id, nil, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR {
-			return invalid("Unfiled is maintained by the project space")
+			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
 		kr, err := c.tx.KeyResult(ctx, id)
-		if err != nil || kr.Closed == closed {
-			return err
+		if err != nil {
+			return struct{}{}, err
 		}
 		kind := domain.EventOKRReopened
 		if closed {
 			kind = domain.EventOKRClosed
+		}
+		if kr.Closed == closed {
+			return struct{}{}, c.setKeyResult(kr, kind, func(*domain.KeyResult) {})
+		}
+		if closed {
 			if err := c.requireNoOpenWork(kr.Handle.Handle, kr); err != nil {
-				return err
+				return struct{}{}, err
 			}
 		}
 		at := c.at
-		return c.setKeyResult(kr, kind, func(kr *domain.KeyResult) {
+		return struct{}{}, c.setKeyResult(kr, kind, func(kr *domain.KeyResult) {
 			kr.Closed = closed
 			if closed {
 				kr.ClosedAt = &at
@@ -122,34 +138,36 @@ func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal
 			}
 		})
 	})
+	return err
 }
 
 // MoveKeyResult reparents a KR under another open Objective; its dossiers' handles follow.
-func (s *service) MoveKeyResult(ctx context.Context, actor domain.Principal, id, objectiveID domain.ID) error {
-	return s.restructure(ctx, actor, func(c command) error {
+func (s *service) MoveKeyResult(ctx context.Context, actor domain.Principal, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityKeyResult, id, []domain.ID{objectiveID}, func(c command) (struct{}, error) {
 		if id == domain.UnfiledKR || objectiveID == unfiledObjective {
-			return invalid("Unfiled is maintained by the project space")
+			return struct{}{}, invalid("Unfiled is maintained by the project space")
 		}
 		kr, err := c.tx.KeyResult(ctx, id)
-		if err != nil || kr.ObjectiveID == objectiveID {
-			return err
-		}
-		target, err := c.tx.Objective(ctx, objectiveID)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
-		if target.Closed {
-			return invalid("objective " + target.Handle.Handle + " is closed")
+		if kr.ObjectiveID == objectiveID {
+			return struct{}{}, c.setKeyResult(kr, domain.EventOKRMoved, func(*domain.KeyResult) {})
+		}
+		target, err := c.openDestinationObjective(objectiveID, false)
+		if err != nil {
+			return struct{}{}, err
 		}
 		n, err := c.tx.NextOrdinal(ctx, domain.EntityKeyResult, objectiveID)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
-		return c.setKeyResult(kr, domain.EventOKRMoved, func(kr *domain.KeyResult) {
+		return struct{}{}, c.setKeyResult(kr, domain.EventOKRMoved, func(kr *domain.KeyResult) {
 			kr.ObjectiveID, kr.Handle = objectiveID, domain.NewHandle(target.Handle.Handle, "KR", n)
 			kr.Handle.Alias = kr.Alias
 		})
 	})
+	return err
 }
 
 // MoveDossier rebinds a dossier, in any state, to another open Key Result. Leases, claims, runs,
@@ -253,6 +271,359 @@ func (c command) renumber(objs []domain.Objective, marker string) error {
 	return nil
 }
 
+// goalMutation authorizes a goal add or edit: a person acts directly (with no relay fields), while
+// a supervisor acts only for the person it works for with a verified message (SPEC §7.5), except
+// when reporting only a Key Result's current value. Relayed writes on an emergency Objective (or
+// Key Results under/moving into one) are refused inside the same transaction.
+func goalMutation[T any](ctx context.Context, s *service, actor domain.Principal, relay domain.MessageRelay, allowUnrelayedL3 bool,
+	targetKind domain.EntityKind, targetID domain.ID, extraObjIDs []domain.ID, apply func(command) (T, error),
+) (T, error) {
+	var zero T
+	if !canPlan(actor) {
+		return zero, ErrForbidden
+	}
+	if actor.Kind == domain.PrincipalHuman {
+		if relay.Any() {
+			return zero, ErrForbidden
+		}
+		return mutate(ctx, s, actor, false, apply)
+	}
+	verify := s.messageVerifier(ctx, relay)
+	return mutate(ctx, s, actor, true, func(c command) (T, error) {
+		if !relay.Any() && allowUnrelayedL3 {
+			return apply(c)
+		}
+		if !relay.Any() {
+			return zero, fmt.Errorf("%w: supervisor goal write requires --on-behalf-of, --source-msg-id and --quote", ErrForbidden)
+		}
+		if c.planner == nil || relay.OnBehalfOf != c.planner.MemberID {
+			return zero, fmt.Errorf("%w: supervisor can only act for the person it works for", ErrForbidden)
+		}
+		if err := verifyRelayedMessage(actor, relay, c.at, verify); err != nil {
+			return zero, err
+		}
+		r := relay
+		c.relay = &r
+		if !allowUnrelayedL3 {
+			if err := c.requireNotEmergency(targetKind, targetID, extraObjIDs...); err != nil {
+				return zero, err
+			}
+		}
+		return apply(c)
+	})
+}
+
+func (c command) requireNotEmergency(kind domain.EntityKind, id domain.ID, extraObjIDs ...domain.ID) error {
+	var objIDs []domain.ID
+	switch kind {
+	case domain.EntityObjective:
+		if id != "" {
+			objIDs = append(objIDs, id)
+		}
+	case domain.EntityKeyResult:
+		if id != "" {
+			kr, err := c.tx.KeyResult(c.ctx, id)
+			if err != nil {
+				return err
+			}
+			objIDs = append(objIDs, kr.ObjectiveID)
+		}
+	}
+	objIDs = append(objIDs, extraObjIDs...)
+	for _, oid := range objIDs {
+		o, err := c.tx.Objective(c.ctx, oid)
+		if err != nil {
+			return err
+		}
+		if o.Emergency {
+			return fmt.Errorf("%w: emergency objective stays with the person", ErrForbidden)
+		}
+	}
+	return nil
+}
+
+func (c command) openDestinationObjective(objectiveID domain.ID, reopenHint bool) (domain.Objective, error) {
+	target, err := c.tx.Objective(c.ctx, objectiveID)
+	if err != nil {
+		return domain.Objective{}, err
+	}
+	if target.Closed {
+		if reopenHint {
+			return domain.Objective{}, invalid("objective " + target.Handle.Handle + " is closed; reopen it first: teuet objective reopen " + target.Handle.Handle)
+		}
+		return domain.Objective{}, invalid("objective " + target.Handle.Handle + " is closed")
+	}
+	return target, nil
+}
+
+const relayedGoalRevertedReason = "relayed_goal_reverted"
+
+var relayedGoalKinds = []domain.EventKind{
+	domain.EventOKREntered, domain.EventOKREdited, domain.EventOKRPrioritySet,
+	domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved,
+	domain.EventOKREmergencySet, domain.EventAliasSet,
+}
+
+// RevertRelayedGoal takes back the exact relayed goal audit event id a supervisor made in actor's
+// name (SPEC §7.5), only while it is still the last change of that goal. A new goal is closed; an
+// edited goal is restored; any active work under a closed goal is kept and parked with the reason.
+func (s *service) RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error {
+	if actor.Kind != domain.PrincipalHuman {
+		return ErrForbidden
+	}
+	return s.restructure(ctx, actor, func(c command) error {
+		rows, err := c.tx.Audit(ctx, store.AuditFilter{Kinds: relayedGoalKinds})
+		if err != nil {
+			return err
+		}
+		reverted := make(map[domain.ID]bool)
+		for _, row := range rows {
+			if row.Detail.ReasonCode == relayedGoalRevertedReason && len(row.Detail.RelatedIDs) > 0 {
+				reverted[row.Detail.RelatedIDs[0]] = true
+			}
+		}
+		origIdx := -1
+		for i := range rows {
+			if rows[i].EventID == id && rows[i].Detail.Relay != nil {
+				origIdx = i
+				break
+			}
+		}
+		if origIdx < 0 {
+			return store.ErrNotFound
+		}
+		orig := rows[origIdx]
+		if orig.Detail.Relay.OnBehalfOf != actor.ID {
+			return ErrForbidden
+		}
+		if reverted[orig.EventID] {
+			return invalid("relayed goal change " + string(orig.EventID) + " was already taken back")
+		}
+		return c.revertRelayedGoal(orig, rows[origIdx+1:])
+	})
+}
+
+func (c command) revertRelayedGoal(orig domain.AuditRow, later []domain.AuditRow) error {
+	mark := func(ev *domain.AuditRow) {
+		ev.Detail.ReasonCode = relayedGoalRevertedReason
+		ev.Detail.RelatedIDs = append([]domain.ID{orig.EventID}, ev.Detail.RelatedIDs...)
+		ev.Detail.HumanIntervention = true
+	}
+	parkUnder := func(handle string, krs ...domain.KeyResult) error {
+		dossiers, err := c.tx.Dossiers(c.ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dossiers {
+			if d.State != domain.DossierOpen && d.State != domain.DossierRunning && d.State != domain.DossierDelivered {
+				continue
+			}
+			if !slices.ContainsFunc(krs, func(kr domain.KeyResult) bool { return kr.ID == d.KRID }) {
+				continue
+			}
+			// Another person's item stays as it is: only its person and their supervisor change it.
+			if c.requireMayChangeItem(d.Owner) != nil {
+				continue
+			}
+			reason := domain.ParkReason{Kind: domain.ParkSteer, Text: fmt.Sprintf("goal %s taken back by %s", handle, c.actor.ID)}
+			detail := domain.EventDetail{ReasonCode: relayedGoalRevertedReason, RelatedIDs: []domain.ID{orig.EventID}, HumanIntervention: true}
+			if _, err := c.park(d, reason, detail); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if orig.EntityKind == domain.EntityObjective {
+		o, err := c.tx.Objective(c.ctx, orig.EntityID)
+		if err != nil {
+			return err
+		}
+		if goalChangedSince(orig, later) {
+			return invalid("cannot take back: objective " + o.Handle.Handle + " was changed since; edit it with teuet objective edit " + o.Handle.Handle)
+		}
+		if orig.Kind != domain.EventOKREntered && len(orig.Detail.Changes) == 0 {
+			ev := c.event(orig.Kind, domain.EntityObjective, o.ID, nil)
+			mark(&ev)
+			return c.tx.AppendEvent(c.ctx, ev)
+		}
+		if orig.Kind == domain.EventOKRPrioritySet {
+			before, ok := changeBefore[int](orig.Detail.Changes, "priority")
+			if !ok {
+				return invalid("cannot restore priority")
+			}
+			ev := c.event(domain.EventOKRPrioritySet, domain.EntityObjective, o.ID, nil)
+			mark(&ev)
+			ev.Detail.Changes, err = fieldChange(nil, "priority", o.Priority, before)
+			if err != nil {
+				return err
+			}
+			if len(ev.Detail.Changes) == 0 {
+				return c.tx.AppendEvent(c.ctx, ev)
+			}
+			return c.tx.SetObjectivePriority(c.ctx, o.ID, before, ev)
+		}
+		next, kind := o, orig.Kind
+		switch orig.Kind {
+		case domain.EventOKREntered, domain.EventOKRReopened:
+			kind = domain.EventOKRClosed
+			krs, err := c.krsOf(o.ID)
+			if err != nil {
+				return err
+			}
+			if err := parkUnder(o.Handle.Handle, krs...); err != nil {
+				return err
+			}
+			for _, kr := range krs {
+				if err := c.resolveDeadline(kr.ID, kr.DueOn); err != nil {
+					return err
+				}
+			}
+			next.Closed = true
+		case domain.EventOKRClosed:
+			kind = domain.EventOKRReopened
+			next.Closed = false
+		case domain.EventOKREdited:
+			restoreString(orig.Detail.Changes, "title", &next.Title)
+			restoreID(orig.Detail.Changes, "owner", &next.Owner)
+			restoreString(orig.Detail.Changes, "due_on", &next.DueOn)
+		}
+		ev := c.event(kind, domain.EntityObjective, o.ID, nil)
+		mark(&ev)
+		for _, f := range []struct {
+			name          string
+			before, after any
+		}{
+			{"title", o.Title, next.Title}, {"closed", o.Closed, next.Closed},
+			{"owner", o.Owner, next.Owner}, {"due_on", o.DueOn, next.DueOn},
+		} {
+			if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, f.name, f.before, f.after); err != nil {
+				return err
+			}
+		}
+		if o.DueOn != next.DueOn || (!o.Closed && next.Closed) {
+			if err := c.resolveDeadline(o.ID, o.DueOn); err != nil {
+				return err
+			}
+		}
+		if len(ev.Detail.Changes) == 0 {
+			return c.tx.AppendEvent(c.ctx, ev)
+		}
+		return c.tx.SetObjective(c.ctx, next, ev)
+	}
+	kr, err := c.tx.KeyResult(c.ctx, orig.EntityID)
+	if err != nil {
+		return err
+	}
+	if goalChangedSince(orig, later) {
+		return invalid("cannot take back: kr " + kr.Handle.Handle + " was changed since; edit it with teuet kr edit " + kr.Handle.Handle)
+	}
+	if orig.Kind != domain.EventOKREntered && len(orig.Detail.Changes) == 0 {
+		ev := c.event(orig.Kind, domain.EntityKeyResult, kr.ID, nil)
+		mark(&ev)
+		return c.tx.AppendEvent(c.ctx, ev)
+	}
+	next, kind := kr, orig.Kind
+	switch orig.Kind {
+	case domain.EventOKREntered, domain.EventOKRReopened:
+		kind = domain.EventOKRClosed
+		if err := parkUnder(kr.Handle.Handle, kr); err != nil {
+			return err
+		}
+		next.Closed = true
+		if before, ok := changeBefore[*time.Time](orig.Detail.Changes, "closed_at"); ok && before != nil {
+			next.ClosedAt = before
+		} else {
+			at := c.at
+			next.ClosedAt = &at
+		}
+	case domain.EventOKRClosed:
+		kind = domain.EventOKRReopened
+		next.Closed, next.ClosedAt = false, nil
+	case domain.EventOKREdited:
+		restoreString(orig.Detail.Changes, "title", &next.Title)
+		restoreID(orig.Detail.Changes, "owner", &next.Owner)
+		restoreString(orig.Detail.Changes, "due_on", &next.DueOn)
+		restoreString(orig.Detail.Changes, "target_value", &next.TargetValue)
+		restoreString(orig.Detail.Changes, "current_value", &next.CurrentValue)
+	case domain.EventOKRMoved:
+		beforeObj, ok := changeBefore[domain.ID](orig.Detail.Changes, "objective_id")
+		if !ok {
+			return invalid("cannot restore objective")
+		}
+		if beforeObj != kr.ObjectiveID {
+			target, err := c.openDestinationObjective(beforeObj, true)
+			if err != nil {
+				return err
+			}
+			n, err := c.tx.NextOrdinal(c.ctx, domain.EntityKeyResult, beforeObj)
+			if err != nil {
+				return err
+			}
+			next.ObjectiveID, next.Handle = beforeObj, domain.NewHandle(target.Handle.Handle, "KR", n)
+			next.Handle.Alias = kr.Alias
+		}
+	}
+	ev := c.event(kind, domain.EntityKeyResult, kr.ID, nil)
+	mark(&ev)
+	ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, kr.ObjectiveID, next.ObjectiveID)
+	for _, f := range []struct {
+		name          string
+		before, after any
+	}{
+		{"title", kr.Title, next.Title}, {"closed", kr.Closed, next.Closed}, {"closed_at", kr.ClosedAt, next.ClosedAt},
+		{"objective_id", kr.ObjectiveID, next.ObjectiveID}, {"handle", kr.Handle.Handle, next.Handle.Handle},
+		{"owner", kr.Owner, next.Owner}, {"due_on", kr.DueOn, next.DueOn},
+		{"target_value", kr.TargetValue, next.TargetValue}, {"current_value", kr.CurrentValue, next.CurrentValue},
+	} {
+		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, f.name, f.before, f.after); err != nil {
+			return err
+		}
+	}
+	if kr.DueOn != next.DueOn || (!kr.Closed && next.Closed) {
+		if err := c.resolveDeadline(kr.ID, kr.DueOn); err != nil {
+			return err
+		}
+	}
+	if len(ev.Detail.Changes) == 0 {
+		return c.tx.AppendEvent(c.ctx, ev)
+	}
+	return c.tx.SetKeyResult(c.ctx, next, ev)
+}
+
+func goalChangedSince(orig domain.AuditRow, later []domain.AuditRow) bool {
+	for _, row := range later {
+		if row.EntityKind == orig.EntityKind && row.EntityID == orig.EntityID {
+			return true
+		}
+	}
+	return false
+}
+
+func changeBefore[T any](changes []domain.FieldChange, field string) (T, bool) {
+	var zero T
+	for _, ch := range changes {
+		if ch.Field == field {
+			var v T
+			if err := json.Unmarshal(ch.Before, &v); err == nil {
+				return v, true
+			}
+		}
+	}
+	return zero, false
+}
+
+func restoreString(changes []domain.FieldChange, field string, dst *string) {
+	if v, ok := changeBefore[string](changes, field); ok {
+		*dst = v
+	}
+}
+
+func restoreID(changes []domain.FieldChange, field string, dst *domain.ID) {
+	if v, ok := changeBefore[domain.ID](changes, field); ok {
+		*dst = v
+	}
+}
+
 // restructure applies a goal edit. Only an L3 credential needs a session proof for it: a person
 // changes goals beside any supervisor, and a supplied proof is still checked (SPEC §8.3).
 func (s *service) restructure(ctx context.Context, actor domain.Principal, apply func(command) error) error {
@@ -288,6 +659,10 @@ func (c command) setObjective(o domain.Objective, kind domain.EventKind, change 
 		return err
 	}
 	if len(ev.Detail.Changes) == 0 {
+		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+			return err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
 		return nil
 	}
 	if o.DueOn != next.DueOn || (!o.Closed && next.Closed) {
@@ -295,7 +670,11 @@ func (c command) setObjective(o domain.Objective, kind domain.EventKind, change 
 			return err
 		}
 	}
-	return c.tx.SetObjective(c.ctx, next, ev)
+	if err := c.tx.SetObjective(c.ctx, next, ev); err != nil {
+		return err
+	}
+	domain.RecordEventID(c.ctx, ev.EventID)
+	return nil
 }
 
 func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change func(*domain.KeyResult), fields ...domain.GoalFields) error {
@@ -316,7 +695,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 	}
 	ev.Detail.RelatedIDs = []domain.ID{kr.ObjectiveID, next.ObjectiveID}
 	patch := domain.FirstGoalFields(fields)
-	if patch.CurrentValue != nil && c.actor.Kind == domain.PrincipalL3 {
+	if patch.CurrentValue != nil && c.actor.Kind == domain.PrincipalL3 && c.relay == nil {
 		owner := kr.Owner
 		if owner == "" {
 			dossiers, err := c.tx.Dossiers(c.ctx)
@@ -333,6 +712,10 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 		return err
 	}
 	if len(ev.Detail.Changes) == 0 {
+		if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
+			return err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
 		return nil
 	}
 	if kr.DueOn != next.DueOn || (!kr.Closed && next.Closed) {
@@ -356,6 +739,7 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 			}
 		}
 	}
+	domain.RecordEventID(c.ctx, ev.EventID)
 	return nil
 }
 

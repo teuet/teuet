@@ -585,6 +585,7 @@ type EventDetail struct {
 	Uncertainties     []UncertaintyClass `json:"uncertainties,omitempty"`
 	Reclaim           *ReclaimReceipt    `json:"reclaim,omitempty"`
 	Action            *ActionMark        `json:"action,omitempty"`
+	Relay             *MessageRelay      `json:"relay,omitempty"`
 
 	Decision *DecisionLog `json:"decision,omitempty"`
 }

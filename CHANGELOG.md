@@ -35,6 +35,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in one bounded and redacted reference block. Delivered files are readable in the run's temporary directory.
   `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
 - Worker briefs include the item's own marked, bounded history from the ledger (latest two rounds in full with runtime/model, closing lines, rejection reasons and failed checks; older rounds in one line each; answered and open questions) and guidance on ending rounds at natural points, delegating heavy reading, and running independent commands together. Reviewer briefs show a clean view with earlier objections on the current goal revision and without the author's closing lines.
+- Let a supervisor add and edit Objectives and Key Results for the person it works for using `--on-behalf-of`, `--source-msg-id`, and `--quote` verified through `--verify-message` (emergency Objectives stay human-only, and Key Result `current_value` needs no quote). Activity lists these changes with their quotes, and the person can take one back there or with `teuet okr revert`.
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.

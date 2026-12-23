@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -24,15 +26,57 @@ func sampleRelayedVerdict(id domain.ID) bool {
 	return binary.BigEndian.Uint64(sum[:8]) <= ^uint64(0)/10
 }
 
+var (
+	errNoMessageVerifier   = fmt.Errorf("%w: no message check is set up on this server", ErrForbidden)
+	errMessageNotConfirmed = fmt.Errorf("%w: the check did not confirm that this person wrote the quoted message", ErrForbidden)
+)
+
+// messageVerifier runs VerifyMessage at most once per command even on serializable retries.
+func (s *service) messageVerifier(ctx context.Context, relay domain.MessageRelay) func(time.Time) (bool, error) {
+	var once sync.Once
+	var verified bool
+	var err error
+	return func(at time.Time) (bool, error) {
+		once.Do(func() {
+			if s.cfg.VerifyMessage == nil {
+				err = errNoMessageVerifier
+				return
+			}
+			verified, err = s.cfg.VerifyMessage(ctx, relay.OnBehalfOf, relay.SourceMsgID, relay.Quote, at)
+			if err == nil && !verified {
+				err = errMessageNotConfirmed
+			}
+		})
+		return verified && err == nil, err
+	}
+}
+
+// verifyRelayedMessage validates a supervisor's human-relayed message (SPEC §7.5), shared by
+// relayed verdicts and relayed goal writes.
+func verifyRelayedMessage(actor domain.Principal, relay domain.MessageRelay, at time.Time, verify func(time.Time) (bool, error)) error {
+	if actor.Kind != domain.PrincipalL3 || !memberID(relay.OnBehalfOf) ||
+		!hasText(relay.SourceMsgID) || !hasText(relay.Quote) {
+		return fmt.Errorf("%w: relayed message requires on_behalf_of, source_msg_id and quote", ErrForbidden)
+	}
+	ok, err := verify(at)
+	if !ok {
+		return messageVerificationRefused(err)
+	}
+	return nil
+}
+
 // verifyVerdict checks the authority behind a relayed or delegated verdict and names its human.
-func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, error) {
+func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) (bool, error)) (*domain.ID, error) {
 	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil {
 		return nil, ErrForbidden
 	}
 	if req.Provenance == domain.VerdictHumanRelayed {
-		if req.OnBehalfOf == nil || !memberID(*req.OnBehalfOf) || !hasText(req.SourceMsgID) ||
-			!hasText(req.Quote) || req.GrantRef != "" || !verify(c.at) {
+		if req.OnBehalfOf == nil || req.GrantRef != "" {
 			return nil, ErrForbidden
+		}
+		relay := domain.MessageRelay{OnBehalfOf: *req.OnBehalfOf, SourceMsgID: req.SourceMsgID, Quote: req.Quote}
+		if err := verifyRelayedMessage(c.actor, relay, c.at, verify); err != nil {
+			return nil, err
 		}
 		return req.OnBehalfOf, nil
 	}

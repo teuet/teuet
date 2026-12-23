@@ -1,6 +1,4 @@
-// Activity view messages (en/zh): the feed, its day summaries and filters, and the Decisions section (the
-// "team.*" keys predate the Team view folding into Activity and stay as written; renaming them is no fix in
-// itself). Domain tokens stay canonical English.
+// Activity view messages (en/zh); legacy "team.*" keys stay as written. Domain tokens stay English.
 
 export const messages = {
   "team.decisions.empty": { en: "No decisions recorded yet.", zh: "尚无决定记录。" },
@@ -89,6 +87,12 @@ export const messages = {
   "team.relayed.windowClosed": { en: "Deny window closed ({time})", zh: "否决窗口已关闭（{time}）" },
   "team.relayed.by": { en: "By", zh: "提交者" },
   "team.onBehalfOf": { en: "On behalf of", zh: "代表" },
+  "team.relayedGoals.title": { en: "Goals Entered by Supervisor", zh: "由主管录入或修改的目标" },
+  "team.relayedGoals.takeBack": { en: "Take back", zh: "撤回" },
+  "team.relayedGoals.takenBack": { en: "taken back", zh: "已撤回" },
+  "team.relayedGoals.superseded": { en: "superseded", zh: "已被后续修改" },
+  "team.relayedGoals.done": { en: "Goal change taken back", zh: "已撤回该目标变更" },
+  "team.relayedGoals.failed": { en: "Could not take back: {error}", zh: "无法撤回：{error}" },
   "team.conflicts.title": { en: "Multi-L3 Conflicts & Dissents", zh: "多 L3 冲突与异议" },
   "team.conflicts.subtitle": { en: "Contested counter-overrides held for owner resolution and recorded dissenting positions", zh: "等待 owner 决议的争议性反向覆盖，以及已记录的异议立场" },
   "team.conflicts.owner": { en: "Owner", zh: "owner" },

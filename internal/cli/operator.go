@@ -132,9 +132,14 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
 		emergency := p.Bool("emergency", false, "mark P0 work: dispatched ahead of all ranked work (human-only)")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			o, err := s.l0.CreateObjective(ctx, s.actor, *title, *priority, fields())
+			patch := fields()
+			if *emergency && (s.actor.Kind != domain.PrincipalHuman || patch.MessageRelay.Any()) {
+				return opResult{}, goalRefused(fmt.Errorf("%w: emergency objective stays with the person", kernel.ErrForbidden), s, patch.MessageRelay)
+			}
+			var eventID domain.ID
+			o, err := s.l0.CreateObjective(domain.CaptureEventID(ctx, &eventID), s.actor, *title, *priority, patch)
 			if err != nil {
-				return opResult{}, err
+				return opResult{}, goalRefused(err, s, patch.MessageRelay)
 			}
 			if *emergency {
 				if err := s.l0.SetObjectiveEmergency(ctx, s.actor, o.ID, true); err != nil {
@@ -142,11 +147,13 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				}
 				o.Emergency = true
 			}
-			return summary(o, "objective %s created: %q (priority %d, emergency %t)", shortID(o.ID), o.Title, o.Priority, o.Emergency), nil
+			res := summary(o, "objective %s created: %q (priority %d, emergency %t)", shortID(o.ID), o.Title, o.Priority, o.Emergency)
+			return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
 		}
 	case "objective priority":
 		id := p.text("objective", "Objective ID")
 		priority := optional(p, "priority", "new priority rank (required)", integer)
+		relay := relayFlags(p)
 		validate = func() error {
 			if *priority == nil {
 				return errors.New("--priority is required")
@@ -158,10 +165,13 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			if err := s.l0.SetObjectivePriority(ctx, s.actor, resolved, **priority); err != nil {
-				return opResult{}, err
+			r := relay()
+			var eventID domain.ID
+			if err := s.l0.SetObjectivePriority(domain.CaptureEventID(ctx, &eventID), s.actor, resolved, **priority, r); err != nil {
+				return opResult{}, goalRefused(err, s, r)
 			}
-			return summary(success{true}, "objective %s priority set to %d", shortID(resolved), **priority), nil
+			res := summary(success{true}, "objective %s priority set to %d", shortID(resolved), **priority)
+			return withRelayedGoalLine(res, r, eventID), nil
 		}
 	case "objective emergency":
 		id := p.text("objective", "Objective ID")
@@ -172,7 +182,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				return opResult{}, err
 			}
 			if err := s.l0.SetObjectiveEmergency(ctx, s.actor, resolved, *emergency); err != nil {
-				return opResult{}, err
+				return opResult{}, goalRefused(err, s, domain.MessageRelay{})
 			}
 			return summary(success{true}, "objective %s emergency set to %t", shortID(resolved), *emergency), nil
 		}
@@ -182,6 +192,19 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				return opResult{}, err
 			}
 			return summary(success{true}, "objectives renumbered: open ones O1.., archived ones A1.. (old handles still resolve)"), nil
+		}
+	case "okr revert":
+		rawArg := p.idArg("id", "relayed goal event ID")
+		var raw domain.ID
+		validate = func() (err error) {
+			raw, err = resolveIDArg("id", "relayed goal event ID", *rawArg, p.positionals)
+			return err
+		}
+		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			if err := s.l0.RevertRelayedGoal(ctx, s.actor, raw); err != nil {
+				return opResult{}, err
+			}
+			return summary(success{true}, "reverted relayed goal change %s", shortID(raw)), nil
 		}
 	case "okr prune":
 		apply := p.Bool("apply", false, "remove the listed records instead of only listing them (human or L3 only)")
@@ -230,11 +253,14 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			kr, err := s.l0.CreateKeyResult(ctx, s.actor, objID, *title, fields())
+			patch := fields()
+			var eventID domain.ID
+			kr, err := s.l0.CreateKeyResult(domain.CaptureEventID(ctx, &eventID), s.actor, objID, *title, patch)
 			if err != nil {
-				return opResult{}, err
+				return opResult{}, goalRefused(err, s, patch.MessageRelay)
 			}
-			return summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title), nil
+			res := summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title)
+			return withRelayedGoalLine(res, patch.MessageRelay, eventID), nil
 		}
 	case "dossier add":
 		return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")

@@ -44,7 +44,8 @@ func TestActionModuleIsTheOnlyWriterAndCallsOnlyItsRoutes(t *testing.T) {
 	allowed := map[string]bool{
 		"/api/v1/asks/${enc(askId)}/answer": true, "/api/v1/verdicts": true,
 		"/api/v1/dossiers/${enc(dossierId)}/steer": true, "/api/v1/actions/${enc(token)}": true,
-		"/api/v1/findings/${enc(findingId)}/decide": true,
+		"/api/v1/findings/${enc(findingId)}/decide":  true,
+		"/api/v1/okr/relayed/${enc(eventId)}/revert": true,
 	}
 	routes := regexp.MustCompile("[\"`](/api/v1/[^\"`]*)[\"`]").FindAllStringSubmatch(actions, -1)
 	if len(routes) != len(allowed) {

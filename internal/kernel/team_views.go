@@ -112,8 +112,10 @@ func effectiveWindowDays(historySince *time.Time, from, to time.Time, requestedD
 var teamDecisionAuditKinds = []domain.EventKind{
 	domain.EventSteerApplied,
 	domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventMemberUpdated, domain.EventMemberJoined,
-	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKRClosed, domain.EventOKRReopened,
-	domain.EventOKRMoved, domain.EventDossierMoved, domain.EventDossierTransferred, domain.EventL3JournalSet,
+	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKREntered, domain.EventOKREdited,
+	domain.EventOKRPrioritySet, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved,
+	domain.EventOKREmergencySet, domain.EventAliasSet, domain.EventDossierMoved, domain.EventDossierTransferred,
+	domain.EventL3JournalSet,
 }
 
 // parseTeamCursor decodes one TeamFilter.Cursors entry: an empty cursor starts at the most recent
@@ -356,6 +358,15 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			return view, err
 		}
 		view.Decisions = teamPage(slicePage(decisions, decisionsCursor), len(decisions), decisionsCursor)
+		if filter.DossierID == nil {
+			view.RelayedGoals, err = teamRelayedGoals(ctx, r, rows, filter, matchesMember)
+			if err != nil {
+				return view, err
+			}
+			for _, g := range view.RelayedGoals {
+				ids[g.EntityID] = true
+			}
+		}
 
 		events := make(map[domain.ID][]domain.ID)
 		for _, row := range rows {
@@ -794,5 +805,66 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 	for i := range out {
 		out[i].Total = len(out[i].Items)
 	}
+	return out, nil
+}
+
+func teamRelayedGoals(ctx context.Context, r store.Reader, rows []domain.AuditRow, filter TeamFilter, matchesMember func(domain.Principal, *domain.ID, domain.ID) bool) ([]domain.TeamRelayedGoalRow, error) {
+	revertedAt := map[domain.ID]time.Time{}
+	type indexedRow struct {
+		idx int
+		row domain.AuditRow
+	}
+	var relayed []indexedRow
+	for i, row := range rows {
+		if row.Detail.ReasonCode == relayedGoalRevertedReason && len(row.Detail.RelatedIDs) > 0 {
+			if _, seen := revertedAt[row.Detail.RelatedIDs[0]]; !seen {
+				revertedAt[row.Detail.RelatedIDs[0]] = row.At
+			}
+		}
+		if row.Detail.Relay != nil && (row.EntityKind == domain.EntityObjective || row.EntityKind == domain.EntityKeyResult) {
+			relayed = append(relayed, indexedRow{idx: i, row: row})
+		}
+	}
+	if len(relayed) == 0 {
+		return nil, nil
+	}
+	objs, err := r.Objectives(ctx)
+	if err != nil {
+		return nil, err
+	}
+	krs, err := r.KeyResults(ctx)
+	if err != nil {
+		return nil, err
+	}
+	handles := make(map[domain.ID]string, len(objs)+len(krs))
+	titles := make(map[domain.ID]string, len(objs)+len(krs))
+	for _, o := range objs {
+		handles[o.ID], titles[o.ID] = o.Handle.Handle, o.Title
+	}
+	for _, kr := range krs {
+		handles[kr.ID], titles[kr.ID] = kr.Handle.Handle, kr.Title
+	}
+	var out []domain.TeamRelayedGoalRow
+	for _, item := range relayed {
+		row := item.row
+		onBehalf := row.Detail.Relay.OnBehalfOf
+		if !metrics.InWindow(row.At, filter.Window) || !matchesMember(row.Actor, &onBehalf, "") {
+			continue
+		}
+		quote, _ := domain.RedactText(row.Detail.Relay.Quote)
+		title, _ := domain.RedactText(titles[row.EntityID])
+		entry := domain.TeamRelayedGoalRow{
+			EventID: row.EventID, Kind: row.Kind, EntityKind: row.EntityKind, EntityID: row.EntityID,
+			Handle: handles[row.EntityID], Title: title, Actor: row.Actor, OnBehalfOf: onBehalf,
+			SourceMsgID: row.Detail.Relay.SourceMsgID, Quote: quote, At: row.At,
+		}
+		if at, ok := revertedAt[row.EventID]; ok {
+			entry.RevertedAt = &at
+		} else {
+			entry.Superseded = goalChangedSince(row, rows[item.idx+1:])
+		}
+		out = append(out, entry)
+	}
+	slices.SortFunc(out, func(a, b domain.TeamRelayedGoalRow) int { return recentFirst(a.At, a.EventID, b.At, b.EventID) })
 	return out, nil
 }

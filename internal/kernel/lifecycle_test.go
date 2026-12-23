@@ -25,7 +25,8 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 	check(t, f.svc.SetObjectivePriority(ctx, owner, f.kr.ObjectiveID, 3))
 	before := len(f.db.tx.events)
 	check(t, f.svc.SetObjectivePriority(ctx, owner, f.kr.ObjectiveID, 3))
-	equal(t, "priority replay", len(f.db.tx.events), before)
+	equal(t, "priority replay records event", len(f.db.tx.events), before+1)
+	equal(t, "priority replay has no field changes", len(f.db.tx.events[before].Detail.Changes), 0)
 
 	// P0 budget exemption (SPEC §10.1): Emergency may be set only by a human, never L3.
 	equal(t, "emergency authority", errors.Is(f.svc.SetObjectiveEmergency(ctx, l3, f.kr.ObjectiveID, true), ErrForbidden), true)

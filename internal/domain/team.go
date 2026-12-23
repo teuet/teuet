@@ -255,6 +255,23 @@ type TeamVerdictRow struct {
 	CreatedAt      time.Time         `json:"created_at"`
 }
 
+// TeamRelayedGoalRow projects one goal created or changed by a supervisor on a person's behalf (SPEC §7.5).
+type TeamRelayedGoalRow struct {
+	EventID     ID         `json:"event_id"`
+	Kind        EventKind  `json:"kind"`
+	EntityKind  EntityKind `json:"entity_kind"`
+	EntityID    ID         `json:"entity_id"`
+	Handle      string     `json:"handle"`
+	Title       string     `json:"title,omitempty"`
+	Actor       Principal  `json:"actor"`
+	OnBehalfOf  ID         `json:"on_behalf_of"`
+	SourceMsgID string     `json:"source_msg_id"`
+	Quote       string     `json:"quote"`
+	At          time.Time  `json:"at"`
+	RevertedAt  *time.Time `json:"reverted_at,omitempty"`
+	Superseded  bool       `json:"superseded,omitempty"`
+}
+
 // TeamPage bounds one TeamView history list to its most recent page, newest first (SPEC §14.1):
 // Items holds only this page, Total is the true row count before paging, and NextCursor — set only
 // when more rows follow — is the opaque cursor a "Show more" request echoes back (as that list's
@@ -278,6 +295,7 @@ type TeamView struct {
 	Steers          TeamPage[TeamSteerRow]   `json:"steers"`
 	Decisions       TeamPage[TeamDecision]   `json:"decisions"`
 	RelayedVerdicts TeamPage[TeamVerdictRow] `json:"relayed_verdicts"`
+	RelayedGoals    []TeamRelayedGoalRow     `json:"relayed_goals,omitempty"`
 	Evidence        Evidence                 `json:"evidence"`
 	// CostPerConfirmedItem is the same confirmed-item cost metric Insights' own verdict strip
 	// reports (metrics.CostPerConfirmed), measured over the trailing CostWindowDays. It is carried

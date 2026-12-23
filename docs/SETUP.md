@@ -250,9 +250,12 @@ approval itself. While a hosted L3 is on duty, approve or reject on the web page
 ## Configure notification and message checks
 
 A notifier can map the optional `recipient` member ID to a private account,
-including for deputy copies. A `--verify-message` command can explain a refused
-relayed write with `mismatch` or `unsupported`. Existing commands can keep their
-current behavior. See the [extension contracts](EXTENSIONS.md#commands-and-data).
+including for deputy copies. A `--verify-message` command verifies relayed
+verdicts and supervisor goal changes (`--on-behalf-of`, `--source-msg-id`,
+`--quote`), and can explain a refused relayed write with `mismatch` or
+`unsupported`. Existing commands can keep their current behavior. A person can
+take back any supervisor-entered goal change from Activity or with
+`teuet okr revert <id>`. See the [extension contracts](EXTENSIONS.md#commands-and-data).
 
 ## Protected branches in your checkout
 

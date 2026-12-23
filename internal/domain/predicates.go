@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
@@ -228,6 +229,23 @@ func FirstIDPtr(ids []ID) *ID {
 // ShellQuote wraps s in single quotes for POSIX sh, escaping embedded single quotes.
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+type recordedEventKey struct{}
+
+// CaptureEventID attaches a receiver for the primary audit event ID recorded by a write.
+func CaptureEventID(ctx context.Context, dst *ID) context.Context {
+	if dst == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, recordedEventKey{}, dst)
+}
+
+// RecordEventID stores eventID into any receiver attached by CaptureEventID.
+func RecordEventID(ctx context.Context, eventID ID) {
+	if dst, ok := ctx.Value(recordedEventKey{}).(*ID); ok && dst != nil {
+		*dst = eventID
+	}
 }
 
 // NonNilSlice returns an empty slice for nil input and preserves any existing slice.

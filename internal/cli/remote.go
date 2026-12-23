@@ -163,15 +163,16 @@ type operatorLedger interface {
 	Audit(context.Context, store.AuditFilter) ([]domain.AuditRow, error)
 	Outbox(context.Context, int64, int) ([]domain.OutboxRow, error)
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
-	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
+	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
-	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
+	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
-	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
+	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
+	RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
@@ -238,15 +239,16 @@ type commandClient interface {
 	Join(ctx context.Context, req kernel.JoinRequest) (kernel.JoinResult, error)
 	IssueToken(ctx context.Context, req kernel.IssueTokenRequest) (domain.PrincipalToken, error)
 	CreateObjective(ctx context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
-	SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int) error
+	SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
 	SetObjectiveEmergency(ctx context.Context, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
-	SetObjectiveClosed(ctx context.Context, objectiveID domain.ID, closed bool) error
+	SetObjectiveClosed(ctx context.Context, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, keyResultID domain.ID, closed bool) error
-	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID) error
+	SetKeyResultClosed(ctx context.Context, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
+	RevertRelayedGoal(ctx context.Context, id domain.ID) error
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, dossierID, to domain.ID, reason string) (domain.Dossier, error)
@@ -342,8 +344,8 @@ func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, t
 	return r.commandClient.CreateObjective(ctx, title, priority, fields...)
 }
 
-func (r remoteLedger) SetObjectivePriority(ctx context.Context, _ domain.Principal, objectiveID domain.ID, priority int) error {
-	return r.commandClient.SetObjectivePriority(ctx, objectiveID, priority)
+func (r remoteLedger) SetObjectivePriority(ctx context.Context, _ domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error {
+	return r.commandClient.SetObjectivePriority(ctx, objectiveID, priority, relay...)
 }
 
 func (r remoteLedger) SetObjectiveEmergency(ctx context.Context, _ domain.Principal, objectiveID domain.ID, emergency bool) error {
@@ -526,20 +528,24 @@ func (r remoteLedger) EditObjective(ctx context.Context, _ domain.Principal, id 
 	return r.commandClient.EditObjective(ctx, id, title, fields...)
 }
 
-func (r remoteLedger) SetObjectiveClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool) error {
-	return r.commandClient.SetObjectiveClosed(ctx, id, closed)
+func (r remoteLedger) SetObjectiveClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	return r.commandClient.SetObjectiveClosed(ctx, id, closed, relay...)
 }
 
 func (r remoteLedger) EditKeyResult(ctx context.Context, _ domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
 	return r.commandClient.EditKeyResult(ctx, id, title, fields...)
 }
 
-func (r remoteLedger) SetKeyResultClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool) error {
-	return r.commandClient.SetKeyResultClosed(ctx, id, closed)
+func (r remoteLedger) SetKeyResultClosed(ctx context.Context, _ domain.Principal, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	return r.commandClient.SetKeyResultClosed(ctx, id, closed, relay...)
 }
 
-func (r remoteLedger) MoveKeyResult(ctx context.Context, _ domain.Principal, id, objectiveID domain.ID) error {
-	return r.commandClient.MoveKeyResult(ctx, id, objectiveID)
+func (r remoteLedger) MoveKeyResult(ctx context.Context, _ domain.Principal, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {
+	return r.commandClient.MoveKeyResult(ctx, id, objectiveID, relay...)
+}
+
+func (r remoteLedger) RevertRelayedGoal(ctx context.Context, _ domain.Principal, id domain.ID) error {
+	return r.commandClient.RevertRelayedGoal(ctx, id)
 }
 
 func (r remoteLedger) MoveDossier(ctx context.Context, _ domain.Principal, id domain.ID, baseRev domain.Revision, krID domain.ID) (domain.Dossier, error) {

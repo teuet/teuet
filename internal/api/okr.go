@@ -15,10 +15,12 @@ type editFieldsRequest struct {
 }
 
 type closedRequest struct {
+	domain.MessageRelay
 	Closed bool `json:"closed"`
 }
 
 type moveKeyResultRequest struct {
+	domain.MessageRelay
 	ObjectiveID domain.ID `json:"objective_id"`
 }
 
@@ -45,7 +47,7 @@ func (rt router) okrWrites() {
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/objectives/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req closedRequest) (success, error) {
-		err := svc.SetObjectiveClosed(r.Context(), auth.Principal, id(r), req.Closed)
+		err := svc.SetObjectiveClosed(r.Context(), auth.Principal, id(r), req.Closed, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/key-results/{id}/edit", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (success, error) {
@@ -53,11 +55,17 @@ func (rt router) okrWrites() {
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/key-results/{id}/closed", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req closedRequest) (success, error) {
-		err := svc.SetKeyResultClosed(r.Context(), auth.Principal, id(r), req.Closed)
+		err := svc.SetKeyResultClosed(r.Context(), auth.Principal, id(r), req.Closed, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/key-results/{id}/move", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req moveKeyResultRequest) (success, error) {
-		err := svc.MoveKeyResult(r.Context(), auth.Principal, id(r), req.ObjectiveID)
+		err := svc.MoveKeyResult(r.Context(), auth.Principal, id(r), req.ObjectiveID, req.MessageRelay)
+		return success{OK: err == nil}, err
+	})
+	post(rt, "POST /api/v1/okr/relayed/{id}/revert", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct {
+		ActionToken string `json:"action_token,omitempty"`
+	}) (success, error) {
+		err := svc.RevertRelayedGoal(r.Context(), auth.Principal, id(r))
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/dossiers/{id}/move", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req moveDossierRequest) (domain.Dossier, error) {
@@ -75,20 +83,24 @@ func (c *Client) EditObjective(ctx context.Context, id domain.ID, title string, 
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/edit"), nil, editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title}, nil)
 }
 
-func (c *Client) SetObjectiveClosed(ctx context.Context, id domain.ID, closed bool) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/closed"), nil, closedRequest{Closed: closed}, nil)
+func (c *Client) SetObjectiveClosed(ctx context.Context, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", id, "/closed"), nil, closedRequest{MessageRelay: domain.FirstRelay(relay), Closed: closed}, nil)
 }
 
 func (c *Client) EditKeyResult(ctx context.Context, id domain.ID, title string, fields ...domain.GoalFields) error {
 	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/edit"), nil, editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title}, nil)
 }
 
-func (c *Client) SetKeyResultClosed(ctx context.Context, id domain.ID, closed bool) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/closed"), nil, closedRequest{Closed: closed}, nil)
+func (c *Client) SetKeyResultClosed(ctx context.Context, id domain.ID, closed bool, relay ...domain.MessageRelay) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/closed"), nil, closedRequest{MessageRelay: domain.FirstRelay(relay), Closed: closed}, nil)
 }
 
-func (c *Client) MoveKeyResult(ctx context.Context, id, objectiveID domain.ID) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/move"), nil, moveKeyResultRequest{ObjectiveID: objectiveID}, nil)
+func (c *Client) MoveKeyResult(ctx context.Context, id, objectiveID domain.ID, relay ...domain.MessageRelay) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/key-results/", id, "/move"), nil, moveKeyResultRequest{MessageRelay: domain.FirstRelay(relay), ObjectiveID: objectiveID}, nil)
+}
+
+func (c *Client) RevertRelayedGoal(ctx context.Context, id domain.ID) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/okr/relayed/", id, "/revert"), nil, struct{}{}, nil)
 }
 
 func (c *Client) MoveDossier(ctx context.Context, id domain.ID, baseRev domain.Revision, krID domain.ID) (domain.Dossier, error) {
