@@ -152,7 +152,7 @@ func (a *agent) askExternal(ctx context.Context) error {
 			watch.next = a.now().Add(time.Duration(cmp.Or(seconds, externalAskSeconds)) * time.Second)
 			if answer.State != "" {
 				answer.OpID, answer.RunID = change.OpID, change.RunID
-				if _, err := a.client.ResolveSideEffect(ctx, answer); err != nil {
+				if err := a.reportExternal(ctx, answer); err != nil {
 					watch.next = time.Time{}
 				}
 			}
@@ -161,6 +161,18 @@ func (a *agent) askExternal(ctx context.Context) error {
 	}
 	a.externalWatches = watches
 	return nil
+}
+
+// reportExternal sends answer to L0, after the content it carries.
+func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEffectRequest) error {
+	if a.cfg.CASPresigner != nil && answer.ObservedArtifact != nil {
+		content := kernel.RunReceipt{Artifacts: append([]domain.Artifact{*answer.ObservedArtifact}, answer.ObservedFiles...)}
+		if err := a.uploadReceiptArtifacts(ctx, &content); err != nil {
+			return err
+		}
+	}
+	_, err := a.client.ResolveSideEffect(ctx, answer)
+	return err
 }
 
 // askPublisher withdraws an unwanted change and reads its state. A withdrawal that names the end
@@ -199,10 +211,9 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 	return answer, reply.RetryAfterSeconds, err
 }
 
-// externalOutcome turns a publisher reply into the outcome L0 records. An observed commit is
-// compared with the delivery, and other content comes back as an artifact to review. A landed
-// commit counts as committed only once the local branch contains it, and files only when the
-// directory the query filled has the hash of the delivery.
+// externalOutcome turns a publisher reply into the outcome L0 records. An observed commit, or the
+// directory a query filled, is compared with the delivery, and other content comes back stored,
+// to be reviewed. A landed commit counts as committed only once the local branch contains it.
 func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherRequest, change kernel.ExternalChange, reply plugin.PublisherReply) (kernel.ResolveSideEffectRequest, error) {
 	root := call.Repository
 	out := kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
@@ -230,15 +241,9 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonExternalClosed+": "+reply.Reason
 	case plugin.PublisherCommitted:
 		if call.ObservePath != "" {
-			held, _, err := plugin.HashDir(call.ObservePath)
-			if err != nil && !errors.Is(err, domain.ErrEmptyBundle) {
-				return out, err
-			}
 			out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ResultRef, "external content compared"
-			if held != change.DeliverySHA256 {
-				out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonContentMismatch
-			}
-			return out, nil
+			err := a.observeBundle(call.ObservePath, change.DeliverySHA256, &out)
+			return out, err
 		}
 		out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ObservedCommit, "external content compared"
 		return out, containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)

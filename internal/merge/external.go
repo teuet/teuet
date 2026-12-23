@@ -10,7 +10,7 @@ import (
 const (
 	ReasonExternalClosed      = "external_closed"           // closed outside; the text from there follows
 	ReasonExternalWithdrawn   = "external_withdrawn"        // closed after the item no longer wanted it
-	ReasonContentMismatch     = "external_content_mismatch" // the external place holds other files than the delivery
+	ReasonContentMismatch     = "external_content_mismatch" // the external place holds nothing that can be reviewed; why follows
 	ReasonSaidCommitted       = "said_committed"            // a person says it landed; a node compares before it counts
 	ReasonPublishRefused      = "publish_refused"           // a publish call that learned nothing
 	ReasonWithdrawUnsupported = "withdraw_unsupported"      // comes with an open change nobody can withdraw
@@ -38,7 +38,7 @@ func ExternalClosed(se domain.SideEffect) bool {
 }
 
 // NeedsNewDelivery reports whether the external system turned the delivery of se down or holds
-// other files than it.
+// nothing that can become the delivery.
 func NeedsNewDelivery(se domain.SideEffect) bool {
 	reason := externalRejection(se)
 	return reason == ReasonExternalClosed || reason == ReasonContentMismatch

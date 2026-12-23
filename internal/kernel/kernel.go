@@ -470,8 +470,11 @@ type ResolveSideEffectRequest struct {
 	State     domain.SideEffectState
 	ResultRef string
 	Reason    string
-	// ObservedArtifact is the commit an external change holds instead of the delivery (SPEC §4.10).
-	ObservedArtifact *domain.Artifact `json:"observed_artifact,omitempty"`
+	// ObservedArtifact is the commit or the bundle an external change holds instead of the delivery
+	// (SPEC §4.10). For a bundle ObservedFiles are its stored files and BundleFiles is its list.
+	ObservedArtifact *domain.Artifact    `json:"observed_artifact,omitempty"`
+	ObservedFiles    []domain.Artifact   `json:"observed_files,omitempty"`
+	BundleFiles      []domain.BundleFile `json:"bundle_files,omitempty"`
 }
 
 // ApplyCoordinatorDecisionRequest submits one L2 decision from a leased coordinator run (SPEC §4.2, §4.5).

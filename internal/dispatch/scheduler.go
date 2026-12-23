@@ -881,7 +881,8 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 			if VerifierBeforeMerge(*dossierPtr) {
-				if oid := PublishedMarker(*dossierPtr, publishedTargets); oid != "" {
+				// An external place holds the delivery itself, so this is no check of another commit.
+				if oid := PublishedMarker(*dossierPtr, publishedTargets); oid != "" && oid != string(dossierPtr.Delivery.ArtifactSHA256) {
 					encoded, _ := json.Marshal(oid)
 					leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: verifierPublishedOID, After: encoded})
 				}

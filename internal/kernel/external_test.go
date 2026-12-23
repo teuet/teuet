@@ -13,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 	"github.com/teuet/teuet/internal/work"
 )
 
@@ -322,6 +323,99 @@ func TestExternalPlace(t *testing.T) {
 	}
 }
 
+// submittedItem is an item for the one target of repo whose delivery content waits as change-1,
+// published by run under op.
+func submittedItem(t *testing.T, repo domain.Repository, content domain.Artifact) (*fleetFixture, domain.Dossier, domain.Run, domain.Hash) {
+	t.Helper()
+	ff := newFleetFixture(t)
+	ctx := t.Context()
+	ff.db.tx.repositories = []domain.Repository{repo}
+	draft := ff.draft()
+	draft.Weight, draft.RepoTargets = domain.WeightLight, []domain.RepoTarget{{RepoID: repo.ID}}
+	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
+	d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: content.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
+	put(&ff.db.tx.dossiers, d.ID, d)
+	run := domain.Run{
+		ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1,
+		IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: &ff.clock.at, Outcome: ptr(domain.RunSucceeded),
+	}
+	put(&ff.db.tx.runs, run.ID, run)
+	delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
+	delivered.Detail.ReasonCode, delivered.Detail.ArtifactHashes = "run_receipt", []domain.Hash{content.SHA256}
+	check(t, ff.db.tx.AppendEvent(ctx, delivered))
+	leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
+	leased.Detail.ArtifactHashes = []domain.Hash{content.SHA256}
+	check(t, ff.db.tx.AppendEvent(ctx, leased))
+	_, target, _ := strings.Cut(repo.Targets[0].PublishTo, "=")
+	op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
+	put(&ff.db.tx.sideEffects, op, domain.SideEffect{
+		OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
+		Irreversible: true, State: domain.SideEffectSubmitted, ResultRef: "change-1", RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at,
+	})
+	return ff, d, run, op
+}
+
+// TestObservedBundleIsChecked: files found outside are checked like the receipt of a worker, and
+// an item takes only the form it delivers itself.
+func TestObservedBundleIsChecked(t *testing.T) {
+	const target = "example.invalid/alice/notes"
+	repository := domain.Repository{ID: "repo-1", Root: "/alice/project", Rev: 1, Targets: []domain.PublicationTarget{{Branch: "refs/heads/main", PublishTo: "fake=" + target}}}
+	place := domain.Repository{ID: "repo-1", Root: "external:notes", Rev: 1, Targets: []domain.PublicationTarget{{PublishTo: "fake=" + target}}}
+	commit := artifact(domain.ArtifactCommit, "bob's commit")
+	for _, tc := range []struct {
+		name   string
+		repo   domain.Repository
+		change func(*ResolveSideEffectRequest)
+		want   error
+	}{
+		{"wrong hash", place, func(r *ResolveSideEffectRequest) { r.BundleFiles[0].Path = "other.txt" }, ErrInvalid},
+		{"no file list", place, func(r *ResolveSideEffectRequest) { r.BundleFiles = nil }, ErrInvalid},
+		{"missing file", place, func(r *ResolveSideEffectRequest) { r.ObservedFiles = nil }, ErrInvalid},
+		{"unscanned file", place, func(r *ResolveSideEffectRequest) { r.ObservedFiles[0].SecretScan = "" }, ErrInvalid},
+		{"commit for files", place, func(r *ResolveSideEffectRequest) {
+			r.ObservedArtifact, r.ObservedFiles, r.BundleFiles = &commit, nil, nil
+		}, ErrInvalid},
+		{"files for a commit", repository, func(*ResolveSideEffectRequest) {}, ErrInvalid},
+		{"valid", place, func(*ResolveSideEffectRequest) {}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			kind := domain.ArtifactBundle
+			if !tc.repo.External() {
+				kind = domain.ArtifactCommit
+			}
+			ff, d, run, op := submittedItem(t, tc.repo, artifact(kind, "alice's delivery"))
+			artifacts, files := testutil.Bundle(t, "bob's edit")
+			req := ResolveSideEffectRequest{
+				OpID: op, RunID: run.ID, State: domain.SideEffectCommitted, ResultRef: "version-2",
+				ObservedArtifact: &artifacts[0], ObservedFiles: artifacts[1:], BundleFiles: files,
+			}
+			tc.change(&req)
+			before := len(ff.db.tx.events)
+			_, err := ff.svc.ResolveSideEffect(ctx, ff.nodeAct, req)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			equal(t, "operation", ff.db.tx.sideEffects[op].State, domain.SideEffectSubmitted)
+			if tc.want != nil {
+				equal(t, "delivery", ff.dossier(d.ID).Delivery.ArtifactSHA256, d.Delivery.ArtifactSHA256)
+				equal(t, "events", len(ff.db.tx.events), before)
+				return
+			}
+			equal(t, "delivery", ff.dossier(d.ID).Delivery.ArtifactSHA256, artifacts[0].SHA256)
+			links := unwrap(ff.db.tx.ArtifactLinks(ctx, d.ID))(t)
+			for _, a := range artifacts {
+				equal(t, "linked", slices.ContainsFunc(links, func(l domain.ArtifactLink) bool {
+					return l.ArtifactSHA256 == a.SHA256 && *l.RunID == run.ID
+				}), true)
+			}
+			listed := unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t).External
+			equal(t, "listed changes", len(listed), 1)
+			equal(t, "content to compare with", listed[0].DeliverySHA256, artifacts[0].SHA256)
+		})
+	}
+}
+
 // TestResolvedByHandStillCompares: a person who says that an unknown publication landed only
 // makes a node ask the publisher. What the node compared settles the item.
 func TestResolvedByHandStillCompares(t *testing.T) {
@@ -340,31 +434,8 @@ func TestResolvedByHandStillCompares(t *testing.T) {
 		"files, resolve":  {place, domain.ArtifactBundle, "version-1", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ff := newFleetFixture(t)
 			ctx := t.Context()
-			ff.db.tx.repositories = []domain.Repository{tc.repo}
-			draft := ff.draft()
-			draft.Weight, draft.RepoTargets = domain.WeightLight, []domain.RepoTarget{{RepoID: "repo-1"}}
-			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
-			content := artifact(tc.content, "alice's delivery")
-			d.State, d.Delivery = domain.DossierDelivered, &domain.Delivery{ArtifactSHA256: content.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: ff.clock.at}
-			put(&ff.db.tx.dossiers, d.ID, d)
-			run := domain.Run{
-				ID: "merge-1", DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID, LeaseEpoch: 1,
-				IntentRev: d.Intent.Rev, StartedAt: ff.clock.at, EndedAt: &ff.clock.at, Outcome: ptr(domain.RunSucceeded),
-			}
-			put(&ff.db.tx.runs, run.ID, run)
-			delivered := processorEvent(ff.ids, domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, ff.clock.at)
-			delivered.Detail.ReasonCode, delivered.Detail.ArtifactHashes = "run_receipt", []domain.Hash{content.SHA256}
-			check(t, ff.db.tx.AppendEvent(ctx, delivered))
-			leased := processorEvent(ff.ids, domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID, ff.clock.at)
-			leased.Detail.ArtifactHashes = []domain.Hash{content.SHA256}
-			check(t, ff.db.tx.AppendEvent(ctx, leased))
-			op := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, target)
-			put(&ff.db.tx.sideEffects, op, domain.SideEffect{
-				OpID: op, DossierID: d.ID, RunID: run.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev, Action: domain.ActionMerge, Target: target,
-				Irreversible: true, State: domain.SideEffectSubmitted, ResultRef: "change-1", RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at,
-			})
+			ff, d, run, op := submittedItem(t, tc.repo, artifact(tc.content, "alice's delivery"))
 			report := func(state domain.SideEffectState, ref, reason string) {
 				t.Helper()
 				unwrap(ff.svc.ResolveSideEffect(ctx, ff.nodeAct, ResolveSideEffectRequest{OpID: op, RunID: run.ID, State: state, ResultRef: ref, Reason: reason}))(t)

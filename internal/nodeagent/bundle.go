@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -128,6 +129,24 @@ func (a *agent) deliverBundle(dir string, previous domain.Hash, answer string, r
 			receipt.ChangedPaths = append(receipt.ChangedPaths, f.Path)
 		}
 	}
+}
+
+// observeBundle adds the files in dir to out when they are not the delivery. Files that cannot be
+// a bundle turn out into a mismatch that says why.
+func (a *agent) observeBundle(dir string, delivery domain.Hash, out *kernel.ResolveSideEffectRequest) error {
+	if held, _, err := plugin.HashDir(dir); err == nil && held == delivery {
+		return nil
+	}
+	manifest, files, list, err := plugin.PutBundle(a.cfg.CASRoot, dir)
+	if errors.Is(err, domain.ErrEmptyBundle) || errors.Is(err, plugin.ErrBundleLimits) || errors.Is(err, cas.ErrSecretBlocked) {
+		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonContentMismatch+": "+err.Error()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	out.ObservedArtifact, out.ObservedFiles, out.BundleFiles = &manifest, files, list
+	return nil
 }
 
 // makeReadOnly removes the write permission from everything below dir and from dir.

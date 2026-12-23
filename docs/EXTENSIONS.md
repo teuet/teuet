@@ -162,9 +162,11 @@ Rules, enforced by `TestPublisherContract`:
   at once is followed by a query, so only `query` fills `observe_path`.
 - Write exactly the published files into `observe_path`: the same relative paths
   and bytes, regular files only, and nothing of your own. An item is confirmed
-  only when the directory has the hash of the delivery. Anything else, also an
-  empty directory, sends the item back to a worker. When you could not read the
-  target, reply with an error instead of `committed`.
+  only when the directory has the hash of the delivery. Other files become the
+  delivery of the item and are reviewed, so a file of your own would be too. An
+  empty directory, one over the limits of a bundle, or a file with a secret
+  sends the item back to a worker. When you could not read the target, reply
+  with an error instead of `committed`.
 - The publisher holds its own credentials, gets none from teuet and never
   prints them.
 - `reason` and error messages are untrusted text. The client redacts and bounds

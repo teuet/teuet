@@ -18,7 +18,8 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-var errBundleLimits = fmt.Errorf("bundle exceeds %d files or %d bytes: a large file stays where it is and the bundle carries its place, size and sha256",
+// ErrBundleLimits refuses a bundle with too many files or bytes.
+var ErrBundleLimits = fmt.Errorf("bundle exceeds %d files or %d bytes: a large file stays where it is and the bundle carries its place, size and sha256",
 	domain.MaxBundleFiles, domain.MaxBundleBytes)
 
 type bundleEntry struct {
@@ -216,7 +217,7 @@ func readBundleFile(root *os.Root, name string, room int64) ([]byte, error) {
 		return nil, errors.New("not a regular file")
 	}
 	if info.Size() > room {
-		return nil, errBundleLimits
+		return nil, ErrBundleLimits
 	}
 	return io.ReadAll(io.LimitReader(file, room+1))
 }
@@ -225,7 +226,7 @@ func checkBundleLimits(files int, size int64) error {
 	if files <= domain.MaxBundleFiles && size <= domain.MaxBundleBytes {
 		return nil
 	}
-	return errBundleLimits
+	return ErrBundleLimits
 }
 
 // refuseSecret names the kind of rule that matched and never the matched text.
