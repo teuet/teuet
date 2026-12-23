@@ -21,8 +21,10 @@ You will need:
 curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh
 ```
 
-This is the same command on macOS, Linux, and Windows under WSL — `teuet` is
-one static Go binary. If you'd rather build from source (requires Go 1.27.5
+Use this command on Linux or Windows under WSL. For the status of macOS
+binaries, see [Install in the README](../README.md#install).
+
+If you'd rather build from source (requires Go 1.27.5
 or newer; `go env GOPATH`/bin must be on `PATH`), `go install
 github.com/teuet/teuet/cmd/teuet@latest` works as a fallback.
 
@@ -186,7 +188,8 @@ step 4. Note the `<NODE_ID>` for step 7.
 
 ## 4. Run as a background service
 
-To keep this node running after the terminal closes:
+On Linux or WSL with systemd enabled, keep this node running after the
+terminal closes:
 
 ```sh
 teuet node service install
@@ -195,6 +198,8 @@ teuet node service status
 
 **Verify:** `service install` exits `0`; `service status` reports the
 service active.
+
+Nobody on the project has run the macOS launchd service yet.
 
 If you would rather not install a system service, run `teuet node run`
 instead, in a terminal or process supervisor of your own choosing, and keep

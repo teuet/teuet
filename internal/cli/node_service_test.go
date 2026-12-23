@@ -27,6 +27,8 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 		"ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run",
 		`Environment="PATH=/usr/bin:/opt/bin"`,
 		"Restart=on-failure",
+		"KillMode=mixed\n",
+		"TimeoutStopSec=4800\n", // the 75-minute drain limit and 5 minutes to report
 		"WantedBy=default.target",
 	} {
 		if !containsLine(unit, want) {
@@ -69,6 +71,7 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		"<string>/usr/bin:/opt/bin</string>",
 		"<key>RunAtLoad</key>",
 		"<key>KeepAlive</key>",
+		"<key>ExitTimeOut</key>\n\t<integer>4800</integer>\n",
 	} {
 		if !containsLine(plist, want) {
 			t.Errorf("rendered launchd plist missing %q; got:\n%s", want, plist)

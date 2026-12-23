@@ -27,6 +27,11 @@ Simple, elegant, clear — above everything else. Few concepts, one writer, one 
 
 ## Install
 
+The project runs teuet on Linux (amd64 and arm64). Releases include macOS
+binaries for amd64 and arm64 that are built and format-checked, but nobody on
+the project has run them on a Mac yet, and reports are welcome through
+[GitHub issues](https://github.com/teuet/teuet/issues).
+
 Download and verify a prebuilt binary, no Go toolchain or sudo required:
 
 ```sh

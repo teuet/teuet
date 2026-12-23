@@ -155,6 +155,8 @@ is offline. The handshake is optional.
 
 ### Publisher
 
+Nobody on the project has run a publisher on a macOS node yet.
+
 The node starts the publisher command once per call. The publisher prints and
 flushes the handshake line before it reads stdin, then reads one JSON request
 line and prints one reply line. The handshake is

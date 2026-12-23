@@ -40,8 +40,11 @@ const (
 	defaultHeartbeatInterval = 30 * time.Second
 	defaultProbeInterval     = 10 * time.Minute
 	defaultPollInterval      = 1 * time.Second
-	defaultDrainTimeout      = 20 * time.Minute
 )
+
+// DefaultDrainTimeout is how long a draining node waits for its runs. It is longer than the
+// longest worker run measured (70 minutes), so a version change does not cut work.
+const DefaultDrainTimeout = 75 * time.Minute
 
 // defaultRequalifyBackoff is the fallback retry delay for a runtime that failed
 // startup qualification and has no pool circuit retry_at to schedule against
@@ -250,7 +253,7 @@ func New(
 		cfg.PollInterval = defaultPollInterval
 	}
 	if cfg.DrainTimeout <= 0 {
-		cfg.DrainTimeout = defaultDrainTimeout
+		cfg.DrainTimeout = DefaultDrainTimeout
 	}
 	if cfg.UpgradeCheckInterval <= 0 {
 		cfg.UpgradeCheckInterval = defaultUpgradeCheckInterval

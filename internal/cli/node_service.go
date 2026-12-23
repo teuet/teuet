@@ -23,6 +23,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/teuet/teuet/internal/nodeagent"
 )
 
 // windowsWSLInstruction is printed instead of installing anything on native Windows
@@ -33,6 +36,10 @@ const windowsWSLInstruction = "teuet node service is not supported on native Win
 
 // nodeServiceLogDirName holds service log files under the teuet home directory.
 const nodeServiceLogDirName = "service-logs"
+
+// serviceStopTimeout is how long the service manager waits before it kills a stopping node.
+// The margin lets a node that reached its drain limit cancel and report the remaining runs.
+const serviceStopTimeout = nodeagent.DefaultDrainTimeout + 5*time.Minute
 
 type nodeServiceConfig struct {
 	Action string // "install", "uninstall", or "status"
@@ -118,6 +125,8 @@ func systemdExecStart(args []string) string {
 // renderSystemdUnit renders a systemd --user unit for spec (SPEC §8.3). It restarts on
 // failure and records spec.Path as the unit's own PATH so the agent CLIs and go that
 // `node run` shells out to are found exactly as they were at `node service install` time.
+// KillMode=mixed sends the stop signal to the node only: the default also signals the agent
+// CLIs, which would end the runs the node is waiting for.
 func renderSystemdUnit(spec serviceSpec) string {
 	return fmt.Sprintf(`[Unit]
 Description=%s
@@ -130,12 +139,14 @@ Environment="PATH=%s"
 ExecStart=%s
 Restart=on-failure
 RestartSec=5
+KillMode=mixed
+TimeoutStopSec=%d
 StandardOutput=append:%s
 StandardError=append:%s
 
 [Install]
 WantedBy=default.target
-`, spec.Description, spec.Path, systemdExecStart(spec.Args), spec.LogPath, spec.LogPath)
+`, spec.Description, spec.Path, systemdExecStart(spec.Args), int(serviceStopTimeout.Seconds()), spec.LogPath, spec.LogPath)
 }
 
 func xmlEscape(s string) string {
@@ -175,13 +186,15 @@ func renderLaunchdPlist(spec serviceSpec) string {
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>ExitTimeOut</key>
+	<integer>%d</integer>
 	<key>StandardOutPath</key>
 	<string>%s</string>
 	<key>StandardErrorPath</key>
 	<string>%s</string>
 </dict>
 </plist>
-`, xmlEscape(launchdLabel(spec.Name)), args.String(), xmlEscape(spec.Path), xmlEscape(spec.LogPath), xmlEscape(spec.LogPath))
+`, xmlEscape(launchdLabel(spec.Name)), args.String(), xmlEscape(spec.Path), int(serviceStopTimeout.Seconds()), xmlEscape(spec.LogPath), xmlEscape(spec.LogPath))
 }
 
 func nodeServiceUnitPath(name string) (string, error) {

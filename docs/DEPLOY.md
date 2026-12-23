@@ -186,6 +186,26 @@ clean exit. The service manager or operator handles failures after the swap.
 Use `teuet node upgrade --rollback` to restore the previous binary and restart
 the node.
 
+### Restart a node service
+
+A plain restart or stop of the service drains the node first: it takes no new
+work and finishes the runs and checks it has started. This can take up to 75
+minutes, and no new process takes work in the meantime. Checks still waiting
+for a slot stay queued for other nodes. `systemctl --user restart` and a
+repeated `teuet node service install` on Linux wait until the drain is over.
+
+A second signal ends the node at once and cancels its runs:
+
+```sh
+systemctl --user kill teuet-node.service                      # Linux
+launchctl kill SIGTERM gui/$(id -u)/space.teuet.teuet-node      # macOS
+```
+
+The service definition gives the node 80 minutes to stop before the service
+manager kills it. Run `teuet node service install` once after upgrading from
+0.3.0 or earlier to write this limit; older definitions have none and use the
+much shorter default of the service manager.
+
 ### How a node lands a merge
 
 L0 authorizes a protected merge from ledger state alone, resolving the target

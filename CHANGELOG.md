@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A draining node waits up to 75 minutes for its runs instead of 20. The service
+  definition allows 80 minutes for a stop, and on systemd signals only the node, so
+  the agent CLIs keep running. Run `teuet node service install` again to update an
+  installed service. See [DEPLOY](docs/DEPLOY.md#restart-a-node-service).
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
@@ -150,6 +157,10 @@ The commands are in [SETUP](docs/SETUP.md#upgrade-from-v020).
    `publish_to` became the target of `refs/heads/main`. For each other branch items are
    bound to, set the whole list again, main included: `--target` replaces it.
 7. Set `concurrency` again if you had lowered it to leave room for verifier runs.
+
+### Known limits
+
+- The macOS packages are built and their format is checked, but nobody has run them on a Mac yet. Reports are welcome.
 
 ## [0.2.0] - 2026-12-23
 
