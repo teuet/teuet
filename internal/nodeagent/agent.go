@@ -216,7 +216,7 @@ const rootCacheTTL = 5 * time.Minute
 // backoff == 0 means the runtime has not been checked yet; backoff > 0 means it
 // failed at least once and is waiting for nextAt before retrying.
 type failedRuntime struct {
-	spec    RuntimeSpec
+	reason  string
 	nextAt  time.Time
 	backoff time.Duration
 }
@@ -268,7 +268,7 @@ func New(
 	failed := make(map[string]*failedRuntime, len(cfg.Runtimes))
 	for _, spec := range cfg.Runtimes {
 		specs[spec.Name] = spec
-		failed[spec.Name] = &failedRuntime{spec: spec}
+		failed[spec.Name] = &failedRuntime{}
 	}
 	a := &agent{
 		cfg:            cfg,
@@ -396,8 +396,9 @@ func (a *agent) reportStartDeclaration(ctx context.Context) {
 
 func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	if a.host == nil {
-		a.scheduleRequalify(spec, nil)
-		return errors.New("plugin host is required to qualify runtimes")
+		err := errors.New("plugin host is required to qualify runtimes")
+		a.scheduleRequalify(spec, nil, err)
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, qualifyTimeout)
 	defer cancel()
@@ -408,32 +409,17 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 				err = errors.Join(err, perr)
 			}
 		}
-		a.scheduleRequalify(spec, nil)
-		return fmt.Errorf("start adapter: %w", err)
+		err = fmt.Errorf("start adapter: %w", err)
+		a.scheduleRequalify(spec, nil, err)
+		return err
 	}
-	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
-	if err != nil {
-		_ = rt.Close()
-		a.scheduleRequalify(spec, nil)
-		return fmt.Errorf("mint probe credentials: %w", err)
-	}
-	result, qualifyErr := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
-	revoke()
-	if qualifyErr != nil {
-		var retryAt *time.Time
-		if a.client != nil && spec.PoolID != "" {
-			var perr error
-			if retryAt, perr = a.probeSpec(ctx, spec, rt, false, result.RuntimeError); perr != nil {
-				qualifyErr = errors.Join(qualifyErr, perr)
-			}
-		}
-		_ = rt.Close()
-		a.scheduleRequalify(spec, retryAt)
-		return qualifyErr
+	if retryAt, err := a.qualifyAdapter(ctx, spec, rt); err != nil {
+		a.scheduleRequalify(spec, retryAt, err)
+		return err
 	}
 
 	a.mu.Lock()
-	if _, stillConfigured := a.specs[spec.Name]; !stillConfigured {
+	if !a.configuredLocked(spec) {
 		a.mu.Unlock()
 		_ = rt.Close()
 		return nil
@@ -454,14 +440,46 @@ func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
 	return nil
 }
 
+// qualifyAdapter runs the qualification probe suite on a started adapter. On a failure it
+// reports the failed pool, closes the adapter and returns the pool's circuit retry time, if any.
+func (a *agent) qualifyAdapter(ctx context.Context, spec RuntimeSpec, rt plugin.Runtime) (*time.Time, error) {
+	env, revoke, err := a.mintProbeEnv(ctx, spec.PoolID)
+	if err != nil {
+		_ = rt.Close()
+		return nil, fmt.Errorf("mint probe credentials: %w", err)
+	}
+	result, err := qualifyRuntime(ctx, a.host, rt, spec.probeRequest(env))
+	revoke()
+	if err == nil {
+		return nil, nil
+	}
+	var retryAt *time.Time
+	if a.client != nil && spec.PoolID != "" {
+		var perr error
+		if retryAt, perr = a.probeSpec(ctx, spec, rt, false, result.RuntimeError); perr != nil {
+			err = errors.Join(err, perr)
+		}
+	}
+	_ = rt.Close()
+	return retryAt, err
+}
+
+// configuredLocked reports whether the running configuration still starts spec's adapter, which
+// a reload may have changed while a background qualification ran.
+func (a *agent) configuredLocked(spec RuntimeSpec) bool {
+	current, ok := a.specs[spec.Name]
+	return ok && sameAdapterIdentity(current, spec)
+}
+
 // scheduleRequalify records spec for a background requalification attempt
 // (requalifyFailed): at retryAt when the failure came with a pool circuit retry
 // time, else after defaultRequalifyBackoff, doubled on each consecutive failure.
 // Neither waits longer than maxRequalifyBackoff.
-func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
+func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time, cause error) {
+	reason, _ := domain.RedactText(cause.Error())
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, stillConfigured := a.specs[spec.Name]; !stillConfigured {
+	if !a.configuredLocked(spec) {
 		return
 	}
 	now := a.clock.Now()
@@ -474,7 +492,7 @@ func (a *agent) scheduleRequalify(spec RuntimeSpec, retryAt *time.Time) {
 		next = now.Add(min(retryAt.Sub(now), maxRequalifyBackoff))
 		backoff = defaultRequalifyBackoff
 	}
-	a.failed[spec.Name] = &failedRuntime{spec: spec, nextAt: next, backoff: backoff}
+	a.failed[spec.Name] = &failedRuntime{reason: reason, nextAt: next, backoff: backoff}
 }
 
 // hasUncheckedRuntimes reports whether any configured runtime has not finished
@@ -498,9 +516,8 @@ func (a *agent) dueRequalifications() []RuntimeSpec {
 	now := a.clock.Now()
 	var due []RuntimeSpec
 	for _, name := range slices.Sorted(maps.Keys(a.failed)) {
-		fr := a.failed[name]
-		if !fr.nextAt.After(now) {
-			due = append(due, fr.spec)
+		if !a.failed[name].nextAt.After(now) {
+			due = append(due, a.specs[name])
 		}
 	}
 	return due

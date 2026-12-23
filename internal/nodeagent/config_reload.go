@@ -189,8 +189,9 @@ func (a *agent) initConfigWatch() {
 	}
 }
 
-// maybeReloadConfig checks ConfigFile on each heartbeat and applies a changed file as a whole
-// or leaves the running configuration untouched (SPEC §9.3).
+// maybeReloadConfig checks ConfigFile on each heartbeat. A wrong file leaves the running
+// configuration untouched; any other applies, and a runtime that fails its probe waits for the
+// background retry as it does at startup (SPEC §9.3).
 func (a *agent) maybeReloadConfig(ctx context.Context) {
 	if a.cfg.ConfigFile == "" || ctx.Err() != nil {
 		return
@@ -232,7 +233,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		}
 	}
 
-	var staged map[string]plugin.Runtime
+	staged := make(map[string]plugin.Runtime)
 	var needQualify, needReprobe []RuntimeSpec
 	a.mu.Lock()
 	oldSpecs := maps.Clone(a.specs)
@@ -242,7 +243,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	for _, spec := range next.Runtimes {
 		old, existed := oldSpecs[spec.Name]
-		qualify := !existed || oldRuntimes[spec.Name] == nil || !sameAdapterIdentity(old, spec)
+		// A runtime that waits with an unchanged entry stays with the background retry.
+		qualify := !existed || !sameAdapterIdentity(old, spec) ||
+			oldRuntimes[spec.Name] == nil && !sameRuntimeMetadata(old, spec)
 		if qualify {
 			needQualify = append(needQualify, spec)
 		}
@@ -253,28 +256,45 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		}
 	}
 
-	if len(needQualify) > 0 {
-		if a.host == nil {
-			a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
+	if len(needQualify) > 0 && a.host == nil {
+		a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
+		return
+	}
+	closeStaged := func() {
+		for _, rt := range staged {
+			_ = rt.Close()
+		}
+	}
+	// Every program must start before any is probed: a refused file reports no pool.
+	for _, spec := range needQualify {
+		startCtx, cancel := context.WithTimeout(ctx, qualifyTimeout)
+		rt, err := a.host.StartRuntime(startCtx, spec.Command, spec.Args...)
+		cancel()
+		if err != nil {
+			closeStaged()
+			a.recordConfigError(data, true, fmt.Errorf("runtime %q: start adapter: %w", spec.Name, err))
 			return
 		}
-		staged = make(map[string]plugin.Runtime, len(needQualify))
-		for _, spec := range needQualify {
-			rt, qerr := a.qualifyCandidate(ctx, spec)
-			if qerr != nil {
-				for _, s := range staged {
-					_ = s.Close()
-				}
-				a.recordConfigError(data, true, fmt.Errorf("runtime %q: %w", spec.Name, qerr))
-				return
-			}
-			staged[spec.Name] = rt
+		staged[spec.Name] = rt
+	}
+	var schedule []func()
+	for _, spec := range needQualify {
+		qualifyCtx, cancel := context.WithTimeout(ctx, qualifyTimeout)
+		retryAt, err := a.qualifyAdapter(qualifyCtx, spec, staged[spec.Name])
+		cancel()
+		if err != nil {
+			delete(staged, spec.Name)
+			schedule = append(schedule, func() { a.scheduleRequalify(spec, retryAt, err) })
 		}
-		// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
-		for _, spec := range needQualify {
-			if a.client != nil && spec.PoolID != "" {
-				_, _ = a.probeSpec(ctx, spec, staged[spec.Name], true, nil)
-			}
+	}
+	if ctx.Err() != nil {
+		closeStaged()
+		return
+	}
+	// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
+	for _, spec := range needQualify {
+		if rt := staged[spec.Name]; rt != nil && a.client != nil && spec.PoolID != "" {
+			_, _ = a.probeSpec(ctx, spec, rt, true, nil)
 		}
 	}
 
@@ -287,23 +307,22 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	for _, spec := range next.Runtimes {
 		nextSpecs[spec.Name] = spec
 	}
-	for name, oldRT := range a.runtimes {
-		_, kept := nextSpecs[name]
-		_, replaced := staged[name]
-		if !kept || replaced {
-			if c := a.retireAdapterLocked(oldRT); c != nil {
-				toClose = append(toClose, c)
-			}
-			if !kept {
-				delete(a.runtimes, name)
-				delete(a.failed, name)
-			}
+	retire := func(name string) {
+		if c := a.retireAdapterLocked(a.runtimes[name]); c != nil {
+			toClose = append(toClose, c)
 		}
-	}
-	for name, rt := range staged {
-		a.runtimes[name] = rt
+		delete(a.runtimes, name)
 		delete(a.failed, name)
 	}
+	for name := range a.specs {
+		if _, kept := nextSpecs[name]; !kept {
+			retire(name)
+		}
+	}
+	for _, spec := range needQualify {
+		retire(spec.Name)
+	}
+	maps.Copy(a.runtimes, staged)
 	a.specs = nextSpecs
 
 	oldConc := a.concurrency
@@ -321,6 +340,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		notifySlotLocked(&a.verifierNotify)
 	}
 	a.mu.Unlock()
+	for _, wait := range schedule {
+		wait()
+	}
 	if a.hostL3 != nil {
 		// The heartbeats of a host run one at a time, so no tick reads the spec now. The live session keeps
 		// running; its launch settings apply when it next starts.
@@ -346,32 +368,17 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	a.mu.Lock()
 	a.configError = ""
+	var waiting []string
+	for _, name := range slices.Sorted(maps.Keys(a.failed)) {
+		if reason := a.failed[name].reason; reason != "" {
+			waiting = append(waiting, fmt.Sprintf("; runtime %s waits: %s", name, reason))
+		}
+	}
 	a.mu.Unlock()
 	a.lastConfigBytes = bytes.Clone(data)
 	a.lastConfigExists = true
 	a.lastConfigErrKey = ""
-	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s\n", appliedSummary(next, newVLimit))
-}
-
-func (a *agent) qualifyCandidate(ctx context.Context, spec RuntimeSpec) (plugin.Runtime, error) {
-	qCtx, cancel := context.WithTimeout(ctx, qualifyTimeout)
-	defer cancel()
-	rt, err := a.host.StartRuntime(qCtx, spec.Command, spec.Args...)
-	if err != nil {
-		return nil, fmt.Errorf("start adapter: %w", err)
-	}
-	env, revoke, err := a.mintProbeEnv(qCtx, spec.PoolID)
-	if err != nil {
-		_ = rt.Close()
-		return nil, fmt.Errorf("mint probe credentials: %w", err)
-	}
-	_, qualifyErr := qualifyRuntime(qCtx, a.host, rt, spec.probeRequest(env))
-	revoke()
-	if qualifyErr != nil {
-		_ = rt.Close()
-		return nil, qualifyErr
-	}
-	return rt, nil
+	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s%s\n", appliedSummary(next, newVLimit), strings.Join(waiting, ""))
 }
 
 func (a *agent) recordConfigError(data []byte, exists bool, err error) {
