@@ -1,15 +1,21 @@
 package kernel
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/store"
 )
+
+// breakerPredicate releases a hold of the circuit-breaker. policyDisposition replaces it with the
+// defect in plain words.
+const breakerPredicate = "no further defect reported within the breaker window, or a human authorizes the effect"
 
 // policy is the single autonomy evaluator (SPEC §9.10). It is pure: it reads only recorded facts
 // and the autonomy policy, makes no model call, and defaults to Proceed. It holds only for
@@ -24,8 +30,7 @@ func policy(facts domain.EffectFacts, ap domain.AutonomyPolicy, version string, 
 		}
 	}
 	if facts.EscapedDefect {
-		return hold(version, "circuit-breaker: a defect escaped on this effect class",
-			"no further defect reported within the breaker window, or a human authorizes the effect")
+		return hold(version, "circuit-breaker: a defect escaped on this effect class", breakerPredicate)
 	}
 	if facts.Reversibility == domain.Irreversible {
 		budget := ap.Envelope.IrreversibleActionBudget
@@ -122,49 +127,103 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 	return counter, nil
 }
 
-// breakerTripped reports whether a defect.reported inside the window (all time when window is not
-// positive) names a dossier that already ran an effect of this class, the named dossier overlaps d's
-// repository paths or KR, and d's own required probe checks have not all passed on the merged tree.
-// The breaker is derived from the ledger on every check: it holds transiently, writes no policy, and
-// clears when the window passes.
-func (c command) breakerTripped(d domain.Dossier, action domain.SideEffectAction, window time.Duration) (bool, error) {
+// escapedDefect says in plain words why the breaker holds d's effect, or "" when it does not. It
+// holds when a defect inside the window (all time when window is not positive) names a dossier that
+// already ran an effect of this class, the named dossier overlaps d's repository paths or KR, and
+// d's own required probe checks have not all passed on the merged tree. The latest such defect is
+// named. The breaker is derived from the ledger as of c.at on every check and writes no policy.
+func (c command) escapedDefect(d domain.Dossier, action domain.SideEffectAction, window time.Duration) (string, error) {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	seen := map[domain.ID]bool{}
-	tripped := false
-	for _, row := range rows {
-		if row.DossierID == nil || seen[*row.DossierID] || (window > 0 && row.At.Before(c.at.Add(-window))) {
+	if action == domain.ActionMerge {
+		// The repair of d's own defect: a merge gets here only after its review and required checks.
+		seen[d.ID] = true
+	}
+	for _, row := range slices.Backward(rows) {
+		if row.DossierID == nil || seen[*row.DossierID] || row.At.After(c.at) || (window > 0 && row.At.Before(c.at.Add(-window))) {
 			continue
 		}
 		seen[*row.DossierID] = true
 		named, err := c.tx.Dossier(c.ctx, *row.DossierID)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if !overlaps(named, d) {
 			continue
 		}
 		effects, err := c.tx.SideEffects(c.ctx, row.DossierID)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
-			return se.Action == action && se.State == domain.SideEffectCommitted
+			return se.Action == action && se.State == domain.SideEffectCommitted && !se.UpdatedAt.After(c.at)
 		}) {
-			tripped = true
-			break
+			if cleared, err := c.probesAllPassed(d); err != nil || cleared {
+				return "", err
+			}
+			return defectHold(named, row, action, window), nil
 		}
 	}
-	if !tripped {
+	return "", nil
+}
+
+// defectHold names the defect, how long it holds and what a person can do, worded to follow "waits
+// for". A held effect has an open question, which the end of the window does not answer.
+func defectHold(named domain.Dossier, row domain.AuditRow, action domain.SideEffectAction, window time.Duration) string {
+	const minute = "2006-01-02 15:04 UTC"
+	reason := strings.ReplaceAll(row.Detail.ReasonCode, "_", " ")
+	for _, ch := range row.Detail.Changes {
+		if ch.Field == "reason" {
+			_ = json.Unmarshal(ch.After, &reason)
+		}
+	}
+	if reason = clipKnownText(reason, knownChangeFieldCap); reason != "" {
+		reason = ": " + reason
+	}
+	until := ""
+	if window > 0 {
+		until = fmt.Sprintf(" New ones are held until %s; this one waits for the answer after that too.", row.At.Add(window).UTC().Format(minute))
+	}
+	return fmt.Sprintf("a person to approve this %s, because item %s %q, which shares files or the key result with this one, had a defect found at %s%s.%s Approve or deny it in the open question of this item.",
+		action, named.Handle.Handle, named.DisplayTitle(), row.At.UTC().Format(minute), reason, until)
+}
+
+// releaseOwnDefectHold ends the hold of a merge that only d's own defect caused. Such holds come
+// from before the breaker spared the repair: they carry breakerPredicate itself, while a later one
+// names another item's defect. The breaker is asked as of the hold, so neither the end of a window
+// nor a defect found later changes the cause, and an answer of a person stands. The ordinary merge then checks all again.
+func (c command) releaseOwnDefectHold(d domain.Dossier, se domain.SideEffect) (bool, error) {
+	if !awaitingSideEffectAuthorization(se, d) || se.HeldPredicate != breakerPredicate {
 		return false, nil
 	}
-	cleared, err := c.probesAllPassed(d)
+	run, err := c.tx.Run(c.ctx, se.RunID)
+	if err != nil || run.EndedAt == nil {
+		return false, err
+	}
+	asks, err := c.tx.Asks(c.ctx, &d.ID)
+	if err != nil || slices.ContainsFunc(asks, func(ask domain.Ask) bool {
+		return isSideEffectAuthorizationAsk(ask, d.Owner, se.OpID) && ask.State == domain.AskAnswered
+	}) {
+		return false, err
+	}
+	_, ap, err := genome.ReadAutonomyPolicy(c.ctx, c.tx, d.PolicyPackVer)
 	if err != nil {
 		return false, err
 	}
-	return !cleared, nil
+	then := c
+	then.at = se.UpdatedAt
+	defect, err := then.escapedDefect(d, se.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
+	if err != nil || defect != "" {
+		return false, err
+	}
+	se.HeldPredicate = ""
+	if se, err = c.saveSideEffectOutcome(se, se.State, "", "repairs_own_defect", false); err != nil {
+		return false, err
+	}
+	return true, c.withdrawEffectAsks(se, sideEffectAuthorizationPrefix)
 }
 
 // overlaps reports whether the defect's dossier and the dossier under check share a repository (with
@@ -240,8 +299,14 @@ func (c command) policyDisposition(d domain.Dossier, req CheckSideEffectRequest)
 	if err != nil {
 		return domain.DecisionLog{}, err
 	}
-	if facts.EscapedDefect, err = c.breakerTripped(d, req.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second); err != nil {
+	defect, err := c.escapedDefect(d, req.Action, time.Duration(ap.Params.BreakerClearSeconds)*time.Second)
+	if err != nil {
 		return domain.DecisionLog{}, err
 	}
-	return domain.DecisionLog{PolicyVersion: label, Facts: facts, FleetExposure: fleet, Disposition: policy(facts, ap, label, fleet)}, nil
+	facts.EscapedDefect = defect != ""
+	disposition := policy(facts, ap, label, fleet)
+	if disposition.HeldPredicate == breakerPredicate {
+		disposition.HeldPredicate = defect
+	}
+	return domain.DecisionLog{PolicyVersion: label, Facts: facts, FleetExposure: fleet, Disposition: disposition}, nil
 }

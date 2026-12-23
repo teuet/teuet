@@ -2530,22 +2530,20 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
-	if !rebaseOnly {
-		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
-	}
 	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
-		reason, evidence, reopened, err := reopenedFinding(ctx, tx, *d)
+		finding, err := openRoundFinding(ctx, tx, *d)
 		if err != nil {
 			return "", err
 		}
-		if reason != "" {
-			fmt.Fprintf(&b, "Reopened finding (must be settled in this round): %s\n", reason)
-			if len(evidence) > 0 {
-				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(evidence, ", "))
+		if finding.reason != "" {
+			fmt.Fprintf(&b, "%s%s\n", findingHead, finding.reason)
+			if len(finding.evidence) > 0 {
+				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(finding.evidence, ", "))
 			}
+			b.WriteString(findingTail)
 			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
-				if reopened {
+				if finding.reopened {
 					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
 				}
 			}
@@ -2553,6 +2551,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
 			}
 		}
+	}
+	if !rebaseOnly {
+		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}
 	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
 		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
@@ -2851,45 +2852,58 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	return notes, nil
 }
 
-func reopenedFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (string, []string, bool, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &d.ID,
-		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventIntentRevised},
-	})
-	if err != nil {
-		return "", nil, false, err
-	}
-	reason, evidence, reopened := roundFinding(rows, d.Intent.Rev)
-	return reason, evidence, reopened, nil
+// roundFinding is what the latest reopened or repeated round of an item has to settle.
+type roundFinding struct {
+	reason   string
+	evidence []string
+	rev      domain.Revision // the intent revision that opened the round
+	reopened bool            // a confirmed item was reopened, not a landed one repeated
 }
 
-func roundFinding(rows []domain.AuditRow, intentRev domain.Revision) (string, []string, bool) {
-	for i := len(rows) - 1; i >= 0; i-- {
-		if row := rows[i]; row.Kind != domain.EventDossierReopened &&
+// openRoundFinding returns the finding of the latest round, or none once a delivery of that round
+// or a later revision has landed or the item is closed. Revisions in between change nothing.
+func openRoundFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (roundFinding, error) {
+	if domain.TerminalState(d.State) {
+		return roundFinding{}, nil
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID})
+	if err != nil {
+		return roundFinding{}, err
+	}
+	finding := latestRoundFinding(rows)
+	if finding.reason == "" {
+		return finding, nil
+	}
+	landed, err := deliveryLanded(ctx, tx, d, rows, func(se domain.SideEffect) bool { return se.IntentRev >= finding.rev })
+	if err != nil || landed {
+		return roundFinding{}, err
+	}
+	return finding, nil
+}
+
+func latestRoundFinding(rows []domain.AuditRow) roundFinding {
+	for _, row := range slices.Backward(rows) {
+		if row.Kind != domain.EventDossierReopened &&
 			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
 			continue
 		}
-		var rev domain.Revision
-		var reason string
-		var evidence []string
-		for _, ch := range rows[i].Detail.Changes {
+		finding := roundFinding{reopened: row.Kind == domain.EventDossierReopened}
+		for _, ch := range row.Detail.Changes {
 			switch ch.Field {
 			case "intent":
 				var after domain.Intent
 				if json.Unmarshal(ch.After, &after) == nil {
-					rev = after.Rev
+					finding.rev = after.Rev
 				}
 			case "reason":
-				_ = json.Unmarshal(ch.After, &reason)
+				_ = json.Unmarshal(ch.After, &finding.reason)
 			case "evidence":
-				_ = json.Unmarshal(ch.After, &evidence)
+				_ = json.Unmarshal(ch.After, &finding.evidence)
 			}
 		}
-		if rev == intentRev && reason != "" {
-			return reason, evidence, rows[i].Kind == domain.EventDossierReopened
-		}
+		return finding
 	}
-	return "", nil, false
+	return roundFinding{}
 }
 
 // lowestEffortField marks, on a run's queued event, that it was enqueued with

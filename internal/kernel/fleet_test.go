@@ -964,7 +964,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 				equal(t, "fence_rejected audit row", len(rows), 1)
 				if tc.reason == authorizationRequired {
 					w, _ := nowWait(t, ff.fixture, d.ID)
-					if w.Detail == nil || !strings.HasPrefix(w.Detail.Token, "held: predicate ") || !strings.HasSuffix(w.Detail.Token, " unmet") {
+					if w.Detail == nil || w.Detail.Token == "" || w.Detail.Token != w.Detail.HeldPredicate {
 						t.Fatalf("held wait detail = %+v", w.Detail)
 					}
 				}

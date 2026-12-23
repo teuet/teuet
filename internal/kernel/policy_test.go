@@ -111,9 +111,9 @@ func TestReversibilityAndFleetExposure(t *testing.T) {
 func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
-	d := ff.create()
+	d, defect := ff.create(), ff.create()
 	put(&ff.db.tx.sideEffects, "op-merge", domain.SideEffect{
-		OpID: "op-merge", DossierID: d.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
+		OpID: "op-merge", DossierID: defect.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, RequestedAt: ff.clock.at,
 	})
 	disposition := func(action domain.SideEffectAction) domain.Disposition {
 		c := command{s: ff.svc.(*service), ctx: ctx, tx: &ff.db.tx, actor: l0, at: ff.clock.at}
@@ -122,7 +122,7 @@ func TestCircuitBreakerHoldsDefectClassTransiently(t *testing.T) {
 	equal(t, "no defect: merge proceeds", disposition(domain.ActionMerge).Kind, domain.DispositionProceed)
 
 	unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (domain.Dossier, error) {
-		return d, c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID))
+		return d, c.tx.AppendEvent(ctx, c.event(domain.EventDefectReported, domain.EntityDossier, defect.ID, &defect.ID))
 	}))(t)
 	before := maps.Clone(ff.db.tx.genomes)
 	got := disposition(domain.ActionMerge)
@@ -290,7 +290,7 @@ func TestHeldWaitDerivedFromLatestRejection(t *testing.T) {
 		return domain.SideEffect{OpID: "op", DossierID: d.ID, State: state, HeldPredicate: predicate}
 	}
 	held := dossierWaits([]domain.Dossier{d}, nil, nil, []domain.SideEffect{se(domain.SideEffectFenceRejected, "X")}, nil, nil)
-	if len(held) != 1 || held[0].Detail == nil || held[0].Detail.Token != "held: predicate X unmet" || held[0].Detail.HeldPredicate != "X" {
+	if len(held) != 1 || held[0].Detail == nil || held[0].Detail.Token != "X" || held[0].Detail.HeldPredicate != "X" {
 		t.Fatalf("held wait = %+v", held)
 	}
 	released := dossierWaits([]domain.Dossier{d}, nil, nil, []domain.SideEffect{se(domain.SideEffectRequested, "")}, nil, nil)
@@ -349,12 +349,18 @@ func TestDossierViewSurfacesDecisions(t *testing.T) {
 	ff := newFleetFixture(t)
 	d := ff.create()
 	op := domain.Hash(strings.Repeat("c", 64))
+	// As an earlier release stored it: the breaker had tripped, and another condition gave the reason.
+	var decision domain.DecisionLog
+	check(t, json.Unmarshal([]byte(`{"policy_version":"policy-v1","facts":{"escaped_defect":true},"disposition":{"kind":"Hold","held_predicate":"X"}}`), &decision))
 	ev := domain.AuditRow{EventID: "e1", Kind: domain.EventSideEffectFenceRejected, EntityKind: domain.EntitySideEffect, EntityID: domain.ID(op), DossierID: &d.ID,
-		Detail: domain.EventDetail{Decision: &domain.DecisionLog{PolicyVersion: "policy-v1", Disposition: domain.Disposition{Kind: domain.DispositionHold, HeldPredicate: "X"}}}}
+		Detail: domain.EventDetail{Decision: &decision}}
 	unwrap(write(t.Context(), ff.svc.(*service), l0, func(c command) (struct{}, error) { return struct{}{}, c.tx.AppendEvent(t.Context(), ev) }))(t)
 	view := unwrap(ff.svc.DossierView(t.Context(), d.ID))(t)
 	if len(view.Decisions) != 1 || view.Decisions[0].OpID != op || view.Decisions[0].Decision.Disposition.HeldPredicate != "X" {
 		t.Fatalf("decisions = %+v", view.Decisions)
+	}
+	if shown := string(unwrap(json.Marshal(view.Decisions[0]))(t)); !strings.Contains(shown, `"escaped_defect":true`) {
+		t.Errorf("the tripped breaker is lost: %s", shown)
 	}
 }
 

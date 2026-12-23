@@ -140,7 +140,7 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 				return CheckSideEffectResult{}, err
 			}
 			if rejectReason == authorizationRequired && req.Action != domain.ActionPush {
-				question := mergeQuestion(req.Target)
+				question := mergeQuestion(req.Target, held)
 				if req.Action == domain.ActionDeploy {
 					question = operationQuestion(d, req.Target)
 				}
@@ -369,8 +369,12 @@ func (c command) autoAuthorizeGreenMerge(d domain.Dossier, req CheckSideEffectRe
 	return true, nil
 }
 
-func mergeQuestion(target string) string {
-	return fmt.Sprintf("Authorize the protected merge to %s?", target)
+func mergeQuestion(target, held string) string {
+	question := fmt.Sprintf("Authorize the protected merge to %s?", target)
+	if held != "" {
+		question += " It waits for " + held
+	}
+	return question
 }
 
 func operationQuestion(d domain.Dossier, place string) string {

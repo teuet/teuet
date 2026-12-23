@@ -42,12 +42,10 @@ func workerContinuation(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	if err != nil {
 		return "", "", "", "", err
 	}
-	if prev.IntentRev < d.Intent.Rev {
-		if reason, _, _ := roundFinding(rows, d.Intent.Rev); reason != "" {
-			return "", "", "", "", nil
-		}
+	if prev.IntentRev < latestRoundFinding(rows).rev {
+		return "", "", "", "", nil
 	}
-	if landed, err := deliveryLandedSince(ctx, tx, d, *prev, rows); err != nil || landed {
+	if landed, err := deliveryLanded(ctx, tx, d, rows, func(se domain.SideEffect) bool { return !se.UpdatedAt.Before(prev.QueuedAt) }); err != nil || landed {
 		return "", "", "", "", err
 	}
 	if hasRuleForRun(rows, string(domain.WakeWorkerStopped)+":restarted", prev.ID) ||
@@ -94,7 +92,8 @@ func lastLeasedWorker(runs []domain.Run) *domain.Run {
 	return last
 }
 
-func deliveryLandedSince(ctx context.Context, tx store.Reader, d domain.Dossier, prev domain.Run, rows []domain.AuditRow) (bool, error) {
+// deliveryLanded reports whether a merge that counts belongs to a delivery that landed completely.
+func deliveryLanded(ctx context.Context, tx store.Reader, d domain.Dossier, rows []domain.AuditRow, counts func(domain.SideEffect) bool) (bool, error) {
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
 		return false, err
@@ -106,7 +105,7 @@ func deliveryLandedSince(ctx context.Context, tx store.Reader, d domain.Dossier,
 		}
 	}
 	for _, recent := range committed {
-		if recent.UpdatedAt.Before(prev.QueuedAt) {
+		if !counts(recent) {
 			continue
 		}
 		var repos []domain.RepositoryDelivery

@@ -151,6 +151,53 @@ func TestReopenBriefCarriesFindingForWorkerAndReviewer(t *testing.T) {
 	}
 }
 
+// TestReopenFindingOutlivesLaterRevisions gives a reopened item a new, very long goal: the finding
+// still stands before it, until a delivery of the round lands or the item closes.
+func TestReopenFindingOutlivesLaterRevisions(t *testing.T) {
+	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	tx, d, _, _ := seedBasicFixture(now)
+	const reason = "edge case fails on empty input"
+	row := func(id domain.ID, kind domain.EventKind, code string, changes ...domain.FieldChange) domain.AuditRow {
+		return domain.AuditRow{EventID: id, Kind: kind, EntityKind: domain.EntityDossier, EntityID: d.ID, DossierID: &d.ID, At: now,
+			Detail: domain.EventDetail{ReasonCode: code, Changes: changes}}
+	}
+	tx.audit = append(tx.audit,
+		row("ev-reopen", domain.EventDossierReopened, "reopened",
+			domain.FieldChange{Field: "intent", After: []byte(`{"rev":2,"goal":"Deliver"}`)},
+			domain.FieldChange{Field: "reason", After: []byte(`"` + reason + `"`)}),
+		row("ev-goal", domain.EventIntentRevised, "goal_acceptance",
+			domain.FieldChange{Field: "intent", After: []byte(`{"rev":3,"goal":"Revised"}`)}))
+	d.Intent.Rev, d.Intent.Goal = 3, strings.Repeat("Revised goal. ", 10_000)
+	landed := func(rev domain.Revision) []domain.SideEffect {
+		return []domain.SideEffect{{DossierID: d.ID, IntentRev: rev, Action: domain.ActionMerge, State: domain.SideEffectCommitted}}
+	}
+	for _, tc := range []struct {
+		name    string
+		state   domain.DossierState
+		effects []domain.SideEffect
+		want    bool
+	}{
+		{"after a goal change", domain.DossierRunning, landed(1), true},
+		{"after the round landed", domain.DossierDelivered, landed(3), false},
+		{"after the item closed", domain.DossierConfirmed, nil, false},
+	} {
+		d.State, tx.sideEffects = tc.state, tc.effects
+		for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+			brief, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, &d, domain.Run{Role: role, IntentRev: 3}, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finding, goal := strings.Index(brief, reason), strings.Index(brief, "Goal: ")
+			if (finding >= 0) != tc.want || finding > goal {
+				t.Errorf("%s: %s brief has the finding at %d and the goal at %d, want finding %v", tc.name, role, finding, goal, tc.want)
+			}
+			if role == domain.RunWorker && strings.Contains(ExtractWorkerHistory(brief), reason) != tc.want {
+				t.Errorf("%s: a resumed session gets the finding: %v, want %v", tc.name, !tc.want, tc.want)
+			}
+		}
+	}
+}
+
 func TestBriefsCarryOpenFindingsAsClaims(t *testing.T) {
 	tx, d, _, _ := seedBasicFixture(time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC))
 	claim := domain.AuditFinding{ID: "claim-1", DossierID: d.ID, State: domain.FindingOpen, Severity: domain.SeverityP2,
