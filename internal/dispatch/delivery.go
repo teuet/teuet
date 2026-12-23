@@ -288,27 +288,32 @@ func externalTarget(ctx context.Context, tx store.Reader, d domain.Dossier, entr
 }
 
 // ProtectedRef derives the node lease and target proxy's common publication ref:
-// an explicit `repo bind` binding, else "refs/heads/main". The kernel never runs Git
+// the branch the item names or is bound to, else "refs/heads/main". The kernel never runs Git
 // (K2); it only reads tips the observer already recorded. When the repository has
 // been scanned and has no "main" branch, it fails clearly instead of guessing a
 // target and letting the pipeline run to a confusing merge-time ask.
-func ProtectedRef(repo domain.Repository, dossierID domain.ID) (string, error) {
-	ref, bound := ItemBranch(repo, dossierID)
-	if !bound && len(repo.RefTips) > 0 && !slices.ContainsFunc(repo.RefTips, func(t domain.GitTip) bool { return t.Ref == ref }) {
+func ProtectedRef(repo domain.Repository, d domain.Dossier) (string, error) {
+	ref, selected := ItemBranch(repo, d)
+	if !selected && repo.Lacks(ref) {
 		return "", fmt.Errorf("repository %s has no %q branch and dossier %s has no bound merge target; run `teuet repo bind`",
-			repo.ID, ref, dossierID)
+			repo.ID, ref, d.ID)
 	}
 	return ref, nil
 }
 
-// ItemBranch is the branch an item selects, by its ref binding or by default. An external
-// place has none.
-func ItemBranch(repo domain.Repository, dossierID domain.ID) (ref string, bound bool) {
+// ItemBranch is the branch an item lands on in repo: the one its target names, else its ref
+// binding, else main. selected is false for that default. An external place has no branch.
+func ItemBranch(repo domain.Repository, d domain.Dossier) (ref string, selected bool) {
 	if repo.External() {
 		return "", false
 	}
+	for _, target := range d.RepoTargets {
+		if target.RepoID == repo.ID && target.Branch != "" {
+			return target.Branch, true
+		}
+	}
 	for _, binding := range repo.Bindings {
-		if binding.DossierID == dossierID && !binding.Suspended() && binding.Ref != "" && !domain.IsFleetBranch(binding.Ref) {
+		if binding.DossierID == d.ID && !binding.Suspended() && binding.Ref != "" && !domain.IsFleetBranch(binding.Ref) {
 			return binding.Ref, true
 		}
 	}
@@ -338,7 +343,7 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 		if err != nil {
 			return nil, err
 		}
-		protected, err := ProtectedRef(repo, d.ID)
+		protected, err := ProtectedRef(repo, d)
 		if err != nil {
 			return nil, err
 		}

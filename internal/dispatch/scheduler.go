@@ -1845,8 +1845,8 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // leaseTargets resolves the typed repo metadata a node needs from L0 at grant time: the
 // dossier's explicit repo IDs (sorted) and, for roles that branch a worktree, each
 // repo's protected ref so a worker worktree is based on the actual merge target rather
-// than the primary checkout's HEAD (SPEC §4.9; ProtectedRef resolves bindings and the
-// default branch). Shadow runs are read-only and verifier/merge consume JSON inputs.
+// than the primary checkout's HEAD (SPEC §4.9; ProtectedRef resolves the item's
+// branch). Shadow runs are read-only and verifier/merge consume JSON inputs.
 // leaseTargets resolves a lease's repo IDs and base refs, and, for a reviewer lease, the
 // commit artifact its worktree must be checked out at instead of (SPEC §4.3; dossier
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer whose worktree stays on its base ref never
@@ -1873,7 +1873,7 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		if err != nil {
 			continue
 		}
-		if ref, err := ProtectedRef(repo, d.ID); err == nil {
+		if ref, err := ProtectedRef(repo, *d); err == nil {
 			refs[id] = ref
 		}
 	}
@@ -2031,7 +2031,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Published      map[domain.ID]string      `json:"published,omitempty"`
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
-			// MainHead tells the node to run a repeated post-merge check on the head of main.
+			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 		}
 		if d != nil {
@@ -2076,16 +2076,26 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				if err != nil {
 					return "", err
 				}
-				if verifier.BaseRef, err = ProtectedRef(repo, d.ID); err != nil {
+				if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
 					return "", err
 				}
 			} else if verifier.CommitSHA256 != "" {
 				// After the merge the protected ref already contains the delivery, so the brief
 				// names no base: fail_on_base runs on the delivery alone (SPEC §2.1). A repetition
-				// of a failed post-merge check runs on main's head instead (SPEC §4.5).
+				// of a failed post-merge check runs on the head of the item's branch instead, which
+				// it does name (SPEC §4.5).
 				var err error
 				if verifier.MainHead, err = repeatsPostMergeCheck(ctx, tx, *d); err != nil {
 					return "", err
+				}
+				if verifier.MainHead {
+					repo, err := tx.Repository(ctx, verifier.RepoID)
+					if err != nil {
+						return "", err
+					}
+					if verifier.BaseRef, err = ProtectedRef(repo, *d); err != nil {
+						return "", err
+					}
 				}
 			}
 			if len(verifier.Checks) == 0 && !mutationOnWorker {
@@ -2619,7 +2629,7 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 			if err != nil {
 				return leaseMergeBatch{}, err
 			}
-			ref, err = ProtectedRef(repo, d.ID)
+			ref, err = ProtectedRef(repo, *d)
 			if err != nil {
 				return leaseMergeBatch{}, err
 			}

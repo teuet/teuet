@@ -13,6 +13,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/steer"
 )
 
@@ -174,9 +175,8 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 				fmt.Fprintf(&b, "  reason=dependency %s is cancelled", shortID(w.Detail.Ref))
 			}
 			b.WriteByte('\n')
-			// Delivered dossiers stay in Now.waiting with waiting_on unchanged.
-			// The text view is the only place that names the human verdict still due.
-			if w.State == domain.DossierDelivered {
+			// A delivered item can also wait for a reviewer, a check or the external system.
+			if w.State == domain.DossierDelivered && w.WaitingOn == domain.WaitHuman {
 				approveReject = append(approveReject, shortID(w.DossierID))
 			}
 		}
@@ -375,7 +375,8 @@ func dossierSection[T any](b *strings.Builder, title string, items []T, write fu
 	}
 }
 
-func formatDossier(d domain.Dossier, now time.Time) string {
+func formatDossier(view domain.DossierView, now time.Time) string {
+	d := view.Dossier
 	var b strings.Builder
 	fmt.Fprintf(&b, "Dossier %s (rev %d)\n", shortID(d.ID), d.Rev)
 	if d.Handle.Handle != "" {
@@ -434,10 +435,14 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 	}
 	if len(d.RepoTargets) > 0 {
 		targets := mapList(d.RepoTargets, func(t domain.RepoTarget) string {
-			if len(t.PathsHint) > 0 {
-				return fmt.Sprintf("%s (%s)", shortID(t.RepoID), strings.Join(t.PathsHint, ", "))
+			text := shortID(t.RepoID)
+			if t.Branch != "" {
+				text += " on " + strings.TrimPrefix(t.Branch, "refs/heads/")
 			}
-			return shortID(t.RepoID)
+			if len(t.PathsHint) > 0 {
+				text += " (" + strings.Join(t.PathsHint, ", ") + ")"
+			}
+			return text
 		})
 		fmt.Fprintf(&b, "  Targets:    %s\n", strings.Join(targets, "; "))
 	} else {
@@ -457,8 +462,12 @@ func formatDossier(d domain.Dossier, now time.Time) string {
 		fmt.Fprintf(&b, "  Budget:     %s\n", strings.Join(caps, ", "))
 	}
 	if d.Delivery != nil {
-		fmt.Fprintf(&b, "  Delivery:   %s (intent rev %d, %s)\n",
+		fmt.Fprintf(&b, "  Delivery:   %s (intent rev %d, %s)",
 			shortHash(d.Delivery.ArtifactSHA256), d.Delivery.IntentRev, relativeTime(d.Delivery.DeliveredAt, now))
+		if c := view.Change; c != nil && c.Closeout != nil && c.Closeout.Changed == kernel.ChangedOutside {
+			b.WriteString("  " + kernel.ChangedOutside)
+		}
+		b.WriteByte('\n')
 	}
 	if d.ParkReason != nil {
 		fmt.Fprintf(&b, "  Parked:     %s (%s)", d.ParkReason.Text, d.ParkReason.Kind)
@@ -492,7 +501,8 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
-	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) {
+	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
+		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
@@ -507,7 +517,7 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if asOf.IsZero() {
 		asOf = now
 	}
-	b.WriteString(formatDossier(view.Dossier, asOf))
+	b.WriteString(formatDossier(view.DossierView, asOf))
 	if view.Dossier.Place() != "" {
 		fmt.Fprintf(&b, "  Outside target: %s\n", view.Dossier.Place())
 	}

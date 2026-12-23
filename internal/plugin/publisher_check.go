@@ -33,6 +33,7 @@ const publisherHandshakeWait = 10 * time.Second
 type PublisherCheck struct {
 	Client     *CommandPublisher
 	Target     string
+	Form       string // the one delivery form to check; empty checks every listed one
 	Repository string // local checkout whose HEAD is the base of published commits
 	OpID       string // each delivery form appends its name
 	Publish    bool   // creates changes at Target
@@ -101,7 +102,7 @@ var publisherOutsideRules = []struct{ name, form, reason string }{
 
 // publisherRun is the state of a check for one delivery form.
 type publisherRun struct {
-	client             *CommandPublisher
+	client             *CommandPublisher // nil when the rules of the form are only listed
 	target, opID, form string
 	dir                string // scratch
 	handshake          string // first line, as printed
@@ -134,10 +135,17 @@ func (c PublisherCheck) Run(ctx context.Context) (PublisherReport, error) {
 			first.skip = "the handshake failed"
 		}
 	}
-	runs := []*publisherRun{first} // without a usable handshake the form rules are only listed
+	runs := []*publisherRun{{skip: first.skip}}
 	if first.skip == "" {
+		if c.Form != "" && !slices.Contains(first.listed.Deliveries, c.Form) {
+			return report, fmt.Errorf("the publisher does not list the form %s", c.Form)
+		}
 		runs = nil
 		for _, form := range first.listed.Deliveries {
+			if c.Form != "" && form != c.Form {
+				runs = append(runs, &publisherRun{form: form, skip: "left out by --form " + c.Form})
+				continue
+			}
 			run, err := c.prepare(ctx, dir, form)
 			if err != nil {
 				return report, fmt.Errorf("prepare a %s delivery: %w", form, err)
@@ -147,7 +155,7 @@ func (c PublisherCheck) Run(ctx context.Context) (PublisherReport, error) {
 	}
 	for _, run := range runs {
 		for _, rule := range publisherFormRules {
-			if run.form == "" || rule.publishes && run.skip != "" {
+			if run.client == nil || rule.publishes && run.skip != "" {
 				report.Rules = append(report.Rules, PublisherRuleResult{rule.name, run.form, RuleNotChecked, run.skip})
 				continue
 			}

@@ -224,7 +224,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 
 		evidence := domain.EmptyEvidence()
 		completions := make(map[domain.ID]domain.EventDetail)
-		for _, row := range rows {
+		outside := make(map[domain.ID]bool) // runs on content changed outside, which has no author
+		for i, row := range rows {
+			if row.Kind == domain.EventRunLeased {
+				outside[row.EntityID] = dispatch.DeliveredOutside(rows[:i])
+			}
 			evidence.EventIDs = append(evidence.EventIDs, row.EventID)
 			if row.Kind == domain.EventRunCompleted {
 				completions[row.EntityID] = row.Detail
@@ -233,6 +237,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		for i := range runs {
 			completion := completions[runs[i].ID]
 			runs[i].ErrorClass = completion.ReasonCode
+			if outside[runs[i].ID] && runs[i].ReviewerIndependence == domain.ReviewerSessionOnly {
+				runs[i].ReviewerIndependence = ""
+			}
 			for _, change := range completion.Changes {
 				if change.Field == domain.ReceiptErrorMessageField {
 					if err := json.Unmarshal(change.After, &runs[i].ErrorMessage); err != nil {
@@ -289,6 +296,9 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		var wait *domain.DossierWait
 		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
 			if err := markVendorWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf); err != nil {
+				return domain.DossierView{}, err
+			}
+			if err := markCapabilityWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
 				return domain.DossierView{}, err
 			}
 			wait = &waits[0]
@@ -356,6 +366,9 @@ func normalizeFindingEvidence(findings []domain.AuditFinding) {
 	}
 }
 
+// ChangedOutside is the Changed line of a delivery whose content came from the external system.
+const ChangedOutside = "Changed on the external system"
+
 func deriveDossierChange(
 	d domain.Dossier,
 	attempts []domain.Attempt,
@@ -365,7 +378,7 @@ func deriveDossierChange(
 ) (*domain.ChangeSummary, error) {
 	if dispatch.DeliveredOutside(rows) {
 		// The summary, files and patch on record describe the worker's delivery, not this one.
-		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: "Changed on the external system"}}, nil
+		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: ChangedOutside}}, nil
 	}
 	var closeout *domain.ApproachCloseout
 	for _, a := range slices.Backward(attempts) {
@@ -559,6 +572,9 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 
 		waits := dossierWaits(dossiers, rows, asks, sideEffects, holds)
 		if err := markVendorWaits(ctx, r, waits, byDossier, runs, asOf); err != nil {
+			return domain.NowView{}, err
+		}
+		if err := markCapabilityWaits(ctx, r, waits, byDossier); err != nil {
 			return domain.NowView{}, err
 		}
 
@@ -1357,6 +1373,68 @@ func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.Dossier
 		}
 	}
 	return nil
+}
+
+// CapabilityWaitPrefix precedes the required capabilities that no live node offers.
+const CapabilityWaitPrefix = "no node offers the capability "
+
+// markCapabilityWaits names the missing capabilities on each item that found no node. The
+// recorded reason can predate the nodes of today, so it is only the hint to look.
+func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier) error {
+	var offered map[string]bool
+	for i, w := range waits {
+		if w.WaitingOn != domain.WaitNode || w.Detail == nil ||
+			w.Detail.Token != string(dispatch.RejectCapabilities) && w.Detail.Token != string(dispatch.RejectNoPool) {
+			continue
+		}
+		if offered == nil {
+			var err error
+			if offered, err = offeredCapabilities(ctx, r); err != nil {
+				return err
+			}
+		}
+		entries, err := domain.RoutingEntries(byDossier[w.DossierID].RequiredCapabilities)
+		if err != nil {
+			return err
+		}
+		var missing []string
+		for _, e := range entries {
+			if e.Plain() && !offered[e.Runtime] {
+				missing = append(missing, e.Runtime)
+			}
+		}
+		if len(missing) > 0 {
+			waits[i].Detail = &domain.WaitDetail{Token: CapabilityWaitPrefix + strings.Join(missing, ", ")}
+		}
+	}
+	return nil
+}
+
+// offeredCapabilities holds what satisfies a plain routing entry (SPEC §4.3): a capability of a
+// live node, or the name of a runtime of the fleet.
+func offeredCapabilities(ctx context.Context, r store.Reader) (map[string]bool, error) {
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pools, err := r.Pools(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	offered := make(map[string]bool)
+	for _, n := range nodes {
+		names := n.Runtimes
+		if n.LostAt == nil {
+			names = slices.Concat(names, n.Capabilities)
+		}
+		for _, name := range names {
+			offered[name] = true
+		}
+	}
+	for _, p := range pools {
+		offered[p.Runtime] = true
+	}
+	return offered, nil
 }
 
 // markCapacityWait words a wait on a queued run that waits for provider capacity as such a wait with its until-time, instead of an unexplained wait.

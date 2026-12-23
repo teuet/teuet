@@ -362,14 +362,14 @@ func dossierFlags(p *options, add bool) dossierOptions {
 		taskType:   p.String("task-type", "", "task type for routing and canary stratification"),
 		tags:       repeated(p, "tag", "repo/stack tag for routing and anti-patterns (repeatable)", nonempty[string]),
 		dependsOn:  repeated(p, "depends-on", "dependency dossier ID (repeatable)", nonempty[domain.ID]),
-		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","paths_hint":["…"]} (repeatable)`, func(raw string) (domain.RepoTarget, error) {
+		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"release/1","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {
 			return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 		}),
 		noRepo: noRepo,
 		tokens: optional(p, "tokens-cap", "dossier token cap", func(raw string) (int64, error) {
 			return strconv.ParseInt(raw, 10, 64)
 		}),
-		cost: optional(p, "cost-cap", "dossier spend cap in USD", dollars),
+		cost: optional(p, "cost-cap", "dossier reference cost in USD that scales cost in routing rewards; it limits nothing", dollars),
 		wall: optional(p, "wall-cap", "dossier wall time cap (Go duration)", time.ParseDuration),
 		minModelTier: optional(p, "min-model-tier", "minimum worker model tier (low, mid, high, or strong)", func(raw string) (domain.ModelTier, error) {
 			tier := domain.ModelTier(raw)

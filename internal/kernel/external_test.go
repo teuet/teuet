@@ -578,6 +578,15 @@ func TestExternalEditIsReviewedDirectly(t *testing.T) {
 	}
 
 	x.review(content, domain.DecisionApprove)
+	labels := map[domain.ReviewerIndependence]int{}
+	for _, run := range unwrap(x.svc.DossierView(ctx, d.ID))(t).Runs {
+		if run.Role == domain.RunReviewer {
+			labels[run.ReviewerIndependence]++
+		}
+	}
+	if labels[domain.ReviewerSessionOnly] != 1 || labels[""] != 1 {
+		t.Errorf("reviewer independence = %v, want it for the worker's delivery only", labels)
+	}
 	equal(t, "item before its check", x.dossier(d.ID).State, domain.DossierDelivered)
 	completeReviewProbe(t, x.fleetFixture, *pullReviewFixtureRole(t, x.fleetFixture, domain.RunVerifier).Run, content.SHA256)
 	equal(t, "item", x.dossier(d.ID).State, domain.DossierConfirmed)

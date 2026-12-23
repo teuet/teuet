@@ -15,6 +15,7 @@ func parsePublisherCheck(args []string) (plugin.PublisherCheck, outputMode, erro
 	p := newOperatorOptions("publisher check")
 	p.maxPositional, p.positionalUsage = 1, "COMMAND"
 	target := p.text("target", "external target the publisher is asked about")
+	form := p.String("form", "", "check only this delivery form, commit or files (default: every form the publisher lists)")
 	repository := p.String("repository", "", "local checkout whose HEAD published commits build on (needed to publish commits)")
 	publish := p.Bool("publish", false, "also create, update and withdraw a change at the target")
 	if err := p.parse(args); err != nil {
@@ -23,7 +24,10 @@ func parsePublisherCheck(args []string) (plugin.PublisherCheck, outputMode, erro
 	if len(p.positionals) != 1 {
 		return plugin.PublisherCheck{}, outputAuto, errors.New("publisher check requires a publisher COMMAND")
 	}
-	return plugin.PublisherCheck{Client: plugin.NewCommandPublisher(p.positionals[0]), Target: *target, Repository: *repository,
+	if *form != "" && *form != plugin.DeliveryCommit && *form != plugin.DeliveryFiles {
+		return plugin.PublisherCheck{}, outputAuto, fmt.Errorf("--form is commit or files, not %q", *form)
+	}
+	return plugin.PublisherCheck{Client: plugin.NewCommandPublisher(p.positionals[0]), Target: *target, Form: *form, Repository: *repository,
 		OpID: "check-" + strings.ToLower(rand.Text()), Publish: *publish}, p.outputMode(), nil
 }
 

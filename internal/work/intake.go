@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,12 @@ func (p processor) Ingest(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return err
 	}
+	// The node moves a branch with a publisher when a change landed outside, maybe before L0
+	// hears of it, so a commit there delivers nothing by itself (SPEC §4.7).
+	maps.DeleteFunc(bindings, func(ref string, _ domain.RefBinding) bool {
+		entry, _ := repo.Target(ref)
+		return entry.PublishTo != ""
+	})
 	changed := suspended
 	for i, commit := range commits {
 		if err := validateCommit(commit); err != nil {
