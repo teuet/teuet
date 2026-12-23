@@ -18,6 +18,14 @@ self-review, evolution and the portal. Delivery and fault drills passed (P1).
 M9–M11 shipped the public release, node upgrades, owner-defined routing costs,
 quota probes, L3 journals and both MCP roles. See [CHANGELOG](../CHANGELOG.md).
 
+## Shipped after v0.2.0
+
+M18 is met. An item can finish without a commit, deliver commits or files to an external place, or run
+one operation there ([SPEC §4.9](SPEC.md#49-merge-coordination-and-multi-repo),
+[§4.10](SPEC.md#410-side-effect-fencing-and-idempotency)). Each branch of a repository has its own
+target, served by a [publisher](EXTENSIONS.md#publisher-experimental) or merged locally. A review can
+wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-routing)).
+
 ## Next milestones
 
 Product work comes first. Live evidence can accumulate throughout. The kernel
@@ -36,6 +44,8 @@ Independent authors can test a release and connect existing apps safely.
 - Match MCP tools to permissions, deny node Asks at HTTP, expose operator attention and open the requested Ask on phones.
 - Publish an owner-maintained extension index and four tested recipes.
 - Before a push channel is relied on, a failed urgent push must be recorded and counted, which `flushNotifications` does not do today.
+- Limit the token of an extension to a repository and an operation.
+- Take the publisher contract out of its experimental state with the next release.
 
 **Exit** — Offline conformance passes, wrong identities cannot act, a duplicate tap applies once and entries failing the current release are marked stale.
 
@@ -47,16 +57,6 @@ Operators can recover failed work and maintain nodes without custom supervision.
 - Exercise release upgrades, rollback, backup verification and recovery on a live node.
 
 **Exit** — A seeded regression produces one linked repair, isolation passes with working credentials and a node upgrades without an external watcher.
-
-### M18 · External publication
-
-Work reviewed and merged on an external system can finish without a local protected branch move.
-
-- Define the experimental publisher contract with a client, a fake and conformance tests, then run a second independent publisher on it.
-- Submit a delivery to the external system, track it without holding a lease, and compare the merged content before confirming.
-- The next real target is an online document system, started when somebody who needs it provides an account; an author can build it from the [extension guide](EXTENSIONS.md#publisher-experimental) alone.
-
-**Exit** — A delivery is submitted to an external system, waits there without a lease, and is confirmed only after its content was compared.
 
 ### M14 · Speed and visibility
 
@@ -84,6 +84,7 @@ Validate additional planning, routing and observation needs with independent use
 
 - Trial exact write paths, capability matching and planning controls only where a real workload needs them.
 - Test external runtime and observation recipes against the published contracts.
+- Connect an online document system as the next real target, started when somebody who needs it provides an account and buildable from the [extension guide](EXTENSIONS.md#publisher-experimental) alone.
 
 **Exit** — Each adopted change has a reproducing workload and an invariant test. Integrations add no kernel imports or ledger objects.
 
@@ -95,6 +96,7 @@ Prove shared operation across machines and repositories when the workload warran
 - Move existing workloads individually with owner approval if the trial succeeds.
 - Before several owners share a fleet, a login or quota failure of a pool must notify the owner of the node, while today it notifies the owner of the item (`openPoolCircuitForError`).
 - Before items span several repositories, how such an item is reviewed and confirmed must be checked, which has not been done.
+- Let items over several repositories publish outside, one repository after another.
 - Before a held publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
 
 **Exit** — Two machines deliver across two repositories on a shared genome, and failover preserves one writer and rejects stale publishes.

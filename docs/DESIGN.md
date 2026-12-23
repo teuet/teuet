@@ -1,6 +1,6 @@
 # `teuet` Architecture Design: A White-Box Superagent
 
-> **Status:** Implemented — milestones M0–M8.1 have landed; proof in sustained real use is still open (see [ROADMAP.md](ROADMAP.md)) · **Project name:** `teuet` · **License:** Apache-2.0 · **Companion spec:** [SPEC.md](SPEC.md)
+> **Status:** Implemented — milestones M0–M11 and M18 have landed; proof in sustained real use is still open (see [ROADMAP.md](ROADMAP.md)) · **Project name:** `teuet` · **License:** Apache-2.0 · **Companion spec:** [SPEC.md](SPEC.md)
 
 ## 1. Overview
 
@@ -78,7 +78,7 @@ Figure 1 anchors the entire design in six numbered zones (`[1]`–`[6]`). Every 
 | `[3]` | **L0 Kernel** | Stateless, deterministic replicas acting as the sole state writer (never calls a model): enforce core invariants, fast-path dispatch, lease epochs, budget breakers, optimistic conflict checks, deterministic detectors, and genome distribution; hold zero long-lived vendor or repository secrets. |
 | `[3]` | **State Store & CAS** | Single-primary relational storage (SQLite for solo mode, SQLite or Postgres with optional read replicas for team mode) plus local or object storage receiving direct node uploads. L0 audits CAS scan refusals it observes and expires recorded blobs under the retention rules in SPEC §11.3. |
 | `[3]` | **Credential Broker** | Isolates model-vendor and repository keys; issues scoped short-lived handles; runs active liveness probes and capacity-paced failover across provider pools. |
-| `[3]` | **4 Plugin Kinds** | Runtime adapters for Claude Code, Codex CLI, Grok CLI, and Agy CLI (`fake` is a test double) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier and the verifier are local commands. A Gemini CLI adapter, an out-of-process observer, and CI, deploy, and production-probe observers are not yet implemented. Merge is the node merge runner, not a verifier plugin. |
+| `[3]` | **5 Plugin Kinds** | Runtime adapters for Claude Code, Codex CLI, Grok CLI, and Agy CLI (`fake` is a test double) run out of process and speak JSON lines on stdio. The observer is in-process Git scanning. The notifier, the verifier and the experimental publisher, which hands finished work to an external system, are local commands. A Gemini CLI adapter, an out-of-process observer, and CI, deploy, and production-probe observers are not yet implemented. Merge is the node merge runner, not a verifier plugin. |
 | `[4]`–`[6]` | **Auditor, RSI & Views** | Read-only consumers of replicas and event streams handling semantic process audit, offline replay and policy proposals, and the white-box visibility SPA (`Work`, `Board`, `Activity`, `Fleet`, `Insights`, plus read-only viewer/demo, with explicit human writes routed through L0). |
 
 ![Figure 2: Deployment topology across solo and team shapes, multi-runtime nodes with background requalification, CAS, and optional read-only demo server](figures/02-deployment-topology.png)
