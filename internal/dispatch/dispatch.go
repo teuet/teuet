@@ -119,7 +119,8 @@ type PullResult struct {
 	// resolves repo and worktree base from these, never from brief prose.
 	RepoIDs  []domain.ID
 	BaseRefs map[domain.ID]string
-	// Place is Dossier.Operation: a worker takes the permission for its operation before it starts.
+	// Place is the place of an operation, whose permission a worker takes before it starts. On a
+	// reviewer lease it is the place the reviewed files leave for (see leasePlace).
 	Place string
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only): the node checks the reviewer's worktree
@@ -179,6 +180,9 @@ type KernelFailureResult struct {
 	RequeuedRun    *domain.Run
 	OpenPoolID     *domain.ID
 	MergeRetryStop string
+	// PlatformRefused reports that a second vendor refused the item in this role, or that no
+	// other vendor can take it: the kernel asks the owner instead of queuing a run (SPEC §4.5).
+	PlatformRefused bool
 	// EnvironmentStop, when set, reports that consecutive environment failures hit
 	// the circuit-breaker threshold: the kernel parks the dossier (with a backoff
 	// reactivation) instead of leasing yet another doomed retry (SPEC §4.6).

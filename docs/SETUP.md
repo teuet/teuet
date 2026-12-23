@@ -116,7 +116,7 @@ per-model routing control. For example, a node joined as `alice` at
 | `verifier_concurrency` | dedicated verifier runs at once on top of `concurrency` (total load is the sum of both numbers); `0` or omitted follows the CPU count | next heartbeat |
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
-| `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | restart |
+| `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
 | `deadman_notifier` | local command that is alerted when the server goes quiet | restart |
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
@@ -126,10 +126,18 @@ runtimes qualify before taking work, updated models, tiers, costs, tags, and
 `reserve` apply from the next heartbeat and lease, removed runtimes stop taking
 new runs and retire their pools, lower concurrency stops new leases until enough
 runs end while higher concurrency applies at once, and runs in progress finish
-with the configuration and adapter they started with; an applied change logs one line to stderr. An invalid file, an
+with the configuration, checkout paths and adapter they started with; an applied change logs one line to stderr. An invalid file, an
 unknown key, a failed qualification or a change that needs a restart
 leaves the running configuration untouched, logs the reason to
 stderr once per change, and reports it on the heartbeat until repaired.
+
+Adding a repository or an external place to a running setup takes two steps:
+register it with `teuet repo add`, then add the printed ID to `repo_roots`. The
+node reports its repositories to the server at startup and after each change.
+This list replaces the one given by `--repo` when the node was registered. An ID
+the server does not know is refused by name and tried again on every heartbeat.
+Whose work the node takes does not change.
+
 Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet.
 Each model can be a name or an object with routing attributes. Nodes that share
 one home share the file; a node with other settings joins from its own home.
@@ -338,5 +346,9 @@ Create an item with the place as its only target,
 `Outside target: notes`. The worker delivers files, and after their review and
 checks the node publishes them. The item is confirmed when the node has read the
 files back from the place and they are the reviewed ones.
-Otherwise a worker gets the item again. If you say yourself that a publication
+Otherwise a worker gets the item again.
+
+A file with a key, a token, a password or an address with a login refuses the delivery.
+Links, email addresses, IP addresses and paths are allowed. Before publication the reviewer
+has to judge each email address, IP address, internal host name and local path. If you say yourself that a publication
 with an unknown outcome landed, the node still reads the files back first.

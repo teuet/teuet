@@ -129,6 +129,9 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .ip-doc-pre { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--r-ctl); background: var(--code-bg); overflow-x: auto; font-size: 12px; line-height: 1.45; }
 .ip-doc-quote { margin: 0 0 var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--line); color: var(--muted); }
 .ip-doc-body .table-wrap { margin-bottom: var(--space-2); }
+/* Words and inline code stay whole; a table wider than its column scrolls inside its .table-wrap. */
+.ip-doc-body .table { overflow-wrap: normal; }
+.ip-doc-body .table code, .ip-doc-word { white-space: nowrap; }
 .ip-doc-hr { border: 0; border-top: 1px solid var(--line-soft); margin: var(--space-3) 0; }
 
 .ip-goal { padding: var(--space-3) 0; border-top: 1px solid var(--line-soft); }

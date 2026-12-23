@@ -81,6 +81,7 @@ export const messages = {
   "work.now.collapseAll": { en: "Collapse all", zh: "全部收起" },
   "work.now.empty": { en: "Nothing in flight", zh: "当前没有进行中的工作" },
   "work.now.lastLanded": { en: "last landed {handle} {when}", zh: "最近落地 {handle}，{when}" },
+  "work.now.lastDone": { en: "last {handle} {when} · {outcome}", zh: "最近 {handle}，{when} · {outcome}" },
   "work.rail.label": { en: "Objectives", zh: "目标索引" },
   "work.keys.title": { en: "Keyboard shortcuts", zh: "键盘快捷键" },
   "work.keys.jk": { en: "Next / previous item", zh: "下一项 / 上一项" },

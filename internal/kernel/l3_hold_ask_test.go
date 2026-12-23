@@ -106,7 +106,7 @@ func spendWakeTriggers(t *testing.T, f l3HoldFixture, d domain.Dossier, n, seq i
 
 // openEveryHoldAsk opens one Ask of each kind that explains an L3 hold.
 func openEveryHoldAsk(c command, d domain.Dossier) error {
-	for _, prefix := range []string{domain.ReworkCapAskPrefix, domain.L2WakeBudgetAskPrefix, domain.EscalateIntentAskPrefix, domain.FixForwardNoNewTestAskPrefix} {
+	for _, prefix := range []string{domain.ReworkCapAskPrefix, domain.L2WakeBudgetAskPrefix, domain.EscalateIntentAskPrefix, domain.FixForwardNoNewTestAskPrefix, domain.PlatformRefusedAskPrefix} {
 		if err := c.openHoldAsk(d, prefix+string(d.ID), "Why alice's item is held.", "retry", "cancel"); err != nil {
 			return err
 		}
@@ -443,6 +443,7 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"l2_wake_budget_exhausted:",
 		"escalate_intent:",
 		"fix_forward_no_new_test:",
+		"platform_refused:",
 		"post_merge_regression:",
 		"outcome_unknown:",
 		"external_change:",

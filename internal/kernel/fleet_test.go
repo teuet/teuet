@@ -489,7 +489,7 @@ func TestSetRollingCapValidationAndAudit(t *testing.T) {
 	equal(t, "two budget.set events", len(rows), 2)
 }
 
-func TestNodeRegistrationAuthenticationAndDeclarationCAS(t *testing.T) {
+func TestNodeRegistrationAuthentication(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
@@ -508,52 +508,6 @@ func TestNodeRegistrationAuthenticationAndDeclarationCAS(t *testing.T) {
 		ID: "node-dup", Owner: owner.ID, TokenHash: ff.node.TokenHash,
 	})
 	equal(t, "duplicate token hash conflict", errors.Is(err, store.ErrConflict), true)
-
-	// Non-owner cannot update declaration.
-	otherHuman := domain.Principal{ID: "other", Kind: domain.PrincipalHuman}
-	_, err = ff.svc.UpdateNodeDeclaration(ctx, otherHuman, UpdateNodeDeclarationRequest{
-		NodeID: ff.node.ID, BaseRev: ff.node.Rev, QuotaSharing: domain.QuotaTeamPool,
-	})
-	equal(t, "non-owner update forbidden", errors.Is(err, ErrForbidden), true)
-
-	// Node itself cannot self-escalate quota sharing.
-	_, err = ff.svc.UpdateNodeDeclaration(ctx, ff.nodeAct, UpdateNodeDeclarationRequest{
-		NodeID: ff.node.ID, BaseRev: ff.node.Rev, QuotaSharing: domain.QuotaTeamPool,
-	})
-	equal(t, "node self-update forbidden", errors.Is(err, ErrForbidden), true)
-
-	// No-op update does not advance rev.
-	beforeEvents := len(ff.db.tx.events)
-	same := unwrap(ff.svc.UpdateNodeDeclaration(ctx, owner, UpdateNodeDeclarationRequest{
-		NodeID:       ff.node.ID,
-		BaseRev:      ff.node.Rev,
-		AcceptFrom:   ff.node.AcceptFrom,
-		Repos:        ff.node.Repos,
-		Runtimes:     ff.node.Runtimes,
-		Capabilities: ff.node.Capabilities,
-		QuotaSharing: ff.node.QuotaSharing,
-	}))(t)
-	equal(t, "no-op keeps rev", same.Rev, ff.node.Rev)
-	equal(t, "no-op writes no event", len(ff.db.tx.events), beforeEvents)
-
-	// Real update bumps rev and records changes.
-	updated := unwrap(ff.svc.UpdateNodeDeclaration(ctx, owner, UpdateNodeDeclarationRequest{
-		NodeID:       ff.node.ID,
-		BaseRev:      ff.node.Rev,
-		AcceptFrom:   []domain.ID{owner.ID, "teammate"},
-		Repos:        []domain.ID{"repo-1"},
-		Runtimes:     []string{"fake", "claude"},
-		Capabilities: []string{"git", "gpu"},
-		QuotaSharing: domain.QuotaTeamPool,
-	}))(t)
-	equal(t, "updated rev", updated.Rev, ff.node.Rev+1)
-	equal(t, "updated sharing", updated.QuotaSharing, domain.QuotaTeamPool)
-
-	// Stale BaseRev rejected.
-	_, err = ff.svc.UpdateNodeDeclaration(ctx, owner, UpdateNodeDeclarationRequest{
-		NodeID: ff.node.ID, BaseRev: ff.node.Rev, QuotaSharing: domain.QuotaOwnOnly,
-	})
-	equal(t, "stale base rev conflict", errors.Is(err, store.ErrConflict), true)
 }
 
 func TestReportProbeCircuitAndAlertLifecycle(t *testing.T) {

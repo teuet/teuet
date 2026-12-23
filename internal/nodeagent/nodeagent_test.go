@@ -58,7 +58,7 @@ type fakeKernelClient struct {
 	recordSideEffect []kernel.RecordSideEffectRequest
 	decisions        []kernel.ApplyCoordinatorDecisionRequest
 	repoIDs          []domain.ID
-	syncs            []kernel.SyncNodeRuntimesRequest
+	syncs            []kernel.SyncNodeDeclarationRequest
 	syncErr          error
 	liveReqs         []kernel.LiveMessagesRequest
 	liveResult       kernel.LiveMessagesResult
@@ -117,7 +117,7 @@ func (c *fakeKernelClient) LiveMessages(_ context.Context, req kernel.LiveMessag
 	return c.liveResult, nil
 }
 
-func (c *fakeKernelClient) SyncNodeRuntimes(_ context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (c *fakeKernelClient) SyncNodeDeclaration(_ context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.syncs = append(c.syncs, req)
@@ -1599,14 +1599,14 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 			t.Fatalf("ErrorMessage missing prefix %q: %q", sep, receipt.ErrorMessage)
 		}
 		gotTail := strings.TrimPrefix(receipt.ErrorMessage, sep)
-		if len(gotTail) > maxNoCommitAnswerBytes {
-			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), maxNoCommitAnswerBytes)
+		if len(gotTail) > domain.MaxErrorDetailBytes {
+			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), domain.MaxErrorDetailBytes)
 		}
 		if !utf8.ValidString(gotTail) {
 			t.Fatalf("appended answer is not valid UTF-8: %q", gotTail)
 		}
 		if strings.Contains(gotTail, "HEAD-ONLY") || !strings.HasSuffix(gotTail, "tail-reason") {
-			t.Fatalf("expected last %d bytes of answer, got %q", maxNoCommitAnswerBytes, gotTail)
+			t.Fatalf("expected last %d bytes of answer, got %q", domain.MaxErrorDetailBytes, gotTail)
 		}
 	})
 

@@ -324,9 +324,13 @@ func TestResumeHintFallsBackToFreshSessionOffNode(t *testing.T) {
 // A resume that ends with an error before any Output, Progress or Usage event means the
 // vendor no longer knows the session: one new start in the same run and worktree with the
 // full brief and the delta. A second failure is an environment failure, and a resume that
-// failed after progress is not restarted (SPEC §8.7).
+// failed after progress is not restarted (SPEC §8.7). A platform refusal is no lost session:
+// it is not sent again and keeps its class (SPEC §8.5).
 func TestFailedResumeStartsFresh(t *testing.T) {
 	const brief, delta = "the full original brief", "Intent rev 2\nbob found a gap"
+	refuse := func(emit func(plugin.Event) error) error {
+		return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorRefused, Message: "the platform stopped the run"}})
+	}
 	for _, tc := range []struct {
 		name          string
 		resume, start func(emit func(plugin.Event) error) error
@@ -340,6 +344,8 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 			_ = emit(plugin.Event{Progress: "working"})
 			return errors.New("lost")
 		}, finish, 0, domain.RunFailed, string(plugin.ErrorEnvironment)},
+		{"resume refused", refuse, finish, 0, domain.RunFailed, string(plugin.ErrorRefused)},
+		{"new start refused", failSilently, refuse, 1, domain.RunFailed, string(plugin.ErrorRefused)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testRepository(t)

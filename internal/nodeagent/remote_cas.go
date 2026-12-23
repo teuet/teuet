@@ -91,7 +91,7 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 }
 
 func prepareUpload(ctx context.Context, root string, artifact domain.Artifact,
-	scan func([]byte) ([]byte, domain.SecretScan), draft bool,
+	scan func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan), draft bool,
 ) (domain.Artifact, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Artifact{}, nil, err
@@ -108,7 +108,7 @@ func prepareUpload(ctx context.Context, root string, artifact domain.Artifact,
 		body, _ = bytes.CutPrefix(content, prefix)
 	}
 	isJSON := json.Valid(body)
-	sanitized, status := scan(body)
+	sanitized, status := scan(artifact.Type, body)
 	if status != domain.ScanClean && (status != domain.ScanRedacted || !canReaddress) {
 		if isJSON {
 			return domain.Artifact{}, nil, &evidenceWithheldError{ruleKind: cas.SecretRuleKind(body), err: cas.ErrSecretBlocked}

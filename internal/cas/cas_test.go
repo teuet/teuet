@@ -58,7 +58,7 @@ func TestEnvelopeAndScanContent(t *testing.T) {
 
 	t.Run("clean and binary bytes preserved", func(t *testing.T) {
 		raw := []byte{0x00, 0x01, 0xff, 'o', 'k', '\n'}
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanClean {
 			t.Fatalf("scan = %q, want clean", scan)
 		}
@@ -74,7 +74,7 @@ func TestEnvelopeAndScanContent(t *testing.T) {
 			"-----BEGIN EC PRIVATE KEY-----\ntruncated",
 		}
 		for _, tc := range cases {
-			out, scan := ScanContent([]byte(tc))
+			out, scan := ScanContent(domain.ArtifactLog, []byte(tc))
 			if scan != domain.ScanBlocked || out != nil {
 				t.Fatalf("ScanContent(%q) = (%q, %q), want (nil, blocked)", tc, out, scan)
 			}
@@ -95,7 +95,7 @@ func TestEnvelopeAndScanContent(t *testing.T) {
 			{"credential", "password=hunter2secret", "hunter2secret"},
 		}
 		for _, tc := range cases {
-			out, scan := ScanContent([]byte(tc.in))
+			out, scan := ScanContent(domain.ArtifactLog, []byte(tc.in))
 			if scan != domain.ScanRedacted {
 				t.Fatalf("%s: scan = %q, want redacted", tc.name, scan)
 			}
@@ -105,7 +105,7 @@ func TestEnvelopeAndScanContent(t *testing.T) {
 			if !bytes.Contains(out, []byte("[REDACTED")) {
 				t.Fatalf("%s: expected [REDACTED marker in %q", tc.name, out)
 			}
-			out2, scan2 := ScanContent(out)
+			out2, scan2 := ScanContent(domain.ArtifactLog, out)
 			if scan2 != domain.ScanClean || !bytes.Equal(out2, out) {
 				t.Fatalf("%s: ScanContent not idempotent: (%q, %q)", tc.name, out2, scan2)
 			}
@@ -907,14 +907,14 @@ func TestRedactJSONEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanRedacted {
 			t.Fatalf("ScanContent status = %q, want redacted", scan)
 		}
 		if !json.Valid(out) {
 			t.Fatalf("redacted output is not valid JSON: %s", out)
 		}
-		if _, rescan := ScanContent(out); rescan != domain.ScanClean {
+		if _, rescan := ScanContent(domain.ArtifactLog, out); rescan != domain.ScanClean {
 			t.Fatalf("raw rescan = %q, want clean: %s", rescan, out)
 		}
 		assertNoSecretLeak(t, out, dsn, pgPass, pgHost, apiKey, credVal)
@@ -955,7 +955,7 @@ func TestRedactJSONEvidence(t *testing.T) {
 		if !bytes.Contains(raw, []byte(`\n`)) {
 			t.Fatalf("expected JSON-escaped newlines in %s", raw)
 		}
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanBlocked || out != nil {
 			t.Fatalf("ScanContent = (%q, %q), want (nil, blocked)", out, scan)
 		}
@@ -978,14 +978,14 @@ func TestRedactJSONEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanRedacted {
 			t.Fatalf("ScanContent status = %q, want redacted", scan)
 		}
 		if !json.Valid(out) {
 			t.Fatalf("redacted output is not valid JSON: %s", out)
 		}
-		if _, rescan := ScanContent(out); rescan != domain.ScanClean {
+		if _, rescan := ScanContent(domain.ArtifactLog, out); rescan != domain.ScanClean {
 			t.Fatalf("raw rescan = %q, want clean: %s", rescan, out)
 		}
 		assertNoSecretLeak(t, out, secretKey, pass, "vault.internal")
@@ -1033,7 +1033,7 @@ func TestRedactJSONEvidence(t *testing.T) {
 				if !json.Valid(tc.raw) {
 					t.Fatalf("test fixture is not valid JSON: %s", tc.raw)
 				}
-				out, scan := ScanContent(tc.raw)
+				out, scan := ScanContent(domain.ArtifactLog, tc.raw)
 				if scan != domain.ScanBlocked || out != nil {
 					t.Fatalf("ScanContent = (%q, %q), want (nil, blocked)", out, scan)
 				}
@@ -1049,7 +1049,7 @@ func TestRedactJSONEvidence(t *testing.T) {
 
 	t.Run("clean JSON document stays byte for byte identical", func(t *testing.T) {
 		raw := []byte("{\n  \"z\": 9007199254740993,\n  \"a\": [true, false, null, \"alice and bob\"]\n}\n")
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanClean {
 			t.Fatalf("ScanContent status = %q, want clean", scan)
 		}
@@ -1076,14 +1076,14 @@ func TestRedactJSONEvidence(t *testing.T) {
 			t.Fatalf("fixture did not break JSON on raw redaction: %s", rawRedacted)
 		}
 
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanRedacted {
 			t.Fatalf("ScanContent status = %q, want redacted", scan)
 		}
 		if !json.Valid(out) {
 			t.Fatalf("redacted output is not valid JSON: %s", out)
 		}
-		if _, rescan := ScanContent(out); rescan != domain.ScanClean {
+		if _, rescan := ScanContent(domain.ArtifactLog, out); rescan != domain.ScanClean {
 			t.Fatalf("raw rescan = %q, want clean: %s", rescan, out)
 		}
 		assertNoSecretLeak(t, out, dsn, pgPass, pgHost, pathA, pathB)
@@ -1121,14 +1121,14 @@ func TestRedactJSONEvidence(t *testing.T) {
 			t.Fatalf("fixture did not break JSON on raw redaction: %s", rawRedacted)
 		}
 
-		out, scan := ScanContent(raw)
+		out, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanRedacted {
 			t.Fatalf("ScanContent status = %q, want redacted", scan)
 		}
 		if !json.Valid(out) {
 			t.Fatalf("redacted output is not valid JSON: %s", out)
 		}
-		if _, rescan := ScanContent(out); rescan != domain.ScanClean {
+		if _, rescan := ScanContent(domain.ArtifactLog, out); rescan != domain.ScanClean {
 			t.Fatalf("raw rescan = %q, want clean: %s", rescan, out)
 		}
 		assertNoSecretLeak(t, out, dsn, pgPass, pgHost)
@@ -1166,12 +1166,12 @@ func TestRedactJSONEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		first, scan := ScanContent(raw)
+		first, scan := ScanContent(domain.ArtifactLog, raw)
 		if scan != domain.ScanRedacted {
 			t.Fatalf("ScanContent status = %q, want redacted", scan)
 		}
 		for i := range 8 {
-			got, gotScan := ScanContent(raw)
+			got, gotScan := ScanContent(domain.ArtifactLog, raw)
 			if gotScan != scan || !bytes.Equal(got, first) {
 				t.Fatalf("iteration %d: got (%q, %q), want (%q, %q)", i, got, gotScan, first, scan)
 			}
@@ -1224,7 +1224,7 @@ func TestRedactJSONEvidence(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got, scan := ScanContent(tc.raw)
+				got, scan := ScanContent(domain.ArtifactLog, tc.raw)
 				if scan != tc.wantScan {
 					t.Fatalf("ScanContent status = %q, want %q", scan, tc.wantScan)
 				}

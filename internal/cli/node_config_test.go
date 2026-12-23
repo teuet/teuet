@@ -37,7 +37,7 @@ func (c *configNodeClient) RepositoryIDs(context.Context) ([]domain.ID, error) {
 	return nil, nil
 }
 
-func (c *configNodeClient) SyncNodeRuntimes(context.Context, kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (c *configNodeClient) SyncNodeDeclaration(context.Context, kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	return domain.Node{}, nil
 }
 

@@ -17,6 +17,11 @@ import (
 	"github.com/teuet/teuet/internal/plugin"
 )
 
+// withRepo adds the checkout of "repo" to a node.json.
+func withRepo(config, root string) string {
+	return fmt.Sprintf(`{"repo_roots":{"repo":%q},`, root) + strings.TrimPrefix(config, "{")
+}
+
 func writeConfigFile(t *testing.T, path, content string) {
 	t.Helper()
 	tmp := path + ".tmp"
@@ -49,7 +54,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 	wtBase := t.TempDir()
 
 	initialJSON := `{"concurrency":2,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":[{"name":"m1","tier":"mid","cost":1.0}]}]}`
-	writeConfigFile(t, cfgPath, initialJSON)
+	writeConfigFile(t, cfgPath, withRepo(initialJSON, repo))
 
 	aliceStarted := make(chan plugin.StartRequest, 2)
 	aliceRelease := make(chan struct{})
@@ -144,7 +149,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 		{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","reserve":15,"models":[{"name":"m2","tier":"strong","cost":3.5,"tags":["review"]}]},
 		{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":[{"name":"b1","tier":"low","cost":0.5}]}
 	]}`
-	writeConfigFile(t, cfgPath, updatedJSON)
+	writeConfigFile(t, cfgPath, withRepo(updatedJSON, repo))
 
 	waitUntil(t, "heartbeat with alice and bob", func() bool {
 		client.mu.Lock()
@@ -181,7 +186,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 
 	// 2. Remove alice while alice's run is still in progress; bob stays and takes new work.
 	removedJSON := `{"concurrency":2,"runtimes":[{"name":"bob","command":"cmd-bob","pool_id":"pool-bob","models":[{"name":"b1","tier":"low","cost":0.5}]}]}`
-	writeConfigFile(t, cfgPath, removedJSON)
+	writeConfigFile(t, cfgPath, withRepo(removedJSON, repo))
 
 	waitUntil(t, "heartbeat with only bob", func() bool {
 		client.mu.Lock()
@@ -354,7 +359,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 		repo := testRepository(t)
 		wtBase := t.TempDir()
 
-		writeConfigFile(t, cfgPath, `{"concurrency":2,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`)
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":2,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
 
 		ids := []domain.ID{"w-1", "w-2", "w-3", "w-4"}
 		gate := newPerRunGate(ids...)
@@ -404,7 +409,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 		second := <-gate.started
 
 		// Lower concurrency to 1 while 2 runs are active.
-		writeConfigFile(t, cfgPath, `{"concurrency":1,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`)
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":1,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
 		waitUntil(t, "concurrency lowered to 1", func() bool {
 			ag.mu.Lock()
 			defer ag.mu.Unlock()
@@ -442,7 +447,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 		}
 
 		// Raise concurrency to 2: fourth run must start at once while third is still running.
-		writeConfigFile(t, cfgPath, `{"concurrency":2,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`)
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":2,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
 		fourth := <-gate.started
 
 		gate.release(third)

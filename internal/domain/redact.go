@@ -1,6 +1,15 @@
 package domain
 
-import "regexp"
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+)
 
 type redactionRule struct {
 	kind        string
@@ -20,6 +29,99 @@ var redactionRules = []redactionRule{
 	{kind: "path", re: regexp.MustCompile(`[A-Za-z]:\\(?:Users|Windows|ProgramData|Temp)\\[^\s"'<>)\],;]+`), replacement: "[REDACTED_PATH]"},
 	{kind: "host", re: regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`), replacement: "[REDACTED_HOST]"},
 	{kind: "host", re: regexp.MustCompile(`\b[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:internal|local|lan|corp|home\.arpa)(?::\d{1,5})?\b`), replacement: "[REDACTED_HOST]"},
+}
+
+// PrivateKeyHeader matches the first line of a private key, also when the rest is missing.
+var PrivateKeyHeader = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+
+// secretRules refuse a file of a bundle. Every kind of redactionRules is in one of the two lists.
+var secretRules = append([]redactionRule{
+	{kind: "private_key", re: PrivateKeyHeader},
+	{kind: "login", re: regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s/?#:@"'<>]*:[^\s/?#@"'<>]+@`)},
+}, rulesOf("token", "secret", "credential")...)
+
+// exposureRules find what a reviewer judges before files leave for an outside place. The first
+// one is wider than the rule for logs: it also finds a path in backticks or after "file://".
+var exposureRules = append([]redactionRule{
+	{kind: "path", re: regexp.MustCompile(`(?:^|[^\w./\-]|file://)/(?:home|Users|root|var|tmp|etc|opt|srv|mnt|private)/[^\s"'<>)\],;]`)},
+}, rulesOf("email", "path", "host")...)
+
+func rulesOf(kinds ...string) []redactionRule {
+	return slices.DeleteFunc(slices.Clone(redactionRules), func(r redactionRule) bool { return !slices.Contains(kinds, r.kind) })
+}
+
+var plainKind = map[string]string{
+	"private_key": "a private key",
+	"login":       "an address with a user name and password",
+	"token":       "a token",
+	"secret":      "a key of a known service",
+	"credential":  "a password-like value",
+	"email":       "an email address",
+	"path":        "an absolute local path",
+	"host":        "an IP address or internal host name",
+}
+
+// Hit says where a file matches a rule and what it is in plain words, never the matched text.
+type Hit struct{ Place, What string }
+
+const (
+	// MaxHits is how many places of a bundle one list names.
+	MaxHits = 50
+	// MaxErrorDetailBytes bounds the variable part of the error text of a receipt.
+	MaxErrorDetailBytes = 1500
+)
+
+// SecretHits lists the real secrets in the content of file name, by line.
+func SecretHits(name string, content []byte) []Hit { return findHits(secretRules, name, content) }
+
+// ExposureHits lists the email addresses, IP addresses, internal host names and absolute local
+// paths in the content of file name, by line.
+func ExposureHits(name string, content []byte) []Hit { return findHits(exposureRules, name, content) }
+
+func findHits(rules []redactionRule, name string, content []byte) []Hit {
+	type found struct {
+		line int
+		what string
+	}
+	var all []found
+	for _, rule := range rules {
+		line, counted := 1, 0
+		for _, m := range rule.re.FindAllIndex(content, -1) {
+			start := m[0]
+			if content[start] == '\n' { // the path rules match the character before the path
+				start++
+			}
+			line += bytes.Count(content[counted:start], []byte("\n"))
+			counted = start
+			all = append(all, found{line, plainKind[rule.kind]})
+		}
+	}
+	slices.SortFunc(all, func(a, b found) int { return cmp.Or(cmp.Compare(a.line, b.line), cmp.Compare(a.what, b.what)) })
+	all = slices.Compact(all)
+	// A name with a space or a quote is quoted, so that a place is one unmistakable word.
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-/", r)
+	}) {
+		name = strconv.Quote(name)
+	}
+	hits := make([]Hit, len(all))
+	for i, f := range all {
+		hits[i] = Hit{Place: fmt.Sprintf("%s:%d", name, f.line), What: f.what}
+	}
+	return hits
+}
+
+// HitList names at most MaxHits hits, and fewer when they would exceed MaxErrorDetailBytes.
+func HitList(hits []Hit) string {
+	var b strings.Builder
+	for i, h := range hits {
+		entry, rest := h.Place+" "+h.What+"; ", fmt.Sprintf("and %d more", len(hits)-i)
+		if i == MaxHits || b.Len()+len(entry)+len(rest) > MaxErrorDetailBytes {
+			return b.String() + rest
+		}
+		b.WriteString(entry)
+	}
+	return strings.TrimSuffix(b.String(), "; ")
 }
 
 // RedactionRuleKind returns the kind of the first redaction rule that matches input,

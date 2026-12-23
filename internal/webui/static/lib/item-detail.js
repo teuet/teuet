@@ -6,7 +6,7 @@
 import { getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
-import { phrase, unfoldKR } from "./tree.js";
+import { outcomeText, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, oneLine, renderInlineCode } from "./components.js";
 import { t } from "./i18n.js";
@@ -209,7 +209,7 @@ function summaryText(view, stage, cell) {
     }
     default: {
       const v = last(humanVerdicts(view));
-      if (d.state === "confirmed") return t("detail.landed");
+      if (d.state === "confirmed") return outcomeText(view.outcome) || t("detail.landed");
       return v ? v.decision : d.state === "delivered" ? t("detail.confirm.waiting") : t("detail.confirm.none");
     }
   }
@@ -235,7 +235,7 @@ const runLabel = (r) => (r ? [r.model, r.effort, r.node_id ? t("detail.node", { 
 function phraseOf(cell) {
   const h = cell?.headline;
   if (!h?.stage) return "";
-  const label = cell.state === "confirmed" ? [t(`detail.stage.${h.name || h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
+  const label = cell.state === "confirmed" ? outcomeText(cell.outcome) || [t(`detail.stage.${h.name || h.stage}`), t("detail.landed")].join(" · ") : phrase(cell);
   return [label, h.since ? fmtRelative(h.since) : null].filter(Boolean).join(" · ");
 }
 

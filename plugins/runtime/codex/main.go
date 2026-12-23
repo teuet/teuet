@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -501,7 +502,12 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 	combinedErr := strings.TrimSpace(strings.Join(errParts, "\n"))
 
-	if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
+	// Only the errors of the stream count: stderr can repeat what the model or a tool wrote.
+	if i := slices.IndexFunc(jsonErrors, func(msg string) bool { return strings.Contains(msg, codexRefusal) }); i >= 0 {
+		if err := emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorRefused, Message: codexRefusal}}); err != nil {
+			return err
+		}
+	} else if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
 		if err := emit(plugin.Event{Error: rtErr}); err != nil {
 			return err
 		}
@@ -525,6 +531,9 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: exitCode}})
 }
+
+// codexRefusal is what codex reports when the platform stopped the run for safety reasons.
+const codexRefusal = "This content was flagged for possible cybersecurity risk."
 
 func isExitError(err error) bool {
 	var target interface{ ExitCode() int }

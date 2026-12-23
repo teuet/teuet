@@ -44,6 +44,7 @@ func TestNodeTakesThePermissionBeforeTheRuntime(t *testing.T) {
 			}
 			pull := kernel.PullLeaseResult{Place: place, RepoIDs: []domain.ID{"place"}, LeaseNonce: "nonce", ChangedPaths: []string{"letter.md"}}
 			if tc.role == domain.RunReviewer {
+				pull.Place, pull.RepoIDs = "", nil
 				pull.ReviewArtifact = putBundle(t, n.cas, map[string]string{"letter.md": "Dear bob"})
 			}
 			receipt := n.run(t, tc.role, pull)

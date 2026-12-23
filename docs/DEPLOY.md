@@ -164,8 +164,9 @@ Vendor API keys stay on the node, available through the vendor CLI or
 brokered into the worker's environment; they are **never** sent to or stored on the server (K5). A node is
 pull-only: it reaches out, leases work, and never accepts inbound connections.
 
-To add a repository to a node that already exists, re-run `join`/`node
-register` declaring it (a node's declared repo set is fixed at registration).
+To add a repository to a node that already exists, register it with
+`teuet repo add` and add its ID to `repo_roots` in `node.json`. The running node
+applies the change on its next heartbeat.
 
 ### Upgrade a node
 

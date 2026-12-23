@@ -62,7 +62,7 @@ type fleetKernelStub struct {
 	deadmanAlerts    []kernel.DeadmanAlertRequest
 	heartbeats       []kernel.HeartbeatRequest
 	probes           []kernel.ReportProbeRequest
-	syncs            []kernel.SyncNodeRuntimesRequest
+	syncs            []kernel.SyncNodeDeclarationRequest
 	receipts         []kernel.RunReceipt
 	sideEffects      []kernel.RecordSideEffectRequest
 	coordDecisions   []kernel.ApplyCoordinatorDecisionRequest
@@ -164,7 +164,7 @@ func (f *fleetKernelStub) Heartbeat(_ context.Context, actor domain.Principal, r
 	return kernel.HeartbeatResult{}, nil
 }
 
-func (f *fleetKernelStub) SyncNodeRuntimes(_ context.Context, actor domain.Principal, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (f *fleetKernelStub) SyncNodeDeclaration(_ context.Context, actor domain.Principal, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.principals = append(f.principals, actor)
@@ -301,7 +301,7 @@ func TestBudgetSetCommand(t *testing.T) {
 	}
 }
 
-// H3: a node declares {accept_from, repos, runtimes, quota_sharing} (SPEC §9.3); the
+// H3: a node declaration is {accept_from, repos, runtimes, quota_sharing} (SPEC §9.3); the
 // router only ever matches a node to work through runtimes/repos, so registering
 // with neither would silently create a real node that can never be dispatched to.
 func TestNodeRegisterRequiresRuntimeOrRepo(t *testing.T) {

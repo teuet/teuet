@@ -373,7 +373,24 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	if err != nil {
 		return EnqueueResult{}, err
 	}
-	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, nil, nil)
+	var exclude []string
+	if dossierPtr != nil && !isDeterministicRole(role) {
+		vendors, err := RefusedVendors(ctx, tx, dossierPtr.ID, role)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		exclude = vendorExclusions(vendors, pools)
+		left := len(vendors) < 2 // two refusals ask a person, whoever else could take it
+		if len(vendors) == 1 {
+			if left, err = vendorLeft(ctx, tx, nodes, pools, *dossierPtr, role, raised, now, exclude); err != nil {
+				return EnqueueResult{}, err
+			}
+		}
+		if !left {
+			return EnqueueResult{WaitReason: domain.WaitL3, Cause: PlatformRefused}, nil
+		}
+	}
+	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(isSample && filtered.waitReason == domain.WaitQuota) {
 		return EnqueueResult{
 			Queued:     false,
@@ -791,7 +808,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				continue
 			}
 		}
-		exclude, err := triggeredExclusions(ctx, tx, run)
+		exclude, err := runExclusions(ctx, tx, run, allPools)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -844,6 +861,16 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		// and delta stay, so the node reuses the worktree and starts a new session.
 		if leased.ResumeRunID != "" && resumed.Runtime != leased.Runtime {
 			leased.SessionID = ""
+		}
+		if leased.SessionID != "" && leased.DossierID != nil {
+			// Nor is a session continued that the platform refused, also after a person's retry.
+			refused, err := refusedRuns(ctx, tx, *leased.DossierID, leased.Role, false)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if slices.ContainsFunc(refused, func(r domain.Run) bool { return r.ID == leased.ResumeRunID }) {
+				leased.SessionID = ""
+			}
 		}
 		if leased.Role == domain.RunReviewer || leased.Role == domain.RunAuditor {
 			if leased.SampleReview() || selected.otherVendor {
@@ -974,7 +1001,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
-			Place:           dossier.Operation(),
+			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
@@ -983,6 +1010,18 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	}
 
 	return PullResult{Leased: false}, nil
+}
+
+// leasePlace is the place a run needs to know. A reviewer judges what files may show at the place
+// they are published to; the evidence of an operation leaves for none.
+func leasePlace(d domain.Dossier, role domain.RunRole) string {
+	if role != domain.RunReviewer {
+		return d.Operation()
+	}
+	if d.Operation() != "" {
+		return ""
+	}
+	return d.Place()
 }
 
 func (s *scheduler) releaseRunPathClaims(ctx context.Context, tx store.Tx, runID domain.ID, reason string, now time.Time) error {
@@ -1177,14 +1216,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 		}
 	}
 
-	consecutive := 1 // this attempt
-	for i := len(d.Attempts) - 1; i >= 0; i-- {
-		if a := d.Attempts[i]; a.FailureClass != nil && *a.FailureClass == domain.FailureEnvironment {
-			consecutive++
-		} else {
-			break
-		}
-	}
+	consecutive := 1 + consecutiveEnvironmentFailures(d.Attempts) // with this attempt
 	// A worker lost to a wall or lease-expiry timeout, not a dead node, is worth resuming:
 	// copy its session and node forward as a hint (SPEC §8.7). Reviewer, verifier,
 	// and merge runs are short and read-mostly, so only the worker carries one.
@@ -1326,7 +1358,11 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 		if err != nil {
 			return nil, err
 		}
-		filtered := filterArms(nodes, pools, dossier, run.Role, raised, "", inFlight, now, nil, nil)
+		exclude, err := runExclusions(ctx, tx, run, pools)
+		if err != nil {
+			return nil, err
+		}
+		filtered := filterArms(nodes, pools, dossier, run.Role, raised, "", inFlight, now, exclude, nil)
 		if len(filtered.survivors) == 0 && filtered.rejection != RejectNoPool && filtered.rejection != RejectQuota {
 			out = append(out, Unleasable{Run: run, Reason: ReapNoEligiblePool})
 		}
@@ -1344,6 +1380,24 @@ const (
 // attempts a dossier may accumulate before the kernel parks it with a backoff
 // rather than leasing another retry (SPEC §4.6).
 const environmentFailureCircuitThreshold = 3
+
+// platformRefusalHypothesis marks the environment attempt of a run its model platform refused.
+// It says nothing about the environment, so the circuit breaker skips it.
+const platformRefusalHypothesis = "the model platform refused the content"
+
+// consecutiveEnvironmentFailures counts the environment failures at the end of attempts.
+func consecutiveEnvironmentFailures(attempts []domain.Attempt) int {
+	n := 0
+	for _, a := range slices.Backward(attempts) {
+		if a.FailureClass == nil || *a.FailureClass != domain.FailureEnvironment {
+			break
+		}
+		if a.LearnedHypothesis != platformRefusalHypothesis {
+			n++
+		}
+	}
+	return n
+}
 
 // sessionlessWorkerFailureHypothesis marks an attempt built from a worker run that ended
 // (failed at launch, or lease_lost) without the node ever reporting a session or any token
@@ -1636,8 +1690,10 @@ func auditString(row domain.AuditRow, field string) string {
 func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req KernelFailureRequest) (KernelFailureResult, error) {
 	now := domain.UTC(req.Now)
 	var fc domain.FailureClass
-	switch plugin.ErrorClass(strings.ToLower(strings.TrimSpace(req.ErrorClass))) {
-	case plugin.ErrorEnvironment:
+	class := plugin.ErrorClass(strings.ToLower(strings.TrimSpace(req.ErrorClass)))
+	refused := class == plugin.ErrorRefused
+	switch class {
+	case plugin.ErrorEnvironment, plugin.ErrorRefused:
 		fc = domain.FailureEnvironment
 	case plugin.ErrorQuota, plugin.ErrorAuth:
 		fc = domain.FailureQuota
@@ -1648,6 +1704,9 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 	// A scope rejection is configuration, whichever class the caller wrote on the
 	// receipt. Classifying it as quota opened the pool circuit and retried forever.
 	hypothesis := strings.TrimSpace(req.Reason)
+	if refused {
+		hypothesis = platformRefusalHypothesis
+	}
 	scopeRejected := ScopeRejectedText(hypothesis)
 	if scopeRejected {
 		fc = domain.FailureEnvironment
@@ -1750,20 +1809,19 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 	// persistently broken environment (a bad credential, an unreachable host): the
 	// dossier would re-lease forever. Break the loop after enough consecutive
 	// environment failures; the kernel parks with a backoff reactivation (SPEC §4.6).
-	if fc == domain.FailureEnvironment {
-		consecutive := 1 // this attempt
-		for i := len(req.Dossier.Attempts) - 1; i >= 0; i-- {
-			if a := req.Dossier.Attempts[i]; a.FailureClass != nil && *a.FailureClass == domain.FailureEnvironment {
-				consecutive++
-			} else {
-				break
-			}
+	if refused {
+		vendors, err := RefusedVendors(ctx, tx, req.Dossier.ID, req.Run.Role)
+		if err != nil {
+			return KernelFailureResult{}, err
 		}
+		res.PlatformRefused = len(vendors) > 1
+	} else if fc == domain.FailureEnvironment {
+		consecutive := 1 + consecutiveEnvironmentFailures(req.Dossier.Attempts) // with this attempt
 		if consecutive >= environmentFailureCircuitThreshold {
 			res.EnvironmentStop = fmt.Sprintf("%d consecutive environment failures", consecutive)
 		}
 	}
-	if req.Dossier.ID != "" && res.MergeRetryStop == "" && res.EnvironmentStop == "" {
+	if req.Dossier.ID != "" && res.MergeRetryStop == "" && res.EnvironmentStop == "" && !res.PlatformRefused {
 		prov := domain.RunFromScheduled
 		if req.Run.Provenance != nil && *req.Run.Provenance != "" {
 			prov = *req.Run.Provenance
@@ -1794,6 +1852,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if enq.Queued {
 			res.RequeuedRun = enq.Run
 		}
+		res.PlatformRefused = enq.Cause == PlatformRefused
 	}
 
 	return res, nil
@@ -2230,6 +2289,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		} else {
 			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
 		}
+		if d.Bundled() {
+			b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
+		}
 		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
 		// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
@@ -2328,6 +2390,116 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 func queuedLowestEffort(row domain.AuditRow) bool {
 	return (row.Kind == domain.EventRunQueued || row.Kind == domain.EventRunFailover) &&
 		slices.ContainsFunc(row.Detail.Changes, func(c domain.FieldChange) bool { return c.Field == lowestEffortField })
+}
+
+// PlatformRefused is the enqueue cause when the platforms of two vendors refused the item in
+// this role, or one did and no other vendor can take it (SPEC §4.5).
+const PlatformRefused = "platform_refused"
+
+// RefusedAskKey is the root cause key of the question about the refusals of an item in a role.
+func RefusedAskKey(id domain.ID, role domain.RunRole) string {
+	return domain.PlatformRefusedAskPrefix + string(role) + ":" + string(id)
+}
+
+// refusedRuns lists the runs of an item in a role that ended in a platform refusal, whatever
+// the goal revision. With sinceRetry it starts after the last retry answered for that role.
+func refusedRuns(ctx context.Context, r store.Reader, id domain.ID, role domain.RunRole, sinceRetry bool) ([]domain.Run, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRunCompleted, domain.EventAskAnswered}})
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Run
+	for _, row := range rows {
+		switch {
+		case row.Kind == domain.EventRunCompleted && row.Detail.ReasonCode == string(plugin.ErrorRefused):
+			run, err := r.Run(ctx, row.EntityID)
+			if err != nil {
+				return nil, err
+			}
+			if run.Role == role {
+				out = append(out, run)
+			}
+		case row.Kind == domain.EventAskAnswered && sinceRetry && len(out) > 0:
+			ask, err := r.Ask(ctx, row.EntityID)
+			if err != nil {
+				return nil, err
+			}
+			if ask.RootCauseKey == RefusedAskKey(id, role) && ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
+				out = nil
+			}
+		}
+	}
+	return out, nil
+}
+
+// RefusedVendors names the vendors whose platform refused the item in this role since the last
+// retry of its question (SPEC §4.3).
+func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role domain.RunRole) ([]string, error) {
+	runs, err := refusedRuns(ctx, r, id, role, true)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, run := range runs {
+		pool, err := r.Pool(ctx, run.PoolID)
+		if errors.Is(err, store.ErrNotFound) {
+			pool = domain.PoolSnapshot{Runtime: run.Runtime}
+		} else if err != nil {
+			return nil, err
+		}
+		out = append(out, domain.PoolVendor(pool))
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// runExclusions returns the not: entries a run gets besides those of its own item: every runtime
+// of a vendor that refused the item in this role, or what a coordinator run's items exclude.
+func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+	if run.DossierID == nil {
+		return triggeredExclusions(ctx, r, run)
+	}
+	if isDeterministicRole(run.Role) {
+		return nil, nil
+	}
+	vendors, err := RefusedVendors(ctx, r, *run.DossierID, run.Role)
+	if err != nil {
+		return nil, err
+	}
+	return vendorExclusions(vendors, pools), nil
+}
+
+// vendorExclusions returns the not: entries for every runtime of the vendors.
+func vendorExclusions(vendors []string, pools []domain.PoolSnapshot) []string {
+	var out []string
+	for _, p := range pools {
+		if slices.Contains(vendors, domain.PoolVendor(p)) {
+			out = append(out, domain.RoutingEntry{Not: true, Runtime: p.Runtime}.String())
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// vendorLeft reports whether a pool outside exclude could take the run, now or after its quota
+// returns. Without any live pool it is true: the run then waits for a node.
+func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools []domain.PoolSnapshot, d domain.Dossier, role domain.RunRole, raised bool, now time.Time, exclude []string) (bool, error) {
+	all := make(map[domain.ID]bool, len(pools))
+	for _, p := range pools {
+		all[p.ID] = true
+	}
+	filtered := filterArms(nodes, pools, &d, role, raised, "", nil, now, exclude, all)
+	arms := filtered.survivors
+	if role == domain.RunReviewer || role == domain.RunAuditor {
+		rule, err := authorVendorRule(ctx, r, d, role)
+		if err != nil {
+			return false, err
+		}
+		if rule.minutes < 0 { // the author's vendor never takes it
+			arms, _ = rule.hold(arms, 0)
+		}
+	}
+	return len(arms) > 0 || filtered.rejection == RejectNoPool, nil
 }
 
 // triggeredExclusions is the union of the not: entries of the items whose triggers built

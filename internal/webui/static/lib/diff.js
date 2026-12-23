@@ -234,6 +234,16 @@ const tableCells = (line) => line.trim().replace(/\\\|/g, "\0").replace(/^\||\|$
 const isTable = (lines, i) => lines[i].includes("|") && (lines[i + 1] || "").includes("|") &&
   tableCells(lines[i + 1]).every((c) => /^:?-+:?$/.test(c)) && tableCells(lines[i]).length === tableCells(lines[i + 1]).length;
 
+// tableCell keeps a word such as "a-b/c" whole: a browser breaks after its punctuation, which no wrapping rule but nowrap stops.
+function tableCell(tag, text) {
+  const cell = el(tag, {}, ...renderInline(text));
+  const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walk.nextNode()) if (!walk.currentNode.parentElement.closest("code")) texts.push(walk.currentNode); // inline code never wraps
+  for (const n of texts) n.replaceWith(...n.data.split(/([!-~]+)/).map((s) => (/[!-~][-/?]/.test(s) ? el("span", { class: "ip-doc-word" }, s) : s)));
+  return cell;
+}
+
 // renderMarkdown converts markdown text into safe, structured DOM nodes for the item page's readers.
 export function renderMarkdown(md) {
   const root = el("div", { class: "ip-doc-body" });
@@ -308,8 +318,8 @@ export function renderMarkdown(md) {
       const body = [];
       for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes("|"); i++) body.push(tableCells(lines[i]));
       root.append(el("div", { class: "table-wrap" }, el("table", { class: "table" },
-        el("thead", {}, el("tr", {}, cols.map((c) => el("th", {}, ...renderInline(c))))),
-        el("tbody", {}, body.map((cells) => el("tr", {}, cols.map((_, n) => el("td", {}, ...renderInline(cells[n] || "")))))))));
+        el("thead", {}, el("tr", {}, cols.map((c) => tableCell("th", c)))),
+        el("tbody", {}, body.map((cells) => el("tr", {}, cols.map((_, n) => tableCell("td", cells[n] || ""))))))));
       continue;
     }
     // Paragraph. It always takes the current line: one no block above accepted (an indented "# x") must not stall the loop.

@@ -56,6 +56,9 @@ const (
 	ErrorAuth        ErrorClass = "auth"
 	ErrorEnvironment ErrorClass = "environment"
 	ErrorFailure     ErrorClass = "failure"
+	// ErrorRefused is a run that ended without a result because the model platform stopped it
+	// for safety reasons.
+	ErrorRefused ErrorClass = "refused"
 )
 
 // Sandbox defines writable roots (including external git common dir) and network policy (SPEC §9.4, §9.6).

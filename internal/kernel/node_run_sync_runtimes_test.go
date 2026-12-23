@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -27,8 +28,8 @@ func TestNodeRunSyncsDeclaredRuntimes(t *testing.T) {
 
 	// `teuet node run --runtime claude... --runtime codex...` syncs its declaration after
 	// runtime qualification, using its own node token.
-	updated := unwrap(ff.svc.SyncNodeRuntimes(ctx, nodeAct, SyncNodeRuntimesRequest{
-		NodeID: node.ID, Runtimes: []string{"claude", "codex"},
+	updated := unwrap(ff.svc.SyncNodeDeclaration(ctx, nodeAct, SyncNodeDeclarationRequest{
+		NodeID: node.ID, Runtimes: []string{"claude", "codex"}, Repos: []domain.ID{},
 	}))(t)
 	if !slices.Equal(updated.Runtimes, []string{"claude", "codex"}) {
 		t.Fatalf("runtimes = %v, want [claude codex]", updated.Runtimes)
@@ -37,8 +38,8 @@ func TestNodeRunSyncsDeclaredRuntimes(t *testing.T) {
 
 	// Re-syncing the same set is a no-op: no rev bump, no event.
 	beforeEvents := len(ff.db.tx.events)
-	same := unwrap(ff.svc.SyncNodeRuntimes(ctx, nodeAct, SyncNodeRuntimesRequest{
-		NodeID: node.ID, Runtimes: []string{"codex", "claude"},
+	same := unwrap(ff.svc.SyncNodeDeclaration(ctx, nodeAct, SyncNodeDeclarationRequest{
+		NodeID: node.ID, Runtimes: []string{"codex", "claude"}, Repos: []domain.ID{},
 	}))(t)
 	equal(t, "no-op keeps rev", same.Rev, updated.Rev)
 	equal(t, "no-op writes no event", len(ff.db.tx.events), beforeEvents)
@@ -58,7 +59,7 @@ func TestNodeRunSyncsDeclaredRuntimes(t *testing.T) {
 
 // TestNodeTokenCannotWidenOtherDeclarationFields covers requirement 2: a node token cannot
 // change another node's declaration, and cannot touch any declaration field beyond its own
-// runtimes (SPEC §9.3).
+// runtimes and repositories (SPEC §9.3).
 func TestNodeTokenCannotWidenOtherDeclarationFields(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
@@ -69,36 +70,32 @@ func TestNodeTokenCannotWidenOtherDeclarationFields(t *testing.T) {
 	}))(t)
 
 	// node-1's token cannot sync node-other's declaration.
-	_, err := ff.svc.SyncNodeRuntimes(ctx, ff.nodeAct, SyncNodeRuntimesRequest{
-		NodeID: other.ID, Runtimes: []string{"claude", "codex"},
+	_, err := ff.svc.SyncNodeDeclaration(ctx, ff.nodeAct, SyncNodeDeclarationRequest{
+		NodeID: other.ID, Runtimes: []string{"claude", "codex"}, Repos: []domain.ID{},
 	})
 	equal(t, "cross-node sync forbidden", errors.Is(err, ErrForbidden), true)
 
 	// A human token, not a node token, cannot use this node-only path either.
-	_, err = ff.svc.SyncNodeRuntimes(ctx, owner, SyncNodeRuntimesRequest{
-		NodeID: ff.node.ID, Runtimes: []string{"fake", "codex"},
+	_, err = ff.svc.SyncNodeDeclaration(ctx, owner, SyncNodeDeclarationRequest{
+		NodeID: ff.node.ID, Runtimes: []string{"fake", "codex"}, Repos: []domain.ID{},
 	})
 	equal(t, "human token forbidden on the node-only path", errors.Is(err, ErrForbidden), true)
 
-	// The node's own token still cannot touch any other declaration field: UpdateNodeDeclaration
-	// stays forbidden to node actors entirely, for every field including quota sharing.
-	_, err = ff.svc.UpdateNodeDeclaration(ctx, ff.nodeAct, UpdateNodeDeclarationRequest{
-		NodeID: ff.node.ID, BaseRev: ff.node.Rev, QuotaSharing: domain.QuotaTeamPool,
-	})
-	equal(t, "node cannot widen quota sharing", errors.Is(err, ErrForbidden), true)
+	// A node from before the report named repositories must not withdraw them all.
+	_, err = ff.svc.SyncNodeDeclaration(ctx, ff.nodeAct, SyncNodeDeclarationRequest{NodeID: ff.node.ID, Runtimes: []string{"fake"}})
+	equal(t, "missing repository list refused", errors.Is(err, ErrInvalid), true)
 
-	// A legitimate self-sync changes only runtimes; every other field is untouched.
-	updated := unwrap(ff.svc.SyncNodeRuntimes(ctx, ff.nodeAct, SyncNodeRuntimesRequest{
-		NodeID: ff.node.ID, Runtimes: []string{"fake", "codex"},
+	ff.db.tx.repositories = []domain.Repository{{ID: "repo-1"}, {ID: "repo-2"}}
+	// A report changes only runtimes and repositories, and the event names both.
+	updated := unwrap(ff.svc.SyncNodeDeclaration(ctx, ff.nodeAct, SyncNodeDeclarationRequest{
+		NodeID: ff.node.ID, Runtimes: []string{"fake", "codex"}, Repos: []domain.ID{"repo-1", "repo-2"},
 	}))(t)
-	if !slices.Equal(updated.AcceptFrom, ff.node.AcceptFrom) {
-		t.Fatalf("accept_from changed = %v, want %v", updated.AcceptFrom, ff.node.AcceptFrom)
+	want := ff.node
+	want.Rev, want.Runtimes, want.Repos = ff.node.Rev+1, []string{"codex", "fake"}, []domain.ID{"repo-1", "repo-2"}
+	if !reflect.DeepEqual(updated, want) {
+		t.Fatalf("node = %+v, want %+v", updated, want)
 	}
-	if !slices.Equal(updated.Repos, ff.node.Repos) {
-		t.Fatalf("repos changed = %v, want %v", updated.Repos, ff.node.Repos)
-	}
-	if !slices.Equal(updated.Capabilities, ff.node.Capabilities) {
-		t.Fatalf("capabilities changed = %v, want %v", updated.Capabilities, ff.node.Capabilities)
-	}
-	equal(t, "quota sharing untouched", updated.QuotaSharing, ff.node.QuotaSharing)
+	event := ff.db.tx.events[len(ff.db.tx.events)-1]
+	equal(t, "event", event.Kind, domain.EventNodeDeclarationChanged)
+	equal(t, "changed fields", len(event.Detail.Changes), 2)
 }

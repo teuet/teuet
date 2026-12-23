@@ -10,7 +10,7 @@ import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
 import { cached } from "../lib/swr.js";
 import { pullToRefresh, hoverIntent } from "../lib/gesture.js";
 import {
-  createBlock, patchBlock, patchList, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName,
+  createBlock, patchBlock, patchList, patchRail, patchNow, rowsOf, makeFx, step, stageName, statusName, outcomeText,
   unfoldKR, expandAll, collapseAll, allExpanded, STAGES, EARLY_STAGES, LATE_STAGES,
 } from "../lib/tree.js";
 
@@ -250,7 +250,9 @@ function lastLandedText(view) {
       }
     }
   }
-  return best ? t("work.now.lastLanded", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of) }) : "";
+  if (!best) return "";
+  const outcome = outcomeText(best.c.outcome);
+  return t(outcome ? "work.now.lastDone" : "work.now.lastLanded", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of), outcome });
 }
 
 // rowsPlan decides which of a Key Result's rows this paint reveals. Every Objective shares the same

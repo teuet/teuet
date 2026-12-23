@@ -2,7 +2,7 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, patchMeter, stateChip, handleChildren, humanToken } from "./components.js";
+import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken } from "./components.js";
 import { t } from "./i18n.js";
 import { fmtDurationSec, fmtRelative } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
@@ -178,6 +178,9 @@ function paintFold(blk, animated = false) {
 // ---- item row ------------------------------------------------------------------------------------------
 
 export const isLanded = (c) => c.state === "confirmed";
+
+// outcomeText words how a confirmed item without a merge ended (L0's outcome); a merge, which landed, has none.
+export const outcomeText = (o) => (!o || o.kind === "merged" ? "" : [t(`detail.outcome.${o.kind}`), oneLine(o.version || "", 40)].filter(Boolean).join(" · "));
 
 // headlineKind names what a live row's headline is actually telling the reader: a failed Verify or
 // Merge step usually means L0 is about to retry it or is held on a node, not that the item is stuck for good, so

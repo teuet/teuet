@@ -28,8 +28,8 @@ type bundleEntry struct {
 }
 
 // PutBundle stores every regular file below dir as an artifact, then the manifest that names
-// them. Nothing is redacted, because what was reviewed must be what is sent: a file the secret
-// scan does not pass refuses the whole bundle before anything is stored. File modes and empty
+// them. Nothing is redacted, because what was reviewed must be what is sent: a real secret
+// refuses the whole bundle before anything is stored, and the error names every place. File modes and empty
 // directories are not part of a bundle.
 func PutBundle(casRoot, dir string) (manifest domain.Artifact, files []domain.Artifact, list []domain.BundleFile, err error) {
 	entries, err := readBundleDir(dir)
@@ -41,14 +41,8 @@ func PutBundle(casRoot, dir string) (manifest domain.Artifact, files []domain.Ar
 	if err != nil {
 		return manifest, nil, nil, err
 	}
-	// The manifest goes first: once the paths are clean, an error may name one.
-	if err := refuseSecret("the list of paths", content); err != nil {
-		return manifest, nil, nil, err
-	}
-	for _, e := range entries {
-		if err := refuseSecret(fmt.Sprintf("%q", e.file.Path), e.body); err != nil {
-			return manifest, nil, nil, err
-		}
+	if hits := bundleHits(entries, domain.SecretHits); len(hits) > 0 {
+		return manifest, nil, nil, fmt.Errorf("%w: %s", cas.ErrSecretBlocked, domain.HitList(hits))
 	}
 	store, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
 	if err != nil {
@@ -229,12 +223,28 @@ func checkBundleLimits(files int, size int64) error {
 	return ErrBundleLimits
 }
 
-// refuseSecret names the kind of rule that matched and never the matched text.
-func refuseSecret(where string, content []byte) error {
-	if _, scan := cas.ScanContent(content); scan != domain.ScanClean {
-		return fmt.Errorf("%w: %s matches the %s rule", cas.ErrSecretBlocked, where, cas.SecretRuleKind(content))
+// ExposureHits lists what a reviewer must judge before the files below dir leave for an outside
+// place.
+func ExposureHits(dir string) ([]domain.Hit, error) {
+	entries, err := readBundleDir(dir)
+	return bundleHits(entries, domain.ExposureHits), err
+}
+
+// bundleHits applies find to the names and contents of entries. A file whose own name is a hit is
+// called by its number in the sorted list, because a hit never shows the matched text.
+func bundleHits(entries []bundleEntry, find func(string, []byte) []domain.Hit) []domain.Hit {
+	var hits []domain.Hit
+	for i, e := range entries {
+		name := e.file.Path
+		if inName := find("", []byte(name)); len(inName) > 0 {
+			name = fmt.Sprintf("file-%d", i+1)
+			for _, h := range inName {
+				hits = append(hits, domain.Hit{Place: "name-of-" + name, What: h.What})
+			}
+		}
+		hits = append(hits, find(name, e.body)...)
 	}
-	return nil
+	return hits
 }
 
 func bundleList(entries []bundleEntry) []domain.BundleFile {

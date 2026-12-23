@@ -23,6 +23,10 @@ const (
 	// not asked a question that blocks it.
 	FixForwardNoNewTestAskPrefix = "fix_forward_no_new_test:"
 
+	// PlatformRefusedAskPrefix marks the L3 hold Ask of an item whose content the model
+	// platforms refuse; the role and the item ID follow.
+	PlatformRefusedAskPrefix = "platform_refused:"
+
 	// PostMergeRegressionAskPrefix keys an Ask about a check that keeps failing after its
 	// delivery merged.
 	PostMergeRegressionAskPrefix = "post_merge_regression:"
@@ -40,7 +44,7 @@ const L3RetryReason = "l3_retry"
 
 // HoldAsk reports whether ask explains an L3 hold to the owner. It ends with the hold.
 func HoldAsk(ask Ask) bool {
-	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix)
+	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix, PlatformRefusedAskPrefix)
 }
 
 // AskBlocksWork reports whether an ask should hold a dossier on WaitHuman and keep its work

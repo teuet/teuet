@@ -8,14 +8,14 @@ import (
 )
 
 func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) kernel.RunReceipt {
-	claims := pull.PathClaims
+	claims, roots := pull.PathClaims, a.repoRoots()
 	for _, claim := range claims {
-		if a.cfg.RepoRoots[claim.RepoID] == "" {
+		if roots[claim.RepoID] == "" {
 			return environmentFailure("repository %q is not configured on node %s", claim.RepoID, a.cfg.NodeID)
 		}
 	}
 	if len(claims) <= 1 {
-		return a.executeRuntimeRun(ctx, run, pull)
+		return a.executeRuntimeRun(ctx, run, pull, roots)
 	}
 	run.SessionID = ""
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
@@ -27,7 +27,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		one := pull
 		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one.PathClaims = []domain.PathClaim{claim}
-		part := a.executeRuntimeRun(ctx, run, one)
+		part := a.executeRuntimeRun(ctx, run, one, roots)
 		if part.Tokens == nil {
 			tokensKnown = false
 		} else {
