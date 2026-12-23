@@ -24,8 +24,10 @@ decision, brief (always: why you decide so), failure_class, hypothesis, and thos
 - limit: cap the worker runs of the key result at limit.
 - close_check: a check (check_id) failed after the merge and commit, now on main, repairs it. L0 runs the check
   again and closes the question only when it passes and the owner has granted acceptance.
+- no_action: clearly not affected by upstream_changed; recorded, nobody is woken.
 - escalate_intent: leave it to the supervisor, with your analysis in the brief. Do so whenever you are unsure,
   or when the goal, its acceptance, a new item, money or anything irreversible is involved.
+For an upstream_changed-only wake, decide only no_action or escalate_intent (never patch, redesign, stop, or other interrupting actions).
 LastActions lists what was done before and why. Do not repeat what did not help, and leave alone what a person
 or the supervisor decided. L0 refuses what is not allowed and tells the supervisor.
 Allowed failure_class values: %v.

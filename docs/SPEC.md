@@ -342,7 +342,7 @@ No L2 wake occurs on the fast path. The kernel MUST NOT require an L2 brief for 
 | `run_silent` | Ends a worker run whose process is gone as lost and queues it again at once (§8.4) | A process that lives |
 | `merge_conflict` | Replays the approved commit on the current main (§4.9) | The second conflict in a goal revision |
 | `post_merge_failure` | Repeats the check once (§4.5) | The repetition fails too, before the owner is asked |
-| `upstream_changed` | Records on each direct dependent that is not finished what changed: `new_goal`, `held`, `cancelled`, or `rework` after a delivery | Nothing yet |
+| `upstream_changed` | Records `new_goal`, `new_date`, `held`, `cancelled`, or `rework` on each unfinished direct dependent | Every event. L2 records no impact or alerts the owner without stopping work. Unread changes and affected titles share one wake per upstream item. |
 | `acceptance_failure`, `review_block`, `inconclusive`, `coordination`, `l3_request` | Nothing | Every event |
 
 An event about the same run or delivery counts once. Each step is a `rule.applied` event on the item with the reason `<cause>:<what was done>` and the run, delivery or item it is about. An end by a person or supervisor triggers no rule. A platform refusal, a quota or login failure, and an environment failure keep their own handling (§4.5, §8.5).
@@ -351,12 +351,12 @@ An event about the same run or delivery counts once. Each step is a `rule.applie
 
 **Protocol**
 1. The kernel appends the trigger to the shard's pending set and starts a coalescing window (default **60 s**).
-2. At window close it acquires the shard's unique lock (row lock keyed by `shard_key`, with its own lease epoch) and enqueues one `coordinator` run whose input is scoped to the **triggered dossiers only** (not the whole shard): intents, attempt summaries, open steers without decisions, and the last 10 actions with their reasons. The reference (§4.1) comes on top. If the scoped input would exceed the context cap, the kernel splits the batch into several runs rather than truncating. A single dossier larger than the cap is sent whole.
+2. At window close it acquires the shard lock and enqueues one `coordinator` run scoped to the **triggered dossiers only**: intents, attempt summaries, open steers without decisions, and the last 10 actions with their reasons, plus the reference (§4.1). If the input exceeds the context cap, L0 splits the batch rather than truncating; a single dossier larger than the cap is sent whole.
 3. L2 rebuilds context **only** from that input and holds no state between wakes.
 4. L2 returns one decision for each item: `{dossier_id, base_rev, decision, brief, failure_class?, hypothesis?}` and the fields its decision names. Unrecognized failure classes (§4.6) count as `other`.
 5. The lock releases; triggers that arrived during the run start a new window.
 
-**Decisions.** `patch`, `redesign` and `stop` are rework decisions (§4.5). The others use the operations of §7 with the coordinator run as actor, need a reason, and count no attempt:
+**Decisions.** `patch`, `redesign` and `stop` are rework decisions (§4.5). The others use §7 with the coordinator run as actor, need a reason, and count no attempt (`no_action` records that `upstream_changed` does not affect the item):
 
 | Decision | Effect | L0 refuses it |
 |---|---|---|
@@ -364,11 +364,11 @@ An event about the same run or delivery counts once. Each step is a `rule.applie
 | `route` | Another `runtime` or `tier` | When a person set the route, against an entry or exclusion others set, below their tier |
 | `order` | Replaces what the item waits for (`after`, `at_merge`) | Outside the key result, or when the order came with the item |
 | `limit` | Caps the worker runs of the key result, never of a runtime | When it names no number |
-| `close_check` | Repeats a check that failed after the merge, because `commit` on main repairs it. Only its pass on the present main closes the question, as an `l2.decision` with the run, the tested commit and the grant | Without an active acceptance grant of the owner (§7.5) |
+| `close_check` | Repeats a check that failed after the merge, because `commit` on main repairs it; its pass on main closes the question | Without an active acceptance grant of the owner (§7.5) |
 
-`escalate_intent` leaves the item to L3 with the analysis. L0 also refuses what §7.3 keeps from a coordinator, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 has no way to change a goal or its acceptance or to create an item. Each decision is an `l2.decision` with cause and reason; `teuet show` lists the last actions. `teuet l2 off|on <objective, key result or item>` sends events past L2 to L3, also those already waiting. It is on by default, and a narrower `on` does not lift a wider `off`. What a person switched, only that person switches back.
+`escalate_intent` leaves the item to L3 with the analysis. L0 also refuses what §7.3 keeps from a coordinator, and any point on which a person, or an L3 after a decision of L2, had the last word in this goal revision. A refused decision changes nothing and becomes `escalate_intent` with both reasons. L2 has no way to change a goal or its acceptance or to create an item. Each decision is an `l2.decision` with cause and reason; `teuet show` lists the last actions. `teuet l2 off|on <objective, key result or item>` sends events past L2 to L3, also those already waiting (or alerts the owner for `upstream_changed`). It is on by default, and a narrower `on` does not lift a wider `off`. What a person switched, only that person switches back.
 
-A wake trigger follows its item, also to another key result, and is dropped when the item is confirmed or cancelled. L0 queues no coordinator run for a closed key result or objective: its triggers stay pending until the item moves or the goal is reopened, and the sweep cancels a run that was queued but not leased when the goal closed.
+A wake trigger follows its item and is dropped when confirmed or cancelled. L0 queues no coordinator run for a closed key result or objective: triggers wait until the item moves or the goal reopens, and the sweep cancels an unleased run when the goal closes.
 
 **Budgets (hard).** An item gets 2 wakes for the same cause and 8 in all per `intent_rev`, counted again after a "retry"; then L3 gets it with the last analysis of L2. Context is capped at 64k tokens per wake (allowed range 16k–128k).
 

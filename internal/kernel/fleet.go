@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -1295,10 +1296,20 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+			upstreamOnly, err := c.isUpstreamOnlyWake(run, d.ID)
+			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			res.CurrentRev = d.Rev
+			if upstreamOnly {
+				if err := c.escalateUpstreamOnly(run.ID, d.ID); err != nil {
+					return ApplyCoordinatorDecisionResult{}, err
+				}
+			} else {
+				if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+					return ApplyCoordinatorDecisionResult{}, err
+				}
+				res.CurrentRev = d.Rev
+			}
 		}
 		return ApplyCoordinatorDecisionResult{
 			Applied:       res.Applied,
@@ -1369,6 +1380,22 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	}
 	if domain.TerminalState(d.State) {
 		return domain.Dossier{}, nil, invalid("terminal dossier")
+	}
+	upstreamOnly, err := c.isUpstreamOnlyWake(run, d.ID)
+	if err != nil {
+		return domain.Dossier{}, nil, err
+	}
+	if upstreamOnly && decision.Decision != domain.CoordNoAction && decision.Decision != domain.CoordEscalateIntent {
+		return domain.Dossier{}, nil, l2Refusal{invalid("upstream_changed wake allows only no_action or escalate_intent")}
+	}
+	if decision.Decision == domain.CoordNoAction {
+		if !hasText(decision.Brief) {
+			return domain.Dossier{}, nil, l2Refusal{invalid("the decision gives no reason")}
+		}
+		return d, nil, nil
+	}
+	if decision.Decision == domain.CoordEscalateIntent && upstreamOnly {
+		return d, nil, cmd.escalateUpstreamOnly(run.ID, d.ID)
 	}
 	var refused error
 	switch decision.Decision {
@@ -1702,7 +1729,31 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 	if err != nil {
 		return err
 	}
+	triggers, err := c.tx.WakeTriggers(c.ctx, run.ShardKey, false)
+	if err != nil {
+		return err
+	}
+	upstreamDetails := make(map[domain.ID][]string)
+	upstreamOnly := make(map[domain.ID]bool)
+	for _, tr := range triggers {
+		if tr.ConsumedByRunID == nil || *tr.ConsumedByRunID != run.ID {
+			continue
+		}
+		if tr.Cause != domain.WakeUpstreamChanged {
+			upstreamOnly[tr.DossierID] = false
+			continue
+		}
+		if _, seen := upstreamOnly[tr.DossierID]; !seen {
+			upstreamOnly[tr.DossierID] = true
+		}
+		upstreamDetails[tr.DossierID] = append(upstreamDetails[tr.DossierID], tr.Detail)
+	}
+	toAlert := make(map[domain.ID]bool)
 	for _, id := range escalated {
+		if upstreamOnly[id] {
+			toAlert[id] = true
+			continue
+		}
 		d, err := c.tx.Dossier(c.ctx, id)
 		if err != nil {
 			return err
@@ -1711,7 +1762,27 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 			return err
 		}
 	}
-	return nil
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL3Escalated}})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.DossierID != nil && row.Detail.ReasonCode == upstreamEscalatedReason && slices.Contains(row.Detail.RelatedIDs, run.ID) {
+			toAlert[*row.DossierID] = true
+		}
+	}
+	if len(toAlert) == 0 {
+		return nil
+	}
+	var items []upstreamAlertItem
+	for _, id := range domain.OrderedIDs(slices.Collect(maps.Keys(toAlert))) {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		items = append(items, upstreamAlertItem{dossier: d, details: upstreamDetails[id]})
+	}
+	return c.emitUpstreamAlerts(items)
 }
 
 func (c command) appendAttempt(d domain.Dossier, attempt domain.Attempt, reason string) (domain.Dossier, error) {

@@ -644,6 +644,9 @@ const (
 	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
 	AlertBaseBroken AlertKind = "base_broken"
 
+	// AlertUpstreamChanged notifies an owner's supervisor when an upstream change touches unfinished dependents.
+	AlertUpstreamChanged AlertKind = "upstream_changed"
+
 	// AlertBudgetStop is no longer raised: cost is observe-only and token/wall caps only
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
@@ -715,7 +718,7 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "a process that lives"},
 	WakeMergeConflict:     {"replay the commit on the current main", 1, "the second conflict"},
 	WakePostMergeFailure:  {"repeat the check once", 0, "the repetition fails too"},
-	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, ""},
+	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "an upstream item changed"},
 	WakeAcceptanceFailure: {"", 0, "a required check fails"},
 	WakeReviewBlock:       {"", 0, "a review ends without approval"},
 	WakeInconclusive:      {"", 0, "the evidence does not decide"},
@@ -761,12 +764,13 @@ const (
 	CoordOrder          CoordinatorAction = "order"       // what the item waits for, in its key result
 	CoordLimit          CoordinatorAction = "limit"       // the worker runs of its key result
 	CoordCloseCheck     CoordinatorAction = "close_check" // a check that failed after the merge
+	CoordNoAction       CoordinatorAction = "no_action"   // clearly not affected by upstream_changed
 )
 
 // CoordinatorActions lists every decision L0 accepts from L2.
 func CoordinatorActions() []CoordinatorAction {
 	return []CoordinatorAction{CoordPatch, CoordRedesign, CoordEscalateIntent, CoordStop,
-		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck}
+		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck, CoordNoAction}
 }
 
 func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }

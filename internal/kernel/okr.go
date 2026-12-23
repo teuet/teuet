@@ -340,7 +340,23 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 			return err
 		}
 	}
-	return c.tx.SetKeyResult(c.ctx, next, ev)
+	if err := c.tx.SetKeyResult(c.ctx, next, ev); err != nil {
+		return err
+	}
+	if kr.DueOn != next.DueOn {
+		dossiers, err := c.tx.ActiveDossiers(c.ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dossiers {
+			if d.KRID == kr.ID && d.DueOn == "" {
+				if err := c.noteUpstream(d, "new_date"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c command) krsOf(objectiveID domain.ID) ([]domain.KeyResult, error) {

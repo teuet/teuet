@@ -185,8 +185,17 @@ func referenceItem(ctx context.Context, tx store.Reader, u domain.Dossier, withF
 			break
 		}
 	}
-	text := fmt.Sprintf("Item %s (%s): %s\n  Owner: %s\n  Delivered: %s\n  Goal: %s\n%s  Conclusion: %s\n",
-		u.ID, u.State, cut(quoted(u.Intent.Title), 200, "..."), u.Owner, delivered, cut(quoted(u.Intent.Goal), 240, "..."), files, conclusion)
+	due := u.DueOn
+	if due == "" && u.KRID != "" {
+		if kr, err := tx.KeyResult(ctx, u.KRID); err == nil {
+			due = kr.DueOn
+		}
+	}
+	if due == "" {
+		due = "none"
+	}
+	text := fmt.Sprintf("Item %s (%s): %s\n  Owner: %s\n  Due: %s\n  Delivered: %s\n  Goal: %s\n%s  Conclusion: %s\n",
+		u.ID, u.State, cut(quoted(u.Intent.Title), 200, "..."), u.Owner, due, delivered, cut(quoted(u.Intent.Goal), 240, "..."), files, conclusion)
 	return cut(text, limit, fmt.Sprintf(" [cut; run: teuet dossier show %s]\n", u.ID)), nil
 }
 
