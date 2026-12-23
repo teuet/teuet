@@ -32,6 +32,9 @@ const (
 
 	// ExternalChangeAskPrefix keys what L0 tells the owner about an external change (SPEC §4.10).
 	ExternalChangeAskPrefix = "external_change:"
+
+	// PublicationCommentsAskPrefix keys L3/owner Asks carrying raw external publication comments (SPEC §4.10).
+	PublicationCommentsAskPrefix = "publication_comments:"
 )
 
 // L3RetryReason marks the dossier.waiting_changed event an owner's "retry" answer writes when

@@ -2095,11 +2095,16 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 }
 
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
-// burn its budget reading whole reference files or the full test suite before it has to:
-// docs/SPEC.md alone is roughly 98KB, and most worker sessions need only a few of its sections.
+// burn its budget reading whole reference files or the full test suite before it has to,
+// delegates heavy reading, runs independent commands together, and ends rounds cleanly.
 const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grepping for the " +
 	"sections you need, never load either whole. Run the named tests first with -run, then the " +
-	"full suite once. Pipe long command output through tail.\n"
+	"full suite once. Pipe long command output through tail. " +
+	"Give heavy reading to your own subagents, which bring back conclusions, and send commands " +
+	"that do not depend on each other at once. " +
+	"End a round at a natural point (understood, plan settled, written) and write there what the " +
+	"next agent needs: what you found out, what you decided and why, and what is left (a small " +
+	"item is one round).\n"
 
 // reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
 // result and verify that production code writes every value the change depends on.
@@ -2279,11 +2284,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}
-	if strings.TrimSpace(d.Approach) != "" && !rebaseOnly {
-		fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
+	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
+		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
+		if (strings.TrimSpace(queued) == "" || strings.TrimSpace(queued) != strings.TrimSpace(d.Approach)) &&
+			!deltaCarries(run.ResumeBriefDelta, d.Approach) {
+			fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
+		}
 	}
 	var notes []string
-	if tx != nil && !rebaseOnly {
+	if tx != nil && run.Role != domain.RunReviewer && !rebaseOnly {
 		var err error
 		if notes, err = infoNotes(ctx, tx, d.ID); err != nil {
 			return "", err
@@ -2387,16 +2396,18 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "- [%s] %s (%s): %s\n", reqLabel, chk.ID, chk.Kind, chk.Spec)
 		}
 	}
-	if len(d.Attempts) > 0 && !rebaseOnly {
-		b.WriteString("Prior attempts (hypotheses, not rules):\n")
-		for _, a := range d.Attempts {
-			fc := "none"
-			if a.FailureClass != nil {
-				fc = string(*a.FailureClass)
-			}
-			fmt.Fprintf(&b, "- #%d (intent rev %d, class=%s, verification=%s): %s\n",
-				a.AttemptNo, a.IntentRev, fc, a.Verification.Result, a.LearnedHypothesis)
+	if run.Role == domain.RunReviewer {
+		objections, err := renderReviewObjections(ctx, tx, *d)
+		if err != nil {
+			return "", err
 		}
+		b.WriteString(objections)
+	} else if !rebaseOnly {
+		history, err := renderWorkerHistory(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(history)
 	}
 	if s.genome != nil && !rebaseOnly {
 		bc, err := s.genome.BriefContext(ctx, tx, run.PolicyPackVer, run.Role, d.Tags)
@@ -2439,7 +2450,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 
 	if run.Role == domain.RunWorker && !shadow {
-		if queued != "" {
+		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}
 		if !rebaseOnly {

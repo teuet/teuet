@@ -761,6 +761,23 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
 		if stopped {
+			if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
+				var err error
+				d, err = c.appendAttempt(d, domain.Attempt{
+					IntentRev:           run.IntentRev,
+					Approach:            attemptApproachOrNotReported(req.Approach),
+					RunIDs:              []domain.ID{run.ID},
+					ArtifactHashes:      slices.Clone(evidence.hashes),
+					Verification:        domain.Verification{Result: domain.VerificationInconclusive},
+					CountsAgainstBudget: false,
+					RouterStateVer:      run.RouterStateVer,
+					PolicyPackVer:       run.PolicyPackVer,
+					DecidedBy:           l0,
+				}, "worker_stopped")
+				if err != nil {
+					return domain.Run{}, err
+				}
+			}
 			d, err := c.workerStopped(d, run, evidence.stopped)
 			if err != nil {
 				return domain.Run{}, err

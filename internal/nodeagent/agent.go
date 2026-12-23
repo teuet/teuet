@@ -1374,14 +1374,17 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	return func() { _ = a.activeRuns.forget(run.ID) }
 }
 
-// resumePrompt decides the prompt for a worker run carrying a resume delta: only a real
-// resume (non-empty sessionID) gets the delta alone; any fresh start gets the full brief
-// followed by the delta (SPEC §8.7).
+// resumePrompt decides the prompt for a worker run carrying a resume delta: a real resume
+// (non-empty sessionID) gets any marked item history from brief followed by the delta; any
+// fresh start gets the full brief followed by the delta (SPEC §4.1, §8.7).
 func resumePrompt(brief, delta, sessionID string) string {
 	if delta == "" {
 		return brief
 	}
 	if sessionID != "" {
+		if hist := dispatch.ExtractWorkerHistory(brief); hist != "" {
+			return hist + "\n" + delta
+		}
 		return delta
 	}
 	return brief + "\n\n" + delta
