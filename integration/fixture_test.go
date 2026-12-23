@@ -260,11 +260,8 @@ type gitRepo struct {
 	root string
 }
 
-func newGitRepo(t *testing.T) gitRepo {
+func unsetGitEnv(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Fatalf("the Phase 0 release gate requires Git: %v", err)
-	}
 	for _, env := range os.Environ() {
 		name, _, _ := strings.Cut(env, "=")
 		if strings.HasPrefix(name, "GIT_") {
@@ -272,6 +269,14 @@ func newGitRepo(t *testing.T) gitRepo {
 			check(t, os.Unsetenv(name))
 		}
 	}
+}
+
+func newGitRepo(t *testing.T) gitRepo {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("the Phase 0 release gate requires Git: %v", err)
+	}
+	unsetGitEnv(t)
 	root := t.TempDir()
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "unused-gitconfig"))
