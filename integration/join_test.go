@@ -322,51 +322,46 @@ func TestProjectHomeAcrossCheckouts(t *testing.T) {
 	}
 	first, second := newGitRepo(t), newGitRepo(t)
 	first.commit("base")
-	outside := t.TempDir()
 	out, err := run(first.root, "home")
-	if err == nil || !strings.Contains(out, "teuet init") {
-		t.Fatalf("unassigned checkout: %q (%v)", out, err)
-	}
-	_, err = run(outside, "init", "--owner", "alice")
 	check(t, err)
-	out, err = run(outside, "home")
-	check(t, err)
-	equal(t, "outside a repository", out, filepath.Join(home, ".teuet")+" (default home)")
-
+	equal(t, "no project spaces", out, "")
 	for _, repo := range []gitRepo{first, second} {
 		_, err := run(repo.root, "init", "--owner", "alice")
 		check(t, err)
 		equal(t, "checkout status", repo.run("status", "--porcelain"), "")
 	}
-	firstHome, err := run(first.root, "home")
+	homes, err := filepath.Glob(filepath.Join(home, ".teuet", "projects", "checkout-*"))
 	check(t, err)
-	secondHome, err := run(second.root, "home")
+	equal(t, "separate project spaces", len(homes), 2)
+	for _, dir := range homes {
+		info, err := os.Stat(dir)
+		check(t, err)
+		equal(t, "private project space", info.Mode().Perm(), os.FileMode(0o700))
+	}
+	spaces, err := run(first.root, "home")
 	check(t, err)
-	dir, _, _ := strings.Cut(firstHome, " (")
-	info, err := os.Stat(dir)
-	check(t, err)
-	if firstHome == secondHome || !strings.HasPrefix(dir, filepath.Join(home, ".teuet", "projects", "checkout-")) || info.Mode().Perm() != 0o700 {
-		t.Fatalf("project homes: %q and %q, mode %o", firstHome, secondHome, info.Mode().Perm())
+	if !strings.Contains(spaces, first.root) || !strings.Contains(spaces, second.root) {
+		t.Fatalf("spaces omit a repository: %s", spaces)
 	}
 	worktree := filepath.Join(t.TempDir(), "linked")
 	first.run("worktree", "add", "--detach", worktree)
+	_, err = run(worktree, "init", "--owner", "alice")
+	check(t, err)
 	got, err := run(worktree, "home")
 	check(t, err)
-	equal(t, "linked worktree", got, firstHome)
+	equal(t, "linked worktree shares its space", got, spaces)
 
 	moved := filepath.Join(filepath.Dir(first.root), "moved")
 	check(t, os.Rename(first.root, moved))
-	got, err = run(moved, "home")
+	got, err = run(moved, "init", "--owner", "alice")
 	if err == nil || !strings.Contains(got, first.root) || !strings.Contains(got, moved) {
 		t.Fatalf("moved checkout: %q (%v)", got, err)
 	}
-	t.Setenv("TEUET_HOME", dir)
-	got, err = run(moved, "home")
+	t.Setenv("TEUET_HOME", homes[0])
+	_, err = run(moved, "init", "--owner", "alice")
 	check(t, err)
-	equal(t, "environment override", got, dir+" (TEUET_HOME)")
-	got, err = run(moved, "--home", home, "home")
+	_, err = run(moved, "--home", home, "init", "--owner", "alice")
 	check(t, err)
-	equal(t, "explicit override", got, home+" (--home)")
 }
 
 func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
@@ -439,9 +434,11 @@ func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
 	}
 	out, err = run("home")
 	check(t, err)
-	profile, reason, _ := strings.Cut(strings.TrimSpace(out), " (")
-	equal(t, "joined selection", reason, "joined team profile)")
-	config, err := os.ReadFile(filepath.Join(profile, "node.json"))
+	equal(t, "joined space and repository", strings.TrimSpace(out), "checkout\t"+checkout.root)
+	profiles, err := filepath.Glob(filepath.Join(home, ".teuet", "projects", "checkout-*"))
+	check(t, err)
+	equal(t, "joined profile count", len(profiles), 1)
+	config, err := os.ReadFile(filepath.Join(profiles[0], "node.json"))
 	check(t, err)
 	if !strings.Contains(string(config), "fake-mid") || !strings.Contains(string(config), "\"tier\": \"mid\"") {
 		t.Fatalf("missing adapter model and tier: %s", config)

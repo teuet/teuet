@@ -43,15 +43,27 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 			for _, kr := range op.KeyResults {
 				paused := pick(kr.KeyResult.Paused, " (paused)", "")
 				ratio := formatReadingFloat(kr.ConfirmedRatio, "%.2f")
-				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s\n",
+				reopened := ""
+				if kr.ReopenedCount > 0 {
+					reopened = fmt.Sprintf("  reopened=%d", kr.ReopenedCount)
+				}
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s\n",
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
-					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio,
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
 					goalValue("current", kr.KeyResult.CurrentValue), deadlineText(kr.KeyResult.Deadline))
 			}
 		}
 	}
 
+	if len(view.Unfiled) > 0 {
+		fmt.Fprintf(&b, "\nUnfiled (%d)\n", len(view.Unfiled))
+		for _, n := range view.DAG {
+			if n.KRID == domain.UnfiledKR {
+				fmt.Fprintf(&b, "  %s  %s  (%s)\n", n.Handle, n.Goal, n.State)
+			}
+		}
+	}
 	if len(view.Closed) > 0 {
 		fmt.Fprintf(&b, "\nClosed (%d)\n", len(view.Closed))
 		for _, op := range view.Closed {
@@ -200,6 +212,9 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 		})
 		fmt.Fprintf(&b, "\nConfirmed by basis: %s\n", strings.Join(parts, ", "))
 	}
+	if view.ReopenedCount > 0 {
+		fmt.Fprintf(&b, "Reopened: %d\n", view.ReopenedCount)
+	}
 
 	ah := view.AuditHealth
 	b.WriteString("\nAudit health (paired)\n")
@@ -326,21 +341,6 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	writeActiveGenome("Active router", view.ActiveRouter)
 	writeActiveGenome("Active policy", view.ActivePolicy)
 
-	if len(view.ActiveExperiments) > 0 {
-		fmt.Fprintf(&b, "\nActive experiments (%d)\n", len(view.ActiveExperiments))
-		for _, exp := range view.ActiveExperiments {
-			fmt.Fprintf(&b, "  %s  proposal=%s  layer=%s  state=%s  %s vs %s  share=%.2f  ends %s\n",
-				shortID(exp.ID), shortID(exp.ProposalID), exp.Layer, exp.State, exp.ControlVer, exp.TreatmentVer, exp.CanaryShare, relativeTime(exp.WindowEndsAt, asOf))
-		}
-	}
-
-	if len(view.LayerCooldowns) > 0 {
-		fmt.Fprintf(&b, "\nLayer cooldowns (%d)\n", len(view.LayerCooldowns))
-		for _, cd := range view.LayerCooldowns {
-			fmt.Fprintf(&b, "  %s  promoted=v%d  until %s\n", cd.Layer, cd.PromotedVer, relativeTime(cd.Until, asOf))
-		}
-	}
-
 	if len(view.Proposals) > 0 {
 		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))
 		for _, p := range view.Proposals {
@@ -440,11 +440,6 @@ func formatProposal(p domain.Proposal, now time.Time) string {
 	if sr := p.ShadowReport; sr != nil {
 		fmt.Fprintf(&b, "  Shadow:     %s (paired=%d, first_pass=%d->%d, blocking_p0_p1=%d->%d)\n",
 			pick(sr.Passed, "passed", "failed"), sr.PairedCount, sr.BaselineFirstPass, sr.CandidateFirstPass, sr.BaselineBlockingP01, sr.CandidateBlocking01)
-	}
-	if cr := p.CanaryReport; cr != nil {
-		fmt.Fprintf(&b, "  Canary:     %s (exp=%s, control_n=%d, treatment_n=%d, defect_ni=%t, corr_ni=%t, stop_loss=%t)\n",
-			pick(cr.Passed, "passed", "failed"), shortID(cr.ExperimentID), cr.Control.EnrolledCount, cr.Treatment.EnrolledCount,
-			cr.DefectTest.NonInferior, cr.CorrectionTest.NonInferior, cr.StopLossTripped)
 	}
 	return b.String()
 }

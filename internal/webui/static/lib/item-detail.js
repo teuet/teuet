@@ -43,7 +43,7 @@ export function forgetItem(handle) {
 // that already holds the live board (the Work tree) can locate a handle itself and hand the result to
 // openItem/prefetchItem as `known`, instead of this module re-fetching the board to do the same lookup.
 export function locate(board, handle) {
-  for (const lane of [...(board?.lanes || []), ...(board?.archived || [])])
+  for (const lane of [...(board?.lanes || []), ...(board?.archived || []), ...(board?.unfiled ? [board.unfiled] : [])])
     for (const kr of lane.key_results || []) {
       const hit = (kr.rows || []).find((c) => c.handle === handle);
       if (hit) return { cell: hit, objective: lane.objective, kr: kr.progress?.key_result, order: (kr.rows || []).filter((c) => c.state !== "cancelled") };
@@ -559,19 +559,32 @@ function paintNote(sec, cell, stage) {
   glyph.textContent = GLYPH[status] || GLYPH.pending;
   glyph.setAttribute("aria-label", word(status));
   const bodyEl = sec.querySelector(".ip-stage-body");
-  const key = JSON.stringify([st.from || "", st.artifacts || []]);
+  const key = JSON.stringify([st.from || "", st.artifacts || [], st.design_by || "", st.review_decision || "", st.review_reason || ""]);
   if (sec.dataset.noteKey === key && bodyEl.childElementCount > 0 && !bodyEl.dataset.skeleton) return;
   sec.dataset.noteKey = key;
   bodyEl.replaceChildren();
   if (st.from) bodyEl.append(el("p", { class: "ip-note-from muted small" }, t("detail.note.from", { handle: st.from })));
+  if (st.design_by) {
+    const byKey = `detail.design.by.${st.design_by}`;
+    const byText = t(byKey) !== byKey ? t(byKey) : t("detail.design.by", { by: st.design_by });
+    bodyEl.append(el("p", { class: "ip-design-by muted small" }, byText));
+  }
   if (st.artifacts?.length) {
     for (const sha of st.artifacts) {
       const p = el("p", { class: "ip-note-text" }, t("detail.note.loading"));
       bodyEl.append(p);
       noteText(sha).then((text) => { if (sec.isConnected) p.textContent = text ?? t("detail.note.unavailable"); });
     }
-  } else if (!st.from) {
+  } else if (!st.from && !st.design_by && !st.review_decision) {
     bodyEl.append(el("p", { class: "muted small" }, t("detail.nothing")));
+  }
+  if (st.review_decision) {
+    const revKey = `detail.design.review.${st.review_decision}`;
+    const revText = t(revKey) !== revKey ? t(revKey) : t("detail.design.review", { decision: st.review_decision });
+    bodyEl.append(el("p", { class: "ip-design-review small" }, revText));
+  }
+  if (st.review_reason) {
+    bodyEl.append(el("p", { class: "ip-design-reason muted small" }, st.review_reason));
   }
 }
 

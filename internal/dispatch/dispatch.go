@@ -55,14 +55,15 @@ type EnqueueRequest struct {
 	// declares, instead of the role's usual tier-floor default: a mechanical rework (e.g.
 	// a merge-conflict rebase) is cheaper to run than the original attempt it is patching.
 	LowestEffort bool
-	// ResumeSessionID, ResumeNodeID, and ResumeBriefDelta carry a resume hint copied from a
-	// predecessor run on a steer, rework, or wall/lease-loss provenance (SPEC §8.7): the
-	// lease prefers ResumeNodeID, and the node resumes only when it is the one that
-	// actually pulls the lease and the predecessor's worktree still exists. Empty means no hint.
-	ResumeSessionID  string
-	ResumeNodeID     domain.ID
-	ResumeRunID      domain.ID
-	ResumeBriefDelta string
+}
+
+// Transfer carries what a node needs to reuse a predecessor's worktree and write a
+// transfer note for a new session in it (SPEC §8.7).
+type Transfer struct {
+	PriorRuntime   string      `json:",omitempty"`
+	PriorModel     string      `json:",omitempty"`
+	Reason         string      `json:",omitempty"`
+	WorktreeRunIDs []domain.ID `json:",omitempty"`
 }
 
 // EnqueueResult returns either a queued run or the derived wait reason (SPEC §4.1, §4.3, §10.1).
@@ -128,13 +129,27 @@ type PullResult struct {
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	// CommitBundles lists CAS bundle artifacts (ArtifactOther) carrying git objects for
+	// stopped-worker commits so another node can unbundle before replaying.
+	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): named in the brief as the reviewer's required citation evidence.
 	ChangedPaths []string
 	// WallCap is the dossier wall-time cap, when set: the node bounds one run by it.
 	WallCap *time.Duration
+	// NamedModel reports that the item explicitly named the run's model (runtime/model),
+	// so adapters that encode effort into the model name pass it verbatim.
+	NamedModel bool `json:",omitempty"`
 	// Reference is kept out of Brief and of the resume delta, so the node adds it once to either.
 	Reference Reference
+	// DesignRun is true when a worker lease asks for a design-only run before code.
+	DesignRun bool
+	// DesignReview is true when a reviewer lease reviews a design artifact rather than code.
+	DesignReview bool
+	// DesignArtifact is the current intent revision's design artifact hash when one exists.
+	DesignArtifact domain.Hash
+	// Transfer carries predecessor metadata and worktree history for a reused worker directory (SPEC §8.7).
+	Transfer Transfer
 }
 
 // LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.

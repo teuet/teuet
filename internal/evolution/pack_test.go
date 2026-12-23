@@ -88,11 +88,8 @@ func TestPolicyPackExportImport(t *testing.T) {
 			return fmt.Errorf("proposal preview does not reconstruct the imported policy: %+v, %v", preview, err)
 		}
 		p, err = destination.eng.RunOfflineReplay(ctx, tx, p.ID, now.Add(time.Minute))
-		if err != nil || p.State != domain.ProposalShadowing || p.ReplayReport == nil || !p.ReplayReport.Passed {
+		if err != nil || p.State != domain.ProposalDraft || p.ReplayReport == nil || !p.ReplayReport.Passed {
 			return fmt.Errorf("imported proposal did not run normal replay: %+v, %v", p, err)
-		}
-		if _, _, err := destination.eng.ApproveProposal(ctx, tx, human, evolution.ApproveRequest{ProposalID: p.ID}, now.Add(time.Minute)); !errors.Is(err, evolution.ErrEvidenceGateUnmet) {
-			return fmt.Errorf("approval before shadow and canary should fail: %v", err)
 		}
 		got, err := tx.ActiveGenome(ctx, domain.TrackPolicyPack)
 		if err != nil || got.Version != active.Version || got.SHA256 != active.SHA256 {

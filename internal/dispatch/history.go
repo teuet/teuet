@@ -105,24 +105,24 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 		tie  string
 		text string
 	}
-	older := make([]timedBlock, 0, split+len(asks))
-	for _, g := range groups[:split] {
-		older = append(older, timedBlock{
+	entries := make([]timedBlock, 0, len(groups)+len(asks))
+	for i, g := range groups {
+		entries = append(entries, timedBlock{
 			at:   roundTime(g, runByID),
 			kind: 0,
 			tie:  fmt.Sprintf("%09d", g[0].AttemptNo),
-			text: formatRound(g, false, runByID, verdicts, probes, checkSpec),
+			text: formatRound(g, i >= split, runByID, verdicts, probes, checkSpec),
 		})
 	}
 	for _, a := range asks {
-		older = append(older, timedBlock{
+		entries = append(entries, timedBlock{
 			at:   askTime(a),
 			kind: 1,
 			tie:  string(a.ID),
 			text: formatAskLine(a, verdictByID),
 		})
 	}
-	slices.SortStableFunc(older, func(a, b timedBlock) int {
+	slices.SortStableFunc(entries, func(a, b timedBlock) int {
 		if c := a.at.Compare(b.at); c != 0 {
 			return c
 		}
@@ -132,12 +132,9 @@ func renderWorkerHistory(ctx context.Context, tx store.Reader, d domain.Dossier)
 		return cmp.Compare(a.tie, b.tie)
 	})
 
-	blocks := make([]string, 0, len(older)+len(groups)-split)
-	for _, item := range older {
-		blocks = append(blocks, item.text)
-	}
-	for _, g := range groups[split:] {
-		blocks = append(blocks, formatRound(g, true, runByID, verdicts, probes, checkSpec))
+	blocks := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		blocks = append(blocks, entry.text)
 	}
 	cutNote := fmt.Sprintf("Older history omitted; run: teuet dossier show %s\n", d.ID)
 	return boundMarkedBlock(historyHead, historyTail, cutNote, blocks, referenceCap), nil

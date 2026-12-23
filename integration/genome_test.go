@@ -175,7 +175,7 @@ func (f *m2Fleet) promotePolicy(req genome.PromotePolicyRequest) (version domain
 	return version, err
 }
 
-func TestM2PolicyCooldownAndRollback(t *testing.T) {
+func TestM2PolicyVersioningAndRollback(t *testing.T) {
 	f := newM2Fleet(t, t.TempDir())
 	baseline := f.activeGenome(domain.TrackPolicyPack)
 	req := genome.PromotePolicyRequest{
@@ -185,22 +185,12 @@ func TestM2PolicyCooldownAndRollback(t *testing.T) {
 			{ID: "scoped-rule", Tags: []string{"service"}, Text: "Reuse the existing response schema"},
 		}},
 	}
-	// This exercises the real versioning and cooldown boundary independently of
-	// the sibling's stubbed evidence funnel.
 	promoted, err := f.promotePolicy(req)
 	check(t, err)
 	equal(t, "promoted policy", promoted.Label, "policy-v2")
 	payload := decodeJSON[domain.PolicyPackPayload](t, []byte(promoted.PayloadJSON))
 	equal(t, "promoted tag-scoped anti-pattern count", len(payload.AntiPatterns), 1)
 	equal(t, "promoted tag", payload.AntiPatterns[0].Tags[0], "service")
-
-	f.advance(genome.PromotionCooldown - time.Microsecond)
-	_, err = f.promotePolicy(req)
-	expectError(t, err, genome.ErrCooldownActive)
-	view, err := f.l0.EvolutionView(f.ctx())
-	check(t, err)
-	equal(t, "layer cooldown count", len(view.LayerCooldowns), 1)
-	equal(t, "cooldown duration", view.LayerCooldowns[0].Until.Sub(promoted.CreatedAt), 7*24*time.Hour)
 
 	_, err = f.l0.RollbackGenome(f.ctx(), kernelActor, kernel.RollbackGenomeRequest{Track: domain.TrackPolicyPack})
 	expectError(t, err, kernel.ErrForbidden)
@@ -228,7 +218,7 @@ func TestM2OneInOneOutAndStaleRules(t *testing.T) {
 	}
 	full, err := f.promotePolicy(req)
 	check(t, err)
-	f.advance(genome.PromotionCooldown)
+	f.advance(time.Hour)
 	replacement := domain.GlobalRule{ID: "replacement", Text: "Verify the updated acceptance condition"}
 	req.Diff.AddGlobalRules = []domain.GlobalRule{replacement}
 	_, err = f.promotePolicy(req)
@@ -242,7 +232,7 @@ func TestM2OneInOneOutAndStaleRules(t *testing.T) {
 	equal(t, "added replacement", slices.ContainsFunc(rules, func(r domain.GlobalRule) bool { return r.ID == replacement.ID }), true)
 	equal(t, "removed old rule", slices.ContainsFunc(rules, func(r domain.GlobalRule) bool { return r.ID == *req.ReplaceRuleID }), false)
 
-	f.advance(genome.RuleExpiryAfter - genome.PromotionCooldown)
+	f.advance(genome.RuleExpiryAfter - time.Hour)
 	view, err := f.l0.EvolutionView(f.ctx())
 	check(t, err)
 	for _, rule := range view.GlobalRules {

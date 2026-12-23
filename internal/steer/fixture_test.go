@@ -142,10 +142,9 @@ func (f *fixture) apply(ctx context.Context, actor domain.Principal, req Request
 }
 
 type snapshot struct {
-	dossier   domain.Dossier
-	steers    []domain.Steer
-	conflicts []domain.SteerConflict
-	audit     []domain.AuditRow
+	dossier domain.Dossier
+	steers  []domain.Steer
+	audit   []domain.AuditRow
 }
 
 func (f *fixture) read(t *testing.T) snapshot {
@@ -157,9 +156,6 @@ func (f *fixture) read(t *testing.T) snapshot {
 			return err
 		}
 		if state.steers, err = tx.Steers(ctx, dossierID); err != nil {
-			return err
-		}
-		if state.conflicts, err = tx.Conflicts(ctx, ptr(dossierID)); err != nil {
 			return err
 		}
 		state.audit, err = tx.Audit(ctx, store.AuditFilter{DossierID: ptr(dossierID)})

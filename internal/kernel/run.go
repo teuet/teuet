@@ -234,7 +234,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("unknown receipt outcome")
 	}
 	switch req.ErrorClass {
-	case "", "quota", "auth", "environment", "failure", string(plugin.ErrorRefused), string(domain.FailureVerificationDefect):
+	case "", "quota", "auth", "environment", "failure", string(plugin.ErrorRefused), string(plugin.ErrorUnknownModel), string(domain.FailureVerificationDefect):
 	default:
 		return receiptEvidence{}, invalid("unknown receipt error class")
 	}
@@ -293,7 +293,16 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("probe evidence requires a completed verifier")
 	}
 	if req.DeliverySHA256 == nil && len(req.RepoDeliveries) > 0 {
-		return receiptEvidence{}, invalid("repository commits require a delivery manifest")
+		if req.Outcome != domain.RunFailed {
+			return receiptEvidence{}, invalid("repository commits require a delivery manifest")
+		}
+		seen := make(map[domain.ID]bool, len(req.RepoDeliveries))
+		for _, repo := range req.RepoDeliveries {
+			if seen[repo.RepoID] || evidence.artifacts[repo.CommitSHA256].Type != domain.ArtifactCommit {
+				return receiptEvidence{}, invalid("stopped repository commits must pin distinct commit artifacts")
+			}
+			seen[repo.RepoID] = true
+		}
 	}
 	req.ChangedPaths = paths
 	req.FileStats = fileStats
@@ -449,7 +458,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			return saved, nil
 		}
-		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		if (domain.TerminalState(d.State) && !(d.State == domain.DossierConfirmed && run.Role == domain.RunVerifier && len(req.Probes) > 0)) || d.State == domain.DossierParked {
 			return domain.Run{}, invalid("dossier cannot accept receipts")
 		}
 		if d.Intent.Rev != run.IntentRev {
@@ -476,6 +485,15 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			if !ready || (d.State != domain.DossierRunning && d.State != domain.DossierDelivered) {
 				return domain.Run{}, invalid("dossier cannot accept delivery")
+			}
+			if run.ShadowProposalID == nil {
+				design, err := dispatch.DesignState(ctx, c.tx, d)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				if design.AwaitingDesign() || design.AwaitingReview() || design.GoalWrong() {
+					return domain.Run{}, invalid("design review is required before code delivery")
+				}
 			}
 		}
 		if err := validateProbes(d, req.Probes, evidence); err != nil {
@@ -519,7 +537,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEvidence) error {
 	seen := make(map[domain.ID]bool)
 	for _, p := range probes {
-		if d.State != domain.DossierDelivered || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev ||
+		if (d.State != domain.DossierDelivered && d.State != domain.DossierConfirmed) || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev ||
 			d.Delivery.ArtifactSHA256 != p.DeliverySHA256 || seen[p.CheckID] {
 			return invalid("probe must identify a distinct check on the current delivery")
 		}
@@ -540,6 +558,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		}
 		if p.TestedCommit != "" && !domain.ValidOID(p.TestedCommit) {
 			return invalid("probe tested commit is not a commit ID")
+		}
+		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
+			return invalid("probe scoped base is not valid for the check")
 		}
 		seen[p.CheckID] = true
 	}
@@ -573,6 +594,24 @@ func (c command) linkRunArtifact(id, runID domain.ID, rev domain.Revision, hash 
 }
 
 func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
+	var designHash domain.Hash
+	if run.Role == domain.RunWorker && req.Outcome == domain.RunSucceeded && evidence.delivery == nil {
+		for _, hash := range evidence.hashes {
+			if evidence.artifacts[hash].Type == domain.ArtifactDesign {
+				designHash = hash
+				break
+			}
+		}
+	}
+	var priorDesign dispatch.DesignStatus
+	if run.Role == domain.RunWorker || (run.Role == domain.RunReviewer && d.State == domain.DossierRunning) {
+		var err error
+		if priorDesign, err = dispatch.DesignState(c.ctx, c.tx, d); err != nil {
+			return domain.Run{}, err
+		}
+	}
+	isDesignRun := designHash != "" && (priorDesign.AwaitingDesign() || priorDesign.CanWorkerChooseDesign())
+	isLateDesign := designHash != "" && !isDesignRun
 	for _, hash := range evidence.hashes {
 		if err := c.recordReceiptArtifact(evidence.artifacts[hash], &d.ID); err != nil {
 			return domain.Run{}, err
@@ -601,6 +640,10 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			raw, _ := json.Marshal(input.TestedCommit)
 			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.TestedCommitField, After: raw})
 		}
+		if input.ScopedBase != "" {
+			raw, _ := json.Marshal(input.ScopedBase)
+			ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: domain.ScopedBaseField, After: raw})
+		}
 		if err := c.tx.InsertProbeResult(c.ctx, p, ev); err != nil {
 			return domain.Run{}, err
 		}
@@ -627,10 +670,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return domain.Run{}, err
 		}
 	}
+	var isDesignReview bool
 	if run.Role == domain.RunReviewer && req.Outcome == domain.RunSucceeded && (req.Review != nil || run.CommentReview()) {
 		recorded := false
 		if req.ErrorClass == "" && req.Review != nil {
-			recorded, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
+			recorded, isDesignReview, err = c.recordReviewDisposition(d, run, *req.Review, evidence)
 			if err != nil {
 				return domain.Run{}, err
 			}
@@ -641,7 +685,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	}
 	stopped := c.s.fleetMode() && run.Role == domain.RunWorker && d.Operation() == "" &&
 		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
-	if stopped {
+	if stopped && !priorDesign.AwaitingDesign() && !priorDesign.AwaitingReview() && !priorDesign.GoalWrong() {
 		if evidence.stopped, err = c.stoppedCommit(d, evidence); err != nil {
 			return domain.Run{}, err
 		}
@@ -665,8 +709,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	if err != nil {
 		return domain.Run{}, err
 	}
-	// A worker with delivery evidence is scored when that delivery is judged.
-	if evidence.delivery == nil && evidence.stopped == "" {
+	// A worker with delivery evidence is scored when that delivery is judged;
+	// a design-only or late-design note run is not a code delivery and does not count in first-pass rate.
+	if evidence.delivery == nil && evidence.stopped == "" && !isDesignRun && !isLateDesign {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -695,7 +740,54 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if run.CommentReview() && (req.ErrorClass == "" || req.ErrorClass == "failure") {
 			return run, c.finishCommentReview(d, run, req)
 		}
+		if isDesignRun {
+			pools, err := c.currentPools()
+			if err != nil {
+				return domain.Run{}, err
+			}
+			if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+				return domain.Run{}, err
+			}
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
+		if isLateDesign {
+			d, err = c.refreshWait(d)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
+		if isDesignReview && req.Outcome == domain.RunSucceeded && req.Review != nil {
+			if req.Review.Decision == domain.DecisionModify {
+				if err := c.escalateDesignGoalWrong(d, redact(req.Review.Reason)); err != nil {
+					return domain.Run{}, err
+				}
+			} else {
+				if err := c.continueAfterDesignReview(d); err != nil {
+					return domain.Run{}, err
+				}
+			}
+			d, err = c.tx.Dossier(c.ctx, d.ID)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
 		if run.Role == domain.RunReviewer && req.Outcome == domain.RunFailed && (req.ErrorClass == "" || req.ErrorClass == "failure") {
+			if priorDesign.AwaitingReview() {
+				if err := c.retryOrEscalateDesignReview(d); err != nil {
+					return domain.Run{}, err
+				}
+				d, err = c.tx.Dossier(c.ctx, d.ID)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				return run, c.touch(d)
+			}
 			d, err = c.settle(d, "")
 			if err != nil {
 				return domain.Run{}, err
@@ -775,6 +867,14 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if operationUnknown && qualityReceipt(req.ErrorClass) {
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
+		if run.Role == domain.RunWorker && d.Operation() == "" && req.Outcome == domain.RunCancelled &&
+			evidence.delivery == nil && (req.SessionID != "" || req.WorktreePath != "") {
+			d, err := c.continueStopped(d, run, true)
+			if err != nil {
+				return run, err
+			}
+			return run, c.touch(d)
+		}
 		if stopped {
 			if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
 				var err error
@@ -849,7 +949,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	} else {
 		d, err = c.refreshWait(d)
 		if err == nil && len(req.Probes) > 0 {
-			d, err = c.evaluateAcceptance(d, "")
+			if d.State == domain.DossierConfirmed {
+				d, err = c.reopenForPostMergeFailure(d)
+			} else {
+				d, err = c.evaluateAcceptance(d, "")
+			}
 		}
 	}
 	if err != nil {
@@ -1139,6 +1243,24 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			return domain.Dossier{}, err
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
+	}
+	if req.ErrorClass == string(plugin.ErrorUnknownModel) {
+		if !c.matchesNamedRoute(d, run) {
+			if !domain.TerminalState(d.State) && d.State != domain.DossierParked {
+				pools, err := c.currentPools()
+				if err != nil {
+					return domain.Dossier{}, err
+				}
+				if _, err := c.tryEnqueue(d, run.Role, nil, domain.RunFromSteer, pools); err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+			return c.tx.Dossier(c.ctx, d.ID)
+		}
+		if err := c.holdForUnknownModel(d, run, req.ErrorMessage); err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	if req.ErrorClass == "failure" {
 		if run.Role == domain.RunMerge {
@@ -1714,9 +1836,18 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 			return err
 		}
 		var prior *domain.Run
+		alreadyCounted := false
 		for i := range runs {
 			r := &runs[i]
 			if r.ID == run.ID || r.SessionID != run.SessionID || r.EndedAt == nil {
+				continue
+			}
+			if r.StartedAt.After(run.StartedAt) {
+				// A later receipt can already have charged this part of the session.
+				if req.Tokens != nil && r.Tokens != nil && r.SessionUsage != nil && r.SessionUsage.Tokens != nil {
+					total := *r.SessionUsage.Tokens
+					alreadyCounted = alreadyCounted || total-*r.Tokens < *req.Tokens && *req.Tokens <= total
+				}
 				continue
 			}
 			if prior == nil || r.EndedAt.After(*prior.EndedAt) ||
@@ -1724,13 +1855,12 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 				prior = r
 			}
 		}
-		hasRaw := req.Tokens != nil || req.Cost != nil || req.TokenParts != (domain.TokenParts{})
-		var raw *domain.SessionUsage
-		if hasRaw {
-			raw = &domain.SessionUsage{TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost}
-			run.SessionUsage = raw
+		if req.Tokens != nil || req.Cost != nil || req.TokenParts != (domain.TokenParts{}) {
+			run.SessionUsage = &domain.SessionUsage{TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost}
 		}
-		if prior == nil {
+		if alreadyCounted {
+			subtractSessionUsage(run, req, run.SessionUsage)
+		} else if prior == nil {
 			run.Tokens, run.TokenParts = req.Tokens, req.TokenParts
 			run.Cost, run.CostBasis = req.Cost, req.CostBasis
 			run.TokensUnavailable = ""

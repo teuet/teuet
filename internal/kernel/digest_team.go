@@ -16,8 +16,8 @@ func (c command) sweepRelayedDigests() error {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
-			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied, domain.EventSteerDissentRecorded,
-			domain.EventDigestRelayedSent,
+			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied,
+			domain.EventPolicyPromoted, domain.EventDigestRelayedSent,
 		},
 	})
 	if err != nil {
@@ -39,7 +39,25 @@ func (c command) sweepRelayedDigests() error {
 	verdicts := make(map[domain.ID][]domain.Verdict)
 	steers := make(map[domain.ID][]domain.Steer)
 	for _, row := range rows {
-		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 || sent[row.EntityID] {
+		if sent[row.EntityID] {
+			continue
+		}
+		if row.Kind == domain.EventPolicyPromoted && (row.Actor.Kind == domain.PrincipalL3 || row.Actor.Kind == domain.PrincipalKernel || row.Detail.ReasonCode == "owner_veto") && row.Detail.ReasonCode != "seed" {
+			owners, err := c.digestAddressees()
+			if err != nil {
+				return err
+			}
+			summary := fmt.Sprintf("Policy %s updated by %s", row.EntityID, row.Actor.ID)
+			if row.Detail.ReasonCode != "" {
+				summary += " (" + row.Detail.ReasonCode + ")"
+			}
+			for _, human := range owners {
+				items[human] = append(items[human], item{row.EntityID, summary})
+			}
+			sent[row.EntityID] = true
+			continue
+		}
+		if row.DossierID == nil || row.Actor.Kind != domain.PrincipalL3 {
 			continue
 		}
 		dossierID := *row.DossierID
@@ -72,7 +90,7 @@ func (c command) sweepRelayedDigests() error {
 				return err
 			}
 			items[grant.HumanID] = append(items[grant.HumanID], item{row.EntityID, fmt.Sprintf("Ask %s on dossier %s answered by L3 under grant %s", row.EntityID, dossierID, grant.ID)})
-		case domain.EventSteerApplied, domain.EventSteerDissentRecorded:
+		case domain.EventSteerApplied:
 			if _, ok := steers[dossierID]; !ok {
 				steers[dossierID], err = c.tx.Steers(c.ctx, dossierID)
 				if err != nil {

@@ -52,7 +52,7 @@ func floatPtr(v float64) *float64 {
 // median scaled to the run's model tier once the tier has enough samples, otherwise the
 // model tier's fixed default. Deterministic roles spend nothing.
 func (b BudgetFacts) reservation(d domain.Dossier, role domain.RunRole, tier domain.ModelTier) float64 {
-	if isDeterministicRole(role) {
+	if isDeterministicRole(role) || tier == "" {
 		return 0
 	}
 	rank := tierRank(tier)

@@ -35,9 +35,7 @@ const (
 	noResultMessage = "worker run produced no new result"
 )
 
-// workspace creates the empty directory of a run whose item names no repository or several. It lies where
-// a worktree of the run would, so it is reclaimed with the worktrees of the item.
-func (a *agent) workspace(run domain.Run) (string, error) {
+func (a *agent) workspacePath(dossierID, runID domain.ID) (string, error) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	if !ok || m.baseDir == "" {
 		return "", errors.New("the node has no base directory for workspaces")
@@ -46,7 +44,31 @@ func (a *agent) workspace(run domain.Run) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(base, domain.FleetPathSegment(string(worktreeOwner(run))), domain.FleetPathSegment(string(run.ID)), "workspace")
+	return filepath.Join(base, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(runID)), "workspace"), nil
+}
+
+// resumeWorkspace returns the existing workspace directory of the most recent predecessor on
+// this node, if it is still on disk.
+func (a *agent) resumeWorkspace(dossierID domain.ID, candidates []domain.ID) (string, bool) {
+	for _, id := range candidates {
+		dir, err := a.workspacePath(dossierID, id)
+		if err != nil {
+			return "", false
+		}
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
+// workspace creates the empty directory of a run whose item names no repository or several. It lies where
+// a worktree of the run would, so it is reclaimed with the worktrees of the item.
+func (a *agent) workspace(run domain.Run) (string, error) {
+	dir, err := a.workspacePath(worktreeOwner(run), run.ID)
+	if err != nil {
+		return "", err
+	}
 	if err := removeTree(dir); err != nil {
 		return "", err
 	}

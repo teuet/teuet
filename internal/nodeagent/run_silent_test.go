@@ -101,8 +101,8 @@ func TestFreshSessionReusesWorktree(t *testing.T) {
 		t.Fatalf("want one Start and no Resume, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
 	}
 	got := rt.startReqs[0]
-	if got.SessionID != "" || got.Prompt != "the full original brief" {
-		t.Fatalf("Start = session %q prompt %q, want a fresh session with the full brief", got.SessionID, got.Prompt)
+	if got.SessionID != "" || !strings.Contains(got.Prompt, transferHead) || !strings.HasSuffix(got.Prompt, "the full original brief") {
+		t.Fatalf("Start = session %q prompt %q, want a fresh session with transfer note and full brief", got.SessionID, got.Prompt)
 	}
 	if filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
 		t.Fatalf("Start CWD = %q, want the predecessor worktree %q", got.CWD, predecessor.Path)

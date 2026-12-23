@@ -326,7 +326,11 @@ func strictJSON[T any](reader io.Reader) (T, error) {
 }
 
 func checks(p *options) *[]domain.Check {
-	return repeated(p, "check", `acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
+	return repeated(p, "check", `command or acceptance check as JSON {"id":"…","kind":"human","spec":"…","required":true} (repeatable)`, func(raw string) (domain.Check, error) {
+		if command := strings.TrimSpace(raw); command != "" && !strings.HasPrefix(command, "{") {
+			digest := sha256.Sum256([]byte(command))
+			return domain.Check{ID: domain.ID(fmt.Sprintf("check-%x", digest[:8])), Kind: domain.CheckProbe, Spec: command, Required: true}, nil
+		}
 		check, err := strictJSON[domain.Check](strings.NewReader(raw))
 		if err == nil && check.Kind == domain.CheckMutation && check.ID == "" {
 			digest := sha256.Sum256([]byte(check.Spec))
@@ -347,6 +351,7 @@ type dossierOptions struct {
 	dependsOn    *[]domain.ID
 	targets      *[]domain.RepoTarget
 	noRepo       *bool
+	designFirst  *bool
 	tokens       **int64
 	cost         **float64
 	wall         **time.Duration
@@ -356,23 +361,25 @@ type dossierOptions struct {
 
 func dossierFlags(p *options, add bool) dossierOptions {
 	noRepo := new(bool) // a claim always has the repository of its commit
+	designFirst := new(bool)
 	if add {
 		p.Func("weight", "removed", func(string) error { return errors.New(domain.WeightRemoved) })
 		noRepo = p.Bool("no-repo", false, "the item has no outside target: it delivers files and ends with its review and checks")
+		designFirst = p.Bool("design-first", false, "ask the first worker run for a one-page design artifact and one design review before writing code")
 	}
 	return dossierOptions{
-		kr:         p.String("kr", "", "Key Result ID (required for a new dossier)"),
+		kr:         p.String("kr", "", "Key Result ID (optional)"),
 		goal:       p.String("goal", "", "goal (required for a new dossier)"),
 		title:      p.String("title", "", "short title, at most 80 characters (optional; derived from the goal when empty)"),
 		acceptance: checks(p),
 		complexity: optional(p, "complexity", "complexity tier (S, M, or L)", nonempty[domain.ComplexityTier]),
-		taskType:   p.String("task-type", "", "task type for routing and canary stratification"),
+		taskType:   p.String("task-type", "", "task type for routing"),
 		tags:       repeated(p, "tag", "repo/stack tag for routing and anti-patterns (repeatable)", nonempty[string]),
 		dependsOn:  repeated(p, "depends-on", "dependency dossier ID (repeatable)", nonempty[domain.ID]),
 		targets: repeated(p, "repo-target", `repository target as JSON {"repo_id":"…","branch":"release/1","paths_hint":["…"]} (repeatable); without a branch the item lands on main`, func(raw string) (domain.RepoTarget, error) {
 			return strictJSON[domain.RepoTarget](strings.NewReader(raw))
 		}),
-		noRepo: noRepo,
+		noRepo: noRepo, designFirst: designFirst,
 		tokens: optional(p, "tokens-cap", "dossier token cap", func(raw string) (int64, error) {
 			return strconv.ParseInt(raw, 10, 64)
 		}),
@@ -390,8 +397,8 @@ func dossierFlags(p *options, add bool) dossierOptions {
 }
 
 func (d dossierOptions) validate() error {
-	if strings.TrimSpace(*d.kr) == "" || strings.TrimSpace(*d.goal) == "" {
-		return errors.New("a new dossier requires --kr and --goal")
+	if strings.TrimSpace(*d.goal) == "" {
+		return errors.New("a new dossier requires a goal")
 	}
 	if *d.noRepo && len(*d.targets) > 0 {
 		return errors.New("--no-repo and --repo-target exclude each other")
@@ -414,7 +421,7 @@ func (d dossierOptions) draft(owner domain.ID) domain.DossierDraft {
 	}
 	return domain.DossierDraft{
 		KRID: domain.ID(*d.kr), Owner: owner,
-		Intent:         domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance},
+		Intent:         domain.IntentDraft{Goal: *d.goal, Title: strings.TrimSpace(*d.title), Acceptance: *d.acceptance, DesignFirst: *d.designFirst},
 		ComplexityTier: *d.complexity, TaskType: strings.TrimSpace(*d.taskType), Tags: tags,
 		DependsOn: *d.dependsOn, RepoTargets: targets,
 		Budget:       domain.Budget{TokensCap: *d.tokens, CostCap: *d.cost, WallCap: *d.wall},

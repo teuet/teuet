@@ -95,6 +95,26 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 	return true, nil
 }
 
+// scopedProbeBase reuses the base measured by the pre-merge verifier, even after the target advances.
+func scopedProbeBase(ctx context.Context, r store.Reader, d domain.Dossier) (string, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventProbeRecorded}})
+	if err != nil {
+		return "", err
+	}
+	for _, row := range slices.Backward(rows) {
+		if !slices.Contains(row.Detail.ArtifactHashes, d.Delivery.ArtifactSHA256) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			var base string
+			if change.Field == domain.ScopedBaseField && json.Unmarshal(change.After, &base) == nil {
+				return base, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // repeatsPostMergeCheck reports whether a post-merge verifier already failed a check on d's
 // current delivery, so the next run is a repetition (SPEC §4.5). It covers the automatic
 // retry and rerun_check alike; the first run after the merge is not a repetition.
@@ -191,6 +211,9 @@ const (
 // is waiting on its fail_on_base check before deciding, or requires review (with a reason code).
 func smallDeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier, history []domain.AuditRow, runs []domain.Run, matches map[domain.ID]bool) (small, pending bool, reason string, err error) {
 	if d.ComplexityTier == nil || *d.ComplexityTier != domain.ComplexityS || d.Bundled() || len(d.RepoTargets) != 1 {
+		return false, false, "", nil
+	}
+	if slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Kind == domain.CheckReview && check.Required }) {
 		return false, false, "", nil
 	}
 	if !d.Intent.HasRequiredFailOnBaseCheck() {

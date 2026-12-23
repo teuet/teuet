@@ -16,7 +16,7 @@ import (
 func TestReceiptRecordsInstructionSurfaceDigest(t *testing.T) {
 	const wantDigest = "sha256:deadbeef"
 	rt := &fakeRuntime{
-		hs:        plugin.Handshake{InstructionSurfaceDigest: wantDigest},
+		hs:        plugin.Handshake{InstructionSurfaceDigest: wantDigest, Capabilities: []string{plugin.CapabilityEffortInModel}},
 		probeResp: plugin.ProbeResponse{OK: true},
 		startHandler: func(_ context.Context, _ plugin.StartRequest, onEvent func(plugin.Event) error) error {
 			return onEvent(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
@@ -31,7 +31,7 @@ func TestReceiptRecordsInstructionSurfaceDigest(t *testing.T) {
 			Leased: true,
 			Run: &domain.Run{
 				ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker,
-				Runtime: "fake", PoolID: "pool-1", LeaseEpoch: 1,
+				Runtime: "alice-runtime", PoolID: "pool-1", LeaseEpoch: 1,
 			},
 			PathClaims: []domain.PathClaim{{RepoID: "repo-1"}},
 		}},
@@ -40,15 +40,15 @@ func TestReceiptRecordsInstructionSurfaceDigest(t *testing.T) {
 	wt := &fakeWorktrees{result: Worktree{Path: "/wt/d-1/run-1", CommonGitDir: "/repo/.git", Branch: "fleet/d-1/run-1"}}
 	ag := New(Config{
 		NodeID:    "node-1",
-		Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+		Runtimes:  []RuntimeSpec{{Name: "alice-runtime", Command: "cmd", PoolID: "pool-1"}},
 		RepoRoots: map[domain.ID]string{"repo-1": "/repo"},
 	}, client, host, ks, wt, nil, nil, fixedClock{baseTime})
 
 	if err := ag.Qualify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(client.probes) != 1 || client.probes[0].InstructionSurfaceDigest != wantDigest {
-		t.Fatalf("pool probe report = %+v, want instruction surface digest %q", client.probes, wantDigest)
+	if len(client.probes) != 1 || client.probes[0].InstructionSurfaceDigest != wantDigest || !client.probes[0].EffortInModel {
+		t.Fatalf("pool probe report = %+v, want digest %q and EffortInModel=true", client.probes, wantDigest)
 	}
 
 	worked, err := ag.RunOnce(t.Context())

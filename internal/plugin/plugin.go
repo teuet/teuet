@@ -85,6 +85,8 @@ const (
 	// ErrorRefused is a run that ended without a result because the model platform stopped it
 	// for safety reasons.
 	ErrorRefused ErrorClass = "refused"
+	// ErrorUnknownModel is a run that ended because the vendor does not know the named model.
+	ErrorUnknownModel ErrorClass = "unknown_model"
 )
 
 // Sandbox defines writable roots (including external git common dir) and network policy (SPEC §9.4, §9.6).
@@ -102,6 +104,7 @@ type StartRequest struct {
 	CWD          string            `json:"cwd"`
 	Prompt       string            `json:"prompt"`
 	Model        string            `json:"model"`
+	NamedModel   bool              `json:"named_model,omitempty"`
 	Tier         domain.ModelTier  `json:"tier"`
 	Effort       string            `json:"effort,omitempty"`
 	OutputSchema json.RawMessage   `json:"output_schema,omitempty"`
@@ -173,6 +176,7 @@ type ProbeResponse struct {
 	RemainingPercent *float64   `json:"remaining_percent,omitempty"`
 	Window           string     `json:"window,omitempty"`
 	ResetsAt         *time.Time `json:"resets_at,omitempty"`
+	QuotaFamily      string     `json:"quota_family,omitempty"`
 	// QuotaUnavailable is a reason code set when the adapter's auth probe succeeded but
 	// its vendor quota source could not be read or returned a shape the adapter did not
 	// recognize (K7: report unavailable with a reason, never guess a value). Empty with
@@ -197,6 +201,10 @@ const (
 // optional non-interactive login operation (SPEC §8.1, §12.2). A node checks for it before ever
 // calling Login; an adapter that never declares it is not asked.
 const CapabilityLogin = "login"
+
+// CapabilityEffortInModel names the handshake capability an adapter declares when it encodes
+// effort in the model name and therefore ignores separate effort on a named model.
+const CapabilityEffortInModel = "effort_in_model"
 
 // LoginRequest asks an adapter to attempt a non-interactive credential refresh for its pool,
 // with no human present (SPEC §8.1, §12.2). Only sent to an adapter that declared CapabilityLogin.

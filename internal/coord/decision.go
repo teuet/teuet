@@ -293,6 +293,9 @@ func validateDecision(decision domain.CoordinatorDecision) error {
 	if decision.DossierID == "" {
 		return fmt.Errorf("coord: decision has no dossier: %w", ErrInvalidDecision)
 	}
+	if decision.Decision == domain.CoordCloseAsRight && !slices.ContainsFunc(decision.Evidence, func(s string) bool { return strings.TrimSpace(s) != "" }) {
+		return fmt.Errorf("coord: close_as_right requires evidence: %w", ErrInvalidDecision)
+	}
 	if decision.FailureClass != "" && !decision.FailureClass.Valid() {
 		return fmt.Errorf("coord: failure class %q: %w", decision.FailureClass, ErrInvalidDecision)
 	}

@@ -1,0 +1,680 @@
+package kernel
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
+	"github.com/teuet/teuet/internal/work"
+)
+
+func TestItemOwnershipAndAuthority(t *testing.T) {
+	ctx := t.Context()
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	unregisteredSup := domain.Principal{ID: "stranger-l3", Kind: domain.PrincipalL3}
+
+	setup := func(t *testing.T) (*fixture, domain.Dossier, domain.KeyResult, domain.PrincipalToken) {
+		t.Helper()
+		f := newFixture(t)
+		s := f.svc.(*service)
+		s.steering = steer.New(s.ids)
+		s.intake = work.New(s.ids)
+		for _, m := range []domain.ID{alice.ID, bob.ID} {
+			unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+		}
+		aliceTok := unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+			Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok")),
+		}))(t)
+		unwrap(f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+			Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-tok")),
+		}))(t)
+		kr2 := unwrap(f.svc.CreateKeyResult(ctx, alice, f.kr.ObjectiveID, "Second KR"))(t)
+		draft := f.draft()
+		draft.Owner = alice.ID
+		d := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+		return f, d, kr2, aliceTok
+	}
+
+	t.Run("every item-changing command by a stranger is refused with nothing written", func(t *testing.T) {
+		f, d, kr2, _ := setup(t)
+		draft2 := f.draft()
+		draft2.Owner = alice.ID
+		upstream := unwrap(f.svc.CreateDossier(ctx, alice, draft2))(t)
+		draftFold := f.draft()
+		draftFold.Owner = alice.ID
+		cancelled := unwrap(f.svc.CreateDossier(ctx, alice, draftFold))(t)
+		unwrap(f.svc.ApplySteer(ctx, alice, steer.Request{
+			DossierID: cancelled.ID, BaseRev: &cancelled.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+		}))(t)
+		cancelled = f.dossier(cancelled.ID)
+
+		// Seed a parked item so reactivate is also exercised.
+		draftPark := f.draft()
+		draftPark.Owner = alice.ID
+		parked := unwrap(f.svc.CreateDossier(ctx, alice, draftPark))(t)
+		unwrap(f.svc.ApplySteer(ctx, alice, steer.Request{
+			DossierID: parked.ID, BaseRev: &parked.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+			Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "hold"}},
+		}))(t)
+		parked = f.dossier(parked.ID)
+
+		// Seed an unclaimed item for claim / claim-ref checks.
+		unclaimedID := domain.ID("unclaimed-1")
+		f.db.tx.unclaimed = append(f.db.tx.unclaimed, domain.UnclaimedWork{
+			ID: unclaimedID, ObservationID: "obs-1", State: domain.UnclaimedOpen, ExpiresAt: f.clock.at.Add(time.Hour),
+		})
+
+		strangers := []struct {
+			name  string
+			actor domain.Principal
+		}{
+			{"other human", bob},
+			{"other supervisor", bobSup},
+			{"unregistered supervisor", unregisteredSup},
+		}
+
+		for _, st := range strangers {
+			t.Run(st.name, func(t *testing.T) {
+				beforeEvents := len(f.db.tx.events)
+				beforeRev := f.dossier(d.ID).Rev
+				cases := []struct {
+					name string
+					call func() error
+				}{
+					{"steer goal_acceptance", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, BaseRev: &beforeRev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+							Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "hijack"}},
+						})
+						return err
+					}},
+					{"steer approach", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, BaseRev: &beforeRev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+							Payload: domain.SteerPayload{Approach: ptr("hijack")},
+						})
+						return err
+					}},
+					{"steer priority", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, BaseRev: &beforeRev, Kind: domain.SteerStateMutating, Scope: domain.SteerPriority,
+							Payload: domain.SteerPayload{Priority: ptr(1)},
+						})
+						return err
+					}},
+					{"steer park", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, BaseRev: &beforeRev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+							Payload: domain.SteerPayload{Park: &domain.ParkReason{Text: "hijack"}},
+						})
+						return err
+					}},
+					{"steer cancel", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, BaseRev: &beforeRev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+						})
+						return err
+					}},
+					{"steer reactivate", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: parked.ID, BaseRev: &parked.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerReactivate,
+						})
+						return err
+					}},
+					{"steer decision", func() error {
+						_, err := f.svc.ApplySteer(ctx, st.actor, steer.Request{
+							DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+							Payload: domain.SteerPayload{Note: ptr("unauthorized decision"), Decision: true},
+						})
+						return err
+					}},
+					{"order", func() error {
+						_, err := f.svc.SetDependencies(ctx, st.actor, d.ID, beforeRev, domain.Order{After: []domain.ID{upstream.ID}})
+						return err
+					}},
+					{"limit on key result", func() error {
+						return f.svc.SetRunLimit(ctx, st.actor, f.kr.ID, ptr(1), domain.Setting{})
+					}},
+					{"first", func() error {
+						_, err := f.svc.SetFirst(ctx, st.actor, d.ID, domain.Setting{})
+						return err
+					}},
+					{"title", func() error {
+						_, err := f.svc.RetitleDossier(ctx, st.actor, d.ID, "New title")
+						return err
+					}},
+					{"alias", func() error {
+						return f.svc.SetAlias(ctx, st.actor, domain.EntityDossier, d.ID, "hijack-alias")
+					}},
+					{"due date", func() error {
+						due := "2030-01-10"
+						_, err := f.svc.RetitleDossier(ctx, st.actor, d.ID, "", domain.GoalFields{DueOn: &due, Reason: "date"})
+						return err
+					}},
+					{"move", func() error {
+						_, err := f.svc.MoveDossier(ctx, st.actor, d.ID, beforeRev, kr2.ID)
+						return err
+					}},
+					{"fold", func() error {
+						_, err := f.svc.FoldDossier(ctx, st.actor, cancelled.ID, cancelled.Rev, d.ID)
+						return err
+					}},
+					{"claim", func() error {
+						_, err := f.svc.Claim(ctx, st.actor, work.ClaimRequest{ItemID: unclaimedID, DossierID: &d.ID, BaseRev: &beforeRev})
+						return err
+					}},
+					{"claim ref", func() error {
+						_, err := f.svc.ClaimRef(ctx, st.actor, work.ClaimRefRequest{Ref: "HEAD", DossierID: &d.ID, BaseRev: &beforeRev})
+						return err
+					}},
+				}
+				for _, tc := range cases {
+					err := tc.call()
+					if !errors.Is(err, ErrForbidden) {
+						t.Errorf("%s by %s: err = %v, want ErrForbidden", tc.name, st.name, err)
+						continue
+					}
+					if !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask open") {
+						t.Errorf("%s by %s: err %q must name owner %q and `teuet ask open`", tc.name, st.name, err, alice.ID)
+					}
+				}
+				equal(t, "nothing written", len(f.db.tx.events), beforeEvents)
+				equal(t, "revision unchanged", f.dossier(d.ID).Rev, beforeRev)
+			})
+		}
+	})
+
+	t.Run("owner supervisor may change item until token is revoked", func(t *testing.T) {
+		f, d, kr2, aliceTok := setup(t)
+		res := unwrap(f.svc.ApplySteer(ctx, aliceSup, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: ptr("supervisor approach")},
+		}))(t)
+		equal(t, "supervisor steer applied", res.Outcome, steer.Applied)
+		unwrap(f.svc.RetitleDossier(ctx, aliceSup, d.ID, "Supervisor title"))(t)
+		due := "2030-02-15"
+		dated := unwrap(f.svc.RetitleDossier(ctx, aliceSup, d.ID, "", domain.GoalFields{DueOn: &due, Reason: "supervisor schedule"}))(t)
+		equal(t, "supervisor set due date", dated.DueOn, due)
+		check(t, f.svc.SetAlias(ctx, aliceSup, domain.EntityDossier, d.ID, "sup-alias"))
+		unwrap(f.svc.SetFirst(ctx, aliceSup, d.ID, domain.Setting{Reason: "urgent"}))(t)
+		check(t, f.svc.SetRunLimit(ctx, aliceSup, f.kr.ID, ptr(2), domain.Setting{Reason: "cap"}))
+		unwrap(f.svc.MoveDossier(ctx, aliceSup, d.ID, f.dossier(d.ID).Rev, kr2.ID))(t)
+
+		check(t, f.svc.RevokeToken(ctx, alice, aliceTok.ID))
+		beforeEvents := len(f.db.tx.events)
+		cur := f.dossier(d.ID)
+		_, err := f.svc.ApplySteer(ctx, aliceSup, steer.Request{
+			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: ptr("after revoke")},
+		})
+		if !errors.Is(err, ErrForbidden) {
+			t.Fatalf("revoked supervisor err = %v, want ErrForbidden", err)
+		}
+		equal(t, "nothing written after revoke", len(f.db.tx.events), beforeEvents)
+	})
+
+	t.Run("owner human may edit due date while hosted L3 is on duty", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		unwrap(f.svc.SwitchL3(ctx, alice, L3SwitchRequest{
+			Mode: domain.L3Hosted, Runtime: "alpha", ExpectedEpoch: ptr(int64(0)),
+		}))(t)
+
+		due := "2030-03-20"
+		dated := unwrap(f.svc.RetitleDossier(ctx, alice, d.ID, "", domain.GoalFields{DueOn: &due, Reason: "human schedule"}))(t)
+		equal(t, "human owner edited due date while hosted L3 on duty", dated.DueOn, due)
+
+		// Title-only edit by human without session proof still respects hosted L3 on duty.
+		if _, err := f.svc.RetitleDossier(ctx, alice, d.ID, "Human title"); !errors.Is(err, ErrStaleEpoch) {
+			t.Fatalf("human title-only edit while hosted L3 on duty err = %v, want ErrStaleEpoch", err)
+		}
+		// L3 due-date edit still requires planning proof.
+		due2 := "2030-03-25"
+		if _, err := f.svc.RetitleDossier(ctx, aliceSup, d.ID, "", domain.GoalFields{DueOn: &due2, Reason: "unproven L3"}); !errors.Is(err, ErrStaleEpoch) {
+			t.Fatalf("L3 due-date edit without proof err = %v, want ErrStaleEpoch", err)
+		}
+		// Stranger human due-date edit is still refused by the ownership gate.
+		if _, err := f.svc.RetitleDossier(ctx, bob, d.ID, "", domain.GoalFields{DueOn: &due2, Reason: "stranger date"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("stranger human due-date edit err = %v, want ErrForbidden", err)
+		}
+	})
+
+	t.Run("stranger verdict still counts and cross-owner dependency still works", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		d = f.deliver(d)
+		unwrap(f.svc.RecordVerdict(ctx, bob, verdict(d, "bob-review", domain.DecisionApprove)))(t)
+		equal(t, "stranger verdict confirmed item", f.dossier(d.ID).State, domain.DossierConfirmed)
+
+		bobDraft := f.draft()
+		bobDraft.Owner = bob.ID
+		bobItem := unwrap(f.svc.CreateDossier(ctx, bob, bobDraft))(t)
+		ordered := unwrap(f.svc.SetDependencies(ctx, bob, bobItem.ID, bobItem.Rev, domain.Order{After: []domain.ID{d.ID}}))(t)
+		equal(t, "bob item depends on alice item", ordered.DependsOn[0], d.ID)
+	})
+
+	t.Run("person and their supervisor from the same base revision", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		baseRev := d.Rev
+		first := unwrap(f.svc.ApplySteer(ctx, alice, steer.Request{
+			DossierID: d.ID, BaseRev: &baseRev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: ptr("alice approach")},
+		}))(t)
+		equal(t, "owner applies", first.Outcome, steer.Applied)
+
+		stale := unwrap(f.svc.ApplySteer(ctx, aliceSup, steer.Request{
+			DossierID: d.ID, BaseRev: &baseRev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: ptr("supervisor stale")},
+		}))(t)
+		equal(t, "supervisor stale from same base", stale.Outcome, steer.Stale)
+		equal(t, "stale reports current rev", stale.CurrentRev, first.CurrentRev)
+		if len(stale.Delta) == 0 {
+			t.Fatal("stale response omitted intervening delta")
+		}
+
+		// Rebased to current rev, supervisor's steer applies and notifies the person.
+		next := unwrap(f.svc.ApplySteer(ctx, aliceSup, steer.Request{
+			DossierID: d.ID, BaseRev: &stale.CurrentRev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Payload: domain.SteerPayload{Approach: ptr("supervisor rebased")},
+		}))(t)
+		equal(t, "rebased supervisor steer applied", next.Outcome, steer.Applied)
+		notified := false
+		for _, ev := range f.db.tx.events {
+			if ev.Kind == domain.EventSteerOverrideNotified && ev.EntityID == next.Steer.ID {
+				notified = true
+			}
+		}
+		equal(t, "owner notified of supervisor change", notified, true)
+	})
+
+	t.Run("token issuance and invite join enforce member ownership", func(t *testing.T) {
+		f, d, _, _ := setup(t)
+		beforeEvents := len(f.db.tx.events)
+		beforeTokens := len(f.db.tx.tokens)
+
+		// bob cannot issue an L3 token or a human token for alice.
+		if _, err := f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+			Owner: alice.ID, Principal: domain.Principal{ID: "forged-l3", Kind: domain.PrincipalL3},
+			TokenHash: domain.SHA256Hex([]byte("forged-l3-tok")),
+		}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("bob issuing L3 token for alice: err = %v, want ErrForbidden", err)
+		}
+		if _, err := f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+			Owner: alice.ID, Principal: alice,
+			TokenHash: domain.SHA256Hex([]byte("forged-human-tok")),
+		}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("bob issuing human token for alice: err = %v, want ErrForbidden", err)
+		}
+		// bob cannot call Join directly as himself for alice.
+		if _, err := f.svc.Join(ctx, bob, JoinRequest{
+			MemberID: alice.ID, Timezone: "UTC", HumanTokenHash: domain.SHA256Hex([]byte("direct-join-alice")),
+		}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("bob calling Join for alice: err = %v, want ErrForbidden", err)
+		}
+		equal(t, "nothing written on refused token/join", len(f.db.tx.events), beforeEvents)
+		equal(t, "no tokens written", len(f.db.tx.tokens), beforeTokens)
+
+		// bob issuing an invite-only token for an existing member (alice) cannot be accepted to take over alice.
+		badInvite := unwrap(f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+			Owner: alice.ID, Principal: bob, TokenHash: domain.SHA256Hex([]byte("bad-invite-alice")),
+			Scope: domain.TokenScope{InviteOnly: true},
+		}))(t)
+		badInviteAuth := unwrap(f.svc.AuthenticateToken(ctx, badInvite.TokenHash))(t)
+		eventsBeforeBadJoin := len(f.db.tx.events)
+		if _, err := f.svc.Join(ctx, badInviteAuth.Principal, JoinRequest{
+			MemberID: alice.ID, Timezone: "UTC", HumanTokenHash: domain.SHA256Hex([]byte("stolen-alice-human")),
+		}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("accepting invite for existing member alice: err = %v, want ErrForbidden", err)
+		}
+		equal(t, "nothing written on existing-member invite join", len(f.db.tx.events), eventsBeforeBadJoin)
+
+		// alice issuing her own L3 token works and that L3 may change her item.
+		newSup := domain.Principal{ID: "alice-l3-own", Kind: domain.PrincipalL3}
+		unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+			Owner: alice.ID, Principal: newSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-own-tok")),
+		}))(t)
+		unwrap(f.svc.RetitleDossier(ctx, newSup, d.ID, "Own L3 title"))(t)
+
+		// Inviting and joining a brand-new member still works.
+		invite := unwrap(f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+			Owner: "carol", Principal: bob, TokenHash: domain.SHA256Hex([]byte("carol-invite")),
+			Scope: domain.TokenScope{InviteOnly: true},
+		}))(t)
+		inviteAuth := unwrap(f.svc.AuthenticateToken(ctx, invite.TokenHash))(t)
+		joined := unwrap(f.svc.Join(ctx, inviteAuth.Principal, JoinRequest{
+			MemberID: "carol", Timezone: "UTC", HumanTokenHash: domain.SHA256Hex([]byte("carol-human")),
+		}))(t)
+		equal(t, "new member joined", joined.Member.ID, domain.ID("carol"))
+	})
+
+	t.Run("okr prune --apply enforces ownership across all items", func(t *testing.T) {
+		db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+		t.Cleanup(func() { check(t, db.Close()) })
+		clock := &manualClock{at: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+		ids := &sequentialIDs{}
+		svc := New(db, clock, ids, Config{LocalExecutor: &LocalExecutor{NodeID: "node", Runtime: "local", CostCap: 20}}, steer.New(ids), nil)
+		unwrap(svc.IssueToken(ctx, alice, IssueTokenRequest{Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-prune"))}))(t)
+		unwrap(svc.IssueToken(ctx, bob, IssueTokenRequest{Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-prune"))}))(t)
+
+		obj := unwrap(svc.CreateObjective(ctx, alice, "Prune ownership", 1))(t)
+		krAlice := unwrap(svc.CreateKeyResult(ctx, alice, obj.ID, "Alice closed KR"))(t)
+		dAlice := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+			KRID: krAlice.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Alice cancelled item"},
+		}))(t)
+		runAlice := testutil.SeedRun(t, db, dAlice, domain.RunWorker, "node", clock.at)
+		unwrap(svc.RecordReceipt(ctx, actorFor(runAlice), bundleReceipt(t, runAlice, string(runAlice.ID))))(t)
+		dAlice = unwrap(svc.Dossier(ctx, dAlice.ID))(t)
+		unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+			DossierID: dAlice.ID, BaseRev: &dAlice.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+		}))(t)
+		check(t, svc.SetKeyResultClosed(ctx, alice, krAlice.ID, true))
+
+		// Preview stays readable to a stranger.
+		preview := unwrap(svc.OKRPrune(ctx, bob, false))(t)
+		equal(t, "preview shows closed KR", len(preview.Removed), 1)
+
+		// Apply by stranger or stranger's supervisor is refused; item, run, and evidence stay present.
+		for _, actor := range []domain.Principal{bob, bobSup} {
+			_, err := svc.OKRPrune(ctx, actor, true)
+			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(alice.ID)) || !strings.Contains(err.Error(), "teuet ask open") {
+				t.Fatalf("prune by %s: err = %v, want ErrForbidden naming alice and teuet ask open", actor.ID, err)
+			}
+		}
+		view := unwrap(svc.DossierView(ctx, dAlice.ID))(t)
+		equal(t, "run preserved", len(view.Runs), 1)
+		equal(t, "evidence preserved", len(view.Artifacts) > 0, true)
+
+		// Prune with items of two owners deletes nothing for either owner.
+		krBob := unwrap(svc.CreateKeyResult(ctx, bob, obj.ID, "Bob closed KR"))(t)
+		dBob := unwrap(svc.CreateDossier(ctx, bob, domain.DossierDraft{
+			KRID: krBob.ID, Owner: bob.ID, Intent: domain.IntentDraft{Goal: "Bob cancelled item"},
+		}))(t)
+		unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+			DossierID: dBob.ID, BaseRev: &dBob.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+		}))(t)
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true))
+
+		for _, tc := range []struct {
+			actor domain.Principal
+			want  domain.ID
+		}{{alice, bob.ID}, {bob, alice.ID}} {
+			_, err := svc.OKRPrune(ctx, tc.actor, true)
+			if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), string(tc.want)) || !strings.Contains(err.Error(), "teuet ask open") {
+				t.Fatalf("mixed-owner prune by %s: err = %v, want ErrForbidden naming %s", tc.actor.ID, err, tc.want)
+			}
+			// Neither item was deleted.
+			unwrap(svc.Dossier(ctx, dAlice.ID))(t)
+			unwrap(svc.Dossier(ctx, dBob.ID))(t)
+		}
+
+		// Reopen bob's KR so only alice's KR is prunable; alice's supervisor may prune it.
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, false))
+		applied := unwrap(svc.OKRPrune(ctx, aliceSup, true))(t)
+		equal(t, "supervisor pruned alice KR", applied.Applied && len(applied.Removed) == 1, true)
+		if _, err := svc.Dossier(ctx, dAlice.ID); err == nil {
+			t.Fatal("alice cancelled item should be deleted after prune")
+		}
+
+		// Close bob's KR again; bob (owner) may prune his own KR.
+		check(t, svc.SetKeyResultClosed(ctx, bob, krBob.ID, true))
+		appliedBob := unwrap(svc.OKRPrune(ctx, bob, true))(t)
+		equal(t, "owner pruned bob KR", appliedBob.Applied && len(appliedBob.Removed) == 1, true)
+	})
+}
+
+func TestStrangerRemarkIsolatedFromWorkerAndBrief(t *testing.T) {
+	ctx := t.Context()
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+
+	svc, _, kr, node, nodeActor := newSteerReachFixture(t, time.Date(2030, 6, 1, 0, 0, 0, 0, time.UTC))
+	s := svc.(*service)
+	var pushed []string
+	s.cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
+		pushed = append(pushed, message)
+		return true, "", nil
+	}
+	unwrap(svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: alice.ID, Timezone: "UTC"}))(t)
+	unwrap(svc.UpsertMember(ctx, bob, UpsertMemberRequest{MemberID: bob.ID, Timezone: "UTC"}))(t)
+	aliceTok := unwrap(svc.IssueToken(ctx, alice, IssueTokenRequest{
+		Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-remark")),
+	}))(t)
+	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+	unwrap(svc.IssueToken(ctx, bob, IssueTokenRequest{
+		Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-remark")),
+	}))(t)
+
+	// 1. With a running worker and a supervisor: remark never reaches worker or next brief,
+	// wakes supervisor's WaitInbox once, and does not push directly to alice.
+	d := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Build parser"},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	pull := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "worker leased", pull.Leased, true)
+
+	var cursor int64
+	if rows := unwrap(svc.Outbox(ctx, 0, 500))(t); len(rows) > 0 {
+		cursor = rows[len(rows)-1].Cursor
+	}
+
+	const secretRemark = "bob-stranger-remark-never-in-brief"
+	const secondLiveRemark = "bob-second-remark-same-item"
+	pushed = nil
+	res := unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+		Payload: domain.SteerPayload{Note: ptr(secretRemark)},
+	}))(t)
+	equal(t, "remark recorded", res.Outcome, steer.Applied)
+	equal(t, "remark author", res.Steer.Author, bob)
+	equal(t, "remark marked", res.Steer.Payload.Remark, true)
+	equal(t, "remark never live", res.Steer.Live, false)
+	equal(t, "remark has no target run", res.Steer.TargetRunID == nil, true)
+	unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+		DossierID: d.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+		Payload: domain.SteerPayload{Note: ptr(secondLiveRemark)},
+	}))(t)
+
+	// Running worker gets no live message.
+	live := unwrap(svc.LiveMessages(ctx, nodeActor, LiveMessagesRequest{NodeID: node.ID, RunIDs: []domain.ID{pull.Run.ID}}))(t)
+	equal(t, "running worker gets no remark", len(live.Messages[pull.Run.ID]), 0)
+
+	// Supervisor gets one WaitNotice per remark with text, author, handle, and time; owner is not pushed.
+	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := svc.WaitInbox(waitCtx, bobSup, WaitInboxRequest{Owner: alice.ID, Cursor: cursor}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger supervisor wait for alice err = %v, want ErrForbidden", err)
+	}
+	bobWaitCtx, bobWaitCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer bobWaitCancel()
+	bobWoke := unwrap(svc.WaitInbox(bobWaitCtx, bobSup, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "stranger supervisor gets no remark notices", bobWoke.TimedOut && len(bobWoke.Notices) == 0, true)
+
+	woke := unwrap(svc.WaitInbox(waitCtx, aliceSup, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "two remarks count as two", woke.Count, 2)
+	equal(t, "two remark notices", len(woke.Notices), 2)
+	equal(t, "first notice kind", woke.Notices[0].Kind, "remark")
+	equal(t, "first notice dossier", woke.Notices[0].DossierID, d.ID)
+	equal(t, "first notice handle", woke.Notices[0].Handle, d.Handle.Handle)
+	equal(t, "first notice author", woke.Notices[0].Author, bob)
+	equal(t, "first notice text", woke.Notices[0].Text, secretRemark)
+	equal(t, "second notice text", woke.Notices[1].Text, secondLiveRemark)
+	equal(t, "second notice author", woke.Notices[1].Author, bob)
+	equal(t, "owner not pushed while supervisor exists", len(pushed), 0)
+
+	// Second wait from the returned cursor does not repeat the remarks.
+	repeatCtx, repeatCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer repeatCancel()
+	repeat := unwrap(svc.WaitInbox(repeatCtx, aliceSup, WaitInboxRequest{Cursor: woke.Cursor}))(t)
+	equal(t, "second wait timed out with no repeat", repeat.TimedOut && repeat.Count == 0, true)
+
+	// A remark on a finished item is returned with its text even though it has no active status line.
+	dDone := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Finished item"},
+	}))(t)
+	unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+		DossierID: dDone.ID, BaseRev: &dDone.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+	}))(t)
+	var doneCursor int64
+	if rows := unwrap(svc.Outbox(ctx, 0, 500))(t); len(rows) > 0 {
+		doneCursor = rows[len(rows)-1].Cursor
+	}
+	const finishedRemark = "bob-remark-on-finished-item"
+	unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+		DossierID: dDone.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
+		Payload: domain.SteerPayload{Note: ptr(finishedRemark)},
+	}))(t)
+	doneWoke := unwrap(svc.WaitInbox(waitCtx, aliceSup, WaitInboxRequest{Cursor: doneCursor}))(t)
+	equal(t, "finished item remark count", doneWoke.Count, 1)
+	equal(t, "finished item notice len", len(doneWoke.Notices), 1)
+	equal(t, "finished item notice text", doneWoke.Notices[0].Text, finishedRemark)
+	equal(t, "finished item notice author", doneWoke.Notices[0].Author, bob)
+	equal(t, "finished item notice handle", doneWoke.Notices[0].Handle, dDone.Handle.Handle)
+
+	// Next brief must not include the stranger's remark, even after a rework.
+	cur := unwrap(svc.Dossier(ctx, d.ID))(t)
+	unwrap(svc.ApplySteer(ctx, alice, steer.Request{
+		DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+		Payload: domain.SteerPayload{Approach: ptr("New approach")},
+	}))(t)
+	check(t, svc.Sweep(ctx))
+	nextPull := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "next worker leased", nextPull.Leased, true)
+	if strings.Contains(nextPull.Brief, secretRemark) {
+		t.Fatalf("stranger remark leaked into next brief: %s", nextPull.Brief)
+	}
+
+	// 2. Without a running worker and without a supervisor: owner is told directly,
+	// and the remark still never enters the next brief.
+	check(t, svc.RevokeToken(ctx, alice, aliceTok.ID))
+	d2 := unwrap(svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Build formatter"},
+	}))(t)
+	const secondRemark = "bob-second-remark-no-supervisor"
+	pushed = nil
+	res2 := unwrap(svc.ApplySteer(ctx, bob, steer.Request{
+		DossierID: d2.ID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+		Payload: domain.SteerPayload{Note: ptr(secondRemark)},
+	}))(t)
+	equal(t, "second remark recorded", res2.Steer.Payload.Remark, true)
+	equal(t, "owner pushed once without supervisor", len(pushed), 1)
+	if !strings.Contains(pushed[0], secondRemark) {
+		t.Fatalf("owner push %q missing remark", pushed[0])
+	}
+	check(t, svc.Sweep(ctx))
+	pull2 := unwrap(svc.PullLease(ctx, nodeActor, PullLeaseRequest{NodeID: node.ID}))(t)
+	equal(t, "second item leased", pull2.Leased, true)
+	if strings.Contains(pull2.Brief, secondRemark) {
+		t.Fatalf("stranger remark leaked into brief of idle item: %s", pull2.Brief)
+	}
+}
+
+func TestTransferDossier(t *testing.T) {
+	ctx := t.Context()
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	aliceSup := domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}
+	bobSup := domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}
+
+	f := newFixture(t)
+	s := f.svc.(*service)
+	var pushed []string
+	s.cfg.Notifier = func(_ context.Context, _ domain.InboxTier, message string) (bool, string, error) {
+		pushed = append(pushed, message)
+		return true, "", nil
+	}
+	for _, m := range []domain.ID{alice.ID, bob.ID} {
+		unwrap(f.svc.UpsertMember(ctx, alice, UpsertMemberRequest{MemberID: m, Timezone: "UTC"}))(t)
+	}
+	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+		Owner: alice.ID, Principal: aliceSup, TokenHash: domain.SHA256Hex([]byte("alice-l3-tr")),
+	}))(t)
+	unwrap(f.svc.IssueToken(ctx, bob, IssueTokenRequest{
+		Owner: bob.ID, Principal: bobSup, TokenHash: domain.SHA256Hex([]byte("bob-l3-tr")),
+	}))(t)
+
+	// Seed a running item owned by alice with an active worker run, run token, and an open Ask.
+	draft := f.draft()
+	draft.Owner = alice.ID
+	d := unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+	run := f.start(d, domain.RunWorker)
+	runHash := domain.SHA256Hex([]byte("active-worker-run-tok"))
+	unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+		Owner:     alice.ID,
+		Principal: domain.Principal{ID: run.ID, Kind: domain.PrincipalRun},
+		TokenHash: runHash,
+		Scope:     domain.TokenScope{RunID: &run.ID, DossierID: &d.ID, LeaseEpoch: &run.LeaseEpoch},
+	}))(t)
+	ask := unwrap(f.svc.OpenAsk(ctx, alice, AskRequest{
+		Kind: domain.AskProductTradeoff, Addressee: alice.ID, DossierIDs: []domain.ID{d.ID},
+		Question: "Keep streaming?", Options: []string{"yes", "no"},
+	}))(t)
+
+	// 1. Supervisor transfer is refused; another human while owner is in team is refused.
+	for _, actor := range []domain.Principal{aliceSup, bobSup, bob} {
+		_, err := f.svc.TransferDossier(ctx, actor, d.ID, bob.ID, "take over")
+		if !errors.Is(err, ErrForbidden) {
+			t.Fatalf("transfer by %s err = %v, want ErrForbidden", actor.ID, err)
+		}
+	}
+
+	// 2. Owner transfers running item to bob.
+	cursor := waitCursor(t, f)
+	moved := unwrap(f.svc.TransferDossier(ctx, alice, d.ID, bob.ID, "moving to bob"))(t)
+	equal(t, "new owner", moved.Owner, bob.ID)
+	equal(t, "state stays running", moved.State, domain.DossierRunning)
+
+	// Active run and its run token stay valid.
+	stillRunning := unwrap(f.db.tx.Run(ctx, run.ID))(t)
+	equal(t, "run stays active", stillRunning.EndedAt == nil && stillRunning.LeaseEpoch == run.LeaseEpoch, true)
+	auth := unwrap(f.svc.AuthenticateToken(ctx, runHash))(t)
+	equal(t, "run token still authenticates", auth.Principal.ID, run.ID)
+
+	// Open question moved to bob.
+	movedAsk := unwrap(f.svc.Ask(ctx, ask.ID))(t)
+	equal(t, "open ask addressee", movedAsk.Addressee, bob.ID)
+
+	// New owner pushed and their supervisor woken via WaitInbox.
+	equal(t, "new owner notified", len(pushed), 1)
+	if !strings.Contains(pushed[0], "moving to bob") {
+		t.Fatalf("transfer push %q missing reason", pushed[0])
+	}
+	if _, err := f.svc.WaitInbox(ctx, aliceSup, WaitInboxRequest{Owner: bob.ID, Cursor: cursor}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("stranger supervisor wait for bob transfer err = %v, want ErrForbidden", err)
+	}
+	aliceWaitCtx, aliceWaitCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer aliceWaitCancel()
+	aliceWoke := unwrap(f.svc.WaitInbox(aliceWaitCtx, aliceSup, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "former owner supervisor gets no transfer notices", aliceWoke.TimedOut && len(aliceWoke.Notices) == 0, true)
+
+	woke := unwrap(f.svc.WaitInbox(ctx, bobSup, WaitInboxRequest{Cursor: cursor}))(t)
+	equal(t, "new owner supervisor woken with transfer notice", len(woke.Notices), 1)
+	equal(t, "transfer notice kind", woke.Notices[0].Kind, "transfer")
+	equal(t, "transfer notice dossier", woke.Notices[0].DossierID, d.ID)
+	equal(t, "transfer notice handle", woke.Notices[0].Handle, moved.Handle.Handle)
+	equal(t, "transfer notice author", woke.Notices[0].Author, alice)
+	equal(t, "transfer notice reason", woke.Notices[0].Text, "moving to bob")
+	repeatCtx, repeatCancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer repeatCancel()
+	repeat := unwrap(f.svc.WaitInbox(repeatCtx, bobSup, WaitInboxRequest{Cursor: woke.Cursor}))(t)
+	equal(t, "second wait does not repeat transfer", repeat.TimedOut && repeat.Count == 0, true)
+
+	// 3. Owner who left the team (not in team_members): any human member can transfer their item.
+	leftDraft := f.draft()
+	leftDraft.Owner = "charlie" // never registered / no longer in team_members
+	leftItem := unwrap(f.svc.CreateDossier(ctx, alice, leftDraft))(t)
+	// Supervisor still refused even when owner left.
+	if _, err := f.svc.TransferDossier(ctx, bobSup, leftItem.ID, bob.ID, "take over"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("supervisor transfer of departed owner err = %v, want ErrForbidden", err)
+	}
+	taken := unwrap(f.svc.TransferDossier(ctx, bob, leftItem.ID, alice.ID, "charlie left the team"))(t)
+	equal(t, "departed owner item transferred", taken.Owner, alice.ID)
+}

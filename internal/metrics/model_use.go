@@ -52,7 +52,7 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 	if len(workers) == 0 {
 		return passes, nil
 	}
-	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised}})
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened}})
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 			continue
 		}
 		id := *row.DossierID
-		if row.Kind == domain.EventIntentRevised {
+		if row.Kind == domain.EventIntentRevised || row.Kind == domain.EventDossierReopened {
 			delete(active, id)
 			continue
 		}

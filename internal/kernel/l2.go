@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
@@ -19,6 +20,32 @@ type l2Refusal struct{ error }
 func (r l2Refusal) Unwrap() error { return r.error }
 
 const checkClosed = "check_closed"
+
+const upstreamEscalatedReason = "l2_upstream_escalated"
+
+func (c command) escalateUpstreamOnly(runID, dossierID domain.ID) error {
+	escEv := c.event(domain.EventL3Escalated, domain.EntityDossier, dossierID, &dossierID)
+	escEv.Detail.RelatedIDs = []domain.ID{runID}
+	escEv.Detail.ReasonCode = upstreamEscalatedReason
+	return c.tx.AppendEvent(c.ctx, escEv)
+}
+
+func (c command) isUpstreamOnlyWake(run domain.Run, dossierID domain.ID) (bool, error) {
+	triggers, err := c.tx.WakeTriggers(c.ctx, run.ShardKey, false)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, tr := range triggers {
+		if tr.DossierID == dossierID && tr.ConsumedByRunID != nil && *tr.ConsumedByRunID == run.ID {
+			if tr.Cause != domain.WakeUpstreamChanged {
+				return false, nil
+			}
+			found = true
+		}
+	}
+	return found, nil
+}
 
 // applyL2Action does what L2 decided beside rework. The actor is the coordinator run, so the
 // settings that L2 may not change refuse it like any other caller (SPEC §4.2).
@@ -385,6 +412,13 @@ func (s *service) SwitchL2(ctx context.Context, actor domain.Principal, scope do
 		if err != nil {
 			return err
 		}
+		var triggers []domain.WakeTrigger
+		if !on {
+			if triggers, err = c.tx.WakeTriggers(c.ctx, "", false); err != nil {
+				return err
+			}
+		}
+		var upstreamItems []upstreamAlertItem
 		for _, d := range dossiers {
 			off, err := c.l2OffFor(d, switches)
 			if err != nil {
@@ -393,18 +427,79 @@ func (s *service) SwitchL2(ctx context.Context, actor domain.Principal, scope do
 			if on && off != "" && off != d.ID && (d.ID == scope || d.KRID == scope) {
 				return invalid(fmt.Sprintf("L2 stays off here: it is off for all of %s", off))
 			}
-			if off != scope || d.WaitingOn != domain.WaitL2 {
+			if off != scope {
 				continue
 			}
-			if err := c.endWakes(d, nil); err != nil {
-				return err
+			ended := false
+			if d.WaitingOn == domain.WaitL2 {
+				if err := c.endWakes(d, nil); err != nil {
+					return err
+				}
+				ended = true
+				if _, err := c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline); err != nil {
+					return err
+				}
 			}
-			if _, err := c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline); err != nil {
-				return err
+			if !on {
+				details, err := c.unresolvedUpstreamDetails(d, triggers)
+				if err != nil {
+					return err
+				}
+				if len(details) > 0 {
+					upstreamItems = append(upstreamItems, upstreamAlertItem{dossier: d, details: details})
+					if !ended {
+						if err := c.endWakes(d, nil); err != nil {
+							return err
+						}
+					}
+				}
 			}
 		}
-		return nil
+		return c.emitUpstreamAlerts(upstreamItems)
 	})
+}
+
+func (c command) unresolvedUpstreamDetails(d domain.Dossier, triggers []domain.WakeTrigger) ([]string, error) {
+	var pending []domain.WakeTrigger
+	for _, tr := range triggers {
+		if tr.DossierID == d.ID && tr.Cause == domain.WakeUpstreamChanged && tr.IntentRev == d.Intent.Rev {
+			pending = append(pending, tr)
+		}
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventL2Decision, domain.EventReworkDecided}})
+	if err != nil {
+		return nil, err
+	}
+	decided := make(map[domain.ID]bool)
+	for _, row := range rows {
+		if row.Kind == domain.EventReworkDecided && row.Detail.ReasonCode != dispatch.ReviewReopenedCode {
+			continue
+		}
+		for _, id := range row.Detail.RelatedIDs {
+			decided[id] = true
+		}
+	}
+	var details []string
+	for _, tr := range pending {
+		if tr.ConsumedByRunID == nil {
+			details = append(details, tr.Detail)
+			continue
+		}
+		if decided[*tr.ConsumedByRunID] {
+			continue
+		}
+		run, err := c.tx.Run(c.ctx, *tr.ConsumedByRunID)
+		if err != nil {
+			return nil, err
+		}
+		if run.EndedAt == nil {
+			details = append(details, tr.Detail)
+		}
+	}
+	return details, nil
 }
 
 const l2OffHeadline = "L2 is off, so its event comes to you,"

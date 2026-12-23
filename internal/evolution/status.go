@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/genome"
@@ -50,33 +49,14 @@ func WithTrackStatus(ctx context.Context, r store.Reader, view domain.EvolutionV
 }
 
 func policyTrackStatus(view domain.EvolutionView) string {
-	stages := []domain.ProposalState{domain.ProposalAwaitingApproval, domain.ProposalCanary, domain.ProposalShadowing, domain.ProposalReplaying, domain.ProposalDraft}
-	for _, stage := range stages {
+	for _, stage := range []domain.ProposalState{domain.ProposalAwaitingApproval, domain.ProposalDraft} {
 		for _, p := range view.Proposals {
 			if p.State != stage || !view.AsOf.Before(p.ExpiresAt) {
 				continue
 			}
-			var next string
-			switch stage {
-			case domain.ProposalAwaitingApproval:
+			next := "Waiting for a comparison slot or human approval."
+			if stage == domain.ProposalAwaitingApproval {
 				next = "Awaiting human approval."
-				for _, watch := range view.LayerCooldowns {
-					if watch.Layer == p.Layer {
-						next = fmt.Sprintf("Awaiting human approval after the regression watch ends %s.", watch.Until.Format(time.RFC3339))
-						break
-					}
-				}
-			case domain.ProposalCanary:
-				next = "Canary running. L0 evaluates both arms as outcomes arrive."
-			case domain.ProposalShadowing:
-				next = "Collecting paired shadow evidence."
-				if p.ShadowReport != nil && p.ShadowReport.Passed {
-					next = "Shadow passed. Start the canary."
-				}
-			case domain.ProposalReplaying:
-				next = "Replaying against human-curated historical cases."
-			case domain.ProposalDraft:
-				next = "Draft ready. Run offline replay."
 			}
 			return strings.Join(strings.Fields(p.Title), " ") + " — " + next
 		}

@@ -139,6 +139,7 @@ type nodeRunConfig struct {
 	PollInterval      time.Duration
 	Hosting           bool // this process hosts the L3 session and takes no work
 	Once              bool
+	foreground        context.Context
 	Acceptance        *dispatch.AcceptanceTarget
 	// ReleaseURL is where an auto-policy node fetches release artifacts from (SPEC §8.3).
 	ReleaseURL string
@@ -271,10 +272,30 @@ func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered 
 	return served, ctx.Err()
 }
 
+// Background workers share the lock so an upgrade can start its replacement.
+// A foreground worker needs exclusive use of the node and its process registry.
+func lockNodeWorker(home string, node domain.ID, foreground bool) (*os.File, error) {
+	mode := syscall.LOCK_SH
+	if foreground {
+		mode = syscall.LOCK_EX
+	}
+	return lockFile(filepath.Join(home, "worker-"+sanitizeFileToken(string(node))+".lock"), mode)
+}
+
 func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {
 	cfg, target, err := resolveNodeRunTarget(home, cfg)
 	if err != nil {
 		return err
+	}
+	if cfg.foreground == nil && !cfg.Hosting {
+		lock, err := lockNodeWorker(home, cfg.NodeID, false)
+		if errors.Is(err, errWriterActive) {
+			return errors.New("this machine is already serving work through teuet do")
+		}
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
 	}
 	// Older watchers may ignore unfamiliar fields. Check support before even
 	// qualifying runtimes (which records pool probes).
@@ -343,7 +364,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		buildVersion = Version
 		// The policy can change to auto while the node runs. Only the workers replace the binary
 		// both processes share: a second swap would lose the previous one that --rollback needs.
-		if exe, err := os.Executable(); err == nil && !cfg.Hosting {
+		if exe, err := os.Executable(); err == nil && !cfg.Hosting && cfg.foreground == nil {
 			upgrader = nodeUpgrader(exe, cfg.ReleaseURL, home, cfg.NodeID, cfg.Target)
 			upgrader.Start = startNodeProcess
 		}
@@ -390,6 +411,9 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			fmt.Fprintf(stderr, "teuet node run --once: no run became available to lease within %s\n", dispatch.LeaseTTL)
 		}
 		return nil
+	}
+	if cfg.foreground != nil {
+		return ag.Run(ctx, cfg.foreground)
 	}
 	claimCtx, runCtx, stopSignals := nodeDrainContexts(ctx)
 	err = ag.Run(claimCtx, runCtx)

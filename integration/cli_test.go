@@ -31,6 +31,7 @@ import (
 type cliFixture struct {
 	t          *testing.T
 	bin, home  string
+	dir        string
 	watcherLog string
 	tick       time.Duration // between two attempts of poll, 25ms when zero
 }
@@ -125,6 +126,7 @@ func (f *cliFixture) invoke(args ...string) (out []byte, stderr string, err erro
 	defer cancel()
 	var messages bytes.Buffer
 	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--home", f.home}, args...)...)
+	cmd.Dir = f.dir
 	cmd.Stderr = &messages
 	out, err = cmd.Output()
 	return out, messages.String(), err
@@ -409,13 +411,18 @@ func TestCLIReleaseGate(t *testing.T) {
 	equal(t, "empty inbox is a measured list", len(readValue(t, "inbox", empty.Inbox)), 0)
 	o := cliJSON[domain.Objective](f, "objective", "add", "--title", "Release evidence")
 	kr := cliJSON[domain.KeyResult](f, "kr", "add", "--objective", string(o.ID), "--title", "Observe local work")
+	f.dir = f.home
 	add := func(goal string, flags ...string) domain.Dossier {
-		args := []string{"dossier", "add", "--kr", string(kr.ID), "--goal", goal}
-		return cliJSON[domain.Dossier](f, append(args, flags...)...)
+		args := []string{"do", "--detach", "--kr", string(kr.ID), "--goal", goal}
+		return doEventItem(t, f.runJSON(append(args, flags...)...), "created")
+	}
+	if _, stderr, err := f.invoke("dossier", "add", "--kr", string(kr.ID), "--goal", "Removed"); err == nil ||
+		!strings.Contains(stderr, "teuet do --detach") || strings.Contains(strings.TrimSpace(stderr), "\n") {
+		t.Fatalf("dossier add should fail in one line naming teuet do --detach: err=%v stderr=%q", err, stderr)
 	}
 	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
 	check(t, merge.CheckRepositoryProtection(t.Context(), g.root))
-	target := add("Link evidence from the bound ref")
+	target := add("Link evidence from the bound ref", "--check", `{"id":"human","kind":"human","spec":"Reviewed the current evidence","required":true}`)
 	existing := add("Claim work from the independent ref")
 	waiting := add("Wait for a dependency", "--depends-on", string(target.ID))
 	parked := add("Keep this work parked")
@@ -645,7 +652,7 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	f.start("100ms")
 	db := sqlLedger(t, filepath.Join(f.home, "ledger.sqlite"), true)
 
-	// Verify global --text one-line summaries for objective add, kr add, dossier add, repo add.
+	// Verify global --text one-line summaries for objective add, kr add, repo add.
 	objText := string(f.run("--text", "objective", "add", "--title", "Polish release"))
 	if !strings.Contains(objText, `created: "Polish release"`) || strings.Count(objText, "\n") != 1 {
 		t.Fatalf("objective add --text = %q", objText)
@@ -656,10 +663,6 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 		t.Fatalf("kr add --text = %q", krText)
 	}
 	kr := cliJSON[domain.KeyResult](f, "kr", "add", "--objective", string(o.ID), "--title", "Claim by ref")
-	dosText := string(f.run("--text", "dossier", "add", "--kr", string(kr.ID), "--goal", "Existing target"))
-	if !strings.Contains(dosText, `created (rev 1, open): "Existing target"`) || strings.Count(dosText, "\n") != 1 {
-		t.Fatalf("dossier add --text = %q", dosText)
-	}
 	repoText := string(f.run("--text", "repo", "add", "--path", g.root))
 	if !strings.Contains(repoText, "registered:") || !strings.Contains(repoText, "since ") || strings.Count(repoText, "\n") != 1 {
 		t.Fatalf("repo add --text = %q", repoText)
@@ -749,11 +752,13 @@ func TestCLIQuickstartOrder(t *testing.T) {
 	g := newGitRepo(t)
 	g.commit("Initial commit")
 	f := newCLI(t)
+	f.dir = f.home
 	f.start("200ms")
 	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root)
 	o := cliJSON[domain.Objective](f, "objective", "add", "--title", "Ship Phase 0")
 	kr := cliJSON[domain.KeyResult](f, "kr", "add", "--objective", string(o.ID), "--title", "Observe and accept local work")
-	d := cliJSON[domain.Dossier](f, "dossier", "add", "--kr", string(kr.ID), "--goal", "Deliver first tracked change")
+	d := doEventItem(t, f.runJSON("do", "--detach", "--kr", string(kr.ID), "--goal", "Deliver first tracked change",
+		"--check", `{"id":"human","kind":"human","spec":"Verified locally","required":true}`), "created")
 	if len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != repo.ID {
 		t.Fatalf("sole repository was not the default target: %+v", d.RepoTargets)
 	}

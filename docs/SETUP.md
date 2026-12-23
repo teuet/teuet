@@ -1,4 +1,30 @@
-# Join a team
+# Start work in a project space
+
+In an existing Git checkout with teuet and an authenticated agent CLI on your PATH, run
+
+```sh
+teuet do "show an error message on the login page"
+```
+
+The command finds the project space for the checkout and creates one if needed.
+It follows the item through the normal work, review, checks, and protected merge.
+An available background service can take the work in a local or joined project
+space. If none can take it, this machine can serve while the command runs.
+Closing the terminal lets the command finish its work. Ctrl-C stops runs
+started by this command and saves their sessions and changes for
+`teuet do --continue [ITEM]`. A second Ctrl-C exits immediately.
+
+Use `--space NAME` to select an existing project space, and `teuet home` to list
+local space names and repositories. Give several quoted goals to create several
+items. Use `--check 'COMMAND'` to supply a check. When no check command is
+configured, review decides acceptance. A Go module defaults to scoped tests.
+
+Use `--detach` to create an item for a background service without following it.
+Use `teuet do --continue ITEM` to follow it again. `teuet say ITEM "message"`
+reaches a running worker. Without `--kr`, items go to **Unfiled**.
+Use `teuet dossier move ITEM --kr KR` to file work or `--kr none` to unfile it.
+
+## Join a team
 
 ## 1. Install
 
@@ -143,7 +169,7 @@ available repository IDs and base refs), `heartbeat` (renew the lease),
 
 ## Optional settings of an item
 
-`teuet dossier add` takes these besides the goal, checks and targets:
+`teuet do --detach` takes these besides the goal, checks and targets:
 
 | Setting | Meaning | At the limit |
 |---|---|---|
@@ -167,7 +193,7 @@ hours. No command changes a cap later.
 
 Use `objective add|edit` or `kr add|edit` with `--owner MEMBER` and
 `--due YYYY-MM-DD`. Key Results also take `--target TEXT` and `--current TEXT`.
-Use `dossier add --due` or `dossier retitle <id> --due` to give an item its own
+Use `do --due` or `dossier retitle <id> --due` to give an item its own
 date. Pass `none` to clear a field and `--reason` when moving or clearing a set
 date or changing or clearing a set owner. Without its own date, an item follows
 its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
@@ -194,11 +220,13 @@ minutes, and `0` returns to the default.
 This is one setting for the whole ledger, not for a repository or a kind of work.
 Work that needs another rule belongs in a ledger of its own.
 
-**The setting does not bring a review where none takes place.** A delivery is not
-reviewed when all of this is true: the item has complexity `S`, it has a required check
-of kind `probe` or `mutation`, it delivers commits, and at most 200 lines changed.
-teuet derives `S` for most small items. To get a review for every item, create each one
-with `--complexity M` or `L`.
+**`teuet do` always adds a required `review` check**, so items created from the CLI
+are reviewed regardless of size or complexity. When an item is created through the API
+without a required `review` check, a delivery is not reviewed when all of this is true:
+the item has complexity `S`, it has a required check of kind `probe` or `mutation`, it
+delivers commits, and at most 200 lines changed. To get a review for every API-created
+item as well, create it with `complexity: "M"` or `"L"` (or include a required `review`
+check).
 
 Content that somebody changed on an external system has no author known to teuet, so a
 reviewer of any vendor may take it.
@@ -209,7 +237,7 @@ reviewer of any vendor may take it.
 they are published. To have a person decide, add a required check of kind `human`:
 
 ```sh
-teuet dossier add --kr <KR_ID> --goal "Write the notes" --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}'
+teuet do --detach --kr <KR_ID> --goal "Write the notes" --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}'
 ```
 
 **The person is asked after the publication, not before.** The check holds only the
@@ -328,7 +356,7 @@ teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.i
 An item lands on `refs/heads/main` unless it names another branch when it is created:
 
 ```sh
-teuet dossier add --kr <KR_ID> --goal "Fix the release" --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}'
+teuet do --detach --kr <KR_ID> --goal "Fix the release" --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}'
 ```
 
 A supervisor or an extension sets the same `branch` in `repo_targets`. Several items can name
@@ -341,7 +369,7 @@ On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
 An item can change several repositories, which land in the order you name them:
 
 ```sh
-teuet dossier add --kr <KR_ID> --goal "Rename the field in both services" \
+teuet do --detach --kr <KR_ID> --goal "Rename the field in both services" \
   --repo-target '{"repo_id":"<ALICE_REPO_ID>"}' --repo-target '{"repo_id":"<BOB_REPO_ID>"}'
 ```
 

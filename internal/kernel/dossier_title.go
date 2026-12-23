@@ -27,16 +27,17 @@ func (s *service) RetitleDossier(ctx context.Context, actor domain.Principal, id
 	if patch.Owner != nil || patch.TargetValue != nil || patch.CurrentValue != nil {
 		return domain.Dossier{}, invalid("only due_on can be edited here")
 	}
-	if patch.DueOn != nil && actor.Kind != domain.PrincipalHuman {
-		return domain.Dossier{}, ErrForbidden
-	}
 	title, err := validTitle(title)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return mutate(ctx, s, actor, patch.DueOn == nil, func(c command) (domain.Dossier, error) {
+	planning := patch.DueOn == nil || actor.Kind != domain.PrincipalHuman
+	return mutate(ctx, s, actor, planning, func(c command) (domain.Dossier, error) {
 		d, err := c.tx.Dossier(ctx, id)
 		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.requireMayChangeItem(d.Owner); err != nil {
 			return domain.Dossier{}, err
 		}
 		next := d

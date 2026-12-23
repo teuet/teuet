@@ -618,7 +618,11 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   const outcome = lane.outcome || {};
   setText(obj.querySelector(".o-pill"), lastSeg(o.handle));
   const title = obj.querySelector(".o-title");
-  setText(title, o.title || lastSeg(o.handle));
+  const unfiled = o.id === "unfiled-objective";
+  setText(title, unfiled ? t("work.unfiled") : o.title || lastSeg(o.handle));
+  for (const part of obj.querySelectorAll(".o-pill, .o-figures, .o-meter-row, .o-status, .o-items, .o-counts")) {
+    part.hidden = unfiled;
+  }
   title.title = o.title || "";
   patchPlanning(title.parentElement, o);
   setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
@@ -644,7 +648,10 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   patchList(body, plan, {
     key: ({ kr }) => `kr:${kr.progress?.key_result?.id}`,
     create: () => createKR(obj._rowHooks),
-    update: (node, { kr, rows }, s) => patchKR(node, kr, fx, s, rows, asOf),
+    update: (node, { kr, rows }, s) => {
+      patchKR(node, kr, fx, s, rows, asOf);
+      node.querySelector(".kr-band").hidden = unfiled;
+    },
     fx,
   });
   obj.dataset.empty = String((lane.key_results || []).length === 0);

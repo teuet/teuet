@@ -45,7 +45,7 @@ func TestTeamRecords(t *testing.T) {
 		delegated.GrantRef, delegated.OnBehalfOf, delegated.SourceMsgID, delegated.Quote = string(grant.ID), nil, "", ""
 		steer := domain.Steer{
 			ID: "steer-a", DossierID: dossier.ID, Author: l3, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-			Overrides: []domain.ID{}, Disposition: domain.SteerApplied, CreatedAt: testTime,
+			Disposition: domain.SteerApplied, CreatedAt: testTime,
 		}
 		issued := event("token-issue", domain.EventTokenIssued, domain.EntityToken, token.ID)
 		must(t, db.Update(ctx, func(tx Tx) error {

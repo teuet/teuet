@@ -349,12 +349,34 @@ func (c *Client) RollbackGenome(ctx context.Context, req kernel.RollbackGenomeRe
 	return send[domain.GenomeVersion](ctx, c, "/api/v1/genome/rollback", req)
 }
 
+func (c *Client) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
+	return get[[]domain.RuleSummary](ctx, c, "/api/v1/rules", nil)
+}
+
+func (c *Client) AddRule(ctx context.Context, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error) {
+	result, err := send[ruleMutation](ctx, c, "/api/v1/rules", req)
+	return result.Rule, result.Version, err
+}
+
+func (c *Client) DecideRule(ctx context.Context, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error) {
+	result, err := send[ruleMutation](ctx, c, idPath("/api/v1/rules/", ruleID, "/decide"), ruleDecideRequest{Keep: keep, Reason: reason})
+	return result.Rule, result.Version, err
+}
+
 func (c *Client) SetAutonomy(ctx context.Context, policy domain.AutonomyPolicy) (domain.GenomeVersion, error) {
 	return send[domain.GenomeVersion](ctx, c, "/api/v1/autonomy", policy)
 }
 
 func (c *Client) ReportDefect(ctx context.Context, req kernel.DefectReport) error {
 	return c.json(ctx, http.MethodPost, "/api/v1/defects", nil, req, nil)
+}
+
+func (c *Client) ReopenDossier(ctx context.Context, req kernel.ReopenRequest) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", req.DossierID, "/reopen"), req)
+}
+
+func (c *Client) CloseAsRight(ctx context.Context, req kernel.CloseAsRightRequest) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", req.DossierID, "/close-as-right"), req)
 }
 
 func (c *Client) SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error) {

@@ -714,7 +714,8 @@ func TestSharedBranchRegistrationGuardsAndNoRegistrationDefault(t *testing.T) {
 		t.Fatalf("Now().Warnings = %v, want 1 shared-target warning", now.Warnings)
 	}
 	hTok, l3Tok, nTok := tokenHash("h-bob"), tokenHash("l3-bob"), tokenHash("n-bob")
-	joined, err := x.f.l0.Join(x.f.ctx(), owner, kernel.JoinRequest{
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	joined, err := x.f.l0.Join(x.f.ctx(), bob, kernel.JoinRequest{
 		MemberID: "bob", Timezone: "UTC", HumanTokenHash: hTok, L3PrincipalID: "bob-l3", L3TokenHash: &l3Tok,
 		Node: &kernel.RegisterNodeRequest{ID: "node-bob-2", Owner: "bob", TokenHash: nTok, AcceptFrom: []domain.ID{"bob"}, Repos: []domain.ID{x.repo.ID}},
 	})

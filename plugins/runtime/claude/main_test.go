@@ -551,14 +551,18 @@ func TestClaudeStreamDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		name, row, stderr, exit string
 		class                   plugin.ErrorClass
+		wantMsg                 string
 	}{
-		{"capacity", `{"type":"result","subtype":"success"}`, "capacity", "0", ""},
-		{"rate limit", `{"type":"result","subtype":"success"}`, "rate limit", "0", ""},
-		{"invalid token", `{"type":"result","subtype":"success"}`, "invalid token", "0", ""},
-		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth},
-		{"event excludes stderr", `{"type":"error","message":"alice failed"}`, "unauthorized", "1", plugin.ErrorFailure},
-		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth},
-		{"429 beats text", `{"type":"result","is_error":true,"status":429,"result":"invalid token, retry in 30s"}`, "", "1", plugin.ErrorQuota},
+		{"capacity", `{"type":"result","subtype":"success"}`, "capacity", "0", "", ""},
+		{"rate limit", `{"type":"result","subtype":"success"}`, "rate limit", "0", "", ""},
+		{"invalid token", `{"type":"result","subtype":"success"}`, "invalid token", "0", "", ""},
+		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth, ""},
+		{"event excludes stderr", `{"type":"error","message":"alice failed"}`, "unauthorized", "1", plugin.ErrorFailure, ""},
+		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth, ""},
+		{"429 beats text", `{"type":"result","is_error":true,"status":429,"result":"invalid token, retry in 30s"}`, "", "1", plugin.ErrorQuota, ""},
+		{"structured unknown model", `{"type":"error","error":{"type":"not_found_error","message":"model: claude-99"}}`, "", "1", plugin.ErrorUnknownModel, "model: claude-99"},
+		{"selected model issue", `{"type":"result","is_error":true,"result":"Issue with the selected model (claude-99). It may not exist."}`, "", "1", plugin.ErrorUnknownModel, "Issue with the selected model (claude-99). It may not exist."},
+		{"non-model not_found_error stays failure", `{"type":"error","error":{"type":"not_found_error","message":"session: sess-99"}}`, "", "1", plugin.ErrorFailure, "session: sess-99"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := writeScript(t, t.TempDir(), "claude", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.row+"'\nprintf '%s\\n' '"+tc.stderr+"' >&2\nexit "+tc.exit+"\n")
@@ -580,6 +584,9 @@ func TestClaudeStreamDiagnostics(t *testing.T) {
 			}
 			if (failure == nil && tc.class != "") || (failure != nil && failure.Class != tc.class) {
 				t.Fatalf("error = %+v, want %q", failure, tc.class)
+			}
+			if tc.wantMsg != "" && (failure == nil || failure.Message != tc.wantMsg) {
+				t.Fatalf("error message = %+v, want %q", failure, tc.wantMsg)
 			}
 			if tc.class == plugin.ErrorQuota && (failure.RetryAt == nil || !failure.RetryAt.Equal(now.Add(30*time.Second))) {
 				t.Fatalf("retry_at = %v, want 30 seconds after the injected time", failure.RetryAt)

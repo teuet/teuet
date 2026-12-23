@@ -142,3 +142,55 @@ func TestL3WaitRetriesGatewayErrorsWithinBudget(t *testing.T) {
 		t.Fatalf("stdout = %q, want the delivered ask", stdout.String())
 	}
 }
+
+func TestL3WaitFormatsNoticesInTextAndJSON(t *testing.T) {
+	at := time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC)
+	res := domain.WaitInboxResult{
+		ContractVersion: domain.ReadContractVersion,
+		AsOf:            at,
+		Owner:           "alice",
+		Cursor:          42,
+		Count:           2,
+		Notices: []domain.WaitNotice{
+			{
+				Kind:      "remark",
+				DossierID: "id-item1",
+				Handle:    "O1.KR1.W1",
+				Author:    domain.Principal{ID: "bob", Kind: domain.PrincipalHuman},
+				Text:      "watch the retry loop",
+				At:        at,
+			},
+			{
+				Kind:      "transfer",
+				DossierID: "id-item2",
+				Handle:    "O1.KR1.W2",
+				Author:    domain.Principal{ID: "bob", Kind: domain.PrincipalHuman},
+				Text:      "handing over ownership",
+				At:        at,
+			},
+		},
+	}
+
+	var textBuf bytes.Buffer
+	if err := writeWaitResult(&textBuf, res, false); err != nil {
+		t.Fatalf("writeWaitResult text: %v", err)
+	}
+	text := textBuf.String()
+	for _, want := range []string{"remark O1.KR1.W1 from bob: watch the retry loop", "transfer O1.KR1.W2 from bob: handing over ownership"} {
+		if !bytes.Contains([]byte(text), []byte(want)) {
+			t.Fatalf("text output %q missing %q", text, want)
+		}
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := writeWaitResult(&jsonBuf, res, true); err != nil {
+		t.Fatalf("writeWaitResult json: %v", err)
+	}
+	var decoded domain.WaitInboxResult
+	if err := json.Unmarshal(jsonBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if decoded.Count != 2 || len(decoded.Notices) != 2 || decoded.Notices[0].Text != "watch the retry loop" || decoded.Notices[1].Kind != "transfer" {
+		t.Fatalf("decoded notices = %+v", decoded.Notices)
+	}
+}

@@ -251,6 +251,51 @@ func TestWorkerHistoryLimitsAndOldestCut(t *testing.T) {
 	}
 }
 
+func TestWorkerBriefKeepsNewestAnswerWhenHistoryIsCut(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tx, d, _, _ := seedBasicFixture(now)
+
+	// The two full rounds alone exceed 16 KiB.
+	detail := strings.Repeat("recorded ", 1024)
+	for i := 1; i <= 2; i++ {
+		id := domain.ID(fmt.Sprintf("run-%d", i))
+		tx.runs[id] = domain.Run{
+			ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
+			StartedAt: now.Add(time.Duration(i) * time.Minute),
+		}
+		d.Attempts = append(d.Attempts, domain.Attempt{
+			AttemptNo: i, IntentRev: d.Intent.Rev, RunIDs: []domain.ID{id},
+			Approach: fmt.Sprintf("Changed: %sfinished round %d", detail, i),
+		})
+	}
+	answeredAt := now.Add(3 * time.Minute)
+	tx.asks["ask-1"] = domain.Ask{
+		ID: "ask-1", Kind: domain.AskProductTradeoff, Addressee: "alice", DossierIDs: []domain.ID{d.ID},
+		Question: "Keep the legacy header?", State: domain.AskAnswered, AnswerOption: strPtr("Keep it"),
+		OpenedAt: now, ClosedAt: &answeredAt,
+	}
+
+	run := domain.Run{ID: "run-3", DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev}
+	brief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, run, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("renderLeaseBrief(worker): %v", err)
+	}
+	history := ExtractWorkerHistory(brief)
+	if len(history) > 16*1024 {
+		t.Fatalf("history is %d bytes, want at most 16 KiB", len(history))
+	}
+	if !strings.Contains(history, "Older history omitted; run: teuet dossier show "+string(d.ID)) {
+		t.Fatal("worker brief history is missing the cutoff notice")
+	}
+	if !strings.Contains(history, "Question [answered]: Keep the legacy header? -> Keep it\n") {
+		t.Fatal("worker brief history dropped the newest answer")
+	}
+	if strings.Contains(history, "finished round 1\n") || !strings.Contains(history, "finished round 2\n") {
+		t.Fatal("worker brief history should truncate the oldest round before the newer round")
+	}
+}
+
 func TestHistoryInjectionStaysDataAndEmptyItemMatchesToday(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)

@@ -18,10 +18,9 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			return environmentFailure("repository %q is not configured on node %s", claim.RepoID, a.cfg.NodeID)
 		}
 	}
-	if len(claims) <= 1 && len(pull.DeliverySHA256s) == 0 {
+	if pull.DesignRun || (len(claims) <= 1 && len(pull.DeliverySHA256s) == 0) {
 		return a.executeRuntimeRun(ctx, run, pull, roots)
 	}
-	run.SessionID = ""
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	var tokens int64
 	var tokenParts domain.TokenParts
@@ -43,11 +42,20 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	}
 	for i, claim := range claims {
 		earlier := pull.DeliverySHA256s[claim.RepoID]
+		partRun := run
+		if i > 0 || len(pull.DeliverySHA256s) > 0 {
+			// Only the first part continues the session; every part keeps its worktree (SPEC §8.7).
+			partRun.SessionID = ""
+		}
+		scopeNote := "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one := pull
 		one.ReviewArtifact = earlier
-		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
+		one.Brief += scopeNote
+		if partRun.ResumeBriefDelta != "" {
+			partRun.ResumeBriefDelta += scopeNote
+		}
 		one.PathClaims = []domain.PathClaim{claim}
-		part := a.executeRuntimeRun(ctx, run, one, roots)
+		part := a.executeRuntimeRun(ctx, partRun, one, roots)
 		if i == 0 {
 			tokenParts = part.TokenParts
 		} else {
@@ -80,11 +88,26 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		if part.Outcome != domain.RunSucceeded {
 			receipt.Outcome, receipt.ErrorClass = part.Outcome, part.ErrorClass
 			receipt.ErrorMessage, receipt.RetryAt = part.ErrorMessage, part.RetryAt
+			receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
+			for _, art := range part.Artifacts {
+				if art.Type == domain.ArtifactCommit {
+					receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
+						RepoID: claim.RepoID, CommitSHA256: art.SHA256,
+					})
+					break
+				}
+			}
 			break
 		}
 		if part.DeliverySHA256 == nil {
+			if i == 0 && len(pull.DeliverySHA256s) == 0 && hasDesignArtifact(part.Artifacts) {
+				return part
+			}
 			receipt = environmentFailure("worker did not pin a commit for repository %s", claim.RepoID)
 			break
+		}
+		if i == 0 && part.SessionID != "" {
+			receipt.SessionID = part.SessionID
 		}
 		receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,
@@ -120,7 +143,12 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.FileStats = nil
 	}
 	if receipt.Outcome != domain.RunSucceeded {
-		receipt.RepoDeliveries, receipt.ChangedPaths, receipt.FileStats = nil, nil, nil
+		receipt.ChangedPaths, receipt.FileStats = nil, nil
+		receipt.RepoDeliveries = slices.DeleteFunc(receipt.RepoDeliveries, func(rd domain.RepositoryDelivery) bool {
+			return !slices.ContainsFunc(receipt.Artifacts, func(a domain.Artifact) bool {
+				return a.SHA256 == rd.CommitSHA256 && a.Type == domain.ArtifactCommit
+			})
+		})
 		return receipt
 	}
 	artifact, err := a.putDelivery(receipt.RepoDeliveries)
@@ -141,4 +169,8 @@ func (a *agent) keptCommit(ctx context.Context, earlier domain.Hash) (domain.Art
 		return domain.Artifact{}, err
 	}
 	return a.putCommit(oid)
+}
+
+func hasDesignArtifact(arts []domain.Artifact) bool {
+	return slices.ContainsFunc(arts, func(art domain.Artifact) bool { return art.Type == domain.ArtifactDesign })
 }

@@ -24,6 +24,7 @@ const walkScript = `brief=$(cat)
 case $TEUET_RUN_ROLE in
 worker)
 	case $brief in *"never ends"*) exec sleep 600 ;; esac
+	case $brief in *"Write a one-page design for this goal before writing code"*) printf 'Approach: write one file.\nDesign-Review: request\n'; exit 0 ;; esac
 	file=${TEUET_OUTPUT_DIR:-.}/$TEUET_DOSSIER_ID.md
 	if [ -e "$file" ]; then text=corrected
 	else case $brief in *"starts wrong"*) text=wrong ;; *) text=right ;; esac; fi
@@ -142,6 +143,8 @@ type walkView struct {
 		State    domain.DossierState
 		Rev      domain.Revision
 		Deadline *domain.Deadline
+		Owner    domain.ID
+		Priority *int
 	}
 	Wait         *domain.DossierWait
 	Repositories []domain.RepositoryPublication
@@ -149,6 +152,7 @@ type walkView struct {
 	Runs         []walkRun
 	Artifacts    []domain.Artifact
 	Verdicts     []domain.Verdict
+	Asks         []domain.Ask
 	SideEffects  []domain.SideEffect `json:"side_effects"`
 }
 
@@ -167,7 +171,7 @@ func target(repo, branch string) string {
 
 func (w *walk) add(goal string, args ...string) domain.ID {
 	w.t.Helper()
-	return decodeID(w.t, w.runJSON(append([]string{"dossier", "add", "--kr", w.kr, "--goal", goal}, args...)...))
+	return doEventItem(w.t, w.runJSON(append([]string{"do", "--detach", "--kr", w.kr, "--goal", goal}, args...)...), "created").ID
 }
 
 func (w *walk) view(id domain.ID) walkView {
@@ -267,7 +271,7 @@ func TestReleaseWalkthrough(t *testing.T) {
 		{"an item over repositories", walkRepositories},
 		{"an edit outside", walkOutsideEdit},
 		{"a reviewer of another vendor", walkOtherVendor},
-		{"options of dossier add", walkOptions},
+		{"options of do", walkOptions},
 		{"publisher check", walkPublisherCheck},
 	} {
 		t.Run(step.name, func(t *testing.T) { t.Parallel(); step.run(t) })
@@ -295,7 +299,7 @@ func walkFiles(t *testing.T) {
 	const place = "example.invalid/alice/notes"
 	repo := w.register("--external", "notes", "--target", "fake="+place)
 	w.join(map[string]string{repo: ""})
-	id := w.add("Write notes; the first version starts wrong", "--repo-target", target(repo, ""))
+	id := w.add("Write notes; the first version starts wrong", "--repo-target", target(repo, ""), "--check", `{"id":"read","kind":"human","spec":"alice has read the notes","required":true}`)
 	// Alice can resolve the rejected delivery while the coordinator is still collecting wakes.
 	view := w.reach(id, "the rejected delivery to wait for L2", func(v walkView) bool {
 		return v.Wait != nil && v.Wait.WaitingOn == domain.WaitL2
@@ -327,7 +331,7 @@ func walkBranches(t *testing.T) {
 	g := w.checkout("project", "release/1", "release/2")
 	repo := w.register("--path", g.root, "--target", "refs/heads/main:fake="+projectOf+"main", "--target", "refs/heads/release/1:fake="+projectOf+"release/1")
 	w.join(map[string]string{repo: g.root})
-	_, stderr, err := w.invoke("dossier", "add", "--kr", w.kr, "--goal", "Land nowhere", "--repo-target", target(repo, "release/2"))
+	_, stderr, err := w.invoke("do", "--detach", "--kr", w.kr, "--goal", "Land nowhere", "--repo-target", target(repo, "release/2"))
 	if err == nil || !strings.Contains(stderr, "does not list branch refs/heads/release/2") {
 		t.Fatalf("a branch without a target: %v, %s", err, stderr)
 	}
@@ -461,7 +465,7 @@ func walkOptions(t *testing.T) {
 	used := map[string]bool{}
 	add := func(goal string, args ...string) (out []byte, stderr string, err error) {
 		t.Helper()
-		args = append([]string{"dossier", "add", "--kr", w.kr, "--goal", goal}, args...)
+		args = append([]string{"do", "--detach", "--kr", w.kr, "--goal", goal}, args...)
 		for _, arg := range args {
 			if match := flag.FindStringSubmatch(arg); match != nil {
 				used[match[1]] = true
@@ -475,7 +479,7 @@ func walkOptions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", goal, err, stderr)
 		}
-		return decodeID(t, out)
+		return doEventItem(t, out, "created").ID
 	}
 	base := []string{"--repo-target", target(repo, ""), "--check", probeCheck}
 
@@ -483,31 +487,38 @@ func walkOptions(t *testing.T) {
 	all := create("Use the options that stop nothing here", append([]string{
 		"--depends-on", string(first), "--title", "Options", "--tag", "go", "--task-type", "feature", "--complexity", "L",
 		"--min-model-tier", "high", "--capability", "fake-example", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "1h",
-		"--due", "2099-01-01",
+		"--due", "2099-01-01", "--owner", "alice", "--priority", "2", "--design-first",
 	}, base...)...)
 	held := create("Use up the tokens", append([]string{"--tokens-cap", "100", "--complexity", "M"}, base...)...)
 	report := create("Write a report", "--no-repo")
 	text, stderr, err := add("Print text", append([]string{"--text"}, base...)...)
 	check(t, err)
-	var short string
-	if _, err := fmt.Sscanf(string(text), "dossier %s created", &short); err != nil {
-		t.Fatalf("--text printed %q%s: %v", text, stderr, err)
+	if !strings.Contains(string(text), " created. Inspect with ") {
+		t.Fatalf("--text printed %q%s", text, stderr)
 	}
 	if _, stderr, err := add("Weigh", "--weight", "light"); err == nil || !strings.Contains(stderr, "weight") {
 		t.Errorf("--weight was removed, but: %v, %s", err, stderr)
 	}
-	deadline := w.confirmed(all).Dossier.Deadline
+	item := w.confirmed(all).Dossier
+	equal(t, "item owner", item.Owner, domain.ID("alice"))
+	if item.Priority == nil || *item.Priority != 2 {
+		t.Fatalf("item priority = %v, want 2", item.Priority)
+	}
+	deadline := item.Deadline
 	if deadline == nil || deadline.DueOn != "2099-01-01" || deadline.Own == nil || !*deadline.Own {
 		t.Fatalf("item due date = %+v, want its own date of 2099-01-01", deadline)
 	}
-	w.confirmed(domain.ID(short))
 	// The time in the queue counts for the cap, so this item comes when the node is idle.
 	hanging := create("A run that never ends", append([]string{"--wall-cap", "8s"}, base...)...)
-	help, stderr, err := w.invoke("dossier", "add", "--help")
+	help, stderr, err := w.invoke("do", "--help")
 	check(t, err)
 	var options []string
 	for _, match := range flag.FindAllStringSubmatch(string(help)+stderr, -1) {
-		options = append(options, match[1])
+		switch match[1] {
+		case "continue", "on", "runtime", "space":
+		default:
+			options = append(options, match[1])
+		}
 	}
 	slices.Sort(options)
 	if want := slices.Sorted(maps.Keys(used)); !slices.Equal(options, want) {
@@ -515,7 +526,6 @@ func walkOptions(t *testing.T) {
 	}
 
 	w.reach(report, "the review of the report", func(v walkView) bool { return len(v.Verdicts) == 1 })
-	w.run("approve", string(report), "--reason", "alice has read the report") // it has no check
 	w.confirmed(report)
 	w.reach(hanging, "the wall cap to end the run", func(v walkView) bool {
 		runs := runsOf(v, domain.RunWorker)

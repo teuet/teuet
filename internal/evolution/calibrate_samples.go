@@ -263,26 +263,16 @@ func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain
 	return reworks, reviews, delivery, costs
 }
 
-func calibrationLineage(versions []domain.GenomeVersion, w domain.TimeRange) (cooldown, rules []float64, err error) {
-	promotions := make(map[int64]time.Time)
+func calibrationRuleGaps(versions []domain.GenomeVersion, w domain.TimeRange) ([]float64, error) {
 	lastMatch := make(map[domain.ID]time.Time)
 	longest := make(map[domain.ID]time.Duration)
 	for _, version := range versions {
 		if !version.CreatedAt.Before(w.To) {
 			continue
 		}
-		if version.RolledBackFrom != nil {
-			at, found := promotions[*version.RolledBackFrom]
-			if found && metrics.InWindow(version.CreatedAt, w) && version.CreatedAt.After(at) {
-				cooldown = append(cooldown, float64(version.CreatedAt.Sub(at))/float64(calibrationDay))
-			}
-			delete(promotions, *version.RolledBackFrom)
-		} else if version.Layer != nil && version.ParentVer != nil {
-			promotions[version.Version] = version.CreatedAt
-		}
 		policy, err := decodePolicy(version)
 		if err != nil {
-			return cooldown, rules, err
+			return nil, err
 		}
 		for _, rule := range policy.GlobalRules {
 			if rule.LastMatchedAt == nil || !rule.LastMatchedAt.Before(w.To) {
@@ -300,10 +290,11 @@ func calibrationLineage(versions []domain.GenomeVersion, w domain.TimeRange) (co
 			}
 		}
 	}
+	rules := make([]float64, 0, len(longest))
 	for _, gap := range longest {
 		rules = append(rules, float64(gap)/float64(calibrationDay))
 	}
-	return cooldown, rules, nil
+	return rules, nil
 }
 
 // calibrationCapEvidence follows auto-parks, rework escalations, and cancellations

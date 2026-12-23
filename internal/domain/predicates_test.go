@@ -290,7 +290,7 @@ func TestViewJSONKeys(t *testing.T) {
 	for _, key := range []string{
 		"contract_version", "as_of", "dossier", "intent_history", "attempts", "runs",
 		"artifacts", "artifact_links", "probe_results", "verdicts", "side_effects",
-		"asks", "conflicts", "findings", "cost", "evidence", "stage_artifacts",
+		"asks", "findings", "cost", "evidence", "stage_artifacts",
 	} {
 		if _, ok := keys[key]; !ok {
 			t.Errorf("DossierView missing %s in %s", key, raw)
@@ -322,7 +322,7 @@ func TestViewJSONKeys(t *testing.T) {
 		{
 			name: "EvolutionView",
 			val:  EvolutionView{ContractVersion: ReadContractVersion, AsOf: asOf, Evidence: EmptyEvidence()},
-			keys: []string{"contract_version", "as_of", "cold_start_active", "router_trajectory", "policy_versions", "active_experiments", "layer_cooldowns", "proposals", "global_rules", "anti_patterns", "verifier_scripts", "audit_lenses", "forbidden_zone", "evidence"},
+			keys: []string{"contract_version", "as_of", "cold_start_active", "router_trajectory", "policy_versions", "proposals", "global_rules", "anti_patterns", "verifier_scripts", "audit_lenses", "forbidden_zone", "evidence"},
 		},
 	} {
 		b, err := json.Marshal(tc.val)

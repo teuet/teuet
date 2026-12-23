@@ -181,10 +181,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			asks[i].DossierIDs = append([]domain.ID{}, asks[i].DossierIDs...)
 			asks[i].Options = append([]string{}, asks[i].Options...)
 		}
-		conflicts, err := r.Conflicts(ctx, &d.ID)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
 		steers, err := r.Steers(ctx, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -384,6 +380,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Attempts:        domain.NonNilSlice(attempts),
 			Deliveries:      tally.Deliveries,
 			GoalRevisions:   tally.GoalRevisions,
+			ReopenedCount:   tally.Reopened,
 			Runs:            domain.NonNilSlice(runs),
 			FoldedRuns:      foldedRuns,
 			Artifacts:       artifacts,
@@ -396,7 +393,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			SideEffects:     domain.NonNilSlice(sideEffects),
 			Decisions:       decisions,
 			Asks:            asks,
-			Conflicts:       domain.NonNilSlice(conflicts),
 			LiveMessages:    liveMessages,
 			Actions:         domain.ItemActions(rows),
 			Findings:        findings,
@@ -501,7 +497,7 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 			history[0].EventID, history[0].ChangedBy, history[0].ChangedAt = row.EventID, row.Actor, row.At
 			foundCreation = true
 		}
-		if row.Kind != domain.EventIntentRevised {
+		if row.Kind != domain.EventIntentRevised && row.Kind != domain.EventDossierReopened {
 			continue
 		}
 		for _, ch := range row.Detail.Changes {
@@ -534,7 +530,13 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 
 func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float64] {
 	for _, run := range runs {
-		if run.ShadowProposalID == nil && run.EndedAt != nil && run.Cost == nil {
+		if run.ShadowProposalID != nil || run.Cost != nil {
+			continue
+		}
+		if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
+			return domain.Unavailable[float64]("unlisted_model", asOf)
+		}
+		if run.EndedAt != nil {
 			return domain.Unavailable[float64]("run_cost_unavailable", asOf)
 		}
 	}
@@ -908,6 +910,7 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.
 const acceptanceReview = "acceptance_review"
+const humanDecisionWait = "human_decision"
 
 // ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 const ApprovalWait = "no required check: a person has to approve or reject the delivery"
@@ -943,7 +946,7 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 			if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Required }) {
 				return kind, &domain.WaitDetail{Token: ApprovalWait}
 			}
-			return kind, &domain.WaitDetail{Token: "human_decision"}
+			return kind, &domain.WaitDetail{Token: humanDecisionWait}
 		}
 	}
 	if kind == domain.WaitDeps || legacyTimedPark {
@@ -1097,6 +1100,10 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		}
 		if wait.SecondaryDetail == nil && wait.WaitingOn != domain.WaitDeps {
 			wait.SecondaryDetail = openDependency(d, states)
+		}
+		if d.State == domain.DossierDelivered && hold.Detail != nil && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) &&
+			wait.Detail != nil && (wait.Detail.Token == acceptanceReview || wait.Detail.Token == humanDecisionWait) {
+			wait.WaitingOn, wait.Detail = hold.WaitingOn, hold.Detail
 		}
 		if d.Delivery != nil && !slices.Contains(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 			wait.Evidence.ArtifactHashes = append(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256)

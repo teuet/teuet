@@ -1,6 +1,6 @@
 // Package genome manages the versioned dual-track harness genome (router_state and policy_pack),
 // deterministic Thompson-sampling contextual bandit routing and online updates, the minimum-weight
-// ladder and <=15 global-rule one-in-one-out cap, 7-day promotion cooldowns, automatic and manual
+// ladder and <=15 global-rule one-in-one-out cap, 7-day comparisons, automatic and manual
 // rollback, the 2-week shadow cold-start guard, and code-enforced forbidden-zone protection
 // (SPEC §4.3, §6.1, §6.7–§6.11, §15).
 package genome
@@ -19,7 +19,7 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Genome routing, ladder, cooldown, rollback, and cold-start defaults (SPEC §4.3, §6.7–§6.11, Appendix A).
+// Genome routing, ladder, comparison, rollback, and cold-start defaults (SPEC §4.3, §6.7–§6.11, Appendix A).
 const (
 	DefaultExplorationShare  = 0.05
 	MinExplorationShare      = 0.05
@@ -30,8 +30,9 @@ const (
 	RouterRollbackMultiplier = 2.0
 	RouterRollbackWindow     = 7 * 24 * time.Hour
 	RouterRollbackMinSamples = 10
-	PromotionCooldown        = 7 * 24 * time.Hour
 	MaxGlobalRules           = 15
+	MaxComparingChanges      = 2
+	RuleCompareWindow        = 7 * 24 * time.Hour
 	RuleExpiryAfter          = 30 * 24 * time.Hour
 	ShadowColdStartWindow    = 14 * 24 * time.Hour
 	capabilityHalfLifeDays   = float64(CapabilityHalfLife / (24 * time.Hour))
@@ -40,10 +41,10 @@ const (
 var (
 	// ErrForbiddenZone means an automated actor attempted to alter a §6.10 human-only parameter.
 	ErrForbiddenZone = errors.New("forbidden zone modification rejected")
-	// ErrCooldownActive means a layer is within its 7-day post-promotion regression watch (SPEC §6.8).
-	ErrCooldownActive = errors.New("layer promotion cooldown active")
 	// ErrRuleCapExceeded means adding a global rule would exceed 15 without one-in-one-out replacement (SPEC §6.9).
 	ErrRuleCapExceeded = errors.New("global rule cap of 15 exceeded without replacement")
+	// ErrComparingCapExceeded means starting another comparison would exceed 2 concurrent comparisons.
+	ErrComparingCapExceeded = errors.New("at most 2 changes may be compared at once")
 	// ErrColdStartActive means auto-promotion is blocked during the 2-week shadow cold-start window (SPEC §6.11).
 	ErrColdStartActive = errors.New("shadow cold-start window active")
 )
@@ -116,6 +117,7 @@ type PromotePolicyRequest struct {
 	Layer             domain.EvolutionLayer
 	LadderRung        domain.LadderRung
 	SkipJustification string
+	ReasonCode        string
 	Diff              domain.PolicyDiff
 	ReplaceRuleID     *domain.ID
 	DeletesRuleID     *domain.ID
@@ -130,7 +132,7 @@ type RollbackRequest struct {
 	Reason    string
 }
 
-// Manager owns dual-track genome persistence, validation, bandit updates, cooldowns, and rollbacks (SPEC §6.1, §6.7–§6.11).
+// Manager owns dual-track genome persistence, validation, bandit updates, comparisons, and rollbacks (SPEC §6.1, §6.7–§6.11).
 type Manager interface {
 	Router
 	// EnsureSeeded initializes v1 router_state and policy_pack versions if the lineage is empty (SPEC §6.1).
@@ -147,12 +149,10 @@ type Manager interface {
 	// CheckRouterRegression auto-rolls back router_state to its last good version when rolling 7d (n>=10)
 	// escaped-defect or first-pass failure rate exceeds >2x baseline (SPEC §6.8).
 	CheckRouterRegression(ctx context.Context, tx store.Tx, now time.Time) (*domain.GenomeVersion, error)
-	// PromotePolicyPack enforces human authorization, 7-day layer cooldown, forbidden zone, and ladder rules, then writes a new active version (SPEC §6.7–§6.10).
+	// PromotePolicyPack enforces authority, forbidden zone, and ladder rules, then writes a new active version (SPEC §6.7–§6.10).
 	PromotePolicyPack(ctx context.Context, tx store.Tx, actor domain.Principal, req PromotePolicyRequest, now time.Time) (domain.GenomeVersion, error)
 	// Rollback executes a human one-click rollback on either track while preserving monotonic lineage (SPEC §6.8).
 	Rollback(ctx context.Context, tx store.Tx, actor domain.Principal, req RollbackRequest, now time.Time) (domain.GenomeVersion, error)
-	// LayerCooldown reports any active 7-day regression watch window on layer (SPEC §6.8).
-	LayerCooldown(ctx context.Context, r store.Reader, layer domain.EvolutionLayer, now time.Time) (*domain.LayerCooldown, error)
 	// IsColdStart reports whether the 2-week shadow cold-start window is still in effect (SPEC §6.11).
 	IsColdStart(ctx context.Context, r store.Reader, now time.Time) (bool, *time.Time, error)
 	// StaleRules returns active global rules unmatched for >=30 days for deletion proposals (SPEC §6.9).
@@ -312,63 +312,6 @@ func (m *manager) Rollback(ctx context.Context, tx store.Tx, actor domain.Princi
 		PayloadJSON:    target.PayloadJSON,
 		CreatedAt:      domain.UTC(now),
 	}, domain.AuditRow{Kind: eventKind, Detail: domain.EventDetail{ReasonCode: reason}})
-}
-
-func (m *manager) LayerCooldown(ctx context.Context, r store.Reader, layer domain.EvolutionLayer, now time.Time) (*domain.LayerCooldown, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !layer.Valid() {
-		return nil, fmt.Errorf("invalid evolution layer %q", layer)
-	}
-	versions, err := r.GenomeVersions(ctx, domain.TrackPolicyPack)
-	if err != nil {
-		return nil, fmt.Errorf("list policy_pack versions: %w", err)
-	}
-	_, policy, _ := ReadPolicyPack(ctx, r, "")
-	return layerCooldown(versions, layer, now, policy.Thresholds), nil
-}
-
-func layerCooldown(versions []domain.GenomeVersion, layer domain.EvolutionLayer, now time.Time, thresholds domain.PolicyThresholds) *domain.LayerCooldown {
-	rolledBack := make(map[int64]bool)
-	for _, v := range versions {
-		if v.RolledBackFrom != nil {
-			rolledBack[*v.RolledBackFrom] = true
-		}
-	}
-
-	var latest *domain.GenomeVersion
-	for i := range versions {
-		v := &versions[i]
-		if v.Layer == nil || *v.Layer != layer {
-			continue
-		}
-		if v.ParentVer == nil || v.RolledBackFrom != nil {
-			continue
-		}
-		if rolledBack[v.Version] {
-			continue
-		}
-		if latest == nil || v.Version > latest.Version {
-			latest = v
-		}
-	}
-	if latest == nil {
-		return nil
-	}
-	cooldown := PromotionCooldown
-	if thresholds.PromotionCooldownDays > 0 {
-		cooldown = time.Duration(thresholds.PromotionCooldownDays) * 24 * time.Hour
-	}
-	until := domain.UTC(latest.CreatedAt.Add(cooldown))
-	if !domain.UTC(now).Before(until) {
-		return nil
-	}
-	return &domain.LayerCooldown{
-		Layer:       layer,
-		PromotedVer: latest.Version,
-		Until:       until,
-	}
 }
 
 func (m *manager) IsColdStart(ctx context.Context, r store.Reader, now time.Time) (bool, *time.Time, error) {
@@ -591,8 +534,6 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 			RuleProposalMinConfirmed:  50,
 			ProposalWeeklyCap:         3,
 			ProposalExpiryDays:        14,
-			ObservationWindowDays:     14,
-			PromotionCooldownDays:     7,
 			RuleExpiryDays:            30,
 		},
 	}

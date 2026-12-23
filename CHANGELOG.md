@@ -6,10 +6,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **`teuet dossier add` is removed.** Invoking it fails in one line naming `teuet do --detach`.
+  - Goal only: `teuet do --detach "…"`; under a Key Result: `teuet do --detach --kr <KR_ID> "…"` (or `--goal "…"`).
+  - Repository target or no repository: `teuet do --detach --repo-target … "…"` or `teuet do --detach --no-repo "…"`.
+  - Item options (`--title`, `--check`, `--depends-on`, `--due`, `--owner`, `--priority`, `--complexity`, `--task-type`, `--tag`, `--min-model-tier`, `--capability`, `--tokens-cap`, `--cost-cap`, `--wall-cap`): pass the same flags to `teuet do --detach`.
+  - Review check: `teuet do --detach` always appends a required `review` check (even when `--check` supplies a `probe` or `mutation` check), so the complexity-`S` small-delivery review skip does not apply to CLI-created items.
+  - JSON output: `teuet --json do --detach …` writes newline-delimited event objects (`created` carries the item in `data`) instead of a single item object.
+
 ### Added
 
 - Share current space decisions, limits, and known traps with `teuet known` (`add [--replaces <id>]`, `remove`, `history`), stored as append-only versions in `l3_journals` with a 3 KB rendered limit, relayed-message verification for person entries, supervisor brief and Activity visibility, and read-only display on Work. Workers, reviewers, and L2 receive the current page when each round starts and record the version seen on the run.
 - Register a shared Git branch with `teuet repo add --path . --target "main:git=<URL>#<branch>"` so nodes on different machines fetch before work, replay and test on the newest tip, fast-forward push using each user's Git configuration (never `--force`, no credentials in L0), and verify post-merge on the shared branch. Lost push answers are resolved by any node checking whether the shared branch contains the recorded commit; refused pushes go to the supervisor without retrying; multi-node repositories without a target warn once on join, node registration, and `teuet status` until a target (or `--target "main:local"`) is set.
+- Restrict item changes to the owner, the supervisor whose active token belongs to that owner, L2, and L0 rules; others are refused with the owner name and `teuet ask open`. Remarks (`teuet say`) from others stay on the item, never enter briefs or reach running workers, and notify the owner's supervisor (or the owner when there is none). Add `teuet dossier transfer <item> --to <member> --reason "..."` for humans to transfer ownership while keeping runs and evidence intact and moving open questions to the new owner.
+- Start an item from a checkout with `teuet do`. Follow its progress or detach
+  for a background service. Items can start in the project space's Unfiled list
+  and be filed under a goal later.
+
+- Optional design-first step inside an item via `teuet dossier add --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
+- Reopen confirmed items with `teuet reopen <item> --reason "..." --evidence <ref>` (or `--close` to close again unchanged when evidence shows the prior result was right). Reopening starts a new intent revision with the same goal and checks, notifies dependents via `upstream_changed:reopened` while keeping their dependencies met, requires new authorization for external publications, deployments, and operations, and reports reopen counts on items, key results, `teuet goals`, and `teuet efficiency`. L0 also reopens automatically when a blind-sample recheck finds an error still on the target or a required post-merge check fails twice. Replaces `file_fix_forward`, `fix_forward_no_new_test`, and follow-up links on `defect.reported`.
+- Optional design-first step inside an item via `teuet do --detach --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - Efficiency breaks down token use by stage and token part, includes hosted supervisor
   usage, and adds a weekly comparison to the daily digest.
@@ -46,9 +63,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - L2 wakes at most twice for the same kind of event and eight times for a goal revision. The automatic extra wake is gone.
   weakens security; a further round judges only what changed; they leave the test suite to the checks. Ledgers with the original text get it too.
+- Worker runs continue in the predecessor's worktree under one rule at enqueue, keeping the session only after an interruption, a failed check, or a merge conflict, and starting a new session with a redacted transfer note otherwise; two consecutive environment failures in the same worktree or a landed delivery start a fresh worktree.
+
 - Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
 - Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.
+- `teuet rules` and `teuet rule add|keep|drop|rollback` manage comparisons in the active policy pack. Rules and automatic proposals share two places. Each comparison reaches half of new items for up to seven days. Replacements under comparison must keep the original role. Rules reaching reviewers require human approval. Existing items keep their pack through rollback. This removes the canary command, experiment tables and related API fields.
 
 - Skip creating digests and push-only notifications when no `--notifier` command is configured; `teuet node doctor` notes that questions and reports are then seen only on the web page and by the supervisor.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
@@ -72,6 +92,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Start the next worker round of an item from a stopped round's commit on any machine, even when that commit did not become the item's delivery.
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
 - **Security fix.** Keep protected branches guarded when Git sets `core.hooksPath`,

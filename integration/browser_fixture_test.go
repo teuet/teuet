@@ -10,7 +10,6 @@ import (
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/observer"
-	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -90,7 +89,6 @@ func seedBrowserLedger(t *testing.T) browserLedger {
 	issueTeamToken(t, f.l0, l3b, owner.ID, "fixture-web-l3-b", domain.TokenScope{})
 	_, err = f.l0.UpsertMember(f.ctx(), owner, kernel.UpsertMemberRequest{MemberID: owner.ID, Timezone: "UTC"})
 	check(t, err)
-	f.seedWebContest(rootDossier, l3a, l3b)
 
 	_, err = f.l0.RecordVerdict(f.ctx(), l3a, relayedRejection(d, "browser-relayed"))
 	check(t, err)
@@ -146,17 +144,6 @@ func (f *m2Fleet) seedWebDelivery(d domain.Dossier, log domain.Artifact) domain.
 	return f.recordSnapshot(d)
 }
 
-func (f *m2Fleet) seedWebContest(d domain.Dossier, a, b domain.Principal) {
-	f.t.Helper()
-	first, err := f.l0.ApplySteer(f.ctx(), a, approachSteer(d, "Review the summary"))
-	check(f.t, err)
-	second, err := f.l0.ApplySteer(f.ctx(), b, approachSteer(f.dossier(d.ID), "Review raw evidence", first.Steer.ID))
-	check(f.t, err)
-	contested, err := f.l0.ApplySteer(f.ctx(), a, approachSteer(f.dossier(d.ID), "Review the summary", second.Steer.ID))
-	check(f.t, err)
-	equal(f.t, "seeded team contest", contested.Outcome, steer.Contested)
-}
-
 func (f *m2Fleet) seedWebProposal(d domain.Dossier) domain.Proposal {
 	f.t.Helper()
 	now := f.clock.Now()
@@ -167,7 +154,6 @@ func (f *m2Fleet) seedWebProposal(d domain.Dossier) domain.Proposal {
 		NamedFailures: draft.NamedFailures, CreatedBy: owner, BaseGenomeVer: f.activeGenome(domain.TrackPolicyPack).Version,
 		ReplayReport: &domain.ReplayReport{Passed: true, TotalCases: 1, NamedCasesImproved: []domain.ID{d.ID}, EvaluatedAt: now},
 		ShadowReport: &domain.ShadowReport{Passed: true, PairedCount: 1, EvaluatedAt: now},
-		CanaryReport: &domain.CanaryReport{Passed: true, CostLowerOrSimpler: true, EvaluatedAt: now},
 		State:        domain.ProposalAwaitingApproval, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(24 * time.Hour),
 	}
 	f.update(func(tx store.Tx) error {

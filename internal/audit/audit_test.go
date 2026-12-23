@@ -288,7 +288,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	f.update(func(tx store.Tx) error {
 		p := domain.Proposal{
 			ID: "prop-1", Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe,
-			Title: "Shadow test", CreatedBy: human, BaseGenomeVer: 1, State: domain.ProposalShadowing,
+			Title: "Shadow test", CreatedBy: human, BaseGenomeVer: 1, State: domain.ProposalDraft,
 			CreatedAt: baseTime, ExpiresAt: baseTime.Add(14 * 24 * time.Hour), UpdatedAt: baseTime,
 		}
 		return tx.InsertProposal(t.Context(), p, f.ev(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, baseTime))

@@ -208,7 +208,7 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 	inactivity, waits, stalls, shardPeaks := calibrationActivity(events, dossiers, asks, w)
 	reworks, reviews, delivery, costs := calibrationExecution(dossiers, runs, w)
 	claims, defects := calibrationFollowup(events, dossiers, w)
-	cooldown, ruleGaps, err := calibrationLineage(versions, w)
+	ruleGaps, err := calibrationRuleGaps(versions, w)
 	if err != nil {
 		return Calibration{}, err
 	}
@@ -219,9 +219,7 @@ func Calibrate(ctx context.Context, r store.Reader, lookback time.Duration, now 
 		calibrationDefault(current.AutoParkDays, audit.InactivityPolicy(nil).Days(domain.Dossier{})), &t.AutoParkDays)
 	c.threshold("rework_escalation_threshold", "reworks", reworks, reworkCap, &t.ReworkEscalationThreshold)
 	c.parameter("review_rounds_max", "rounds", calibrationPolicy, reviews)
-	c.parameter("promotion_cooldown_days", "days", calibrationPolicy, cooldown)
 	c.parameter("rule_expiry_days", "days", calibrationPolicy, ruleGaps)
-	c.parameter("observation_window_days", "days", calibrationPolicy, defects)
 
 	c.parameter("hot_shard_active_dossiers", "dossiers", calibrationOp, shardPeaks)
 	triggers, err := r.WakeTriggers(ctx, "", false)

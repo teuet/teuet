@@ -308,7 +308,7 @@ func cleanStrings(items []string) []string {
 }
 
 func activeAuditorPolicy(ctx context.Context, r store.Reader) (genome.BriefContext, error) {
-	policy, err := genome.New(nil).BriefContext(ctx, r, "", domain.RunAuditor, nil)
+	policy, err := genome.ResolveBrief(ctx, r, "", domain.RunAuditor, nil, "")
 	if errors.Is(err, store.ErrNotFound) {
 		return genome.BriefContext{}, nil
 	}

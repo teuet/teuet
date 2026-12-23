@@ -26,10 +26,6 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 	direct := f.delivered(f.create(domain.DossierDraft{
 		Intent: domain.IntentDraft{Goal: "Direct prerequisite"}, DependsOn: []domain.ID{transitive.ID},
 	}), domain.DossierConfirmed)
-	d := f.create(domain.DossierDraft{
-		Intent: domain.IntentDraft{Goal: "Add a status field to the existing response"}, DependsOn: []domain.ID{direct.ID},
-		Budget: domain.Budget{WallCap: new(200 * time.Second)},
-	})
 	prompt := "Compare the proposed approach to the acceptance criteria"
 	_, err := f.promotePolicy(genome.PromotePolicyRequest{
 		Layer: domain.LayerAudit, LadderRung: domain.LadderProbe,
@@ -42,6 +38,10 @@ func TestM2AuditorPreemptsScopeDrift(t *testing.T) {
 		}}},
 	})
 	check(t, err)
+	d := f.create(domain.DossierDraft{
+		Intent: domain.IntentDraft{Goal: "Add a status field to the existing response"}, DependsOn: []domain.ID{direct.ID},
+		Budget: domain.Budget{WallCap: new(200 * time.Second)},
+	})
 
 	f.registerRuntime("worker-node", m1Runtime)
 	f.reportProbe("worker-node", "worker-pool", 100, true, "", nil)

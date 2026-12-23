@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -287,42 +289,8 @@ func showProposalOperation(p *options, args []string) (parsedOp, error) {
 	})
 }
 
-func proposalEvidenceOperation(p *options, args []string, canary bool) (parsedOp, error) {
-	var share, effect, stopLoss *float64
-	var window *time.Duration
-	if canary {
-		share = p.Float64("share", 0, "fraction assigned to treatment (default 0.10)")
-		effect = p.Float64("minimum-effect", 0, "minimum meaningful effect (required)")
-		stopLoss = p.Float64("stop-loss", 0, "maximum tolerated regression (required)")
-		window = p.Duration("window", 0, "observation window (default 336h)")
-	}
-	return buildProposalMutation(p, args, func() error {
-		if canary {
-			if *effect <= 0 {
-				return errors.New("--minimum-effect must be positive")
-			}
-			if *stopLoss <= 0 {
-				return errors.New("--stop-loss must be positive")
-			}
-			if *share < 0 || *share > 0.5 {
-				return errors.New("--share must be within (0, 0.5]")
-			}
-			if *window < 0 {
-				return errors.New("--window must not be negative")
-			}
-		}
-		return nil
-	}, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
-		if canary {
-			x, err := s.local().StartExperiment(ctx, s.actor, kernel.StartExperimentRequest{
-				ProposalID: id, CanaryShare: *share, MinMeaningfulEffect: *effect,
-				StopLossLine: *stopLoss, ObservationWindow: *window,
-			})
-			if err != nil {
-				return opResult{}, err
-			}
-			return summary(x, "canary %s started for proposal %s", shortID(x.ID), shortID(id)), nil
-		}
+func proposalReplayOperation(p *options, args []string) (parsedOp, error) {
+	return buildProposalMutation(p, args, nil, func(ctx context.Context, s *operator, id domain.ID) (opResult, error) {
 		prop, err := s.local().RunProposalReplay(ctx, s.actor, id)
 		if err != nil {
 			return opResult{}, err
@@ -403,6 +371,87 @@ func rollbackGenomeOperation(p *options, args []string) (parsedOp, error) {
 			fromSuffix += fmt.Sprintf(": %q", r)
 		}
 		return summary(gv, "genome %s rolled back to v%d (%s)%s", gv.Track, gv.Version, gv.Label, fromSuffix), nil
+	})
+}
+
+func rulesListOperation(p *options, args []string) (parsedOp, error) {
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		rows, err := s.l0.Rules(ctx)
+		if err != nil {
+			return opResult{}, err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Rules (%d)\n", len(rows))
+		for _, r := range rows {
+			items := pick(r.Rule.State == domain.RuleComparing, fmt.Sprintf("items=%d/%d", r.Items, r.Items+r.ControlItems), fmt.Sprintf("items=%d", r.Items))
+			scope := orDash(string(r.Rule.Role))
+			if r.Kind != "" && r.Kind != "rule" {
+				scope = r.Kind
+			}
+			fmt.Fprintf(&b, "  %s  [%s]  for=%s  v%d  by=%s  %s  why=%q  %q\n",
+				nodeDisplayID(r.Rule.ID), cmp.Or(string(r.Rule.State), string(domain.RuleActive)), scope,
+				r.Rule.Version, orDash(string(r.Rule.Author.ID)), items, r.Rule.Reason, r.Rule.Text)
+		}
+		return opResult{data: rows, text: b.String()}, nil
+	})
+}
+
+func requireOnePositional(p *options, msg string) func() error {
+	p.maxPositional = 1
+	return func() error {
+		if len(p.positionals) != 1 || strings.TrimSpace(p.positionals[0]) == "" {
+			return errors.New(msg)
+		}
+		return nil
+	}
+}
+
+func ruleAddOperation(p *options, args []string) (parsedOp, error) {
+	role, why := p.text("for", "worker, reviewer, or coordinator"), p.text("why", "items or reason")
+	forAll, replace := p.Bool("all", false, "apply to all new items"), p.String("replace", "", "rule ID to replace")
+	checkPos := requireOnePositional(p, "rule add requires rule text")
+	return p.build(args, func() error {
+		if err := checkPos(); err != nil {
+			return err
+		}
+		if !genome.ValidRuleRole(domain.RunRole(strings.TrimSpace(*role))) {
+			return errors.New("--for must be worker, reviewer, or coordinator")
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		req := kernel.AddRuleRequest{Text: strings.TrimSpace(p.positionals[0]), Role: domain.RunRole(strings.TrimSpace(*role)), Why: strings.TrimSpace(*why), ForAll: *forAll}
+		if id := domain.ID(strings.TrimSpace(*replace)); id != "" {
+			if rows, err := s.l0.Rules(ctx); err == nil {
+				if resolved, err := matchID(domain.EntityGenome, id, mapList(rows, func(r domain.RuleSummary) domain.ID { return r.Rule.ID })); err == nil {
+					id = resolved
+				}
+			}
+			req.ReplaceRuleID = &id
+		}
+		rule, gv, err := s.l0.AddRule(ctx, s.actor, req)
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(gv, "rule %s added (%s, for=%s, %s)", nodeDisplayID(rule.ID), rule.State, rule.Role, gv.Label), nil
+	})
+}
+
+func ruleDecideOperation(p *options, args []string, keep bool) (parsedOp, error) {
+	reason := p.String("reason", "", "optional reason")
+	return p.build(args, requireOnePositional(p, "rule ID is required"), func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		rows, err := s.l0.Rules(ctx)
+		if err != nil {
+			return opResult{}, err
+		}
+		id, err := matchID(domain.EntityGenome, domain.ID(strings.TrimSpace(p.positionals[0])), mapList(rows, func(r domain.RuleSummary) domain.ID { return r.Rule.ID }))
+		if err != nil {
+			return opResult{}, err
+		}
+		_, gv, err := s.l0.DecideRule(ctx, s.actor, id, keep, strings.TrimSpace(*reason))
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(gv, "rule %s %s (%s)", nodeDisplayID(id), pick(keep, "kept", "dropped"), gv.Label), nil
 	})
 }
 

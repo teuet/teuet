@@ -45,8 +45,15 @@ func (c command) holdOperation(d domain.Dossier) (bool, error) {
 		return false, err
 	}
 	decision, err := c.policyDisposition(d, CheckSideEffectRequest{OpID: opID, Action: domain.ActionDeploy, Target: place})
-	if err != nil || decision.Disposition.Kind != domain.DispositionHold {
+	if err != nil {
 		return false, err
+	}
+	reauth, err := c.needsReauthOnNewRev(d)
+	if err != nil {
+		return false, err
+	}
+	if decision.Disposition.Kind != domain.DispositionHold && !reauth {
+		return false, nil
 	}
 	ev := c.event(domain.EventSideEffectFenceRejected, domain.EntitySideEffect, domain.ID(opID), &d.ID)
 	ev.Detail.ReasonCode, ev.Detail.Decision = authorizationRequired, &decision

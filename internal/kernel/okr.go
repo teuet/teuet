@@ -25,6 +25,9 @@ func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id 
 		}
 	}
 	return s.restructure(ctx, actor, func(c command) error {
+		if id == unfiledObjective {
+			return invalid("Unfiled is maintained by the project space")
+		}
 		o, err := c.tx.Objective(ctx, id)
 		if err != nil {
 			return err
@@ -39,6 +42,9 @@ func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id 
 
 func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool) error {
 	return s.restructure(ctx, actor, func(c command) error {
+		if id == unfiledObjective {
+			return invalid("Unfiled is maintained by the project space")
+		}
 		o, err := c.tx.Objective(ctx, id)
 		if err != nil || o.Closed == closed {
 			return err
@@ -71,6 +77,9 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 		}
 	}
 	return s.restructure(ctx, actor, func(c command) error {
+		if id == domain.UnfiledKR {
+			return invalid("Unfiled is maintained by the project space")
+		}
 		kr, err := c.tx.KeyResult(ctx, id)
 		if err != nil {
 			return err
@@ -89,6 +98,9 @@ func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id 
 // everywhere, never hidden.
 func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal, id domain.ID, closed bool) error {
 	return s.restructure(ctx, actor, func(c command) error {
+		if id == domain.UnfiledKR {
+			return invalid("Unfiled is maintained by the project space")
+		}
 		kr, err := c.tx.KeyResult(ctx, id)
 		if err != nil || kr.Closed == closed {
 			return err
@@ -115,6 +127,9 @@ func (s *service) SetKeyResultClosed(ctx context.Context, actor domain.Principal
 // MoveKeyResult reparents a KR under another open Objective; its dossiers' handles follow.
 func (s *service) MoveKeyResult(ctx context.Context, actor domain.Principal, id, objectiveID domain.ID) error {
 	return s.restructure(ctx, actor, func(c command) error {
+		if id == domain.UnfiledKR || objectiveID == unfiledObjective {
+			return invalid("Unfiled is maintained by the project space")
+		}
 		kr, err := c.tx.KeyResult(ctx, id)
 		if err != nil || kr.ObjectiveID == objectiveID {
 			return err
@@ -148,8 +163,17 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.requireMayChangeItem(d.Owner); err != nil {
+			return domain.Dossier{}, err
+		}
 		if d.Rev != base {
 			return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
+		}
+		if krID == "" {
+			krID, err = c.unfiled()
+			if err != nil {
+				return domain.Dossier{}, err
+			}
 		}
 		if d.KRID == krID {
 			return d, nil
@@ -316,7 +340,23 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 			return err
 		}
 	}
-	return c.tx.SetKeyResult(c.ctx, next, ev)
+	if err := c.tx.SetKeyResult(c.ctx, next, ev); err != nil {
+		return err
+	}
+	if kr.DueOn != next.DueOn {
+		dossiers, err := c.tx.ActiveDossiers(c.ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dossiers {
+			if d.KRID == kr.ID && d.DueOn == "" {
+				if err := c.noteUpstream(d, "new_date"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c command) krsOf(objectiveID domain.ID) ([]domain.KeyResult, error) {

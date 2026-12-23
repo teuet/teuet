@@ -183,7 +183,7 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	}
 
 	deliveryRows, err := tx.Audit(ctx, store.AuditFilter{
-		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventReworkDecided},
+		Kinds: []domain.EventKind{domain.EventDossierStateChanged, domain.EventIntentRevised, domain.EventDossierReopened, domain.EventReworkDecided},
 	})
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read deliveries: %w", err)

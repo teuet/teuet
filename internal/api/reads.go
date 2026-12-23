@@ -33,6 +33,9 @@ func (rt router) reads() {
 	readView(rt, "GET /api/v1/views/goals", svc.GoalsView)
 	readView(rt, "GET /api/v1/views/board", svc.BoardView)
 	readView(rt, "GET /api/v1/views/evolution", svc.EvolutionView)
+	query(rt, "GET /api/v1/rules", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RuleSummary, error) {
+		return svc.Rules(r.Context())
+	})
 	query(rt, "GET /api/v1/views/dossiers/{id}", viewerReads, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.DossierView, error) {
 		view, err := svc.DossierView(r.Context(), domain.ID(r.PathValue("id")))
 		if err != nil {
@@ -205,7 +208,7 @@ func (s *Server) audit(r *http.Request, _ domain.AuthenticatedPrincipal) ([]doma
 // its own "<list>_cursor" query parameter (e.g. ?decisions_cursor=50), the list names
 // kernel.TeamPage* name. A list with no such parameter starts at its most recent row.
 func teamCursors(q url.Values) map[string]string {
-	names := []string{kernel.TeamPageSteers, kernel.TeamPageDecisions, kernel.TeamPageDissents, kernel.TeamPageRelayed, kernel.TeamPageConflicts}
+	names := []string{kernel.TeamPageSteers, kernel.TeamPageDecisions, kernel.TeamPageRelayed}
 	cursors := make(map[string]string, len(names))
 	for _, name := range names {
 		if cursor := q.Get(name + "_cursor"); cursor != "" {

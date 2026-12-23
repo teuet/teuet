@@ -274,7 +274,6 @@ func TestSocketRouting(t *testing.T) {
 	}{
 		{name: "objective add", cmdArgs: []string{"objective", "add", "--title", "Piped"}, wantJSON: `"objective-1"`, wantText: `objective ective-1 created: "Piped" (priority 0, emergency false)`},
 		{name: "kr add", cmdArgs: []string{"kr", "add", "--objective", "o-1", "--title", "Piped KR"}, wantJSON: `"kr-1"`, wantText: `kr kr-1 created under objective o-1: "Piped KR"`},
-		{name: "dossier add", cmdArgs: []string{"dossier", "add", "--kr", "kr-1", "--goal", "Piped Goal"}, wantJSON: `"d-new"`, wantText: `dossier d-new created (rev 1, open): "Piped Goal"`},
 		{name: "repo add", cmdArgs: []string{"repo", "add", "--path", "/fixture/canonical"}, wantJSON: `"repo-1"`, wantText: `repo repo-1 registered: /fixture/canonical`},
 	} {
 		runPiped := func(t *testing.T, args []string) string {

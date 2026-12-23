@@ -26,7 +26,7 @@ func sampleRelayedVerdict(id domain.ID) bool {
 
 // verifyVerdict checks the authority behind a relayed or delegated verdict and names its human.
 func (c command) verifyVerdict(req VerdictRequest, d domain.Dossier, verify func(time.Time) bool) (*domain.ID, error) {
-	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil || req.ResolvesConflictID != nil {
+	if c.actor.Kind != domain.PrincipalL3 || req.AskID != nil {
 		return nil, ErrForbidden
 	}
 	if req.Provenance == domain.VerdictHumanRelayed {

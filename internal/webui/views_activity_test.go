@@ -62,9 +62,7 @@ func feedView(decisions ...domain.TeamDecision) *domain.TeamView {
 		ContractVersion: domain.ReadContractVersion, AsOf: feedAt, Evidence: domain.Evidence{EventIDs: []domain.ID{}, ArtifactHashes: []domain.Hash{}},
 		Members: []domain.TeamMemberStatus{}, Nodes: []domain.NodeStatus{},
 		Steers:          domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{}},
-		Dissents:        domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{}},
 		RelayedVerdicts: domain.TeamPage[domain.TeamVerdictRow]{Items: []domain.TeamVerdictRow{}},
-		Conflicts:       domain.TeamPage[domain.TeamConflictRow]{Items: []domain.TeamConflictRow{}},
 		Decisions:       domain.TeamPage[domain.TeamDecision]{Items: decisions, Total: len(decisions)},
 	}
 }

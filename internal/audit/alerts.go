@@ -112,7 +112,7 @@ func ObserveAlert(ctx context.Context, tx store.Tx, ids domain.IDGenerator, acto
 		switch {
 		case current.Kind == domain.AlertBudgetStop && next.Kind == domain.AlertBudgetWarning:
 			return current, false, nil
-		case currentKey == nextKey && current.Kind != domain.AlertCredentialInvalid:
+		case currentKey == nextKey && current.Kind != domain.AlertCredentialInvalid && current.Kind != domain.AlertUpstreamChanged:
 			next.Message = current.Message
 			if current.Tier == domain.InboxP0 || (current.Tier == domain.InboxP1 && next.Tier == domain.InboxFYI) {
 				next.Tier = current.Tier
@@ -156,6 +156,10 @@ func (e *engine) writeAlert(ctx context.Context, tx store.Tx, actor domain.Princ
 		if current.Kind == next.Kind && current.RootCauseKey == next.RootCauseKey && current.Addressee == next.Addressee &&
 			current.Tier == next.Tier && current.Message == next.Message &&
 			slices.Equal(current.DossierIDs, next.DossierIDs) {
+			// A fresh upstream edit can repeat a change already named in the alert.
+			if next.Kind == domain.AlertUpstreamChanged {
+				return current, false, tx.AppendEvent(ctx, event(domain.EventInboxAggregated, next, at, next.RootCauseKey))
+			}
 			return current, false, nil
 		}
 		if err := tx.UpdateAlert(ctx, domain.AlertOpen, next, event(domain.EventInboxAggregated, next, at, next.RootCauseKey)); err != nil {

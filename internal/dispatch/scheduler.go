@@ -82,6 +82,26 @@ func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
 	return false
 }
 
+// DependencyMet reports whether upstream dossier dep satisfies a dependency: either it is
+// confirmed now, or it was confirmed once and reopened (its first landing stands, SPEC §3.2).
+func DependencyMet(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
+	if dep.State == domain.DossierConfirmed {
+		return true, nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+	return len(rows) > 0, err
+}
+
+// confirmedPostMergeVerifier reports whether d is a confirmed item eligible for a post-merge
+// verifier run: it has a published delivery on its current intent revision (SPEC §3.2, §4.5).
+func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
+	if d.State != domain.DossierConfirmed || !d.HasMerge() || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
+	}
+	_, published, err := DeliveryProgress(ctx, r, d)
+	return published, err
+}
+
 func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (bool, error) {
 	for _, depID := range deps {
 		dep, err := r.Dossier(ctx, depID)
@@ -91,7 +111,11 @@ func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (
 		if err != nil {
 			return false, err
 		}
-		if dep.State != domain.DossierConfirmed {
+		met, err := DependencyMet(ctx, r, dep)
+		if err != nil {
+			return false, err
+		}
+		if !met {
 			return true, nil
 		}
 	}
@@ -125,13 +149,25 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 }
 
 func (s *scheduler) Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error) {
-	return s.enqueueInternal(ctx, tx, req, false)
+	return s.enqueueInternal(ctx, tx, req, false, nil)
 }
 
 // itemHold reports why d keeps a run of role from starting, or an empty cause.
 func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.KeyResult, role domain.RunRole, shadow bool) (domain.WaitingOn, string, error) {
-	if d.State == domain.DossierParked || d.State == domain.DossierCancelled || !shadow && !roleEligibleForState(role, d.State) {
+	if d.State == domain.DossierParked || d.State == domain.DossierCancelled {
 		return domain.WaitNone, "dossier state is not runnable for role", nil
+	}
+	if !shadow && !roleEligibleForState(role, d.State) {
+		allowed := false
+		if role == domain.RunVerifier {
+			var err error
+			if allowed, err = confirmedPostMergeVerifier(ctx, r, d); err != nil {
+				return "", "", err
+			}
+		}
+		if !allowed {
+			return domain.WaitNone, "dossier state is not runnable for role", nil
+		}
 	}
 	if role != domain.RunAuditor && !shadow {
 		asks, err := r.Asks(ctx, &d.ID)
@@ -185,8 +221,14 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 		arm.otherVendor = vendorKnown && !domain.SamePoolVendor(avoid, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
-			if run.SessionID != "" && arm.pool.Runtime == resumed.Runtime {
+			if resumed.Runtime != "" && arm.pool.Runtime == resumed.Runtime {
 				arm.resume = 2
+				if modelName(resumed.Model) == "" || modelName(arm.model) == modelName(resumed.Model) {
+					arm.resume = 3
+					if resumed.Effort == "" || arm.effort == resumed.Effort {
+						arm.resume = 4
+					}
+				}
 			}
 		}
 		if arm.pool.ID == failed.PoolID {
@@ -219,7 +261,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 // enqueueInternal queues a run that some registered pool could take, without choosing one: the
 // arm is chosen when a node asks. skipSessionlessBackoff is for the lease-loss requeue, which
 // bounds itself (SPEC §4.5-§4.6, §8.4).
-func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req EnqueueRequest, skipSessionlessBackoff bool) (EnqueueResult, error) {
+func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req EnqueueRequest, skipSessionlessBackoff bool, priorEnd *runEnd) (EnqueueResult, error) {
 	now := domain.UTC(req.Now)
 	role := req.Role
 	if role == "" {
@@ -298,40 +340,59 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		dossierPtr = &dossierVal
 	}
 
-	if role == domain.RunReviewer && dossierPtr != nil {
-		delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
+	if role == domain.RunWorker && dossierPtr != nil && !isShadow {
+		design, err := DesignState(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		if !delivered {
-			return EnqueueResult{
-				Queued:     false,
-				WaitReason: domain.WaitNone,
-				Cause:      "delivery artifact required before review",
-			}, nil
+		if design.AwaitingReview() {
+			return EnqueueResult{Queued: false, WaitReason: domain.WaitNone, Cause: "design review pending"}, nil
 		}
-		if isSample {
-			for _, run := range dossierRuns {
-				if run.SampleReview() && run.EndedAt != nil &&
-					now.Before(run.EndedAt.Add(6*time.Hour)) {
-					return EnqueueResult{Cause: "sample review retry backoff"}, nil
-				}
-			}
-			_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return EnqueueResult{}, err
-			}
-			if len(commits) == 0 || len(commits) != len(dossierPtr.RepoTargets) || len(refs) != len(commits) {
-				return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
-			}
+		if design.GoalWrong() {
+			return EnqueueResult{Queued: false, WaitReason: domain.WaitL3, Cause: "design review found goal wrong"}, nil
 		}
-		if !isShadow && !isSample && req.TriggerKind != string(domain.TriggerDelivered) {
-			review, err := DeliveryReview(ctx, tx, *dossierPtr)
+	}
+
+	if role == domain.RunReviewer && dossierPtr != nil {
+		design, err := DesignState(ctx, tx, *dossierPtr)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+		if !design.AwaitingReview() {
+			delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
 			if err != nil {
 				return EnqueueResult{}, err
 			}
-			if review.Cleared || review.Failed {
-				return EnqueueResult{Cause: "review already resolved for this delivery"}, nil
+			if !delivered {
+				return EnqueueResult{
+					Queued:     false,
+					WaitReason: domain.WaitNone,
+					Cause:      "delivery artifact required before review",
+				}, nil
+			}
+			if isSample {
+				for _, run := range dossierRuns {
+					if run.SampleReview() && run.EndedAt != nil &&
+						now.Before(run.EndedAt.Add(6*time.Hour)) {
+						return EnqueueResult{Cause: "sample review retry backoff"}, nil
+					}
+				}
+				_, refs, commits, _, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return EnqueueResult{}, err
+				}
+				if len(commits) == 0 || len(commits) != len(dossierPtr.RepoTargets) || len(refs) != len(commits) {
+					return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
+				}
+			}
+			if !isShadow && !isSample && req.TriggerKind != string(domain.TriggerDelivered) {
+				review, err := DeliveryReview(ctx, tx, *dossierPtr)
+				if err != nil {
+					return EnqueueResult{}, err
+				}
+				if review.Cleared || review.Failed {
+					return EnqueueResult{Cause: "review already resolved for this delivery"}, nil
+				}
 			}
 		}
 	}
@@ -458,26 +519,40 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
+	var resumeSession, resumeDelta string
+	var resumeNode, resumeRun domain.ID
+	if role == domain.RunWorker && !isShadow && dossierPtr != nil {
+		var err error
+		resumeSession, resumeNode, resumeRun, resumeDelta, err = workerContinuation(ctx, tx, dossierVal, dossierRuns, req, priorEnd)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+	}
+
+	reservedTier := genome.RequestedTier(dossierVal, role, raised)
+	if _, model := namedWorkerModel(routingEntries(dossierVal.RequiredCapabilities), role); model != "" && len(filtered.survivors) > 0 {
+		reservedTier = filtered.survivors[0].tier
+	}
 	run := domain.Run{
 		ID:               s.ids.NewID(),
 		DossierID:        dossierIDPtr,
 		Role:             role,
 		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
-		SessionID:        req.ResumeSessionID,
+		SessionID:        resumeSession,
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
-		ReservedCost:     budget.reservation(dossierVal, role, genome.RequestedTier(dossierVal, role, raised)),
+		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
 		StartedAt:        now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
 		ShadowProposalID: shadowProposalID,
 		ShadowOfRunID:    shadowOfRunID,
 		TriggerKind:      triggerKind,
-		ResumeNodeID:     req.ResumeNodeID,
-		ResumeRunID:      req.ResumeRunID,
-		ResumeBriefDelta: req.ResumeBriefDelta,
+		ResumeNodeID:     resumeNode,
+		ResumeRunID:      resumeRun,
+		ResumeBriefDelta: resumeDelta,
 	}
 
 	eventKind := domain.EventRunQueued
@@ -704,11 +779,10 @@ queue:
 		var publicationComplete bool
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
-			if !ok && (run.ShadowProposalID != nil || run.SampleReview()) {
-				// A shadow run deliberately targets its dossier regardless of terminal
-				// state (SPEC §6.3: a replay can shadow an already-confirmed dossier), and
-				// so does a sample review (SPEC §5.6), so it is not in the live set above;
-				// fetch it directly, by id, instead.
+			if !ok && (run.ShadowProposalID != nil || run.SampleReview() || run.Role == domain.RunVerifier) {
+				// A shadow run (SPEC §6.3), a sample review (SPEC §5.6), and a post-merge
+				// verifier on a confirmed item (SPEC §3.2) target dossiers outside the live
+				// set above; fetch them directly by id and let itemHold enforce eligibility.
 				var derr error
 				d, derr = tx.Dossier(ctx, *run.DossierID)
 				if errors.Is(derr, store.ErrNotFound) {
@@ -751,7 +825,7 @@ queue:
 					return PullResult{}, err
 				}
 				reviewed := review.Cleared
-				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil {
+				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil && d.State != domain.DossierConfirmed {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -806,7 +880,7 @@ queue:
 				if err != nil {
 					return PullResult{}, err
 				}
-				if p.State != domain.ProposalShadowing || !now.Before(p.ExpiresAt) {
+				if (p.State != domain.ProposalDraft && p.State != domain.ProposalAwaitingApproval && p.State != domain.ProposalPromoted) || !now.Before(p.ExpiresAt) {
 					continue
 				}
 			}
@@ -955,13 +1029,18 @@ queue:
 			leased.Model, leased.ModelTier, leased.Effort = nil, nil, ""
 		} else {
 			leased.Model = selected.model
-			t := string(selected.tier)
-			leased.ModelTier = &t
+			if selected.tier != "" {
+				t := string(selected.tier)
+				leased.ModelTier = &t
+			} else {
+				leased.ModelTier = nil
+			}
 			leased.Effort = selected.effort
 		}
-		// A session belongs to the runtime that made it (SPEC §8.7). The node, predecessor run
-		// and delta stay, so the node reuses the worktree and starts a new session.
-		if leased.ResumeRunID != "" && resumed.Runtime != leased.Runtime {
+		// A session belongs to the runtime and model that made it (SPEC §8.7). The node,
+		// predecessor run and delta stay, so the node reuses the worktree and starts a new session.
+		if leased.ResumeRunID != "" && (resumed.Runtime != leased.Runtime ||
+			modelName(resumed.Model) != "" && modelName(leased.Model) != "" && modelName(resumed.Model) != modelName(leased.Model)) {
 			leased.SessionID = ""
 		}
 		if leased.SessionID != "" && leased.DossierID != nil {
@@ -1009,7 +1088,19 @@ queue:
 		if leased.PoolID != "" {
 			leaseEv.Detail.RelatedIDs = []domain.ID{leased.PoolID}
 		}
-		if dossierPtr != nil && dossierPtr.Delivery != nil &&
+		var design DesignStatus
+		if dossierPtr != nil && leased.ShadowProposalID == nil && !leased.SampleReview() &&
+			(leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer) {
+			design, err = DesignState(ctx, tx, *dossierPtr)
+			if err != nil {
+				return PullResult{}, err
+			}
+		}
+		isDesignReview := leased.Role == domain.RunReviewer && !leased.SampleReview() && !leased.CommentReview() && design.AwaitingReview()
+		isDesignRun := leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && design.AwaitingDesign()
+		if isDesignReview {
+			leaseEv.Detail.ArtifactHashes = []domain.Hash{design.Artifact}
+		} else if dossierPtr != nil && dossierPtr.Delivery != nil &&
 			(leased.Role == domain.RunReviewer || leased.Role == domain.RunMerge || leased.Role == domain.RunVerifier) {
 			leaseEv.Detail.ArtifactHashes = []domain.Hash{dossierPtr.Delivery.ArtifactSHA256}
 		}
@@ -1028,6 +1119,20 @@ queue:
 				if oid := PublishedMarker(*dossierPtr, publishedTargets); oid != "" && oid != string(dossierPtr.Delivery.ArtifactSHA256) {
 					encoded, _ := json.Marshal(oid)
 					leaseEv.Detail.Changes = append(leaseEv.Detail.Changes, domain.FieldChange{Field: verifierPublishedOID, After: encoded})
+				}
+			}
+		}
+		var liveNotes string
+		if dossierPtr != nil && leased.Role == domain.RunWorker {
+			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, now)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if liveNotes != "" && leased.SessionID != "" {
+				if leased.ResumeBriefDelta != "" {
+					leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
+				} else {
+					leased.ResumeBriefDelta = liveNotes
 				}
 			}
 		}
@@ -1077,7 +1182,7 @@ queue:
 			}
 		}
 
-		repoIDs, baseRefs, deliverySHA256s, sharedTargets, err := leaseTargets(ctx, tx, dossierPtr, leased)
+		repoIDs, baseRefs, deliverySHA256s, sharedTargets, commitBundles, err := leaseTargets(ctx, tx, dossierPtr, leased)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1091,7 +1196,7 @@ queue:
 			}
 		}
 		var reviewChangedPaths []string
-		if dossierPtr != nil && leased.Role == domain.RunReviewer {
+		if dossierPtr != nil && leased.Role == domain.RunReviewer && !isDesignReview {
 			if reviewChangedPaths, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
 				return PullResult{}, err
 			}
@@ -1104,17 +1209,29 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		if dossierPtr != nil && leased.Role == domain.RunWorker {
-			brief, err = foldPendingLiveMessages(ctx, tx, dossierPtr.ID, brief, now)
+		if liveNotes != "" {
+			brief = liveNotes + "\n\n" + brief
+		}
+		var reviewArtifact domain.Hash
+		if isDesignReview {
+			reviewArtifact = design.Artifact
+		} else if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
+			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
+		} else if dossierPtr != nil {
+			var singleBundles []domain.Hash
+			reviewArtifact, singleBundles, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
 			if err != nil {
 				return PullResult{}, err
 			}
+			commitBundles = append(commitBundles, singleBundles...)
 		}
-		var reviewArtifact domain.Hash
-		if leased.Role == domain.RunReviewer && dossierPtr != nil && dossierPtr.Delivery != nil {
-			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
-		} else if dossierPtr != nil {
-			reviewArtifact, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
+		var transfer Transfer
+		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && leased.ResumeRunID != "" {
+			runs, err := loadDossierRuns(dossierPtr.ID)
+			if err != nil {
+				return PullResult{}, err
+			}
+			transfer, err = buildTransfer(ctx, tx, dossierPtr.ID, leased, resumed, runs)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -1137,9 +1254,15 @@ queue:
 			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
+			CommitBundles:   commitBundles,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
+			NamedModel:      selected.namedModel,
 			Reference:       reference,
+			DesignRun:       isDesignRun,
+			DesignReview:    isDesignReview,
+			DesignArtifact:  design.Artifact,
+			Transfer:        transfer,
 		}, nil
 	}
 
@@ -1354,16 +1477,6 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	}
 
 	consecutive := 1 + consecutiveEnvironmentFailures(d.Attempts) // with this attempt
-	// A worker lost to a wall or lease-expiry timeout, not a dead node, is worth resuming:
-	// copy its session and node forward as a hint (SPEC §8.7). Reviewer, verifier,
-	// and merge runs are short and read-mostly, so only the worker carries one.
-	var hint EnqueueRequest
-	if lost.Role == domain.RunWorker && lost.SessionID != "" && lost.NodeID != "" {
-		hint = EnqueueRequest{
-			ResumeSessionID: lost.SessionID, ResumeNodeID: lost.NodeID, ResumeRunID: lost.ID,
-			ResumeBriefDelta: fmt.Sprintf("Intent rev %d\nYour lease expired before you finished; resume where you left off.", d.Intent.Rev),
-		}
-	}
 	tripped := consecutive >= environmentFailureCircuitThreshold
 	if tripped {
 		stop = fmt.Sprintf("%d consecutive lease losses", consecutive)
@@ -1386,14 +1499,14 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	if err != nil {
 		return nil, nil, "", err
 	}
-	req := hint
-	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
-	req.Cause = domain.RunCauseInterrupted
-	req.BriefOverride, req.LowestEffort = brief, lowest
+	req := EnqueueRequest{
+		DossierID: d.ID, Role: lost.Role, Cause: domain.RunCauseInterrupted, Provenance: prov, Pools: pools, Now: now,
+		BriefOverride: brief, LowestEffort: lowest,
+	}
 	if lost.CommentReview() {
 		req.FailoverFrom, req.TriggerKind = &lost.ID, lost.TriggerKind
 	}
-	enq, err := s.enqueueInternal(ctx, tx, req, true)
+	enq, err := s.enqueueInternal(ctx, tx, req, true, &runEnd{kind: domain.EventRunLeaseLost})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -1962,12 +2075,11 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.CommentReview() {
 			next.TriggerKind = req.Run.TriggerKind
 		}
-		if req.Silent && req.Run.NodeID != "" {
-			// The hung session would hang again: carry the node and predecessor for the
-			// worktree, but no session and no brief delta.
-			next.ResumeNodeID, next.ResumeRunID = req.Run.NodeID, req.Run.ID
+		priorEnd := &runEnd{kind: domain.EventRunCompleted, reasonCode: strings.ToLower(strings.TrimSpace(req.ErrorClass))}
+		if req.Silent {
+			priorEnd.errMsg = domain.RunSilentPrefix
 		}
-		enq, err := s.enqueueInternal(ctx, tx, next, false)
+		enq, err := s.enqueueInternal(ctx, tx, next, false, priorEnd)
 		if err != nil {
 			return KernelFailureResult{}, err
 		}
@@ -1990,7 +2102,7 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer whose worktree stays on its base ref never
 // sees the delivery it was leased to review, and a review drawn from that checkout is not
 // a review result.
-func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, error) {
+func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, []domain.Hash, error) {
 	if d == nil {
 		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
 			shared := map[domain.ID]string{}
@@ -2004,13 +2116,13 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 				}
 			}
 			if len(shared) > 0 {
-				return nil, nil, nil, shared, nil
+				return nil, nil, nil, shared, nil, nil
 			}
 		}
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 	if d.Bundled() {
-		return nil, nil, nil, nil, nil // the lease names repositories to check out only
+		return nil, nil, nil, nil, nil, nil // the lease names repositories to check out only
 	}
 	var ids []domain.ID
 	for _, t := range d.RepoTargets {
@@ -2053,11 +2165,11 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		if len(shared) == 0 {
 			shared = nil
 		}
-		return ids, nil, nil, shared, nil
+		return ids, nil, nil, shared, nil, nil
 	}
 	open, err := openTargets(ctx, tx, *d, run)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	refs := map[domain.ID]string{}
 	for _, t := range open {
@@ -2074,13 +2186,27 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	var deliveries map[domain.ID]domain.Hash
 	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
+		}
+	}
+	var commitBundles []domain.Hash
+	if delivers {
+		var stopped map[domain.ID]domain.Hash
+		stopped, commitBundles, err = latestStoppedRepoCommits(ctx, tx, *d)
+		if err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		if len(stopped) > 0 {
+			if deliveries == nil {
+				deliveries = make(map[domain.ID]domain.Hash, len(stopped))
+			}
+			maps.Copy(deliveries, stopped)
 		}
 	}
 	if len(shared) == 0 {
 		shared = nil
 	}
-	return ids, refs, deliveries, shared, nil
+	return ids, refs, deliveries, shared, commitBundles, nil
 }
 
 // repoDirs names the directory of each repository of an item with several, in the workspace of
@@ -2198,18 +2324,18 @@ const reviewRealPathNote = "For each acceptance criterion, follow the real path 
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
 // baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
-// foldPendingLiveMessages prepends a dossier's still-undelivered `teuet say` notes to a
-// worker's brief and marks them delivered in the same transaction as the lease that
-// carries them (SPEC §2.7): the fallback for a live message that
-// never reached a running adapter, because none was active, the runtime declared no
-// CapabilityInject, or the run ended first. Order is send order, oldest first.
-func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, brief string, now time.Time) (string, error) {
+// takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
+// them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
+// fallback for a live message that never reached a running adapter, because none was active,
+// the runtime declared no CapabilityInject, or the run ended first. Order is send order,
+// oldest first.
+func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
 		return "", err
 	}
 	if len(pending) == 0 {
-		return brief, nil
+		return "", nil
 	}
 	var lines []string
 	ids := make([]domain.ID, 0, len(pending))
@@ -2222,10 +2348,7 @@ func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 	if err := tx.MarkLiveMessagesDelivered(ctx, ids, now); err != nil {
 		return "", err
 	}
-	if len(lines) == 0 {
-		return brief, nil
-	}
-	return strings.Join(lines, "\n") + "\n\n" + brief, nil
+	return strings.Join(lines, "\n"), nil
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
@@ -2251,6 +2374,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			Published      map[domain.ID]string      `json:"published,omitempty"`
 			Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 			BaseRef        string                    `json:"base_ref,omitempty"`
+			ScopedBase     string                    `json:"scoped_base,omitempty"`
 			// MainHead tells the node to run a repeated post-merge check on the head of BaseRef.
 			MainHead bool `json:"main_head,omitempty"`
 		}
@@ -2305,6 +2429,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 				// of a failed post-merge check runs on the head of the item's branch instead, which
 				// it does name (SPEC §4.5).
 				var err error
+				if slices.ContainsFunc(verifier.Checks, func(check domain.Check) bool { return check.ID == domain.ScopedCheckID }) {
+					if verifier.ScopedBase, err = scopedProbeBase(ctx, tx, *d); err != nil {
+						return "", err
+					}
+				}
 				if verifier.MainHead, err = repeatsPostMergeCheck(ctx, tx, *d); err != nil {
 					return "", err
 				}
@@ -2358,7 +2487,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	rebaseOnly := rebaseOnly(run, queued, lowest)
 	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
 		if run.Role == domain.RunAuditor {
-			return gateQueuedAuditBrief(ctx, tx, queued)
+			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
 		}
 		if run.Role == domain.RunCoordinator {
 			return withCoordinatorContext(ctx, tx, queued)
@@ -2378,6 +2507,27 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
+	}
+	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		reason, evidence, reopened, err := reopenedFinding(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			fmt.Fprintf(&b, "Reopened finding (must be settled in this round): %s\n", reason)
+			if len(evidence) > 0 {
+				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(evidence, ", "))
+			}
+			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
+				if reopened {
+					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
+				}
+			}
+			if run.Role == domain.RunReviewer && !run.CommentReview() {
+				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
+			}
+		}
 	}
 	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
 		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
@@ -2427,30 +2577,51 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
+	var design DesignStatus
+	if d != nil && !shadow && !run.SampleReview() && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		var derr error
+		design, derr = DesignState(ctx, tx, *d)
+		if derr != nil {
+			return "", derr
+		}
+	}
+	isDesignReview := run.Role == domain.RunReviewer && !run.CommentReview() && design.AwaitingReview()
+	isDesignRun := run.Role == domain.RunWorker && !rebaseOnly && design.AwaitingDesign()
+
 	if run.Role == domain.RunReviewer {
-		if place := d.Operation(); place != "" {
-			fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
-		} else if d.Bundled() {
-			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+		if isDesignReview {
+			fmt.Fprintf(&b, "Review this design artifact (%s) before any code is written. Judge whether the approach meets the goal, is simple enough, and leaves nothing out.%s"+
+				"Keep your review prose and findings. End with exactly one standalone final line: "+
+				"Review-Disposition: approve, Review-Disposition: request_changes, or Review-Disposition: goal_wrong (use goal_wrong only when the goal itself is wrong or contradicts itself).\n",
+				design.Artifact, designTextMarker)
 		} else {
-			note, err := reviewCheckoutNote(ctx, tx, *d, baseRefs)
-			if err != nil {
-				return "", err
+			if place := d.Operation(); place != "" {
+				fmt.Fprintf(&b, "The given directory holds the evidence of the operation on %s. The operation has happened: judge its evidence and do not carry it out.\n", place)
+			} else if d.Bundled() {
+				b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
+			} else {
+				note, err := reviewCheckoutNote(ctx, tx, *d, baseRefs)
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(note + "\n")
 			}
-			b.WriteString(note + "\n")
-		}
-		if len(reviewChangedPaths) > 0 {
-			b.WriteString("Changed files in this delivery:\n")
-			for _, p := range reviewChangedPaths {
-				fmt.Fprintf(&b, "- %s\n", p)
+			if len(reviewChangedPaths) > 0 {
+				b.WriteString("Changed files in this delivery:\n")
+				for _, p := range reviewChangedPaths {
+					fmt.Fprintf(&b, "- %s\n", p)
+				}
 			}
-		}
-		if !run.CommentReview() {
-			b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
-				"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
-				reviewRealPathNote +
-				"Keep your review prose and findings. End with exactly one standalone final line: " +
-				"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+			if !run.CommentReview() && design.Artifact != "" {
+				fmt.Fprintf(&b, "Design (%s):%sSay where the delivery departs from this design without a reason.\n", design.Artifact, designTextMarker)
+			}
+			if !run.CommentReview() {
+				b.WriteString("Your review counts as evidence only if it cites file:line locations in the files this delivery changed. " +
+					"If your worktree does not contain this delivery's changes, say so explicitly and stop instead of reviewing the base.\n" +
+					reviewRealPathNote +
+					"Keep your review prose and findings. End with exactly one standalone final line: " +
+					"Review-Disposition: approve or Review-Disposition: request_changes (choose one).\n")
+			}
 		}
 	}
 	if run.CommentReview() {
@@ -2509,6 +2680,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", err
 		}
+		bc = bc.ForItem(d.ID)
 		if bc.Template != "" {
 			fmt.Fprintf(&b, "Role instructions:\n%s\n", bc.Template)
 		}
@@ -2548,43 +2720,59 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}
-		if !rebaseOnly {
+		if isDesignRun {
 			b.WriteString(leanReadingNote)
-			switch strings.ToLower(strings.TrimSpace(d.TaskType)) {
-			case "requirement":
-				b.WriteString("This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes.\n")
-			case "design":
-				b.WriteString("This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes.\n")
-			}
-			b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact; otherwise go straight to the work.\n")
-		}
-		if place := d.Operation(); place != "" {
-			done, err := OperationDone(ctx, tx, *d)
-			if err != nil {
-				return "", err
-			}
-			if done {
-				fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
-			} else {
-				fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
-			}
-			b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
-		} else if d.Bundled() {
-			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+			b.WriteString("Write a one-page design for this goal before writing code: approach, what changes and what is deleted, what was rejected and why, risks, and how each acceptance check will be met.\n")
+			b.WriteString("Do not touch the repository or make a commit. End with one standalone final line: " + DesignReviewRequestLine + "\n")
 		} else {
-			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+			if !rebaseOnly {
+				b.WriteString(leanReadingNote)
+				if design.Artifact != "" {
+					fmt.Fprintf(&b, "Design (%s):%s", design.Artifact, designTextMarker)
+					if design.Verdict != nil {
+						if design.Verdict.Decision == domain.DecisionReject {
+							fmt.Fprintf(&b, "Design review requested changes (work these into the code; do not submit another design):\n%s\n", strings.TrimSpace(design.Verdict.Reason))
+						} else if design.Verdict.Decision == domain.DecisionApprove {
+							b.WriteString("Design review: approved.\n")
+						}
+					}
+				}
+				switch strings.ToLower(strings.TrimSpace(d.TaskType)) {
+				case "requirement":
+					b.WriteString("This item's deliverable is a requirement note: write it and attach it as a `plan` artifact, then commit it where the repository keeps such notes.\n")
+				case "design":
+					b.WriteString("This item's deliverable is a design note: write it and attach it as a `design` artifact, then commit it where the repository keeps such notes.\n")
+				}
+				b.WriteString("If you judge that a requirement or design note is needed before coding, write it and attach it as a `plan` or `design` artifact (or leave the repository untouched and end with one standalone final line: " + DesignReviewRequestLine + " to request one design review); otherwise go straight to the work.\n")
+			}
+			if place := d.Operation(); place != "" {
+				done, err := OperationDone(ctx, tx, *d)
+				if err != nil {
+					return "", err
+				}
+				if done {
+					fmt.Fprintf(&b, "The operation on %s has already happened. It must not be repeated: only complete or correct its evidence.\n", place)
+				} else {
+					fmt.Fprintf(&b, "This item is an operation on %s. It is allowed once, in this run. If it fails or its result is unclear, do not repeat it: stop and say so.\n", place)
+				}
+				b.WriteString("The delivery is the evidence of the operation: the files you leave in the given directory, not a commit.\n")
+			} else if d.Bundled() {
+				b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
+			} else {
+				b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+			}
+			if d.Bundled() {
+				b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
+			}
+			// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
+			// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
+			// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
+			b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
+			b.WriteString("Changed: <user-visible effect>\n")
+			b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
+			b.WriteString("Evidence: <named tests or probes that prove it>\n")
+			b.WriteString("Risk: <remaining risk, or \"none\">\n")
 		}
-		if d.Bundled() {
-			b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
-		}
-		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
-		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
-		// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
-		b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
-		b.WriteString("Changed: <user-visible effect>\n")
-		b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
-		b.WriteString("Evidence: <named tests or probes that prove it>\n")
-		b.WriteString("Risk: <remaining risk, or \"none\">\n")
 	}
 
 	if shadow {
@@ -2614,7 +2802,7 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	var notes []string
 	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark {
 			continue
 		}
 		if note := strings.TrimSpace(*s.Payload.Note); note != "" {
@@ -2624,26 +2812,225 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	return notes, nil
 }
 
+func reopenedFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (string, []string, bool, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID,
+		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventIntentRevised},
+	})
+	if err != nil {
+		return "", nil, false, err
+	}
+	reason, evidence, reopened := roundFinding(rows, d.Intent.Rev)
+	return reason, evidence, reopened, nil
+}
+
+func roundFinding(rows []domain.AuditRow, intentRev domain.Revision) (string, []string, bool) {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if row := rows[i]; row.Kind != domain.EventDossierReopened &&
+			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
+			continue
+		}
+		var rev domain.Revision
+		var reason string
+		var evidence []string
+		for _, ch := range rows[i].Detail.Changes {
+			switch ch.Field {
+			case "intent":
+				var after domain.Intent
+				if json.Unmarshal(ch.After, &after) == nil {
+					rev = after.Rev
+				}
+			case "reason":
+				_ = json.Unmarshal(ch.After, &reason)
+			case "evidence":
+				_ = json.Unmarshal(ch.After, &evidence)
+			}
+		}
+		if rev == intentRev && reason != "" {
+			return reason, evidence, rows[i].Kind == domain.EventDossierReopened
+		}
+	}
+	return "", nil, false
+}
+
 // lowestEffortField marks, on a run's queued event, that it was enqueued with
 // EnqueueRequest.LowestEffort (a mechanical merge-conflict rebase rework).
 const lowestEffortField = "lowest_effort"
 
-// workerDeliveryArtifact returns the item's latest delivery hash when a worker lease
-// should start from that delivery: non-shadow worker, same intent revision, and either a
-// bundle or an unmerged commit of a single repository.
-func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, error) {
-	if run.Role != domain.RunWorker || run.ShadowProposalID != nil ||
-		d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev || len(d.RepoTargets) > 1 {
-		return "", nil
+// workerDeliveryArtifact returns the item's latest delivery or stopped-worker commit hash
+// (and any CAS git-bundle hashes for a stopped commit) when a worker lease should start
+// from it: non-shadow worker, same intent revision, and either a bundle or an unmerged
+// commit of a single repository.
+func workerDeliveryArtifact(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run) (domain.Hash, []domain.Hash, error) {
+	if run.Role != domain.RunWorker || run.ShadowProposalID != nil || len(d.RepoTargets) > 1 {
+		return "", nil, nil
 	}
 	if d.Bundled() {
-		return d.Delivery.ArtifactSHA256, nil
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			return d.Delivery.ArtifactSHA256, nil, nil
+		}
+		return "", nil, nil
+	}
+	if stopped, bundles, err := latestStoppedCommit(ctx, tx, d); err != nil || stopped != "" {
+		return stopped, bundles, err
+	}
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return "", nil, nil
 	}
 	_, published, err := DeliveryProgress(ctx, tx, d)
 	if err != nil || published {
-		return "", err
+		return "", nil, err
 	}
-	return d.Delivery.ArtifactSHA256, nil
+	return d.Delivery.ArtifactSHA256, nil, nil
+}
+
+// stoppedWorkerRuns returns failed non-shadow worker runs of d.Intent.Rev that ended after
+// any current delivery of the same intent revision, sorted newest first.
+func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) ([]domain.Run, error) {
+	runs, err := tx.Runs(ctx, &d.ID)
+	if err != nil {
+		return nil, err
+	}
+	var after time.Time
+	if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		after = d.Delivery.DeliveredAt
+	}
+	var stopped []domain.Run
+	for _, r := range runs {
+		if r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.IntentRev == d.Intent.Rev &&
+			r.Outcome != nil && *r.Outcome == domain.RunFailed && r.EndedAt != nil &&
+			(after.IsZero() || r.EndedAt.After(after)) {
+			stopped = append(stopped, r)
+		}
+	}
+	slices.SortStableFunc(stopped, func(a, b domain.Run) int {
+		if c := b.EndedAt.Compare(*a.EndedAt); c != 0 {
+			return c
+		}
+		return b.StartedAt.Compare(a.StartedAt)
+	})
+	return stopped, nil
+}
+
+func runArtifactMap(links []domain.ArtifactLink, intentRev domain.Revision) map[domain.ID][]domain.Hash {
+	byRun := make(map[domain.ID][]domain.Hash)
+	for _, link := range links {
+		if link.RunID != nil && link.IntentRev == intentRev {
+			byRun[*link.RunID] = append(byRun[*link.RunID], link.ArtifactSHA256)
+		}
+	}
+	return byRun
+}
+
+func runBundleHashes(ctx context.Context, tx store.Reader, hashes []domain.Hash) ([]domain.Hash, error) {
+	var bundles []domain.Hash
+	for _, hash := range hashes {
+		art, err := tx.Artifact(ctx, hash)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if art.Type == domain.ArtifactOther {
+			bundles = append(bundles, hash)
+		}
+	}
+	return bundles, nil
+}
+
+// latestStoppedCommit returns the latest commit artifact left by a failed worker run of
+// the current goal revision when it is newer than any current delivery, along with any
+// git-bundle artifacts attached to that run.
+func latestStoppedCommit(ctx context.Context, tx store.Reader, d domain.Dossier) (domain.Hash, []domain.Hash, error) {
+	links, err := tx.ArtifactLinks(ctx, d.ID)
+	if err != nil || len(links) == 0 {
+		return "", nil, err
+	}
+	stopped, err := stoppedWorkerRuns(ctx, tx, d)
+	if err != nil || len(stopped) == 0 {
+		return "", nil, err
+	}
+	byRun := runArtifactMap(links, d.Intent.Rev)
+	for _, r := range stopped {
+		for _, hash := range byRun[r.ID] {
+			art, err := tx.Artifact(ctx, hash)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return "", nil, err
+			}
+			if art.Type == domain.ArtifactCommit {
+				bundles, err := runBundleHashes(ctx, tx, byRun[r.ID])
+				return hash, bundles, err
+			}
+		}
+	}
+	return "", nil, nil
+}
+
+// latestStoppedRepoCommits returns, per repository, the newest commit artifact left by a
+// failed multi-repository worker run of the current goal revision after any current
+// delivery, along with any git-bundle artifacts attached to those runs.
+func latestStoppedRepoCommits(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]domain.Hash, []domain.Hash, error) {
+	stopped, err := stoppedWorkerRuns(ctx, tx, d)
+	if err != nil || len(stopped) == 0 {
+		return nil, nil, err
+	}
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventRunCompleted}})
+	if err != nil {
+		return nil, nil, err
+	}
+	byRunRepos := make(map[domain.ID][]domain.RepositoryDelivery)
+	for _, row := range rows {
+		for _, change := range row.Detail.Changes {
+			if change.Field == RepoDeliveriesField {
+				var repos []domain.RepositoryDelivery
+				if json.Unmarshal(change.After, &repos) == nil && len(repos) > 0 {
+					byRunRepos[row.EntityID] = repos
+				}
+			}
+		}
+	}
+	if len(byRunRepos) == 0 {
+		return nil, nil, nil
+	}
+	out := make(map[domain.ID]domain.Hash)
+	var usedRuns []domain.ID
+	for _, r := range stopped {
+		repos := byRunRepos[r.ID]
+		if len(repos) == 0 {
+			continue
+		}
+		used := false
+		for _, rd := range repos {
+			if out[rd.RepoID] == "" && rd.CommitSHA256 != "" {
+				out[rd.RepoID] = rd.CommitSHA256
+				used = true
+			}
+		}
+		if used {
+			usedRuns = append(usedRuns, r.ID)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil, nil
+	}
+	links, err := tx.ArtifactLinks(ctx, d.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	byRun := runArtifactMap(links, d.Intent.Rev)
+	var bundles []domain.Hash
+	for _, runID := range usedRuns {
+		bs, err := runBundleHashes(ctx, tx, byRun[runID])
+		if err != nil {
+			return nil, nil, err
+		}
+		bundles = append(bundles, bs...)
+	}
+	return out, bundles, nil
 }
 
 // queuedBrief returns the brief the enqueuing decision attached to the run, if any, and
@@ -2845,31 +3232,59 @@ func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) 
 	return page.Version, domain.RenderKnown(page), nil
 }
 
-// A queued coordinator pack is stored before its lease; the active policy's intent guidance
-// is added at lease time.
+// A queued coordinator pack is stored before its lease; the active coordinator template and
+// each triggered item's pinned coordinator rules are added at lease time via genome.ResolveBrief.
 func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (string, error) {
-	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return brief, nil
-		}
-		return "", err
-	}
-	guidance, _ := domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
-	if guidance == "" {
-		return brief, nil
-	}
 	var pack coord.ContextPack
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
 	}
-	pack.IntentGuidance = guidance
+	var lines []string
+	if _, policy, err := genome.ReadPolicyPack(ctx, r, ""); err == nil {
+		if tmpl := strings.TrimSpace(policy.BriefTemplates[domain.RunCoordinator]); tmpl != "" {
+			lines = append(lines, tmpl)
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	type scoped struct {
+		text  string
+		items []string
+	}
+	byRule := map[domain.ID]*scoped{}
+	for _, dc := range pack.Triggered {
+		bc, err := genome.ResolveBrief(ctx, r, dc.Dossier.PolicyPackVer, domain.RunCoordinator, dc.Dossier.Tags, dc.Dossier.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		for _, rule := range bc.GlobalRules {
+			if len(pack.Triggered) == 1 {
+				lines = append(lines, "Rule: "+rule.Text)
+				continue
+			}
+			entry := byRule[rule.ID]
+			if entry == nil {
+				entry = &scoped{text: rule.Text}
+				byRule[rule.ID] = entry
+			}
+			entry.items = append(entry.items, string(dc.Dossier.ID))
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(byRule)) {
+		entry := byRule[id]
+		lines = append(lines, fmt.Sprintf("Rule (for %s): %s", strings.Join(entry.items, ", "), entry.text))
+	}
+	pack.IntentGuidance, _ = domain.RedactText(strings.Join(lines, "\n"))
 	out, err := json.Marshal(pack)
 	return string(out), err
 }
 
-// A queued or failed-over auditor may carry a brief from before lens gating.
-func gateQueuedAuditBrief(ctx context.Context, r store.Reader, brief string) (string, error) {
+// Resolve audit lenses from the item's pinned pack and half (or non-comparing active lenses
+// when the audit has no single item) and keep only lenses with a passing evaluation.
+func gateQueuedAuditBrief(ctx context.Context, r store.Reader, run domain.Run, d *domain.Dossier, brief string) (string, error) {
 	var pack map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
@@ -2878,13 +3293,31 @@ func gateQueuedAuditBrief(ctx context.Context, r store.Reader, brief string) (st
 	if !ok {
 		return brief, nil
 	}
+	policyVer := run.PolicyPackVer
+	var tags []string
+	var dossierID domain.ID
+	if d != nil {
+		policyVer = cmp.Or(d.PolicyPackVer, run.PolicyPackVer)
+		tags = d.Tags
+		dossierID = d.ID
+	}
 	var lenses []genome.AuditLensBrief
-	if err := json.Unmarshal(raw, &lenses); err != nil {
+	bc, err := genome.ResolveBrief(ctx, r, policyVer, domain.RunAuditor, tags, dossierID)
+	if err == nil {
+		lenses = genome.AuditLensContents(bc.Lenses)
+	} else if errors.Is(err, store.ErrNotFound) {
+		if err := json.Unmarshal(raw, &lenses); err != nil {
+			return "", err
+		}
+	} else {
 		return "", err
 	}
 	live, err := genome.LiveAuditLenses(ctx, r, lenses)
-	if err != nil || len(live) == len(lenses) {
-		return brief, err
+	if err != nil {
+		return "", err
+	}
+	if live == nil {
+		live = []genome.AuditLensBrief{}
 	}
 	pack["audit_lenses"], err = json.Marshal(live)
 	if err != nil {
@@ -2925,6 +3358,11 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 		candidate := merge.Candidate{
 			DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: worker,
 			Branch: fleetWorkerBranch(d.ID, worker), TargetRef: ref,
+		}
+		for _, t := range d.RepoTargets {
+			if t.RepoID == repoID {
+				candidate.PreserveDirtyCheckout = t.PreserveDirtyCheckout
+			}
 		}
 		target, err := PublicationTarget(ctx, tx, *d, repo, ref)
 		if err != nil {

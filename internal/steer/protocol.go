@@ -30,8 +30,8 @@ func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) e
 		return fmt.Errorf("a dossier is required to steer")
 	}
 	if req.Scope == domain.SteerInfo {
-		if req.Kind != domain.SteerAppendOnly || len(req.Overrides) != 0 || req.ResolvesConflictID != nil {
-			return fmt.Errorf("an info steer is append-only and cannot override or resolve a contest")
+		if req.Kind != domain.SteerAppendOnly {
+			return fmt.Errorf("an info steer is append-only")
 		}
 	} else {
 		if req.Live || req.TargetRunID != nil {
@@ -248,7 +248,7 @@ func samePosition(first, second domain.Steer) bool {
 		(a == domain.SteerReactivate && b == domain.SteerPark)
 }
 
-func informedOverride(history []domain.Steer, dossier domain.Dossier, candidate domain.Steer, resolving bool) (*domain.Steer, error) {
+func previousPosition(history []domain.Steer, dossier domain.Dossier, candidate domain.Steer) *domain.Steer {
 	var previous *domain.Steer
 	for i := range history {
 		prior := &history[i]
@@ -257,26 +257,10 @@ func informedOverride(history []domain.Steer, dossier domain.Dossier, candidate 
 			previous = prior
 		}
 	}
-	reverses := previous != nil && previous.Author.ID != candidate.Author.ID && replacesPosition(*previous, candidate, dossier)
-	if len(candidate.Overrides) == 0 {
-		if reverses && !resolving {
-			return nil, fmt.Errorf("an informed override must cite effective steer %q: %w", previous.ID, store.ErrConflict)
-		}
-		return nil, nil
+	if previous != nil && previous.Author.ID != candidate.Author.ID && replacesPosition(*previous, candidate, dossier) {
+		return previous
 	}
-	if !reverses || !slices.Contains(candidate.Overrides, previous.ID) {
-		return nil, fmt.Errorf("overrides must cite the effective position by another author: %w", store.ErrConflict)
-	}
-	byID := indexSteers(history)
-	seen := make(map[domain.ID]bool, len(candidate.Overrides))
-	for _, id := range candidate.Overrides {
-		prior := byID[id]
-		if seen[id] || prior.AppliedRev == nil || prior.Author.ID == candidate.Author.ID || !samePosition(prior, candidate) {
-			return nil, fmt.Errorf("override references must be distinct applied positions on this scope by another author: %w", store.ErrConflict)
-		}
-		seen[id] = true
-	}
-	return previous, nil
+	return nil
 }
 
 func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) bool {
@@ -301,220 +285,10 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 	}
 }
 
-func equalRepoTargetsPtr(a, b *[]domain.RepoTarget) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return domain.EqualRepoTargets(*a, *b)
-}
-
 func samePark(a, b *domain.ParkReason) bool {
 	if a == nil || b == nil || a.Kind != b.Kind || a.Text != b.Text {
 		return false
 	}
 	at, otherAt := a.ReactivateWhen, b.ReactivateWhen
 	return at == otherAt || (at != nil && otherAt != nil && at.Equal(*otherAt))
-}
-
-func indexSteers(history []domain.Steer) map[domain.ID]domain.Steer {
-	byID := make(map[domain.ID]domain.Steer, len(history))
-	for _, prior := range history {
-		byID[prior.ID] = prior
-	}
-	return byID
-}
-
-// Additional citations record context. Only the latest cited revision was
-// effective when the override was made.
-func reversedSteer(steer domain.Steer, byID map[domain.ID]domain.Steer) domain.Steer {
-	var effective domain.Steer
-	for _, id := range steer.Overrides {
-		prior := byID[id]
-		if prior.AppliedRev != nil && (effective.AppliedRev == nil || *prior.AppliedRev > *effective.AppliedRev) {
-			effective = prior
-		}
-	}
-	return effective
-}
-
-func reasserts(prior, candidate domain.Steer) bool {
-	if prior.Author.ID != candidate.Author.ID || !samePosition(prior, candidate) {
-		return false
-	}
-	switch candidate.Scope {
-	case domain.SteerApproach:
-		return prior.Payload.Approach != nil && *prior.Payload.Approach == *candidate.Payload.Approach
-	case domain.SteerPriority:
-		return prior.Payload.Priority != nil && *prior.Payload.Priority == *candidate.Payload.Priority
-	case domain.SteerGoalAcceptance:
-		a, b := prior.Payload.Intent, candidate.Payload.Intent
-		return (a == nil) == (b == nil) && (a == nil || a.Goal == b.Goal && slices.Equal(a.Acceptance, b.Acceptance)) &&
-			equalRepoTargetsPtr(prior.Payload.RepoTargets, candidate.Payload.RepoTargets) &&
-			reflect.DeepEqual(prior.Payload.MinModelTier, candidate.Payload.MinModelTier) &&
-			reflect.DeepEqual(prior.Payload.RequiredCapabilities, candidate.Payload.RequiredCapabilities) &&
-			reflect.DeepEqual(prior.Payload.DependsOn, candidate.Payload.DependsOn)
-	case domain.SteerPark:
-		return samePark(prior.Payload.Park, candidate.Payload.Park)
-	case domain.SteerReactivate:
-		return true
-	default:
-		return false
-	}
-}
-
-func isContest(history []domain.Steer, previous, candidate domain.Steer) bool {
-	byID := indexSteers(history)
-	if reasserts(reversedSteer(previous, byID), candidate) {
-		return true
-	}
-
-	// Count the current reversal and earlier reversals in the opposite
-	// direction. Revisions on other positions leave this history intact.
-	count := 1
-	for _, prior := range history {
-		if prior.AppliedRev == nil || prior.Author.ID != previous.Author.ID ||
-			!samePosition(prior, candidate) || !inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
-			continue
-		}
-		if reversedSteer(prior, byID).Author.ID == candidate.Author.ID {
-			count++
-			if count >= ReversalLimit {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func openContest(conflicts []domain.SteerConflict, history []domain.Steer, candidate domain.Steer) *domain.SteerConflict {
-	for i := range conflicts {
-		conflict := &conflicts[i]
-		if conflict.ResolvedAt != nil {
-			continue
-		}
-		for _, prior := range history {
-			if prior.ID == conflict.EffectiveSteerID && samePosition(prior, candidate) {
-				return conflict
-			}
-		}
-	}
-	return nil
-}
-
-func resolutionTarget(conflicts []domain.SteerConflict, dossier domain.Dossier, actor domain.Principal, id *domain.ID) (*domain.SteerConflict, error) {
-	if id == nil {
-		return nil, nil
-	}
-	if actor.Kind != domain.PrincipalHuman || actor.ID != dossier.Owner {
-		return nil, fmt.Errorf("only the dossier owner can resolve a steer contest")
-	}
-	for i := range conflicts {
-		conflict := &conflicts[i]
-		if conflict.ID != *id {
-			continue
-		}
-		if conflict.ResolvedAt != nil || conflict.Owner != dossier.Owner {
-			return nil, fmt.Errorf("steer contest %q is no longer open for this owner: %w", *id, store.ErrConflict)
-		}
-		return conflict, nil
-	}
-	return nil, fmt.Errorf("steer contest %q on dossier %q: %w", *id, dossier.ID, store.ErrNotFound)
-}
-
-func (p *processor) contest(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier domain.Dossier, previous, steer domain.Steer, interrupts bool) (Result, error) {
-	conflict := domain.SteerConflict{
-		ID: p.ids.NewID(), DossierID: dossier.ID, Owner: dossier.Owner,
-		PreviousSteerID: previous.ID, ChallengingSteerID: steer.ID,
-		EffectiveSteerID: previous.ID, OpenedAt: steer.CreatedAt,
-	}
-	ownerChallenges := steer.Author.ID == dossier.Owner
-	if ownerChallenges {
-		var err error
-		dossier, steer, err = applyEffect(ctx, tx, lifecycle, dossier, steer)
-		if err != nil {
-			return Result{}, err
-		}
-		conflict.EffectiveSteerID = steer.ID
-	} else {
-		steer.Disposition = domain.SteerDissent
-	}
-	result, err := p.record(ctx, tx, dossier, steer, Contested, &conflict, ownerChallenges && interrupts)
-	if err != nil {
-		return Result{}, err
-	}
-	event := p.conflictEvent(conflict, steer.Author, steer.CreatedAt, domain.EventSteerContested)
-	if ownerChallenges || previous.Author.ID == dossier.Owner {
-		event.Detail.ReasonCode = "owner_precedence"
-	}
-	if err := tx.InsertConflict(ctx, conflict, event); err != nil {
-		return Result{}, err
-	}
-	if ownerChallenges {
-		if err := p.notifyOverride(ctx, tx, previous, steer); err != nil {
-			return Result{}, err
-		}
-		// The earlier steer stays an applied historical event. Record that its
-		// position lost this contest without modifying its original row.
-		event := p.event(steer, domain.EventSteerDissentRecorded)
-		event.EntityID = previous.ID
-		event.Detail.RelatedIDs = []domain.ID{conflict.ID, conflict.Owner}
-		if err := tx.AppendEvent(ctx, event); err != nil {
-			return Result{}, err
-		}
-	}
-	return result, nil
-}
-
-func (p *processor) ResolveByVerdict(ctx context.Context, tx store.Tx, id domain.ID, verdict domain.Verdict) error {
-	if id == "" || verdict.ID == "" || verdict.DossierID == "" || verdict.Principal.ID == "" ||
-		verdict.Principal.Kind != domain.PrincipalHuman || verdict.Provenance != domain.VerdictHuman ||
-		verdict.OnBehalfOf != nil || verdict.SourceMsgID != "" || verdict.DeniedAt != nil {
-		return fmt.Errorf("contest resolution requires an authenticated human verdict")
-	}
-	switch verdict.Decision {
-	case domain.DecisionApprove, domain.DecisionReject, domain.DecisionModify:
-	default:
-		return fmt.Errorf("invalid verdict decision for contest resolution")
-	}
-	dossier, err := tx.Dossier(ctx, verdict.DossierID)
-	if err != nil {
-		return err
-	}
-	if verdict.Principal.ID != dossier.Owner {
-		return fmt.Errorf("only the dossier owner can resolve a steer contest")
-	}
-	conflicts, err := tx.Conflicts(ctx, &dossier.ID)
-	if err != nil {
-		return err
-	}
-	for _, prior := range conflicts {
-		if prior.ID == id && prior.ResolutionVerdictID != nil && *prior.ResolutionVerdictID == verdict.ID {
-			return nil
-		}
-	}
-	target, err := resolutionTarget(conflicts, dossier, verdict.Principal, &id)
-	if err != nil {
-		return err
-	}
-	now := domain.UTC(verdict.CreatedAt)
-	if verdict.IntentRev != dossier.Intent.Rev || now.Before(target.OpenedAt) {
-		return fmt.Errorf("verdict predates current contest or intent: %w", store.ErrConflict)
-	}
-	target.ResolutionVerdictID, target.ResolvedAt = &verdict.ID, &now
-	event := p.conflictEvent(*target, verdict.Principal, now, domain.EventSteerResolved)
-	return tx.ResolveConflict(ctx, *target, event)
-}
-
-func (p *processor) conflictEvent(conflict domain.SteerConflict, actor domain.Principal, at time.Time, kind domain.EventKind) domain.AuditRow {
-	related := []domain.ID{conflict.PreviousSteerID, conflict.ChallengingSteerID, conflict.EffectiveSteerID, conflict.Owner}
-	if conflict.ResolutionSteerID != nil {
-		related = append(related, *conflict.ResolutionSteerID)
-	}
-	if conflict.ResolutionVerdictID != nil {
-		related = append(related, *conflict.ResolutionVerdictID)
-	}
-	return domain.AuditRow{
-		EventID: p.ids.NewID(), Kind: kind, EntityKind: domain.EntityConflict, EntityID: conflict.ID,
-		DossierID: &conflict.DossierID, Actor: actor, At: at, Detail: domain.EventDetail{RelatedIDs: related},
-	}
 }

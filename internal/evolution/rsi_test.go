@@ -2,7 +2,6 @@ package evolution_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/kernel"
-	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -27,64 +25,6 @@ func TestFindingThroughApproval(t *testing.T) {
 
 func TestProposerDeclinesUnchangedEvidence(t *testing.T) {
 	testFindingThroughApproval(t, true)
-}
-
-func TestCanaryKeepsEnrollmentSlotsSeparate(t *testing.T) {
-	f := newEvoFixture(t)
-	ctx := t.Context()
-	clock := &rsiClock{at: baseTime.Add(72 * time.Hour)}
-	cfg := kernel.NewFleetConfig(f.db, clock, f.ids, nil, 0)
-	l0 := kernel.New(f.db, clock, f.ids, cfg, nil, nil)
-	x := domain.Experiment{
-		ID: "slots", ProposalID: "candidate", Layer: domain.LayerPolicy, State: domain.ExperimentActive,
-		ControlVer: "policy-v1", TreatmentVer: "proposal:candidate", CanaryShare: 0.5,
-		FrozenMetricDefVer: metrics.DefinitionVersion, FrozenOpposingVer: "policy-v1",
-		MinMeaningfulEffect: 0.05, StopLossLine: 0.2, Alpha: evolution.DefaultAlpha,
-		DefectMarginPP: evolution.DefaultDefectMarginPP, CorrectionMarginRel: evolution.DefaultCorrectionMarginRel,
-		StartedAt: baseTime, ObservationWindow: 72 * time.Hour, WindowEndsAt: clock.at,
-	}
-	f.update(func(tx store.Tx) error {
-		p := domain.Proposal{
-			ID: x.ProposalID, Track: domain.TrackPolicyPack, Layer: x.Layer, LadderRung: domain.LadderProbe,
-			Title: "Compare enrollment slots", BaseGenomeVer: 1, State: domain.ProposalCanary,
-			CreatedBy: human, CreatedAt: baseTime, UpdatedAt: baseTime, ExpiresAt: clock.at.Add(time.Hour),
-		}
-		if err := tx.InsertProposal(ctx, p, f.ev(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil, baseTime)); err != nil {
-			return err
-		}
-		return tx.InsertExperiment(ctx, x, f.ev(domain.EventExperimentStarted, domain.EntityExperiment, x.ID, nil, baseTime))
-	})
-	for _, arm := range []domain.ExperimentArm{domain.ArmControl, domain.ArmTreatment} {
-		at, state, pin := baseTime.Add(time.Hour), domain.DossierConfirmed, x.ControlVer
-		var confirmedAt *time.Time = new(at.Add(time.Minute))
-		if arm == domain.ArmTreatment {
-			at, state, pin, confirmedAt = at.Add(24*time.Hour), domain.DossierOpen, x.TreatmentVer, nil
-		}
-		for i := range 5 {
-			id := domain.ID(fmt.Sprintf("%s-%d", arm, i))
-			f.insertDossier(domain.Dossier{ID: id, State: state, ConfirmedAt: confirmedAt, PolicyPackVer: pin, CreatedAt: at, LastEventAt: at})
-			f.update(func(tx store.Tx) error {
-				a := domain.ExperimentAssignment{
-					ExperimentID: x.ID, DossierID: id, ClusterKey: "KR:kr-1", Stratum: "S/task",
-					Arm: arm, AssignedPolicyVer: pin, AssignedAt: at,
-				}
-				return tx.InsertExperimentAssignment(ctx, a, f.ev(domain.EventExperimentStarted, domain.EntityExperiment, x.ID, &id, at))
-			})
-		}
-	}
-	if err := l0.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-	view, err := l0.EvolutionView(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := view.Proposals[0]
-	r := p.CanaryReport
-	if p.State != domain.ProposalRejected || r == nil || !r.InsufficientSample || r.StopLossTripped ||
-		r.Control.ConfirmedWithinWindow != 5 || r.Treatment.UnresolvedCount != 5 {
-		t.Fatalf("expected insufficient within-slot evidence and full ITT counts, got %+v", r)
-	}
 }
 
 func testFindingThroughApproval(t *testing.T, decline bool) {
@@ -257,86 +197,43 @@ func testFindingThroughApproval(t *testing.T, decline bool) {
 	})
 	check(err)
 	receipt(proposer.Run, 0.25)
-	if proposal.State != domain.ProposalDraft || proposal.ProposerRunID == nil || *proposal.ProposerRunID != proposer.Run.ID {
-		t.Fatalf("bad proposer attribution: %+v", proposal)
+	if proposal.State != domain.ProposalPromoted || proposal.ProposerRunID == nil || *proposal.ProposerRunID != proposer.Run.ID {
+		t.Fatalf("expected automatic anti-pattern proposal to enter policy pack under comparison without a command: %+v", proposal)
 	}
 	proposal, err = l0.RunProposalReplay(ctx, human, proposal.ID)
 	check(err)
-	if proposal.State != domain.ProposalShadowing || proposal.ReplayReport == nil || !proposal.ReplayReport.Passed {
-		t.Fatalf("expected named-case replay to pass: %+v", proposal)
+	if proposal.ReplayReport == nil || !proposal.ReplayReport.Passed {
+		t.Fatalf("expected optional replay to pass: %+v", proposal)
 	}
-
-	check(l0.Sweep(ctx))
-	shadow := pull(domain.RunWorker)
-	if shadow.Run.ShadowProposalID == nil || *shadow.Run.ShadowProposalID != proposal.ID ||
-		!strings.Contains(shadow.Brief, "avoid unrelated infrastructure") {
-		t.Fatalf("worker did not lease the candidate policy in shadow: %+v", shadow)
-	}
-	_, err = l0.RecordShadowResult(ctx, node, kernel.RecordShadowResultRequest{
-		RunID: shadow.Run.ID, LeaseEpoch: shadow.Run.LeaseEpoch,
-		Result: evolution.ShadowObservationDraft{InstructionSurfaceDigest: "fixture", ShadowFirstPass: true, ShadowCost: new(1.0)},
-	})
-	check(err)
-	receipt(shadow.Run, 1)
-	experiment, err := l0.StartExperiment(ctx, human, kernel.StartExperimentRequest{
-		ProposalID: proposal.ID, CanaryShare: 0.5, MinMeaningfulEffect: 0.01, StopLossLine: 0.5,
-	})
-	check(err)
-
-	// Replay settled outcomes through real creation/assignment. Historical snapshots
-	// stand in for completion of the unrelated worker and merge lifecycles.
-	enrolled := make(map[domain.ExperimentArm]int)
-	for i := 0; i < 200 && min(enrolled[domain.ArmControl], enrolled[domain.ArmTreatment]) < 40; i++ {
-		kr, err := l0.CreateKeyResult(ctx, human, obj.ID, fmt.Sprintf("Canary cohort %d", i))
-		check(err)
-		for range 4 {
-			d, err := l0.CreateDossier(ctx, human, domain.DossierDraft{
-				KRID: kr.ID, Owner: human.ID, Tags: []string{"service"}, Intent: domain.IntentDraft{Goal: "Add one status field"},
-			})
-			check(err)
-			treatment := d.PolicyPackVer == experiment.TreatmentVer
-			arm, cost := domain.ArmControl, 2.0
-			if treatment {
-				arm, cost = domain.ArmTreatment, 1
-			} else {
-				_, err = l0.ApplySteer(ctx, human, steer.Request{
-					DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-					Payload: domain.SteerPayload{Approach: new("Keep the change inside the response")},
-				})
-				check(err)
-				d, err = l0.Dossier(ctx, d.ID)
-				check(err)
-			}
-			enrolled[arm]++
-			completedWorker(d, clock.at, cost)
-			base := d.Rev
-			d.Rev++
-			d.State, d.WaitingOn = domain.DossierConfirmed, domain.WaitNone
-			d.Delivery = &domain.Delivery{ArtifactSHA256: artHash, IntentRev: d.Intent.Rev, DeliveredAt: clock.at}
-			d.ConfirmedAt, d.ConfirmBasis = new(clock.at), new(domain.ConfirmHuman)
-			f.update(func(tx store.Tx) error {
-				ev := f.ev(domain.EventDossierStateChanged, domain.EntityDossier, d.ID, &d.ID, clock.at)
-				ev.DossierRev = &d.Rev
-				return tx.UpdateDossier(ctx, base, d, ev)
-			})
-			if !treatment {
-				check(l0.ReportDefect(ctx, human, kernel.DefectReport{DossierID: d.ID}))
-			}
-		}
-	}
-
-	clock.at = clock.at.Add(24 * time.Hour)
-	check(l0.Sweep(ctx))
 	view, err := l0.EvolutionView(ctx)
 	check(err)
-	i := slices.IndexFunc(view.Proposals, func(p domain.Proposal) bool { return p.ID == proposal.ID })
-	if i < 0 || view.Proposals[i].State != domain.ProposalAwaitingApproval || view.ActivePolicy.Version != 1 {
-		if i >= 0 && view.Proposals[i].CanaryReport != nil {
-			t.Logf("canary evidence: %+v", *view.Proposals[i].CanaryReport)
-		}
-		t.Fatalf("expected canary to pass before human approval: %v, proposals %+v", enrolled, view.Proposals)
+	if view.ActivePolicy == nil || view.ActivePolicy.Version != 2 || len(view.AntiPatterns) != 1 || view.AntiPatterns[0].State != domain.RuleComparing {
+		t.Fatalf("expected anti-pattern comparing in policy-v2, got policy=%+v aps=%+v", view.ActivePolicy, view.AntiPatterns)
 	}
-	if !strings.Contains(view.TrackStatus[domain.TrackPolicyPack], "Awaiting human approval") {
-		t.Fatalf("policy status: %q", view.TrackStatus[domain.TrackPolicyPack])
+
+	// New items get the comparing anti-pattern in their worker brief according to their deterministic 50/50 half.
+	var sawWith, sawWithout bool
+	for i := range 12 {
+		_, err := l0.CreateDossier(ctx, human, domain.DossierDraft{
+			KRID: history.ID, Owner: human.ID, Tags: []string{"service"}, Intent: domain.IntentDraft{Goal: fmt.Sprintf("Add status field %d", i)},
+		})
+		check(err)
+	}
+	check(l0.Sweep(ctx))
+	for range 12 {
+		leased := pull(domain.RunWorker)
+		has := strings.Contains(leased.Brief, "avoid unrelated infrastructure")
+		want := genome.ChangeApplies(domain.RuleComparing, view.AntiPatterns[0].ID, *leased.Run.DossierID)
+		if has != want {
+			t.Fatalf("item %s brief has anti-pattern=%v, want %v", *leased.Run.DossierID, has, want)
+		}
+		if has {
+			sawWith = true
+		} else {
+			sawWithout = true
+		}
+	}
+	if !sawWith || !sawWithout {
+		t.Fatalf("expected both halves of comparing anti-pattern: with=%v without=%v", sawWith, sawWithout)
 	}
 }

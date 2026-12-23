@@ -63,9 +63,13 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		kr := p.text("kr", "target Key Result ID or handle")
 		baseRev := optional(p, "base-rev", "current dossier revision (default: the revision read now)", revision)
 		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
-			krID, err := resolveID(ctx, s, domain.EntityKeyResult, domain.ID(*kr))
-			if err != nil {
-				return "", err
+			var krID domain.ID
+			if *kr != "none" {
+				var err error
+				krID, err = resolveID(ctx, s, domain.EntityKeyResult, domain.ID(*kr))
+				if err != nil {
+					return "", err
+				}
 			}
 			before, err := s.l0.Dossier(ctx, id)
 			if err != nil {

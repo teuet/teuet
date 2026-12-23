@@ -24,14 +24,6 @@ func utcPtr(value *time.Time) *time.Time {
 	return &at
 }
 
-func normalizeArmITTStats(s domain.ArmITTStats) domain.ArmITTStats {
-	s.ConfirmedRate = normalizeReading(s.ConfirmedRate)
-	s.MeanCostUSD = normalizeReading(s.MeanCostUSD)
-	s.CorrectionsPerConfirm = normalizeReading(s.CorrectionsPerConfirm)
-	s.DefectRate = normalizeReading(s.DefectRate)
-	return s
-}
-
 func normalizeReplayReport(r *domain.ReplayReport) *domain.ReplayReport {
 	if r == nil {
 		return nil
@@ -48,17 +40,6 @@ func normalizeShadowReport(r *domain.ShadowReport) *domain.ShadowReport {
 	cp := *r
 	cp.BaselineMeanCost = normalizeReading(cp.BaselineMeanCost)
 	cp.CandidateMeanCost = normalizeReading(cp.CandidateMeanCost)
-	cp.EvaluatedAt = domain.UTC(cp.EvaluatedAt)
-	return &cp
-}
-
-func normalizeCanaryReport(r *domain.CanaryReport) *domain.CanaryReport {
-	if r == nil {
-		return nil
-	}
-	cp := *r
-	cp.Control = normalizeArmITTStats(cp.Control)
-	cp.Treatment = normalizeArmITTStats(cp.Treatment)
 	cp.EvaluatedAt = domain.UTC(cp.EvaluatedAt)
 	return &cp
 }
@@ -233,7 +214,7 @@ func (r *ledgerReader) GenomeVersions(ctx context.Context, track domain.GenomeTr
 
 const proposalColumns = `id, track, layer, ladder_rung, skip_justification, title, diff_json, named_failures_json,
 	replace_rule_id, deletes_rule_id, proposer_run_id, created_by, created_by_kind, base_genome_ver,
-	promoted_genome_ver, replay_report_json, shadow_report_json, canary_report_json,
+	promoted_genome_ver, replay_report_json, shadow_report_json,
 	state, decision_reason, created_at, expires_at, updated_at`
 
 func scanProposal(row scanner) (domain.Proposal, error) {
@@ -244,7 +225,6 @@ func scanProposal(row scanner) (domain.Proposal, error) {
 		&d.BaseGenomeVer, &d.PromotedGenomeVer,
 		jsonColumn{value: &d.ReplayReport, nullable: true},
 		jsonColumn{value: &d.ShadowReport, nullable: true},
-		jsonColumn{value: &d.CanaryReport, nullable: true},
 		&d.State, &d.DecisionReason,
 		timestampColumn{&d.CreatedAt}, timestampColumn{&d.ExpiresAt}, timestampColumn{&d.UpdatedAt})
 	return d, err
@@ -257,7 +237,6 @@ func proposalValues(d domain.Proposal) []any {
 		d.BaseGenomeVer, d.PromotedGenomeVer,
 		jsonColumn{value: normalizeReplayReport(d.ReplayReport), nullable: true},
 		jsonColumn{value: normalizeShadowReport(d.ShadowReport), nullable: true},
-		jsonColumn{value: normalizeCanaryReport(d.CanaryReport), nullable: true},
 		d.State, d.DecisionReason,
 		d.CreatedAt.UnixMicro(), d.ExpiresAt.UnixMicro(), d.UpdatedAt.UnixMicro()}
 }
@@ -268,66 +247,6 @@ func (r *ledgerReader) Proposal(ctx context.Context, id domain.ID) (domain.Propo
 
 func (r *ledgerReader) Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error) {
 	return readFilteredList(ctx, r.tx, scanProposal, "SELECT "+proposalColumns+" FROM proposals", "state = ?", "id", state)
-}
-
-const experimentColumns = `id, proposal_id, layer, state, control_ver, treatment_ver,
-	frozen_metric_def_ver, frozen_opposing_ver, canary_share, min_meaningful_effect,
-	observation_window_ns, stop_loss_line, defect_margin_pp, correction_margin_rel, alpha,
-	started_at, window_ends_at, ended_at, stop_reason`
-
-func scanExperiment(row scanner) (domain.Experiment, error) {
-	var d domain.Experiment
-	err := row.Scan(&d.ID, &d.ProposalID, &d.Layer, &d.State, &d.ControlVer, &d.TreatmentVer,
-		&d.FrozenMetricDefVer, &d.FrozenOpposingVer, &d.CanaryShare, &d.MinMeaningfulEffect,
-		&d.ObservationWindow, &d.StopLossLine, &d.DefectMarginPP, &d.CorrectionMarginRel, &d.Alpha,
-		timestampColumn{&d.StartedAt}, timestampColumn{&d.WindowEndsAt}, timestampColumn{&d.EndedAt}, &d.StopReason)
-	return d, err
-}
-
-func experimentValues(d domain.Experiment) []any {
-	return []any{d.ID, d.ProposalID, d.Layer, d.State, d.ControlVer, d.TreatmentVer,
-		d.FrozenMetricDefVer, d.FrozenOpposingVer, d.CanaryShare, d.MinMeaningfulEffect,
-		d.ObservationWindow, d.StopLossLine, d.DefectMarginPP, d.CorrectionMarginRel, d.Alpha,
-		d.StartedAt.UnixMicro(), d.WindowEndsAt.UnixMicro(), unixMicro(d.EndedAt), d.StopReason}
-}
-
-func (r *ledgerReader) Experiment(ctx context.Context, id domain.ID) (domain.Experiment, error) {
-	return readOne(ctx, r.tx, scanExperiment, "SELECT "+experimentColumns+" FROM experiments WHERE id = ?", id)
-}
-
-func (r *ledgerReader) Experiments(ctx context.Context, activeOnly bool) ([]domain.Experiment, error) {
-	query := "SELECT " + experimentColumns + " FROM experiments"
-	if activeOnly {
-		return readList(ctx, r.tx, scanExperiment, query+" WHERE state = 'active' ORDER BY id")
-	}
-	return readList(ctx, r.tx, scanExperiment, query+" ORDER BY id")
-}
-
-const experimentAssignmentColumns = `experiment_id, dossier_id, cluster_key, stratum, arm,
-	assigned_policy_ver, pool_id, assigned_at, pin_deviations`
-
-func scanExperimentAssignment(row scanner) (domain.ExperimentAssignment, error) {
-	var d domain.ExperimentAssignment
-	err := row.Scan(&d.ExperimentID, &d.DossierID, &d.ClusterKey, &d.Stratum, &d.Arm,
-		&d.AssignedPolicyVer, &d.PoolID, timestampColumn{&d.AssignedAt}, &d.PinDeviations)
-	return d, err
-}
-
-func experimentAssignmentValues(d domain.ExperimentAssignment) []any {
-	return []any{d.ExperimentID, d.DossierID, d.ClusterKey, d.Stratum, d.Arm,
-		d.AssignedPolicyVer, d.PoolID, d.AssignedAt.UnixMicro(), d.PinDeviations}
-}
-
-func (r *ledgerReader) ExperimentAssignments(ctx context.Context, experimentID domain.ID) ([]domain.ExperimentAssignment, error) {
-	return readList(ctx, r.tx, scanExperimentAssignment,
-		"SELECT "+experimentAssignmentColumns+" FROM experiment_assignments WHERE experiment_id = ? ORDER BY experiment_id, dossier_id",
-		experimentID)
-}
-
-func (r *ledgerReader) DossierAssignments(ctx context.Context, dossierID domain.ID) ([]domain.ExperimentAssignment, error) {
-	return readList(ctx, r.tx, scanExperimentAssignment,
-		"SELECT "+experimentAssignmentColumns+" FROM experiment_assignments WHERE dossier_id = ? ORDER BY experiment_id, dossier_id",
-		dossierID)
 }
 
 const shadowObservationColumns = `id, proposal_id, dossier_id, baseline_run_id, shadow_run_id,
@@ -406,30 +325,6 @@ func (t *ledgerTx) InsertProposal(ctx context.Context, d domain.Proposal, e doma
 func (t *ledgerTx) UpdateProposal(ctx context.Context, expected domain.ProposalState, d domain.Proposal, e domain.AuditRow) error {
 	return t.change(ctx, e, domain.EntityProposal, d.ID, nil, func() (bool, error) {
 		return t.replace(ctx, "proposals", proposalColumns, "state = ?", expected, proposalValues(d))
-	})
-}
-
-func (t *ledgerTx) InsertExperiment(ctx context.Context, d domain.Experiment, e domain.AuditRow) error {
-	return t.insertRecord(ctx, e, domain.EntityExperiment, d.ID, "experiments", experimentColumns, experimentValues(d)...)
-}
-
-func (t *ledgerTx) UpdateExperiment(ctx context.Context, expected domain.ExperimentState, d domain.Experiment, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityExperiment, d.ID, nil, func() (bool, error) {
-		return t.replace(ctx, "experiments", experimentColumns, "state = ?", expected, experimentValues(d))
-	})
-}
-
-func (t *ledgerTx) InsertExperimentAssignment(ctx context.Context, d domain.ExperimentAssignment, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityExperiment, d.ExperimentID, nil, func() (bool, error) {
-		return t.insertByKey(ctx, "experiment_assignments", experimentAssignmentColumns, "experiment_id, dossier_id", experimentAssignmentValues(d))
-	})
-}
-
-func (t *ledgerTx) IncrementAssignmentDeviation(ctx context.Context, experimentID, dossierID domain.ID, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityExperiment, experimentID, nil, func() (bool, error) {
-		return t.requireChange(ctx,
-			"UPDATE experiment_assignments SET pin_deviations = pin_deviations + 1 WHERE experiment_id = ? AND dossier_id = ?",
-			experimentID, dossierID)
 	})
 }
 

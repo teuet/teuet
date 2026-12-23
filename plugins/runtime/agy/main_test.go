@@ -479,17 +479,43 @@ func TestAgyEffortSelectsModelVariant(t *testing.T) {
 	}
 }
 
+func TestAgyNamedModelUnchangedOnStartAndResume(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, effort, sessionID string
+	}{
+		{"start plain model ignores effort", "gemini-2.5-pro", "high", ""},
+		{"resume plain model ignores effort", "gemini-2.5-pro", "high", "11111111-2222-4333-8444-555555555555"},
+		{"start suffixed model stays verbatim", "gemini-2.5-pro-high", "low", ""},
+		{"resume suffixed model stays verbatim", "gemini-2.5-pro-high", "low", "11111111-2222-4333-8444-555555555555"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := buildAgyArgs(plugin.StartRequest{Model: tc.model, NamedModel: true, Effort: tc.effort}, tc.sessionID)
+			i := slices.Index(args, "--model")
+			if i < 0 || i+1 >= len(args) || args[i+1] != tc.model {
+				t.Fatalf("buildAgyArgs(%q, effort=%q, session=%q) args = %v, want --model %q", tc.model, tc.effort, tc.sessionID, args, tc.model)
+			}
+			if tc.sessionID != "" {
+				j := slices.Index(args, "--conversation")
+				if j < 0 || j+1 >= len(args) || args[j+1] != tc.sessionID {
+					t.Fatalf("resume args = %v, want --conversation %q", args, tc.sessionID)
+				}
+			}
+		})
+	}
+}
+
 // TestAgyQuotaFamilyFollowsDeclaredModels: a pool's probe reads the family of the declared model
 // it routes to. A claude-opus-5-5 pool reads the "Claude and GPT models" rows (84%, five hour),
 // never the Gemini family's 0% row; a gemini pool reads the Gemini row.
 func TestAgyQuotaFamilyFollowsDeclaredModels(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
 	for _, tc := range []struct {
-		model string
-		want  float64
+		model      string
+		want       float64
+		wantFamily string
 	}{
-		{"claude-opus-5-5", 84},
-		{"gemini-3-pro", 0},
+		{"claude-opus-5-5", 84, "claude/gpt"},
+		{"gemini-3-pro", 0, "gemini"},
 	} {
 		resp, err := adapter.Probe(context.Background(), plugin.ProbeRequest{Model: tc.model})
 		if err != nil {
@@ -497,6 +523,9 @@ func TestAgyQuotaFamilyFollowsDeclaredModels(t *testing.T) {
 		}
 		if resp.RemainingPercent == nil || *resp.RemainingPercent != tc.want {
 			t.Fatalf("Probe(%q) RemainingPercent = %v, want %v", tc.model, resp.RemainingPercent, tc.want)
+		}
+		if resp.QuotaFamily != tc.wantFamily {
+			t.Fatalf("Probe(%q) QuotaFamily = %q, want %q", tc.model, resp.QuotaFamily, tc.wantFamily)
 		}
 	}
 }
@@ -664,5 +693,33 @@ func TestAgyContinuedSessionAndBeforeFirstWrite(t *testing.T) {
 	}
 	if uWrite == nil || uWrite.BeforeFirstWrite == nil || *uWrite.BeforeFirstWrite != 550 {
 		t.Fatalf("BeforeFirstWrite = %+v, want 550", uWrite)
+	}
+}
+
+func TestAgyUnknownModelStreamDiagnostic(t *testing.T) {
+	const vendorMsg = "models/gemini-99 is not found for API version v1beta, or is not supported for generateContent."
+	script := filepath.Join(t.TempDir(), "agy")
+	body := "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"error\",\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"" + vendorMsg + "\"}}'\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: script}}
+	var got *plugin.RuntimeError
+	if err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+		if ev.Error != nil {
+			got = ev.Error
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Class != plugin.ErrorUnknownModel || !strings.Contains(got.Message, vendorMsg) {
+		t.Fatalf("error = %+v, want unknown_model containing %q", got, vendorMsg)
+	}
+}
+
+func TestAgyHandshakeDeclaresEffortInModel(t *testing.T) {
+	if !slices.Contains(agyHandshake().Capabilities, plugin.CapabilityEffortInModel) {
+		t.Fatalf("agy handshake capabilities = %v, want %q", agyHandshake().Capabilities, plugin.CapabilityEffortInModel)
 	}
 }

@@ -202,6 +202,7 @@ const poolColumns = `id, node_id, runtime, vendor, models_json, model_capabiliti
 type poolFraction struct {
 	domain.Reading[float64]
 	domain.QuotaWindow
+	EffortInModel bool `json:"effort_in_model,omitempty"`
 }
 
 func scanPool(row scanner) (domain.PoolSnapshot, error) {
@@ -210,7 +211,7 @@ func scanPool(row scanner) (domain.PoolSnapshot, error) {
 	err := row.Scan(&d.ID, &d.NodeID, &d.Runtime, &d.Vendor, jsonColumn{value: &d.Models}, jsonColumn{value: &d.ModelCapabilities}, jsonColumn{value: &d.AllowedRepos},
 		&d.Circuit, textColumn(&d.IncidentID), timestampColumn{&d.RetryAt}, jsonColumn{value: &d.RemainingUnits}, jsonColumn{value: &fraction},
 		timestampColumn{&d.LastProbeAt}, &d.ProbeOK, timestampColumn{&d.UpdatedAt}, &d.Unavailable, textColumn(&d.InstructionSurfaceDigest), timestampColumn{&d.DeclarationsAt})
-	d.RemainingFraction, d.QuotaWindow = fraction.Reading, fraction.QuotaWindow
+	d.RemainingFraction, d.QuotaWindow, d.EffortInModel = fraction.Reading, fraction.QuotaWindow, fraction.EffortInModel
 	if len(d.ModelCapabilities) == 0 {
 		d.ModelCapabilities = nil
 	}
@@ -220,7 +221,7 @@ func scanPool(row scanner) (domain.PoolSnapshot, error) {
 func poolValues(d domain.PoolSnapshot) []any {
 	return []any{d.ID, d.NodeID, d.Runtime, d.Vendor, jsonArray(d.Models), jsonArray(d.ModelCapabilities), jsonArray(d.AllowedRepos),
 		d.Circuit, nullString(string(d.IncidentID)), unixMicro(d.RetryAt),
-		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: poolFraction{normalizeReading(d.RemainingFraction), d.QuotaWindow}},
+		jsonColumn{value: normalizeReading(d.RemainingUnits)}, jsonColumn{value: poolFraction{normalizeReading(d.RemainingFraction), d.QuotaWindow, d.EffortInModel}},
 		unixMicro(d.LastProbeAt), d.ProbeOK, d.UpdatedAt.UnixMicro(), d.Unavailable, nullString(d.InstructionSurfaceDigest), unixMicro(d.DeclarationsAt)}
 }
 

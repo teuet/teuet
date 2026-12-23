@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"slices"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -76,8 +75,11 @@ func HumanVerdictOverrides(before, after domain.Verdict, cutoff time.Time) bool 
 		!after.CreatedAt.After(cutoff) && after.CreatedAt.After(before.CreatedAt) && after.Decision != before.Decision
 }
 
-// HumanSteerOverrides matches an explicit override recorded by a human.
+// HumanSteerOverrides reports whether a later human state-mutating steer in the same scope
+// corrected an earlier non-human steer, ordered by AppliedRev.
 func HumanSteerOverrides(before, after domain.Steer) bool {
 	return before.Author.Kind != domain.PrincipalHuman && after.Author.Kind == domain.PrincipalHuman &&
-		!after.CreatedAt.Before(before.CreatedAt) && slices.Contains(after.Overrides, before.ID)
+		before.Kind == domain.SteerStateMutating && after.Kind == domain.SteerStateMutating &&
+		after.Scope == before.Scope &&
+		before.AppliedRev != nil && after.AppliedRev != nil && *after.AppliedRev > *before.AppliedRev
 }

@@ -240,10 +240,10 @@ func TestStoppedCommitOnLostNodeStartsAgain(t *testing.T) {
 	f.sweep()
 	f.wantRules("worker_stopped:checks_queued", "worker_stopped:restarted", "worker_stopped:woke_l2")
 	equal(t, "waiting on", f.dossier(f.d.ID).WaitingOn, domain.WaitL2)
-	next := f.mustLease(bob, domain.RunWorker).Run
-	equal(t, "no session", next.SessionID, "")
-	if !strings.Contains(next.ResumeBriefDelta, lastMessage) {
-		t.Fatalf("brief %q lacks the last message", next.ResumeBriefDelta)
+	lease := f.mustLease(bob, domain.RunWorker)
+	equal(t, "no session", lease.Run.SessionID, "")
+	if !strings.Contains(lease.Brief, lastMessage) {
+		t.Fatalf("brief %q lacks the last message", lease.Brief)
 	}
 	f.sweep()
 	equal(t, "handled once", len(f.rules(f.d.ID)), 3)
@@ -288,7 +288,10 @@ func TestSilentRunAsksItsNode(t *testing.T) {
 				runs := f.runs(f.d.ID)
 				old := runs[slices.IndexFunc(runs, func(r domain.Run) bool { return r.ID == worker.ID })]
 				equal(t, "outcome", *old.Outcome, domain.RunLeaseLost)
-				equal(t, "continues", f.mustLease(alice, domain.RunWorker).Run.ResumeRunID, worker.ID)
+				lease := f.mustLease(alice, domain.RunWorker)
+				equal(t, "continues", lease.Run.ResumeRunID, worker.ID)
+				equal(t, "fresh session", lease.Run.SessionID, "")
+				equal(t, "transfer reason", lease.Transfer.Reason, "previous run ended for silence")
 				equal(t, "wakes", len(f.triggers()), 0)
 				return
 			}
@@ -297,10 +300,48 @@ func TestSilentRunAsksItsNode(t *testing.T) {
 			f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
 			f.sweep()
 			f.decide(bob, *f.mustLease(bob, domain.RunCoordinator).Run, domain.CoordPatch)
-			next := f.mustLease(alice, domain.RunWorker).Run
-			equal(t, "the decision replaces the silent run", next.ResumeRunID, worker.ID)
+			next := f.mustLease(alice, domain.RunWorker)
+			equal(t, "the decision replaces the silent run", next.Run.ResumeRunID, worker.ID)
+			equal(t, "fresh session", next.Run.SessionID, "")
+			equal(t, "transfer reason", next.Transfer.Reason, "previous run ended for silence")
 		})
 	}
+}
+
+// A silence wake alone does not mark the run as ended for silence: if the worker reports fresh
+// activity and later loses its lease in the ordinary way, the replacement keeps both its worktree
+// and session-alice.
+func TestSilentRunRecoveredThenLeaseExpiresKeepsSession(t *testing.T) {
+	t.Parallel()
+	f := newRuleFleet(t)
+	worker := f.mustLease(alice, domain.RunWorker).Run
+	lease := domain.LeaseHeartbeat{RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, SessionID: "session-alice"}
+	for waited := dispatch.LeaseTTL / 2; waited <= audit.RunSilentAfter; waited += dispatch.LeaseTTL / 2 {
+		f.advance(dispatch.LeaseTTL / 2)
+		f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
+		f.heartbeat(bob, nil)
+	}
+	f.sweep()
+	f.wantRules("run_silent:woke_l2")
+
+	// The worker recovers and reports fresh activity before any coordinator decision.
+	f.advance(dispatch.LeaseTTL / 2)
+	lease.LastEventAt = f.clock.Now()
+	_, err := f.l0.Heartbeat(f.ctx(), nodePrincipal(alice), kernel.HeartbeatRequest{
+		NodeID: alice, NodeNow: f.clock.Now(), Leases: []domain.LeaseHeartbeat{lease},
+	})
+	check(t, err)
+	f.sweep()
+
+	// Later its lease expires in the ordinary way (node stops heartbeating the lease).
+	f.advance(dispatch.LeaseTTL + time.Second)
+	f.heartbeat(alice, nil)
+	f.sweep()
+	// The coordinator run of the silence wake is handed out first; then the worker follows.
+	f.mustLease(alice, domain.RunCoordinator)
+	next := f.mustLease(alice, domain.RunWorker)
+	equal(t, "keeps worktree", next.Run.ResumeRunID, worker.ID)
+	equal(t, "keeps session", next.Run.SessionID, "session-alice")
 }
 
 // A worker that finishes its round on an earlier goal can fall silent too: the decision ends it.
@@ -322,11 +363,12 @@ func TestSilentRunOnAnEarlierGoalIsReplaced(t *testing.T) {
 	f.heartbeat(alice, lease)
 	f.sweep()
 	f.decide(alice, *f.mustLease(alice, domain.RunCoordinator).Run, domain.CoordPatch)
-	next := f.mustLease(alice, domain.RunWorker).Run
-	equal(t, "continues", next.ResumeRunID, worker.ID)
+	next := f.mustLease(alice, domain.RunWorker)
+	equal(t, "continues", next.Run.ResumeRunID, worker.ID)
+	equal(t, "fresh session", next.Run.SessionID, "")
 	for _, want := range []string{"Another goal", "Take the other way"} {
-		if !strings.Contains(next.ResumeBriefDelta, want) {
-			t.Fatalf("brief %q lacks %q", next.ResumeBriefDelta, want)
+		if !strings.Contains(next.Brief, want) {
+			t.Fatalf("brief %q lacks %q", next.Brief, want)
 		}
 	}
 }

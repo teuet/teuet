@@ -217,7 +217,8 @@ function syncExpandAllLabel() {
   if (W.nowExpand.textContent !== label) W.nowExpand.textContent = label;
 }
 
-const lanesOf = (view) => (W.scope === "archived" ? view.archived : view.lanes) || [];
+const openLanes = (view) => [...(view.lanes || []), ...(view.unfiled ? [view.unfiled] : [])];
+const lanesOf = (view) => W.scope === "archived" ? (view.archived || []) : openLanes(view);
 
 // scrollToKR brings a Key Result's block into view (from a meter segment or the rail), unfolding it first.
 function scrollToKR(id) {
@@ -237,7 +238,7 @@ function jumpTo(target) {
 // lastLandedText names the most recently confirmed row, for the Now strip's empty line.
 function lastLandedText(view) {
   let best = null;
-  for (const lane of view.lanes || []) {
+  for (const lane of openLanes(view)) {
     for (const kr of lane.key_results || []) {
       for (const c of kr.rows || []) {
         if (c.state !== "confirmed") continue;
@@ -283,7 +284,7 @@ function paint(view, budget, fx) {
     W._cellsScope = W.scope;
   }
   W.ctx.setFreshness?.(view);
-  patchRail(W.rail.querySelector(".rail-list"), lanes, fx, scrollToKR);
+  patchRail(W.rail.querySelector(".rail-list"), lanes.filter((lane) => lane !== view.unfiled), fx, scrollToKR);
   const [open, archived] = [(view.lanes || []).length, (view.archived || []).length];
   W.scopeBar.querySelector('[data-scope="open"]').textContent = t("work.scope.open", { n: open });
   W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });

@@ -19,6 +19,7 @@ type DeliveryTally struct {
 	Deliveries    int // all deliveries, without mechanical rebases of an approved delivery
 	GoalRevisions int // recorded goal revisions
 	InRevision    int // deliveries since the latest goal revision
+	Reopened      int // reopenings after confirmation
 }
 
 // TallyDeliveries counts the deliveries and goal revisions in one item's events, oldest
@@ -32,6 +33,10 @@ func TallyDeliveries(rows []AuditRow) DeliveryTally {
 		switch {
 		case row.Kind == EventIntentRevised:
 			t.GoalRevisions++
+			t.InRevision = 0
+		case row.Kind == EventDossierReopened:
+			t.GoalRevisions++
+			t.Reopened++
 			t.InRevision = 0
 		case row.Kind == EventReworkDecided && row.Detail.ReasonCode == "merge_conflict":
 			rebase = len(row.Detail.ArtifactHashes) > 0

@@ -22,6 +22,8 @@ import (
 
 const maxRequest = 1 << 20
 
+var errWatcherUnavailable = errors.New("watcher is unavailable; start teuet watch")
+
 var quietHTTPLog = log.New(io.Discard, "", 0)
 
 type request struct {
@@ -199,7 +201,7 @@ func postSocket(ctx context.Context, home, path, token string, payload any) (res
 	res, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-			err = errors.New("watcher is unavailable; start teuet watch")
+			err = errWatcherUnavailable
 		}
 		return response{}, 0, err
 	}

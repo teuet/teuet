@@ -24,7 +24,8 @@ func TestL3SessionHTTP(t *testing.T) {
 		bob:   {Owner: "bob", Principal: domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}},
 	} {
 		req.TokenHash = TokenHash(raw)
-		if _, err := f.svc.IssueToken(ctx, f.owner, req); err != nil {
+		issuer := domain.Principal{Kind: domain.PrincipalHuman, ID: req.Owner}
+		if _, err := f.svc.IssueToken(ctx, issuer, req); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,4 +212,112 @@ func TestL3HostPullHTTP(t *testing.T) {
 	}
 	plan(lease.Epoch, proof, 409)
 	plan(lease.Epoch, fresh, 200)
+}
+
+func TestDueDateAndWaitOwnershipHTTP(t *testing.T) {
+	f := newBaselineFixture(t)
+	ctx := t.Context()
+	alice := f.owner
+	bob := domain.Principal{Kind: domain.PrincipalHuman, ID: "bob"}
+	aliceSup := domain.Principal{Kind: domain.PrincipalL3, ID: "alice-l3"}
+	bobSup := domain.Principal{Kind: domain.PrincipalL3, ID: "bob-l3"}
+
+	for _, m := range []domain.ID{alice.ID, bob.ID} {
+		if _, err := f.svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: m, Timezone: "UTC"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const bobRaw, aliceSupRaw, bobSupRaw = "bob-tok", "alice-l3-tok", "bob-l3-tok"
+	for raw, req := range map[string]kernel.IssueTokenRequest{
+		bobRaw:      {Owner: bob.ID, Principal: bob},
+		aliceSupRaw: {Owner: alice.ID, Principal: aliceSup},
+		bobSupRaw:   {Owner: bob.ID, Principal: bobSup},
+	} {
+		req.TokenHash = TokenHash(raw)
+		issuer := domain.Principal{Kind: domain.PrincipalHuman, ID: req.Owner}
+		if _, err := f.svc.IssueToken(ctx, issuer, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	obj, err := f.svc.CreateObjective(ctx, alice, "Ship ownership", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := f.svc.CreateKeyResult(ctx, alice, obj.ID, "Keep boundaries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Check HTTP paths"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)
+
+	// 1. Hosted L3 on duty: owner human may still edit due_on via API; unproven L3 and stranger cannot.
+	if res := hit(h, "POST", "/api/v1/l3/switch", f.ownerRaw, `{"mode":"hosted","runtime":"alpha","expected_epoch":0}`); res.Code != 200 {
+		t.Fatalf("switch hosted: %d %s", res.Code, res.Body.String())
+	}
+	res := hit(h, "POST", "/api/v1/dossiers/"+string(d.ID)+"/title", f.ownerRaw, `{"due_on":"2030-04-01","reason":"owner schedule"}`)
+	if res.Code != 200 {
+		t.Fatalf("owner human due_on edit while hosted L3 on duty: %d %s", res.Code, res.Body.String())
+	}
+	var updated domain.Dossier
+	if err := json.Unmarshal(res.Body.Bytes(), &updated); err != nil || updated.DueOn != "2030-04-01" {
+		t.Fatalf("updated due_on = %q, err = %v", updated.DueOn, err)
+	}
+	if res := hit(h, "POST", "/api/v1/dossiers/"+string(d.ID)+"/title", aliceSupRaw, `{"due_on":"2030-04-02","reason":"unproven L3"}`); res.Code != 409 {
+		t.Fatalf("unproven L3 due_on edit: %d, want 409", res.Code)
+	}
+	if res := hit(h, "POST", "/api/v1/dossiers/"+string(d.ID)+"/title", bobRaw, `{"due_on":"2030-04-03","reason":"stranger"}`); res.Code != 403 {
+		t.Fatalf("stranger due_on edit: %d, want 403", res.Code)
+	}
+
+	// 2. Wait notices are bound to the authenticated caller's owner side for remarks and transfers.
+	outboxHead := func() int64 {
+		rows, err := f.svc.Outbox(ctx, 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			return 0
+		}
+		return rows[len(rows)-1].Cursor
+	}
+
+	remarkCursor := outboxHead()
+	if res := hit(h, "POST", "/api/v1/dossiers/"+string(d.ID)+"/steer", bobRaw,
+		fmt.Sprintf(`{"dossier_id":%q,"kind":"append_only","scope":"info","payload":{"note":"bob-private-remark"}}`, d.ID)); res.Code != 200 {
+		t.Fatalf("bob remark: %d %s", res.Code, res.Body.String())
+	}
+	if res := hit(h, "GET", fmt.Sprintf("/api/v1/l3/wait?owner=%s&after=%d&timeout=1", alice.ID, remarkCursor), bobSupRaw, ""); res.Code != 403 {
+		t.Fatalf("bob-l3 wait for alice remark: %d, want 403", res.Code)
+	}
+	res = hit(h, "GET", fmt.Sprintf("/api/v1/l3/wait?after=%d&timeout=1", remarkCursor), aliceSupRaw, "")
+	if res.Code != 200 {
+		t.Fatalf("alice-l3 wait for remark: %d %s", res.Code, res.Body.String())
+	}
+	var remarkWait domain.WaitInboxResult
+	if err := json.Unmarshal(res.Body.Bytes(), &remarkWait); err != nil || len(remarkWait.Notices) != 1 || remarkWait.Notices[0].Text != "bob-private-remark" {
+		t.Fatalf("alice-l3 remark wait = %+v, err = %v", remarkWait, err)
+	}
+
+	transferCursor := outboxHead()
+	if _, err := f.svc.TransferDossier(ctx, alice, d.ID, bob.ID, "moving to bob"); err != nil {
+		t.Fatal(err)
+	}
+	if res := hit(h, "GET", fmt.Sprintf("/api/v1/l3/wait?owner=bob&after=%d&timeout=1", transferCursor), aliceSupRaw, ""); res.Code != 403 {
+		t.Fatalf("alice-l3 wait for bob transfer: %d, want 403", res.Code)
+	}
+	res = hit(h, "GET", fmt.Sprintf("/api/v1/l3/wait?after=%d&timeout=1", transferCursor), bobSupRaw, "")
+	if res.Code != 200 {
+		t.Fatalf("bob-l3 wait for transfer: %d %s", res.Code, res.Body.String())
+	}
+	var transferWait domain.WaitInboxResult
+	if err := json.Unmarshal(res.Body.Bytes(), &transferWait); err != nil || len(transferWait.Notices) != 1 || transferWait.Notices[0].Text != "moving to bob" {
+		t.Fatalf("bob-l3 transfer wait = %+v, err = %v", transferWait, err)
+	}
 }

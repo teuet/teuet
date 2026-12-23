@@ -18,7 +18,8 @@ var aliceOwner = domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 
 func routeTestSupervisor(t *testing.T, f *fixture, actor domain.Principal, member domain.ID) {
 	t.Helper()
-	unwrap(f.svc.IssueToken(t.Context(), aliceOwner, IssueTokenRequest{
+	issuer := domain.Principal{ID: member, Kind: domain.PrincipalHuman}
+	unwrap(f.svc.IssueToken(t.Context(), issuer, IssueTokenRequest{
 		Owner: member, Principal: actor, TokenHash: domain.SHA256Hex([]byte(actor.ID)),
 	}))(t)
 	check(t, f.db.RecordL3Heartbeat(t.Context(), actor.ID, member, f.clock.at))
@@ -57,7 +58,6 @@ func TestSupervisorAskRootsAndExceptions(t *testing.T) {
 		{domain.EscalateIntentAskPrefix, d, domain.InboxP1, true},
 		{mergeRetryLimitAskPrefix, d, domain.InboxP1, true},
 		{domain.PlatformRefusedAskPrefix, d, domain.InboxP1, false},
-		{domain.FixForwardNoNewTestAskPrefix, d, domain.InboxP1, false},
 		{"outcome_unknown:", d, domain.InboxP1, false},
 		{domain.ReworkCapAskPrefix, d, domain.InboxP0, false},
 		{domain.ReworkCapAskPrefix, irreversible, domain.InboxP1, false},

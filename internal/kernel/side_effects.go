@@ -220,15 +220,6 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 	if d.Intent.Rev != req.IntentRev {
 		return "stale_intent_rev", "", nil
 	}
-	conflicts, err := c.tx.Conflicts(c.ctx, &d.ID)
-	if err != nil {
-		return "", "", err
-	}
-	for _, conflict := range conflicts {
-		if conflict.ResolvedAt == nil {
-			return "open_steer_contest", "", nil
-		}
-	}
 	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
 	if err != nil {
 		return "", "", err
@@ -298,6 +289,22 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		}
 		*decision = &logged
 		disposition := logged.Disposition
+		reopenNeedsAuth := req.Action == domain.ActionPublish ||
+			reversibilityOf(req.Action, req.Target) == domain.Irreversible ||
+			merge.IsExternal(domain.SideEffect{Action: req.Action, Target: req.Target})
+		if reopenNeedsAuth {
+			if reauth, err := c.needsReauthOnNewRev(d); err != nil {
+				return "", "", err
+			} else if reauth {
+				authorized, err := c.hasIrreversibleAuthorization(d, req.OpID)
+				if err != nil {
+					return "", "", err
+				}
+				if !authorized {
+					return authorizationRequired, "human authorization recorded for the reopened revision", nil
+				}
+			}
+		}
 		if disposition.Kind == domain.DispositionHold {
 			authorized, err := c.hasIrreversibleAuthorization(d, req.OpID)
 			if err != nil {
@@ -857,7 +864,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		return d, err
 	}
 	prior := 0
-	var predecessor *domain.Run
 	for i := range runs {
 		run := runs[i]
 		if run.Role != domain.RunWorker || run.IntentRev != d.Intent.Rev {
@@ -865,10 +871,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		}
 		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
 			prior++
-		}
-		if run.Outcome != nil && *run.Outcome == domain.RunSucceeded &&
-			(predecessor == nil || run.StartedAt.After(predecessor.StartedAt)) {
-			predecessor = &runs[i]
 		}
 	}
 	external := merge.NeedsNewDelivery(se)
@@ -955,12 +957,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,
 		LowestEffort:  lowest,
-	}
-	if predecessor != nil && predecessor.SessionID != "" && predecessor.NodeID != "" {
-		// Copy the delivering worker's session and node forward as a resume hint (SPEC
-		// §8.7): the rebase is a delta on the same work, not a fresh attempt.
-		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = predecessor.SessionID, predecessor.NodeID, predecessor.ID
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, finding)
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err

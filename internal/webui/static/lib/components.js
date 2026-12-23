@@ -73,9 +73,6 @@ const STATUS_TONES = {
 
   parked: "warn",
   waiting: "warn",
-  replaying: "rsi",
-  shadowing: "rsi",
-  canary: "rsi",
   awaiting_approval: "warn",
   draft: "muted",
   inconclusive: "warn",
@@ -642,13 +639,15 @@ export function outputRows(view, rel, wrap = (row) => row) {
 
   const runs = (view?.runs || []).map((r) => {
     const secs = r.started_at && r.ended_at ? fmtDurationSec(Math.max(0, Math.round((new Date(r.ended_at) - new Date(r.started_at)) / 1000))) : t("dossier.durationRunning");
+    const unlisted = Boolean(r.model && !r.model_tier);
+    const tier = r.model_tier ? ` (${r.model_tier})` : (unlisted ? ` (${t("dossier.runTierUnavailable")})` : "");
     const tokens = renderReading(r.tokens == null ? { unavailable: t("dossier.runTokensUnavailable") } : { value: r.tokens }, (v) => fmtNum(v));
-    const cost = renderReading(r.cost == null ? { unavailable: t("dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis }, (v) => fmtUSD(v));
+    const cost = renderReading(r.cost == null ? { unavailable: t(unlisted ? "dossier.runCostUnlisted" : "dossier.runCostUnavailable") } : { value: r.cost, basis: r.cost_basis }, (v) => fmtUSD(v));
     return renderWorkRow({
       key: `run:${r.id}`,
       handle: shortID(r.id),
       status: r.outcome || (r.lease_epoch ? "active" : "queued"),
-      summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${r.model_tier ? ` (${r.model_tier})` : ""}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
+      summary: `${r.role || "run"} · ${r.runtime || "-"}${r.model ? ` / ${r.model}` : ""}${r.effort ? ` · ${r.effort}` : ""}${tier}${r.reviewer_independence === "session_only" ? ` · ${t("detail.sameVendor")}` : ""}`,
       meta: [r.started_at ? `${rel(r.started_at)} (${secs})` : secs, el("span", { class: "num" }, tokens), el("span", { class: "num" }, cost)],
       detail: renderEvidenceInset(record({ id: r.id, node: `${r.node_id || "-"} · e${r.lease_epoch ?? 0}`, provenance: r.provenance, reviewer_independence: r.reviewer_independence, tokens, cost })),
     });

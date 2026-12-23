@@ -40,9 +40,9 @@ func TestWallCapOverHTTP(t *testing.T) {
 	p.run("join", server.URL, "--no-service", "--token-file", invite, "--member", string(member),
 		"--node", string(nodeID), "--runtime", runtime, "--repo", string(repo.ID)+"="+g.root)
 
-	created := decodeJSON[domain.Dossier](t, p.runJSON("dossier", "add", "--kr", string(f.keyResult), "--goal", "Stop at the cap", "--repo-target", `{"repo_id":"`+string(repo.ID)+`"}`,
+	created := doEventItem(t, p.runJSON("do", "--detach", "--kr", string(f.keyResult), "--goal", "Stop at the cap", "--repo-target", `{"repo_id":"`+string(repo.ID)+`"}`,
 		"--check", `{"id":"done","kind":"human","spec":"done","required":true}`, "--title", "Cap", "--tag", "go", "--task-type", "feature",
-		"--complexity", "S", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "2s", "--min-model-tier", "low", "--capability", m1Runtime))
+		"--complexity", "S", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "2s", "--min-model-tier", "low", "--capability", m1Runtime), "created")
 	d := f.dossier(created.ID)
 	if d.Budget.WallCap == nil || *d.Budget.WallCap != 2*time.Second {
 		t.Fatalf("wall cap = %v, want 2s", d.Budget.WallCap)

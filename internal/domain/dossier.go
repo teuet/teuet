@@ -133,6 +133,7 @@ const (
 	CheckProbe    CheckKind = "probe"
 	CheckMutation CheckKind = "mutation"
 	CheckHuman    CheckKind = "human"
+	CheckReview   CheckKind = "review"
 )
 
 // IsCommand reports whether the verifier runs this kind of check.
@@ -143,6 +144,9 @@ func (k CheckKind) IsCommand() bool {
 // ScopedCheckID names the verifier's own scoped go test check (SPEC §4.11). It is not a
 // declared acceptance check: L0 accepts it in a receipt only as a failed probe.
 const ScopedCheckID ID = "scoped-go-test"
+
+// ScopedCheckSpec asks the verifier to select the affected Go packages at delivery time.
+const ScopedCheckSpec = "scoped Go tests"
 
 // Check is one acceptance criterion in an intent revision (SPEC §2.1).
 type Check struct {
@@ -174,9 +178,10 @@ const MaxTitleRunes = 80
 // Title is an optional short name (at most MaxTitleRunes) set by whoever files the work. It is presentation, not
 // acceptance: it is not part of the content hash and `dossier retitle` changes it without a new revision.
 type IntentDraft struct {
-	Goal       string  `json:"goal"`
-	Title      string  `json:"title,omitempty"`
-	Acceptance []Check `json:"acceptance"`
+	Goal        string  `json:"goal"`
+	Title       string  `json:"title,omitempty"`
+	Acceptance  []Check `json:"acceptance"`
+	DesignFirst bool    `json:"design_first,omitempty"`
 }
 
 // HasMutationCheck reports whether the author opted in to mutation verification.
@@ -225,7 +230,8 @@ type RepoTarget struct {
 	PathsHint []string `json:"paths_hint"`
 	// Branch is the full ref the item lands on in this repository, set when the item gets the
 	// repository. Empty leaves it to a ref binding, else refs/heads/main.
-	Branch string `json:"branch,omitempty"`
+	Branch                string `json:"branch,omitempty"`
+	PreserveDirtyCheckout bool   `json:"preserve_dirty_checkout,omitempty"`
 	// Place is the name of the repository when it is an external place, and Publishes whether that
 	// place had a publisher when L0 set both (SPEC §4.10).
 	Place     string `json:"place,omitempty"`
@@ -346,10 +352,11 @@ const WeightRemoved = "the weight of an item was removed: every item is reviewed
 // Tagged snake_case like every other wire type; internal/webui's claim form
 // (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
-	DueOn  string      `json:"due_on,omitempty"`
-	KRID   ID          `json:"kr_id"`
-	Owner  ID          `json:"owner"`
-	Intent IntentDraft `json:"intent"`
+	Priority int         `json:"priority,omitempty"`
+	DueOn    string      `json:"due_on,omitempty"`
+	KRID     ID          `json:"kr_id"`
+	Owner    ID          `json:"owner"`
+	Intent   IntentDraft `json:"intent"`
 	// Weight was removed. L0 refuses a draft that names one (WeightRemoved).
 	Weight         string          `json:"weight,omitempty"`
 	ComplexityTier *ComplexityTier `json:"complexity_tier,omitempty"`
@@ -573,3 +580,6 @@ func allDocsTargets(targets []RepoTarget) bool {
 	}
 	return true
 }
+
+// UnfiledKR is the project-wide destination for items without a goal.
+const UnfiledKR ID = "unfiled-kr"

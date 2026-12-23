@@ -447,8 +447,9 @@ const (
 // PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
 // It carries no vendor secret, token, or account string (SPEC §1.3 K5).
 type QuotaWindow struct {
-	Window   string     `json:"window,omitempty"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	Window      string     `json:"window,omitempty"`
+	ResetsAt    *time.Time `json:"resets_at,omitempty"`
+	QuotaFamily string     `json:"quota_family,omitempty"`
 	// Display metadata. Routing uses the adjusted readings on PoolSnapshot.
 	ActualRemainingPercent *float64 `json:"actual_remaining_percent,omitempty"`
 	ReservePercent         *float64 `json:"reserve_percent,omitempty"`
@@ -483,6 +484,7 @@ type PoolSnapshot struct {
 	// node ever uploading file contents (SPEC §8.1, §9.1, §12.2; dossier
 	// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the adapter reported none.
 	InstructionSurfaceDigest string     `json:"instruction_surface_digest,omitempty"`
+	EffortInModel            bool       `json:"effort_in_model,omitempty"`
 	DeclarationsAt           *time.Time `json:"declarations_at,omitempty"`
 }
 
@@ -642,6 +644,9 @@ const (
 	// reported packages that fail on the base commit (SPEC §5.1, §4.11). Informational.
 	AlertBaseBroken AlertKind = "base_broken"
 
+	// AlertUpstreamChanged notifies an owner's supervisor when an upstream change touches unfinished dependents.
+	AlertUpstreamChanged AlertKind = "upstream_changed"
+
 	// AlertBudgetStop is no longer raised: cost is observe-only and token/wall caps only
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
@@ -713,7 +718,7 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "a process that lives"},
 	WakeMergeConflict:     {"replay the commit on the current main", 1, "the second conflict"},
 	WakePostMergeFailure:  {"repeat the check once", 0, "the repetition fails too"},
-	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, ""},
+	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "an upstream item changed"},
 	WakeAcceptanceFailure: {"", 0, "a required check fails"},
 	WakeReviewBlock:       {"", 0, "a review ends without approval"},
 	WakeInconclusive:      {"", 0, "the evidence does not decide"},
@@ -753,18 +758,20 @@ const (
 	CoordRedesign       CoordinatorAction = "redesign"
 	CoordEscalateIntent CoordinatorAction = "escalate_intent"
 	CoordStop           CoordinatorAction = "stop"
-	CoordSay            CoordinatorAction = "say"         // add a line to the running worker
-	CoordRestart        CoordinatorAction = "restart"     // end the worker run and start it again
-	CoordRoute          CoordinatorAction = "route"       // another allowed runtime or tier
-	CoordOrder          CoordinatorAction = "order"       // what the item waits for, in its key result
-	CoordLimit          CoordinatorAction = "limit"       // the worker runs of its key result
-	CoordCloseCheck     CoordinatorAction = "close_check" // a check that failed after the merge
+	CoordSay            CoordinatorAction = "say"            // add a line to the running worker
+	CoordRestart        CoordinatorAction = "restart"        // end the worker run and start it again
+	CoordRoute          CoordinatorAction = "route"          // another allowed runtime or tier
+	CoordOrder          CoordinatorAction = "order"          // what the item waits for, in its key result
+	CoordLimit          CoordinatorAction = "limit"          // the worker runs of its key result
+	CoordCloseCheck     CoordinatorAction = "close_check"    // a check that failed after the merge
+	CoordNoAction       CoordinatorAction = "no_action"      // clearly not affected by upstream_changed
+	CoordCloseAsRight   CoordinatorAction = "close_as_right" // close a reopened item as already right
 )
 
 // CoordinatorActions lists every decision L0 accepts from L2.
 func CoordinatorActions() []CoordinatorAction {
 	return []CoordinatorAction{CoordPatch, CoordRedesign, CoordEscalateIntent, CoordStop,
-		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck}
+		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck, CoordNoAction, CoordCloseAsRight}
 }
 
 func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }
@@ -778,6 +785,7 @@ type CoordinatorDecision struct {
 	DossierID    ID                `json:"dossier_id"`
 	Decision     CoordinatorAction `json:"decision"`
 	Brief        string            `json:"brief,omitempty"`
+	Evidence     []string          `json:"evidence,omitempty"`
 	BaseRev      Revision          `json:"base_rev"`
 	FailureClass FailureClass      `json:"failure_class,omitempty"`
 	Hypothesis   string            `json:"hypothesis,omitempty"`

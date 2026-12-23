@@ -1158,7 +1158,7 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 		"deadman --period not-a-date",
 		"deadman --notifier-arg foo",
 		"watch --notifier-arg foo",
-		"dossier add --kr k-1 --goal G --min-model-tier ultra",
+		"do --kr k-1 --min-model-tier ultra G",
 	} {
 		t.Run("invalid "+args, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -1179,14 +1179,18 @@ func TestNewCommandsHelpAndParseErrors(t *testing.T) {
 		t.Fatalf("parseRepoMapping = (%+v, %v)", mapping, err)
 	}
 
-	// Verify dossier add Phase 1 flags (--min-model-tier, --capability).
+	// Verify item creation Phase 1 flags (--min-model-tier, --capability).
 	l0 := new(routes)
 	s := &operator{l0: l0, actor: testActor, clock: fixedClock{}}
-	parsed, err := parseOperator([]string{"dossier", "add", "--kr", "kr-1", "--goal", "Use GPU", "--min-model-tier", "high", "--capability", "gpu", "--capability", "linux"})
-	if err != nil {
+	p := newOperatorOptions("do")
+	_, validate, create := createItemOptions(p)
+	if err := p.parse([]string{"--kr", "kr-1", "--goal", "Use GPU", "--min-model-tier", "high", "--capability", "gpu", "--capability", "linux"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parsed.run(t.Context(), s, "/tmp"); err != nil {
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(t.Context(), s, "/tmp"); err != nil {
 		t.Fatal(err)
 	}
 	gotDraft := l0.invoked[2].(domain.DossierDraft)

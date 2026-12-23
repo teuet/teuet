@@ -42,17 +42,13 @@ func TestNow(t *testing.T) {
 		Deadline: testTime.Add(time.Hour), DossierIDs: []domain.ID{waiting}, State: domain.AskOpen,
 		Question: "Ready to ship?", Options: []string{"yes", "no"},
 	}
-	conflict := domain.SteerConflict{
-		ID: "id-conf-000conf2222", DossierID: waiting,
-		EffectiveSteerID: "id-steer-00effe3333", ChallengingSteerID: "id-steer-00chal4444",
-	}
 	parkReason := &domain.ParkReason{Kind: domain.ParkSteer, Text: "Pause work"}
 	ops := &projection{
 		view: domain.NowView{
 			ContractVersion: domain.ReadContractVersion, AsOf: testTime,
 			Inbox: measured([]domain.InboxGroup{{
 				Addressee: testActor.ID, Tier: "P1", RootCauseKey: "acceptance", DossierIDs: []domain.ID{waiting},
-				Asks: []domain.Ask{ask}, Conflicts: []domain.SteerConflict{conflict}, Alerts: []domain.Alert{},
+				Asks: []domain.Ask{ask}, Alerts: []domain.Alert{},
 				Evidence: domain.Evidence{EventIDs: []domain.ID{"ask-event"}, ArtifactHashes: []domain.Hash{}},
 			}}),
 			Waiting: measured([]domain.DossierWait{
@@ -120,8 +116,8 @@ func TestNow(t *testing.T) {
 	if row := group.Asks[0]; row.ID != ask.ID || row.Kind != ask.Kind || row.Tier != ask.Tier || row.Deadline != ask.Deadline || !reflect.DeepEqual(row.DossierIDs, ask.DossierIDs) {
 		t.Fatalf("Ask row = %+v", row)
 	}
-	if group.Conflicts[0] != conflict || !reflect.DeepEqual(group.Evidence.EventIDs, []domain.ID{"ask-event"}) {
-		t.Fatalf("inbox evidence or contest changed: %+v", group)
+	if !reflect.DeepEqual(group.Evidence.EventIDs, []domain.ID{"ask-event"}) {
+		t.Fatalf("inbox evidence changed: %+v", group)
 	}
 	wait := (*got.Waiting.Value)[0]
 	if wait.DossierID != waiting || wait.State != domain.DossierOpen || wait.WaitingOn != domain.WaitNode || wait.Evidence.EventIDs[0] != "tier-wait-event" {
@@ -320,7 +316,7 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 		}), testTime)
 	}
 	var help strings.Builder
-	Run(t.Context(), []string{"dossier", "add", "--help"}, nil, &help, &help)
+	Run(t.Context(), []string{"do", "--help"}, nil, &help, &help)
 
 	const outside, sameVendor = "(intent rev 1, just now)  Changed on the external system\n", "same vendor as the author"
 	for _, tc := range []struct{ name, text, want, not string }{
@@ -551,8 +547,12 @@ func TestOperatorTextSummaries(t *testing.T) {
 			want: `ask 5678efgh answered: "yes"`},
 		{args: strings.Fields("ask withdraw --ask id-a-00005678efgh"),
 			want: "ask 5678efgh withdrawn"},
-		{args: strings.Fields("defect report --dossier id-d-0000cccc3333 --follow-up id-d-0000ffff9999"),
-			want: "defect reported on dossier cccc3333 (follow-up ffff9999)"},
+		{args: strings.Fields("defect report --dossier id-d-0000cccc3333"),
+			want: "defect reported on dossier cccc3333"},
+		{args: strings.Fields("reopen id-d-0000cccc3333 --reason broken --evidence file.go:10"),
+			want: "item cccc3333 reopened (intent rev 2, rev 2)"},
+		{args: strings.Fields("reopen id-d-0000cccc3333 --close --reason verified --evidence run:r-1"),
+			want: "item cccc3333 closed as right (rev 3)"},
 		{args: strings.Fields("events --after 41"), want: "no events after cursor 41"},
 	}
 	for _, tc := range tests {

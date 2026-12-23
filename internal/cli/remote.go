@@ -174,6 +174,7 @@ type operatorLedger interface {
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
@@ -191,8 +192,13 @@ type operatorLedger interface {
 	ApproveProposal(ctx context.Context, actor domain.Principal, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(ctx context.Context, actor domain.Principal, req kernel.RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(ctx context.Context, actor domain.Principal, req kernel.RollbackGenomeRequest) (domain.GenomeVersion, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
+	AddRule(ctx context.Context, actor domain.Principal, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, actor domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, actor domain.Principal, req kernel.DefectReport) error
+	ReopenDossier(ctx context.Context, actor domain.Principal, req kernel.ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(ctx context.Context, actor domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, actor domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, actor domain.Principal, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
 	EvaluateAuditColdStart(ctx context.Context, actor domain.Principal, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
@@ -243,6 +249,7 @@ type commandClient interface {
 	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
@@ -261,8 +268,13 @@ type commandClient interface {
 	ApproveProposal(ctx context.Context, req kernel.ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(ctx context.Context, req kernel.RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(ctx context.Context, req kernel.RollbackGenomeRequest) (domain.GenomeVersion, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
+	AddRule(ctx context.Context, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, req kernel.DefectReport) error
+	ReopenDossier(ctx context.Context, req kernel.ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(ctx context.Context, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
 	EvaluateAuditColdStart(ctx context.Context, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
@@ -414,12 +426,32 @@ func (r remoteLedger) RollbackGenome(ctx context.Context, _ domain.Principal, re
 	return r.commandClient.RollbackGenome(ctx, req)
 }
 
+func (r remoteLedger) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
+	return r.commandClient.Rules(ctx)
+}
+
+func (r remoteLedger) AddRule(ctx context.Context, _ domain.Principal, req kernel.AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error) {
+	return r.commandClient.AddRule(ctx, req)
+}
+
+func (r remoteLedger) DecideRule(ctx context.Context, _ domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error) {
+	return r.commandClient.DecideRule(ctx, ruleID, keep, reason)
+}
+
 func (r remoteLedger) SetAutonomy(ctx context.Context, _ domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error) {
 	return r.commandClient.SetAutonomy(ctx, policy)
 }
 
 func (r remoteLedger) ReportDefect(ctx context.Context, _ domain.Principal, req kernel.DefectReport) error {
 	return r.commandClient.ReportDefect(ctx, req)
+}
+
+func (r remoteLedger) ReopenDossier(ctx context.Context, _ domain.Principal, req kernel.ReopenRequest) (domain.Dossier, error) {
+	return r.commandClient.ReopenDossier(ctx, req)
+}
+
+func (r remoteLedger) CloseAsRight(ctx context.Context, _ domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error) {
+	return r.commandClient.CloseAsRight(ctx, req)
 }
 
 func (r remoteLedger) SetRollingCap(ctx context.Context, _ domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error) {
@@ -516,4 +548,8 @@ func (r remoteLedger) MoveDossier(ctx context.Context, _ domain.Principal, id do
 
 func (r remoteLedger) FoldDossier(ctx context.Context, _ domain.Principal, id domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error) {
 	return r.commandClient.FoldDossier(ctx, id, baseRev, parentID)
+}
+
+func (r remoteLedger) TransferDossier(ctx context.Context, _ domain.Principal, id, to domain.ID, reason string) (domain.Dossier, error) {
+	return r.commandClient.TransferDossier(ctx, id, to, reason)
 }

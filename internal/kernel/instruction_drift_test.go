@@ -64,16 +64,27 @@ func TestShadowBlocksWhenPoolDigestChanges(t *testing.T) {
 		baseline.InstructionSurfaceDigest = "baseline"
 		return tx.UpdateRun(ctx, baseline.LeaseEpoch, baseline, c.event(domain.EventRunCompleted, domain.EntityRun, baseline.ID, &d.ID))
 	}))
-	p := insertShadowProposal(t, db, ids, domain.LayerPolicy, []domain.ID{d.ID}, at.Add(-time.Minute))
-	check(t, svc.Sweep(ctx))
-	// Lease the ordinary worker run first so the shadow run, which ranks behind it, is pulled next.
-	unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: shadowNodeID}))(t)
-	pulled := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: shadowNodeID}))(t)
-	if pulled.Run == nil || pulled.Run.ShadowProposalID == nil || *pulled.Run.ShadowProposalID != p.ID {
-		t.Fatalf("expected a paired shadow lease, got %+v", pulled.Run)
+	p := domain.Proposal{
+		ID: ids.NewID(), Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe,
+		Title: "Drift shadow proposal", NamedFailures: []domain.ID{d.ID}, CreatedBy: owner,
+		BaseGenomeVer: 1, State: domain.ProposalDraft,
+		CreatedAt: at.Add(-time.Minute), UpdatedAt: at.Add(-time.Minute), ExpiresAt: at.Add(72 * time.Hour),
 	}
+	shadow := domain.Run{
+		ID: ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
+		NodeID: shadowNodeID, PoolID: "pool-strong", PolicyPackVer: "proposal:" + string(p.ID),
+		IntentRev: d.Intent.Rev, LeaseEpoch: 1, LeaseExpiresAt: ptr(at.Add(time.Hour)), ReservedCost: 1,
+		StartedAt: at, ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID,
+	}
+	check(t, db.Update(ctx, func(tx store.Tx) error {
+		c := command{s: svc.(*service), ctx: ctx, actor: l0, at: at}
+		if err := tx.InsertProposal(ctx, p, c.event(domain.EventProposalCreated, domain.EntityProposal, p.ID, nil)); err != nil {
+			return err
+		}
+		return tx.InsertRun(ctx, shadow, c.event(domain.EventRunLeased, domain.EntityRun, shadow.ID, &d.ID))
+	}))
 	obs := unwrap(svc.RecordShadowResult(ctx, node, RecordShadowResultRequest{
-		RunID: pulled.Run.ID, LeaseEpoch: pulled.Run.LeaseEpoch,
+		RunID: shadow.ID, LeaseEpoch: shadow.LeaseEpoch,
 		Result: evolution.ShadowObservationDraft{InstructionSurfaceDigest: "enqueue", ShadowCost: ptr(1.0)},
 	}))(t)
 	assertInstructionDeviation(t, obs.InstructionPinDeviation, true, "")

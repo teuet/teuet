@@ -247,6 +247,15 @@ func (s *service) Claim(ctx context.Context, actor domain.Principal, req work.Cl
 		if s.intake == nil {
 			return work.ClaimResult{}, invalid("repository intake is unavailable")
 		}
+		if req.DossierID != nil {
+			d, err := c.tx.Dossier(ctx, *req.DossierID)
+			if err != nil {
+				return work.ClaimResult{}, err
+			}
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return work.ClaimResult{}, err
+			}
+		}
 		return s.intake.Claim(ctx, c.tx, s, actor, req, c.at)
 	})
 }
@@ -258,6 +267,15 @@ func (s *service) ClaimRef(ctx context.Context, actor domain.Principal, req work
 	return plannerWrite(ctx, s, actor, func(c command) (work.ClaimRefResult, error) {
 		if s.intake == nil {
 			return work.ClaimRefResult{}, invalid("repository intake is unavailable")
+		}
+		if req.DossierID != nil {
+			d, err := c.tx.Dossier(ctx, *req.DossierID)
+			if err != nil {
+				return work.ClaimRefResult{}, err
+			}
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return work.ClaimRefResult{}, err
+			}
 		}
 		return s.intake.ClaimRef(ctx, c.tx, s, actor, req, c.at)
 	})

@@ -38,18 +38,17 @@ type Evidence struct {
 	Digest        Hash `json:"digest,omitempty"`
 }
 
-// InboxGroup groups open Asks, steer disputes, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
+// InboxGroup groups open Asks, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
 type InboxGroup struct {
-	Addressee      ID              `json:"addressee"`
-	RootCauseKey   string          `json:"root_cause_key,omitempty"`
-	Tier           InboxTier       `json:"tier"`
-	Asks           []Ask           `json:"asks"`
-	Conflicts      []SteerConflict `json:"conflicts"`
-	Alerts         []Alert         `json:"alerts"`
-	Findings       []AuditFinding  `json:"findings,omitempty"`
-	DossierIDs     []ID            `json:"dossier_ids"`
-	Evidence       Evidence        `json:"evidence"`
-	DossierHandles []string        `json:"dossier_handles,omitempty"`
+	Addressee      ID             `json:"addressee"`
+	RootCauseKey   string         `json:"root_cause_key,omitempty"`
+	Tier           InboxTier      `json:"tier"`
+	Asks           []Ask          `json:"asks"`
+	Alerts         []Alert        `json:"alerts"`
+	Findings       []AuditFinding `json:"findings,omitempty"`
+	DossierIDs     []ID           `json:"dossier_ids"`
+	Evidence       Evidence       `json:"evidence"`
+	DossierHandles []string       `json:"dossier_handles,omitempty"`
 }
 
 // ShortGitOIDLen is the deterministic prefix length for ShortOID in L0 projections (SPEC §1.3 K2, K4).
@@ -280,9 +279,10 @@ type DossierView struct {
 	IntentHistory []IntentRevision `json:"intent_history"`
 	Moves         []DossierMove    `json:"moves"`
 	Attempts      []Attempt        `json:"attempts"`
-	// Deliveries and GoalRevisions are how often the item was delivered and its goal revised.
+	// Deliveries, GoalRevisions and ReopenedCount are how often the item was delivered, its goal revised, and reopened after closing.
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`
+	ReopenedCount int            `json:"reopened_count,omitempty"`
 	Runs          []Run          `json:"runs"`
 	FoldedRuns    []Run          `json:"folded_runs,omitempty"`
 	Artifacts     []Artifact     `json:"artifacts"`
@@ -295,7 +295,6 @@ type DossierView struct {
 	SideEffects  []SideEffect     `json:"side_effects"`
 	Decisions    []EffectDecision `json:"decisions"`
 	Asks         []Ask            `json:"asks"`
-	Conflicts    []SteerConflict  `json:"conflicts"`
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
@@ -374,6 +373,7 @@ type KRProgress struct {
 	ConfirmedCount int              `json:"confirmed_count"`
 	ParkedCount    int              `json:"parked_count"`
 	CancelledCount int              `json:"cancelled_count"`
+	ReopenedCount  int              `json:"reopened_count,omitempty"`
 	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
 	DossierIDs     []ID             `json:"dossier_ids"`
 	Owner          ID               `json:"owner"`
@@ -437,12 +437,14 @@ type WaitChain struct {
 
 // GoalsView is the L0-computed Goals & Dependencies read contract for CLI and web SPA (SPEC §1.3 K4, §14.1–§14.2).
 type GoalsView struct {
+	Unfiled         []ID                `json:"unfiled,omitempty"`
 	HistorySince    *time.Time          `json:"history_since,omitempty"`
 	ContractVersion int                 `json:"contract_version"`
 	AsOf            time.Time           `json:"as_of"`
 	Objectives      []ObjectiveProgress `json:"objectives"`
 	// Closed holds archived (human-closed) objectives with all their Key Results.
 	Closed        []ObjectiveProgress `json:"closed"`
+	ReopenedCount int                 `json:"reopened_count,omitempty"`
 	FormerHandles []FormerHandle      `json:"former_handles"`
 	DAG           []DAGNode           `json:"dag"`
 	// DAGTotal is DAG's true size before the bound the public read contract keeps it to: every
@@ -591,6 +593,10 @@ type PipelineStep struct {
 	DurationSeconds *float64       `json:"duration_seconds,omitempty"`
 	SkipReason      string         `json:"skip_reason,omitempty"`
 	ReviewDecision  Decision       `json:"review_decision,omitempty"`
+	// ReviewReason holds the findings of a design review verdict when any.
+	ReviewReason string `json:"review_reason,omitempty"`
+	// DesignBy names who asked for a design step ("supervisor" or "worker").
+	DesignBy string `json:"design_by,omitempty"`
 	// OtherVendorThan is the author's vendor while the stage's queued run waits for another one (SPEC §4.3).
 	OtherVendorThan string `json:"other_vendor_than,omitempty"`
 	// Findings counts the audit stage's findings by state; set only when there are any.
@@ -656,6 +662,7 @@ type BoardView struct {
 	AsOf            time.Time         `json:"as_of"`
 	Stages          []BoardStageCount `json:"stages"`
 	Lanes           []BoardLane       `json:"lanes"`
+	Unfiled         *BoardLane        `json:"unfiled,omitempty"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
 	Archived []BoardLane  `json:"archived"`
 	Status   []StatusLine `json:"status"`
@@ -800,6 +807,7 @@ type EfficiencyView struct {
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).
 	HistorySince     *time.Time           `json:"history_since,omitempty"`
 	ConfirmedByBasis map[ConfirmBasis]int `json:"confirmed_by_basis"`
+	ReopenedCount    int                  `json:"reopened_count,omitempty"`
 	Primary          []MetricReading      `json:"primary"`
 	Diagnostic       []MetricReading      `json:"diagnostic"`
 	Weight           []MetricReading      `json:"weight"`
@@ -824,33 +832,24 @@ type EfficiencyView struct {
 	Stale bool `json:"stale,omitempty"`
 }
 
-// LayerCooldown reports an active 7-day post-promotion regression watch window for one evolution layer (SPEC §6.8).
-type LayerCooldown struct {
-	Layer       EvolutionLayer `json:"layer"`
-	PromotedVer int64          `json:"promoted_ver"`
-	Until       time.Time      `json:"until"`
-}
-
 // EvolutionView is the L0-computed Evolution read contract for CLI and web SPA (SPEC §1.3 K4, §6, §14.1–§14.2).
 type EvolutionView struct {
-	ContractVersion   int              `json:"contract_version"`
-	AsOf              time.Time        `json:"as_of"`
-	ColdStartActive   bool             `json:"cold_start_active"`
-	ColdStartUntil    *time.Time       `json:"cold_start_until,omitempty"`
-	LearnedRouting    bool             `json:"learned_routing"`
-	ActiveRouter      *GenomeVersion   `json:"active_router,omitempty"`
-	ActivePolicy      *GenomeVersion   `json:"active_policy,omitempty"`
-	RouterTrajectory  []GenomeVersion  `json:"router_trajectory"`
-	PolicyVersions    []GenomeVersion  `json:"policy_versions"`
-	ActiveExperiments []Experiment     `json:"active_experiments"`
-	LayerCooldowns    []LayerCooldown  `json:"layer_cooldowns"`
-	Proposals         []Proposal       `json:"proposals"`
-	GlobalRules       []GlobalRule     `json:"global_rules"`
-	AntiPatterns      []AntiPattern    `json:"anti_patterns"`
-	VerifierScripts   []VerifierScript `json:"verifier_scripts"`
-	AuditLenses       []Lens           `json:"audit_lenses"`
-	ForbiddenZone     []string         `json:"forbidden_zone"`
-	Evidence          Evidence         `json:"evidence"`
+	ContractVersion  int              `json:"contract_version"`
+	AsOf             time.Time        `json:"as_of"`
+	ColdStartActive  bool             `json:"cold_start_active"`
+	ColdStartUntil   *time.Time       `json:"cold_start_until,omitempty"`
+	LearnedRouting   bool             `json:"learned_routing"`
+	ActiveRouter     *GenomeVersion   `json:"active_router,omitempty"`
+	ActivePolicy     *GenomeVersion   `json:"active_policy,omitempty"`
+	RouterTrajectory []GenomeVersion  `json:"router_trajectory"`
+	PolicyVersions   []GenomeVersion  `json:"policy_versions"`
+	Proposals        []Proposal       `json:"proposals"`
+	GlobalRules      []GlobalRule     `json:"global_rules"`
+	AntiPatterns     []AntiPattern    `json:"anti_patterns"`
+	VerifierScripts  []VerifierScript `json:"verifier_scripts"`
+	AuditLenses      []Lens           `json:"audit_lenses"`
+	ForbiddenZone    []string         `json:"forbidden_zone"`
+	Evidence         Evidence         `json:"evidence"`
 
 	// ProposalBlockers gives each in-flight proposal one plain-language reason it is not
 	// promoting right now, keyed by proposal id (terminal proposals are omitted). TopBlockers
@@ -912,23 +911,33 @@ type MineView struct {
 	RecentlyDelivered []MineRow `json:"recently_delivered"`
 }
 
+// WaitNotice is a remark or transfer delivered to the present owner's side by WaitInbox (SPEC §7.4).
+type WaitNotice struct {
+	Kind      string    `json:"kind"` // "remark" or "transfer"
+	DossierID ID        `json:"dossier_id"`
+	Handle    string    `json:"handle,omitempty"`
+	Author    Principal `json:"author"`
+	Text      string    `json:"text"`
+	At        time.Time `json:"at"`
+}
+
 // WaitInboxResult is the outcome of a long-poll on the outbox cursor for items the inbox router
-// (InboxGroup's Addressee) would address to Owner: an open Ask, a contested steer they own, or a
-// P0/P1 finding or alert, plus, when the request named a dossier, that dossier once its state
-// changes (SPEC §7.4, §14.1). Cursor is the next value to pass back; the cursor itself stays
-// client-side. TimedOut means nothing matched before the caller's context ended.
+// (InboxGroup's Addressee) would address to Owner: an open Ask, a P0/P1 finding or alert, a
+// remark or transfer on an item they own, or, when the request named a dossier, that dossier
+// once its state changes (SPEC §7.4, §14.1). Cursor is the next value to pass back; the cursor
+// itself stays client-side. TimedOut means nothing matched before the caller's context ended.
 type WaitInboxResult struct {
-	ContractVersion int             `json:"contract_version"`
-	AsOf            time.Time       `json:"as_of"`
-	Owner           ID              `json:"owner"`
-	Cursor          int64           `json:"cursor"`
-	TimedOut        bool            `json:"timed_out"`
-	HasMore         bool            `json:"has_more"` // Additional outbox rows follow Cursor.
-	Count           int             `json:"count"`    // Number of items returned in this response.
-	Asks            []Ask           `json:"asks,omitempty"`
-	Conflicts       []SteerConflict `json:"conflicts,omitempty"`
-	Alerts          []Alert         `json:"alerts,omitempty"`
-	Findings        []AuditFinding  `json:"findings,omitempty"`
-	Dossier         *Dossier        `json:"dossier,omitempty"`
-	Status          []StatusLine    `json:"status,omitempty"` // the lines of the status for what matched
+	ContractVersion int            `json:"contract_version"`
+	AsOf            time.Time      `json:"as_of"`
+	Owner           ID             `json:"owner"`
+	Cursor          int64          `json:"cursor"`
+	TimedOut        bool           `json:"timed_out"`
+	HasMore         bool           `json:"has_more"` // Additional outbox rows follow Cursor.
+	Count           int            `json:"count"`    // Number of items returned in this response.
+	Asks            []Ask          `json:"asks,omitempty"`
+	Alerts          []Alert        `json:"alerts,omitempty"`
+	Findings        []AuditFinding `json:"findings,omitempty"`
+	Notices         []WaitNotice   `json:"notices,omitempty"`
+	Dossier         *Dossier       `json:"dossier,omitempty"`
+	Status          []StatusLine   `json:"status,omitempty"` // the lines of the status for what matched
 }

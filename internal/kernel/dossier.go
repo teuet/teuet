@@ -37,9 +37,10 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 		FailOnBase bool             `json:"fail_on_base,omitempty"`
 	}
 	canonical := struct {
-		Goal       string  `json:"goal"`
-		Acceptance []check `json:"acceptance"`
-	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance))}
+		Goal        string  `json:"goal"`
+		Acceptance  []check `json:"acceptance"`
+		DesignFirst bool    `json:"design_first,omitempty"`
+	}{Goal: draft.Goal, Acceptance: make([]check, 0, len(draft.Acceptance)), DesignFirst: draft.DesignFirst}
 	seen := make(map[domain.ID]bool)
 	oneRepository := len(targets) == 1 && targets[0].Place == ""
 	for _, item := range draft.Acceptance {
@@ -59,7 +60,7 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 			if item.FailOnBase && !oneRepository {
 				return domain.Intent{}, invalid("fail_on_base checks require a single repository")
 			}
-		case domain.CheckHuman:
+		case domain.CheckHuman, domain.CheckReview:
 		case domain.CheckMutation:
 			if !oneRepository {
 				return domain.Intent{}, invalid("mutation checks require a single repository")
@@ -175,12 +176,16 @@ func (c command) dependencyWait(deps []domain.ID) (wait domain.WaitingOn, active
 		if err != nil {
 			return domain.WaitNone, false, err
 		}
-		switch dep.State {
-		case domain.DossierConfirmed:
-		case domain.DossierParked, domain.DossierCancelled:
-			wait = domain.WaitDeps
-		default:
-			wait, active = domain.WaitDeps, true
+		met, err := dispatch.DependencyMet(c.ctx, c.tx, dep)
+		if err != nil {
+			return domain.WaitNone, false, err
+		}
+		if met {
+			continue
+		}
+		wait = domain.WaitDeps
+		if dep.State != domain.DossierParked && dep.State != domain.DossierCancelled {
+			active = true
 		}
 	}
 	return wait, active, nil
@@ -295,6 +300,9 @@ func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
 }
 
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	if draft.Priority < 0 {
+		return domain.Dossier{}, invalid("priority must be nonnegative")
+	}
 	if draft.DueOn != "" && c.actor.Kind != domain.PrincipalHuman {
 		return domain.Dossier{}, ErrForbidden
 	}
@@ -308,8 +316,15 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		}
 		draft.Owner = owner
 	}
-	if strings.TrimSpace(string(draft.KRID)) == "" || strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
-		return domain.Dossier{}, invalid("dossier requires a key result and human owner")
+	if strings.TrimSpace(string(draft.Owner)) == "" || draft.Owner == l0.ID {
+		return domain.Dossier{}, invalid("dossier requires a human owner")
+	}
+	if draft.KRID == "" {
+		var err error
+		draft.KRID, err = c.unfiled()
+		if err != nil {
+			return domain.Dossier{}, err
+		}
 	}
 	if err := c.requireOpenKR(draft.KRID); err != nil {
 		return domain.Dossier{}, err
@@ -335,7 +350,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	var reqCaps []string
 	if len(draft.RequiredCapabilities) > 0 {
 		var err error
-		reqCaps, err = orderedRouting(draft.RequiredCapabilities)
+		reqCaps, err = c.validateRouting(draft.RequiredCapabilities)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -364,7 +379,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	}
 	required := 0
 	for _, item := range draft.Intent.Acceptance {
-		if item.Required {
+		if item.Required && item.Kind != domain.CheckReview {
 			required++
 		}
 	}
@@ -393,6 +408,9 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
 	}
+	if draft.Priority != 0 {
+		d.Priority = &draft.Priority
+	}
 	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
 	if err != nil {
 		return domain.Dossier{}, err
@@ -417,9 +435,11 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	var assignment *domain.ExperimentAssignment
 	if c.s.cfg.Genome != nil {
 		if err := c.ensureGenome(); err != nil {
+			return domain.Dossier{}, err
+		}
+		if err := c.sweepComparingChanges(); err != nil {
 			return domain.Dossier{}, err
 		}
 		active, err := c.s.cfg.Genome.Active(c.ctx, c.tx, domain.TrackPolicyPack)
@@ -428,25 +448,8 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		}
 		d.PolicyPackVer = active.Label
 	}
-	if c.s.cfg.Evolution != nil {
-		pin, a, err := c.s.cfg.Evolution.AssignDossier(c.ctx, c.tx, d, c.at)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if pin != "" {
-			d.PolicyPackVer = pin
-		}
-		assignment = a
-	}
 	if err := c.tx.InsertDossier(c.ctx, d, ev); err != nil {
 		return domain.Dossier{}, err
-	}
-	if assignment != nil {
-		ev := c.event(domain.EventExperimentStarted, domain.EntityExperiment, assignment.ExperimentID, &d.ID)
-		ev.Detail.ReasonCode = "dossier_enrolled"
-		if err := c.tx.InsertExperimentAssignment(c.ctx, *assignment, ev); err != nil {
-			return domain.Dossier{}, err
-		}
 	}
 	return d, nil
 }
@@ -484,6 +487,9 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	if err := c.requireMayChangeItem(d.Owner); err != nil {
+		return domain.Dossier{}, err
+	}
 	if d.Rev != base {
 		return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
 	}
@@ -497,15 +503,7 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 		return domain.Dossier{}, err
 	}
 	next.Order = by
-	if !canPlan(c.actor) {
-		if d.Order == nil && len(d.DependsOn) > 0 {
-			return domain.Dossier{}, invalid("the item was created with this order")
-		}
-		if err := c.refuseOverruled(d, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventDependencyChanged}}, nil); err != nil {
-			return domain.Dossier{}, err
-		}
-	}
-	for _, dep := range slices.Concat(d.DependsOn, next.DependsOn) {
+	for _, dep := range next.DependsOn {
 		if upstream, err := c.tx.Dossier(c.ctx, dep); err != nil {
 			return domain.Dossier{}, err
 		} else if !canPlan(c.actor) && upstream.KRID != d.KRID {
@@ -560,6 +558,9 @@ func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domai
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.requireMayChangeItem(d.Owner); err != nil {
+			return domain.Dossier{}, err
+		}
 		next := d
 		if next.First, err = c.setting(d.First, d.KRID, set); err != nil {
 			return domain.Dossier{}, err
@@ -583,7 +584,7 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 			return err
 		}
 		kr = ""
-	} else if _, err := c.tx.KeyResult(c.ctx, scope); errors.Is(err, store.ErrNotFound) {
+	} else if krObj, err := c.tx.KeyResult(c.ctx, scope); errors.Is(err, store.ErrNotFound) {
 		pools, err := c.tx.Pools(c.ctx, nil)
 		if err != nil {
 			return err
@@ -594,6 +595,23 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		kr = ""
 	} else if err != nil {
 		return err
+	} else {
+		if krObj.Owner != "" {
+			if err := c.requireMayChangeItem(krObj.Owner); err != nil {
+				return err
+			}
+		}
+		dossiers, err := c.tx.Dossiers(c.ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dossiers {
+			if d.KRID == kr && !domain.TerminalState(d.State) {
+				if err := c.requireMayChangeItem(d.Owner); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	limits, err := c.tx.RunLimits(c.ctx)
 	if err != nil {
@@ -747,6 +765,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		before, after any
 	}{
 		{"state", before.State, after.State},
+		{"owner", before.Owner, after.Owner},
 		{"due_on", before.DueOn, after.DueOn},
 		{"kr_id", before.KRID, after.KRID},
 		{"handle", before.Handle.Handle, after.Handle.Handle},
@@ -804,9 +823,11 @@ func transitionAllowed(from, to domain.DossierState) bool {
 	case domain.DossierOpen:
 		return to == domain.DossierRunning || to == domain.DossierParked || to == domain.DossierCancelled
 	case domain.DossierRunning:
-		return to == domain.DossierDelivered || to == domain.DossierParked || to == domain.DossierCancelled
+		return to == domain.DossierDelivered || to == domain.DossierConfirmed || to == domain.DossierParked || to == domain.DossierCancelled
 	case domain.DossierDelivered:
 		return to == domain.DossierConfirmed || to == domain.DossierRunning || to == domain.DossierParked || to == domain.DossierCancelled
+	case domain.DossierConfirmed:
+		return to == domain.DossierRunning
 	case domain.DossierParked:
 		return to == domain.DossierOpen || to == domain.DossierCancelled
 	default:

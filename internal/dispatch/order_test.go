@@ -77,7 +77,7 @@ func TestQueueOrder(t *testing.T) {
 		tx.objectives["obj-1"] = domain.Objective{ID: "obj-1", Priority: 1}
 		tx.objectives["obj-0"] = domain.Objective{ID: "obj-0", Priority: 7, Emergency: true}
 		tx.krs["kr-0"] = domain.KeyResult{ID: "kr-0", ObjectiveID: "obj-0"}
-		tx.proposals[shadow] = domain.Proposal{ID: shadow, State: domain.ProposalShadowing, ExpiresAt: now.Add(time.Hour)}
+		tx.proposals[shadow] = domain.Proposal{ID: shadow, State: domain.ProposalDraft, ExpiresAt: now.Add(time.Hour)}
 		add := func(id domain.ID, mutate func(*domain.Dossier, *domain.Run)) {
 			d := base
 			d.ID = "item-" + id

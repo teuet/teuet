@@ -118,28 +118,6 @@ func makeProposal(id domain.ID, dossierID domain.ID, now time.Time) domain.Propo
 	}
 }
 
-func makeExperiment(id, proposalID domain.ID, layer domain.EvolutionLayer, now time.Time) domain.Experiment {
-	return domain.Experiment{
-		ID:                  id,
-		ProposalID:          proposalID,
-		Layer:               layer,
-		State:               domain.ExperimentActive,
-		ControlVer:          "policy-v1",
-		TreatmentVer:        "policy-v2",
-		FrozenMetricDefVer:  1,
-		FrozenOpposingVer:   "audit-v1",
-		CanaryShare:         0.10,
-		MinMeaningfulEffect: 0.05,
-		ObservationWindow:   14 * 24 * time.Hour,
-		StopLossLine:        0.15,
-		DefectMarginPP:      0.02,
-		CorrectionMarginRel: 0.10,
-		Alpha:               0.05,
-		StartedAt:           now,
-		WindowEndsAt:        now.Add(14 * 24 * time.Hour),
-	}
-}
-
 func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
 	ctx := t.Context()
 	db := openTestLedger(t, ":memory:")
@@ -157,7 +135,6 @@ func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
 			{"genome version", discard(r.GenomeVersion(ctx, domain.TrackPolicyPack, 1))},
 			{"active genome", discard(r.ActiveGenome(ctx, domain.TrackRouterState))},
 			{"proposal", discard(r.Proposal(ctx, missingID))},
-			{"experiment", discard(r.Experiment(ctx, missingID))},
 		}
 		for _, tc := range missingCases {
 			if !errors.Is(tc.err, ErrNotFound) {
@@ -196,20 +173,6 @@ func TestAuditEvolutionMissingRecordsAndEmptyLists(t *testing.T) {
 		proposalsByState, err := r.Proposals(ctx, &draft)
 		must(t, err)
 		equal(t, proposalsByState, []domain.Proposal{})
-
-		exps, err := r.Experiments(ctx, false)
-		must(t, err)
-		equal(t, exps, []domain.Experiment{})
-		activeExps, err := r.Experiments(ctx, true)
-		must(t, err)
-		equal(t, activeExps, []domain.Experiment{})
-
-		expAssigns, err := r.ExperimentAssignments(ctx, missingID)
-		must(t, err)
-		equal(t, expAssigns, []domain.ExperimentAssignment{})
-		dossierAssigns, err := r.DossierAssignments(ctx, missingID)
-		must(t, err)
-		equal(t, dossierAssigns, []domain.ExperimentAssignment{})
 
 		shadows, err := r.ShadowObservations(ctx, missingID)
 		must(t, err)
@@ -327,27 +290,7 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		CandidateMeanCost: domain.Reading[float64]{Unavailable: "missing_cost", Freshness: &unrounded},
 		Passed:            true, Summary: "shadow pass", EvaluatedAt: unrounded,
 	}
-	propA.CanaryReport = &domain.CanaryReport{
-		ExperimentID: "exp-a",
-		Control: domain.ArmITTStats{
-			Arm: domain.ArmControl, EnrolledCount: 5, ConfirmedWithinWindow: 4, UnresolvedCount: 1,
-			ConfirmedRate:         domain.Reading[float64]{Value: ptr(0.8), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			MeanCostUSD:           domain.Reading[float64]{Value: ptr(1.2), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			CorrectionsPerConfirm: domain.Reading[float64]{Value: ptr(0.25), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			DefectRate:            domain.Reading[float64]{Value: ptr(0.0), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-		},
-		Treatment: domain.ArmITTStats{
-			Arm: domain.ArmTreatment, EnrolledCount: 5, ConfirmedWithinWindow: 5, UnresolvedCount: 0,
-			ConfirmedRate:         domain.Reading[float64]{Value: ptr(1.0), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			MeanCostUSD:           domain.Reading[float64]{Value: ptr(1.0), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			CorrectionsPerConfirm: domain.Reading[float64]{Value: ptr(0.2), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-			DefectRate:            domain.Reading[float64]{Value: ptr(0.0), Freshness: &unrounded, Basis: ptr(domain.BasisMeasured)},
-		},
-		DefectTest:         domain.SequentialTestResult{Metric: "defect_rate", Margin: 0.02, Alpha: 0.05, EValue: 25, Threshold: 20, NonInferior: true},
-		CorrectionTest:     domain.SequentialTestResult{Metric: "corrections", Margin: 0.10, Alpha: 0.05, EValue: 22, Threshold: 20, NonInferior: true},
-		CostLowerOrSimpler: true, Passed: true, Summary: "passed SPRT", EvaluatedAt: unrounded,
-	}
-	propA.State = domain.ProposalCanary
+	propA.State = domain.ProposalAwaitingApproval
 	propA.DecisionReason = "Passed replay and shadow"
 
 	propB := makeProposal("prop-b", d2.ID, now)
@@ -361,23 +304,6 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		NodeID: node.ID, LeaseEpoch: 1, PoolID: pool.ID, RouterStateVer: "router-v1",
 		PolicyPackVer: "policy-v2", IntentRev: 1, ReservedCost: 0.3, StartedAt: now,
 		ShadowProposalID: &propA.ID, ShadowOfRunID: &workerRun.ID, TriggerKind: "shadow",
-	}
-
-	// Experiments (one active on policy, one ended on audit).
-	expA := makeExperiment("exp-a", propA.ID, domain.LayerPolicy, now)
-	expB := makeExperiment("exp-b", propB.ID, domain.LayerAudit, now)
-	expB.State = domain.ExperimentPassed
-	expB.EndedAt = &later
-	expB.StopReason = "non_inferior"
-
-	// Experiment assignments (with and without PoolID).
-	assign1 := domain.ExperimentAssignment{
-		ExperimentID: expA.ID, DossierID: d1.ID, ClusterKey: "KR:kr-1", Stratum: "M:feature",
-		Arm: domain.ArmTreatment, AssignedPolicyVer: "policy-v2", PoolID: &pool.ID, AssignedAt: now, PinDeviations: 0,
-	}
-	assign2 := domain.ExperimentAssignment{
-		ExperimentID: expA.ID, DossierID: d2.ID, ClusterKey: "KR:kr-1", Stratum: "M:default",
-		Arm: domain.ArmControl, AssignedPolicyVer: "policy-v1", AssignedAt: now, PinDeviations: 2,
 	}
 
 	// Shadow observations (measured vs nil costs).
@@ -402,9 +328,6 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 	findingAEv := event(ids.NewID(), domain.EventFindingOpened, domain.EntityFinding, findingA.ID)
 	evalAEv := event(ids.NewID(), domain.EventEvalCaseRecorded, domain.EntityEvalCase, evalA.ID)
 	routerEv := event(ids.NewID(), domain.EventRouterUpdated, domain.EntityGenome, domain.ID(routerV1.Label))
-	expAEv := event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expA.ID)
-	assign1Ev := event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expA.ID)
-	assign2Ev := event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expA.ID)
 	shadowAEv := event(ids.NewID(), domain.EventShadowRecorded, domain.EntityShadow, shadowObsA.ID)
 
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -424,10 +347,6 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		must(t, tx.InsertProposal(ctx, propB, propBEv))
 		must(t, tx.InsertProposal(ctx, propA, propAEv))
 		must(t, tx.InsertRun(ctx, shadowRun, event(ids.NewID(), domain.EventRunStarted, domain.EntityRun, shadowRun.ID)))
-		must(t, tx.InsertExperiment(ctx, expB, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expB.ID)))
-		must(t, tx.InsertExperiment(ctx, expA, expAEv))
-		must(t, tx.InsertExperimentAssignment(ctx, assign2, assign2Ev))
-		must(t, tx.InsertExperimentAssignment(ctx, assign1, assign1Ev))
 		must(t, tx.InsertShadowObservation(ctx, shadowObsB, event(ids.NewID(), domain.EventShadowRecorded, domain.EntityShadow, shadowObsB.ID)))
 		return tx.InsertShadowObservation(ctx, shadowObsA, shadowAEv)
 	}))
@@ -437,7 +356,6 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 	propAWant.Diff = normalizePolicyDiff(propA.Diff)
 	propAWant.ReplayReport = normalizeReplayReport(propA.ReplayReport)
 	propAWant.ShadowReport = normalizeShadowReport(propA.ShadowReport)
-	propAWant.CanaryReport = normalizeCanaryReport(propA.CanaryReport)
 
 	// Exact replays must be idempotent and add zero audit/outbox rows.
 	beforeReplay := readEvents(t, db)
@@ -448,9 +366,6 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		must(t, tx.InsertGenomeVersion(ctx, routerV1, routerEv))
 		must(t, tx.InsertProposal(ctx, propA, propAEv))
 		must(t, tx.InsertProposal(ctx, propB, propBEv))
-		must(t, tx.InsertExperiment(ctx, expA, expAEv))
-		must(t, tx.InsertExperimentAssignment(ctx, assign1, assign1Ev))
-		must(t, tx.InsertExperimentAssignment(ctx, assign2, assign2Ev))
 		return tx.InsertShadowObservation(ctx, shadowObsA, shadowAEv)
 	}))
 	equal(t, len(readEvents(t, db)), len(beforeReplay))
@@ -534,27 +449,10 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 		allProps, err := r.Proposals(ctx, nil)
 		must(t, err)
 		equal(t, allProps, []domain.Proposal{propAWant, propB})
-		canaryState := domain.ProposalCanary
-		canaryProps, err := r.Proposals(ctx, &canaryState)
+		awaitingState := domain.ProposalAwaitingApproval
+		awaitingProps, err := r.Proposals(ctx, &awaitingState)
 		must(t, err)
-		equal(t, canaryProps, []domain.Proposal{propAWant})
-
-		gotExp, err := r.Experiment(ctx, expA.ID)
-		must(t, err)
-		equal(t, gotExp, expA)
-		allExps, err := r.Experiments(ctx, false)
-		must(t, err)
-		equal(t, allExps, []domain.Experiment{expA, expB})
-		activeExps, err := r.Experiments(ctx, true)
-		must(t, err)
-		equal(t, activeExps, []domain.Experiment{expA})
-
-		expAssigns, err := r.ExperimentAssignments(ctx, expA.ID)
-		must(t, err)
-		equal(t, expAssigns, []domain.ExperimentAssignment{assign1, assign2})
-		d1Assigns, err := r.DossierAssignments(ctx, d1.ID)
-		must(t, err)
-		equal(t, d1Assigns, []domain.ExperimentAssignment{assign1})
+		equal(t, awaitingProps, []domain.Proposal{propAWant})
 
 		obsA, err := r.ShadowObservations(ctx, propA.ID)
 		must(t, err)
@@ -858,13 +756,13 @@ func TestGenomeVersionsSingleActiveAndConcurrency(t *testing.T) {
 	equal(t, activeAfterRace.Active, true)
 }
 
-func TestProposalsExperimentsAssignmentsAndShadows(t *testing.T) {
+func TestProposalsAndShadows(t *testing.T) {
 	ctx := t.Context()
 	ids := &seqIDs{prefix: "ev-pe"}
 	db := openTestLedger(t, filepath.Join(t.TempDir(), "evolution.sqlite"))
 	now := testTime
 	later := now.Add(time.Hour)
-	d1, d2, _, pool, workerRun, auditorRun := seedAuditEvolution(t, db, now)
+	d1, _, _, _, workerRun, auditorRun := seedAuditEvolution(t, db, now)
 
 	// Ladder rung > 1 without skip_justification is rejected by SQL CHECK.
 	badProp := makeProposal("prop-bad-rung", d1.ID, now)
@@ -876,111 +774,33 @@ func TestProposalsExperimentsAssignmentsAndShadows(t *testing.T) {
 		t.Fatal("rung 4 proposal without skip_justification was accepted")
 	}
 
-	// Proposal CAS lifecycle: draft -> shadowing -> shadowing (report update) -> canary.
+	// Proposal CAS lifecycle: draft -> awaiting_approval -> awaiting_approval (report update).
 	p1 := makeProposal("prop-1", d1.ID, now)
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertProposal(ctx, p1, event(ids.NewID(), domain.EventProposalCreated, domain.EntityProposal, p1.ID))
 	}))
-	p1Shadow := p1
-	p1Shadow.State = domain.ProposalShadowing
-	p1Shadow.UpdatedAt = later
+	p1Await := p1
+	p1Await.State = domain.ProposalAwaitingApproval
+	p1Await.UpdatedAt = later
 	must(t, db.Update(ctx, func(tx Tx) error {
-		return tx.UpdateProposal(ctx, domain.ProposalDraft, p1Shadow, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Shadow.ID))
+		return tx.UpdateProposal(ctx, domain.ProposalDraft, p1Await, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Await.ID))
 	}))
 	// Same-state report update succeeds.
-	p1Shadow2 := p1Shadow
-	p1Shadow2.ShadowReport = &domain.ShadowReport{
+	p1Await2 := p1Await
+	p1Await2.ShadowReport = &domain.ShadowReport{
 		PairedCount: 1, BaselineFirstPass: 0, CandidateFirstPass: 1,
 		BaselineMeanCost: domain.Measured(0.5, later), CandidateMeanCost: domain.Measured(0.4, later),
 		Passed: true, Summary: "pair 1", EvaluatedAt: later,
 	}
 	must(t, db.Update(ctx, func(tx Tx) error {
-		return tx.UpdateProposal(ctx, domain.ProposalShadowing, p1Shadow2, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Shadow2.ID))
+		return tx.UpdateProposal(ctx, domain.ProposalAwaitingApproval, p1Await2, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Await2.ID))
 	}))
 	// Stale expected state fails with ErrConflict.
 	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.UpdateProposal(ctx, domain.ProposalDraft, p1Shadow2, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Shadow2.ID))
+		return tx.UpdateProposal(ctx, domain.ProposalDraft, p1Await2, event(ids.NewID(), domain.EventProposalStageChanged, domain.EntityProposal, p1Await2.ID))
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale proposal CAS = %v, want ErrConflict", err)
 	}
-
-	// Experiments: 1 active per layer, multiple layers allowed concurrently, closing frees layer.
-	exp1 := makeExperiment("exp-1", p1.ID, domain.LayerPolicy, now)
-	expRouting := makeExperiment("exp-routing", p1.ID, domain.LayerRouting, now)
-	must(t, db.Update(ctx, func(tx Tx) error {
-		must(t, tx.InsertExperiment(ctx, exp1, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, exp1.ID)))
-		return tx.InsertExperiment(ctx, expRouting, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expRouting.ID))
-	}))
-	expConflict := makeExperiment("exp-2", p1.ID, domain.LayerPolicy, later)
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.InsertExperiment(ctx, expConflict, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expConflict.ID))
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("second active experiment on same layer = %v, want ErrConflict", err)
-	}
-
-	// End exp1 -> frees policy layer -> expConflict succeeds.
-	exp1Passed := exp1
-	exp1Passed.State = domain.ExperimentPassed
-	exp1Passed.EndedAt = &later
-	exp1Passed.StopReason = "sprt_passed"
-	must(t, db.Update(ctx, func(tx Tx) error {
-		must(t, tx.UpdateExperiment(ctx, domain.ExperimentActive, exp1Passed, event(ids.NewID(), domain.EventExperimentStopped, domain.EntityExperiment, exp1Passed.ID)))
-		return tx.InsertExperiment(ctx, expConflict, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expConflict.ID))
-	}))
-	// Stale expected state on UpdateExperiment fails with ErrConflict.
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.UpdateExperiment(ctx, domain.ExperimentActive, exp1Passed, event(ids.NewID(), domain.EventExperimentStopped, domain.EntityExperiment, exp1Passed.ID))
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("stale experiment CAS = %v, want ErrConflict", err)
-	}
-
-	// Experiment assignments: composite PK conflict, FK check, and IncrementAssignmentDeviation.
-	assign := domain.ExperimentAssignment{
-		ExperimentID: expConflict.ID, DossierID: d1.ID, ClusterKey: "KR:kr-1", Stratum: "M:feature",
-		Arm: domain.ArmTreatment, AssignedPolicyVer: "policy-v2", PoolID: &pool.ID, AssignedAt: later,
-	}
-	must(t, db.Update(ctx, func(tx Tx) error {
-		return tx.InsertExperimentAssignment(ctx, assign, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expConflict.ID))
-	}))
-	// Conflicting arm on same (experiment_id, dossier_id) fails with ErrConflict.
-	badAssign := assign
-	badAssign.Arm = domain.ArmControl
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.InsertExperimentAssignment(ctx, badAssign, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expConflict.ID))
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("conflicting assignment arm = %v, want ErrConflict", err)
-	}
-	// Missing FK fails even with ON CONFLICT DO NOTHING.
-	missingFKAssign := assign
-	missingFKAssign.DossierID = "d-missing"
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.InsertExperimentAssignment(ctx, missingFKAssign, event(ids.NewID(), domain.EventExperimentStarted, domain.EntityExperiment, expConflict.ID))
-	}); err == nil {
-		t.Fatal("assignment with missing dossier FK was accepted")
-	}
-
-	// IncrementAssignmentDeviation increments monotonically, rejects duplicate event ID without double-counting, and rejects missing pair.
-	devEv1 := event("ev-dev-1", domain.EventPolicyRolledBack, domain.EntityExperiment, expConflict.ID)
-	devEv2 := event("ev-dev-2", domain.EventPolicyRolledBack, domain.EntityExperiment, expConflict.ID)
-	must(t, db.Update(ctx, func(tx Tx) error {
-		must(t, tx.IncrementAssignmentDeviation(ctx, expConflict.ID, d1.ID, devEv1))
-		return tx.IncrementAssignmentDeviation(ctx, expConflict.ID, d1.ID, devEv2)
-	}))
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.IncrementAssignmentDeviation(ctx, expConflict.ID, d1.ID, devEv1)
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate deviation event = %v, want ErrConflict", err)
-	}
-	if err := db.Update(ctx, func(tx Tx) error {
-		return tx.IncrementAssignmentDeviation(ctx, expConflict.ID, d2.ID, event(ids.NewID(), domain.EventPolicyRolledBack, domain.EntityExperiment, expConflict.ID))
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("missing assignment deviation = %v, want ErrConflict", err)
-	}
-	gotAssigns := readValue(t, db, func(r Reader) ([]domain.ExperimentAssignment, error) {
-		return r.DossierAssignments(ctx, d1.ID)
-	})
-	equal(t, len(gotAssigns), 1)
-	equal(t, gotAssigns[0].PinDeviations, 2)
 
 	// Shadow observations: unique (proposal_id, dossier_id, baseline_run_id) rejects duplicate with different ID.
 	so1 := domain.ShadowObservation{

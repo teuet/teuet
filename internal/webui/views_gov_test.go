@@ -66,13 +66,11 @@ func TestWebGovBrowserViews(t *testing.T) {
 		browser.ResetErrors()
 		browser.Navigate(t, srv.URL+"/#/team")
 		browser.WaitSelector(t, `[data-view="activity"] [data-key^="decision:"]`)
-		browser.WaitSelector(t, `[data-view="activity"] [data-section="conflicts-dissents"]`)
 		browser.AssertClean(t)
 
-		// Instrument structure: relayed verdicts and conflicts stay work-rows; the feed is one line per decision.
+		// Instrument structure: relayed verdicts stay work-rows; the feed is one line per decision.
 		for _, sel := range []string{
 			`[data-view="activity"] [data-section="relayed-verdicts"] .work-row[data-key="verdict:verdict-relayed-1"] .meta-line`,
-			`[data-view="activity"] [data-section="conflicts-dissents"] .work-row[data-key="conflict:conflict-1"]`,
 		} {
 			if n := browser.EvalString(t, `String(document.querySelectorAll('`+sel+`').length)`); n == "0" {
 				t.Errorf("team instrument structure missing %s", sel)
@@ -82,14 +80,13 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Error("decision log missing bob's note sentence")
 		}
 
-		// Expand every remaining work-row (relayed verdicts, conflicts) so their evidence is part of the readable text.
+		// Expand every remaining work-row (relayed verdicts) so their evidence is part of the readable text.
 		browser.EvalString(t, `document.querySelectorAll('[data-view="activity"] .work-row.is-expandable').forEach((r) => r.setAttribute('open', '')); ''`)
 
 		text := browser.EvalString(t, `document.querySelector('[data-view="activity"]').innerText`)
 		for _, want := range []string{
 			"alice", "human-relayed", "l3-delegated", "msg-im-42", "Ship it after lint passes",
-			"unchecked · 0.5× weight", "grant-abc-1", "contested",
-			"Use streaming parser", "Keep buffered reader", "Recorded Dissents",
+			"unchecked · 0.5× weight", "grant-abc-1",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("team view missing %q\nDOM text:\n%s", want, text)
@@ -102,10 +99,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Errorf("verdict inset missing artifact sha256, got: %s", artText)
 		}
 
-		// Read-only: an open conflict is a status routed to L3, with no deny/resolve controls.
-		if !strings.Contains(text, "awaiting human decision") {
-			t.Errorf("team view must show open conflicts as awaiting a human decision")
-		}
+		// Read-only: no deny/resolve write controls.
 		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-view="activity"] [data-action="deny-verdict"], [data-view="activity"] [data-action="resolve-conflict"], [data-conflict-id] input').length)`); n != "0" {
 			t.Errorf("team view rendered %s write controls, want 0", n)
 		}
@@ -220,11 +214,9 @@ func TestWebGovBrowserViews(t *testing.T) {
 		for _, want := range []string{
 			"Cold-start shadow mode active",
 			"router-v2", "policy-v2",
-			"Live now", "Timeline", "In the funnel", "policy layer",
+			"Live now", "Timeline", "In the funnel",
 			"Tighten SQLite timeout guidance",
-			"Stage 1 · Offline Replay", "Stage 2 · Paired Shadow", "Stage 3 · Online Canary (ITT + SPRT)",
-			"defect_rate", "non-inferior",
-			"Active Experiments (Layer-Isolated ITT / SPRT)",
+			"Offline Replay", "Paired Shadow",
 			"Global Rules (2 / 15)", "deletion candidate · ≥30d unmatched",
 			"Tag-Scoped Anti-Patterns", "Deterministic Verifier Scripts", "Audit Lenses",
 			"human-only parameters ›",
@@ -270,12 +262,11 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Errorf("evolution view rendered %s write controls, want 0", n)
 		}
 
-		// Instrument structure: distinct changed / proposed / held sections framed by prose, rows as work-rows.
+		// Instrument structure: distinct changed / trajectory / proposed sections framed by prose, rows as work-rows.
 		for _, sel := range []string{
 			`[data-view="evolution"] [data-section="changed"] .work-row .state-rail`,
 			`[data-view="evolution"] [data-section="trajectory"] [data-key="tracks"] .evo-dot-wrap`,
 			`[data-view="evolution"] [data-section="proposed"] .work-row[data-proposal-id="prop-2"] .work-row-summary`,
-			`[data-view="evolution"] [data-section="held"] .work-row[data-cooldown-layer="policy"]`,
 		} {
 			if n := browser.EvalString(t, `String(document.querySelectorAll('`+sel+`').length)`); n == "0" {
 				t.Errorf("evolution instrument structure missing %s", sel)
@@ -308,7 +299,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 
 	t.Run("EvolutionEmptyComponentsCollapse", func(t *testing.T) {
 		mock.setEvolution(func(v *domain.EvolutionView) {
-			v.Proposals, v.ActiveExperiments, v.GlobalRules = nil, nil, nil
+			v.Proposals, v.GlobalRules = nil, nil
 			v.AntiPatterns, v.VerifierScripts, v.AuditLenses = nil, nil, nil
 		})
 		browser.ResetErrors()
@@ -316,7 +307,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 		browser.WaitSelector(t, `[data-view="evolution"] [data-not-in-use]`)
 		browser.AssertClean(t)
 
-		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-not-in-use]').innerText`); got != "Not in use: experiments, global rules, anti-patterns, verifier scripts, audit lenses" {
+		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-not-in-use]').innerText`); got != "Not in use: global rules, anti-patterns, verifier scripts, audit lenses" {
 			t.Errorf("not-in-use line = %q", got)
 		}
 		if got := browser.EvalString(t, `document.querySelector('[data-view="evolution"] [data-no-proposals], [data-view="evolution"] [data-key="no-proposals"]').innerText`); got != "No proposals in flight" {
@@ -374,7 +365,7 @@ func newGovMockState() *govMockState {
 		ID: "steer-prev-1", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
 		Author: domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3}, OnBehalfOf: &alice,
 		SourceMsgID: "msg-steer-1", Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-		BaseRev: &rev1, AppliedRev: &rev2, Overrides: []domain.ID{},
+		BaseRev: &rev1, AppliedRev: &rev2,
 		Summary: "Use streaming parser", Disposition: domain.SteerApplied, Unsolicited: true,
 		CreatedAt: now.Add(-2 * time.Hour),
 	}
@@ -382,24 +373,16 @@ func newGovMockState() *govMockState {
 		ID: "steer-chal-2", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
 		Author: domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3},
 		Kind:   domain.SteerStateMutating, Scope: domain.SteerApproach,
-		BaseRev: &rev2, AppliedRev: &rev3, Overrides: []domain.ID{"steer-prev-1"},
+		BaseRev: &rev2, AppliedRev: &rev3,
 		Summary: "Keep buffered reader", Disposition: domain.SteerApplied, Unsolicited: false,
 		CreatedAt: now.Add(-1 * time.Hour),
 	}
-	dissentSteer := domain.TeamSteerRow{
-		ID: "steer-dis-3", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
-		Author: domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3},
-		Kind:   domain.SteerStateMutating, Scope: domain.SteerApproach,
-		Overrides: []domain.ID{"steer-chal-2"}, Summary: "Streaming avoids OOM on 200MB logs",
-		Disposition: domain.SteerDissent, CreatedAt: now.Add(-45 * time.Minute),
-	}
 
-	// infoSteer is a plain info steer, not part of any conflict or dissent: long enough that the Redacted
-	// Steer Log must truncate it to its first sentence until the line is tapped open.
+	// infoSteer is a plain info steer: long enough that the Redacted Steer Log must truncate it
+	// to its first sentence until the line is tapped open.
 	infoSteer := domain.TeamSteerRow{
 		ID: "steer-info-4", DossierID: "dos-beta-002", DossierGoal: "Add retry jitter",
 		Author: domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-		Overrides:   []domain.ID{},
 		Summary:     "Noted the jitter ceiling for now. Will revisit once the retry budget metric ships next week.",
 		Disposition: domain.SteerApplied, CreatedAt: now.Add(-10 * time.Minute),
 	}
@@ -432,7 +415,7 @@ func newGovMockState() *govMockState {
 			{ID: "node-alice-2", Owner: alice, Healthy: true},
 			{ID: "node-bob-1", Owner: bob, Healthy: true},
 		},
-		Steers: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{infoSteer, prevSteer, chalSteer, dissentSteer}, Total: 4},
+		Steers: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{infoSteer, prevSteer, chalSteer}, Total: 3},
 		Decisions: domain.TeamPage[domain.TeamDecision]{Items: []domain.TeamDecision{{
 			ID: infoSteer.ID, Actor: "bob", Kind: "info", At: infoSteer.CreatedAt, EventIDs: []domain.ID{},
 			Items: []domain.TeamDecisionItem{{DossierID: infoSteer.DossierID, Handle: "O1.KR1.W2", Text: infoSteer.Summary}},
@@ -457,21 +440,6 @@ func newGovMockState() *govMockState {
 				CreatedAt: now.Add(-6 * time.Hour),
 			},
 		}},
-		Conflicts: domain.TeamPage[domain.TeamConflictRow]{Total: 1, Items: []domain.TeamConflictRow{
-			{
-				Conflict: domain.SteerConflict{
-					ID: "conflict-1", DossierID: "dos-alpha-001", Owner: alice,
-					PreviousSteerID: prevSteer.ID, ChallengingSteerID: chalSteer.ID, EffectiveSteerID: chalSteer.ID,
-					OpenedAt: now.Add(-1 * time.Hour),
-				},
-				DossierGoal:      "Harden JSONL stream parser",
-				PreviousSteer:    &prevSteer,
-				ChallengingSteer: &chalSteer,
-				EffectiveSteer:   &chalSteer,
-				Open:             true,
-			},
-		}},
-		Dissents: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{dissentSteer}, Total: 1},
 		Evidence: domain.Evidence{
 			EventIDs:       []domain.ID{"ev-team-1", "ev-team-2"},
 			ArtifactHashes: []domain.Hash{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -645,18 +613,6 @@ func newGovMockState() *govMockState {
 		ActivePolicy:     &pv2,
 		RouterTrajectory: []domain.GenomeVersion{rv1, rv2},
 		PolicyVersions:   []domain.GenomeVersion{pv1, pv2},
-		LayerCooldowns: []domain.LayerCooldown{
-			{Layer: domain.LayerPolicy, PromotedVer: ver2, Until: now.Add(6 * 24 * time.Hour)},
-		},
-		ActiveExperiments: []domain.Experiment{
-			{
-				ID: "exp-2", ProposalID: "prop-2", Layer: domain.LayerAudit, State: domain.ExperimentActive,
-				ControlVer: "policy-v2", TreatmentVer: "policy-cand-2", FrozenMetricDefVer: 1, FrozenOpposingVer: "router-v2",
-				CanaryShare: 0.10, MinMeaningfulEffect: 0.05, ObservationWindow: 14 * 24 * time.Hour,
-				StopLossLine: 0.15, DefectMarginPP: 0.02, CorrectionMarginRel: 0.10, Alpha: 0.05,
-				StartedAt: now.Add(-48 * time.Hour), WindowEndsAt: now.Add(12 * 24 * time.Hour),
-			},
-		},
 		Proposals: []domain.Proposal{
 			{
 				ID: prop1ID, Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy,
@@ -676,34 +632,13 @@ func newGovMockState() *govMockState {
 					BaselineBlockingP01: 3, CandidateBlocking01: 1, Passed: true,
 					Summary: "Higher first-pass acceptance at lower cost", EvaluatedAt: now.Add(-24 * time.Hour),
 				},
-				CanaryReport: &domain.CanaryReport{
-					ExperimentID: "exp-1",
-					Control: domain.ArmITTStats{
-						Arm: domain.ArmControl, EnrolledCount: 14, ConfirmedWithinWindow: 12, UnresolvedCount: 2,
-						ConfirmedRate: domain.Measured(0.857, now), MeanCostUSD: domain.Measured(2.20, now),
-						CorrectionsPerConfirm: domain.Measured(0.25, now), DefectRate: domain.Measured(0.0, now),
-					},
-					Treatment: domain.ArmITTStats{
-						Arm: domain.ArmTreatment, EnrolledCount: 14, ConfirmedWithinWindow: 13, UnresolvedCount: 1,
-						ConfirmedRate: domain.Measured(0.929, now), MeanCostUSD: domain.Measured(1.90, now),
-						CorrectionsPerConfirm: domain.Measured(0.15, now), DefectRate: domain.Measured(0.0, now),
-					},
-					DefectTest: domain.SequentialTestResult{
-						Metric: "defect_rate", Margin: 0.02, Alpha: 0.05, EValue: 24.5, Threshold: 20.0, NonInferior: true,
-					},
-					CorrectionTest: domain.SequentialTestResult{
-						Metric: "corrections_per_confirmed", Margin: 0.10, Alpha: 0.05, EValue: 22.1, Threshold: 20.0, NonInferior: true,
-					},
-					CostLowerOrSimpler: true, Passed: true, Summary: "Non-inferior guardrails and lower mean cost",
-					EvaluatedAt: now.Add(-2 * time.Hour),
-				},
 			},
 			{
 				ID: "prop-2", Track: domain.TrackPolicyPack, Layer: domain.LayerAudit,
 				LadderRung: domain.LadderGlobalRule, SkipJustification: "Cross-repo invariant cannot be tag-scoped",
 				Title: "Audit lens for over-building", NamedFailures: []domain.ID{"dos-gamma-003"},
 				CreatedBy:     domain.Principal{ID: "proposer-2", Kind: domain.PrincipalRun},
-				BaseGenomeVer: ver2, State: domain.ProposalCanary,
+				BaseGenomeVer: ver2, State: domain.ProposalDraft,
 				CreatedAt: now.Add(-48 * time.Hour), ExpiresAt: now.Add(12 * 24 * time.Hour), UpdatedAt: now.Add(-1 * time.Hour),
 			},
 		},
@@ -750,8 +685,6 @@ func (m *govMockState) resetMutableActions() {
 	defer m.mu.Unlock()
 	m.team.RelayedVerdicts.Items[0].DeniedAt = nil
 	m.team.RelayedVerdicts.Items[0].DenyEligible = true
-	m.team.Conflicts.Items[0].Open = true
-	m.team.Conflicts.Items[0].Conflict.ResolvedAt = nil
 }
 
 func (m *govMockState) deniedVerdictID() string {
@@ -923,21 +856,8 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		confID, _ := body["resolves_conflict_id"].(string)
 		m.mu.Lock()
-		now := m.team.AsOf.Add(2 * time.Minute)
 		m.dossierRev++
-		m.lastResolvedConfID = confID
-		for i := range m.team.Conflicts.Items {
-			if string(m.team.Conflicts.Items[i].Conflict.ID) == confID {
-				m.team.Conflicts.Items[i].Open = false
-				m.team.Conflicts.Items[i].Conflict.ResolvedAt = &now
-				resID := domain.ID("steer-res-1")
-				m.team.Conflicts.Items[i].Conflict.ResolutionSteerID = &resID
-			}
-		}
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"outcome": "applied"})
 	})

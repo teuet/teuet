@@ -157,11 +157,11 @@ func TestSeveralRepositoriesChangedOutside(t *testing.T) {
 		t.Fatalf("moving the target of a landed repository = %v, want a conflict", err)
 	}
 
-	// Once both landed no worker is queued any more: the item asks instead.
+	// Even after both repositories landed, another round can queue a worker without a no-new-test hold.
 	other := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, second)
 	put(&ff.db.tx.sideEffects, other, domain.SideEffect{OpID: other, DossierID: d.ID, RunID: run.ID, IntentRev: d.Intent.Rev, Action: domain.ActionMerge,
 		Target: second, State: domain.SideEffectCommitted, ResultRef: strings.Repeat("b", 40), RequestedAt: ff.clock.at, UpdatedAt: ff.clock.at})
 	res := unwrap(c.enqueueRun(&d, dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker}))(t)
-	equal(t, "worker queued", res.Queued, false)
-	equal(t, "waits on", ff.dossier(d.ID).WaitingOn, domain.WaitL3)
+	equal(t, "worker queued", res.Queued, true)
+	equal(t, "not held on L3", ff.dossier(d.ID).WaitingOn, domain.WaitNone)
 }

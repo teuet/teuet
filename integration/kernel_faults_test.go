@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,10 +200,18 @@ func TestM1QuotaFailover(t *testing.T) {
 	if adapterErr.Message != msg {
 		t.Fatalf("adapter message = %q", adapterErr.Message)
 	}
-	for _, run := range []domain.Run{*first.Run, *second.Run} {
+	liveNote := "Keep bob's fallback path intact"
+	for i, run := range []domain.Run{*first.Run, *second.Run} {
+		note := liveNote
+		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+			DossierID: *run.DossierID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+			Payload: domain.SteerPayload{Note: &note},
+		})
+		check(t, err)
 		finished := f.receipt(node.ID, run, kernel.RunReceipt{
 			Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorQuota),
 			ErrorMessage: adapterErr.Message, RetryAt: &retry,
+			SessionID: fmt.Sprintf("sess-quota-%d", i+1),
 		})
 		equal(t, "quota outcome", mustOutcome(t, finished), domain.RunFailed)
 	}
@@ -249,6 +259,15 @@ func TestM1QuotaFailover(t *testing.T) {
 	admitted := f.pull(node.ID)
 	if !admitted.Leased || admitted.Run == nil || admitted.Run.PoolID != "pool-b" {
 		t.Fatalf("expected one pool B admission: %+v", admitted)
+	}
+	if admitted.Run.SessionID == "" {
+		t.Fatalf("expected replacement lease on same runtime to keep session ID: %+v", admitted.Run)
+	}
+	if !strings.Contains(admitted.Run.ResumeBriefDelta, liveNote) {
+		t.Fatalf("replacement lease delta %q missing live note %q", admitted.Run.ResumeBriefDelta, liveNote)
+	}
+	if !strings.Contains(admitted.Brief, liveNote) {
+		t.Fatalf("replacement lease brief %q missing live note %q", admitted.Brief, liveNote)
 	}
 	held := f.pull(node.ID)
 	if held.Leased {
@@ -361,8 +380,7 @@ func TestM1StaleEpochSideEffect(t *testing.T) {
 		t.Fatalf("first fence check = %+v", passed)
 	}
 
-	peer := domain.Principal{ID: "second-human", Kind: domain.PrincipalHuman}
-	parked, err := f.l0.ApplySteer(f.ctx(), peer, parkRequest(f.dossier(d.ID)))
+	parked, err := f.l0.ApplySteer(f.ctx(), owner, parkRequest(f.dossier(d.ID)))
 	check(t, err)
 	equal(t, "park", parked.Outcome, steer.Applied)
 	revoked := runByID(t, f.runs(d.ID), mergeRun.ID)
@@ -504,164 +522,6 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 	if f.dossier(d.ID).WaitingOn == domain.WaitHuman {
 		t.Fatal("resolved operation still held by its timed-out Ask")
 	}
-	pairedEvents(t, f.db)
-}
-
-func TestM1MultiSteerConflict(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		winner domain.Principal
-	}{
-		{"two L3 steers", domain.Principal{ID: "l3-a", Kind: domain.PrincipalL3}},
-		{"owner precedence", owner},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testMultiSteerConflict(t, tc.winner)
-		})
-	}
-}
-
-func testMultiSteerConflict(t *testing.T, winner domain.Principal) {
-	t.Helper()
-	f := newFleet(t)
-	f.setCap(1000)
-	g, base, tip := protectableRepo(t)
-	repo := f.registerRepo(g)
-	l3b := domain.Principal{ID: "l3-b", Kind: domain.PrincipalL3}
-	d := f.openDossier("Ship the integration gate", nil, nil, nil)
-
-	held := domain.IntentDraft{Goal: "Hold the fleet branch"}
-	first, err := f.l0.ApplySteer(f.ctx(), l3b, goalRequest(d, held))
-	check(t, err)
-	equal(t, "first L3 steer", first.Outcome, steer.Applied)
-	if first.Steer == nil {
-		t.Fatal("missing first steer")
-	}
-	d = f.dossier(d.ID)
-	baseRev := d.Rev
-	land := domain.IntentDraft{Goal: "Land the reviewed delivery"}
-	rewrite := domain.IntentDraft{Goal: "Rewrite the delivery"}
-	winReq := goalRequest(d, land, first.Steer.ID)
-	loseReq := goalRequest(d, rewrite)
-	loseReq.BaseRev = &baseRev
-
-	won, err := f.l0.ApplySteer(f.ctx(), winner, winReq)
-	check(t, err)
-	equal(t, "same-base winner", won.Outcome, steer.Applied)
-	if won.Steer == nil {
-		t.Fatal("missing winning steer")
-	}
-	lost, err := f.l0.ApplySteer(f.ctx(), l3b, loseReq)
-	check(t, err)
-	equal(t, "same-base loser", lost.Outcome, steer.Stale)
-	if !slices.ContainsFunc(lost.Delta, func(row domain.AuditRow) bool {
-		return row.DossierRev != nil && *row.DossierRev == lost.CurrentRev
-	}) {
-		t.Fatalf("stale delta missing the winning revision: %+v", lost.Delta)
-	}
-
-	d = f.dossier(d.ID)
-	equal(t, "winner goal", d.Intent.Goal, land.Goal)
-	rebased, err := f.l0.ApplySteer(f.ctx(), l3b, goalRequest(d, held, won.Steer.ID))
-	check(t, err)
-	if rebased.Outcome != steer.Contested || rebased.Conflict == nil || rebased.Conflict.ResolvedAt != nil {
-		t.Fatalf("counter-override did not leave an open contest: %+v, conflict=%+v", rebased, rebased.Conflict)
-	}
-	d = f.dossier(d.ID)
-	equal(t, "owner goal still the winner", d.Intent.Goal, land.Goal)
-	equal(t, "contest rev", rebased.CurrentRev, d.Rev)
-	groups := readValue(t, "inbox", f.now().Inbox)
-	if !slices.ContainsFunc(groups, func(g domain.InboxGroup) bool {
-		return slices.ContainsFunc(g.Conflicts, func(c domain.SteerConflict) bool {
-			return c.ID == rebased.Conflict.ID && c.ResolvedAt == nil
-		})
-	}) {
-		t.Fatalf("inbox hid the open contest: %+v", groups)
-	}
-
-	node := f.registerNode("node-steer", []domain.ID{repo.ID})
-	f.reportProbe(node.ID, "pool-steer", 8, true, "", nil)
-	mergeRun, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
-	epoch := mergeRun.LeaseEpoch
-	blocked := f.sideEffect(owner, mergeRun, d, epoch)
-	if blocked.Allowed || blocked.Reason != "open_steer_contest" {
-		t.Fatalf("fence during contest = %+v", blocked)
-	}
-	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, epoch, "", mergeCandidate(d, mergeRun, tip))
-	check(t, err)
-	if result.State != domain.SideEffectFenceRejected {
-		t.Fatalf("contest allowed a publish: %+v", result)
-	}
-	equal(t, "protected ref during contest", g.run("rev-parse", "HEAD"), base)
-	groups = readValue(t, "inbox", f.now().Inbox)
-	if !slices.ContainsFunc(groups, func(g domain.InboxGroup) bool {
-		return slices.ContainsFunc(g.Conflicts, func(c domain.SteerConflict) bool {
-			return c.ID == rebased.Conflict.ID
-		})
-	}) {
-		t.Fatalf("inbox dropped the contest after the refused fence: %+v", groups)
-	}
-
-	deadline := f.clock.at.Add(time.Millisecond)
-	ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
-		Kind: domain.AskIrreversibleRisk, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-		Question: "Approve the irreversible merge during the contest?", Options: []string{"approve", "deny"},
-		Deadline: &deadline, TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP0,
-	})
-	check(t, err)
-	f.advance(time.Millisecond)
-	f.sweep()
-	asks := f.asks(&d.ID)
-	var timed domain.Ask
-	for _, item := range asks {
-		if item.ID == ask.ID {
-			timed = item
-		}
-	}
-	equal(t, "ask state", timed.State, domain.AskTimedOut)
-	if timed.AnswerOption != nil || timed.AnswerVerdict != nil {
-		t.Fatalf("timed-out irreversible ask was approved: %+v", timed)
-	}
-	if runByID(t, f.runs(d.ID), mergeRun.ID).LeaseEpoch != epoch {
-		t.Fatal("1ms sweep revoked the merge lease")
-	}
-
-	d = f.dossier(d.ID)
-	resolved, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
-		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-		BaseRev: &d.Rev, ResolvesConflictID: &rebased.Conflict.ID,
-		Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: d.Intent.Goal}},
-	})
-	check(t, err)
-	equal(t, "owner resolution", resolved.Outcome, steer.Applied)
-	d = f.dossier(d.ID)
-	equal(t, "resolved revision", resolved.CurrentRev, d.Rev)
-	if d.Rev == baseRev {
-		t.Fatalf("reaffirm did not advance the dossier revision: %d", d.Rev)
-	}
-	live := runByID(t, f.runs(d.ID), mergeRun.ID)
-	equal(t, "merge epoch after reaffirm", live.LeaseEpoch, epoch)
-	if live.EndedAt != nil {
-		t.Fatalf("reaffirm revoked the merge lease: %+v", live)
-	}
-	if resolved.Steer == nil || !slices.ContainsFunc(f.conflicts(d.ID), func(conflict domain.SteerConflict) bool {
-		return conflict.ID == rebased.Conflict.ID && conflict.ResolvedAt != nil &&
-			conflict.ResolutionSteerID != nil && *conflict.ResolutionSteerID == resolved.Steer.ID
-	}) {
-		t.Fatal("explicit owner steer did not resolve the contest")
-	}
-	allowed := f.sideEffect(owner, live, d, epoch)
-	if !allowed.Allowed {
-		t.Fatalf("fence after resolution = %+v", allowed)
-	}
-	// A merge is reversible by a normal revert, so the policy needs no authorization once the contest is resolved.
-	published, err := f.runner(node.ID).Execute(f.leaseContext(live), g.root, live.ID, epoch, "", mergeCandidate(d, live, tip))
-	check(t, err)
-	if published.State != domain.SideEffectCommitted {
-		t.Fatalf("resolved contest did not publish: %+v", published)
-	}
-	equal(t, "protected ref after resolution", g.run("rev-parse", "HEAD"), tip)
 	pairedEvents(t, f.db)
 }
 

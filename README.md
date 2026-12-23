@@ -65,51 +65,23 @@ go install ./cmd/teuet   # installs to $(go env GOPATH)/bin; put it on PATH
 
 ## Quickstart
 
-The local quickstart uses the local SQLite L0 ledger, automatic Git observation, unclaimed-work claiming, Now view, and baseline metrics. Joining an existing team instead of starting your own ledger? Open the `/join` link someone sent you, or follow [docs/SETUP.md](docs/SETUP.md).
+From a Git checkout, with teuet and an authenticated agent CLI installed, run
 
 ```sh
-# 1. Initialize a local ledger (defaults to ~/.teuet; override with TEUET_HOME or the global
-#    --home flag, which goes before the command: teuet --home DIR init ...)
-teuet init --owner dev
-
-# 2. Start the local watcher/L0 server in another terminal (or background)
-teuet watch
+teuet do "show an error message on the login page"
 ```
 
-In another local Git repository (with `teuet watch` running):
+Teuet selects the project space, creates an item, and follows it through review
+and merge. Add `--check 'COMMAND'` to verify the delivery, or `--detach` to leave
+it queued for a background service. The command prints how to inspect the result.
+For team invitations and configuration, see [Setup](docs/SETUP.md).
 
-```sh
-# 3. From inside that repository, register the repository (default retro-registration window is 7d; pass --since DUR|DATE or --all to change)
-teuet repo add --path .
-
-# 4. Create an Objective, Key Result, and Dossier (each command prints the new ID)
-teuet objective add --title "Ship the first tracked change"
-teuet kr add --objective <OBJ_ID> --title "Observe and accept local work"
-teuet dossier add --kr <KR_ID> --goal "Deliver first tracked change"
-
-# 5. Bind the current branch to the dossier (infers repo, current branch, and dossier revision)
-teuet repo bind --dossier <DOSSIER_ID>
-
-# 6. Commit on the bound branch. teuet watch and teuet serve scan every 30 seconds (--interval).
-#    The dossier moves to delivered within 30 seconds. teuet show may need a moment.
-git commit --allow-empty -m "Implement change"
-teuet show <DOSSIER_ID>
-
-# 7. Approve the delivery -> dossier moves to confirmed
-teuet approve <DOSSIER_ID> --reason "Verified locally"
-
-# 8. See where the work stands, and the baseline metrics
-teuet status
-teuet metrics
-```
-
-A fresh dossier shows `waiting_on: none` (or `node`, once dispatch looks for an eligible worker and finds none): with token and wall-time headroom, there is nothing to wait on for budget — cost never gates dispatch (see `budget_remaining_usd` below).
-
-Operator commands print concise human-readable summaries on a TTY and JSON when piped; pass `--text` or `--json` to force either mode. Short IDs (the last 8 characters) work wherever an ID is expected. Unbound commits appear in `teuet unclaimed` and can be claimed atomically by branch with `teuet claim --ref refs/heads/<branch> --dossier <DOSSIER_ID>` (or `--kr <KR_ID> --goal "..."`).
+A fresh dossier shows `waiting_on: none` (or `node`, once dispatch finds no
+eligible machine). An exhausted token or wall-time cap can hold new runs.
 
 ## Try it without a real model
 
-`plugins/runtime/fake` is a runtime with no model. It writes `delivery.txt` and commits in the leased worktree, so you can see a run, a merge, and a probe. Real adapters (claude, codex, grok, agy) are documented in [plugins/runtime/README.md](plugins/runtime/README.md).
+`plugins/runtime/fake` is a runtime with no model. It writes `delivery.txt` and commits in the leased worktree, so you can see a run, a review, a merge, and a probe. Real adapters (claude, codex, grok, agy) are documented in [plugins/runtime/README.md](plugins/runtime/README.md).
 
 The release archive does not contain the fake runtime. Build it from the source of your
 release (`teuet version` prints it). This needs Go:
@@ -123,7 +95,7 @@ FAKE=$(pwd)/bin/teuet-runtime-fake
 In the registered checkout, with `teuet watch` still running:
 
 ```sh
-teuet dossier add --kr <KR_ID> --goal "Write a file and merge it" \
+teuet do --detach --kr <KR_ID> --goal "Write a file and merge it" \
   --check '{"id":"probe-1","kind":"probe","spec":"true","required":true}' \
   --repo-target '{"repo_id":"<REPO_ID>","paths_hint":["delivery.txt"]}'
 teuet node register --id local --runtime fake --repo <REPO_ID>
@@ -131,10 +103,11 @@ teuet node register --id local --runtime fake --repo <REPO_ID>
 {"repo_roots": {"<REPO_ID>": "$(pwd)"},
  "runtimes": [{"name": "fake", "command": "$FAKE", "pool_id": "local", "models": ["low", "mid", "high"]}]}
 EOF
+export TEUET_FAKE_OUTPUT="$(printf 'Reviewed delivery.txt:1.\nReview-Disposition: approve')"
 teuet node run --node local
 ```
 
-`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet status` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet status` while the lease is held), the review round, and the probe — `teuet do` always adds a required `review` check, so the small-delivery review skip ([SPEC §4.4](docs/SPEC.md)) does not apply and `TEUET_FAKE_OUTPUT` supplies the `Review-Disposition: approve` result that the fake runtime emits on the reviewer run. A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet node run` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 

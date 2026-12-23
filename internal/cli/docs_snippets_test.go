@@ -3,15 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/teuet/teuet/internal/api"
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/metrics"
@@ -345,7 +344,17 @@ func runDocsCommandSafely(t *testing.T, cmdline string, tokens []string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
-	code := runCLI(ctx, args, &stdout, &stderr, docsSafeDial(), watchDeps{}, docsSafeDiscover())
+	deps, dial := watchDeps{}, docsSafeDial()
+	if len(tokens) > 1 && tokens[1] == "do" {
+		if !slices.Contains(tokens, "--repo-target") && !slices.Contains(tokens, "--no-repo") {
+			args = append(args, "--no-repo")
+		}
+		if !slices.Contains(tokens, "--detach") {
+			args = append(args, "--detach")
+		}
+		deps, dial = defaultWatchDeps(), dialCommand
+	}
+	code := runCLI(ctx, args, &stdout, &stderr, dial, deps, docsSafeDiscover())
 	if code == 2 {
 		t.Errorf("%s: looks like a flag the CLI does not recognize (exit 2): %s", cmdline, stderr.String())
 	}
@@ -556,19 +565,21 @@ func TestReadmeFreshDossierWaitingOn(t *testing.T) {
 	}
 }
 
-// TestReadmeTryItReviewPromiseMatches covers requirement 5: the Try-it walkthrough must not
-// promise a review round for a dossier when the delivery is small enough
-// (complexity-S, ≤ dispatch.SmallDeliveryMaxChangedLines changed lines) to skip the reviewer.
+// TestReadmeTryItReviewPromiseMatches verifies that the Try-it walkthrough reflects
+// teuet do's required review check and supplies a review disposition for the fake runtime.
 func TestReadmeTryItReviewPromiseMatches(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
-	if strings.Contains(readme, "a run, a review, a merge, and a probe") {
-		t.Error("README.md still unconditionally promises a review round in the fake-runtime Try-it walkthrough")
+	for _, want := range []string{
+		"a run, a review, a merge, and a probe",
+		"TEUET_FAKE_OUTPUT",
+		"Review-Disposition: approve",
+		"required `review` check",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md Try-it walkthrough missing %q", want)
+		}
 	}
-	threshold := fmt.Sprintf("≤%d changed lines", dispatch.SmallDeliveryMaxChangedLines)
-	if !strings.Contains(readme, threshold) {
-		t.Errorf("README.md Try-it text does not cite the real small-delivery threshold (%s)", threshold)
-	}
-	if !strings.Contains(readme, "complexity-S") {
-		t.Error("README.md Try-it text does not explain why the reviewer is skipped here (complexity-S)")
+	if strings.Contains(readme, "reviewer is skipped") {
+		t.Error("README.md Try-it walkthrough still claims the reviewer is skipped")
 	}
 }

@@ -33,16 +33,17 @@ func MergeEnv(baseEnv []string, extra map[string]string) []string {
 }
 
 var (
-	reRFC3339    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
-	reOrdinalDay = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)\b`)
-	reTryAt      = regexp.MustCompile(`(?i)(?:try again at|retry at|resets? at|available at)\s+([^.\n;]+?)(?:[.\n;]|$)`)
-	reTryIn      = regexp.MustCompile(`(?i)(?:try again in|retry in|retry[- ]after[:\s]+)\s*(\d+\s*(?:h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?:\s*\d+\s*(?:m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?))?|\d+(?:\.\d+)?\b)`)
-	reDurToken   = regexp.MustCompile(`(?i)(\d+)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)`)
-	reQuotaHTTP  = regexp.MustCompile(`(?i)(?:http[/\d.\s]*|status[\s:=]*|code[\s:=]*|error[\s:=]*|\()(402|429)\b|\b(429\s+(?:too many|rate|quota|error)|402\s+payment)`)
-	reQuotaText  = regexp.MustCompile(`(?i)usage limit|rate[\s_-]?limit|too many requests|payment required|insufficient_quota|quota exceeded|credit balance is too low|\bcapacity\b|overloaded|try again (?:at|in)\b`)
-	reAuthHTTP   = regexp.MustCompile(`(?i)(?:http[/\d.\s]*|status[\s:=]*|code[\s:=]*|error[\s:=]*|\()(401|403)\b`)
-	reAuthText   = regexp.MustCompile(`(?i)unauthorized|unauthenticated|not authenticated|not logged in|login required|authentication failed|auth(?:entication)? error|invalid[\s_-]?api[\s_-]?key|invalid token|token expired|expired token|credentials? invalid|please log in|api key.*(?:missing|invalid|required)`)
-	reEnvText    = regexp.MustCompile(`(?i)read-only file system|readonly file system|index\.lock|permission denied|no space left on device|enoent|executable file not found|command not found|\bsandbox\b|econnrefused|dial tcp|network is unreachable|temporary failure in name resolution|tls handshake timeout|/dev/tty|approval prompt|interactive terminal`)
+	reRFC3339      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+	reOrdinalDay   = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)\b`)
+	reTryAt        = regexp.MustCompile(`(?i)(?:try again at|retry at|resets? at|available at)\s+([^.\n;]+?)(?:[.\n;]|$)`)
+	reTryIn        = regexp.MustCompile(`(?i)(?:try again in|retry in|retry[- ]after[:\s]+)\s*(\d+\s*(?:h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?:\s*\d+\s*(?:m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?))?|\d+(?:\.\d+)?\b)`)
+	reDurToken     = regexp.MustCompile(`(?i)(\d+)\s*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)`)
+	reQuotaHTTP    = regexp.MustCompile(`(?i)(?:http[/\d.\s]*|status[\s:=]*|code[\s:=]*|error[\s:=]*|\()(402|429)\b|\b(429\s+(?:too many|rate|quota|error)|402\s+payment)`)
+	reQuotaText    = regexp.MustCompile(`(?i)usage limit|rate[\s_-]?limit|too many requests|payment required|insufficient_quota|quota exceeded|credit balance is too low|\bcapacity\b|overloaded|try again (?:at|in)\b`)
+	reAuthHTTP     = regexp.MustCompile(`(?i)(?:http[/\d.\s]*|status[\s:=]*|code[\s:=]*|error[\s:=]*|\()(401|403)\b`)
+	reAuthText     = regexp.MustCompile(`(?i)unauthorized|unauthenticated|not authenticated|not logged in|login required|authentication failed|auth(?:entication)? error|invalid[\s_-]?api[\s_-]?key|invalid token|token expired|expired token|credentials? invalid|please log in|api key.*(?:missing|invalid|required)`)
+	reUnknownModel = regexp.MustCompile(`(?i)\bmodel_not_found\b|\b(?:unknown|invalid|unsupported|unrecognized)\s+model\b|\bmodel\b[^\n]{0,60}\b(?:not found|does not exist|is not supported|is not available|unavailable)\b|\bnot_found_error\b[^\n]{0,40}\bmodel\b|\bissue with the selected model\b|\bmodels/[^\s"']+[^\n]{0,40}\bnot found\b`)
+	reEnvText      = regexp.MustCompile(`(?i)read-only file system|readonly file system|index\.lock|permission denied|no space left on device|enoent|executable file not found|command not found|\bsandbox\b|econnrefused|dial tcp|network is unreachable|temporary failure in name resolution|tls handshake timeout|/dev/tty|approval prompt|interactive terminal`)
 
 	fullTimeLayouts = []string{
 		time.RFC3339Nano, time.RFC3339, time.RFC1123, time.RFC1123Z,
@@ -136,6 +137,8 @@ func ClassifyRuntimeError(exitCode int, text string, now time.Time) *RuntimeErro
 	switch {
 	case exitCode == 4 || reQuotaHTTP.MatchString(msg) || reQuotaText.MatchString(msg):
 		class, fallback = ErrorQuota, "rate limited (exit %d)"
+	case reUnknownModel.MatchString(msg):
+		class, fallback = ErrorUnknownModel, "unknown model (exit %d)"
 	case reAuthHTTP.MatchString(msg) || reAuthText.MatchString(msg):
 		class, fallback = ErrorAuth, "authentication failed (exit %d)"
 	case exitCode == 0:

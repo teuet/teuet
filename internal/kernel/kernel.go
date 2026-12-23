@@ -98,6 +98,7 @@ type ProbeEvidence struct {
 	// TestedCommit is the commit the check ran on when the node chose it instead of the
 	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
 	TestedCommit string `json:",omitempty"`
+	ScopedBase   string `json:",omitempty"`
 }
 
 // ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).
@@ -118,6 +119,7 @@ type ReviewDisposition struct {
 	Reason         string          `json:",omitempty"`
 	Conclusion     string          `json:",omitempty"`
 	Findings       []ReviewFinding `json:",omitempty"`
+	StillOnTarget  *bool           `json:"still_on_target,omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
@@ -175,7 +177,6 @@ type VerdictRequest struct {
 	GrantRef           string
 	IdempotencyKey     string
 	AskID              *domain.ID
-	ResolvesConflictID *domain.ID
 }
 
 // AskRequest opens or aggregates a question with a kernel-defaulted deadline (SPEC §2.5, §7.4).
@@ -203,11 +204,27 @@ type AskAnswer struct {
 	ActionToken string
 }
 
-// DefectReport records evidence against a confirmed dossier without reopening it (SPEC §3.2, §13.1).
+// DefectReport records evidence against a confirmed dossier (SPEC §13.1).
 type DefectReport struct {
-	DossierID         domain.ID
-	EvidenceSHA256    *domain.Hash
-	FollowUpDossierID *domain.ID
+	DossierID      domain.ID
+	EvidenceSHA256 *domain.Hash
+}
+
+// ReopenRequest returns a confirmed item to running on a new intent revision (SPEC §3.2).
+type ReopenRequest struct {
+	DossierID   domain.ID `json:"dossier_id"`
+	Reason      string    `json:"reason"`
+	Evidence    []string  `json:"evidence"`
+	ActionToken string    `json:"action_token,omitempty"`
+}
+
+// CloseAsRightRequest closes a reopened item again as it was when evidence proves the prior
+// result was right (SPEC §3.2).
+type CloseAsRightRequest struct {
+	DossierID   domain.ID `json:"dossier_id"`
+	Reason      string    `json:"reason"`
+	Evidence    []string  `json:"evidence"`
+	ActionToken string    `json:"action_token,omitempty"`
 }
 
 // SetRollingCapRequest configures the human-only rolling spend cap and cold-start run/dossier caps (SPEC §6.10, §10.1).
@@ -260,6 +277,7 @@ type ReportProbeRequest struct {
 	// other reported facts (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
 	// adapter reported none.
 	InstructionSurfaceDigest string
+	EffortInModel            bool
 }
 
 // ReportLoginChallengeRequest hands L0 a device-login challenge a node's adapter returned after
@@ -304,14 +322,24 @@ type PullLeaseResult struct {
 	DeliverySHA256s map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
+	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
+	CommitBundles []domain.Hash `json:",omitempty"`
 	// ChangedPaths is the current delivery's recorded changed-path list (reviewer leases
 	// only): the brief lists it as the reviewer's required citation evidence, and the node
 	// rejects a review receipt that cites none of it.
 	ChangedPaths []string `json:",omitempty"`
 	// WallCap is the dossier wall-time cap when set; the node bounds one run by it.
 	WallCap *time.Duration `json:",omitempty"`
+	// NamedModel reports that the item explicitly named the run's model (runtime/model).
+	NamedModel bool `json:",omitempty"`
 	// Reference is the block about upstream items and decisions; the node adds it once to the prompt.
 	Reference dispatch.Reference `json:",omitzero"`
+	// DesignRun is true when a worker lease asks for a design-only run before code.
+	DesignRun bool `json:",omitempty"`
+	// DesignReview is true when a reviewer lease reviews a design artifact rather than code.
+	DesignReview bool `json:",omitempty"`
+	// Transfer carries predecessor metadata and worktree history for a reused worker directory.
+	Transfer dispatch.Transfer `json:",omitzero"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition
@@ -546,6 +574,7 @@ type ReviewBlindSampleRequest struct {
 	MissedCategory *domain.AuditCategory
 	Notes          string
 	EvidenceRefs   []string
+	StillOnTarget  bool
 }
 
 // AddEvalCaseRequest adds one human-curated ground-truth example to the forbidden-zone evaluation set (SPEC §5.7, §6.4, §6.10).
@@ -582,16 +611,22 @@ type RecordShadowResultRequest struct {
 	Result     evolution.ShadowObservationDraft
 }
 
-// StartExperimentRequest pre-registers a stage-3 online canary experiment (SPEC §6.5–§6.6).
-type StartExperimentRequest = evolution.StartExperimentRequest
-
 // ApproveProposalRequest approves and promotes a gated policy_pack proposal (SPEC §6.7–§6.8).
 type ApproveProposalRequest = evolution.ApproveRequest
 
-// RejectProposalRequest rejects a proposal and stops any active experiment for it (SPEC §6.3, §6.7).
+// RejectProposalRequest rejects a proposal (SPEC §6.3, §6.7).
 type RejectProposalRequest struct {
 	ProposalID domain.ID
 	Reason     string
+}
+
+type AddRuleRequest struct {
+	Text          string         `json:"text"`
+	Role          domain.RunRole `json:"role"`
+	Why           string         `json:"why"`
+	ForAll        bool           `json:"for_all,omitempty"`
+	ReplaceRuleID *domain.ID     `json:"replace_rule_id,omitempty"`
+	TargetFields  []string       `json:"target_fields,omitempty"`
 }
 
 // RollbackGenomeRequest performs a human one-click rollback on router_state or policy_pack (SPEC §6.8).
@@ -657,10 +692,10 @@ type JoinResult struct {
 }
 
 // TeamFilter scopes TeamView reads (SPEC §14.1). Empty fields select the full team ledger.
-// Cursors pages each history list (Steers, Decisions, Dissents, RelayedVerdicts, Conflicts)
-// independently, keyed by list name (see the TeamPage* cursor constants): an absent or empty
-// entry starts at that list's most recent row; a client echoes back the TeamPage.NextCursor it
-// got for that list to fetch the next page ("Show more").
+// Cursors pages each history list (Steers, Decisions, RelayedVerdicts) independently, keyed by
+// list name (see the TeamPage* cursor constants): an absent or empty entry starts at that list's
+// most recent row; a client echoes back the TeamPage.NextCursor it got for that list to fetch
+// the next page ("Show more").
 type TeamFilter struct {
 	All       bool              `json:"all,omitempty"`
 	MemberID  *domain.ID        `json:"member_id,omitempty"`
@@ -674,9 +709,7 @@ type TeamFilter struct {
 const (
 	TeamPageSteers    = "steers"
 	TeamPageDecisions = "decisions"
-	TeamPageDissents  = "dissents"
 	TeamPageRelayed   = "relayed_verdicts"
-	TeamPageConflicts = "conflicts"
 )
 
 // teamPageSize is the fixed page length every TeamView history list caps to (SPEC §14.1).
@@ -711,6 +744,7 @@ type Commands interface {
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	RenumberObjectives(ctx context.Context, actor domain.Principal) error
 	// OKRPrune lists (apply false) or removes (apply true) closed Objectives and Key Results no
 	// dossier has ever referenced; human or L3 principal only (SPEC §2.6).
@@ -736,6 +770,8 @@ type Commands interface {
 	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
 	ClaimRef(context.Context, domain.Principal, work.ClaimRefRequest) (work.ClaimRefResult, error)
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
+	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)
 	Sweep(context.Context) error
 
 	// Fleet execution commands (SPEC §4, §7.4, §8, §9.1–§9.7, §10.1–§10.3).
@@ -776,11 +812,12 @@ type Commands interface {
 	SubmitProposal(context.Context, domain.Principal, SubmitProposalRequest) (domain.Proposal, error)
 	RunProposalReplay(ctx context.Context, actor domain.Principal, proposalID domain.ID) (domain.Proposal, error)
 	RecordShadowResult(context.Context, domain.Principal, RecordShadowResultRequest) (domain.ShadowObservation, error)
-	StartExperiment(context.Context, domain.Principal, StartExperimentRequest) (domain.Experiment, error)
 	ApproveProposal(context.Context, domain.Principal, ApproveProposalRequest) (domain.Proposal, domain.GenomeVersion, error)
 	RejectProposal(context.Context, domain.Principal, RejectProposalRequest) (domain.Proposal, error)
 	RollbackGenome(context.Context, domain.Principal, RollbackGenomeRequest) (domain.GenomeVersion, error)
 	SetAutonomy(context.Context, domain.Principal, domain.AutonomyPolicy) (domain.GenomeVersion, error)
+	AddRule(context.Context, domain.Principal, AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 
 	// Team commands (SPEC §2.4, §7.5–§7.7, §9.2, §9.7).
 	IssueToken(context.Context, domain.Principal, IssueTokenRequest) (domain.PrincipalToken, error)
@@ -826,6 +863,7 @@ type Queries interface {
 	NodeArtifact(ctx context.Context, actor domain.Principal, sha256 domain.Hash) ([]byte, error)
 	Findings(ctx context.Context, dossierID *domain.ID) ([]domain.AuditFinding, error)
 	Proposals(ctx context.Context, state *domain.ProposalState) ([]domain.Proposal, error)
+	Rules(context.Context) ([]domain.RuleSummary, error)
 	Ask(context.Context, domain.ID) (domain.Ask, error)
 	Repositories(context.Context) ([]domain.Repository, error)
 	AuthenticateToken(context.Context, domain.Hash) (domain.AuthenticatedPrincipal, error)

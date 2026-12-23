@@ -2,21 +2,36 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/coord"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
 )
 
 func TestCoordinatorPromptListsFailureClasses(t *testing.T) {
 	const values = "intent_unclear wrong_approach capability verification_defect dependency environment quota other"
 	if !strings.Contains(coordinatorPrompt, values) {
 		t.Fatalf("prompt lacks allowed failure classes: %s", coordinatorPrompt)
+	}
+	for _, want := range []string{"close_as_right", "evidence"} {
+		if !strings.Contains(coordinatorPrompt, want) {
+			t.Errorf("coordinator prompt missing %q", want)
+		}
 	}
 }
 
@@ -54,6 +69,7 @@ func TestCoordinatorRejectsInvalidDecisionFields(t *testing.T) {
 		{"alice", 8, "invented", `decision "invented"`},
 		{"bob", 8, "patch", `dossier_id "bob"`},
 		{"alice", 7, "patch", "base_rev 7"},
+		{"alice", 8, "close_as_right", "close_as_right requires evidence"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			client := &fakeKernelClient{}
@@ -148,4 +164,319 @@ func TestCoordinatorPromptIncludesPlainSpaceContextUnder3KB(t *testing.T) {
 	if gotPrompt != wantPrompt {
 		t.Fatalf("L2 prompt mismatch:\ngot prefix=%q\nwant prefix=%q", gotPrompt[:min(len(gotPrompt), 200)], wantPrompt[:min(len(wantPrompt), 200)])
 	}
+}
+
+type directKernelClient struct {
+	*fakeKernelClient
+	svc   kernel.Service
+	actor domain.Principal
+}
+
+func (c *directKernelClient) ApplyCoordinatorDecision(ctx context.Context, req kernel.ApplyCoordinatorDecisionRequest) (kernel.ApplyCoordinatorDecisionResult, error) {
+	return c.svc.ApplyCoordinatorDecision(ctx, c.actor, req)
+}
+
+type seqIDs struct {
+	n int
+}
+
+func (s *seqIDs) NewID() domain.ID {
+	s.n++
+	return domain.ID(fmt.Sprintf("id-%d", s.n))
+}
+
+type testClock struct{ at time.Time }
+
+func (c *testClock) Now() time.Time { return c.at }
+
+// TestCoordinatorCloseAsRightEndToEnd exercises L2's close_as_right path from raw coordinator
+// response text through finishCoordinatorRun (real parser) and ApplyCoordinatorDecision (real
+// kernel + coord + SQLite): confirms the reopened item unchanged, records evidence, restores KR
+// ConfirmedCount, marks the triggering blind sample wrongly_judged, and refuses missing evidence
+// or non-reopened items.
+func TestCoordinatorCloseAsRightEndToEnd(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ids := &seqIDs{}
+	clk := &testClock{at: time.Date(2030, 6, 1, 10, 0, 0, 0, time.UTC)}
+	svc := kernel.New(db, clk, ids, kernel.Config{
+		Broker:   broker.New(ids),
+		Dispatch: dispatch.New(ids),
+		Coord:    coord.New(ids),
+		Inbox:    inbox.New(ids),
+	}, steer.New(ids), work.New(ids))
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
+	obj, err := svc.CreateObjective(ctx, alice, "Keep items accurate", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Confirm right results")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+		ID: "node-1", Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("tok")),
+		AcceptFrom: []domain.ID{alice.ID}, Runtimes: []string{"fake"}, QuotaSharing: domain.QuotaOwnOnly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReportProbe(ctx, nodeAct, kernel.ReportProbeRequest{
+		PoolID: "pool-1", NodeID: "node-1", Runtime: "fake",
+		ModelCapabilities: []domain.ModelCapability{
+			{Name: "m-low", Tier: domain.TierLow},
+			{Name: "m-mid", Tier: domain.TierMid},
+			{Name: "m-high", Tier: domain.TierHigh},
+		},
+		OK: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	makeHash := func(s string) domain.Hash {
+		sum := sha256.Sum256([]byte(s))
+		return domain.Hash(hex.EncodeToString(sum[:]))
+	}
+	fileHash := makeHash("file-1")
+	bundleFile := domain.Artifact{SHA256: fileHash, Type: domain.ArtifactOther, SchemaVer: 1, CASRef: "cas:sha256:" + string(fileHash), Size: 4, RetentionClass: "standard", SecretScan: domain.ScanClean}
+	files := []domain.BundleFile{{Path: "out.txt", SHA256: bundleFile.SHA256, ArtifactSHA256: bundleFile.SHA256, Size: 4}}
+	bundleHash, err := domain.BundleHash(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleArt := domain.Artifact{SHA256: bundleHash, Type: domain.ArtifactBundle, SchemaVer: 1, CASRef: "cas:sha256:" + string(bundleHash), Size: 10, RetentionClass: "standard", SecretScan: domain.ScanClean}
+
+	// Create two items: dReopened (will be confirmed, reopened by a blind sample, then closed as right)
+	// and dFresh (never reopened: close_as_right must be refused on it).
+	dReopened, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Deliver alice report"}, RepoTargets: []domain.RepoTarget{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dFresh, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Fresh unconfirmed item"}, RepoTargets: []domain.RepoTarget{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pull worker for dReopened, deliver, and confirm it.
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var wRun *domain.Run
+	for range 4 {
+		pull, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+		if err != nil || !pull.Leased {
+			t.Fatalf("pull worker: (%+v, %v)", pull, err)
+		}
+		if *pull.Run.DossierID == dReopened.ID {
+			wRun = pull.Run
+			break
+		}
+		// Keep dFresh's worker failing so it wakes L2 later.
+		if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+			RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: "bob stuck",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wRun == nil {
+		t.Fatal("did not lease worker for dReopened")
+	}
+	if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+		RunID: wRun.ID, LeaseEpoch: wRun.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{bundleArt, bundleFile}, DeliverySHA256: &bundleArt.SHA256, BundleFiles: files,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revPull, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+	if err != nil || !revPull.Leased || revPull.Run == nil {
+		t.Fatalf("pull reviewer: (%+v, %v)", revPull, err)
+	}
+	revLogHash := makeHash("review-log")
+	if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+		RunID: revPull.Run.ID, LeaseEpoch: revPull.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{{SHA256: revLogHash, Type: domain.ArtifactLog, SchemaVer: 1, CASRef: "cas:sha256:" + string(revLogHash), Size: 4, RetentionClass: "standard", SecretScan: domain.ScanClean}},
+		Review:    &kernel.ReviewDisposition{ArtifactSHA256: bundleArt.SHA256, Decision: domain.DecisionApprove},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RecordVerdict(ctx, alice, kernel.VerdictRequest{
+		DossierID: dReopened.ID, IntentRev: 1, ArtifactSHA256: bundleArt.SHA256, Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "ok-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dReopened, err = svc.Dossier(ctx, dReopened.ID)
+	if err != nil || dReopened.State != domain.DossierConfirmed {
+		t.Fatalf("dReopened = (%+v, %v), want confirmed", dReopened, err)
+	}
+
+	// Seed a missed_drift blind sample and reopen dReopened linked to that sample, then trigger L2.
+	sampleID := domain.ID("sample-1")
+	cat := domain.AuditIntentDeviation
+	if err := db.Update(ctx, func(tx store.Tx) error {
+		s := domain.BlindSample{
+			ID: sampleID, DossierID: dReopened.ID, WeekKey: "2030-W22", State: domain.BlindSampleMissedDrift,
+			MissedCategory: &cat, ReviewedAt: &clk.at,
+		}
+		ev := domain.AuditRow{EventID: ids.NewID(), Kind: domain.EventBlindSampleSelected, EntityKind: domain.EntityBlindSample, EntityID: sampleID, DossierID: &dReopened.ID, Actor: alice, At: clk.at}
+		if err := tx.InsertBlindSample(ctx, s, ev); err != nil {
+			return err
+		}
+		next := dReopened
+		next.Rev = dReopened.Rev + 1
+		next.Intent.Rev = 2
+		next.State = domain.DossierRunning
+		next.ConfirmedAt = nil
+		next.ConfirmBasis = nil
+		reopenEv := domain.AuditRow{
+			EventID: ids.NewID(), Kind: domain.EventDossierReopened, EntityKind: domain.EntityDossier, EntityID: dReopened.ID, DossierID: &dReopened.ID,
+			DossierRev: &next.Rev,
+			Actor:      domain.Principal{ID: "l0", Kind: domain.PrincipalKernel}, At: clk.at,
+			Detail: domain.EventDetail{
+				ReasonCode: "reopened", BlindSampleID: &sampleID,
+				Changes: []domain.FieldChange{
+					{Field: "intent", After: mustJSON(next.Intent)},
+					{Field: "confirm_basis", Before: mustJSON(domain.ConfirmHuman)},
+					{Field: "reason", After: mustJSON("sample claimed bug")},
+					{Field: "evidence", After: mustJSON([]string{"blind_sample:sample-1"})},
+				},
+			},
+		}
+		return tx.UpdateDossier(ctx, dReopened.Rev, next, reopenEv)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify KR confirmed count dropped to 0 after reopening.
+	goals, err := svc.GoalsView(ctx)
+	if err != nil || goals.Objectives[0].KeyResults[0].ConfirmedCount != 0 {
+		t.Fatalf("confirmed count after reopen = %d, err = %v", goals.Objectives[0].KeyResults[0].ConfirmedCount, err)
+	}
+
+	// Queue and fail a worker on dReopened (rev 2) and dFresh (rev 1) so L2 wakes for both.
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		pull, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pull.Leased {
+			break
+		}
+		if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+			RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed, ErrorClass: "failure", ErrorMessage: "prior result already right",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	clk.at = clk.at.Add(coord.CoalesceWindow + time.Minute)
+	if _, err := svc.Heartbeat(ctx, nodeAct, kernel.HeartbeatRequest{NodeID: "node-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	coordPull, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+	if err != nil || !coordPull.Leased || coordPull.Run == nil {
+		t.Fatalf("pull coordinator: (%+v, %v)", coordPull, err)
+	}
+
+	dReopened, _ = svc.Dossier(ctx, dReopened.ID)
+	dFresh, _ = svc.Dossier(ctx, dFresh.ID)
+	ag := &agent{client: &directKernelClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, actor: nodeAct}}
+
+	// Refusal 1: close_as_right on dFresh (not in a reopened round) is rejected by L0.
+	badOutput, _ := json.Marshal([]domain.CoordinatorDecision{
+		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "already right", Evidence: []string{"pkg/caller.go:12"}},
+		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordCloseAsRight, Brief: "not reopened", Evidence: []string{"pkg/caller.go:99"}},
+	})
+	// Check only dFresh fails when submitted directly.
+	if _, err := svc.ApplyCoordinatorDecision(ctx, nodeAct, kernel.ApplyCoordinatorDecisionRequest{
+		RunID: coordPull.Run.ID, LeaseEpoch: coordPull.Run.LeaseEpoch,
+		Decision: domain.CoordinatorDecision{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordCloseAsRight, Brief: "not reopened", Evidence: []string{"pkg/caller.go:99"}},
+	}); err == nil {
+		t.Fatalf("expected close_as_right on non-reopened item to fail, got nil (raw=%s)", badOutput)
+	}
+
+	// Refusal 2: close_as_right without evidence is rejected before reaching L0.
+	noEvOutput, _ := json.Marshal([]domain.CoordinatorDecision{
+		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "no evidence"},
+		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordPatch, Brief: "keep going"},
+	})
+	var noEvReceipt kernel.RunReceipt
+	ag.finishCoordinatorRun(ctx, *coordPull.Run, coordPull.Brief, string(noEvOutput), &noEvReceipt)
+	if noEvReceipt.Outcome != domain.RunFailed || !strings.Contains(noEvReceipt.ErrorMessage, "close_as_right requires evidence") {
+		t.Fatalf("no-evidence receipt = %+v, want failed with evidence error", noEvReceipt)
+	}
+
+	// Success: real coordinator JSON response text closes dReopened as right with evidence and patches dFresh.
+	okOutput, _ := json.Marshal([]domain.CoordinatorDecision{
+		{DossierID: dReopened.ID, BaseRev: dReopened.Rev, Decision: domain.CoordCloseAsRight, Brief: "caller already validates input", Evidence: []string{"pkg/caller.go:12", "run:r-check"}},
+		{DossierID: dFresh.ID, BaseRev: dFresh.Rev, Decision: domain.CoordPatch, Brief: "retry with fix"},
+	})
+	var okReceipt kernel.RunReceipt
+	ag.finishCoordinatorRun(ctx, *coordPull.Run, coordPull.Brief, string(okOutput), &okReceipt)
+	if okReceipt.Outcome == domain.RunFailed {
+		t.Fatalf("finishCoordinatorRun failed: %s", okReceipt.ErrorMessage)
+	}
+
+	// Verify item is confirmed again unchanged, evidence recorded, KR count restored, and sample wrongly_judged.
+	got, err := svc.Dossier(ctx, dReopened.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != domain.DossierConfirmed {
+		t.Fatalf("state = %s, want confirmed", got.State)
+	}
+	if got.Delivery == nil || got.Delivery.ArtifactSHA256 != bundleArt.SHA256 {
+		t.Fatalf("delivery changed: %+v", got.Delivery)
+	}
+	goals, err = svc.GoalsView(ctx)
+	if err != nil || goals.Objectives[0].KeyResults[0].ConfirmedCount != 1 {
+		t.Fatalf("KR ConfirmedCount = %d, want 1 (err=%v)", goals.Objectives[0].KeyResults[0].ConfirmedCount, err)
+	}
+	var sample domain.BlindSample
+	if err := db.View(ctx, func(r store.Reader) error {
+		sample, err = r.BlindSample(ctx, sampleID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sample.State != domain.BlindSampleWronglyJudged {
+		t.Fatalf("sample state = %s, want wrongly_judged", sample.State)
+	}
+	rows, err := svc.Audit(ctx, store.AuditFilter{DossierID: &dReopened.ID, Kinds: []domain.EventKind{domain.EventDossierStateChanged}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundEvidence := false
+	for _, row := range rows {
+		if row.Detail.ReasonCode == "closed_as_right" {
+			for _, ch := range row.Detail.Changes {
+				if ch.Field == "evidence" && strings.Contains(string(ch.After), "pkg/caller.go:12") {
+					foundEvidence = true
+				}
+			}
+		}
+	}
+	if !foundEvidence {
+		t.Fatalf("closed_as_right audit event missing recorded evidence: %+v", rows)
+	}
+}
+
+func mustJSON(v any) json.RawMessage {
+	raw, _ := json.Marshal(v)
+	return raw
 }

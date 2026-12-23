@@ -107,8 +107,8 @@ var reservedAskRootCausePrefixes = []string{
 	domain.ReworkCapAskPrefix,
 	domain.L2WakeBudgetAskPrefix,
 	domain.EscalateIntentAskPrefix,
-	domain.FixForwardNoNewTestAskPrefix,
 	domain.PlatformRefusedAskPrefix,
+	domain.UnknownModelAskPrefix,
 	domain.PostMergeRegressionAskPrefix,
 	domain.ExternalChangeAskPrefix,
 	outcomeUnknownAskPrefix,
@@ -670,7 +670,7 @@ func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		DossierID: &dossierID,
-		Kinds:     []domain.EventKind{domain.EventAskAnswered, domain.EventIntentRevised},
+		Kinds:     []domain.EventKind{domain.EventAskAnswered, domain.EventIntentRevised, domain.EventDossierReopened},
 	})
 	if err != nil {
 		return 0, err
@@ -678,7 +678,7 @@ func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	count := 0
 	for _, row := range rows {
 		switch row.Kind {
-		case domain.EventIntentRevised:
+		case domain.EventIntentRevised, domain.EventDossierReopened:
 			count = 0
 		case domain.EventAskAnswered:
 			if row.Actor.Kind == domain.PrincipalL3 && retryAsk[row.EntityID] {
@@ -714,7 +714,7 @@ func (c command) answeringGrant(ask domain.Ask) (domain.ID, error) {
 // applyAnswer applies what an answered hold, operation or post-merge regression Ask means for
 // its item (SPEC §4.5, §4.10). Every other Ask only records its answer.
 func (c command) applyAnswer(ask domain.Ask, option string) error {
-	checkID, sha, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
+	_, _, probeID, regression := parsePostMergeRegressionKey(ask.RootCauseKey)
 	external := strings.HasPrefix(ask.RootCauseKey, domain.ExternalChangeAskPrefix)
 	comments := strings.HasPrefix(ask.RootCauseKey, commentAsk)
 	stopped := option == "deny" && strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix) ||
@@ -743,16 +743,9 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 		// No disposition: a pass confirms the item, another failure opens a new Ask.
 		err = c.scheduleProbeRetry(d)
 	case regression:
-		// The disposition stands in for the failed check; the merge itself never reopens.
+		// The disposition stands in for the failed check; the merge stands.
 		ev := c.event(domain.EventPostMergeRegressionDisposed, domain.EntityDossier, d.ID, &d.ID)
 		ev.Detail.ReasonCode, ev.Detail.RelatedIDs = ask.RootCauseKey, []domain.ID{probeID}
-		if option == "file_fix_forward" {
-			item, err := c.fileFixForwardWorkItem(d, checkID, sha, probeID)
-			if err != nil {
-				return err
-			}
-			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, item.ID)
-		}
 		if ev.Detail.Changes, err = fieldChange[any](nil, "disposition", nil, option); err != nil {
 			return err
 		}
@@ -764,9 +757,6 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 		err = c.retryHeld(d)
 	case option == "cancel":
 		_, err = c.cancel(d, domain.EventDetail{ReasonCode: "cancelled"})
-	case option == "acknowledge":
-		// There is no new test to run, so nothing is queued.
-		_, err = c.setWaiting(d, domain.WaitNone, "fix_forward_acknowledged")
 	}
 	return err
 }

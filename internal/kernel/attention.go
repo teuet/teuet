@@ -232,7 +232,7 @@ func krLandedItems(krs []domain.KeyResult, dossiers []domain.Dossier) []domain.A
 	var out []domain.AttentionItem
 	for _, kr := range krs {
 		w := work[kr.ID]
-		if kr.Closed || kr.Paused || w == nil || w.landed == 0 || w.openOrRun > 0 {
+		if kr.ID == domain.UnfiledKR || kr.Closed || kr.Paused || w == nil || w.landed == 0 || w.openOrRun > 0 {
 			continue
 		}
 		out = append(out, domain.AttentionItem{

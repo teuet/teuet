@@ -28,7 +28,7 @@ teuet init --owner me
 teuet watch &                      # L0 + git observer on a local SQLite ledger
 teuet repo add --path .
 teuet objective add --title "…"; teuet kr add --objective <OBJ_ID> --title "…"
-teuet dossier add --kr <KR_ID> --goal "…"
+teuet do --detach --kr <KR_ID> --goal "…"
 ```
 
 A node with a real runtime runs on the same machine; see the README quickstart

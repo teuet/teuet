@@ -32,6 +32,11 @@ type foldDossierRequest struct {
 	ParentID domain.ID       `json:"parent_id"`
 }
 
+type transferDossierRequest struct {
+	To     domain.ID `json:"to"`
+	Reason string    `json:"reason"`
+}
+
 func (rt router) okrWrites() {
 	svc := rt.cfg.Service
 	id := func(r *http.Request) domain.ID { return domain.ID(r.PathValue("id")) }
@@ -61,6 +66,9 @@ func (rt router) okrWrites() {
 	post(rt, "POST /api/v1/dossiers/{id}/fold", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req foldDossierRequest) (domain.Dossier, error) {
 		return svc.FoldDossier(r.Context(), auth.Principal, id(r), req.BaseRev, req.ParentID)
 	})
+	post(rt, "POST /api/v1/dossiers/{id}/transfer", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req transferDossierRequest) (domain.Dossier, error) {
+		return svc.TransferDossier(r.Context(), auth.Principal, id(r), req.To, req.Reason)
+	})
 }
 
 func (c *Client) EditObjective(ctx context.Context, id domain.ID, title string, fields ...domain.GoalFields) error {
@@ -89,4 +97,8 @@ func (c *Client) MoveDossier(ctx context.Context, id domain.ID, baseRev domain.R
 
 func (c *Client) FoldDossier(ctx context.Context, id domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error) {
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", id, "/fold"), foldDossierRequest{BaseRev: baseRev, ParentID: parentID})
+}
+
+func (c *Client) TransferDossier(ctx context.Context, id, to domain.ID, reason string) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", id, "/transfer"), transferDossierRequest{To: to, Reason: reason})
 }

@@ -32,7 +32,7 @@ const trackLabel = (track) => humanToken('evolution.track', track);
 const layerLabel = (layer) => humanToken('evolution.layer', layer);
 
 const MAX_GLOBAL_RULES = 15;
-const STAGES = ['draft', 'replaying', 'shadowing', 'canary', 'awaiting_approval', 'promoted', 'rejected', 'expired', 'rolled_back'];
+const STAGES = ['draft', 'awaiting_approval', 'promoted', 'rejected', 'expired', 'rolled_back'];
 
 // A row of small secondary facts: muted label/value pairs that wrap on narrow screens.
 function metaRow(...children) {
@@ -66,7 +66,6 @@ export function build(view, ctx) {
   const proposals = arr(view.proposals);
   const routerVersions = arr(view.router_trajectory);
   const policyVersions = arr(view.policy_versions);
-  const experiments = arr(view.active_experiments);
   const rules = arr(view.global_rules);
   const antiPatterns = arr(view.anti_patterns);
   const scripts = arr(view.verifier_scripts);
@@ -87,15 +86,15 @@ export function build(view, ctx) {
   page.append(
     liveSection(view, proposals, { router_state: routerVersions, policy_pack: policyVersions }, asOf),
     timelineSection(routerVersions, policyVersions, proposals, asOf),
-    funnelSection(proposals, experiments, view.proposal_blockers || {}, asOf),
-    heldSection(arr(view.layer_cooldowns), view.track_status || {}, view.top_blockers, arr(view.forbidden_zone), asOf),
+    funnelSection(proposals, view.proposal_blockers || {}, asOf),
+    heldSection(view.track_status || {}, view.top_blockers, arr(view.forbidden_zone)),
   );
   if (rules.length > 0) page.appendChild(renderRulesSection(rules, asOf));
   if (antiPatterns.length + scripts.length + lenses.length > 0) page.appendChild(renderInventorySection(antiPatterns, scripts, lenses, asOf));
 
   // Components with nothing in them collapse into one quiet line instead of a box each.
   const unused = [
-    [experiments, 'experiments'], [rules, 'globalRules'], [antiPatterns, 'antiPatterns'],
+    [rules, 'globalRules'], [antiPatterns, 'antiPatterns'],
     [scripts, 'verifierScripts'], [lenses, 'auditLenses'],
   ].filter(([items]) => items.length === 0).map(([, key]) => t(`evolution.unused.${key}`));
   if (unused.length > 0) {
@@ -104,7 +103,7 @@ export function build(view, ctx) {
   return page;
 }
 
-// ---- Live now: the two live genomes and the shadow / cooldown status ----
+// ---- Live now: the two live genomes and routing status ----
 
 function liveSection(view, proposals, versions, asOf) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'changed' });
@@ -236,12 +235,12 @@ function evoDot(gv, versions, propById, asOf) {
 
 // ---- In the funnel: proposals by stage, only when any exist ----
 
-function funnelSection(proposals, experiments, blockers, asOf) {
+function funnelSection(proposals, blockers, asOf) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'proposed' });
   sec.appendChild(renderSectionHeader(t('evolution.funnelTitle'), { subtitle: t('evolution.funnelSubtitle') }));
 
   const inFlight = proposals.filter((p) => !['promoted', 'rejected', 'expired', 'rolled_back'].includes(p.state));
-  if (inFlight.length === 0 && experiments.length === 0) {
+  if (inFlight.length === 0) {
     sec.appendChild(el('p', { class: 'small muted', 'data-key': 'no-proposals' }, t('evolution.noProposalsInFlight')));
     return sec;
   }
@@ -266,7 +265,6 @@ function funnelSection(proposals, experiments, blockers, asOf) {
       );
     }
   }
-  if (experiments.length > 0) sec.appendChild(experimentsBlock(experiments, proposals, asOf));
   return sec;
 }
 
@@ -301,7 +299,6 @@ function proposalRow(p, blocker, asOf, open) {
       named_failures: named.length ? el('span', { class: 'row wrap' }, named.map((id) => dossierLink(null, id))) : null,
       replay: p.replay_report ? renderReplayReport(p.replay_report) : null,
       shadow: p.shadow_report ? renderShadowReport(p.shadow_report) : null,
-      canary: p.canary_report ? renderCanaryReport(p.canary_report) : null,
     }), t('evolution.proposalStory')),
   });
   row.dataset.proposalId = p.id;
@@ -309,39 +306,9 @@ function proposalRow(p, blocker, asOf, open) {
   return row;
 }
 
-function experimentsBlock(experiments, proposals, asOf) {
-  const wrap = el('div', { class: 'stack-sm', 'data-key': 'experiments' },
-    renderSubheading(t('evolution.experimentsTitle')),
-  );
-  const propById = new Map(proposals.map((p) => [p.id, p]));
-  for (const exp of experiments) {
-    const prop = propById.get(exp.proposal_id);
-    const row = renderWorkRow({
-      key: exp.id,
-      status: exp.state,
-      summary: `${exp.control_ver} vs ${exp.treatment_ver}`,
-      meta: `${t('evolution.layerName', { layer: layerLabel(exp.layer) })} · ${t('evolution.experimentShare', { share: fmtPct(exp.canary_share ?? 0), relative: fmtRelative(exp.window_ends_at, asOf) })}`,
-      detail: renderEvidenceInset(record({
-        proposal: shortID(exp.proposal_id),
-        frozen_metric_def: `v${exp.frozen_metric_def_ver}`,
-        frozen_opposing: exp.frozen_opposing_ver,
-        defect_margin: `+${fmtPct(exp.defect_margin_pp ?? 0)}`,
-        corr_margin: `+${fmtPct(exp.correction_margin_rel ?? 0)}`,
-        stop_loss: fmtNum(exp.stop_loss_line ?? 0, 2),
-        alpha: fmtNum(exp.alpha ?? 0, 2),
-        stop_reason: exp.stop_reason && t('evolution.stopReason', { reason: exp.stop_reason }),
-        canary: prop?.canary_report ? renderCanaryReport(prop.canary_report) : null,
-      }), t('evolution.experimentStory')),
-    });
-    row.dataset.experimentId = exp.id;
-    wrap.appendChild(row);
-  }
-  return wrap;
-}
-
 // ---- What is held, and why ----
 
-function heldSection(cooldowns, trackStatus, topBlockers, forbidden, asOf) {
+function heldSection(trackStatus, topBlockers, forbidden) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'held' });
   sec.append(
     renderSectionHeader(t('evolution.heldTitle'), { subtitle: t('evolution.heldSubtitle') }),
@@ -363,22 +330,6 @@ function heldSection(cooldowns, trackStatus, topBlockers, forbidden, asOf) {
       renderSubheading(t('evolution.topBlockers')),
       ...topBlockers.map((b) => renderChip(`${b.reason}: ${b.count}`)),
     ));
-  }
-
-  if (cooldowns.length > 0) {
-    sec.appendChild(el('div', { class: 'stack-sm', 'data-key': 'cooldowns' }, cooldowns.map((cd) => {
-      const row = renderWorkRow({
-        key: `cd-${cd.layer}`,
-        handle: cd.layer,
-        status: 'held',
-        tone: 'warn',
-        summary: t('evolution.cooldownSummary', { layer: layerLabel(cd.layer), ver: cd.promoted_ver }),
-        meta: el('span', { title: fmtTime(cd.until) }, t('evolution.cooldownEnds', { relative: fmtRelative(cd.until, asOf), time: fmtTime(cd.until) })),
-        detail: renderEvidenceInset(record({ layer: layerLabel(cd.layer), promoted_ver: `v${cd.promoted_ver}`, until: fmtTime(cd.until) }), t('evolution.cooldownStory')),
-      });
-      row.dataset.cooldownLayer = cd.layer;
-      return row;
-    })));
   }
 
   sec.appendChild(forbiddenBlock(forbidden));
@@ -430,78 +381,6 @@ function renderShadowReport(s) {
       el('span', {}, t('evolution.candidateMeanCost'), renderReading(s.candidate_mean_cost, fmtUSD)),
     ),
     s.summary ? el('div', { class: 'small' }, s.summary) : null,
-  );
-}
-
-function renderCanaryReport(c) {
-  const armsTable = el('table', { class: 'table' },
-    el('thead', {},
-      el('tr', {},
-        el('th', { scope: 'col' }, t('evolution.thIttArm')),
-        el('th', { scope: 'col' }, t('evolution.thEnrolled')),
-        el('th', { scope: 'col' }, t('evolution.thActivated')),
-        el('th', { scope: 'col' }, t('evolution.thConfirmed')),
-        el('th', { scope: 'col' }, t('evolution.thUnresolved')),
-        el('th', { scope: 'col' }, t('evolution.thConfirmedRate')),
-        el('th', { scope: 'col' }, t('evolution.thMeanCost')),
-        el('th', { scope: 'col' }, t('evolution.thCorrections')),
-        el('th', { scope: 'col' }, t('evolution.thDefectRate')),
-        el('th', { scope: 'col' }, t('evolution.thPinDev')),
-      ),
-    ),
-    el('tbody', {},
-      ...[c.control, c.treatment].filter(Boolean).map((arm) => el('tr', {},
-        el('td', {}, el('strong', { class: 'mono' }, arm.arm)),
-        el('td', { class: 'tabular' }, String(arm.enrolled_count ?? 0)),
-        el('td', { class: 'tabular' }, String(arm.activated_count ?? 0)),
-        el('td', { class: 'tabular' }, String(arm.confirmed_within_window ?? 0)),
-        el('td', { class: 'tabular' }, String(arm.unresolved_count ?? 0)),
-        el('td', {}, renderReading(arm.confirmed_rate, fmtPct)),
-        el('td', {}, renderReading(arm.mean_cost_usd, fmtUSD)),
-        el('td', {}, renderReading(arm.corrections_per_confirmed, (v) => fmtNum(v, 2))),
-        el('td', {}, renderReading(arm.defect_rate, fmtPct)),
-        el('td', { class: 'tabular' }, String(arm.pin_deviation_count ?? 0)),
-      )),
-    ),
-  );
-
-  const sprtRows = [c.defect_test, c.correction_test].filter(Boolean);
-  const sprtTable = el('table', { class: 'table' },
-    el('thead', {},
-      el('tr', {},
-        el('th', { scope: 'col' }, t('evolution.thSprt')),
-        el('th', { scope: 'col' }, t('evolution.thMargin')),
-        el('th', { scope: 'col' }, 'α'),
-        el('th', { scope: 'col' }, t('evolution.thEvalue')),
-        el('th', { scope: 'col' }, t('evolution.thResult')),
-      ),
-    ),
-    el('tbody', {},
-      ...sprtRows.map((test) => el('tr', {},
-        el('td', { class: 'mono' }, test.metric || '—'),
-        el('td', { class: 'tabular' }, fmtNum(test.margin ?? 0, 3)),
-        el('td', { class: 'tabular' }, fmtNum(test.alpha ?? 0, 3)),
-        el('td', { class: 'tabular mono' }, `${fmtNum(test.e_value ?? 0, 2)} / ${fmtNum(test.threshold ?? 0, 2)}`),
-        el('td', {}, test.insufficient_evidence
-          ? renderTonePill(t('evolution.insufficientEvidence'), 'warn')
-          : renderStatusPill(test.non_inferior ? 'non-inferior' : 'inferior')),
-      )),
-    ),
-  );
-
-  return el('div', { class: 'stack-sm report', 'data-report': 'canary' },
-    el('div', { class: 'row wrap' },
-      renderSubheading(t('evolution.canaryStage')),
-      renderStatusPill(c.passed ? 'passed' : 'failed'),
-      c.summary === 'uninformative' ? renderTonePill(t('evolution.uninformative'), 'warn', t('evolution.uninformativeTitle')) : null,
-      c.cost_lower_or_simpler ? renderTonePill(t('evolution.costLower'), 'ok') : null,
-      c.stop_loss_tripped ? renderTonePill(t('evolution.stopLoss'), 'danger') : null,
-      c.insufficient_sample ? renderTonePill(t('evolution.insufficientSample'), 'warn') : null,
-      c.experiment_id ? el('code', { class: 'mono muted' }, shortID(c.experiment_id)) : null,
-    ),
-    el('div', { class: 'table-wrap' }, armsTable),
-    sprtRows.length > 0 ? el('div', { class: 'table-wrap' }, sprtTable) : null,
-    c.summary ? el('div', { class: 'small' }, c.summary) : null,
   );
 }
 

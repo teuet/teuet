@@ -325,6 +325,70 @@ func TestLeaseExpiryCauseAndLateUsage(t *testing.T) {
 	equal(t, "expired run tokens unchanged", *ff.db.tx.runs[run1.ID].Tokens, int64(350))
 }
 
+func TestInterruptedSessionUsageAfterReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		knownSession bool
+		wantTotal    int64
+	}{
+		{"already counted by replacement", false, 600},
+		{"replacement had unknown baseline", true, 350},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			ff := newFleetFixture(t)
+			ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+			unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+				PoolID: "pool-a", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
+			}))(t)
+
+			d := ff.create()
+			check(t, ff.svc.Sweep(ctx))
+			pull := func() domain.Run {
+				t.Helper()
+				lease := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+				if !lease.Leased {
+					t.Fatalf("expected a lease, got %+v", lease)
+				}
+				return *lease.Run
+			}
+			interrupted := pull()
+			const session = "sess-alice"
+			if tc.knownSession {
+				// A resumed run can have a session ID before its receipt arrives.
+				interrupted.SessionID = session
+				ff.db.tx.runs[interrupted.ID] = interrupted
+			}
+			ff.clock.at = ff.clock.at.Add(dispatch.LeaseTTL + time.Second)
+			check(t, ff.svc.Sweep(ctx))
+			replacement := pull()
+			equal(t, "replacement cause", replacement.Cause, domain.RunCauseInterrupted)
+
+			receipt := func(run domain.Run, outcome domain.RunOutcome, tokens int64) {
+				t.Helper()
+				_, err := ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+					RunID: run.ID, LeaseEpoch: run.LeaseEpoch, Outcome: outcome,
+					SessionID: session, UsageScope: domain.UsageScopeSession, Tokens: &tokens,
+				})
+				check(t, err)
+			}
+			// The replacement's 600-token snapshot includes all 350 tokens from the interrupted run.
+			receipt(replacement, domain.RunSucceeded, 600)
+			receipt(interrupted, domain.RunCancelled, 350)
+
+			runs, err := ff.db.tx.Runs(ctx, &d.ID)
+			check(t, err)
+			var total int64
+			for _, run := range runs {
+				if run.Tokens != nil {
+					total += *run.Tokens
+				}
+			}
+			equal(t, "item tokens after the late receipt", total, tc.wantTotal)
+		})
+	}
+}
+
 func TestSessionUsageSurvivesRestart(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "ledger.db")

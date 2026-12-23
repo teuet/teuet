@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -224,8 +225,45 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		if err := validateDecisionSteer(c.ctx, c.tx, req); err != nil {
 			return steer.Result{}, err
 		}
-		effects := steerEffects{command: c, resolution: req.ResolvesConflictID, now: req.Now}
+		d, err := c.tx.Dossier(c.ctx, req.DossierID)
+		if err != nil {
+			return steer.Result{}, err
+		}
+		strangerRemark := false
+		if req.Scope == domain.SteerInfo && !req.Payload.Decision && req.Payload.Replaces == nil {
+			allowed, err := c.mayChangeItem(d.Owner)
+			if err != nil {
+				return steer.Result{}, err
+			}
+			if !allowed {
+				strangerRemark = true
+				req.Live = false
+				req.TargetRunID = nil
+				req.Payload.Remark = true
+			}
+		} else {
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return steer.Result{}, err
+			}
+		}
+		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
+		if err == nil && strangerRemark && result.Steer != nil {
+			hasSup, err := c.hasSupervisor(d.Owner)
+			if err != nil {
+				return steer.Result{}, err
+			}
+			if !hasSup {
+				note := ""
+				if result.Steer.Payload.Note != nil {
+					note = *result.Steer.Payload.Note
+				}
+				msg := fmt.Sprintf("Remark on %s from %s: %s", d.Handle.Handle, actor.ID, note)
+				if err := c.notifyMember(d.Owner, domain.EntitySteer, result.Steer.ID, &d.ID, msg); err != nil {
+					return steer.Result{}, err
+				}
+			}
+		}
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
@@ -262,7 +300,6 @@ func validateDecisionSteer(ctx context.Context, tx store.Reader, req steer.Reque
 
 type steerEffects struct {
 	command
-	resolution             *domain.ID
 	now                    bool
 	ended, continuing      []domain.ID
 	oldRouting, newRouting *steer.Routing
@@ -274,7 +311,6 @@ type correctionPlan struct {
 	changes       []domain.FieldChange
 	reaffirm      bool
 	routingOnly   bool
-	noNewTest     bool
 	revokeReason  string
 	revokeRuns    []domain.Run
 	takesDelivery bool
@@ -308,6 +344,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 			return nil, err
 		}
 		draft := d.Intent.IntentDraft
+		draft.DesignFirst = false // a new goal revision asks for a new design only when the switch is given again
 		if event.Payload.Intent != nil {
 			draft = *event.Payload.Intent
 			if draft.Title == "" {
@@ -333,7 +370,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 		if event.Payload.RequiredCapabilities != nil {
 			if len(*event.Payload.RequiredCapabilities) == 0 {
 				plan.next.RequiredCapabilities = nil
-			} else if plan.next.RequiredCapabilities, err = orderedRouting(*event.Payload.RequiredCapabilities); err != nil {
+			} else if plan.next.RequiredCapabilities, err = c.validateRouting(*event.Payload.RequiredCapabilities); err != nil {
 				return nil, err
 			}
 		}
@@ -376,18 +413,8 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 		if intent.Goal != d.Intent.Goal {
 			plan.next.Approach = ""
 		}
-		// A goal_acceptance steer on a delivery that already merged without adding a new check
-		// holds on WaitL3 instead of looping (SPEC §4.5).
 		if d.State == domain.DossierDelivered {
-			merged, err := c.mergedDelivery(d)
-			if err != nil {
-				return nil, err
-			}
-			if merged && fixForwardHasNoNewTest(d.Intent.Acceptance, intent.Acceptance) {
-				plan.noNewTest = true
-			} else {
-				plan.next.State = domain.DossierRunning
-			}
+			plan.next.State = domain.DossierRunning
 		}
 		if d.State == domain.DossierDelivered || d.State == domain.DossierParked {
 			if plan.takesDelivery, err = c.hasApprovedDelivery(d); err != nil {
@@ -543,9 +570,6 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 				return domain.Dossier{}, err
 			}
 		}
-		if plan.noNewTest {
-			return c.openFixForwardFinding(saved)
-		}
 		return saved, nil
 	case domain.SteerApproach:
 		plan, err := c.planSteer(d, event)
@@ -653,72 +677,37 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
 			DossierID: d.ID, Role: run.Role, Cause: domain.RunCauseInterrupted, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
-			LowestEffort: run.LowestEffort, ResumeNodeID: run.ResumeNodeID,
-			ResumeRunID: run.ResumeRunID, ResumeBriefDelta: run.ResumeBriefDelta,
+			LowestEffort: run.LowestEffort,
 		}); err != nil {
 			return domain.Dossier{}, err
+		}
+	}
+	if saved.WaitingOn == domain.WaitL3 {
+		asks, err := c.tx.Asks(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if slices.ContainsFunc(asks, func(a domain.Ask) bool {
+			return (a.State == domain.AskOpen || a.State == domain.AskTimedOut) &&
+				strings.HasPrefix(a.RootCauseKey, domain.UnknownModelAskPrefix)
+		}) {
+			if err := c.closeHoldAsks(saved.ID, nil); err != nil {
+				return domain.Dossier{}, err
+			}
+			saved, err = c.setWaiting(saved, domain.WaitNone, "routing_revised")
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromSteer, pools); err != nil {
+				return domain.Dossier{}, err
+			}
+			return c.tx.Dossier(c.ctx, d.ID)
 		}
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// resumeRevisedWorker uses the last leased worker and the intent audit when the
-// next worker is queued, including after a lease expires or capacity returns.
-func (c command) resumeRevisedWorker(d domain.Dossier, req *dispatch.EnqueueRequest) error {
-	if d.Intent.Rev <= 1 {
-		return nil
-	}
-	runs, err := c.tx.Runs(c.ctx, &d.ID)
-	if err != nil {
-		return err
-	}
-	var prior domain.Run
-	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.NodeID == "" {
-			continue
-		}
-		if run.IntentRev >= d.Intent.Rev || run.EndedAt == nil {
-			return nil
-		}
-		if run.IntentRev > prior.IntentRev || run.IntentRev == prior.IntentRev && !run.StartedAt.Before(prior.StartedAt) {
-			prior = run
-		}
-	}
-	if prior.ID == "" {
-		return nil
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}})
-	if err != nil {
-		return err
-	}
-	history, err := buildIntentHistory(d, rows)
-	if err != nil {
-		return err
-	}
-	for i, entry := range history {
-		if entry.Intent.Rev == prior.IntentRev {
-			req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-			req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d → %d\nPrevious goal: %s\nCurrent goal: %s\nPrevious checks: %v\nCurrent checks: %v",
-				prior.IntentRev, d.Intent.Rev, entry.Intent.Goal, d.Intent.Goal, entry.Intent.Acceptance, d.Intent.Acceptance)
-			if entry.Intent.Title != d.Intent.Title {
-				req.ResumeBriefDelta += fmt.Sprintf("\nTitle: %q → %q", entry.Intent.Title, d.Intent.Title)
-			}
-			for _, row := range rows[i:] {
-				for _, change := range row.Detail.Changes {
-					switch change.Field {
-					case "repo_targets", "depends_on", "required_capabilities", "min_model_tier":
-						req.ResumeBriefDelta += fmt.Sprintf("\n%s: %s → %s", change.Field, change.Before, change.After)
-					}
-				}
-			}
-			break
-		}
-	}
-	return nil
-}
-
-// activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any:
-// the predecessor an approach steer resumes from (SPEC §8.7).
+// activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any.
 func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
 	for i := range runs {
 		run := runs[i]
@@ -753,7 +742,7 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 	}, string(domain.SteerApproach))
 }
 
-// Queue the revised approach immediately, resuming the prior worker's session when available.
+// Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.
 func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
 	if c.s.cfg.Dispatch == nil {
 		return d, nil
@@ -772,33 +761,14 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
 	}
-	if prior != nil && prior.IntentRev != d.Intent.Rev {
-		// The session knows an earlier goal, so it needs the change of the goal as well.
-		if err := c.resumeRevisedWorker(d, &req); err != nil {
-			return domain.Dossier{}, err
-		}
-		req.ResumeBriefDelta += "\n" + d.Approach
-	} else if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
-		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)
-	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// An authorized owner can close a contest by reaffirming the effective position.
-// The steer processor has checked the open contest before invoking the effect.
-func (c steerEffects) reaffirm(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
-	if c.resolution == nil {
-		return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
-	}
-	detail.RelatedIDs = append(detail.RelatedIDs, *c.resolution)
-	detail.Changes = []domain.FieldChange{{
-		Field: "steer_conflict", Before: []byte(`"open"`), After: []byte(`"resolved"`),
-	}}
-	return c.save(d, d, domain.EventDossierSteered, detail)
+func (c steerEffects) reaffirm(_ domain.Dossier, _ domain.EventDetail) (domain.Dossier, error) {
+	return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
 }
 
 func (c command) park(d domain.Dossier, reason domain.ParkReason, detail domain.EventDetail) (domain.Dossier, error) {

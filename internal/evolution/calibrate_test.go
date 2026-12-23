@@ -236,7 +236,7 @@ func TestCalibrationBoundCapRecommendsRaise(t *testing.T) {
 					return err
 				}
 				proposal, err = f.eng.RunOfflineReplay(ctx, tx, proposal.ID, now)
-				if err != nil || proposal.State != domain.ProposalShadowing || proposal.ReplayReport == nil || !proposal.ReplayReport.Passed {
+				if err != nil || proposal.State != domain.ProposalDraft || proposal.ReplayReport == nil || !proposal.ReplayReport.Passed {
 					t.Fatalf("calibration draft did not pass replay: %+v, %v", proposal, err)
 				}
 				return nil

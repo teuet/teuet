@@ -17,6 +17,9 @@ func TestGoalRevisionReleasesMergeRetryHold(t *testing.T) {
 	revise := func(t *testing.T, ff *fleetFixture, d domain.Dossier) {
 		t.Helper()
 		cur := ff.dossier(d.ID)
+		unwrap(ff.svc.IssueToken(t.Context(), owner, IssueTokenRequest{
+			Owner: cur.Owner, Principal: aliceL3, TokenHash: domain.SHA256Hex([]byte("merge-hold-l3")),
+		}))(t)
 		unwrap(ff.svc.ApplySteer(t.Context(), aliceL3, steer.Request{
 			DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
 			Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal for alice"}},

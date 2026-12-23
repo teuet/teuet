@@ -37,24 +37,18 @@ export async function render(root, ctx) {
     const ask = asks.includes(target) ? target : asks[0];
     const alerts = group.alerts || [];
     const findings = group.findings || [];
-    const conflicts = group.conflicts || [];
-    const openConflict = conflicts.some(conflict => !conflict.resolved_at);
-    const count = asks.length + alerts.length + findings.length + conflicts.length;
+    const count = asks.length + alerts.length + findings.length;
     if (!count) continue;
     const alert = alerts[0];
     const alertTitle = /^ready_unrunnable:model_tier(?::|$)/.test(alert?.root_cause_key)
       ? t("inbox.modelTier", { n: alert.dossier_ids?.length || 0 })
       : alert?.message;
-    const title = ask?.question || alertTitle || findings[0]?.recommended_action ||
-      t(openConflict ? "inbox.conflict" : "inbox.dissent");
+    const title = ask?.question || alertTitle || findings[0]?.recommended_action || "";
     const face = el("article", { class: "queue-face", style: { overflowWrap: "anywhere" },
       dataset: ask?.supervisor_since ? { supervisorAsk: "" } : { inboxEntry: group.root_cause_key || "" } },
-      el("h2", { dataset: openConflict && title === t("inbox.conflict") ? { steerConflict: "" } : {} }, title));
+      el("h2", {}, title));
     const routing = ask && askRoutingText(ask);
     if (routing) face.append(el("p", { class: "muted small" }, routing));
-    if (openConflict && title !== t("inbox.conflict")) {
-      face.append(el("span", { class: "pill pill-warn", dataset: { steerConflict: "" } }, t("inbox.conflict")));
-    }
     if (count > 1) {
       face.append(el("p", { class: "muted small", dataset: { inboxCount: "" } }, t("inbox.count", { n: count })));
     }

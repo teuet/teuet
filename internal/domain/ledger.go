@@ -53,6 +53,9 @@ type SteerPayload struct {
 	DependsOn *[]ID `json:"depends_on,omitempty"`
 	Decision  bool  `json:"decision,omitempty"`
 	Replaces  *ID   `json:"replaces,omitempty"`
+	// Remark marks an info note from someone other than the owner or their supervisor.
+	// It stays with the item and never enters a brief or reaches a running worker.
+	Remark bool `json:"remark,omitempty"`
 }
 
 // RecordedDecision is a valid (non-replaced) decision note on an item (SPEC §2.7).
@@ -102,7 +105,6 @@ type SteerDisposition string
 
 const (
 	SteerApplied SteerDisposition = "applied"
-	SteerDissent SteerDisposition = "dissent"
 )
 
 // Steer is an event. A revision is required only for state-mutating steers (SPEC §2.7, §7.1).
@@ -116,7 +118,6 @@ type Steer struct {
 	Scope       SteerScope       `json:"scope"`
 	BaseRev     *Revision        `json:"base_rev,omitempty"`
 	AppliedRev  *Revision        `json:"applied_rev,omitempty"`
-	Overrides   []ID             `json:"overrides,omitempty"`
 	Payload     SteerPayload     `json:"payload"`
 	Unsolicited bool             `json:"unsolicited,omitempty"`
 	AskID       *ID              `json:"ask_id,omitempty"`
@@ -136,21 +137,6 @@ type Steer struct {
 	Reply       string      `json:"reply,omitempty"`
 	RepliedAt   *time.Time  `json:"replied_at,omitempty"`
 	Mark        *ActionMark `json:"-"`
-}
-
-// SteerConflict records a counter-override and the effective owner decision (SPEC §7.1–§7.2).
-// ResolvedAt is nil while the contest is open. EffectiveSteerID names the position in force.
-type SteerConflict struct {
-	ID                  ID         `json:"id"`
-	DossierID           ID         `json:"dossier_id"`
-	Owner               ID         `json:"owner"`
-	PreviousSteerID     ID         `json:"previous_steer_id"`
-	ChallengingSteerID  ID         `json:"challenging_steer_id"`
-	EffectiveSteerID    ID         `json:"effective_steer_id"`
-	ResolutionSteerID   *ID        `json:"resolution_steer_id,omitempty"`
-	ResolutionVerdictID *ID        `json:"resolution_verdict_id,omitempty"`
-	OpenedAt            time.Time  `json:"opened_at"`
-	ResolvedAt          *time.Time `json:"resolved_at,omitempty"`
 }
 
 // GitTip is a Git ref name and object ID in a successfully scanned snapshot (SPEC §4.7).
@@ -353,7 +339,6 @@ const (
 	EntityVerdict     EntityKind = "verdict"
 	EntityAsk         EntityKind = "ask"
 	EntitySteer       EntityKind = "steer"
-	EntityConflict    EntityKind = "steer_conflict"
 	EntityRepository  EntityKind = "repository"
 	EntityObservation EntityKind = "observation"
 	EntityUnclaimed   EntityKind = "unclaimed_work"
@@ -382,7 +367,6 @@ const (
 	EntityEvalCase    EntityKind = "eval_case"
 	EntityGenome      EntityKind = "genome_version"
 	EntityProposal    EntityKind = "proposal"
-	EntityExperiment  EntityKind = "experiment"
 	EntityShadow      EntityKind = "shadow_observation"
 
 	// Team entities (SPEC §7.5–§7.7, §9.2, §9.7; auth/config records, not core objects).
@@ -414,12 +398,14 @@ const (
 	EventDossierBudgetRaised   EventKind = "dossier.budget_raised"
 	EventDossierRetitled       EventKind = "dossier.retitled"
 	EventIntentRevised         EventKind = "dossier.intent_revised"
+	EventDossierReopened       EventKind = "dossier.reopened"
 	EventDossierStateChanged   EventKind = "dossier.state_changed"
 	EventDossierWaitingChanged EventKind = "dossier.waiting_changed"
 	EventDossierAutoParked     EventKind = "dossier.auto_parked"
 	EventDossierSteered        EventKind = "dossier.steered"
 	EventDossierTouched        EventKind = "dossier.activity_recorded"
 	EventDossierFolded         EventKind = "dossier.folded"
+	EventDossierTransferred    EventKind = "dossier.transferred"
 	EventRunStarted            EventKind = "run.started"
 	EventRunCompleted          EventKind = "run.completed"
 	EventRunRevoked            EventKind = "run.revoked"
@@ -435,10 +421,7 @@ const (
 	EventSteerApplied          EventKind = "steer.applied"
 	EventSteerRejectedStale    EventKind = "steer.rejected_stale"
 	EventSteerOverrideNotified EventKind = "steer.override_notified"
-	EventSteerContested        EventKind = "steer.contested"
-	EventSteerDissentRecorded  EventKind = "steer.dissent_recorded"
 	EventSteerRateLimited      EventKind = "steer.rate_limited"
-	EventSteerResolved         EventKind = "steer.resolved"
 	EventRepoRegistered        EventKind = "repository.registered"
 	EventRepoBound             EventKind = "repository.ref_bound"
 	EventRepoScanned           EventKind = "repository.scanned"
@@ -462,8 +445,8 @@ const (
 	// on a delivery and then passed on L0's one re-run (SPEC §4.5): a passive record
 	// for L3, not an Ask, so it never gates waitingForAsk or reaches the owner's Needs-you list.
 	EventProbeFlakyNoted EventKind = "probe.flaky_noted"
-	// EventPostMergeRegressionDisposed records the owner's answer to a post_merge_regression
-	// Ask (SPEC §4.5): no_action or file_fix_forward, either way disposing of
+	// EventPostMergeRegressionDisposed records the owner's no_action answer to a post_merge_regression
+	// Ask (SPEC §4.5), disposing of
 	// the failed post-merge evidence so acceptance stops treating it as pending and the merged
 	// delivery can reach confirmed on its other evidence.
 	EventPostMergeRegressionDisposed EventKind = "probe.post_merge_regression_disposed"
@@ -539,8 +522,6 @@ const (
 	EventProposalCreated      EventKind = "proposal.created"
 	EventProposalStageChanged EventKind = "proposal.stage_changed"
 	EventProposalExpired      EventKind = "proposal.expired"
-	EventExperimentStarted    EventKind = "experiment.started"
-	EventExperimentStopped    EventKind = "experiment.stopped"
 	EventPolicyPromoted       EventKind = "policy.promoted"
 	EventPolicyRolledBack     EventKind = "policy.rolled_back"
 	EventShadowRecorded       EventKind = "shadow.recorded"
@@ -584,6 +565,9 @@ const MaxPackagesBrokenOnBase = 20
 // TestedCommitField names the audit change that records the commit a probe result was run on
 // when that is not the merged commit of the item (SPEC §4.5).
 const TestedCommitField = "tested_commit"
+
+// ScopedBaseField names the base snapshot used to select the affected Go packages.
+const ScopedBaseField = "scoped_base"
 
 const EventHostedTokenUsage EventKind = "hosted_l3.token_usage"
 

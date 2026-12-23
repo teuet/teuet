@@ -361,8 +361,9 @@ const steerColumns = `id, dossier_id, author_id, author_kind, on_behalf_of, sour
 
 func scanSteer(row scanner) (domain.Steer, error) {
 	var d domain.Steer
+	var ignoredOverrides string
 	err := row.Scan(&d.ID, &d.DossierID, &d.Author.ID, &d.Author.Kind, &d.OnBehalfOf, textColumn(&d.SourceMsgID), &d.Kind, &d.Scope,
-		&d.BaseRev, &d.AppliedRev, jsonColumn{value: &d.Overrides}, jsonColumn{value: &d.Payload},
+		&d.BaseRev, &d.AppliedRev, &ignoredOverrides, jsonColumn{value: &d.Payload},
 		&d.Unsolicited, &d.AskID, &d.Disposition, timestampColumn{&d.CreatedAt},
 		&d.Live, &d.TargetRunID, timestampColumn{&d.DeliveredAt}, textColumn(&d.Reply), timestampColumn{&d.RepliedAt})
 	return d, err
@@ -377,20 +378,6 @@ func (r *ledgerReader) Steers(ctx context.Context, dossier domain.ID) ([]domain.
 // dossier's next run brief (SPEC §2.7).
 func (r *ledgerReader) PendingLiveMessages(ctx context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	return readList(ctx, r.tx, scanSteer, "SELECT "+steerColumns+" FROM steers WHERE dossier_id = ? AND live = ? AND delivered_at IS NULL ORDER BY id", dossier, true)
-}
-
-const conflictColumns = `id, dossier_id, owner, previous_steer_id, challenging_steer_id, effective_steer_id,
-	resolution_steer_id, resolution_verdict_id, opened_at, resolved_at`
-
-func scanConflict(row scanner) (domain.SteerConflict, error) {
-	var d domain.SteerConflict
-	err := row.Scan(&d.ID, &d.DossierID, &d.Owner, &d.PreviousSteerID, &d.ChallengingSteerID, &d.EffectiveSteerID,
-		&d.ResolutionSteerID, &d.ResolutionVerdictID, timestampColumn{&d.OpenedAt}, timestampColumn{&d.ResolvedAt})
-	return d, err
-}
-
-func (r *ledgerReader) Conflicts(ctx context.Context, dossier *domain.ID) ([]domain.SteerConflict, error) {
-	return readFilteredList(ctx, r.tx, scanConflict, "SELECT "+conflictColumns+" FROM steer_conflicts", "dossier_id = ?", "id", dossier)
 }
 
 const repositoryColumns = "id, root, rev, ref_tips_json, bindings_json, registered_at, last_scan_at, retro_since, targets_json"

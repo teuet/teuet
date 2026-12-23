@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -166,4 +167,167 @@ func TestWorkerLeaseNamesUnmergedDelivery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerLeaseNamesStoppedCommit(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	seedStopped := func(tx *fakeTx, d domain.Dossier, nodeID domain.ID, runID domain.ID, ended time.Time, commit domain.Hash) {
+		failed := domain.RunFailed
+		tx.runs[runID] = domain.Run{
+			ID: runID, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
+			NodeID: nodeID, PoolID: "pool-" + nodeID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+			StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
+			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
+		}
+		tx.artifacts[commit] = domain.Artifact{SHA256: commit, Type: domain.ArtifactCommit}
+		tx.links = append(tx.links, domain.ArtifactLink{
+			ID: domain.ID("link-" + runID), ArtifactSHA256: commit, DossierID: d.ID,
+			IntentRev: d.Intent.Rev, RunID: &runID, LinkedAt: ended,
+		})
+	}
+
+	t.Run("stopped commit without delivery is named on another node", func(t *testing.T) {
+		tx, d, alice, pool := seedBasicFixture(now)
+		bob := alice
+		bob.ID = "bob"
+		tx.nodes[bob.ID] = bob
+		bobPool := pool
+		bobPool.ID = "pool-bob"
+		bobPool.NodeID = bob.ID
+		tx.pools[bobPool.ID] = bobPool
+
+		d.State = domain.DossierRunning
+		tx.dossiers[d.ID] = d
+		stopped := hashHex("stopped-1")
+		seedStopped(tx, d, alice.ID, "run-stopped", now.Add(-time.Minute), stopped)
+
+		s := New(&seqIDs{prefix: "stopped"})
+		if res, err := s.Enqueue(ctx, tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled,
+			Pools: []domain.PoolSnapshot{pool, bobPool}, Now: now,
+		}); err != nil || !res.Queued {
+			t.Fatalf("Enqueue failed: err=%v res=%+v", err, res)
+		}
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: bob.ID, Pools: []domain.PoolSnapshot{bobPool}, Now: now})
+		if err != nil || !pull.Leased {
+			t.Fatalf("Pull failed: err=%v pull=%+v", err, pull)
+		}
+		if pull.ReviewArtifact != stopped {
+			t.Fatalf("ReviewArtifact = %q, want %q", pull.ReviewArtifact, stopped)
+		}
+	})
+
+	t.Run("stopped commit newer than earlier delivery wins", func(t *testing.T) {
+		tx, d, alice, pool := seedBasicFixture(now)
+		delivered := hashHex("delivery-1")
+		stopped := hashHex("stopped-2")
+		d.State = domain.DossierRunning
+		d.Delivery = &domain.Delivery{ArtifactSHA256: delivered, IntentRev: d.Intent.Rev, DeliveredAt: now.Add(-2 * time.Minute)}
+		tx.dossiers[d.ID] = d
+		tx.artifacts[delivered] = domain.Artifact{SHA256: delivered, Type: domain.ArtifactCommit}
+		seedStopped(tx, d, alice.ID, "run-stopped-2", now.Add(-time.Minute), stopped)
+
+		s := New(&seqIDs{prefix: "newer"})
+		if res, err := s.Enqueue(ctx, tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled,
+			Pools: []domain.PoolSnapshot{pool}, Now: now,
+		}); err != nil || !res.Queued {
+			t.Fatalf("Enqueue failed: err=%v res=%+v", err, res)
+		}
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: alice.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+		if err != nil || !pull.Leased {
+			t.Fatalf("Pull failed: err=%v pull=%+v", err, pull)
+		}
+		if pull.ReviewArtifact != stopped {
+			t.Fatalf("ReviewArtifact = %q, want %q", pull.ReviewArtifact, stopped)
+		}
+	})
+
+	t.Run("goal change omits stopped commit", func(t *testing.T) {
+		tx, d, alice, pool := seedBasicFixture(now)
+		d.State = domain.DossierRunning
+		tx.dossiers[d.ID] = d
+		seedStopped(tx, d, alice.ID, "run-stopped-old", now.Add(-time.Minute), hashHex("stopped-old"))
+		d.Intent.Rev++
+		tx.dossiers[d.ID] = d
+
+		s := New(&seqIDs{prefix: "goal"})
+		if res, err := s.Enqueue(ctx, tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer,
+			Pools: []domain.PoolSnapshot{pool}, Now: now,
+		}); err != nil || !res.Queued {
+			t.Fatalf("Enqueue failed: err=%v res=%+v", err, res)
+		}
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: alice.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+		if err != nil || !pull.Leased {
+			t.Fatalf("Pull failed: err=%v pull=%+v", err, pull)
+		}
+		if pull.ReviewArtifact != "" {
+			t.Fatalf("ReviewArtifact = %q, want empty after goal change", pull.ReviewArtifact)
+		}
+	})
+
+	t.Run("multi-repo stopped commit is named in DeliverySHA256s with CommitBundles", func(t *testing.T) {
+		tx, d, alice, pool := seedBasicFixture(now)
+		d.State = domain.DossierRunning
+		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
+		repo2 := tx.repos["repo-1"]
+		repo2.ID = "repo-2"
+		repo2.Root = "/tmp/repo-2"
+		tx.repos["repo-2"] = repo2
+		alice.Repos = []domain.ID{"repo-1", "repo-2"}
+		tx.nodes[alice.ID] = alice
+		pool.AllowedRepos = []domain.ID{"repo-1", "repo-2"}
+		tx.pools[pool.ID] = pool
+		tx.dossiers[d.ID] = d
+
+		c1 := hashHex("stopped-repo1")
+		c2 := hashHex("stopped-repo2")
+		bundle := hashHex("stopped-bundle")
+		failed := domain.RunFailed
+		ended := now.Add(-time.Minute)
+		runID := domain.ID("run-stopped-multi")
+		tx.runs[runID] = domain.Run{
+			ID: runID, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
+			NodeID: alice.ID, PoolID: pool.ID, LeaseEpoch: 1, IntentRev: d.Intent.Rev,
+			StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &failed,
+			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
+		}
+		tx.artifacts[c1] = domain.Artifact{SHA256: c1, Type: domain.ArtifactCommit}
+		tx.artifacts[c2] = domain.Artifact{SHA256: c2, Type: domain.ArtifactCommit}
+		tx.artifacts[bundle] = domain.Artifact{SHA256: bundle, Type: domain.ArtifactOther}
+		tx.links = append(tx.links,
+			domain.ArtifactLink{ID: "link-c1", ArtifactSHA256: c1, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &runID, LinkedAt: ended},
+			domain.ArtifactLink{ID: "link-c2", ArtifactSHA256: c2, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &runID, LinkedAt: ended},
+			domain.ArtifactLink{ID: "link-b", ArtifactSHA256: bundle, DossierID: d.ID, IntentRev: d.Intent.Rev, RunID: &runID, LinkedAt: ended},
+		)
+		rawRepos, _ := json.Marshal([]domain.RepositoryDelivery{
+			{RepoID: "repo-1", CommitSHA256: c1},
+			{RepoID: "repo-2", CommitSHA256: c2},
+		})
+		tx.audit = append(tx.audit, domain.AuditRow{
+			EventID: "ev-multi", Kind: domain.EventRunCompleted, EntityKind: domain.EntityRun, EntityID: runID,
+			DossierID: &d.ID, At: ended, Detail: domain.EventDetail{Changes: []domain.FieldChange{{Field: RepoDeliveriesField, After: rawRepos}}},
+		})
+
+		s := New(&seqIDs{prefix: "multi"})
+		if res, err := s.Enqueue(ctx, tx, EnqueueRequest{
+			DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled,
+			Pools: []domain.PoolSnapshot{pool}, Now: now,
+		}); err != nil || !res.Queued {
+			t.Fatalf("Enqueue failed: err=%v res=%+v", err, res)
+		}
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: alice.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+		if err != nil || !pull.Leased {
+			t.Fatalf("Pull failed: err=%v pull=%+v", err, pull)
+		}
+		if pull.DeliverySHA256s["repo-1"] != c1 || pull.DeliverySHA256s["repo-2"] != c2 {
+			t.Fatalf("DeliverySHA256s = %+v, want repo-1=%s repo-2=%s", pull.DeliverySHA256s, c1, c2)
+		}
+		if len(pull.CommitBundles) != 1 || pull.CommitBundles[0] != bundle {
+			t.Fatalf("CommitBundles = %+v, want [%s]", pull.CommitBundles, bundle)
+		}
+	})
 }

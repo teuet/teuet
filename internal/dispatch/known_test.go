@@ -166,8 +166,6 @@ func TestKnownResumeCarriesUpdatedOrClearedContext(t *testing.T) {
 	putKnownVersion(tx, 2, "Resume migrations with rollback note", now.Add(time.Minute))
 	enq2, err := sched.Enqueue(ctx, tx, EnqueueRequest{
 		DossierID: dossier.ID, Role: domain.RunWorker, Pools: pools, Now: now.Add(2 * time.Minute),
-		ResumeSessionID: run1.SessionID, ResumeNodeID: node.ID, ResumeRunID: run1.ID,
-		ResumeBriefDelta: "Intent rev 1\nYour lease expired before you finished; resume where you left off.",
 	})
 	if err != nil || !enq2.Queued {
 		t.Fatalf("Enqueue v2 resume: %+v err=%v", enq2, err)
@@ -195,8 +193,6 @@ func TestKnownResumeCarriesUpdatedOrClearedContext(t *testing.T) {
 	tx.runs[run2.ID] = run2
 	enq3, err := sched.Enqueue(ctx, tx, EnqueueRequest{
 		DossierID: dossier.ID, Role: domain.RunWorker, Pools: pools, Now: now.Add(4 * time.Minute),
-		ResumeSessionID: "sess-1", ResumeNodeID: node.ID, ResumeRunID: pull2.Run.ID,
-		ResumeBriefDelta: "Intent rev 2\nFollow up on review.",
 	})
 	if err != nil || !enq3.Queued {
 		t.Fatalf("Enqueue v3 empty resume: %+v err=%v", enq3, err)

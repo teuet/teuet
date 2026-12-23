@@ -267,6 +267,9 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
+	if view.ReopenedCount > 0 {
+		fmt.Fprintf(&b, "  Reopened:   %d\n", view.ReopenedCount)
+	}
 	if d.Deadline != nil {
 		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(deadlineText(d.Deadline)))
 	}
@@ -412,7 +415,7 @@ func routingWaitText(w *domain.DossierWait) string {
 	}
 	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait ||
-		token == kernel.ApprovalWait {
+		token == kernel.ApprovalWait || strings.Contains(token, " does not know the model ") || strings.Contains(token, " reads quota for ") {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
@@ -509,12 +512,16 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			shortID(r.ID), r.Role, cmp.Or(r.Runtime, "-"), nodeDisplayOrDash(r.NodeID), r.LeaseEpoch, outcome)
 		if r.ModelTier != nil && *r.ModelTier != "" {
 			fmt.Fprintf(&b, "  tier=%s", *r.ModelTier)
+		} else if r.Model != nil && *r.Model != "" {
+			b.WriteString("  tier=unavailable (unlisted model)")
 		}
 		if r.ReviewerIndependence == domain.ReviewerSessionOnly {
 			b.WriteString("  same vendor as the author")
 		}
 		if r.Cost.Value != nil {
 			fmt.Fprintf(&b, "  cost=$%.2f", *r.Cost.Value)
+		} else if r.Model != nil && *r.Model != "" && (r.ModelTier == nil || *r.ModelTier == "") && r.Cost.Unavailable != "" {
+			fmt.Fprintf(&b, "  cost=unavailable (%s)", r.Cost.Unavailable)
 		}
 		if r.ErrorClass != "" {
 			fmt.Fprintf(&b, "  error_class=%s", r.ErrorClass)
@@ -569,9 +576,6 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			fmt.Fprintf(&b, "  %s", a.OwnerReason)
 		}
 		b.WriteByte('\n')
-	})
-	dossierSection(&b, "Conflicts", view.Conflicts, func(c domain.SteerConflict) {
-		fmt.Fprintf(&b, "    - %s  effective=%s vs %s\n", shortID(c.ID), shortID(c.EffectiveSteerID), shortID(c.ChallengingSteerID))
 	})
 	dossierSection(&b, "Findings", view.Findings, func(f domain.AuditFinding) {
 		fmt.Fprintf(&b, "    - [%s] %s  %s  state=%s", f.Severity, shortID(f.ID), f.Category, f.State)
@@ -713,14 +717,6 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 			scope = fmt.Sprintf("scope=%s, ", res.Steer.Scope)
 		}
 		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + runs
-	case steer.Dissent:
-		return fmt.Sprintf("steer %srecorded as dissent on dossier %s (rev %d)\n", id, dos, res.CurrentRev)
-	case steer.Contested:
-		conflict := ""
-		if res.Conflict != nil {
-			conflict = fmt.Sprintf("conflict %s, ", shortID(res.Conflict.ID))
-		}
-		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev) + runs
 	case steer.Stale:
 		delta := ""
 		if len(res.Delta) > 0 {

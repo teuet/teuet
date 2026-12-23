@@ -3,6 +3,7 @@ package genome
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,96 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string) (BriefContext, error) {
+func ValidRuleRole(role domain.RunRole) bool {
+	return role == domain.RunWorker || role == domain.RunReviewer || role == domain.RunCoordinator
+}
+
+// RuleReachesReviewers reports whether a global rule applies to reviewer briefs
+// (explicitly scoped to reviewer or unscoped with an empty role).
+func RuleReachesReviewers(role domain.RunRole) bool {
+	return role == "" || role == domain.RunReviewer
+}
+
+// ChangeApplies reports whether a policy change (rule, anti-pattern, or lens) applies to dossierID.
+// Active changes apply to all items; pending changes apply to none; comparing changes apply to half
+// of items chosen by sha256(dossierID|changeID).
+func ChangeApplies(state domain.RuleState, changeID, dossierID domain.ID) bool {
+	switch state {
+	case domain.RulePendingApproval:
+		return false
+	case domain.RuleComparing:
+		return dossierID != "" && sha256.Sum256([]byte(string(dossierID) + "|" + string(changeID)))[0]&1 == 1
+	default:
+		return true
+	}
+}
+
+// ComparingCount returns the number of changes currently under comparison across all kinds in p.
+func ComparingCount(p domain.PolicyPackPayload) int {
+	n := 0
+	for _, r := range p.GlobalRules {
+		if r.State == domain.RuleComparing {
+			n++
+		}
+	}
+	for _, ap := range p.AntiPatterns {
+		if ap.State == domain.RuleComparing {
+			n++
+		}
+	}
+	for _, l := range p.ReviewLenses {
+		if l.State == domain.RuleComparing {
+			n++
+		}
+	}
+	for _, l := range p.AuditLenses {
+		if l.State == domain.RuleComparing {
+			n++
+		}
+	}
+	return n
+}
+
+// ForItem filters comparing rules, anti-patterns, and lenses for dossierID using ChangeApplies.
+// When dossierID is empty, comparing changes do not apply. When a comparing replacement applies
+// to dossierID, the replaced rule is suppressed for that item so treatment sees only the
+// replacement and control sees only the existing rule.
+func (bc BriefContext) ForItem(dossierID domain.ID) BriefContext {
+	bc.AntiPatterns = slices.DeleteFunc(slices.Clone(bc.AntiPatterns), func(ap domain.AntiPattern) bool {
+		return !ChangeApplies(ap.State, ap.ID, dossierID)
+	})
+	replaced := map[domain.ID]bool{}
+	bc.GlobalRules = slices.DeleteFunc(slices.Clone(bc.GlobalRules), func(r domain.GlobalRule) bool {
+		if !ChangeApplies(r.State, r.ID, dossierID) {
+			return true
+		}
+		if r.ReplacesRuleID != nil && *r.ReplacesRuleID != "" {
+			replaced[*r.ReplacesRuleID] = true
+		}
+		return false
+	})
+	if len(replaced) > 0 {
+		bc.GlobalRules = slices.DeleteFunc(bc.GlobalRules, func(r domain.GlobalRule) bool {
+			return replaced[r.ID]
+		})
+	}
+	bc.Lenses = slices.DeleteFunc(slices.Clone(bc.Lenses), func(l domain.Lens) bool {
+		return !ChangeApplies(l.State, l.ID, dossierID)
+	})
+	return bc
+}
+
+// ResolveBrief resolves the policy_pack content for one role and item (or non-comparing active
+// changes when dossierID is empty).
+func ResolveBrief(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string, dossierID domain.ID) (BriefContext, error) {
+	bc, err := resolveBrief(ctx, r, policyPackVer, role, tags)
+	if err != nil {
+		return BriefContext{}, err
+	}
+	return bc.ForItem(dossierID), nil
+}
+
+func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string) (BriefContext, error) {
 	if err := ctx.Err(); err != nil {
 		return BriefContext{}, err
 	}
@@ -28,7 +118,7 @@ func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVe
 	tagSet := makeTagSet(tags)
 	antiPatterns := []domain.AntiPattern{}
 	for _, ap := range payload.AntiPatterns {
-		if tagsOverlap(tagSet, ap.Tags) {
+		if ap.State != domain.RulePendingApproval && tagsOverlap(tagSet, ap.Tags) {
 			cp := ap
 			cp.Tags = slices.Clone(ap.Tags)
 			antiPatterns = append(antiPatterns, cp)
@@ -36,15 +126,30 @@ func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVe
 	}
 	slices.SortFunc(antiPatterns, func(a, b domain.AntiPattern) int { return cmp.Compare(a.ID, b.ID) })
 
-	globalRules := make([]domain.GlobalRule, len(payload.GlobalRules))
-	copy(globalRules, payload.GlobalRules)
+	globalRules := []domain.GlobalRule{}
+	for _, r := range payload.GlobalRules {
+		if r.State == domain.RulePendingApproval {
+			continue
+		}
+		if role == domain.RunReviewer {
+			if !RuleReachesReviewers(r.Role) {
+				continue
+			}
+			if r.State == domain.RuleComparing && r.Author.Kind != domain.PrincipalHuman {
+				continue
+			}
+		} else if r.Role != "" && r.Role != role {
+			continue
+		}
+		globalRules = append(globalRules, r)
+	}
 	slices.SortFunc(globalRules, func(a, b domain.GlobalRule) int { return cmp.Compare(a.ID, b.ID) })
 
 	lenses := []domain.Lens{}
 	switch role {
 	case domain.RunReviewer:
 		for _, l := range payload.ReviewLenses {
-			if l.Active {
+			if l.Active && l.State != domain.RulePendingApproval {
 				cp := l
 				cp.Tags = slices.Clone(l.Tags)
 				lenses = append(lenses, cp)
@@ -52,7 +157,7 @@ func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVe
 		}
 	case domain.RunAuditor:
 		for _, l := range payload.AuditLenses {
-			if l.Active {
+			if l.Active && l.State != domain.RulePendingApproval {
 				cp := l
 				cp.Tags = slices.Clone(l.Tags)
 				lenses = append(lenses, cp)
@@ -80,6 +185,10 @@ func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVe
 		Autonomy:        payload.Autonomy,
 		VerifierScripts: verifiers,
 	}, nil
+}
+
+func (m *manager) BriefContext(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string) (BriefContext, error) {
+	return resolveBrief(ctx, r, policyPackVer, role, tags)
 }
 
 // ReadPolicyCandidate resolves a recorded policy pack or a proposal's immutable preview.
@@ -261,9 +370,28 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		if strings.TrimSpace(gr.Text) == "" {
 			return domain.PolicyPackPayload{}, errors.New("global rule requires non-empty text")
 		}
+		if gr.Role != "" && !ValidRuleRole(gr.Role) {
+			return domain.PolicyPackPayload{}, fmt.Errorf("invalid rule role %q", gr.Role)
+		}
 		item := gr
 		if item.ID == "" {
-			item.ID = derivedItemID("rule", item.Text)
+			item.ID = derivedItemID("rule", string(item.Role)+"|"+item.Text)
+		}
+		if item.ReplacesRuleID != nil && *item.ReplacesRuleID != "" &&
+			(item.State == domain.RuleComparing || item.State == domain.RulePendingApproval) {
+			target := *item.ReplacesRuleID
+			if target == item.ID || !hasRuleID(next.GlobalRules, target) {
+				return domain.PolicyPackPayload{}, fmt.Errorf("replace_rule_id %q not found in active policy_pack: %w", target, ErrRuleCapExceeded)
+			}
+			for _, other := range next.GlobalRules {
+				if other.ID == target && other.Role != item.Role {
+					return domain.PolicyPackPayload{}, fmt.Errorf("replacement must have the same role as rule %q: %w", target, store.ErrConflict)
+				}
+				if other.ID != item.ID && other.ReplacesRuleID != nil && *other.ReplacesRuleID == target &&
+					(other.State == domain.RuleComparing || other.State == domain.RulePendingApproval) {
+					return domain.PolicyPackPayload{}, fmt.Errorf("rule %q already has a replacement under comparison: %w", target, store.ErrConflict)
+				}
+			}
 		}
 		if item.SourceProposalID == nil && req.ProposalID != nil {
 			pid := *req.ProposalID
@@ -287,6 +415,10 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		if item.ID == "" {
 			item.ID = derivedItemID("lens", item.Kind+"|"+item.Name)
 		}
+		if item.SourceProposalID == nil && req.ProposalID != nil {
+			pid := *req.ProposalID
+			item.SourceProposalID = &pid
+		}
 		switch item.Kind {
 		case "review":
 			next.ReviewLenses = upsertByID(next.ReviewLenses, item, func(l domain.Lens) domain.ID { return l.ID })
@@ -295,6 +427,9 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		default:
 			return domain.PolicyPackPayload{}, fmt.Errorf("invalid lens kind %q", item.Kind)
 		}
+	}
+	if c := ComparingCount(next); c > MaxComparingChanges {
+		return domain.PolicyPackPayload{}, fmt.Errorf("%w: %d exceeds %d", ErrComparingCapExceeded, c, MaxComparingChanges)
 	}
 
 	// Brief templates.
@@ -351,12 +486,9 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		return domain.GenomeVersion{}, fmt.Errorf("list policy_pack versions: %w", err)
 	}
 
-	active, current, policyErr := ReadPolicyPack(ctx, tx, "")
-	if cd := layerCooldown(versions, layer, at, current.Thresholds); cd != nil && !directAutonomyEdit(actor, req) {
-		return domain.GenomeVersion{}, fmt.Errorf("%w: layer %s locked until %s", ErrCooldownActive, layer, cd.Until.Format(time.RFC3339))
-	}
-	if policyErr != nil {
-		return domain.GenomeVersion{}, policyErr
+	active, current, err := ReadPolicyPack(ctx, tx, "")
+	if err != nil {
+		return domain.GenomeVersion{}, err
 	}
 
 	nextPayload, err := m.ValidatePolicyDiff(current, actor, req)
@@ -364,13 +496,17 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		m.auditForbiddenZone(ctx, tx, actor, req, err, at)
 		return domain.GenomeVersion{}, err
 	}
-	stampPolicyAddedAt(&nextPayload, at)
+	stampPolicyAddedAt(&nextPayload, req.Diff, at, active.Version+1, actor)
 
 	payloadJSON, err := marshalJSON(nextPayload)
 	if err != nil {
 		return domain.GenomeVersion{}, fmt.Errorf("encode policy_pack: %w", err)
 	}
-	diffJSON, err := marshalJSON(req.Diff)
+	diff := req.Diff
+	if strings.TrimSpace(diff.Reason) == "" {
+		diff.Reason = strings.TrimSpace(cmp.Or(req.ReasonCode, req.SkipJustification))
+	}
+	diffJSON, err := marshalJSON(diff)
 	if err != nil {
 		return domain.GenomeVersion{}, fmt.Errorf("encode policy diff: %w", err)
 	}
@@ -393,7 +529,7 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		Kind: domain.EventPolicyPromoted,
 		Detail: domain.EventDetail{
 			RelatedIDs: ptrIDSlice(req.ProposalID),
-			ReasonCode: string(layer),
+			ReasonCode: cmp.Or(req.ReasonCode, string(layer)),
 		},
 	})
 }
@@ -560,22 +696,21 @@ func resolvePolicyPack(ctx context.Context, r store.Reader, label string) (domai
 	return domain.GenomeVersion{}, store.ErrNotFound
 }
 
-// directAutonomyEdit is an operator setting the autonomy policy by hand; it is the human override
-// of the evolution cooldown, which paces automated and proposal-driven promotions.
-func directAutonomyEdit(actor domain.Principal, req PromotePolicyRequest) bool {
-	return actor.Kind == domain.PrincipalHuman && req.ProposalID == nil && req.Diff.Autonomy != nil
-}
-
 func canPromotePolicy(actor domain.Principal, req PromotePolicyRequest) bool {
 	if strings.TrimSpace(string(actor.ID)) == "" {
 		return false
 	}
-	if actor.Kind == domain.PrincipalHuman {
-		return true
-	}
-	return actor.Kind == domain.PrincipalL3 &&
-		strings.TrimSpace(req.SourceMsgID) != "" &&
-		strings.TrimSpace(req.Quote) != ""
+	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalKernel || (actor.Kind == domain.PrincipalL3 &&
+		((strings.TrimSpace(req.SourceMsgID) != "" && strings.TrimSpace(req.Quote) != "") || isComparableOnlyDiff(req.Diff)))
+}
+
+func isComparableOnlyDiff(d domain.PolicyDiff) bool {
+	hasComparable := len(d.AddGlobalRules) > 0 || len(d.RemoveGlobalRuleIDs) > 0 ||
+		len(d.AddAntiPatterns) > 0 || len(d.RemoveAntiPatternIDs) > 0 ||
+		len(d.UpsertLenses) > 0 || len(d.RemoveLensIDs) > 0
+	return hasComparable &&
+		len(d.AddVerifierScripts)+len(d.RemoveVerifierIDs)+len(d.BriefTemplates)+len(d.RouterWeightAdjustments) == 0 &&
+		d.Thresholds == nil && d.Autonomy == nil && d.RouterOverrides == nil
 }
 
 func makeTagSet(tags []string) map[string]bool {
@@ -646,15 +781,59 @@ func sortPolicyPayload(p *domain.PolicyPackPayload) {
 	slices.SortFunc(p.VerifierScripts, func(a, b domain.VerifierScript) int { return cmp.Compare(a.ID, b.ID) })
 }
 
-func stampPolicyAddedAt(p *domain.PolicyPackPayload, at time.Time) {
+func stampPolicyAddedAt(p *domain.PolicyPackPayload, diff domain.PolicyDiff, at time.Time, ver int64, actor domain.Principal) {
 	for i := range p.GlobalRules {
-		if p.GlobalRules[i].AddedAt.IsZero() {
-			p.GlobalRules[i].AddedAt = at
+		r := &p.GlobalRules[i]
+		if r.AddedAt.IsZero() {
+			r.AddedAt = at
+		}
+		r.Version = cmp.Or(r.Version, ver)
+		if r.Author.ID == "" {
+			r.Author = actor
 		}
 	}
 	for i := range p.AntiPatterns {
-		if p.AntiPatterns[i].AddedAt.IsZero() {
-			p.AntiPatterns[i].AddedAt = at
+		ap := &p.AntiPatterns[i]
+		if ap.AddedAt.IsZero() {
+			ap.AddedAt = at
+		}
+		ap.Version = cmp.Or(ap.Version, ver)
+		if ap.Author.ID == "" {
+			ap.Author = actor
+		}
+	}
+	upsertedLenses := make(map[domain.ID]bool, len(diff.UpsertLenses))
+	for _, l := range diff.UpsertLenses {
+		id := l.ID
+		if id == "" {
+			id = derivedItemID("lens", l.Kind+"|"+l.Name)
+		}
+		upsertedLenses[id] = true
+	}
+	for i := range p.ReviewLenses {
+		l := &p.ReviewLenses[i]
+		if !upsertedLenses[l.ID] {
+			continue
+		}
+		if l.AddedAt.IsZero() {
+			l.AddedAt = at
+		}
+		l.Version = cmp.Or(l.Version, ver)
+		if l.Author.ID == "" {
+			l.Author = actor
+		}
+	}
+	for i := range p.AuditLenses {
+		l := &p.AuditLenses[i]
+		if !upsertedLenses[l.ID] {
+			continue
+		}
+		if l.AddedAt.IsZero() {
+			l.AddedAt = at
+		}
+		l.Version = cmp.Or(l.Version, ver)
+		if l.Author.ID == "" {
+			l.Author = actor
 		}
 	}
 	for i := range p.VerifierScripts {
@@ -707,8 +886,7 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 		delta.ReviewRoundsMax < 0 || delta.ReworkEscalationThreshold < 0 ||
 		delta.ProposalMinOccurrences < 0 || delta.ProposalMinDossiers < 0 ||
 		delta.RuleProposalMinConfirmed < 0 || delta.ProposalWeeklyCap < 0 ||
-		delta.ProposalExpiryDays < 0 || delta.ObservationWindowDays < 0 ||
-		delta.PromotionCooldownDays < 0 || delta.RuleExpiryDays < 0 {
+		delta.ProposalExpiryDays < 0 || delta.RuleExpiryDays < 0 {
 		return domain.PolicyThresholds{}, errors.New("policy thresholds must be non-negative and within valid bounds")
 	}
 	if delta.L2ContextCapTokens > 0 && (delta.L2ContextCapTokens < 16000 || delta.L2ContextCapTokens > 128000) {
@@ -728,8 +906,6 @@ func mergeThresholds(cur, delta domain.PolicyThresholds) (domain.PolicyThreshold
 	cur.RuleProposalMinConfirmed = overrideThreshold(cur.RuleProposalMinConfirmed, delta.RuleProposalMinConfirmed)
 	cur.ProposalWeeklyCap = overrideThreshold(cur.ProposalWeeklyCap, delta.ProposalWeeklyCap)
 	cur.ProposalExpiryDays = overrideThreshold(cur.ProposalExpiryDays, delta.ProposalExpiryDays)
-	cur.ObservationWindowDays = overrideThreshold(cur.ObservationWindowDays, delta.ObservationWindowDays)
-	cur.PromotionCooldownDays = overrideThreshold(cur.PromotionCooldownDays, delta.PromotionCooldownDays)
 	cur.RuleExpiryDays = overrideThreshold(cur.RuleExpiryDays, delta.RuleExpiryDays)
 	return cur, nil
 }

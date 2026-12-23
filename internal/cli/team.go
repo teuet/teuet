@@ -359,11 +359,7 @@ func formatTeam(v domain.TeamView) string {
 		return fmt.Sprintf("%s %s on %s (%s): %s", shortID(s.ID), s.Author.ID, shortID(s.DossierID), s.Disposition, s.Summary)
 	}
 	text += formatPage("Steers", v.Steers, formatSteer)
-	text += formatPage("Relayed and delegated verdicts", v.RelayedVerdicts, formatTeamVerdict)
-	text += formatPage("Conflicts", v.Conflicts, func(c domain.TeamConflictRow) string {
-		return fmt.Sprintf("%s on %s (%s)", shortID(c.Conflict.ID), shortID(c.Conflict.DossierID), pick(c.Open, "open", "resolved"))
-	})
-	return text + formatPage("Dissents", v.Dissents, formatSteer)
+	return text + formatPage("Relayed and delegated verdicts", v.RelayedVerdicts, formatTeamVerdict)
 }
 
 func formatTeamVerdict(v domain.TeamVerdictRow) string {
@@ -422,9 +418,6 @@ func formatBrief(b domain.L3Brief) string {
 	})
 	text += formatRows("Open Asks", b.OpenAsks, func(a domain.Ask) string {
 		return fmt.Sprintf("%s %s", shortID(a.ID), a.Question)
-	})
-	text += formatRows("Open conflicts", b.OpenConflicts, func(c domain.SteerConflict) string {
-		return fmt.Sprintf("%s on %s", shortID(c.ID), shortID(c.DossierID))
 	})
 	text += formatRows("Open findings", b.OpenFindings, func(f domain.BriefFinding) string {
 		return fmt.Sprintf("%s %s %s", shortID(f.ID), f.Category, f.Action)

@@ -33,27 +33,17 @@ func (s *service) ReportDefect(ctx context.Context, actor domain.Principal, req 
 			}
 			hashes = []domain.Hash{*req.EvidenceSHA256}
 		}
-		var related []domain.ID
-		if req.FollowUpDossierID != nil {
-			if *req.FollowUpDossierID == d.ID {
-				return invalid("follow-up dossier must be distinct")
-			}
-			if _, err := c.tx.Dossier(ctx, *req.FollowUpDossierID); err != nil {
-				return err
-			}
-			related = []domain.ID{*req.FollowUpDossierID}
-		}
 		rows, err := c.tx.Audit(ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDefectReported}})
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && slices.Equal(row.Detail.RelatedIDs, related) {
+			if row.Actor == actor && slices.Equal(row.Detail.ArtifactHashes, hashes) && len(row.Detail.RelatedIDs) == 0 {
 				return nil
 			}
 		}
 		ev := c.event(domain.EventDefectReported, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ArtifactHashes, ev.Detail.RelatedIDs = hashes, related
+		ev.Detail.ArtifactHashes = hashes
 		if err := c.tx.AppendEvent(ctx, ev); err != nil {
 			return err
 		}
@@ -113,7 +103,7 @@ func (s *service) Sweep(ctx context.Context) error {
 		}
 		for _, step := range []func() error{
 			c.sweepDetectors, c.sweepFindingAndProposalExpiry, c.sweepBlindSamples,
-			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepCanaryEvaluation, c.sweepRouterRegression, c.sweepShadowRuns,
+			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
 				return err
@@ -632,6 +622,21 @@ func (c command) sweepEnqueue() error {
 				return err
 			}
 			continue
+		}
+		if d.State == domain.DossierRunning {
+			design, err := dispatch.DesignState(c.ctx, c.tx, d)
+			if err != nil {
+				return err
+			}
+			if design.AwaitingReview() {
+				if _, err := c.tryEnqueue(d, domain.RunReviewer, nil, domain.RunFromScheduled, pools); err != nil {
+					return err
+				}
+				continue
+			}
+			if design.GoalWrong() {
+				continue
+			}
 		}
 		if err := c.enqueueWorker(d, pools); err != nil {
 			return err

@@ -2,8 +2,10 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -50,6 +52,59 @@ func orderedStrings(items []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// validateRouting orders required_capabilities, rejects malformed/contradictory entries,
+// and refuses unknown runtimes or cross-family models when pools are registered.
+func (c command) validateRouting(items []string) ([]string, error) {
+	out, err := orderedRouting(items)
+	if err != nil {
+		return nil, err
+	}
+	entries, _ := domain.RoutingEntries(out)
+	if !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool { return !e.Not && e.Model != "" }) {
+		return out, nil
+	}
+	pools, err := c.tx.Pools(c.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := c.tx.Nodes(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var runtimes []string
+	for _, p := range pools {
+		if p.Unavailable == "" && p.Runtime != "" {
+			runtimes = append(runtimes, p.Runtime)
+		}
+	}
+	for _, n := range nodes {
+		if n.LostAt == nil {
+			for _, rt := range n.Runtimes {
+				if rt != "" {
+					runtimes = append(runtimes, rt)
+				}
+			}
+		}
+	}
+	slices.Sort(runtimes)
+	runtimes = slices.Compact(runtimes)
+	for _, e := range entries {
+		if e.Not || e.Model == "" {
+			continue
+		}
+		if len(runtimes) == 0 {
+			return nil, invalid(fmt.Sprintf("unknown runtime %q (no runtime is registered yet)", e.Runtime))
+		}
+		if !slices.Contains(runtimes, e.Runtime) {
+			return nil, invalid(fmt.Sprintf("unknown runtime %q (available runtimes: %s)", e.Runtime, strings.Join(runtimes, ", ")))
+		}
+		if msg := domain.FamilyRefusal(e.Runtime, e.Model, pools); msg != "" {
+			return nil, invalid(msg)
+		}
+	}
+	return out, nil
 }
 
 // orderedRouting orders required_capabilities and refuses an empty part or a list that
@@ -371,6 +426,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		current.ModelCapabilities = modelCaps
 		current.AllowedRepos = allowedRepos
 		current.InstructionSurfaceDigest = strings.TrimSpace(req.InstructionSurfaceDigest)
+		current.EffortInModel = req.EffortInModel
 		// A fresh successful probe is the node's own evidence that the pool works
 		// again, clearing a lease-loss mark (SPEC §4.5, §8.1). Runtime eligibility is
 		// governed only by the node's heartbeated runtime set (syncPoolAvailability),
@@ -383,6 +439,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			current.Unavailable = ""
 		}
 
+		req.QuotaWindow.QuotaFamily = strings.TrimSpace(req.QuotaWindow.QuotaFamily)
 		input := broker.ProbeInput{
 			PoolID:           req.PoolID,
 			OK:               req.OK,
@@ -539,7 +596,8 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if s.cfg.Dispatch == nil {
 		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
-	return write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
+	var designArtifact domain.Hash
+	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
 			return PullLeaseResult{}, err
 		}
@@ -565,6 +623,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{Leased: false}, nil
 		}
 		run := pulled.Run
+		designArtifact = pulled.DesignArtifact
 		// Transition ready dossier open -> running on first worker lease grant (T2).
 		if run.DossierID != nil && run.ShadowProposalID == nil && !run.SampleReview() {
 			d, err := c.tx.Dossier(ctx, *run.DossierID)
@@ -595,11 +654,22 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Place:           pulled.Place,
 			DeliverySHA256s: pulled.DeliverySHA256s,
 			ReviewArtifact:  pulled.ReviewArtifact,
+			CommitBundles:   pulled.CommitBundles,
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
+			NamedModel:      pulled.NamedModel,
 			Reference:       pulled.Reference,
+			DesignRun:       pulled.DesignRun,
+			DesignReview:    pulled.DesignReview,
+			Transfer:        pulled.Transfer,
 		}, nil
 	})
+	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
+		if _, body, berr := s.artifactBody(ctx, designArtifact); berr == nil {
+			result.Brief = dispatch.InjectDesignText(result.Brief, redact(string(body)))
+		}
+	}
+	return result, err
 }
 
 func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req HeartbeatRequest) (HeartbeatResult, error) {
@@ -1228,10 +1298,20 @@ func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+			upstreamOnly, err := c.isUpstreamOnlyWake(run, d.ID)
+			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			res.CurrentRev = d.Rev
+			if upstreamOnly {
+				if err := c.escalateUpstreamOnly(run.ID, d.ID); err != nil {
+					return ApplyCoordinatorDecisionResult{}, err
+				}
+			} else {
+				if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
+					return ApplyCoordinatorDecisionResult{}, err
+				}
+				res.CurrentRev = d.Rev
+			}
 		}
 		return ApplyCoordinatorDecisionResult{
 			Applied:       res.Applied,
@@ -1303,9 +1383,25 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	if domain.TerminalState(d.State) {
 		return domain.Dossier{}, nil, invalid("terminal dossier")
 	}
+	upstreamOnly, err := c.isUpstreamOnlyWake(run, d.ID)
+	if err != nil {
+		return domain.Dossier{}, nil, err
+	}
+	if upstreamOnly && decision.Decision != domain.CoordNoAction && decision.Decision != domain.CoordEscalateIntent {
+		return domain.Dossier{}, nil, l2Refusal{invalid("upstream_changed wake allows only no_action or escalate_intent")}
+	}
+	if decision.Decision == domain.CoordNoAction {
+		if !hasText(decision.Brief) {
+			return domain.Dossier{}, nil, l2Refusal{invalid("the decision gives no reason")}
+		}
+		return d, nil, nil
+	}
+	if decision.Decision == domain.CoordEscalateIntent && upstreamOnly {
+		return d, nil, cmd.escalateUpstreamOnly(run.ID, d.ID)
+	}
 	var refused error
 	switch decision.Decision {
-	case domain.CoordEscalateIntent:
+	case domain.CoordEscalateIntent, domain.CoordCloseAsRight:
 	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
 		refused = cmd.refuseOverruledRework(d, decision.Decision)
 	default:
@@ -1391,25 +1487,34 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if hasText(decision.Brief) {
 			next.Approach = decision.Brief
 		}
-		if next.State == domain.DossierDelivered {
-			next.State = domain.DossierRunning
-		}
-		next.WaitingOn = domain.WaitNone
-		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
-		if err != nil {
+		if landed, err := cmd.deliveryLandedCompletely(d); err != nil {
 			return domain.Dossier{}, nil, err
-		}
-		// Woken for a silent run: the decision replaces the worker that is still leased, also one
-		// that finishes its round on an earlier goal.
-		if i := slices.IndexFunc(runs, func(r domain.Run) bool {
-			return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
-		}); i >= 0 {
-			active := &runs[i]
-			if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
+		} else if landed {
+			saved, err = cmd.advanceLandedRound(d, next, run.ID, decision.Brief)
+			if err != nil {
 				return domain.Dossier{}, nil, err
 			}
-			if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+		} else {
+			if next.State == domain.DossierDelivered {
+				next.State = domain.DossierRunning
+			}
+			next.WaitingOn = domain.WaitNone
+			saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
+			if err != nil {
 				return domain.Dossier{}, nil, err
+			}
+			// Woken for a silent run: the decision replaces the worker that is still leased, also one
+			// that finishes its round on an earlier goal.
+			if i := slices.IndexFunc(runs, func(r domain.Run) bool {
+				return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
+			}); i >= 0 {
+				active := &runs[i]
+				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
+					return domain.Dossier{}, nil, err
+				}
+				if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+					return domain.Dossier{}, nil, err
+				}
 			}
 		}
 	case domain.CoordEscalateIntent:
@@ -1452,6 +1557,16 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
+	case domain.CoordCloseAsRight:
+		text := strings.TrimSpace(decision.Brief)
+		if text == "" {
+			text = "Coordinator confirmed prior result was right"
+		}
+		saved, err = cmd.closeAsRight(d, text, decision.Evidence, run.ID)
+		if err != nil {
+			return domain.Dossier{}, nil, err
+		}
+		return saved, nil, nil
 	default:
 		return domain.Dossier{}, nil, invalid("unknown coordinator decision action")
 	}
@@ -1635,7 +1750,31 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 	if err != nil {
 		return err
 	}
+	triggers, err := c.tx.WakeTriggers(c.ctx, run.ShardKey, false)
+	if err != nil {
+		return err
+	}
+	upstreamDetails := make(map[domain.ID][]string)
+	upstreamOnly := make(map[domain.ID]bool)
+	for _, tr := range triggers {
+		if tr.ConsumedByRunID == nil || *tr.ConsumedByRunID != run.ID {
+			continue
+		}
+		if tr.Cause != domain.WakeUpstreamChanged {
+			upstreamOnly[tr.DossierID] = false
+			continue
+		}
+		if _, seen := upstreamOnly[tr.DossierID]; !seen {
+			upstreamOnly[tr.DossierID] = true
+		}
+		upstreamDetails[tr.DossierID] = append(upstreamDetails[tr.DossierID], tr.Detail)
+	}
+	toAlert := make(map[domain.ID]bool)
 	for _, id := range escalated {
+		if upstreamOnly[id] {
+			toAlert[id] = true
+			continue
+		}
 		d, err := c.tx.Dossier(c.ctx, id)
 		if err != nil {
 			return err
@@ -1644,7 +1783,27 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 			return err
 		}
 	}
-	return nil
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventL3Escalated}})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.DossierID != nil && row.Detail.ReasonCode == upstreamEscalatedReason && slices.Contains(row.Detail.RelatedIDs, run.ID) {
+			toAlert[*row.DossierID] = true
+		}
+	}
+	if len(toAlert) == 0 {
+		return nil
+	}
+	var items []upstreamAlertItem
+	for _, id := range domain.OrderedIDs(slices.Collect(maps.Keys(toAlert))) {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil {
+			return err
+		}
+		items = append(items, upstreamAlertItem{dossier: d, details: upstreamDetails[id]})
+	}
+	return c.emitUpstreamAlerts(items)
 }
 
 func (c command) appendAttempt(d domain.Dossier, attempt domain.Attempt, reason string) (domain.Dossier, error) {
@@ -1955,6 +2114,122 @@ func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
 	return c.openHoldAsk(d, dispatch.RefusedAskKey(d.ID, role), question, "retry", "cancel")
 }
 
+// holdForUnknownModel stops retries when the vendor refuses a named model, records the
+// reason on the item, and tells whoever named it without waking L2.
+func (c command) holdForUnknownModel(d domain.Dossier, run domain.Run, errMsg string) error {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return nil
+	}
+	model := ""
+	if run.Model != nil {
+		model = *run.Model
+	}
+	msg := fmt.Sprintf("%s does not know the model %s", run.Runtime, model)
+	if vendorWords, _ := domain.RedactText(strings.TrimSpace(errMsg)); vendorWords != "" {
+		msg += ": " + vendorWords
+	}
+	if _, err := c.setWaiting(d, domain.WaitL3, msg); err != nil {
+		return err
+	}
+	ask := c
+	ask.actor = l0
+	_, err := ask.openAsk(domain.Ask{
+		Kind: domain.AskProductTradeoff, Addressee: c.modelNamer(d, run.Runtime, model), DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: domain.UnknownModelAskPrefix + string(d.ID),
+		Question:     msg + ". Route this item to another model or cancel?",
+		Options:      []string{"cancel"},
+		Deadline:     c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+	})
+	return err
+}
+
+func namedModelFromJSON(raw json.RawMessage) (string, string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var caps []string
+	if json.Unmarshal(raw, &caps) != nil {
+		return "", ""
+	}
+	return domain.NamedWorkerModel(caps)
+}
+
+func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
+	if run.Role != domain.RunWorker {
+		return true
+	}
+	runModel := ""
+	if run.Model != nil {
+		runModel = *run.Model
+	}
+	curRuntime, curModel := domain.NamedWorkerModel(d.RequiredCapabilities)
+	if curModel != "" {
+		return curRuntime == run.Runtime && curModel == runModel
+	}
+	if runModel == "" {
+		return true
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}})
+	if err != nil {
+		return true
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].At.Before(run.StartedAt) {
+			break
+		}
+		for _, ch := range rows[i].Detail.Changes {
+			if ch.Field != "required_capabilities" {
+				continue
+			}
+			if brt, bm := namedModelFromJSON(ch.Before); brt == run.Runtime && bm == runModel {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c command) principalOwner(actor domain.Principal) domain.ID {
+	if actor.Kind == domain.PrincipalHuman && actor.ID != "" {
+		return actor.ID
+	}
+	if actor.Kind == domain.PrincipalL3 {
+		if tokens, err := c.tx.Tokens(c.ctx, nil); err == nil {
+			for _, t := range tokens {
+				if t.Principal.ID == actor.ID && t.Owner != "" {
+					return t.Owner
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
+	actor := d.CreatedBy
+	if rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}}); err == nil {
+		for i := len(rows) - 1; i >= 0; i-- {
+			for _, ch := range rows[i].Detail.Changes {
+				if ch.Field != "required_capabilities" {
+					continue
+				}
+				art, am := namedModelFromJSON(ch.After)
+				brt, bm := namedModelFromJSON(ch.Before)
+				if art == runtime && am == model && (brt != runtime || bm != model) {
+					actor = rows[i].Actor
+					goto found
+				}
+			}
+		}
+	}
+found:
+	if id := c.principalOwner(actor); id != "" {
+		return id
+	}
+	return d.Owner
+}
+
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
@@ -2062,14 +2337,6 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	if c.s.cfg.Dispatch == nil {
 		return dispatch.EnqueueResult{}, nil
 	}
-	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil && req.ResumeRunID == "" {
-		if err := c.resumeRevisedWorker(*dp, &req); err != nil {
-			return dispatch.EnqueueResult{}, err
-		}
-		if req.ResumeRunID != "" && (req.Cause == "" || req.Cause == domain.RunCauseFirst) {
-			req.Cause = domain.RunCauseGoalChanged
-		}
-	}
 	if req.Cause == "" {
 		cause, err := c.inferRunCause(dp, req)
 		if err != nil {
@@ -2084,16 +2351,6 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		}
 		if held, err := c.holdOperation(*dp); held || err != nil {
 			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
-		}
-	}
-	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil {
-		landed, err := dispatch.Landed(c.ctx, c.tx, *dp)
-		if err != nil {
-			return dispatch.EnqueueResult{}, err
-		}
-		if len(landed) > 0 && len(landed) == len(dp.RepoTargets) {
-			_, err := c.openFixForwardFinding(*dp)
-			return dispatch.EnqueueResult{WaitReason: domain.WaitL3, Cause: "every repository has landed"}, err
 		}
 	}
 	req.Now = c.at

@@ -3,10 +3,12 @@ package kernel
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -53,10 +55,10 @@ func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Do
 
 // handledSubjects returns what was last done about each subject of cause since the last goal change.
 func (c command) handledSubjects(id domain.ID, cause domain.WakeCause) (map[domain.ID]string, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRuleApplied, domain.EventIntentRevised}})
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRuleApplied, domain.EventIntentRevised, domain.EventDossierReopened}})
 	handled := make(map[domain.ID]string)
 	for _, row := range rows {
-		if row.Kind == domain.EventIntentRevised {
+		if row.Kind == domain.EventIntentRevised || row.Kind == domain.EventDossierReopened {
 			clear(handled)
 		} else if did, ok := strings.CutPrefix(row.Detail.ReasonCode, string(cause)+":"); ok {
 			handled[row.Detail.RelatedIDs[0]] = did
@@ -154,23 +156,27 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	if err != nil {
 		return d, err
 	}
+	design, err := dispatch.DesignState(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
 	finding := ev.detail
 	cause := domain.RunCauseInterrupted
-	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
-	if here {
-		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
-		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-			probes, err := c.tx.ProbeResults(c.ctx, d.ID)
-			if err != nil {
-				return d, err
-			}
-			if failed := failingChecks(d, probes); failed != "" {
-				finding += failed
-				req.Cause = domain.RunCauseFailedCheck
-			}
+	if here && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
+		if failed := failingChecks(d, probes); failed != "" {
+			finding += failed
+			cause = domain.RunCauseFailedCheck
 		}
 	}
-	req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s\nContinue where that run stopped and commit the result.", d.Intent.Rev, finding)
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
+	if !design.AwaitingDesign() {
+		// A design-only run starts again with the full design brief (SPEC §8.7).
+		req.BriefOverride = finding + "\nContinue where that run stopped and commit the result."
+	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
 	}
@@ -207,6 +213,11 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 			return d, err
 		}
 	}
+	if !failed {
+		if err := c.recordRule(d.ID, ev, ruleRestarted); err != nil {
+			return d, err
+		}
+	}
 	if d, err = c.continueStopped(d, stopped, failed); err != nil {
 		return d, err
 	}
@@ -215,9 +226,6 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 			return d, err
 		}
 		return d, c.recordRule(d.ID, ev, ruleResumed)
-	}
-	if err := c.recordRule(d.ID, ev, ruleRestarted); err != nil {
-		return d, err
 	}
 	ev.detail += "\nIts commit is on a node that cannot check or continue it. A new run has started without the commit."
 	return c.wakeForRule(d, ev)
@@ -349,13 +357,12 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 }
 
 // wakeForRegressions wakes L2 once per delivery for a check that failed again after the merge. The
-// question for the owner waits until L2 leaves it open (SPEC §4.5). Repositories that all landed
-// leave a worker nothing to change, so an item with several asks at once.
+// question for the owner waits until L2 leaves it open (SPEC §4.5).
 func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
 	if runs, err := c.tx.Runs(c.ctx, &d.ID); err != nil || probesRunning(runs, d) {
 		return d, err // the check is being repeated: its result decides
 	}
-	if d.WaitingOn != domain.WaitL2 && len(d.RepoTargets) == 1 {
+	if d.WaitingOn != domain.WaitL2 {
 		checks := make([]string, len(regressions))
 		for i, reg := range regressions {
 			checks[i] = string(reg.CheckID)
@@ -392,8 +399,12 @@ func (c command) askRegressions(d domain.Dossier) (domain.Dossier, bool, error) 
 // upstreamChange names what a direct dependent must know about a changed item, or "".
 func upstreamChange(before, after domain.Dossier, reason string) string {
 	switch {
+	case before.State == domain.DossierConfirmed && after.State == domain.DossierRunning:
+		return "reopened"
 	case before.Intent.Rev != after.Intent.Rev:
 		return "new_goal"
+	case before.DueOn != after.DueOn:
+		return "new_date"
 	case before.State != after.State && after.State == domain.DossierCancelled:
 		return "cancelled"
 	case before.State != after.State && after.State == domain.DossierParked,
@@ -405,18 +416,228 @@ func upstreamChange(before, after domain.Dossier, reason string) string {
 	return ""
 }
 
-// noteUpstream records a change of d on every direct dependent that is not finished.
+type upstreamAlertItem struct {
+	dossier domain.Dossier
+	details []string
+}
+
+// noteUpstream records a change of d on every direct dependent. Reopening notifies closed
+// dependents too (once each); other changes notify active dependents only.
 func (c command) noteUpstream(d domain.Dossier, change string) error {
-	dossiers, err := c.tx.ActiveDossiers(c.ctx)
+	var dossiers []domain.Dossier
+	var err error
+	if change == "reopened" {
+		dossiers, err = c.tx.Dossiers(c.ctx)
+	} else {
+		dossiers, err = c.tx.ActiveDossiers(c.ctx)
+	}
 	if err != nil {
 		return err
 	}
+	changeDetail := change
+	if change == "new_date" {
+		due := d.DueOn
+		if due == "" && d.KRID != "" {
+			if kr, err := c.tx.KeyResult(c.ctx, d.KRID); err == nil {
+				due = kr.DueOn
+			}
+		}
+		if due == "" {
+			changeDetail = "new_date (cleared)"
+		} else {
+			changeDetail = "new_date (" + due + ")"
+		}
+	}
+	detail := fmt.Sprintf("%s (%s): %s", d.DisplayTitle(), d.ID, changeDetail)
+	var switches map[domain.ID]domain.AuditRow
+	var configured *bool
+	if c.s.cfg.Coord != nil {
+		if switches, err = c.l2Switches(); err != nil {
+			return err
+		}
+	}
+	byOwner := make(map[domain.ID][]upstreamAlertItem)
 	for _, dependent := range dossiers {
-		if slices.Contains(dependent.DependsOn, d.ID) {
-			if err := c.recordRule(dependent.ID, ruleEvent{cause: domain.WakeUpstreamChanged, subject: d.ID}, change); err != nil {
+		if !slices.Contains(dependent.DependsOn, d.ID) || dependent.State == domain.DossierCancelled || dependent.FoldedInto != nil {
+			continue
+		}
+		if err := c.recordRule(dependent.ID, ruleEvent{cause: domain.WakeUpstreamChanged, subject: d.ID, detail: detail}, change); err != nil {
+			return err
+		}
+		if c.s.cfg.Coord == nil || dependent.State == domain.DossierConfirmed {
+			continue
+		}
+		off, err := c.l2OffFor(dependent, switches)
+		if err != nil {
+			return err
+		}
+		poolOK := true
+		if off == "" && c.s.cfg.Dispatch != nil {
+			if configured == nil {
+				ok, err := c.coordinatorPoolConfigured()
+				if err != nil {
+					return err
+				}
+				configured = &ok
+			}
+			poolOK = *configured
+		}
+		if off != "" || !poolOK {
+			byOwner[dependent.Owner] = append(byOwner[dependent.Owner], upstreamAlertItem{dossier: dependent, details: []string{detail}})
+			continue
+		}
+		res, err := c.s.cfg.Coord.NoteTrigger(c.ctx, c.tx, coord.TriggerRequest{
+			DossierID: dependent.ID, Cause: domain.WakeUpstreamChanged, Detail: detail, Now: c.at,
+		})
+		if err != nil {
+			return err
+		}
+		if res.EscalatedToL3 {
+			if err := c.recordBudgetEscalation(dependent.ID, res.Reason); err != nil {
+				return err
+			}
+			byOwner[dependent.Owner] = append(byOwner[dependent.Owner], upstreamAlertItem{dossier: dependent, details: []string{detail}})
+		}
+	}
+	for _, owner := range domain.OrderedIDs(slices.Collect(maps.Keys(byOwner))) {
+		if err := c.emitUpstreamAlert(owner, d.ID, byOwner[owner]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) recordBudgetEscalation(dossierID domain.ID, reason string) error {
+	budgetEv := c.event(domain.EventL2BudgetExhausted, domain.EntityDossier, dossierID, &dossierID)
+	budgetEv.Detail.ReasonCode = reason
+	if err := c.tx.AppendEvent(c.ctx, budgetEv); err != nil {
+		return err
+	}
+	escEv := c.event(domain.EventL3Escalated, domain.EntityDossier, dossierID, &dossierID)
+	escEv.Detail.ReasonCode = reason
+	return c.tx.AppendEvent(c.ctx, escEv)
+}
+
+func upstreamIDFromDetail(detail string) domain.ID {
+	label := detail
+	if idx := strings.LastIndex(detail, ": "); idx >= 0 {
+		label = detail[:idx]
+	}
+	if open := strings.LastIndexByte(label, '('); open >= 0 && strings.HasSuffix(label, ")") {
+		return domain.ID(label[open+1 : len(label)-1])
+	}
+	return ""
+}
+
+func (c command) emitUpstreamAlerts(items []upstreamAlertItem) error {
+	grouped := make(map[domain.ID]map[domain.ID][]upstreamAlertItem)
+	for _, item := range items {
+		if item.dossier.Owner == "" {
+			continue
+		}
+		byUpstream := grouped[item.dossier.Owner]
+		if byUpstream == nil {
+			byUpstream = make(map[domain.ID][]upstreamAlertItem)
+			grouped[item.dossier.Owner] = byUpstream
+		}
+		for _, detail := range item.details {
+			upID := upstreamIDFromDetail(detail)
+			byUpstream[upID] = append(byUpstream[upID], upstreamAlertItem{dossier: item.dossier, details: []string{detail}})
+		}
+	}
+	for _, owner := range domain.OrderedIDs(slices.Collect(maps.Keys(grouped))) {
+		byUpstream := grouped[owner]
+		for _, upID := range domain.OrderedIDs(slices.Collect(maps.Keys(byUpstream))) {
+			if err := c.emitUpstreamAlert(owner, upID, byUpstream[upID]); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (c command) emitUpstreamAlert(owner, upstreamID domain.ID, items []upstreamAlertItem) error {
+	if len(items) == 0 || owner == "" {
+		return nil
+	}
+	batchKey := string(upstreamID)
+	if batchKey == "" {
+		batchKey = string(c.s.ids.NewID())
+	}
+	rootKey := "upstream_changed:" + string(owner) + ":" + batchKey
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	var existing *domain.Alert
+	for i := range alerts {
+		if alerts[i].Kind == domain.AlertUpstreamChanged && alerts[i].RootCauseKey == rootKey {
+			existing = &alerts[i]
+			break
+		}
+	}
+	var dossierIDs []domain.ID
+	var titles []string
+	seenTitle := make(map[domain.ID]bool)
+	var upstreamOrder []string
+	changesByUpstream := make(map[string][]string)
+	if existing != nil {
+		for _, id := range existing.DossierIDs {
+			if !seenTitle[id] {
+				if d, err := c.tx.Dossier(c.ctx, id); err == nil {
+					seenTitle[id] = true
+					dossierIDs = append(dossierIDs, id)
+					titles = append(titles, d.DisplayTitle())
+				}
+			}
+		}
+		if rest, ok := strings.CutPrefix(existing.Message, "Upstream changed: "); ok {
+			if parts, _, found := strings.Cut(rest, " — affects "); found {
+				for _, part := range strings.Split(parts, "; ") {
+					if idx := strings.LastIndex(part, ": "); idx >= 0 {
+						label, cs := part[:idx], part[idx+2:]
+						if _, seen := changesByUpstream[label]; !seen {
+							upstreamOrder = append(upstreamOrder, label)
+						}
+						for _, ch := range strings.Split(cs, ", ") {
+							if ch != "" && !slices.Contains(changesByUpstream[label], ch) {
+								changesByUpstream[label] = append(changesByUpstream[label], ch)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, item := range items {
+		if !seenTitle[item.dossier.ID] {
+			seenTitle[item.dossier.ID] = true
+			dossierIDs = append(dossierIDs, item.dossier.ID)
+			titles = append(titles, item.dossier.DisplayTitle())
+		}
+		for _, detail := range item.details {
+			label, change := detail, ""
+			if idx := strings.LastIndex(detail, ": "); idx >= 0 {
+				label, change = detail[:idx], detail[idx+2:]
+			}
+			if _, ok := changesByUpstream[label]; !ok {
+				upstreamOrder = append(upstreamOrder, label)
+			}
+			if change != "" && !slices.Contains(changesByUpstream[label], change) {
+				changesByUpstream[label] = append(changesByUpstream[label], change)
+			}
+		}
+	}
+	upstreamParts := make([]string, 0, len(upstreamOrder))
+	for _, label := range upstreamOrder {
+		if cs := changesByUpstream[label]; len(cs) > 0 {
+			upstreamParts = append(upstreamParts, label+": "+strings.Join(cs, ", "))
+		} else {
+			upstreamParts = append(upstreamParts, label)
+		}
+	}
+	msg := fmt.Sprintf("Upstream changed: %s — affects %s", strings.Join(upstreamParts, "; "), strings.Join(titles, ", "))
+	_, err = c.upsertOperationalAlert(domain.AlertUpstreamChanged, rootKey, owner, domain.InboxP1, msg, dossierIDs, nil)
+	return err
 }

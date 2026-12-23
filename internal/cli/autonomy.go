@@ -22,18 +22,21 @@ var uncertaintyClasses = []domain.UncertaintyClass{
 
 // activeAutonomy reads the autonomy slice of the active policy_pack and its version label.
 func activeAutonomy(ctx context.Context, s *operator) (string, domain.AutonomyPolicy, error) {
+	label, payload, err := activePolicy(ctx, s)
+	return label, payload.Autonomy, err
+}
+
+func activePolicy(ctx context.Context, s *operator) (string, domain.PolicyPackPayload, error) {
+	var payload domain.PolicyPackPayload
 	view, err := s.l0.EvolutionView(ctx)
 	if err != nil {
-		return "", domain.AutonomyPolicy{}, err
+		return "", payload, err
 	}
 	if view.ActivePolicy == nil {
-		return "", domain.AutonomyPolicy{}, errors.New("there is no active policy_pack")
+		return "", payload, errors.New("there is no active policy_pack")
 	}
-	var payload domain.PolicyPackPayload
-	if err := json.Unmarshal([]byte(view.ActivePolicy.PayloadJSON), &payload); err != nil {
-		return "", domain.AutonomyPolicy{}, err
-	}
-	return view.ActivePolicy.Label, payload.Autonomy, nil
+	err = json.Unmarshal([]byte(view.ActivePolicy.PayloadJSON), &payload)
+	return view.ActivePolicy.Label, payload, err
 }
 
 func formatAutonomy(label string, a domain.AutonomyPolicy) string {

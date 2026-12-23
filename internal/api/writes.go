@@ -70,6 +70,16 @@ type proposalApproval struct {
 	Version  domain.GenomeVersion `json:"version"`
 }
 
+type ruleMutation struct {
+	Rule    domain.GlobalRule    `json:"rule"`
+	Version domain.GenomeVersion `json:"version"`
+}
+
+type ruleDecideRequest struct {
+	Keep   bool   `json:"keep"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type steerCommand interface {
 	ApplySteer(context.Context, domain.Principal, steer.Request) (steer.Result, error)
 }
@@ -84,6 +94,14 @@ type claimCommand interface {
 
 type defectCommand interface {
 	ReportDefect(context.Context, domain.Principal, kernel.DefectReport) error
+}
+
+type reopenCommand interface {
+	ReopenDossier(context.Context, domain.Principal, kernel.ReopenRequest) (domain.Dossier, error)
+}
+
+type closeAsRightCommand interface {
+	CloseAsRight(context.Context, domain.Principal, kernel.CloseAsRightRequest) (domain.Dossier, error)
 }
 
 type capCommand interface {
@@ -130,6 +148,10 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {
 		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title, req.GoalFields)
 	})
+	command(rt, "POST /api/v1/dossiers/{id}/reopen", planners, optionalCommand(svc, reopenCommand.ReopenDossier),
+		func(req *kernel.ReopenRequest) *domain.ID { return &req.DossierID })
+	command(rt, "POST /api/v1/dossiers/{id}/close-as-right", planners, optionalCommand(svc, closeAsRightCommand.CloseAsRight),
+		func(req *kernel.CloseAsRightRequest) *domain.ID { return &req.DossierID })
 	rt.handle("POST /api/v1/dossiers/{id}/steer", viewers, rt.applySteer)
 	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)
 	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,
@@ -154,6 +176,14 @@ func (rt router) writes() {
 		return svc.SubmitProposal(r.Context(), auth.Principal, req)
 	})
 	command(rt, "POST /api/v1/genome/rollback", human, svc.RollbackGenome, nil)
+	command(rt, "POST /api/v1/rules", planners, func(ctx context.Context, actor domain.Principal, req kernel.AddRuleRequest) (ruleMutation, error) {
+		rule, version, err := svc.AddRule(ctx, actor, req)
+		return ruleMutation{Rule: rule, Version: version}, err
+	}, nil)
+	post(rt, "POST /api/v1/rules/{id}/decide", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req ruleDecideRequest) (ruleMutation, error) {
+		rule, version, err := svc.DecideRule(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Keep, req.Reason)
+		return ruleMutation{Rule: rule, Version: version}, err
+	})
 	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
 	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
@@ -219,7 +249,7 @@ func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincip
 			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
 		}
 	case run:
-		if req.Provenance == domain.VerdictAgent && req.DossierID == *auth.Scope.DossierID && req.AskID == nil && req.ResolvesConflictID == nil {
+		if req.Provenance == domain.VerdictAgent && req.DossierID == *auth.Scope.DossierID && req.AskID == nil {
 			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
 		}
 	}

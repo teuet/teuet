@@ -329,7 +329,12 @@ func ClassifyStream(exitCode int, terminal bool, codes, failure, stderr, stdout 
 			failure = stdout
 		}
 	} else if codes != "" {
-		if classified := Classify(exitCode, codes, now); classified != nil && (classified.Class == plugin.ErrorAuth || classified.Class == plugin.ErrorQuota) {
+		if classified := Classify(exitCode, codes, now); classified != nil && (classified.Class == plugin.ErrorAuth || classified.Class == plugin.ErrorQuota || classified.Class == plugin.ErrorUnknownModel) {
+			classified.Message = plugin.ClassifyRuntimeError(1, failure, now).Message
+			classified.RetryAt = plugin.ParseRetryAt(failure, now)
+			return classified
+		}
+		if classified := Classify(exitCode, strings.Join(strings.Fields(codes), " ")+" "+failure, now); classified != nil && classified.Class == plugin.ErrorUnknownModel {
 			classified.Message = plugin.ClassifyRuntimeError(1, failure, now).Message
 			classified.RetryAt = plugin.ParseRetryAt(failure, now)
 			return classified
@@ -344,7 +349,7 @@ func ClassifyStream(exitCode int, terminal bool, codes, failure, stderr, stdout 
 // Classify extends the plugin classifier with spellings used by streaming CLIs.
 func Classify(exitCode int, message string, now time.Time) *plugin.RuntimeError {
 	rtErr := plugin.ClassifyRuntimeError(exitCode, message, now)
-	if rtErr != nil && (rtErr.Class == plugin.ErrorQuota || rtErr.Class == plugin.ErrorAuth) {
+	if rtErr != nil && (rtErr.Class == plugin.ErrorQuota || rtErr.Class == plugin.ErrorAuth || rtErr.Class == plugin.ErrorUnknownModel) {
 		return rtErr
 	}
 	switch {

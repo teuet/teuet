@@ -227,17 +227,6 @@ func (f *fleet) asks(id *domain.ID) []domain.Ask {
 	return out
 }
 
-func (f *fleet) conflicts(id domain.ID) []domain.SteerConflict {
-	f.t.Helper()
-	var out []domain.SteerConflict
-	f.view(func(r store.Reader) error {
-		var err error
-		out, err = r.Conflicts(f.ctx(), &id)
-		return err
-	})
-	return out
-}
-
 func (f *fleet) pools() []domain.PoolSnapshot {
 	f.t.Helper()
 	var out []domain.PoolSnapshot

@@ -31,7 +31,7 @@ func answerAs(ff *fleetFixture, ask domain.Ask, option, reason string) (domain.A
 }
 
 func TestGrantedL3AnswersPostMergeAsk(t *testing.T) {
-	for _, option := range []string{"no_action", "file_fix_forward"} {
+	for _, option := range []string{"no_action"} {
 		t.Run(option, func(t *testing.T) {
 			ff, d, ask, grant := l3RegressionFixture(t, "acceptance", []domain.ID{"repo-1"})
 			ctx := t.Context()
@@ -77,7 +77,6 @@ func TestUngrantedL3CannotCloseAsk(t *testing.T) {
 	}
 	both := func(t *testing.T, ff *fleetFixture, ask domain.Ask) {
 		forbidden(t, ff, ask, "no_action", "reason")
-		forbidden(t, ff, ask, "file_fix_forward", "reason")
 	}
 
 	t.Run("no grant", func(t *testing.T) {
