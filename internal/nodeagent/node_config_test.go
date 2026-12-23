@@ -27,15 +27,15 @@ func TestNodeConfigFile(t *testing.T) {
 		want       NodeConfig
 		err        string // names the setting; empty accepts the file
 	}{
-		{name: "empty", file: `{}`, want: NodeConfig{Concurrency: 1}},
+		{name: "empty", file: `{}`, want: NodeConfig{}},
 		{name: "every setting", file: `{"repo_roots":{"repo":"/alice/repo"},"concurrency":4,"verifier_concurrency":2,
 			"upgrade_policy":"pinned v0.9.0","isolate_user_config":true,"deadman_notifier":"/bin/notify"}`,
 			want: NodeConfig{RepoRoots: map[domain.ID]string{"repo": "/alice/repo"}, Concurrency: 4, VerifierConcurrency: 2,
 				UpgradePolicy: UpgradePolicy{Mode: UpgradeModePinned, Pinned: "v0.9.0"}, IsolateUserConfig: true, DeadmanNotifier: "/bin/notify"}},
-		{name: "auto", file: `{"upgrade_policy":"auto"}`, want: NodeConfig{Concurrency: 1, UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}}},
-		{name: "notify", file: `{"upgrade_policy":"notify"}`, want: NodeConfig{Concurrency: 1, UpgradePolicy: UpgradePolicy{Mode: UpgradeModeNotify}}},
+		{name: "auto", file: `{"upgrade_policy":"auto"}`, want: NodeConfig{UpgradePolicy: UpgradePolicy{Mode: UpgradeModeAuto}}},
+		{name: "notify", file: `{"upgrade_policy":"notify"}`, want: NodeConfig{UpgradePolicy: UpgradePolicy{Mode: UpgradeModeNotify}}},
 		{name: "supervisor", file: `{"host_l3":{"member":"alice","runtime":"claude","resume_args":["--continue"],"context_policy":"rotate","context_window":200000}}`,
-			want: NodeConfig{Concurrency: 1, HostL3: &HostL3Spec{Member: "alice", Runtime: "claude", ResumeArgs: []string{"--continue"}, ContextPolicy: HostL3ContextRotate, ContextWindow: 200000}}},
+			want: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude", ResumeArgs: []string{"--continue"}, ContextPolicy: HostL3ContextRotate, ContextWindow: 200000}}},
 		{name: "supervisor without a member", file: `{"host_l3":{"runtime":"claude"}}`, err: "member"},
 		{name: "supervisor without a runtime", file: `{"host_l3":{"member":"alice"}}`, err: "runtime"},
 		{name: "unknown context policy", file: `{"host_l3":{"member":"alice","runtime":"claude","context_policy":"shrink"}}`, err: "context_policy"},
@@ -45,7 +45,8 @@ func TestNodeConfigFile(t *testing.T) {
 		{name: "runtime without command", file: `{"runtimes":[{"name":"alice"}]}`, err: "requires name and command"},
 		{name: "duplicate runtime", file: `{"runtimes":[{"name":"alice","command":"a"},{"name":"alice","command":"b"}]}`, err: `duplicate runtime "alice"`},
 		{name: "relative checkout", file: `{"repo_roots":{"repo":"checkout"}}`, err: "repo_roots"},
-		{name: "no workers", file: `{"concurrency":0}`, err: "concurrency"},
+		{name: "automatic workers", file: `{"concurrency":0}`, want: NodeConfig{}},
+		{name: "negative workers", file: `{"concurrency":-1}`, err: "concurrency"},
 		{name: "negative verifiers", file: `{"verifier_concurrency":-1}`, err: "verifier_concurrency"},
 		{name: "more verifiers than workers", file: `{"concurrency":2,"verifier_concurrency":3}`, want: NodeConfig{Concurrency: 2, VerifierConcurrency: 3}},
 		{name: "empty policy", file: `{"upgrade_policy":""}`, err: "invalid upgrade policy"},
@@ -103,7 +104,7 @@ func TestNodeConfigFile(t *testing.T) {
 			{name: "a new notifier applies nothing", file: `{` + base + `,"deadman_notifier":"/bin/notify"}`,
 				concurrency: 5, policy: "notify", refused: "deadman_notifier"},
 			{name: "omitted keys return to their defaults", file: `{"repo_roots":{"repo":"/alice/repo"},"runtimes":[{"name":"alice","command":"cmd-alice"}]}`,
-				concurrency: 1, policy: "notify", runtimes: 1},
+				concurrency: 0, policy: "notify", runtimes: 1},
 			{name: "the start file", file: start, concurrency: 2, policy: "notify"},
 		} {
 			writeConfigFile(t, path, step.file)
@@ -111,6 +112,7 @@ func TestNodeConfigFile(t *testing.T) {
 				if err := a.sendHeartbeat(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+				a.reloads.Wait()
 			}
 			hb := client.heartbeats[len(client.heartbeats)-1]
 			if a.concurrency != step.concurrency || a.cfg.IsolateUserConfig != step.isolate || hb.Upgrade.Policy != step.policy || len(hb.Runtimes) != step.runtimes {
@@ -286,6 +288,8 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 	roots := checkout + fmt.Sprintf(`,%q:""`, place.ID)
 	writeConfigFile(t, path, `{"repo_roots":{`+roots+`},`+strings.Replace(aliceRuntime, "pool-alice", "pool-bob", 1)+`}`)
 	x.ok(a.sendHeartbeat(x.ctx))
+	a.reloads.Wait()
+	x.ok(a.sendHeartbeat(x.ctx)) // declares the new pool
 	x.ok(x.l0.Sweep(x.ctx))
 	if lease := pull(); !lease.Leased || *lease.Run.DossierID != item.ID {
 		t.Fatalf("lease = %+v, want one for %s", lease, item.ID)
@@ -299,6 +303,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 	configure(checkout + `,"bob-repo":""`)
 	for range 2 {
 		x.ok(a.sendHeartbeat(x.ctx))
+		a.reloads.Wait()
 		if !strings.Contains(a.configError, `"bob-repo" is not registered`) {
 			t.Fatalf("reported %q, want a refusal that names bob-repo", a.configError)
 		}
@@ -308,6 +313,7 @@ func TestNodeReportsItsRepositories(t *testing.T) {
 	}
 	configure(checkout)
 	x.ok(a.sendHeartbeat(x.ctx))
+	a.reloads.Wait()
 	got := node()
 	if a.configError != "" || !slices.Equal(got.Repos, registered.Repos) {
 		t.Fatalf("after the repair: repositories %v, error %q", got.Repos, a.configError)
@@ -351,11 +357,12 @@ func TestDrainingNodeKeepsItsConfig(t *testing.T) {
 	old.client = recorder
 	for range 3 {
 		x.ok(next.sendHeartbeat(x.ctx))
+		next.reloads.Wait()
 		x.ok(old.sendHeartbeat(x.ctx))
 		x.equal("questions while the old process drains", questions(), 0)
 	}
 	x.equal("concurrency of the new process", next.concurrency, 5)
-	x.equal("concurrency of the old process", old.concurrency, 1)
+	x.equal("concurrency of the old process", old.concurrency, 0)
 	x.equal("paths of the old process", old.repoRoots()[x.repo.ID], x.root)
 	x.equal("repositories of the node", len(node().Repos), 0)
 	x.equal("config error of the old process", recorder.last.ConfigError, "")

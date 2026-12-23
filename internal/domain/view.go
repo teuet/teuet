@@ -165,6 +165,9 @@ type NodeStatus struct {
 	// node too old to report them.
 	Version       string `json:"version,omitempty"`
 	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+	// RunLimit states in one line what limits new runs on this node now (pool, memory,
+	// given limit, or nothing), using "runs at once" (SPEC §9.3).
+	RunLimit string `json:"run_limit,omitempty"`
 	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
 	// now (Team view, SPEC §14.1); nil means the node is idle.
 	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`

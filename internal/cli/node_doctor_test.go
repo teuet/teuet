@@ -188,7 +188,9 @@ func TestDoctorReportsModelTiers(t *testing.T) {
 func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 	var authorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorization = r.Header.Get("Authorization")
+		if r.URL.Path == "/node/repositories" {
+			authorization = r.Header.Get("Authorization")
+		}
 		_, _ = w.Write([]byte(`{"result":[]}`))
 	}))
 	defer server.Close()

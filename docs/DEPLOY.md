@@ -190,8 +190,8 @@ the node.
 
 A plain restart or stop of the service drains the node first: it takes no new
 work and finishes the runs and checks it has started. This can take up to 75
-minutes, and no new process takes work in the meantime. Checks still waiting
-for a slot stay queued for other nodes. `systemctl --user restart` and a
+minutes, and no new process takes work in the meantime. Checks not yet started
+stay queued for other nodes. `systemctl --user restart` and a
 repeated `teuet node service install` on Linux wait until the drain is over.
 
 A second signal ends the node at once and cancels its runs:

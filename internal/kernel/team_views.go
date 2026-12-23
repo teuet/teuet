@@ -290,6 +290,7 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 		if err != nil {
 			return view, err
 		}
+		s.attachRunLimits(view.Nodes)
 		view.Members, err = teamMembers(ctx, r, dossiers, tokens, l3Heartbeats, hostedL3Leases, hostedL3Heartbeats, view.Nodes, filter.MemberID, at)
 		if err != nil {
 			return view, err

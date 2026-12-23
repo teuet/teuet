@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -160,24 +159,22 @@ type agent struct {
 	upgradePending atomic.Bool
 
 	// Dynamic worker and verifier concurrency limits, guarded by mu (SPEC §4, §9.3).
-	concurrency      int
-	verifierLimit    int
-	inFlightWorkers  int
-	activeVerifiers  int
-	workerNotify     chan struct{}
-	verifierNotify   chan struct{}
-	runSlots         *sync.WaitGroup
-	runClaimCtx      context.Context
-	runRunCtx        context.Context
-	spawnedWorkers   int
-	spawnedVerifiers int
-	mergeSpawned     bool
-	slotsClosed      bool
+	concurrency        int
+	verifierConfigured int
+	inFlightWorkers    int
+	settledRuns        map[domain.ID]bool // active model runs whose memory use a reading shows
+	activeVerifiers    int
+	activeMerges       int
+	workerNotify       chan struct{}
+	verifierNotify     chan struct{}
+	mergeNotify        chan struct{}
+	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
-	// Live node.json watch state: reloadMu serializes heartbeat reloads; configError is
+	// Live node.json watch state: reloadMu is held by the one reload in flight, reloads waits for it; configError is
 	// guarded by mu so sendHeartbeat reads it race-free.
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
+	reloads          sync.WaitGroup
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
@@ -258,8 +255,8 @@ func New(
 	if cfg.UpgradeCheckInterval <= 0 {
 		cfg.UpgradeCheckInterval = defaultUpgradeCheckInterval
 	}
-	if cfg.Concurrency < 0 || (cfg.Concurrency == 0 && cfg.HostL3 == nil) {
-		cfg.Concurrency = 1
+	if cfg.Concurrency < 0 {
+		cfg.Concurrency = 0
 	}
 	if cfg.MergeConcurrency < 0 {
 		cfg.MergeConcurrency = 0
@@ -277,34 +274,36 @@ func New(
 		failed[spec.Name] = &failedRuntime{}
 	}
 	a := &agent{
-		cfg:            cfg,
-		client:         client,
-		host:           host,
-		keystore:       keystore,
-		worktrees:      worktrees,
-		mergeRunner:    mergeRunner,
-		verifier:       verifier,
-		clock:          clock,
-		scanContent:    cas.ScanContent,
-		specs:          specs,
-		runtimes:       make(map[string]plugin.Runtime),
-		inUse:          make(map[plugin.Runtime]int),
-		retired:        make(map[plugin.Runtime]bool),
-		activeAdapter:  make(map[domain.ID]plugin.Runtime),
-		activeLeases:   make(map[domain.ID]int64),
-		lastEvent:      make(map[domain.ID]time.Time),
-		failed:         failed,
-		concurrency:    cfg.Concurrency,
-		verifierLimit:  effectiveVerifierLimit(cfg.VerifierConcurrency),
-		workerNotify:   make(chan struct{}),
-		verifierNotify: make(chan struct{}),
-		probeSync:      make(chan struct{}, 1),
-		registry:       newProcessRegistry(cfg.StateDir),
-		activeRuns:     newActiveRunRegistry(cfg.StateDir),
-		instance:       rand.Text(),
-		idle:           newIdlePoll(),
-		verifierIdle:   newIdlePoll(),
-		mergeIdle:      newIdlePoll(),
+		cfg:                cfg,
+		client:             client,
+		host:               host,
+		keystore:           keystore,
+		worktrees:          worktrees,
+		mergeRunner:        mergeRunner,
+		verifier:           verifier,
+		clock:              clock,
+		scanContent:        cas.ScanContent,
+		specs:              specs,
+		runtimes:           make(map[string]plugin.Runtime),
+		inUse:              make(map[plugin.Runtime]int),
+		retired:            make(map[plugin.Runtime]bool),
+		activeAdapter:      make(map[domain.ID]plugin.Runtime),
+		activeLeases:       make(map[domain.ID]int64),
+		lastEvent:          make(map[domain.ID]time.Time),
+		failed:             failed,
+		concurrency:        cfg.Concurrency,
+		verifierConfigured: cfg.VerifierConcurrency,
+		workerNotify:       make(chan struct{}),
+		verifierNotify:     make(chan struct{}),
+		mergeNotify:        make(chan struct{}),
+		pools:              make(map[domain.ID]domain.PoolSnapshot),
+		probeSync:          make(chan struct{}, 1),
+		registry:           newProcessRegistry(cfg.StateDir),
+		activeRuns:         newActiveRunRegistry(cfg.StateDir),
+		instance:           rand.Text(),
+		idle:               newIdlePoll(),
+		verifierIdle:       newIdlePoll(),
+		mergeIdle:          newIdlePoll(),
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
@@ -713,6 +712,10 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	if err != nil {
 		return nil, err
 	}
+	a.mu.Lock()
+	a.pools[spec.PoolID] = snapshot
+	notifySlotLocked(&a.workerNotify)
+	a.mu.Unlock()
 	if reset := quotaResetFromProbe(req, snapshot); reset != nil {
 		a.noteQuotaReset(spec.PoolID, *reset)
 	}
@@ -1049,11 +1052,21 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target})
+	req := kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target}
+	capacity := a.admitRun()
+	if capacity.Allowed {
+		defer a.release(&a.inFlightWorkers, &a.workerNotify)
+	} else {
+		req.OnlyRoles = []domain.RunRole{domain.RunVerifier, domain.RunMerge} // these wait for no model
+	}
+	pull, err := a.pullLease(ctx, req)
 	if err != nil {
 		return false, err
 	}
 	if !pull.Leased || pull.Run == nil {
+		if !capacity.Allowed {
+			return false, &RunCapacityError{capacity}
+		}
 		return false, nil
 	}
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
@@ -1158,7 +1171,8 @@ func (a *agent) runtimeInstructionSurfaceDigest(name string) string {
 	return rt.Handshake().InstructionSurfaceDigest
 }
 
-// RunUntilLeased polls for a single lease and reports whether it ran one.
+// RunUntilLeased polls for a single lease and reports whether it ran one. When the timeout ends
+// while the node may start no model run, the error is a *RunCapacityError with the reason.
 func (a *agent) RunUntilLeased(ctx context.Context, timeout time.Duration, target *dispatch.AcceptanceTarget) (bool, error) {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -1166,12 +1180,13 @@ func (a *agent) RunUntilLeased(ctx context.Context, timeout time.Duration, targe
 	defer ticker.Stop()
 	for {
 		worked, err := a.pullAndRun(ctx, target)
-		if err != nil || worked {
+		var full *RunCapacityError
+		if worked || err != nil && !errors.As(err, &full) {
 			return worked, err
 		}
 		select {
 		case <-deadline.Done():
-			return false, ctx.Err()
+			return false, cmp.Or(ctx.Err(), err)
 		case <-ticker.C:
 		}
 	}
@@ -1739,6 +1754,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 		if ev.Output != "" || ev.Progress != "" || ev.Usage != nil {
 			sawWork.Store(true)
+			a.settleRun(run.ID)
 		}
 		switch {
 		case ev.SessionID != "":
@@ -2804,6 +2820,21 @@ func (a *agent) untrackLease(id domain.ID) {
 	delete(a.lastEvent, id)
 	delete(a.sessionID, id)
 	delete(a.runtimeOf, id)
+	delete(a.settledRuns, id)
+	a.mu.Unlock()
+}
+
+// settleRun ends the memory charge of a starting run. The model's first answer proves that its
+// CLI is loaded, so every later memory reading shows its use.
+func (a *agent) settleRun(id domain.ID) {
+	a.mu.Lock()
+	if _, active := a.activeLeases[id]; active && !a.settledRuns[id] {
+		if a.settledRuns == nil {
+			a.settledRuns = make(map[domain.ID]bool)
+		}
+		a.settledRuns[id] = true
+		notifySlotLocked(&a.workerNotify)
+	}
 	a.mu.Unlock()
 }
 
@@ -2926,7 +2957,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			poolIDs = append(poolIDs, id)
 		}
 	}
-	concZero := a.concurrency == 0
+	hosting := a.cfg.HostL3 != nil
 	configErr := a.configError
 	if a.leaseError != "" {
 		configErr = strings.TrimPrefix(configErr+"; "+a.leaseError, "; ")
@@ -2946,9 +2977,12 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	runtimes := a.heartbeatRuntimes()
-	if concZero {
+	var runLimit string
+	if hosting {
 		// The separate hosted service cannot declare the worker's pools unavailable.
 		poolIDs, runtimes = nil, nil
+	} else if !draining {
+		runLimit = a.runCapacity().Reason
 	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
@@ -2965,6 +2999,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Roots:       a.rootReport(),
 		Upgrade:     upgrade,
 		ConfigError: configErr,
+		RunLimit:    runLimit,
 	})
 	if err != nil {
 		return err
@@ -3206,10 +3241,8 @@ var ErrUpgraded = errors.New("node upgraded")
 // every slot has stopped (no more leases in flight); cancelling runCtx directly (a
 // second signal) or letting Config.DrainTimeout elapse while draining cancels any
 // still-running run exactly as a lost lease does today (SPEC §8.1, §8.3).
-// Each of Config.Concurrency worker slots pulls and executes ordinary leases, plus
-// verifier_concurrency slots dedicated to verifier leases (SPEC §4.11, rule 4) and
-// Config.MergeConcurrency slots dedicated to merge leases (SPEC §4.11, rule 5),
-// when Concurrency > 0.
+// Ordinary leases run while CheckRunCapacity allows one more; verifier leases (SPEC §4.11, rule 4)
+// and merge leases (rule 5) have dedicated capacity.
 func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if a.client == nil {
 		return errors.New("kernel client is required")
@@ -3232,25 +3265,19 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	stopClaimOnExit := context.AfterFunc(runCtx, cancelClaim)
 	defer stopClaimOnExit()
 
-	var slots sync.WaitGroup
-	a.mu.Lock()
-	a.runSlots = &slots
-	a.runClaimCtx = claimCtx
-	a.runRunCtx = runCtx
-	a.spawnedWorkers = 0
-	a.spawnedVerifiers = 0
-	a.mergeSpawned = false
-	a.slotsClosed = false
-	a.spawnWorkerSlotsLocked()
-	a.mu.Unlock()
+	var runs sync.WaitGroup
+	if a.cfg.HostL3 == nil {
+		runs.Go(func() { a.pollWorkerLeases(claimCtx, runCtx, &runs) })
+		runs.Go(func() { a.pollVerifierLeases(claimCtx, runCtx, &runs) })
+		if a.cfg.MergeConcurrency > 0 {
+			runs.Go(func() { a.pollMergeLeases(claimCtx, runCtx, &runs) })
+		}
+	}
 	go func() {
-		// Draining is complete once claimCtx is cancelled and every slot has stopped
-		// claiming and finished whatever it had in flight (or runCtx was already cancelled).
+		// Draining is complete once claimCtx is cancelled and every poller and in-flight
+		// run has finished (or runCtx was already cancelled).
 		<-claimCtx.Done()
-		a.mu.Lock()
-		a.slotsClosed = true
-		a.mu.Unlock()
-		slots.Wait()
+		runs.Wait()
 		cancelRun()
 	}()
 	go func() {
@@ -3321,8 +3348,9 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		_ = a.reclaimWorktrees(runCtx)
 		runPeriodic(runCtx, worktreeGCInterval, a.reclaimWorktrees)
 	})
-	slots.Wait()
+	runs.Wait()
 	wg.Wait()
+	a.reloads.Wait()
 	if initialQualifyErr != nil {
 		return initialQualifyErr
 	}
@@ -3370,39 +3398,95 @@ func (a *agent) workerOnlyRoles() []domain.RunRole {
 	return nil
 }
 
-// pollLeases is one ordinary worker slot: it executes one lease at a time, claimed on
-// claimCtx and run on runCtx, until claimCtx is cancelled. It always excludes RunVerifier,
-// which runs in its own dedicated slots (SPEC §4.11, rule 4).
-func (a *agent) pollLeases(claimCtx, runCtx context.Context) {
+// poolUnavailableLocked applies dispatch's own circuit rule to L0's last answers, so the node never
+// waits on a pool L0 would let recover.
+func (a *agent) poolUnavailableLocked() bool {
+	for _, spec := range a.specs {
+		if !spec.fullyReserved() && !broker.CircuitBlocked(a.pools[spec.PoolID], a.now()) {
+			return false
+		}
+	}
+	return len(a.specs) > 0
+}
+
+func (a *agent) runCapacity() RunCapacity {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.runCapacityLocked()
+}
+
+func (a *agent) readMachine() Machine {
+	if a.cfg.Machine != nil {
+		return a.cfg.Machine()
+	}
+	return CurrentMachine()
+}
+
+// runCapacityLocked reads the machine under mu, so the reading is never older than the charges.
+func (a *agent) runCapacityLocked() RunCapacity {
+	return CheckRunCapacity(RunCapacityInput{
+		Configured:      a.concurrency,
+		Active:          a.inFlightWorkers,
+		Starting:        max(0, a.inFlightWorkers-len(a.settledRuns)),
+		Machine:         a.readMachine(),
+		PoolUnavailable: a.poolUnavailableLocked(),
+		HostingL3:       a.cfg.HostL3 != nil,
+	})
+}
+
+// admitRun grants and charges one model run if it may start. The caller releases the grant.
+func (a *agent) admitRun() RunCapacity {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	capacity := a.runCapacityLocked()
+	if capacity.Allowed {
+		a.inFlightWorkers++
+	}
+	return capacity
+}
+
+// pollWorkerLeases pulls ordinary worker/reviewer/coordinator/auditor leases while admitRun
+// allows another run, spawning each claimed run on runs.
+func (a *agent) pollWorkerLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
 	exclude := []domain.RunRole{domain.RunVerifier}
-	a.pollLeasesFiltered(claimCtx, runCtx, a.idle, a.workerOnlyRoles, exclude, &a.inFlightWorkers, &a.concurrency, &a.workerNotify)
+	a.pollClassLeases(claimCtx, runCtx, runs, a.idle, a.workerOnlyRoles, exclude, &a.inFlightWorkers, &a.workerNotify,
+		func() bool { return a.admitRun().Allowed })
 }
 
-// pollVerifierLeases is a slot dedicated to verifier leases (SPEC §4.11, rule 4): it
-// asks only for RunVerifier and does not count toward Config.Concurrency.
-func (a *agent) pollVerifierLeases(claimCtx, runCtx context.Context) {
+// pollVerifierLeases pulls verifier leases up to verifier_concurrency in dedicated capacity (SPEC §4.11, rule 4).
+func (a *agent) pollVerifierLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
 	only := []domain.RunRole{domain.RunVerifier}
-	a.pollLeasesFiltered(claimCtx, runCtx, a.verifierIdle, func() []domain.RunRole { return only }, nil, &a.activeVerifiers, &a.verifierLimit, &a.verifierNotify)
+	a.pollClassLeases(claimCtx, runCtx, runs, a.verifierIdle, func() []domain.RunRole { return only }, nil, &a.activeVerifiers, &a.verifierNotify, func() bool {
+		cores := a.readMachine().UsableCores()
+		a.mu.Lock()
+		ok := a.activeVerifiers < effectiveVerifierLimit(a.verifierConfigured, cores)
+		if ok {
+			a.activeVerifiers++
+		}
+		a.mu.Unlock()
+		return ok
+	})
 }
 
-// pollMergeLeases is a slot dedicated to merge leases (SPEC §4.11, rule 5): it
-// asks only for RunMerge and does not count toward Config.Concurrency.
-func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context) {
-	a.pollLeasesFiltered(claimCtx, runCtx, a.mergeIdle, func() []domain.RunRole { return mergeOnlyRoles }, nil, nil, nil, nil)
+// pollMergeLeases pulls merge leases in dedicated capacity (SPEC §4.11, rule 5).
+func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
+	a.pollClassLeases(claimCtx, runCtx, runs, a.mergeIdle, func() []domain.RunRole { return mergeOnlyRoles }, nil, &a.activeMerges, &a.mergeNotify, func() bool {
+		a.mu.Lock()
+		ok := a.activeMerges < a.cfg.MergeConcurrency
+		if ok {
+			a.activeMerges++
+		}
+		a.mu.Unlock()
+		return ok
+	})
 }
 
-// pollLeasesFiltered is the shared slot loop, parameterized by role filters and an
-// optional dynamic concurrency cap (inFlight, limit, notify). onlyRoles is evaluated
-// before each claim so ordinary slots open to model work once initial runtime
-// qualification finishes.
-func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idlePoll, onlyRoles func() []domain.RunRole, excludeRoles []domain.RunRole, inFlight, limit *int, notify *chan struct{}) {
-	// A role-filtered pull can miss leases for another slot class. Coalesce
-	// only within the same slot class, with independent idle backoff.
+func (a *agent) pollClassLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup, idle *idlePoll, onlyRoles func() []domain.RunRole, excludeRoles []domain.RunRole, active *int, notify *chan struct{}, tryAcquire func() bool) {
 	for {
 		if claimCtx.Err() != nil {
 			return
 		}
-		if inFlight != nil && !a.acquireSlot(claimCtx, inFlight, limit, notify) {
+		if !a.waitForCapacity(claimCtx, notify, tryAcquire) {
 			return
 		}
 		var claimed *kernel.PullLeaseResult
@@ -3415,15 +3499,14 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 			return pull != nil, nil
 		})
 		if claimed != nil && runCtx.Err() == nil {
-			a.runClaimedLease(runCtx, *claimed)
-			if inFlight != nil {
-				a.releaseSlot(inFlight, notify)
-			}
+			pull := *claimed
+			runs.Go(func() {
+				defer a.release(active, notify)
+				a.runClaimedLease(runCtx, pull)
+			})
 			continue // more work may be queued; try again immediately
 		}
-		if inFlight != nil {
-			a.releaseSlot(inFlight, notify)
-		}
+		a.release(active, notify)
 		if claimCtx.Err() != nil {
 			return
 		}
@@ -3443,52 +3526,36 @@ func (a *agent) pollLeasesFiltered(claimCtx, runCtx context.Context, idle *idleP
 	}
 }
 
-func (a *agent) spawnWorkerSlotsLocked() {
-	if a.slotsClosed || a.runSlots == nil || a.runClaimCtx == nil || a.runClaimCtx.Err() != nil {
-		return
-	}
-	claimCtx, runCtx := a.runClaimCtx, a.runRunCtx
-	for a.spawnedWorkers < a.concurrency {
-		a.spawnedWorkers++
-		a.runSlots.Go(func() { a.pollLeases(claimCtx, runCtx) })
-	}
-	if a.concurrency > 0 {
-		for a.spawnedVerifiers < a.verifierLimit {
-			a.spawnedVerifiers++
-			a.runSlots.Go(func() { a.pollVerifierLeases(claimCtx, runCtx) })
-		}
-		if a.cfg.MergeConcurrency > 0 && !a.mergeSpawned {
-			a.mergeSpawned = true
-			for range a.cfg.MergeConcurrency {
-				a.runSlots.Go(func() { a.pollMergeLeases(claimCtx, runCtx) })
-			}
-		}
-	}
-}
-
-func (a *agent) acquireSlot(ctx context.Context, inFlight, limit *int, notify *chan struct{}) bool {
-	for {
-		a.mu.Lock()
-		if *inFlight < *limit {
-			*inFlight++
-			a.mu.Unlock()
-			return true
-		}
-		ch := *notify
-		a.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ch:
-		}
-	}
-}
-
-func (a *agent) releaseSlot(inFlight *int, notify *chan struct{}) {
+// release returns what a granted start took, whether it ran, failed, or found nothing queued.
+func (a *agent) release(active *int, notify *chan struct{}) {
 	a.mu.Lock()
-	*inFlight--
+	*active--
 	notifySlotLocked(notify)
 	a.mu.Unlock()
+}
+
+func (a *agent) waitForCapacity(ctx context.Context, notify *chan struct{}, tryAcquire func() bool) bool {
+	for {
+		if tryAcquire() {
+			return true
+		}
+		a.mu.Lock()
+		ch := *notify
+		a.mu.Unlock()
+		recheck := a.cfg.PollInterval
+		if recheck <= 0 {
+			recheck = minPollBackoff
+		}
+		timer := time.NewTimer(recheck)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
 }
 
 func notifySlotLocked(notify *chan struct{}) {
@@ -3649,14 +3716,15 @@ func (a *agent) closeRuntimes() {
 	}
 }
 
-// cpuEnv is the per-run CPU cap for this node's concurrency (plugin.CapCPU), applied to worker
-// runs and verifier checks alike.
+// cpuEnv is the per-run CPU cap (plugin.CapCPU), computed from this process's live CPU set
+// and the runs active when this run starts.
 func (a *agent) cpuEnv() map[string]string {
+	cores := a.readMachine().UsableCores()
 	a.mu.Lock()
-	conc := a.concurrency
+	active := max(1, max(a.inFlightWorkers+a.activeVerifiers, len(a.activeLeases)))
 	a.mu.Unlock()
 	env := map[string]string{}
-	plugin.CapCPU(env, runtime.NumCPU(), conc)
+	plugin.CapCPU(env, cores, active)
 	return env
 }
 

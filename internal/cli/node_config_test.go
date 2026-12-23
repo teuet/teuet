@@ -216,6 +216,9 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	if err != nil || !findDoctorCheck(t, checks, "runtime codex").OK {
 		t.Fatalf("doctor = %+v, %v", checks, err)
 	}
+	if got := findDoctorCheck(t, checks, "runs at once"); !got.OK || !strings.HasPrefix(got.Detail, "limit unknown") {
+		t.Fatalf("doctor runs at once check = %+v", got)
+	}
 
 	writeNodeConfig(t, home, `{"unknown_field":1}`)
 	if _, _, err := resolveNodeRunTarget(home, base); err == nil || !strings.Contains(err.Error(), "unknown_field") {
@@ -227,7 +230,7 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	if err := os.Remove(filepath.Join(home, nodeagent.NodeConfigName)); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, _, err := resolveNodeRunTarget(home, base); err != nil || cfg.Concurrency != 1 {
+	if cfg, _, err := resolveNodeRunTarget(home, base); err != nil || cfg.Concurrency != 0 {
 		t.Fatalf("without a file: %+v, %v", cfg.NodeConfig, err)
 	}
 }

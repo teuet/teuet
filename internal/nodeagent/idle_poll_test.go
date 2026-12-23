@@ -176,14 +176,15 @@ func TestMergeAndWorkerPollIndependently(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			client := &blockingPollClient{&fakeKernelClient{}, make(chan kernel.PullLeaseRequest, 2)}
-			a := New(Config{NodeID: "node-1", Concurrency: 1, MergeConcurrency: 1}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-			first, second := a.pollLeases, a.pollMergeLeases
+			a := New(Config{NodeID: "node-1", NodeConfig: NodeConfig{Concurrency: 1}, MergeConcurrency: 1}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+			var runs sync.WaitGroup
+			first, second := a.pollWorkerLeases, a.pollMergeLeases
 			if mergeFirst {
 				first, second = second, first
 			}
-			go first(ctx, ctx)
+			go first(ctx, ctx, &runs)
 			start := <-client.requests
-			go second(ctx, ctx)
+			go second(ctx, ctx, &runs)
 			synctest.Wait()
 			select {
 			case other := <-client.requests:

@@ -780,6 +780,9 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if err != nil {
 			return HeartbeatResult{}, err
 		}
+		if !observer && !drainingSuperseded && (hasText(req.RunLimit) || req.Draining) {
+			s.setNodeRunLimit(req.NodeID, req.RunLimit)
+		}
 	}
 	currentInstance := priorHB.Instance
 	if !observer && !drainingSuperseded {

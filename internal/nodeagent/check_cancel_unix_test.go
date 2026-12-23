@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -48,7 +49,9 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		ag.pollVerifierLeases(ctx, ctx)
+		var runs sync.WaitGroup
+		ag.pollVerifierLeases(ctx, ctx, &runs)
+		runs.Wait()
 	}()
 	t.Cleanup(func() { cancel(); <-stopped })
 	if _, err := os.ReadFile(ready); err != nil {

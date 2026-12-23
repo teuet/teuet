@@ -324,6 +324,8 @@ type Config struct {
 	// PrepareRepoRoots resolves and checks the repo_roots of a changed ConfigFile exactly as the
 	// start of the process did with its own. Nil takes them as they are.
 	PrepareRepoRoots func(context.Context, map[domain.ID]string) (map[domain.ID]string, error)
+	// Machine returns live host CPU set and memory readings. Nil uses CurrentMachine.
+	Machine func() Machine
 }
 
 // Agent runs the pull-only node execution lifecycle (SPEC §4.1, §8.1, §8.3, §9.4, §12.2).

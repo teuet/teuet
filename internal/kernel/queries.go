@@ -705,6 +705,7 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	if err != nil {
 		return err
 	}
+	s.attachRunLimits(nodeStatuses)
 	view.Nodes = domain.Measured(nodeStatuses, asOf)
 	view.NodeHealth = nodeHealth
 	view.TargetVersion = s.targetVersion()

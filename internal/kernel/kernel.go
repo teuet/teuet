@@ -379,6 +379,8 @@ type HeartbeatRequest struct {
 	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
 	// so the node owner sees it; empty once neither holds.
 	ConfigError string `json:"config_error,omitempty"`
+	// RunLimit states in one line what currently limits starting another run on this node.
+	RunLimit string `json:"run_limit,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.

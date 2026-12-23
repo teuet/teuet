@@ -252,6 +252,7 @@ func TestReserveOfHundredTakesNoWork(t *testing.T) {
 				if err := ag.sendHeartbeat(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+				ag.reloads.Wait()
 				if last := client.heartbeats[len(client.heartbeats)-1]; last.ConfigError != "" || !slices.Equal(last.Runtimes, []string{"alice", "bob"}) {
 					t.Fatalf("heartbeat = %+v, want both runtimes and no error", last)
 				}

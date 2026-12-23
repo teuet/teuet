@@ -42,6 +42,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
+		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
+	}
 	// The ledger home must be exactly 0700 (internal/cli/home.go). t.TempDir honors the
 	// ambient umask, so a permissive CI umask (022) would create 0755 homes and fail that
 	// check. Pin a restrictive umask so private-home tests are environment-independent.

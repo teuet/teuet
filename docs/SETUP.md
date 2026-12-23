@@ -120,16 +120,15 @@ per-model routing control. For example, a node joined as `alice` at
       ]
     }
   ],
-  "repo_roots": {"<REPO_ID>": "/path/to/checkout"},
-  "concurrency": 4
+  "repo_roots": {"<REPO_ID>": "/path/to/checkout"}
 }
 ```
 
 | Key | Meaning | Applies |
 |---|---|---|
 | `runtimes` | adapters, models, tiers, costs, tags and `reserve` | next heartbeat |
-| `concurrency` | runs executed at once, default 1 | next heartbeat |
-| `verifier_concurrency` | dedicated verifier runs at once on top of `concurrency` (total load is the sum of both numbers); `0` or omitted follows the CPU count | next heartbeat |
+| `concurrency` | optional upper limit on runs at once; omitted or `0` is automatic | next heartbeat |
+| `verifier_concurrency` | dedicated verifier runs at once on top of model runs; `0` or omitted follows usable CPU cores | next heartbeat |
 | `upgrade_policy` | `notify` (default), `auto` or `pinned <version>` | next upgrade check |
 | `isolate_user_config` | `true` runs agents with project-only settings | next run |
 | `repo_roots` | absolute path of the checkout for each repository ID, `""` for an external place | next heartbeat |
@@ -137,15 +136,14 @@ per-model routing control. For example, a node joined as `alice` at
 | `host_l3` | the [supervisor session](L3.md#hosted) that `teuet node run --host-l3` keeps alive | see there |
 
 `teuet node run` reads `node.json` at startup and checks it on every heartbeat.
-Changes apply as a whole: new or changed
-runtimes qualify before taking work, updated models, tiers, costs, tags, and
-`reserve` apply from the next heartbeat and lease, removed runtimes stop taking
-new runs and retire their pools, lower concurrency stops new leases until enough
-runs end while higher concurrency applies at once, and runs in progress finish
-with the configuration, checkout paths and adapter they started with; an applied change logs one line to stderr. An invalid file, an
-unknown key, a runtime program that does not start or a change that needs a restart
-leaves the running configuration untouched, logs the reason to
-stderr once per change, and reports it on the heartbeat until repaired.
+A changed `concurrency` or `verifier_concurrency` applies at that heartbeat, and
+lowering it lets running work finish. The other changes apply as a whole once new
+or changed runtimes have qualified, while the node keeps working: removed runtimes
+stop taking new runs and retire their pools, and runs in progress finish with the
+configuration, checkout paths and adapter they started with. An applied change logs
+one line to stderr. An invalid file, an unknown key or a change that needs a restart
+changes nothing, and a runtime program that does not start refuses all but the two
+limits. The reason goes to stderr once per change and to the heartbeat until repaired.
 
 Adding a repository or an external place to a running setup takes two steps:
 register it with `teuet repo add`, then add the printed ID to `repo_roots`. The
@@ -294,8 +292,6 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    An existing `publish_to` became the target of `refs/heads/main`. For each other
    branch items are bound to, set the [whole list](#publish-to-an-external-system)
    again, main included, because `--target` replaces it.
-7. Set `concurrency` again if you had lowered it to leave room for verifier runs. They
-   now have their own slots, `verifier_concurrency`.
 
 ### Move old flags to node.json
 
