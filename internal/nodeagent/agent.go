@@ -174,7 +174,8 @@ type agent struct {
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	reloads          sync.WaitGroup
-	joiningPools     []domain.ID // pools a reload is about to add, guarded by mu
+	joiningPools     []domain.ID                 // pools a reload is about to add, guarded by mu
+	hookChecks       map[domain.ID]chan struct{} // guarded by mu
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
@@ -3065,6 +3066,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	draining := a.Draining() || a.upgradePending.Load()
 	if !draining {
 		a.maybeReloadConfig(ctx)
+		a.checkRepositoryHooks(ctx)
 	}
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string

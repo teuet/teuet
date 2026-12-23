@@ -244,8 +244,9 @@ input and exit status preserved. The reference hook there runs after teuet's
 check. Relative paths use Git's hook working directory, normally the current
 worktree's top level. A path from repository config is saved as
 `teuet.originalHooksPath`. Without a saved path, forwarding reads the current
-global and system settings. If Husky resets the repository setting, teuet
-restores protection on the next check and remembers Husky's path.
+global and system settings. If a tool such as Husky resets the repository
+setting, the running node notices on the next heartbeat and restores protection
+while remembering the tool's path.
 
 Teuet verifies protection from the checkout and from the common Git directory
 using a temporary branch. If Git accepts the update, teuet removes the branch

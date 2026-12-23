@@ -78,6 +78,33 @@ var ErrUnprotectedRepository = errors.New("repository protection could not be ve
 
 var hookInstallMu sync.Mutex
 
+// RepositoryHooksInForce reports the effective hook directory and whether it
+// matches a directory used by teuet. It does not inspect or exercise the hooks.
+func RepositoryHooksInForce(ctx context.Context, root string) (path string, managed bool, err error) {
+	out, err := runHookGit(ctx, root, "rev-parse", "--git-path", "hooks", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", false, err
+	}
+	path, common, ok := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
+	if !ok || !filepath.IsAbs(common) || strings.Contains(common, "\n") {
+		return "", false, errors.New("cannot identify the effective Git hooks directory")
+	}
+	defaultDir := filepath.Join(common, "hooks")
+	if filepath.IsAbs(path) {
+		return path, path == defaultDir || path == filepath.Join(common, "teuet-hooks"), nil
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return path, false, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return path, false, err
+	}
+	relativeDefault, err := filepath.Rel(root, defaultDir)
+	return path, path == relativeDefault, err
+}
+
 // ProtectRepository installs and verifies protection using the user's Git configuration.
 func ProtectRepository(ctx context.Context, root string) error {
 	_, _, err := repositoryProtection(ctx, root, true)
