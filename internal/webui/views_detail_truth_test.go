@@ -61,7 +61,7 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 	cell.Headline.Stage, cell.Headline.Status, cell.Headline.WaitingOn = domain.StageVerify, domain.PipelineFailed, domain.WaitL3
 	kr.Tree.Failed = 1
 	view.Lanes[0].Progress.Failed = 1
-	view.InFlight = []domain.ID{cell.DossierID}
+	view.Status = []domain.StatusLine{{Group: domain.StatusStopped, DossierID: cell.DossierID, Handle: cell.Handle, Title: cell.Title, Why: "failed", Stage: domain.StageVerify, Since: view.AsOf}}
 	h := newWorkShellWith(t, view, false)
 	p, cancel := workBrowser(t)
 	defer cancel()
@@ -69,7 +69,7 @@ func TestOneStateVocabularyAcrossViews(t *testing.T) {
 		setViewport(t, p, width, 900, width == 390)
 		p.Navigate(t, h.srv.URL+"/#/now")
 		p.WaitSelector(t, ".now-phrase")
-		if got := p.EvalString(t, `document.querySelector(".now-phrase").textContent`); got != "Failed · Verify" {
+		if got := p.EvalString(t, `document.querySelector(".now-phrase").textContent`); got != "Failed · Verify · just now" {
 			t.Errorf("%d Now state = %q", width, got)
 		}
 		p.Navigate(t, h.srv.URL+"/#/work")

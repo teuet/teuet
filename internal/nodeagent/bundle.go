@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
@@ -187,6 +190,31 @@ func makeReadOnly(dir string) error {
 		}
 		return os.Chmod(path, mode)
 	})
+}
+
+// stageReference unpacks the files of upstream items read-only below dir, the run's own temporary
+// directory, and returns the reference with the place of each. The run goes on without files that
+// cannot be fetched.
+func (a *agent) stageReference(ctx context.Context, ref dispatch.Reference, dir string) string {
+	text := ref.Text
+	for _, id := range slices.Sorted(maps.Keys(ref.Files)) {
+		dst := filepath.Join(dir, "upstream", domain.FleetPathSegment(string(id)))
+		err := os.MkdirAll(dst, 0o700)
+		if err == nil {
+			_, err = a.unpackBundle(ctx, ref.Files[id], dst)
+		}
+		if err == nil {
+			err = makeReadOnly(dst)
+		}
+		place := "read-only in " + dst
+		if err != nil {
+			log.Printf("nodeagent: files of upstream item %s: %v", id, err)
+			_ = removeTree(dst)
+			place = "that could not be fetched for this run"
+		}
+		text = strings.Replace(text, dispatch.FilesMark(id), place, 1)
+	}
+	return text
 }
 
 // removeTree removes dir even when it holds directories without write permission.

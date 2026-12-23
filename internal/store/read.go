@@ -232,7 +232,7 @@ const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, no
 	router_state_ver, policy_pack_ver, intent_rev, tokens, reserved_cost, cost, cost_basis,
 	started_at, ended_at, outcome, failover_from, provenance,
 	shadow_proposal_id, shadow_of_run_id, trigger_kind, lease_nonce_hash,
-	resume_node_id, resume_run_id, resume_brief_delta, instruction_surface_digest`
+	resume_node_id, resume_run_id, resume_brief_delta, instruction_surface_digest, input_tokens, cache_read_tokens, output_tokens, turns`
 
 func scanRun(row scanner) (domain.Run, error) {
 	var d domain.Run
@@ -243,7 +243,7 @@ func scanRun(row scanner) (domain.Run, error) {
 		timestampColumn{&d.StartedAt}, timestampColumn{&d.EndedAt}, &d.Outcome, &d.FailoverFrom, &d.Provenance,
 		&d.ShadowProposalID, &d.ShadowOfRunID, textColumn(&d.TriggerKind), &d.LeaseNonceHash,
 		textColumn(&d.ResumeNodeID), textColumn(&d.ResumeRunID), textColumn(&d.ResumeBriefDelta),
-		textColumn(&d.InstructionSurfaceDigest))
+		textColumn(&d.InstructionSurfaceDigest), &d.Input, &d.CacheRead, &d.Output, &d.Turns)
 	return d, err
 }
 
@@ -494,6 +494,10 @@ func auditQuery(tx ledgerSQL, filter AuditFilter) (string, []any) {
 	if !filter.Window.To.IsZero() {
 		query += " AND at < ?"
 		args = append(args, auditBound(filter.Window.To))
+	}
+	if filter.EntityID != nil {
+		query += " AND entity_id = ?"
+		args = append(args, *filter.EntityID)
 	}
 	if filter.DossierID != nil {
 		query += " AND dossier_id = ?"

@@ -2,8 +2,8 @@
 // Objective rail. Everything here renders what L0 sent (progress, outcome, headline); nothing is recomputed (K4).
 // Each part has a create function and a patch function so a live update keeps every surviving node (R1).
 
-import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken } from "./components.js";
-import { t } from "./i18n.js";
+import { el, block, oneLine, patchMeter, stateChip, handleChildren, humanToken, waitDetailText, waitOnLabel, askRoutingText } from "./components.js";
+import { t, hasMessage } from "./i18n.js";
 import { fmtDurationSec, fmtRelative } from "./format.js";
 import { tick, pulse, enter, leave, flip, reduced, animate } from "./motion.js";
 
@@ -686,40 +686,85 @@ export function patchRail(list, lanes, fx, scrollToKR) {
   });
 }
 
-// ---- the Now strip (2.6): BoardView.InFlight, in L0's order, with its empty line -------------------------
+// ---- the Now strip (2.6): BoardView.status, the lines `teuet status` prints, in L0's groups and order -----
 
-function nowRow() {
-  return el("div", { class: "now-row", tabindex: "0" },
+const NOW_GROUPS = ["needs_you", "stopped", "running", "waiting", "quota"];
+const FOLDED_GROUPS = ["waiting", "quota"]; // they need nobody; their counts still show
+
+function whyText(l) {
+  if (l.why === "running" || l.why === "failed") return t(`work.phrase.${l.why}`, { stage: stageName(l.stage || "work") });
+  if (l.why === "waiting") return t("work.phrase.waiting");
+  return t(`work.why.${l.why}`, { left: l.left || "" });
+}
+
+function waitText(l) {
+  const items = (l.waits_for || []).map((b) => t("work.blocker", { title: b.title, state: b.state ? humanToken("status", b.state) : t("work.blocker.unknown") }));
+  if (items.length) return t("work.waitsFor", { items: items.join(", ") });
+  if (l.why !== "waiting") return "";
+  if (l.detail) return waitDetailText(l);
+  return l.waiting_on && l.waiting_on !== "none" ? t("wait.waitingFor", { what: waitOnLabel(l.waiting_on) }) : "";
+}
+
+function nextText(l, asOf) {
+  if (!l.next) return "";
+  const next = hasMessage(`work.next.${l.next}`) ? t(`work.next.${l.next}`) : stageName(l.next);
+  return t("work.next", { next }) + (l.until ? ` ${fmtRelative(l.until, asOf)}` : "");
+}
+
+function detailText(l, asOf) {
+  return [
+    l.question && l.question + (l.more ? ` (+${l.more})` : ""), askRoutingText(l),
+    l.why === "decision" && l.stage && t("work.phrase.failed", { stage: stageName(l.stage) }),
+    l.reason, l.reason_unavailable && humanToken("reason", l.reason_unavailable), waitText(l), nextText(l, asOf),
+  ].filter(Boolean).join(" · ");
+}
+
+function nowRow(onPick) {
+  const node = el("div", { class: "now-row", tabindex: "0" },
     el("i", { class: "now-dot", "aria-hidden": "true" }),
     el("span", { class: "now-handle mono" }),
     el("span", { class: "now-title" }),
-    el("span", { class: "now-phrase" }));
+    el("span", { class: "now-phrase" }),
+    el("span", { class: "now-detail" }));
+  node.addEventListener("click", () => onPick(node._line, node._cell));
+  node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(node._line, node._cell); } });
+  return node;
 }
 
-function patchNowRow(node, c) {
-  node._cell = c;
-  node.dataset.state = c.state;
-  node.dataset.needs = String(!!c.needs_human);
-  node.dataset.hl = headlineKind(c);
-  node.querySelector(".now-handle").replaceChildren(...handleChildren(c.handle));
-  setText(node.querySelector(".now-title"), c.title || "");
-  setText(node.querySelector(".now-phrase"), phrase(c));
+function patchNowRow(node, l, cell, asOf) {
+  node._line = l;
+  node._cell = cell;
+  node.dataset.group = l.group;
+  node.querySelector(".now-handle").replaceChildren(...handleChildren(l.handle || ""));
+  setText(node.querySelector(".now-title"), l.title || "");
+  setText(node.querySelector(".now-phrase"), `${whyText(l)}${l.stale ? ` · ${t("work.stale")}` : ""} · ${fmtRelative(l.since, asOf)}`);
+  setText(node.querySelector(".now-detail"), detailText(l, asOf));
 }
 
-// patchNow fills the strip from cells (already in BoardView.InFlight order) and its empty line when there is none.
-export function patchNow(rows, empty, cells, lastLandedText, fx, onPick) {
-  if (!rows.firstElementChild) rows._bound = false;
-  patchList(rows, cells, {
-    key: (c) => `now:${c.dossier_id}`,
-    create: () => {
-      const node = nowRow();
-      node.addEventListener("click", () => onPick(node._cell));
-      node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(node._cell); } });
-      return node;
+function nowGroup(group) {
+  return el("details", { class: "now-group", dataset: { group }, open: !FOLDED_GROUPS.includes(group) },
+    el("summary", {}), el("div", { class: "now-rows" }));
+}
+
+// patchNow fills the strip from the status lines and its empty line when there is none. cells maps a
+// dossier to its tree cell; a line without one opens where its subject lives.
+export function patchNow(strip, empty, lines, cells, asOf, lastLandedText, fx, onPick) {
+  const groups = NOW_GROUPS.map((group) => ({ group, rows: lines.filter((l) => l.group === group) })).filter((g) => g.rows.length);
+  patchList(strip, groups, {
+    key: (g) => g.group,
+    create: (g) => nowGroup(g.group),
+    update: (node, g) => {
+      setText(node.querySelector("summary"), t(`work.group.${g.group}`, { n: g.rows.length }));
+      patchList(node.querySelector(".now-rows"), g.rows, {
+        key: (l) => `now:${l.dossier_id || l.ref}`,
+        create: () => nowRow(onPick),
+        update: (n, l) => patchNowRow(n, l, cells.get(l.dossier_id), asOf),
+        fx,
+      });
     },
-    update: (n, c) => patchNowRow(n, c),
-    fx,
+    fx: { ...fx, on: false, take: () => false },
   });
-  empty.hidden = cells.length > 0;
-  if (cells.length === 0) setText(empty, lastLandedText ? `${t("work.now.empty")} · ${lastLandedText}` : t("work.now.empty"));
+  const idle = !lines.some((l) => l.group !== "quota");
+  empty.hidden = !idle;
+  if (idle) setText(empty, lastLandedText ? `${t("work.now.empty")} · ${lastLandedText}` : t("work.now.empty"));
 }

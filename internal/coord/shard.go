@@ -224,7 +224,7 @@ func sameInstant(a, b *time.Time) bool {
 // manually authorizing one more attempt after a wake-budget or escalate-intent L3 hold, and
 // without this cutoff the next trigger would immediately re-trip the same spent budget and
 // re-escalate, since intent_rev itself does not change on a bare retry.
-func dossierWakes(ctx context.Context, tx store.Tx, dossierID domain.ID, intentRev domain.Revision) (int, error) {
+func dossierWakes(ctx context.Context, tx store.Tx, dossierID domain.ID, intentRev domain.Revision, counts func(domain.WakeCause) bool) (int, error) {
 	triggers, err := loadTriggers(ctx, tx, "", false)
 	if err != nil {
 		return 0, err
@@ -235,7 +235,7 @@ func dossierWakes(ctx context.Context, tx store.Tx, dossierID domain.ID, intentR
 	}
 	seen := map[domain.ID]struct{}{}
 	for _, trigger := range triggers {
-		if trigger.DossierID != dossierID || trigger.IntentRev != intentRev || trigger.ConsumedByRunID == nil {
+		if trigger.DossierID != dossierID || trigger.IntentRev != intentRev || trigger.ConsumedByRunID == nil || !counts(trigger.Cause) {
 			continue
 		}
 		if resetAt != nil && !trigger.CreatedAt.After(*resetAt) {

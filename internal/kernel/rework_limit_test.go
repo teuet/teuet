@@ -56,19 +56,10 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 		}))(t)
 		equal(t, "decision applied", res.Applied, true)
 	}
-	// failWorker ends a worker run with a failure, the next acceptance failure after the limit.
-	failWorker := func() domain.WaitingOn {
+	// fail reports the next acceptance failure after the limit.
+	fail := func() domain.WaitingOn {
 		t.Helper()
-		cur := ff.dossier(d.ID)
-		run := domain.Run{
-			ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", NodeID: ff.node.ID,
-			LeaseEpoch: 1, LeaseExpiresAt: &exp, IntentRev: cur.Intent.Rev, PolicyPackVer: cur.PolicyPackVer,
-			RouterStateVer: dispatch.RouterStateVer, StartedAt: ff.clock.at,
-		}
-		put(&ff.db.tx.runs, run.ID, run)
-		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-			RunID: run.ID, LeaseEpoch: 1, Outcome: domain.RunFailed, Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
-		}))(t)
+		ff.failAcceptance(d.ID)
 		return ff.dossier(d.ID).WaitingOn
 	}
 
@@ -77,7 +68,7 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 	deliver()
 	reject()
 	equal(t, "two counted attempts", domain.ReworkAttempts(ff.dossier(d.ID)), 2)
-	equal(t, "two rejections reach the limit", failWorker(), domain.WaitL3)
+	equal(t, "two rejections reach the limit", fail(), domain.WaitL3)
 
 	ff.steer(ff.dossier(d.ID), domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revised goal for alice"}})
 	ff.clock.at = ff.clock.at.Add(time.Minute)
@@ -88,7 +79,7 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 	deliver()
 	reject()
 	equal(t, "two more attempts under the revision", domain.ReworkAttempts(ff.dossier(d.ID)), 2)
-	equal(t, "the limit holds again", failWorker(), domain.WaitL3)
+	equal(t, "the limit holds again", fail(), domain.WaitL3)
 
 	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
 	equal(t, "deliveries shown", view.Deliveries, 4)

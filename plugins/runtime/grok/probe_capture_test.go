@@ -32,6 +32,9 @@ func TestGrokParsesRealCapture(t *testing.T) {
 			continue
 		}
 		got := parseGrokLine([]byte(line))
+		if got.Usage.Input != nil || got.Usage.CacheRead != nil || got.Usage.Output != nil {
+			t.Fatalf("balance error carried token parts: %+v", got.Usage)
+		}
 		if got.Failure != "" {
 			lastFailure = got.Failure
 		}

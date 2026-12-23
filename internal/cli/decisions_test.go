@@ -1,0 +1,96 @@
+package cli
+
+import (
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/api"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func TestDecisionsCLILocalAndRemote(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	clock := fixedClock{}
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	ids := localIDs{owner: alice.ID}
+	fail := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.OpenSQLite(ctx, path)
+	fail(err)
+	t.Cleanup(func() { fail(db.Close()) })
+	svc := kernel.New(db, clock, ids, kernel.Config{}, steer.New(ids), nil)
+
+	runAs := func(ledger operatorLedger, actor domain.Principal, args ...string) opResult {
+		t.Helper()
+		parsed, err := parseOperator(args)
+		fail(err)
+		out, err := parsed.run(ctx, &operator{l0: ledger, actor: actor, clock: clock}, ".")
+		fail(err)
+		return out
+	}
+
+	runAs(svc, alice, "objective", "add", "--title", "Platform")
+	runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Storage")
+	runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Other")
+	runAs(svc, alice, "dossier", "add", "--kr", "O1.KR1", "--goal", "First item", "--no-repo")
+	runAs(svc, bob, "dossier", "add", "--kr", "O1.KR1", "--goal", "Second item", "--no-repo")
+	runAs(svc, alice, "dossier", "add", "--kr", "O1.KR2", "--goal", "Other KR item", "--no-repo")
+
+	// Local CLI: record a decision on W1 and one on KR2.
+	r1 := runAs(svc, alice, "say", "O1.KR1.W1", "--decision", "Use SQLite WAL mode")
+	dec1 := r1.data.(steer.Result).Steer
+	if dec1.Live {
+		t.Fatalf("say --decision set Live=true on steer %s", dec1.ID)
+	}
+	dec1ID := dec1.ID
+	rSay := runAs(svc, alice, "say", "O1.KR1.W1", "ordinary live note")
+	if !rSay.data.(steer.Result).Steer.Live {
+		t.Fatalf("ordinary say did not set Live=true")
+	}
+	runAs(svc, alice, "say", "O1.KR2.W1", "--decision", "Keep logs in JSON")
+
+	localAll := runAs(svc, alice, "decisions").text
+	if !strings.Contains(localAll, "Use SQLite WAL mode") || !strings.Contains(localAll, "Keep logs in JSON") || !strings.Contains(localAll, "alice") {
+		t.Fatalf("local decisions = %q", localAll)
+	}
+	localKR1 := runAs(svc, alice, "decisions", "--kr", "O1.KR1").text
+	if !strings.Contains(localKR1, "Use SQLite WAL mode") || strings.Contains(localKR1, "Keep logs in JSON") {
+		t.Fatalf("local decisions --kr O1.KR1 = %q", localKR1)
+	}
+
+	// Remote API: Bob replaces Alice's decision from W2 and queries decisions over HTTP.
+	_, err = svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: alice.ID})
+	fail(err)
+	_, err = svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: bob.ID})
+	fail(err)
+	rawToken := strings.Repeat("b", 64)
+	_, err = svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Owner: bob.ID, Principal: bob, TokenHash: api.TokenHash(rawToken)})
+	fail(err)
+	server, err := api.NewServer(api.Config{Service: svc, Clock: clock})
+	fail(err)
+	ts := httptest.NewServer(server.Handler(api.TransportHTTP))
+	t.Cleanup(ts.Close)
+	client, err := api.NewClient(api.ClientConfig{BaseURL: ts.URL, Token: rawToken})
+	fail(err)
+	remote := remoteLedger{client}
+
+	runAs(remote, bob, "say", "O1.KR1.W2", "--decision", "Use Postgres for shared ledger", "--replaces", string(dec1ID))
+	remoteKR1 := runAs(remote, bob, "decisions", "--kr", "O1.KR1").text
+	if strings.Contains(remoteKR1, "Use SQLite WAL mode") {
+		t.Fatalf("replaced decision still listed over remote API:\n%s", remoteKR1)
+	}
+	if !strings.Contains(remoteKR1, "Use Postgres for shared ledger") || !strings.Contains(remoteKR1, "bob") {
+		t.Fatalf("remote decisions --kr O1.KR1 = %q", remoteKR1)
+	}
+}

@@ -1,0 +1,61 @@
+package domain
+
+import "time"
+
+// StatusGroup says what a line of the status asks of its reader (SPEC §14.1).
+type StatusGroup string
+
+const (
+	StatusNeedsYou StatusGroup = "needs_you"
+	StatusStopped  StatusGroup = "stopped"
+	StatusRunning  StatusGroup = "running"
+	StatusWaiting  StatusGroup = "waiting"
+	StatusQuota    StatusGroup = "quota"
+)
+
+// StatusGroups is the order in which every surface shows the groups.
+var StatusGroups = []StatusGroup{StatusNeedsYou, StatusStopped, StatusRunning, StatusWaiting, StatusQuota}
+
+// ReasonMax bounds StatusLine.Question and StatusLine.Reason, in runes.
+const ReasonMax = 300
+
+// StatusLine says where one item, inbox entry without an item, or quota pool stands. L0 computes
+// it once for the command, the Work page and `l3 wait`; clients only translate the codes (K4).
+type StatusLine struct {
+	Group     StatusGroup `json:"group"`
+	DossierID ID          `json:"dossier_id,omitempty"`
+	Ref       ID          `json:"ref,omitempty"` // the Ask, conflict, alert, finding or pool
+	Handle    string      `json:"handle,omitempty"`
+	Title     string      `json:"title"`
+	// Why is ask, conflict, alert, finding, decision, failed, parked, running, waiting, or
+	// quota_left, quota_units, quota_reserved, quota_paused, quota_unknown.
+	Why      string        `json:"why"`
+	Stage    PipelineStage `json:"stage,omitempty"`
+	Question string        `json:"question,omitempty"` // what the inbox entry asks
+	More     int           `json:"more,omitempty"`     // further inbox entries on the same item
+	// SupervisorSince and OwnerReason are the routing of the Ask, as on Ask.
+	SupervisorSince *time.Time `json:"supervisor_since,omitempty"`
+	OwnerReason     string     `json:"owner_reason,omitempty"`
+	// Reason is why the work stopped, from its evidence. ReasonUnavailable says why there is none (K7).
+	Reason            string          `json:"reason,omitempty"`
+	ReasonUnavailable string          `json:"reason_unavailable,omitempty"`
+	Evidence          Hash            `json:"evidence,omitempty"`
+	WaitingOn         WaitingOn       `json:"waiting_on,omitempty"`
+	Detail            *WaitDetail     `json:"detail,omitempty"`
+	WaitsFor          []StatusBlocker `json:"waits_for,omitempty"`
+	Left              string          `json:"left,omitempty"` // quota left, as a percentage or in units
+	Stale             bool            `json:"stale,omitempty"`
+	Since             time.Time       `json:"since"`
+	// Next is a pipeline stage or answer, approve, decide, look, acknowledge, coordinate,
+	// reactivate, resume, start, retry, reset.
+	Next  string     `json:"next,omitempty"`
+	Until *time.Time `json:"until,omitempty"` // when Next happens by itself
+}
+
+// StatusBlocker is an item that another one waits for. State is empty when the ledger does not know it.
+type StatusBlocker struct {
+	DossierID ID           `json:"dossier_id"`
+	Handle    string       `json:"handle,omitempty"`
+	Title     string       `json:"title"`
+	State     DossierState `json:"state,omitempty"`
+}

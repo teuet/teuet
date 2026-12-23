@@ -599,6 +599,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ReviewArtifact:  pulled.ReviewArtifact,
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
+			Reference:       pulled.Reference,
 		}, nil
 	})
 	// Only an ordinary pull speaks for model runs, not a merge-only or an acceptance pull.
@@ -780,6 +781,9 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if err != nil {
 			return HeartbeatResult{}, err
 		}
+		if !observer && !drainingSuperseded && (hasText(req.RunLimit) || req.Draining) {
+			s.setNodeRunLimit(req.NodeID, req.RunLimit)
+		}
 	}
 	currentInstance := priorHB.Instance
 	if !observer && !drainingSuperseded {
@@ -798,6 +802,7 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 	if observer || drainingSuperseded {
 		return res, nil
 	}
+	s.recordProcesses(req.NodeID, req.Leases)
 	var err error
 	res.External, err = read(ctx, s.db, func(r store.Reader) ([]ExternalChange, error) {
 		return externalChanges(ctx, r, req.NodeID)
@@ -815,20 +820,23 @@ func (c command) hostHeartbeat(req HeartbeatRequest, owner domain.ID) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	if req.Draining && hb.HostInstance != req.Instance {
-		return 0, nil
-	}
 	lease, err := l3Lease(c.ctx, c.tx, owner)
 	if err != nil {
 		return 0, err
 	}
 	// Selection can change while the heartbeat waits for this transaction.
 	// An unselected service must leave both the binding and grant untouched.
-	if req.HostRuntime != nil && (!hasText(*req.HostRuntime) || !allowsHostRuntime(lease, *req.HostRuntime)) {
-		return 0, nil
+	runtimeAllowed := req.HostRuntime == nil || hasText(*req.HostRuntime) && allowsHostRuntime(lease, *req.HostRuntime)
+	if report := req.HostedL3; report != nil {
+		live := runtimeAllowed && report.MemberID == owner && lease.Mode == domain.L3Hosted &&
+			lease.NodeID == req.NodeID && lease.Instance == req.Instance && lease.Epoch == report.Epoch &&
+			c.at.Before(lease.ExpiresAt) && c.hostLive(hb, req.Instance)
+		if err := c.recordHostedL3Report(req, hb, lease, live && !req.Draining); err != nil || !req.Draining || !live {
+			return 0, err
+		}
 	}
-	if !req.Draining && req.HostedL3 != nil {
-		return 0, c.recordHostedL3Report(req, hb, lease)
+	if !runtimeAllowed || req.Draining && hb.HostInstance != req.Instance {
+		return 0, nil
 	}
 	if !req.Draining && !req.Hosting {
 		// A migrated lease has no runtime. While waiting for its expiry the
@@ -947,24 +955,33 @@ func (s *service) recordNodeConfigError(ctx context.Context, node domain.Node, r
 }
 
 // The hosted facts and their effects share the lease's writer transaction.
-// A stale report is ignored independently of the node's ordinary heartbeat.
-func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease) error {
+// A report without a live grant can only contribute final usage.
+func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHeartbeat, lease domain.HostedL3Lease, live bool) error {
 	report := *req.HostedL3
 	if !hasText(string(report.MemberID)) || report.Epoch <= 0 {
 		return invalid("hosted L3 report requires a member ID and positive epoch")
 	}
-	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
-		return invalid("unknown hosted L3 attention kind")
-	}
-	if report.MemberID != lease.MemberID || lease.Mode != domain.L3Hosted || lease.NodeID != req.NodeID ||
-		lease.Instance != req.Instance || lease.Epoch != report.Epoch || !c.at.Before(lease.ExpiresAt) || !c.hostLive(node, req.Instance) {
+	if report.MemberID != lease.MemberID || report.Epoch > lease.Epoch {
 		return nil
+	}
+	if !live {
+		report.Usage = slices.DeleteFunc(slices.Clone(report.Usage), func(usage domain.HostedTokenUsage) bool { return !usage.Final })
+		if len(report.Usage) == 0 {
+			return nil
+		}
 	}
 	if err := c.requireActiveNode(req.NodeID); err != nil {
 		if errors.Is(err, ErrForbidden) {
 			return nil
 		}
 		return err
+	}
+	if !live {
+		c.actor = l0
+		return c.recordHostedUsage(report)
+	}
+	if report.AttentionKind != "" && !report.AttentionKind.Valid() {
+		return invalid("unknown hosted L3 attention kind")
 	}
 	node.HostSeenAt = c.at
 	if err := c.tx.RecordHostInstance(c.ctx, node); err != nil {
@@ -991,6 +1008,9 @@ func (c command) recordHostedL3Report(req HeartbeatRequest, node domain.NodeHear
 		}
 	}
 	c.actor = l0
+	if err := c.recordHostedUsage(report); err != nil {
+		return err
+	}
 	if outcome.openAttentionAsk {
 		_, err := c.openL3AttentionAsk(report.MemberID, req.NodeID, hb.SessionID, hb.AttentionKind)
 		return err
@@ -1377,6 +1397,19 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
+		// Woken for a silent run: the decision replaces the worker that is still leased, also one
+		// that finishes its round on an earlier goal.
+		if i := slices.IndexFunc(runs, func(r domain.Run) bool {
+			return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
+		}); i >= 0 {
+			active := &runs[i]
+			if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
+				return domain.Dossier{}, nil, err
+			}
+			if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+				return domain.Dossier{}, nil, err
+			}
+		}
 	case domain.CoordEscalateIntent:
 		next.WaitingOn = domain.WaitL3
 		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
@@ -1389,8 +1422,12 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err := tx.AppendEvent(ctx, escEv); err != nil {
 			return domain.Dossier{}, nil, err
 		}
-		if err := cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
-			l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3"), "retry"); err != nil {
+		var asked bool
+		if saved, asked, err = cmd.askRegressions(saved); err == nil && !asked {
+			err = cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
+				l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3"), "retry")
+		}
+		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
 	case domain.CoordStop:
@@ -1407,6 +1444,9 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 			next.WaitingOn = domain.WaitNone
 		}
 		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
+		if err == nil {
+			saved, _, err = cmd.askRegressions(saved)
+		}
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
@@ -1873,6 +1913,9 @@ func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 
 // holdForWakeBudget holds the item on L3 once its L2 wake budget is spent (SPEC §4.2).
 func (c command) holdForWakeBudget(d domain.Dossier) (domain.Dossier, error) {
+	if d, asked, err := c.askRegressions(d); asked || err != nil {
+		return d, err
+	}
 	d, err := c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
 	if err != nil {
 		return domain.Dossier{}, err
@@ -1944,6 +1987,9 @@ var coordinatorUnavailable = fmt.Sprintf("L2 unavailable: no %s-tier pool", doma
 
 func (c command) escalateUnavailableCoordinator(d domain.Dossier, reason string) error {
 	c.actor = l0
+	if _, asked, err := c.askRegressions(d); asked || err != nil {
+		return err
+	}
 	ev := c.event(domain.EventL3Escalated, domain.EntityDossier, d.ID, &d.ID)
 	ev.Detail.ReasonCode = reason
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {

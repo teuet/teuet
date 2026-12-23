@@ -104,7 +104,7 @@ func steerStatus(res opResult) (int, string) {
 		case steer.Stale:
 			return http.StatusConflict, "stale steer; use the current revision and review the delta"
 		case steer.RateLimited:
-			return http.StatusTooManyRequests, "corrective steer rate limit reached; consolidate the next intent revision"
+			return http.StatusTooManyRequests, result.RateLimitMessage()
 		}
 	}
 	return http.StatusOK, ""

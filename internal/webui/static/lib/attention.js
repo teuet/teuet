@@ -4,13 +4,12 @@
 // it and patches it in place. It holds no request code: every decision goes through act(), which owns weight,
 // undo and the write.
 
-import { el } from "./components.js";
+import { el, askRoutingText } from "./components.js";
 import { drag } from "./gesture.js";
 import { fmtRelative } from "./format.js";
 import { t } from "./i18n.js";
 import { enter, flip, leave, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
-import { askRoutingText } from "./action-sheet.js";
 import { act } from "./optimistic.js";
 
 const ARM_PX = 96; // a swipe arms past this distance, or past 35% of the face

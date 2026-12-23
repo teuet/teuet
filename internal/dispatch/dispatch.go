@@ -141,6 +141,8 @@ type PullResult struct {
 	ChangedPaths []string
 	// WallCap is the dossier wall-time cap, when set: the node bounds one run by it.
 	WallCap *time.Duration
+	// Reference is kept out of Brief and of the resume delta, so the node adds it once to either.
+	Reference Reference
 }
 
 // LeaseNonceHash is the stored fingerprint of the nonce sent in a lease grant.

@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -63,7 +67,8 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"genome export|import",
 		"genome rollback",
 		"autonomy show|set",
-		"now",
+		"status",
+		"show <dossier>",
 		"goals",
 		"efficiency",
 		"evolution",
@@ -127,7 +132,7 @@ func TestJoinDetectsInstalledRuntimes(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite", "--member", "member-1", "--node", "node-1", "--json"}
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite"), "--member", "member-1", "--node", "node-1", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
@@ -179,7 +184,7 @@ func TestJoinExplicitRuntimeWins(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	args := []string{"--home", home, "join", server, "--token", "invite", "--member", "member-1", "--node", "node-1",
+	args := []string{"--home", home, "join", server, "--no-service", "--token-file", joinTokenFile(t, "invite"), "--member", "member-1", "--node", "node-1",
 		"--runtime", "custom=my-custom-cli", "--json"}
 	if code := runCLI(t.Context(), args, &stdout, &stderr, dial, watchDeps{}, discover); code != 0 {
 		t.Fatalf("join exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
@@ -202,5 +207,76 @@ func TestNoDossierBudgetCommand(t *testing.T) {
 	}
 	if _, err := parseOperator([]string{"dossier", "budget", "--dossier", "d-1", "--base-rev", "3", "--cost-cap", "10"}); err == nil {
 		t.Fatal("expected \"dossier budget\" to be rejected as an unknown command")
+	}
+}
+
+func TestCommandsWithoutProjectLedger(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TEUET_HOME", "")
+	t.Setenv("TEUET_PG", "")
+	t.Setenv("TEUET_L3_SESSION", "")
+	t.Chdir(home)
+
+	const token = "bearer-fixture"
+	tokenFile := filepath.Join(home, "alice.token")
+	if err := writePrivateLine(tokenFile, token); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(api.AuthMeResponse{Auth: domain.AuthenticatedPrincipal{Principal: testActor}})
+		case "/api/v1/views/team":
+			_ = json.NewEncoder(w).Encode(domain.TeamView{ContractVersion: domain.ReadContractVersion})
+		case "/api/v1/l3/wait":
+			jsonResult(w, domain.WaitInboxResult{Owner: "alice", Cursor: 7})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	repo := t.TempDir()
+	if _, err := merge.RunGit(t.Context(), repo, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	backup := t.TempDir()
+	if _, err := runLedgerBackup(t.Context(), newTestLedgerHome(t), backup, 0, fixedClock{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+		args []string
+		code int
+		want string
+	}{
+		{"root server flags", home, []string{"--server", server.URL, "--token-file", tokenFile, "team"}, 0, "Team"},
+		{"wait server flag in checkout", repo, []string{"l3", "wait", "--server", server.URL, "--token-file", tokenFile, "--owner", "alice", "--after", "0", "--json"}, 0, `"cursor": 7`},
+		{"verify backup", home, []string{"ledger", "verify", backup}, 0, "Newest good snapshot"},
+		{"verify help", home, []string{"ledger", "verify", "--help"}, 0, "ledger verify"},
+		{"backup help", home, []string{"ledger", "backup", "--help"}, 0, "ledger backup"},
+		{"calibrate help", home, []string{"calibrate", "--help"}, 0, "calibrate"},
+		{"local team", repo, []string{"team"}, 1, errNoProjectHome.Error()},
+		{"local backup", home, []string{"ledger", "backup", "--to", backup}, 1, errNoProjectHome.Error()},
+		{"local calibration", home, []string{"calibrate"}, 1, errNoProjectHome.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.dir)
+			var stdout, stderr bytes.Buffer
+			code := Run(t.Context(), tc.args, nil, &stdout, &stderr)
+			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".teuet")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected ledger home: %v", err)
+			}
+		})
 	}
 }

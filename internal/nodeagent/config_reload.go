@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,11 +27,11 @@ type NodeConfig struct {
 	Runtimes []RuntimeSpec `json:"runtimes,omitempty"`
 	// RepoRoots maps repository IDs to local checkouts, and external places to "".
 	RepoRoots map[domain.ID]string `json:"repo_roots,omitempty"`
-	// Concurrency is the number of worker slots in Run. Omitted means 1; a process that hosts a
-	// supervisor has 0.
-	Concurrency int `json:"concurrency"`
+	// Concurrency is an optional upper limit on concurrent worker runs in Run. Omitted or 0 means
+	// automatic; a process that hosts a supervisor takes no worker runs.
+	Concurrency int `json:"concurrency,omitzero"`
 	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node executes at
-	// once in dedicated slots, on top of Concurrency (SPEC §4.11). 0 means max(1, runtime.NumCPU()/8).
+	// once in dedicated slots, on top of Concurrency (SPEC §4.11). 0 means max(1, usableCores/8).
 	VerifierConcurrency int `json:"verifier_concurrency,omitzero"`
 	// UpgradePolicy is this node's self-upgrade posture; omitted means notify.
 	UpgradePolicy UpgradePolicy `json:"upgrade_policy,omitzero"`
@@ -76,7 +75,7 @@ func ParseRuntimeSpec(raw string) (RuntimeSpec, error) {
 
 // ParseNodeConfig decodes and validates node.json, refusing unknown keys.
 func ParseNodeConfig(data []byte) (NodeConfig, error) {
-	c := NodeConfig{Concurrency: 1}
+	var c NodeConfig
 	err := domain.DecodeJSON(data, &c, domain.RejectUnknownFields)
 	if err == nil {
 		err = c.validate()
@@ -100,8 +99,8 @@ func (c NodeConfig) validate() error {
 			return fmt.Errorf("repo_roots %q: %q must be an absolute path, or empty for an external place", id, root)
 		}
 	}
-	if c.Concurrency < 1 {
-		return errors.New("concurrency must be at least 1")
+	if c.Concurrency < 0 {
+		return errors.New("concurrency must not be negative")
 	}
 	if c.VerifierConcurrency < 0 {
 		return errors.New("verifier_concurrency must not be negative")
@@ -142,9 +141,9 @@ func (c NodeConfig) needsRestart(next NodeConfig) error {
 	return nil
 }
 
-func effectiveVerifierLimit(configured int) int {
+func effectiveVerifierLimit(configured, cores int) int {
 	if configured < 1 {
-		return max(1, runtime.NumCPU()/8)
+		return max(1, cores/8)
 	}
 	return configured
 }
@@ -189,29 +188,48 @@ func (a *agent) initConfigWatch() {
 }
 
 // maybeReloadConfig checks ConfigFile on each heartbeat. A wrong file leaves the running
-// configuration untouched; any other applies, and a runtime that fails its probe waits for the
-// background retry as it does at startup (SPEC §9.3).
+// configuration untouched. The run limits of a valid one apply at once; the rest applies in the
+// background, one reload at a time, because checking repositories and qualifying a runtime can
+// outlast the leases this heartbeat renews (SPEC §9.3).
 func (a *agent) maybeReloadConfig(ctx context.Context) {
 	if a.cfg.ConfigFile == "" || ctx.Err() != nil {
 		return
 	}
-	a.reloadMu.Lock()
-	defer a.reloadMu.Unlock()
+	idle := a.reloadMu.TryLock()
+	data, next, err := a.readConfig()
+	if err == nil {
+		a.applyRunLimits(next)
+	}
+	if !idle {
+		return // a later heartbeat finds the file still unapplied
+	}
+	missing := errors.Is(err, os.ErrNotExist) && !a.lastConfigExists
+	if missing || data != nil && a.lastConfigExists && bytes.Equal(data, a.lastConfigBytes) {
+		a.reloadMu.Unlock()
+		return
+	}
+	if err != nil {
+		a.recordConfigError(data, data != nil, err)
+		a.reloadMu.Unlock()
+		return
+	}
+	reload := func() {
+		defer a.reloadMu.Unlock()
+		a.reloadConfig(ctx, data, next)
+	}
+	if a.hostL3 != nil {
+		reload() // qualifies nothing, and no tick may read the session's settings meanwhile
+		return
+	}
+	a.reloads.Go(reload)
+}
 
+// readConfig returns the part of ConfigFile this process uses. data is nil if it cannot be read.
+func (a *agent) readConfig() ([]byte, NodeConfig, error) {
 	data, err := os.ReadFile(a.cfg.ConfigFile)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if !a.lastConfigExists {
-				return
-			}
-		}
-		a.recordConfigError(nil, false, fmt.Errorf("read %s: %w", NodeConfigName, err))
-		return
+		return nil, NodeConfig{}, fmt.Errorf("read %s: %w", NodeConfigName, err)
 	}
-	if a.lastConfigExists && bytes.Equal(data, a.lastConfigBytes) {
-		return
-	}
-
 	next, err := ParseNodeConfig(data)
 	if err == nil {
 		next, err = next.ForProcess(a.cfg.HostL3 != nil)
@@ -219,11 +237,28 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	if err == nil {
 		err = a.startConfig.needsRestart(next)
 	}
-	if err != nil {
-		a.recordConfigError(data, true, err)
-		return
+	return data, next, err
+}
+
+// applyRunLimits applies the limits on new runs. Lowering one lets running work finish.
+func (a *agent) applyRunLimits(next NodeConfig) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.concurrency != next.Concurrency {
+		a.concurrency = next.Concurrency
+		notifySlotLocked(&a.workerNotify)
 	}
+	if a.verifierConfigured != next.VerifierConcurrency {
+		a.verifierConfigured = next.VerifierConcurrency
+		notifySlotLocked(&a.verifierNotify)
+	}
+}
+
+// reloadConfig applies the rest of a valid file. A runtime that fails its probe waits for the
+// background retry as it does at startup.
+func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) {
 	if a.cfg.PrepareRepoRoots != nil {
+		var err error
 		if next.RepoRoots, err = a.cfg.PrepareRepoRoots(ctx, next.RepoRoots); err != nil {
 			// Not remembered as seen: the next heartbeat tries again, so registering the
 			// repository or fixing the checkout is enough.
@@ -263,6 +298,20 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
 		return
 	}
+	// A joining pool is probed before the switch below. Heartbeats must name it by then.
+	var joining []domain.ID
+	for _, spec := range needQualify {
+		if spec.PoolID != "" {
+			joining = append(joining, spec.PoolID)
+		}
+	}
+	setJoining := func(ids []domain.ID) {
+		a.mu.Lock()
+		a.joiningPools = ids
+		a.mu.Unlock()
+	}
+	setJoining(joining)
+	defer setJoining(nil)
 	closeStaged := func() {
 		for _, rt := range staged {
 			_ = rt.Close()
@@ -303,7 +352,6 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	// Commit the entire configuration atomically under a.mu.
 	var toClose []plugin.Runtime
-	newVLimit := effectiveVerifierLimit(next.VerifierConcurrency)
 
 	a.mu.Lock()
 	nextSpecs := make(map[string]RuntimeSpec, len(next.Runtimes))
@@ -317,8 +365,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		delete(a.runtimes, name)
 		delete(a.failed, name)
 	}
-	for name := range a.specs {
+	for name, old := range a.specs {
 		if spec, kept := nextSpecs[name]; !kept || spec.fullyReserved() {
+			delete(a.pools, old.PoolID)
 			retire(name)
 		}
 	}
@@ -328,20 +377,9 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	maps.Copy(a.runtimes, staged)
 	a.specs = nextSpecs
 
-	oldConc := a.concurrency
-	oldVLimit := a.verifierLimit
-	a.concurrency = next.Concurrency
 	a.cfg.RepoRoots = next.RepoRoots
 	a.cfg.UpgradePolicy, a.cfg.IsolateUserConfig = next.UpgradePolicy, next.IsolateUserConfig
-	a.verifierLimit = newVLimit
-	if next.Concurrency > oldConc {
-		a.spawnWorkerSlotsLocked()
-		notifySlotLocked(&a.workerNotify)
-	}
-	if newVLimit > oldVLimit {
-		a.spawnWorkerSlotsLocked()
-		notifySlotLocked(&a.verifierNotify)
-	}
+	notifySlotLocked(&a.workerNotify)
 	a.mu.Unlock()
 	for _, wait := range schedule {
 		wait()
@@ -349,7 +387,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	if a.hostL3 != nil {
 		// The heartbeats of a host run one at a time, so no tick reads the spec now. The live session keeps
 		// running; its launch settings apply when it next starts.
-		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3)
+		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3, a.hostL3.observeUsage)
 	}
 
 	for _, rt := range toClose {
@@ -386,7 +424,7 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	a.lastConfigBytes = bytes.Clone(data)
 	a.lastConfigExists = true
 	a.lastConfigErrKey = ""
-	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s%s\n", appliedSummary(next, newVLimit), strings.Join(waiting, ""))
+	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s%s\n", appliedSummary(next, effectiveVerifierLimit(next.VerifierConcurrency, a.readMachine().UsableCores())), strings.Join(waiting, ""))
 }
 
 func (a *agent) recordConfigError(data []byte, exists bool, err error) {
@@ -420,5 +458,9 @@ func appliedSummary(c NodeConfig, verifierLimit int) string {
 	for _, spec := range c.Runtimes {
 		names = append(names, spec.Name)
 	}
-	return fmt.Sprintf("concurrency %d, verifier limit %d, runtimes %s", c.Concurrency, verifierLimit, strings.Join(names, ","))
+	conc := "automatic"
+	if c.Concurrency > 0 {
+		conc = fmt.Sprintf("%d", c.Concurrency)
+	}
+	return fmt.Sprintf("concurrency %s, verifier limit %d, runtimes %s", conc, verifierLimit, strings.Join(names, ","))
 }

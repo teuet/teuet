@@ -1,0 +1,160 @@
+package nodeagent
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+const (
+	// MemoryPerRun is the assumed memory need of one model run.
+	MemoryPerRun uint64 = 1 << 30 // 1 GiB
+	// minFreeMemoryFraction is the share of total machine memory kept free so
+	// the host stays responsive under load.
+	minFreeMemoryFraction = 0.20
+	// MaxAutomaticRuns bounds automatic model runs against a runaway; high enough
+	// that pools, memory, or the queue govern in normal use.
+	MaxAutomaticRuns = 32
+)
+
+// Machine is a snapshot of host CPU and memory resources available to this process.
+type Machine struct {
+	Cores           int    // total machine cores
+	CPUSet          int    // cores this process may actually use; 0 falls back to Cores
+	MemoryTotal     uint64 // total RAM in bytes; 0 means unavailable
+	MemoryAvailable uint64 // currently available RAM in bytes
+}
+
+// CurrentMachine reads the host. It is a variable so that tests do not depend on the host's load.
+var CurrentMachine = hostMachine
+
+// UsableCores returns the cores this process may really use, at least 1.
+func (m Machine) UsableCores() int {
+	if m.CPUSet > 0 {
+		return m.CPUSet
+	}
+	if m.Cores > 0 {
+		return m.Cores
+	}
+	return 1
+}
+
+// RunLimitKind names what currently limits starting another model run on a node.
+type RunLimitKind string
+
+const (
+	LimitNone       RunLimitKind = ""
+	LimitPool       RunLimitKind = "pool"
+	LimitMemory     RunLimitKind = "memory"
+	LimitConfigured RunLimitKind = "limit"
+)
+
+// RunCapacityInput carries the live state needed to decide whether one more run may start.
+type RunCapacityInput struct {
+	Configured int // concurrency from node.json; 0 means automatic
+	Active     int // model runs that have been granted and have not ended
+	// Starting counts the active runs whose memory use Machine does not show yet. Each is
+	// charged MemoryPerRun.
+	Starting        int
+	Machine         Machine // host cores, CPU set, and memory
+	PoolUnavailable bool    // true when no configured pool can take work (at reserve or circuit open)
+	HostingL3       bool    // true when this process only hosts an L3 supervisor
+}
+
+// RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
+type RunCapacity struct {
+	Allowed bool         // may one more run start here?
+	Limit   RunLimitKind // "", "pool", "memory", or "limit"
+	Reason  string       // one-line summary for operators using "runs at once"
+}
+
+// RunCapacityError says why `node run --once` started no model run.
+type RunCapacityError struct{ RunCapacity }
+
+func (e *RunCapacityError) Error() string { return "no run may start here now: " + e.Reason }
+
+// CheckRunCapacity answers whether one more run may start on this machine, and if not, why.
+func CheckRunCapacity(in RunCapacityInput) RunCapacity {
+	if in.HostingL3 {
+		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}
+	}
+	ceiling, mode := MaxAutomaticRuns, "automatic, "
+	if in.Configured > 0 {
+		ceiling, mode = in.Configured, ""
+	}
+	room := ceiling - in.Active
+	if m := in.Machine; m.MemoryTotal > 0 {
+		spare := float64(m.MemoryAvailable) - float64(m.MemoryTotal)*minFreeMemoryFraction
+		room = min(room, int(max(0, spare)/float64(MemoryPerRun))-in.Starting)
+	}
+	switch {
+	case in.Active >= ceiling:
+		return RunCapacity{Limit: LimitConfigured, Reason: fmt.Sprintf("given limit (%d runs at once)", ceiling)}
+	case in.PoolUnavailable:
+		return RunCapacity{Limit: LimitPool, Reason: "pool (at reserve or unavailable; 0 more runs at once)"}
+	case room < 1:
+		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d runs at once, %d of them starting; %.1f GiB available)",
+			in.Active, in.Starting, float64(in.Machine.MemoryAvailable)/(1<<30))}
+	}
+	return RunCapacity{Allowed: true, Reason: fmt.Sprintf("nothing (%sup to %d runs at once)", mode, in.Active+room)}
+}
+
+// parseCPUList counts CPUs in a Linux kernel cpuset list such as "0-3,8-11,15".
+func parseCPUList(s string) int {
+	total := 0
+	for part := range strings.SplitSeq(strings.TrimSpace(s), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if loStr, hiStr, ok := strings.Cut(part, "-"); ok {
+			lo, err1 := strconv.Atoi(loStr)
+			hi, err2 := strconv.Atoi(hiStr)
+			if err1 == nil && err2 == nil && hi >= lo {
+				total += hi - lo + 1
+			}
+			continue
+		}
+		if _, err := strconv.Atoi(part); err == nil {
+			total++
+		}
+	}
+	return total
+}
+
+// parseMemInfo reads MemTotal and MemAvailable (in bytes) from Linux /proc/meminfo text.
+func parseMemInfo(data []byte) (total, avail uint64) {
+	var free, buffers, cached uint64
+	var hasAvail bool
+	for line := range strings.SplitSeq(string(data), "\n") {
+		key, rest, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			continue
+		}
+		kb, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			continue
+		}
+		bytes := kb * 1024
+		switch key {
+		case "MemTotal":
+			total = bytes
+		case "MemAvailable":
+			avail, hasAvail = bytes, true
+		case "MemFree":
+			free = bytes
+		case "Buffers":
+			buffers = bytes
+		case "Cached":
+			cached = bytes
+		}
+	}
+	if !hasAvail && total > 0 {
+		avail = free + buffers + cached
+	}
+	return total, avail
+}

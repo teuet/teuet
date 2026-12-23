@@ -18,11 +18,11 @@ Use a repository and member with no other eligible work during setup.
 Arrange for the desktop to be the only worker eligible for the test item.
 Joined nodes default to owner-only admission, so another node for the same
 member can still compete. Pause any such poller during the drill. If the
-machine normally runs a [background service](../../SETUP.md#4-run-as-a-background-service),
+machine normally runs a [background service](../../DEPLOY.md#4-onboard-a-node-you-or-a-teammate),
 use a separate node registration and teuet home for the desktop profile.
 Keep the service stopped during the drill if it can lease the same work.
-For profiles that should keep pulling in the background, the linked service
-instructions cover installation and checking for active status.
+The deployment guide lists the service install and status commands for
+profiles that should keep pulling in the background.
 
 Use the joined desktop node as the verifier for this drill. Keep its
 repository checkout and local CAS available when restarting the node.
@@ -39,16 +39,16 @@ Set `TEUET_HOME` to a new private directory for this desktop, `TEUET_SERVER`
 to the server URL, `TEUET_MEMBER` to your member ID, and `TEUET_INVITE_FILE`
 to a private file containing the invite. Set `TEUET_REPO` to the mapping
 in `repository_id=checkout_path` form. Set `TEUET_RUNTIME_SPEC` to one entry
-from the [runtime configuration example](../../SETUP.md#3-join-the-team) with
+from the [runtime configuration example](../../DEPLOY.md#node-configuration) with
 the runtime's name, its adapter command, a unique pool ID, and models you can
 run. Join saves the runtime and the checkout in the new profile's `node.json`.
 Install protection for the mapped checkout so doctor can verify it.
 
 ```sh
-teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --install-hooks --text
+teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --install-hooks --no-service --text
 ```
 
-Record the node ID in the `joined` line. Check local qualification and
+Read `node_id` from the profile’s `remote.json`. Check local qualification and
 repository access.
 
 ```sh

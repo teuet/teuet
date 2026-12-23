@@ -31,12 +31,14 @@
 .scope-btn { min-height: 24px; padding: 0 6px; border: 0; border-radius: var(--r-tag); background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
 .scope-btn[aria-pressed="true"] { background: var(--panel-2); color: var(--ink); font-weight: 600; }
 
-/* ---- The Now strip (2.6): BoardView.InFlight, in L0's order, with its empty line. ---- */
+/* ---- The Now strip (2.6): the lines of BoardView.status in their groups, with its empty line. ---- */
 .now-strip { display: flex; flex-direction: column; gap: 2px; }
 .now-head { display: flex; align-items: center; gap: 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .now-expand { margin-left: auto; }
 .now-empty { margin: 0; font-size: 13px; color: var(--muted); }
-.now-rows:empty { display: none; }
+.now-group > summary { min-height: 28px; display: flex; align-items: center; font-size: 12px; font-weight: 600; cursor: pointer; }
+.now-group > summary::before { content: "▸"; width: 18px; color: var(--muted); }
+.now-group[open] > summary::before { content: "▾"; }
 /* The strip is a row-list grid (goal 2, Now strip): the dot, the handle (sized to the widest
    handle actually in flight) and the trailing phrase each keep their own track, so the title's
    left edge -- and the phrase's -- lines up across rows instead of drifting with the handle's
@@ -46,13 +48,15 @@
 .now-row:hover { background: var(--panel-2); }
 .now-row[aria-current="true"] { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
 .now-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--l0); animation: m-pulse 1400ms var(--ease-in-out) infinite; }
-.now-row[data-state="open"] .now-dot, .now-row[data-state="parked"] .now-dot { background: var(--rail-idle); animation: none; }
-.now-row[data-needs="true"] .now-dot { background: var(--hold); animation: none; }
+.now-row:not([data-group="running"]) .now-dot { background: var(--rail-idle); animation: none; }
+.now-row[data-group="needs_you"] .now-dot { background: var(--hold); }
 .now-handle { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .now-phrase { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.now-row[data-needs="true"] .now-phrase { color: var(--hold-text); }
-.now-row[data-hl="failed"] .now-phrase { color: var(--danger-text); }
+.now-row[data-group="needs_you"] .now-phrase { color: var(--hold-text); }
+.now-row[data-group="stopped"] .now-phrase { color: var(--danger-text); }
+.now-detail { grid-column: 3 / -1; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.now-detail:empty { display: none; }
 
 /* The segmented KR meter travels on the Objective block header and (smaller) on the rail: shared CSS lives in
    styles.css (.meter, .meter-seg); only size overrides belong here. */

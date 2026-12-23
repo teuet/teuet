@@ -54,6 +54,37 @@ type service struct {
 	// emptyPulls holds the time of each node's last pull that found nothing (SPEC §4.3).
 	emptyPullsMu sync.Mutex
 	emptyPulls   map[domain.ID]time.Time
+	// processGone holds each node's latest answer whether the process of a leased run is gone
+	// (SPEC §4.5). It is lost with L0, which then waits for the next heartbeat.
+	processGoneMu sync.Mutex
+	processGone   map[domain.ID]map[domain.ID]bool
+	// failures holds what the evidence of each failed check says, by its hash (see explain).
+	failures sync.Map
+	// runLimits holds each node's latest heartbeated run-capacity limit line (transient, not in DB).
+	runLimitsMu sync.Mutex
+	runLimits   map[domain.ID]string
+}
+
+func (s *service) setNodeRunLimit(nodeID domain.ID, limit string) {
+	s.runLimitsMu.Lock()
+	if s.runLimits == nil {
+		s.runLimits = make(map[domain.ID]string)
+	}
+	s.runLimits[nodeID] = limit
+	s.runLimitsMu.Unlock()
+}
+
+func (s *service) attachRunLimits(nodes []domain.NodeStatus) {
+	s.runLimitsMu.Lock()
+	defer s.runLimitsMu.Unlock()
+	if len(s.runLimits) == 0 {
+		return
+	}
+	for i := range nodes {
+		if nodes[i].Healthy {
+			nodes[i].RunLimit = s.runLimits[nodes[i].ID]
+		}
+	}
 }
 
 var (

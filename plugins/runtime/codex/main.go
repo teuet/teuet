@@ -424,8 +424,9 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	// Codex reports a cumulative stream total. Forward each new total and do
 	// not repeat the same one after exit.
 	var totals runtimecli.CumulativeUsage
+	var parts domain.TokenParts
 	sendUsage := func() error {
-		usage := plugin.Usage{}
+		usage := plugin.Usage{TokenParts: parts}
 		if hasTokens {
 			tokens := totalTokens
 			usage.Tokens = &tokens
@@ -452,8 +453,13 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 				}
 			}
 		}
-		if tokens, ok := extractCodexTokens(line); ok {
-			totalTokens += tokens
+		if tokens, reported := extractCodexUsage(line); tokens != nil {
+			if hasTokens {
+				parts = parts.Add(reported)
+			} else {
+				parts = reported
+			}
+			totalTokens += *tokens
 			hasTokens = true
 		}
 		if cost, ok := extractCodexCost(line); ok {
@@ -587,24 +593,43 @@ func extractCodexThreadID(line []byte) string {
 	return strings.TrimSpace(raw.SessionID)
 }
 
-func extractCodexTokens(line []byte) (int64, bool) {
-	var raw struct {
+func extractCodexUsage(line []byte) (*int64, domain.TokenParts) {
+	var row struct {
+		Type  string `json:"type"`
 		Usage *struct {
-			TotalTokens  *int64 `json:"total_tokens"`
-			InputTokens  int64  `json:"input_tokens"`
-			OutputTokens int64  `json:"output_tokens"`
+			runtimecli.Spend
+			Cached *int64 `json:"cached_input_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(line, &raw); err != nil || raw.Usage == nil {
-		return 0, false
+	if json.Unmarshal(line, &row) != nil || row.Usage == nil {
+		return nil, domain.TokenParts{}
 	}
-	if raw.Usage.TotalTokens != nil {
-		return *raw.Usage.TotalTokens, true
+	u := row.Usage
+	usage := runtimecli.ReportedUsage(u.Spend)
+	usage.Tokens = u.TotalTokens
+	if usage.Tokens == nil {
+		var input, output int64
+		if u.Input != nil {
+			input = *u.Input
+		}
+		if u.Output != nil {
+			output = *u.Output
+		}
+		if input > 0 || output > 0 {
+			usage.Tokens = new(input + output)
+		}
 	}
-	if raw.Usage.InputTokens > 0 || raw.Usage.OutputTokens > 0 {
-		return raw.Usage.InputTokens + raw.Usage.OutputTokens, true
+	usage.CacheRead = u.Cached
+	if u.Input != nil {
+		usage.Input = nil
+		if u.Cached != nil && *u.Cached >= 0 && *u.Input >= *u.Cached {
+			usage.Input = new(*u.Input - *u.Cached)
+		}
 	}
-	return 0, false
+	if row.Type == "turn.completed" {
+		usage.Turns = new(int64(1))
+	}
+	return usage.Tokens, usage.TokenParts
 }
 
 func extractCodexCost(line []byte) (float64, bool) {
@@ -709,6 +734,7 @@ func extractCodexLineType(line []byte) string {
 
 func main() {
 	hs := plugin.Handshake{
+		DefaultModel:    &domain.ModelCapability{Name: "gpt-6.2-sol", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable"},

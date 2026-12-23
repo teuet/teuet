@@ -57,7 +57,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, err
 	}
-	escalate, err := w.wakeBudgetDecision(ctx, tx, dossier, now)
+	escalate, err := w.wakeBudgetDecision(ctx, tx, dossier, []domain.WakeCause{req.Cause}, now)
 	if err != nil {
 		return NoteResult{}, err
 	}
@@ -91,8 +91,27 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 // EventL2WakeBudgetAutoRetried and lets the wake proceed with no Ask, reusing the same budget
 // constant rather than adding a second one; only a second exhaustion for the same rev — this
 // extra wake also spent — escalates (holdForWakeBudget, kernel/fleet.go).
-func (w waker) wakeBudgetDecision(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time) (escalate bool, err error) {
-	wakes, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev)
+//
+// A cause of domain.WakeRules has its own budget, per cause and per item, and no extra wake.
+func (w waker) wakeBudgetDecision(ctx context.Context, tx store.Tx, dossier domain.Dossier, causes []domain.WakeCause, now time.Time) (escalate bool, err error) {
+	ruled := func(cause domain.WakeCause) bool { return domain.WakeRules[cause].Rule != "" }
+	for _, cause := range causes {
+		if !ruled(cause) {
+			continue
+		}
+		same, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(c domain.WakeCause) bool { return c == cause })
+		if err != nil {
+			return false, err
+		}
+		all, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(domain.WakeCause) bool { return true })
+		if err != nil || same >= MaxWakesPerRuleCause || all >= MaxWakesWithRules {
+			return err == nil, err
+		}
+	}
+	if !slices.ContainsFunc(causes, func(c domain.WakeCause) bool { return !ruled(c) }) {
+		return false, nil
+	}
+	wakes, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(c domain.WakeCause) bool { return !ruled(c) })
 	if err != nil || wakes < MaxWakesPerDossierRev {
 		return false, err
 	}
@@ -303,7 +322,7 @@ func validCause(cause domain.WakeCause) bool {
 	case domain.WakeAcceptanceFailure, domain.WakeInconclusive, domain.WakeCoordination, domain.WakeReviewBlock, domain.WakeL3Request:
 		return true
 	default:
-		return false
+		return domain.WakeRules[cause].Wakes != ""
 	}
 }
 

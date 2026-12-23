@@ -221,11 +221,11 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			}
 			return c.replaySteer(*prior)
 		}
+		if err := validateDecisionSteer(c.ctx, c.tx, req); err != nil {
+			return steer.Result{}, err
+		}
 		effects := steerEffects{command: c, resolution: req.ResolvesConflictID, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
-		if err == nil && result.Outcome == steer.RateLimited {
-			err = c.askForConsolidatedIntent(req)
-		}
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
@@ -235,39 +235,29 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 	})
 }
 
-func (c command) askForConsolidatedIntent(req steer.Request) error {
-	d, err := c.tx.Dossier(c.ctx, req.DossierID)
+func validateDecisionSteer(ctx context.Context, tx store.Reader, req steer.Request) error {
+	if (req.Payload.Decision || req.Payload.Replaces != nil) && req.Scope != domain.SteerInfo {
+		return invalid("only an info steer can record a decision")
+	}
+	if req.Payload.Decision && req.Live {
+		return invalid("a decision cannot be a live message")
+	}
+	if req.Payload.Replaces == nil {
+		return nil
+	}
+	if !req.Payload.Decision || !hasText(string(*req.Payload.Replaces)) {
+		return invalid("replaces requires a decision and a target decision ID")
+	}
+	steers, err := tx.AllSteers(ctx)
 	if err != nil {
 		return err
 	}
-	addressee := c.actor.ID
-	if req.OnBehalfOf != nil {
-		addressee = *req.OnBehalfOf
-	} else if c.actor.Kind == domain.PrincipalL3 {
-		addressee, err = c.l3TokenOwner(d.Owner)
-		if err != nil {
-			return err
-		}
+	if slices.ContainsFunc(steers, func(s domain.Steer) bool {
+		return s.ID == *req.Payload.Replaces && s.Scope == domain.SteerInfo && s.Payload.Decision
+	}) {
+		return nil
 	}
-	key := domain.ConsolidateIntentAskPrefix + string(d.ID) + ":" + string(c.actor.ID)
-	asks, err := c.tx.Asks(c.ctx, &d.ID)
-	if err != nil {
-		return err
-	}
-	for _, ask := range asks {
-		if ask.RootCauseKey == key && ask.Addressee == addressee &&
-			(ask.State == domain.AskOpen || ask.OpenedAt.After(c.at.Add(-steer.CorrectionWindow))) {
-			return nil
-		}
-	}
-	c.actor = l0
-	_, err = c.openAsk(domain.Ask{
-		Kind: domain.AskProductTradeoff, Addressee: addressee, DossierIDs: []domain.ID{d.ID},
-		RootCauseKey: key, Question: "Consolidate the corrections into one intent revision and submit it after the steer rate limit clears.",
-		Options: []string{"acknowledge"}, Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)),
-		TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
-	})
-	return err
+	return invalid("replaced decision not found")
 }
 
 type steerEffects struct {
@@ -276,6 +266,194 @@ type steerEffects struct {
 	now                    bool
 	ended, continuing      []domain.ID
 	oldRouting, newRouting *steer.Routing
+	plan                   *correctionPlan
+}
+
+type correctionPlan struct {
+	next          domain.Dossier
+	changes       []domain.FieldChange
+	reaffirm      bool
+	routingOnly   bool
+	noNewTest     bool
+	revokeReason  string
+	revokeRuns    []domain.Run
+	takesDelivery bool
+	priorWorker   *domain.Run
+}
+
+func (c *steerEffects) Interrupts(_ context.Context, _ store.Tx, d domain.Dossier, e domain.Steer) (bool, error) {
+	p, err := c.planSteer(d, e)
+	if err != nil || p == nil || p.reaffirm || p.routingOnly {
+		return false, err
+	}
+	return p.takesDelivery || slices.ContainsFunc(p.revokeRuns, func(r domain.Run) bool { return r.LeaseEpoch > 0 }), nil
+}
+
+func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correctionPlan, error) {
+	if c.plan != nil {
+		return c.plan, nil
+	}
+	plan := &correctionPlan{next: d}
+	switch event.Scope {
+	case domain.SteerGoalAcceptance:
+		var newTargets []domain.RepoTarget
+		if event.Payload.RepoTargets != nil {
+			newTargets = *event.Payload.RepoTargets
+		}
+		var newDeps []domain.ID
+		if event.Payload.DependsOn != nil {
+			newDeps = *event.Payload.DependsOn
+		}
+		if err := c.validateReferences(newTargets, newDeps); err != nil {
+			return nil, err
+		}
+		draft := d.Intent.IntentDraft
+		if event.Payload.Intent != nil {
+			draft = *event.Payload.Intent
+			if draft.Title == "" {
+				draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
+			}
+		}
+		targets := d.RepoTargets
+		if event.Payload.RepoTargets != nil {
+			var err error
+			if targets, err = c.repoTargets(newTargets, d); err != nil {
+				return nil, err
+			}
+		}
+		intent, err := makeIntent(draft, d.Intent.Rev+1, targets)
+		if err != nil {
+			return nil, err
+		}
+		plan.next.MinModelTier = event.Payload.ModelTierAfter(d.MinModelTier)
+		plan.changes, err = fieldChange(plan.changes, "min_model_tier", d.MinModelTier, plan.next.MinModelTier)
+		if err != nil {
+			return nil, err
+		}
+		if event.Payload.RequiredCapabilities != nil {
+			if len(*event.Payload.RequiredCapabilities) == 0 {
+				plan.next.RequiredCapabilities = nil
+			} else if plan.next.RequiredCapabilities, err = orderedRouting(*event.Payload.RequiredCapabilities); err != nil {
+				return nil, err
+			}
+		}
+		plan.changes, err = fieldChange(plan.changes, "required_capabilities", d.RequiredCapabilities, plan.next.RequiredCapabilities)
+		if err != nil {
+			return nil, err
+		}
+		if event.Payload.DependsOn != nil {
+			if !slices.Equal(newDeps, d.DependsOn) {
+				by := c.command
+				by.actor = event.Author
+				if event.OnBehalfOf != nil {
+					by.actor = domain.Principal{ID: *event.OnBehalfOf, Kind: domain.PrincipalHuman}
+				}
+				if plan.next.Order, err = by.setting(d.Order, d.KRID, domain.Setting{}); err != nil {
+					return nil, err
+				}
+			}
+			plan.next.DependsOn = newDeps
+			plan.next.MergeAfter = slices.DeleteFunc(slices.Clone(d.MergeAfter), func(id domain.ID) bool { return !slices.Contains(newDeps, id) })
+			if len(newDeps) == 0 {
+				plan.next.Order = nil
+			}
+			if _, err := c.dependencyDepth(d.ID, plan.next.DependsOn); err != nil {
+				return nil, err
+			}
+		}
+		if len(plan.changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
+			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(plan.next.DependsOn, d.DependsOn) {
+			plan.reaffirm = true
+			c.plan = plan
+			return plan, nil
+		}
+		if steer.RoutingOnly(event) {
+			plan.routingOnly = true
+			c.plan = plan
+			return plan, nil
+		}
+		plan.next.Intent, plan.next.RepoTargets, plan.next.WaitingOn = intent, targets, domain.WaitNone
+		if intent.Goal != d.Intent.Goal {
+			plan.next.Approach = ""
+		}
+		// A goal_acceptance steer on a delivery that already merged without adding a new check
+		// holds on WaitL3 instead of looping (SPEC §4.5).
+		if d.State == domain.DossierDelivered {
+			merged, err := c.mergedDelivery(d)
+			if err != nil {
+				return nil, err
+			}
+			if merged && fixForwardHasNoNewTest(d.Intent.Acceptance, intent.Acceptance) {
+				plan.noNewTest = true
+			} else {
+				plan.next.State = domain.DossierRunning
+			}
+		}
+		if d.State == domain.DossierDelivered || d.State == domain.DossierParked {
+			if plan.takesDelivery, err = c.hasApprovedDelivery(d); err != nil {
+				return nil, err
+			}
+		}
+		plan.revokeReason = "intent_revised"
+		plan.revokeRuns, err = c.revocableRuns(d.ID, plan.revokeReason, func(r domain.Run) bool {
+			return !c.now && r.LeaseEpoch > 0 && r.Role == domain.RunWorker && r.ShadowProposalID == nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	case domain.SteerApproach:
+		if event.Payload.Approach == nil {
+			return nil, invalid("approach steer lacks approach")
+		}
+		plan.next.Approach = *event.Payload.Approach
+		if len(event.Payload.Invalidates) == 0 && plan.next.Approach == d.Approach && d.WaitingOn != domain.WaitL2 {
+			plan.reaffirm = true
+			c.plan = plan
+			return plan, nil
+		}
+		runs, err := c.tx.Runs(c.ctx, &d.ID)
+		if err != nil {
+			return nil, err
+		}
+		var skip func(domain.Run) bool
+		if len(event.Payload.Invalidates) > 0 {
+			for _, id := range event.Payload.Invalidates {
+				if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.ID == id && run.EndedAt == nil }) {
+					return nil, invalid("steer invalidates a run that is not active on this dossier")
+				}
+			}
+			plan.revokeReason = "steer_invalidated"
+			skip = func(r domain.Run) bool { return !slices.Contains(event.Payload.Invalidates, r.ID) }
+		} else {
+			plan.priorWorker = activeWorkerRun(runs, d.Intent.Rev)
+			plan.revokeReason = "approach_revised"
+			skip = func(r domain.Run) bool { return r.Role != domain.RunWorker }
+		}
+		if plan.revokeRuns, err = c.revocableRuns(d.ID, plan.revokeReason, skip); err != nil {
+			return nil, err
+		}
+		if d.WaitingOn == domain.WaitL2 {
+			plan.next.WaitingOn = domain.WaitNone
+			if d.State == domain.DossierDelivered {
+				plan.next.State = domain.DossierRunning
+				if plan.takesDelivery, err = c.hasApprovedDelivery(d); err != nil {
+					return nil, err
+				}
+			}
+		}
+	default:
+		return nil, nil
+	}
+	c.plan = plan
+	return plan, nil
+}
+
+func (c command) hasApprovedDelivery(d domain.Dossier) (bool, error) {
+	if d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
+	}
+	rev, err := dispatch.DeliveryReview(c.ctx, c.tx, d)
+	return err == nil && !rev.Failed && len(rev.Approvers) > 0, err
 }
 
 func (c *steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
@@ -321,7 +499,7 @@ func (c *steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.
 	return saved, nil
 }
 
-func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
+func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
 	if event.Scope == domain.SteerInfo {
 		if err := c.touch(d); err != nil {
 			return domain.Dossier{}, err
@@ -339,115 +517,24 @@ func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossie
 	next := d
 	switch event.Scope {
 	case domain.SteerGoalAcceptance:
-		var newTargets []domain.RepoTarget
-		if event.Payload.RepoTargets != nil {
-			newTargets = *event.Payload.RepoTargets
-		}
-		var newDeps []domain.ID
-		if event.Payload.DependsOn != nil {
-			newDeps = *event.Payload.DependsOn
-		}
-		if err := c.validateReferences(newTargets, newDeps); err != nil {
-			return domain.Dossier{}, err
-		}
-		// Start with the current intent when the payload omits it.
-		draft := d.Intent.IntentDraft
-		if event.Payload.Intent != nil {
-			draft = *event.Payload.Intent
-			if draft.Title == "" {
-				draft.Title = d.Intent.Title // a goal steer keeps the title the filer chose
-			}
-		}
-		// A goal_acceptance steer may also replace the dossier's repository targets and path
-		// claims in the same revision, so a scope correction never needs a new dossier (SPEC §2.1, §2.7).
-		targets := d.RepoTargets
-		if event.Payload.RepoTargets != nil {
-			var err error
-			if targets, err = c.repoTargets(newTargets, d); err != nil {
-				return domain.Dossier{}, err
-			}
-		}
-		intent, err := makeIntent(draft, d.Intent.Rev+1, targets)
+		plan, err := c.planSteer(d, event)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		next.MinModelTier = event.Payload.ModelTierAfter(d.MinModelTier)
-		detail.Changes, err = fieldChange(detail.Changes, "min_model_tier", d.MinModelTier, next.MinModelTier)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if event.Payload.RequiredCapabilities != nil {
-			if len(*event.Payload.RequiredCapabilities) == 0 {
-				next.RequiredCapabilities = nil
-			} else {
-				next.RequiredCapabilities, err = orderedRouting(*event.Payload.RequiredCapabilities)
-				if err != nil {
-					return domain.Dossier{}, err
-				}
-			}
-		}
-		detail.Changes, err = fieldChange(detail.Changes, "required_capabilities", d.RequiredCapabilities, next.RequiredCapabilities)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		if event.Payload.DependsOn != nil {
-			if !slices.Equal(newDeps, d.DependsOn) {
-				by := c.command
-				by.actor = event.Author
-				if event.OnBehalfOf != nil {
-					by.actor = domain.Principal{ID: *event.OnBehalfOf, Kind: domain.PrincipalHuman}
-				}
-				if next.Order, err = by.setting(d.Order, d.KRID, domain.Setting{}); err != nil {
-					return domain.Dossier{}, err
-				}
-			}
-			next.DependsOn = newDeps
-			next.MergeAfter = slices.DeleteFunc(slices.Clone(d.MergeAfter), func(id domain.ID) bool { return !slices.Contains(newDeps, id) })
-			if len(newDeps) == 0 {
-				next.Order = nil
-			}
-			if _, err := c.dependencyDepth(d.ID, next.DependsOn); err != nil {
-				return domain.Dossier{}, err
-			}
-		}
-		if len(detail.Changes) == 0 && intent.SHA256 == d.Intent.SHA256 &&
-			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
+		detail.Changes = plan.changes
+		if plan.reaffirm {
 			return c.reaffirm(d, detail)
 		}
-		if steer.RoutingOnly(event) {
-			return c.reroute(d, next, detail)
+		if plan.routingOnly {
+			return c.reroute(d, plan.next, detail)
 		}
-		next.Intent = intent
-		if intent.Goal != d.Intent.Goal {
-			next.Approach = ""
-		}
-		next.RepoTargets = targets
-		next.WaitingOn = domain.WaitNone
-		// A goal_acceptance steer on a delivery that already merged, which does not add any
-		// required check beyond what that merged commit already proved, cannot be proven by
-		// reworking either: hold on WaitL3 with a finding instead of looping (SPEC §4.5). The new Intent still saves (the goal text may have changed usefully even
-		// though its checks did not); only the state and wait differ from an ordinary rework.
-		noNewTest := false
-		if d.State == domain.DossierDelivered {
-			merged, err := c.mergedDelivery(d)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			if merged && fixForwardHasNoNewTest(d.Intent.Acceptance, intent.Acceptance) {
-				noNewTest = true
-			} else {
-				next.State = domain.DossierRunning
-			}
-		}
-		if err := c.revokeRunsWhere(d.ID, "intent_revised", func(run domain.Run) bool {
-			return !c.now && run.LeaseEpoch > 0 && run.Role == domain.RunWorker && run.ShadowProposalID == nil
-		}); err != nil {
+		if err := c.revokeRunList(plan.revokeRuns, plan.revokeReason); err != nil {
 			return domain.Dossier{}, err
 		}
 		if err := c.withdrawMergeAsks(d.ID); err != nil {
 			return domain.Dossier{}, err
 		}
-		saved, err := c.save(d, next, domain.EventIntentRevised, detail)
+		saved, err := c.save(d, plan.next, domain.EventIntentRevised, detail)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -456,57 +543,25 @@ func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossie
 				return domain.Dossier{}, err
 			}
 		}
-		if noNewTest {
+		if plan.noNewTest {
 			return c.openFixForwardFinding(saved)
 		}
 		return saved, nil
 	case domain.SteerApproach:
-		if event.Payload.Approach == nil {
-			return domain.Dossier{}, invalid("approach steer lacks approach")
+		plan, err := c.planSteer(d, event)
+		if err != nil {
+			return domain.Dossier{}, err
 		}
-		next.Approach = *event.Payload.Approach
-		switch {
-		case len(event.Payload.Invalidates) > 0:
-			stale := event.Payload.Invalidates
-			runs, err := c.tx.Runs(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			for _, id := range stale {
-				if !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.ID == id && run.EndedAt == nil }) {
-					return domain.Dossier{}, invalid("steer invalidates a run that is not active on this dossier")
-				}
-			}
-			if err := c.revokeRunsWhere(d.ID, "steer_invalidated", func(run domain.Run) bool { return !slices.Contains(stale, run.ID) }); err != nil {
-				return domain.Dossier{}, err
-			}
-			detail.RelatedIDs = append(detail.RelatedIDs, stale...)
-		case next.Approach == d.Approach && d.WaitingOn != domain.WaitL2:
+		if plan.reaffirm {
 			return c.reaffirm(d, detail)
 		}
-		var prior *domain.Run
-		if len(event.Payload.Invalidates) == 0 {
-			// No caller names the runs an approach correction makes stale (Invalidates is never
-			// set from the CLI or portal), so without this the active worker run would keep
-			// executing on the stale approach text until it ends on its own. Revoke it so the
-			// correction reaches the very next lease brief, the same way a goal_acceptance steer
-			// can revoke work on an intent revision.
-			runs, err := c.tx.Runs(c.ctx, &d.ID)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			prior = activeWorkerRun(runs, d.Intent.Rev)
-			if err := c.revokeRunsWhere(d.ID, "approach_revised", func(run domain.Run) bool { return run.Role != domain.RunWorker }); err != nil {
-				return domain.Dossier{}, err
-			}
+		if len(event.Payload.Invalidates) > 0 {
+			detail.RelatedIDs = append(detail.RelatedIDs, event.Payload.Invalidates...)
 		}
-		if d.WaitingOn == domain.WaitL2 {
-			next.WaitingOn = domain.WaitNone
-			if d.State == domain.DossierDelivered {
-				next.State = domain.DossierRunning
-			}
+		if err := c.revokeRunList(plan.revokeRuns, plan.revokeReason); err != nil {
+			return domain.Dossier{}, err
 		}
-		saved, err := c.save(d, next, domain.EventDossierSteered, detail)
+		saved, err := c.save(d, plan.next, domain.EventDossierSteered, detail)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -516,8 +571,8 @@ func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossie
 				return domain.Dossier{}, err
 			}
 		}
-		if prior != nil || d.WaitingOn == domain.WaitL2 {
-			return c.resumeWorkerAfterApproachSteer(saved, prior)
+		if plan.priorWorker != nil || d.WaitingOn == domain.WaitL2 {
+			return c.resumeWorkerWithApproach(saved, plan.priorWorker, domain.RunFromSteer)
 		}
 		return saved, nil
 	case domain.SteerPriority:
@@ -699,7 +754,7 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 }
 
 // Queue the revised approach immediately, resuming the prior worker's session when available.
-func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.Run) (domain.Dossier, error) {
+func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
 	if c.s.cfg.Dispatch == nil {
 		return d, nil
 	}
@@ -708,10 +763,16 @@ func (c command) resumeWorkerAfterApproachSteer(d domain.Dossier, prior *domain.
 		return domain.Dossier{}, err
 	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromSteer, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
 	}
-	if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
+	if prior != nil && prior.IntentRev != d.Intent.Rev {
+		// The session knows an earlier goal, so it needs the change of the goal as well.
+		if err := c.resumeRevisedWorker(d, &req); err != nil {
+			return domain.Dossier{}, err
+		}
+		req.ResumeBriefDelta += "\n" + d.Approach
+	} else if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
 		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)
 	}

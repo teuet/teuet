@@ -163,18 +163,19 @@ func TestCoordinatorSeesWhyTheWorkerStopped(t *testing.T) {
 	ff.create()
 	check(t, ff.svc.Sweep(ctx))
 
-	worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
-	if !worker.Leased || worker.Run == nil || worker.Run.Role != domain.RunWorker {
-		t.Fatalf("expected worker lease, got %+v", worker)
-	}
-
 	reason := "alice noted goal contradicts existing schema: " + strings.Repeat("detail ", 180) + "end-marker"
 	errMsg := "worker run exited cleanly but produced no new commit: " + reason
-	unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
-		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
-		ErrorClass: "failure", ErrorMessage: errMsg,
-		Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
-	}))(t)
+	for range 2 { // the first stop resumes, the second wakes L2
+		worker := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+		if !worker.Leased || worker.Run == nil || worker.Run.Role != domain.RunWorker {
+			t.Fatalf("expected worker lease, got %+v", worker)
+		}
+		unwrap(ff.svc.RecordReceipt(ctx, ff.nodeAct, RunReceipt{
+			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: "failure", ErrorMessage: errMsg,
+			Cost: ptr(0.1), CostBasis: ptr(domain.BasisMeasured),
+		}))(t)
+	}
 
 	ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 	check(t, ff.svc.Sweep(ctx))
@@ -188,7 +189,7 @@ func TestCoordinatorSeesWhyTheWorkerStopped(t *testing.T) {
 	if len(pack.Triggers) != 1 {
 		t.Fatalf("triggers = %+v, want 1", pack.Triggers)
 	}
-	if pack.Triggers[0].Detail != errMsg {
-		t.Fatalf("trigger detail = %q, want %q", pack.Triggers[0].Detail, errMsg)
+	if !strings.HasSuffix(pack.Triggers[0].Detail, errMsg) {
+		t.Fatalf("trigger detail = %q, want the end %q", pack.Triggers[0].Detail, errMsg)
 	}
 }

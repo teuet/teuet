@@ -3,7 +3,6 @@ package nodeagent
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -111,10 +110,11 @@ func (g *localMergeGit) testCombined(ctx context.Context, repoRoot, tempRef, tip
 	return &merge.CombinedFailure{Tip: tip, Failures: failures}
 }
 
-// verifierEnv is the environment of a verifier run: the node's CPU share per verifier slot.
+// verifierEnv is the environment of a verifier run: the node's CPU share per verifier run.
 func verifierEnv() []string {
+	cores := CurrentMachine().UsableCores()
 	cpu := map[string]string{}
-	plugin.CapCPU(cpu, runtime.NumCPU(), max(1, runtime.NumCPU()/8))
+	plugin.CapCPU(cpu, cores, max(1, cores/8))
 	return plugin.MergeEnv(nil, cpu)
 }
 

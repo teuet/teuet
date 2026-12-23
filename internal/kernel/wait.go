@@ -50,6 +50,7 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 		}
 		cursor = result.Cursor
 		if result.Count > 0 {
+			s.explain(ctx, result.Status)
 			return result, nil
 		}
 		if result.HasMore {
@@ -129,47 +130,50 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 }
 
 // matchWaitInbox reuses the inbox router's own Aggregate (no second "addressed to me" rule to
-// drift from Now's inbox or the digest): a group counts when it is addressed to owner and either
-// carries an Ask or Conflict (addressed regardless of tier, SPEC §7.4) or is P0/P1 (an Alert- or
-// Finding-only group outside that tier, e.g. a zombie alert, does not wake the wait).
+// drift from Now's inbox or the digest): a group counts when it is addressed to owner and pressing.
+// Status then holds the lines of the status that show what matched.
 func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, dossierID domain.ID, dossierChanged bool, result *domain.WaitInboxResult) error {
 	at := utc(s.clock.Now())
 	result.ContractVersion, result.AsOf, result.Owner = domain.ReadContractVersion, at, owner
+	woke := map[domain.ID]bool{}
+	wake := func(ref domain.ID, dossiers ...domain.ID) {
+		woke[ref] = true
+		if len(dossiers) == 1 { // as statusLines ties an entry to its item
+			woke[dossiers[0]] = true
+		}
+	}
 
 	if len(changed) > 0 {
-		inboxReader := r
-		if s.cfg.Audit == nil && !s.fleetMode() {
-			inboxReader = localInboxReader{r}
-		}
-		groups, err := s.inboxRouter().Aggregate(ctx, inboxReader, at)
+		groups, err := s.inboxGroups(ctx, r, at)
 		if err != nil {
 			return err
 		}
 		for _, g := range groups {
-			if g.Addressee != owner {
-				continue
-			}
-			if len(g.Asks) == 0 && len(g.Conflicts) == 0 && g.Tier != domain.InboxP0 && g.Tier != domain.InboxP1 {
+			if g.Addressee != owner || !pressing(g) {
 				continue
 			}
 			for _, a := range g.Asks {
 				if changed[a.ID] {
 					result.Asks = append(result.Asks, a)
+					wake(a.ID, a.DossierIDs...)
 				}
 			}
 			for _, c := range g.Conflicts {
 				if changed[c.ID] {
 					result.Conflicts = append(result.Conflicts, c)
+					wake(c.ID, c.DossierID)
 				}
 			}
 			for _, al := range g.Alerts {
 				if changed[al.ID] {
 					result.Alerts = append(result.Alerts, al)
+					wake(al.ID, al.DossierIDs...)
 				}
 			}
 			for _, f := range g.Findings {
 				if changed[f.ID] {
 					result.Findings = append(result.Findings, f)
+					wake(f.ID, f.DossierID)
 				}
 			}
 		}
@@ -182,10 +186,24 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 			return err
 		default:
 			result.Dossier = &d
+			wake(d.ID)
 			result.Count++
 		}
 	}
 	result.Count += len(result.Asks) + len(result.Conflicts) + len(result.Alerts) + len(result.Findings)
+	if result.Count == 0 {
+		return nil
+	}
+	w, err := s.readWork(ctx, r, at)
+	if err != nil {
+		return err
+	}
+	delete(woke, "") // an entry without an item names no line
+	for _, line := range statusLines(w) {
+		if woke[line.DossierID] || woke[line.Ref] {
+			result.Status = append(result.Status, line)
+		}
+	}
 	return nil
 }
 

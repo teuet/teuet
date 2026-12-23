@@ -27,6 +27,17 @@ type Spend struct {
 	Cost           *float64 `json:"cost"`
 }
 
+func (s Spend) parts() domain.TokenParts {
+	if s.Input != nil || s.Output != nil || s.CacheRead != nil || s.CacheReadShort != nil || s.CacheWrite != nil {
+		read := s.CacheRead
+		if read == nil {
+			read = s.CacheReadShort
+		}
+		return domain.TokenParts{Input: sumTokens(s.Input, s.CacheWrite), CacheRead: read, Output: s.Output}
+	}
+	return domain.TokenParts{Input: sumTokens(s.InputCamel, s.WriteCamel), CacheRead: s.ReadCamel, Output: s.OutputCamel}
+}
+
 func (s Spend) tokens() *int64 {
 	total := sumTokens(s.TotalTokens)
 	if total == nil {
@@ -75,6 +86,9 @@ func ReportedUsage(spend ...Spend) plugin.Usage {
 	for _, s := range spend {
 		if usage.Tokens == nil {
 			usage.Tokens = s.tokens()
+		}
+		if usage.TokenParts == (domain.TokenParts{}) {
+			usage.TokenParts = s.parts()
 		}
 		if usage.Cost == nil {
 			for _, cost := range []*float64{s.TotalCost, s.CostUSD, s.Cost} {

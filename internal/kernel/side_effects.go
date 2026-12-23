@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -762,13 +763,48 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 	}
 }
 
-// maxMergeConflictReworks bounds automatic conflict reworks per intent revision.
-const maxMergeConflictReworks = 2
-
-// reworkMergeConflict sends a delivery whose merge no longer applies back to a worker,
-// carrying the new base and the delivery's paths, so a conflict never idles in delivered.
-// After maxMergeConflictReworks it holds the dossier on a human instead (K2, K7).
+// reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict
+// never idles in delivered. The first conflict of a goal revision is replayed, a later one wakes
+// L2 (domain.WakeRules).
 func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
+	if merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se) {
+		return c.sendBack(d, se, maxMergeReworks)
+	}
+	var err error
+	if d.State == domain.DossierDelivered {
+		if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
+			return d, err
+		}
+		if err = c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
+			return d, err
+		}
+	}
+	return c.applyRule(d, ruleEvent{domain.WakeMergeConflict, se.RunID,
+		"The delivery conflicts with main again. Its paths: " + strings.Join(targetPaths(d), ", ")},
+		func() (domain.Dossier, string, error) {
+			d, err := c.sendBack(d, se, math.MaxInt)
+			return d, ruleReplayed, err
+		})
+}
+
+func targetPaths(d domain.Dossier) (paths []string) {
+	for _, target := range d.RepoTargets {
+		paths = append(paths, target.PathsHint...)
+	}
+	if len(paths) == 0 {
+		paths = []string{"(paths unavailable)"}
+	}
+	return paths
+}
+
+// maxMergeReworks bounds, per intent revision, the automatic reworks of a delivery that fails
+// together with main or that the external system turned down.
+const maxMergeReworks = 2
+
+// sendBack queues the worker run that adapts a delivery whose merge no longer applies, carrying
+// the new base and the delivery's paths. After limit reworks it holds the dossier on a human
+// instead (K2, K7).
+func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (domain.Dossier, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return d, nil
 	}
@@ -792,7 +828,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 		}
 	}
 	external := merge.NeedsNewDelivery(se)
-	if prior >= maxMergeConflictReworks {
+	if prior >= limit {
 		if err := c.openMergeStopAsk(d, dispatch.MergeRetryLimit); err != nil {
 			return d, err
 		}
@@ -819,13 +855,7 @@ func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (do
 	if err := c.tx.AppendEvent(c.ctx, ev); err != nil {
 		return d, err
 	}
-	var paths []string
-	for _, target := range d.RepoTargets {
-		paths = append(paths, target.PathsHint...)
-	}
-	if len(paths) == 0 {
-		paths = []string{"(paths unavailable)"}
-	}
+	paths := targetPaths(d)
 	base := se.ResultRef
 	if base == "" {
 		base = "the current target tip (unavailable)"

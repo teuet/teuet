@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/teuet/teuet/internal/nodeagent"
 )
 
 // TestMain pins a restrictive umask for the whole package. The ledger home must be exactly
@@ -14,6 +16,9 @@ import (
 // CI umask (022) would create 0755 homes and fail that check. Pinning 0077 makes the
 // private-home tests environment-independent.
 func TestMain(m *testing.M) {
+	nodeagent.CurrentMachine = func() nodeagent.Machine { // whatever the host is doing
+		return nodeagent.Machine{Cores: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
+	}
 	syscall.Umask(0o077)
 	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
 		if err := os.Unsetenv(key); err != nil {

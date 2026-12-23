@@ -413,6 +413,7 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
   page.appendChild(el('p', { class: 'muted small', 'data-key': 'scope' }, t('efficiency.weight.scope')));
   if (!ah) page.appendChild(renderUnavailable(t('efficiency.audit.unavailable')));
 
+  if (view.token_report) page.appendChild(tokenReportSection(view.token_report, ctx, handles));
   if (view.model_use) page.appendChild(modelUseSection(view.model_use));
   if (view.profiles) page.appendChild(profilesSection(view.profiles, view.profiles_total));
   page.appendChild(el('h2', { class: 'section-title', 'data-key': 'drill' }, t('efficiency.drill.title')));
@@ -439,6 +440,46 @@ export function build({ view, handles: handleMap, objectives }, ctx) {
 }
 
 const workTypeLabel = (wt) => (wt === 'all' ? t('efficiency.profiles.allTypes') : wt === 'other' ? t('efficiency.profiles.other') : wt);
+
+function tokenReportSection(report, ctx, handles) {
+  const msg = (key, args) => t(`efficiency.tokens.${key}`, args);
+  const count = (value) => value == null ? msg('unavailable') : fmtNum(value, 0);
+  const stage = (key) => msg(key);
+  const parts = (row) => [
+    row.tokens == null && row.name === 'supervisor' && row.unavailable
+      ? msg('unavailableReason', { reason: humanToken('reason', row.unavailable) }) : count(row.tokens),
+    ...[row.input, row.cache_read, row.output].map(count),
+  ];
+  const columns = ['total', 'input', 'cacheRead', 'output'];
+  const table = (title, keys, rows) => el('div', { class: 'table-wrap model-use-wrap' },
+    el('table', { class: 'table model-use-table', 'aria-label': msg(title) },
+      el('thead', {}, el('tr', {}, ...keys.map((key) => el('th', { scope: 'col' }, msg(key))))),
+      el('tbody', {}, ...rows.map((row) => el('tr', {}, ...row.map((v) => el('td', {}, v)))))));
+  const confirmed = report.confirmed;
+  const explanation = (run) => [
+    ['turns', run.turns, count],
+    ['working', run.working_seconds, fmtDurationSec],
+    ['queue', run.queue_seconds, fmtDurationSec],
+    ['perTurn', run.input_per_turn, count],
+  ].filter(([, value]) => value != null)
+    .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
+  return section('token-report', msg('byStage'), null, el('div', {},
+    el('p', { class: 'muted small' }, msg('scope')),
+    el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
+    table('byStage', ['stage', 'runs', ...columns, 'share'], (report.stages || []).map((g) =>
+      [stage(g.name), fmtNum(g.runs, 0), ...parts(g), g.share == null ? dash : fmtPct(g.share)])),
+    el('h3', {}, msg('confirmed')),
+    el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
+      median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
+    el('h3', {}, msg('waste')),
+    table('waste', ['outcome', 'total'], (report.waste || []).map((g) => [stage(g.name), count(g.tokens)])),
+    el('h3', {}, msg('expensive')),
+    report.expensive?.length ? table('expensive', ['run', 'item', 'stage', 'model', ...columns, 'explanation'],
+      report.expensive.map((run) => [shortID(run.id),
+        run.item ? dossierLink(ctx, run.item, handles.get(run.item)?.handle || shortID(run.item)) : dash,
+        stage(run.stage), run.model || dash, ...parts(run), explanation(run)]))
+      : renderEmptyState(msg('noRuns'))));
+}
 
 function modelUseSection(rows) {
   const title = t('efficiency.modelUse.title');

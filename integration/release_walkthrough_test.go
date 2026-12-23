@@ -129,7 +129,7 @@ func (w *walk) join(roots map[string]string) string {
 	check(w.t, os.WriteFile(file, []byte(invite.Token+"\n"), 0o600))
 	runtime, err := json.Marshal(walkRuntime(w.t, "example"))
 	check(w.t, err)
-	out := w.run("--text", "join", w.url, "--member", "alice", "--node", "node-alice", "--token-file", file, "--runtime", string(runtime))
+	out := w.run("--text", "join", w.url, "--no-service", "--member", "alice", "--node", "node-alice", "--token-file", file, "--runtime", string(runtime))
 	w.configure(roots, "example")
 	node := w.startProcess("node", w.env, "node", "run", "--heartbeat-interval", "200ms", "--poll-interval", "100ms")
 	w.watcherLog = node.logPath
@@ -181,7 +181,7 @@ func (w *walk) reach(id domain.ID, what string, reached func(walkView) bool) wal
 	var view walkView
 	defer func() {
 		if w.t.Failed() {
-			w.t.Logf("last view of the item:\n%s", w.run("--text", "dossier", "show", string(id)))
+			w.t.Logf("last view of the item:\n%s", w.run("--text", "show", string(id)))
 			for _, run := range view.Runs {
 				w.t.Logf("%s run on %s: %s %s", run.Role, run.Runtime, run.ErrorClass, run.ErrorMessage)
 			}
@@ -279,7 +279,7 @@ func walkPlainItem(t *testing.T) {
 	g := w.checkout("project")
 	repo := w.register("--path", g.root)
 	joined := w.join(map[string]string{repo: g.root})
-	if !strings.HasPrefix(joined, "joined "+w.url+" as alice (node node-alice)\n") || strings.Contains(joined, "fail") {
+	if !strings.HasPrefix(joined, "this machine joined "+w.url+" as alice\n") || strings.Contains(joined, "fail") {
 		t.Fatalf("join printed:\n%s", joined)
 	}
 	if doctor := string(w.run("--text", "node", "doctor")); strings.Contains(doctor, "fail") {
@@ -443,8 +443,8 @@ func walkOtherVendor(t *testing.T) {
 	w.join(roots)
 	w.server.run("autonomy", "set", "--other-vendor-wait", "-1")
 	id := w.add("Write a file", "--repo-target", target(repo, ""), "--complexity", "M", "--check", probeCheck)
-	w.poll("the reason in teuet now", func() bool {
-		return strings.Contains(string(w.run("--text", "now")), "waiting for a reviewer of another vendor than example")
+	w.poll("the reason in teuet status", func() bool {
+		return strings.Contains(string(w.run("--text", "status")), "waiting for a reviewer of another vendor than example")
 	})
 	w.configure(roots, "example", "other")
 	reviews := runsOf(w.confirmed(id), domain.RunReviewer)

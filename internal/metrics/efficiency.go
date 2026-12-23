@@ -21,7 +21,7 @@ var m2EvidenceKinds = slices.Concat(findingEvidenceKinds, []domain.EventKind{
 
 func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	var view domain.EfficiencyView
-	_, err := r.measure(ctx, window, &view)
+	_, err := r.measure(ctx, window, &view, true)
 	if err != nil {
 		return domain.EfficiencyView{}, err
 	}
@@ -31,7 +31,7 @@ func (r *reporter) Efficiency(ctx context.Context, window domain.TimeRange) (dom
 		return view, nil
 	}
 	var priorView domain.EfficiencyView
-	if _, err := r.measure(ctx, prior, &priorView); err != nil {
+	if _, err := r.measure(ctx, prior, &priorView, false); err != nil {
 		return domain.EfficiencyView{}, err
 	}
 	applyPrior(&view, priorView)

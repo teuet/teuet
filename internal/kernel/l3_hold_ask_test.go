@@ -175,11 +175,13 @@ func TestHoldAskRetry(t *testing.T) {
 			equal(t, "waiting on after retry", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
 			equal(t, "open Asks after retry", len(unwrap(f.svc.L3Brief(f.ctx, owner, owner.ID))(t).OpenAsks), 0)
 
-			pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
-			equal(t, "retry lease", pull.Leased, true)
-			unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
-				RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
-			}))(t)
+			for range 2 { // the first stop resumes, the second wakes L2
+				pull := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID}))(t)
+				equal(t, "retry lease", pull.Leased, true)
+				unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, RunReceipt{
+					RunID: pull.Run.ID, LeaseEpoch: pull.Run.LeaseEpoch, Outcome: domain.RunFailed,
+				}))(t)
+			}
 			equal(t, "next failure wakes L2 again", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitL2)
 		})
 	}
@@ -237,7 +239,7 @@ func TestHoldAsksCloseWithTheHold(t *testing.T) {
 			unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) { return struct{}{}, openEveryHoldAsk(c, d) }))(t)
 			other := domain.Ask{
 				ID: "other", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-				RootCauseKey: domain.ConsolidateIntentAskPrefix + string(d.ID), Question: "Keep this open for bob?",
+				RootCauseKey: domain.ExternalChangeAskPrefix + string(d.ID), Question: "Keep this open for bob?",
 				Options: []string{"yes"}, Deadline: ff.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: ff.clock.at,
 			}
 			put(&ff.db.tx.asks, other.ID, other)
@@ -437,7 +439,6 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 
 	expectedPrefixes := []string{
 		"relayed_spot_check:",
-		"consolidate_intent_revision:",
 		"rework_cap:",
 		"l2_wake_budget_exhausted:",
 		"escalate_intent:",

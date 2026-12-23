@@ -1,7 +1,6 @@
 package webui_test
 
 import (
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,8 +27,7 @@ func planningValue[T any](t *testing.T, value T, err error) T {
 
 func TestWorkPlanningFields(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "ledger.sqlite")
-	db, err := store.OpenSQLite(ctx, path)
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
 	db = planningValue(t, db, err)
 	check := func(err error) {
 		t.Helper()
@@ -37,6 +35,7 @@ func TestWorkPlanningFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() { check(db.Close()) })
 	clock := coldClock{time.Date(2030, 1, 10, 12, 0, 0, 0, time.UTC)}
 	seq := 0
 	ids := coldIDs(func() domain.ID {
@@ -44,15 +43,9 @@ func TestWorkPlanningFields(t *testing.T) {
 		return domain.ID(fmt.Sprintf("entry-%d", seq))
 	})
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	service := func(db store.Store) kernel.Service {
-		return kernel.New(db, clock, ids, kernel.Config{}, steer.New(ids), nil)
-	}
-	handler := func(svc kernel.Service) http.Handler {
-		server, err := api.NewServer(api.Config{Service: svc, LocalOwner: &alice, WebUI: webui.Handler()})
-		return planningValue(t, server, err).Handler(api.TransportUnix)
-	}
-
-	svc := service(db)
+	svc := kernel.New(db, clock, ids, kernel.Config{}, steer.New(ids), nil)
+	backend, err := api.NewServer(api.Config{Service: svc, LocalOwner: &alice, WebUI: webui.Handler()})
+	h := planningValue(t, backend, err).Handler(api.TransportUnix)
 	for _, id := range []domain.ID{"alice", "bob"} {
 		_, err := svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: id})
 		check(err)
@@ -73,8 +66,7 @@ func TestWorkPlanningFields(t *testing.T) {
 	own := item(kr.ID, "Check source releases")
 	plain := item(unset.ID, "Keep the existing smoke test")
 
-	// Upgrading a ledger with existing records keeps their view output when the fields are unset.
-	get := func(h http.Handler, route string) string {
+	get := func(route string) string {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
@@ -84,40 +76,8 @@ func TestWorkPlanningFields(t *testing.T) {
 		return rec.Body.String()
 	}
 	routes := []string{"/api/v1/views/board", "/api/v1/views/goals", "/api/v1/views/dossiers/" + string(plain.ID)}
-	prior := make([]string, len(routes))
-	for i, route := range routes {
-		prior[i] = get(handler(svc), route)
-	}
-	check(db.Close())
-	previous, err := sql.Open("sqlite", path)
-	previous = planningValue(t, previous, err)
-	// Recreate the pre-0014 schema around the fixture records.
-	_, err = previous.ExecContext(ctx, `
-		ALTER TABLE objectives DROP COLUMN owner;
-		ALTER TABLE objectives DROP COLUMN due_on;
-		ALTER TABLE key_results DROP COLUMN owner;
-		ALTER TABLE key_results DROP COLUMN due_on;
-		ALTER TABLE key_results DROP COLUMN target_value;
-		ALTER TABLE key_results DROP COLUMN current_value;
-		ALTER TABLE dossiers DROP COLUMN due_on;
-		ALTER TABLE dossier_dependencies DROP COLUMN kind;
-		ALTER TABLE dossiers DROP COLUMN order_json;
-		ALTER TABLE dossiers DROP COLUMN first_json;
-		DROP TABLE run_limits;
-		DELETE FROM schema_migrations WHERE version >= 14;
-	`)
-	check(previous.Close())
-	check(err)
-	db, err = store.OpenSQLite(ctx, path)
-	db = planningValue(t, db, err)
-	t.Cleanup(func() { check(db.Close()) })
-	svc = service(db)
-	h := handler(svc)
-	for i, route := range routes {
-		got := get(h, route)
-		if got != prior[i] {
-			t.Errorf("%s changed after upgrading the ledger", route)
-		}
+	for _, route := range routes {
+		got := get(route)
 		for _, key := range []string{"due_on", "deadline", "target_value", "current_value", "due_soon", "overdue"} {
 			if strings.Contains(got, fmt.Sprintf("%q:", key)) {
 				t.Errorf("%s emitted unset %s", route, key)

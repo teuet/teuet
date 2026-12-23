@@ -67,13 +67,15 @@ func failWorkerForApproachSteer(t *testing.T, svc Service, node domain.Principal
 	t.Helper()
 	ctx := t.Context()
 	check(t, svc.Sweep(ctx))
-	worker := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
-	equal(t, "original worker leased", worker.Leased, true)
-	equal(t, "original role", worker.Run.Role, domain.RunWorker)
-	equal(t, "original dossier", *worker.Run.DossierID, d.ID)
-	unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
-		RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
-	}))(t)
+	for range 2 { // the first stop resumes, the second wakes L2
+		worker := unwrap(svc.PullLease(ctx, node, PullLeaseRequest{NodeID: node.ID}))(t)
+		equal(t, "original worker leased", worker.Leased, true)
+		equal(t, "original role", worker.Run.Role, domain.RunWorker)
+		equal(t, "original dossier", *worker.Run.DossierID, d.ID)
+		unwrap(svc.RecordReceipt(ctx, node, RunReceipt{
+			RunID: worker.Run.ID, LeaseEpoch: worker.Run.LeaseEpoch, Outcome: domain.RunFailed,
+		}))(t)
+	}
 	d = unwrap(svc.Dossier(ctx, d.ID))(t)
 	equal(t, "waiting for L2", d.WaitingOn, domain.WaitL2)
 	return d

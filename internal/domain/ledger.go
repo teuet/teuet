@@ -51,6 +51,37 @@ type SteerPayload struct {
 	RequiredCapabilities *[]string `json:"required_capabilities,omitempty"`
 	// DependsOn replaces dependencies on a goal_acceptance steer. An empty list clears them.
 	DependsOn *[]ID `json:"depends_on,omitempty"`
+	Decision  bool  `json:"decision,omitempty"`
+	Replaces  *ID   `json:"replaces,omitempty"`
+}
+
+// RecordedDecision is a valid (non-replaced) decision note on an item (SPEC §2.7).
+type RecordedDecision struct {
+	ID        ID        `json:"id"`
+	DossierID ID        `json:"dossier_id"`
+	KRID      ID        `json:"kr_id"`
+	Author    Principal `json:"author"`
+	Text      string    `json:"text"`
+	Replaces  *ID       `json:"replaces,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ValidDecisions returns non-replaced decision steers sorted by creation time, then ID.
+func ValidDecisions(steers []Steer) []Steer {
+	replaced := map[ID]bool{}
+	for _, s := range steers {
+		if s.Scope == SteerInfo && s.Payload.Decision && s.Payload.Replaces != nil {
+			replaced[*s.Payload.Replaces] = true
+		}
+	}
+	var out []Steer
+	for _, s := range steers {
+		if s.Scope == SteerInfo && s.Payload.Decision && s.Payload.Note != nil && strings.TrimSpace(*s.Payload.Note) != "" && !replaced[s.ID] {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b Steer) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) })
+	return out
 }
 
 const SteerClearModelTier ModelTier = "none"
@@ -419,9 +450,11 @@ const (
 	EventArtifactRestored            EventKind = "artifact.restored"
 	EventArtifactPurged              EventKind = "artifact.purged"
 	EventL2WakeRequested             EventKind = "l2.wake_requested"
-	EventL2Woken                     EventKind = "l2.woken"
-	EventL2Decision                  EventKind = "l2.decision"
-	EventL2BudgetExhausted           EventKind = "l2.budget_exhausted"
+	// EventRuleApplied records on the item which event of WakeRules L0 handled and what it did.
+	EventRuleApplied       EventKind = "rule.applied"
+	EventL2Woken           EventKind = "l2.woken"
+	EventL2Decision        EventKind = "l2.decision"
+	EventL2BudgetExhausted EventKind = "l2.budget_exhausted"
 	// EventL2WakeBudgetAutoRetried records L0 granting the one automatic extra wake per
 	// intent_rev it spends before opening an owner-facing Ask (SPEC §4.2): the first time a
 	// dossier's per-rev wake budget is exhausted, L0 grants this instead of escalating; only a
@@ -531,7 +564,11 @@ const MaxPackagesBrokenOnBase = 20
 // when that is not the merged commit of the item (SPEC §4.5).
 const TestedCommitField = "tested_commit"
 
+const EventHostedTokenUsage EventKind = "hosted_l3.token_usage"
+
 type EventDetail struct {
+	HostedTokenUsage  *HostedTokenUsage  `json:"hosted_token_usage,omitempty"`
+	TokenIncrease     *HostedTokenUsage  `json:"token_increase,omitempty"`
 	Changes           []FieldChange      `json:"changes,omitempty"`
 	RelatedIDs        []ID               `json:"related_ids,omitempty"`
 	ArtifactHashes    []Hash             `json:"artifact_hashes,omitempty"`

@@ -1,8 +1,10 @@
 package integration
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -11,6 +13,7 @@ import (
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -114,10 +117,19 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			check(t, err)
 			f.receipt(node.ID, m, kernel.RunReceipt{Outcome: domain.RunFailed})
 
+			decision := "Keep the wire format"
+			_, err = f.l0.ApplySteer(t.Context(), owner, steer.Request{
+				DossierID: d.ID, Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly,
+				Payload: domain.SteerPayload{Note: &decision, Decision: true},
+			})
+			check(t, err)
 			reload()
 			rework := pull(domain.RunWorker)
 			if !rework.Leased || !rework.Run.LowestEffort {
 				t.Fatal("mechanical rework flag was lost after queue reload")
+			}
+			if lease, err := json.Marshal(rework); err != nil || strings.Contains(string(lease), decision) {
+				t.Fatalf("a mechanical rebase got a decision: %s, %v", lease, err)
 			}
 			next := deliver(*rework.Run, moved, revision, paths, name != "missing proof")
 			reload()

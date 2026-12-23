@@ -41,7 +41,7 @@ func TestNodeServiceRendersSystemdUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildServiceSpec host-l3: %v", err)
 	}
-	if unit := renderSystemdUnit(host); host.Name != "teuet-node-l3" || !containsLine(unit, "ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run --host-l3\n") {
+	if unit := renderSystemdUnit(host); !strings.HasPrefix(host.Name, "teuet-node-l3-") || !containsLine(unit, "ExecStart=/opt/teuet/teuet --home /home/alice/.teuet node run --host-l3\n") {
 		t.Errorf("hosted-L3 unit %s:\n%s", host.Name, unit)
 	}
 }
@@ -60,7 +60,7 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 	for _, want := range []string{
 		`<?xml version="1.0" encoding="UTF-8"?>`,
 		"<key>Label</key>",
-		"<string>space.teuet.teuet-node</string>",
+		"<string>" + launchdLabel(spec.Name) + "</string>",
 		"<key>ProgramArguments</key>",
 		"<string>/usr/local/bin/teuet</string>",
 		"<string>--home</string>",
@@ -83,7 +83,7 @@ func TestNodeServiceRendersLaunchdPlist(t *testing.T) {
 		t.Fatalf("buildServiceSpec host-l3: %v", err)
 	}
 	host := renderLaunchdPlist(hostSpec)
-	for _, want := range []string{"<string>space.teuet.teuet-node-l3</string>", "<string>--home</string>", "<string>/Users/alice/.teuet</string>", "<string>--host-l3</string>"} {
+	for _, want := range []string{"<string>" + launchdLabel(hostSpec.Name) + "</string>", "<string>--home</string>", "<string>/Users/alice/.teuet</string>", "<string>--host-l3</string>"} {
 		if !containsLine(host, want) {
 			t.Errorf("hosted-L3 plist missing %q; got:\n%s", want, host)
 		}
@@ -126,14 +126,28 @@ func TestNodeServiceReinstallRestarts(t *testing.T) {
 	got := strings.TrimSpace(string(raw))
 	want := strings.Join([]string{
 		"--user daemon-reload",
-		"--user enable teuet-node.service",
-		"--user restart teuet-node.service",
+		"--user enable " + spec.Name + ".service",
+		"--user restart " + spec.Name + ".service",
 		"--user daemon-reload",
-		"--user enable teuet-node.service",
-		"--user restart teuet-node.service",
+		"--user enable " + spec.Name + ".service",
+		"--user restart " + spec.Name + ".service",
 	}, "\n")
 	if got != want {
 		t.Fatalf("systemctl calls:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestNodeServiceSeparatesProfiles(t *testing.T) {
+	bob, err := buildServiceSpec(nodeServiceConfig{}, "/bin/teuet", "/bin", "/tmp/bob/.teuet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := buildServiceSpec(nodeServiceConfig{}, "/bin/teuet", "/bin", "/tmp/alice/.teuet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bob.Name == alice.Name || launchdLabel(bob.Name) == launchdLabel(alice.Name) {
+		t.Fatalf("profiles share the same service name: %s", bob.Name)
 	}
 }
 

@@ -29,7 +29,7 @@
 .fleet-band-name { font-weight: 600; color: var(--ink); }
 .fleet-band-heartbeat { margin-left: auto; }
 /* The node-level quota-staleness note only prints when every pool shares it. */
-.fleet-band-quota:empty { display: none; }
+.fleet-band-limit:empty, .fleet-band-quota:empty { display: none; }
 /* A node's self-reported version (SPEC requirement 1, 3) is empty on an unstamped build. */
 .fleet-band-version:empty { display: none; }
 

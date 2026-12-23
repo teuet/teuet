@@ -37,6 +37,18 @@ export function waitDetailText(w) {
   return key === "reason" && !token ? t("wait.waitingFor", { what: waitOnLabel(w.waiting_on) }) : t(`wait.detail.${key}`, { token: word });
 }
 
+export function askRoutingText(ask) {
+  if (ask.supervisor_since) {
+    return t("inbox.supervisorSince", { time: fmtTime(ask.supervisor_since) });
+  }
+  const key = {
+    "No supervisor is assigned.": "inbox.noSupervisor",
+    "The supervisor is absent.": "inbox.supervisorAbsent",
+    "The question has been open for four hours.": "inbox.supervisorExpired",
+  }[ask.owner_reason];
+  return typeof key === "string" ? t(key) : ask.owner_reason;
+}
+
 const STATUS_TONES = {
   // Dossier / run / verdict states
   open: "l0",

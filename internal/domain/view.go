@@ -165,6 +165,9 @@ type NodeStatus struct {
 	// node too old to report them.
 	Version       string `json:"version,omitempty"`
 	UpgradePolicy string `json:"upgrade_policy,omitempty"`
+	// RunLimit states in one line what limits new runs on this node now (pool, memory,
+	// given limit, or nothing), using "runs at once" (SPEC §9.3).
+	RunLimit string `json:"run_limit,omitempty"`
 	// CurrentRun names the dossier and pipeline stage this node's active, non-shadow run is executing right
 	// now (Team view, SPEC §14.1); nil means the node is idle.
 	CurrentRun *NodeCurrentRun `json:"current_run,omitempty"`
@@ -206,6 +209,7 @@ type DueEntry struct {
 
 // NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
 type NowView struct {
+	Status          []StatusLine                `json:"status"`
 	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
@@ -649,10 +653,8 @@ type BoardView struct {
 	Stages          []BoardStageCount `json:"stages"`
 	Lanes           []BoardLane       `json:"lanes"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
-	Archived []BoardLane `json:"archived"`
-	// InFlight lists dossier ids that are not landed, cancelled, or parked and carry a non-pending
-	// headline, ordered needs-human, failed, running, waiting, then handle order (SPEC §5.2 item 5).
-	InFlight []ID `json:"in_flight"`
+	Archived []BoardLane  `json:"archived"`
+	Status   []StatusLine `json:"status"`
 }
 
 // MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).
@@ -782,10 +784,11 @@ type PoolProfileHeadline struct {
 
 // EfficiencyView is the L0-computed Efficiency read contract for CLI and web SPA (SPEC §1.3 K4, §13, §14.1–§14.2).
 type EfficiencyView struct {
-	ContractVersion int       `json:"contract_version"`
-	MetricDefVer    int       `json:"metric_def_ver"`
-	AsOf            time.Time `json:"as_of"`
-	Window          TimeRange `json:"window"`
+	TokenReport     *TokenReport `json:"token_report,omitempty"`
+	ContractVersion int          `json:"contract_version"`
+	MetricDefVer    int          `json:"metric_def_ver"`
+	AsOf            time.Time    `json:"as_of"`
+	Window          TimeRange    `json:"window"`
 	// HistorySince is the earliest dossier in the ledger, nil when there are none yet. Windows
 	// reaching further back than this see no more data than one ending here: the UI uses it to
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).
@@ -920,4 +923,5 @@ type WaitInboxResult struct {
 	Alerts          []Alert         `json:"alerts,omitempty"`
 	Findings        []AuditFinding  `json:"findings,omitempty"`
 	Dossier         *Dossier        `json:"dossier,omitempty"`
+	Status          []StatusLine    `json:"status,omitempty"` // the lines of the status for what matched
 }

@@ -25,7 +25,8 @@ Commands:
   version                   Print the build version
   init --owner ID           Create the local ledger
   watch|serve               Run L0 with a Unix socket and optional authenticated HTTP
-  join <url>                Join a team and register a pull-only node
+  join                     Join a team on this machine
+  home                     Show which ledger this command uses
   calibrate                 Report whether a default is binding over a lookback window (--window, --propose)
   budget set                Set the team spend reference (cost never gates)
   node register|run|retire  Register, run, or retire a pull-only node
@@ -44,7 +45,7 @@ Commands:
   okr prune                 List or remove (--apply) orphaned Objective/KR records
   alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
-  dossier add|show          Create or inspect a dossier view
+  dossier add|show          Create a dossier, or print its view as JSON
   dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
@@ -55,7 +56,8 @@ Commands:
   first <item>              Put an item before the others of its rank
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
-  say <dossier> <text>      Append an informational note to a dossier
+  say <item> <text>         Append a note or decision (--decision, --replaces) to an item
+  decisions [--kr KR]       List valid decisions with author and date
   verdict                   Record a verdict
   verdict deny              Deny a relayed or delegated verdict
   approve <dossier>         Approve a dossier's current delivery
@@ -71,7 +73,8 @@ Commands:
   genome export|import      Share a policy pack
   genome rollback           Roll back router_state or policy_pack
   autonomy show|set         Read or set the autonomy envelope and taxonomy (human only)
-  now                       Read the Now projection (--unclaimed, --all)
+  status                    Show what needs you, stopped, runs or waits, and the quota (--all, --since TIME)
+  show <dossier>            Show one item: where it stands, why it stopped, and its history
   goals                     Read the Goals & Dependencies projection
   efficiency                Read the Efficiency projection
   evolution                 Read the Evolution projection
@@ -92,7 +95,7 @@ Commands:
 Run teuet <command> --help for options.
 Operator commands print compact text when stdout is a TTY and JSON otherwise; pass --text or --json to override.
 Short IDs (last 8 characters) are accepted wherever an ID is expected.
-The ledger home defaults to TEUET_HOME or ~/.teuet. Commands use the joined profile when available.
+Use teuet home to see which ledger your checkout uses.
 l3 wait exits 0 with new items, a distinct nonzero status on --timeout, or 1/2 on a real error.
 `
 
@@ -153,6 +156,16 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		return 0
 	}
 
+	reason := "TEUET_HOME"
+	root.Visit(func(f *flag.Flag) {
+		if f.Name == "home" {
+			reason = "--home"
+		}
+	})
+	selected := func() (string, error) {
+		dir, _, err := selectHome(ctx, *home, reason, args[0])
+		return dir, err
+	}
 	targetFlags := targetOptions{strings.TrimSpace(*server), strings.TrimSpace(*tokenFile)}
 	resolve := func(home string, kind domain.PrincipalKind) (clientTarget, error) {
 		target, err := resolveTarget(home, targetFlags, kind)
@@ -168,10 +181,17 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 	var runOut func(string, bool) error
 	subMode := outputAuto
 	switch {
-	case args[0] == "calibrate":
-		return calibrateCLI(ctx, args[1:], *home, targetFlags, rootMode, stdout, stderr, dial)
+	case args[0] == "home":
+		dir, why, err := selectHome(ctx, *home, reason, args[0])
+		if err != nil {
+			return printError(stderr, err, 1)
+		}
+		fmt.Fprintf(stdout, "%s (%s)\n", dir, why)
+		return 0
 	case args[0] == "ledger":
-		return ledgerCLI(ctx, args[1:], *home, targetFlags, rootMode, stdout, stderr)
+		return ledgerCLI(ctx, args[1:], selected, targetFlags, rootMode, stdout, stderr)
+	case args[0] == "calibrate":
+		return calibrateCLI(ctx, args[1:], selected, targetFlags, rootMode, stdout, stderr, dial)
 	case args[0] == "init", args[0] == "watch", args[0] == "serve", args[0] == "node" && args[1] == "run":
 		if rootMode != outputAuto {
 			return printError(stderr, errors.New("--json and --text apply to operator commands only"), 2)
@@ -218,10 +238,13 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			return optionResult(err, stdout, stderr)
 		}
 		cfg.tokenFile = cmp.Or(cfg.tokenFile, targetFlags.tokenFile)
-		if targetFlags.server != "" || (cfg.token != "" && cfg.tokenFile != "") {
+		if targetFlags.server != "" || (cfg.profile.Server == "" && cfg.tokenFile != "") {
 			return printError(stderr, errors.New("join takes its server as a positional URL and one invite credential"), 2)
 		}
 		subMode = cfg.output
+		if rootMode == outputAuto && subMode == outputAuto {
+			subMode = outputText
+		}
 		runOut = func(home string, jsonOut bool) error { return runJoin(ctx, home, cfg, stdout, jsonOut, dial, discover) }
 	case args[0] == "mcp":
 		if len(args) > 1 {
@@ -389,8 +412,14 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		if err != nil {
 			return optionResult(err, stdout, stderr)
 		}
-		subMode = mode
-		runOut = func(_ string, jsonOut bool) error { return runPublisherCheck(ctx, check, stdout, stderr, jsonOut) }
+		jsonOut, err := wantJSON(rootMode, mode, stdout)
+		if err != nil {
+			return printError(stderr, err, 2)
+		}
+		if err := runPublisherCheck(ctx, check, stdout, stderr, jsonOut); err != nil {
+			return printError(stderr, err, 1)
+		}
+		return 0
 	case len(args) > 1 && args[0] == "genome" && (args[1] == "export" || args[1] == "import"):
 		op, mode, err := parseGenomePack(args[1:])
 		if err != nil {
@@ -442,7 +471,10 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		run = func(home string) error { return runOut(home, jsonOut) }
 	}
 
-	dir, err := homePath(*home)
+	dir, err := selected()
+	if targetFlags.server != "" && errors.Is(err, errNoProjectHome) {
+		dir, err = homePath(*home)
+	}
 	if err == nil {
 		err = run(dir)
 	}

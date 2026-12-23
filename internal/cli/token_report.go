@@ -1,0 +1,60 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
+	number := func(v *float64) string {
+		if v == nil {
+			return "—"
+		}
+		return fmt.Sprintf("%.1f", *v)
+	}
+	tokens := func(v *int64) string {
+		if v == nil {
+			return "unavailable (not reported)"
+		}
+		return fmt.Sprint(*v)
+	}
+	name := func(s string) string { return strings.ReplaceAll(s, "_", " ") }
+	fmt.Fprintf(b, "\nTokens by stage (recorded total %s)\nSupervisor usage covers sessions hosted by teuet.\n", tokens(report.Total))
+	table := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "STAGE\tRUNS / SESSIONS\tTOTAL\tINPUT\tCACHE READ\tOUTPUT\tSHARE OF WINDOW TOKENS")
+	for _, g := range report.Stages {
+		total := tokens(g.Tokens)
+		if g.Tokens == nil && g.Name == "supervisor" && g.Unavailable != "" {
+			total = fmt.Sprintf("unavailable (%s)", name(g.Unavailable))
+		}
+		fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", name(g.Name), g.Runs, total, tokens(g.Input), tokens(g.CacheRead), tokens(g.Output), formatReadingPercent(domain.Reading[float64]{Value: g.Share}))
+	}
+	_ = table.Flush()
+	c := report.Confirmed
+	fmt.Fprintf(b, "\nTokens per confirmed item (n=%d)  Mean %s  Median %s  Top tenth mean %s\n", c.Count, number(c.Mean), number(c.Median), number(c.TopTenthMean))
+	fmt.Fprintln(b, "\nSpent for nothing")
+	for _, g := range report.Waste {
+		fmt.Fprintf(b, "  %s  %s\n", name(g.Name), tokens(g.Tokens))
+	}
+	fmt.Fprintln(b, "\nMost expensive runs")
+	for _, run := range report.Expensive {
+		fmt.Fprintf(b, "  %s  %s  %s  %s  total=%s  input=%s  cache read=%s  output=%s",
+			run.ID, run.Item, name(run.Stage), run.Model, tokens(run.Tokens), tokens(run.Input), tokens(run.CacheRead), tokens(run.Output))
+		if run.Turns != nil {
+			fmt.Fprintf(b, "  turns=%d", *run.Turns)
+		}
+		if run.WorkingSeconds != nil {
+			fmt.Fprintf(b, "  working=%ss", number(run.WorkingSeconds))
+		}
+		if run.QueueSeconds != nil {
+			fmt.Fprintf(b, "  queue wait=%ss", number(run.QueueSeconds))
+		}
+		if run.InputPerTurn != nil {
+			fmt.Fprintf(b, "  input/turn=%s", number(run.InputPerTurn))
+		}
+		fmt.Fprintln(b)
+	}
+}

@@ -608,6 +608,7 @@ func nonZero(code int) int {
 
 func main() {
 	hs := plugin.Handshake{
+		DefaultModel:    &domain.ModelCapability{Name: "fake-mid", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"fake", "deterministic", "probe_suite", plugin.CapabilityLogin},

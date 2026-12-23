@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -233,5 +234,51 @@ func TestInsightsRendersModelUse(t *testing.T) {
 			}
 		}
 		browser.AssertClean(t)
+	}
+}
+
+func TestEfficiencyTokenReportBilingual(t *testing.T) {
+	browser := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
+	tally := domain.TokenTally{
+		Tokens:      new(int64(2468)),
+		TokenParts:  domain.TokenParts{Input: new(int64(1000)), Output: new(int64(200)), Turns: new(int64(2))},
+		Unavailable: "token_parts_not_reported",
+	}
+	srv := insightsServer(t, func(int) domain.EfficiencyView {
+		view := liveShapedEfficiency(newGovMockState().efficiency)
+		view.TokenReport = &domain.TokenReport{
+			Stages: []domain.TokenGroup{
+				{Name: "rework", Runs: 1, TokenTally: tally, Share: new(1.0)},
+				{Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}},
+			},
+			Expensive: []domain.ExpensiveRun{{ID: "run-alice", Item: "item-bob", Stage: "rework", Model: "example-model",
+				TokenTally: tally, WorkingSeconds: new(12.0), QueueSeconds: new(3.0), InputPerTurn: new(500.0)}},
+		}
+		return view
+	})
+	for _, locale := range []struct {
+		lang string
+		want []string
+	}{
+		{"en", []string{"Tokens by stage", "Rework", "Unavailable (not reported)", "Unavailable (transcript unavailable)", "Queue wait", "Working", "2 turns", "2,468"}},
+		{"zh", []string{"各阶段 Token 用量", "返工", "不可用（未报告）", "不可用（会话记录不可用）", "排队", "工作", "2 轮", "2,468"}},
+	} {
+		browser.Navigate(t, srv.URL+"/?locale="+locale.lang+"#/insights/efficiency")
+		browser.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))
+		for _, width := range []int{1280, 390} {
+			setViewport(t, browser, width, 900, width == 390)
+			browser.Navigate(t, fmt.Sprintf("%s/?locale=%s&width=%d#/insights/efficiency", srv.URL, locale.lang, width))
+			browser.WaitSelector(t, `[data-section="token-report"] table`)
+			got := browser.EvalString(t, `document.querySelector('[data-section="token-report"]').textContent`)
+			for _, want := range locale.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s %d px missing %q in %q", locale.lang, width, want, got)
+				}
+			}
+			if got := browser.EvalInt(t, `document.documentElement.scrollWidth`); got > width {
+				t.Errorf("%s %d px overflows to %d", locale.lang, width, got)
+			}
+			browser.AssertClean(t)
+		}
 	}
 }

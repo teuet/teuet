@@ -47,6 +47,7 @@ func (c deadmanCommandFake) NotifierStatus(ctx context.Context) (domain.Notifier
 }
 
 type fleetKernelStub struct {
+	nowValue domain.NowView
 	kernel.Service
 	mu               sync.Mutex
 	nodesByHash      map[domain.Hash]domain.Node
@@ -598,7 +599,7 @@ func TestNotFoundErrorsNameEntity(t *testing.T) {
 	t.Run("pre-init says there is no ledger here", func(t *testing.T) {
 		home := filepath.Join(t.TempDir(), "never-initialized")
 		var stdout, stderr bytes.Buffer
-		status := Run(t.Context(), []string{"--home", home, "now"}, nil, &stdout, &stderr)
+		status := Run(t.Context(), []string{"--home", home, "status"}, nil, &stdout, &stderr)
 		if status == 0 {
 			t.Fatalf("expected a failure, stdout=%q", &stdout)
 		}
@@ -986,7 +987,7 @@ func TestFleetNow(t *testing.T) {
 	home := t.TempDir()
 	startCommandSocket(t, home, &operator{l0: &projection{view: nowDomain}})
 	var gotNow domain.NowView
-	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "now", "--json")), &gotNow); err != nil {
+	if err := json.Unmarshal([]byte(runRenderCommand(t, home, "status", "--json")), &gotNow); err != nil {
 		t.Fatal(err)
 	}
 	if gotNow.ContractVersion != domain.ReadContractVersion || gotNow.Nodes.Value == nil || len(*gotNow.Nodes.Value) != 1 || gotNow.Pools.Value == nil || len(*gotNow.Pools.Value) != 1 {
@@ -994,86 +995,6 @@ func TestFleetNow(t *testing.T) {
 	}
 	if gotNow.DetectorAlerts.Unavailable != "phase_2_detector_catalog" {
 		t.Fatalf("detector alerts = %+v", gotNow.DetectorAlerts)
-	}
-	nowText := runRenderCommand(t, home, "now", "--text")
-	for _, want := range []string{
-		"Inbox (1)",
-		"[P0] alert dddd4444  failover",
-		"pool=aaaa1111",
-		"dossiers=cccc3333",
-		"Nodes (1)",
-		"bbbb2222  owner=test-owner  healthy  sharing=own_only  runtimes=codex,claude  heartbeat 15s ago",
-		"Pools (1)",
-		"aaaa1111  node=bbbb2222  runtime=codex  circuit=open  units=0  quota=0.00  retry in 5m",
-		"detectors: unavailable (phase_2_detector_catalog)",
-		"nodes:     1",
-		"quota:     0.50",
-		"budget:    $42.50 (measured)",
-	} {
-		if !strings.Contains(nowText, want) {
-			t.Errorf("Now v2 text missing %q:\n%s", want, nowText)
-		}
-	}
-}
-
-// TestFleetNowHumanChosenNames verifies G3: human-chosen node/pool IDs (never
-// the "id-" generated form) render whole in `now` text, not truncated to
-// their last 8 characters the way opaque generated IDs are.
-func TestFleetNowHumanChosenNames(t *testing.T) {
-	nodeID := domain.ID("node-grok")
-	poolID := domain.ID("pool-grok")
-
-	nowDomain := domain.NowView{
-		ContractVersion: domain.ReadContractVersion,
-		AsOf:            testTime,
-		Inbox:           measured([]domain.InboxGroup{}),
-		Waiting:         measured([]domain.DossierWait{}),
-		ActiveRuns:      measured([]domain.ActiveRun{}),
-		Unclaimed:       measured([]domain.UnclaimedItem{}),
-		Repositories:    measured([]domain.RepositoryStatus{}),
-		Nodes: measured([]domain.NodeStatus{{
-			ID:            nodeID,
-			Owner:         testActor.ID,
-			Runtimes:      []string{"grok"},
-			QuotaSharing:  domain.QuotaOwnOnly,
-			RegisteredAt:  testTime.Add(-time.Hour),
-			LastHeartbeat: measured(testTime.Add(-15 * time.Second)),
-			Healthy:       true,
-		}}),
-		Pools: measured([]domain.PoolSnapshot{{
-			ID:                poolID,
-			NodeID:            nodeID,
-			Runtime:           "grok",
-			Circuit:           domain.CircuitClosed,
-			RemainingUnits:    measured(0),
-			RemainingFraction: measured(0.0),
-			UpdatedAt:         testTime,
-		}}),
-		DetectorAlerts: domain.Reading[int]{Unavailable: "phase_2_detector_catalog", Freshness: &testTime},
-		NodeHealth:     measured(1),
-		Quota:          measured(0.5),
-		Budget:         measured(42.5),
-	}
-
-	home := t.TempDir()
-	startCommandSocket(t, home, &operator{l0: &projection{view: nowDomain}})
-	nowText := runRenderCommand(t, home, "now", "--text")
-	for _, want := range []string{
-		"\n  node-grok  owner=",
-		"\n  pool-grok  node=node-grok  ",
-	} {
-		if !strings.Contains(nowText, want) {
-			t.Errorf("Now text missing whole human-chosen name %q:\n%s", want, nowText)
-		}
-	}
-	for _, unwanted := range []string{
-		"\n  ode-grok  owner=",
-		"\n  ool-grok  node=",
-		"  node=ode-grok",
-	} {
-		if strings.Contains(nowText, unwanted) {
-			t.Errorf("Now text truncated a human-chosen name (%q present):\n%s", unwanted, nowText)
-		}
 	}
 }
 
@@ -1146,7 +1067,7 @@ func TestDossierShow(t *testing.T) {
 	startTestWatcher(t, home, &operator{l0: k, git: &scanGit{tip: "tip"}, actor: testActor, clock: fixedClock{}}, nil)
 
 	// Text mode renders the complete DossierView.
-	textOut := runRenderCommand(t, home, "dossier", "show", string(dosID), "--text")
+	textOut := runRenderCommand(t, home, "show", string(dosID), "--text")
 	for _, want := range []string{
 		"Dossier cccc3333 (rev 5)",
 		"MinTier: high",
@@ -1166,7 +1087,7 @@ func TestDossierShow(t *testing.T) {
 		"ref=deadbeef",
 	} {
 		if !strings.Contains(textOut, want) {
-			t.Errorf("dossier show text missing %q:\n%s", want, textOut)
+			t.Errorf("show text missing %q:\n%s", want, textOut)
 		}
 	}
 
@@ -1205,6 +1126,7 @@ func TestDossierShow(t *testing.T) {
 }
 
 func TestNewCommandsHelpAndParseErrors(t *testing.T) {
+	t.Setenv("TEUET_HOME", t.TempDir())
 	for _, args := range []string{
 		"budget --help", "budget set --help",
 		"node --help", "node register --help", "node run --help",
@@ -1280,43 +1202,8 @@ func TestNodeRegisterRejectsUnregisteredRepo(t *testing.T) {
 	}
 }
 
+func (f *fleetKernelStub) Now(context.Context) (domain.NowView, error) { return f.nowValue, nil }
+
 func (f *fleetKernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return domain.GoalsView{}, nil
-}
-
-func TestPoolLineShowsReserve(t *testing.T) {
-	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
-	view := domain.NowView{
-		AsOf: at,
-		Pools: domain.Measured([]domain.PoolSnapshot{
-			{ID: "pool-alice", Runtime: "codex", RemainingFraction: domain.Measured(0.0, at),
-				QuotaWindow: domain.QuotaWindow{ActualRemainingPercent: new(8.0), ReservePercent: new(10.0)}},
-			{ID: "pool-bob", Runtime: "claude", RemainingFraction: domain.Measured(0.08, at)},
-			{ID: "pool-reserved", Runtime: "claude", Circuit: domain.CircuitOpen, RetryAt: new(at.Add(time.Hour)),
-				RemainingFraction: domain.Measured(0.0, at), QuotaWindow: domain.QuotaWindow{ReservePercent: new(100.0)}},
-		}, at),
-	}
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "")
-	for locale, wants := range map[string][2]string{
-		"en_US.UTF-8": {"8% left, 10% reserved", "reserved completely"},
-		"zh_CN.UTF-8": {"剩余 8%，预留 10%", "完全预留"},
-	} {
-		want, complete := wants[0], wants[1]
-		t.Run(locale, func(t *testing.T) {
-			t.Setenv("LANG", locale)
-			out := formatNowWithOptions(encodeNow(view), false)
-			for _, line := range strings.Split(out, "\n") {
-				if strings.Contains(line, "pool-bob") && !strings.HasSuffix(line, "quota=0.08") {
-					t.Errorf("pool without a reserve changed: %q", line)
-				}
-				if strings.Contains(line, "pool-reserved") && !strings.HasSuffix(line, "circuit=open  "+complete) {
-					t.Errorf("completely reserved pool = %q", line)
-				}
-			}
-			if !strings.Contains(out, "pool-bob") || !strings.Contains(out, "pool-reserved") || !strings.Contains(out, "quota=0.00  "+want) {
-				t.Fatalf("expected both pool lines and localized reserve %q, got %s", want, out)
-			}
-		})
-	}
 }

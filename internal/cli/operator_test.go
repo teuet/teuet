@@ -231,7 +231,7 @@ func (r *routes) ReportDefect(_ context.Context, p domain.Principal, req kernel.
 
 func (r *routes) Now(context.Context) (domain.NowView, error) {
 	r.record("now")
-	return domain.NowView{ContractVersion: 1, AsOf: testTime}, nil
+	return domain.NowView{ContractVersion: 1, AsOf: testTime, Status: []domain.StatusLine{}}, nil
 }
 
 func (r *routes) Audit(_ context.Context, filter store.AuditFilter) ([]domain.AuditRow, error) {
@@ -367,7 +367,9 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "ask answer --ask a-1 --to-owner --reason reviewed", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", ToOwner: true, Reason: "reviewed"}}},
 		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},
 		{args: "defect report --dossier d-1 --evidence hash --follow-up d-2", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash")), FollowUpDossierID: ptr(domain.ID("d-2"))}}},
-		{args: "now", want: []any{"now"}},
+		{args: "status", want: []any{"now"}},
+		{args: "status --since 2h", want: []any{"now"}},
+		{args: "show d-1", want: []any{"now"}},
 		{args: "events --after 120 --limit 5", want: []any{"events", int64(120), 5}},
 	}
 	for _, test := range tests {
@@ -924,8 +926,8 @@ func TestParseAndUsage(t *testing.T) {
 		"verdict --provenance agent", "steer --on-behalf-of another", "repo bind --base-oid bypass", "objective add --actor another",
 		"approve", "reject d-1",
 		"start-run", "receipt", "ingest", "sweep", "metrics --from 2026-01-02T03:04:05Z --to 2026-01-02T03:04:05Z",
-		"events --after -1", "events --limit 0", "now extra",
-		"now --json --text", "--json now --text", "--json init --owner alice", "--text watch",
+		"events --after -1", "events --limit 0", "now", "status extra", "status --since yesterday", "show",
+		"status --json --text", "--json status --text", "--json init --owner alice", "--text watch",
 	} {
 		t.Run(args, func(t *testing.T) {
 			var stderr bytes.Buffer

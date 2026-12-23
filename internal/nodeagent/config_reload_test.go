@@ -499,7 +499,7 @@ func TestConcurrencyChangeKeepsRunningWork(t *testing.T) {
 		waitUntil(t, "verifier_concurrency lowered to 1", func() bool {
 			ag.mu.Lock()
 			defer ag.mu.Unlock()
-			return ag.verifierLimit == 1
+			return ag.verifierConfigured == 1
 		})
 
 		// Finish first verifier: second still runs (1 >= 1), so no 3rd verifier starts.
@@ -653,9 +653,9 @@ func TestInvalidConfigKeepsRunningOne(t *testing.T) {
 		t.Fatalf("stderr logged missing program %d times, want 1:\n%s", n, stderr.String())
 	}
 	ag.mu.Lock()
-	if ag.concurrency != 2 {
+	if ag.concurrency != 3 {
 		ag.mu.Unlock()
-		t.Fatalf("concurrency changed on missing program to %d, want 2", ag.concurrency)
+		t.Fatalf("concurrency of a valid file with a missing program = %d, want 3", ag.concurrency)
 	}
 	ag.mu.Unlock()
 
@@ -826,16 +826,19 @@ func TestConfigReloadLogsAppliedChange(t *testing.T) {
 
 	writeConfigFile(t, cfgPath, `{"concurrency":3,"verifier_concurrency":2,"runtimes":[`+alice+`]}`)
 	ag.maybeReloadConfig(t.Context())
+	ag.reloads.Wait()
 	want := "teuet node run: config applied: concurrency 3, verifier limit 2, runtimes alice\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr after applied change = %q, want %q", stderr.String(), want)
 	}
 	ag.maybeReloadConfig(t.Context())
+	ag.reloads.Wait()
 	if stderr.String() != want {
 		t.Fatalf("unchanged file wrote: %q", stderr.String())
 	}
 	writeConfigFile(t, cfgPath, `{"concurrency":4,"unknown_knob":true}`)
 	ag.maybeReloadConfig(t.Context())
+	ag.reloads.Wait()
 	if got := strings.Count(stderr.String(), "config applied"); got != 1 || !strings.Contains(stderr.String(), "config reload failed") {
 		t.Fatalf("refused change stderr = %q", stderr.String())
 	}
@@ -885,6 +888,7 @@ func TestReloadKeepsTheRestWhenARuntimeHasNoQuota(t *testing.T) {
 			if err := a.sendHeartbeat(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			a.reloads.Wait()
 		}
 		hb := client.heartbeats[len(client.heartbeats)-1]
 		if a.concurrency != concurrency || !slices.Equal(hb.Runtimes, runtimes) || len(host.qualifyReqs) != qualifications {
@@ -910,9 +914,9 @@ func TestReloadKeepsTheRestWhenARuntimeHasNoQuota(t *testing.T) {
 	probes := len(client.probes)
 	writeConfigFile(t, path, file(5, alice, strings.Replace(bob, "pool-bob", "pool-new", 1),
 		`{"name":"dave","command":"cmd-missing"}`))
-	beat("a missing program", 1, "cmd-missing", 3, "alice", "carol")
-	writeConfigFile(t, path, strings.Replace(file(5, alice), "{", `{"unknown_knob":true,`, 1))
-	beat("an unknown field", 1, "unknown_knob", 3, "alice", "carol")
+	beat("a missing program", 5, "cmd-missing", 3, "alice", "carol")
+	writeConfigFile(t, path, strings.Replace(file(6, alice), "{", `{"unknown_knob":true,`, 1))
+	beat("an unknown field", 5, "unknown_knob", 3, "alice", "carol")
 	if len(client.probes) != probes {
 		t.Fatalf("a refused file reported pools: %+v", client.probes[probes:])
 	}

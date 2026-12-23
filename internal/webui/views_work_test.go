@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -317,7 +317,7 @@ func workBoard(objs []wObj) domain.BoardView {
 		lane.Status = objectiveStatus(lane.Outcome, lane.Progress)
 		view.Lanes = append(view.Lanes, lane)
 	}
-	view.InFlight = inFlightOf(view.Lanes)
+	view.Status = statusOf(view.Lanes)
 	return view
 }
 
@@ -352,47 +352,34 @@ func objectiveStatus(outcome domain.TreeOutcome, progress domain.TreeProgress) d
 	}
 }
 
-// inFlightOf lists dossier ids that are not landed, cancelled, or parked, ordered needs-human, failed, running,
-// waiting, then handle order (SPEC §5.2 item 5), mirroring domain.BoardView.InFlight's doc comment.
-func inFlightOf(lanes []domain.BoardLane) []domain.ID {
-	type entry struct {
-		id     domain.ID
-		rank   int
-		handle string
-	}
-	var entries []entry
+// statusOf gives each live cell a status line, by group and then in tree order.
+func statusOf(lanes []domain.BoardLane) []domain.StatusLine {
+	var lines []domain.StatusLine
 	for _, lane := range lanes {
 		for _, kr := range lane.KeyResults {
 			for _, c := range kr.Rows {
-				if c.State == domain.DossierCancelled || c.State == domain.DossierConfirmed || c.State == domain.DossierParked {
+				if domain.TerminalState(c.State) {
 					continue
 				}
-				rank := 3
+				line := domain.StatusLine{Group: domain.StatusRunning, Why: "running", DossierID: c.DossierID, Handle: c.Handle, Title: c.Title, Stage: c.Headline.Stage, Since: c.Headline.Since}
 				switch {
 				case c.NeedsHuman:
-					rank = 0
+					line.Group, line.Why, line.Stage = domain.StatusNeedsYou, "decision", ""
+				case c.State == domain.DossierParked:
+					line.Group, line.Why = domain.StatusStopped, "parked"
 				case c.Headline.Status == domain.PipelineFailed:
-					rank = 1
+					line.Group, line.Why = domain.StatusStopped, "failed"
 				case c.State == domain.DossierOpen:
-					rank = 3
-				default:
-					rank = 2
+					line.Group, line.Why = domain.StatusWaiting, "waiting"
 				}
-				entries = append(entries, entry{c.DossierID, rank, c.Handle})
+				lines = append(lines, line)
 			}
 		}
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].rank != entries[j].rank {
-			return entries[i].rank < entries[j].rank
-		}
-		return entries[i].handle < entries[j].handle
+	slices.SortStableFunc(lines, func(a, b domain.StatusLine) int {
+		return slices.Index(domain.StatusGroups, a.Group) - slices.Index(domain.StatusGroups, b.Group)
 	})
-	ids := make([]domain.ID, len(entries))
-	for i, e := range entries {
-		ids[i] = e.id
-	}
-	return ids
+	return lines
 }
 
 // ---- the Work shell -----------------------------------------------------------------------------------------

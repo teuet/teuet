@@ -15,42 +15,30 @@ import (
 // BoardView projects the Goals tree onto the real dossier lifecycle: per objective and KR, each dossier is a cell in
 // its state stage, grouped by what it waits on, and a dossier with an active run carries the worker executing it (K4).
 func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.BoardView, error) {
-		dossiers, err := r.Dossiers(ctx)
+	board, err := read(ctx, s.viewDB(), func(r store.Reader) (domain.BoardView, error) {
+		w, err := s.readWork(ctx, r, utc(s.clock.Now()))
 		if err != nil {
 			return domain.BoardView{}, err
 		}
-		runs, err := r.Runs(ctx, nil)
-		if err != nil {
-			return domain.BoardView{}, err
-		}
-		asOf := utc(s.clock.Now())
-		goals, err := loadGoals(ctx, r, dossiers, nil, asOf)
-		if err != nil {
-			return domain.BoardView{}, err
-		}
-		populateKROutlook(&goals, dossiers, runs)
-		facts, err := collectFacts(ctx, r, dossiers, runs)
-		if err != nil {
-			return domain.BoardView{}, err
-		}
-		held, err := vendorWaits(ctx, r, indexDossiers(dossiers), runs, asOf)
-		if err != nil {
-			return domain.BoardView{}, err
-		}
-		for stage, vendor := range held {
-			switch f := facts[stage.dossier]; stage.role {
-			case domain.RunReviewer:
-				f.reviewNot = vendor
-			case domain.RunAuditor:
-				f.auditNot = vendor
+		populateKROutlook(&w.goals, w.dossiers, w.runs)
+		board := buildBoardView(w.goals, w.runs, w.facts)
+		accountForItemNumbers(&board, w.dossiers)
+		board.Status = statusLines(w)
+		if s.fleetMode() {
+			retired, err := retiredNodes(ctx, r)
+			if err != nil {
+				return domain.BoardView{}, err
 			}
+			pools, err := s.poolReadings(ctx, r, w.asOf)
+			if err != nil {
+				return domain.BoardView{}, err
+			}
+			board.Status = append(board.Status, quotaLines(activeNodePools(pools, retired))...)
 		}
-		mergeFoldedFacts(dossiers, facts)
-		board := buildBoardView(goals, runs, facts)
-		accountForItemNumbers(&board, dossiers)
 		return board, nil
 	})
+	s.explain(ctx, board.Status)
+	return board, err
 }
 
 // boardStages is the board axis: the lifecycle states that hold cells, in order. Cancelled holds none (KRProgress counts it).
@@ -202,45 +190,6 @@ func addOutcome(o domain.TreeOutcome, state domain.KRState) domain.TreeOutcome {
 	return o
 }
 
-// inFlightRank orders InFlight cells: needs-human, failed, running, then waiting (SPEC §5.2 item 5).
-func inFlightRank(c domain.BoardCell) int {
-	switch {
-	case c.NeedsHuman:
-		return 0
-	case c.Headline.Status == domain.PipelineFailed:
-		return 1
-	case c.Headline.Status == domain.PipelineRunning:
-		return 2
-	default:
-		return 3
-	}
-}
-
-// inFlightIDs lists the ids of cells that are not landed, cancelled, or parked and carry a
-// non-pending headline, ordered needs-human, failed, running, waiting, then handle order.
-func inFlightIDs(rowsKR map[domain.ID][]domain.BoardCell) []domain.ID {
-	var cells []domain.BoardCell
-	for _, rows := range rowsKR {
-		for _, c := range rows {
-			if c.State == domain.DossierConfirmed || c.State == domain.DossierCancelled || c.State == domain.DossierParked {
-				continue
-			}
-			if c.Headline.Status == domain.PipelinePending {
-				continue
-			}
-			cells = append(cells, c)
-		}
-	}
-	slices.SortFunc(cells, func(a, b domain.BoardCell) int {
-		return cmp.Or(cmp.Compare(inFlightRank(a), inFlightRank(b)), naturalCompare(a.Handle, b.Handle), cmp.Compare(a.DossierID, b.DossierID))
-	})
-	ids := make([]domain.ID, len(cells))
-	for i, c := range cells {
-		ids[i] = c.DossierID
-	}
-	return ids
-}
-
 func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.ID]*dossierFacts) domain.BoardView {
 	// The earliest-started active run speaks for a dossier; shadow runs execute nothing.
 	active := activeRuns(runs)
@@ -346,7 +295,6 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	})
 	return domain.BoardView{
 		ContractVersion: domain.ReadContractVersion, AsOf: goals.AsOf, Stages: fleet, Lanes: lanes, Archived: archived,
-		InFlight: inFlightIDs(rowsKR),
 	}
 }
 

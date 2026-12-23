@@ -846,6 +846,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 
 	k := newM2KernelStub()
 	k.nowView = domain.NowView{
+		Status:          []domain.StatusLine{},
 		ContractVersion: domain.ReadContractVersion,
 		AsOf:            testTime,
 		Inbox: measured([]domain.InboxGroup{{
@@ -1063,7 +1064,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 	startCommandSocket(t, home, &operator{l0: k, actor: testActor, clock: fixedClock{}})
 
 	// 1. Now v3: measured detector count + inbox finding + shadow run metadata.
-	nowJSON := runRenderCommand(t, home, "now", "--json")
+	nowJSON := runRenderCommand(t, home, "status", "--json")
 	var gotNow struct {
 		domain.NowView
 		ActiveRuns domain.Reading[[]runJSON] `json:"active_runs"`
@@ -1077,12 +1078,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 	if len((*gotNow.Inbox.Value)[0].Findings) != 1 || (*gotNow.ActiveRuns.Value)[0].TriggerKind != "shadow" {
 		t.Fatalf("now v3 inbox/runs = %+v / %+v", gotNow.Inbox, gotNow.ActiveRuns)
 	}
-	nowText := runRenderCommand(t, home, "now", "--text")
-	for _, want := range []string{"Inbox (1)", "[P0] finding 5555eeee  intent_deviation  dossier=3333cccc  state=open", "detectors: 2"} {
-		if !strings.Contains(nowText, want) {
-			t.Errorf("now v3 text missing %q:\n%s", want, nowText)
-		}
-	}
 
 	// 2. Dossier show v3: TaskType, Tags, PolicyPackVer, Findings (held).
 	var gotDossier domain.DossierView
@@ -1092,7 +1087,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 	if gotDossier.ContractVersion != domain.ReadContractVersion || len(gotDossier.Findings) != 1 || !gotDossier.Findings[0].HeldFromDigest {
 		t.Fatalf("dossier v3 json = %+v", gotDossier)
 	}
-	dossierText := runRenderCommand(t, home, "dossier", "show", string(dos1ID), "--text")
+	dossierText := runRenderCommand(t, home, "show", string(dos1ID), "--text")
 	for _, want := range []string{"TaskType: feature", "Tags: go,cli", "Policy: policy-v2", "Findings (1):", "[P1] 5555eeee  over_building  state=open  (held)"} {
 		if !strings.Contains(dossierText, want) {
 			t.Errorf("dossier v3 text missing %q:\n%s", want, dossierText)
@@ -1218,6 +1213,11 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		MetricDefVer:    1,
 		AsOf:            now,
 		Window:          domain.TimeRange{From: now.Add(-7 * 24 * time.Hour), To: now},
+		TokenReport: &domain.TokenReport{Stages: []domain.TokenGroup{{
+			Name: "rework", Runs: 1,
+			TokenTally: domain.TokenTally{Tokens: new(int64(1000)), TokenParts: domain.TokenParts{Input: new(int64(400)), CacheRead: new(int64(500)), Output: new(int64(100))}},
+			Share:      new(1.0),
+		}, {Name: "supervisor", Runs: 1, TokenTally: domain.TokenTally{Unavailable: "transcript_unavailable"}}}},
 		ModelUse: []domain.ModelUseRow{
 			{
 				Runtime:            "claude",
@@ -1246,9 +1246,14 @@ func TestEfficiencyModelUseCLI(t *testing.T) {
 		t.Fatalf("efficiency --json model_use = %+v", got.ModelUse)
 	}
 
+	if got.TokenReport == nil || len(got.TokenReport.Stages) != 2 || *got.TokenReport.Stages[0].CacheRead != 500 ||
+		got.TokenReport.Stages[1].Tokens != nil || got.TokenReport.Stages[1].Unavailable != "transcript_unavailable" {
+		t.Fatalf("efficiency --json token_report = %+v", got.TokenReport)
+	}
 	effText := runRenderCommand(t, home, "efficiency", "--text")
 	for _, want := range []string{
-		"Model use (1)",
+		"Model use (1)", "RUNTIME TOKEN SHARE", "Tokens by stage", "CACHE READ", "rework", "100.0%",
+		"unavailable (transcript unavailable)",
 		"claude",
 		"alice-pro@high",
 		"worker",

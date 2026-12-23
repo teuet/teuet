@@ -14,6 +14,8 @@ import (
 const (
 	CoalesceWindow          = 60 * time.Second
 	MaxWakesPerDossierRev   = 2
+	MaxWakesPerRuleCause    = 2 // for each cause of domain.WakeRules
+	MaxWakesWithRules       = 8 // all wakes of an item; a cause of domain.WakeRules adds none beyond it
 	DefaultContextCapTokens = 64000
 	HotShardActiveLimit     = 15
 	HotShardMergeBelow      = 5
@@ -42,14 +44,13 @@ type DossierContext struct {
 	OpenSteers []domain.Steer
 }
 
-// ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers and direct dependencies only (SPEC §1.4, §4.2).
+// ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers only (SPEC §1.4, §4.2).
 // When the scoped input exceeds DefaultContextCapTokens, CloseWindow splits across multiple packs rather than truncating.
 type ContextPack struct {
 	ShardKey   string
 	ShardEpoch int64
 	Triggers   []domain.WakeTrigger
 	Triggered  []DossierContext
-	DirectDeps []domain.Dossier
 	// IntentGuidance is the active policy's coordinator template, filled when the pack is leased.
 	IntentGuidance  string
 	FromCursor      int64

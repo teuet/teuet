@@ -479,3 +479,46 @@ func TestSingleTargetSurvivesMigration(t *testing.T) {
 		})
 	}
 }
+
+// TestRuleWakeCausesMigration: 0017 admits the causes of domain.WakeRules, keeps the recorded
+// triggers and still rejects an unknown cause.
+func TestRuleWakeCausesMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			if backend == "postgres" {
+				_, err = db.ExecContext(t.Context(), "SET session_replication_role = replica")
+			} else {
+				_, err = db.ExecContext(t.Context(), "PRAGMA foreign_keys = OFF")
+			}
+			must(t, err)
+			insert := func(id, cause string) error {
+				_, err := db.ExecContext(t.Context(), `INSERT INTO wake_triggers (id,shard_key,dossier_id,intent_rev,cause,detail,created_at)
+					VALUES ('`+id+`','KR:kr-1','item',1,'`+cause+`','alice',10)`)
+				return err
+			}
+			must(t, insert("old", "review_block"))
+			script, err := scripts.ReadFile(dir + "/0017_rule_wake_causes.sql")
+			must(t, err)
+			_, err = db.ExecContext(t.Context(), string(script))
+			must(t, err)
+			for cause := range domain.WakeRules {
+				must(t, insert(string(cause), string(cause)))
+			}
+			if insert("unknown", "unknown") == nil {
+				t.Fatal("an unknown cause must stay rejected")
+			}
+			var n int
+			must(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM wake_triggers WHERE detail='alice'`).Scan(&n))
+			equal(t, n, len(domain.WakeRules)+1)
+		})
+	}
+}

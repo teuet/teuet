@@ -14,3 +14,5 @@ func killProcessGroup(cmd *exec.Cmd) {
 }
 
 func terminateProcessGroup(_ *exec.Cmd) bool { return false }
+
+func deprioritizeProcess(_ *exec.Cmd) {}

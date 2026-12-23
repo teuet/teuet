@@ -265,15 +265,28 @@ func (c command) settle(d domain.Dossier, decision domain.ID) (domain.Dossier, e
 
 // returnToDelivered takes an item out of rework and ends that rework's wakes and hold Asks.
 func (c command) returnToDelivered(d domain.Dossier, reason string, verdict *domain.ID) (domain.Dossier, error) {
-	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
-	if err != nil {
-		return domain.Dossier{}, err
-	}
 	detail := domain.EventDetail{ReasonCode: reason, ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}}
 	if verdict != nil {
 		detail.RelatedIDs = []domain.ID{*verdict}
 	}
-	ended, pending := slices.Clone(detail.RelatedIDs), false
+	if err := c.endWakes(d, detail.RelatedIDs); err != nil {
+		return domain.Dossier{}, err
+	}
+	if err := c.closeHoldAsks(d.ID, verdict); err != nil {
+		return domain.Dossier{}, err
+	}
+	next := d
+	next.State, next.WaitingOn = domain.DossierDelivered, domain.WaitNone
+	return c.save(d, next, domain.EventDossierStateChanged, detail)
+}
+
+// endWakes ends all wakes of d, including one a coordinator has claimed. related names why.
+func (c command) endWakes(d domain.Dossier, related []domain.ID) error {
+	triggers, err := c.tx.WakeTriggers(c.ctx, "", false)
+	if err != nil {
+		return err
+	}
+	ended, pending := slices.Clone(related), false
 	for _, w := range triggers {
 		if w.DossierID != d.ID {
 			continue
@@ -284,20 +297,13 @@ func (c command) returnToDelivered(d domain.Dossier, reason string, verdict *dom
 			pending, ended = true, append(ended, *w.ConsumedByRunID)
 		}
 	}
-	if pending {
-		// A coordinator that already claimed a wake recognizes this code when it reports late.
-		ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
-		ev.Detail.ReasonCode, ev.Detail.RelatedIDs = dispatch.ReviewReopenedCode, domain.OrderedIDs(ended)
-		if err := c.tx.ResolvePendingWakeTriggers(c.ctx, d.ID, ev); err != nil {
-			return domain.Dossier{}, err
-		}
+	if !pending {
+		return nil
 	}
-	if err := c.closeHoldAsks(d.ID, verdict); err != nil {
-		return domain.Dossier{}, err
-	}
-	next := d
-	next.State, next.WaitingOn = domain.DossierDelivered, domain.WaitNone
-	return c.save(d, next, domain.EventDossierStateChanged, detail)
+	// A coordinator that already claimed a wake recognizes this code when it reports late.
+	ev := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
+	ev.Detail.ReasonCode, ev.Detail.RelatedIDs = dispatch.ReviewReopenedCode, domain.OrderedIDs(ended)
+	return c.tx.ResolvePendingWakeTriggers(c.ctx, d.ID, ev)
 }
 
 // fixForwardHasNoNewTest reports whether next's required command checks (probe or mutation)
@@ -793,8 +799,8 @@ func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domai
 			return c.confirmDelivery(d, domain.ConfirmHuman, domain.EventDetail{
 				ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256}, RelatedIDs: []domain.ID{decision},
 			})
-		case acc.failed:
-			return d, nil
+		case acc.failed || (len(acc.regressions) > 0 && !full):
+			return d, nil // L2 sent a failed check after the merge to rework
 		}
 		reason, verdict := "merged_rework_accepted", &decision
 		if !full {
@@ -829,6 +835,15 @@ func (c command) evaluateAcceptance(d domain.Dossier, decision domain.ID) (domai
 
 // applyAcceptance is the delivered part of the table.
 func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (domain.Dossier, error) {
+	if result.probeFailed || len(result.preMergeRetryChecks) > 0 {
+		stopped, err := dispatch.OnTrial(c.ctx, c.tx, d)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if stopped != nil {
+			return c.leaveTrial(d, *stopped, true)
+		}
+	}
 	var err error
 	ready := false
 	if !result.failed && result.basis != "" {
@@ -848,7 +863,7 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		}
 	}
 	if len(result.regressions) > 0 {
-		if d, err = c.notePostMergeRegressions(d, result.regressions); err != nil {
+		if d, err = c.wakeForRegressions(d, result.regressions); err != nil {
 			return domain.Dossier{}, err
 		}
 	}

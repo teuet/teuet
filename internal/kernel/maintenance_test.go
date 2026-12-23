@@ -172,16 +172,16 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			d, live := create(f), create(f)
-			consolidate := ask(f, domain.ConsolidateIntentAskPrefix+string(d.ID), open, d)
+			other := ask(f, domain.ReworkCapAskPrefix+string(d.ID), open, d)
 			hold := ask(f, domain.EscalateIntentAskPrefix+string(d.ID), timedOut, d)
 			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
-			shared := ask(f, domain.ConsolidateIntentAskPrefix+"shared", open, d, live)
+			shared := ask(f, "shared_question:1", open, d, live)
 			unknown := ask(f, domain.ExternalChangeAskPrefix+effect(f, d, domain.SideEffectOutcomeUnknown)+":close", open, d)
 			f.clock.at = f.clock.at.Add(time.Minute)
 			end(f, d)
-			state(f, "open question", consolidate, withdrawn)
+			state(f, "open question", other, withdrawn)
 			state(f, "timed-out question", hold, withdrawn)
-			equal(t, "events", withdrawals(f, consolidate)+withdrawals(f, hold), 2)
+			equal(t, "events", withdrawals(f, other)+withdrawals(f, hold), 2)
 			state(f, "spot check", spot, open)
 			state(f, "question shared with a live item", shared, open)
 			state(f, "unknown outcome", unknown, open)
@@ -205,10 +205,10 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 			f.clock.at = opened // the older kernel left these open
 			old := []domain.ID{
 				ask(f, domain.ReworkCapAskPrefix+string(d.ID), open, d),
-				ask(f, domain.ConsolidateIntentAskPrefix+string(d.ID), timedOut, d),
+				ask(f, domain.EscalateIntentAskPrefix+string(d.ID), timedOut, d),
 			}
 			spot := ask(f, domain.RelayedSpotCheckAskPrefix+"verdict", open, d)
-			shared := ask(f, domain.ConsolidateIntentAskPrefix+"shared", open, d, live)
+			shared := ask(f, "shared_question:1", open, d, live)
 			poolWide := ask(f, loginAskRootCause("pool"), open)
 			f.clock.at = opened.Add(2 * time.Minute)
 			after := ask(f, domain.ExternalChangeAskPrefix+"op:close", open, d)

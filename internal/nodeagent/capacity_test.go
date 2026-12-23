@@ -1,0 +1,705 @@
+package nodeagent
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+// Tests that name no machine get an idle one, whatever the host is doing.
+func init() {
+	CurrentMachine = func() Machine {
+		return Machine{Cores: 16, CPUSet: 16, MemoryTotal: 64 << 30, MemoryAvailable: 60 << 30}
+	}
+}
+
+func TestCheckRunCapacity(t *testing.T) {
+	const gib = uint64(1 << 30)
+	plenty := Machine{Cores: 16, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 20 * gib}
+	lowMem := Machine{Cores: 16, CPUSet: 8, MemoryTotal: 10 * gib, MemoryAvailable: 2 * gib} // keepFree=2GiB -> 0 room
+
+	for _, tc := range []struct {
+		name       string
+		in         RunCapacityInput
+		wantAllow  bool
+		wantLimit  RunLimitKind
+		wantSubstr string
+	}{
+		{
+			name:       "automatic with headroom",
+			in:         RunCapacityInput{Configured: 0, Active: 2, Machine: plenty},
+			wantAllow:  true,
+			wantLimit:  LimitNone,
+			wantSubstr: "nothing (automatic",
+		},
+		{
+			name:       "given limit below cap",
+			in:         RunCapacityInput{Configured: 4, Active: 2, Machine: plenty},
+			wantAllow:  true,
+			wantLimit:  LimitNone,
+			wantSubstr: "nothing (up to 4 runs at once)",
+		},
+		{
+			name:       "given limit reached",
+			in:         RunCapacityInput{Configured: 2, Active: 2, Machine: plenty},
+			wantAllow:  false,
+			wantLimit:  LimitConfigured,
+			wantSubstr: "given limit (2 runs at once)",
+		},
+		{
+			name:       "memory short",
+			in:         RunCapacityInput{Configured: 0, Active: 1, Machine: lowMem},
+			wantAllow:  false,
+			wantLimit:  LimitMemory,
+			wantSubstr: "memory",
+		},
+		{
+			name:       "pool at reserve",
+			in:         RunCapacityInput{Configured: 0, Active: 0, Machine: plenty, PoolUnavailable: true},
+			wantAllow:  false,
+			wantLimit:  LimitPool,
+			wantSubstr: "pool",
+		},
+		{
+			name:       "runaway ceiling",
+			in:         RunCapacityInput{Configured: 0, Active: MaxAutomaticRuns, Machine: Machine{Cores: 64, MemoryTotal: 256 * gib, MemoryAvailable: 200 * gib}},
+			wantAllow:  false,
+			wantLimit:  LimitConfigured,
+			wantSubstr: "runs at once",
+		},
+		{
+			name:       "hosted L3 takes no work",
+			in:         RunCapacityInput{Configured: 0, Active: 0, Machine: plenty, HostingL3: true},
+			wantAllow:  false,
+			wantLimit:  LimitConfigured,
+			wantSubstr: "0 runs at once",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CheckRunCapacity(tc.in)
+			if got.Allowed != tc.wantAllow || got.Limit != tc.wantLimit {
+				t.Fatalf("CheckRunCapacity = %+v, want Allowed=%v Limit=%q", got, tc.wantAllow, tc.wantLimit)
+			}
+			if !strings.Contains(got.Reason, tc.wantSubstr) || !strings.Contains(got.Reason, "runs at once") {
+				t.Fatalf("Reason = %q, want %q and \"runs at once\"", got.Reason, tc.wantSubstr)
+			}
+			if strings.Contains(strings.ToLower(got.Reason), "slot") {
+				t.Fatalf("Reason = %q must not use the word slot", got.Reason)
+			}
+		})
+	}
+}
+
+func TestParseMachineParsers(t *testing.T) {
+	if got := parseCPUList("0-3,8,10-11"); got != 7 {
+		t.Fatalf("parseCPUList = %d, want 7", got)
+	}
+	mem := []byte("MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n")
+	total, avail := parseMemInfo(mem)
+	if total != 16384000*1024 || avail != 8192000*1024 {
+		t.Fatalf("parseMemInfo = (%d, %d)", total, avail)
+	}
+}
+
+func TestParseNodeConfigConcurrencyModes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		want    int
+		wantErr bool
+	}{
+		{name: "missing means automatic", raw: `{}`, want: 0},
+		{name: "zero means automatic", raw: `{"concurrency":0}`, want: 0},
+		{name: "number sets upper limit", raw: `{"concurrency":3}`, want: 3},
+		{name: "negative rejected", raw: `{"concurrency":-1}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseNodeConfig([]byte(tc.raw))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ParseNodeConfig(%s) err = %v, wantErr=%v", tc.raw, err, tc.wantErr)
+			}
+			if err == nil && cfg.Concurrency != tc.want {
+				t.Fatalf("Concurrency = %d, want %d", cfg.Concurrency, tc.want)
+			}
+		})
+	}
+}
+
+func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
+	const gib = uint64(1 << 30)
+
+	t.Run("automatic starts multiple runs and respects memory short", func(t *testing.T) {
+		var mu sync.Mutex
+		machine := Machine{Cores: 16, CPUSet: 16, MemoryTotal: 16 * gib, MemoryAvailable: 2 * gib} // below 20% reserve + 1GiB
+		getMachine := func() Machine {
+			mu.Lock()
+			defer mu.Unlock()
+			return machine
+		}
+		repo := testRepository(t)
+		started := make(chan plugin.StartRequest, 4)
+		release := make(chan struct{})
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				started <- req
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}}, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+			{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}}, Run: &domain.Run{ID: "run-2", DossierID: ptr(domain.ID("d-2")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+		}}
+		ag := New(Config{
+			NodeID: "node-alice", HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+			NodeConfig: NodeConfig{
+				Runtimes:  []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
+				RepoRoots: map[domain.ID]string{"repo": repo},
+			},
+			Machine: getMachine,
+		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(ctx, ctx) }()
+		t.Cleanup(func() {
+			close(release)
+			cancel()
+			<-done
+		})
+
+		// While memory is short, heartbeat reports memory as the limit and no run starts.
+		waitUntil(t, "heartbeat reports memory limit", func() bool {
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			return len(client.heartbeats) > 0 && strings.Contains(client.heartbeats[len(client.heartbeats)-1].RunLimit, "memory")
+		})
+		if len(started) != 0 {
+			t.Fatalf("started %d runs while memory short, want 0", len(started))
+		}
+
+		// Free up memory: both queued runs start automatically without any configured concurrency.
+		mu.Lock()
+		machine.MemoryAvailable = 12 * gib
+		mu.Unlock()
+		ag.mu.Lock()
+		notifySlotLocked(&ag.workerNotify)
+		ag.mu.Unlock()
+
+		r1 := <-started
+		r2 := <-started
+		if r1.Env["GOMAXPROCS"] == "" || r2.Env["GOMAXPROCS"] == "" {
+			t.Fatalf("missing GOMAXPROCS: r1=%q r2=%q", r1.Env["GOMAXPROCS"], r2.Env["GOMAXPROCS"])
+		}
+	})
+
+	t.Run("pool at reserve blocks new runs", func(t *testing.T) {
+		reserve := 100.0
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+		}}
+		ag := New(Config{
+			NodeID:     "node-alice",
+			NodeConfig: NodeConfig{Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice", Reserve: &reserve}}},
+			Machine:    func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
+		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		cap := ag.runCapacity()
+		if cap.Allowed || cap.Limit != LimitPool {
+			t.Fatalf("runCapacity with 100%% reserve = %+v, want LimitPool", cap)
+		}
+	})
+
+	t.Run("CPU cap follows active runs and changed CPU set", func(t *testing.T) {
+		var cpus atomic.Int32
+		cpus.Store(16)
+		ag := New(Config{
+			NodeID: "node-alice", Concurrency: 0,
+			Machine: func() Machine {
+				c := int(cpus.Load())
+				return Machine{Cores: 32, CPUSet: c, MemoryTotal: 64 * gib, MemoryAvailable: 48 * gib}
+			},
+		}, &fakeKernelClient{}, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+
+		// Few active runs (1): 16 / 1 = 16.
+		ag.mu.Lock()
+		ag.inFlightWorkers = 1
+		ag.mu.Unlock()
+		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "16" {
+			t.Fatalf("1 active run on 16-core CPU set: GOMAXPROCS = %q, want 16", got)
+		}
+
+		// Many active runs (10): max(2, 16/10) = 2.
+		ag.mu.Lock()
+		ag.inFlightWorkers = 10
+		ag.mu.Unlock()
+		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "2" {
+			t.Fatalf("10 active runs on 16-core CPU set: GOMAXPROCS = %q, want 2", got)
+		}
+
+		// CPU set shrinks to 6 with 2 active runs: 6 / 2 = 3.
+		cpus.Store(6)
+		ag.mu.Lock()
+		ag.inFlightWorkers = 2
+		ag.mu.Unlock()
+		if got := ag.cpuEnv()["GOMAXPROCS"]; got != "3" {
+			t.Fatalf("2 active runs after CPU set changed to 6: GOMAXPROCS = %q, want 3", got)
+		}
+	})
+
+	t.Run("reload switches between number and automatic in both directions", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := dir + "/" + NodeConfigName
+		repo := testRepository(t)
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":1,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
+
+		started := make(chan domain.ID, 4)
+		release := make(chan struct{})
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				started <- req.RunID
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}}, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+			{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}}, Run: &domain.Run{ID: "run-2", DossierID: ptr(domain.ID("d-2")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+			{Leased: true, PathClaims: []domain.PathClaim{{RepoID: "repo"}}, Run: &domain.Run{ID: "run-3", DossierID: ptr(domain.ID("d-3")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+		}}
+		ag := New(Config{
+			NodeID: "node-alice", ConfigFile: cfgPath, HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+			NodeConfig: NodeConfig{
+				Concurrency: 1,
+				Runtimes:    []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}},
+				RepoRoots:   map[domain.ID]string{"repo": repo},
+			},
+			Machine: func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 32 * gib, MemoryAvailable: 24 * gib} },
+		}, client, host, &fakeKeystore{}, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(ctx, ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		<-started // run-1 starts under concurrency=1
+
+		// Switch 1 -> 0 (automatic): run-2 and run-3 start while run-1 is still active.
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":0,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
+		<-started
+		<-started
+
+		// Switch 0 -> 1 (number): running work finishes without being cancelled.
+		writeConfigFile(t, cfgPath, withRepo(`{"concurrency":1,"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}]}`, repo))
+		waitUntil(t, "reloaded back to concurrency 1", func() bool {
+			ag.mu.Lock()
+			defer ag.mu.Unlock()
+			return ag.concurrency == 1
+		})
+		close(release)
+		waitUntil(t, "all 3 runs finished", func() bool {
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			return len(client.receipts) == 3
+		})
+	})
+
+	t.Run("hosted L3 takes no worker runs when concurrency is 0", func(t *testing.T) {
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunWorker, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}},
+		}}
+		ag := New(Config{
+			NodeID: "node-alice", HeartbeatInterval: 5 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+			NodeConfig: NodeConfig{HostL3: &HostL3Spec{Member: "alice", Runtime: "claude"}},
+		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
+		ag.hostL3.brief, ag.hostL3.journal = nil, nil
+		ag.hostL3.aliveOverride = func() bool { return true }
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(ctx, ctx) }()
+		waitUntil(t, "host L3 sent heartbeat", func() bool {
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			return len(client.heartbeats) >= 2
+		})
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+		client.mu.Lock()
+		receipts := len(client.receipts)
+		client.mu.Unlock()
+		if receipts != 0 {
+			t.Fatalf("hosted L3 executed %d runs, want 0", receipts)
+		}
+	})
+}
+
+// TestHeartbeatsContinueWhileRunsActive verifies without wall-clock thresholds that
+// heartbeats keep firing and renewing all active leases while the node is at full load.
+func TestHeartbeatsContinueWhileRunsActive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const gib = uint64(1 << 30)
+		started := make(chan domain.ID, 2)
+		release := make(chan struct{})
+		rt := &fakeRuntime{
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+				started <- req.RunID
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{
+			{Leased: true, Run: &domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), Role: domain.RunCoordinator, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1}, Brief: "{}"},
+			{Leased: true, Run: &domain.Run{ID: "run-2", DossierID: ptr(domain.ID("d-2")), Role: domain.RunCoordinator, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 2}, Brief: "{}"},
+		}}
+		ag := New(Config{
+			NodeID: "node-alice", HeartbeatInterval: 10 * time.Second, PollInterval: time.Second,
+			NodeConfig: NodeConfig{Concurrency: 2, Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}}},
+			Machine:    func() Machine { return Machine{Cores: 2, CPUSet: 2, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
+		}, client, host, &fakeKeystore{}, nil, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(ctx, ctx) }()
+
+		<-started
+		<-started
+		synctest.Wait()
+
+		// Advance fake time by three heartbeat intervals while both runs occupy the node.
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+
+		client.mu.Lock()
+		renewedBoth := 0
+		for _, hb := range client.heartbeats {
+			if len(hb.Leases) == 2 {
+				renewedBoth++
+			}
+		}
+		client.mu.Unlock()
+		if renewedBoth < 3 {
+			t.Fatalf("heartbeats renewing both active leases = %d, want at least 3", renewedBoth)
+		}
+
+		close(release)
+		cancel()
+		synctest.Wait()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+	})
+}
+
+// modelRun is a queued run that waits for a model and needs no repository.
+func modelRun(id domain.ID) kernel.PullLeaseResult {
+	return kernel.PullLeaseResult{Leased: true, Brief: "{}", Run: &domain.Run{
+		ID: id, DossierID: ptr("item-" + id), Role: domain.RunCoordinator, Runtime: "alice", PoolID: "pool-alice", LeaseEpoch: 1,
+	}}
+}
+
+// roomForOne has 4.25 of 16 GiB available: one more run fits above the free reserve.
+func roomForOne() Machine {
+	return Machine{Cores: 8, MemoryTotal: 16 << 30, MemoryAvailable: 17 << 28}
+}
+
+// aliceNode is a qualified node with one runtime and one pool.
+func aliceNode(t *testing.T, cfg Config, client KernelClient, rt *fakeRuntime) *agent {
+	t.Helper()
+	cfg.NodeID, cfg.HeartbeatInterval, cfg.PollInterval, cfg.ProbeInterval = "node-alice", 10*time.Second, time.Second, time.Hour
+	cfg.Stderr = &syncBuffer{}
+	if cfg.Runtimes == nil {
+		cfg.Runtimes = []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice"}}
+	}
+	rt.probeResp = plugin.ProbeResponse{OK: true}
+	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
+	ag := New(cfg, client, host, &fakeKeystore{}, nil, nil, nil, nil).(*agent)
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return ag
+}
+
+// runNode runs ag in the synctest bubble and returns the func that stops it.
+func runNode(t *testing.T, ag *agent) (stop func()) {
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx, ctx) }()
+	return func() {
+		t.Helper()
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	}
+}
+
+func (c *fakeKernelClient) lastHeartbeat() kernel.HeartbeatRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.heartbeats[len(c.heartbeats)-1]
+}
+
+// TestStartingRunStaysCharged keeps the memory reading unchanged, as it is while a started run has
+// not allocated yet: the room for one run admits one until the model answers or the run ends.
+func TestStartingRunStaysCharged(t *testing.T) {
+	for name, next := range map[string]func(func(plugin.Event) error) error{
+		"model answers": func(emit func(plugin.Event) error) error { return emit(plugin.Event{Progress: "reading"}) },
+		"launch fails":  func(func(plugin.Event) error) error { return errors.New("no such program") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started, proceed := make(chan domain.ID, 2), make(chan struct{})
+				client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1"), modelRun("run-2")}}
+				ag := aliceNode(t, Config{Machine: roomForOne}, client, &fakeRuntime{
+					startHandler: func(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+						if err := emit(plugin.Event{SessionID: "session"}); err != nil {
+							return err
+						}
+						started <- req.RunID
+						select {
+						case <-proceed:
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+						if err := next(emit); err != nil {
+							return err
+						}
+						<-ctx.Done()
+						return ctx.Err()
+					},
+				})
+				stop := runNode(t, ag)
+				defer stop()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if len(started) != 1 {
+					t.Fatalf("%d runs started with memory for one", len(started))
+				}
+				if got := client.lastHeartbeat().RunLimit; !strings.HasPrefix(got, "memory") {
+					t.Fatalf("reported limit = %q, want memory", got)
+				}
+				proceed <- struct{}{}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if len(started) != 2 {
+					t.Fatalf("%d runs started after the charge ended, want 2", len(started))
+				}
+			})
+		})
+	}
+	t.Run("nothing queued", func(t *testing.T) {
+		ag := aliceNode(t, Config{Machine: roomForOne}, &fakeKernelClient{}, &fakeRuntime{})
+		for range 2 {
+			if worked, err := ag.RunOnce(t.Context()); worked || err != nil {
+				t.Fatalf("RunOnce = %v, %v", worked, err)
+			}
+		}
+		if got := ag.runCapacity(); !got.Allowed {
+			t.Fatalf("an empty pull kept its charge: %+v", got)
+		}
+	})
+}
+
+func TestRunOnceNeedsMemoryForAModelRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1")}}
+		ag := aliceNode(t, Config{Machine: func() Machine {
+			return Machine{Cores: 8, MemoryTotal: 16 << 30, MemoryAvailable: 4 << 30}
+		}}, client, &fakeRuntime{})
+		worked, err := ag.RunUntilLeased(t.Context(), time.Minute, nil)
+		var full *RunCapacityError
+		if worked || !errors.As(err, &full) || full.Limit != LimitMemory || len(client.pulls) != 1 {
+			t.Fatalf("RunUntilLeased = %v, %v with %d runs queued; want the memory limit and the run still queued", worked, err, len(client.pulls))
+		}
+
+		// A verifier run waits for no model.
+		client.pulls = append(client.pulls, verifierRunPull(t, "verify-1"))
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil || client.receipts[0].RunID != "verify-1" {
+			t.Fatalf("RunOnce = %v, %v with receipts %+v, want the verifier run", worked, err, client.receipts)
+		}
+	})
+}
+
+// probeLedger answers a probe with the pool state L0 would store.
+type probeLedger struct {
+	*fakeKernelClient
+	pool domain.PoolSnapshot
+}
+
+func (c *probeLedger) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
+	if _, err := c.fakeKernelClient.ReportProbe(ctx, req); err != nil {
+		return domain.PoolSnapshot{}, err
+	}
+	c.pool = broker.New(nil).ClassifyProbe(c.pool, broker.ProbeInput{
+		PoolID: req.PoolID, OK: req.OK, ErrorClass: req.ErrorClass, RetryAt: req.RetryAt, At: time.Now(),
+		RemainingUnits: req.RemainingUnits, CapacityUnits: req.CapacityUnits, RemainingPercent: req.RemainingPercent,
+		QuotaUnavailable: req.QuotaUnavailable, QuotaWindow: req.QuotaWindow,
+	}).Snapshot
+	return c.pool, nil
+}
+
+// TestPoolGateFollowsDispatch reaches both closed states of the only pool through its probe.
+func TestPoolGateFollowsDispatch(t *testing.T) {
+	setup := func(t *testing.T, spec RuntimeSpec, resp plugin.ProbeResponse) (*probeLedger, chan domain.ID, func()) {
+		started := make(chan domain.ID, 1)
+		client := &probeLedger{fakeKernelClient: &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1")}}}
+		rt := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, _ func(plugin.Event) error) error {
+			started <- req.RunID
+			return nil
+		}}
+		spec.Name, spec.Command, spec.PoolID = "alice", "cmd-alice", "pool-alice"
+		ag := aliceNode(t, Config{NodeConfig: NodeConfig{Runtimes: []RuntimeSpec{spec}}}, client, rt)
+		rt.probeResp = resp
+		if err := ag.probePool(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		return client, started, runNode(t, ag)
+	}
+	closed := func(t *testing.T, client *probeLedger, started chan domain.ID) {
+		t.Helper()
+		synctest.Wait()
+		if got := client.lastHeartbeat().RunLimit; len(started) != 0 || !strings.HasPrefix(got, "pool") {
+			t.Fatalf("%d runs started, reported limit %q; want none and the pool", len(started), got)
+		}
+	}
+	t.Run("credential failure recovers after RetryAt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, started, stop := setup(t, RuntimeSpec{}, plugin.ProbeResponse{
+				Error: &plugin.RuntimeError{Class: plugin.ErrorAuth, Message: "expired", RetryAt: ptr(time.Now().Add(2 * time.Minute))},
+			})
+			defer stop()
+			time.Sleep(time.Minute)
+			closed(t, client, started)
+			probes := len(client.probes)
+			time.Sleep(2 * time.Minute)
+			synctest.Wait()
+			if len(started) != 1 || len(client.probes) != probes {
+				t.Fatalf("after RetryAt %d runs started with %d new probes, want 1 and 0", len(started), len(client.probes)-probes)
+			}
+		})
+	})
+	t.Run("reading at the reserve", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, started, stop := setup(t, RuntimeSpec{Reserve: ptr(20.0)}, plugin.ProbeResponse{OK: true, RemainingPercent: ptr(20.0)})
+			defer stop()
+			time.Sleep(time.Minute)
+			closed(t, client, started)
+		})
+	})
+}
+
+// stalledHost holds the qualification of cmd-bob until release closes.
+type stalledHost struct {
+	*fakeHost
+	release chan struct{}
+}
+
+func (h *stalledHost) QualifyRuntime(ctx context.Context, rt plugin.Runtime, req plugin.ProbeRequest) (plugin.ProbeSuiteResult, error) {
+	if rt == h.runtimes["cmd-bob"] {
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return plugin.ProbeSuiteResult{}, ctx.Err()
+		}
+	}
+	return h.fakeHost.QualifyRuntime(ctx, rt, req)
+}
+
+func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
+	const alice, bob = `{"name":"alice","command":"cmd-alice","pool_id":"pool-alice"}`, `{"name":"bob","command":"cmd-bob","pool_id":"pool-bob"}`
+	for _, name := range []string{"qualified", "shut down"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), NodeConfigName)
+			writeConfigFile(t, path, `{"concurrency":1,"runtimes":[`+alice+`]}`)
+			synctest.Test(t, func(t *testing.T) {
+				client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{modelRun("run-1"), modelRun("run-2")}}
+				ag := aliceNode(t, Config{ConfigFile: path, Concurrency: 1}, client, &fakeRuntime{
+					startHandler: func(ctx context.Context, _ plugin.StartRequest, _ func(plugin.Event) error) error {
+						<-ctx.Done()
+						return ctx.Err()
+					},
+				})
+				host := &stalledHost{fakeHost: ag.host.(*fakeHost), release: make(chan struct{})}
+				host.runtimes["cmd-bob"] = &fakeRuntime{probeResp: plugin.ProbeResponse{OK: true}}
+				host.qualifyRes["cmd-bob"] = plugin.ProbeSuiteResult{Passed: true}
+				ag.host = host
+				stop := runNode(t, ag)
+				defer stop()
+				time.Sleep(15 * time.Second)
+				synctest.Wait()
+				if got := client.lastHeartbeat(); len(got.Leases) != 1 || got.RunLimit != "given limit (1 runs at once)" {
+					t.Fatalf("at concurrency 1: %d leases, limit %q", len(got.Leases), got.RunLimit)
+				}
+
+				writeConfigFile(t, path, `{"runtimes":[`+alice+`,`+bob+`]}`)
+				time.Sleep(dispatch.LeaseTTL + 30*time.Second)
+				synctest.Wait()
+				client.mu.Lock()
+				beats := slices.Clone(client.heartbeats)
+				client.mu.Unlock()
+				if want := int((dispatch.LeaseTTL + 30*time.Second) / (10 * time.Second)); len(beats) < want {
+					t.Fatalf("%d heartbeats, want at least %d", len(beats), want)
+				}
+				last := beats[len(beats)-1]
+				if len(last.Leases) != 2 || !strings.HasPrefix(last.RunLimit, "nothing (automatic") || !slices.Equal(last.Runtimes, []string{"alice"}) {
+					t.Fatalf("while bob qualifies: %d leases, limit %q, runtimes %v", len(last.Leases), last.RunLimit, last.Runtimes)
+				}
+				// L0 retires a pool that a heartbeat leaves out, and its first probe comes before the switch.
+				if !slices.Equal(last.PoolIDs, []domain.ID{"pool-alice", "pool-bob"}) {
+					t.Fatalf("while bob qualifies: pools %v, want the joining one too", last.PoolIDs)
+				}
+				if name == "shut down" {
+					return // stop must end the qualification
+				}
+				close(host.release)
+				time.Sleep(20 * time.Second)
+				synctest.Wait()
+				if last := client.lastHeartbeat(); !slices.Equal(last.Runtimes, []string{"alice", "bob"}) || len(last.Leases) != 2 {
+					t.Fatalf("after the qualification: runtimes %v, %d leases", last.Runtimes, len(last.Leases))
+				}
+			})
+		})
+	}
+}

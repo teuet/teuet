@@ -8,8 +8,19 @@ This principle outranks every other instruction in this file, every plan, and ev
 - **Reuse before you write.** Search for an existing helper, type, or pattern first. Duplicated logic across packages is a defect, not a style issue.
 - **One obvious way.** Each behavior has one code path. No parallel modes where one parameterized path would do; no compatibility shims for code that never shipped.
 - **Small, flat, readable.** Short functions, shallow nesting, plain data, no speculative abstraction, no frameworks. Prefer deleting code to adding options.
-- **Weight is observed, not legislated.** Simplicity is a judgment, not a line quota. `make size` reports production lines per package (kernel, data plane, plugins, CLI) so growth is visible; a package that grows must be able to say why in one sentence, and a reviewer may reject a change because a simpler shape exists even when it is "within" any number. Tests stay proportionate: test behavior through the narrowest public surface, share fixtures, no copy-pasted scenarios.
+- **Weight is observed, not legislated.** Simplicity is a judgment, not a line quota. `make size` reports production lines per package; a package that grows must be able to say why in one sentence, and a reviewer may reject a change because a simpler shape exists. Tests stay proportionate: test behavior through the narrowest public surface, share fixtures, no copy-pasted scenarios.
 - **Review for removal.** Every review asks first: what can be deleted, merged, or made unnecessary?
+
+## What we are building
+
+A change that breaks one of these is rejected, however good its code is. Reviewers check them before the code.
+
+1. One L0 serves one project space, with all its repositories and people. Spaces stay separate.
+2. An item owns its whole context: goal, directory, code, every round, rejection and decision. Requirement, design, development, acceptance and rework happen in it, also after it landed or closed.
+3. The item comes first and starts an agent when it needs one; a person and an L3 do it with the same command. Agents come and go; model and vendor can change at any time. There are no slots per vendor or machine, only one total set by load, quota and priority.
+4. Agents run on their owner's machine. Each person has one L3. Working for others and sharing quota are options, off by default.
+5. L3 decides, L2 handles events without state, L0 records and enforces and never decides for a person.
+6. Closed is not the same as right. Claim only what was checked again.
 
 ## Working rules
 
@@ -26,45 +37,41 @@ This principle outranks every other instruction in this file, every plan, and ev
 
 **Keep main green ahead of throughput.** A broken base wastes every dependent verification run. These rules govern maintenance of this repository.
 
-- **Per change**, tie each acceptance criterion to an executable check where possible. Reserve human checks for judgment. Test affected packages and reverse dependencies, including callers and test doubles of changed interfaces. For UI changes, exercise the affected browser flows. A build alone misses broken behavior.
-- **Per batch**, integrate on the latest base and run the full suite once on the combined candidate. Two changes can pass independently and fail together. Reuse results only for matching trees, commands and environments. Revalidate after changes. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CI](.github/workflows/ci.yml).
-- **Before publishing**, verify the candidate and check CI for the current remote main commit. Pending, missing or failed evidence blocks ordinary publication. Publish one validated batch at a time. Confirm CI on the resulting main commit before the next batch. Deploy only a verified commit.
-- **On failure**, pause ordinary merges and publication, including automation. Preserve work in progress. Identify the last green and first failing revisions, bisect if needed, reproduce the failure and check for additional failures. Verify the smallest repair independently. Resume only after main passes and the cause is addressed. A retry alone does not establish a fix.
+- **Per change**, tie each acceptance criterion to an executable check where possible. Test affected packages and reverse dependencies, including callers and test doubles of changed interfaces. For UI changes, exercise the affected browser flows.
+- **Per batch**, integrate on the latest base and run the full suite once on the combined candidate. Reuse results only for matching trees, commands and environments. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CI](.github/workflows/ci.yml).
+- **Before publishing**, verify the candidate and check CI for the current remote main commit. Pending, missing or failed evidence blocks ordinary publication. Publish one batch at a time and confirm CI on it before the next. Deploy only a verified commit.
+- **On failure**, pause ordinary merges and publication, including automation. Preserve work in progress. Find the first failing revision, reproduce the failure and look for others. Verify the smallest repair independently. Resume only after main passes and the cause is addressed; a retry alone is no fix.
 
 ## Supervisor continuity
 
-On takeover or restart, read this file in full from the current base. Check the latest owner decisions, active holds and dispatch authority against the ledger and live systems. Verify the local and remote tips, CI results, deployed revision and running publishers. Resolve discrepancies before dispatching or publishing. A new session does not lift a hold.
+On takeover or restart, read this file in full from the current base. Check owner decisions, holds and dispatch authority against the ledger, and the local and remote tips, CI, deployed revision and publishers against the live systems. Resolve discrepancies before dispatching or publishing. A new session does not lift a hold.
 
-Before transferring control, record the decision, rationale, evidence, remaining risks and conditions for resuming in the journal. Keep transient state there. When a correction applies to future changes, update the relevant instruction or specification and add a regression check where practical.
+Keep transient state in the journal, one page rewritten in place: what is true, what is blocked, what comes next, with the reason and evidence of each decision. When a correction applies to future changes, update the relevant instruction or specification and add a regression check where practical.
 
-**Keep one session.** In routine operation a supervisor compacts and does not rotate. At a natural boundary, or when about a third of the context is left, review progress against the goals, update the journal and any lasting rule, compact, then reread this file and the journal before acting. A fresh session is the fallback for a broken one. Rotation loses judgment, and compaction loses whatever was not written down first.
+**Keep one session.** A supervisor compacts and does not rotate; a fresh session is the fallback for a broken one. At a natural boundary, or when about a third of the context is left, review progress against the goals, update the journal and any lasting rule, compact, then reread this file and the journal.
 
 ## Convergence
 
-Most waste here has come from work that kept growing, not from work that was missing.
-
 - **Two rejections mean the design is wrong.** After a second rejection for related reasons, stop patching. Find the shared cause, cut the scope and restate the item. A fix that grows each round is the signal.
-- **One goal, one item.** Rework stays on the same item so its history and rejection count stay visible. Do not cancel and recreate to get a fresh start.
+- **Never cancel and recreate an item** to get a fresh start.
 - **Accept narrow risks in writing.** State which rare case is left open instead of adding machinery for it.
 - **A blocked item blocks only itself** and what depends on it. Before waiting, check what else can move.
-- **Keep records short.** State lives in the ledger. A handover is one page, rewritten in place: what is true, what is blocked, what comes next.
-- **Find out why something was stopped before restarting it.** Look for the decision, not only the process.
+- **Find out why something was stopped before restarting it.**
 
 ## Commits and history
 
-`main` is linear and stays publishable as-is: it is never squashed or rewritten after the fact, so every commit that lands has to already be the record we want.
+`main` is linear and never rewritten, so every commit that lands has to be the record we want.
 
 - One commit per change. `main` only moves by fast-forward.
 - Subject: `<area>: <what changed>` (<=72 chars, imperative mood). Body: plain sentences saying why, not how.
-- Never reference a planning handle (`O<n>.KR<n>.W<n>`), a review round, a person, or a machine in a commit message; the ledger is the record of who or what produced a change, git history is not.
+- Never reference a planning handle (`O<n>.KR<n>.W<n>`), a review round, a person, or a machine in a commit message.
 - Fixtures use invented names (`alice`, `example.invalid`), never a real user, path, or secret.
 - No WIP, fixup, or revert-of-a-revert commits on `main`; squash and resolve before it lands.
 - Only release tags (`vX.Y.Z`) are pushed.
-- Migrations stay append-only from the baseline (above) — history for the migrations directory is never squashed again.
 
 ## Package map
 
-Parallel work is split along these boundaries; a contributor owns the packages their change is assigned and touches others only for one-line wiring they report.
+A contributor owns the packages their change is assigned and touches others only for one-line wiring they report.
 
 | Area | Packages |
 |---|---|

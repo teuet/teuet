@@ -1,6 +1,6 @@
 import { getAudit, getNow } from "../lib/api.js";
-import { el } from "../lib/components.js";
-import { openAskSheet, askRoutingText } from "../lib/action-sheet.js";
+import { el, askRoutingText } from "../lib/components.js";
+import { openAskSheet } from "../lib/action-sheet.js";
 import { t } from "../lib/i18n.js";
 
 const closeEvents = ["ask.answered", "ask.timed_out", "ask.withdrawn"];

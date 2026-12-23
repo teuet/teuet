@@ -22,7 +22,7 @@ import (
 var probeStream string
 
 // TestClaudeStreamParsesRealCapture replays the real transcript above through the adapter's
-// stream-line parser (claudeStreamRow, totalTokens, extractClaudeError) and checks it reaches
+// stream-line parser (claudeStreamRow and the usage projection) and checks it reaches
 // the same token count, cost, and output the real claude CLI reported.
 func TestClaudeStreamParsesRealCapture(t *testing.T) {
 	dir := t.TempDir()
@@ -31,6 +31,7 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 
 	var gotOutput string
 	var gotTokens *int64
+	var measured *plugin.Usage
 	var gotCost *float64
 	err := adapter.Start(context.Background(), plugin.StartRequest{CWD: dir}, func(ev plugin.Event) error {
 		if ev.Output != "" {
@@ -39,6 +40,7 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 		if ev.Usage != nil {
 			if ev.Usage.Tokens != nil {
 				gotTokens = ev.Usage.Tokens
+				measured = ev.Usage
 			}
 			if ev.Usage.Cost != nil {
 				gotCost = ev.Usage.Cost
@@ -56,6 +58,9 @@ func TestClaudeStreamParsesRealCapture(t *testing.T) {
 	// 2+27247+11843+18 = 39110; the result row wins over the summed assistant usage.
 	if gotTokens == nil || *gotTokens != 39110 {
 		t.Errorf("Tokens = %v, want 39110", gotTokens)
+	}
+	if measured == nil || measured.Input == nil || *measured.Input != 27249 || measured.CacheRead == nil || *measured.CacheRead != 11843 || measured.Output == nil || *measured.Output != 18 {
+		t.Fatalf("token parts = %+v", measured)
 	}
 	if gotCost == nil || *gotCost != 0.2208414 {
 		t.Errorf("Cost = %v, want 0.2208414", gotCost)

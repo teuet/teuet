@@ -65,7 +65,7 @@ func validateEvent(ev Event) error {
 	}
 	if ev.Usage != nil {
 		count++
-		if (ev.Usage.Tokens != nil && *ev.Usage.Tokens < 0) || (ev.Usage.Cost != nil && *ev.Usage.Cost < 0) {
+		if !ev.Usage.TokenParts.Valid() || (ev.Usage.Tokens != nil && *ev.Usage.Tokens < 0) || (ev.Usage.Cost != nil && *ev.Usage.Cost < 0) {
 			return errors.New("negative usage value")
 		}
 		if (ev.Usage.Cost == nil) != (ev.Usage.Basis == nil) {

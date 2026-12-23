@@ -242,6 +242,13 @@ type retroSinceValue struct {
 	dur *time.Duration
 }
 
+func (v retroSinceValue) from(now time.Time) time.Time {
+	if v.at != nil {
+		return *v.at
+	}
+	return now.Add(-*v.dur)
+}
+
 func parseRetroSince(raw string) (retroSinceValue, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

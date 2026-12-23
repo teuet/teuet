@@ -373,11 +373,11 @@ func TestDeliveredIntentSteerUsesFinalLifecycleRevision(t *testing.T) {
 	baseLifecycle := f.lifecycle
 	req := goal(1, "revised goal")
 	req.Payload.Intent.Acceptance = []domain.Check{{ID: "probe", Kind: domain.CheckProbe, Spec: "new probe", Required: true}}
-	f.lifecycle = func(ctx context.Context, tx store.Tx, d domain.Dossier, s domain.Steer) (domain.Dossier, error) {
+	f.lifecycle = testLifecycleHook{apply: func(ctx context.Context, tx store.Tx, d domain.Dossier, s domain.Steer) (domain.Dossier, error) {
 		if d.State != domain.DossierDelivered || d.Intent.Rev != 1 || !reflect.DeepEqual(s.Payload.Intent, req.Payload.Intent) {
 			t.Fatalf("lifecycle callback received dossier=%+v steer=%+v", d, s)
 		}
-		edited, err := baseLifecycle(ctx, tx, d, s)
+		edited, err := baseLifecycle.ApplySteerEffect(ctx, tx, d, s)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
@@ -390,7 +390,7 @@ func TestDeliveredIntentSteerUsesFinalLifecycleRevision(t *testing.T) {
 			Detail: domain.EventDetail{Changes: []domain.FieldChange{diff("state", edited.State, reworked.State)}},
 		}
 		return reworked, tx.UpdateDossier(ctx, edited.Rev, reworked, event)
-	}
+	}}
 	applied := submit(t, f, owner, req, testEpoch.Add(time.Minute), Applied)
 	dossier := f.read(t).dossier
 	if applied.CurrentRev != 3 || *applied.Steer.AppliedRev != 3 || dossier.Intent.Rev != 2 ||

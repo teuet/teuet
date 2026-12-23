@@ -534,7 +534,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	address, _, _ = strings.Cut(address, "\n")
 	token, _, _ := strings.Cut(string(p.run("--text", "token", "mint", "--member", string(owner.ID))), "\n")
 	auditHome := &cliFixture{t: t, bin: p.bin, home: filepath.Join(t.TempDir(), "audit"), watcherLog: p.watcherLog}
-	auditHome.run("join", "http://"+address, "--member", string(owner.ID), "--token", token, "--node", "node-audit",
+	auditHome.run("join", "http://"+address, "--no-service", "--member", string(owner.ID), "--token-file", writeJoinInput(t, token), "--node", "node-audit",
 		"--runtime", fakeRuntimeJSON(t, "fake-audit", "pool-audit", fixtureModels(domain.TierMid)), "--repo", string(repo)+"="+g.root)
 
 	execNode := p.startNode("node-exec", "fake", "pool-exec", fixtureModels(domain.TierLow), []string{
@@ -613,7 +613,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	nowView := decodeJSON[struct {
 		ContractVersion int                 `json:"contract_version"`
 		DetectorAlerts  domain.Reading[int] `json:"detector_alerts"`
-	}](t, p.runJSON("now"))
+	}](t, p.runJSON("status"))
 	equal(t, "now v3 contract", nowView.ContractVersion, domain.ReadContractVersion)
 	if nowView.DetectorAlerts.Value == nil {
 		t.Fatalf("expected measured detector_alerts in now view: %+v", nowView.DetectorAlerts)
@@ -692,7 +692,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 
 	// Observe another maintenance cycle before checking the proposal count.
 	lastScan := func() time.Time {
-		repos := readValue(t, "repositories", cliJSON[cliNow](p, "now").Repositories)
+		repos := readValue(t, "repositories", cliJSON[cliNow](p, "status").Repositories)
 		return readValue(t, "last successful scan", repos[0].LastSuccess)
 	}
 	previousScan := lastScan()

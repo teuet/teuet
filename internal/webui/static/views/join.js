@@ -7,9 +7,6 @@ import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 
 const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/teuet/teuet/main/scripts/install.sh | sh";
-const SERVICE_INSTALL_CMD = "teuet node service install";
-const SERVICE_STATUS_CMD = "teuet node service status";
-
 const PLATFORMS = ["macos", "linux", "wsl"];
 
 // A `/join#member=<member>&token=<token>` fragment carries both the member the invite was
@@ -22,44 +19,6 @@ export function parseFragment(raw) {
     if (token) return { member: params.get("member") || "", token };
   }
   return { member: "", token: raw };
-}
-
-// Every platform runs the same commands: teuet is one static Go binary and the installer
-// is identical on macOS, Linux, and Windows under WSL (SPEC: one static binary, no per-OS path).
-function commandsFor(server, member, token) {
-  return {
-    install: INSTALL_CMD,
-    saveToken: `printf '%s' '${token}' > teuet-invite.token`,
-    join: `teuet join ${server} --member ${member || "<member>"} --token-file teuet-invite.token`,
-    serviceInstall: SERVICE_INSTALL_CMD,
-    serviceStatus: SERVICE_STATUS_CMD,
-  };
-}
-
-function agentPrompt(server, member, token) {
-  const c = commandsFor(server, member, token);
-  return [
-    `You are joining the teuet fleet at ${server} as member ${member || "<member>"}. Run these steps in order and report back the output of every verify command.`,
-    "",
-    `1. Install teuet.`,
-    `   Run: ${c.install}`,
-    `   Verify: teuet version`,
-    "",
-    `2. Save the invite token to a file (do not print its contents back to me).`,
-    `   Run: ${c.saveToken}`,
-    `   Verify: test -s teuet-invite.token && echo ok`,
-    "",
-    `3. Join the team. This also checks this machine's environment.`,
-    `   Run: ${c.join}`,
-    `   Verify: the command's own output ends with "joined ${server} as ${member || "<member>"} (node ...)", with every environment check it reports ending "ok"; note the node ID it prints.`,
-    "",
-    `4. Install and start the background service so this node keeps running after a reboot or logout.`,
-    `   Run: ${c.serviceInstall}`,
-    `   Run: ${c.serviceStatus}`,
-    `   Verify: service install exits 0; service status reports the service active.`,
-    "",
-    `5. Report back to me: the node ID from step 3, and the full output of every verify command above.`,
-  ].join("\n");
 }
 
 // renderInlineText turns a message that marks a command with backticks (`cmd`) into the mix of
@@ -105,8 +64,8 @@ const PLATFORM_NOTES = {
   wsl: { install: "join.install.wsl", service: "join.service.wsl" },
 };
 
-function buildPanel(server, member, token, platform) {
-  const c = commandsFor(server, member, token);
+function buildPanel(server, member, platform) {
+  const join = member ? "teuet join" : `teuet join ${server} --member <member> --token-file invite.token`;
   const notes = PLATFORM_NOTES[platform] || {};
   const note = (key) => (key ? el("p", { class: "small muted" }, ...renderInlineText(t(key))) : null);
   return el(
@@ -117,23 +76,18 @@ function buildPanel(server, member, token, platform) {
       { class: "stack" },
       el("h3", {}, t("join.step.install")),
       note(notes.install),
-      copyBlock(c.install),
+      copyBlock(INSTALL_CMD),
       el("p", { class: "small muted" }, ...renderInlineText(t("join.installFallback"))),
     ),
     el(
       "div",
       { class: "stack" },
       el("h3", {}, t("join.step.join")),
-      copyBlock(`${c.saveToken}\n${c.join}`),
-    ),
-    el(
-      "div",
-      { class: "stack" },
-      el("h3", {}, t("join.step.service")),
-      copyBlock(`${c.serviceInstall}\n${c.serviceStatus}`),
+      note(member ? "join.pasteLink" : "join.legacyLink"),
+      copyBlock(join),
       note(notes.service),
     ),
-    el("div", { class: "stack" }, el("h3", {}, t("join.step.agent")), copyBlock(agentPrompt(server, member, token))),
+
   );
 }
 
@@ -165,7 +119,7 @@ export async function render(root, ctx) {
   const buttons = new Map();
 
   function paint() {
-    panelHost.replaceChildren(buildPanel(server, member, token, active));
+    panelHost.replaceChildren(buildPanel(server, member, active));
     for (const [id, btn] of buttons) {
       const isActive = id === active;
       btn.className = `btn btn-sm ${isActive ? "btn-primary" : "btn-ghost"}`;

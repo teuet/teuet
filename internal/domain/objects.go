@@ -56,6 +56,7 @@ const (
 // An empty NodeID paired with LeaseEpoch == 0 means the run is queued and unleased.
 // A nil LeaseExpiresAt on a leased Phase 0 run keeps it outside Phase 1 lease-expiry reclaim.
 type Run struct {
+	TokenParts
 	ID        ID      `json:"id"`
 	DossierID *ID     `json:"dossier_id,omitempty"`
 	Role      RunRole `json:"role"`

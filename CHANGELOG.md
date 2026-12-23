@@ -9,6 +9,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
+- Efficiency breaks down token use by stage and token part, includes hosted supervisor
+  usage, and adds a weekly comparison to the daily digest.
+
+- Workers, reviewers and coordinators see what the direct upstream items of their item delivered, concluded and decided,
+  in one bounded and redacted reference block. Delivered files are readable in the run's temporary directory.
+  `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.
@@ -16,11 +22,26 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Use `teuet route` to change an item's runtime, model, or tier without consuming a correction. Leased work finishes its round on routing changes by default. Goal changes let leased workers finish and resume against the revised goal. Use `--now` to end affected work immediately.
 - Show goal owners, dates, key result values and item dates in Work, with due status
   and the source of inherited dates.
+- L0 handles routine events of worker sessions by itself. When a worker stops, its commit is
+  checked or its session resumed; a dead silent run and a first merge conflict are queued again.
+  L2 is woken only when that is not enough, also before the owner is asked about a check that
+  failed after the merge. The item's activity lists each step as `rule.applied`.
 
 ### Changed
 
+- Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
+- Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
 
+- `concurrency` in `node.json` is now optional and defaults to automatic (`0` or omitted): model runs start while a pool may take work and system memory has headroom, builds and tests share the process's live CPU set across active runs (at least 2 cores each) at lower scheduling priority so heartbeats keep going, and the Fleet view and `teuet node doctor` show what the running node reports to limit runs at once. A changed limit applies at the next heartbeat even while a new runtime in the same file still qualifies, and `teuet node run --once` fails with the reason when no model run may start.
+- A runtime added to `node.json` of a running node takes work at once. A heartbeat sent while it qualified retired its pool, and it then waited up to ten minutes for the next probe.
+
+- `teuet status` replaces `teuet now`, which is removed. It shows what needs you, stopped, runs and waits, and the
+  quota, with one line for each item: title, short ID, reason, age, what comes next and the command. `--all` shows
+  every line and `--since` only what changed. A stop names the failed tests, the review finding or what the worker
+  said last. The Work page and `teuet l3 wait` show the same lines. Use `teuet unclaimed` for `now --unclaimed`.
+- `teuet show <item>` replaces the text form of `teuet dossier show`, which now always prints JSON. In the board
+  read, `status` replaces `in_flight`.
 - Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
 
 - A draining node waits up to 75 minutes for its runs instead of 20. The service
@@ -44,7 +65,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
 - Remove stray `null` text next to the full-goal link on the item page.
 - Translate the external-change message on the item page in Chinese.
-- Include the joined home directory in the node run command printed by `teuet join`.
 - Reject unregistered repositories and nonexistent dependencies when creating or restating an item, naming each invalid reference.
 - Direct people to the web page to approve or reject while a hosted L3 is on duty.
 - Suppress idle-wait alerts for delivered items awaiting approval.

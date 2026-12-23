@@ -104,7 +104,6 @@ const escalationPrefix = "human_context_escalation:"
 var reservedAskRootCausePrefixes = []string{
 	commentAsk,
 	domain.RelayedSpotCheckAskPrefix,
-	domain.ConsolidateIntentAskPrefix,
 	domain.ReworkCapAskPrefix,
 	domain.L2WakeBudgetAskPrefix,
 	domain.EscalateIntentAskPrefix,
@@ -735,6 +734,11 @@ func (c command) applyAnswer(ask domain.Ask, option string) error {
 	case external && option == "acknowledge":
 	case option == "park":
 		_, err = c.park(d, domain.ParkReason{Kind: domain.ParkSteer, Text: "External change withdrawn by the owner"}, domain.EventDetail{ReasonCode: "ask_answered:park"})
+	case regression && d.State == domain.DossierParked:
+		// L2 stopped the item. The answer settles the check, so it continues.
+		if _, err = c.reactivate(d, domain.EventDetail{ReasonCode: "ask_answered:" + option}); err == nil {
+			err = c.applyAnswer(ask, option)
+		}
 	case regression && option == postMergeRerunOption:
 		// No disposition: a pass confirms the item, another failure opens a new Ask.
 		err = c.scheduleProbeRetry(d)

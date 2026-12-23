@@ -128,6 +128,7 @@ type receiptEvidence struct {
 	paths       []string
 	fileStats   []domain.FileStat
 	fingerprint domain.Hash
+	stopped     domain.Hash // the commit of a worker that ended without a delivery
 }
 
 func normalizeFileStats(raw []domain.FileStat) ([]domain.FileStat, error) {
@@ -236,7 +237,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err != nil {
 		return receiptEvidence{}, err
 	}
-	if (req.Tokens != nil && *req.Tokens < 0) || (req.Cost == nil) != (req.CostBasis == nil) ||
+	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
 		return receiptEvidence{}, invalid("invalid receipt usage")
 	}
@@ -609,6 +610,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			req.Outcome, req.ErrorClass = domain.RunFailed, "failure"
 		}
 	}
+	stopped := c.s.fleetMode() && run.Role == domain.RunWorker && d.Operation() == "" &&
+		req.Outcome == domain.RunFailed && qualityReceipt(req.ErrorClass)
+	if stopped {
+		if evidence.stopped, err = c.stoppedCommit(d, evidence); err != nil {
+			return domain.Run{}, err
+		}
+	}
 	operationUnknown := false
 	if run.Role == domain.RunWorker && d.Operation() != "" {
 		if operationUnknown, err = c.settleOperation(d, run, req); err != nil {
@@ -629,7 +637,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		return domain.Run{}, err
 	}
 	// A worker with delivery evidence is scored when that delivery is judged.
-	if evidence.delivery == nil {
+	if evidence.delivery == nil && evidence.stopped == "" {
 		if err := c.observeReceipt(d, run, req.ErrorClass); err != nil {
 			return domain.Run{}, err
 		}
@@ -738,6 +746,13 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		if operationUnknown && qualityReceipt(req.ErrorClass) {
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
+		if stopped {
+			d, err := c.workerStopped(d, run, evidence.stopped)
+			if err != nil {
+				return domain.Run{}, err
+			}
+			return run, c.touch(d)
+		}
 		if req.ErrorClass != "" {
 			d, err := c.handleFleetReceiptError(d, run, req, evidence)
 			if err != nil {
@@ -778,6 +793,12 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 	}
 	if evidence.delivery != nil {
+		if d.WaitingOn == domain.WaitL2 {
+			// L2 was woken for this run, for example because it was silent; it has delivered since.
+			if err := c.endWakes(d, []domain.ID{run.ID}); err != nil {
+				return domain.Run{}, err
+			}
+		}
 		d, err = c.deliver(d, *evidence.delivery, "run_receipt", nil, run.ID)
 	} else {
 		d, err = c.refreshWait(d)
@@ -944,6 +965,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
 	ended := later(c.at, run.StartedAt)
 	run.EndedAt, run.Outcome = &ended, &req.Outcome
+	run.TokenParts = req.TokenParts
 	run.Tokens, run.Cost, run.CostBasis = req.Tokens, req.Cost, req.CostBasis
 	if req.SessionID != "" {
 		run.SessionID = req.SessionID
@@ -969,6 +991,8 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 		ev.Detail.ArtifactHashes = evidence.hashes
 	} else if evidence.delivery != nil {
 		ev.Detail.ArtifactHashes = []domain.Hash{*evidence.delivery}
+	} else if evidence.stopped != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{evidence.stopped}
 	}
 	if len(req.ChangedPaths) > 0 {
 		raw, _ := json.Marshal(req.ChangedPaths)
@@ -1290,6 +1314,10 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if active[domain.RunWorker] {
 		return d, nil
 	}
+	trial, err := dispatch.OnTrial(c.ctx, c.tx, d)
+	if err != nil {
+		return d, err
+	}
 	reviewed := review.Cleared
 	published, err := dispatch.DeliveryPublished(c.ctx, c.tx, d, review)
 	if err != nil {
@@ -1306,7 +1334,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// Review is queued unconditionally whenever it is still outstanding, whatever else is
 	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
 	// below decides the verifier/merge side independently, never gating this on it).
-	if !reviewed {
+	if !reviewed && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
@@ -1400,7 +1428,11 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 				if err != nil {
 					return d, err
 				}
-				return c.tx.Dossier(c.ctx, d.ID)
+				d, err = c.tx.Dossier(c.ctx, d.ID)
+				if err == nil && trial != nil && d.WaitingOn == domain.WaitNode {
+					return c.leaveTrial(d, *trial, false) // the one node with the commit cannot check it
+				}
+				return d, err
 			}
 		}
 		if _, err := c.tryEnqueue(d, role, failoverFrom, domain.RunFromScheduled, pools); err != nil {
@@ -1518,34 +1550,33 @@ func (c command) revokeRunsExcept(id domain.ID, reason string, skipRunID domain.
 	return c.revokeRunsWhere(id, reason, func(run domain.Run) bool { return run.ID == skipRunID })
 }
 
-// revokeRunsWhere revokes (K6: bumps the lease epoch of) every active run of the dossier that skip
-// does not exempt, and the runs behind its requested side effects.
-func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.Run) bool) error {
+// revocableRuns returns every active run of the dossier that skip does not exempt,
+// and the active runs behind its requested side effects in fleet mode.
+func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run) bool) ([]domain.Run, error) {
 	runs, err := c.tx.Runs(c.ctx, &id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	preserveShadow := reason == "confirmed" || reason == "acceptance_failed" || reason == "audit_rework"
-	revoked := make(map[domain.ID]bool)
-	revokeOne := func(run domain.Run) error {
-		if run.EndedAt != nil || skip(run) || revoked[run.ID] || (preserveShadow && run.ShadowProposalID != nil) {
-			return nil
+	seen := make(map[domain.ID]bool)
+	var out []domain.Run
+	add := func(run domain.Run) {
+		if run.EndedAt != nil || skip(run) || seen[run.ID] || (preserveShadow && run.ShadowProposalID != nil) {
+			return
 		}
-		revoked[run.ID] = true
-		return c.revokeRun(run, reason)
+		seen[run.ID] = true
+		out = append(out, run)
 	}
 	for _, run := range runs {
-		if err := revokeOne(run); err != nil {
-			return err
-		}
+		add(run)
 	}
 	if c.s.fleetMode() {
 		effects, err := c.tx.SideEffects(c.ctx, &id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, se := range effects {
-			if se.State != domain.SideEffectRequested || revoked[se.RunID] {
+			if se.State != domain.SideEffectRequested || seen[se.RunID] {
 				continue
 			}
 			run, err := c.tx.Run(c.ctx, se.RunID)
@@ -1553,11 +1584,28 @@ func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.R
 				continue
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if err := revokeOne(run); err != nil {
-				return err
-			}
+			add(run)
+		}
+	}
+	return out, nil
+}
+
+// revokeRunsWhere revokes (K6: bumps the lease epoch of) every active run of the dossier that skip
+// does not exempt, and the runs behind its requested side effects.
+func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.Run) bool) error {
+	runs, err := c.revocableRuns(id, reason, skip)
+	if err != nil {
+		return err
+	}
+	return c.revokeRunList(runs, reason)
+}
+
+func (c command) revokeRunList(runs []domain.Run, reason string) error {
+	for _, run := range runs {
+		if err := c.revokeRun(run, reason); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -361,9 +361,6 @@ func TestCoalesceWindowAndRunShape(t *testing.T) {
 	if len(pack.Triggered) != 1 || pack.Triggered[0].Dossier.ID != dossier.ID || len(pack.Triggered[0].Dossier.Attempts) != 1 {
 		t.Fatalf("triggered = %+v", pack.Triggered)
 	}
-	if len(pack.DirectDeps) != 0 {
-		t.Fatalf("deps = %+v", pack.DirectDeps)
-	}
 	run := closed.QueuedRuns[0]
 	if run.ID != "id-0005" {
 		t.Fatalf("run id = %s", run.ID)
@@ -522,15 +519,12 @@ func TestShardLockEpochAndLease(t *testing.T) {
 	}
 }
 
-func TestContextPackSplitDepsAndSteers(t *testing.T) {
+func TestContextPackSplitAndSteers(t *testing.T) {
 	h := newHarness(t)
 	small := testDossier("d-root", "kr-pack")
-	depA := testDossier("dep-a", "kr-pack")
-	depB := testDossier("dep-b", "kr-pack")
-	transitive := testDossier("dep-c", "kr-pack")
-	depB.DependsOn = []domain.ID{transitive.ID}
-	small.DependsOn = []domain.ID{"", small.ID, depB.ID, depA.ID, depA.ID, "missing-dep"}
-	h.save(small, depA, depB, transitive)
+	other := testDossier("dep-b", "kr-pack")
+	small.DependsOn = []domain.ID{other.ID}
+	h.save(small, other)
 	earlier := epoch
 	same := epoch.Add(time.Second)
 	h.do(func(tx *ledgerTx) error {
@@ -538,7 +532,8 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 			{ID: "steer-late", DossierID: small.ID, CreatedAt: same},
 			{ID: "steer-b", DossierID: small.ID, CreatedAt: earlier},
 			{ID: "steer-a", DossierID: small.ID, CreatedAt: earlier},
-			{ID: "steer-dep", DossierID: depA.ID, CreatedAt: earlier},
+			{ID: "steer-other", DossierID: other.ID, CreatedAt: earlier},
+			{ID: "steer-decision", DossierID: small.ID, CreatedAt: earlier, Payload: domain.SteerPayload{Decision: true}},
 		} {
 			if err := tx.putSteer(h.ctx(), steer); err != nil {
 				return err
@@ -547,7 +542,7 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 		return nil
 	})
 	h.note(small.ID, domain.WakeCoordination, "root < \n \t 😀", epoch)
-	h.note(depB.ID, domain.WakeCoordination, "same pack dep", epoch)
+	h.note(other.ID, domain.WakeCoordination, "same pack dep", epoch)
 	closed := h.close("KR:kr-pack", epoch.Add(CoalesceWindow))
 	if len(closed.Packs) != 1 {
 		t.Fatalf("packs = %d", len(closed.Packs))
@@ -569,15 +564,12 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 			}
 		}
 	}
-	if len(persisted.Triggered) != 2 || len(persisted.DirectDeps) != 2 || persisted.ShardEpoch != pack.ShardEpoch {
+	if len(persisted.Triggered) != 2 || persisted.ShardEpoch != pack.ShardEpoch {
 		t.Fatalf("queued coordinator brief lost its scoped pack: %+v", persisted)
 	}
 	assertPackSize(t, pack)
-	if len(pack.Triggered) != 2 || pack.Triggered[0].Dossier.ID != small.ID || pack.Triggered[1].Dossier.ID != depB.ID {
+	if len(pack.Triggered) != 2 || pack.Triggered[0].Dossier.ID != small.ID || pack.Triggered[1].Dossier.ID != other.ID {
 		t.Fatalf("triggered order = %+v", pack.Triggered)
-	}
-	if len(pack.DirectDeps) != 2 || pack.DirectDeps[0].ID != depA.ID || pack.DirectDeps[1].ID != transitive.ID {
-		t.Fatalf("deps = %+v", pack.DirectDeps)
 	}
 	steers := pack.Triggered[0].OpenSteers
 	got := []domain.ID{steers[0].ID, steers[1].ID, steers[2].ID}
@@ -609,9 +601,6 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 	if len(split.Packs[1].Triggered) != 1 || split.Packs[1].Triggered[0].Dossier.ID != right.ID {
 		t.Fatalf("second pack = %+v", split.Packs[1].Triggered)
 	}
-	if len(split.Packs[0].DirectDeps) != 0 || len(split.Packs[1].DirectDeps) != 0 {
-		t.Fatalf("unexpected deps = %+v %+v", split.Packs[0].DirectDeps, split.Packs[1].DirectDeps)
-	}
 	for _, pack := range split.Packs {
 		assertPackSize(t, pack)
 	}
@@ -638,9 +627,6 @@ func TestContextPackSplitDepsAndSteers(t *testing.T) {
 	if len(hugeClose.Packs[0].Triggered) != 1 || hugeClose.Packs[0].Triggered[0].Dossier.ID != child.ID {
 		t.Fatalf("huge order = %+v", hugeClose.Packs[0].Triggered)
 	}
-	if len(hugeClose.Packs[1].DirectDeps) != 1 || hugeClose.Packs[1].DirectDeps[0].ID != child.ID {
-		t.Fatalf("cross-pack dep = %+v", hugeClose.Packs[1].DirectDeps)
-	}
 	for _, pack := range hugeClose.Packs {
 		assertPackSize(t, pack)
 	}
@@ -662,11 +648,9 @@ func assertPackSize(t *testing.T, pack ContextPack) {
 	t.Helper()
 	payload := struct {
 		Dossiers       []DossierContext `json:"dossiers"`
-		Dependencies   []domain.Dossier `json:"dependencies"`
 		TriggerDetails []string         `json:"trigger_details"`
 	}{
-		Dossiers:     pack.Triggered,
-		Dependencies: append([]domain.Dossier{}, pack.DirectDeps...),
+		Dossiers: pack.Triggered,
 	}
 	for _, trigger := range pack.Triggers {
 		payload.TriggerDetails = append(payload.TriggerDetails, trigger.Detail)
@@ -1373,4 +1357,45 @@ func TestCoordinatorRunUsesBaseTier(t *testing.T) {
 	if tier == nil || *tier != want {
 		t.Fatalf("tier = %v, want %s", tier, want)
 	}
+}
+
+// A cause with a rule wakes L2 twice, and only while the item has had fewer than eight wakes; the
+// budget of the other causes counts none of these wakes.
+func TestRuleCauseBudgets(t *testing.T) {
+	h := newHarness(t)
+	h.save(testDossier("dos-1", "kr-1"))
+	at := epoch
+	wake := func(cause domain.WakeCause) bool {
+		t.Helper()
+		at = at.Add(CoalesceWindow)
+		if h.note("dos-1", cause, "event", at).EscalatedToL3 {
+			return false
+		}
+		at = at.Add(CoalesceWindow)
+		runs := h.close("KR:kr-1", at).QueuedRuns
+		if len(runs) != 1 {
+			t.Fatalf("queued %d runs for %s, want 1", len(runs), cause)
+		}
+		h.decide(&recordingLife{}, runs[0], decisionFor(h.dossier("dos-1"), domain.CoordPatch), at)
+		h.finishRun(runs[0], at)
+		return true
+	}
+	expect := func(cause domain.WakeCause, want bool) {
+		t.Helper()
+		if got := wake(cause); got != want {
+			t.Fatalf("wake for %s = %v, want %v", cause, got, want)
+		}
+	}
+	for _, cause := range []domain.WakeCause{domain.WakeWorkerStopped, domain.WakeRunSilent} {
+		expect(cause, true)
+		expect(cause, true)
+		expect(cause, false)
+	}
+	for range MaxWakesPerDossierRev + 1 { // with the one extra wake
+		expect(domain.WakeAcceptanceFailure, true)
+	}
+	expect(domain.WakeAcceptanceFailure, false)
+	expect(domain.WakeMergeConflict, true) // the eighth
+	expect(domain.WakeMergeConflict, false)
+	expect(domain.WakePostMergeFailure, false)
 }

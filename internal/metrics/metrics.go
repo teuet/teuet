@@ -113,12 +113,12 @@ var baseEvidenceKinds = []domain.EventKind{
 }
 
 func (r *reporter) Report(ctx context.Context, window domain.TimeRange) (Report, error) {
-	return r.measure(ctx, window, nil)
+	return r.measure(ctx, window, nil, false)
 }
 
 // measure builds the common report and, when requested, projects Efficiency
 // before releasing the snapshot.
-func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView) (Report, error) {
+func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficiency *domain.EfficiencyView, tokens bool) (Report, error) {
 	asOf := domain.UTC(r.clock.Now())
 	window, err := normalizeWindow(window, asOf)
 	if err != nil {
@@ -200,6 +200,10 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 			return nil
 		}
 		*efficiency, err = projectEfficiency(ctx, rd, report, dossiers, runs, events, evidence, decisions, active, confirmed, metaOverheadTotals)
+		if err == nil && tokens {
+			usage, usageErr := rd.TokenReport(ctx, window, false)
+			efficiency.TokenReport, err = &usage, usageErr
+		}
 		return err
 	})
 	if err != nil {

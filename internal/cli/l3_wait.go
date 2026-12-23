@@ -273,20 +273,11 @@ func formatWaitResult(res domain.WaitInboxResult) string {
 	if res.HasMore {
 		fmt.Fprintf(&b, "  returned %d items; more outbox rows remain\n", res.Count)
 	}
-	for _, a := range res.Asks {
-		fmt.Fprintf(&b, "  ask %s  %s  %q\n", shortID(a.ID), a.Kind, a.Question)
+	for _, line := range res.Status {
+		fmt.Fprintf(&b, "  %s\n", statusText(line, res.AsOf))
 	}
-	for _, c := range res.Conflicts {
-		fmt.Fprintf(&b, "  conflict %s on dossier %s\n", shortID(c.ID), shortID(c.DossierID))
-	}
-	for _, al := range res.Alerts {
-		fmt.Fprintf(&b, "  alert %s  %s  %s\n", shortID(al.ID), al.Kind, al.Message)
-	}
-	for _, f := range res.Findings {
-		fmt.Fprintf(&b, "  finding %s  %s  %s\n", shortID(f.ID), f.Severity, f.Category)
-	}
-	if res.Dossier != nil {
-		fmt.Fprintf(&b, "  dossier %s is now %s\n", shortID(res.Dossier.ID), res.Dossier.State)
+	if d := res.Dossier; d != nil && domain.TerminalState(d.State) {
+		fmt.Fprintf(&b, "  %s [%s]  is now %s\n", d.DisplayTitle(), shortID(d.ID), d.State)
 	}
 	return b.String()
 }

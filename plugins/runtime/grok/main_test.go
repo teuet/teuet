@@ -326,6 +326,12 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 				if tc.wantTokens != nil && (res.usage.Tokens == nil || *res.usage.Tokens != *tc.wantTokens) {
 					t.Fatalf("tokens = %v, want %d", res.usage.Tokens, *tc.wantTokens)
 				}
+				if tc.scenario == "no_cost" {
+					u := res.usage
+					if u.Input == nil || *u.Input != 100 || u.CacheRead == nil || *u.CacheRead != 50 || u.Output == nil || *u.Output != 25 || u.Turns == nil || *u.Turns != 1 {
+						t.Fatalf("parts = %+v", u)
+					}
+				}
 				if tc.wantCost == nil && (res.usage.Cost != nil || res.usage.Basis != nil) {
 					t.Fatalf("expected nil Cost/Basis when not reported, got %+v", res.usage)
 				}

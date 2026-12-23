@@ -161,13 +161,13 @@ func TestFailedOptionalQualificationKeepsHealthyPools(t *testing.T) {
 	}
 }
 
-func TestSetupConfigExampleParses(t *testing.T) {
-	setup := readRepoFile(t, "docs/SETUP.md")
-	_, configSection, _ := strings.Cut(setup, "`node.json`")
+func TestDeployConfigExampleParses(t *testing.T) {
+	deploy := readRepoFile(t, "docs/DEPLOY.md")
+	_, configSection, _ := strings.Cut(deploy, "### Node configuration")
 	_, rest, ok := strings.Cut(configSection, "```json\n")
 	example, _, closed := strings.Cut(rest, "\n```")
 	if !ok || !closed {
-		t.Fatal("SETUP.md is missing a fenced JSON node config example")
+		t.Fatal("DEPLOY.md is missing a fenced JSON node config example")
 	}
 	home, cfg := nodeConfigFixture(t, example)
 	cfg, _, err := resolveNodeRunTarget(home, cfg)
@@ -216,6 +216,9 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	if err != nil || !findDoctorCheck(t, checks, "runtime codex").OK {
 		t.Fatalf("doctor = %+v, %v", checks, err)
 	}
+	if got := findDoctorCheck(t, checks, "runs at once"); !got.OK || !strings.HasPrefix(got.Detail, "limit unknown") {
+		t.Fatalf("doctor runs at once check = %+v", got)
+	}
 
 	writeNodeConfig(t, home, `{"unknown_field":1}`)
 	if _, _, err := resolveNodeRunTarget(home, base); err == nil || !strings.Contains(err.Error(), "unknown_field") {
@@ -227,7 +230,7 @@ func TestNodeConfigReachesRunAndDoctor(t *testing.T) {
 	if err := os.Remove(filepath.Join(home, nodeagent.NodeConfigName)); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, _, err := resolveNodeRunTarget(home, base); err != nil || cfg.Concurrency != 1 {
+	if cfg, _, err := resolveNodeRunTarget(home, base); err != nil || cfg.Concurrency != 0 {
 		t.Fatalf("without a file: %+v, %v", cfg.NodeConfig, err)
 	}
 }

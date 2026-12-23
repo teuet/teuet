@@ -134,6 +134,7 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 			}
 		}
 		if line.Usage.Tokens != nil {
+			usage.TokenParts = line.Usage.TokenParts
 			t := *line.Usage.Tokens
 			if usage.Tokens == nil || *usage.Tokens != t {
 				usage.Tokens = &t
@@ -201,7 +202,7 @@ type CumulativeUsage struct {
 }
 
 func (u *CumulativeUsage) Emit(usage plugin.Usage, emit func(plugin.Event) error) error {
-	if usage.Tokens == nil && usage.Cost == nil {
+	if usage.Tokens == nil && usage.Cost == nil && usage.TokenParts == (domain.TokenParts{}) {
 		return nil
 	}
 	if u.sent && sameUsage(u.last, usage) {
@@ -217,24 +218,24 @@ func (u *CumulativeUsage) Emit(usage plugin.Usage, emit func(plugin.Event) error
 }
 
 func cloneUsage(u plugin.Usage) *plugin.Usage {
-	out := plugin.Usage{}
-	if u.Tokens != nil {
-		tokens := *u.Tokens
-		out.Tokens = &tokens
+	for _, n := range []**int64{&u.Tokens, &u.Input, &u.CacheRead, &u.Output, &u.Turns} {
+		if *n != nil {
+			*n = new(**n)
+		}
 	}
 	if u.Cost != nil {
-		cost := *u.Cost
-		out.Cost = &cost
+		u.Cost = new(*u.Cost)
 	}
 	if u.Basis != nil {
-		basis := *u.Basis
-		out.Basis = &basis
+		u.Basis = new(*u.Basis)
 	}
-	return &out
+	return &u
 }
 
 func sameUsage(a, b plugin.Usage) bool {
-	return sameInt64(a.Tokens, b.Tokens) && sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)
+	return sameInt64(a.Tokens, b.Tokens) && sameInt64(a.Input, b.Input) &&
+		sameInt64(a.CacheRead, b.CacheRead) && sameInt64(a.Output, b.Output) &&
+		sameInt64(a.Turns, b.Turns) && sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)
 }
 
 func sameInt64(a, b *int64) bool {

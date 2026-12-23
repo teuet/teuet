@@ -69,30 +69,7 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 		{"personal", "own_only", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/node/repositories":
-					fmt.Fprint(w, `{"result":[]}`)
-				case "/api/v1/views/now":
-					fmt.Fprintf(w, `{"contract_version":%d,"nodes":{"value":[{"id":"node-test","quota_sharing":%q}]}}`, domain.ReadContractVersion, tc.sharing)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			home := t.TempDir()
-			token := filepath.Join(home, "token")
-			if err := writePrivateLine(token, "test-token"); err != nil {
-				t.Fatal(err)
-			}
-			writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, tc.isolate))
-			cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
-			deps := defaultNodeRunDeps()
-			deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }
-			checks, err := runNodeDoctor(t.Context(), home, cfg, deps)
-			if err != nil {
-				t.Fatal(err)
-			}
+			checks := doctorForNode(t, tc.isolate, fmt.Sprintf(`"quota_sharing":%q`, tc.sharing))
 			var out bytes.Buffer
 			if err := writeDoctorOutput(&out, checks, false); err != nil {
 				t.Fatal(err)
@@ -103,5 +80,56 @@ func TestDoctorWarnsSharedPoolWithoutIsolation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// doctorForNode runs doctor against a server whose Fleet view holds node-test with these fields.
+func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/node/repositories":
+			fmt.Fprint(w, `{"result":[]}`)
+		case "/api/v1/views/now":
+			fmt.Fprintf(w, `{"contract_version":%d,"nodes":{"value":[{"id":"node-test",%s}]}}`, domain.ReadContractVersion, fields)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	token := filepath.Join(home, "token")
+	if err := writePrivateLine(token, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	writeNodeConfig(t, home, fmt.Sprintf(`{"isolate_user_config":%t,"concurrency":1,"runtimes":[{"name":"fake","command":"sh","pool_id":"pool-1","models":["m1"]}]}`, isolate))
+	cfg := nodeDoctorConfig{nodeRunConfig{NodeID: "node-test", Target: targetOptions{server.URL, token}}, token}
+	deps := defaultNodeRunDeps()
+	deps.newHost = func() plugin.Host { return stubPluginHost{rt: &instructionRuntime{}} }
+	checks, err := runNodeDoctor(t.Context(), home, cfg, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checks
+}
+
+// TestDoctorRepeatsTheRunningAgentsLimit covers what doctor cannot compute: the active runs and
+// the readings of the pools belong to the agent.
+func TestDoctorRepeatsTheRunningAgentsLimit(t *testing.T) {
+	for _, tc := range []struct{ name, node, want string }{
+		{"one active run", `"healthy":true,"run_limit":"given limit (1 runs at once)"`, "limited by given limit (1 runs at once)"},
+		{"pool at its reserve", `"healthy":true,"run_limit":"pool (at reserve or unavailable; 0 more runs at once)"`, "limited by pool (at reserve or unavailable; 0 more runs at once)"},
+		{"no running agent", `"healthy":false`, "limit unknown: no running agent reports it"},
+		{"agent reports no limit", `"healthy":true`, "limit unknown: no running agent reports it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := findDoctorCheck(t, doctorForNode(t, true, tc.node), "runs at once")
+			if !check.OK || check.Detail != tc.want {
+				t.Fatalf("check = %+v, want %q", check, tc.want)
+			}
+		})
+	}
+	if got := checkRunLimit(nil).Detail; !strings.HasPrefix(got, "limit unknown: cannot read") {
+		t.Fatalf("without a readable status: %q", got)
 	}
 }

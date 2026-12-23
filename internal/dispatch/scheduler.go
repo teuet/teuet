@@ -652,6 +652,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		}
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
+		var pinned *domain.Run // the only node that has the commit of this run
 		runPools := allPools
 		var changed []string // delivered paths a merge run claims instead of the hint
 		var publicationComplete bool
@@ -691,12 +692,15 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			if run.Role == domain.RunMerge && d.Delivery == nil {
 				continue
 			}
+			if pinned, err = PinnedTo(ctx, tx, d, run); err != nil {
+				return PullResult{}, err
+			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
 				reviewed, published, err := DeliveryProgress(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
 				}
-				if !reviewed && run.ShadowProposalID == nil {
+				if !reviewed && run.ShadowProposalID == nil && pinned == nil {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -821,6 +825,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			return PullResult{}, err
 		}
 		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		if pinned != nil {
+			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
+		}
 		if run.Role == domain.RunWorker {
 			filtered.survivors, _ = limitArms(reached, dossier.KRID, filtered.survivors)
 		}
@@ -995,6 +1002,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
+		reference, err := leaseReference(ctx, tx, dossierPtr, leased, brief)
+		if err != nil {
+			return PullResult{}, err
+		}
 		if dossierPtr != nil && leased.Role == domain.RunWorker {
 			brief, err = foldPendingLiveMessages(ctx, tx, dossierPtr.ID, brief, now)
 			if err != nil {
@@ -1028,6 +1039,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
+			Reference:       reference,
 		}, nil
 	}
 
@@ -1651,9 +1663,10 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 				if message == domain.SideEffectAuthorizationRequired {
 					continue
 				}
-			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected:
+			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
 				// The target moved out from under this candidate; neither a stale base nor a
 				// speculative rejection ever counts toward the merge retry limit (SPEC §4.9).
+				// A conflict has its own rule and wake budget (domain.WakeRules).
 				continue
 			}
 			failures++
@@ -2171,10 +2184,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return "", err
 		}
 	}
-	// A rebase-only rework (lowest effort, with the rebase steps as its queued brief) gets
-	// those steps plus the targets and acceptance checks they name, not the full worker
-	// brief: goal, prior attempts and role instructions would invite a fresh attempt.
-	rebaseOnly := run.Role == domain.RunWorker && run.ShadowProposalID == nil && lowest && queued != ""
+	rebaseOnly := rebaseOnly(run, queued, lowest)
 	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
 		if run.Role == domain.RunAuditor {
 			return gateQueuedAuditBrief(ctx, tx, queued)
@@ -2424,7 +2434,7 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	var notes []string
 	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision {
 			continue
 		}
 		if note := strings.TrimSpace(*s.Payload.Note); note != "" {
@@ -2480,6 +2490,13 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 		}
 	}
 	return brief, lowest || run.LowestEffort, nil
+}
+
+// rebaseOnly reports a mechanical rebase: lowest effort, with the rebase steps as its queued
+// brief. It gets those steps plus the targets and acceptance checks they name, not the full
+// worker brief: goal, prior attempts and role instructions would invite a fresh attempt.
+func rebaseOnly(run domain.Run, queued string, lowest bool) bool {
+	return run.Role == domain.RunWorker && run.ShadowProposalID == nil && lowest && queued != ""
 }
 
 func queuedLowestEffort(row domain.AuditRow) bool {
@@ -2757,6 +2774,12 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 }
 
 func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) (domain.ID, error) {
+	if stopped, err := StoppedWorker(ctx, tx, *d); err != nil || stopped != nil {
+		if err != nil {
+			return "", err
+		}
+		return stopped.ID, nil // its checks passed, so its branch is merged
+	}
 	runs, err := tx.Runs(ctx, &d.ID)
 	if err != nil {
 		return "", err

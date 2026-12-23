@@ -21,7 +21,12 @@ type projection struct {
 	view domain.NowView
 }
 
-func (p *projection) Now(context.Context) (domain.NowView, error) { return p.view, nil }
+func (p *projection) Now(context.Context) (domain.NowView, error) {
+	view := p.view
+	view.Status = domain.NonNilSlice(view.Status)
+	return view, nil
+}
+func (p *projection) NowAll(ctx context.Context) (domain.NowView, error) { return p.Now(ctx) }
 
 func measured[T any](value T) domain.Reading[T] {
 	return domain.Measured(value, testTime)
@@ -83,60 +88,10 @@ func TestNow(t *testing.T) {
 	start := &operator{l0: &queryWatcher{projection: ops}, actor: testActor, clock: fixedClock{}}
 	startCommandSocket(t, home, start)
 
-	// Default output is compact human-readable text.
-	var textOut strings.Builder
-	if exit := Run(t.Context(), []string{"--home", home, "now"}, nil, &textOut, io.Discard); exit != 0 {
-		t.Fatalf("now text exit = %d", exit)
-	}
-	text := textOut.String()
-	for _, want := range []string{
-		"Now (as of 2026-01-02 03:04 UTC)",
-		"Inbox (2)",
-		"[P1] ask11111",
-		"due in 1h",
-		"conf2222",
-		"Waiting (3)",
-		"reason=Model tier unavailable (required tier high, offered models: alice (mid))",
-		"wait1234",
-		"3m ago",
-		"park5678",
-		`reason="Pause work"`,
-		"2h ago",
-		"old-park  parked",
-		"park_reason unavailable (" + missingParkReason + ")",
-		"Running (3)",
-		"run11111",
-		"45s ago",
-		"Unclaimed (1)",
-		"item9999",
-		"repo=repo1111",
-		"refs/heads/main",
-		"1234567",
-		"12m ago",
-		"expires in 1d",
-		"Repositories (2)",
-		"repo1111",
-		"scanned 1m ago",
-		"repo2222",
-		"unavailable (no successful repository scan)",
-		"Alerts",
-		"detectors: unavailable",
-		"nodes:     unavailable",
-		"quota:     unavailable",
-		"budget:    $0.00 (measured)",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("now text missing %q:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "Empty:") {
-		t.Errorf("non-empty sections should not appear under Empty:\n%s", text)
-	}
-
 	// --json returns the full versioned JSON view.
 	var out strings.Builder
-	if exit := Run(t.Context(), []string{"--home", home, "now", "--json"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("now --json exit = %d", exit)
+	if exit := Run(t.Context(), []string{"--home", home, "status", "--json"}, nil, &out, io.Discard); exit != 0 {
+		t.Fatalf("status --json exit = %d", exit)
 	}
 	var got struct {
 		domain.NowView
@@ -218,7 +173,7 @@ func TestNow(t *testing.T) {
 
 // TestUserOutputHasNoPhaseZero covers requirement 4: an unavailable feed's reason must
 // read as plain product wording, never leak an internal project-phase label like
-// "Phase 0" into `now` or `metrics` output (text or JSON).
+// "Phase 0" into `status` or `metrics` output (text or JSON).
 func TestUserOutputHasNoPhaseZero(t *testing.T) {
 	l0 := &projection{view: domain.NowView{
 		ContractVersion: domain.ReadContractVersion, AsOf: testTime,
@@ -239,7 +194,7 @@ func TestUserOutputHasNoPhaseZero(t *testing.T) {
 	startCommandSocket(t, home, &operator{l0: l0, actor: testActor, clock: fixedClock{}, metrics: report})
 
 	for _, args := range [][]string{
-		{"now"}, {"now", "--json"},
+		{"status"}, {"status", "--json"},
 		{"metrics"}, {"metrics", "--json"},
 	} {
 		out := runRenderCommand(t, home, args...)
@@ -258,7 +213,7 @@ func (q *queryWatcher) Repositories(context.Context) ([]domain.Repository, error
 	return q.repos, nil
 }
 
-func TestNowUnclaimedGroupingAndListing(t *testing.T) {
+func TestUnclaimedListing(t *testing.T) {
 	const (
 		repoA domain.ID = "id-repo-0000aaaa1111"
 		repoB domain.ID = "id-repo-0000bbbb2222"
@@ -278,7 +233,7 @@ func TestNowUnclaimedGroupingAndListing(t *testing.T) {
 		}
 	}
 	items := []domain.UnclaimedItem{
-		// 7 items on repoA refs/heads/feat (should group and show newest 3 + "... 4 more")
+		// 7 items on repoA refs/heads/feat
 		makeItem("feat0001", repoA, "refs/heads/feat", "1111111", 70*time.Minute),
 		makeItem("feat0002", repoA, "refs/heads/feat", "2222222", 60*time.Minute),
 		makeItem("feat0003", repoA, "refs/heads/feat", "3333333", 50*time.Minute),
@@ -286,10 +241,10 @@ func TestNowUnclaimedGroupingAndListing(t *testing.T) {
 		makeItem("feat0005", repoA, "refs/heads/feat", "5555555", 30*time.Minute),
 		makeItem("feat0006", repoA, "refs/heads/feat", "6666666", 20*time.Minute),
 		makeItem("feat0007", repoA, "refs/heads/feat", "7777777", 10*time.Minute),
-		// 2 items on repoA refs/heads/main (<= 5, no group truncation)
+		// 2 items on repoA refs/heads/main
 		makeItem("main0001", repoA, "refs/heads/main", "aaaa111", 5*time.Minute),
 		makeItem("main0002", repoA, "refs/heads/main", "aaaa222", 2*time.Minute),
-		// 6 items on repoB refs/heads/dev (should group and show newest 3 + "... 3 more")
+		// 6 items on repoB refs/heads/dev
 		makeItem("dev00001", repoB, "refs/heads/dev", "b111111", 6*time.Hour),
 		makeItem("dev00002", repoB, "refs/heads/dev", "b222222", 5*time.Hour),
 		makeItem("dev00003", repoB, "refs/heads/dev", "b333333", 4*time.Hour),
@@ -313,70 +268,19 @@ func TestNowUnclaimedGroupingAndListing(t *testing.T) {
 	}
 	startCommandSocket(t, home, &operator{l0: qw, actor: testActor, clock: fixedClock{}})
 
-	// 1. Default `teuet now`: collapses groups > 5 to newest 3 + ellipsis hint.
+	// It lists all items, newest first; supports --repo short ID and --ref filters, and --json.
 	var out strings.Builder
-	if exit := Run(t.Context(), []string{"--home", home, "now"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("now exit = %d", exit)
-	}
-	nowText := out.String()
-	for _, want := range []string{
-		"Unclaimed (15)",
-		"repo=aaaa1111  refs/heads/feat (7 items)",
-		"feat0007  repo=aaaa1111  refs/heads/feat  7777777  10m ago",
-		"feat0006  repo=aaaa1111  refs/heads/feat  6666666  20m ago",
-		"feat0005  repo=aaaa1111  refs/heads/feat  5555555  30m ago",
-		"… 4 more, `teuet now --unclaimed --all`",
-		"main0002  repo=aaaa1111  refs/heads/main  aaaa222  2m ago",
-		"main0001  repo=aaaa1111  refs/heads/main  aaaa111  5m ago",
-		"repo=bbbb2222  refs/heads/dev (6 items)",
-		"dev00006  repo=bbbb2222  refs/heads/dev  b666666  1h ago",
-		"… 3 more, `teuet now --unclaimed --all`",
-	} {
-		if !strings.Contains(nowText, want) {
-			t.Errorf("now text missing %q:\n%s", want, nowText)
-		}
-	}
-	for _, hidden := range []string{"feat0001", "feat0004", "dev00001", "dev00003"} {
-		if strings.Contains(nowText, hidden) {
-			t.Errorf("now text should hide older item %q when grouped:\n%s", hidden, nowText)
-		}
-	}
-
-	// 2. `teuet now --unclaimed`: unclaimed-only section, still grouped when > 5.
-	out.Reset()
-	if exit := Run(t.Context(), []string{"--home", home, "now", "--unclaimed"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("now --unclaimed exit = %d", exit)
-	}
-	unclaimedOnly := out.String()
-	if strings.Contains(unclaimedOnly, "Alerts") || strings.Contains(unclaimedOnly, "Empty:") {
-		t.Errorf("now --unclaimed should omit non-unclaimed sections:\n%s", unclaimedOnly)
-	}
-	if !strings.Contains(unclaimedOnly, "… 4 more, `teuet now --unclaimed --all`") {
-		t.Errorf("now --unclaimed should still collapse >5 groups:\n%s", unclaimedOnly)
-	}
-
-	// 3. `teuet now --unclaimed --all`: expands all 15 items without truncation.
-	out.Reset()
-	if exit := Run(t.Context(), []string{"--home", home, "now", "--unclaimed", "--all"}, nil, &out, io.Discard); exit != 0 {
-		t.Fatalf("now --unclaimed --all exit = %d", exit)
-	}
-	allText := out.String()
-	if strings.Contains(allText, "… ") {
-		t.Errorf("now --unclaimed --all should not truncate:\n%s", allText)
-	}
-	for _, want := range []string{"feat0001", "feat0007", "main0001", "dev00001", "dev00006"} {
-		if !strings.Contains(allText, want) {
-			t.Errorf("now --unclaimed --all missing %q:\n%s", want, allText)
-		}
-	}
-
-	// 4. `teuet unclaimed`: lists all items; supports --repo short ID and --ref filters, and --json.
-	out.Reset()
 	if exit := Run(t.Context(), []string{"--home", home, "unclaimed"}, nil, &out, io.Discard); exit != 0 {
 		t.Fatalf("unclaimed exit = %d", exit)
 	}
-	if out.String() != allText {
-		t.Fatalf("unclaimed listing should show all items:\n%s", &out)
+	allText := out.String()
+	at := 0
+	for _, want := range []string{"Unclaimed (15)", "feat0007  repo=aaaa1111  refs/heads/feat  7777777  10m ago", "feat0001", "main0002", "main0001", "dev00006", "dev00001"} {
+		i := strings.Index(allText[at:], want)
+		if i < 0 {
+			t.Fatalf("unclaimed listing lacks %q after byte %d:\n%s", want, at, allText)
+		}
+		at += i
 	}
 	for _, flag := range []string{"--all", "--all=false"} {
 		if got := runRenderCommand(t, home, "unclaimed", flag, "--text"); got != allText {
@@ -404,16 +308,8 @@ func TestNowUnclaimedGroupingAndListing(t *testing.T) {
 }
 
 func TestTerminalSaysWhatIsNeeded(t *testing.T) {
-	now := func(waits ...domain.DossierWait) string {
-		return formatNowWithOptions(encodeNow(domain.NowView{AsOf: testTime, Waiting: measured(waits)}), false)
-	}
-	delivered := func(id domain.ID, on domain.WaitingOn) domain.DossierWait {
-		return domain.DossierWait{DossierID: id, State: domain.DossierDelivered, WaitingOn: on, Since: testTime}
-	}
 	noNode := domain.DossierWait{DossierID: "gpu-item", State: domain.DossierOpen, WaitingOn: domain.WaitNode, Since: testTime,
 		Detail: &domain.WaitDetail{Token: kernel.CapabilityWaitPrefix + "gpu"}}
-	approval := delivered("alice-item", domain.WaitHuman)
-	approval.Detail = &domain.WaitDetail{Token: kernel.ApprovalWait}
 	item := func(changed string, independence domain.ReviewerIndependence, wait *domain.DossierWait) string {
 		return formatDossierView(encodeDossier(domain.DossierView{
 			AsOf:    testTime,
@@ -428,17 +324,8 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 
 	const outside, sameVendor = "(intent rev 1, just now)  Changed on the external system\n", "same vendor as the author"
 	for _, tc := range []struct{ name, text, want, not string }{
-		{"decisions of a person only", now(
-			delivered("alice-item", domain.WaitHuman), delivered("review-item", domain.WaitNone),
-			delivered("node-item", domain.WaitNode), delivered("outside-item", domain.WaitExternal),
-			domain.DossierWait{DossierID: "open-item", State: domain.DossierOpen, WaitingOn: domain.WaitHuman, Since: testTime},
-			delivered("bob-item", domain.WaitHuman)),
-			"  awaiting approve/reject: " + "ice-item, bob-item\n", ""},
-		{"no decision due", now(delivered("review-item", domain.WaitNone)), "waiting_on=none", "awaiting approve/reject"},
 		{"delivery from outside", item(kernel.ChangedOutside, "", nil), outside, sameVendor},
 		{"delivery of a worker", item("Adds a flag", domain.ReviewerSessionOnly, nil), sameVendor, "external system"},
-		{"approval without a check", now(approval), "reason=" + kernel.ApprovalWait + "\n  awaiting approve/reject: ", ""},
-		{"missing capability in now", now(noNode), "reason=no node offers the capability gpu\n", ""},
 		{"missing capability of the item", item("", "", &noNode), "Reason:     no node offers the capability gpu\n", ""},
 		{"cost cap", help.String(), "it limits nothing", "spend cap"},
 	} {
@@ -450,7 +337,7 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 	}
 }
 
-func TestNowEmptyAndCollapsed(t *testing.T) {
+func TestStatusJSONKeepsEmptyLists(t *testing.T) {
 	p := &projection{view: domain.NowView{
 		ContractVersion: domain.ReadContractVersion,
 		AsOf:            testTime,
@@ -462,7 +349,7 @@ func TestNowEmptyAndCollapsed(t *testing.T) {
 	}}
 	home := t.TempDir()
 	startCommandSocket(t, home, &operator{l0: p})
-	data := runRenderCommand(t, home, "now", "--json")
+	data := runRenderCommand(t, home, "status", "--json")
 	var rows struct {
 		Inbox      domain.Reading[json.RawMessage] `json:"inbox"`
 		ActiveRuns domain.Reading[json.RawMessage] `json:"active_runs"`
@@ -473,15 +360,6 @@ func TestNowEmptyAndCollapsed(t *testing.T) {
 	for _, row := range []domain.Reading[json.RawMessage]{rows.Inbox, rows.ActiveRuns} {
 		if row.Value == nil || string(*row.Value) != "[]" {
 			t.Fatalf("inbox and runs should render as measured empty: %s", data)
-		}
-	}
-	text := runRenderCommand(t, home, "now", "--text")
-	if !strings.Contains(text, "Empty: Inbox, Waiting, Running, Unclaimed, Repositories") {
-		t.Fatalf("empty sections should collapse:\n%s", text)
-	}
-	for _, header := range []string{"Inbox (", "Waiting (", "Running (", "Unclaimed (", "Repositories ("} {
-		if strings.Contains(text, header) {
-			t.Errorf("empty section header %q should be collapsed:\n%s", header, text)
 		}
 	}
 }
@@ -541,7 +419,7 @@ func testLocalDossierShow(t *testing.T) {
 	}
 	home := t.TempDir()
 	startCommandSocket(t, home, &operator{l0: &routes{dossiers: map[domain.ID]domain.Dossier{d.ID: d}}, actor: testActor, clock: fixedClock{}})
-	text := runRenderCommand(t, home, "dossier", "show", string(d.ID), "--text")
+	text := runRenderCommand(t, home, "show", string(d.ID), "--text")
 	for _, want := range []string{
 		"Dossier 12345678 (rev 4)",
 		"State:      delivered (waiting_on: human)",
@@ -662,9 +540,9 @@ func TestOperatorTextSummaries(t *testing.T) {
 			steer: steer.Result{Outcome: steer.Applied, CurrentRev: 4, Steer: &domain.Steer{ID: "id-s-0000ffff6666", DossierID: "id-d-0000cccc3333", Scope: domain.SteerPark}},
 			want:  "steer ffff6666 applied to dossier cccc3333 (scope=park, rev 4)"},
 		{args: strings.Fields("steer --scope park --dossier id-d-0000cccc3333 --base-rev 5 --reason Pause"),
-			steer: steer.Result{Outcome: steer.RateLimited, CurrentRev: 5},
-			want:  "steer rate-limited on dossier cccc3333 (current rev 5)",
-			err:   "corrective steer rate limit reached"},
+			steer: steer.Result{Outcome: steer.RateLimited, CurrentRev: 5, RetryAt: ptr(time.Date(2026, 1, 2, 3, 34, 5, 0, time.UTC))},
+			want:  "steer rate-limited on dossier cccc3333 (current rev 5): interrupting correction limit reached; next accepted at 2026-01-02T03:34:05Z; use `teuet say` to reach the running worker without ending it",
+			err:   "interrupting correction limit reached"},
 		{args: strings.Fields("verdict --dossier id-d-0000cccc3333 --intent-rev 2 --artifact abcdef0123456789 --decision approve --reason LGTM"),
 			want: `verdict v-1 approve on dossier cccc3333 (intent rev 2, artifact abcdef012345): "LGTM"`},
 		{args: []string{"ask", "open", "--kind", "authorization", "--dossier", "d-1", "--question", "Deploy?", "--tier", "P1", "--option", "yes"},
@@ -692,22 +570,5 @@ func TestOperatorTextSummaries(t *testing.T) {
 				t.Fatalf("summary = %q, want %q", &out, tc.want+"\n")
 			}
 		})
-	}
-}
-
-func TestSupervisorAskExcludedFromInboxCount(t *testing.T) {
-	at := time.Date(2030, 1, 2, 3, 4, 0, 0, time.UTC)
-	view := domain.NowView{
-		AsOf:           at,
-		SupervisorAsks: []domain.Ask{{ID: "alice-held", Question: "Review the retry logs?", SupervisorSince: &at}},
-		Inbox: domain.Measured([]domain.InboxGroup{{Addressee: "alice", Asks: []domain.Ask{
-			{ID: "alice-owner", Question: "Decide whether to retry.", OwnerReason: "The logs were checked."},
-		}}}, at),
-	}
-	got := formatNowWithOptions(encodeNow(view), false)
-	for _, want := range []string{"Inbox (1)", "with the supervisor since", "The logs were checked."} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("missing %q in %s", want, got)
-		}
 	}
 }

@@ -137,6 +137,12 @@ func (c *Client) TeamView(ctx context.Context, filter kernel.TeamFilter) (domain
 	return getVersionedView[domain.TeamView](ctx, c, "/api/v1/views/team", q)
 }
 
+func (c *Client) Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error) {
+	q := url.Values{}
+	setQueryID(q, "kr_id", keyResultID)
+	return get[[]domain.RecordedDecision](ctx, c, "/api/v1/views/decisions", q)
+}
+
 func (c *Client) EfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	return getVersionedView[domain.EfficiencyView](ctx, c, "/api/v1/views/efficiency", windowQuery(window))
 }
@@ -398,7 +404,15 @@ func (c *Client) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (ke
 // RepositoryIDs lists the repositories currently registered with the kernel (N7).
 // A nil list means the watcher's node RPC has no repository listing route.
 func (c *Client) RepositoryIDs(ctx context.Context) ([]domain.ID, error) {
-	ids, err := send[[]domain.ID](ctx, c, "/node/repositories", struct{}{})
+	return optionalNodeList[domain.ID](ctx, c, "/node/repositories", struct{}{})
+}
+
+func (c *Client) MatchRepository(ctx context.Context, key string) ([]domain.ID, error) {
+	return optionalNodeList[domain.ID](ctx, c, "/node/match-repository", key)
+}
+
+func optionalNodeList[T any](ctx context.Context, c *Client, path string, body any) ([]T, error) {
+	ids, err := send[[]T](ctx, c, path, body)
 	var failure *rpcError
 	if errors.As(err, &failure) && failure.status == http.StatusNotFound && failure.code == "" {
 		return nil, nil

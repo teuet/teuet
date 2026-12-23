@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,21 +187,29 @@ func TestOwnerCanResolveByVerdict(t *testing.T) {
 
 func TestCorrectionLimitByAuthorAndWindow(t *testing.T) {
 	f := newFixture(t, domain.DossierOpen)
-	submit(t, f, peer, approach(1, "first"), testEpoch, Applied)
-	submit(t, f, peer, goal(2, "second"), testEpoch.Add(time.Minute), Applied)
-	submit(t, f, peer, priority(3, 2), testEpoch.Add(2*time.Minute), Applied)
+	// Non-interrupting corrections before work starts do not use up the limit.
+	submit(t, f, peer, approach(1, "pre-first"), testEpoch, Applied)
+	submit(t, f, peer, goal(2, "pre-second"), testEpoch, Applied)
+	f.interrupts = true
+	submit(t, f, peer, approach(3, "first"), testEpoch, Applied)
+	submit(t, f, peer, goal(4, "second"), testEpoch.Add(time.Minute), Applied)
+	submit(t, f, peer, priority(5, 2), testEpoch.Add(2*time.Minute), Applied)
 	before := f.read(t)
-	third := submit(t, f, peer, approach(4, "third"), testEpoch.Add(CorrectionWindow-time.Microsecond), RateLimited)
+	third := submit(t, f, peer, approach(6, "third"), testEpoch.Add(CorrectionWindow-time.Microsecond), RateLimited)
 	after := f.read(t)
 	events := after.events(domain.EventSteerRateLimited)
-	if third.CurrentRev != 4 || third.Steer != nil || !reflect.DeepEqual(before.dossier, after.dossier) ||
+	wantRetry := testEpoch.Add(CorrectionWindow)
+	if third.CurrentRev != 6 || third.Steer != nil || third.RetryAt == nil || !third.RetryAt.Equal(wantRetry) ||
+		!strings.Contains(third.RateLimitMessage(), wantRetry.UTC().Format(time.RFC3339)) ||
+		!strings.Contains(third.RateLimitMessage(), "teuet say") ||
+		!reflect.DeepEqual(before.dossier, after.dossier) ||
 		!reflect.DeepEqual(before.steers, after.steers) || len(events) != 1 ||
-		events[0].Detail.ReasonCode != "consolidate_intent_revision" || events[0].Detail.ActiveCorrection {
+		events[0].Detail.ReasonCode != "interrupting_correction_limit" || events[0].Detail.ActiveCorrection {
 		t.Fatalf("rate limit response=%+v snapshot=%+v", third, after)
 	}
-	submit(t, f, peer, approach(4, "third"), testEpoch.Add(CorrectionWindow), Applied)
-	first := after.steers[1]
-	submit(t, f, session, goal(5, "L3 correction", first.ID), testEpoch.Add(CorrectionWindow), Applied)
+	submit(t, f, peer, approach(6, "third"), testEpoch.Add(CorrectionWindow), Applied)
+	first := after.steers[3]
+	submit(t, f, session, goal(7, "L3 correction", first.ID), testEpoch.Add(CorrectionWindow), Applied)
 }
 
 func TestReciprocalReversalWindowWithInterveningEdit(t *testing.T) {
@@ -312,6 +321,7 @@ func TestAskClassificationComesFromLedger(t *testing.T) {
 
 func TestRoutingSteersHaveTheirOwnPositionAndCorrectionBudget(t *testing.T) {
 	f := newFixture(t, domain.DossierOpen)
+	f.interrupts = true
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
 	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	route := func(base domain.Revision, runtime string, overrides ...domain.ID) Request {
@@ -335,6 +345,7 @@ func TestRoutingSteersHaveTheirOwnPositionAndCorrectionBudget(t *testing.T) {
 	submit(t, f, bob, route(6, "bob", lastRoute.Steer.ID), testEpoch, Applied)
 	submit(t, f, alice, goal(7, "Write the report in French"), testEpoch, RateLimited)
 	f = newFixture(t, domain.DossierOpen)
+	f.interrupts = true
 	submit(t, f, alice, goal(1, "Write the report"), testEpoch, Applied)
 	submit(t, f, alice, goal(2, "Write the report in English"), testEpoch, Applied)
 	submit(t, f, alice, route(3, "alice"), testEpoch, Applied)

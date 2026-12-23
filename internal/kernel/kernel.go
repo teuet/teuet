@@ -112,6 +112,7 @@ type ReviewDisposition struct {
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
 type RunReceipt struct {
+	domain.TokenParts
 	Review         *ReviewDisposition `json:",omitempty"`
 	RunID          domain.ID
 	LeaseEpoch     int64
@@ -298,6 +299,8 @@ type PullLeaseResult struct {
 	ChangedPaths []string `json:",omitempty"`
 	// WallCap is the dossier wall-time cap when set; the node bounds one run by it.
 	WallCap *time.Duration `json:",omitempty"`
+	// Reference is the block about upstream items and decisions; the node adds it once to the prompt.
+	Reference dispatch.Reference `json:",omitzero"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition
@@ -379,6 +382,8 @@ type HeartbeatRequest struct {
 	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
 	// so the node owner sees it; empty once neither holds.
 	ConfigError string `json:"config_error,omitempty"`
+	// RunLimit states in one line what currently limits starting another run on this node.
+	RunLimit string `json:"run_limit,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
@@ -786,6 +791,7 @@ type Queries interface {
 	ViewEvidence(ctx context.Context, scope string, window domain.TimeRange) (domain.Evidence, error)
 	EvolutionView(context.Context) (domain.EvolutionView, error)
 	TeamView(context.Context, TeamFilter) (domain.TeamView, error)
+	Decisions(context.Context, *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error)
 	L3Status(context.Context, domain.Principal) (domain.HostedL3Lease, error)
 	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,
@@ -859,5 +865,5 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		executor := *cfg.LocalExecutor
 		cfg.LocalExecutor = &executor
 	}
-	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time)}
+	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time), processGone: make(map[domain.ID]map[domain.ID]bool)}
 }

@@ -91,6 +91,7 @@ type Database interface {
 // AfterRev is exclusive and ThroughRev inclusive. A revision bound selects only revision-bearing rows.
 type AuditFilter struct {
 	Window     domain.TimeRange
+	EntityID   *domain.ID
 	DossierID  *domain.ID
 	Kinds      []domain.EventKind
 	AfterRev   *domain.Revision
@@ -100,6 +101,7 @@ type AuditFilter struct {
 // Reader reads one snapshot. Lists have deterministic order by primary key, except Audit and Outbox
 // which use cursor order. A nil list filter selects all rows (SPEC §7.1, §11.2, §13–§14).
 type Reader interface {
+	TokenReport(context.Context, domain.TimeRange, bool) (domain.TokenReport, error)
 	Objective(context.Context, domain.ID) (domain.Objective, error)
 	KeyResult(context.Context, domain.ID) (domain.KeyResult, error)
 	Dossier(context.Context, domain.ID) (domain.Dossier, error)

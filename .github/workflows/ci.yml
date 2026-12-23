@@ -62,7 +62,7 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: test -race
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./... # the kernel package alone comes close to the default of 10 minutes
 
   t0-invariant:
     # Anti-drag guard: an all-auto T=0 envelope must finish an objective with zero human touch.

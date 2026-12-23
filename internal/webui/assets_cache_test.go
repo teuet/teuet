@@ -62,6 +62,9 @@ func TestStaticAssetsImmutableAndCompressed(t *testing.T) {
 
 	// A client that does not say it accepts gzip gets the plain body back uncompressed.
 	plainReq := get("/startup.js?v="+AssetsVersion(), nil)
+	if string(plain) != plainReq.Body.String() {
+		t.Fatal("decoded startup bundle differs from the plain response")
+	}
 	if got := plainReq.Header().Get("Content-Encoding"); got != "" {
 		t.Errorf("GET /startup.js without Accept-Encoding: gzip Content-Encoding = %q, want empty", got)
 	}

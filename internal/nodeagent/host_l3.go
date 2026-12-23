@@ -179,6 +179,11 @@ func ReadL3Attention(stateDir string, member domain.ID) domain.L3AttentionKind {
 }
 
 type hostL3Supervisor struct {
+	heartbeatMu   sync.Mutex
+	usagePath     string
+	usage         domain.HostedTokenUsage
+	finishedUsage []domain.HostedTokenUsage
+
 	cfg            Config
 	spec           HostL3Spec
 	client         KernelClient
@@ -346,6 +351,31 @@ func shellQuoteAll(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
+func (h *hostL3Supervisor) observeUsage(path string, usage domain.HostedTokenUsage) {
+	if usage.Session == "" {
+		usage.Session = h.usage.Session
+		h.usage = usage
+		return
+	}
+	if h.usage.Session != "" && h.usage.Session != usage.Session {
+		h.finishUsage()
+	}
+	h.usagePath, h.usage = path, usage
+}
+
+func (h *hostL3Supervisor) finishUsage() {
+	if h.usage.Session == "" {
+		return
+	}
+	usage := h.usage
+	if h.usagePath != "" {
+		_, _, usage = readClaudeTranscript(h.usagePath)
+	}
+	usage.Session, usage.Final = h.usage.Session, true
+	h.finishedUsage = append(h.finishedUsage, usage)
+	h.usagePath, h.usage = "", domain.HostedTokenUsage{}
+}
+
 // Retire the old path before another launch, including after an ambiguous start.
 func (h *hostL3Supervisor) stopSession() error {
 	if h.sessionPath == "" {
@@ -359,6 +389,7 @@ func (h *hostL3Supervisor) stopSession() error {
 		h.wait.Wait()
 		h.cmd = nil
 	}
+	h.finishUsage()
 	if err := os.Remove(h.sessionPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -629,7 +660,8 @@ func (h *hostL3Supervisor) tick(ctx context.Context) (restartAttempted, restartO
 	}
 	if err := h.acquireLease(ctx); err != nil {
 		if h.leaseEpoch > 0 && (errors.Is(err, kernel.ErrStaleEpoch) || errors.Is(err, kernel.ErrHostL3LeaseHeld) || errors.Is(err, kernel.ErrForbidden)) {
-			h.stopped, h.leaseEpoch = true, 0
+			// Keep the session's epoch for reporting its final usage.
+			h.stopped = true
 			return false, false, false, fmt.Errorf("hosting stopped: %w", errors.Join(err, h.stopSession()))
 		}
 		return false, false, false, err
@@ -700,8 +732,18 @@ func (h *hostL3Supervisor) report(restartAttempted, restartOK, rotated bool) dom
 	// L0 clears the streak on any healthy report. Keep reporting unavailable
 	// during backoff and until the replacement has stayed up for ten minutes.
 	recovering := h.restartCount > 0
+	usage := append([]domain.HostedTokenUsage{}, h.finishedUsage...)
+	if h.stopped {
+		if len(usage) == 0 {
+			return domain.HostedL3Report{}
+		}
+		return domain.HostedL3Report{MemberID: h.spec.Member, Epoch: epoch, Usage: usage}
+	}
+	if h.usage.Session != "" {
+		usage = append(usage, h.usage)
+	}
 	return domain.HostedL3Report{
-		MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: recovering || !h.alive(),
+		Usage: usage, MemberID: h.spec.Member, Epoch: epoch, SessionID: sessionID, Exited: recovering || !h.alive(),
 		RestartAttempted: restartAttempted, RestartOK: restartOK, Rotated: rotated && !recovering,
 		AttentionKind: attention, ContextLeftPct: pct, ContextUnavailableReason: reason,
 	}

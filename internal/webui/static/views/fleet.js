@@ -263,6 +263,7 @@ function nodeBand() {
     el("span", { class: "fleet-band-name mono" }),
     el("span", { class: "fleet-band-owner muted" }),
     el("span", { class: "fleet-band-runtimes muted" }),
+    el("span", { class: "fleet-band-limit muted" }),
     el("span", { class: "fleet-band-quota muted" }),
     el("span", { class: "fleet-band-version muted mono" }),
     el("span", { class: "fleet-band-instance muted mono" }),
@@ -303,12 +304,13 @@ function nodeOwnerText(label, owner) {
 }
 
 function nodeBandUpdate(band, node, pools, targetVersion) {
-  const [name, owner, runtimes, quota, version, instance, beat] = band.children;
+  const [name, owner, runtimes, limit, quota, version, instance, beat] = band.children;
   const label = nodeLabel(node);
   setText(name, label);
   name.title = String(node.id ?? "");
   setText(owner, nodeOwnerText(label, node.owner));
   setText(runtimes, nodeRuntimes(node, pools).join(", ") || "—");
+  setText(limit, node.run_limit || "");
   // Said once here instead of on every pool row below when they all share it.
   setText(quota, nodeQuotaStale(pools) ? humanToken("reason", PROBE_STALE) : "");
   setText(version, nodeVersionText(node, targetVersion));

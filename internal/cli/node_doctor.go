@@ -230,6 +230,21 @@ func checkServerReachable(regErr error) doctorCheck {
 	return doctorCheck{Name: "server", OK: true, Detail: "reachable"}
 }
 
+// checkRunLimit repeats what the running agent last reported to limit it. Doctor decides nothing
+// itself: it does not know the active runs or the readings of the pools.
+func checkRunLimit(node *domain.NodeStatus) doctorCheck {
+	check := doctorCheck{Name: "runs at once", OK: true}
+	switch {
+	case node == nil:
+		check.Detail = "limit unknown: cannot read this node's status; supply a viewer token with --viewer-token-file"
+	case !node.Healthy || node.RunLimit == "":
+		check.Detail = "limit unknown: no running agent reports it"
+	default:
+		check.Detail = "limited by " + node.RunLimit
+	}
+	return check
+}
+
 // logDoctorWarnings runs the same checks `teuet node doctor` reports and logs one
 // line per warning or failed check, without blocking `node run` (SPEC §9.3): a joining machine
 // should see its environment traps, not be refused work over them.
@@ -289,8 +304,13 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 	for _, spec := range cfg.Runtimes {
 		checks = append(checks, modelTierChecks(spec, deps.clock.Now())...)
 	}
+	var node *domain.NodeStatus
+	if regErr == nil {
+		node = readNodeStatus(ctx, home, cfg.NodeID, target, options.viewerTokenFile)
+	}
+	checks = append(checks, checkRunLimit(node))
 	if regErr == nil && !cfg.IsolateUserConfig && len(cfg.Runtimes) > 0 {
-		checks = append(checks, doctorInstructionChecks(ctx, home, cfg, target, options.viewerTokenFile, deps.newHost)...)
+		checks = append(checks, doctorInstructionChecks(ctx, cfg, node, deps.newHost)...)
 	}
 	report := nodeagent.InspectRoots(filepath.Join(home, worktreeDir), filepath.Join(home, stateName, "runs"), filepath.Join(home, casName))
 	for path, size := range report.Bytes {
@@ -322,32 +342,42 @@ func checkRuntimeQualification(ctx context.Context, host plugin.Host, spec nodea
 	return check
 }
 
-func doctorInstructionChecks(ctx context.Context, home string, cfg nodeRunConfig, target clientTarget, viewerTokenFile string, newHost func() plugin.Host) []doctorCheck {
+// readNodeStatus reads the node as the Fleet view shows it, which takes a viewer token. It returns
+// nil if that fails.
+func readNodeStatus(ctx context.Context, home string, id domain.ID, target clientTarget, viewerTokenFile string) *domain.NodeStatus {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	unavailable := doctorCheck{Name: "personal config", OK: true, Warning: true,
-		Detail: "quota sharing unavailable; supply a viewer token with --viewer-token-file"}
 	viewerTarget, err := resolveTarget(home, targetOptions{server: target.BaseURL, tokenFile: viewerTokenFile}, domain.PrincipalHuman)
 	if err != nil {
-		return []doctorCheck{unavailable}
+		return nil
 	}
 	viewer, err := api.NewClient(viewerTarget.ClientConfig)
 	if err != nil {
-		return []doctorCheck{unavailable}
+		return nil
 	}
 	view, err := viewer.NowAll(ctx)
 	if err != nil || view.Nodes.Value == nil {
-		return []doctorCheck{unavailable}
+		return nil
 	}
-	i := slices.IndexFunc(*view.Nodes.Value, func(node domain.NodeStatus) bool { return node.ID == cfg.NodeID })
-	if i < 0 {
-		return []doctorCheck{unavailable}
+	nodes := *view.Nodes.Value
+	if i := slices.IndexFunc(nodes, func(node domain.NodeStatus) bool { return node.ID == id }); i >= 0 {
+		return &nodes[i]
 	}
-	quota := (*view.Nodes.Value)[i].QuotaSharing
+	return nil
+}
+
+func doctorInstructionChecks(ctx context.Context, cfg nodeRunConfig, node *domain.NodeStatus, newHost func() plugin.Host) []doctorCheck {
+	if node == nil {
+		return []doctorCheck{{Name: "personal config", OK: true, Warning: true,
+			Detail: "quota sharing unavailable; supply a viewer token with --viewer-token-file"}}
+	}
+	quota := node.QuotaSharing
 	if quota != domain.QuotaTeamPool {
 		return nil
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	host := newHost()
 	var checks []doctorCheck
 	for _, spec := range cfg.Runtimes {

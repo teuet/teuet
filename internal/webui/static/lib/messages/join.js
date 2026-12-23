@@ -5,8 +5,8 @@ export const messages = {
   "join.title": { en: "Join the team", zh: "加入团队" },
   "join.heading": { en: "Join the team", zh: "加入团队" },
   "join.intro": {
-    en: "This link was minted for you and works once. Pick your platform below, run the commands in order, or hand the last block to your coding agent.",
-    zh: "此链接为你专属生成，且仅可使用一次。请在下面选择你的平台，按顺序执行命令，或把最后一块直接交给你的编码 agent。",
+    en: "This link was minted for you and works once. Pick your platform and run the commands below.",
+    zh: "此链接为你专属生成，且仅可使用一次。请在下面选择你的平台并执行命令。",
   },
   "join.missingToken": {
     en: "This page needs the invite token in the link's fragment (after #). Ask whoever invited you for a fresh link from `teuet token mint --invite`.",
@@ -25,8 +25,14 @@ export const messages = {
   "join.platform.wsl": { en: "WSL (Windows)", zh: "WSL（Windows）" },
   "join.step.install": { en: "1. Install the CLI", zh: "1. 安装命令行工具" },
   "join.step.join": { en: "2. Join the team", zh: "2. 加入团队" },
-  "join.step.service": { en: "3. Run as a background service", zh: "3. 以后台服务方式运行" },
-  "join.step.agent": { en: "Give this to your coding agent", zh: "交给你的编码 agent" },
+  "join.pasteLink": {
+    en: "In your team's checkout, run this and paste the whole link at the hidden prompt. Wait until this machine is ready.",
+    zh: "在团队仓库中运行，并在隐藏输入提示处粘贴完整链接。等待此机器就绪。",
+  },
+  "join.legacyLink": {
+    en: "Save the text after # in a private file named invite.token. Ask your inviter for your member ID.",
+    zh: "将 # 后的内容存入私有文件 invite.token，向邀请人索取成员 ID。",
+  },
   "join.installFallback": {
     en: "Fallback: build from source with `go install github.com/teuet/teuet/cmd/teuet@latest`.",
     zh: "备用方案：使用 `go install github.com/teuet/teuet/cmd/teuet@latest` 从源码构建。",
@@ -36,16 +42,16 @@ export const messages = {
     zh: "请在 WSL 终端中运行（而非 PowerShell 或 cmd.exe）：安装脚本是 POSIX shell 脚本。",
   },
   "join.service.macos": {
-    en: "Installs a launchd LaunchAgent, so it keeps running after you close this terminal and across reboots.",
-    zh: "将安装一个 launchd LaunchAgent，关闭此终端或重启后仍会继续运行。",
+    en: "Installs a background service with launchd.",
+    zh: "通过 launchd 安装后台服务。",
   },
   "join.service.linux": {
-    en: "Installs a systemd --user unit, so it keeps running after you close this terminal and across reboots.",
-    zh: "将安装一个 systemd --user 单元，关闭此终端或重启后仍会继续运行。",
+    en: "Installs a background service with systemd --user.",
+    zh: "通过 systemd --user 安装后台服务。",
   },
   "join.service.wsl": {
-    en: "Installs a systemd --user unit inside WSL — first enable systemd there (`systemd=true` under `[boot]` in /etc/wsl.conf, then `wsl --shutdown` and reopen it) if `teuet node service install` reports systemd is missing. This step has no effect run from native Windows.",
-    zh: "将在 WSL 内安装一个 systemd --user 单元——如果 `teuet node service install` 报告找不到 systemd，请先在 /etc/wsl.conf 的 [boot] 下设置 `systemd=true`，然后执行 `wsl --shutdown` 并重新打开。此步骤在原生 Windows 下无效。",
+    en: "Installs a systemd --user unit inside WSL. If systemd is missing, set `systemd=true` under `[boot]` in /etc/wsl.conf, run `wsl --shutdown` and reopen WSL.",
+    zh: "在 WSL 中安装 systemd --user 单元。若缺少 systemd，在 /etc/wsl.conf 的 `[boot]` 下设置 `systemd=true`，运行 `wsl --shutdown` 后重新打开 WSL。",
   },
   "join.copy": { en: "Copy", zh: "复制" },
   "join.copied": { en: "Copied", zh: "已复制" },

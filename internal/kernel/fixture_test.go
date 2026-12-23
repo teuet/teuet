@@ -351,6 +351,10 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	return nil
 }
 
+func (tx *testTx) TokenReport(context.Context, domain.TimeRange, bool) (domain.TokenReport, error) {
+	return domain.TokenReport{}, nil
+}
+
 type testTx struct {
 	proposals []domain.Proposal
 	store.Tx
@@ -514,6 +518,21 @@ func (tx *testTx) Conflicts(_ context.Context, dossier *domain.ID) ([]domain.Ste
 	}), nil
 }
 
+func (tx *testTx) InsertConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
+	tx.conflicts = append(tx.conflicts, conflict)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) ResolveConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
+	for i := range tx.conflicts {
+		if tx.conflicts[i].ID == conflict.ID {
+			tx.conflicts[i] = conflict
+			return tx.AppendEvent(ctx, event)
+		}
+	}
+	return store.ErrNotFound
+}
+
 func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer
 	for _, s := range tx.steers {
@@ -576,7 +595,7 @@ func (tx *testTx) Audit(_ context.Context, f store.AuditFilter) ([]domain.AuditR
 		tx.teamScanCalls++
 	}
 	return slices.DeleteFunc(slices.Clone(tx.events), func(ev domain.AuditRow) bool {
-		return (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
+		return (f.EntityID != nil && *f.EntityID != ev.EntityID) || (f.DossierID != nil && !sameOptional(f.DossierID, ev.DossierID)) ||
 			(len(f.Kinds) != 0 && !slices.Contains(f.Kinds, ev.Kind)) ||
 			(f.AfterRev != nil && (ev.DossierRev == nil || *ev.DossierRev <= *f.AfterRev)) ||
 			(f.ThroughRev != nil && (ev.DossierRev == nil || *ev.DossierRev > *f.ThroughRev)) ||

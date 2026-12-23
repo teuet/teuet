@@ -1,0 +1,415 @@
+package kernel
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/teuet/teuet/internal/audit"
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// ruleEvent is one event with a rule in domain.WakeRules. It counts once per subject, the run,
+// delivery or item it is about.
+type ruleEvent struct {
+	cause   domain.WakeCause
+	subject domain.ID
+	detail  string // what a coordinator needs to know
+}
+
+// What a rule did, recorded after the cause in the reason of rule.applied.
+const (
+	ruleChecks    = "checks_queued"
+	ruleResumed   = "resumed"
+	ruleRestarted = "restarted"
+	ruleRequeued  = "requeued"
+	ruleReplayed  = "replayed"
+	ruleWokeL2    = "woke_l2"
+	ruleEscalated = "escalated"
+)
+
+// applyRule handles ev in the transaction of the event (SPEC §4.2): act as often per goal
+// revision as domain.WakeRules allows, and then wake L2.
+func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Dossier, string, error)) (domain.Dossier, error) {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return d, nil
+	}
+	handled, err := c.handledSubjects(d.ID, ev.cause)
+	if err != nil || handled[ev.subject] != "" {
+		return d, err
+	}
+	if len(handled) >= domain.WakeRules[ev.cause].Times {
+		return c.wakeForRule(d, ev)
+	}
+	d, did, err := act()
+	if err != nil {
+		return d, err
+	}
+	return d, c.recordRule(d.ID, ev, did)
+}
+
+// handledSubjects returns what was last done about each subject of cause since the last goal change.
+func (c command) handledSubjects(id domain.ID, cause domain.WakeCause) (map[domain.ID]string, error) {
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRuleApplied, domain.EventIntentRevised}})
+	handled := make(map[domain.ID]string)
+	for _, row := range rows {
+		if row.Kind == domain.EventIntentRevised {
+			clear(handled)
+		} else if did, ok := strings.CutPrefix(row.Detail.ReasonCode, string(cause)+":"); ok {
+			handled[row.Detail.RelatedIDs[0]] = did
+		}
+	}
+	return handled, err
+}
+
+func (c command) recordRule(id domain.ID, ev ruleEvent, did string) error {
+	return c.tx.AppendEvent(c.ctx, c.ruleRow(domain.EntityDossier, id, id, ev, did))
+}
+
+func (c command) ruleRow(kind domain.EntityKind, entity, dossier domain.ID, ev ruleEvent, did string) domain.AuditRow {
+	c.actor = l0
+	row := c.event(domain.EventRuleApplied, kind, entity, &dossier)
+	row.Detail.ReasonCode, row.Detail.RelatedIDs = string(ev.cause)+":"+did, []domain.ID{ev.subject}
+	if ev.detail != "" {
+		raw, _ := json.Marshal(ev.detail)
+		row.Detail.Changes = []domain.FieldChange{{Field: "detail", After: raw}}
+	}
+	return row
+}
+
+func (c command) wakeForRule(d domain.Dossier, ev ruleEvent) (domain.Dossier, error) {
+	if c.s.cfg.Coord == nil {
+		return d, nil
+	}
+	if err := c.noteWakeTrigger(d, ev.cause, ev.detail); err != nil {
+		return d, err
+	}
+	d, err := c.tx.Dossier(c.ctx, d.ID)
+	if err != nil {
+		return d, err
+	}
+	did := ruleWokeL2
+	if d.WaitingOn != domain.WaitL2 {
+		did = ruleEscalated
+	}
+	return d, c.recordRule(d.ID, ev, did)
+}
+
+// stoppedCommit returns the commit a stopped worker reported, if the item can take it.
+func (c command) stoppedCommit(d domain.Dossier, evidence receiptEvidence) (domain.Hash, error) {
+	ready, err := c.readyForDelivery(d)
+	if err != nil || !ready || len(d.RepoTargets) != 1 || c.s.cfg.Dispatch == nil {
+		return "", err
+	}
+	for _, hash := range evidence.hashes {
+		if evidence.artifacts[hash].Type == domain.ArtifactCommit {
+			return hash, nil
+		}
+	}
+	return "", nil
+}
+
+// stopEvent describes a worker run that ended without a delivery receipt, by its last message.
+func (c command) stopEvent(run domain.Run) (ruleEvent, error) {
+	row, err := c.receiptCompletion(run)
+	message := "the runtime gave no message"
+	for _, change := range row.Detail.Changes {
+		if change.Field == domain.ReceiptErrorMessageField {
+			err = json.Unmarshal(change.After, &message)
+		}
+	}
+	return ruleEvent{domain.WakeWorkerStopped, run.ID, "The worker stopped without a delivery. Its last message: " + message}, err
+}
+
+// workerStopped checks the commit a worker left behind, or resumes its session.
+func (c command) workerStopped(d domain.Dossier, run domain.Run, commit domain.Hash) (domain.Dossier, error) {
+	ev, err := c.stopEvent(run)
+	if err != nil {
+		return d, err
+	}
+	return c.applyRule(d, ev, func() (domain.Dossier, string, error) {
+		if commit == "" {
+			d, err := c.continueStopped(d, run, true)
+			return d, ruleResumed, err
+		}
+		d, err := c.deliver(d, commit, "run_receipt", nil, run.ID)
+		if err == nil {
+			d, err = c.reconcileDelivery(d, nil)
+		}
+		return d, ruleChecks, err
+	})
+}
+
+// continueStopped queues the worker run after stopped. here is false when the node with its
+// session and commit is gone: then the run starts again with the last message in its brief.
+func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool) (domain.Dossier, error) {
+	ev, err := c.stopEvent(stopped)
+	if err != nil {
+		return d, err
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return d, err
+	}
+	finding := ev.detail
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools}
+	if here {
+		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+			if err != nil {
+				return d, err
+			}
+			finding += failingChecks(d, probes)
+		}
+	}
+	req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s\nContinue where that run stopped and commit the result.", d.Intent.Rev, finding)
+	if _, err := c.enqueueRun(&d, req); err != nil {
+		return d, err
+	}
+	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+func failingChecks(d domain.Dossier, probes []domain.ProbeResult) string {
+	var out strings.Builder
+	for _, p := range probes {
+		if p.DeliverySHA256 != d.Delivery.ArtifactSHA256 || p.IntentRev != d.Intent.Rev || p.Result != domain.VerificationFail {
+			continue
+		}
+		spec := "the tests of the affected packages"
+		if i := slices.IndexFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.ID == p.CheckID }); i >= 0 {
+			spec = d.Intent.Acceptance[i].Spec
+		}
+		fmt.Fprintf(&out, "\nThe commit it left fails check %s: %s", p.CheckID, spec)
+	}
+	return out.String()
+}
+
+// leaveTrial sends a stopped worker's commit back to work: its checks failed, or no node can run
+// them. The latter also wakes L2.
+func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (domain.Dossier, error) {
+	if err := c.revokeRuns(d.ID, string(domain.WakeWorkerStopped)); err != nil {
+		return d, err
+	}
+	ev, err := c.stopEvent(stopped)
+	if err != nil {
+		return d, err
+	}
+	if d.State == domain.DossierDelivered {
+		if d, err = c.setState(d, domain.DossierRunning, string(domain.WakeWorkerStopped)); err != nil {
+			return d, err
+		}
+	}
+	if d, err = c.continueStopped(d, stopped, failed); err != nil {
+		return d, err
+	}
+	if failed {
+		if err := c.observeAcceptance(d, false); err != nil {
+			return d, err
+		}
+		return d, c.recordRule(d.ID, ev, ruleResumed)
+	}
+	if err := c.recordRule(d.ID, ev, ruleRestarted); err != nil {
+		return d, err
+	}
+	ev.detail += "\nIts commit is on a node that cannot check or continue it. A new run has started without the commit."
+	return c.wakeForRule(d, ev)
+}
+
+// sweepStoppedCommits ends the wait for a node that is gone or no longer eligible while it alone
+// has the commit a queued run needs (SPEC §4.5).
+func (c command) sweepStoppedCommits() error {
+	if c.s.cfg.Dispatch == nil {
+		return nil
+	}
+	runs, err := c.tx.ActiveRuns(c.ctx)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.LeaseEpoch != 0 || run.DossierID == nil {
+			continue
+		}
+		d, err := c.tx.Dossier(c.ctx, *run.DossierID)
+		if err != nil {
+			return err
+		}
+		stopped, err := dispatch.PinnedTo(c.ctx, c.tx, d, run)
+		if err != nil {
+			return err
+		}
+		if stopped == nil {
+			continue
+		}
+		able, err := c.nodeCanRun(stopped.NodeID, d, run)
+		if err != nil {
+			return err
+		}
+		if !able {
+			if _, err := c.leaveTrial(d, *stopped, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c command) nodeCanRun(id domain.ID, d domain.Dossier, run domain.Run) (bool, error) {
+	retired, err := c.retiredNodes()
+	if err != nil || retired[id] != nil {
+		return false, err
+	}
+	node, err := c.tx.Node(c.ctx, id)
+	if err != nil {
+		return false, err
+	}
+	pools, err := c.currentPools()
+	if err != nil {
+		return false, err
+	}
+	return dispatch.NodeCanRun(c.ctx, c.tx, node, d, run, pools, c.at)
+}
+
+// enqueueWorker queues the next worker run of d. After a stop whose continuation found no node
+// at the time, that continuation is still owed: never an empty start (SPEC §4.5).
+func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) error {
+	handled, err := c.handledSubjects(d.ID, domain.WakeWorkerStopped)
+	if err != nil {
+		return err
+	}
+	if len(handled) > 0 {
+		runs, err := c.tx.Runs(c.ctx, &d.ID)
+		if err != nil {
+			return err
+		}
+		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.ShadowProposalID != nil })
+		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.StartedAt.Compare(b.StartedAt) })
+		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
+			_, err := c.continueStopped(d, *last, true)
+			return err
+		}
+	}
+	_, err = c.tryEnqueue(d, domain.RunWorker, nil, domain.RunFromScheduled, pools)
+	return err
+}
+
+// recordProcesses keeps the answer of each lease heartbeat to the question of a silent run.
+func (s *service) recordProcesses(node domain.ID, leases []domain.LeaseHeartbeat) {
+	gone := make(map[domain.ID]bool, len(leases))
+	for _, lease := range leases {
+		gone[lease.RunID] = lease.ProcessGone
+	}
+	s.processGoneMu.Lock()
+	defer s.processGoneMu.Unlock()
+	s.processGone[node] = gone
+}
+
+// sweepSilentRuns runs before the run_silent detector. A run whose node says that the process is
+// gone loses its lease, so the expiry that follows requeues it; a process that lives wakes L2.
+func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
+	runs, err := c.tx.ActiveRuns(c.ctx)
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.Role != domain.RunWorker || run.DossierID == nil || run.ShadowProposalID != nil || !audit.Silent(run, pools, c.at) {
+			continue
+		}
+		c.s.processGoneMu.Lock()
+		gone, answered := c.s.processGone[run.NodeID][run.ID]
+		c.s.processGoneMu.Unlock()
+		if !answered {
+			continue // the next heartbeat answers
+		}
+		ev := ruleEvent{domain.WakeRunSilent, run.ID, fmt.Sprintf("Worker run %s shows no activity, but its process lives.", run.ID)}
+		if gone {
+			ev.detail = "The process is gone."
+			run.LeaseExpiresAt = &c.at
+			if err := c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, c.ruleRow(domain.EntityRun, run.ID, *run.DossierID, ev, ruleRequeued)); err != nil {
+				return err
+			}
+			continue
+		}
+		d, err := c.tx.Dossier(c.ctx, *run.DossierID)
+		if err != nil {
+			return err
+		}
+		if _, err := c.applyRule(d, ev, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wakeForRegressions wakes L2 once per delivery for a check that failed again after the merge. The
+// question for the owner waits until L2 leaves it open (SPEC §4.5). Repositories that all landed
+// leave a worker nothing to change, so an item with several asks at once.
+func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
+	if d.WaitingOn != domain.WaitL2 && len(d.RepoTargets) == 1 {
+		checks := make([]string, len(regressions))
+		for i, reg := range regressions {
+			checks[i] = string(reg.CheckID)
+		}
+		var err error
+		if d, err = c.applyRule(d, ruleEvent{domain.WakePostMergeFailure, domain.ID(d.Delivery.ArtifactSHA256),
+			"Failed twice on the merged delivery: required check " + strings.Join(checks, ", ")}, nil); err != nil {
+			return d, err
+		}
+	}
+	if d.WaitingOn == domain.WaitL2 {
+		return d, nil
+	}
+	return c.notePostMergeRegressions(d, regressions)
+}
+
+// askRegressions opens the question about a check that fails after the merge, in place of a hold,
+// once L2 did not settle it. It reports whether there was one to ask.
+func (c command) askRegressions(d domain.Dossier) (domain.Dossier, bool, error) {
+	if (d.State != domain.DossierDelivered && d.State != domain.DossierParked) || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return d, false, nil
+	}
+	acc, err := c.acceptance(d)
+	if err != nil || len(acc.regressions) == 0 {
+		return d, false, err
+	}
+	if d, err = c.setWaiting(d, domain.WaitNone, string(domain.WakePostMergeFailure)); err != nil {
+		return d, false, err
+	}
+	d, err = c.notePostMergeRegressions(d, acc.regressions)
+	return d, true, err
+}
+
+// upstreamChange names what a direct dependent must know about a changed item, or "".
+func upstreamChange(before, after domain.Dossier, reason string) string {
+	switch {
+	case before.Intent.Rev != after.Intent.Rev:
+		return "new_goal"
+	case before.State != after.State && after.State == domain.DossierCancelled:
+		return "cancelled"
+	case before.State != after.State && after.State == domain.DossierParked,
+		before.WaitingOn != after.WaitingOn && after.WaitingOn == domain.WaitL3:
+		return "held"
+	case before.State == domain.DossierDelivered && after.State == domain.DossierRunning && reason != string(domain.WakeWorkerStopped):
+		return "rework"
+	}
+	return ""
+}
+
+// noteUpstream records a change of d on every direct dependent that is not finished.
+func (c command) noteUpstream(d domain.Dossier, change string) error {
+	dossiers, err := c.tx.ActiveDossiers(c.ctx)
+	if err != nil {
+		return err
+	}
+	for _, dependent := range dossiers {
+		if slices.Contains(dependent.DependsOn, d.ID) {
+			if err := c.recordRule(dependent.ID, ruleEvent{cause: domain.WakeUpstreamChanged, subject: d.ID}, change); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

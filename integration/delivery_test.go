@@ -141,13 +141,16 @@ func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
 			})
 			check(t, err)
 			f.sweep()
-			worker, _ := f.pullRole(node.ID, domain.RunWorker)
-			_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
-				RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunFailed,
-				ErrorClass: string(plugin.ErrorFailure), ErrorMessage: "acceptance check failed: missing output",
-				Cost: new(10.0), CostBasis: new(domain.BasisMeasured),
-			})
-			check(t, err)
+			var worker domain.Run
+			for range 2 { // the first stop resumes, the second wakes L2
+				worker, _ = f.pullRole(node.ID, domain.RunWorker)
+				_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
+					RunID: worker.ID, LeaseEpoch: worker.LeaseEpoch, Outcome: domain.RunFailed,
+					ErrorClass: string(plugin.ErrorFailure), ErrorMessage: "acceptance check failed: missing output",
+					Cost: new(10.0), CostBasis: new(domain.BasisMeasured),
+				})
+				check(t, err)
+			}
 			var coordinator domain.ID
 			if queued {
 				f.advance(time.Minute)

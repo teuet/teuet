@@ -317,13 +317,13 @@ func TestSocketRouting(t *testing.T) {
 	client := &http.Client{Transport: unixTransport(home)}
 	defer client.CloseIdleConnections()
 	for _, body := range []string{
-		`{"args":["now"],"directory":"/fixture","principal":{"kind":"human"}}`,
+		`{"args":["status"],"directory":"/fixture","principal":{"kind":"human"}}`,
 		`{"args":["objective","add","--title","Plan","--actor","another"],"directory":"/fixture"}`,
 		`{"args":["ingest"],"directory":"/fixture"}`,
 		`{"args":["start-run"],"directory":"/fixture"}`,
 		`{"args":["receipt"],"directory":"/fixture"}`,
-		`{"args":["now"],"directory":"relative"}`,
-		`{"args":["now"],"directory":"/fixture"} {}`,
+		`{"args":["status"],"directory":"relative"}`,
+		`{"args":["status"],"directory":"/fixture"} {}`,
 	} {
 		res, err := client.Post("http://teuet/command", "application/json", strings.NewReader(body))
 		if err != nil {
@@ -339,7 +339,7 @@ func TestSocketRouting(t *testing.T) {
 func TestNoWatcher(t *testing.T) {
 	home := t.TempDir()
 	var stderr bytes.Buffer
-	if status := Run(t.Context(), []string{"--home", home, "now"}, nil, io.Discard, &stderr); status != 1 || !strings.Contains(stderr.String(), "start teuet watch") {
+	if status := Run(t.Context(), []string{"--home", home, "status"}, nil, io.Discard, &stderr); status != 1 || !strings.Contains(stderr.String(), "start teuet watch") {
 		t.Fatalf("status = %d, stderr = %q", status, &stderr)
 	}
 	if _, err := os.Stat(filepath.Join(home, ledgerName)); !errors.Is(err, os.ErrNotExist) {

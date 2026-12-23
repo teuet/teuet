@@ -98,7 +98,7 @@ func TestM2CLIReadContract(t *testing.T) {
 			equal(t, "policy version", view.ActivePolicy.Label, "policy-v1")
 			equal(t, "protected eval sets", slices.Contains(view.ForbiddenZone, "eval_cases"), true)
 		}},
-		{"now", []string{"now"}, []string{"Now", "detectors"}, func(t *testing.T, raw []byte) {
+		{"status", []string{"status"}, []string{"Status", "Waiting"}, func(t *testing.T, raw []byte) {
 			view := decodeJSON[struct {
 				Waiting        domain.Reading[[]domain.DossierWait] `json:"waiting"`
 				DetectorAlerts domain.Reading[int]                  `json:"detector_alerts"`
@@ -109,7 +109,7 @@ func TestM2CLIReadContract(t *testing.T) {
 			}), true)
 			_ = readValue(t, "detector count", view.DetectorAlerts)
 		}},
-		{"dossier show", []string{"dossier", "show", string(d.ID)}, []string{"Dossier", "Confirm the scoped response", "confirmed"}, func(t *testing.T, raw []byte) {
+		{"show", []string{"show", string(d.ID)}, []string{"Dossier", "Confirm the scoped response", "confirmed"}, func(t *testing.T, raw []byte) {
 			view := decodeJSON[struct {
 				Evidence domain.Evidence       `json:"evidence"`
 				Findings []domain.AuditFinding `json:"findings"`

@@ -291,7 +291,7 @@ func TestVerifierHasItsOwnSlots(t *testing.T) {
 	for {
 		<-client.heartbeats
 		ag.mu.Lock()
-		limit := ag.verifierLimit
+		limit := ag.verifierConfigured
 		ag.mu.Unlock()
 		if limit == 1 {
 			break

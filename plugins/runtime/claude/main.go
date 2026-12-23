@@ -386,15 +386,18 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	// Claude's stream carries the running total. Prefer the result-row count over
 	// the summed assistant usage, and skip a second copy of the same total.
 	var totals runtimecli.CumulativeUsage
+	var assistantParts, resultParts domain.TokenParts
+	var turns *int64
 	sendUsage := func() error {
 		usage := plugin.Usage{}
 		if hasResultTokens {
 			tokens := resultTokens
-			usage.Tokens = &tokens
+			usage.Tokens, usage.TokenParts = &tokens, resultParts
 		} else if hasAssistant {
 			tokens := assistantTokens
-			usage.Tokens = &tokens
+			usage.Tokens, usage.TokenParts = &tokens, assistantParts
 		}
+		usage.Turns = turns
 		if hasCost {
 			cost := resultCost
 			basis := domain.BasisMeasured
@@ -426,7 +429,15 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 					refusal = claudeRefusal(row)
 				}
 				if row.Message.Usage != nil {
-					assistantTokens += row.Message.Usage.totalTokens()
+					u := runtimecli.ReportedUsage(*row.Message.Usage)
+					if hasAssistant {
+						assistantParts = assistantParts.Add(u.TokenParts)
+					} else {
+						assistantParts = u.TokenParts
+					}
+					if u.Tokens != nil {
+						assistantTokens += *u.Tokens
+					}
 					hasAssistant = true
 				}
 				for _, block := range row.Message.Content {
@@ -439,8 +450,13 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 				}
 			}
 		case "result":
+			turns = row.Turns
 			if row.Usage != nil {
-				resultTokens = row.Usage.totalTokens()
+				u := runtimecli.ReportedUsage(*row.Usage)
+				resultParts = u.TokenParts
+				if u.Tokens != nil {
+					resultTokens = *u.Tokens
+				}
 				hasResultTokens = true
 			}
 			if row.TotalCostUSD != nil {
@@ -514,27 +530,17 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: exitCode}})
 }
 
-type claudeUsage struct {
-	InputTokens              int64 `json:"input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-}
-
-func (u claudeUsage) totalTokens() int64 {
-	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens + u.OutputTokens
-}
-
 type claudeStreamRow struct {
-	Type         string          `json:"type"`
-	Subtype      string          `json:"subtype"`
-	SessionID    string          `json:"session_id"`
-	IsError      bool            `json:"is_error"`
-	Result       string          `json:"result"`
-	TotalCostUSD *float64        `json:"total_cost_usd"`
-	CostUSD      *float64        `json:"cost_usd"`
-	Usage        *claudeUsage    `json:"usage"`
-	Error        json.RawMessage `json:"error"`
+	Turns        *int64            `json:"num_turns"`
+	Type         string            `json:"type"`
+	Subtype      string            `json:"subtype"`
+	SessionID    string            `json:"session_id"`
+	IsError      bool              `json:"is_error"`
+	Result       string            `json:"result"`
+	TotalCostUSD *float64          `json:"total_cost_usd"`
+	CostUSD      *float64          `json:"cost_usd"`
+	Usage        *runtimecli.Spend `json:"usage"`
+	Error        json.RawMessage   `json:"error"`
 	// ParentToolUseID names the call that started the subagent a row belongs to.
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	Message         *struct {
@@ -544,7 +550,7 @@ type claudeStreamRow struct {
 			Category    string `json:"category"`
 			Explanation string `json:"explanation"`
 		} `json:"stop_details"`
-		Usage   *claudeUsage `json:"usage"`
+		Usage   *runtimecli.Spend `json:"usage"`
 		Content []struct {
 			Type      string          `json:"type"`
 			Text      string          `json:"text"`
@@ -602,6 +608,7 @@ func isExitError(err error) bool {
 
 func main() {
 	hs := plugin.Handshake{
+		DefaultModel:    &domain.ModelCapability{Name: "sonnet", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"claude", "session_assign", "stream_usage"},

@@ -42,7 +42,7 @@ type backupManifest struct {
 	CASObjects         []string  `json:"cas_objects,omitempty"`
 }
 
-func ledgerCLI(ctx context.Context, args []string, home string, target targetOptions, mode outputMode, stdout, stderr io.Writer) int {
+func ledgerCLI(ctx context.Context, args []string, selectDir func() (string, error), target targetOptions, mode outputMode, stdout, stderr io.Writer) int {
 	if target != (targetOptions{}) {
 		return printError(stderr, errors.New("ledger uses a local ledger"), 2)
 	}
@@ -51,9 +51,9 @@ func ledgerCLI(ctx context.Context, args []string, home string, target targetOpt
 	}
 	switch args[0] {
 	case "backup":
-		return ledgerBackupCLI(ctx, args[1:], home, mode, stdout, stderr)
+		return ledgerBackupCLI(ctx, args[1:], selectDir, mode, stdout, stderr)
 	case "verify":
-		return ledgerVerifyCLI(ctx, args[1:], home, mode, stdout, stderr)
+		return ledgerVerifyCLI(ctx, args[1:], mode, stdout, stderr)
 	default:
 		return printError(stderr, fmt.Errorf("unknown ledger subcommand %q (want backup or verify)", args[0]), 2)
 	}
@@ -70,7 +70,7 @@ func postgresBackupIsExternal(stdout io.Writer) bool {
 	return true
 }
 
-func ledgerBackupCLI(ctx context.Context, args []string, home string, mode outputMode, stdout, stderr io.Writer) int {
+func ledgerBackupCLI(ctx context.Context, args []string, selectDir func() (string, error), mode outputMode, stdout, stderr io.Writer) int {
 	p := newOperatorOptions("ledger backup")
 	to := p.String("to", "", "destination directory for the snapshot (required)")
 	keep := p.Int("keep", 0, "retain only the newest N backups in the destination directory (0 keeps every backup)")
@@ -87,12 +87,12 @@ func ledgerBackupCLI(ctx context.Context, args []string, home string, mode outpu
 	if err != nil {
 		return printError(stderr, err, 2)
 	}
-	if postgresBackupIsExternal(stdout) {
-		return 0
-	}
-	dir, err := homePath(home)
+	dir, err := selectDir()
 	if err != nil {
 		return printError(stderr, err, 1)
+	}
+	if postgresBackupIsExternal(stdout) {
+		return 0
 	}
 	result, err := runLedgerBackup(ctx, dir, *to, *keep, wallClock{})
 	if err != nil {
@@ -306,7 +306,7 @@ func enforceBackupRetention(dir string, keep int) (kept, removed int, err error)
 	return keep, len(stale), nil
 }
 
-func ledgerVerifyCLI(ctx context.Context, args []string, home string, mode outputMode, stdout, stderr io.Writer) int {
+func ledgerVerifyCLI(ctx context.Context, args []string, mode outputMode, stdout, stderr io.Writer) int {
 	p := newOperatorOptions("ledger verify")
 	p.maxPositional = 1
 	p.positionalUsage = "DIR"

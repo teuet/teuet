@@ -55,12 +55,12 @@ func TestExtensionsOnExistingLedger(t *testing.T) {
 	}))
 	readOutput := func(t *testing.T, svc kernel.Service) [2]string {
 		startCommandSocket(t, home, &operator{l0: svc, actor: alice, clock: clock})
-		return [2]string{runRenderCommand(t, home, "now"), runRenderCommand(t, home, "--json", "now")}
+		return [2]string{runRenderCommand(t, home, "status"), runRenderCommand(t, home, "--json", "status")}
 	}
 	var before [2]string
 	t.Run("before reopening", func(t *testing.T) { before = readOutput(t, svc) })
 	if !strings.Contains(before[0], req.Question) {
-		t.Fatalf("missing existing Ask from Now output: %s", before[0])
+		t.Fatalf("missing existing Ask from the status: %s", before[0])
 	}
 	check(db.Close())
 

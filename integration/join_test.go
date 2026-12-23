@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/teuet/teuet/internal/api"
@@ -20,6 +23,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 // The CAS package tests the signature itself. This mock checks that the node
@@ -95,6 +99,13 @@ func newFixtureS3(t *testing.T) (*fixtureS3, cas.Store) {
 	return s3, objects
 }
 
+func writeJoinInput(t *testing.T, input string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "invitation")
+	check(t, os.WriteFile(path, []byte(input+"\n"), 0o600))
+	return path
+}
+
 func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	t.Parallel()
 	s3, objects := newFixtureS3(t)
@@ -118,7 +129,7 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 	invitePath := filepath.Join(t.TempDir(), "invite.token")
 	check(t, os.WriteFile(invitePath, []byte(inviteRaw+"\n"), 0o600))
 	runtime := fakeRuntimeJSON(t, m1Runtime, "joined-pool", fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh))
-	joinedJSON := p.runJSON("join", server.URL, "--token-file", invitePath, "--member", string(member),
+	joinedJSON := p.runJSON("join", server.URL, "--no-service", "--token-file", invitePath, "--member", string(member),
 		"--node", string(nodeID), "--runtime", runtime, "--repo", string(repo.ID)+"="+g.root, "--bind-l3")
 	joined := decodeJSON[kernel.JoinResult](t, joinedJSON)
 	equal(t, "joined member", joined.Member.ID, member)
@@ -294,4 +305,159 @@ func assertJoinedCredentials(t *testing.T, f *m2Fleet, p *cliFixture, reply []by
 		return err
 	})
 	return creds
+}
+
+func TestProjectHomeAcrossCheckouts(t *testing.T) {
+	bin, err := buildTeuet()
+	check(t, err)
+	home := t.TempDir()
+	run := func(dir string, args ...string) (string, error) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	first, second := newGitRepo(t), newGitRepo(t)
+	first.commit("base")
+	outside := t.TempDir()
+	out, err := run(first.root, "home")
+	if err == nil || !strings.Contains(out, "teuet init") {
+		t.Fatalf("unassigned checkout: %q (%v)", out, err)
+	}
+	_, err = run(outside, "init", "--owner", "alice")
+	check(t, err)
+	out, err = run(outside, "home")
+	check(t, err)
+	equal(t, "outside a repository", out, filepath.Join(home, ".teuet")+" (default home)")
+
+	for _, repo := range []gitRepo{first, second} {
+		_, err := run(repo.root, "init", "--owner", "alice")
+		check(t, err)
+		equal(t, "checkout status", repo.run("status", "--porcelain"), "")
+	}
+	firstHome, err := run(first.root, "home")
+	check(t, err)
+	secondHome, err := run(second.root, "home")
+	check(t, err)
+	dir, _, _ := strings.Cut(firstHome, " (")
+	info, err := os.Stat(dir)
+	check(t, err)
+	if firstHome == secondHome || !strings.HasPrefix(dir, filepath.Join(home, ".teuet", "projects", "checkout-")) || info.Mode().Perm() != 0o700 {
+		t.Fatalf("project homes: %q and %q, mode %o", firstHome, secondHome, info.Mode().Perm())
+	}
+	worktree := filepath.Join(t.TempDir(), "linked")
+	first.run("worktree", "add", "--detach", worktree)
+	got, err := run(worktree, "home")
+	check(t, err)
+	equal(t, "linked worktree", got, firstHome)
+
+	moved := filepath.Join(filepath.Dir(first.root), "moved")
+	check(t, os.Rename(first.root, moved))
+	got, err = run(moved, "home")
+	if err == nil || !strings.Contains(got, first.root) || !strings.Contains(got, moved) {
+		t.Fatalf("moved checkout: %q (%v)", got, err)
+	}
+	t.Setenv("TEUET_HOME", dir)
+	got, err = run(moved, "home")
+	check(t, err)
+	equal(t, "environment override", got, dir+" (TEUET_HOME)")
+	got, err = run(moved, "--home", home, "home")
+	check(t, err)
+	equal(t, "explicit override", got, home+" (--home)")
+}
+
+func TestJoinInvitationRepairsAndStartsService(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a fake systemd user service")
+	}
+	bin, err := buildTeuet()
+	check(t, err)
+	home := testutil.SocketDir(t)
+	commands := filepath.Join(home, "bin")
+	check(t, os.Mkdir(commands, 0o700))
+	check(t, os.Symlink(fakeBinary(t), filepath.Join(commands, "teuet-runtime-codex")))
+	check(t, os.Symlink("/bin/true", filepath.Join(commands, "codex")))
+	serviceLog := filepath.Join(home, "service.log")
+	check(t, os.WriteFile(filepath.Join(commands, "systemctl"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SERVICE_LOG\"\n"), 0o700))
+
+	f := newM2Fleet(t, t.TempDir())
+	registered, checkout := newGitRepo(t), newGitRepo(t)
+	registered.commit("server base")
+	registered.run("remote", "add", "origin", "https://alice:fixture-secret@example.invalid/team/project.git")
+	repo := f.registerRepo(registered)
+	checkout.run("remote", "add", "origin", "bob@example.invalid:team/project")
+	const token = "fixture-invitation-for-bob"
+	issueTeamToken(t, f.l0, owner, "bob", token, domain.TokenScope{InviteOnly: true})
+	server, err := api.NewServer(api.Config{Mode: "team", Service: f.l0, Clock: f.clock})
+	check(t, err)
+	handler := server.Handler(api.TransportHTTP)
+	var joins atomic.Int32
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/join" || joins.Add(1) != 1 {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		if response.Code != http.StatusOK {
+			t.Errorf("join request returned %d: %s", response.Code, response.Body)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer httpServer.Close()
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = checkout.root
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+commands+":/usr/bin:/bin", "SERVICE_LOG="+serviceLog)
+		output, err := cmd.CombinedOutput()
+		if strings.Contains(fmt.Sprint(cmd.Args), token) || strings.Contains(string(output), token) {
+			t.Fatal("invitation token leaked")
+		}
+		return string(output), err
+	}
+	broken := writeJoinInput(t, httpServer.URL+"/broken#token="+token)
+	if out, err := run("join", "--link-file", broken, "--no-service"); err == nil || !strings.Contains(out, "invalid invitation link") {
+		t.Fatalf("broken link: %q (%v)", out, err)
+	}
+	link := writeJoinInput(t, httpServer.URL+"/join#member=bob&token="+token)
+	if out, err := run("join", "--link-file", link, "--no-service"); err == nil || !strings.Contains(out, "join was not confirmed") {
+		t.Fatalf("interrupted join: %q (%v)", out, err)
+	}
+	out, err := run("join", "--no-service")
+	check(t, err)
+	for _, want := range []string{"runtime codex: already declared", "serving repository " + string(repo.ID), "background service skipped", "this machine is ready"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("repaired join missing %q: %s", want, out)
+		}
+	}
+	if _, err := os.Stat(serviceLog); !os.IsNotExist(err) {
+		t.Fatalf("--no-service touched the service manager: %v", err)
+	}
+	out, err = run("home")
+	check(t, err)
+	profile, reason, _ := strings.Cut(strings.TrimSpace(out), " (")
+	equal(t, "joined selection", reason, "joined team profile)")
+	config, err := os.ReadFile(filepath.Join(profile, "node.json"))
+	check(t, err)
+	if !strings.Contains(string(config), "fake-mid") || !strings.Contains(string(config), "\"tier\": \"mid\"") {
+		t.Fatalf("missing adapter model and tier: %s", config)
+	}
+	hook := checkout.run("rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
+	_, err = os.Stat(hook)
+	check(t, err)
+	equal(t, "checkout status after join", checkout.run("status", "--porcelain"), "")
+	for range 2 {
+		out, err = run("join")
+		check(t, err)
+		if !strings.Contains(out, "background service started") || !strings.Contains(out, "this machine is ready") {
+			t.Fatalf("service setup: %s", out)
+		}
+	}
+	log, err := os.ReadFile(serviceLog)
+	check(t, err)
+	equal(t, "service restarts", strings.Count(string(log), "--user restart "), 1)
+	equal(t, "join requests", joins.Load(), int32(1))
 }
