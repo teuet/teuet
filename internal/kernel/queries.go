@@ -18,7 +18,13 @@ import (
 )
 
 func (s *service) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
-	return read(ctx, s.db, func(r store.Reader) (domain.Dossier, error) { return r.Dossier(ctx, id) })
+	return read(ctx, s.db, func(r store.Reader) (domain.Dossier, error) {
+		d, err := r.Dossier(ctx, id)
+		if err != nil {
+			return d, err
+		}
+		return (deadlineReader{ctx, r, utc(s.clock.Now()), make(map[domain.ID]*time.Location)}).dossier(d)
+	})
 }
 
 func (s *service) Ask(ctx context.Context, id domain.ID) (domain.Ask, error) {
@@ -109,6 +115,10 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 	return read(ctx, s.viewDB(), func(r store.Reader) (domain.DossierView, error) {
 		asOf := utc(s.clock.Now())
 		d, err := r.Dossier(ctx, id)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
+		d, err = (deadlineReader{ctx, r, asOf, make(map[domain.ID]*time.Location)}).dossier(d)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
@@ -330,7 +340,13 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		var comments []domain.JudgedComment
+		historyComments := readComments(rows, "")
+		for _, id := range historyComments.Order {
+			comments = append(comments, historyComments.Entries[id].JudgedComment)
+		}
 		return domain.DossierView{
+			Comments:        comments,
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
 			Dossier:         d,
@@ -504,8 +520,9 @@ func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float6
 
 type localInboxReader struct{ store.Reader }
 
-func (localInboxReader) Alerts(context.Context, *domain.AlertState) ([]domain.Alert, error) {
-	return nil, nil
+func (r localInboxReader) Alerts(ctx context.Context, state *domain.AlertState) ([]domain.Alert, error) {
+	alerts, err := r.Reader.Alerts(ctx, state)
+	return slices.DeleteFunc(alerts, func(a domain.Alert) bool { return a.Kind != domain.AlertOverdue }), err
 }
 
 func (localInboxReader) AuditFindings(context.Context, *domain.ID) ([]domain.AuditFinding, error) {
@@ -589,6 +606,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		view := domain.NowView{
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
+			Deadlines:       dueEntries(goals),
 			Waiting:         domain.Measured(waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
 			Unclaimed:       domain.Measured(unclaimed, asOf),

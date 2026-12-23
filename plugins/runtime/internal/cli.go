@@ -89,7 +89,9 @@ type Line struct {
 	SessionID string
 	Terminal  bool
 	Failure   string
+	CLIText   string
 	Text      string
+	ErrorCode string
 	// Progress is one short work line; Opened and Closed list the command or
 	// tool call ids the row started and completed.
 	Progress string
@@ -102,8 +104,8 @@ type Line struct {
 // Run streams session capture and emits usage, structured output, any runtime failure, then the child exit.
 func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, parse func([]byte) Line, emit func(plugin.Event) error) error {
 	var terminal, sessionEmitted bool
-	var failures, output, streamOut strings.Builder
-	var finalOut string
+	var failures, codes, streamOut strings.Builder
+	var finalOut, cliText string
 	var usage plugin.Usage
 	var totals CumulativeUsage
 	var emitErr error
@@ -122,7 +124,8 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 		}
 		terminal = terminal || line.Terminal
 		appendDiagnostic(&failures, line.Failure)
-		appendDiagnostic(&output, line.Text)
+		appendDiagnostic(&codes, line.ErrorCode)
+		cliText = FirstText(line.CLIText, cliText)
 		if line.Output != "" {
 			if line.Terminal {
 				finalOut = strings.TrimSpace(line.Output)
@@ -183,20 +186,11 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 		}
 		return emitExit(emit, exitCode, nil)
 	}
-	diagnostic := FirstText(failures.String(), output.String())
-	diagnostic = strings.TrimSpace(diagnostic + "\n" + stderr)
-	classificationCode := exitCode
-	if exitCode == 0 {
-		classificationCode = 1
-		if diagnostic == "" {
-			diagnostic = c.Name + " stream ended without a result"
-		}
-	}
 	now := time.Now()
 	if c.Now != nil {
 		now = c.Now()
 	}
-	return emitExit(emit, exitCode, Classify(classificationCode, diagnostic, now))
+	return emitExit(emit, exitCode, ClassifyStream(exitCode, terminal, codes.String(), failures.String(), stderr, cliText, now))
 }
 
 // CumulativeUsage forwards each new total and skips a second copy of the same total.
@@ -292,6 +286,32 @@ var (
 	quotaText = regexp.MustCompile(`(?im)resource[\s_-]?exhausted|exhausted your quota|credits? balance is too low|credit[\s_-]?limit|usage[\s_-]?limit|out of credits|\b(?:returned|got|responded with)\s+429\b|^\s*429\s*$`)
 	authText  = regexp.MustCompile(`(?i)not signed in|please sign in|sign in again|login expired`)
 )
+
+// ClassifyStream selects a diagnostic from the vendor stream or CLI.
+func ClassifyStream(exitCode int, terminal bool, codes, failure, stderr, stdout string, now time.Time) *plugin.RuntimeError {
+	if failure == "" {
+		if exitCode == 0 && terminal {
+			return nil
+		}
+		stderr = strings.TrimSpace(stderr)
+		failure = strings.TrimSpace(stderr[strings.LastIndexByte(stderr, '\n')+1:])
+		if strings.Contains(failure, "exec_command failed") {
+			failure = ""
+		} else if stderr == "" && !terminal {
+			failure = stdout
+		}
+	} else if codes != "" {
+		if classified := Classify(exitCode, codes, now); classified != nil && (classified.Class == plugin.ErrorAuth || classified.Class == plugin.ErrorQuota) {
+			classified.Message = plugin.ClassifyRuntimeError(1, failure, now).Message
+			classified.RetryAt = plugin.ParseRetryAt(failure, now)
+			return classified
+		}
+	}
+	if exitCode == 0 {
+		exitCode = 1
+	}
+	return Classify(exitCode, failure, now)
+}
 
 // Classify extends the plugin classifier with spellings used by streaming CLIs.
 func Classify(exitCode int, message string, now time.Time) *plugin.RuntimeError {

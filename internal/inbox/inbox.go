@@ -48,6 +48,7 @@ type NotifyFunc func(ctx context.Context, tier domain.InboxTier, text string) (a
 type DigestRequest struct {
 	Kind      string
 	Addressee domain.ID
+	Recipient domain.ID
 	PeriodKey string
 	Now       time.Time
 	Notify    NotifyFunc

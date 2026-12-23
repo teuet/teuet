@@ -88,7 +88,35 @@ func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
 	}
 }
 
-func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision, mapped bool) kernel.RunReceipt {
+func TestReviewerProducesCommentDecisions(t *testing.T) {
+	receipt := assertReviewerReceipt(t, "Reviewed example.go:1.\nComment-Assessment: Both comments concern naming.\n"+
+		"Comment-Decision: alice | adopt | Clearer name.\nComment-Decision: bob | resolved | See example.go:1.\n"+
+		"Correction: Name the exported type.\nReview-Disposition: request_changes", domain.DecisionReject, true, string(domain.TriggerDelivered))
+	answer := receipt.Review
+	if answer.Assessment != "Both comments concern naming." || answer.Correction != "Name the exported type." ||
+		len(answer.CommentAnswers) != 2 || answer.CommentAnswers[0].Decision != "adopt" || answer.CommentAnswers[1].ID != "bob" {
+		t.Fatalf("comment review receipt = %+v", answer)
+	}
+}
+
+func TestReviewerProducesCommentDecisionsWithoutFileCitation(t *testing.T) {
+	for _, want := range []domain.CommentAnswer{
+		{ID: "alice", Decision: "decline", Reason: "Outside the goal:Improve the explanation."},
+		{ID: "alice", Decision: "resolved", Reason: "The result is recorded under check:suite"},
+		{ID: "alice", Decision: "ask", Reason: "The comments conflict."},
+	} {
+		t.Run(want.Decision, func(t *testing.T) {
+			output := "Comment-Assessment: The comment concerns the explanation.\n" +
+				"Comment-Decision: " + want.ID + " | " + want.Decision + " | " + want.Reason + "\nReview-Disposition: approve"
+			receipt := assertReviewerReceipt(t, output, domain.DecisionApprove, true, string(domain.TriggerDelivered))
+			if answers := receipt.Review.CommentAnswers; len(answers) != 1 || answers[0] != want {
+				t.Fatalf("comment answers = %+v, want %+v", answers, want)
+			}
+		})
+	}
+}
+
+func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision, mapped bool, trigger ...string) kernel.RunReceipt {
 	t.Helper()
 	repo := testRepository(t)
 	casRoot := t.TempDir()
@@ -138,6 +166,9 @@ func assertReviewerReceipt(t *testing.T, output string, decision domain.Decision
 		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
 	}
 	run := domain.Run{ID: "rev-1", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+	if len(trigger) > 0 {
+		run.TriggerKind = trigger[0]
+	}
 	pull := kernel.PullLeaseResult{
 		Leased: true, Run: &run, Brief: "review the delivery", RepoIDs: []domain.ID{"repo"},
 		DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},

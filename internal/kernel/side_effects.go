@@ -164,7 +164,17 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 				return CheckSideEffectResult{}, err
 			}
 		}
-		return CheckSideEffectResult{Allowed: true, SideEffect: se}, nil
+		result := CheckSideEffectResult{Allowed: true, SideEffect: se}
+		if existing != nil && merge.IsExternal(se) {
+			history, err := commentHistory(c.ctx, c.tx, d.ID, se.OpID)
+			if err != nil {
+				return CheckSideEffectResult{}, err
+			}
+			if _, answers := history.reported(); len(answers) > 0 {
+				result.Answers = &answers
+			}
+		}
+		return result, nil
 	})
 	if err == nil && result.Reason == authorizationRequired && unavailableWhenHeld(req.Action) {
 		return CheckSideEffectResult{}, invalid(fmt.Sprintf("%s effects are not available yet: a held one cannot be put to a person, see docs/ROADMAP.md", req.Action))
@@ -477,7 +487,8 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 }
 
 func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, req RecordSideEffectRequest) (domain.SideEffect, error) {
-	if actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
+	if req.Comments != nil && actor.Kind != domain.PrincipalNode ||
+		actor != l0 && actor.Kind != domain.PrincipalHuman && !canSubmitRun(actor, req.RunID) {
 		return domain.SideEffect{}, ErrForbidden
 	}
 	if !validHash(req.OpID) || !hasText(string(req.RunID)) || req.LeaseEpoch <= 0 {
@@ -516,6 +527,15 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 		}
 		if run.EndedAt != nil || leaseExpired(run, c.at) {
 			return domain.SideEffect{}, ErrStaleEpoch
+		}
+		if req.Comments != nil && merge.IsExternal(se) {
+			d, err := c.tx.Dossier(ctx, se.DossierID)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			if _, err := c.recordComments(d, se, *req.Comments); err != nil {
+				return domain.SideEffect{}, err
+			}
 		}
 		// The node applied the ref under its lease-scoped permit fence; L0 records the
 		// outcome it reports rather than re-reading a checkout it may not have (SPEC §4.10).

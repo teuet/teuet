@@ -689,6 +689,24 @@ func TestExternalLostReceiptAndRepeat(t *testing.T) {
 	x.idle(domain.RunMerge)
 }
 
+func TestExternalRecoveryQueryRecordsComments(t *testing.T) {
+	x := newExternalDrill(t, "comments")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	x.ok(os.WriteFile(filepath.Join(bin, "teuet-publisher-comments"), []byte(`#!/bin/sh
+printf '%s\n' '{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query","comments"],"deliveries":["commit"]}'
+IFS= read -r request
+case "$request" in
+  *'"op":"query"'*) printf '%s\n' '{"state":"submitted","external_ref":"change-alice","comments":[{"id":"1","author":"alice","text":"Clarify the explanation.","version":"current"}]}' ;;
+esac
+`), 0o755))
+	d := x.submitted(x.commit(x.main(), "a.txt=1"))
+	view, err := x.l0.DossierView(x.ctx, d.ID)
+	x.ok(err)
+	x.equal("one recovery query comment", len(view.Comments), 1)
+	x.equal("recorded author", view.Comments[0].Author, "alice")
+}
+
 func TestExternalNodeDiesAfterPublish(t *testing.T) {
 	x := newExternalDrill(t, "fake")
 	d := x.create("Survive a crash")

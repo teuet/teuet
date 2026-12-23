@@ -50,12 +50,7 @@ func isRemainingDossier(d domain.Dossier) bool {
 }
 
 func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, runs []domain.Run) {
-	remaining := make(map[domain.ID][]domain.Dossier)
-	for _, d := range dossiers {
-		if isRemainingDossier(d) {
-			remaining[d.KRID] = append(remaining[d.KRID], d)
-		}
-	}
+	remaining := remainingByKR(dossiers)
 	at := view.AsOf
 	medians := make(map[domain.ComplexityTier]*float64)
 	if len(remaining) > 0 && len(runs) > 0 {
@@ -69,7 +64,10 @@ func populateKROutlook(view *domain.GoalsView, dossiers []domain.Dossier, runs [
 			for i := range objective.KeyResults {
 				kr := &objective.KeyResults[i]
 				dossiers := remaining[kr.KeyResult.ID]
-				kr.Owner = krOwner(kr.KeyResult.CreatedBy.ID, dossiers)
+				kr.Owner = effectiveKROwner(kr.KeyResult, dossiers)
+				if kr.Owner == "" && kr.KeyResult.DueOn == "" && kr.KeyResult.TargetValue == "" && kr.KeyResult.CurrentValue == "" {
+					kr.Owner = krOwner(kr.KeyResult.CreatedBy.ID, dossiers)
+				}
 				kr.ETASeconds = krETA(dossiers, medians, at)
 			}
 		}
@@ -183,6 +181,11 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	if err != nil {
 		return domain.GoalsView{}, err
 	}
+	dossiers = slices.Clone(dossiers)
+	reader := deadlineReader{ctx, r, at, make(map[domain.ID]*time.Location)}
+	if err := reader.project(objectives, krs, dossiers, remainingByKR(dossiers)); err != nil {
+		return domain.GoalsView{}, err
+	}
 	view := buildGoalsView(objectives, krs, dossiers, rows, at)
 	view.FormerHandles = former
 	return view, nil
@@ -292,6 +295,7 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 		deps := domain.OrderedIDs(d.DependsOn)
 		dag = append(dag, domain.DAGNode{
 			DossierID:      d.ID,
+			Deadline:       d.Deadline,
 			Handle:         d.Handle.Handle,
 			Alias:          d.Alias,
 			KRID:           d.KRID,

@@ -67,6 +67,7 @@ type Config struct {
 	Evolution evolution.Engine
 	Metrics   metrics.Reporter
 	// Team services.
+	LocalOwner    domain.ID         // owner of the local ledger home, including before team registration
 	ReadDB        store.Store       // optional read-replica store for views/metrics (SPEC §11.1); defaults to primary db
 	CAS           cas.Store         // optional CAS store for artifact verification and redacted drill-down reads (SPEC §11.3)
 	VerifyMessage VerifyMessageFunc // optional command verifier for human-relayed writes (SPEC §7.5); the CLI wires --verify-message, not the notifier
@@ -101,6 +102,9 @@ type ProbeEvidence struct {
 
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
+	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
+	Assessment     string                 `json:",omitempty"`
+	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
 	Reason         string `json:",omitempty"`
@@ -427,6 +431,7 @@ type MergeRefUpdate struct {
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
 type CheckSideEffectResult struct {
+	Answers    *[]domain.CommentAnswer `json:",omitempty"`
 	Allowed    bool
 	SideEffect domain.SideEffect
 	Reason     string
@@ -434,6 +439,7 @@ type CheckSideEffectResult struct {
 
 // RecordSideEffectRequest records committed or outcome_unknown status for a checked side effect (SPEC §4.10, §8.6).
 type RecordSideEffectRequest struct {
+	Comments   *[]domain.PublicationComment `json:"comments,omitempty"`
 	OpID       domain.Hash
 	RunID      domain.ID
 	LeaseEpoch int64
@@ -456,6 +462,7 @@ type RecordSideEffectRequest struct {
 // ResolveSideEffectRequest resolves an outcome_unknown side effect after querying external state by OpID (SPEC §4.10, §8.6).
 // A node uses it to report an external change, naming the run it asked for (RunID).
 type ResolveSideEffectRequest struct {
+	Comments  *[]domain.PublicationComment `json:"comments,omitempty"`
 	OpID      domain.Hash
 	RunID     domain.ID `json:",omitempty"`
 	State     domain.SideEffectState
@@ -673,14 +680,14 @@ type LeaderConfig struct {
 // Commands is the sole mutation entry point. Principals come from trusted in-process
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
-	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int) (domain.Objective, error)
+	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
 	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
-	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) (domain.KeyResult, error)
-	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) error
+	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
+	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
 	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
-	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string) error
+	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
 	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
@@ -691,7 +698,7 @@ type Commands interface {
 	OKRPrune(ctx context.Context, actor domain.Principal, apply bool) (domain.OKRPruneReport, error)
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, dependencies []domain.ID) (domain.Dossier, error)
-	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string) (domain.Dossier, error)
+	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error
 	RecordVerdict(context.Context, domain.Principal, VerdictRequest) (domain.Verdict, error)
@@ -840,7 +847,7 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		steering = steer.NewWithVerifier(ids, func(ctx context.Context, human domain.ID, message string, at time.Time) (bool, error) {
 			ok, err := cfg.VerifyMessage(ctx, human, message, "", at)
 			if err != nil || !ok {
-				return false, ErrForbidden
+				return false, messageVerificationRefused(err)
 			}
 			return true, nil
 		})

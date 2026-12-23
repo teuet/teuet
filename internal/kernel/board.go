@@ -271,7 +271,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 			cell := domain.BoardCell{
 				DossierID: n.DossierID, Handle: n.Handle, Label: n.Handle[strings.LastIndex(n.Handle, ".")+1:], Alias: n.Alias,
 				Goal: n.Goal, State: n.State, WaitingOn: n.WaitingOn, ComplexityTier: n.ComplexityTier, OnCriticalPath: n.OnCriticalPath,
-				Title: titles[n.DossierID],
+				Title: titles[n.DossierID], Deadline: n.Deadline,
 			}
 			cell.Pipeline = pipeline(n.State, n.WaitingOn, facts[n.DossierID])
 			if f := facts[n.DossierID]; f != nil {

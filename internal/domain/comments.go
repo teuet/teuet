@@ -1,0 +1,31 @@
+package domain
+
+// PublicationComment is unresolved input from an external publisher.
+type PublicationComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	Text      string `json:"text"`
+	Version   string `json:"version"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type CommentAnswer struct {
+	ID       string `json:"id"`
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+type JudgedComment struct {
+	PublicationComment
+	Decision string `json:"decision,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Delivery Hash   `json:"delivery,omitempty"`
+}
+
+// Delivered triggers a comment review when it is attached to a reviewer.
+func (r Run) CommentReview() bool {
+	return r.Role == RunReviewer && r.TriggerKind == string(TriggerDelivered)
+}

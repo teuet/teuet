@@ -59,6 +59,10 @@ if [ "$TEUET_QUALIFY_PROBE" = "1" ]; then
   git -c user.name=teuet-probe -c user.email=probe@example.invalid commit -m "teuet qualification probe" >/dev/null || exit 1
 fi
 
+if [ -n "$FAKE_RUNTIME_STDERR" ]; then
+  printf '%s\n' "$FAKE_RUNTIME_STDERR" >&2
+fi
+
 case "$FAKE_GROK_SCENARIO" in
   no_cost)
     printf '%s\n' '{"type":"text","data":"Done."}'
@@ -101,7 +105,7 @@ case "$FAKE_GROK_SCENARIO" in
     printf '{"type":"end","stopReason":"refusal","sessionId":"%s","requestId":"req-4"}\n' "$session"
     ;;
   no_end)
-    echo '{"type":"text","data":"Working..."}'
+    echo '{"type":"text","data":"alice wrote unauthorized"}'
     ;;
   crash)
     echo '{"type":"text","data":"Working..."}'

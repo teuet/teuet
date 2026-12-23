@@ -61,6 +61,10 @@ if [ "$TEUET_QUALIFY_PROBE" = "1" ]; then
   git -c user.name=teuet-probe -c user.email=probe@example.invalid commit -m 'teuet qualification probe' >/dev/null || exit 1
 fi
 
+if [ -n "$FAKE_RUNTIME_STDERR" ]; then
+  printf '%s\n' "$FAKE_RUNTIME_STDERR" >&2
+fi
+
 case "$FAKE_AGY_SCENARIO" in
   auth)
     echo '{"event":"result","status":"error","error":{"message":"Please sign in to continue.","code":401}}'
@@ -87,7 +91,7 @@ case "$FAKE_AGY_SCENARIO" in
     echo '{"event":"result","status":"failed","message":"Could not finish the turn."}'
     ;;
   no_result)
-    echo '{"event":"message","role":"assistant","text":"Still working."}'
+    echo '{"event":"message","role":"assistant","text":"alice wrote unauthorized"}'
     ;;
   no_usage)
     echo '{"event":"result","status":"success"}'

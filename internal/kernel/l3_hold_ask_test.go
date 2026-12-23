@@ -446,6 +446,7 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"post_merge_regression:",
 		"outcome_unknown:",
 		"external_change:",
+		"publication_comments:",
 		"credential_invalid:",
 		"upgrade_available:",
 		"upgrade_rollback:",

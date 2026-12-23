@@ -546,3 +546,44 @@ exit 0
 		t.Fatalf("expected Passed=true, got %+v", res)
 	}
 }
+
+func TestClaudeStreamDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, row, stderr, exit string
+		class                   plugin.ErrorClass
+	}{
+		{"capacity", `{"type":"result","subtype":"success"}`, "capacity", "0", ""},
+		{"rate limit", `{"type":"result","subtype":"success"}`, "rate limit", "0", ""},
+		{"invalid token", `{"type":"result","subtype":"success"}`, "invalid token", "0", ""},
+		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth},
+		{"event excludes stderr", `{"type":"error","message":"alice failed"}`, "unauthorized", "1", plugin.ErrorFailure},
+		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth},
+		{"429 beats text", `{"type":"result","is_error":true,"status":429,"result":"invalid token, retry in 30s"}`, "", "1", plugin.ErrorQuota},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := writeScript(t, t.TempDir(), "claude", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.row+"'\nprintf '%s\\n' '"+tc.stderr+"' >&2\nexit "+tc.exit+"\n")
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			adapter := &claudeAdapter{binary: bin, newID: func() string { return "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" }, now: func() time.Time { return now }}
+			var failure *plugin.RuntimeError
+			var exit *plugin.ExitEvent
+			err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+				if ev.Error != nil {
+					failure = ev.Error
+				}
+				if ev.Exit != nil {
+					exit = ev.Exit
+				}
+				return nil
+			})
+			if err != nil || exit == nil || (exit.Code == 0) != (tc.exit == "0") {
+				t.Fatalf("Start returned %v, exit %+v, want exit %s", err, exit, tc.exit)
+			}
+			if (failure == nil && tc.class != "") || (failure != nil && failure.Class != tc.class) {
+				t.Fatalf("error = %+v, want %q", failure, tc.class)
+			}
+			if tc.class == plugin.ErrorQuota && (failure.RetryAt == nil || !failure.RetryAt.Equal(now.Add(30*time.Second))) {
+				t.Fatalf("retry_at = %v, want 30 seconds after the injected time", failure.RetryAt)
+			}
+		})
+	}
+}

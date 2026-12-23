@@ -10,6 +10,9 @@ import (
 // Objective is a human-entered planning record; lower ranks have higher priority (SPEC §1.2, §7.3).
 // Emergency is a human-only P0 marker: its work is dispatched ahead of every ranked Objective (SPEC §7.3).
 type Objective struct {
+	Owner     ID        `json:"owner,omitempty"`
+	DueOn     string    `json:"due_on,omitempty"`
+	Deadline  *Deadline `json:"deadline,omitempty"`
 	ID        ID        `json:"id"`
 	Title     string    `json:"title"`
 	Priority  int       `json:"priority"`
@@ -23,14 +26,19 @@ type Objective struct {
 // KeyResult is a planning record under exactly one Objective (SPEC §2.6). A KR becomes ACHIEVED
 // when a human closes it (`kr close`); ClosedAt records when. Achieved KRs stay visible, never hidden.
 type KeyResult struct {
-	ID          ID         `json:"id"`
-	ObjectiveID ID         `json:"objective_id"`
-	Title       string     `json:"title"`
-	Paused      bool       `json:"paused"`
-	Closed      bool       `json:"closed,omitempty"`
-	ClosedAt    *time.Time `json:"closed_at,omitempty"`
-	CreatedBy   Principal  `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
+	Owner        ID         `json:"owner,omitempty"`
+	DueOn        string     `json:"due_on,omitempty"`
+	TargetValue  string     `json:"target_value,omitempty"`
+	CurrentValue string     `json:"current_value,omitempty"`
+	Deadline     *Deadline  `json:"deadline,omitempty"`
+	ID           ID         `json:"id"`
+	ObjectiveID  ID         `json:"objective_id"`
+	Title        string     `json:"title"`
+	Paused       bool       `json:"paused"`
+	Closed       bool       `json:"closed,omitempty"`
+	ClosedAt     *time.Time `json:"closed_at,omitempty"`
+	CreatedBy    Principal  `json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
 	Handle
 }
 
@@ -311,6 +319,7 @@ const WeightRemoved = "the weight of an item was removed: every item is reviewed
 // Tagged snake_case like every other wire type; internal/webui's claim form
 // (static/views/now.js) posts a matching snake_case object to the live claim endpoint.
 type DossierDraft struct {
+	DueOn  string      `json:"due_on,omitempty"`
 	KRID   ID          `json:"kr_id"`
 	Owner  ID          `json:"owner"`
 	Intent IntentDraft `json:"intent"`
@@ -330,6 +339,8 @@ type DossierDraft struct {
 
 // Dossier is the unit of work under one KR. Owner is a human principal ID (SPEC §2.1, §4.3, §6.6, §10.3).
 type Dossier struct {
+	DueOn                string          `json:"due_on,omitempty"`
+	Deadline             *Deadline       `json:"deadline,omitempty"`
 	ID                   ID              `json:"id"`
 	KRID                 ID              `json:"kr_id"`
 	Owner                ID              `json:"owner"`

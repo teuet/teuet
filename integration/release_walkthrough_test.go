@@ -139,8 +139,9 @@ func (w *walk) join(roots map[string]string) string {
 // walkView is what the steps read of the JSON of teuet dossier show.
 type walkView struct {
 	Dossier struct {
-		State domain.DossierState
-		Rev   domain.Revision
+		State    domain.DossierState
+		Rev      domain.Revision
+		Deadline *domain.Deadline
 	}
 	Wait         *domain.DossierWait
 	Repositories []domain.RepositoryPublication
@@ -482,6 +483,7 @@ func walkOptions(t *testing.T) {
 	all := create("Use the options that stop nothing here", append([]string{
 		"--depends-on", string(first), "--title", "Options", "--tag", "go", "--task-type", "feature", "--complexity", "L",
 		"--min-model-tier", "high", "--capability", "fake-example", "--tokens-cap", "1000000", "--cost-cap", "5.5", "--wall-cap", "1h",
+		"--due", "2099-01-01",
 	}, base...)...)
 	held := create("Use up the tokens", append([]string{"--tokens-cap", "100", "--complexity", "M"}, base...)...)
 	report := create("Write a report", "--no-repo")
@@ -494,7 +496,10 @@ func walkOptions(t *testing.T) {
 	if _, stderr, err := add("Weigh", "--weight", "light"); err == nil || !strings.Contains(stderr, "weight") {
 		t.Errorf("--weight was removed, but: %v, %s", err, stderr)
 	}
-	w.confirmed(all)
+	deadline := w.confirmed(all).Dossier.Deadline
+	if deadline == nil || deadline.DueOn != "2099-01-01" || deadline.Own == nil || !*deadline.Own {
+		t.Fatalf("item due date = %+v, want its own date of 2099-01-01", deadline)
+	}
 	w.confirmed(domain.ID(short))
 	// The time in the queue counts for the cap, so this item comes when the node is idle.
 	hanging := create("A run that never ends", append([]string{"--wall-cap", "8s"}, base...)...)

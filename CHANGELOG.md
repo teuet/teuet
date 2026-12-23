@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
+- Set optional goal owners, calendar due dates and key result values from the CLI or API.
+  Items inherit their key result's date unless they have their own.
+- Review comments from opted-in publishers together and apply adopted feedback as one correction to the same external change.
+- Use `teuet route` to change an item's runtime, model, or tier without consuming a correction. Leased work finishes its round on routing changes by default. Goal changes let leased workers finish and resume against the revised goal. Use `--now` to end affected work immediately.
+
 ### Changed
 
 - Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
@@ -16,6 +24,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   installed service. See [DEPLOY](docs/DEPLOY.md#restart-a-node-service).
 
 ### Fixed
+
+- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 
 - Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.

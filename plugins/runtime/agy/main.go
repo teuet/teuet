@@ -230,8 +230,8 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	env := plugin.MergeEnv(nil, req.Env)
 
 	var terminal, sessionEmitted bool
-	var failures, output, streamOut, fragments strings.Builder
-	var finalOut string
+	var failures, codes, streamOut, fragments strings.Builder
+	var finalOut, cliText string
 	var usage plugin.Usage
 	var totals runtimecli.CumulativeUsage
 	var emitErr error
@@ -250,7 +250,8 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		line := parseAgyLine(raw)
 		terminal = terminal || line.Terminal
 		appendAgyDiagnostic(&failures, line.Failure)
-		appendAgyDiagnostic(&output, line.Text)
+		appendAgyDiagnostic(&codes, line.ErrorCode)
+		cliText = runtimecli.FirstText(line.CLIText, cliText)
 		if line.Output != "" {
 			if line.Terminal {
 				finalOut = strings.TrimSpace(line.Output)
@@ -311,16 +312,7 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 		}
 		return agyEmitExit(emit, exitCode, nil)
 	}
-	diagnostic := runtimecli.FirstText(failures.String(), output.String())
-	diagnostic = strings.TrimSpace(diagnostic + "\n" + stderr)
-	classificationCode := exitCode
-	if exitCode == 0 {
-		classificationCode = 1
-		if diagnostic == "" {
-			diagnostic = "agy stream ended without a result"
-		}
-	}
-	return agyEmitExit(emit, exitCode, runtimecli.Classify(classificationCode, diagnostic, time.Now()))
+	return agyEmitExit(emit, exitCode, runtimecli.ClassifyStream(exitCode, terminal, codes.String(), failures.String(), stderr, cliText, time.Now()))
 }
 
 func appendAgyDiagnostic(b *strings.Builder, message string) {
@@ -360,7 +352,7 @@ func parseAgyLine(line []byte) runtimecli.Line {
 		runtimecli.Spend
 		Event   string           `json:"event"`
 		Role    string           `json:"role"`
-		Status  string           `json:"status"`
+		Status  json.RawMessage  `json:"status"`
 		Error   json.RawMessage  `json:"error"`
 		Message json.RawMessage  `json:"message"`
 		Result  json.RawMessage  `json:"result"`
@@ -369,7 +361,10 @@ func parseAgyLine(line []byte) runtimecli.Line {
 		Stats   runtimecli.Spend `json:"stats"`
 	}
 	if err := json.Unmarshal(line, &row); err != nil {
-		return runtimecli.Line{Text: string(line)}
+		if json.Valid(line) {
+			return runtimecli.Line{}
+		}
+		return runtimecli.Line{CLIText: string(line)}
 	}
 
 	// Agy 1.5 nests the terminal status/response/usage under "result" instead
@@ -380,7 +375,7 @@ func parseAgyLine(line []byte) runtimecli.Line {
 		Response string           `json:"response"`
 		Usage    runtimecli.Spend `json:"usage"`
 	}
-	if len(row.Result) > 0 && json.Unmarshal(row.Result, &nested) == nil && nested.Status != "" {
+	if (row.Event == "result" || row.Event == "") && len(row.Result) > 0 && json.Unmarshal(row.Result, &nested) == nil && nested.Status != "" {
 		result := runtimecli.Line{
 			Terminal: true,
 			Usage:    runtimecli.ReportedUsage(nested.Usage, row.Spend, row.Usage, row.Stats),
@@ -392,7 +387,8 @@ func parseAgyLine(line []byte) runtimecli.Line {
 		if status == "success" || status == "ok" {
 			result.Output = nested.Response
 		} else {
-			result.Failure = runtimecli.FirstText(nested.Response, "agy result status: "+runtimecli.FirstText(nested.Status, "missing"))
+			result.ErrorCode = runtimecli.ErrorCodes(line, row.Error, row.Result)
+			result.Failure = runtimecli.FirstText(runtimecli.ErrorText(row.Error), nested.Response, "agy result status: "+runtimecli.FirstText(nested.Status, "missing"))
 		}
 		return result
 	}
@@ -400,8 +396,6 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	resultText := runtimecli.FirstText(runtimecli.ErrorText(row.Result), row.Text)
 	result := runtimecli.Line{
 		Terminal: row.Event == "result",
-		Failure:  runtimecli.ErrorText(row.Error),
-		Text:     runtimecli.FirstText(runtimecli.ErrorText(row.Message), resultText),
 	}
 	if match := conversationID.FindSubmatch(line); len(match) > 0 {
 		result.SessionID = string(match[1])
@@ -411,14 +405,17 @@ func parseAgyLine(line []byte) runtimecli.Line {
 	}
 	if result.Terminal {
 		result.Usage = runtimecli.ReportedUsage(row.Spend, row.Usage, row.Stats)
-		if row.Status != "success" && row.Status != "ok" {
-			result.Failure = runtimecli.FirstText(result.Failure, result.Text, "agy result status: "+runtimecli.FirstText(row.Status, "missing"))
+		if status := runtimecli.ErrorText(row.Status); status != "success" && status != "ok" {
+			result.Failure = runtimecli.FirstText(runtimecli.ErrorText(row.Error), runtimecli.ErrorText(row.Message), resultText, "agy result status: "+runtimecli.FirstText(status, "missing"))
 		} else {
 			result.Output = resultText
 		}
 	}
 	if row.Event == "error" {
-		result.Failure = runtimecli.FirstText(result.Failure, result.Text, "agy reported an error")
+		result.Failure = runtimecli.FirstText(runtimecli.ErrorText(row.Error), runtimecli.ErrorText(row.Message), resultText, "agy reported an error")
+	}
+	if result.Failure != "" {
+		result.ErrorCode = runtimecli.ErrorCodes(line, row.Error, row.Message, row.Result)
 	}
 	return result
 }

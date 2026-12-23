@@ -18,6 +18,7 @@ import (
 
 // ExternalChange is one open external change a node has to ask its publisher about (SPEC §4.10).
 type ExternalChange struct {
+	Answers        *[]domain.CommentAnswer `json:",omitempty"`
 	OpID           domain.Hash
 	RunID          domain.ID
 	RepoID         domain.ID
@@ -91,6 +92,13 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 		if len(manifest) > 0 {
 			raw, _ := json.Marshal(manifest)
 			change.DeliverySHA256, change.Manifest = own.CommitSHA256, string(raw)
+		}
+		history, err := commentHistory(ctx, r, d.ID, se.OpID)
+		if err != nil {
+			return nil, err
+		}
+		if _, answers := history.reported(); len(answers) > 0 {
+			change.Answers = &answers
 		}
 		out = append(out, change)
 	}
@@ -196,6 +204,26 @@ func (c command) reportExternal(se domain.SideEffect, req ResolveSideEffectReque
 	d, err := c.tx.Dossier(c.ctx, se.DossierID)
 	if err != nil {
 		return domain.SideEffect{}, err
+	}
+	if req.Comments != nil {
+		history, err := c.recordComments(d, se, *req.Comments)
+		if err != nil {
+			return se, err
+		}
+		if !change.Withdraw && req.State == domain.SideEffectSubmitted && se.State == req.State && req.ObservedArtifact == nil &&
+			(req.ResultRef == "" || req.ResultRef == se.ResultRef) {
+			return se, c.queueCommentReview(d, se, history)
+		}
+	}
+	if req.State == domain.SideEffectCommitted || req.State == domain.SideEffectFenceRejected {
+		if err := c.revokeRunsWhere(d.ID, "external_change_ended", func(run domain.Run) bool {
+			return !run.CommentReview()
+		}); err != nil {
+			return se, err
+		}
+		if err := c.withdrawEffectAsks(se, commentAsk); err != nil {
+			return se, err
+		}
 	}
 	landedUnwanted := change.Withdraw && (req.State == domain.SideEffectCommitted || strings.HasPrefix(req.Reason, merge.ReasonContentMismatch))
 	if change.Withdraw && (req.State == domain.SideEffectOutcomeUnknown || req.Reason == merge.ReasonWithdrawUnsupported) {

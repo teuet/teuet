@@ -105,6 +105,12 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 		fmt.Fprintf(&b, "Now (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
 	}
 
+	if len(view.Deadlines) > 0 {
+		fmt.Fprintf(&b, "\nDue dates (%d)\n", len(view.Deadlines))
+		for _, entry := range view.Deadlines {
+			fmt.Fprintf(&b, "  %s%s\n", entry.Handle, deadlineText(entry.Deadline))
+		}
+	}
 	var empty []string
 	nowSection(&b, &empty, "Inbox", view.Inbox, true, func(groups []domain.InboxGroup) {
 		count := 0
@@ -387,6 +393,9 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
+	if d.Deadline != nil {
+		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(deadlineText(d.Deadline)))
+	}
 	var meta []string
 	if d.KRID != "" {
 		meta = append(meta, "KR: "+shortID(d.KRID))
@@ -531,6 +540,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 			fmt.Fprintf(&b, "  reason=%q", repo.Reason)
 		}
 		b.WriteByte('\n')
+	})
+	dossierSection(&b, "External comments", view.Comments, func(comment domain.JudgedComment) {
+		fmt.Fprintf(&b, "    - %q: %q (%s %s) %q\n", comment.Author, comment.Text, cmp.Or(comment.Decision, "pending"), comment.Delivery, comment.Reason)
 	})
 	if text := outcomeText(view.Outcome); text != "" {
 		fmt.Fprintf(&b, "  Outcome:    %s\n", text)
@@ -764,13 +776,18 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		target = cmp.Or(res.Steer.DossierID, target)
 	}
 	dos := shortID(target)
+	runs := ""
+	if res.RunNotice != "" {
+		runs = fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n%s\n",
+			mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID), res.RunNotice)
+	}
 	switch res.Outcome {
 	case steer.Applied:
 		scope := ""
 		if res.Steer != nil {
 			scope = fmt.Sprintf("scope=%s, ", res.Steer.Scope)
 		}
-		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev)
+		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + runs
 	case steer.Dissent:
 		return fmt.Sprintf("steer %srecorded as dissent on dossier %s (rev %d)\n", id, dos, res.CurrentRev)
 	case steer.Contested:
@@ -778,7 +795,7 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		if res.Conflict != nil {
 			conflict = fmt.Sprintf("conflict %s, ", shortID(res.Conflict.ID))
 		}
-		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev)
+		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev) + runs
 	case steer.Stale:
 		delta := ""
 		if len(res.Delta) > 0 {
@@ -813,4 +830,28 @@ func aliasSuffix(alias string) string {
 		return ""
 	}
 	return " (alias " + alias + ")"
+}
+
+func deadlineText(d *domain.Deadline) string {
+	if d == nil {
+		return ""
+	}
+	text := "  due " + d.DueOn
+	if d.Own != nil && !*d.Own {
+		text += " (inherited)"
+	}
+	switch {
+	case d.Overdue:
+		text += " [overdue]"
+	case d.DueSoon:
+		text += " [due soon]"
+	}
+	return text
+}
+
+func goalValue(name, value string) string {
+	if value == "" {
+		return ""
+	}
+	return fmt.Sprintf("  %s=%q", name, value)
 }

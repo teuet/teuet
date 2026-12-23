@@ -172,7 +172,7 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 	missing := 0
 	for id := range roundMatches {
 		run := f.runs[id]
-		if run.Role != domain.RunReviewer || run.EndedAt == nil || run.Outcome == nil {
+		if run.Role != domain.RunReviewer || run.CommentReview() || run.EndedAt == nil || run.Outcome == nil {
 			continue
 		}
 		switch *run.Outcome {

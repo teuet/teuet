@@ -216,6 +216,12 @@ func TestDetailTranslatesExternalChange(t *testing.T) {
 	t.Parallel()
 	f := newChangeDetailFixture()
 	f.changeByID["d-w9"] = map[string]any{"closeout": map[string]any{"changed": "Changed on the external system"}}
+	f.viewOverride = func(v map[string]any) {
+		v["comments"] = []any{map[string]any{
+			"author": "alice", "text": "Clarify the explanation.", "decision": "adopt",
+			"delivery": "delivery-1", "reason": "Explain the retry condition.",
+		}}
+	}
 	srv := f.startChange(t)
 	b, cancel := workBrowser(t)
 	defer cancel()
@@ -228,6 +234,22 @@ func TestDetailTranslatesExternalChange(t *testing.T) {
 	if got := b.EvalString(t, `document.querySelector('[data-change="changed"]').textContent`); got != "在外部系统上发生了变更" {
 		t.Fatalf("external change = %q", got)
 	}
+	for _, locale := range []struct{ lang, label, decision string }{
+		{"zh", "外部评论", "已采纳"}, {"en", "External comments", "Adopted"},
+	} {
+		b.Eval(t, fmt.Sprintf(`localStorage.setItem("teuet.lang", %q)`, locale.lang))
+		b.Navigate(t, srv.URL+"/h.html?"+locale.lang+"#/work")
+		b.Wait(t, `window.__detail`)
+		b.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W9")`)
+		b.Wait(t, fmt.Sprintf(`document.querySelector(".ip-goal")?.textContent.includes(%q)`, locale.label))
+		got := b.EvalString(t, `document.querySelector(".ip-goal li").textContent`)
+		for _, text := range []string{"alice", "delivery-1", "Explain the retry condition.", locale.decision} {
+			if !strings.Contains(got, text) {
+				t.Fatalf("%s comment = %q, want %q", locale.lang, got, text)
+			}
+		}
+	}
+
 }
 
 // TestDetailDiffOnDemandAndHiddenForViewer verifies Requirement 3 (mobile full-width diff) and the

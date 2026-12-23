@@ -233,8 +233,8 @@ func (c *Client) Outbox(ctx context.Context, afterCursor int64, limit int) ([]do
 
 // --- Human, L3, and Onboarding Writes (SPEC §7, §9.2, §14.1) ---
 
-func (c *Client) CreateObjective(ctx context.Context, title string, priority int) (domain.Objective, error) {
-	return send[domain.Objective](ctx, c, "/api/v1/objectives", objectiveRequest{Title: title, Priority: priority})
+func (c *Client) CreateObjective(ctx context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
+	return send[domain.Objective](ctx, c, "/api/v1/objectives", objectiveRequest{GoalFields: domain.FirstGoalFields(fields), Title: title, Priority: priority})
 }
 
 func (c *Client) SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int) error {
@@ -249,8 +249,8 @@ func (c *Client) SetAlias(ctx context.Context, kind domain.EntityKind, id domain
 	return c.json(ctx, http.MethodPost, "/api/v1/aliases", nil, aliasRequest{Kind: kind, ID: id, Alias: alias}, nil)
 }
 
-func (c *Client) CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string) (domain.KeyResult, error) {
-	return send[domain.KeyResult](ctx, c, "/api/v1/key-results", keyResultRequest{ObjectiveID: objectiveID, Title: title})
+func (c *Client) CreateKeyResult(ctx context.Context, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
+	return send[domain.KeyResult](ctx, c, "/api/v1/key-results", keyResultRequest{GoalFields: domain.FirstGoalFields(fields), ObjectiveID: objectiveID, Title: title})
 }
 
 func (c *Client) CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error) {
@@ -261,8 +261,8 @@ func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseR
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/dependencies"), dependenciesRequest{BaseRev: baseRev, Dependencies: deps})
 }
 
-func (c *Client) RetitleDossier(ctx context.Context, dossierID domain.ID, title string) (domain.Dossier, error) {
-	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/title"), titleRequest{Title: title})
+func (c *Client) RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/title"), editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title})
 }
 
 // ActionResult looks up what the caller recorded under an action token (the "did it land" check).

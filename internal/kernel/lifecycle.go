@@ -221,10 +221,15 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			}
 			return c.replaySteer(*prior)
 		}
-		effects := steerEffects{command: c, resolution: req.ResolvesConflictID}
-		result, err := s.steering.Apply(ctx, c.tx, effects, actor, req, c.at)
+		effects := steerEffects{command: c, resolution: req.ResolvesConflictID, now: req.Now}
+		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
 		if err == nil && result.Outcome == steer.RateLimited {
 			err = c.askForConsolidatedIntent(req)
+		}
+		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
+			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
+			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
+			result.RunNotice = "Listed continuing runs finish their current round. Use --now to end affected leased runs immediately."
 		}
 		return result, err
 	})
@@ -267,10 +272,56 @@ func (c command) askForConsolidatedIntent(req steer.Request) error {
 
 type steerEffects struct {
 	command
-	resolution *domain.ID
+	resolution             *domain.ID
+	now                    bool
+	ended, continuing      []domain.ID
+	oldRouting, newRouting *steer.Routing
 }
 
-func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
+func (c *steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
+	if event.Scope == domain.SteerInfo {
+		return c.apply(d, event)
+	}
+	before, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	saved, err := c.apply(d, event)
+	if err != nil {
+		return saved, err
+	}
+	if event.Scope == domain.SteerGoalAcceptance {
+		old, next := steer.RoutingOf(d), steer.RoutingOf(saved)
+		c.oldRouting, c.newRouting = &old, &next
+	}
+	for _, run := range before {
+		if run.EndedAt != nil {
+			continue
+		}
+		after, err := c.tx.Run(c.ctx, run.ID)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if after.EndedAt != nil {
+			c.ended = append(c.ended, run.ID)
+		} else if run.LeaseEpoch > 0 {
+			c.continuing = append(c.continuing, run.ID)
+		}
+	}
+	if saved.Intent.Rev != d.Intent.Rev && dispatch.WorkerStateReady(saved) && len(c.ended) > 0 && len(c.continuing) == 0 {
+		for _, run := range before {
+			if run.Role == domain.RunWorker && run.ShadowProposalID == nil && slices.Contains(c.ended, run.ID) {
+				if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromSteer, nil); err != nil {
+					return domain.Dossier{}, err
+				}
+				return c.tx.Dossier(c.ctx, d.ID)
+			}
+		}
+	}
+	return saved, nil
+}
+
+func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossier, error) {
 	if event.Scope == domain.SteerInfo {
 		if err := c.touch(d); err != nil {
 			return domain.Dossier{}, err
@@ -299,7 +350,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		if err := c.validateReferences(newTargets, newDeps); err != nil {
 			return domain.Dossier{}, err
 		}
-		// Without a new goal the steer changes routing fields only (SPEC §2.1).
+		// Start with the current intent when the payload omits it.
 		draft := d.Intent.IntentDraft
 		if event.Payload.Intent != nil {
 			draft = *event.Payload.Intent
@@ -349,7 +400,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
 			return c.reaffirm(d, detail)
 		}
-		if intent.SHA256 == d.Intent.SHA256 && domain.EqualRepoTargets(targets, d.RepoTargets) && slices.Equal(next.DependsOn, d.DependsOn) {
+		if steer.RoutingOnly(event) {
 			return c.reroute(d, next, detail)
 		}
 		next.Intent = intent
@@ -374,7 +425,9 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 				next.State = domain.DossierRunning
 			}
 		}
-		if err := c.revokeRuns(d.ID, "intent_revised"); err != nil {
+		if err := c.revokeRunsWhere(d.ID, "intent_revised", func(run domain.Run) bool {
+			return !c.now && run.LeaseEpoch > 0 && run.Role == domain.RunWorker && run.ShadowProposalID == nil
+		}); err != nil {
 			return domain.Dossier{}, err
 		}
 		if err := c.withdrawMergeAsks(d.ID); err != nil {
@@ -423,7 +476,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			// set from the CLI or portal), so without this the active worker run would keep
 			// executing on the stale approach text until it ends on its own. Revoke it so the
 			// correction reaches the very next lease brief, the same way a goal_acceptance steer
-			// already revokes every active run on an intent revision.
+			// can revoke work on an intent revision.
 			runs, err := c.tx.Runs(c.ctx, &d.ID)
 			if err != nil {
 				return domain.Dossier{}, err
@@ -480,9 +533,6 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 	return c.save(d, next, domain.EventDossierSteered, detail)
 }
 
-// reroute saves a routing-only steer: the intent revision, the delivery and its evidence
-// stay. Leased model runs the new rule forbids are cancelled and queued again in the same
-// role, without a session to resume. A queued run obeys the rule at its lease (SPEC §4.3).
 func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
 	saved, err := c.save(d, next, domain.EventDossierSteered, detail)
 	if err != nil || c.s.cfg.Dispatch == nil {
@@ -499,7 +549,20 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 	forbidden := map[domain.ID]bool{}
 	var replaced []domain.Run
 	for _, run := range runs {
-		if run.EndedAt == nil && dispatch.RunForbidden(saved, run, pools) {
+		if run.EndedAt != nil || run.LeaseEpoch > 0 && !c.now {
+			continue
+		}
+		binding := run
+		if run.LeaseEpoch == 0 && run.SessionID != "" && run.ResumeRunID != "" {
+			binding, err = c.tx.Run(c.ctx, run.ResumeRunID)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+		}
+		if binding.Runtime != "" || binding.ModelTier != nil {
+			binding.LeaseEpoch = 1
+		}
+		if dispatch.RunForbidden(saved, binding, pools) {
 			forbidden[run.ID] = true
 			replaced = append(replaced, run)
 		}
@@ -508,15 +571,81 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		return domain.Dossier{}, err
 	}
 	for _, run := range replaced {
+		if run.CommentReview() {
+			batch, err := dispatch.ReviewComments(c.ctx, c.tx, run)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if err := c.enqueueCommentReview(saved, batch, &run.ID); err != nil {
+				return domain.Dossier{}, err
+			}
+			continue
+		}
 		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
 			DossierID: d.ID, Role: run.Role, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
-			LowestEffort: run.LowestEffort,
+			LowestEffort: run.LowestEffort, ResumeNodeID: run.ResumeNodeID,
+			ResumeRunID: run.ResumeRunID, ResumeBriefDelta: run.ResumeBriefDelta,
 		}); err != nil {
 			return domain.Dossier{}, err
 		}
 	}
 	return c.tx.Dossier(c.ctx, d.ID)
+}
+
+// resumeRevisedWorker uses the last leased worker and the intent audit when the
+// next worker is queued, including after a lease expires or capacity returns.
+func (c command) resumeRevisedWorker(d domain.Dossier, req *dispatch.EnqueueRequest) error {
+	if d.Intent.Rev <= 1 {
+		return nil
+	}
+	runs, err := c.tx.Runs(c.ctx, &d.ID)
+	if err != nil {
+		return err
+	}
+	var prior domain.Run
+	for _, run := range runs {
+		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.NodeID == "" {
+			continue
+		}
+		if run.IntentRev >= d.Intent.Rev || run.EndedAt == nil {
+			return nil
+		}
+		if run.IntentRev > prior.IntentRev || run.IntentRev == prior.IntentRev && !run.StartedAt.Before(prior.StartedAt) {
+			prior = run
+		}
+	}
+	if prior.ID == "" {
+		return nil
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}})
+	if err != nil {
+		return err
+	}
+	history, err := buildIntentHistory(d, rows)
+	if err != nil {
+		return err
+	}
+	for i, entry := range history {
+		if entry.Intent.Rev == prior.IntentRev {
+			req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
+			req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d → %d\nPrevious goal: %s\nCurrent goal: %s\nPrevious checks: %v\nCurrent checks: %v",
+				prior.IntentRev, d.Intent.Rev, entry.Intent.Goal, d.Intent.Goal, entry.Intent.Acceptance, d.Intent.Acceptance)
+			if entry.Intent.Title != d.Intent.Title {
+				req.ResumeBriefDelta += fmt.Sprintf("\nTitle: %q → %q", entry.Intent.Title, d.Intent.Title)
+			}
+			for _, row := range rows[i:] {
+				for _, change := range row.Detail.Changes {
+					switch change.Field {
+					case "repo_targets", "depends_on", "required_capabilities", "min_model_tier":
+						req.ResumeBriefDelta += fmt.Sprintf("\n%s: %s → %s", change.Field, change.Before, change.After)
+					}
+				}
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any:

@@ -138,5 +138,9 @@ func (c command) recordRelayedDigest(ev domain.AuditRow, human domain.ID, period
 	}
 	push := c.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, nil)
 	text, _ = domain.RedactText(text)
-	return inbox.QueuePush(c.ctx, c.tx, push, domain.InboxP1, text)
+	member, err := c.notificationMember(human)
+	if err != nil {
+		return err
+	}
+	return inbox.QueuePush(c.ctx, c.tx, push, domain.InboxP1, text, member.ID)
 }

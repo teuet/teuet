@@ -327,7 +327,8 @@ type Verifier interface {
 // NotifyRequest sends an inbox notification or dead-man alert to a secondary channel (SPEC §7.4, §8.2, §12.1).
 type NotifyRequest struct {
 	DeliveryID domain.ID        `json:"delivery_id,omitempty"`
-	Link       string           `json:"link,omitempty"` // portal hash route of the pushed item; append to the portal URL
+	Link       string           `json:"link,omitempty"`      // portal hash route of the pushed item; append to the portal URL
+	Recipient  domain.ID        `json:"recipient,omitempty"` // member ID for this delivery
 	Tier       domain.InboxTier `json:"tier"`
 	Text       string           `json:"text"`
 }

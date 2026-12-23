@@ -9,7 +9,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int) (domain.Objective, error) {
+func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.Objective{}, ErrForbidden
 	}
@@ -23,7 +23,11 @@ func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, t
 		}
 		o := domain.Objective{ID: s.ids.NewID(), Title: title, Priority: priority, CreatedBy: actor, CreatedAt: c.at,
 			Handle: domain.NewHandle("", "O", n)}
-		return o, c.tx.InsertObjective(ctx, o, c.event(domain.EventOKREntered, domain.EntityObjective, o.ID, nil))
+		ev := c.event(domain.EventOKREntered, domain.EntityObjective, o.ID, nil)
+		if err := c.applyGoalFields(domain.FirstGoalFields(fields), &o.Owner, &o.DueOn, nil, nil, &ev.Detail); err != nil {
+			return domain.Objective{}, err
+		}
+		return o, c.tx.InsertObjective(ctx, o, ev)
 	})
 }
 
@@ -68,7 +72,7 @@ func (s *service) SetObjectiveEmergency(ctx context.Context, actor domain.Princi
 	})
 }
 
-func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string) (domain.KeyResult, error) {
+func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.KeyResult{}, ErrForbidden
 	}
@@ -88,6 +92,9 @@ func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, o
 			Handle: domain.NewHandle(parent.Handle.Handle, "KR", n)}
 		ev := c.event(domain.EventOKREntered, domain.EntityKeyResult, kr.ID, nil)
 		ev.Detail.RelatedIDs = []domain.ID{objectiveID}
+		if err := c.applyGoalFields(domain.FirstGoalFields(fields), &kr.Owner, &kr.DueOn, &kr.TargetValue, &kr.CurrentValue, &ev.Detail); err != nil {
+			return domain.KeyResult{}, err
+		}
 		return kr, c.tx.InsertKeyResult(ctx, kr, ev)
 	})
 }

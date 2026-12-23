@@ -119,7 +119,7 @@ func (f *teamClientFake) ApplySteer(_ context.Context, req steer.Request) (steer
 	return steer.Result{Outcome: steer.Stale, CurrentRev: 3, Delta: []domain.AuditRow{{EventID: "delta-1"}}}, store.ErrConflict
 }
 
-func (f *teamClientFake) CreateObjective(_ context.Context, title string, priority int) (domain.Objective, error) {
+func (f *teamClientFake) CreateObjective(_ context.Context, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
 	f.objective = title
 	return domain.Objective{ID: "objective-1", Title: title, Priority: priority}, nil
 }
@@ -467,22 +467,97 @@ func TestWatchHelpDoesNotPrintCredentialDefaults(t *testing.T) {
 }
 
 func TestMessageVerifierRequiresPositiveReply(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, filepath.Join(newTestLedgerHome(t), ledgerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalL3}
+	ids := localIDs{alice.ID}
+	base := kernel.New(db, fixedClock{}, ids, kernel.Config{}, nil, nil)
+	obj, err := base.CreateObjective(ctx, alice, "Plan", 1)
+	check(err)
+	kr, err := base.CreateKeyResult(ctx, alice, obj.ID, "Result")
+	check(err)
+	d, err := base.CreateDossier(ctx, alice, domain.DossierDraft{KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Decide"}})
+	check(err)
+	token, hash, err := api.GenerateToken()
+	check(err)
+	_, err = base.IssueToken(ctx, alice, kernel.IssueTokenRequest{Principal: bob, Owner: alice.ID, TokenHash: hash})
+	check(err)
+	note := "Relayed context"
+	steerReq := steer.Request{
+		DossierID: d.ID, OnBehalfOf: &alice.ID, SourceMsgID: "msg-1", Kind: domain.SteerAppendOnly,
+		Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &note},
+	}
+	verdictReq := kernel.VerdictRequest{
+		DossierID: d.ID, IntentRev: d.Intent.Rev, Decision: domain.DecisionReject, ArtifactSHA256: domain.SHA256Hex([]byte("example")),
+		Provenance: domain.VerdictHumanRelayed, OnBehalfOf: &alice.ID, SourceMsgID: "msg-1", Quote: "Please reject", IdempotencyKey: "relayed-verdict",
+	}
 	for _, tc := range []struct {
-		name, script      string
-		verified, wantErr bool
+		name, reply, status, refusal string
 	}{
-		{"verified", `read -r line; case "$line" in *'"source_msg_id":"msg-1"'*) printf '%s\n' '{"verified":true}' ;; *) exit 1 ;; esac`, true, false},
-		{"denied", `printf '%s\n' '{"verified":false}'`, false, false},
-		{"empty", `:`, false, true},
-		{"failed", `printf '%s\n' '{"verified":true}'; exit 1`, false, true},
+		{"verified", `{"verified":true}`, "0", ""},
+		{"mismatch", `{"verified":false,"reason":"mismatch"}`, "0", "message verification refused: mismatch"},
+		{"unsupported", `{"verified":false,"reason":"unsupported"}`, "0", "message verification refused: unsupported"},
+		{"legacy denial", `{"verified":false}`, "0", ""},
+		{"unknown reason", `{"verified":false,"reason":"other"}`, "0", "invalid message verifier refusal reason"},
+		{"reason on success", `{"verified":true,"reason":"mismatch"}`, "0", "invalid message verifier reply"},
+		{"empty reason on success", `{"verified":true,"reason":""}`, "0", "invalid message verifier reply"},
+		{"empty reply", "", "0", ""},
+		{"failed command", `{"verified":true}`, "1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verify := commandMessageVerifier("/bin/sh", []string{"-c", tc.script})
-			verified, err := verify(t.Context(), "member-1", "msg-1", "Quote", testTime)
-			if verified != tc.verified || (err != nil) != tc.wantErr {
-				t.Fatalf("verified=%v err=%v", verified, err)
+			const script = `read -r line || exit 2
+case "$line" in *'"source_msg_id":"msg-1"'*) printf '%s\n' "$1"; exit "$2";; esac
+exit 2`
+			cfg := kernel.Config{VerifyMessage: commandMessageVerifier("sh", []string{"-c", script, "verifier", tc.reply, tc.status})}
+			svc := kernel.New(db, fixedClock{}, ids, cfg, nil, nil)
+			server, err := api.NewServer(api.Config{Service: svc})
+			check(err)
+			httpServer := httptest.NewServer(server.Handler(api.TransportHTTP))
+			defer httpServer.Close()
+			client, err := api.NewClient(api.ClientConfig{BaseURL: httpServer.URL, Token: token})
+			check(err)
+
+			result, err := client.ApplySteer(ctx, steerReq)
+			if tc.name == "verified" {
+				if err != nil || result.Outcome != steer.Applied {
+					t.Fatalf("legacy positive reply: steer outcome = %v, error = %v", result.Outcome, err)
+				}
+				return
+			}
+			_, verdictErr := client.RecordVerdict(ctx, verdictReq)
+			want := kernel.ErrForbidden.Error()
+			if tc.refusal != "" {
+				want = tc.refusal
+			}
+			for _, refusal := range []error{err, verdictErr} {
+				if !errors.Is(refusal, kernel.ErrForbidden) || !strings.HasPrefix(refusal.Error(), want) {
+					t.Fatalf("write returned %v, want forbidden with %q", refusal, want)
+				}
 			}
 		})
+	}
+	rows, err := base.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+		domain.EventSteerApplied, domain.EventVerdictRecorded, domain.EventVerdictRejectedProvenance,
+	}})
+	check(err)
+	counts := map[domain.EventKind]int{}
+	for _, row := range rows {
+		counts[row.Kind]++
+	}
+	if counts[domain.EventSteerApplied] != 1 || counts[domain.EventVerdictRecorded] != 0 ||
+		counts[domain.EventVerdictRejectedProvenance] != 8 {
+		t.Fatalf("unexpected relayed write events: %v", counts)
 	}
 }
 

@@ -120,11 +120,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	var op operation
 	switch name {
 	case "objective add":
+		fields := goalFlags(p, false)
 		title := p.text("title", "Objective title")
 		priority := p.Int("priority", 0, "priority rank (lower ranks come first)")
 		emergency := p.Bool("emergency", false, "mark P0 work: dispatched ahead of all ranked work (human-only)")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			o, err := s.l0.CreateObjective(ctx, s.actor, *title, *priority)
+			o, err := s.l0.CreateObjective(ctx, s.actor, *title, *priority, fields())
 			if err != nil {
 				return opResult{}, err
 			}
@@ -214,6 +215,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(success{true}, "%s %s alias set to %q", *kind, shortID(id), *alias), nil
 		}
 	case "kr add":
+		fields := goalFlags(p, true)
 		objective := p.text("objective", "parent Objective ID")
 		title := p.text("title", "Key Result title")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -221,7 +223,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			kr, err := s.l0.CreateKeyResult(ctx, s.actor, objID, *title)
+			kr, err := s.l0.CreateKeyResult(ctx, s.actor, objID, *title, fields())
 			if err != nil {
 				return opResult{}, err
 			}
@@ -229,11 +231,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "dossier add":
 		draft := dossierFlags(p, true)
+		due := p.String("due", "", "calendar date (YYYY-MM-DD)")
 		validate = draft.validate
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			built, err := resolveDraftIDs(ctx, s, draft.draft(s.actor.ID))
 			if err != nil {
 				return opResult{}, err
+			}
+			if *due != "none" {
+				built.DueOn = *due
 			}
 			d, err := s.l0.CreateDossier(ctx, s.actor, built)
 			if err != nil {
@@ -268,13 +274,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "dossier retitle":
 		dossierFlag := p.dossierArg()
-		title := p.String("title", "", "new title, at most 80 characters (required)")
+		title := p.String("title", "", "new title, at most 80 characters")
+		due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
+		reason := p.String("reason", "", "reason for changing or clearing the date")
 		var rawID domain.ID
 		validate = func() (err error) {
 			if rawID, err = resolveDossierArg(*dossierFlag, p.positionals); err != nil {
 				return err
 			}
-			if strings.TrimSpace(*title) == "" {
+			if strings.TrimSpace(*title) == "" && *due == nil {
 				return errors.New("--title is required")
 			}
 			return nil
@@ -284,9 +292,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title)
+			d, err := s.l0.RetitleDossier(ctx, s.actor, id, *title, domain.GoalFields{DueOn: *due, Reason: *reason})
 			if err != nil {
 				return opResult{}, err
+			}
+			if *due != nil && *title == "" {
+				return summary(d, "dossier %s due date updated", shortID(d.ID)), nil
 			}
 			return summary(d, "dossier %s retitled: %q", shortID(d.ID), d.Intent.Title), nil
 		}
@@ -300,6 +311,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return claimOperation(p, rest)
 	case "unclaimed":
 		return unclaimedOperation(p, rest)
+	case "route":
+		return routeOperation(p, rest)
 	case "steer":
 		return steerOperation(p, rest)
 	case "say":
@@ -1005,6 +1018,93 @@ func metricsOperation(p *options, args []string) (parsedOp, error) {
 	})
 }
 
+func modelTier(raw string) (domain.ModelTier, error) {
+	tier := domain.ModelTier(raw)
+	if !tier.Valid() && tier != domain.SteerClearModelTier {
+		return "", errors.New("tier must be low, mid, high, strong, or none")
+	}
+	return tier, nil
+}
+
+func routingCapabilities(entries []string) (*[]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	if slices.Contains(entries, "none") {
+		if len(entries) != 1 {
+			return nil, errors.New("none must be used alone")
+		}
+		entries = []string{}
+	}
+	return &entries, nil
+}
+
+func tierLabel(tier *domain.ModelTier) domain.ModelTier {
+	if tier == nil {
+		return domain.SteerClearModelTier
+	}
+	return *tier
+}
+
+func routeOperation(p *options, args []string) (parsedOp, error) {
+	p.positionalUsage, p.maxPositional = "<item> [<entry>...]", len(args)+1
+	tier := optional(p, "tier", "minimum worker model tier (none to clear)", modelTier)
+	now := p.Bool("now", false, "end leased runs the new routing forbids")
+	overrides := repeated(p, "overrides", "effective routing steer ID knowingly overridden (repeatable)", nonempty[domain.ID])
+	var caps *[]string
+	return p.build(args, func() error {
+		if len(p.positionals) == 0 || len(p.positionals) == 1 && *tier == nil {
+			return errors.New("route requires an item and routing entries or --tier")
+		}
+		var err error
+		caps, err = routingCapabilities(p.positionals[1:])
+		return err
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		id, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(p.positionals[0]))
+		if err != nil {
+			return opResult{}, err
+		}
+		cites, err := resolveIDs(ctx, s, domain.EntitySteer, *overrides)
+		if err != nil {
+			return opResult{}, err
+		}
+		d, err := s.l0.Dossier(ctx, id)
+		if err != nil {
+			return opResult{}, err
+		}
+		old := steer.RoutingOf(d)
+		base := d.Rev
+		req := steer.Request{DossierID: id, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			BaseRev: &base, Overrides: cites, Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
+		result, err := s.l0.ApplySteer(ctx, s.actor, req)
+		if result.Outcome == steer.Stale {
+			d, err = s.l0.Dossier(ctx, id)
+			if err != nil {
+				return opResult{}, err
+			}
+			if reflect.DeepEqual(old, steer.RoutingOf(d)) {
+				req.BaseRev = &d.Rev
+				result, err = s.l0.ApplySteer(ctx, s.actor, req)
+				if result.Outcome == steer.Stale {
+					d, err = s.l0.Dossier(ctx, id)
+				}
+			}
+		}
+		if err != nil {
+			return opResult{}, err
+		}
+		if result.OldRouting == nil {
+			current := steer.RoutingOf(d)
+			result.OldRouting, result.NewRouting = &old, &current
+		}
+		format := func(r *steer.Routing) string {
+			return fmt.Sprintf("entries %q, tier %s", r.Capabilities, tierLabel(r.Tier))
+		}
+		return opResult{data: result, text: formatSteerResult(result, id) +
+			fmt.Sprintf("Old routing: %s\nCurrent routing: %s\n", format(result.OldRouting), format(result.NewRouting))}, nil
+	})
+}
+
 func steerOperation(p *options, args []string) (parsedOp, error) {
 	dossierFlag := p.dossierArg()
 	scope := p.text("scope", "info, goal_acceptance, approach, priority, park, cancel, or reactivate")
@@ -1013,13 +1113,8 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
-	minTier := optional(p, "min-model-tier", "minimum worker model tier for scope goal_acceptance (low, mid, high, strong, or none to clear); without --goal the goal and checks stay as they are", func(raw string) (domain.ModelTier, error) {
-		tier := domain.ModelTier(raw)
-		if !tier.Valid() && tier != domain.SteerClearModelTier {
-			return "", errors.New("--min-model-tier must be low, mid, high, strong, or none")
-		}
-		return tier, nil
-	})
+	minTier := optional(p, "min-model-tier", "minimum worker model tier for scope goal_acceptance (none to clear)", modelTier)
+	now := p.Bool("now", false, "end affected leased runs immediately")
 	caps := repeated(p, "capability", "replacement required capability for scope goal_acceptance (repeatable, or none to clear): a node capability, a runtime (codex) or runtime/model (codex/gpt-6.2-sol) that restricts worker runs, or not:<runtime> / not:<runtime>/<model> that keeps every model run off it; a runtime is not a vendor, so exclude each runtime of a vendor; without --goal the goal and checks stay as they are", nonempty[string])
 	deps := repeated(p, "depends-on", "replacement dependency dossier ID for scope goal_acceptance (repeatable, or none to clear)", nonempty[domain.ID])
 	acceptance := checks(p)
@@ -1044,7 +1139,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		}
 		req = steer.Request{
 			DossierID: rawDossier, Scope: domain.SteerScope(*scope), Kind: domain.SteerStateMutating,
-			BaseRev: *base, Overrides: *overrides, AskID: *ask, ResolvesConflictID: *conflict,
+			BaseRev: *base, Overrides: *overrides, Now: *now, AskID: *ask, ResolvesConflictID: *conflict,
 			OnBehalfOf: *behalf, SourceMsgID: strings.TrimSpace(*sourceID), ActionToken: strings.TrimSpace(*token),
 		}
 		if (*behalf == nil) != (req.SourceMsgID == "") {
@@ -1090,15 +1185,9 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 					return errors.New("--check requires --goal")
 				}
 			}
-			if len(*caps) > 0 {
-				list := *caps
-				if slices.Contains(list, "none") {
-					if len(list) != 1 {
-						return errors.New("--capability none must be used alone")
-					}
-					list = []string{}
-				}
-				payload.RequiredCapabilities = &list
+			payload.RequiredCapabilities, err = routingCapabilities(*caps)
+			if err != nil {
+				return err
 			}
 			if len(*deps) > 0 {
 				if *goal == nil {

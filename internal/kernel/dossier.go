@@ -281,6 +281,12 @@ func (c command) l3TokenOwner(fallback domain.ID) (domain.ID, error) {
 }
 
 func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error) {
+	if draft.DueOn != "" && c.actor.Kind != domain.PrincipalHuman {
+		return domain.Dossier{}, ErrForbidden
+	}
+	if err := validateDueOn(draft.DueOn); err != nil {
+		return domain.Dossier{}, err
+	}
 	if c.actor.Kind == domain.PrincipalL3 {
 		owner, err := c.l3TokenOwner(draft.Owner)
 		if err != nil {
@@ -365,7 +371,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	}
 	d := domain.Dossier{
 		Handle: domain.NewHandle(kr.Handle.Handle, "W", ordinal),
-		ID:     c.s.ids.NewID(), KRID: draft.KRID, Owner: draft.Owner, Rev: 1, Intent: intent,
+		ID:     c.s.ids.NewID(), KRID: draft.KRID, Owner: draft.Owner, DueOn: draft.DueOn, Rev: 1, Intent: intent,
 		ComplexityTier: draft.ComplexityTier, DependsOn: domain.OrderedIDs(draft.DependsOn),
 		RepoTargets: targets, State: domain.DossierOpen, Attempts: []domain.Attempt{},
 		PolicyPackVer: c.s.cfg.PolicyPackVer, Budget: draft.Budget,
@@ -390,6 +396,10 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	ev.DossierRev = &d.Rev
 	ev.Detail.RelatedIDs = append([]domain.ID{d.KRID}, d.DependsOn...)
 	ev.Detail.Changes, err = fieldChange[any](nil, "complexity_basis", nil, basis)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "due_on", "", d.DueOn)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
@@ -582,6 +592,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		before, after any
 	}{
 		{"state", before.State, after.State},
+		{"due_on", before.DueOn, after.DueOn},
 		{"kr_id", before.KRID, after.KRID},
 		{"handle", before.Handle.Handle, after.Handle.Handle},
 		{"waiting_on", before.WaitingOn, after.WaitingOn},
@@ -618,6 +629,11 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 	ev.Detail = detail
 	if err := c.tx.UpdateDossier(c.ctx, before.Rev, after, ev); err != nil {
 		return domain.Dossier{}, err
+	}
+	if before.DueOn != after.DueOn || (!domain.TerminalState(before.State) && domain.TerminalState(after.State)) {
+		if err := c.resolveDeadline(after.ID, before.DueOn); err != nil {
+			return domain.Dossier{}, err
+		}
 	}
 	return after, nil
 }

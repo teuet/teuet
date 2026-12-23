@@ -1117,6 +1117,11 @@ function paintContent(entry, { quiet = false } = {}) {
   if (d.required_capabilities?.length) {
     goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));
   }
+  if (view.comments?.length) {
+    goalContent.push(el("h3", { class: "ip-label" }, t("detail.comments")),
+      el("ul", {}, view.comments.map(c => el("li", {}, c.author, " · ", c.text, " · ",
+        t("detail.comment." + (c.decision || "pending")), c.delivery ? " · " + c.delivery : "", c.reason ? " · " + c.reason : ""))));
+  }
   goal.replaceChildren(...goalContent);
   const messagesSec = renderMessagesSection(view);
   const existingMessages = $(".ip-messages");

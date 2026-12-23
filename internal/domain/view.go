@@ -197,8 +197,16 @@ type NotifierStatus struct {
 	ConsecutiveFailures int  `json:"consecutive_failures"`
 }
 
+// DueEntry identifies an approaching or overdue date in Now.
+type DueEntry struct {
+	ID       ID        `json:"id"`
+	Handle   string    `json:"handle"`
+	Deadline *Deadline `json:"deadline"`
+}
+
 // NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
 type NowView struct {
+	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
 	Inbox           Reading[[]InboxGroup]       `json:"inbox"`
@@ -246,9 +254,10 @@ type IntentRevision struct {
 
 // DossierView is the L0-computed drill-down read model for a single dossier (SPEC §1.3 K4, §14.1–§14.2).
 type DossierView struct {
-	ContractVersion int       `json:"contract_version"`
-	AsOf            time.Time `json:"as_of"`
-	Dossier         Dossier   `json:"dossier"`
+	Comments        []JudgedComment `json:"comments,omitempty"`
+	ContractVersion int             `json:"contract_version"`
+	AsOf            time.Time       `json:"as_of"`
+	Dossier         Dossier         `json:"dossier"`
 	// NoTarget reports an item without a repository: it ends with its review and checks.
 	NoTarget bool `json:"no_target"`
 	// Operation is set for an item that is an operation on an outside place.
@@ -392,6 +401,7 @@ type ObjectiveProgress struct {
 // web or CLI reader has ever needed the full text here. The full goal stays on the dossier's own
 // detail view.
 type DAGNode struct {
+	Deadline       *Deadline       `json:"deadline,omitempty"`
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
 	Alias          string          `json:"alias,omitempty"`
@@ -452,6 +462,7 @@ type BoardWorker struct {
 // it blank), so no web or CLI reader has ever needed the cell's full goal text, and at hundreds of rows it was the
 // largest thing on the board payload.
 type BoardCell struct {
+	Deadline       *Deadline       `json:"deadline,omitempty"`
 	DossierID      ID              `json:"dossier_id"`
 	Handle         string          `json:"handle"`
 	Label          string          `json:"label"`

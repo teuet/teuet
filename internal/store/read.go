@@ -126,11 +126,11 @@ func (c nullableText[T]) Scan(src any) error {
 	return err
 }
 
-const objectiveColumns = "id, title, priority, emergency, created_by, created_by_kind, created_at, ordinal, handle, alias, closed"
+const objectiveColumns = "id, title, priority, emergency, created_by, created_by_kind, created_at, ordinal, handle, alias, closed, owner, due_on"
 
 func scanObjective(row scanner) (domain.Objective, error) {
 	var d domain.Objective
-	err := row.Scan(&d.ID, &d.Title, &d.Priority, &d.Emergency, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed)
+	err := row.Scan(&d.ID, &d.Title, &d.Priority, &d.Emergency, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed, textColumn(&d.Owner), textColumn(&d.DueOn))
 	return d, err
 }
 
@@ -138,11 +138,11 @@ func (r *ledgerReader) Objective(ctx context.Context, id domain.ID) (domain.Obje
 	return readOne(ctx, r.tx, scanObjective, "SELECT "+objectiveColumns+" FROM objectives WHERE id = ?", id)
 }
 
-const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, alias, closed, closed_at"
+const keyResultColumns = "id, objective_id, title, paused, created_by, created_by_kind, created_at, ordinal, handle, alias, closed, closed_at, owner, due_on, target_value, current_value"
 
 func scanKeyResult(row scanner) (domain.KeyResult, error) {
 	var d domain.KeyResult
-	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed, timestampColumn{&d.ClosedAt})
+	err := row.Scan(&d.ID, &d.ObjectiveID, &d.Title, &d.Paused, &d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.Closed, timestampColumn{&d.ClosedAt}, textColumn(&d.Owner), textColumn(&d.DueOn), textColumn(&d.TargetValue), textColumn(&d.CurrentValue))
 	return d, err
 }
 
@@ -164,7 +164,7 @@ const dossierFields = `kr_id, owner, rev, intent_rev, intent_goal, intent_title,
 	policy_pack_ver, tokens_cap, cost_cap, wall_cap, min_model_tier, required_capabilities_json,
 	park_kind, park_text, reactivate_when,
 	approach, priority, delivery_sha256, delivery_intent_rev, delivered_at, confirmed_at,
-	confirm_basis, created_by, created_by_kind, created_at, ordinal, handle, alias, folded_into`
+	confirm_basis, created_by, created_by_kind, created_at, ordinal, handle, alias, folded_into, due_on`
 
 const dossierColumns = "id, " + dossierFields + ", last_event_at"
 
@@ -183,7 +183,7 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 		&d.MinModelTier, jsonColumn{value: &d.RequiredCapabilities, nullable: true},
 		textColumn(&park.Kind), textColumn(&park.Text), timestampColumn{&park.ReactivateWhen}, &d.Approach, &d.Priority,
 		&deliveryHash, &deliveryRev, timestampColumn{&delivered}, timestampColumn{&d.ConfirmedAt}, &d.ConfirmBasis,
-		&d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.FoldedInto,
+		&d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.FoldedInto, textColumn(&d.DueOn),
 		timestampColumn{&d.LastEventAt}, jsonColumn{value: &d.DependsOn})
 	if err != nil {
 		return d, err

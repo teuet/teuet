@@ -379,6 +379,15 @@ runs at the same time count separately. Coordinator and audit runs do not count.
 limit of a single run counts from the start of its runtime; without a wall cap it is two
 hours. No command changes a cap later.
 
+## Set goal and item due dates
+
+Use `objective add|edit` or `kr add|edit` with `--owner MEMBER` and
+`--due YYYY-MM-DD`. Key Results also take `--target TEXT` and `--current TEXT`.
+Use `dossier add --due` or `dossier retitle <id> --due` to give an item its own
+date. Pass `none` to clear a field and `--reason` when moving or clearing a set
+date or changing or clearing a set owner. Without its own date, an item follows
+its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
+
 ## Require a reviewer of another vendor
 
 By default a review waits 30 minutes for a vendor other than the author's, then
@@ -424,6 +433,13 @@ does not take back what was published. When a person has to agree before anythin
 visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
 approval itself. While a hosted L3 is on duty, approve or reject on the web page.
 
+## Configure notification and message checks
+
+A notifier can map the optional `recipient` member ID to a private account,
+including for deputy copies. A `--verify-message` command can explain a refused
+relayed write with `mismatch` or `unsupported`. Existing commands can keep their
+current behavior. See the [extension contracts](EXTENSIONS.md#commands-and-data).
+
 ## Protected branches in your checkout
 
 A node installs a Git hook, `reference-transaction`, in every checkout in its
@@ -441,6 +457,13 @@ git -c core.hooksPath=/dev/null commit -m "Fix the notes"
 This also skips your other hooks for that command.
 
 ## Publish to an external system
+
+When the publisher reports comments, teuet reviews unresolved comments together
+after two quiet queries. It sends adopted feedback as one correction to the
+same open change. If a decision needs you or your L3, answer the Ask before
+rework begins. The item page and `teuet dossier show` display the author,
+decision, reason and delivery for each comment.
+
 
 When deliveries are reviewed and merged elsewhere, bind the repository to a
 [publisher](EXTENSIONS.md#publisher) on the machine that holds the

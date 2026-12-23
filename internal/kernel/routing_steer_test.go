@@ -1,14 +1,17 @@
 package kernel
 
 import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 )
 
-// A routing-only steer keeps the intent revision, the delivery and its evidence, and moves a
-// leased review off the excluded runtime.
+// Routing preserves the delivery and lets a leased reviewer finish unless asked to stop.
 func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	node := ff.node
@@ -46,6 +49,15 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 
 	caps := []string{"not:other"}
 	result := ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{RequiredCapabilities: &caps})
+	equal(t, "reviewer continues", result.ContinuingRuns[0], leased.ID)
+	// A second exclusion still forbids the leased reviewer and --now ends it.
+	caps = append(caps, "not:unused")
+	d = ff.dossier(d.ID)
+	result = unwrap(ff.svc.ApplySteer(t.Context(), owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{RequiredCapabilities: &caps}, Now: true,
+	}))(t)
+	equal(t, "reviewer ended", result.EndedRuns[0], leased.ID)
 	equal(t, "outcome", result.Outcome, steer.Applied)
 
 	after := ff.dossier(d.ID)
@@ -62,7 +74,7 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	}
 	equal(t, "replacement runtime", pull().Runtime, "fake")
 
-	// The same steer again changes nothing and is refused; a contradiction is refused up front.
+	// A contradiction is refused up front.
 	bad := []string{"fake", "not:fake"}
 	if _, err := ff.svc.ApplySteer(t.Context(), owner, steer.Request{
 		DossierID: d.ID, BaseRev: &after.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
@@ -72,9 +84,7 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	}
 }
 
-// Raising the minimum tier alone replaces a leased worker run below it, keeps its
-// lowest-effort request, leaves queued runs alone, and keeps the intent revision and
-// delivery.
+// A raised tier keeps a leased worker and replaces an incompatible queued worker.
 func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
 	unwrap(ff.svc.ReportProbe(t.Context(), ff.nodeAct, ReportProbeRequest{
@@ -103,7 +113,7 @@ func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 		t.Fatalf("queued reviewers = %+v, want original run %s", afterRev, beforeRev[0].ID)
 	}
 
-	// Raising min_model_tier above a leased worker replaces it and preserves LowestEffort.
+	// A queued shadow worker carries a binding while the foreground worker is leased.
 	d = ff.dossier(d.ID)
 	d.State = domain.DossierRunning
 	put(&ff.db.tx.dossiers, d.ID, d)
@@ -113,17 +123,110 @@ func TestRoutingSteerReplacesRunsBelowMinTier(t *testing.T) {
 	worker.LeaseEpoch, worker.NodeID, worker.Runtime, worker.ModelTier = 1, ff.node.ID, "fake", ptr(string(domain.TierMid))
 	put(&ff.db.tx.runs, worker.ID, worker)
 
+	pending := worker
+	pending.ID, pending.LeaseEpoch, pending.NodeID = "queued-worker", 0, ""
+	pending.ShadowProposalID = ptr(domain.ID("proposal"))
+	put(&ff.db.tx.runs, pending.ID, pending)
 	result = ff.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{MinModelTier: ptr(domain.TierStrong)})
+	equal(t, "running worker continues", result.ContinuingRuns[0], worker.ID)
+	equal(t, "queued worker ended", result.EndedRuns[0], pending.ID)
 	equal(t, "outcome", result.Outcome, steer.Applied)
 
 	after := ff.dossier(d.ID)
 	equal(t, "intent revision kept", after.Intent.Rev, d.Intent.Rev)
 	equal(t, "delivery kept", after.Delivery.ArtifactSHA256, commit.SHA256)
+	result = unwrap(ff.svc.ApplySteer(t.Context(), owner, steer.Request{
+		DossierID: d.ID, BaseRev: &after.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{RequiredCapabilities: ptr([]string{"not:unused"})}, Now: true,
+	}))(t)
+	equal(t, "running worker ended", result.EndedRuns[0], worker.ID)
 	now := queued(domain.RunWorker)
+	now = slices.DeleteFunc(now, func(run domain.Run) bool { return run.ShadowProposalID != nil })
 	if len(now) != 1 || now[0].ID == worker.ID || now[0].LeaseEpoch != 0 {
 		t.Fatalf("queued workers = %+v, want one replacement", now)
 	}
 	if !now[0].LowestEffort {
 		t.Fatal("replacement lost the lowest-effort request")
+	}
+}
+
+func TestGoalSteerFinishesRoundAndResumes(t *testing.T) {
+	for _, now := range []bool{false, true} {
+		t.Run(fmt.Sprint("now=", now), func(t *testing.T) {
+			f := newRefusalFixture(t, "alice-1")
+			run, _ := f.lease(t)
+			d := f.item(t)
+			run.SessionID = "alice-session"
+			f.write(t, func(c command) error {
+				ev := c.event(domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID)
+				return c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, ev)
+			})
+			result := unwrap(f.svc.ApplySteer(f.ctx, owner, steer.Request{
+				DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: now,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Write the revised report"}},
+			}))(t)
+			equal(t, "goal applies", result.Outcome, steer.Applied)
+			if !now {
+				equal(t, "leased worker continues", result.ContinuingRuns[0], run.ID)
+				_, vendor := f.lease(t)
+				equal(t, "new round waits", vendor, "")
+			}
+			actor := domain.Principal{ID: run.NodeID, Kind: domain.PrincipalNode}
+			_, err := f.svc.RecordReceipt(f.ctx, actor, bundleReceipt(t, run, "old goal result"))
+			if now {
+				equal(t, "worker ended", result.EndedRuns[0], run.ID)
+				equal(t, "old receipt fenced", errors.Is(err, ErrStaleEpoch), true)
+			} else {
+				check(t, err)
+			}
+			revised := f.item(t)
+			equal(t, "intent revision advances", revised.Intent.Rev, d.Intent.Rev+1)
+			equal(t, "old delivery excluded", revised.Delivery == nil, true)
+			next, _ := f.lease(t)
+			equal(t, "same session", next.SessionID, run.SessionID)
+			equal(t, "previous worktree source", next.ResumeRunID, run.ID)
+			if !strings.Contains(next.ResumeBriefDelta, d.Intent.Goal) || !strings.Contains(next.ResumeBriefDelta, revised.Intent.Goal) {
+				t.Fatalf("brief delta %q lacks both goals", next.ResumeBriefDelta)
+			}
+		})
+	}
+}
+
+func TestSteerImmediateStops(t *testing.T) {
+	for _, role := range []domain.RunRole{domain.RunWorker, domain.RunReviewer} {
+		for _, stop := range []string{"refused", "auth", "park", "cancel", "goal"} {
+			if role == domain.RunWorker && stop == "goal" {
+				continue // covered by the finishing-round test
+			}
+			t.Run(string(role)+"/"+stop, func(t *testing.T) {
+				f := newRefusalFixture(t, "alice-1", "bob-1")
+				unwrap(f.svc.SetAutonomy(f.ctx, owner, domain.AutonomyPolicy{OtherVendorWaitMinutes: -1}))(t)
+				run, _ := f.lease(t)
+				if role == domain.RunReviewer {
+					actor := domain.Principal{ID: run.NodeID, Kind: domain.PrincipalNode}
+					unwrap(f.svc.RecordReceipt(f.ctx, actor, bundleReceipt(t, run, "alice result")))(t)
+					run, _ = f.lease(t)
+				}
+				equal(t, "role", run.Role, role)
+				d := f.item(t)
+				switch stop {
+				case "refused", "auth":
+					f.fail(t, run, stop)
+				case "goal":
+					f.reviseGoal(t, "Review the revised report")
+				default:
+					req := steer.Request{DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerScope(stop)}
+					if stop == "park" {
+						req.Payload.Park = &domain.ParkReason{Text: "Wait for bob"}
+					}
+					unwrap(f.svc.ApplySteer(f.ctx, owner, req))(t)
+				}
+				f.write(t, func(c command) error {
+					ended, err := c.tx.Run(c.ctx, run.ID)
+					equal(t, "ended on the command clock", ended.EndedAt.Equal(c.at), true)
+					return err
+				})
+			})
+		}
 	}
 }

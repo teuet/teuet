@@ -42,6 +42,10 @@ type branchFixture struct {
 }
 
 func newBranchFixture(t *testing.T, targets ...domain.PublicationTarget) *branchFixture {
+	return branchFixtureWithL3(t, true, targets...)
+}
+
+func branchFixtureWithL3(t *testing.T, withL3 bool, targets ...domain.PublicationTarget) *branchFixture {
 	t.Helper()
 	f := &branchFixture{fleet: newFleet(t), g: newGitRepo(t), cas: t.TempDir()}
 	f.setCap(1000)
@@ -59,9 +63,11 @@ func newBranchFixture(t *testing.T, targets ...domain.PublicationTarget) *branch
 	f.node = f.registerNode("node-alice", []domain.ID{f.repo.ID})
 	f.publisher = f.registerNode("node-bob", []domain.ID{f.repo.ID})
 	f.reportProbe(f.node.ID, "pool-alice", 50, true, "", nil)
-	const raw = "supervisor-fixture"
-	issueTeamToken(t, f.l0, domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
-	f.supervisor = teamClient(t, teamServer(t, api.Config{Service: f.l0, Clock: f.clock}), raw)
+	if withL3 {
+		const raw = "supervisor-fixture"
+		issueTeamToken(t, f.l0, domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3}, owner.ID, raw, domain.TokenScope{})
+		f.supervisor = teamClient(t, teamServer(t, api.Config{Service: f.l0, Clock: f.clock}), raw)
+	}
 	return f
 }
 

@@ -37,6 +37,10 @@ func NewFence(client KernelClient) merge.Fence {
 }
 
 func (f *clientFence) Check(ctx context.Context, req merge.FenceCheckRequest) (merge.FenceCheckResult, error) {
+	return f.check(ctx, req, nil)
+}
+
+func (f *clientFence) check(ctx context.Context, req merge.FenceCheckRequest, answers *[]domain.CommentAnswer) (merge.FenceCheckResult, error) {
 	if f.client == nil {
 		return merge.FenceCheckResult{}, errors.New("kernel client is required")
 	}
@@ -54,11 +58,11 @@ func (f *clientFence) Check(ctx context.Context, req merge.FenceCheckRequest) (m
 	if !res.Allowed && res.Reason != "already_committed" && res.Reason != "outcome_unknown" {
 		state = domain.SideEffectFenceRejected
 	}
-	return merge.FenceCheckResult{
-		Allowed: res.Allowed,
-		State:   state,
-		Reason:  res.Reason,
-	}, nil
+	result := merge.FenceCheckResult{Allowed: res.Allowed, State: state, Reason: res.Reason}
+	if answers != nil && res.Answers != nil {
+		*answers = *res.Answers
+	}
+	return result, nil
 }
 
 func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel.CheckSideEffectRequest {
@@ -76,22 +80,17 @@ func kernelFenceRequest(ctx context.Context, req merge.FenceCheckRequest) kernel
 
 // RecordOutcome forwards the runner’s verdict to the kernel.
 func (f *clientFence) RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error {
+	return f.record(ctx, kernel.RecordSideEffectRequest{OpID: opID, RunID: runID, LeaseEpoch: leaseEpoch,
+		LeaseNonce: leaseNonce(ctx), State: state, ResultRef: resultRef, Reason: reason, Conflict: reason == merge.ReasonRebaseConflict})
+}
+
+func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectRequest) error {
 	if f.client == nil {
 		return errors.New("kernel client is required")
 	}
-	// The outcome is already known (committed, rejected, or unknown); recording it is
-	// idempotent, so a dropped connection is resubmitted rather than losing the result.
+	// A dropped connection is resubmitted because recording an outcome is idempotent.
 	return retryTransient(ctx, func() error {
-		_, err := f.client.RecordSideEffect(ctx, kernel.RecordSideEffectRequest{
-			OpID:       opID,
-			RunID:      runID,
-			LeaseEpoch: leaseEpoch,
-			LeaseNonce: leaseNonce(ctx),
-			State:      state,
-			ResultRef:  resultRef,
-			Reason:     reason,
-			Conflict:   reason == merge.ReasonRebaseConflict,
-		})
+		_, err := f.client.RecordSideEffect(ctx, req)
 		return err
 	})
 }

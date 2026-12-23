@@ -133,7 +133,7 @@ func checkDeadman(ctx context.Context, client deadmanAPI, notifier plugin.Notifi
 		if !now.Before(deadline) {
 			res.Status = "alerted"
 			res.Message = fmt.Sprintf("deadman alarm: watcher unreachable and daily digest %s missing past %s", periodKey, deadline.Format(time.RFC3339))
-			res.NotifierSent, res.NotifierReason = sendDeadmanNotification(ctx, notifier, res.Message)
+			res.NotifierSent, res.NotifierReason = sendDeadmanNotification(ctx, notifier, res.Message, cfg.Addressee)
 		}
 		return res, err
 	}
@@ -158,7 +158,7 @@ func checkDeadman(ctx context.Context, client deadmanAPI, notifier plugin.Notifi
 
 	res.Status = "alerted"
 	res.Message = fmt.Sprintf("deadman alarm: daily digest %s missing past %s", periodKey, deadline.Format(time.RFC3339))
-	res.NotifierSent, res.NotifierReason = sendDeadmanNotification(ctx, notifier, res.Message)
+	res.NotifierSent, res.NotifierReason = sendDeadmanNotification(ctx, notifier, res.Message, cfg.Addressee)
 
 	alert, err := client.RecordDeadmanAlert(ctx, kernel.DeadmanAlertRequest{
 		PeriodKey: periodKey,
@@ -173,11 +173,11 @@ func checkDeadman(ctx context.Context, client deadmanAPI, notifier plugin.Notifi
 	return res, nil
 }
 
-func sendDeadmanNotification(ctx context.Context, notifier plugin.Notifier, text string) (bool, string) {
+func sendDeadmanNotification(ctx context.Context, notifier plugin.Notifier, text string, recipient domain.ID) (bool, string) {
 	if notifier == nil {
 		return false, "notifier_unconfigured"
 	}
-	nr, err := notifier.Notify(ctx, plugin.NotifyRequest{Tier: domain.InboxP0, Text: text})
+	nr, err := notifier.Notify(ctx, plugin.NotifyRequest{Tier: domain.InboxP0, Text: text, Recipient: recipient})
 	if err != nil {
 		return false, err.Error()
 	}
@@ -194,7 +194,7 @@ func checkDeadmanGuards(ctx context.Context, client deadmanAPI, notifier plugin.
 	alarm := notify.EvaluateOutage(prior, reachable, now, maxUnreachable)
 	if alarm.Fire {
 		msg := fmt.Sprintf("deadman alarm: L0 API unreachable since %s (over %s)", alarm.Since.UTC().Format(time.RFC3339), maxUnreachable)
-		sendDeadmanNotification(ctx, notifier, msg)
+		sendDeadmanNotification(ctx, notifier, msg, "")
 	}
 	_ = notify.SaveOutageState(statePath, alarm.State)
 	if !reachable {
@@ -205,7 +205,7 @@ func checkDeadmanGuards(ctx context.Context, client deadmanAPI, notifier plugin.
 		return
 	}
 	if !status.Configured || status.ConsecutiveFailures >= notifierBrokenThreshold {
-		sendDeadmanNotification(ctx, notifier, `deadman alarm: paging channel broken (primary notifier unconfigured or repeatedly failing)`)
+		sendDeadmanNotification(ctx, notifier, `deadman alarm: paging channel broken (primary notifier unconfigured or repeatedly failing)`, "")
 	}
 }
 

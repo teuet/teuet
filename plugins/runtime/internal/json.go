@@ -121,6 +121,23 @@ func ErrorText(raw json.RawMessage) string {
 	return strings.TrimSpace(text.String())
 }
 
+// ErrorCodes reads classification fields from an error row and its details.
+func ErrorCodes(objects ...json.RawMessage) string {
+	var codes strings.Builder
+	for _, object := range objects {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(object, &fields) != nil {
+			continue
+		}
+		for _, key := range []string{"code", "status", "status_code", "http_status", "type", "subtype"} {
+			if value := statusText(fields[key]); value != "" {
+				codes.WriteString("code: " + value + "\n")
+			}
+		}
+	}
+	return codes.String()
+}
+
 func statusText(raw json.RawMessage) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {

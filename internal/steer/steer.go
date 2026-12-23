@@ -34,6 +34,7 @@ type Request struct {
 	AskID              *domain.ID
 	ResolvesConflictID *domain.ID
 	ActionToken        string
+	Now                bool `json:",omitempty"`
 	// Live and TargetRunID mark an info steer sent by `teuet say` for live delivery
 	// rather than history only (SPEC §2.7). A nil TargetRunID asks
 	// L0 to target the dossier's current active worker run, if any; it stays nil when
@@ -57,11 +58,25 @@ const (
 // Result carries the current revision, intervening delta, and any contest.
 // Stale and rate-limited are committed results. The caller may then report rejection (SPEC §7.1).
 type Result struct {
-	Outcome    Outcome
-	CurrentRev domain.Revision
-	Steer      *domain.Steer
-	Delta      []domain.AuditRow
-	Conflict   *domain.SteerConflict
+	Outcome        Outcome
+	CurrentRev     domain.Revision
+	Steer          *domain.Steer
+	Delta          []domain.AuditRow
+	Conflict       *domain.SteerConflict
+	EndedRuns      []domain.ID `json:",omitempty"`
+	ContinuingRuns []domain.ID `json:",omitempty"`
+	RunNotice      string      `json:",omitempty"`
+	OldRouting     *Routing    `json:",omitempty"`
+	NewRouting     *Routing    `json:",omitempty"`
+}
+
+type Routing struct {
+	Capabilities []string          `json:"required_capabilities"`
+	Tier         *domain.ModelTier `json:"min_model_tier"`
+}
+
+func RoutingOf(d domain.Dossier) Routing {
+	return Routing{domain.NonNilSlice(d.RequiredCapabilities), d.MinModelTier}
 }
 
 // Lifecycle applies the validated effect using the selected revision within the same
@@ -160,7 +175,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return Result{}, err
 	}
-	open := openContest(conflicts, history, steer.Scope)
+	open := openContest(conflicts, history, steer)
 	if resolution != nil && open != nil && resolution.ID != open.ID {
 		return Result{}, fmt.Errorf("the requested scope is held by steer contest %q: %w", open.ID, store.ErrConflict)
 	}
@@ -168,7 +183,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return Result{}, err
 	}
-	if isCorrective(steer.Scope) && correctionLimitReached(history, steer) {
+	if isCorrective(steer) && correctionLimitReached(history, steer) {
 		event := p.event(steer, domain.EventSteerRateLimited)
 		event.EntityID = event.EventID
 		event.Detail.ReasonCode = "consolidate_intent_revision"
@@ -307,7 +322,7 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 	event := p.event(steer, kind)
 	event.Detail.Action = steer.Mark
 	event.Detail.HumanIntervention = steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
-	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil
+	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !RoutingOnly(steer)
 	if conflict != nil {
 		event.Detail.RelatedIDs = []domain.ID{conflict.ID, conflict.Owner}
 	}

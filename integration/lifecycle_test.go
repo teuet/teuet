@@ -209,12 +209,15 @@ func TestReceiptRejectionLeavesNoEvidence(t *testing.T) {
 			wantErr: kernel.ErrStaleEpoch,
 		},
 		{
-			name: "moved intent",
+			name: "immediate goal steer",
 			prepare: func(f *ledger, d domain.Dossier, _ *kernel.RunReceipt) {
-				result, err := f.l0.ApplySteer(f.t.Context(), owner, goalRequest(d, domain.IntentDraft{Goal: "Use the new brief"}))
+				req := goalRequest(d, domain.IntentDraft{Goal: "Use the new brief"})
+				req.Now = true
+				result, err := f.l0.ApplySteer(f.t.Context(), owner, req)
 				check(f.t, err)
 				equal(f.t, "intent change outcome", result.Outcome, steer.Applied)
 			},
+			wantErr: kernel.ErrStaleEpoch,
 		},
 		{
 			name: "blocked content",

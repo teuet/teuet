@@ -17,16 +17,23 @@ import (
 // is one audited event; a move gives the entity the next ordinal under its new parent and keeps
 // the replaced handle resolving.
 
-func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id domain.ID, title string) error {
-	if err := requireTitle(title); err != nil {
-		return err
+func (s *service) EditObjective(ctx context.Context, actor domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
+	patch := domain.FirstGoalFields(fields)
+	if title != "" || (patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil) {
+		if err := requireTitle(title); err != nil {
+			return err
+		}
 	}
 	return s.restructure(ctx, actor, func(c command) error {
 		o, err := c.tx.Objective(ctx, id)
-		if err != nil || o.Title == title {
+		if err != nil {
 			return err
 		}
-		return c.setObjective(o, domain.EventOKREdited, func(o *domain.Objective) { o.Title = title })
+		return c.setObjective(o, domain.EventOKREdited, func(next *domain.Objective) {
+			if title != "" {
+				next.Title = title
+			}
+		}, patch)
 	})
 }
 
@@ -46,21 +53,33 @@ func (s *service) SetObjectiveClosed(ctx context.Context, actor domain.Principal
 			if err := c.requireNoOpenWork(o.Handle.Handle, krs...); err != nil {
 				return err
 			}
+			for _, kr := range krs {
+				if err := c.resolveDeadline(kr.ID, kr.DueOn); err != nil {
+					return err
+				}
+			}
 		}
 		return c.setObjective(o, kind, func(o *domain.Objective) { o.Closed = closed })
 	})
 }
 
-func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id domain.ID, title string) error {
-	if err := requireTitle(title); err != nil {
-		return err
+func (s *service) EditKeyResult(ctx context.Context, actor domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) error {
+	patch := domain.FirstGoalFields(fields)
+	if title != "" || (patch.Owner == nil && patch.DueOn == nil && patch.TargetValue == nil && patch.CurrentValue == nil) {
+		if err := requireTitle(title); err != nil {
+			return err
+		}
 	}
 	return s.restructure(ctx, actor, func(c command) error {
 		kr, err := c.tx.KeyResult(ctx, id)
-		if err != nil || kr.Title == title {
+		if err != nil {
 			return err
 		}
-		return c.setKeyResult(kr, domain.EventOKREdited, func(kr *domain.KeyResult) { kr.Title = title })
+		return c.setKeyResult(kr, domain.EventOKREdited, func(next *domain.KeyResult) {
+			if title != "" {
+				next.Title = title
+			}
+		}, patch)
 	})
 }
 
@@ -227,7 +246,7 @@ func requireTitle(title string) error {
 	return nil
 }
 
-func (c command) setObjective(o domain.Objective, kind domain.EventKind, change func(*domain.Objective)) error {
+func (c command) setObjective(o domain.Objective, kind domain.EventKind, change func(*domain.Objective), fields ...domain.GoalFields) error {
 	next := o
 	change(&next)
 	ev := c.event(kind, domain.EntityObjective, o.ID, nil)
@@ -241,10 +260,21 @@ func (c command) setObjective(o domain.Objective, kind domain.EventKind, change 
 	if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "handle", o.Handle.Handle, next.Handle.Handle); err != nil {
 		return err
 	}
+	if err := c.applyGoalFields(domain.FirstGoalFields(fields), &next.Owner, &next.DueOn, nil, nil, &ev.Detail); err != nil {
+		return err
+	}
+	if len(ev.Detail.Changes) == 0 {
+		return nil
+	}
+	if o.DueOn != next.DueOn || (!o.Closed && next.Closed) {
+		if err := c.resolveDeadline(o.ID, o.DueOn); err != nil {
+			return err
+		}
+	}
 	return c.tx.SetObjective(c.ctx, next, ev)
 }
 
-func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change func(*domain.KeyResult)) error {
+func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change func(*domain.KeyResult), fields ...domain.GoalFields) error {
 	next := kr
 	change(&next)
 	ev := c.event(kind, domain.EntityKeyResult, kr.ID, nil)
@@ -261,6 +291,31 @@ func (c command) setKeyResult(kr domain.KeyResult, kind domain.EventKind, change
 		}
 	}
 	ev.Detail.RelatedIDs = []domain.ID{kr.ObjectiveID, next.ObjectiveID}
+	patch := domain.FirstGoalFields(fields)
+	if patch.CurrentValue != nil && c.actor.Kind == domain.PrincipalL3 {
+		owner := kr.Owner
+		if owner == "" {
+			dossiers, err := c.tx.Dossiers(c.ctx)
+			if err != nil {
+				return err
+			}
+			owner = effectiveKROwner(kr, remainingByKR(dossiers)[kr.ID])
+		}
+		if owner == "" || c.planner == nil || c.planner.MemberID != owner {
+			return ErrForbidden
+		}
+	}
+	if err := c.applyGoalFields(patch, &next.Owner, &next.DueOn, &next.TargetValue, &next.CurrentValue, &ev.Detail); err != nil {
+		return err
+	}
+	if len(ev.Detail.Changes) == 0 {
+		return nil
+	}
+	if kr.DueOn != next.DueOn || (!kr.Closed && next.Closed) {
+		if err := c.resolveDeadline(kr.ID, kr.DueOn); err != nil {
+			return err
+		}
+	}
 	return c.tx.SetKeyResult(c.ctx, next, ev)
 }
 
