@@ -14,6 +14,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 const crashReady = "park transaction reached the crash point\n"
@@ -72,7 +73,7 @@ func TestCrashRecovery(t *testing.T) {
 			initial := pairedEvents(t, f.db)
 			worker, err := os.Executable()
 			check(t, err)
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testutil.WaitTimeout)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, worker, "-test.run=^TestCrashRecovery$")
 			cmd.Env = append(os.Environ(), "TEUET_TEST_CRASH_PHASE="+tc.phase, "TEUET_TEST_CRASH_DB="+f.path,

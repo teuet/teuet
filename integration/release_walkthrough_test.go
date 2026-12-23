@@ -75,7 +75,7 @@ func newWalk(t *testing.T) *walk {
 	serve := w.server.startProcess("watch", nil, "serve", "--listen", "127.0.0.1:0", "--interval", "200ms")
 	w.server.watcherLog = serve.logPath
 	address := regexp.MustCompile(`127\.0\.0\.1:\d+`)
-	w.server.wait("the server to listen", func() bool {
+	w.server.poll("the server to listen", func() bool {
 		log, err := os.ReadFile(serve.logPath)
 		check(t, err)
 		w.url = "http://" + address.FindString(string(log))
@@ -84,11 +84,6 @@ func newWalk(t *testing.T) *walk {
 	objective := decodeID(t, w.server.runJSON("objective", "add", "--title", "Walk through a release"))
 	w.kr = string(decodeID(t, w.server.runJSON("kr", "add", "--objective", string(objective), "--title", "Every step works")))
 	return w
-}
-
-func (f *cliFixture) wait(what string, attempt func() bool) {
-	f.t.Helper()
-	f.poll(what, 100*time.Second, attempt)
 }
 
 // checkout is a repository of alice with one commit on main and on each branch.
@@ -191,7 +186,7 @@ func (w *walk) reach(id domain.ID, what string, reached func(walkView) bool) wal
 			}
 		}
 	}()
-	w.wait(what, func() bool { view = w.view(id); return reached(view) })
+	w.poll(what, func() bool { view = w.view(id); return reached(view) })
 	return view
 }
 
@@ -447,7 +442,7 @@ func walkOtherVendor(t *testing.T) {
 	w.join(roots)
 	w.server.run("autonomy", "set", "--other-vendor-wait", "-1")
 	id := w.add("Write a file", "--repo-target", target(repo, ""), "--complexity", "M", "--check", probeCheck)
-	w.wait("the reason in teuet now", func() bool {
+	w.poll("the reason in teuet now", func() bool {
 		return strings.Contains(string(w.run("--text", "now")), "waiting for a reviewer of another vendor than example")
 	})
 	w.configure(roots, "example", "other")

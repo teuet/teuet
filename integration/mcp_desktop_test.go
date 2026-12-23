@@ -24,6 +24,7 @@ import (
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/testutil"
 )
 
 type desktopFixture struct {
@@ -150,7 +151,7 @@ func (f desktopFixture) runGuideCommand(command string) []byte {
 	if command == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(f.t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(f.t.Context(), testutil.WaitTimeout)
 	defer cancel()
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
@@ -277,7 +278,7 @@ func (f desktopFixture) qualify(command string, args ...string) {
 	f.t.Helper()
 	// Start with no eligible work for this node. Stop it before releasing the
 	// item so the desktop is the first worker that can pull it.
-	ctx, cancel := context.WithTimeout(f.ctx(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(f.ctx(), testutil.WaitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Env = append(os.Environ(), "TEUET_FAKE_REMAINING_UNITS=8", "TEUET_FAKE_CAPACITY_UNITS=10")
@@ -288,7 +289,7 @@ func (f desktopFixture) qualify(command string, args ...string) {
 		check(f.t, cmd.Wait())
 	}()
 	node := f.profile().NodeID
-	f.cli.until("a fresh runtime pool probe", func() bool {
+	f.cli.poll("a fresh runtime pool probe", func() bool {
 		if !slices.ContainsFunc(f.pools(), func(pool domain.PoolSnapshot) bool { return f.freshPool(pool, node) }) {
 			return false
 		}
@@ -326,7 +327,7 @@ type desktopMCP struct {
 
 func startDesktopMCP(t *testing.T, bin string, args ...string) *desktopMCP {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, bin, args...)
 	in, err := cmd.StdinPipe()

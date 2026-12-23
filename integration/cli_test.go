@@ -90,7 +90,7 @@ func configureFixtures() {
 
 func buildBinary(name, pkg string) (string, error) {
 	path := filepath.Join(binaryDir, name)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.WaitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", path, pkg)
 	cmd.Dir = ".."
@@ -117,7 +117,7 @@ func newCLI(t *testing.T) *cliFixture {
 }
 
 func (f *cliFixture) invoke(args ...string) (out []byte, stderr string, err error) {
-	ctx, cancel := context.WithTimeout(f.t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(f.t.Context(), testutil.WaitTimeout)
 	defer cancel()
 	var messages bytes.Buffer
 	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--home", f.home}, args...)...)
@@ -145,14 +145,9 @@ func cliJSON[T any](f *cliFixture, args ...string) T {
 	return decodeJSON[T](f.t, f.run(args...))
 }
 
-func (f *cliFixture) until(description string, attempt func() bool) {
+func (f *cliFixture) poll(description string, attempt func() bool) {
 	f.t.Helper()
-	f.poll(description, 10*time.Second, attempt)
-}
-
-func (f *cliFixture) poll(description string, timeout time.Duration, attempt func() bool) {
-	f.t.Helper()
-	deadline := time.NewTimer(timeout)
+	deadline := time.NewTimer(testutil.WaitTimeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(cmp.Or(f.tick, 25*time.Millisecond))
 	defer tick.Stop()
@@ -175,7 +170,7 @@ func (f *cliFixture) start(interval string, flags ...string) func() {
 	f.t.Helper()
 	watch := f.startProcess("watch", nil, append([]string{"watch", "--interval", interval}, flags...)...)
 	f.watcherLog = watch.logPath
-	f.until("the watcher socket to serve Now", func() bool {
+	f.poll("the watcher socket to serve Now", func() bool {
 		_, _, err := f.invoke("--json", "now")
 		return err == nil
 	})
@@ -224,7 +219,7 @@ func (f *cliFixture) startProcess(name string, env []string, args ...string) tes
 			if name == "watch" {
 				waitWriterLock(f.t, f.home)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testutil.WaitTimeout):
 			f.t.Errorf("%s did not exit", name)
 		}
 	})
@@ -422,7 +417,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	// Cost never gates dispatch, so the watcher's next sweep records that no node can
 	// take the new work (waiting_on=node, a new revision). Read revisions after it.
 	for _, d := range []*domain.Dossier{&target, &existing, &parked} {
-		f.until("the node wait on "+string(d.ID), func() bool {
+		f.poll("the node wait on "+string(d.ID), func() bool {
 			*d = f.show(d.ID)
 			return d.WaitingOn == domain.WaitNode
 		})
@@ -433,11 +428,11 @@ func TestCLIReleaseGate(t *testing.T) {
 	askDossier := add("Review field acceptance")
 	ask := cliJSON[domain.Ask](f, "ask", "open", "--kind", "field_acceptance", "--dossier", string(askDossier.ID),
 		"--question", "Is the fixture ready?", "--option", "ready", "--option", "hold", "--tier", "P1", "--timeout", "keep_waiting")
-	f.until("registration-time history in Now", func() bool {
+	f.poll("registration-time history in Now", func() bool {
 		view := cliJSON[cliNow](f, "now")
 		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 1
 	})
-	f.until("the ref binding", func() bool {
+	f.poll("the ref binding", func() bool {
 		out, stderr, err := f.invoke("repo", "bind", "--repo", string(repo.ID), "--ref", "refs/heads/main",
 			"--dossier", string(target.ID), "--base-rev", fmt.Sprint(target.Rev))
 		if err != nil && strings.Contains(stderr, "stale repository revision") {
@@ -453,7 +448,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	onlineOID := g.commit("A normal commit on an independent branch")
 	var online cliNow
 	var delivered domain.Dossier
-	f.until("bound delivery and unclaimed work from background observation", func() bool {
+	f.poll("bound delivery and unclaimed work from background observation", func() bool {
 		online = cliJSON[cliNow](f, "now")
 		delivered = f.show(target.ID)
 		return delivered.State == domain.DossierDelivered && online.Unclaimed.Value != nil && len(*online.Unclaimed.Value) == 2
@@ -533,7 +528,7 @@ func TestCLIReleaseGate(t *testing.T) {
 		repo.ID, boundOID).Scan(&artifact, &linked))
 	equal(t, "automatic evidence link target", linked, target.ID)
 	equal(t, "automatic delivery artifact", artifact, delivered.Delivery.ArtifactSHA256)
-	f.until("a repeat background scan", func() bool {
+	f.poll("a repeat background scan", func() bool {
 		view := cliJSON[cliNow](f, "now")
 		repos := readValue(t, "repository freshness", view.Repositories)
 		return readValue(t, "repeat scan timestamp", repos[0].LastSuccess).After(lastScan)
@@ -556,7 +551,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	offlineOID := g.commit("A normal commit while the watcher is down")
 	f.start("1h") // Only startup maintenance can catch the offline commit in this test.
 	var restarted cliNow
-	f.until("startup catch-up after an unclean restart", func() bool {
+	f.poll("startup catch-up after an unclean restart", func() bool {
 		restarted = cliJSON[cliNow](f, "now")
 		return restarted.Unclaimed.Value != nil && len(*restarted.Unclaimed.Value) == 3
 	})
@@ -665,7 +660,7 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	}
 
 	// Wait for initial scan: only the 7 recent commits become unclaimed; 10 old commits are baseline.
-	f.until("bounded retro-registration scan", func() bool {
+	f.poll("bounded retro-registration scan", func() bool {
 		view := cliJSON[cliNow](f, "now")
 		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 7
 	})
@@ -749,7 +744,7 @@ func TestPolishRetroWindowUnclaimedGroupingAndClaimRef(t *testing.T) {
 	g2.commitAt("Older than 20d", now.Add(-25*24*time.Hour))
 	g2.commitAt("Inside 20d", now.Add(-15*24*time.Hour))
 	cliJSON[domain.Repository](f, "repo", "add", "--path", g2.root, "--since", "20d")
-	f.until("custom --since 20d scan", func() bool {
+	f.poll("custom --since 20d scan", func() bool {
 		view := cliJSON[cliNow](f, "now")
 		return view.Unclaimed.Value != nil && len(*view.Unclaimed.Value) == 1
 	})
@@ -777,7 +772,7 @@ func TestCLIQuickstartOrder(t *testing.T) {
 	if len(d.RepoTargets) != 1 || d.RepoTargets[0].RepoID != repo.ID {
 		t.Fatalf("sole repository was not the default target: %+v", d.RepoTargets)
 	}
-	f.until("the ref binding", func() bool {
+	f.poll("the ref binding", func() bool {
 		d = f.show(d.ID)
 		out, stderr, err := f.invoke("repo", "bind", "--repo", string(repo.ID), "--ref", "refs/heads/main",
 			"--dossier", string(d.ID), "--base-rev", fmt.Sprint(d.Rev))
@@ -790,7 +785,7 @@ func TestCLIQuickstartOrder(t *testing.T) {
 		return true
 	})
 	g.commit("Implement change")
-	f.until("delivery", func() bool { return f.show(d.ID).State == domain.DossierDelivered })
+	f.poll("delivery", func() bool { return f.show(d.ID).State == domain.DossierDelivered })
 	cliJSON[domain.Verdict](f, "approve", string(d.ID), "--reason", "Verified locally")
-	f.until("confirmation", func() bool { return f.show(d.ID).State == domain.DossierConfirmed })
+	f.poll("confirmation", func() bool { return f.show(d.ID).State == domain.DossierConfirmed })
 }

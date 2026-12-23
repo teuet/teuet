@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/cas"
@@ -186,7 +185,7 @@ func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
 			}
 		}
 	}()
-	p.poll("joined node to verify, publish and confirm", 10*time.Second, func() bool {
+	p.poll("joined node to verify, publish and confirm", func() bool {
 		f.sweep()
 		final, err = human.DossierView(f.ctx(), d.ID)
 		check(t, err)

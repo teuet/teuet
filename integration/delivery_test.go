@@ -343,7 +343,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	var succeeded m1Show
 	var workerID domain.ID
 	var workerEpoch int64
-	p.poll("succeeded worker", raceScale(45*time.Second), func() bool {
+	p.poll("succeeded worker", func() bool {
 		select {
 		case <-node.done:
 			body, _ := os.ReadFile(node.logPath)
@@ -368,7 +368,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 		t.Fatalf("fake worker did not publish a fleet ref: %q", refs)
 	}
 	now := p.snapshot()
-	p.poll("node heartbeat", 5*time.Second, func() bool {
+	p.poll("node heartbeat", func() bool {
 		now = p.snapshot()
 		return len(now.Nodes.Value) > 0 && now.Nodes.Value[0].LastHeartbeat.Value != nil
 	})
@@ -382,7 +382,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	checkSQLPairs(t, db)
 
 	reviewerSeen := false
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testutil.WaitTimeout)
 	for time.Now().Before(deadline) {
 		view := p.showFleetDossier(dossierID)
 		for _, run := range view.Runs {
@@ -400,7 +400,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	stopWatch()
 	p.start("50ms")
 	advanced := p.snapshot().AsOf
-	p.poll("restarted watcher scan", 5*time.Second, func() bool {
+	p.poll("restarted watcher scan", func() bool {
 		return p.snapshot().AsOf.After(advanced)
 	})
 	after := p.showFleetDossier(dossierID)
@@ -428,7 +428,7 @@ func TestM1DeliveryProcesses(t *testing.T) {
 			t.Fatal("successful delivery did not queue a reviewer")
 		}
 		var final m1Show
-		for end := time.Now().Add(raceScale(30 * time.Second)); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		for end := time.Now().Add(testutil.WaitTimeout); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 			if final = p.showFleetDossier(dossierID); final.Dossier.State == domain.DossierConfirmed {
 				break
 			}
