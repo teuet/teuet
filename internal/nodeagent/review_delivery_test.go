@@ -72,11 +72,11 @@ func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
 	}{
 		{"short", finding + "Review-Disposition: request_changes", strings.TrimSpace(finding), domain.DecisionReject},
 		{"absolute citations", "$CHECKOUT/example.go:1 drops bob's input. See /home/alice/other.go:2" + reject, "example.go:1 drops bob's input. See [REDACTED_PATH]", domain.DecisionReject},
-		{"bounded", full + "\nexample.go:2 truncates data.\nReview-Disposition: request_changes", full, domain.DecisionReject},
-		{"partial line", finding + strings.Repeat("x", 4000) + "\nReview-Disposition: request_changes", strings.TrimSpace(finding), domain.DecisionReject},
+		{"bounded", full + "\nexample.go:2 truncates data.\nReview-Disposition: request_changes", plugin.CutMiddle(full+"\nexample.go:2 truncates data.", reviewReasonLimit), domain.DecisionReject},
+		{"partial line", finding + strings.Repeat("x", 4000) + "\nReview-Disposition: request_changes", plugin.CutMiddle(finding+strings.Repeat("x", 4000), reviewReasonLimit), domain.DecisionReject},
 		{"quoted password", `example.go:1 logs password="synthetic-alice-password".` + reject, "example.go:1 logs [REDACTED_CREDENTIAL].", domain.DecisionReject},
 		{"private key crosses limit", finding + keyFinding + key + "\nexample.go:3 repeats the log." + reject, finding + keyFinding + "[REDACTED_KEY]\nexample.go:3 repeats the log.", domain.DecisionReject},
-		{"overlong single line", single + "extra" + reject, single, domain.DecisionReject},
+		{"overlong single line", single + "extra" + reject, plugin.CutMiddle(single+"extra", reviewReasonLimit), domain.DecisionReject},
 		{"approval", "Reviewed example.go:1.\nReview-Disposition: approve", "", domain.DecisionApprove},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,6 +86,133 @@ func TestReviewerReceiptCarriesBoundedReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewerStructuredAndLongReview(t *testing.T) {
+	structured := `{"disposition":"request_changes","findings":[{"location":"example.go:1","severity":"P1","scenario":"alice drops bob's payload","summary":"missing guard"}],"conclusion":"Guard empty input in example.go:1."}`
+	t.Run("structured output is the sole source and ignores markers in prose", func(t *testing.T) {
+		got := ParseReview("Reviewed example.go:1.\nReview-Disposition: approve", json.RawMessage(structured))
+		if got == nil || got.Decision != domain.DecisionReject || len(got.Findings) != 1 ||
+			got.Findings[0].Severity != domain.SeverityP1 || got.Findings[0].Scenario != "alice drops bob's payload" ||
+			got.Conclusion != "Guard empty input in example.go:1." {
+			t.Fatalf("ParseReview = %+v", got)
+		}
+	})
+
+	t.Run("very long review cuts from the middle and preserves conclusion", func(t *testing.T) {
+		const opening = "example.go:1 opens alice's review."
+		const conclusion = "Conclusion: bob must add the empty-input guard."
+		middle := strings.Repeat("detail line about example.go:1\n", 250)
+		receipt := assertReviewerReceipt(t, opening+"\n"+middle+conclusion+"\nReview-Disposition: request_changes", domain.DecisionReject, true)
+		got := receipt.Review.Reason
+		if len([]rune(got)) > reviewReasonLimit || !strings.Contains(got, opening) ||
+			!strings.Contains(got, "... [truncated] ...") || !strings.Contains(got, conclusion) {
+			t.Fatalf("middle-truncated reason = %q", got)
+		}
+		longStructured, _ := json.Marshal(map[string]any{
+			"disposition": "request_changes",
+			"findings":    []map[string]string{{"location": "example.go:1", "severity": "P1", "scenario": "alice fails", "summary": "bug"}},
+			"conclusion":  opening + "\n" + middle + conclusion,
+		})
+		sReview := ParseReview("", longStructured)
+		if sReview == nil || !strings.Contains(sReview.Conclusion, opening) || !strings.Contains(sReview.Conclusion, conclusion) {
+			t.Fatalf("structured long review = %+v", sReview)
+		}
+	})
+
+	t.Run("structured findings stay complete in the transcript beside ordinary text when reason is cut", func(t *testing.T) {
+		repo := testRepository(t)
+		casRoot := t.TempDir()
+		wm := NewGitWorktreeManager(t.TempDir())
+		workerWT, err := wm.Prepare(t.Context(), repo, "dossier", "worker", false, "")
+		if err != nil {
+			t.Fatalf("prepare worker worktree: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(workerWT.Path, "example.go"), []byte("package example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, workerWT.Path, "add", "example.go")
+		testGit(t, workerWT.Path, "commit", "-m", "the delivery")
+		deliveryOID := testGit(t, workerWT.Path, "rev-parse", "HEAD")
+		if err := wm.(*gitWorktreeManager).publishWorker(t.Context(), repo, workerWT); err != nil {
+			t.Fatalf("publish worker commit: %v", err)
+		}
+		delivered, err := plugin.PutCommit(casRoot, deliveryOID)
+		if err != nil {
+			t.Fatalf("put delivery commit artifact: %v", err)
+		}
+
+		const prose = "Reviewed example.go:1 for alice and bob."
+		findings := []map[string]string{
+			{"location": "example.go:10", "severity": "P1", "scenario": "alice first scenario", "summary": strings.Repeat("a", 2500)},
+			{"location": "example.go:20", "severity": "P2", "scenario": "bob middle scenario", "summary": "middle finding detail"},
+			{"location": "example.go:30", "severity": "P1", "scenario": "alice final scenario", "summary": strings.Repeat("b", 3000)},
+		}
+		payload, err := json.Marshal(map[string]any{
+			"disposition": "request_changes",
+			"findings":    findings,
+			"conclusion":  "Fix all three findings in example.go.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rt := &fakeRuntime{
+			hs: plugin.Handshake{
+				Kind: plugin.KindRuntime, ContractVersion: plugin.ContractVersion,
+				Capabilities: []string{plugin.CapabilityStructuredOutput},
+			},
+			probeResp: plugin.ProbeResponse{OK: true},
+			startHandler: func(_ context.Context, _ plugin.StartRequest, emit func(plugin.Event) error) error {
+				if err := emit(plugin.Event{Output: prose, StructuredOutput: payload}); err != nil {
+					return err
+				}
+				return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+			},
+		}
+		host := &fakeHost{
+			runtimes:   map[string]*fakeRuntime{"cmd": rt},
+			qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+		}
+		run := domain.Run{ID: "rev-structured", DossierID: ptr(domain.ID("dossier")), Role: domain.RunReviewer, Runtime: "fake", LeaseEpoch: 1}
+		pull := kernel.PullLeaseResult{
+			Leased: true, Run: &run, Brief: "review the delivery", RepoIDs: []domain.ID{"repo"},
+			DeliverySHA256s: map[domain.ID]domain.Hash{"repo": delivered.SHA256},
+			ChangedPaths:    []string{"example.go"},
+		}
+		if err := json.Unmarshal([]byte(`{"ReviewArtifact":"`+string(delivered.SHA256)+`"}`), &pull); err != nil {
+			t.Fatal(err)
+		}
+		client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull}}
+		ag := New(Config{
+			NodeID: "node", CASRoot: casRoot,
+			RepoRoots: map[domain.ID]string{"repo": repo},
+			Runtimes:  []RuntimeSpec{{Name: "fake", Command: "cmd"}},
+		}, client, host, nil, wm, nil, nil, fixedClock{baseTime})
+		if err := ag.Qualify(t.Context()); err != nil {
+			t.Fatalf("Qualify: %v", err)
+		}
+		if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+			t.Fatalf("RunOnce = (%v, %v)", worked, err)
+		}
+		if len(client.receipts) != 1 || client.receipts[0].Review == nil {
+			t.Fatalf("receipts = %+v", client.receipts)
+		}
+		receipt := client.receipts[0]
+		if !strings.Contains(receipt.Review.Reason, "... [truncated] ...") || strings.Contains(receipt.Review.Reason, "bob middle scenario") {
+			t.Fatalf("expected middle finding to be cut from reason, got %q", receipt.Review.Reason)
+		}
+		_, transcript := logArtifact(t, casRoot, receipt)
+		body := string(transcript)
+		if !strings.Contains(body, prose) {
+			t.Fatalf("transcript missing ordinary text %q: %q", prose, body)
+		}
+		for _, f := range findings {
+			if !strings.Contains(body, f["location"]) || !strings.Contains(body, f["scenario"]) {
+				t.Fatalf("transcript missing finding %v: %q", f, body)
+			}
+		}
+	})
 }
 
 func TestReviewerProducesCommentDecisions(t *testing.T) {

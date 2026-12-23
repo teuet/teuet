@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
 	_ "embed"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
 )
 
 // probeStream is a real `codex exec --json -C <dir> --sandbox danger-full-access -c
@@ -54,5 +60,36 @@ func TestCodexStreamParsesRealProbeCapture(t *testing.T) {
 	}
 	if out != "4" || !final {
 		t.Errorf("output = %q, final = %v, want \"4\", true", out, final)
+	}
+}
+
+//go:embed testdata/structured_review.jsonl
+var structuredReviewStream string
+
+func TestCodexStructuredReviewCapture(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+structuredReviewStream+"EOF\n")
+	adapter := &codexAdapter{binary: bin}
+
+	var gotOutput string
+	var gotStructured json.RawMessage
+	err := adapter.Start(context.Background(), plugin.StartRequest{
+		CWD:          dir,
+		OutputSchema: json.RawMessage(`{"type":"object"}`),
+	}, func(ev plugin.Event) error {
+		if ev.Output != "" {
+			gotOutput = ev.Output
+		}
+		if len(ev.StructuredOutput) > 0 {
+			gotStructured = ev.StructuredOutput
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	review := nodeagent.ParseReview(gotOutput, gotStructured)
+	if review == nil || review.Decision != domain.DecisionApprove || review.Conclusion == "" {
+		t.Fatalf("ParseReview = %+v", review)
 	}
 }

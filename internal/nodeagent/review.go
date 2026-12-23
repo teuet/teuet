@@ -13,7 +13,6 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
-	"github.com/teuet/teuet/internal/plugin"
 )
 
 // reviewCheckout is what a reviewer needs of one repository of the delivery. dir is its
@@ -42,7 +41,7 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 			return nil, fmt.Errorf("reviewer checkout unavailable for repository %s", id)
 		}
 		var err error
-		if r.oid, err = plugin.ReadCommit(a.cfg.CASRoot, digest); err != nil {
+		if r.oid, err = a.readCommit(ctx, digest); err != nil {
 			return nil, fmt.Errorf("read reviewer delivery commit: %w", err)
 		}
 		if ref := strings.TrimSpace(pull.BaseRefs[id]); ref != "" {

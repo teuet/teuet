@@ -68,6 +68,9 @@ func buildAgyArgs(req plugin.StartRequest, sessionID string) []string {
 	if sessionID != "" {
 		args = append(args, "--conversation", sessionID)
 	}
+	if len(req.OutputSchema) > 0 {
+		args = append(args, "--json-schema", string(req.OutputSchema))
+	}
 	return append(args, "-p", prompt)
 }
 
@@ -486,7 +489,7 @@ func main() {
 		DefaultModel:    &domain.ModelCapability{Name: "gemini-4-neon", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage"},
+		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput},
 	}
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy"}}
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {

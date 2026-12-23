@@ -240,7 +240,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 	root := call.Repository
 	out := kernel.ResolveSideEffectRequest{Comments: reply.Comments, State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
 	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
-		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
+		delivery, err := a.readCommit(ctx, change.DeliverySHA256)
 		if err != nil {
 			return out, err
 		}
@@ -249,7 +249,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 			return out, err
 		}
 		if !same {
-			content, err := plugin.PutCommit(a.cfg.CASRoot, reply.ObservedCommit)
+			content, err := a.putCommit(reply.ObservedCommit)
 			if err != nil {
 				return out, err
 			}
@@ -292,7 +292,7 @@ func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.Resol
 			out.RepoDeliveries[i].CommitSHA256 = out.ObservedArtifact.SHA256
 		}
 	}
-	manifest, err := plugin.PutDelivery(a.cfg.CASRoot, out.RepoDeliveries)
+	manifest, err := a.putDelivery(out.RepoDeliveries)
 	out.ObservedFiles, out.ObservedArtifact = []domain.Artifact{*out.ObservedArtifact}, &manifest
 	return err
 }

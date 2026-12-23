@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"testing"
 
-	"encoding/json"
-
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -85,5 +86,37 @@ func TestClaudeOAuthUsageRealCapture(t *testing.T) {
 	}
 	if resp.Window != "7d" {
 		t.Fatalf("Window = %q, want 7d", resp.Window)
+	}
+}
+
+//go:embed testdata/structured_review.jsonl
+var structuredReviewStream string
+
+func TestClaudeStructuredReviewCapture(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "claude", "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n"+structuredReviewStream+"EOF\n")
+	adapter := &claudeAdapter{binary: bin, newID: func() string { return "test-session" }}
+
+	var gotOutput string
+	var gotStructured json.RawMessage
+	err := adapter.Start(context.Background(), plugin.StartRequest{
+		CWD:          dir,
+		OutputSchema: json.RawMessage(`{"type":"object"}`),
+	}, func(ev plugin.Event) error {
+		if ev.Output != "" {
+			gotOutput = ev.Output
+		}
+		if len(ev.StructuredOutput) > 0 {
+			gotStructured = ev.StructuredOutput
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	review := nodeagent.ParseReview(gotOutput, gotStructured)
+	if review == nil || review.Decision != domain.DecisionReject || len(review.Findings) != 1 ||
+		review.Findings[0].Severity != domain.SeverityP1 || review.Findings[0].Scenario == "" || review.Conclusion == "" {
+		t.Fatalf("ParseReview = %+v", review)
 	}
 }

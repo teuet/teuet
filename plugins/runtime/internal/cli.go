@@ -130,7 +130,7 @@ func (c CLI) Run(ctx context.Context, req plugin.StartRequest, args []string, pa
 			if line.Terminal {
 				finalOut = strings.TrimSpace(line.Output)
 			} else {
-				appendBounded(&streamOut, line.Output, 1<<20)
+				AppendMiddle(&streamOut, line.Output, 1<<20)
 			}
 		}
 		if line.Usage.Tokens != nil {
@@ -261,6 +261,21 @@ func sameBasis(a, b *domain.Basis) bool {
 
 func appendDiagnostic(b *strings.Builder, message string) {
 	appendBounded(b, message, 8<<10)
+}
+
+// AppendMiddle appends message to b, cutting from the middle when the combined text exceeds limit.
+func AppendMiddle(b *strings.Builder, message string, limit int) {
+	if message = strings.TrimSpace(message); message == "" {
+		return
+	}
+	if b.Len()+len(message)+1 <= limit {
+		b.WriteString(message)
+		b.WriteByte('\n')
+		return
+	}
+	cut := plugin.CutMiddle(b.String()+message+"\n", limit)
+	b.Reset()
+	b.WriteString(cut)
 }
 
 func appendBounded(b *strings.Builder, message string, limit int) {

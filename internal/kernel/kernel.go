@@ -100,6 +100,14 @@ type ProbeEvidence struct {
 	TestedCommit string `json:",omitempty"`
 }
 
+// ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).
+type ReviewFinding struct {
+	Location string          `json:"location,omitempty"`
+	Severity domain.Severity `json:"severity,omitempty"`
+	Scenario string          `json:"scenario,omitempty"`
+	Summary  string          `json:"summary,omitempty"`
+}
+
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
 	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
@@ -107,7 +115,9 @@ type ReviewDisposition struct {
 	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
-	Reason         string `json:",omitempty"`
+	Reason         string          `json:",omitempty"`
+	Conclusion     string          `json:",omitempty"`
+	Findings       []ReviewFinding `json:",omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.

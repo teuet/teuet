@@ -32,6 +32,17 @@ type bundleEntry struct {
 // refuses the whole bundle before anything is stored, and the error names every place. File modes and empty
 // directories are not part of a bundle.
 func PutBundle(casRoot, dir string) (manifest domain.Artifact, files []domain.Artifact, list []domain.BundleFile, err error) {
+	store, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+	if err != nil {
+		return manifest, nil, nil, err
+	}
+	return PutBundleTo(func(artType domain.ArtifactType, body []byte) (domain.Artifact, error) {
+		return store.Put(context.Background(), artType, 1, "", body)
+	}, dir)
+}
+
+// PutBundleTo packs dir like PutBundle, storing each artifact through put.
+func PutBundleTo(put func(domain.ArtifactType, []byte) (domain.Artifact, error), dir string) (manifest domain.Artifact, files []domain.Artifact, list []domain.BundleFile, err error) {
 	entries, err := readBundleDir(dir)
 	if err != nil {
 		return manifest, nil, nil, err
@@ -44,19 +55,14 @@ func PutBundle(casRoot, dir string) (manifest domain.Artifact, files []domain.Ar
 	if hits := bundleHits(entries, domain.SecretHits); len(hits) > 0 {
 		return manifest, nil, nil, fmt.Errorf("%w: %s", cas.ErrSecretBlocked, domain.HitList(hits))
 	}
-	store, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
-	if err != nil {
-		return manifest, nil, nil, err
-	}
-	ctx := context.Background()
 	for _, e := range entries {
-		stored, err := store.Put(ctx, domain.ArtifactOther, 1, "", e.body)
+		stored, err := put(domain.ArtifactOther, e.body)
 		if err != nil {
 			return manifest, nil, nil, fmt.Errorf("store bundle file %q: %w", e.file.Path, err)
 		}
 		files = append(files, stored)
 	}
-	manifest, err = store.Put(ctx, domain.ArtifactBundle, 1, "", bytes.TrimPrefix(content, artifactFrame(domain.ArtifactBundle)))
+	manifest, err = put(domain.ArtifactBundle, bytes.TrimPrefix(content, artifactFrame(domain.ArtifactBundle)))
 	if err != nil {
 		return domain.Artifact{}, nil, nil, fmt.Errorf("store bundle manifest: %w", err)
 	}
@@ -84,7 +90,13 @@ func ReadBundle(casRoot string, hash domain.Hash) ([]domain.BundleFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	content, err := store.Get(context.Background(), hash)
+	return readBundleFrom(func(h domain.Hash) ([]byte, error) {
+		return store.Get(context.Background(), h)
+	}, hash)
+}
+
+func readBundleFrom(read func(domain.Hash) ([]byte, error), hash domain.Hash) ([]domain.BundleFile, error) {
+	content, err := read(hash)
 	if err != nil {
 		return nil, fmt.Errorf("read bundle manifest: %w", err)
 	}
@@ -116,36 +128,46 @@ func ReadBundle(casRoot string, hash domain.Hash) ([]domain.BundleFile, error) {
 // UnpackBundle writes the files of a stored bundle below dir after checking each content. It
 // never overwrites a file; after an error the files already written stay.
 func UnpackBundle(casRoot string, hash domain.Hash, dir string) error {
-	list, err := ReadBundle(casRoot, hash)
-	if err != nil {
-		return err
-	}
 	store, err := cas.NewLocal(cas.LocalConfig{Root: casRoot})
 	if err != nil {
 		return err
 	}
+	_, err = UnpackBundleFrom(func(h domain.Hash) ([]byte, error) {
+		return store.Get(context.Background(), h)
+	}, hash, dir)
+	return err
+}
+
+// UnpackBundleFrom unpacks a bundle like UnpackBundle, reading each object through read.
+func UnpackBundleFrom(read func(domain.Hash) ([]byte, error), hash domain.Hash, dir string) ([]string, error) {
+	list, err := readBundleFrom(read, hash)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close()
-	for _, f := range list {
-		content, err := store.Get(context.Background(), f.ArtifactSHA256)
+	paths := make([]string, len(list))
+	for i, f := range list {
+		content, err := read(f.ArtifactSHA256)
 		if err != nil {
-			return fmt.Errorf("read bundle file %q: %w", f.Path, err)
+			return nil, fmt.Errorf("read bundle file %q: %w", f.Path, err)
 		}
 		body, framed := bytes.CutPrefix(content, artifactFrame(domain.ArtifactOther))
 		if !framed || int64(len(body)) != f.Size || domain.SHA256Hex(body) != f.SHA256 {
-			return fmt.Errorf("bundle file %q does not match its manifest", f.Path)
+			return nil, fmt.Errorf("bundle file %q does not match its manifest", f.Path)
 		}
 		if err := writeBundleFile(root, f.Path, body); err != nil {
-			return fmt.Errorf("write bundle file %q: %w", f.Path, err)
+			return nil, fmt.Errorf("write bundle file %q: %w", f.Path, err)
 		}
+		paths[i] = f.Path
 	}
-	return nil
+	return paths, nil
 }
 
 func writeBundleFile(root *os.Root, name string, body []byte) error {

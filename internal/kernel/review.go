@@ -1,6 +1,10 @@
 package kernel
 
 import (
+	"cmp"
+	"slices"
+	"strings"
+
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -39,11 +43,29 @@ func (c command) recordReviewDisposition(d domain.Dossier, run domain.Run, r Rev
 		IdempotencyKey: dispatch.ReviewDispositionKey(run), Unsolicited: true, CreatedAt: c.at,
 	}
 	if r.Decision == domain.DecisionReject {
-		v.Reason = redact(r.Reason)
+		v.Reason = redact(cmp.Or(r.Reason, r.Conclusion))
+		if sev, scenario := primaryReviewFinding(r.Findings); sev != "" {
+			v.Severity = &sev
+			v.ProductionScenario = redact(scenario)
+		}
 	}
 	ev := c.event(domain.EventVerdictRecorded, domain.EntityVerdict, v.ID, &d.ID)
 	ev.Detail.ReasonCode = dispatch.ReviewDispositionCode
 	ev.Detail.RelatedIDs = []domain.ID{run.ID}
 	ev.Detail.ArtifactHashes = append([]domain.Hash{v.ArtifactSHA256}, reviewEvidence...)
 	return true, c.tx.InsertVerdict(c.ctx, v, ev)
+}
+
+func primaryReviewFinding(findings []ReviewFinding) (domain.Severity, string) {
+	order := []domain.Severity{domain.SeverityP0, domain.SeverityP1, domain.SeverityP2, domain.SeverityP3}
+	best, scenario := len(order), ""
+	for _, f := range findings {
+		if r := slices.Index(order, f.Severity); r >= 0 && (r < best || (r == best && scenario == "")) {
+			best, scenario = r, strings.TrimSpace(f.Scenario)
+		}
+	}
+	if best == len(order) {
+		return "", ""
+	}
+	return order[best], scenario
 }

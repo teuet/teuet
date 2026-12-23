@@ -86,7 +86,7 @@ func TestPrepareUploadRejectsUnsafeStaging(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := prepareUpload(t.Context(), root, art, testCASScan, tc.draft); !errors.Is(err, tc.want) {
+			if _, _, err := prepareUpload(t.Context(), nil, root, art, testCASScan, tc.draft); !errors.Is(err, tc.want) {
 				t.Fatalf("prepareUpload = %v, want %v", err, tc.want)
 			}
 		})

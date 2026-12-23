@@ -23,7 +23,7 @@ func UploadArtifactToPresignedURL(ctx context.Context, presigner CASPresigner, h
 	if presigner == nil {
 		return errors.New("CAS presigner is required")
 	}
-	artifact, content, err := prepareUpload(ctx, casRoot, artifact, cas.ScanContent, false)
+	artifact, content, err := prepareUpload(ctx, nil, casRoot, artifact, cas.ScanContent, false)
 	if err != nil {
 		return err
 	}
@@ -50,6 +50,7 @@ func (e *evidenceWithheldError) Error() string {
 func (e *evidenceWithheldError) Unwrap() error { return e.err }
 
 func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunReceipt) error {
+	defer a.store.forget(receipt.Artifacts)
 	checkByEvidence := make(map[domain.Hash]domain.ID, len(receipt.Probes))
 	for _, p := range receipt.Probes {
 		if p.EvidenceSHA256 != "" && checkByEvidence[p.EvidenceSHA256] == "" {
@@ -58,7 +59,7 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 	}
 	readdressed := make(map[domain.Hash]domain.Hash)
 	for i, draft := range receipt.Artifacts {
-		artifact, content, err := prepareUpload(ctx, a.cfg.CASRoot, draft, a.scanContent, true)
+		artifact, content, err := prepareUpload(ctx, &a.store, a.cfg.CASRoot, draft, a.scanContent, true)
 		if err != nil {
 			var withheld *evidenceWithheldError
 			if errors.As(err, &withheld) {
@@ -90,13 +91,13 @@ func (a *agent) uploadReceiptArtifacts(ctx context.Context, receipt *kernel.RunR
 	return nil
 }
 
-func prepareUpload(ctx context.Context, root string, artifact domain.Artifact,
+func prepareUpload(ctx context.Context, store *nodeStore, root string, artifact domain.Artifact,
 	scan func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan), draft bool,
 ) (domain.Artifact, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.Artifact{}, nil, err
 	}
-	content, err := readStagedArtifact(root, artifact)
+	content, err := store.readStaged(root, artifact)
 	if err != nil {
 		return domain.Artifact{}, nil, err
 	}

@@ -108,6 +108,7 @@ type agent struct {
 	verifier    plugin.Verifier
 	clock       domain.Clock
 	scanContent func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan)
+	store       nodeStore
 
 	mu             sync.Mutex
 	specs          map[string]RuntimeSpec
@@ -1431,7 +1432,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		repoID, repoRoot = reviews[0].repoID, reviews[0].root
 	}
 	var wt Worktree
-	var preparedBase, replayedOID, outputDir string
+	var preparedBase, priorDeliveryOID, replayedOID, outputDir string
 	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
@@ -1495,6 +1496,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				wt, resumed = prepared, true
 			}
 		}
+		if !readOnly && pull.ReviewArtifact != "" {
+			oid, err := a.readCommit(ctx, pull.ReviewArtifact)
+			if err != nil {
+				return environmentFailure("read earlier delivery commit: %v", err)
+			}
+			priorDeliveryOID = oid
+		}
 		if !resumed {
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
 			if err != nil {
@@ -1509,8 +1517,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 					preparedBase = strings.TrimSpace(h)
 				}
-				if pull.ReviewArtifact != "" && preparedBase != "" {
-					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, pull.ReviewArtifact)
+				if priorDeliveryOID != "" && preparedBase != "" {
+					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID)
 				}
 			}
 		}
@@ -1574,7 +1582,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// latest recorded delivery, and any replayed earlier delivery (SPEC §4.5) so a clean
 	// exit with no new work is classified as a failure rather than re-delivering an
 	// unchanged or already-recorded commit.
-	var preHEAD, patchBase, priorDeliveryOID string
+	var preHEAD, patchBase string
 	if !readOnly && !bundled && wt.Path != "" {
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
@@ -1588,11 +1596,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				if oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
 					patchBase = strings.TrimSpace(oid)
 				}
-			}
-		}
-		if pull.ReviewArtifact != "" && a.cfg.CASRoot != "" {
-			if oid, err := plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact); err == nil {
-				priorDeliveryOID = oid
 			}
 		}
 	}
@@ -1681,12 +1684,17 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
+	if run.Role == domain.RunReviewer && !run.CommentReview() &&
+		slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
+		startReq.OutputSchema = reviewOutputSchema
+	}
 
 	receipt = kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
 	var exitCode int
 	var rtErr *plugin.RuntimeError
 	var sawWork atomic.Bool // Output, Progress or Usage seen: the session was known
 	var outputChunks []string
+	var structuredOutput json.RawMessage
 	// Usage events carry an invocation's cumulative total; an output-format follow-up
 	// (below) is a second invocation, whose totals add to the first one's.
 	var baseTokens int64
@@ -1751,7 +1759,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if ev.Approach != "" {
 			receipt.Approach = boundApproachText(ev.Approach)
 		}
-		if ev.Output != "" || ev.Progress != "" || ev.Usage != nil {
+		if ev.Output != "" || len(ev.StructuredOutput) > 0 || ev.Progress != "" || ev.Usage != nil {
 			sawWork.Store(true)
 			a.settleRun(run.ID)
 		}
@@ -1759,10 +1767,19 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case ev.SessionID != "":
 			receipt.SessionID = ev.SessionID
 			a.touchSessionID(run.ID, ev.SessionID)
-		case ev.Output != "":
-			outputChunks = append(outputChunks, ev.Output)
-			tee.writeLine(ev.Output)
-			stream.writeLine(ev.Output)
+		case ev.Output != "" || len(ev.StructuredOutput) > 0:
+			if ev.Output != "" {
+				outputChunks = append(outputChunks, ev.Output)
+				tee.writeLine(ev.Output)
+				stream.writeLine(ev.Output)
+			}
+			if len(ev.StructuredOutput) > 0 {
+				structuredOutput = slices.Clone(ev.StructuredOutput)
+				if strings.TrimSpace(string(ev.StructuredOutput)) != strings.TrimSpace(ev.Output) {
+					tee.writeLine(string(ev.StructuredOutput))
+					stream.writeLine(string(ev.StructuredOutput))
+				}
+			}
 		case ev.Progress != "":
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
@@ -1927,22 +1944,27 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
 		// An unavailable checkout is an environment retry. Missing citations
 		// are a failed review of the supplied delivery.
+		reviewText := strings.TrimSpace(output + "\n" + string(structuredOutput))
 		switch {
-		case reviewerReportsNoDelivery(output):
+		case reviewerReportsNoDelivery(reviewText):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
-		case !run.CommentReview() && !reviewCitesChangedFile(output, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
+		case !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			answer := strings.ReplaceAll(output, wt.Path+"/", "")
-			decision, reason := reviewDecision(answer)
-			if left := unnamed(answer, exposed); decision == domain.DecisionApprove && len(left) > 0 {
-				decision = "" // a review without a conclusion runs again
-				note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
-				tee.writeLine(note)
-				stream.writeLine(note)
+			structured := json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", ""))
+			review := ParseReview(answer, structured)
+			if review != nil {
+				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
+					review = nil // a review without a conclusion runs again
+					note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
+					tee.writeLine(note)
+					stream.writeLine(note)
+				}
 			}
-			if decision != "" && pull.ReviewArtifact != "" {
-				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision, Reason: reason}
+			if review != nil && pull.ReviewArtifact != "" {
+				review.ArtifactSHA256 = pull.ReviewArtifact
+				receipt.Review = review
 				if run.CommentReview() {
 					readCommentReview(answer, receipt.Review)
 				}
@@ -1960,11 +1982,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			err = errNoNewCommit
 		}
 		var art domain.Artifact
-		if err == nil && a.cfg.CASRoot == "" {
-			err = errors.New("CASRoot is required to stage worker artifacts")
-		}
 		if err == nil {
-			art, err = plugin.PutCommit(a.cfg.CASRoot, tip)
+			art, err = a.putCommit(tip)
 		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
@@ -1994,6 +2013,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	if art, err := a.storeTranscript(tee); err == nil && art != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *art)
+	} else if err != nil && run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded && receipt.Review != nil {
+		receipt.Review = nil
+		failReceipt(&receipt, plugin.ErrorEnvironment, "stage review transcript: %v", err)
 	}
 	return receipt
 }
@@ -2013,15 +2035,11 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
 
-// replayEarlierDelivery replays the item's unmerged delivery onto the prepared base when
-// both the CAS commit envelope and its Git object exist on this node and replay cleanly.
-// Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
-func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID string, artifact domain.Hash) string {
-	if artifact == "" || a.cfg.CASRoot == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
-		return ""
-	}
-	commitOID, err := plugin.ReadCommit(a.cfg.CASRoot, artifact)
-	if err != nil || commitOID == "" {
+// replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
+// when its Git object exists on this node and replays cleanly. Missing commits or conflicts
+// leave the fresh worktree at its prepared base (SPEC §8.7).
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID string) string {
+	if commitOID == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
 		return ""
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
@@ -2081,7 +2099,7 @@ const maxPatchBytes = 256 << 10
 const docDiffContextLines = 10
 
 func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string) (*domain.Artifact, []domain.FileStat, string, error) {
-	if a.cfg.CASRoot == "" || base == "" {
+	if (a.cfg.CASRoot == "" && a.cfg.CASPresigner == nil) || base == "" {
 		return nil, nil, "", nil
 	}
 	rangeSpec := base + ".." + tip
@@ -2113,17 +2131,9 @@ func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string)
 		return nil, stats, domain.PatchWithheldSecretScan, nil
 	}
 	framed, digest := cas.Envelope(domain.ArtifactPatch, 1, sanitized)
-	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+	art, err := a.putArtifact(domain.ArtifactPatch, framed, digest, "evidence", status)
+	if err != nil {
 		return nil, stats, "", err
-	}
-	art := domain.Artifact{
-		SHA256:         digest,
-		Type:           domain.ArtifactPatch,
-		SchemaVer:      1,
-		CASRef:         "cas:sha256:" + string(digest),
-		Size:           int64(len(framed)),
-		RetentionClass: "evidence",
-		SecretScan:     status,
 	}
 	return &art, stats, "", nil
 }
@@ -2279,7 +2289,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
 		commits = map[domain.ID]string{}
 		for id, hash := range payload.Deliveries {
-			oid, err := plugin.ReadCommit(a.cfg.CASRoot, hash)
+			oid, err := a.readCommit(ctx, hash)
 			if err != nil {
 				return environmentFailure("read delivery commit for repository %q: %v", id, err)
 			}
@@ -2339,7 +2349,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		if a.worktrees == nil || repoRoot == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
 			return environmentFailure("verifier lacks a workspace for its commit artifact")
 		}
-		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.CommitSHA256)
+		oid, err := a.readCommit(ctx, payload.CommitSHA256)
 		if err != nil {
 			return environmentFailure("read verifier commit artifact: %v", err)
 		}
@@ -2588,7 +2598,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		if payload.PublishTo != "" && batch.TargetRef == "" {
 			return a.publishExternal(ctx, run, payload, "")
 		}
-		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.DeliverySHA256)
+		oid, err := a.readCommit(ctx, payload.DeliverySHA256)
 		if err != nil {
 			return environmentFailure("read merge commit artifact: %v", err)
 		}
@@ -2679,6 +2689,76 @@ func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format str
 	receipt.ErrorMessage = fmt.Sprintf(format, args...)
 }
 
+const reviewReasonLimit = 4000
+
+var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["disposition","findings","conclusion"],"properties":{"disposition":{"type":"string","enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["location","severity","scenario","summary"],"properties":{"location":{"type":"string"},"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"scenario":{"type":"string"},"summary":{"type":"string"}}}},"conclusion":{"type":"string"}}}`)
+
+// ParseReview extracts a reviewer's conclusion from one source: structured JSON output
+// when present (without scanning text for markers), or the Review-Disposition marker lines
+// otherwise. Long reasons and conclusions are cut from the middle after reading the result.
+func ParseReview(output string, structured json.RawMessage) *kernel.ReviewDisposition {
+	if raw := strings.TrimSpace(string(structured)); raw != "" {
+		return parseStructuredReview([]byte(raw))
+	}
+	if trimmed := stripJSONFence(strings.TrimSpace(output)); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		if parsed := parseStructuredReview([]byte(trimmed)); parsed != nil {
+			return parsed
+		}
+	}
+	decision, reason := reviewDecision(output)
+	if decision == "" {
+		return nil
+	}
+	return &kernel.ReviewDisposition{Decision: decision, Reason: reason}
+}
+
+func stripJSONFence(s string) string {
+	if nl := strings.IndexByte(s, '\n'); strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") && nl >= 0 {
+		return strings.TrimSpace(s[nl+1 : len(s)-3])
+	}
+	return s
+}
+
+func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
+	var payload struct {
+		Disposition string                 `json:"disposition"`
+		Findings    []kernel.ReviewFinding `json:"findings"`
+		Conclusion  string                 `json:"conclusion"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	decision := map[string]domain.Decision{"approve": domain.DecisionApprove, "request_changes": domain.DecisionReject}[strings.TrimSpace(payload.Disposition)]
+	if decision == "" {
+		return nil
+	}
+	conclusion, _ := domain.RedactText(strings.TrimSpace(payload.Conclusion))
+	conclusion = plugin.CutMiddle(conclusion, reviewReasonLimit)
+	findings := make([]kernel.ReviewFinding, 0, len(payload.Findings))
+	var reasonLines []string
+	validSev := []domain.Severity{"", domain.SeverityP0, domain.SeverityP1, domain.SeverityP2, domain.SeverityP3}
+	for _, f := range payload.Findings {
+		if !slices.Contains(validSev, f.Severity) {
+			return nil
+		}
+		f.Location, _ = domain.RedactText(strings.TrimSpace(f.Location))
+		f.Scenario, _ = domain.RedactText(strings.TrimSpace(f.Scenario))
+		f.Summary, _ = domain.RedactText(strings.TrimSpace(f.Summary))
+		findings = append(findings, f)
+		if parts := strings.Join(slices.DeleteFunc([]string{string(f.Severity), f.Location, f.Scenario, f.Summary}, func(s string) bool { return s == "" }), " "); parts != "" {
+			reasonLines = append(reasonLines, parts)
+		}
+	}
+	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings}
+	if decision == domain.DecisionReject {
+		if conclusion != "" {
+			reasonLines = append(reasonLines, conclusion)
+		}
+		out.Reason = plugin.CutMiddle(strings.Join(reasonLines, "\n"), reviewReasonLimit)
+	}
+	return out
+}
+
 // reviewDecision accepts matching dispositions ending the reviewer output.
 func reviewDecision(output string) (domain.Decision, string) {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -2698,16 +2778,8 @@ func reviewDecision(output string) (domain.Decision, string) {
 	case "Review-Disposition: approve":
 		return domain.DecisionApprove, ""
 	case "Review-Disposition: request_changes":
-		const reasonLimit = 4000
 		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
-		if runes := []rune(reason); len(runes) > reasonLimit {
-			reason = string(runes[:reasonLimit])
-			// A newline immediately after the prefix also ends a complete line.
-			if cut := strings.LastIndexByte(reason, '\n'); runes[reasonLimit] != '\n' && cut >= 0 {
-				reason = strings.TrimSpace(reason[:cut])
-			}
-		}
-		return domain.DecisionReject, reason
+		return domain.DecisionReject, plugin.CutMiddle(reason, reviewReasonLimit)
 	default:
 		return "", ""
 	}

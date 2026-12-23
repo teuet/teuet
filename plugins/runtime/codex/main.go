@@ -399,6 +399,20 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	}
 	defer cleanupEnv()
 
+	if len(req.OutputSchema) > 0 {
+		f, err := os.CreateTemp("", "teuet-codex-schema-*.json")
+		if err == nil {
+			defer os.Remove(f.Name())
+			_, werr := f.Write(req.OutputSchema)
+			err = errors.Join(werr, f.Close())
+		}
+		if err != nil {
+			_ = emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorEnvironment, Message: fmt.Sprintf("write codex output schema: %v", err)}})
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 1}})
+		}
+		args = slices.Insert(args, 1, "--output-schema", f.Name())
+	}
+
 	tick, stopTick := runtimecli.Ticks()
 	defer stopTick()
 	progress := runtimecli.NewProgress(emit, tick)
@@ -478,7 +492,7 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 			completed = true
 		}
 		if out, final := extractCodexOutput(line); out != "" {
-			out = out[:min(len(out), 1<<20)]
+			out = plugin.CutMiddle(out, 1<<20)
 			if final {
 				finalOutput = out
 			} else {
@@ -517,7 +531,11 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		}
 	} else if exitCode == 0 {
 		if out := strings.TrimSpace(runtimecli.FirstText(finalOutput, lastOutput)); out != "" {
-			if err := emit(runtimecli.OutputEvent(out)); err != nil {
+			ev := runtimecli.OutputEvent(out)
+			if len(req.OutputSchema) > 0 && strings.HasPrefix(out, "{") && json.Valid([]byte(out)) {
+				ev.StructuredOutput = json.RawMessage(out)
+			}
+			if err := emit(ev); err != nil {
 				return err
 			}
 		}
@@ -737,7 +755,7 @@ func main() {
 		DefaultModel:    &domain.ModelCapability{Name: "gpt-6.2-sol", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable"},
+		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable", plugin.CapabilityStructuredOutput},
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(codexInstructionSurfaceRoots(runtimecli.CodexHome(nil)))
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

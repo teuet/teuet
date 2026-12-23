@@ -209,6 +209,14 @@ func ReadCommit(casRoot string, hash domain.Hash) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return ParseCommit(hash, body)
+}
+
+// ParseCommit verifies a framed commit envelope in memory and returns the pinned Git object ID.
+func ParseCommit(hash domain.Hash, body []byte) (string, error) {
+	if len(hash) != 64 || !domain.ValidOID(string(hash)) {
+		return "", errors.New("invalid commit artifact location")
+	}
 	sum := sha256.Sum256(body)
 	oid, hasPrefix := strings.CutPrefix(string(body), "commit\x001\x00")
 	oid, hasSuffix := strings.CutSuffix(oid, "\n")
