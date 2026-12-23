@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -47,18 +46,22 @@ func TestPullAcceptanceTarget(t *testing.T) {
 	pullReviewFixtureRole(t, ff, domain.RunVerifier)
 }
 
-func TestMultiRepoReviewRefused(t *testing.T) {
-	ff, d, commit := reviewFixture(t, domain.ComplexityM, 250)
+func TestReviewWaitNamesMissingRepository(t *testing.T) {
+	ff, d, _ := reviewFixture(t, domain.ComplexityM, 250)
 	ctx := t.Context()
-	target := dispatch.AcceptanceTarget{
-		Role: domain.RunReviewer, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: commit.SHA256,
-	}
-	req := PullLeaseRequest{NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunReviewer}}
-
-	// The delivery already has a queued reviewer. Simulate a same-intent scope
-	// correction made before a node pulls the queued work.
+	ff.db.tx.repositories = append(ff.db.tx.repositories, domain.Repository{ID: "repo-2", Root: "/srv/bob/web"})
 	d.RepoTargets = append(d.RepoTargets, domain.RepoTarget{RepoID: "repo-2"})
 	put(&ff.db.tx.dossiers, d.ID, d)
+
+	pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID}))(t)
+	equal(t, "a node that serves one repository gets no run", pull.Leased, false)
+	check(t, ff.svc.Sweep(ctx))
+	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
+	want := dispatch.RepoWaitPrefix + string(ff.node.ID) + " lacks web (repo-2)"
+	if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Token != want {
+		t.Fatalf("wait = %+v, want %q", view.Wait, want)
+	}
+
 	node := ff.node
 	node.Repos = append(node.Repos, "repo-2")
 	put(&ff.db.tx.nodes, node.ID, node)
@@ -66,54 +69,9 @@ func TestMultiRepoReviewRefused(t *testing.T) {
 		pool.AllowedRepos = node.Repos
 		ff.db.tx.pools[id] = pool
 	}
-
-	ordinary := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, req))(t)
-	equal(t, "ordinary reviewer refused", ordinary.Leased, false)
-	req.Target = &target
-	targeted, err := ff.svc.PullLease(ctx, ff.nodeAct, req)
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), dispatch.MultiRepoReviewUnsupported) || targeted.Leased {
-		t.Fatalf("targeted reviewer should expose unsupported scope, got leased=%t err=%v", targeted.Leased, err)
-	}
-
-	for _, run := range unwrap(ff.db.tx.Runs(ctx, &d.ID))(t) {
-		if run.Role == domain.RunReviewer {
-			equal(t, "old review never leased", run.LeaseEpoch, int64(0))
-		}
-	}
 	check(t, ff.svc.Sweep(ctx))
-	view := unwrap(ff.svc.DossierView(ctx, d.ID))(t)
-	if view.Wait == nil || view.Wait.Detail == nil || view.Wait.Detail.Token != dispatch.MultiRepoReviewUnsupported {
-		t.Fatalf("missing visible unsupported reason: %+v", view.Wait)
-	}
-	runs := unwrap(ff.db.tx.Runs(ctx, &d.ID))(t)
-	reviews := 0
-	for _, run := range runs {
-		if run.Role == domain.RunReviewer {
-			reviews++
-			equal(t, "old review settled", run.EndedAt != nil, true)
-		}
-	}
-	equal(t, "only the original reviewer", reviews, 1)
-
-	target.Role = domain.RunVerifier
-	req.OnlyRoles = nil
-	verifier := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, req))(t)
-	if !verifier.Leased || verifier.Run.Role != domain.RunVerifier || len(verifier.RepoIDs) != 2 {
-		t.Fatalf("multi-repository verifier should remain available, got %+v", verifier)
-	}
-	check(t, ff.svc.Sweep(ctx))
-	for _, run := range unwrap(ff.db.tx.Runs(ctx, &d.ID))(t) {
-		if run.Role == domain.RunReviewer && run.EndedAt == nil {
-			t.Fatal("unsupported review retried")
-		}
-	}
-
-	single, sd, artifact := reviewFixture(t, domain.ComplexityM, 250)
-	control := dispatch.AcceptanceTarget{
-		Role: domain.RunReviewer, DossierID: sd.ID, IntentRev: sd.Intent.Rev, ArtifactSHA256: artifact.SHA256,
-	}
-	positive := unwrap(single.svc.PullLease(ctx, single.nodeAct, PullLeaseRequest{NodeID: single.node.ID, Target: &control}))(t)
-	if !positive.Leased || positive.Run.Role != domain.RunReviewer || positive.ReviewArtifact != artifact.SHA256 {
-		t.Fatalf("single-repository reviewer should receive the exact delivery, got %+v", positive)
-	}
+	res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunReviewer}}))(t)
+	equal(t, "a node that serves both gets the review", res.Leased, true)
+	equal(t, "directories of the review", len(res.RepoDirs), 2)
+	equal(t, "second directory", res.RepoDirs["repo-2"], "2-web")
 }

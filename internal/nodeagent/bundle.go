@@ -29,7 +29,7 @@ const (
 	noResultMessage = "worker run produced no new result"
 )
 
-// workspace creates the empty directory of a run whose item names no repository. It lies where
+// workspace creates the empty directory of a run whose item names no repository or several. It lies where
 // a worktree of the run would, so it is reclaimed with the worktrees of the item.
 func (a *agent) workspace(run domain.Run) (string, error) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
@@ -40,11 +40,7 @@ func (a *agent) workspace(run domain.Run) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dossierID := run.ID
-	if run.DossierID != nil {
-		dossierID = *run.DossierID
-	}
-	dir := filepath.Join(base, domain.FleetPathSegment(string(dossierID)), domain.FleetPathSegment(string(run.ID)), "workspace")
+	dir := filepath.Join(base, domain.FleetPathSegment(string(worktreeOwner(run))), domain.FleetPathSegment(string(run.ID)), "workspace")
 	if err := removeTree(dir); err != nil {
 		return "", err
 	}

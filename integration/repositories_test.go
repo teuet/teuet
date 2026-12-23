@@ -1,0 +1,249 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/dispatch"
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+)
+
+// severalRuntime plays every model role of an item with two repositories in process.
+type severalRuntime struct {
+	plugin.Runtime
+	t       *testing.T
+	text    map[domain.ID]string // what the worker writes for each repository
+	verdict string               // what the reviewer answers
+	reviews []plugin.StartRequest
+}
+
+func (r *severalRuntime) StartRuntime(context.Context, string, ...string) (plugin.Runtime, error) {
+	return r, nil
+}
+
+func (r *severalRuntime) QualifyRuntime(context.Context, plugin.Runtime, plugin.ProbeRequest) (plugin.ProbeSuiteResult, error) {
+	return plugin.ProbeSuiteResult{Passed: true}, nil
+}
+
+func (r *severalRuntime) Handshake() plugin.Handshake { return plugin.Handshake{} }
+func (r *severalRuntime) Close() error                { return nil }
+func (r *severalRuntime) Pgid() (int, bool)           { return 0, false }
+
+func (r *severalRuntime) Probe(context.Context, plugin.ProbeRequest) (plugin.ProbeResponse, error) {
+	return plugin.ProbeResponse{OK: true}, nil
+}
+
+func (r *severalRuntime) Resume(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	return r.Start(ctx, req, emit)
+}
+
+func (r *severalRuntime) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	output := "done"
+	switch domain.RunRole(req.Env["TEUET_RUN_ROLE"]) {
+	case domain.RunWorker:
+		for id, text := range r.text {
+			if !strings.Contains(req.Prompt, "only the changes for repository "+string(id)+".") {
+				continue
+			}
+			g := gitRepo{t: r.t, root: req.CWD}
+			check(r.t, os.WriteFile(filepath.Join(req.CWD, "delivery.txt"), []byte(text), 0o600))
+			g.run("add", "delivery.txt")
+			if g.run("status", "--porcelain") != "" {
+				g.run("commit", "--quiet", "-m", "deliver the item")
+			}
+		}
+	case domain.RunReviewer:
+		r.reviews = append(r.reviews, req)
+		output = r.verdict
+	case domain.RunCoordinator:
+		var brief struct {
+			Triggered []struct{ Dossier domain.Dossier }
+		}
+		check(r.t, json.Unmarshal([]byte(req.Prompt[strings.Index(req.Prompt, "{\""):]), &brief))
+		d := brief.Triggered[0].Dossier
+		output = fmt.Sprintf(`[{"dossier_id":%q,"base_rev":%d,"decision":"patch","brief":"Correct the second repository"}]`, d.ID, d.Rev)
+	}
+	if err := emit(plugin.Event{Output: output}); err != nil {
+		return err
+	}
+	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+}
+
+type severalFixture struct {
+	*fleet
+	a, b   gitRepo
+	first  domain.ID // the first target, repository a
+	second domain.ID
+	d      domain.Dossier
+	rt     *severalRuntime
+	agent  nodeagent.Agent
+}
+
+func newSeveralFixture(t *testing.T) *severalFixture {
+	f := &severalFixture{fleet: newFleet(t), a: newGitRepo(t), b: newGitRepo(t)}
+	f.setCap(1000)
+	f.a.commit("alice base")
+	f.b.commit("bob base")
+	// Registered in the other order than the item names them.
+	f.second, f.first = f.registerRepo(f.b).ID, f.registerRepo(f.a).ID
+	node := f.registerNode("node-both", []domain.ID{f.first, f.second})
+	f.reportProbe(node.ID, "pool-both", 50, true, "", nil)
+	tier := domain.ComplexityM
+	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{
+		KRID: f.kr(), Owner: owner.ID, ComplexityTier: &tier,
+		Intent: domain.IntentDraft{Goal: "Deliver across two repositories", Acceptance: []domain.Check{{
+			ID: "both", Kind: domain.CheckProbe, Required: true,
+			Spec: "test -f " + string(f.first) + "/delivery.txt && test -f " + string(f.second) + "/delivery.txt",
+		}}},
+		RepoTargets: []domain.RepoTarget{{RepoID: f.first}, {RepoID: f.second}},
+	})
+	check(t, err)
+	f.d = d
+	for _, id := range []domain.ID{f.first, f.second} {
+		ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
+			Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID}, RootCauseKey: "side_effect_authorization:" + string(f.operation(id)),
+			Question: "Publish the repository delivery?", Options: []string{"approve", "deny"},
+		})
+		check(t, err)
+		_, err = f.l0.AnswerAsk(f.ctx(), owner, kernel.AskAnswer{AskID: ask.ID, Option: "approve"})
+		check(t, err)
+	}
+	f.rt = &severalRuntime{t: t, text: map[domain.ID]string{f.first: "alice\n", f.second: "bob\n"}}
+	cas := filepath.Join(filepath.Dir(f.path), "cas")
+	f.agent = nodeagent.New(nodeagent.Config{NodeID: node.ID, CASRoot: cas,
+		RepoRoots: map[domain.ID]string{f.first: f.a.root, f.second: f.b.root},
+		Runtimes: []nodeagent.RuntimeSpec{{Name: m1Runtime, Command: "several", PoolID: "pool-both",
+			ModelCapabilities: fixtureModels(domain.TierLow, domain.TierMid, domain.TierHigh)}},
+	}, kernelClient{f: f.fleet, node: nodePrincipal(node.ID)}, f.rt, nil,
+		nodeagent.NewGitWorktreeManager(t.TempDir()), f.runner(node.ID), plugin.NewCommandVerifier(cas), f.clock)
+	check(t, f.agent.Qualify(t.Context()))
+	return f
+}
+
+func (f *severalFixture) operation(repo domain.ID) domain.ID {
+	return domain.ID(domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, merge.RepositoryTarget(repo, "refs/heads/main")))
+}
+
+// until runs the node until done holds.
+func (f *severalFixture) until(what string, done func() bool) {
+	f.t.Helper()
+	for range 12 {
+		if f.d = f.dossier(f.d.ID); done() {
+			return
+		}
+		f.sweep()
+		worked, err := f.agent.RunOnce(f.ctx())
+		check(f.t, err)
+		if !worked {
+			f.advance(time.Minute) // a wake waits for more triggers first
+		}
+	}
+	for _, run := range f.runs(f.d.ID) {
+		f.t.Logf("%s ended=%t outcome=%v error=%s", run.Role, run.EndedAt != nil, run.Outcome, run.ErrorMessage)
+	}
+	f.t.Fatalf("no %s; the item is %s, waiting on %s: %+v", what, f.d.State, f.d.WaitingOn, f.viewDossier(f.d.ID).Wait)
+}
+
+func (f *severalFixture) review() dispatch.DeliveryReviewStatus {
+	f.t.Helper()
+	var out dispatch.DeliveryReviewStatus
+	f.view(func(r store.Reader) (err error) {
+		out, err = dispatch.DeliveryReview(f.ctx(), r, f.d)
+		return err
+	})
+	return out
+}
+
+func (f *severalFixture) deliveredAfter(old domain.Hash) func() bool {
+	return func() bool {
+		return f.d.State == domain.DossierDelivered && f.d.Delivery != nil && f.d.Delivery.ArtifactSHA256 != old
+	}
+}
+
+func TestReviewSeveralRepositories(t *testing.T) {
+	t.Run("rejection, rework, approval and both merges", func(t *testing.T) {
+		f := newSeveralFixture(t)
+		mainA, mainB := f.a.run("rev-parse", "main"), f.b.run("rev-parse", "main")
+		f.until("first delivery", f.deliveredAfter(""))
+		first := f.d.Delivery.ArtifactSHA256
+
+		// Both repositories are called checkout, so only their position tells them apart.
+		f.rt.verdict = "2-checkout/delivery.txt:1 has the wrong text.\nReview-Disposition: request_changes"
+		f.until("first review", func() bool { return len(f.rt.reviews) == 1 })
+		equal(t, "a rejected delivery is not cleared", f.review().Cleared, false)
+		for _, want := range []string{
+			"- 1-checkout: repository " + string(f.first) + ", merge target refs/heads/main\n- 2-checkout: repository " + string(f.second) + ", merge target refs/heads/main\n",
+			"- 1-checkout/delivery.txt\n- 2-checkout/delivery.txt\n",
+			"- 1-checkout: " + mainA + "\n", "- 2-checkout: " + mainB + "\n",
+		} {
+			if !strings.Contains(f.rt.reviews[0].Prompt, want) {
+				t.Errorf("review prompt lacks %q:\n%s", want, f.rt.reviews[0].Prompt)
+			}
+		}
+
+		f.rt.text[f.second] = "bob corrected\n"
+		f.rt.verdict = "1-checkout/delivery.txt:1 and 2-checkout/delivery.txt:1 are right.\nReview-Disposition: approve"
+		f.until("reworked delivery", f.deliveredAfter(first))
+		equal(t, "nothing merged before the approval", f.a.run("rev-parse", "main"), mainA)
+		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
+		equal(t, "reviews", len(f.rt.reviews), 2)
+		equal(t, "first repository", f.a.run("show", "main:delivery.txt"), "alice")
+		equal(t, "second repository", f.b.run("show", "main:delivery.txt"), "bob corrected")
+		var published []domain.ID
+		for _, ev := range f.audit() {
+			if ev.Kind == domain.EventSideEffectCommitted {
+				published = append(published, ev.EntityID)
+			}
+		}
+		if want := []domain.ID{f.operation(f.first), f.operation(f.second)}; !slices.Equal(published, want) {
+			t.Fatalf("publication order = %v, want %v", published, want)
+		}
+	})
+
+	t.Run("an approval covers one manifest", func(t *testing.T) {
+		f := newSeveralFixture(t)
+		mainA := f.a.run("rev-parse", "main")
+		f.rt.verdict = "1-checkout/delivery.txt:1 is right.\nReview-Disposition: approve"
+		f.until("first approval", func() bool { return len(f.rt.reviews) == 1 && f.review().Cleared })
+		approved := f.d.Delivery.ArtifactSHA256
+		equal(t, "not merged yet", f.a.run("rev-parse", "main"), mainA)
+
+		reject := approval(f.d, "owner-rejects")
+		reject.Decision, reject.Reason = domain.DecisionReject, "bob's text is wrong"
+		_, err := f.l0.RecordVerdict(f.ctx(), owner, reject)
+		check(t, err)
+		f.rt.text[f.second] = "bob corrected\n"
+		f.until("second delivery", f.deliveredAfter(approved))
+		commits := map[domain.ID]map[domain.Hash]bool{}
+		for _, ev := range f.audit() {
+			for _, change := range ev.Detail.Changes {
+				if change.Field != "repo_deliveries" {
+					continue
+				}
+				for _, r := range decodeJSON[[]domain.RepositoryDelivery](t, change.After) {
+					if commits[r.RepoID] == nil {
+						commits[r.RepoID] = map[domain.Hash]bool{}
+					}
+					commits[r.RepoID][r.CommitSHA256] = true
+				}
+			}
+		}
+		equal(t, "commits of the first repository", len(commits[f.first]), 1)
+		equal(t, "commits of the second repository", len(commits[f.second]), 2)
+		equal(t, "the earlier approval does not clear the new manifest", f.review().Cleared, false)
+		f.until("confirmation", func() bool { return f.d.State == domain.DossierConfirmed })
+		equal(t, "the new manifest got its own review", len(f.rt.reviews), 2)
+	})
+}

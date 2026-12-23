@@ -72,8 +72,11 @@ func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d do
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {
 		fmt.Fprintf(&b, "Merge target %s: %s\n", id, baseRefs[id])
 	}
-	b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above. " +
-		"Because the delivery may be much older than the target, compare with git show <merge target>:<path>.\n")
+	note, err := reviewCheckoutNote(ctx, tx, d, baseRefs)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(note + " Because the delivery may be much older than the target, compare with git show <merge target>:<path>.\n")
 	if len(changed) > 0 {
 		b.WriteString("Changed files in this delivery:\n")
 		for _, p := range changed {

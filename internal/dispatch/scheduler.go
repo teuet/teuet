@@ -1,12 +1,14 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -283,9 +285,6 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 
 	if role == domain.RunReviewer && dossierPtr != nil {
-		if UnsupportedReview(*dossierPtr, role) {
-			return EnqueueResult{Cause: MultiRepoReviewUnsupported}, nil
-		}
 		delivered, err := hasDeliveryArtifact(ctx, tx, *dossierPtr)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -308,7 +307,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return EnqueueResult{}, err
 			}
-			if len(commits) != 1 || len(refs) != 1 {
+			if len(commits) == 0 || len(commits) != len(dossierPtr.RepoTargets) || len(refs) != len(commits) {
 				return EnqueueResult{Cause: "confirmed delivery has no review checkout"}, nil
 			}
 		}
@@ -385,10 +384,16 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	}
 	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
 	if len(filtered.survivors) == 0 && !(isSample && filtered.waitReason == domain.WaitQuota) {
+		cause := filtered.cause
+		if len(filtered.missing) > 0 {
+			if cause, err = repoWait(ctx, tx, filtered.missing); err != nil {
+				return EnqueueResult{}, err
+			}
+		}
 		return EnqueueResult{
 			Queued:     false,
 			WaitReason: filtered.waitReason,
-			Cause:      filtered.cause,
+			Cause:      cause,
 		}, nil
 	}
 
@@ -666,7 +671,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			if !ok {
 				continue
 			}
-			if UnsupportedReview(d, run.Role) || d.Intent.Rev != run.IntentRev {
+			if d.Intent.Rev != run.IntentRev {
 				continue
 			}
 			if _, cause, err := itemHold(ctx, tx, d, krByID[d.KRID], run.Role, run.ShadowProposalID != nil || run.SampleReview()); err != nil {
@@ -963,6 +968,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if len(repoIDs) == 0 {
 			claims = nil // the claim on an external place only keeps its runs apart
 		}
+		var dirs map[domain.ID]string
+		if dossierPtr != nil && (leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer) {
+			if dirs, err = repoDirs(ctx, tx, *dossierPtr); err != nil {
+				return PullResult{}, err
+			}
+		}
 		var reviewChangedPaths []string
 		if dossierPtr != nil && leased.Role == domain.RunReviewer {
 			if reviewChangedPaths, err = DeliveredPaths(ctx, tx, *dossierPtr); err != nil {
@@ -1000,6 +1011,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
+			RepoDirs:        dirs,
 			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
@@ -1342,10 +1354,6 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 			}
 			if domain.TerminalState(d.State) {
 				out = append(out, Unleasable{Run: run, Reason: ReapDossierTerminal})
-				continue
-			}
-			if UnsupportedReview(d, run.Role) {
-				out = append(out, Unleasable{Run: run, Reason: MultiRepoReviewUnsupported})
 				continue
 			}
 			dossier = &d
@@ -1879,6 +1887,61 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	return ids, refs, deliveries, nil
 }
 
+// repoDirs names the directory of each repository of an item with several, in the workspace of
+// its reviewer and in the changed paths its worker reports: the position in repo_targets keeps
+// two apart, the name tells a person which one it is. An item with one repository has none.
+func repoDirs(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]string, error) {
+	if len(d.RepoTargets) < 2 {
+		return nil, nil
+	}
+	dirs := make(map[domain.ID]string, len(d.RepoTargets))
+	for i, t := range d.RepoTargets {
+		name, err := repoName(ctx, tx, t.RepoID)
+		if err != nil {
+			return nil, err
+		}
+		dirs[t.RepoID] = fmt.Sprintf("%d-%s", i+1, domain.FleetPathSegment(name))
+	}
+	return dirs, nil
+}
+
+func repoName(ctx context.Context, tx store.Reader, id domain.ID) (string, error) {
+	repo, err := tx.Repository(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return string(id), nil
+	}
+	return path.Base(repo.Root), err
+}
+
+// repoWait says which repositories keep each node from an item with several.
+func repoWait(ctx context.Context, tx store.Reader, missing []missingRepo) (string, error) {
+	var parts []string
+	for _, m := range missing {
+		name, err := repoName(ctx, tx, m.repo)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, fmt.Sprintf("%s lacks %s (%s)", m.node, name, m.repo))
+	}
+	return RepoWaitPrefix + strings.Join(parts, ", "), nil
+}
+
+// reviewCheckoutNote tells a reviewer what its worktree holds. The node adds the base of each
+// commit of several, which only it can compute.
+func reviewCheckoutNote(ctx context.Context, tx store.Reader, d domain.Dossier, baseRefs map[domain.ID]string) (string, error) {
+	dirs, err := repoDirs(ctx, tx, d)
+	if err != nil || dirs == nil {
+		return "Your worktree is checked out at the exact delivery commit, not the merge target above.", err
+	}
+	var b strings.Builder
+	b.WriteString("Your worktree holds one clone for each repository of this delivery, each checked out at its exact delivery commit, not the merge target:\n")
+	for _, t := range d.RepoTargets {
+		fmt.Fprintf(&b, "- %s: repository %s, merge target %s\n", dirs[t.RepoID], t.RepoID, cmp.Or(baseRefs[t.RepoID], "unavailable"))
+	}
+	b.WriteString("Start every reference to a file with its directory, as in <directory>/<path>:<line>. Your one verdict covers the whole delivery.")
+	return b.String(), nil
+}
+
 // reviewerDeliveryCommits resolves, per repository target, the commit artifact hash a
 // reviewer's worktree must be checked out at: the single delivery artifact itself when the
 // dossier has at most one repo target (mirroring renderLeaseBrief's RunVerifier case), or
@@ -2129,7 +2192,11 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		} else if d.Bundled() {
 			b.WriteString("The given directory holds the files of the delivered bundle. This item has no repository.\n")
 		} else {
-			b.WriteString("Your worktree is checked out at the exact delivery commit, not the merge target above.\n")
+			note, err := reviewCheckoutNote(ctx, tx, *d, baseRefs)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(note + "\n")
 		}
 		if len(reviewChangedPaths) > 0 {
 			b.WriteString("Changed files in this delivery:\n")

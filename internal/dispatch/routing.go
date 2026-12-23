@@ -227,6 +227,35 @@ type filterOutcome struct {
 	survivors  []armCandidate
 	waitReason domain.WaitingOn
 	cause      string
+	missing    []missingRepo
+}
+
+// missingRepo is a repository of an item with several that a node does not serve.
+type missingRepo struct{ node, repo domain.ID }
+
+// missingRepos names what each candidate lacks, or nothing when one of them serves every target.
+func missingRepos(candidates []armCandidate, targets []domain.RepoTarget) []missingRepo {
+	if len(targets) < 2 {
+		return nil
+	}
+	var out []missingRepo
+	for _, c := range candidates {
+		serves := true
+		for i, t := range targets {
+			one := targets[i : i+1]
+			if allowsRepos(c.pool.AllowedRepos, one) && allowsRepos(c.node.Repos, one) {
+				continue
+			}
+			serves = false
+			if m := (missingRepo{c.node.ID, t.RepoID}); !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+		}
+		if serves {
+			return nil
+		}
+	}
+	return out
 }
 
 func allowsRepos(allowed []domain.ID, targets []domain.RepoTarget) bool {
@@ -398,6 +427,7 @@ func filterArms(
 	// Parsed apart: an exclusion may contradict the runtime an item names for its worker.
 	entries := slices.Concat(routingEntries(capabilities), routingEntries(exclude))
 	rebase := role == domain.RunWorker && raised
+	missing := missingRepos(candidates, targets)
 	for _, stage := range []struct {
 		rejection Rejection
 		wait      domain.WaitingOn
@@ -412,7 +442,7 @@ func filterArms(
 	} {
 		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
 		if len(candidates) == 0 {
-			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: string(stage.rejection)}
+			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: string(stage.rejection), missing: missing}
 		}
 	}
 

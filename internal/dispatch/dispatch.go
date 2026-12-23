@@ -37,6 +37,8 @@ const (
 	defaultVendorWaitMinutes = int(QuotaWaitWindow / time.Minute)
 	// VendorWaitPrefix precedes the author's vendor in the reason of a held review (SPEC §4.3).
 	VendorWaitPrefix = "waiting for a reviewer of another vendor than "
+	// RepoWaitPrefix precedes the repositories each node lacks for an item with several.
+	RepoWaitPrefix = "no node serves every repository of the item: "
 )
 
 // EnqueueRequest asks the scheduler to filter arms, check budgets, and queue a run for a ready dossier (SPEC §4.1, §4.3, §5.2, §6.4, §7.3).
@@ -119,6 +121,8 @@ type PullResult struct {
 	// resolves repo and worktree base from these, never from brief prose.
 	RepoIDs  []domain.ID
 	BaseRefs map[domain.ID]string
+	// RepoDirs names the directory of each repository of an item with several (see repoDirs).
+	RepoDirs map[domain.ID]string
 	// Place is the place of an operation, whose permission a worker takes before it starts. On a
 	// reviewer lease it is the place the reviewed files leave for (see leasePlace).
 	Place string

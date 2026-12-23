@@ -492,7 +492,7 @@ func routingWaitText(w *domain.DossierWait) string {
 		return ""
 	}
 	token := w.Detail.Token
-	if token == dispatch.MultiRepoReviewUnsupported || strings.HasPrefix(token, dispatch.VendorWaitPrefix) {
+	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) {
 		return token
 	}
 	if detail, ok := strings.CutPrefix(token, string(dispatch.RejectModelTier)+": "); ok {
