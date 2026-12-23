@@ -126,7 +126,7 @@ func TestSQLiteRunLifecycleAndAuditOutboxPairing(t *testing.T) {
 		if replacement == nil || replacement.LeaseEpoch != 0 || replacement.NodeID != "" {
 			t.Fatalf("expected unleased replacement, got %+v", replacement)
 		}
-		pull2, err := s.Pull(ctx, tx, PullRequest{NodeID: node2.ID, Pools: pools, Now: now.Add(LeaseTTL + time.Second)})
+		pull2, err := s.Pull(ctx, tx, PullRequest{NodeID: node2.ID, Pools: pools, Now: now.Add(LeaseTTL + QuotaWaitWindow + time.Second)})
 		if err != nil || !pull2.Leased || pull2.Run.ID != replacement.ID || pull2.Run.NodeID != node2.ID ||
 			pull2.Run.LeaseEpoch != 1 || len(pull2.PathClaims) != 1 {
 			t.Fatalf("replacement Pull = %+v, %v", pull2, err)

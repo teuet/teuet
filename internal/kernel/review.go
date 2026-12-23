@@ -2,14 +2,12 @@ package kernel
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
-	"github.com/teuet/teuet/internal/store"
 )
 
 // recordReviewDisposition runs inside the receipt transaction after the evidence is linked.
@@ -93,27 +91,20 @@ func (c command) escalateDesignGoalWrong(d domain.Dossier, reason string) error 
 	return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), question, "retry", "cancel")
 }
 
-func (c command) continueAfterDesignReview(d domain.Dossier, workerRunID domain.ID, decision domain.Decision, reason string) error {
+// continueAfterDesignReview queues the code run; the enqueue rule continues the design
+// session with the review's decision (SPEC §8.7).
+func (c command) continueAfterDesignReview(d domain.Dossier) error {
 	pools, err := c.currentPools()
 	if err != nil {
 		return err
 	}
-	req := dispatch.EnqueueRequest{
+	_, err = c.enqueueRun(&d, dispatch.EnqueueRequest{
 		DossierID:  d.ID,
 		Role:       domain.RunWorker,
 		Provenance: domain.RunFromScheduled,
 		Pools:      pools,
 		Now:        c.at,
-	}
-	if workerRunID != "" {
-		if prior, err := c.tx.Run(c.ctx, workerRunID); err == nil && prior.NodeID != "" {
-			req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-			req.ResumeBriefDelta = dispatch.DesignContinueDelta(d.Intent.Rev, decision, reason)
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-	}
-	_, err = c.enqueueRun(&d, req)
+	})
 	return err
 }
 

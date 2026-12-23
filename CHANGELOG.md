@@ -52,6 +52,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - L2 wakes at most twice for the same kind of event and eight times for a goal revision. The automatic extra wake is gone.
   weakens security; a further round judges only what changed; they leave the test suite to the checks. Ledgers with the original text get it too.
+- Worker runs continue in the predecessor's worktree under one rule at enqueue, keeping the session only after an interruption, a failed check, or a merge conflict, and starting a new session with a redacted transfer note otherwise; two consecutive environment failures in the same worktree or a landed delivery start a fresh worktree.
+
 - Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
 - Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.

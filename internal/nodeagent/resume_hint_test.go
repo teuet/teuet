@@ -403,8 +403,8 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 			}
 			if tc.wantStarts == 1 {
 				got := rt.startReqs[0]
-				if got.SessionID != "" || got.Prompt != brief+"\n\n"+delta || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
-					t.Fatalf("new start = %+v, want no session, brief and delta, in the predecessor worktree", got)
+				if got.SessionID != "" || !strings.Contains(got.Prompt, transferHead) || !strings.HasSuffix(got.Prompt, brief+"\n\n"+delta) || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
+					t.Fatalf("new start = %+v, want no session, transfer note + brief and delta, in the predecessor worktree", got)
 				}
 			}
 			if len(client.receipts) != 1 {
@@ -479,7 +479,11 @@ func TestResumeHintPromptWithReusedWorktree(t *testing.T) {
 				}
 				got = rt.resumeReqs[0]
 			}
-			if got.SessionID != tc.sessionID || got.Prompt != tc.wantPrompt || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
+			wantMatch := got.Prompt == tc.wantPrompt
+			if tc.sessionID == "" {
+				wantMatch = strings.Contains(got.Prompt, transferHead) && strings.HasSuffix(got.Prompt, tc.wantPrompt)
+			}
+			if got.SessionID != tc.sessionID || !wantMatch || filepath.Clean(got.CWD) != filepath.Clean(predecessor.Path) {
 				t.Fatalf("req = %+v, want session %q prompt %q in %q", got, tc.sessionID, tc.wantPrompt, predecessor.Path)
 			}
 		})

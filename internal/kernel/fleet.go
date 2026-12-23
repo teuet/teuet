@@ -660,6 +660,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Reference:       pulled.Reference,
 			DesignRun:       pulled.DesignRun,
 			DesignReview:    pulled.DesignReview,
+			Transfer:        pulled.Transfer,
 		}, nil
 	})
 	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
@@ -2315,14 +2316,6 @@ func (c command) tryEnqueue(d domain.Dossier, role domain.RunRole, failoverFrom 
 func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (dispatch.EnqueueResult, error) {
 	if c.s.cfg.Dispatch == nil {
 		return dispatch.EnqueueResult{}, nil
-	}
-	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil && req.ResumeRunID == "" {
-		if err := c.resumeRevisedWorker(*dp, &req); err != nil {
-			return dispatch.EnqueueResult{}, err
-		}
-		if req.ResumeRunID != "" && (req.Cause == "" || req.Cause == domain.RunCauseFirst) {
-			req.Cause = domain.RunCauseGoalChanged
-		}
 	}
 	if req.Cause == "" {
 		cause, err := c.inferRunCause(dp, req)

@@ -311,6 +311,23 @@ func TestUpstreamReferenceReachesEachModelOnce(t *testing.T) {
 				d := f.dossier(f.child.ID)
 				_, err := f.l0.ApplySteer(f.ctx(), principalBob, goalRequest(d, domain.IntentDraft{Goal: "Build the client in order", Acceptance: d.Intent.Acceptance}))
 				check(t, err)
+				// Interrupt one worker lease so the next round continues its session (SPEC §8.7).
+				f.sweep()
+				lease, err := f.l0.PullLease(f.ctx(), nodePrincipal("node"), kernel.PullLeaseRequest{NodeID: "node"})
+				check(t, err)
+				if !lease.Leased || lease.Run == nil || lease.Run.Role != domain.RunWorker {
+					t.Fatal("expected worker lease after goal steer")
+				}
+				_, err = f.l0.Heartbeat(f.ctx(), nodePrincipal("node"), kernel.HeartbeatRequest{
+					NodeID: "node",
+					Leases: []domain.LeaseHeartbeat{{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, SessionID: "session-interrupted"}},
+				})
+				check(t, err)
+				d = f.dossier(f.child.ID)
+				rev := goalRequest(d, domain.IntentDraft{Goal: "Build the client in strict order", Acceptance: d.Intent.Acceptance})
+				rev.Now = true
+				_, err = f.l0.ApplySteer(f.ctx(), principalBob, rev)
+				check(t, err)
 				f.until("resumed session", seen(domain.RunWorker, true))
 				last := f.rt.inputs[len(f.rt.inputs)-1]
 				if last.role != domain.RunWorker || last.resumed {

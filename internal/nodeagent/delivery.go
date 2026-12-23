@@ -44,9 +44,8 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		earlier := pull.DeliverySHA256s[claim.RepoID]
 		partRun := run
 		if i > 0 || len(pull.DeliverySHA256s) > 0 {
+			// Only the first part continues the session; every part keeps its worktree (SPEC §8.7).
 			partRun.SessionID = ""
-			partRun.ResumeRunID = ""
-			partRun.ResumeNodeID = ""
 		}
 		scopeNote := "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
 		one := pull

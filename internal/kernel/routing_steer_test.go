@@ -183,10 +183,14 @@ func TestGoalSteerFinishesRoundAndResumes(t *testing.T) {
 			equal(t, "intent revision advances", revised.Intent.Rev, d.Intent.Rev+1)
 			equal(t, "old delivery excluded", revised.Delivery == nil, true)
 			next, _ := f.lease(t)
-			equal(t, "same session", next.SessionID, run.SessionID)
 			equal(t, "previous worktree source", next.ResumeRunID, run.ID)
-			if !strings.Contains(next.ResumeBriefDelta, d.Intent.Goal) || !strings.Contains(next.ResumeBriefDelta, revised.Intent.Goal) {
-				t.Fatalf("brief delta %q lacks both goals", next.ResumeBriefDelta)
+			if now {
+				equal(t, "same session", next.SessionID, run.SessionID)
+				if !strings.Contains(next.ResumeBriefDelta, d.Intent.Goal) || !strings.Contains(next.ResumeBriefDelta, revised.Intent.Goal) {
+					t.Fatalf("brief delta %q lacks both goals", next.ResumeBriefDelta)
+				}
+			} else {
+				equal(t, "new session after finished round", next.SessionID, "")
 			}
 		})
 	}

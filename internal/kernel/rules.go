@@ -162,33 +162,20 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 	}
 	finding := ev.detail
 	cause := domain.RunCauseInterrupted
+	if here && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+		probes, err := c.tx.ProbeResults(c.ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
+		if failed := failingChecks(d, probes); failed != "" {
+			finding += failed
+			cause = domain.RunCauseFailedCheck
+		}
+	}
 	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if !design.AwaitingDesign() {
-		if here {
-			req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
-			if stopped.ResumeRunID != "" && stopped.ResumeNodeID == stopped.NodeID {
-				previous, err := c.tx.Run(c.ctx, stopped.ResumeRunID)
-				if err != nil {
-					return d, err
-				}
-				// A resumed run can stop again in the original worktree.
-				if stopped.WorktreePath == previous.WorktreePath ||
-					stopped.WorktreePath == "" && stopped.SessionID == previous.SessionID {
-					req.ResumeRunID = previous.ID
-				}
-			}
-			if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
-				probes, err := c.tx.ProbeResults(c.ctx, d.ID)
-				if err != nil {
-					return d, err
-				}
-				if failed := failingChecks(d, probes); failed != "" {
-					finding += failed
-					req.Cause = domain.RunCauseFailedCheck
-				}
-			}
-		}
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s\nContinue where that run stopped and commit the result.", d.Intent.Rev, finding)
+		// A design-only run starts again with the full design brief (SPEC §8.7).
+		req.BriefOverride = finding + "\nContinue where that run stopped and commit the result."
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
@@ -226,6 +213,11 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 			return d, err
 		}
 	}
+	if !failed {
+		if err := c.recordRule(d.ID, ev, ruleRestarted); err != nil {
+			return d, err
+		}
+	}
 	if d, err = c.continueStopped(d, stopped, failed); err != nil {
 		return d, err
 	}
@@ -234,9 +226,6 @@ func (c command) leaveTrial(d domain.Dossier, stopped domain.Run, failed bool) (
 			return d, err
 		}
 		return d, c.recordRule(d.ID, ev, ruleResumed)
-	}
-	if err := c.recordRule(d.ID, ev, ruleRestarted); err != nil {
-		return d, err
 	}
 	ev.detail += "\nIts commit is on a node that cannot check or continue it. A new run has started without the commit."
 	return c.wakeForRule(d, ev)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,10 +200,18 @@ func TestM1QuotaFailover(t *testing.T) {
 	if adapterErr.Message != msg {
 		t.Fatalf("adapter message = %q", adapterErr.Message)
 	}
-	for _, run := range []domain.Run{*first.Run, *second.Run} {
+	liveNote := "Keep bob's fallback path intact"
+	for i, run := range []domain.Run{*first.Run, *second.Run} {
+		note := liveNote
+		_, err := f.l0.ApplySteer(f.ctx(), owner, steer.Request{
+			DossierID: *run.DossierID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Live: true,
+			Payload: domain.SteerPayload{Note: &note},
+		})
+		check(t, err)
 		finished := f.receipt(node.ID, run, kernel.RunReceipt{
 			Outcome: domain.RunFailed, ErrorClass: string(plugin.ErrorQuota),
 			ErrorMessage: adapterErr.Message, RetryAt: &retry,
+			SessionID: fmt.Sprintf("sess-quota-%d", i+1),
 		})
 		equal(t, "quota outcome", mustOutcome(t, finished), domain.RunFailed)
 	}
@@ -249,6 +259,15 @@ func TestM1QuotaFailover(t *testing.T) {
 	admitted := f.pull(node.ID)
 	if !admitted.Leased || admitted.Run == nil || admitted.Run.PoolID != "pool-b" {
 		t.Fatalf("expected one pool B admission: %+v", admitted)
+	}
+	if admitted.Run.SessionID == "" {
+		t.Fatalf("expected replacement lease on same runtime to keep session ID: %+v", admitted.Run)
+	}
+	if !strings.Contains(admitted.Run.ResumeBriefDelta, liveNote) {
+		t.Fatalf("replacement lease delta %q missing live note %q", admitted.Run.ResumeBriefDelta, liveNote)
+	}
+	if !strings.Contains(admitted.Brief, liveNote) {
+		t.Fatalf("replacement lease brief %q missing live note %q", admitted.Brief, liveNote)
 	}
 	held := f.pull(node.ID)
 	if held.Leased {

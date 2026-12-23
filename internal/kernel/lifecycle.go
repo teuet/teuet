@@ -691,8 +691,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
 			DossierID: d.ID, Role: run.Role, Cause: domain.RunCauseInterrupted, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
-			LowestEffort: run.LowestEffort, ResumeNodeID: run.ResumeNodeID,
-			ResumeRunID: run.ResumeRunID, ResumeBriefDelta: run.ResumeBriefDelta,
+			LowestEffort: run.LowestEffort,
 		}); err != nil {
 			return domain.Dossier{}, err
 		}
@@ -722,63 +721,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// resumeRevisedWorker uses the last leased worker and the intent audit when the
-// next worker is queued, including after a lease expires or capacity returns.
-func (c command) resumeRevisedWorker(d domain.Dossier, req *dispatch.EnqueueRequest) error {
-	if d.Intent.Rev <= 1 || d.Intent.DesignFirst {
-		return nil
-	}
-	runs, err := c.tx.Runs(c.ctx, &d.ID)
-	if err != nil {
-		return err
-	}
-	var prior domain.Run
-	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.NodeID == "" {
-			continue
-		}
-		if run.IntentRev >= d.Intent.Rev || run.EndedAt == nil {
-			return nil
-		}
-		if run.IntentRev > prior.IntentRev || run.IntentRev == prior.IntentRev && !run.StartedAt.Before(prior.StartedAt) {
-			prior = run
-		}
-	}
-	if prior.ID == "" {
-		return nil
-	}
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventIntentRevised}})
-	if err != nil {
-		return err
-	}
-	history, err := buildIntentHistory(d, rows)
-	if err != nil {
-		return err
-	}
-	for i, entry := range history {
-		if entry.Intent.Rev == prior.IntentRev {
-			req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-			req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d → %d\nPrevious goal: %s\nCurrent goal: %s\nPrevious checks: %v\nCurrent checks: %v",
-				prior.IntentRev, d.Intent.Rev, entry.Intent.Goal, d.Intent.Goal, entry.Intent.Acceptance, d.Intent.Acceptance)
-			if entry.Intent.Title != d.Intent.Title {
-				req.ResumeBriefDelta += fmt.Sprintf("\nTitle: %q → %q", entry.Intent.Title, d.Intent.Title)
-			}
-			for _, row := range rows[i:] {
-				for _, change := range row.Detail.Changes {
-					switch change.Field {
-					case "repo_targets", "depends_on", "required_capabilities", "min_model_tier":
-						req.ResumeBriefDelta += fmt.Sprintf("\n%s: %s → %s", change.Field, change.Before, change.After)
-					}
-				}
-			}
-			break
-		}
-	}
-	return nil
-}
-
-// activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any:
-// the predecessor an approach steer resumes from (SPEC §8.7).
+// activeWorkerRun finds the dossier's active, non-shadow worker run for intentRev, if any.
 func activeWorkerRun(runs []domain.Run, intentRev domain.Revision) *domain.Run {
 	for i := range runs {
 		run := runs[i]
@@ -813,7 +756,7 @@ func (c command) resolveWakeWithApproach(before, saved domain.Dossier) (domain.D
 	}, string(domain.SteerApproach))
 }
 
-// Queue the revised approach immediately, resuming the prior worker's session when available.
+// Queue the revised approach immediately; dispatch attaches the predecessor worktree/session.
 func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, provenance domain.RunProvenance) (domain.Dossier, error) {
 	if c.s.cfg.Dispatch == nil {
 		return d, nil
@@ -831,18 +774,6 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 	req := dispatch.EnqueueRequest{
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
-	}
-	if prior != nil && prior.IntentRev != d.Intent.Rev {
-		// The session knows an earlier goal, so it needs the change of the goal as well.
-		if err := c.resumeRevisedWorker(d, &req); err != nil {
-			return domain.Dossier{}, err
-		}
-		if req.ResumeRunID != "" {
-			req.ResumeBriefDelta += "\n" + d.Approach
-		}
-	} else if prior != nil && prior.SessionID != "" && prior.NodeID != "" {
-		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = prior.SessionID, prior.NodeID, prior.ID
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, d.Approach)
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return domain.Dossier{}, err

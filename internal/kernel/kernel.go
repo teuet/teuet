@@ -319,6 +319,8 @@ type PullLeaseResult struct {
 	DesignRun bool `json:",omitempty"`
 	// DesignReview is true when a reviewer lease reviews a design artifact rather than code.
 	DesignReview bool `json:",omitempty"`
+	// Transfer carries predecessor metadata and worktree history for a reused worker directory.
+	Transfer dispatch.Transfer `json:",omitzero"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition

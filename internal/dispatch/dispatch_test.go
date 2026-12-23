@@ -1394,7 +1394,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		rep := expired[0].RequeuedRun
 		assertReplacement(t, tx, d, rep, domain.RunFromRework, rebaseBrief, true)
 
-		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeB.ID, Pools: []domain.PoolSnapshot{poolA, poolB}, Now: run.LeaseExpiresAt.Add(2 * time.Second)})
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: nodeB.ID, Pools: []domain.PoolSnapshot{poolA, poolB}, Now: run.LeaseExpiresAt.Add(QuotaWaitWindow + 2*time.Second)})
 		if err != nil || !pull.Leased || pull.Run.ID != rep.ID {
 			t.Fatalf("Pull replacement failed: err=%v pull=%+v", err, pull)
 		}

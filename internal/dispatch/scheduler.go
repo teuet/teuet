@@ -125,7 +125,7 @@ func hasDeliveryArtifact(ctx context.Context, r store.Reader, d domain.Dossier) 
 }
 
 func (s *scheduler) Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error) {
-	return s.enqueueInternal(ctx, tx, req, false)
+	return s.enqueueInternal(ctx, tx, req, false, nil)
 }
 
 // itemHold reports why d keeps a run of role from starting, or an empty cause.
@@ -185,8 +185,14 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 		arm.otherVendor = vendorKnown && !domain.SamePoolVendor(avoid, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
-			if run.SessionID != "" && arm.pool.Runtime == resumed.Runtime {
+			if resumed.Runtime != "" && arm.pool.Runtime == resumed.Runtime {
 				arm.resume = 2
+				if modelName(resumed.Model) == "" || modelName(arm.model) == modelName(resumed.Model) {
+					arm.resume = 3
+					if resumed.Effort == "" || arm.effort == resumed.Effort {
+						arm.resume = 4
+					}
+				}
 			}
 		}
 		if arm.pool.ID == failed.PoolID {
@@ -219,7 +225,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 // enqueueInternal queues a run that some registered pool could take, without choosing one: the
 // arm is chosen when a node asks. skipSessionlessBackoff is for the lease-loss requeue, which
 // bounds itself (SPEC §4.5-§4.6, §8.4).
-func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req EnqueueRequest, skipSessionlessBackoff bool) (EnqueueResult, error) {
+func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req EnqueueRequest, skipSessionlessBackoff bool, priorEnd *runEnd) (EnqueueResult, error) {
 	now := domain.UTC(req.Now)
 	role := req.Role
 	if role == "" {
@@ -477,6 +483,16 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
+	var resumeSession, resumeDelta string
+	var resumeNode, resumeRun domain.ID
+	if role == domain.RunWorker && !isShadow && dossierPtr != nil {
+		var err error
+		resumeSession, resumeNode, resumeRun, resumeDelta, err = workerContinuation(ctx, tx, dossierVal, dossierRuns, req, priorEnd)
+		if err != nil {
+			return EnqueueResult{}, err
+		}
+	}
+
 	reservedTier := genome.RequestedTier(dossierVal, role, raised)
 	if _, model := namedWorkerModel(routingEntries(dossierVal.RequiredCapabilities), role); model != "" && len(filtered.survivors) > 0 {
 		reservedTier = filtered.survivors[0].tier
@@ -487,7 +503,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		Role:             role,
 		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
-		SessionID:        req.ResumeSessionID,
+		SessionID:        resumeSession,
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
@@ -498,9 +514,9 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		ShadowProposalID: shadowProposalID,
 		ShadowOfRunID:    shadowOfRunID,
 		TriggerKind:      triggerKind,
-		ResumeNodeID:     req.ResumeNodeID,
-		ResumeRunID:      req.ResumeRunID,
-		ResumeBriefDelta: req.ResumeBriefDelta,
+		ResumeNodeID:     resumeNode,
+		ResumeRunID:      resumeRun,
+		ResumeBriefDelta: resumeDelta,
 	}
 
 	eventKind := domain.EventRunQueued
@@ -986,9 +1002,10 @@ queue:
 			}
 			leased.Effort = selected.effort
 		}
-		// A session belongs to the runtime that made it (SPEC §8.7). The node, predecessor run
-		// and delta stay, so the node reuses the worktree and starts a new session.
-		if leased.ResumeRunID != "" && resumed.Runtime != leased.Runtime {
+		// A session belongs to the runtime and model that made it (SPEC §8.7). The node,
+		// predecessor run and delta stay, so the node reuses the worktree and starts a new session.
+		if leased.ResumeRunID != "" && (resumed.Runtime != leased.Runtime ||
+			modelName(resumed.Model) != "" && modelName(leased.Model) != "" && modelName(resumed.Model) != modelName(leased.Model)) {
 			leased.SessionID = ""
 		}
 		if leased.SessionID != "" && leased.DossierID != nil {
@@ -1070,6 +1087,20 @@ queue:
 				}
 			}
 		}
+		var liveNotes string
+		if dossierPtr != nil && leased.Role == domain.RunWorker {
+			liveNotes, err = takePendingLiveMessages(ctx, tx, dossierPtr.ID, now)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if liveNotes != "" && leased.SessionID != "" {
+				if leased.ResumeBriefDelta != "" {
+					leased.ResumeBriefDelta = liveNotes + "\n\n" + leased.ResumeBriefDelta
+				} else {
+					leased.ResumeBriefDelta = liveNotes
+				}
+			}
+		}
 		if err := tx.UpdateRun(ctx, 0, leased, leaseEv); err != nil {
 			return PullResult{}, err
 		}
@@ -1143,11 +1174,8 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		if dossierPtr != nil && leased.Role == domain.RunWorker {
-			brief, err = foldPendingLiveMessages(ctx, tx, dossierPtr.ID, brief, now)
-			if err != nil {
-				return PullResult{}, err
-			}
+		if liveNotes != "" {
+			brief = liveNotes + "\n\n" + brief
 		}
 		var reviewArtifact domain.Hash
 		if isDesignReview {
@@ -1156,6 +1184,17 @@ queue:
 			reviewArtifact = dossierPtr.Delivery.ArtifactSHA256
 		} else if dossierPtr != nil {
 			reviewArtifact, err = workerDeliveryArtifact(ctx, tx, *dossierPtr, leased)
+			if err != nil {
+				return PullResult{}, err
+			}
+		}
+		var transfer Transfer
+		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil && leased.ResumeRunID != "" {
+			runs, err := loadDossierRuns(dossierPtr.ID)
+			if err != nil {
+				return PullResult{}, err
+			}
+			transfer, err = buildTransfer(ctx, tx, dossierPtr.ID, leased, resumed, runs)
 			if err != nil {
 				return PullResult{}, err
 			}
@@ -1185,6 +1224,7 @@ queue:
 			DesignRun:       isDesignRun,
 			DesignReview:    isDesignReview,
 			DesignArtifact:  design.Artifact,
+			Transfer:        transfer,
 		}, nil
 	}
 
@@ -1399,22 +1439,6 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	}
 
 	consecutive := 1 + consecutiveEnvironmentFailures(d.Attempts) // with this attempt
-	// A worker lost to a wall or lease-expiry timeout, not a dead node, is worth resuming:
-	// copy its session and node forward as a hint (SPEC §8.7). Reviewer, verifier,
-	// and merge runs are short and read-mostly, so only the worker carries one.
-	var hint EnqueueRequest
-	if lost.Role == domain.RunWorker && lost.SessionID != "" && lost.NodeID != "" {
-		design, err := DesignState(ctx, tx, d)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		if !design.AwaitingDesign() {
-			hint = EnqueueRequest{
-				ResumeSessionID: lost.SessionID, ResumeNodeID: lost.NodeID, ResumeRunID: lost.ID,
-				ResumeBriefDelta: fmt.Sprintf("Intent rev %d\nYour lease expired before you finished; resume where you left off.", d.Intent.Rev),
-			}
-		}
-	}
 	tripped := consecutive >= environmentFailureCircuitThreshold
 	if tripped {
 		stop = fmt.Sprintf("%d consecutive lease losses", consecutive)
@@ -1437,14 +1461,14 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	if err != nil {
 		return nil, nil, "", err
 	}
-	req := hint
-	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
-	req.Cause = domain.RunCauseInterrupted
-	req.BriefOverride, req.LowestEffort = brief, lowest
+	req := EnqueueRequest{
+		DossierID: d.ID, Role: lost.Role, Cause: domain.RunCauseInterrupted, Provenance: prov, Pools: pools, Now: now,
+		BriefOverride: brief, LowestEffort: lowest,
+	}
 	if lost.CommentReview() {
 		req.FailoverFrom, req.TriggerKind = &lost.ID, lost.TriggerKind
 	}
-	enq, err := s.enqueueInternal(ctx, tx, req, true)
+	enq, err := s.enqueueInternal(ctx, tx, req, true, &runEnd{kind: domain.EventRunLeaseLost})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -2013,12 +2037,11 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 		if req.Run.CommentReview() {
 			next.TriggerKind = req.Run.TriggerKind
 		}
-		if req.Silent && req.Run.NodeID != "" {
-			// The hung session would hang again: carry the node and predecessor for the
-			// worktree, but no session and no brief delta.
-			next.ResumeNodeID, next.ResumeRunID = req.Run.NodeID, req.Run.ID
+		priorEnd := &runEnd{kind: domain.EventRunCompleted, reasonCode: strings.ToLower(strings.TrimSpace(req.ErrorClass))}
+		if req.Silent {
+			priorEnd.errMsg = domain.RunSilentPrefix
 		}
-		enq, err := s.enqueueInternal(ctx, tx, next, false)
+		enq, err := s.enqueueInternal(ctx, tx, next, false, priorEnd)
 		if err != nil {
 			return KernelFailureResult{}, err
 		}
@@ -2249,18 +2272,18 @@ const reviewRealPathNote = "For each acceptance criterion, follow the real path 
 // renderLeaseBrief produces the reproducible fast-path input (SPEC §4.1, §4.5).
 // The verifier and merge runner consume their inputs as JSON.
 // baseRefs is the typed copy of the "Merge target" lines (see leaseTargets).
-// foldPendingLiveMessages prepends a dossier's still-undelivered `teuet say` notes to a
-// worker's brief and marks them delivered in the same transaction as the lease that
-// carries them (SPEC §2.7): the fallback for a live message that
-// never reached a running adapter, because none was active, the runtime declared no
-// CapabilityInject, or the run ended first. Order is send order, oldest first.
-func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, brief string, now time.Time) (string, error) {
+// takePendingLiveMessages returns a dossier's still-undelivered `teuet say` notes and marks
+// them delivered in the same transaction as the lease that carries them (SPEC §2.7): the
+// fallback for a live message that never reached a running adapter, because none was active,
+// the runtime declared no CapabilityInject, or the run ended first. Order is send order,
+// oldest first.
+func takePendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.ID, now time.Time) (string, error) {
 	pending, err := tx.PendingLiveMessages(ctx, dossierID)
 	if err != nil {
 		return "", err
 	}
 	if len(pending) == 0 {
-		return brief, nil
+		return "", nil
 	}
 	var lines []string
 	ids := make([]domain.ID, 0, len(pending))
@@ -2273,10 +2296,7 @@ func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 	if err := tx.MarkLiveMessagesDelivered(ctx, ids, now); err != nil {
 		return "", err
 	}
-	if len(lines) == 0 {
-		return brief, nil
-	}
-	return strings.Join(lines, "\n") + "\n\n" + brief, nil
+	return strings.Join(lines, "\n"), nil
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {

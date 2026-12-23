@@ -758,7 +758,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 					return domain.Run{}, err
 				}
 			} else {
-				if err := c.continueAfterDesignReview(d, priorDesign.WorkerRunID, req.Review.Decision, redact(req.Review.Reason)); err != nil {
+				if err := c.continueAfterDesignReview(d); err != nil {
 					return domain.Run{}, err
 				}
 			}

@@ -1446,6 +1446,24 @@ func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 	return brief + "\n\n" + delta
 }
 
+func (a *agent) stopPredecessor(ctx context.Context, priorRunID domain.ID) error {
+	a.mu.Lock()
+	prior, active := a.activeRuntimes[priorRunID]
+	if active {
+		prior.stop(errRunEnded)
+	}
+	a.mu.Unlock()
+	if !active {
+		return nil
+	}
+	select {
+	case <-prior.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for predecessor cleanup: %w", ctx.Err())
+	}
+}
+
 func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, roots map[domain.ID]string) (receipt kernel.RunReceipt) {
 	brief, claims := pull.Brief, pull.PathClaims
 	a.mu.Lock()
@@ -1505,26 +1523,41 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		defer os.RemoveAll(dir)
 		wt.Path = dir
 	} else if bundled {
-		dir, err := a.workspace(run)
-		if err != nil {
-			return environmentFailure("prepare workspace: %v", err)
-		}
-		wt.Path = dir
-		if liveReview {
-			if !pull.DesignReview {
-				// The review must cite one of the files in front of the reviewer.
-				if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
-					err = makeReadOnly(dir)
-				}
-				if err == nil && pull.Place != "" {
-					exposed, err = plugin.ExposureHits(dir)
-					prompt += exposurePrompt(pull.Place, exposed)
-				}
+		var dir string
+		var err error
+		if !liveReview && resumeEligible {
+			if err := a.stopPredecessor(ctx, run.ResumeRunID); err != nil {
+				return environmentFailure("%v", err)
 			}
-		} else {
-			outputDir = filepath.Join(dir, "output")
-			if err = os.Mkdir(outputDir, 0o700); err == nil && pull.ReviewArtifact != "" {
-				_, err = a.unpackBundle(ctx, pull.ReviewArtifact, outputDir)
+			candidates := worktreeCandidates(run.ResumeRunID, pull.Transfer.WorktreeRunIDs)
+			if prevDir, ok := a.resumeWorkspace(worktreeOwner(run), candidates); ok {
+				wt.Path, resumed = prevDir, true
+				outputDir = filepath.Join(prevDir, "output")
+				err = os.MkdirAll(outputDir, 0o700)
+			}
+		}
+		if !resumed {
+			dir, err = a.workspace(run)
+			if err != nil {
+				return environmentFailure("prepare workspace: %v", err)
+			}
+			wt.Path = dir
+			if liveReview {
+				if !pull.DesignReview {
+					// The review must cite one of the files in front of the reviewer.
+					if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
+						err = makeReadOnly(dir)
+					}
+					if err == nil && pull.Place != "" {
+						exposed, err = plugin.ExposureHits(dir)
+						prompt += exposurePrompt(pull.Place, exposed)
+					}
+				}
+			} else {
+				outputDir = filepath.Join(dir, "output")
+				if err = os.Mkdir(outputDir, 0o700); err == nil && pull.ReviewArtifact != "" {
+					_, err = a.unpackBundle(ctx, pull.ReviewArtifact, outputDir)
+				}
 			}
 		}
 		if err != nil {
@@ -1550,20 +1583,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			}
 		}
 		if resumeEligible {
-			a.mu.Lock()
-			prior, active := a.activeRuntimes[run.ResumeRunID]
-			if active {
-				prior.stop(errRunEnded)
+			if err := a.stopPredecessor(ctx, run.ResumeRunID); err != nil {
+				return environmentFailure("%v", err)
 			}
-			a.mu.Unlock()
-			if active {
-				select {
-				case <-prior.done:
-				case <-ctx.Done():
-					return environmentFailure("wait for predecessor cleanup: %v", ctx.Err())
-				}
-			}
-			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID, resumeRef); ok {
+			candidates := worktreeCandidates(run.ResumeRunID, pull.Transfer.WorktreeRunIDs)
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, candidates, resumeRef); ok {
 				wt, resumed = prepared, true
 			}
 		}
@@ -1748,9 +1772,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if run.Role == domain.RunWorker && !isShadow && !pull.DesignRun {
 		delta = run.ResumeBriefDelta
 	}
+	basePrompt := prompt
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
-	freshPrompt := reference + resumePrompt(prompt, delta, "", "")
-	prompt = reference + resumePrompt(prompt, delta, sessionID, pull.SpaceContext)
+	note := ""
+	if resumed && sessionID == "" {
+		note = a.transferNote(ctx, wt.Path, patchBase, bundled, run.ResumeRunID, pull.Transfer, "")
+	}
+	prompt = reference + note + resumePrompt(basePrompt, delta, sessionID, pull.SpaceContext)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, NamedModel: pull.NamedModel, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
@@ -1915,7 +1943,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !keepError() && !sawWork.Load() &&
 		runCtx.Err() == nil && context.Cause(ctx) != errRunEnded {
-		startReq.SessionID, startReq.Prompt = "", freshPrompt
+		fallbackNote := ""
+		if resumed {
+			fallbackNote = a.transferNote(ctx, wt.Path, patchBase, bundled, run.ResumeRunID, pull.Transfer, "previous session could not be continued")
+		}
+		startReq.SessionID, startReq.Prompt = "", reference+fallbackNote+resumePrompt(basePrompt, delta, "", "")
 		receipt.SessionID, rtErr, exitCode = "", nil, 0
 		tee.writeLine("teuet: resume failed; starting a new session")
 		stream.writeLine("teuet: resume failed; starting a new session")
@@ -3186,12 +3218,17 @@ func resolveRepo(roots map[domain.ID]string, claims []domain.PathClaim, repoIDs 
 // same scheme Prepare used to create it (SPEC K2, §8.7). It only ever applies to
 // the real git worktree manager; any other WorktreeManager (including every test fake) has
 // no node-local directory to resume, so the caller falls back to a fresh Prepare.
-func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID, priorRunID domain.ID, baseRef string) (Worktree, bool) {
+func (a *agent) resumeWorktree(ctx context.Context, repoRoot string, dossierID domain.ID, candidates []domain.ID, baseRef string) (Worktree, bool) {
 	m, ok := a.worktrees.(*gitWorktreeManager)
 	if !ok {
 		return Worktree{}, false
 	}
-	return m.resume(ctx, repoRoot, dossierID, priorRunID, baseRef)
+	for _, id := range candidates {
+		if wt, ok := m.resume(ctx, repoRoot, dossierID, id, baseRef); ok {
+			return wt, true
+		}
+	}
+	return Worktree{}, false
 }
 
 func (a *agent) trackLease(run domain.Run) func() {

@@ -848,7 +848,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		return d, err
 	}
 	prior := 0
-	var predecessor *domain.Run
 	for i := range runs {
 		run := runs[i]
 		if run.Role != domain.RunWorker || run.IntentRev != d.Intent.Rev {
@@ -856,10 +855,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		}
 		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
 			prior++
-		}
-		if run.Outcome != nil && *run.Outcome == domain.RunSucceeded &&
-			(predecessor == nil || run.StartedAt.After(predecessor.StartedAt)) {
-			predecessor = &runs[i]
 		}
 	}
 	external := merge.NeedsNewDelivery(se)
@@ -946,12 +941,6 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,
 		LowestEffort:  lowest,
-	}
-	if predecessor != nil && predecessor.SessionID != "" && predecessor.NodeID != "" {
-		// Copy the delivering worker's session and node forward as a resume hint (SPEC
-		// §8.7): the rebase is a delta on the same work, not a fresh attempt.
-		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = predecessor.SessionID, predecessor.NodeID, predecessor.ID
-		req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s", d.Intent.Rev, finding)
 	}
 	if _, err := c.enqueueRun(&d, req); err != nil {
 		return d, err
