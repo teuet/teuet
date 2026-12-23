@@ -44,7 +44,7 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"okr prune",
 		"alias set",
 		"kr add",
-		"dossier add|show",
+		"dossier show",
 		"dossier retitle",
 		"dossier fold",
 		"repo add|bind",
@@ -209,6 +209,18 @@ func TestNoDossierBudgetCommand(t *testing.T) {
 	}
 	if _, err := parseOperator([]string{"dossier", "budget", "--dossier", "d-1", "--base-rev", "3", "--cost-cap", "10"}); err == nil {
 		t.Fatal("expected \"dossier budget\" to be rejected as an unknown command")
+	}
+}
+
+func TestNoDossierAddCommand(t *testing.T) {
+	if strings.Contains(usage, "dossier add") {
+		t.Fatal("usage still lists removed command \"dossier add\"")
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run(t.Context(), []string{"dossier", "add", "--kr", "kr-1", "--goal", "Ship"}, nil, &stdout, &stderr)
+	msg := strings.TrimSpace(stderr.String())
+	if code == 0 || stdout.Len() != 0 || !strings.Contains(msg, "teuet do --detach") || strings.Contains(msg, "\n") {
+		t.Fatalf("dossier add exit=%d stdout=%q stderr=%q, want one-line refusal naming teuet do --detach", code, stdout.String(), stderr.String())
 	}
 }
 

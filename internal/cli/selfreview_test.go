@@ -716,18 +716,22 @@ func TestM2OperatorCommands(t *testing.T) {
 		t.Fatalf("rollbackReq = %+v", k.rollbackReq)
 	}
 
-	// dossier add with M2 --task-type and --tag
+	// item creation with M2 --task-type and --tag
 	l0 := new(routes)
-	parsed, err := parseOperator([]string{"dossier", "add", "--kr", "kr-1", "--goal", "Bandit work", "--task-type", "bugfix", "--tag", "go", "--tag", "sqlite"})
-	if err != nil {
+	p := newOperatorOptions("do")
+	_, validate, create := createItemOptions(p)
+	if err := p.parse([]string{"--kr", "kr-1", "--goal", "Bandit work", "--task-type", "bugfix", "--tag", "go", "--tag", "sqlite"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parsed.run(t.Context(), &operator{l0: l0, actor: testActor, clock: fixedClock{}}, "/fixture"); err != nil {
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(t.Context(), &operator{l0: l0, actor: testActor, clock: fixedClock{}}, "/fixture"); err != nil {
 		t.Fatal(err)
 	}
 	gotDraft := l0.invoked[2].(domain.DossierDraft)
 	if gotDraft.TaskType != "bugfix" || !reflect.DeepEqual(gotDraft.Tags, []string{"go", "sqlite"}) {
-		t.Fatalf("dossier add M2 fields = %+v", gotDraft)
+		t.Fatalf("item M2 fields = %+v", gotDraft)
 	}
 }
 

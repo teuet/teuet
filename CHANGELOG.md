@@ -6,6 +6,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **`teuet dossier add` is removed.** Invoking it fails in one line naming `teuet do --detach`.
+  - Goal only: `teuet do --detach "…"`; under a Key Result: `teuet do --detach --kr <KR_ID> "…"` (or `--goal "…"`).
+  - Repository target or no repository: `teuet do --detach --repo-target … "…"` or `teuet do --detach --no-repo "…"`.
+  - Item options (`--title`, `--check`, `--depends-on`, `--due`, `--owner`, `--priority`, `--complexity`, `--task-type`, `--tag`, `--min-model-tier`, `--capability`, `--tokens-cap`, `--cost-cap`, `--wall-cap`): pass the same flags to `teuet do --detach`.
+  - Review check: `teuet do --detach` always appends a required `review` check (even when `--check` supplies a `probe` or `mutation` check), so the complexity-`S` small-delivery review skip does not apply to CLI-created items.
+  - JSON output: `teuet --json do --detach …` writes newline-delimited event objects (`created` carries the item in `data`) instead of a single item object.
+
 ### Added
 
 - Share current space decisions, limits, and known traps with `teuet known` (`add [--replaces <id>]`, `remove`, `history`), stored as append-only versions in `l3_journals` with a 3 KB rendered limit, relayed-message verification for person entries, supervisor brief and Activity visibility, and read-only display on Work. Workers, reviewers, and L2 receive the current page when each round starts and record the version seen on the run.
@@ -17,6 +26,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Optional design-first step inside an item via `teuet dossier add --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
 - Reopen confirmed items with `teuet reopen <item> --reason "..." --evidence <ref>` (or `--close` to close again unchanged when evidence shows the prior result was right). Reopening starts a new intent revision with the same goal and checks, notifies dependents via `upstream_changed:reopened` while keeping their dependencies met, requires new authorization for external publications, deployments, and operations, and reports reopen counts on items, key results, `teuet goals`, and `teuet efficiency`. L0 also reopens automatically when a blind-sample recheck finds an error still on the target or a required post-merge check fails twice. Replaces `file_fix_forward`, `fix_forward_no_new_test`, and follow-up links on `defect.reported`.
+- Optional design-first step inside an item via `teuet do --detach --design-first` or a goal steer (`--design-first`), or chosen by the worker on its first run with `Design-Review: request`. L0 runs one cross-vendor design review (falling back when only one vendor is available), resumes the worker in the same session with the design and findings on approval or requested changes, escalates to the supervisor when the goal itself is wrong, and passes the design to code review without counting the design run as an attempt or in first-pass rate.
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - Efficiency breaks down token use by stage and token part, includes hosted supervisor
   usage, and adds a weekly comparison to the daily digest.

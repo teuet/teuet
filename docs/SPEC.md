@@ -263,7 +263,7 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
   flight but at least one non-cancelled dossier (work landed, no Key Result closed yet — distinct from "not
   started"); `next` has nothing in flight and no non-cancelled dossier at all. Board lanes sort `in_progress`,
   `idle`, `next`, `done`.
-- `dossier add --title "…"` sets an optional title (at most 80 runes) on the intent; row titles use it, else L0 derives one from the goal (first markdown heading, else the first short line that does not open with a `(` or `[` context prefix). `dossier retitle <D> --title "…"` (human/L3, `dossier.retitled`, same transaction) changes it without a new intent revision: title is presentation, not acceptance, and is not part of the intent hash.
+- `do --title "…"` sets an optional title (at most 80 runes) on the intent; row titles use it, else L0 derives one from the goal. `dossier retitle <D> --title "…"` (human/L3, `dossier.retitled`, same transaction) changes it without a new intent revision: title is presentation, not acceptance, and is not part of the intent hash.
 - `dossier move <D> --kr <KR> [--base-rev N]` (`dossier.moved`, bumps the revision; stale `base_rev` is rejected, K6): rebinds a dossier in any state to another KR; it takes the next W ordinal there. Leases, path claims, runs, and evidence are untouched. The dossier view lists each move (`moves`: from, to, when, who).
 - Every handle replaced by a move stays in `former_handles` and keeps resolving to its entity, so old links and notes stay valid. Ordinals are monotonic per parent and never reissued, including ones vacated by a move. Goals, Board, Now, Mine, and Team read the current binding, so KR progress counts follow a move.
 - HTTP (planner principals): `POST /api/v1/objectives/{id}/edit|closed`, `POST /api/v1/key-results/{id}/edit|closed|move`, `POST /api/v1/dossiers/{id}/move`.
@@ -782,9 +782,7 @@ Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates n
 
 ### 7.7 Ledger selection and onboarding
 
-People and L3 use `teuet do "work"` to create an item. The command accepts the
-creation options of `dossier add`, including repeatable `--check` commands or
-JSON checks. Multiple goals create multiple items. When a Go module supplies
+People and L3 use `teuet do "work"` (or `--detach`) to create an item, including repeatable `--check` commands or JSON checks. Multiple goals create multiple items. When a Go module supplies
 the default check, the verifier computes the affected packages from the
 delivery. When there is no executable check, the CLI declares review as the
 required acceptance evidence. Standard dispatch, review and protected merge

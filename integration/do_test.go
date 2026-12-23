@@ -603,26 +603,28 @@ func TestDoOptionsAndWorktree(t *testing.T) {
 		"--complexity", "M", "--task-type", "implementation", "--tag", "sample", "--capability", "codex",
 		"--min-model-tier", "mid", "--owner", "alice", "--due", "2030-01-03", "--tokens-cap", "2000",
 		"--wall-cap", "15m", "--cost-cap", "1", "--priority", "4"}
-	added := decodeJSON[domain.Dossier](t, f.run(t, g, append([]string{"dossier", "add"}, args...)...))
 	started := doEventItem(t, f.run(t, linked, append([]string{"do", "--detach"}, args...)...), "created")
 	equal(t, "do files into the selected key result", started.KRID, kr)
 	equal(t, "both worktrees use the same repository and space", started.RepoTargets[0].RepoID, base.RepoTargets[0].RepoID)
-	a, b := f.view(t, g, added.ID).Dossier, f.view(t, linked, started.ID).Dossier
-	// do adds a required delivery review and preserves a dirty checkout, which
-	// also changes its intent fingerprint. The caller supplied the repository and checks.
+	b := f.view(t, linked, started.ID).Dossier
 	checks := b.Intent.Acceptance
-	if len(checks) != len(a.Intent.Acceptance)+1 || checks[len(checks)-1].Kind != domain.CheckReview ||
-		!checks[len(checks)-1].Required || !b.RepoTargets[0].PreserveDirtyCheckout {
+	if len(checks) != 3 || checks[2].Kind != domain.CheckReview || !checks[2].Required || !b.RepoTargets[0].PreserveDirtyCheckout {
 		t.Fatalf("missing do defaults: %+v, %+v", checks, b.RepoTargets)
 	}
-	b.Intent.Acceptance = checks[:len(checks)-1]
-	b.RepoTargets[0].PreserveDirtyCheckout = false
-	for _, item := range []*domain.Dossier{&a, &b} {
-		item.ID, item.Handle, item.Intent.SHA256 = "", domain.Handle{}, ""
-		item.CreatedAt, item.LastEventAt = time.Time{}, time.Time{}
-	}
-	if !reflect.DeepEqual(a, b) {
-		t.Fatalf("creation options differ:\nadd: %+v\ndo:  %+v", a, b)
+	equal(t, "title", b.Intent.Title, "Write delivery")
+	equal(t, "owner", b.Owner, domain.ID("alice"))
+	equal(t, "task type", b.TaskType, "implementation")
+	if b.ComplexityTier == nil || *b.ComplexityTier != domain.ComplexityM ||
+		b.MinModelTier == nil || *b.MinModelTier != domain.TierMid ||
+		b.Priority == nil || *b.Priority != 4 ||
+		b.Deadline == nil || b.Deadline.DueOn != "2030-01-03" ||
+		!reflect.DeepEqual(b.DependsOn, []domain.ID{base.ID}) ||
+		!reflect.DeepEqual(b.Tags, []string{"sample"}) ||
+		!reflect.DeepEqual(b.RequiredCapabilities, []string{"codex"}) ||
+		b.Budget.TokensCap == nil || *b.Budget.TokensCap != 2000 ||
+		b.Budget.WallCap == nil || *b.Budget.WallCap != 15*time.Minute ||
+		b.Budget.CostCap == nil || *b.Budget.CostCap != 1 {
+		t.Fatalf("unexpected item options: %+v", b)
 	}
 }
 

@@ -17,7 +17,7 @@ review.
 
    The gate includes `TestReleaseWalkthrough` in `integration`. It builds the real
    binaries and walks through join, items, reviews, publications and every option of
-   `teuet dossier add` with the command line alone, as a person with the release
+   `teuet do` with the command line alone, as a person with the release
    archive does. A step that fails there is a defect of the release: fix the product,
    do not bend the test. To run only this walk, which takes over a minute:
 

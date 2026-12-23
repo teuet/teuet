@@ -334,13 +334,13 @@ func TestM1DeliveryProcesses(t *testing.T) {
 	repo := decodeID(t, p.runJSON("repo", "add", "--path", g.root, "--all"))
 	checkJSON := `{"id":"probe-1","kind":"probe","spec":"true","required":true}`
 	targetJSON := `{"repo_id":"` + string(repo) + `","paths_hint":["delivery.txt"]}`
-	dossierID := decodeID(t, p.runJSON(
+	dossierID := doEventItem(t, p.runJSON(
 		// Declared complexity M, not the tiny derived default: this test exercises the
 		// reviewed delivery path end to end; the complexity-S reviewer skip (dossier goal)
 		// has its own dedicated kernel-level coverage.
-		"dossier", "add", "--kr", string(kr), "--goal", "Write the delivery file",
+		"do", "--detach", "--kr", string(kr), "--goal", "Write the delivery file",
 		"--check", checkJSON, "--repo-target", targetJSON, "--complexity", "M",
-	))
+	), "created").ID
 	p.authorizeMerge(dossierID, "refs/heads/main")
 	p.runJSON("node", "register", "--id", "node-proc", "--runtime", "fake", "--repo", string(repo))
 

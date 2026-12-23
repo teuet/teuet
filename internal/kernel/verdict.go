@@ -674,7 +674,7 @@ const missingApproval = "the human check"
 
 func (a acceptanceDecision) pendingHumanCheck(d domain.Dossier) bool {
 	return a.human.Decision == "" && !a.blockingReview && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-		return check.Required && !check.Kind.IsCommand()
+		return check.Required && check.Kind != domain.CheckReview && !check.Kind.IsCommand()
 	})
 }
 

@@ -46,7 +46,7 @@ Commands:
   alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
   do [options] "work"        Create and follow work in the current project space
-  dossier add|show          Create a dossier, or print its view as JSON
+  dossier show              Print a dossier view as JSON
   dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
   dossier transfer <D>      Transfer an item to another team member (--to, --reason)

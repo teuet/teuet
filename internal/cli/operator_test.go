@@ -316,14 +316,6 @@ func TestOperatorRouting(t *testing.T) {
 		KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}},
 		DependsOn: []domain.ID{},
 	}
-	noRepoDraft := newDraft
-	noRepoDraft.RepoTargets = []domain.RepoTarget{}
-	draft := newDraft
-	draft.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckHuman, Spec: "inspected", Required: true}}
-	draft.DependsOn = []domain.ID{"d-0"}
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}}
-	draft.ComplexityTier = ptr(domain.ComplexityM)
-	draft.Budget = domain.Budget{CostCap: ptr(0.0), TokensCap: ptr(int64(500)), WallCap: ptr(time.Hour)}
 	tests := []struct {
 		args string
 		more []string
@@ -342,9 +334,6 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "l2 on kr-1", want: []any{"l2", testActor, domain.ID("kr-1"), true, domain.Setting{}}},
 		{args: "limit kr-1 none", want: []any{"limit", testActor, domain.ID("kr-1"), (*int)(nil), domain.Setting{}}},
 		{args: "kr add --objective o-1 --title Ship", want: []any{"kr add", testActor, domain.ID("o-1"), "Ship"}},
-		{args: "dossier add --kr kr-1 --goal Ship --depends-on d-0 --complexity M --tokens-cap 500 --cost-cap 0 --wall-cap 1h", more: []string{
-			"--check", `{"id":"c1","kind":"human","spec":"inspected","required":true}`, "--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
-		}, want: []any{"dossier add", testActor, draft}},
 		{args: "dossier show --dossier d-1", want: []any{"dossier show", domain.ID("d-1")}},
 		{args: "dossier show d-1", want: []any{"dossier show", domain.ID("d-1")}},
 		{args: `dossier retitle --dossier d-1 --title Portal`, want: []any{"dossier retitle", testActor, domain.ID("d-1"), "Portal"}},
@@ -357,11 +346,6 @@ func TestOperatorRouting(t *testing.T) {
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
 		{args: "claim --item u-1 --dossier d-1 --base-rev 9 --json", want: []any{"claim", testActor,
 			work.ClaimRequest{ItemID: "u-1", DossierID: ptr(domain.ID("d-1")), BaseRev: ptr(domain.Revision(9))}}},
-		{args: "dossier add --kr kr-1 --goal Ship --no-repo", want: []any{"dossier add", testActor, noRepoDraft}},
-		{args: "dossier add --kr kr-1 --goal Ship --design-first", want: []any{"dossier add", testActor, domain.DossierDraft{
-			KRID: "kr-1", Owner: testActor.ID, Intent: domain.IntentDraft{Goal: "Ship", Acceptance: []domain.Check{}, DesignFirst: true}, DependsOn: []domain.ID{},
-		}}},
-		{args: "dossier add --kr kr-1 --goal Ship", want: []any{"dossier add", testActor, newDraft}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --design-first", want: []any{"steer", testActor,
 			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}, DesignFirst: true}}}}},
@@ -795,12 +779,13 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			},
 		},
 		{
-			name: "dossier add short kr, depends-on, repo-target",
-			args: []string{"dossier", "add", "--kr", "2222bbbb", "--goal", "G", "--depends-on", "4444dddd", "--repo-target", `{"repo_id":"5555eeee"}`},
+			name: "claim short item, kr, depends-on, repo-target",
+			args: []string{"claim", "--item", "1111aaaa", "--kr", "2222bbbb", "--goal", "G", "--depends-on", "4444dddd", "--repo-target", `{"repo_id":"5555eeee"}`},
 			check: func(t *testing.T, invoked []any) {
-				d := invoked[2].(domain.DossierDraft)
+				req := invoked[2].(work.ClaimRequest)
+				d := req.NewDossier
 				if d.KRID != krFull || !reflect.DeepEqual(d.DependsOn, []domain.ID{d2Full}) || d.RepoTargets[0].RepoID != repoFull {
-					t.Fatalf("draft = %+v", d)
+					t.Fatalf("claim = %+v", req)
 				}
 			},
 		},
@@ -1252,9 +1237,10 @@ func TestSteerCapabilityNeedsGoalScope(t *testing.T) {
 }
 
 func TestWeightFlagIsRefused(t *testing.T) {
-	_, err := parseOperator(strings.Fields("dossier add --kr kr-1 --goal Ship --weight standard"))
-	if err == nil || !strings.Contains(err.Error(), domain.WeightRemoved) {
-		t.Fatalf("--weight = %v, want %q", err, domain.WeightRemoved)
+	var out bytes.Buffer
+	code := Run(t.Context(), strings.Fields("do --kr kr-1 --weight standard Ship"), nil, &out, &out)
+	if code == 0 || !strings.Contains(out.String(), domain.WeightRemoved) {
+		t.Fatalf("exit=%d output=%q, want %q", code, out.String(), domain.WeightRemoved)
 	}
 }
 

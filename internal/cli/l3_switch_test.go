@@ -77,7 +77,7 @@ func TestL3ManualSwitchCLI(t *testing.T) {
 	status(1, "manual")
 	run(1, "", "l3", "switch", "--new-session", filepath.Join(home, "second"), "--runtime", "beta", "--expected-epoch", "0")
 	run(0, "first", "l3", "renew")
-	dispatch := []string{"dossier", "add", "--kr", string(kr.ID), "--goal", "Ship"}
+	dispatch := []string{"do", "--detach", "--kr", string(kr.ID), "--no-repo", "Ship"}
 	run(0, "first", dispatch...)
 	run(0, "", "l3", "switch", "--new-session", filepath.Join(home, "second"), "--runtime", "beta", "--expected-epoch", "1")
 	run(1, "first", "l3", "pause", "--expected-epoch", "2")

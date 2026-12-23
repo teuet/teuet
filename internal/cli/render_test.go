@@ -316,7 +316,7 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 		}), testTime)
 	}
 	var help strings.Builder
-	Run(t.Context(), []string{"dossier", "add", "--help"}, nil, &help, &help)
+	Run(t.Context(), []string{"do", "--help"}, nil, &help, &help)
 
 	const outside, sameVendor = "(intent rev 1, just now)  Changed on the external system\n", "same vendor as the author"
 	for _, tc := range []struct{ name, text, want, not string }{

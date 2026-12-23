@@ -41,11 +41,20 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	}
 
 	runAs(svc, alice, "objective", "add", "--title", "Platform")
-	runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Storage")
-	runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Other")
-	runAs(svc, alice, "dossier", "add", "--kr", "O1.KR1", "--goal", "First item", "--no-repo")
-	runAs(svc, bob, "dossier", "add", "--kr", "O1.KR1", "--goal", "Second item", "--no-repo")
-	runAs(svc, alice, "dossier", "add", "--kr", "O1.KR2", "--goal", "Other KR item", "--no-repo")
+	kr1 := runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Storage").data.(domain.KeyResult).ID
+	kr2 := runAs(svc, alice, "kr", "add", "--objective", "O1", "--title", "Other").data.(domain.KeyResult).ID
+	for _, item := range []struct {
+		actor domain.Principal
+		kr    domain.ID
+		goal  string
+	}{
+		{alice, kr1, "First item"},
+		{bob, kr1, "Second item"},
+		{alice, kr2, "Other KR item"},
+	} {
+		_, err = svc.CreateDossier(ctx, item.actor, domain.DossierDraft{KRID: item.kr, Owner: item.actor.ID, Intent: domain.IntentDraft{Goal: item.goal}})
+		fail(err)
+	}
 
 	// Local CLI: record a decision on W1 and one on KR2.
 	r1 := runAs(svc, alice, "say", "O1.KR1.W1", "--decision", "Use SQLite WAL mode")

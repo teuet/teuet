@@ -237,7 +237,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			return summary(kr, "kr %s created under objective %s: %q", shortID(kr.ID), shortID(kr.ObjectiveID), kr.Title), nil
 		}
 	case "dossier add":
-		_, validate, op = createItemOptions(p)
+		return parsedOp{}, errors.New("dossier add was removed; use teuet do --detach")
 	case "show", "dossier show":
 		dossierFlag := p.dossierArg()
 		var rawID domain.ID
@@ -576,13 +576,7 @@ func createItemOptions(p *options) (dossierOptions, func() error, operation) {
 		if err != nil {
 			return opResult{}, err
 		}
-		note := ""
-		if len(d.RepoTargets) == 0 {
-			note = ". " + noTargetText
-		} else if d.Place() != "" {
-			note = ". Outside target: " + d.Place()
-		}
-		return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
+		return opResult{data: d}, nil
 	}
 	return draft, validate, op
 }
