@@ -272,14 +272,13 @@ func (g *localMergeGit) CommitMessage(ctx context.Context, repoRoot, oid string)
 }
 
 // VerifyTempRef checks tempRef holds a commit, then tests a delivery that was replayed onto
-// a moved tip (testCombined). A delivery that descends from the tip, or a zero candidate,
-// runs nothing.
+// a moved tip (testCombined). A delivery that descends from the tip runs nothing.
 func (g *localMergeGit) VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate merge.Candidate) error {
 	if _, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", tempRef+"^{commit}"); err != nil {
 		return err
 	}
 	commit, err := g.candidateCommit(ctx, repoRoot, candidate)
-	if err != nil || commit == "" || tip == "" {
+	if err != nil {
 		return err
 	}
 	if _, notAncestor := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", tip, commit); notAncestor == nil {

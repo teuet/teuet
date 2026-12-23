@@ -29,11 +29,11 @@ func TestMergePublishesWithBuiltBase(t *testing.T) {
 		moved = testGit(t, root, "rev-parse", "main")
 	}}
 	const target = "refs/heads/main"
-	batch := merge.Batch{TargetRef: target, Candidates: []merge.Candidate{{
-		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip,
-	}}}
-	runner := merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), fence)
-	if _, err := runner.Execute(t.Context(), root, "merge", 1, batch); err != nil {
+	candidate := merge.Candidate{
+		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip, TargetRef: target,
+	}
+	runner := merge.NewRunner(NewLocalGit(client), fence)
+	if _, err := runner.Execute(t.Context(), root, "merge", 1, "", candidate); err != nil {
 		t.Fatal(err)
 	}
 	// The first publish attempt loses the race to the concurrent advance; the runner
@@ -148,12 +148,12 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 	testGit(t, root, "checkout", "main")
 
 	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
-	runner := merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), NewFence(client))
+	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
 	publish := func(dossier domain.ID, tip string) (merge.RunResult, kernel.RecordSideEffectRequest) {
 		t.Helper()
-		res, err := runner.Execute(t.Context(), root, "merge", 1, merge.Batch{TargetRef: "refs/heads/main", Candidates: []merge.Candidate{{
-			DossierID: dossier, RunID: "worker", IntentRev: 1, Branch: "fleet/" + string(dossier), CommitOID: tip,
-		}}})
+		res, err := runner.Execute(t.Context(), root, "merge", 1, "", merge.Candidate{
+			DossierID: dossier, RunID: "worker", IntentRev: 1, Branch: "fleet/" + string(dossier), CommitOID: tip, TargetRef: "refs/heads/main",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +162,7 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 
 	t.Run("current base fast-forwards to the delivery commit", func(t *testing.T) {
 		res, rec := publish("a", a)
-		if got := testGit(t, root, "rev-parse", "main"); got != a || len(res.Committed) != 1 {
+		if got := testGit(t, root, "rev-parse", "main"); got != a || res.State != domain.SideEffectCommitted {
 			t.Fatalf("main = %s, want delivery commit %s itself (%+v)", got, a, res)
 		}
 		if rec.State != domain.SideEffectCommitted || rec.ResultRef != a {
@@ -197,7 +197,7 @@ func TestPublishIsLinearAndKeepsAuthorship(t *testing.T) {
 		before := testGit(t, root, "rev-parse", "main")
 		worktrees := testGit(t, root, "worktree", "list", "--porcelain")
 		res, rec := publish("c", c)
-		if len(res.Rejected) != 1 || len(res.Committed) != 0 || testGit(t, root, "rev-parse", "main") != before {
+		if res.State != domain.SideEffectFenceRejected || testGit(t, root, "rev-parse", "main") != before {
 			t.Fatalf("conflict result %+v moved main from %s", res, before)
 		}
 		if rec.State != domain.SideEffectFenceRejected {

@@ -110,7 +110,7 @@ func defaultNodeRunDeps() nodeRunDeps {
 		newKeystore:  broker.NewLocalKeystore,
 		newWorktrees: nodeagent.NewGitWorktreeManager,
 		newMerge: func(client nodeagent.KernelClient) merge.Runner {
-			return merge.NewRunner(merge.NewPlanner(), nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
+			return merge.NewRunner(nodeagent.NewLocalGit(client), nodeagent.NewFence(client))
 		},
 		newVerifier: plugin.NewCommandVerifier,
 		clock:       wallClock{},

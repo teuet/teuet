@@ -139,7 +139,7 @@ func (g *localGit) DeleteTempRef(ctx context.Context, repoRoot, tempRef string) 
 	return err
 }
 
-func TestLocalGitFastForwardFenceAndBisect(t *testing.T) {
+func TestLocalGitFastForwardAndFence(t *testing.T) {
 	ctx := t.Context()
 	root := initRepo(t)
 	base := commitFile(t, root, "file.txt", "base\n", "base")
@@ -151,14 +151,11 @@ func TestLocalGitFastForwardFenceAndBisect(t *testing.T) {
 		fence := &fenceFake{tr: tr, decide: func(int, FenceCheckRequest) FenceCheckResult {
 			return FenceCheckResult{Allowed: false, State: domain.SideEffectFenceRejected, Reason: "stale lease epoch"}
 		}}
-		res, err := NewRunner(NewPlanner(), &localGit{}, fence).Execute(ctx, root, "merge-run", 4, Batch{
-			RepoID: "repo-1", TargetRef: "refs/heads/main",
-			Candidates: []Candidate{fleetCand("d1", 1, aOID)},
-		})
+		res, err := NewRunner(&localGit{}, fence).Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d1", 1, aOID))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ids(res.Rejected) != "d1" || len(res.Committed) != 0 {
+		if res.State != domain.SideEffectFenceRejected {
 			t.Fatalf("result %+v", res)
 		}
 		if got := rev(t, root, "refs/heads/main"); got != base {
@@ -178,30 +175,25 @@ func TestLocalGitFastForwardFenceAndBisect(t *testing.T) {
 			}
 			return FenceCheckResult{Allowed: true, State: domain.SideEffectRequested}
 		}}
-		res, err := NewRunner(NewPlanner(), &localGit{}, fence).Execute(ctx, root, "merge-run", 4, Batch{
-			RepoID: "repo-1", TargetRef: "refs/heads/main",
-			Candidates: []Candidate{fleetCand("d1", 1, aOID)},
-		})
+		res, err := NewRunner(&localGit{}, fence).Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d1", 1, aOID))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ids(res.Rejected) != "d1" || rev(t, root, "refs/heads/main") != base {
+		if res.State != domain.SideEffectFenceRejected || rev(t, root, "refs/heads/main") != base {
 			t.Fatalf("result %+v ref %s", res, rev(t, root, "refs/heads/main"))
 		}
 	})
 
-	t.Run("conflict bisects and publishes only the clean half", func(t *testing.T) {
-		fence := &fenceFake{tr: &trace{}}
+	t.Run("conflicting second delivery leaves the first published", func(t *testing.T) {
 		git := &localGit{}
-		res, err := NewRunner(NewPlanner(), git, fence).Execute(ctx, root, "merge-run", 4, Batch{
-			RepoID: "repo-1", TargetRef: "refs/heads/main",
-			Candidates: []Candidate{fleetCand("d1", 1, aOID), fleetCand("d2", 1, bOID)},
-		})
-		if err != nil {
-			t.Fatal(err)
+		runner := NewRunner(git, &fenceFake{tr: &trace{}})
+		res, err := runner.Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d1", 1, aOID))
+		if err != nil || res.State != domain.SideEffectCommitted {
+			t.Fatalf("first result %+v err %v", res, err)
 		}
-		if !res.Bisected || ids(res.Committed) != "d1" || ids(res.Rejected) != "d2" {
-			t.Fatalf("committed %s rejected %s bisected %v", ids(res.Committed), ids(res.Rejected), res.Bisected)
+		second, err := runner.Execute(ctx, root, "merge-run", 4, "repo-1", fleetCand("d2", 1, bOID))
+		if err != nil || second.State != domain.SideEffectFenceRejected {
+			t.Fatalf("second result %+v err %v", second, err)
 		}
 		if got := rev(t, root, "refs/heads/main"); got != aOID || res.PublishedOID != aOID {
 			t.Fatalf("main %s published %s want %s", got, res.PublishedOID, aOID)
@@ -223,17 +215,14 @@ func TestLocalGitFastForwardFenceAndBisect(t *testing.T) {
 	cOID := branchFrom(t, root, "main", "fleet/d3/r2", "a.txt", "aaa\n", "aaa")
 	dOID := branchFrom(t, root, "main", "fleet/d4/r2", "b.txt", "bbb\n", "bbb")
 
-	t.Run("clean batch fast-forwards both deliveries", func(t *testing.T) {
-		fence := &fenceFake{tr: &trace{}}
-		res, err := NewRunner(NewPlanner(), &localGit{}, fence).Execute(ctx, root, "merge-run", 4, Batch{
-			RepoID: "repo-1", TargetRef: "refs/heads/main",
-			Candidates: []Candidate{fleetCand("d3", 2, cOID), fleetCand("d4", 2, dOID)},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Bisected || ids(res.Committed) != "d3,d4" {
-			t.Fatalf("committed %s bisected %v err events %+v", ids(res.Committed), res.Bisected, res)
+	t.Run("sibling deliveries land without a merge commit", func(t *testing.T) {
+		runner := NewRunner(&localGit{}, &fenceFake{tr: &trace{}})
+		var res RunResult
+		for _, c := range []Candidate{fleetCand("d3", 2, cOID), fleetCand("d4", 2, dOID)} {
+			var err error
+			if res, err = runner.Execute(ctx, root, "merge-run", 4, "repo-1", c); err != nil || res.State != domain.SideEffectCommitted {
+				t.Fatalf("%s: result %+v err %v", c.DossierID, res, err)
+			}
 		}
 		main := rev(t, root, "refs/heads/main")
 		if main != res.PublishedOID {
@@ -251,14 +240,11 @@ func TestLocalGitFastForwardFenceAndBisect(t *testing.T) {
 		before := rev(t, root, "refs/heads/main")
 		fence := &fenceFake{tr: &trace{}}
 		git := &localGit{}
-		res, err := NewRunner(NewPlanner(), git, fence).Execute(ctx, root, "merge-run", 9, Batch{
-			RepoID: "repo-1", TargetRef: "refs/heads/main",
-			Candidates: []Candidate{fleetCand("d3", 2, cOID)},
-		})
+		res, err := NewRunner(git, fence).Execute(ctx, root, "merge-run", 9, "repo-1", fleetCand("d3", 2, cOID))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ids(res.Committed) != "d3" || rev(t, root, "refs/heads/main") != before {
+		if res.State != domain.SideEffectCommitted || rev(t, root, "refs/heads/main") != before {
 			t.Fatalf("successor result %+v ref %s", res, rev(t, root, "refs/heads/main"))
 		}
 		pushed := 0

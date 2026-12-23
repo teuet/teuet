@@ -13,11 +13,11 @@ func TestRunnerFastForward(t *testing.T) {
 	h := newHarness()
 	c := cand("d1", 2)
 	c.IntentRev = 3
-	res, err := h.run(t.Context(), batchOf(c))
+	res, err := h.run(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Committed) != "d1" || res.Bisected || len(res.Rejected) != 0 || len(res.Unknown) != 0 {
+	if res.State != domain.SideEffectCommitted {
 		t.Fatalf("result = %+v", res)
 	}
 	if res.PublishedOID != h.git.tip || h.git.tip == oidN(1) {
@@ -63,11 +63,11 @@ func TestRunnerFastForward(t *testing.T) {
 
 	// A second call is a successor: it observes the op id and does not push again.
 	before := len(h.git.pushes)
-	res, err = h.run(t.Context(), batchOf(c))
+	res, err = h.run(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Committed) != "d1" || len(h.git.pushes) != before {
+	if res.State != domain.SideEffectCommitted || len(h.git.pushes) != before {
 		t.Fatalf("retry pushed again: result %+v pushes %d", res, len(h.git.pushes))
 	}
 	if h.fence.outcomes[len(h.fence.outcomes)-1].State != domain.SideEffectCommitted {
@@ -78,22 +78,23 @@ func TestRunnerFastForward(t *testing.T) {
 func TestRunnerRefusesUnsafePublish(t *testing.T) {
 	cases := []struct {
 		name    string
-		mutate  func(*harness, *Batch)
+		target  string
 		wantErr error
 	}{
-		{name: "fleet target", mutate: func(_ *harness, b *Batch) { b.TargetRef = "refs/heads/fleet/queue" }, wantErr: ErrFleetTarget},
-		{name: "short fleet target", mutate: func(_ *harness, b *Batch) { b.TargetRef = "fleet/queue" }, wantErr: ErrFleetTarget},
-		{name: "unsafe target", mutate: func(_ *harness, b *Batch) { b.TargetRef = "refs/heads/main\n" }, wantErr: ErrInvalidRef},
-		{name: "batch of five", mutate: func(_ *harness, b *Batch) {
-			b.Candidates = []Candidate{cand("a", 1), cand("b", 2), cand("c", 3), cand("d", 4), cand("e", 5)}
-		}, wantErr: ErrBatchTooLarge},
+		{name: "fleet target", target: "refs/heads/fleet/queue", wantErr: ErrFleetTarget},
+		{name: "short fleet target", target: "fleet/queue", wantErr: ErrFleetTarget},
+		{name: "unsafe target", target: "refs/heads/main\n", wantErr: ErrInvalidRef},
+		{name: "option target", target: "-main", wantErr: ErrInvalidRef},
+		{name: "range target", target: "refs/heads/a..b", wantErr: ErrInvalidRef},
+		{name: "lock target", target: "refs/heads/main.lock", wantErr: ErrInvalidRef},
+		{name: "empty target", wantErr: ErrInvalidRef},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness()
-			b := batchOf(cand("d1", 2))
-			tc.mutate(h, &b)
-			_, err := h.run(t.Context(), b)
+			c := cand("d1", 2)
+			c.TargetRef = tc.target
+			_, err := h.run(t.Context(), c)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
@@ -107,19 +108,16 @@ func TestRunnerRefusesUnsafePublish(t *testing.T) {
 func TestRunnerInputGuards(t *testing.T) {
 	h := newHarness()
 	ctx := t.Context()
-	if _, err := NewRunner(nil, h.git, h.fence).Execute(ctx, "/tmp/repo", "merge-run", 7, batchOf(cand("d1", 2))); !errors.Is(err, errRunnerDeps) {
-		t.Fatalf("nil planner: %v", err)
-	}
-	if _, err := NewRunner(NewPlanner(), nil, h.fence).Execute(ctx, "/tmp/repo", "merge-run", 7, batchOf(cand("d1", 2))); !errors.Is(err, errRunnerDeps) {
+	if _, err := NewRunner(nil, h.fence).Execute(ctx, "/tmp/repo", "merge-run", 7, "repo-1", cand("d1", 2)); !errors.Is(err, errRunnerDeps) {
 		t.Fatalf("nil git: %v", err)
 	}
-	if _, err := h.runner.Execute(ctx, "  ", "merge-run", 7, batchOf(cand("d1", 2))); !errors.Is(err, errRepoRoot) {
+	if _, err := h.runner.Execute(ctx, "  ", "merge-run", 7, "repo-1", cand("d1", 2)); !errors.Is(err, errRepoRoot) {
 		t.Fatalf("blank root: %v", err)
 	}
-	if _, err := h.runner.Execute(ctx, "/tmp/repo", "", 7, batchOf(cand("d1", 2))); !errors.Is(err, errMergeRun) {
+	if _, err := h.runner.Execute(ctx, "/tmp/repo", "", 7, "repo-1", cand("d1", 2)); !errors.Is(err, errMergeRun) {
 		t.Fatalf("blank run: %v", err)
 	}
-	if _, err := h.runner.Execute(ctx, "/tmp/repo", "merge-run", 0, batchOf(cand("d1", 2))); !errors.Is(err, errLeaseEpoch) {
+	if _, err := h.runner.Execute(ctx, "/tmp/repo", "merge-run", 0, "repo-1", cand("d1", 2)); !errors.Is(err, errLeaseEpoch) {
 		t.Fatalf("epoch 0: %v", err)
 	}
 	if len(h.tr.lines) != 0 {
@@ -127,7 +125,7 @@ func TestRunnerInputGuards(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := h.run(ctx, batchOf(cand("d1", 2))); !errors.Is(err, context.Canceled) {
+	if _, err := h.run(ctx, cand("d1", 2)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled: %v", err)
 	}
 }
@@ -137,19 +135,13 @@ func TestRunnerFenceRejectsBeforeFetch(t *testing.T) {
 	h.fence.decide = func(int, FenceCheckRequest) FenceCheckResult {
 		return FenceCheckResult{Allowed: false, State: domain.SideEffectFenceRejected, Reason: "stale lease epoch"}
 	}
-	rejected := cand("d1", 2)
-	protected := cand("nope", 3)
-	protected.Branch = "refs/heads/release"
-	dup := cand("d1", 4)
-	res, err := h.run(t.Context(), batchOf(rejected, protected, dup))
+	res, err := h.run(t.Context(), cand("d1", 2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Rejected) != "nope,d1,d1" {
-		t.Fatalf("rejected %s", ids(res.Rejected))
-	}
-	if ids(res.Committed) != "" || len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
-		t.Fatalf("published despite fence rejection: %+v tip %s", res, h.git.tip)
+	if res.State != domain.SideEffectFenceRejected || res.RejectionReason != "stale lease epoch" ||
+		len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
+		t.Fatalf("result %+v tip %s", res, h.git.tip)
 	}
 	if countPrefix(h.tr.lines, "fetch ") != 0 || countPrefix(h.tr.lines, "push ") != 0 {
 		t.Fatalf("git ran after rejection:\n%s", strings.Join(h.tr.lines, "\n"))
@@ -160,12 +152,38 @@ func TestRunnerFenceRejectsBeforeFetch(t *testing.T) {
 	if len(h.fence.checks) != 1 || h.fence.checks[0].DossierID != "d1" {
 		t.Fatalf("checks = %+v", h.fence.checks)
 	}
-	got := map[string]bool{}
-	for _, c := range res.Rejected {
-		got[string(c.DossierID)+":"+c.Branch] = true
+}
+
+func TestRunnerRejectsUnacceptableSource(t *testing.T) {
+	for name, mutate := range map[string]func(*Candidate){
+		"protected branch":  func(c *Candidate) { c.Branch = "refs/heads/release" },
+		"target as branch":  func(c *Candidate) { c.Branch = c.TargetRef },
+		"unsafe branch":     func(c *Candidate) { c.Branch = "refs/heads/fleet/has space" },
+		"no commit":         func(c *Candidate) { c.CommitOID = "" },
+		"upper-case commit": func(c *Candidate) { c.CommitOID = strings.Repeat("A", 40) },
+		"no dossier":        func(c *Candidate) { c.DossierID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness()
+			c := cand("d1", 2)
+			mutate(&c)
+			res, err := h.run(t.Context(), c)
+			if err != nil || res.State != domain.SideEffectFenceRejected || len(h.tr.lines) != 0 {
+				t.Fatalf("result %+v err %v events %v, want a rejection that touches nothing", res, err, h.tr.lines)
+			}
+		})
 	}
-	if !got["nope:refs/heads/release"] || !got["d1:refs/heads/fleet/d1/run"] {
-		t.Fatalf("rejected set = %+v", res.Rejected)
+}
+
+func TestRunnerApplyFailureIsRejected(t *testing.T) {
+	h := newHarness()
+	h.git.failApply["d1"] = true
+	res, err := h.run(t.Context(), cand("d1", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != domain.SideEffectFenceRejected || len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
+		t.Fatalf("result %+v tip %s", res, h.git.tip)
 	}
 }
 
@@ -179,11 +197,11 @@ func TestRunnerRevokesBeforePush(t *testing.T) {
 		}
 		return FenceCheckResult{Allowed: true, State: domain.SideEffectRequested}
 	}
-	res, err := h.run(t.Context(), batchOf(cand("d1", 2)))
+	res, err := h.run(t.Context(), cand("d1", 2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Rejected) != "d1" || len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
+	if res.State != domain.SideEffectFenceRejected || len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
 		t.Fatalf("push survived a stale pre-publish check: %+v tip %s events\n%s", res, h.git.tip, strings.Join(h.tr.lines, "\n"))
 	}
 	if len(h.git.live) != 0 {
@@ -194,59 +212,10 @@ func TestRunnerRevokesBeforePush(t *testing.T) {
 	}
 }
 
-func TestRunnerBisect(t *testing.T) {
-	t.Run("apply conflict", func(t *testing.T) {
-		h := newHarness()
-		h.git.failApply["d3"] = true
-		res, err := h.run(t.Context(), batchOf(cand("d1", 2), cand("d2", 3), cand("d3", 4), cand("d4", 5)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !res.Bisected {
-			t.Fatal("expected bisection")
-		}
-		if ids(res.Committed) != "d1,d2,d4" || ids(res.Rejected) != "d3" {
-			t.Fatalf("committed %s rejected %s", ids(res.Committed), ids(res.Rejected))
-		}
-		if len(h.git.pushes) != 3 || h.git.tip == oidN(1) {
-			t.Fatalf("pushes %d tip %s", len(h.git.pushes), h.git.tip)
-		}
-		assertPushesAreProtected(t, h)
-	})
-
-	t.Run("combined verify failure", func(t *testing.T) {
-		h := newHarness()
-		h.git.failTogether = true
-		res, err := h.run(t.Context(), batchOf(cand("d1", 2), cand("d2", 3)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !res.Bisected || ids(res.Committed) != "d1,d2" || len(res.Rejected) != 0 {
-			t.Fatalf("result = committed %s rejected %s bisected %v", ids(res.Committed), ids(res.Rejected), res.Bisected)
-		}
-		if len(h.git.pushes) != 2 {
-			t.Fatalf("pushes = %d", len(h.git.pushes))
-		}
-	})
-
-	t.Run("singleton conflict is not bisected", func(t *testing.T) {
-		h := newHarness()
-		h.git.failApply["d1"] = true
-		res, err := h.run(t.Context(), batchOf(cand("d1", 2)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Bisected || ids(res.Rejected) != "d1" || len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
-			t.Fatalf("result %+v tip %s", res, h.git.tip)
-		}
-	})
-}
-
 // TestMergeRejectsHandleOrWIPCommitMessage covers the commit-message guard
 // (AGENTS.md "Commits and history"): a candidate whose commit message carries a
 // planning handle, or a Git WIP/fixup!/squash! marker, is rejected rather than
-// published, and a bad candidate inside a larger batch is isolated by bisection
-// rather than failing the whole run.
+// published.
 func TestMergeRejectsHandleOrWIPCommitMessage(t *testing.T) {
 	cases := []struct {
 		name string
@@ -261,11 +230,11 @@ func TestMergeRejectsHandleOrWIPCommitMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness()
 			h.git.messages["d1"] = tc.msg
-			res, err := h.run(t.Context(), batchOf(cand("d1", 2)))
+			res, err := h.run(t.Context(), cand("d1", 2))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ids(res.Rejected) != "d1" || len(res.Committed) != 0 || len(h.git.pushes) != 0 {
+			if res.State != domain.SideEffectFenceRejected || len(h.git.pushes) != 0 {
 				t.Fatalf("result = %+v pushes %d", res, len(h.git.pushes))
 			}
 			if last := h.fence.outcomes[len(h.fence.outcomes)-1]; last.Reason != ReasonForbiddenCommitMessage {
@@ -274,57 +243,20 @@ func TestMergeRejectsHandleOrWIPCommitMessage(t *testing.T) {
 		})
 	}
 
-	t.Run("isolated by bisection in a batch", func(t *testing.T) {
-		h := newHarness()
-		h.git.messages["d3"] = "WIP checkpoint"
-		res, err := h.run(t.Context(), batchOf(cand("d1", 2), cand("d2", 3), cand("d3", 4), cand("d4", 5)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !res.Bisected || ids(res.Committed) != "d1,d2,d4" || ids(res.Rejected) != "d3" {
-			t.Fatalf("committed %s rejected %s bisected %v", ids(res.Committed), ids(res.Rejected), res.Bisected)
-		}
-	})
-}
-
-func TestRunnerOneFenceRejectionLeavesTheRest(t *testing.T) {
-	h := newHarness()
-	h.fence.decide = func(_ int, req FenceCheckRequest) FenceCheckResult {
-		if req.DossierID == "d2" {
-			return FenceCheckResult{Allowed: false, State: domain.SideEffectFenceRejected, Reason: "open contest"}
-		}
-		return FenceCheckResult{Allowed: true, State: domain.SideEffectRequested}
-	}
-	res, err := h.run(t.Context(), batchOf(cand("d1", 2), cand("d2", 3), cand("d3", 4)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ids(res.Committed) != "d1,d3" || ids(res.Rejected) != "d2" || res.Bisected {
-		t.Fatalf("committed %s rejected %s bisected %v", ids(res.Committed), ids(res.Rejected), res.Bisected)
-	}
-	for _, op := range h.git.pushes {
-		if op == domain.SideEffectOpID("d2", 1, domain.ActionMerge, "refs/heads/main") {
-			t.Fatal("rejected dossier was pushed")
-		}
-	}
-	if len(h.git.pushes) != 2 {
-		t.Fatalf("pushes = %d", len(h.git.pushes))
-	}
 }
 
 func TestRunnerOutcomeUnknown(t *testing.T) {
 	c1 := cand("d1", 2)
-	c2 := cand("d2", 3)
 	op1 := domain.SideEffectOpID(c1.DossierID, c1.IntentRev, domain.ActionMerge, "refs/heads/main")
 
 	t.Run("undetermined before push", func(t *testing.T) {
 		h := newHarness()
 		h.git.unknown[op1] = true
-		res, err := h.run(t.Context(), batchOf(c1))
+		res, err := h.run(t.Context(), c1)
 		if !errors.Is(err, ErrOutcomeUnknown) {
 			t.Fatalf("err = %v", err)
 		}
-		if ids(res.Unknown) != "d1" || len(h.git.pushes) != 0 || countPrefix(h.tr.lines, "fetch ") != 0 {
+		if res.State != domain.SideEffectOutcomeUnknown || len(h.git.pushes) != 0 || countPrefix(h.tr.lines, "fetch ") != 0 {
 			t.Fatalf("result %+v events\n%s", res, strings.Join(h.tr.lines, "\n"))
 		}
 		if len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectOutcomeUnknown {
@@ -335,32 +267,19 @@ func TestRunnerOutcomeUnknown(t *testing.T) {
 		}
 	})
 
-	t.Run("undetermined operation does not block another candidate", func(t *testing.T) {
-		h := newHarness()
-		h.git.unknown[op1] = true
-		res, err := h.run(t.Context(), batchOf(c1, c2))
-		if !errors.Is(err, ErrOutcomeUnknown) || ids(res.Unknown) != "d1" || ids(res.Committed) != "d2" {
-			t.Fatalf("result %+v, err %v", res, err)
-		}
-		op2 := domain.SideEffectOpID(c2.DossierID, c2.IntentRev, domain.ActionMerge, "refs/heads/main")
-		if len(h.git.pushes) != 1 || h.git.pushes[0] != op2 {
-			t.Fatalf("pushes %v, want only %s", h.git.pushes, op2)
-		}
-	})
-
 	t.Run("lost push stays undetermined", func(t *testing.T) {
 		h := newHarness()
 		h.git.unknownPushes = 1
 		h.git.unknownAfterPush = true
-		res, err := h.run(t.Context(), batchOf(c1, c2))
+		res, err := h.run(t.Context(), c1)
 		if !errors.Is(err, ErrOutcomeUnknown) {
 			t.Fatalf("err = %v", err)
 		}
 		if len(h.git.pushes) != 1 {
 			t.Fatalf("pushes = %d, want 1\n%s", len(h.git.pushes), strings.Join(h.tr.lines, "\n"))
 		}
-		if ids(res.Unknown) != "d1" || ids(res.Committed) != "" {
-			t.Fatalf("result committed %s unknown %s", ids(res.Committed), ids(res.Unknown))
+		if res.State != domain.SideEffectOutcomeUnknown {
+			t.Fatalf("result %+v", res)
 		}
 		if h.fence.outcomes[len(h.fence.outcomes)-1].State != domain.SideEffectOutcomeUnknown {
 			t.Fatalf("outcomes %+v", h.fence.outcomes)
@@ -374,11 +293,11 @@ func TestRunnerOutcomeUnknown(t *testing.T) {
 		h := newHarness()
 		h.git.unknownPushes = 1
 		h.git.stampUnknown = true
-		res, err := h.run(t.Context(), batchOf(c1))
+		res, err := h.run(t.Context(), c1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ids(res.Committed) != "d1" || len(h.git.pushes) != 1 || res.PublishedOID == "" {
+		if res.State != domain.SideEffectCommitted || len(h.git.pushes) != 1 || res.PublishedOID == "" {
 			t.Fatalf("result %+v pushes %d", res, len(h.git.pushes))
 		}
 		if h.fence.outcomes[len(h.fence.outcomes)-1].State != domain.SideEffectCommitted {
@@ -389,12 +308,12 @@ func TestRunnerOutcomeUnknown(t *testing.T) {
 	t.Run("lost push known absent is not retried", func(t *testing.T) {
 		h := newHarness()
 		h.git.unknownPushes = 1
-		res, err := h.run(t.Context(), batchOf(c1, c2))
+		res, err := h.run(t.Context(), c1)
 		if !errors.Is(err, ErrLostPushNotRetried) {
 			t.Fatalf("err = %v", err)
 		}
-		if len(h.git.pushes) != 1 || ids(res.Committed) != "" || ids(res.Unknown) != "" {
-			t.Fatalf("pushes %d result committed %s unknown %s", len(h.git.pushes), ids(res.Committed), ids(res.Unknown))
+		if len(h.git.pushes) != 1 || res.State != "" {
+			t.Fatalf("pushes %d result %+v", len(h.git.pushes), res)
 		}
 		for _, o := range h.fence.outcomes {
 			if o.State == domain.SideEffectOutcomeUnknown || o.State == domain.SideEffectCommitted {
@@ -408,11 +327,11 @@ func TestRunnerOutcomeUnknown(t *testing.T) {
 		h.fence.decide = func(int, FenceCheckRequest) FenceCheckResult {
 			return FenceCheckResult{Allowed: false, State: domain.SideEffectOutcomeUnknown, Reason: "still suspended"}
 		}
-		res, err := h.run(t.Context(), batchOf(c1))
+		res, err := h.run(t.Context(), c1)
 		if !errors.Is(err, ErrOutcomeUnknown) {
 			t.Fatalf("err = %v", err)
 		}
-		if ids(res.Unknown) != "d1" || len(h.git.pushes) != 0 || len(h.fence.outcomes) != 0 || countPrefix(h.tr.lines, "fetch ") != 0 {
+		if res.State != domain.SideEffectOutcomeUnknown || len(h.git.pushes) != 0 || len(h.fence.outcomes) != 0 || countPrefix(h.tr.lines, "fetch ") != 0 {
 			t.Fatalf("result %+v outcomes %+v events\n%s", res, h.fence.outcomes, strings.Join(h.tr.lines, "\n"))
 		}
 	})
@@ -421,59 +340,59 @@ func TestRunnerOutcomeUnknown(t *testing.T) {
 func TestRunnerQueryAndTransportErrors(t *testing.T) {
 	h := newHarness()
 	h.git.queryErr = errors.New("target unreadable")
-	if res, err := h.run(t.Context(), batchOf(cand("d1", 2))); !errors.Is(err, ErrOutcomeUnknown) ||
-		len(res.Unknown) != 1 || len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectOutcomeUnknown ||
+	if res, err := h.run(t.Context(), cand("d1", 2)); !errors.Is(err, ErrOutcomeUnknown) ||
+		res.State != domain.SideEffectOutcomeUnknown || len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectOutcomeUnknown ||
 		len(h.git.pushes) != 0 || countPrefix(h.tr.lines, "fetch ") != 0 {
 		t.Fatalf("query error still published: %v\n%s", err, strings.Join(h.tr.lines, "\n"))
 	}
 
 	h = newHarness()
 	h.fence.checkErr = errors.New("kernel unavailable")
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); err == nil || countPrefix(h.tr.lines, "fetch ") != 0 || len(h.git.pushes) != 0 {
+	if _, err := h.run(t.Context(), cand("d1", 2)); err == nil || countPrefix(h.tr.lines, "fetch ") != 0 || len(h.git.pushes) != 0 {
 		t.Fatalf("check error still published: %v", err)
 	}
 
 	h = newHarness()
 	h.git.fetchErr = errors.New("remote unavailable")
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); err == nil || len(h.git.pushes) != 0 {
+	if _, err := h.run(t.Context(), cand("d1", 2)); err == nil || len(h.git.pushes) != 0 {
 		t.Fatalf("fetch error still published: %v", err)
 	}
 
 	h = newHarness()
 	h.git.rejectPush = true
-	res, err := h.run(t.Context(), batchOf(cand("d1", 2)))
-	if err != nil || ids(res.Rejected) != "d1" || len(h.git.pushes) != 1 || h.git.tip != oidN(1) {
+	res, err := h.run(t.Context(), cand("d1", 2))
+	if err != nil || res.State != domain.SideEffectFenceRejected || len(h.git.pushes) != 1 || h.git.tip != oidN(1) {
 		t.Fatalf("err %v result %+v tip %s", err, res, h.git.tip)
 	}
 
 	h = newHarness()
 	h.git.genericPushErr = true
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); err == nil || len(h.git.pushes) != 1 || h.git.tip != oidN(1) {
+	if _, err := h.run(t.Context(), cand("d1", 2)); err == nil || len(h.git.pushes) != 1 || h.git.tip != oidN(1) {
 		t.Fatalf("generic push err %v pushes %d", err, len(h.git.pushes))
 	}
 
 	h = newHarness()
 	h.git.emptyOID = true
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); !errors.Is(err, errEmptyPush) || h.git.tip != oidN(1) {
+	if _, err := h.run(t.Context(), cand("d1", 2)); !errors.Is(err, errEmptyPush) || h.git.tip != oidN(1) {
 		t.Fatalf("empty oid err %v tip %s", err, h.git.tip)
 	}
 
 	h = newHarness()
 	h.fence.recordErr = errors.New("ledger full")
-	res, err = h.run(t.Context(), batchOf(cand("d1", 2)))
-	if err == nil || ids(res.Committed) != "d1" || len(h.git.pushes) != 1 || res.PublishedOID == "" {
+	res, err = h.run(t.Context(), cand("d1", 2))
+	if err == nil || res.State != domain.SideEffectCommitted || len(h.git.pushes) != 1 || res.PublishedOID == "" {
 		t.Fatalf("record failure hid the publish: err %v result %+v", err, res)
 	}
 
 	h = newHarness()
 	h.git.badTemp = true
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); !errors.Is(err, errTempRef) || len(h.git.pushes) != 0 {
+	if _, err := h.run(t.Context(), cand("d1", 2)); !errors.Is(err, errTempRef) || len(h.git.pushes) != 0 {
 		t.Fatalf("bad temp err %v pushes %d", err, len(h.git.pushes))
 	}
 
 	h = newHarness()
 	h.git.tip = ""
-	if _, err := h.run(t.Context(), batchOf(cand("d1", 2))); !errors.Is(err, errEmptyTip) || len(h.git.pushes) != 0 {
+	if _, err := h.run(t.Context(), cand("d1", 2)); !errors.Is(err, errEmptyTip) || len(h.git.pushes) != 0 {
 		t.Fatalf("empty tip err %v", err)
 	}
 }
@@ -483,73 +402,12 @@ func TestRunnerCancelBeforePush(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	h.fence.cancel = cancel
 	h.fence.cancelOn = 2
-	_, err := h.run(ctx, batchOf(cand("d1", 2)))
+	_, err := h.run(ctx, cand("d1", 2))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
 		t.Fatalf("cancelled run published: pushes %d tip %s", len(h.git.pushes), h.git.tip)
-	}
-}
-
-func TestRunnerBisectMustShrink(t *testing.T) {
-	h := newHarness()
-	h.git.failTogether = true
-	h.runner = NewRunner(stuckPlanner{}, h.git, h.fence)
-	_, err := h.run(t.Context(), batchOf(cand("d1", 2), cand("d2", 3)))
-	if !errors.Is(err, errBisect) {
-		t.Fatalf("err = %v", err)
-	}
-	if len(h.git.pushes) != 0 || h.git.tip != oidN(1) {
-		t.Fatalf("stuck bisect published: pushes %d tip %s", len(h.git.pushes), h.git.tip)
-	}
-}
-
-func TestRunnerPlansThenPublishes(t *testing.T) {
-	h := newHarness()
-	var in []Candidate
-	for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
-		in = append(in, cand(id, len(in)+2))
-	}
-	batches := NewPlanner().PlanBatches("repo-1", "refs/heads/main", in, 4)
-	if len(batches) != 2 || len(batches[0].Candidates) != 4 || len(batches[1].Candidates) != 2 {
-		t.Fatalf("plan = %d batches", len(batches))
-	}
-	var committed []string
-	for _, b := range batches {
-		res, err := h.run(t.Context(), b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Bisected {
-			t.Fatal("clean batches were bisected")
-		}
-		committed = append(committed, ids(res.Committed))
-	}
-	if strings.Join(committed, "|") != "a,b,c,d|e,f" {
-		t.Fatalf("committed %s", strings.Join(committed, "|"))
-	}
-	if len(h.git.pushes) != 6 {
-		t.Fatalf("pushes = %d", len(h.git.pushes))
-	}
-	assertPushesAreProtected(t, h)
-}
-
-func TestRunnerAlreadyCommittedBatch(t *testing.T) {
-	h := newHarness()
-	c := cand("d1", 2)
-	op := domain.SideEffectOpID(c.DossierID, c.IntentRev, domain.ActionMerge, "refs/heads/main")
-	h.git.ops[op] = oidN(8)
-	h.git.tip = oidN(8)
-	res, err := h.run(t.Context(), batchOf(c, cand("d2", 3)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ids(res.Committed) != "d1,d2" || len(h.git.pushes) != 1 {
-		t.Fatalf("committed %s pushes %d events\n%s", ids(res.Committed), len(h.git.pushes), strings.Join(h.tr.lines, "\n"))
-	}
-	if h.git.pushes[0] == op {
-		t.Fatal("already committed op was pushed")
 	}
 }
 
@@ -562,11 +420,11 @@ func TestMergeAutoRebasesOntoMovedMainAndPublishes(t *testing.T) {
 	h.git.staleBasePushes = 1
 	c := cand("d1", 2)
 
-	res, err := h.run(t.Context(), batchOf(c))
+	res, err := h.run(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Committed) != "d1" || len(res.Rejected) != 0 || len(res.StaleBase) != 0 || res.Bisected {
+	if res.State != domain.SideEffectCommitted || res.StaleBase {
 		t.Fatalf("result = %+v", res)
 	}
 	if res.PublishedOID == "" || res.PublishedOID != h.git.tip {
@@ -597,11 +455,11 @@ func TestMergeRebaseConflictReturnsToWorker(t *testing.T) {
 	h.git.failApplyFrom["d1"] = 2 // the first build succeeds; the rebuild after the race does not.
 	c := cand("d1", 2)
 
-	res, err := h.run(t.Context(), batchOf(c))
+	res, err := h.run(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Rejected) != "d1" || len(res.Committed) != 0 || len(res.StaleBase) != 0 {
+	if res.State != domain.SideEffectFenceRejected || res.StaleBase {
 		t.Fatalf("result = %+v", res)
 	}
 	if len(h.git.pushes) != 1 || h.git.pushes[0] != domain.SideEffectOpID(c.DossierID, c.IntentRev, domain.ActionMerge, "refs/heads/main") {
@@ -629,11 +487,11 @@ func TestMergeRebaseVerifyFailureReturnsToWorker(t *testing.T) {
 	h.git.failVerifyFrom["d1"] = 2 // the first build verifies clean; the rebuild after the race does not.
 	c := cand("d1", 2)
 
-	res, err := h.run(t.Context(), batchOf(c))
+	res, err := h.run(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids(res.Rejected) != "d1" || len(res.Committed) != 0 || len(res.StaleBase) != 0 {
+	if res.State != domain.SideEffectFenceRejected || res.StaleBase {
 		t.Fatalf("result = %+v", res)
 	}
 	if len(h.fence.outcomes) != 1 || h.fence.outcomes[0].State != domain.SideEffectFenceRejected ||
@@ -641,11 +499,6 @@ func TestMergeRebaseVerifyFailureReturnsToWorker(t *testing.T) {
 		t.Fatalf("outcomes = %+v, want rebase_conflict for a verify failure after a stale-push rebuild", h.fence.outcomes)
 	}
 }
-
-type stuckPlanner struct{}
-
-func (stuckPlanner) PlanBatches(domain.ID, string, []Candidate, int) []Batch { return nil }
-func (stuckPlanner) Bisect(failed Batch) (Batch, Batch)                      { return failed, failed }
 
 func countPrefix(lines []string, prefix string) int {
 	n := 0
@@ -655,22 +508,4 @@ func countPrefix(lines []string, prefix string) int {
 		}
 	}
 	return n
-}
-
-func assertPushesAreProtected(t *testing.T, h *harness) {
-	t.Helper()
-	for _, line := range h.tr.lines {
-		if strings.HasPrefix(line, "fetch ") {
-			ref := strings.TrimPrefix(line, "fetch ")
-			if IsFleetBranch(ref) || ref != "refs/heads/main" {
-				t.Fatalf("fetch ref %q", ref)
-			}
-		}
-		if strings.HasPrefix(line, "push ") {
-			ref := strings.TrimPrefix(line, "push ")
-			if IsFleetBranch(ref) || ref != "refs/heads/main" {
-				t.Fatalf("push ref %q", ref)
-			}
-		}
-	}
 }

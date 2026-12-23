@@ -1,6 +1,6 @@
-// Package merge implements the deterministic node-side speculative merge planner, bisector,
-// and side-effect-fenced merge runner (SPEC §4.9–§4.10, §8.6, §9.6–§9.7).
-// Neither the planner nor the runner imports kernel or store; all L0 checks cross the Fence port.
+// Package merge implements the deterministic node-side, side-effect-fenced merge
+// runner (SPEC §4.9–§4.10, §8.6, §9.6–§9.7). It imports neither kernel nor store; all L0
+// checks cross the Fence port.
 package merge
 
 import (
@@ -19,8 +19,6 @@ var (
 	ErrFleetTarget = errors.New("merge: refusing to publish a fleet ref")
 	// ErrInvalidRef means a ref is empty or not safe to pass to Git.
 	ErrInvalidRef = errors.New("merge: invalid ref")
-	// ErrBatchTooLarge means Execute was given more than DefaultBatchSize candidates.
-	ErrBatchTooLarge = errors.New("merge: batch exceeds maximum size")
 	// ErrApplyFailed means a candidate did not apply onto the temporary ref because its
 	// changes conflict with the base, not because of a broken Git invocation.
 	ErrApplyFailed  = errors.New("merge: candidate did not apply")
@@ -134,9 +132,6 @@ func ParseCombinedFailure(reason string) (tip, failures string, ok bool) {
 // stays inside one Execute call and is never reported as a merge-run failure.
 const maxAutoRebase = 3
 
-// DefaultBatchSize is the maximum speculative merge batch size per repository (SPEC §4.9, Appendix A).
-const DefaultBatchSize = 4
-
 // IsFleetBranch reports whether ref is a worker-writable fleet/* branch rather than a protected ref (SPEC §9.6).
 func IsFleetBranch(ref string) bool {
 	return domain.IsFleetBranch(ref)
@@ -153,22 +148,12 @@ type Candidate struct {
 	OperationTarget string `json:",omitempty"`
 }
 
-// Batch is one ordered speculative merge batch of at most DefaultBatchSize candidates (SPEC §4.9).
+// Batch is the merge brief of one repository. It carries exactly one candidate; the list is
+// kept so that a ledger and a node one version apart read each other's briefs (SPEC §4.9).
 type Batch struct {
 	RepoID     domain.ID
 	TargetRef  string
 	Candidates []Candidate
-}
-
-// Planner is a pure deterministic batcher and bisector for speculative merges (SPEC §4.9).
-type Planner interface {
-	PlanBatches(repoID domain.ID, targetRef string, candidates []Candidate, maxBatch int) []Batch
-	Bisect(failed Batch) (left Batch, right Batch)
-}
-
-// NewPlanner constructs the deterministic speculative merge planner (SPEC §4.9).
-func NewPlanner() Planner {
-	return planner{}
 }
 
 // Git abstracts local/remote Git operations performed by the node-side merge runner (SPEC §4.9–§4.10, §9.6).
@@ -182,10 +167,9 @@ type Git interface {
 	// oid, so the runner's commit-message guard can inspect it before anything is
 	// pushed (AGENTS.md "Commits and history").
 	CommitMessage(ctx context.Context, repoRoot, oid string) (string, error)
-	// VerifyTempRef checks tempRef holds a commit. For a single candidate replayed onto tip it
-	// also tests the combination: it returns a *CombinedFailure when the delivery and the
-	// commits on tip each pass alone and fail together (SPEC §4.9). A zero candidate, used
-	// for a speculative batch that is landed one candidate at a time, skips the test.
+	// VerifyTempRef checks tempRef holds a commit. For a candidate replayed onto tip it also
+	// tests the combination: it returns a *CombinedFailure when the delivery and the commits
+	// on tip each pass alone and fail together (SPEC §4.9).
 	VerifyTempRef(ctx context.Context, repoRoot, tempRef, tip string, candidate Candidate) error
 	PushFastForward(ctx context.Context, repoRoot, tempRef, targetRef string, opID domain.Hash) (publishedOID string, err error)
 	// QueryOpID queries the target ref before any retry after a lost or timed-out publish (SPEC §4.10 step 4, §8.6).
@@ -217,26 +201,24 @@ type Fence interface {
 	RecordOutcome(ctx context.Context, opID domain.Hash, runID domain.ID, leaseEpoch int64, state domain.SideEffectState, resultRef, reason string) error
 }
 
-// RunResult summarizes the outcome of executing one merge batch (SPEC §4.9–§4.10).
+// RunResult is what happened to the candidate of one merge (SPEC §4.9–§4.10).
 type RunResult struct {
+	// State is committed, fence_rejected or outcome_unknown, and empty when Execute failed
+	// before it knew one.
+	State           domain.SideEffectState
 	PublishedOID    string
-	Committed       []Candidate
-	Rejected        []Candidate
 	RejectionReason string
-	Unknown         []Candidate
-	// StaleBase is the subset of Rejected rejected specifically because the target advanced
-	// past their delivery base, so the caller can requeue a rebuild instead of charging
-	// rework.
-	StaleBase []Candidate
-	Bisected  bool
+	// StaleBase marks a rejection only because the target advanced past the delivery base,
+	// so the caller can requeue a rebuild instead of charging rework.
+	StaleBase bool
 }
 
-// Runner performs batched speculative merges, bisection, pre-publish fence checks, and query-before-retry (SPEC §4.9–§4.10, §8.6).
+// Runner publishes one candidate with pre-publish fence checks and query-before-retry (SPEC §4.9–§4.10, §8.6).
 type Runner interface {
-	Execute(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, batch Batch) (RunResult, error)
+	Execute(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, repoID domain.ID, candidate Candidate) (RunResult, error)
 }
 
-// NewRunner constructs a deterministic node-side merge runner over injected Planner, Git, and Fence ports (SPEC §4.9–§4.10).
-func NewRunner(planner Planner, git Git, fence Fence) Runner {
-	return &runner{planner: planner, git: git, fence: fence}
+// NewRunner constructs a deterministic node-side merge runner over injected Git and Fence ports (SPEC §4.9–§4.10).
+func NewRunner(git Git, fence Fence) Runner {
+	return &runner{git: git, fence: fence}
 }

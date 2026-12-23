@@ -9,6 +9,46 @@ Unmarked contracts are tested against teuet `v0.2.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
+## Give an extension its own account
+
+An extension that writes to teuet gets its own member and an L3 token of that
+member. A person makes both on the team server:
+
+```sh
+teuet member set --member tracker --timezone UTC
+teuet token mint --kind l3 --member tracker --principal tracker-ext --label "tracker extension"
+```
+
+The token is printed once. Keep it in a private file and pass it with `--server`
+and `--token-file`, or as a bearer token over HTTP. Use one member and one
+principal for each extension.
+
+**What it can do.** The token can read, create items under an existing key result,
+write notes and steer. It cannot create objectives or key results, mint or list
+tokens, change members, grant authority or change the autonomy policy.
+Repositories are registered only at the server itself.
+
+**Approval.** Without an acceptance grant its approval never confirms an item. Do
+not add one (`teuet grant add --scope acceptance`).
+
+**Who does the work.** An item it creates belongs to the member `tracker`, whatever
+owner the request names. A node takes work of other owners only when its person
+said so at registration, with both options of `teuet join` or `teuet node register`:
+`--accept-from team --quota-sharing team_pool`. One of them alone is not enough, and
+without such a node the item waits.
+
+**Who did what.** Every event of its writes names the actor `tracker-ext`, so
+`teuet events` and the item view tell them from those of others.
+
+**Ending it.** `teuet token list` shows the token. `teuet token revoke <token id>`
+ends it at once and touches no other token.
+
+**What this does not do.** The token is not limited to a repository, an operation or
+its own items. It can change the priority or the goal of items of other members and
+cancel them. Adding `--headless-l3` when minting takes away creating items and
+cancelling, but the token can still change goals and priorities. Use it for an
+extension that only reads and writes notes, and run only extensions you trust.
+
 ## Commands and data
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
@@ -107,7 +147,7 @@ is offline. The handshake is optional.
 }
 ```
 
-### Publisher (experimental)
+### Publisher
 
 The node starts the publisher command once per call. The publisher prints and
 flushes the handshake line before it reads stdin, then reads one JSON request
@@ -117,8 +157,8 @@ line and prints one reply line. The handshake is
 `withdraw` is optional. `deliveries` lists what the publisher takes: `commit`,
 `files` or both. The client refuses a request that is not listed before it sends
 it; for a delivery form the error class is `invalid`. The publisher keeps no
-state in memory, because every call is a new process. The contract stays
-experimental until the next release.
+state in memory, because every call is a new process. A breaking change of the
+contract raises `contract_version`.
 
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
 that serves the repository, and give a branch of the repository the target

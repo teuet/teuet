@@ -2505,10 +2505,10 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 
 func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot string) kernel.RunReceipt {
 	batch := payload.Batch
+	if len(batch.Candidates) != 1 {
+		return environmentFailure("merge brief requires one candidate, got %d", len(batch.Candidates))
+	}
 	if payload.DeliverySHA256 != "" {
-		if len(batch.Candidates) != 1 {
-			return environmentFailure("merge delivery hash requires one candidate")
-		}
 		if payload.PublishTo != "" && batch.TargetRef == "" {
 			return a.publishExternal(ctx, run, payload, "")
 		}
@@ -2529,15 +2529,17 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		return a.publishExternal(ctx, run, payload, repoRoot)
 	}
 
-	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch)
+	candidate := batch.Candidates[0]
+	candidate.TargetRef = batch.TargetRef
+	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	switch {
-	case len(res.Unknown) > 0:
+	case res.State == domain.SideEffectOutcomeUnknown:
 		receipt.Outcome = domain.RunOutcomeUnknown
 		if execErr != nil {
 			receipt.ErrorMessage = execErr.Error()
 		}
-	case len(res.StaleBase) > 0:
+	case res.StaleBase:
 		// A stale base is a failed merge, not an environment failure, so L0 requeues it
 		// without parking the item or extending an environment-failure streak (SPEC §4.9).
 		receipt.Outcome = domain.RunFailed
@@ -2555,7 +2557,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		receipt.Outcome = domain.RunFailed
 		receipt.ErrorClass = string(plugin.ErrorFailure)
 		receipt.ErrorMessage = execErr.Error()
-	case len(res.Committed) == 0 || len(res.Committed) != len(batch.Candidates) || len(res.Rejected) > 0:
+	case res.State != domain.SideEffectCommitted:
 		receipt.Outcome = domain.RunFailed
 		receipt.ErrorClass = string(plugin.ErrorFailure)
 		receipt.ErrorMessage = res.RejectionReason

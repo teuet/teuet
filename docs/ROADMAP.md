@@ -23,7 +23,7 @@ quota probes, L3 journals and both MCP roles. See [CHANGELOG](../CHANGELOG.md).
 M18 is met. An item can finish without a commit, deliver commits or files to an external place, or run
 one operation there ([SPEC §4.9](SPEC.md#49-merge-coordination-and-multi-repo),
 [§4.10](SPEC.md#410-side-effect-fencing-and-idempotency)). Each branch of a repository has its own
-target, served by a [publisher](EXTENSIONS.md#publisher-experimental) or merged locally. A review can
+target, served by a [publisher](EXTENSIONS.md#publisher) or merged locally. A review can
 wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-routing)).
 
 ## Next milestones
@@ -44,8 +44,6 @@ Independent authors can test a release and connect existing apps safely.
 - Match MCP tools to permissions, deny node Asks at HTTP, expose operator attention and open the requested Ask on phones.
 - Publish an owner-maintained extension index and four tested recipes.
 - Before a push channel is relied on, a failed urgent push must be recorded and counted, which `flushNotifications` does not do today.
-- Limit the token of an extension to a repository and an operation.
-- Take the publisher contract out of its experimental state with the next release.
 
 **Exit** — Offline conformance passes, wrong identities cannot act, a duplicate tap applies once and entries failing the current release are marked stale.
 
@@ -84,7 +82,7 @@ Validate additional planning, routing and observation needs with independent use
 
 - Trial exact write paths, capability matching and planning controls only where a real workload needs them.
 - Test external runtime and observation recipes against the published contracts.
-- Connect an online document system as the next real target, started when somebody who needs it provides an account and buildable from the [extension guide](EXTENSIONS.md#publisher-experimental) alone.
+- Connect an online document system as the next real target, started when somebody who needs it provides an account and buildable from the [extension guide](EXTENSIONS.md#publisher) alone.
 
 **Exit** — Each adopted change has a reproducing workload and an invariant test. Integrations add no kernel imports or ledger objects.
 

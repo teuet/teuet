@@ -49,9 +49,9 @@ func TestM1DeliveryKernel(t *testing.T) {
 	}
 
 	// A protected merge is reversible by a normal revert: the policy proceeds without an authorization Ask.
-	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, mergeBatch(d, mergeRun, tip))
+	result, err := f.runner(node.ID).Execute(f.leaseContext(mergeRun), g.root, mergeRun.ID, mergeRun.LeaseEpoch, "", mergeCandidate(d, mergeRun, tip))
 	check(t, err)
-	if len(result.Committed) != 1 || len(result.Rejected) != 0 {
+	if result.State != domain.SideEffectCommitted {
 		t.Fatalf("merge runner result = %+v", result)
 	}
 	equal(t, "protected ref fast-forward", g.run("rev-parse", "HEAD"), tip)

@@ -64,7 +64,7 @@ func TestMergeRunLeasesWhenAllSlotsBusy(t *testing.T) {
 		}
 	}}
 	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
-	mergeRunner := &fakeMergeRunner{res: merge.RunResult{PublishedOID: "abc123", Committed: []merge.Candidate{{DossierID: "d-1"}}}}
+	mergeRunner := &fakeMergeRunner{res: merge.RunResult{PublishedOID: "abc123", State: domain.SideEffectCommitted}}
 
 	ag := New(Config{
 		NodeID: "node-1", Concurrency: 2, MergeConcurrency: 1,

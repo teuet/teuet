@@ -25,10 +25,10 @@ import (
 	"github.com/teuet/teuet/internal/work"
 )
 
-func raceBatch(tip string) merge.Batch {
-	return merge.Batch{TargetRef: "refs/heads/main", Candidates: []merge.Candidate{{
-		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip,
-	}}}
+func raceCandidate(tip string) merge.Candidate {
+	return merge.Candidate{
+		DossierID: "delivery", RunID: "worker", IntentRev: 1, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
+	}
 }
 
 // Main moves between approval and publish: the merge run must rebuild onto the new tip and
@@ -44,13 +44,13 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 		testGit(t, root, "commit", "--allow-empty", "-m", "other dossier merged")
 		moved = testGit(t, root, "rev-parse", "main")
 	}}
-	runner := merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), fence)
+	runner := merge.NewRunner(NewLocalGit(client), fence)
 
-	res, err := runner.Execute(t.Context(), root, "merge-1", 1, raceBatch(tip))
+	res, err := runner.Execute(t.Context(), root, "merge-1", 1, "", raceCandidate(tip))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.StaleBase) != 0 || len(res.Rejected) != 0 || len(res.Unknown) != 0 || len(res.Committed) != 1 {
+	if res.StaleBase || res.State != domain.SideEffectCommitted {
 		t.Fatalf("result = %+v, want a clean auto-rebased commit, no rejection", res)
 	}
 	// The delivery landed replayed onto the concurrent commit, not onto the base it was
@@ -68,9 +68,9 @@ func TestMergeRaceRecordsNotApplied(t *testing.T) {
 func TestMergeRaceFailureBeforeUpdateIsNotApplied(t *testing.T) {
 	root := testRepository(t)
 	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
-	runner := merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), NewFence(client))
-	batch := raceBatch(strings.Repeat("a", 40)) // not a commit: applying it fails
-	if _, err := runner.Execute(t.Context(), root, "merge-1", 1, batch); err == nil {
+	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
+	candidate := raceCandidate(strings.Repeat("a", 40)) // not a commit: applying it fails
+	if _, err := runner.Execute(t.Context(), root, "merge-1", 1, "", candidate); err == nil {
 		t.Fatal("expected an apply failure")
 	}
 	if len(client.recordSideEffect) != 1 || client.recordSideEffect[0].State != domain.SideEffectFenceRejected {
@@ -96,9 +96,9 @@ func TestMergeRaceUnreadablePostUpdateStaysUnknown(t *testing.T) {
 	client := &fakeKernelClient{checkResult: kernel.CheckSideEffectResult{Allowed: true}}
 	// QueryOpID fails only after the push, so preflight must see a readable target.
 	git := &lateUnreadable{unreadableGit{NewLocalGit(client)}, 0}
-	runner := merge.NewRunner(merge.NewPlanner(), git, NewFence(client))
-	res, err := runner.Execute(t.Context(), root, "merge-1", 1, raceBatch(tip))
-	if !errors.Is(err, merge.ErrOutcomeUnknown) || len(res.Unknown) != 1 {
+	runner := merge.NewRunner(git, NewFence(client))
+	res, err := runner.Execute(t.Context(), root, "merge-1", 1, "", raceCandidate(tip))
+	if !errors.Is(err, merge.ErrOutcomeUnknown) || res.State != domain.SideEffectOutcomeUnknown {
 		t.Fatalf("err = %v, result = %+v, want outcome unknown", err, res)
 	}
 	last := client.recordSideEffect[len(client.recordSideEffect)-1]
@@ -300,16 +300,16 @@ func rejectedConflictingMerge(t *testing.T, caps []domain.ModelCapability) (kern
 	mergeRun, mergeNonce := pullKernelRole(t, ctx, l0, nodeActor, nodeID, domain.RunMerge)
 
 	client := &kernelForwardingClient{fakeKernelClient: &fakeKernelClient{}, l0: l0, actor: nodeActor}
-	runner := merge.NewRunner(merge.NewPlanner(), NewLocalGit(client), NewFence(client))
+	runner := merge.NewRunner(NewLocalGit(client), NewFence(client))
 	runCtx := WithLeaseNonce(ctx, mergeNonce)
-	batch := merge.Batch{TargetRef: "refs/heads/main", Candidates: []merge.Candidate{{
-		DossierID: d.ID, RunID: mergeRun.ID, IntentRev: d.Intent.Rev, Branch: "fleet/delivery", CommitOID: tip,
-	}}}
-	result, err := runner.Execute(runCtx, root, mergeRun.ID, mergeRun.LeaseEpoch, batch)
+	candidate := merge.Candidate{
+		DossierID: d.ID, RunID: mergeRun.ID, IntentRev: d.Intent.Rev, Branch: "fleet/delivery", CommitOID: tip, TargetRef: "refs/heads/main",
+	}
+	result, err := runner.Execute(runCtx, root, mergeRun.ID, mergeRun.LeaseEpoch, "", candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Rejected) != 1 {
+	if result.State != domain.SideEffectFenceRejected {
 		t.Fatalf("result = %+v, want the conflicting delivery rejected", result)
 	}
 

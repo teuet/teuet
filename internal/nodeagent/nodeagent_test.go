@@ -421,17 +421,18 @@ type fakeMergeRunner struct {
 	mergeRunID domain.ID
 	leaseEpoch int64
 	leaseNonce string
-	batch      merge.Batch
+	repoID     domain.ID
+	candidate  merge.Candidate
 	res        merge.RunResult
 	err        error
 }
 
-func (m *fakeMergeRunner) Execute(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, batch merge.Batch) (merge.RunResult, error) {
+func (m *fakeMergeRunner) Execute(ctx context.Context, repoRoot string, mergeRunID domain.ID, leaseEpoch int64, repoID domain.ID, candidate merge.Candidate) (merge.RunResult, error) {
 	m.repoRoot = repoRoot
 	m.mergeRunID = mergeRunID
 	m.leaseEpoch = leaseEpoch
 	m.leaseNonce = leaseNonce(ctx)
-	m.batch = batch
+	m.repoID, m.candidate = repoID, candidate
 	return m.res, m.err
 }
 
@@ -1145,13 +1146,13 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 		wantErrorClass string
 	}{
 		{
-			name:        "committed batch",
-			res:         merge.RunResult{PublishedOID: "abc123", Committed: []merge.Candidate{{DossierID: "d-1"}}},
+			name:        "committed",
+			res:         merge.RunResult{PublishedOID: "abc123", State: domain.SideEffectCommitted},
 			wantOutcome: domain.RunSucceeded,
 		},
 		{
 			name:        "outcome unknown suspends run",
-			res:         merge.RunResult{Unknown: []merge.Candidate{{DossierID: "d-1"}}},
+			res:         merge.RunResult{State: domain.SideEffectOutcomeUnknown},
 			wantOutcome: domain.RunOutcomeUnknown,
 		},
 		{
@@ -1224,7 +1225,8 @@ func TestRunOnceVerifierAndMerge(t *testing.T) {
 				}
 				return
 			}
-			if runner.repoRoot != "/repo/one" || runner.mergeRunID != "run-m1" || runner.leaseEpoch != 9 {
+			if runner.repoRoot != "/repo/one" || runner.mergeRunID != "run-m1" || runner.leaseEpoch != 9 ||
+				runner.repoID != "repo-1" || runner.candidate.DossierID != "d-1" || runner.candidate.TargetRef != "refs/heads/main" {
 				t.Fatalf("merge runner invocation = %+v", runner)
 			}
 			if runner.leaseNonce != "lease-nonce" {
@@ -1758,7 +1760,7 @@ func TestGitWorktreeManagerAndLocalMergeGit(t *testing.T) {
 	if err != nil || newOID != commitOID {
 		t.Fatalf("ApplyCandidate = (%q, %v), want %q", newOID, err, commitOID)
 	}
-	if err := mg.VerifyTempRef(t.Context(), repo, tempRef, "", merge.Candidate{}); err != nil {
+	if err := mg.VerifyTempRef(t.Context(), repo, tempRef, baseOID, merge.Candidate{CommitOID: commitOID}); err != nil {
 		t.Fatal(err)
 	}
 	opID := domain.SideEffectOpID("dos-1", 1, domain.ActionMerge, "refs/heads/main")

@@ -7,7 +7,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - `teuet publisher check COMMAND --target TARGET` checks a publisher against the
-  experimental contract, without a ledger or a node. With `--publish` it also creates,
+  contract, without a ledger or a node. With `--publish` it also creates,
   updates and withdraws a change at the target. It replaces `TEUET_TEST_PUBLISHER`.
 - Delivered files may contain links, email addresses, IP addresses and paths. Only real
   secrets refuse them, and the refusal names every place. Before files are published, the
@@ -30,7 +30,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   upgrade the nodes with it.
 - Efficiency reports the judged-wrong share of reviewed confirmations with
   review and dismissal counts and a 95% Wilson interval.
-- **Breaking, experimental publisher contract.** A publisher prints its handshake
+- The publisher contract is no longer experimental. Its marker stays
+  `contract_version: "1.0"`, and a breaking change raises it.
+- **Breaking publisher contract.** A publisher prints its handshake
   before it reads the request and lists the `deliveries` it takes, `commit` or
   `files`. `publish` carries one `delivery` object, and `committed` requires
   `result_ref`.
