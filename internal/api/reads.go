@@ -67,6 +67,9 @@ func (rt router) reads() {
 			Cursors: teamCursors(q),
 		})
 	})
+	query(rt, "GET /api/v1/views/decisions", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.RecordedDecision, error) {
+		return svc.Decisions(r.Context(), queryID(r.URL.Query(), "kr_id"))
+	})
 	query(rt, "GET /api/v1/views/efficiency", viewerReads, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.EfficiencyView, error) {
 		window, err := readWindow(r.URL.Query())
 		if err != nil {

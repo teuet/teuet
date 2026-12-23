@@ -44,14 +44,13 @@ type DossierContext struct {
 	OpenSteers []domain.Steer
 }
 
-// ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers and direct dependencies only (SPEC §1.4, §4.2).
+// ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers only (SPEC §1.4, §4.2).
 // When the scoped input exceeds DefaultContextCapTokens, CloseWindow splits across multiple packs rather than truncating.
 type ContextPack struct {
 	ShardKey   string
 	ShardEpoch int64
 	Triggers   []domain.WakeTrigger
 	Triggered  []DossierContext
-	DirectDeps []domain.Dossier
 	// IntentGuidance is the active policy's coordinator template, filled when the pack is leased.
 	IntentGuidance  string
 	FromCursor      int64

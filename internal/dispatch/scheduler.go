@@ -1002,6 +1002,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
+		reference, err := leaseReference(ctx, tx, dossierPtr, leased, brief)
+		if err != nil {
+			return PullResult{}, err
+		}
 		if dossierPtr != nil && leased.Role == domain.RunWorker {
 			brief, err = foldPendingLiveMessages(ctx, tx, dossierPtr.ID, brief, now)
 			if err != nil {
@@ -1035,6 +1039,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
+			Reference:       reference,
 		}, nil
 	}
 
@@ -2179,10 +2184,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return "", err
 		}
 	}
-	// A rebase-only rework (lowest effort, with the rebase steps as its queued brief) gets
-	// those steps plus the targets and acceptance checks they name, not the full worker
-	// brief: goal, prior attempts and role instructions would invite a fresh attempt.
-	rebaseOnly := run.Role == domain.RunWorker && run.ShadowProposalID == nil && lowest && queued != ""
+	rebaseOnly := rebaseOnly(run, queued, lowest)
 	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
 		if run.Role == domain.RunAuditor {
 			return gateQueuedAuditBrief(ctx, tx, queued)
@@ -2432,7 +2434,7 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	var notes []string
 	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision {
 			continue
 		}
 		if note := strings.TrimSpace(*s.Payload.Note); note != "" {
@@ -2488,6 +2490,13 @@ func queuedBrief(ctx context.Context, tx store.Reader, run domain.Run) (brief st
 		}
 	}
 	return brief, lowest || run.LowestEffort, nil
+}
+
+// rebaseOnly reports a mechanical rebase: lowest effort, with the rebase steps as its queued
+// brief. It gets those steps plus the targets and acceptance checks they name, not the full
+// worker brief: goal, prior attempts and role instructions would invite a fresh attempt.
+func rebaseOnly(run domain.Run, queued string, lowest bool) bool {
+	return run.Role == domain.RunWorker && run.ShadowProposalID == nil && lowest && queued != ""
 }
 
 func queuedLowestEffort(row domain.AuditRow) bool {

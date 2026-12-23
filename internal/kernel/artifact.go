@@ -52,6 +52,9 @@ func (s *service) NodeArtifact(ctx context.Context, actor domain.Principal, sha2
 			if slices.ContainsFunc(links, func(link domain.ArtifactLink) bool { return link.ArtifactSHA256 == sha256 }) {
 				return true, nil
 			}
+			if upstream, err := upstreamFile(ctx, r, *run.DossierID, sha256); upstream || err != nil {
+				return upstream, err
+			}
 		}
 		return false, nil
 	})
@@ -62,6 +65,26 @@ func (s *service) NodeArtifact(ctx context.Context, actor domain.Principal, sha2
 		return nil, ErrForbidden
 	}
 	return s.cfg.CAS.Get(ctx, sha256)
+}
+
+// upstreamFile reports whether the artifact is a bundle, or a file, that a direct upstream item
+// delivered. Its logs stay with the upstream item.
+func upstreamFile(ctx context.Context, r store.Reader, item domain.ID, sha256 domain.Hash) (bool, error) {
+	d, err := r.Dossier(ctx, item)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range d.DependsOn {
+		links, err := r.ArtifactLinks(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(links, func(link domain.ArtifactLink) bool { return link.ArtifactSHA256 == sha256 }) {
+			art, err := r.Artifact(ctx, sha256)
+			return art.Type == domain.ArtifactBundle || art.Type == domain.ArtifactOther, err
+		}
+	}
+	return false, nil
 }
 
 func (s *service) ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error) {

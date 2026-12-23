@@ -137,6 +137,12 @@ func (c *Client) TeamView(ctx context.Context, filter kernel.TeamFilter) (domain
 	return getVersionedView[domain.TeamView](ctx, c, "/api/v1/views/team", q)
 }
 
+func (c *Client) Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error) {
+	q := url.Values{}
+	setQueryID(q, "kr_id", keyResultID)
+	return get[[]domain.RecordedDecision](ctx, c, "/api/v1/views/decisions", q)
+}
+
 func (c *Client) EfficiencyView(ctx context.Context, window domain.TimeRange) (domain.EfficiencyView, error) {
 	return getVersionedView[domain.EfficiencyView](ctx, c, "/api/v1/views/efficiency", windowQuery(window))
 }

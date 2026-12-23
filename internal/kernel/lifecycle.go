@@ -221,6 +221,9 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 			}
 			return c.replaySteer(*prior)
 		}
+		if err := validateDecisionSteer(c.ctx, c.tx, req); err != nil {
+			return steer.Result{}, err
+		}
 		effects := steerEffects{command: c, resolution: req.ResolvesConflictID, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
@@ -230,6 +233,31 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		}
 		return result, err
 	})
+}
+
+func validateDecisionSteer(ctx context.Context, tx store.Reader, req steer.Request) error {
+	if (req.Payload.Decision || req.Payload.Replaces != nil) && req.Scope != domain.SteerInfo {
+		return invalid("only an info steer can record a decision")
+	}
+	if req.Payload.Decision && req.Live {
+		return invalid("a decision cannot be a live message")
+	}
+	if req.Payload.Replaces == nil {
+		return nil
+	}
+	if !req.Payload.Decision || !hasText(string(*req.Payload.Replaces)) {
+		return invalid("replaces requires a decision and a target decision ID")
+	}
+	steers, err := tx.AllSteers(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(steers, func(s domain.Steer) bool {
+		return s.ID == *req.Payload.Replaces && s.Scope == domain.SteerInfo && s.Payload.Decision
+	}) {
+		return nil
+	}
+	return invalid("replaced decision not found")
 }
 
 type steerEffects struct {

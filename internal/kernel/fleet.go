@@ -599,6 +599,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ReviewArtifact:  pulled.ReviewArtifact,
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
+			Reference:       pulled.Reference,
 		}, nil
 	})
 	// Only an ordinary pull speaks for model runs, not a merge-only or an acceptance pull.

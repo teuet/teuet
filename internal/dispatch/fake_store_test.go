@@ -261,6 +261,9 @@ func (f *fakeTx) Audit(_ context.Context, filter store.AuditFilter) ([]domain.Au
 func (f *fakeTx) ProbeResults(_ context.Context, _ domain.ID) ([]domain.ProbeResult, error) {
 	return slices.Clone(f.probes), nil
 }
+func (f *fakeTx) AllSteers(context.Context) ([]domain.Steer, error) {
+	return slices.Clone(f.steers), nil
+}
 func (f *fakeTx) Steers(_ context.Context, dossierID domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer
 	for _, s := range f.steers {

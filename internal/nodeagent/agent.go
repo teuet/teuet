@@ -1684,8 +1684,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	if run.Role == domain.RunWorker && !isShadow {
 		delta = run.ResumeBriefDelta
 	}
-	freshPrompt := resumePrompt(prompt, delta, "")
-	prompt = resumePrompt(prompt, delta, sessionID)
+	reference := a.stageReference(ctx, pull.Reference, tmpDir)
+	freshPrompt := reference + resumePrompt(prompt, delta, "")
+	prompt = reference + resumePrompt(prompt, delta, sessionID)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,

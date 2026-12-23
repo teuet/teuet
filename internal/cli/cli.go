@@ -56,7 +56,8 @@ Commands:
   first <item>              Put an item before the others of its rank
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
-  say <dossier> <text>      Append an informational note to a dossier
+  say <item> <text>         Append a note or decision (--decision, --replaces) to an item
+  decisions [--kr KR]       List valid decisions with author and date
   verdict                   Record a verdict
   verdict deny              Deny a relayed or delegated verdict
   approve <dossier>         Approve a dossier's current delivery

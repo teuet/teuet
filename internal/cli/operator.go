@@ -330,6 +330,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return steerOperation(p, rest)
 	case "say":
 		return sayOperation(p, rest)
+	case "decisions":
+		return decisionsOperation(p, rest)
 	case "verdict":
 		return verdictOperation(p, rest, "", false)
 	case "approve":
@@ -1310,23 +1312,32 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 // is unsupported. It reuses the ordinary steer pipeline, so it is attributed, audited,
 // and idempotent under --action-token exactly like `teuet steer --scope info` already is.
 func sayOperation(p *options, args []string) (parsedOp, error) {
-	p.maxPositional = 2
-	p.positionalUsage = "<dossier> <text>"
+	p.maxPositional, p.positionalUsage = 2, "<item> [<text>]"
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
+	decision := p.String("decision", "", "record this text as a decision; runs see it from their next lease on, never live")
+	replaces := p.String("replaces", "", "decision ID that this decision replaces")
 	var req steer.Request
-	var rawDossier domain.ID
+	var rawDossier, rawReplaces domain.ID
 	return p.build(args, func() error {
-		if len(p.positionals) != 2 {
-			return errors.New("usage: teuet say <dossier> <text>")
+		decText, rep := strings.TrimSpace(*decision), domain.ID(strings.TrimSpace(*replaces))
+		if rep != "" && decText == "" {
+			return errors.New("--replaces requires --decision")
+		}
+		rawReplaces = rep
+		text := decText
+		if decText != "" && len(p.positionals) != 1 || decText == "" && len(p.positionals) != 2 {
+			return errors.New("usage: teuet say <item> <text> | teuet say <item> --decision <text> [--replaces <decision>]")
 		}
 		rawDossier = domain.ID(strings.TrimSpace(p.positionals[0]))
-		text := strings.TrimSpace(p.positionals[1])
+		if decText == "" {
+			text = strings.TrimSpace(p.positionals[1])
+		}
 		if rawDossier == "" || text == "" {
-			return errors.New("say requires a dossier and nonempty message text")
+			return errors.New("say requires an item and nonempty message text")
 		}
 		req = steer.Request{
-			Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: true,
-			Payload: domain.SteerPayload{Note: &text}, ActionToken: strings.TrimSpace(*token),
+			Scope: domain.SteerInfo, Kind: domain.SteerAppendOnly, Live: decText == "",
+			Payload: domain.SteerPayload{Note: &text, Decision: decText != ""}, ActionToken: strings.TrimSpace(*token),
 		}
 		return nil
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -1334,16 +1345,60 @@ func sayOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
+		if rawReplaces != "" {
+			decs, err := s.l0.Decisions(ctx, nil)
+			if err != nil {
+				return opResult{}, err
+			}
+			ids := make([]domain.ID, len(decs))
+			for i, d := range decs {
+				ids[i] = d.ID
+			}
+			repID, err := matchID(domain.EntitySteer, rawReplaces, ids)
+			if err != nil {
+				return opResult{}, err
+			}
+			req.Payload.Replaces = &repID
+		}
 		req.DossierID = dossierID
 		res, err := s.l0.ApplySteer(ctx, s.actor, req)
 		if err != nil {
 			return opResult{}, notFound(domain.EntityDossier, dossierID, err)
+		}
+		if req.Payload.Decision && res.Steer != nil {
+			return opResult{data: res, text: fmt.Sprintf("decision %s recorded on item %s", shortID(res.Steer.ID), shortID(dossierID))}, nil
 		}
 		target := "no active run; it will reach the dossier's next run"
 		if res.Steer != nil && res.Steer.TargetRunID != nil {
 			target = "run " + shortID(*res.Steer.TargetRunID)
 		}
 		return opResult{data: res, text: fmt.Sprintf("said to dossier %s (%s)", shortID(dossierID), target)}, nil
+	})
+}
+
+func decisionsOperation(p *options, args []string) (parsedOp, error) {
+	kr := p.String("kr", "", "filter decisions to a key result (ID, handle, or alias)")
+	return p.build(args, nil, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		var krID *domain.ID
+		if raw := domain.ID(strings.TrimSpace(*kr)); raw != "" {
+			id, err := resolveID(ctx, s, domain.EntityKeyResult, raw)
+			if err != nil {
+				return opResult{}, err
+			}
+			krID = &id
+		}
+		decs, err := s.l0.Decisions(ctx, krID)
+		if err != nil {
+			return opResult{}, err
+		}
+		if len(decs) == 0 {
+			return opResult{data: decs, text: "no valid decisions"}, nil
+		}
+		lines := make([]string, len(decs))
+		for i, d := range decs {
+			lines[i] = fmt.Sprintf("%s  %s  %s  %s  %s", shortID(d.ID), d.CreatedAt.UTC().Format("2006-01-02"), d.Author.ID, shortID(d.DossierID), d.Text)
+		}
+		return opResult{data: decs, text: strings.Join(lines, "\n")}, nil
 	})
 }
 

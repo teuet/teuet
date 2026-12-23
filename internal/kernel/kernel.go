@@ -299,6 +299,8 @@ type PullLeaseResult struct {
 	ChangedPaths []string `json:",omitempty"`
 	// WallCap is the dossier wall-time cap when set; the node bounds one run by it.
 	WallCap *time.Duration `json:",omitempty"`
+	// Reference is the block about upstream items and decisions; the node adds it once to the prompt.
+	Reference dispatch.Reference `json:",omitzero"`
 }
 
 // HostL3Request compares Epoch with the observed selection for an acquisition
@@ -789,6 +791,7 @@ type Queries interface {
 	ViewEvidence(ctx context.Context, scope string, window domain.TimeRange) (domain.Evidence, error)
 	EvolutionView(context.Context) (domain.EvolutionView, error)
 	TeamView(context.Context, TeamFilter) (domain.TeamView, error)
+	Decisions(context.Context, *domain.ID) ([]domain.RecordedDecision, error)
 	L3Brief(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Brief, error)
 	L3Status(context.Context, domain.Principal) (domain.HostedL3Lease, error)
 	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,

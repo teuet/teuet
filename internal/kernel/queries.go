@@ -110,6 +110,30 @@ func consecutiveP0PushFailures(rows []domain.AuditRow) int {
 	return failures
 }
 
+func (s *service) Decisions(ctx context.Context, keyResultID *domain.ID) ([]domain.RecordedDecision, error) {
+	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.RecordedDecision, error) {
+		dossiers, err := r.Dossiers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		krByDossier := make(map[domain.ID]domain.ID, len(dossiers))
+		for _, d := range dossiers {
+			krByDossier[d.ID] = d.KRID
+		}
+		steers, err := r.AllSteers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := []domain.RecordedDecision{}
+		for _, st := range domain.ValidDecisions(steers) {
+			if krID := krByDossier[st.DossierID]; keyResultID == nil || *keyResultID == "" || krID == *keyResultID {
+				out = append(out, domain.RecordedDecision{ID: st.ID, DossierID: st.DossierID, KRID: krID, Author: st.Author, Text: redact(strings.TrimSpace(*st.Payload.Note)), Replaces: st.Payload.Replaces, CreatedAt: st.CreatedAt})
+			}
+		}
+		return out, nil
+	})
+}
+
 func (s *service) Outbox(ctx context.Context, after int64, limit int) ([]domain.OutboxRow, error) {
 	if after < 0 || limit <= 0 {
 		return nil, invalid("outbox needs a nonnegative cursor and positive limit")

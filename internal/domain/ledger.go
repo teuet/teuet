@@ -51,6 +51,37 @@ type SteerPayload struct {
 	RequiredCapabilities *[]string `json:"required_capabilities,omitempty"`
 	// DependsOn replaces dependencies on a goal_acceptance steer. An empty list clears them.
 	DependsOn *[]ID `json:"depends_on,omitempty"`
+	Decision  bool  `json:"decision,omitempty"`
+	Replaces  *ID   `json:"replaces,omitempty"`
+}
+
+// RecordedDecision is a valid (non-replaced) decision note on an item (SPEC §2.7).
+type RecordedDecision struct {
+	ID        ID        `json:"id"`
+	DossierID ID        `json:"dossier_id"`
+	KRID      ID        `json:"kr_id"`
+	Author    Principal `json:"author"`
+	Text      string    `json:"text"`
+	Replaces  *ID       `json:"replaces,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ValidDecisions returns non-replaced decision steers sorted by creation time, then ID.
+func ValidDecisions(steers []Steer) []Steer {
+	replaced := map[ID]bool{}
+	for _, s := range steers {
+		if s.Scope == SteerInfo && s.Payload.Decision && s.Payload.Replaces != nil {
+			replaced[*s.Payload.Replaces] = true
+		}
+	}
+	var out []Steer
+	for _, s := range steers {
+		if s.Scope == SteerInfo && s.Payload.Decision && s.Payload.Note != nil && strings.TrimSpace(*s.Payload.Note) != "" && !replaced[s.ID] {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b Steer) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID)) })
+	return out
 }
 
 const SteerClearModelTier ModelTier = "none"

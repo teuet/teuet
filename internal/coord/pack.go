@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -20,7 +19,6 @@ const bytesPerToken = 4
 type unit struct {
 	ctx      DossierContext
 	triggers []domain.WakeTrigger
-	deps     []domain.Dossier
 }
 
 func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.WakeTrigger) ([]unit, error) {
@@ -49,49 +47,23 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 		if steers == nil {
 			steers = []domain.Steer{}
 		}
+		// Decisions reach the coordinator only in the reference of its lease (SPEC §4.1).
+		steers = slices.DeleteFunc(steers, func(s domain.Steer) bool { return s.Payload.Decision })
 		sortSteers(steers)
 		triggers := append([]domain.WakeTrigger(nil), grouped[id]...)
 		sortTriggers(triggers)
-		deps, err := directDeps(ctx, tx, dossier)
-		if err != nil {
-			return nil, err
-		}
 		units = append(units, unit{
 			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers},
-			triggers: triggers, deps: deps,
+			triggers: triggers,
 		})
 	}
 	return units, nil
 }
 
-func directDeps(ctx context.Context, tx store.Tx, dossier domain.Dossier) ([]domain.Dossier, error) {
-	ids := domain.OrderedIDs(dossier.DependsOn)
-	deps := make([]domain.Dossier, 0, len(ids))
-	for _, id := range ids {
-		if id == "" || id == dossier.ID {
-			continue
-		}
-		dep, err := tx.Dossier(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("coord: load dependency %s: %w", id, err)
-		}
-		deps = append(deps, dep)
-	}
-	return deps, nil
-}
-
 func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
-	const envelope = len(`{"dossiers":[],"dependencies":[],"trigger_details":[]}`)
+	const envelope = len(`{"dossiers":[],"trigger_details":[]}`)
 	var packs []ContextPack
-	cur := ContextPack{ShardKey: shardKey}
-	// Members with size zero are triggered. Dependencies include their separating comma.
-	members := map[domain.ID]int{}
-	deps := map[domain.ID]domain.Dossier{}
-	depSizes := map[domain.ID]int{}
-	inputBytes, depBytes := envelope, 0
+	cur, size := ContextPack{ShardKey: shardKey}, envelope
 	for _, item := range units {
 		raw, err := json.Marshal(item.ctx)
 		if err != nil {
@@ -103,65 +75,28 @@ func splitPacks(shardKey string, units []unit) ([]ContextPack, error) {
 		}
 		detailJSON, _ := json.Marshal(details)
 		itemBytes := len(raw) + len(detailJSON) - 2 // The envelope already includes brackets.
-		for _, dep := range item.deps {
-			if depSizes[dep.ID] == 0 {
-				raw, err := json.Marshal(dep)
-				if err != nil {
-					return nil, fmt.Errorf("coord: estimate context: %w", err)
-				}
-				depSizes[dep.ID], deps[dep.ID] = len(raw)+1, dep
-			}
+		next := size + itemBytes + 2                // One comma each for dossiers and trigger details.
+		if len(cur.Triggered) > 0 && tokens(next) > DefaultContextCapTokens {
+			packs = append(packs, cur)
+			cur, size = ContextPack{ShardKey: shardKey}, envelope
 		}
-
-		id := item.ctx.Dossier.ID
-		for {
-			nextDeps := depBytes - members[id]
-			for _, dep := range item.deps {
-				if _, present := members[dep.ID]; !present {
-					nextDeps += depSizes[dep.ID]
-				}
-			}
-			nextInput := inputBytes + itemBytes
-			if len(cur.Triggered) > 0 {
-				nextInput += 2 // One comma each for dossiers and trigger details.
-			}
-			tokens := (nextInput + max(0, nextDeps-1) + bytesPerToken - 1) / bytesPerToken
-			if len(cur.Triggered) > 0 && tokens > DefaultContextCapTokens {
-				packs = append(packs, finishPack(cur, members, deps))
-				cur = ContextPack{ShardKey: shardKey}
-				clear(members)
-				inputBytes, depBytes = envelope, 0
-				continue
-			}
-			inputBytes, depBytes = nextInput, nextDeps
-			cur.EstimatedTokens = tokens
-			cur.Triggered = append(cur.Triggered, item.ctx)
-			cur.Triggers = append(cur.Triggers, item.triggers...)
-			members[id] = 0
-			for _, dep := range item.deps {
-				if _, present := members[dep.ID]; !present {
-					members[dep.ID] = depSizes[dep.ID]
-				}
-			}
-			break
+		if len(cur.Triggered) == 0 {
+			next = size + itemBytes
 		}
+		size, cur.EstimatedTokens = next, tokens(next)
+		cur.Triggered = append(cur.Triggered, item.ctx)
+		cur.Triggers = append(cur.Triggers, item.triggers...)
 	}
 	if len(cur.Triggered) > 0 {
-		packs = append(packs, finishPack(cur, members, deps))
+		packs = append(packs, cur)
+	}
+	for _, pack := range packs {
+		sortTriggers(pack.Triggers)
 	}
 	return packs, nil
 }
 
-func finishPack(pack ContextPack, members map[domain.ID]int, deps map[domain.ID]domain.Dossier) ContextPack {
-	sortTriggers(pack.Triggers)
-	for id, size := range members {
-		if size > 0 {
-			pack.DirectDeps = append(pack.DirectDeps, deps[id])
-		}
-	}
-	slices.SortFunc(pack.DirectDeps, func(a, b domain.Dossier) int { return cmp.Compare(a.ID, b.ID) })
-	return pack
-}
+func tokens(bytes int) int { return (bytes + bytesPerToken - 1) / bytesPerToken }
 
 func sortSteers(steers []domain.Steer) {
 	slices.SortFunc(steers, func(a, b domain.Steer) int {
