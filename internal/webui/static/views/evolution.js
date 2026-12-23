@@ -110,8 +110,7 @@ function liveSection(view, proposals, versions, asOf) {
   const sec = el('section', { class: 'section stack-sm', 'data-section': 'changed' });
   sec.appendChild(renderSectionHeader(t('evolution.liveTitle')));
 
-  // Cold-start banner, or a quiet one-line steady-state marker (SPEC §6.11)
-  if (view.cold_start_active) {
+  if (view.learned_routing && view.cold_start_active) {
     const untilText = view.cold_start_until
       ? t('evolution.coldStartUntil', { time: fmtTime(view.cold_start_until), relative: fmtRelative(view.cold_start_until, asOf) })
       : '';
@@ -120,9 +119,10 @@ function liveSection(view, proposals, versions, asOf) {
       el('span', {}, `${untilText}${t('evolution.coldStartBody')}`),
     ));
   } else {
-    sec.appendChild(el('div', { class: 'row wrap small', 'data-key': 'cold-start', 'data-cold-start': 'inactive' },
-      renderTonePill(t('evolution.coldStartDone'), 'ok'),
-      el('span', { class: 'muted' }, t('evolution.dualTrack')),
+    const off = !view.learned_routing;
+    sec.appendChild(el('div', { class: 'row wrap small', 'data-key': 'cold-start', 'data-cold-start': off ? 'recording-only' : 'inactive' },
+      renderTonePill(t(off ? 'evolution.recordingOnly' : 'evolution.coldStartDone'), off ? 'muted' : 'ok'),
+      el('span', { class: 'muted' }, off ? t('evolution.recordingOnlyBody', { cmd: 'teuet autonomy set --learned-routing on' }) : t('evolution.dualTrack')),
     ));
   }
 

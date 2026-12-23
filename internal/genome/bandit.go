@@ -56,12 +56,20 @@ func (m *manager) ScoreArms(ctx context.Context, r store.Reader, req ScoreReques
 	bucket := contextBucket(req.Dossier, req.Role)
 	armIndex, bucketRuns, hasExplicitWeights := indexBucketArms(payload.Arms, bucket)
 
-	if bucketRuns < payload.MinRunsForAutoRouting {
+	enabled, err := LearnedRoutingEnabled(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled || bucketRuns < payload.MinRunsForAutoRouting {
+		weights := payload.ReviewerWeights
+		if !enabled {
+			weights = nil
+		}
 		scored := make([]ScoredArm, len(ordered))
 		for i, cand := range ordered {
 			scored[i] = ScoredArm{
 				Candidate:  cand,
-				Score:      crossVendorMultiplier(payload.ReviewerWeights, req.Role, req.WorkerRuntime, cand.Runtime),
+				Score:      crossVendorMultiplier(weights, req.Role, req.WorkerRuntime, cand.Runtime),
 				StaticUsed: true,
 				RouterVer:  routerVer,
 			}
@@ -132,6 +140,10 @@ func (m *manager) UpdateRouterState(ctx context.Context, tx store.Tx, in RouterU
 		return domain.GenomeVersion{}, false, fmt.Errorf("read active router_state: %w", err)
 	}
 	at := domain.UTC(in.Now)
+	enabled, err := LearnedRoutingEnabled(ctx, tx)
+	if err != nil {
+		return domain.GenomeVersion{}, false, err
+	}
 	until, err := coldStartEnd(ctx, tx)
 	if err != nil {
 		return domain.GenomeVersion{}, false, err
@@ -165,7 +177,7 @@ func (m *manager) UpdateRouterState(ctx context.Context, tx store.Tx, in RouterU
 		Kind: domain.EventRouterUpdated, DossierID: dossierID,
 		Detail: domain.EventDetail{RelatedIDs: nonEmptyIDs(in.Run.ID)},
 	}
-	if at.Before(until) {
+	if !enabled || at.Before(until) {
 		raw, err := json.Marshal(o)
 		if err != nil {
 			return domain.GenomeVersion{}, false, err
@@ -180,7 +192,7 @@ func (m *manager) UpdateRouterState(ctx context.Context, tx store.Tx, in RouterU
 	if err != nil {
 		return domain.GenomeVersion{}, false, err
 	}
-	payload, last, samples, err := routerLearning(ctx, tx, active, versions, until)
+	payload, last, samples, err := routerLearning(ctx, tx, active, versions)
 	if err != nil {
 		return domain.GenomeVersion{}, false, err
 	}
@@ -328,16 +340,16 @@ func appendOverflow(overflows []RouterOverflowEvidence, patternKey string, reque
 
 // routerLearning folds durable observations over the last legacy shadow version.
 // Observations belong to their live baseline, so a rollback starts a fresh series.
-func routerLearning(ctx context.Context, r store.Reader, active domain.GenomeVersion, versions []domain.GenomeVersion, until time.Time) (domain.RouterStatePayload, time.Time, int, error) {
+func routerLearning(ctx context.Context, r store.Reader, active domain.GenomeVersion, versions []domain.GenomeVersion) (domain.RouterStatePayload, time.Time, int, error) {
 	base := selectRouterUpdateBase(active, versions)
 	payload, err := decodeRouterPayload(base)
 	last := base.CreatedAt
 	samples := int(base.Version - active.Version)
-	if err != nil || !active.CreatedAt.Before(until) {
+	if err != nil {
 		return payload, last, samples, err
 	}
 	events, err := r.Audit(ctx, store.AuditFilter{
-		Window: domain.TimeRange{From: active.CreatedAt, To: until},
+		Window: domain.TimeRange{From: active.CreatedAt},
 		Kinds:  []domain.EventKind{domain.EventRouterUpdated},
 	})
 	if err != nil {
@@ -380,14 +392,14 @@ func (m *manager) publishRouter(ctx context.Context, tx store.Tx, active domain.
 
 func (m *manager) publishColdStart(ctx context.Context, tx store.Tx, active domain.GenomeVersion, now time.Time) (bool, error) {
 	until, err := coldStartEnd(ctx, tx)
-	if err != nil || now.Before(until) || !active.CreatedAt.Before(until) {
+	if err != nil || now.Before(until) {
 		return false, err
 	}
 	versions, err := tx.GenomeVersions(ctx, domain.TrackRouterState)
 	if err != nil {
 		return false, err
 	}
-	payload, _, samples, err := routerLearning(ctx, tx, active, versions, until)
+	payload, _, samples, err := routerLearning(ctx, tx, active, versions)
 	if err != nil || samples == 0 {
 		return false, err
 	}
@@ -403,6 +415,10 @@ func (m *manager) CheckRouterRegression(ctx context.Context, tx store.Tx, now ti
 	}
 	if m.ids == nil {
 		return nil, errors.New("genome ID generator is not configured")
+	}
+	enabled, enabledSince, err := learnedRoutingSince(ctx, tx)
+	if err != nil || !enabled {
+		return nil, err
 	}
 	active, err := tx.ActiveGenome(ctx, domain.TrackRouterState)
 	if errors.Is(err, store.ErrNotFound) {
@@ -463,7 +479,7 @@ func (m *manager) CheckRouterRegression(ctx context.Context, tx store.Tx, now ti
 		}
 		switch r.RouterStateVer {
 		case active.Label:
-			if !r.EndedAt.Before(windowStart) {
+			if !r.EndedAt.Before(windowStart) && !r.StartedAt.Before(enabledSince) {
 				currentRuns = append(currentRuns, r)
 			}
 		case parent.Label:

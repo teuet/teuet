@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,59 +42,52 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 		fail(err)
 		return db, kernel.New(db, clock, ids, kernel.Config{}, nil, nil)
 	}
-	db, svc := open()
-	run(svc, "objective add --title Objective")
-	run(svc, "kr add --objective O1 --title Result")
-	run(svc, "dossier add --kr O1.KR1 --goal Deliver --no-repo")
-	snapshots := func(svc kernel.Service) [3][2]string {
-		t.Helper()
-		var values [3][2]string
-		for i, command := range []string{"goals", "status", "show O1.KR1.W1"} {
-			result := run(svc, command)
-			wire, err := json.Marshal(result.data)
-			fail(err)
-			if strings.Contains(string(wire), `"due_on"`) || strings.Contains(string(wire), `"deadline"`) {
-				t.Fatalf("unset fields appeared in %s: %s", command, wire)
-			}
-			values[i] = [2]string{result.text, string(wire)}
-		}
-		return values
-	}
-	before := snapshots(svc)
-	fail(db.Close())
-
-	// Recreate the previous schema around the existing rows and reopen through the migration runner.
+	// Build a pre-0014 ledger forward so its schema and recorded history agree.
 	raw, err := sql.Open("sqlite", path)
 	fail(err)
+	_, err = raw.ExecContext(ctx, "PRAGMA foreign_keys = OFF")
+	fail(err)
+	_, err = raw.ExecContext(ctx, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY CHECK (version > 0)) STRICT")
+	fail(err)
+	migrationsDir := filepath.Join("..", "store", "migrations")
+	entries, err := os.ReadDir(migrationsDir)
+	fail(err)
+	for _, entry := range entries {
+		if entry.Name() >= "0014_goal_dates.sql" {
+			continue
+		}
+		script, err := os.ReadFile(filepath.Join(migrationsDir, entry.Name()))
+		fail(err)
+		_, err = raw.ExecContext(ctx, string(script))
+		fail(err)
+		prefix, _, _ := strings.Cut(entry.Name(), "_")
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		fail(err)
+		_, err = raw.ExecContext(ctx, "INSERT INTO schema_migrations (version) VALUES (?)", version)
+		fail(err)
+	}
+	_, err = raw.ExecContext(ctx, "PRAGMA foreign_keys = ON")
+	fail(err)
 	_, err = raw.ExecContext(ctx, `
-  ALTER TABLE objectives DROP COLUMN owner;
-  ALTER TABLE objectives DROP COLUMN due_on;
-  ALTER TABLE key_results DROP COLUMN owner;
-  ALTER TABLE key_results DROP COLUMN due_on;
-  ALTER TABLE key_results DROP COLUMN target_value;
-  ALTER TABLE key_results DROP COLUMN current_value;
-  ALTER TABLE dossiers DROP COLUMN due_on;
-
-  ALTER TABLE dossier_dependencies DROP COLUMN kind;
-  ALTER TABLE dossiers DROP COLUMN order_json;
-  ALTER TABLE dossiers DROP COLUMN first_json;
-  DROP TABLE run_limits;
-  ALTER TABLE runs DROP COLUMN input_tokens;
-  ALTER TABLE runs DROP COLUMN cache_read_tokens;
-  ALTER TABLE runs DROP COLUMN output_tokens;
-  ALTER TABLE runs DROP COLUMN turns;
-  DELETE FROM schema_migrations WHERE version >= 14;
- `)
+		INSERT INTO objectives (id, title, priority, created_by, created_at, created_by_kind, ordinal, handle)
+			VALUES ('obj-1', 'Objective', 1, 'alice', 1, 'human', 1, 'O1');
+		INSERT INTO key_results (id, objective_id, title, paused, created_by, created_at, created_by_kind, ordinal, handle)
+			VALUES ('kr-1', 'obj-1', 'Result', 0, 'alice', 1, 'human', 1, 'O1.KR1');
+		INSERT INTO dossiers (id, kr_id, owner, rev, intent_rev, intent_goal, acceptance_json, intent_sha256, weight, repo_targets_json, state, waiting_on, attempts_json, rework_count, policy_pack_ver, approach, ordinal, handle, intent_title, created_by, created_by_kind, created_at, last_event_at)
+			VALUES ('dos-1', 'kr-1', 'alice', 1, 1, 'Deliver', '[]', ?, 'light', '[]', 'open', 'none', '[]', 0, 'default', '', 1, 'O1.KR1.W1', 'Deliver', 'alice', 'human', 1, 1);
+	`, strings.Repeat("0", 64))
 	fail(err)
 	fail(raw.Close())
-	db, svc = open()
+
+	db, svc := open()
 	t.Cleanup(func() { fail(db.Close()) })
 	fail(svc.Sweep(ctx))
-	if after := snapshots(svc); after != before {
-		for i := range before {
-			if after[i] != before[i] {
-				t.Errorf("view %d changed after upgrade\nBefore: %v\nAfter: %v", i, before[i], after[i])
-			}
+	for _, command := range []string{"goals", "status", "show O1.KR1.W1"} {
+		result := run(svc, command)
+		wire, err := json.Marshal(result.data)
+		fail(err)
+		if strings.Contains(string(wire), `"due_on"`) || strings.Contains(string(wire), `"deadline"`) {
+			t.Fatalf("unset fields appeared in %s: %s", command, wire)
 		}
 	}
 

@@ -416,7 +416,7 @@ Workers start at mid, or low for complexity S and mechanical rebases, with `min_
 
 Owners may supply a `source` and `date` (YYYY-MM-DD). Node doctor shows each effort's score, cost and tier basis, marks profiles matched or beaten at no higher cost, and flags dates over 30 days old. Attention retains reminders for missing model costs and unchanged declarations over 30 days old. It also shows at most one comparison of worker profiles when both have at least 20 counted revisions and the cheaper declared profile has an equal or higher first-pass rate: either at the same complexity tier, or when one worker profile used more than half of its runtime's tokens in the last 7 days and a cheaper declared profile of that same runtime matches or beats its overall first-pass rate. The reminder names both profiles, their rates and declared costs (and the 7-day runtime token share when triggered by share), is addressed to L3, and does not change or block dispatch.
 
-After `min_runs_for_auto_routing` (default 30) per context bucket (complexity, task type, repo tags, role), `router_state` scores arms by first-attempt acceptance penalized by normalized cost. Capability posteriors decay with a 14-day half-life and exploration defaults to 5% (bounded to 5–10%). The draw is seeded by the run ID and scored at the run's queue time, so every node that asks for a run sees the same one.
+When `learned_routing` (§9.10, off when absent) is on and a bucket (complexity, task type, repo tags, role) reaches `min_runs_for_auto_routing`, `router_state` scores arms by first-attempt acceptance penalized by normalized cost, seeded by run ID at queue time. While off, observations still record, no version or rollback publishes, and model choice keeps the static order without losing any published version.
 
 ### 4.4 Review policy
 - Every delivery gets one review round by default. Review is skipped for complexity S with a required command check and recorded file stats showing at most 200 changed lines. A resumed single-repository worker measures the complete delivery against the target commit resolved before execution. If the target cannot be resolved, the receipt contains no patch, file stats, or patch identity for that range.
@@ -741,7 +741,7 @@ The Evolution view derives, for each in-flight proposal, one plain-language `blo
 Automated processes (proposer, auditor, router, L2, L3) MUST NOT modify: **metric definitions** (including the failure taxonomy and hit definition), **evaluation sets**, **visibility thresholds** (Ask and alert thresholds, inbox tier rules), **audit trigger conditions**, and **budget caps**. Metric definitions carry `metric_def_ver` and are frozen during experiments. The autonomy envelope and the writing of autonomy policy (§9.10) are likewise human-only; no automated policy-writer exists.
 
 ### 6.11 Cold start
-Run **2 weeks** in shadow mode before any auto-promotion. Auto-routing per bucket starts at 30 runs; rule proposals at 50 confirmed dossiers. With insufficient samples, proposals argue from named cases, not statistics.
+Observations record from ledger seeding; the **2-week** shadow window counts from seeding. Learned routing defaults to recording only (no publish or rollback, static order kept; Evolution view and `teuet node doctor` report recording only and how to switch it on) until enabled with `teuet autonomy set --learned-routing on`, after which a post-window ledger can publish at once from recorded observations. With insufficient samples, proposals argue from named cases.
 
 ### 6.12 Statistical power (illustrative calculation, not data)
 For a two-arm comparison of proportions reducing an overturn rate from 0.30 to 0.20 at two-sided α = 0.05 and power 0.8: `n ≈ (1.96 + 0.84)² · (0.30·0.70 + 0.20·0.80) / 0.10² ≈ 290` dossiers per arm. Small teams rarely reach this quickly, which is why replay, shadow (paired), proximal metrics, and non-inferiority are the primary instruments and distal burden metrics serve only as version-level guardrails.
@@ -1080,7 +1080,7 @@ A required `human` acceptance check is a declared key decision: it gates the dos
 
 **Recovery before escalation.** A failed check, probe, or run triggers autonomous recovery first: the existing iteration, routing, and L2 paths (§4.2, §4.5). A failure MUST NOT by itself produce an Ask or a hold. Only a failure that leaves case (a) or (b) true does.
 
-**Authority envelope.** The envelope holds the acceptable uncertainty classes, the irreversible-action budget, and the irreversibility tolerance. It is stored in the `policy_pack` and applies to the whole team, not to one Objective. The policy function MUST read the envelope as input. The evolution loop MAY tune policy parameters only inside the envelope and MUST NOT widen it, so it can never raise its own ceiling. Only a human changes the envelope, with `teuet autonomy set` or by approving a proposal that carries the change (§6.7). Either creates a new pack version; existing items keep their pinned one (§6.6). The envelope and the policy-writing path belong to the forbidden zone (§6.10): no automated actor (proposer, auditor, router, L2, L3, or the circuit-breaker) writes policy or envelope data. The same holds for `other_vendor_wait_minutes`, which is stored next to the envelope: no automated actor makes it shorter or longer. It decides who reviews, not whether an effect proceeds, so it is read from the active pack and not from the item's pin (§4.3).
+**Authority envelope.** Stored in `policy_pack` for the whole team, the envelope holds acceptable uncertainty classes, irreversible-action budget, and irreversibility tolerance. The policy function MUST read it. Evolution MAY tune policy parameters inside it and MUST NOT widen it. Only a human changes the envelope (`teuet autonomy set` or an approved proposal, §6.7); existing items keep their pinned pack (§6.6). The envelope, policy-writing path, `other_vendor_wait_minutes`, and `learned_routing` are in the forbidden zone (§6.10); the latter two are read from the active pack (§4.3).
 
 **Damage floor.**
 - Prefer `reversible` or `staged-reversible` forms with automatic revert when one exists.
@@ -1184,7 +1184,7 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 
 ### 11.7 Schema baseline
 
-`internal/store/migrations/0001_baseline.sql` (SQLite) and `internal/store/pgmigrations/0001_baseline.sql` (Postgres) each hold the baseline ledger schema as a single file, squashed once from the original incremental migration sequences (SQLite 0001–0035, Postgres 0001–0029) after every ledger in the field had migrated past them. The subsequent migrations are `0002_node_upgrade.sql` and `0003_l3_journal.sql`; the append-only rule in `AGENTS.md` applies to the baseline file itself.
+`internal/store/migrations/0001_baseline.sql` (SQLite) and `internal/store/pgmigrations/0001_baseline.sql` (Postgres) each hold the baseline ledger schema as a single file, squashed once from the original incremental migration sequences (SQLite 0001–0035, Postgres 0001–0029) after every ledger in the field had migrated past them. Files `0001` through `0017` keep their names; new migrations are named `YYYYMMDDHHMM_<what>.sql` (the minute written) in both directories, and the append-only rule in `AGENTS.md` applies to the baseline file itself.
 
 ---
 
@@ -1396,7 +1396,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Start tier / escalation | Per role (§4.3) | Avoid top-tier by default | — (fixed in code) |
 | `review_rounds_max` | 1 | Review loops are costly | Pol |
 | Review default | on | Every delivery is reviewed (§4.4) | Pol |
-| `other_vendor_wait_minutes` | 30 (absent or 0); -1 waits without end | How long a review or audit waits for another vendor than the author's (§4.3), set with `teuet autonomy set` | H |
+| `other_vendor_wait_minutes` / `learned_routing` | 30 (0 default, -1 no end) / off (absent or false) | Human-only routing settings (§4.3, §6.11, §9.10), set with `teuet autonomy set` | H |
 | Blocking severities | P0, P1 with production scenario | Prevent nitpick loops | Pol |
 | `rework_escalation_threshold` | 2, also the fixed failure limit for merge retries (§4.9) | Converge or escalate | Pol |
 | Failure classes | 8 fixed | Comparable attribution | H |

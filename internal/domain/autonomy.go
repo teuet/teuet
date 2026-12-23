@@ -104,6 +104,9 @@ type AutonomyPolicy struct {
 	// OtherVendorWaitMinutes is how long a review waits for a vendor other than the author's
 	// (SPEC §4.3): 0 is the default, -1 waits without end. Human-only.
 	OtherVendorWaitMinutes int `json:"other_vendor_wait_minutes,omitempty"`
+	// LearnedRouting enables publishing and using learned router_state weights (SPEC §4.3, §6.11).
+	// Nil means unspecified on write (keep active) or off when absent in a stored pack. Human-only.
+	LearnedRouting *bool `json:"learned_routing,omitempty"`
 }
 
 // AutonomyParams are the deterministic policy function's tunable values; none is compiled in as a constant.
@@ -114,6 +117,11 @@ type AutonomyParams struct {
 
 // Acceptable reports whether the taxonomy marks the class acceptable to proceed on.
 func (p AutonomyPolicy) Acceptable(c UncertaintyClass) bool { return p.Taxonomy[c] }
+
+// LearnedRoutingEnabled reports whether learned routing is explicitly enabled.
+func (p AutonomyPolicy) LearnedRoutingEnabled() bool {
+	return p.LearnedRouting != nil && *p.LearnedRouting
+}
 
 func (r Reversibility) rank() int {
 	switch r {

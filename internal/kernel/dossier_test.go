@@ -43,6 +43,8 @@ func TestDossierComplexityBasisAndRouting(t *testing.T) {
 				ev := processorEvent(ids, domain.EventRouterUpdated, domain.EntityGenome, domain.ID(router.Label), nil, clock.at)
 				return tx.InsertGenomeVersion(ctx, router, ev)
 			}))
+			on := true
+			unwrap(svc.SetAutonomy(ctx, owner, domain.AutonomyPolicy{LearnedRouting: &on}))(t)
 
 			o := unwrap(svc.CreateObjective(ctx, owner, "Ship the fixture", 1))(t)
 			kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Meet acceptance"))(t)

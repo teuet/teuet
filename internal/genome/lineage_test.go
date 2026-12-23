@@ -63,11 +63,17 @@ func TestRouterTuningPromotionIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = at.Add(ShadowColdStartWindow)
+	autonomy := defaultAutonomy()
+	on := true
+	autonomy.LearnedRouting = &on
 	req := PromotePolicyRequest{
 		Layer: domain.LayerRouting, LadderRung: domain.LadderRouting, SkipJustification: "routing settings",
-		Diff: domain.PolicyDiff{Thresholds: &domain.PolicyThresholds{
-			MinRunsForAutoRouting: 1, CapabilityHalfLifeDays: 7, RouterStepCap: 0.04,
-		}},
+		Diff: domain.PolicyDiff{
+			Autonomy: &autonomy,
+			Thresholds: &domain.PolicyThresholds{
+				MinRunsForAutoRouting: 1, CapabilityHalfLifeDays: 7, RouterStepCap: 0.04,
+			},
+		},
 	}
 	faultWrites := 0
 	fault := New(lineageIDs(func() domain.ID {

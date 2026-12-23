@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -254,5 +255,90 @@ func TestUnprotectedRepoIsNotServed(t *testing.T) {
 	refs, err := merge.RunGit(ctx, bob, "for-each-ref", "refs/heads/teuet-probe-")
 	if err != nil || refs != "" {
 		t.Fatalf("temporary refs left by doctor: %q, %v", refs, err)
+	}
+}
+
+func TestDoctorReportsLearnedRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		withAuth bool
+		want     []string
+		absent   []string
+	}{
+		{
+			name:     "recording only",
+			status:   http.StatusOK,
+			body:     fmt.Sprintf(`{"contract_version":%d,"learned_routing":false,"cold_start_active":true,"cold_start_until":"2026-06-15T12:00:00Z"}`, domain.ReadContractVersion),
+			withAuth: true,
+			want:     []string{"learned routing", "ok", "recording only", "teuet autonomy set --learned-routing on"},
+			absent:   []string{"cold start until"},
+		},
+		{
+			name:     "on after cold start",
+			status:   http.StatusOK,
+			body:     fmt.Sprintf(`{"contract_version":%d,"learned_routing":true,"cold_start_active":false}`, domain.ReadContractVersion),
+			withAuth: true,
+			want:     []string{"learned routing", "ok", " on"},
+			absent:   []string{"recording only", "cold start until"},
+		},
+		{
+			name:     "on during cold start",
+			status:   http.StatusOK,
+			body:     fmt.Sprintf(`{"contract_version":%d,"learned_routing":true,"cold_start_active":true,"cold_start_until":"2026-06-15T12:00:00Z"}`, domain.ReadContractVersion),
+			withAuth: true,
+			want:     []string{"learned routing", "ok", "on (cold start until 2026-06-15 12:00 UTC)"},
+			absent:   []string{"recording only"},
+		},
+		{
+			name:     "view unavailable",
+			status:   http.StatusInternalServerError,
+			body:     `{"error":"unavailable"}`,
+			withAuth: true,
+			want:     []string{"learned routing", "ok", "state unavailable"},
+		},
+		{
+			name:     "no viewer token",
+			status:   http.StatusOK,
+			body:     `{}`,
+			withAuth: false,
+			want:     []string{"learned routing", "ok", "state unavailable"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/node/repositories":
+					fmt.Fprint(w, `{"result":[]}`)
+				case "/api/v1/views/evolution":
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			home, base := nodeConfigFixture(t, `{"isolate_user_config":true}`)
+			args := []string{"--home", home, "--server", server.URL, "--token-file", base.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"}
+			if tc.withAuth {
+				args = append(args, "--viewer-token-file", base.Target.tokenFile)
+			}
+			var out bytes.Buffer
+			if code := Run(t.Context(), args, nil, &out, &out); code != 0 {
+				t.Fatalf("node doctor exit %d: %s", code, &out)
+			}
+			got := out.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("doctor output missing %q:\n%s", w, got)
+				}
+			}
+			for _, a := range tc.absent {
+				if strings.Contains(got, a) {
+					t.Errorf("doctor output unexpectedly contains %q:\n%s", a, got)
+				}
+			}
+		})
 	}
 }

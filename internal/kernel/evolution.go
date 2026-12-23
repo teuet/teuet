@@ -437,6 +437,7 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			AsOf:              asOf,
 			ColdStartActive:   coldStartActive,
 			ColdStartUntil:    coldStartUntil,
+			LearnedRouting:    policy.Autonomy.LearnedRoutingEnabled(),
 			ActiveRouter:      activeRouter,
 			ActivePolicy:      activePolicy,
 			RouterTrajectory:  domain.NonNilSlice(routerVersions),

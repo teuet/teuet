@@ -507,6 +507,16 @@ const defaultWorkerMethodDirective = "Deliver the dossier goal and satisfy every
 	"Your node environment provides symbol-navigation and code-graph tooling for exploring the codebase; use it " +
 	"to find definitions, call sites, and usages before editing."
 
+// defaultReviewerDirective sets what may block a delivery, and that a further round judges only what changed.
+const defaultReviewerDirective = "Reject only when the goal or a required check is not met, or when ordinary use of this " +
+	"change fails, loses data or weakens security. A failure that needs a chain of unusual steps, or a state that no " +
+	"release ever had, is a note and does not block. If an earlier review of this goal revision exists: say for each of " +
+	"its findings whether it is settled, then review only what changed since; anything else is a note."
+
+// seededReviewerDirective is the text that ledgers were created with. A pack that still holds it was never
+// changed by a person and reads as the present default.
+const seededReviewerDirective = "Review the latest delivery for P0/P1 defects with concrete production failure scenarios."
+
 // defaultReviewFindingQualityLens is the one seeded review lens encoding the finding-quality
 // standard for the independent reviewer: every finding names a trigger, a mechanism, and an
 // observable effect; the risky behavior is reproduced with the smallest test before it is
@@ -548,7 +558,7 @@ func defaultPolicyPackPayload() domain.PolicyPackPayload {
 		Autonomy: defaultAutonomy(),
 		BriefTemplates: map[domain.RunRole]string{
 			domain.RunWorker:   defaultWorkerMethodDirective,
-			domain.RunReviewer: "Review the latest delivery for P0/P1 defects with concrete production failure scenarios.",
+			domain.RunReviewer: defaultReviewerDirective,
 			domain.RunCoordinator: "Decide patch, redesign, escalate_intent, or stop from scoped dossier evidence. " +
 				"When a worker stopped because the goal contradicts itself, the repository rules, or the existing schema, use escalate_intent to escalate to the supervisor with the worker's reason instead of ordering the same work again. " +
 				"Every numbered requirement in an intent needs its own required check: a probe, or kind human for docs or visuals; a check already passing on main is a guard, not fail-on-base. " +

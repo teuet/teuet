@@ -6,7 +6,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,10 +34,8 @@ func equal[T any](t *testing.T, got, want T) {
 	}
 }
 
-// TestMigrationVersionsAreUnique guards the REVISION bug class a same-numbered migration would
-// cause (silently skipped, or applied twice, by applyMigrations' version == i+1 check): for both
-// the SQLite and Postgres migration directories, every numeric version prefix appears exactly
-// once and versions are contiguous from 1 (SPEC §11.1).
+// TestMigrationVersionsAreUnique guards against two embedded migration files sharing
+// the same numeric version in either the SQLite or Postgres migration directory (SPEC §11.1).
 func TestMigrationVersionsAreUnique(t *testing.T) {
 	for _, dir := range []struct {
 		name    string
@@ -49,22 +46,16 @@ func TestMigrationVersionsAreUnique(t *testing.T) {
 	} {
 		files, err := dir.scripts.ReadDir(dir.name)
 		must(t, err)
-		seen := map[int]string{}
+		seen := map[int64]string{}
 		for _, file := range files {
-			prefix, _, found := strings.Cut(file.Name(), "_")
-			version, convErr := strconv.Atoi(prefix)
-			if !found || len(prefix) != 4 || convErr != nil {
+			version, ok := parseMigrationVersion(file.Name())
+			if !ok {
 				t.Fatalf("%s: invalid migration file name %q", dir.name, file.Name())
 			}
-			if other, ok := seen[version]; ok {
+			if other, dup := seen[version]; dup {
 				t.Fatalf("%s: version %d appears twice (%q and %q)", dir.name, version, other, file.Name())
 			}
 			seen[version] = file.Name()
-		}
-		for i := 1; i <= len(seen); i++ {
-			if _, ok := seen[i]; !ok {
-				t.Fatalf("%s: version %d is missing; versions must be contiguous from 1", dir.name, i)
-			}
 		}
 	}
 }

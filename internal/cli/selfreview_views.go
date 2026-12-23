@@ -272,6 +272,18 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	return b.String()
 }
 
+const learnedRoutingRecordingOnly = "recording only (switch on with `teuet autonomy set --learned-routing on`)"
+
+func learnedRoutingDetail(view domain.EvolutionView) string {
+	if !view.LearnedRouting {
+		return learnedRoutingRecordingOnly
+	}
+	if view.ColdStartActive && view.ColdStartUntil != nil {
+		return "on (cold start until " + view.ColdStartUntil.UTC().Format("2006-01-02 15:04 UTC") + ")"
+	}
+	return "on"
+}
+
 func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	var b strings.Builder
 	asOf := view.AsOf
@@ -284,7 +296,9 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 		fmt.Fprintf(&b, "Evolution (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
 	}
 
-	if view.ColdStartActive {
+	if !view.LearnedRouting {
+		fmt.Fprintf(&b, "  Learned routing: %s\n", learnedRoutingRecordingOnly)
+	} else if view.ColdStartActive {
 		until := ""
 		if view.ColdStartUntil != nil {
 			until = " (until " + view.ColdStartUntil.UTC().Format("2006-01-02 15:04 UTC") + ")"

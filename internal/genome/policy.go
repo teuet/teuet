@@ -160,6 +160,9 @@ func validateAutonomy(cur domain.AutonomyPolicy, actor domain.Principal, next do
 	if cur.OtherVendorWaitMinutes != next.OtherVendorWaitMinutes {
 		return fmt.Errorf("%w: autonomy_vendor_wait", ErrForbiddenZone)
 	}
+	if cur.LearnedRoutingEnabled() != next.LearnedRoutingEnabled() {
+		return fmt.Errorf("%w: autonomy_learned_routing", ErrForbiddenZone)
+	}
 	if cur.Envelope.Widens(next.Envelope) {
 		return fmt.Errorf("%w: autonomy_envelope", ErrForbiddenZone)
 	}
@@ -188,10 +191,15 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 
 	next := clonePolicyPayload(current)
 	if a := req.Diff.Autonomy; a != nil {
-		if err := validateAutonomy(current.Autonomy, actor, *a); err != nil {
+		merged := cloneAutonomy(*a)
+		if merged.LearnedRouting == nil && current.Autonomy.LearnedRouting != nil {
+			v := *current.Autonomy.LearnedRouting
+			merged.LearnedRouting = &v
+		}
+		if err := validateAutonomy(current.Autonomy, actor, merged); err != nil {
 			return domain.PolicyPackPayload{}, err
 		}
-		next.Autonomy = cloneAutonomy(*a)
+		next.Autonomy = merged
 	}
 
 	// Verifier scripts (rung 1).
@@ -521,6 +529,9 @@ func decodePolicyPack(gv domain.GenomeVersion, err error) (domain.GenomeVersion,
 	if err := json.Unmarshal([]byte(gv.PayloadJSON), &payload); err != nil {
 		return gv, domain.PolicyPackPayload{}, fmt.Errorf("decode policy_pack %q: %w", gv.Label, err)
 	}
+	if payload.BriefTemplates[domain.RunReviewer] == seededReviewerDirective {
+		payload.BriefTemplates[domain.RunReviewer] = defaultReviewerDirective
+	}
 	return gv, payload, nil
 }
 
@@ -620,6 +631,10 @@ func clonePolicyPayload(p domain.PolicyPackPayload) domain.PolicyPackPayload {
 func cloneAutonomy(a domain.AutonomyPolicy) domain.AutonomyPolicy {
 	a.Envelope.AcceptableUncertainties = slices.Clone(a.Envelope.AcceptableUncertainties)
 	a.Taxonomy = maps.Clone(a.Taxonomy)
+	if a.LearnedRouting != nil {
+		v := *a.LearnedRouting
+		a.LearnedRouting = &v
+	}
 	return a
 }
 

@@ -215,13 +215,28 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	}
 	reload := func() {
 		defer a.reloadMu.Unlock()
+		defer a.setJoiningPools(nil)
 		a.reloadConfig(ctx, data, next)
 	}
+	// A joining pool is probed before the reload switches to it. This heartbeat already names it:
+	// L0 may receive it after that probe.
+	a.setJoiningPools(next.Runtimes)
 	if a.hostL3 != nil {
 		reload() // qualifies nothing, and no tick may read the session's settings meanwhile
 		return
 	}
 	a.reloads.Go(reload)
+}
+
+func (a *agent) setJoiningPools(specs []RuntimeSpec) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.joiningPools = nil
+	for _, spec := range specs {
+		if spec.PoolID != "" {
+			a.joiningPools = append(a.joiningPools, spec.PoolID)
+		}
+	}
 }
 
 // readConfig returns the part of ConfigFile this process uses. data is nil if it cannot be read.
@@ -298,20 +313,6 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 		a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
 		return
 	}
-	// A joining pool is probed before the switch below. Heartbeats must name it by then.
-	var joining []domain.ID
-	for _, spec := range needQualify {
-		if spec.PoolID != "" {
-			joining = append(joining, spec.PoolID)
-		}
-	}
-	setJoining := func(ids []domain.ID) {
-		a.mu.Lock()
-		a.joiningPools = ids
-		a.mu.Unlock()
-	}
-	setJoining(joining)
-	defer setJoining(nil)
 	closeStaged := func() {
 		for _, rt := range staged {
 			_ = rt.Close()

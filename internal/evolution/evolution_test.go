@@ -463,6 +463,18 @@ func TestRouterOverflowProposalNarrowDiff(t *testing.T) {
 	// Past the 2-week shadow cold start, the very first observation for a new arm can
 	// already exceed the step cap (target vs. the 0.5 default prior).
 	live := baseTime.Add(genome.ShadowColdStartWindow + 24*time.Hour)
+	f.update(func(tx store.Tx) error {
+		_, autonomy, err := genome.ReadAutonomyPolicy(t.Context(), tx, "")
+		if err != nil {
+			return err
+		}
+		on := true
+		autonomy.LearnedRouting = &on
+		_, err = f.gm.PromotePolicyPack(t.Context(), tx, human, genome.PromotePolicyRequest{
+			Layer: domain.LayerPolicy, LadderRung: domain.LadderProbe, Diff: domain.PolicyDiff{Autonomy: &autonomy},
+		}, live)
+		return err
+	})
 	for i, dossierID := range []domain.ID{"d-1", "d-2", "d-1"} {
 		f.update(func(tx store.Tx) error {
 			_, applied, err := f.gm.UpdateRouterState(t.Context(), tx, genome.RouterUpdateInput{
@@ -870,4 +882,29 @@ func testCanaryExposure(t *testing.T, policyDeviation, instructionDrift bool) {
 		}
 		return nil
 	})
+}
+
+func TestTrackStatusRecordingOnly(t *testing.T) {
+	f := newEvoFixture(t)
+	until := baseTime.Add(genome.ShadowColdStartWindow)
+	var view domain.EvolutionView
+	if err := f.db.View(t.Context(), func(r store.Reader) error {
+		active, err := f.gm.Active(t.Context(), r, domain.TrackRouterState)
+		if err != nil {
+			return err
+		}
+		view, err = evolution.WithTrackStatus(t.Context(), r, domain.EvolutionView{
+			ColdStartActive: true, ColdStartUntil: &until, ActiveRouter: &active,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := view.TrackStatus[domain.TrackRouterState]
+	if !strings.Contains(strings.ToLower(got), "recording only") || !strings.Contains(got, "teuet autonomy set --learned-routing on") {
+		t.Fatalf("router track status = %q, want recording only and switch-on command", got)
+	}
+	if strings.Contains(strings.ToLower(got), "until") {
+		t.Fatalf("router track status must not say until: %q", got)
+	}
 }

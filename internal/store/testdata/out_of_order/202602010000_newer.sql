@@ -1,0 +1,1 @@
+CREATE TABLE t_newer (id INTEGER PRIMARY KEY);

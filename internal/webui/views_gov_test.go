@@ -249,6 +249,23 @@ func TestWebGovBrowserViews(t *testing.T) {
 		if got := browser.EvalString(t, `String(document.querySelector('[data-proposal-id="prop-1"]').innerText.includes('awaiting human decision'))`); got != "true" {
 			t.Errorf("awaiting_approval proposal must render an awaiting-human status")
 		}
+
+		// With learned routing off (default), Evolution says recording only and how to switch it on, not cold start until.
+		mock.evolution.LearnedRouting = false
+		browser.Navigate(t, srv.URL+"/#/efficiency")
+		browser.WaitSelector(t, `[data-view="efficiency"]`)
+		browser.Navigate(t, srv.URL+"/#/evolution")
+		browser.WaitSelector(t, `[data-cold-start="recording-only"]`)
+		offText := browser.EvalString(t, `document.querySelector('[data-key="cold-start"]').innerText`)
+		for _, want := range []string{"recording only", "teuet autonomy set --learned-routing on"} {
+			if !strings.Contains(offText, want) {
+				t.Errorf("recording-only banner missing %q: %q", want, offText)
+			}
+		}
+		if strings.Contains(strings.ToLower(offText), "cold-start") || strings.Contains(strings.ToLower(offText), "until") {
+			t.Errorf("recording-only banner must not mention cold-start until: %q", offText)
+		}
+		mock.evolution.LearnedRouting = true
 		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-view="evolution"] [data-action], [data-view="evolution"] input, [data-view="evolution"] textarea').length)`); n != "0" {
 			t.Errorf("evolution view rendered %s write controls, want 0", n)
 		}
@@ -623,6 +640,7 @@ func newGovMockState() *govMockState {
 		AsOf:             now,
 		ColdStartActive:  true,
 		ColdStartUntil:   &coldUntil,
+		LearnedRouting:   true,
 		ActiveRouter:     &rv2,
 		ActivePolicy:     &pv2,
 		RouterTrajectory: []domain.GenomeVersion{rv1, rv2},
