@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -341,4 +342,152 @@ func TestDoctorReportsLearnedRouting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNodeDoctorNotesUnconfiguredNotifier(t *testing.T) {
+	run := func(t *testing.T, configured bool) (int, string) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/deadman/notifier-status" {
+				if configured {
+					_, _ = w.Write([]byte(`{"result":{"configured":true}}`))
+				} else {
+					_, _ = w.Write([]byte(`{"result":{"configured":false}}`))
+				}
+				return
+			}
+			_, _ = w.Write([]byte(`{"result":[]}`))
+		}))
+		defer server.Close()
+		home, cfg := nodeConfigFixture(t, "{}")
+		var out bytes.Buffer
+		code := Run(t.Context(), []string{"--home", home, "--server", server.URL, "--token-file", cfg.Target.tokenFile, "node", "doctor", "--node", "alice-node", "--text"},
+			nil, &out, &out)
+		return code, out.String()
+	}
+
+	t.Run("unconfigured notifier is a one-line note, not a failure", func(t *testing.T) {
+		code, out := run(t, false)
+		if code != 0 {
+			t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
+		}
+		var matches []string
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if strings.HasPrefix(line, "notifier ") {
+				matches = append(matches, line)
+			}
+		}
+		if len(matches) != 1 {
+			t.Fatalf("want one notifier line, got %d:\n%s", len(matches), out)
+		}
+		for _, want := range []string{"no notify command", "page", "supervisor", "--notifier"} {
+			if !strings.Contains(matches[0], want) {
+				t.Errorf("notifier line %q missing %q", matches[0], want)
+			}
+		}
+	})
+
+	t.Run("configured notifier omits the note", func(t *testing.T) {
+		code, out := run(t, true)
+		if code != 0 {
+			t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
+		}
+		if strings.Contains(out, "no notify command") {
+			t.Fatalf("unexpected notifier note when configured:\n%s", out)
+		}
+	})
+
+	t.Run("local unix-socket watcher through defaultNodeRunDeps", func(t *testing.T) {
+		runSocket := func(t *testing.T, handler http.HandlerFunc) (int, string) {
+			t.Helper()
+			home, err := os.MkdirTemp("", "teuet-doc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(home) })
+			if err := os.Chmod(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "node.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tokenPath := defaultNodeTokenPath(home, "alice-node")
+			if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tokenPath, []byte("node-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("unix", filepath.Join(home, socketName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &http.Server{Handler: handler}
+			go func() { _ = srv.Serve(ln) }()
+			t.Cleanup(func() { _ = srv.Close() })
+
+			var out bytes.Buffer
+			code := Run(t.Context(), []string{"--home", home, "node", "doctor", "--node", "alice-node", "--text"}, nil, &out, &out)
+			return code, out.String()
+		}
+
+		t.Run("unconfigured notifier prints one-line note", func(t *testing.T) {
+			code, out := runSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/deadman/notifier-status" {
+					_, _ = w.Write([]byte(`{"result":{"configured":false}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"result":[]}`))
+			})
+			if code != 0 {
+				t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
+			}
+			var matches []string
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				if strings.HasPrefix(line, "notifier ") {
+					matches = append(matches, line)
+				}
+			}
+			if len(matches) != 1 {
+				t.Fatalf("want one notifier line, got %d:\n%s", len(matches), out)
+			}
+			for _, want := range []string{"no notify command", "page", "supervisor", "--notifier"} {
+				if !strings.Contains(matches[0], want) {
+					t.Errorf("notifier line %q missing %q", matches[0], want)
+				}
+			}
+		})
+
+		t.Run("configured notifier omits the note", func(t *testing.T) {
+			code, out := runSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/deadman/notifier-status" {
+					_, _ = w.Write([]byte(`{"result":{"configured":true}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"result":[]}`))
+			})
+			if code != 0 {
+				t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
+			}
+			if strings.Contains(out, "notifier ") {
+				t.Fatalf("unexpected notifier line when configured:\n%s", out)
+			}
+		})
+
+		t.Run("unreadable status is reported instead of treated as configured", func(t *testing.T) {
+			code, out := runSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/deadman/notifier-status" {
+					http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write([]byte(`{"result":[]}`))
+			})
+			if code != 0 {
+				t.Fatalf("doctor exited %d, want 0:\n%s", code, out)
+			}
+			if !strings.Contains(out, "notifier status unavailable") {
+				t.Fatalf("expected unavailable notifier status note, got:\n%s", out)
+			}
+		})
+	})
 }

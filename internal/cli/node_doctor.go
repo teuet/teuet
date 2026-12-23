@@ -245,6 +245,38 @@ func checkRunLimit(node *domain.NodeStatus) doctorCheck {
 	return check
 }
 
+func checkServerNotifier(ctx context.Context, client nodeagent.KernelClient) (doctorCheck, bool) {
+	statusClient, ok := client.(interface {
+		NotifierStatus(context.Context) (domain.NotifierStatus, error)
+	})
+	if !ok {
+		return doctorCheck{
+			Name:    "notifier",
+			OK:      true,
+			Warning: true,
+			Detail:  "notifier status unavailable from this client",
+		}, true
+	}
+	status, err := statusClient.NotifierStatus(ctx)
+	if err != nil {
+		return doctorCheck{
+			Name:    "notifier",
+			OK:      true,
+			Warning: true,
+			Detail:  fmt.Sprintf("notifier status unavailable: %s", redactedError(err)),
+		}, true
+	}
+	if status.Configured {
+		return doctorCheck{}, false
+	}
+	return doctorCheck{
+		Name:    "notifier",
+		OK:      true,
+		Warning: true,
+		Detail:  "no notify command is set up; questions and reports are then seen only on the page and by the supervisor (set --notifier on teuet watch/serve to change this)",
+	}, true
+}
+
 // logDoctorWarnings runs the same checks `teuet node doctor` reports and logs one
 // line per warning or failed check, without blocking `node run` (SPEC §9.3): a joining machine
 // should see its environment traps, not be refused work over them.
@@ -292,6 +324,11 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 		}
 	}
 	checks := nodeDoctorChecks(ctx, cfg, registered, regErr, true)
+	if regErr == nil {
+		if note, ok := checkServerNotifier(ctx, client); ok {
+			checks = append(checks, note)
+		}
+	}
 	if len(cfg.Runtimes) > 0 {
 		host := deps.newHost()
 		// The environment report starts with runtime checks, in declaration order.

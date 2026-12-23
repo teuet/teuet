@@ -90,6 +90,8 @@ func doctorForNode(t *testing.T, isolate bool, fields string) []doctorCheck {
 		switch r.URL.Path {
 		case "/node/repositories":
 			fmt.Fprint(w, `{"result":[]}`)
+		case "/deadman/notifier-status":
+			fmt.Fprint(w, `{"result":{"configured":true}}`)
 		case "/api/v1/views/now":
 			fmt.Fprintf(w, `{"contract_version":%d,"nodes":{"value":[{"id":"node-test",%s}]}}`, domain.ReadContractVersion, fields)
 		default:

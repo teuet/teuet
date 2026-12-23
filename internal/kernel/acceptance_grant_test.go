@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -394,7 +395,10 @@ func TestDelegatedApprovalIsRecordedAsSupervisor(t *testing.T) {
 	equal(t, "item view principal", view.Verdicts[0].Principal, aliceL3)
 	equal(t, "item view grant_ref", view.Verdicts[0].GrantRef, string(grant.ID))
 
-	// Daily digest includes the delegated approval for alice.
+	// Daily digest includes the delegated approval for alice when a notifier is configured.
+	f.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+		return true, "", nil
+	}
 	check(t, f.svc.Sweep(ctx))
 	digests := unwrap(f.svc.Digests(ctx, domain.DigestRelayedDaily))(t)
 	equal(t, "one daily digest", len(digests), 1)

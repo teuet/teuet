@@ -3,12 +3,16 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
+	"github.com/teuet/teuet/internal/steer"
+	"github.com/teuet/teuet/internal/store"
 )
 
 // TestP1BatchHeldDuringQuietHoursThenDelivered covers a P1 alert opened at 23:00 member-local
@@ -114,6 +118,9 @@ func TestP0IgnoresQuietHoursAndCopiesAwakeDeputy(t *testing.T) {
 // instant getting distinct period keys for their own local dates (SPEC §7.4, §7.6-§7.7, §8.2).
 func TestDailyDigestKeyedOnMemberTimezone(t *testing.T) {
 	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+		return true, "", nil
+	}
 	ctx := t.Context()
 
 	unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: owner.ID, Timezone: "Asia/Tokyo"}))(t)
@@ -184,4 +191,217 @@ func TestUrgentAskIsPushedOnOpen(t *testing.T) {
 	unwrap(ff.svc.OpenAsk(ctx, owner, req))(t)
 	equal(t, "push count during bob's quiet hours", len(pushed), 3)
 	equal(t, "explicit P0 push", pushed[2], "P0:"+req.Question)
+}
+
+func TestNotifierGatedDigestsAndPushes(t *testing.T) {
+	t.Run("without a notifier L0 makes no digests or pushes while keeping questions, alerts and findings", func(t *testing.T) {
+		ctx := t.Context()
+		db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+		t.Cleanup(func() { check(t, db.Close()) })
+		clock := &manualClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
+		ids := &sequentialIDs{}
+		svc := New(db, clock, ids, Config{
+			LocalOwner: owner.ID,
+			Inbox:      inbox.New(ids),
+			Audit:      audit.New(ids),
+		}, steer.New(ids), nil)
+		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
+		o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
+		kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "Result"))(t)
+		d := unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
+		}))(t)
+		ask := unwrap(svc.OpenAsk(ctx, owner, AskRequest{
+			Kind: domain.AskIrreversibleRisk, Addressee: "alice", Tier: domain.InboxP0,
+			DossierIDs: []domain.ID{d.ID}, Question: "Ship release?", Options: []string{"yes", "no"},
+			TimeoutDefault: domain.TimeoutPark,
+		}))(t)
+		alert := unwrap(svc.RecordDeadmanAlert(ctx, owner, DeadmanAlertRequest{
+			PeriodKey: "2030-06-01", Addressee: "alice", Message: "deadman check",
+		}))(t)
+		auditorRun := domain.Run{
+			ID: "run-auditor-1", DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunAuditor,
+			Runtime: "fake", Model: ptr("test"), PoolID: "pool-1", LeaseEpoch: 1,
+			NodeID: "node-1", RouterStateVer: "router-v1", PolicyPackVer: "p", StartedAt: clock.at,
+		}
+		check(t, db.Update(ctx, func(tx store.Tx) error {
+			return tx.InsertRun(ctx, auditorRun, domain.AuditRow{
+				EventID: "ev-auditor-1", Kind: domain.EventRunStarted, EntityKind: domain.EntityRun,
+				EntityID: auditorRun.ID, DossierID: &d.ID, Actor: l0, At: clock.at,
+			})
+		}))
+		findings := unwrap(svc.SubmitAuditFindings(ctx, l0, SubmitAuditFindingsRequest{
+			RunID: auditorRun.ID, LeaseEpoch: auditorRun.LeaseEpoch,
+			Findings: []audit.FindingDraft{{
+				DossierID: d.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP0,
+				Scope: "s", EvidenceRefs: []string{"x"}, RecommendedAction: "Keep finding recorded",
+			}},
+		}))(t)
+
+		check(t, svc.Sweep(ctx))
+		clock.at = clock.at.Add(4 * time.Hour)
+		check(t, svc.Sweep(ctx))
+
+		equal(t, "no digests created", len(unwrap(svc.Digests(ctx, ""))(t)), 0)
+		events := unwrap(svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
+			domain.EventDigestSent, domain.EventDigestRelayedSent, domain.EventInboxPushRequested,
+		}}))(t)
+		equal(t, "no digest or push events", len(events), 0)
+		check(t, db.View(ctx, func(r store.Reader) error {
+			gotAsk, err := r.Ask(ctx, ask.ID)
+			if err != nil {
+				return err
+			}
+			equal(t, "question stays open", gotAsk.State, domain.AskOpen)
+			alerts, err := r.Alerts(ctx, nil)
+			if err != nil {
+				return err
+			}
+			equal(t, "alert stays recorded", slices.ContainsFunc(alerts, func(a domain.Alert) bool { return a.ID == alert.ID }), true)
+			storedFindings, err := r.AuditFindings(ctx, nil)
+			if err != nil {
+				return err
+			}
+			equal(t, "finding stays recorded", len(storedFindings), len(findings))
+			return nil
+		}))
+	})
+
+	t.Run("with a notifier digests and P0 pushes are created and sent", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		var pushes []string
+		ff.svc.(*service).cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+			pushes = append(pushes, text)
+			return true, "", nil
+		}
+		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: ff.kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
+		}))(t)
+		unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
+			Kind: domain.AskIrreversibleRisk, Addressee: "alice", Tier: domain.InboxP0,
+			DossierIDs: []domain.ID{d.ID}, Question: "Ship release?", Options: []string{"yes", "no"},
+			TimeoutDefault: domain.TimeoutPark,
+		}))(t)
+		check(t, ff.svc.Sweep(ctx))
+
+		daily := unwrap(ff.svc.Digests(ctx, "daily"))(t)
+		p1 := unwrap(ff.svc.Digests(ctx, "p1_batch"))(t)
+		equal(t, "daily digests created", len(daily) > 0, true)
+		equal(t, "p1 digests created", len(p1) > 0, true)
+		equal(t, "notifier received pushes", len(pushes) >= 3, true)
+		equal(t, "daily digest delivered", daily[0].Delivered, true)
+	})
+
+	t.Run("setting up a notifier later starts with the current period and sends nothing from earlier periods", func(t *testing.T) {
+		ff := newFleetFixture(t)
+		ctx := t.Context()
+		unwrap(ff.svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
+		d := unwrap(ff.svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: ff.kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
+		}))(t)
+		ff.clock.at = time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)
+		unwrap(ff.svc.OpenAsk(ctx, owner, AskRequest{
+			Kind: domain.AskProductTradeoff, Addressee: "alice", Tier: domain.InboxP1,
+			DossierIDs: []domain.ID{d.ID}, Question: "Question while off", Options: []string{"yes", "no"},
+			TimeoutDefault: domain.TimeoutKeepWaiting,
+		}))(t)
+		check(t, ff.svc.Sweep(ctx))
+		equal(t, "nothing before notifier", len(unwrap(ff.svc.Digests(ctx, ""))(t)), 0)
+
+		var pushes []string
+		ff.svc.(*service).cfg.Notifier = func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+			pushes = append(pushes, text)
+			return true, "", nil
+		}
+		ff.clock.at = time.Date(2030, 6, 2, 9, 0, 0, 0, time.UTC)
+		check(t, ff.svc.Sweep(ctx))
+		for _, dg := range unwrap(ff.svc.Digests(ctx, "daily"))(t) {
+			equal(t, "daily digest starts at current period", dg.PeriodKey, "2030-06-02")
+			equal(t, "daily digest delivered", dg.Delivered, true)
+		}
+		for _, dg := range unwrap(ff.svc.Digests(ctx, "p1_batch"))(t) {
+			equal(t, "p1 digest starts at current period", dg.PeriodKey, "2030-06-02-p2")
+			equal(t, "p1 digest delivered", dg.Delivered, true)
+		}
+		equal(t, "notifier received current period pushes", len(pushes) >= 2, true)
+	})
+
+	t.Run("unsent digest is retried within its period and closed once its period ends", func(t *testing.T) {
+		ctx := t.Context()
+		db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
+		t.Cleanup(func() { check(t, db.Close()) })
+		clock := &manualClock{at: time.Date(2030, 6, 1, 9, 0, 0, 0, time.UTC)}
+		ids := &sequentialIDs{}
+		newSvc := func(notify inbox.NotifyFunc) Service {
+			return New(db, clock, ids, NewFleetConfig(db, clock, ids, notify, time.Minute), nil, nil)
+		}
+
+		reject := func(_ context.Context, _ domain.InboxTier, _ string) (bool, string, error) {
+			return false, "down", nil
+		}
+		svc := newSvc(reject)
+		unwrap(svc.UpsertMember(ctx, owner, UpsertMemberRequest{MemberID: "alice", Timezone: "UTC"}))(t)
+		obj := unwrap(svc.CreateObjective(ctx, owner, "Obj", 1))(t)
+		kr := unwrap(svc.CreateKeyResult(ctx, owner, obj.ID, "KR"))(t)
+		unwrap(svc.CreateDossier(ctx, owner, domain.DossierDraft{
+			KRID: kr.ID, Owner: "alice", Intent: domain.IntentDraft{Goal: "Alice work"},
+		}))(t)
+
+		// 2030-06-01 09:00: daily (2030-06-01) and P1 (2030-06-01-p2) both fail.
+		check(t, svc.Sweep(ctx))
+		for _, dg := range unwrap(svc.Digests(ctx, ""))(t) {
+			equal(t, "initial digest undelivered", dg.Delivered, false)
+		}
+
+		// Still in 2030-06-01-p2 after restart: retry delivers both.
+		var pushes []string
+		okNotify := func(_ context.Context, _ domain.InboxTier, text string) (bool, string, error) {
+			pushes = append(pushes, text)
+			return true, "", nil
+		}
+		clock.at = time.Date(2030, 6, 1, 9, 30, 0, 0, time.UTC)
+		check(t, newSvc(okNotify).Sweep(ctx))
+		equal(t, "in-period retry delivers both digests", len(pushes), 2)
+		for _, dg := range unwrap(svc.Digests(ctx, ""))(t) {
+			equal(t, "retried digest delivered", dg.Delivered, true)
+		}
+
+		// Next day 2030-06-02 09:00: fail both daily (2030-06-02) and P1 (2030-06-02-p2).
+		clock.at = time.Date(2030, 6, 2, 9, 0, 0, 0, time.UTC)
+		check(t, newSvc(reject).Sweep(ctx))
+
+		// Advance past P1 period (to 12:30 -> 2030-06-02-p3) while daily 2030-06-02 is still current.
+		pushes = nil
+		clock.at = time.Date(2030, 6, 2, 12, 30, 0, 0, time.UTC)
+		check(t, newSvc(okNotify).Sweep(ctx))
+		// Only still-current daily (2030-06-02) + new P1 (2030-06-02-p3) are sent; expired 2030-06-02-p2 is closed.
+		equal(t, "expired P1 not sent; current daily and new P1 sent", len(pushes), 2)
+		p1Digests := unwrap(svc.Digests(ctx, "p1_batch"))(t)
+		var expiredP1 domain.Digest
+		for _, dg := range p1Digests {
+			if dg.PeriodKey == "2030-06-02-p2" {
+				expiredP1 = dg
+			}
+		}
+		equal(t, "expired P1 stays undelivered", expiredP1.Delivered, false)
+		equal(t, "expired P1 closed as period_expired", expiredP1.Unavailable, digestPeriodExpired)
+
+		// Next day 2030-06-03 09:00: fail daily (2030-06-03), then jump to 2030-06-04 09:00 with working notifier.
+		clock.at = time.Date(2030, 6, 3, 9, 0, 0, 0, time.UTC)
+		check(t, newSvc(reject).Sweep(ctx))
+		pushes = nil
+		clock.at = time.Date(2030, 6, 4, 9, 0, 0, 0, time.UTC)
+		check(t, newSvc(okNotify).Sweep(ctx))
+		equal(t, "expired daily and P1 not sent; only 2030-06-04 digests sent", len(pushes), 2)
+		var expiredDaily domain.Digest
+		for _, dg := range unwrap(svc.Digests(ctx, "daily"))(t) {
+			if dg.PeriodKey == "2030-06-03" {
+				expiredDaily = dg
+			}
+		}
+		equal(t, "expired daily stays undelivered", expiredDaily.Delivered, false)
+		equal(t, "expired daily closed as period_expired", expiredDaily.Unavailable, digestPeriodExpired)
+	})
 }

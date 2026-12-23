@@ -22,9 +22,6 @@ const (
 	// DigestDaily and DigestP1Batch are the ledger kinds for dead-man and batched digests.
 	DigestDaily   = "daily"
 	DigestP1Batch = "p1_batch"
-
-	// NotifierUnconfigured is the K7 reason when no push channel is configured (SPEC §7.4).
-	NotifierUnconfigured = "notifier_unconfigured"
 )
 
 // Lifecycle applies safe Ask-timeout effects (park or escalate) within the caller's transaction
@@ -40,8 +37,8 @@ type TimeoutResult struct {
 	TimedOut []domain.Ask
 }
 
-// NotifyFunc optionally pushes a P0 item or digest to a secondary notification channel (SPEC §7.4, §8.2).
-// When nil, the digest row is still persisted and marked unavailable with reason "notifier_unconfigured" (SPEC §1.3 K7).
+// NotifyFunc pushes a P0 item or digest to a secondary notification channel (SPEC §7.4, §8.2).
+// When nil, L0 creates no digest and queues no push-only message.
 type NotifyFunc func(ctx context.Context, tier domain.InboxTier, text string) (accepted bool, unavailableReason string, err error)
 
 // DigestRequest asks the router to emit a daily dead-man or P1 batched digest for PeriodKey (SPEC §7.4, §8.2).

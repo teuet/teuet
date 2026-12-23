@@ -330,6 +330,9 @@ func TestGrantedL3RetriesReworkBudget(t *testing.T) {
 		equal(t, "withdrawal is no delegated answer", withdrawn[0].Detail.ReasonCode, "obsolete")
 		equal(t, "withdrawal cites no grant", slices.Contains(withdrawn[0].Detail.RelatedIDs, grantID), false)
 
+		f.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+			return true, "", nil
+		}
 		check(t, f.svc.Sweep(f.ctx))
 		digests := unwrap(f.svc.Digests(f.ctx, domain.DigestRelayedDaily))(t)
 		equal(t, "one daily digest", len(digests), 1)

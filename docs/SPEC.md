@@ -774,24 +774,24 @@ Each setting records who, when and why. What a person set, only that person chan
 | Tier | Contents | Delivery |
 |---|---|---|
 | P0 | P0 findings; irreversible-risk Asks due before next digest; dead-man alert; `credential_invalid` | Immediate push through the notifier command (§12.1), ignoring the addressee's quiet hours. If `deputy_id` is set and the deputy's own local time is not inside the deputy's own quiet hours, the deputy is pushed a copy. IM and email are not built in |
-| P1 | Other Asks, conflicts, P1 findings, other detector alerts, digests | Batched digest every **4 h** in the addressee's `timezone` (`YYYY-MM-DD` plus local hour/4), not UTC. A batch due inside the addressee's `notification_prefs.quiet` window is held and folds, deduplicated by root cause, into the first batch sent after quiet ends. The same notifier delivers it |
+| P1 | Other Asks, conflicts, P1 findings, other detector alerts, digests | Batched digest every **4 h** in the addressee's `timezone`. A batch due in `notification_prefs.quiet` folds, deduplicated by root cause, into the first post-quiet batch. The same notifier delivers it |
 | FYI | Zombie alerts and everything else | Dashboard only; FYI items open during quiet hours fold into that same first post-quiet P1 batch |
 
-Each notifier request includes the optional `recipient` ID of the member receiving that delivery, including a deputy on their copy. Shared deliveries and role or fallback addressees without a member ID omit it.
+Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates no digests and queues no push-only messages; Asks, alerts, and findings are still recorded, and `teuet node doctor` notes that they appear only on the web page and to the supervisor. Setting a notifier later starts digests with the current period; an unsent digest is retried only within its own period and closed as not sent once that period ends. Each notifier request includes the optional `recipient` ID of the member receiving that delivery, including a deputy on their copy, and omits it for shared or role addressees.
 
 **Timeouts and safe defaults:** default Ask deadlines — authorization 24 h, irreversible_risk 24 h, product_tradeoff 48 h, field_acceptance 72 h. On timeout, the `timeout_default` applies (park, route to deputy, keep waiting, take fallback). Irreversible actions are **never** auto-approved. There is **no** per-person cap on pending items.
 
 **`l3 wait` long-poll (`GET /api/v1/l3/wait`):** a read, not a command. It blocks on the caller's own outbox cursor (`--after`, or a file the CLI keeps with `--cursor-file`) until an event appears that the inbox router would address to the caller's principal — an Ask of any tier, a contested steer they own, or a P0/P1 finding or alert — or, with `--dossier <D>`, that dossier's next state change. It ignores events addressed to another principal. On a match it returns the status lines (§14.1) of what matched and the next cursor and exits 0; on `--timeout` with no match it exits a distinct nonzero status (never 0, 1, or 2).
 
-**Dead-man liveness:** `teuet deadman [--interval N]` repeats the daily-digest check above. Each tick additionally watches, read-only, the two channels that check itself depends on, paging only through its own local notifier (K1: L0 never writes for either guard):
-- If the L0 API has failed continuously for `--max-unreachable` (default 15 min), it pages one P0 per outage, keyed by when the outage started, in a small node-local state file; a reachable check after recovery clears that state silently.
-- Each reachable check asks L0 for the notifier status it last recorded (whether a push channel is configured, and how many of its most recent P0 pushes failed in a row). If none is configured, or the last **3** failed, it pages one P0 ("paging channel broken") so a silent primary channel is itself caught.
+**Dead-man liveness:** `teuet deadman [--interval N]` repeats the daily-digest check above. Each tick also watches, read-only, the two channels that check depends on, paging only through its own local notifier:
+- If the L0 API fails continuously for `--max-unreachable` (default 15 min), it pages one P0 per outage, keyed by when the outage started; recovery clears that state silently.
+- Each reachable check asks L0 for its notifier status (configured and consecutive P0 push failures). If none is configured, or the last **3** failed, it pages one P0 ("paging channel broken") so a silent primary channel is caught.
 
-`deadman_notifier` in `node.json` (§9.3) makes `teuet node run` do the same check as a background peer inside the worker process: pull-only nodes already poll L0, so every node becomes an independent watcher with no new server or entity.
+`deadman_notifier` in `node.json` (§9.3) runs the same check inside `teuet node run`.
 
 ### 7.5 Relayed verdict verification and daily deny
 - `human-relayed` verdicts MUST carry `source_msg_id` and `quote`. Relayed steers MUST carry `source_msg_id`. `teuet watch --verify-message` runs a separate command, not the notifier (§12.1). It must return `{"verified":true}`: the message exists, its author is `on_behalf_of`, and it precedes the write. Verdict checks pass the quote; steer checks do not. If the command is unset or does not verify, the write is rejected. A negative reply may report `reason` as `mismatch` or `unsupported`, which the refusal shows. A reason on success is invalid.
-- Each day the kernel sends each human a digest of relayed and delegated verdicts and of steers recorded on their behalf. The human MAY deny a **verdict** within **7 days**. Denial sets `denied_at` and invalidates the signal for evolution. A confirmed dossier records `defect.reported` (reason `verdict_denied`). A still-reversible rejection, with no later run or attempt, is restored to `delivered`. Denying a steer is not yet implemented.
+- When a notifier is configured, the kernel sends each human a daily digest of relayed and delegated verdicts and of steers recorded on their behalf. The human MAY deny a **verdict** within **7 days**. Denial sets `denied_at` and invalidates the signal for evolution. A confirmed dossier records `defect.reported` (reason `verdict_denied`). A still-reversible rejection, with no later run or attempt, is restored to `delivered`. Denying a steer is not yet implemented.
 - A random **10%** of relayed verdicts are spot-checked by asking the human to confirm. Unchecked relayed verdicts carry weight **0.5** in evolution signals.
 
 ### 7.6 Delegates and offline continuity
@@ -854,7 +854,7 @@ A pool its node's heartbeat no longer declares is retired (`pool_retired`): it i
 - The reviewer starts in a fresh directory of the run that holds the files of the bundle, all without write permission. Its review must cite a path of the bundle; the path alone is enough for a file without lines.
 
 ### 8.2 Dead-man switch
-The kernel leader (advisory-lock elected) sends a daily digest. If the digest is not delivered by its scheduled time + **1 h**, an independent watcher (outside the kernel process) MUST alert through a secondary channel. Absence of the digest is itself the alarm.
+When a notifier is configured, the kernel leader (advisory-lock elected) sends a daily digest. If it is not delivered by its scheduled time + **1 h**, an independent watcher outside the kernel MUST alert through a secondary channel. Absence of the digest is itself the alarm.
 
 ### 8.3 Leases and fencing epochs
 - Each heartbeat and lease request reports active and additional model and verifier runs and what limits the machine. L0 keeps the latest heartbeat. Once machines report capacity, a registration alone cannot take work. One node loop starts each grant immediately and asks again until empty, then wakes on completion, a hint or the next poll.

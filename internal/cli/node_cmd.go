@@ -96,6 +96,15 @@ type nodeRunDeps struct {
 	clock        domain.Clock
 }
 
+type localKernelClient struct {
+	nodeagent.KernelClient
+	api *api.Client
+}
+
+func (c localKernelClient) NotifierStatus(ctx context.Context) (domain.NotifierStatus, error) {
+	return c.api.NotifierStatus(ctx)
+}
+
 func defaultNodeRunDeps() nodeRunDeps {
 	return nodeRunDeps{
 		newClient: func(cfg api.ClientConfig) (nodeagent.KernelClient, error) {
@@ -105,7 +114,7 @@ func defaultNodeRunDeps() nodeRunDeps {
 			}
 			if cfg.BaseURL == "" {
 				// A solo node writes to the filesystem CAS shared with its local watcher.
-				return struct{ nodeagent.KernelClient }{client}, nil
+				return localKernelClient{KernelClient: client, api: client}, nil
 			}
 			return client, nil
 		},

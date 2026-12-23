@@ -1852,6 +1852,9 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 	t.Run("exact sweep order", func(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := t.Context()
+		ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+			return true, "", nil
+		}
 		ff.create()
 		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 			PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", OK: true,
@@ -1953,6 +1956,9 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 	// 4. Digests & RecordDeadmanAlert.
 	t.Run("digests and deadman alert", func(t *testing.T) {
 		ff := newFleetFixture(t)
+		ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+			return true, "", nil
+		}
 		ctx := t.Context()
 		check(t, ff.svc.Sweep(ctx))
 		daily := unwrap(ff.svc.Digests(ctx, "daily"))(t)
