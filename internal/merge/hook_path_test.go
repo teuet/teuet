@@ -235,7 +235,7 @@ func TestProtectionProbeUsesInheritedConfigAndCleansUp(t *testing.T) {
 	if got := refsUnder(t, root, "refs/heads/teuet-probe-"); got != "" {
 		t.Fatalf("probe refs remain: %s", got)
 	}
-	writeTestHook(t, filepath.Join(root, ".husky"), referenceHook, `cat >/dev/null; echo "bob rejected the update" >&2; exit 17`)
+	writeTestHook(t, filepath.Join(root, ".husky"), referenceHook, `cat >/dev/null; [ "$1" = prepared ] || exit 0; echo "bob rejected the update" >&2; exit 17`)
 	err = CheckRepositoryProtection(t.Context(), root)
 	if !errors.Is(err, ErrUnprotectedRepository) || !strings.Contains(err.Error(), "did not report a rejection by teuet") ||
 		strings.Contains(err.Error(), "bob rejected") {
