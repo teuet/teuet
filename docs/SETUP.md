@@ -186,6 +186,30 @@ followed by a `doctor:` line for each environment check it reports, every
 one showing `ok`. A check marked `fail` names what to fix before
 step 4. Note the `<NODE_ID>` for step 7.
 
+Start a worker in the foreground with `teuet --home <dir> node run` after
+setting its models and repository mappings. Use the same home as the join.
+
+### Join another node
+
+On the server, mint a new single-use invite for the same member with
+`teuet token mint --invite --member alice`. Save it to a new private file as
+in [step 2](#2-save-the-invite-token-to-a-file), then repeat the join from a
+fresh home. For a supervisor host, leave off the worker's repository and
+runtime flags. For two nodes on one machine, use a different `--home` on
+each join and its matching node commands.
+
+### Joined credentials
+
+Each join saves a profile in `remote.json` in the selected home. Its
+`token_dir` names the private subdirectory containing `human.token`,
+`l3.token`, and `node.token`. Use `human.token` in the owner terminal
+and give the supervisor the absolute path to `l3.token`. Its default
+principal is `<member>-l3`. The node selects `node.token` from the profile.
+Use explicit token paths for the supervisor's CLI calls. Keep the human
+credential and access to the server's local socket private to the operator.
+For isolated operation, run automation under a separate OS account and
+keep the join's human token outside that account.
+
 ## 4. Run as a background service
 
 On Linux or WSL with systemd enabled, keep this node running after the

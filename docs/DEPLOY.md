@@ -42,10 +42,10 @@ election and read replicas for high availability; add it when you want a
 standby L0, not before.
 
 ```sh
-teuet init --owner me
+teuet init --owner bob
 teuet serve --listen 0.0.0.0:8080 --interval 5s --cas-url https://fleet.example.com   # add --pg DSN only for HA
 # In another terminal:
-teuet repo add --path /path/to/a/checkout          # registers a repo id
+teuet --json repo add --path /path/to/a/checkout   # save the full id for repo_roots
 teuet token mint --invite --member alice           # single-use join invite
 ```
 

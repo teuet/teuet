@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
+
 - A draining node waits up to 75 minutes for its runs instead of 20. The service
   definition allows 80 minutes for a stop, and on systemd signals only the node, so
   the agent CLIs keep running. Run `teuet node service install` again to update an
