@@ -26,6 +26,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
 - Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
 

@@ -6,17 +6,16 @@ import (
 )
 
 // Informational Ask prefixes: these Asks loop a human in on something already decided or
-// bounded by the kernel -- a relayed spot check, an intent-consolidation notice, a
-// rework-cap notice, or a wake-budget/escalate-intent L3 hold notice -- rather than asking
+// bounded by the kernel -- a relayed spot check, a rework-cap notice, or a
+// wake-budget/escalate-intent L3 hold notice -- rather than asking
 // for a decision that must be made before work continues. AskBlocksWork is the single place
 // that knows this; kernel.waitingForAsk and dispatch.hasOpenAsk both call it instead of
 // keeping their own exemption lists.
 const (
-	RelayedSpotCheckAskPrefix  = "relayed_spot_check:"
-	ConsolidateIntentAskPrefix = "consolidate_intent_revision:"
-	ReworkCapAskPrefix         = "rework_cap:"
-	L2WakeBudgetAskPrefix      = "l2_wake_budget_exhausted:"
-	EscalateIntentAskPrefix    = "escalate_intent:"
+	RelayedSpotCheckAskPrefix = "relayed_spot_check:"
+	ReworkCapAskPrefix        = "rework_cap:"
+	L2WakeBudgetAskPrefix     = "l2_wake_budget_exhausted:"
+	EscalateIntentAskPrefix   = "escalate_intent:"
 	// FixForwardNoNewTestAskPrefix marks the L3 hold Ask a reject or goal_acceptance steer on
 	// an already-merged dossier opens when its acceptance still names only checks already
 	// proved against that merged commit: the owner is told why rework would prove nothing,
@@ -51,7 +50,7 @@ func HoldAsk(ask Ask) bool {
 // from being enqueued or leased. Informational asks do not: they tell an owner why something
 // already happened, and answering them is not a precondition for the dossier to keep moving.
 func AskBlocksWork(ask Ask) bool {
-	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ConsolidateIntentAskPrefix, ExternalChangeAskPrefix)
+	return !HoldAsk(ask) && !hasAnyPrefix(ask, RelayedSpotCheckAskPrefix, ExternalChangeAskPrefix)
 }
 
 func hasAnyPrefix(ask Ask, prefixes ...string) bool {

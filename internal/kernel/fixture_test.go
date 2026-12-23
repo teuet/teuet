@@ -518,6 +518,21 @@ func (tx *testTx) Conflicts(_ context.Context, dossier *domain.ID) ([]domain.Ste
 	}), nil
 }
 
+func (tx *testTx) InsertConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
+	tx.conflicts = append(tx.conflicts, conflict)
+	return tx.AppendEvent(ctx, event)
+}
+
+func (tx *testTx) ResolveConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
+	for i := range tx.conflicts {
+		if tx.conflicts[i].ID == conflict.ID {
+			tx.conflicts[i] = conflict
+			return tx.AppendEvent(ctx, event)
+		}
+	}
+	return store.ErrNotFound
+}
+
 func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {
 	var out []domain.Steer
 	for _, s := range tx.steers {

@@ -79,64 +79,280 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 	}
 }
 
-func TestCorrectiveSteerLimitAsksAuthorToConsolidate(t *testing.T) {
-	f := newFixture(t)
+func TestInterruptingCorrectionLimit(t *testing.T) {
 	ctx := t.Context()
-	s := f.svc.(*service)
-	s.steering = steer.New(s.ids)
-	author := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
-	d := f.create()
-	apply := func(rev domain.Revision, approach string) (steer.Result, error) {
-		return s.ApplySteer(ctx, author, steer.Request{
-			DossierID: d.ID, BaseRev: &rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-			Payload: domain.SteerPayload{Approach: &approach},
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+
+	newEnv := func(t *testing.T) (*fixture, *service, domain.Dossier) {
+		t.Helper()
+		f := newFixture(t)
+		s := f.svc.(*service)
+		s.steering = steer.New(s.ids)
+		return f, s, f.create()
+	}
+	seedRun := func(f *fixture, d domain.Dossier, id domain.ID, role domain.RunRole, leased bool) {
+		run := domain.Run{
+			ID: id, DossierID: &d.ID, Role: role, Runtime: "codex",
+			IntentRev: d.Intent.Rev, StartedAt: f.clock.at,
+		}
+		if leased {
+			run.NodeID = "node-1"
+			run.LeaseEpoch = 1
+		}
+		put(&f.db.tx.runs, run.ID, run)
+	}
+	approach := func(s *service, d domain.Dossier, actor domain.Principal, text string, overrides ...domain.ID) steer.Result {
+		return unwrap(s.ApplySteer(ctx, actor, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
+			Overrides: overrides, Payload: domain.SteerPayload{Approach: &text},
+		}))(t)
+	}
+	goal := func(s *service, d domain.Dossier, actor domain.Principal, text string, now bool, overrides ...domain.ID) steer.Result {
+		intent := domain.IntentDraft{Goal: text}
+		return unwrap(s.ApplySteer(ctx, actor, steer.Request{
+			DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Now: now, Overrides: overrides, Payload: domain.SteerPayload{Intent: &intent},
+		}))(t)
+	}
+
+	t.Run("no run, queued run, and parked do not count", func(t *testing.T) {
+		f, s, d := newEnv(t)
+		for i, text := range []string{"a1", "a2", "a3"} {
+			res := approach(s, f.dossier(d.ID), alice, text)
+			equal(t, "no-run approach "+text, res.Outcome, steer.Applied)
+			res = goal(s, f.dossier(d.ID), alice, "goal-"+text, true)
+			equal(t, "no-run goal "+text, res.Outcome, steer.Applied)
+			seedRun(f, f.dossier(d.ID), domain.ID("queued-"+text), domain.RunWorker, false)
+			res = approach(s, f.dossier(d.ID), alice, "queued-"+text)
+			equal(t, "queued-run approach "+text, res.Outcome, steer.Applied)
+			if i == 0 {
+				res = goal(s, f.dossier(d.ID), alice, "queued-goal-"+text, true)
+				equal(t, "queued-run goal", res.Outcome, steer.Applied)
+			}
+		}
+		cur := f.dossier(d.ID)
+		unwrap(s.ApplySteer(ctx, alice, steer.Request{
+			DossierID: d.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerPark,
+			Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "pause"}},
+		}))(t)
+		for _, text := range []string{"p1", "p2", "p3"} {
+			equal(t, "parked approach "+text, approach(s, f.dossier(d.ID), alice, text).Outcome, steer.Applied)
+			equal(t, "parked goal "+text, goal(s, f.dossier(d.ID), alice, "parked-"+text, true).Outcome, steer.Applied)
+		}
+	})
+
+	t.Run("leased worker, pre-start corrections, refusal, and two authors", func(t *testing.T) {
+		f, s, d := newEnv(t)
+		// Corrections before work starts do not use up the interrupting limit.
+		equal(t, "pre-start 1", approach(s, f.dossier(d.ID), alice, "prep-1").Outcome, steer.Applied)
+		equal(t, "pre-start 2", goal(s, f.dossier(d.ID), alice, "prep-goal", false).Outcome, steer.Applied)
+
+		seedRun(f, f.dossier(d.ID), "w-1", domain.RunWorker, true)
+		// A goal steer without --now leaves the leased worker running, so it does not interrupt.
+		equal(t, "non-ending goal", goal(s, f.dossier(d.ID), alice, "non-ending", false).Outcome, steer.Applied)
+
+		t0 := utc(f.clock.at)
+		first := approach(s, f.dossier(d.ID), alice, "interrupt-1")
+		equal(t, "first interrupting", first.Outcome, steer.Applied)
+
+		f.clock.at = t0.Add(time.Minute)
+		seedRun(f, f.dossier(d.ID), "w-2", domain.RunWorker, true)
+		second := goal(s, f.dossier(d.ID), alice, "interrupt-2", true)
+		equal(t, "second interrupting", second.Outcome, steer.Applied)
+
+		f.clock.at = t0.Add(2 * time.Minute)
+		seedRun(f, f.dossier(d.ID), "w-3", domain.RunWorker, true)
+		third := approach(s, f.dossier(d.ID), alice, "interrupt-3")
+		equal(t, "third interrupting refused", third.Outcome, steer.RateLimited)
+		wantRetry := t0.Add(steer.CorrectionWindow)
+		if third.RetryAt == nil || !third.RetryAt.Equal(wantRetry) {
+			t.Fatalf("RetryAt = %v, want %v", third.RetryAt, wantRetry)
+		}
+		msg := third.RateLimitMessage()
+		if !strings.Contains(msg, wantRetry.UTC().Format(time.RFC3339)) || !strings.Contains(msg, "teuet say") {
+			t.Fatalf("refusal message = %q", msg)
+		}
+		equal(t, "no consolidation ask opened", len(unwrap(f.db.tx.Asks(ctx, &d.ID))(t)), 0)
+
+		// Bob has an independent limit on the same item.
+		equal(t, "second author allowed", approach(s, f.dossier(d.ID), bob, "bob-approach", first.Steer.ID).Outcome, steer.Applied)
+
+		// Once the window clears, alice can interrupt again.
+		f.clock.at = wantRetry
+		seedRun(f, f.dossier(d.ID), "w-4", domain.RunWorker, true)
+		equal(t, "accepted at retry time", goal(s, f.dossier(d.ID), alice, "after-window", true).Outcome, steer.Applied)
+	})
+
+	for _, role := range []domain.RunRole{domain.RunReviewer, domain.RunVerifier} {
+		t.Run("leased "+string(role), func(t *testing.T) {
+			f, s, d := newEnv(t)
+			for i, name := range []string{"r1", "r2", "r3"} {
+				seedRun(f, f.dossier(d.ID), domain.ID(name), role, true)
+				res := goal(s, f.dossier(d.ID), alice, "rev-"+name, false)
+				want := steer.Applied
+				if i == 2 {
+					want = steer.RateLimited
+				}
+				equal(t, string(role)+" "+name, res.Outcome, want)
+			}
 		})
 	}
-	first := unwrap(apply(d.Rev, "First correction"))(t)
-	second := unwrap(apply(first.CurrentRev, "Second correction"))(t)
-	equal(t, "stale correction keeps CAS outcome", unwrap(apply(first.CurrentRev, "Third correction"))(t).Outcome, steer.Stale)
-	asks := func() []domain.Ask { return unwrap(f.db.tx.Asks(ctx, &d.ID))(t) }
-	equal(t, "stale steer opens no Ask", len(asks()), 0)
-	routed := unwrap(s.ApplySteer(ctx, author, steer.Request{
-		DossierID: d.ID, BaseRev: &second.CurrentRev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-		Payload: domain.SteerPayload{RequiredCapabilities: ptr([]string{"codex"})},
-	}))(t)
-	equal(t, "routing applies after two corrections", routed.Outcome, steer.Applied)
-	equal(t, "routing opens no Ask", len(asks()), 0)
 
-	before := len(f.db.tx.events)
-	f.db.failOn = domain.EventAskOpened
-	_, err := apply(routed.CurrentRev, "Third correction")
-	equal(t, "Ask failure aborts rate-limit record", err != nil, true)
-	equal(t, "failed write is atomic", len(f.db.tx.events), before)
-	f.db.failOn = ""
-	for range 2 {
-		result := unwrap(apply(routed.CurrentRev, "Third correction"))(t)
-		equal(t, "next correction limited", result.Outcome, steer.RateLimited)
-		equal(t, "revision unchanged", result.CurrentRev, routed.CurrentRev)
-	}
-	got := f.dossier(d.ID)
-	equal(t, "approach unchanged", got.Approach, "Second correction")
-	equal(t, "Ask is advisory", got.WaitingOn, domain.WaitNone)
-	equal(t, "one request per author and dossier", len(asks()), 1)
-	ask := asks()[0]
-	equal(t, "Ask reaches steer author", ask.Addressee, author.ID)
-	equal(t, "existing Ask kind", ask.Kind, domain.AskProductTradeoff)
-	unwrap(s.AnswerAsk(ctx, author, AskAnswer{AskID: ask.ID, Option: "acknowledge"}))(t)
-	equal(t, "acknowledgement leaves rate limit in effect", unwrap(apply(got.Rev, "Third correction"))(t).Outcome, steer.RateLimited)
-	equal(t, "acknowledgement does not create another request", len(asks()), 1)
+	t.Run("approved delivery", func(t *testing.T) {
+		f, s, d := newEnv(t)
+		approveDelivery := func(tag string) {
+			cur := f.dossier(d.ID)
+			art := domain.SHA256Hex([]byte("delivery-" + tag))
+			revArt := domain.SHA256Hex([]byte("review-" + tag))
+			cur.State = domain.DossierDelivered
+			cur.Delivery = &domain.Delivery{ArtifactSHA256: art, IntentRev: cur.Intent.Rev, DeliveredAt: f.clock.at}
+			put(&f.db.tx.dossiers, cur.ID, cur)
+			delivEv := domain.AuditRow{
+				EventID: domain.ID("deliv-" + tag), Kind: domain.EventDossierStateChanged,
+				EntityKind: domain.EntityDossier, EntityID: cur.ID, DossierID: &cur.ID, Actor: l0, At: f.clock.at,
+				Detail: domain.EventDetail{ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{art}},
+			}
+			f.db.tx.events = append(f.db.tx.events, delivEv)
+			runID := domain.ID("rev-run-" + tag)
+			ended := f.clock.at
+			out := domain.RunSucceeded
+			revRun := domain.Run{
+				ID: runID, DossierID: &cur.ID, Role: domain.RunReviewer, Runtime: "codex",
+				NodeID: "node-1", LeaseEpoch: 1, IntentRev: cur.Intent.Rev,
+				StartedAt: f.clock.at, EndedAt: &ended, Outcome: &out,
+			}
+			put(&f.db.tx.runs, revRun.ID, revRun)
+			f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
+				EventID: domain.ID("lease-" + tag), Kind: domain.EventRunLeased,
+				EntityKind: domain.EntityRun, EntityID: runID, DossierID: &cur.ID, Actor: l0, At: f.clock.at,
+				Detail: domain.EventDetail{ArtifactHashes: []domain.Hash{art}},
+			})
+			v := domain.Verdict{
+				ID: domain.ID("verdict-" + tag), DossierID: cur.ID, IntentRev: cur.Intent.Rev,
+				ArtifactSHA256: art, Principal: domain.Principal{ID: runID, Kind: domain.PrincipalRun},
+				Decision: domain.DecisionApprove, Provenance: domain.VerdictAgent,
+				IdempotencyKey: dispatch.ReviewDispositionKey(revRun), CreatedAt: f.clock.at,
+			}
+			f.db.tx.verdicts = append(f.db.tx.verdicts, v)
+			f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
+				EventID: domain.ID("verdict-ev-" + tag), Kind: domain.EventVerdictRecorded,
+				EntityKind: domain.EntityVerdict, EntityID: v.ID, DossierID: &cur.ID, Actor: v.Principal, At: f.clock.at,
+				Detail: domain.EventDetail{
+					ReasonCode:     dispatch.ReviewDispositionCode,
+					RelatedIDs:     []domain.ID{runID},
+					ArtifactHashes: []domain.Hash{art, revArt},
+				},
+			})
+		}
+		for i, tag := range []string{"1", "2", "3"} {
+			approveDelivery(tag)
+			res := goal(s, f.dossier(d.ID), alice, "take-back-"+tag, false)
+			want := steer.Applied
+			if i == 2 {
+				want = steer.RateLimited
+			}
+			equal(t, "approved delivery "+tag, res.Outcome, want)
+		}
+	})
 
-	f.clock.at = f.clock.at.Add(steer.CorrectionWindow)
-	intent := domain.IntentDraft{
-		Goal:       "Deliver the consolidated fixture",
-		Acceptance: []domain.Check{{ID: "sample", Kind: domain.CheckHuman, Spec: "Inspect the output", Required: true}},
-	}
-	revised := unwrap(s.ApplySteer(ctx, author, steer.Request{
-		DossierID: d.ID, BaseRev: &got.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-		Payload: domain.SteerPayload{Intent: &intent},
-	}))(t)
-	equal(t, "consolidated intent applies after window", revised.Outcome, steer.Applied)
-	equal(t, "required check can be steered", f.dossier(d.ID).Intent.Acceptance[0], intent.Acceptance[0])
+	t.Run("reaffirming a goal never interrupts or uses a slot", func(t *testing.T) {
+		openGoalContest := func(f *fixture, s *service, d domain.Dossier, useAliceSlots bool) (domain.Dossier, domain.ID) {
+			d.Owner = alice.ID
+			put(&f.db.tx.dossiers, d.ID, d)
+			if useAliceSlots {
+				seedRun(f, f.dossier(d.ID), "w-1", domain.RunWorker, true)
+				g1 := goal(s, f.dossier(d.ID), alice, "goal-1", true)
+				equal(t, "alice slot 1", g1.Outcome, steer.Applied)
+				g2 := goal(s, f.dossier(d.ID), bob, "goal-2", false, g1.Steer.ID)
+				equal(t, "bob override", g2.Outcome, steer.Applied)
+				seedRun(f, f.dossier(d.ID), "w-2", domain.RunWorker, true)
+				g3 := goal(s, f.dossier(d.ID), alice, "goal-3", true, g2.Steer.ID)
+				equal(t, "alice slot 2 opens contest", g3.Outcome, steer.Contested)
+				return f.dossier(d.ID), g3.Conflict.ID
+			}
+			g1 := goal(s, f.dossier(d.ID), bob, "goal-1", false)
+			equal(t, "bob goal", g1.Outcome, steer.Applied)
+			g2 := goal(s, f.dossier(d.ID), alice, "goal-2", false, g1.Steer.ID)
+			equal(t, "alice override", g2.Outcome, steer.Applied)
+			contested := goal(s, f.dossier(d.ID), bob, "goal-1", false, g2.Steer.ID)
+			equal(t, "bob opens contest", contested.Outcome, steer.Contested)
+			return f.dossier(d.ID), contested.Conflict.ID
+		}
+
+		// After two interrupting corrections by alice, reaffirmation with Now succeeds
+		// and keeps the leased worker and delivery in place.
+		f, s, d := newEnv(t)
+		cur, conflictID := openGoalContest(f, s, d, true)
+		cur.State = domain.DossierDelivered
+		art := domain.SHA256Hex([]byte("kept-delivery"))
+		cur.Delivery = &domain.Delivery{ArtifactSHA256: art, IntentRev: cur.Intent.Rev, DeliveredAt: f.clock.at}
+		put(&f.db.tx.dossiers, cur.ID, cur)
+		seedRun(f, cur, "w-keep", domain.RunWorker, true)
+		intent := cur.Intent.IntentDraft
+		res := unwrap(s.ApplySteer(ctx, alice, steer.Request{
+			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Now: true, ResolvesConflictID: &conflictID, Payload: domain.SteerPayload{Intent: &intent},
+		}))(t)
+		equal(t, "reaffirmation applied after limit", res.Outcome, steer.Applied)
+		keptRun := unwrap(f.db.tx.Run(ctx, "w-keep"))(t)
+		equal(t, "leased worker kept", keptRun.EndedAt == nil && keptRun.LeaseEpoch == 1, true)
+		after := f.dossier(cur.ID)
+		equal(t, "delivery state kept", after.State, domain.DossierDelivered)
+		equal(t, "delivery kept", after.Delivery != nil && after.Delivery.ArtifactSHA256 == art, true)
+
+		// With slots free, a reaffirmation does not consume an interrupting slot.
+		f2, s2, d2 := newEnv(t)
+		cur2, conflict2 := openGoalContest(f2, s2, d2, false)
+		seedRun(f2, cur2, "w-free", domain.RunWorker, true)
+		intent2 := cur2.Intent.IntentDraft
+		reaff := unwrap(s2.ApplySteer(ctx, alice, steer.Request{
+			DossierID: cur2.ID, BaseRev: &cur2.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+			Now: true, ResolvesConflictID: &conflict2, Payload: domain.SteerPayload{Intent: &intent2},
+		}))(t)
+		equal(t, "reaffirmation applied with free slots", reaff.Outcome, steer.Applied)
+		equal(t, "leased worker still running", unwrap(f2.db.tx.Run(ctx, "w-free"))(t).EndedAt == nil, true)
+		// Alice still has both interrupting slots available.
+		equal(t, "first interrupting after reaffirmation", approach(s2, f2.dossier(cur2.ID), alice, "int-1").Outcome, steer.Applied)
+		seedRun(f2, f2.dossier(cur2.ID), "w-free-2", domain.RunWorker, true)
+		equal(t, "second interrupting after reaffirmation", approach(s2, f2.dossier(cur2.ID), alice, "int-2").Outcome, steer.Applied)
+		seedRun(f2, f2.dossier(cur2.ID), "w-free-3", domain.RunWorker, true)
+		equal(t, "third interrupting refused", approach(s2, f2.dossier(cur2.ID), alice, "int-3").Outcome, steer.RateLimited)
+	})
+
+	t.Run("leased shadow run interrupts while queued shadow run does not", func(t *testing.T) {
+		f, s, d := newEnv(t)
+		seedShadow := func(id domain.ID, leased bool) {
+			cur := f.dossier(d.ID)
+			prop := domain.ID("prop-1")
+			run := domain.Run{
+				ID: id, DossierID: &cur.ID, Role: domain.RunWorker, Runtime: "codex",
+				IntentRev: cur.Intent.Rev, StartedAt: f.clock.at, ShadowProposalID: &prop,
+			}
+			if leased {
+				run.NodeID = "node-1"
+				run.LeaseEpoch = 1
+			}
+			put(&f.db.tx.runs, run.ID, run)
+		}
+		for _, tag := range []string{"q1", "q2", "q3"} {
+			seedShadow(domain.ID("shadow-"+tag), false)
+			res := approach(s, f.dossier(d.ID), alice, "queued-"+tag)
+			equal(t, "queued shadow "+tag, res.Outcome, steer.Applied)
+		}
+		for _, tag := range []string{"l1", "l2"} {
+			id := domain.ID("shadow-" + tag)
+			seedShadow(id, true)
+			res := approach(s, f.dossier(d.ID), alice, "leased-"+tag)
+			equal(t, "leased shadow "+tag, res.Outcome, steer.Applied)
+			equal(t, "leased shadow ended "+tag, unwrap(f.db.tx.Run(ctx, id))(t).EndedAt != nil, true)
+		}
+		seedShadow("shadow-l3", true)
+		third := approach(s, f.dossier(d.ID), alice, "leased-l3")
+		equal(t, "third leased shadow refused", third.Outcome, steer.RateLimited)
+		kept := unwrap(f.db.tx.Run(ctx, "shadow-l3"))(t)
+		equal(t, "shadow run stays leased", kept.EndedAt == nil && kept.LeaseEpoch == 1, true)
+	})
 }
 
 func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {

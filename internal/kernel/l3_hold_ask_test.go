@@ -239,7 +239,7 @@ func TestHoldAsksCloseWithTheHold(t *testing.T) {
 			unwrap(write(ctx, ff.svc.(*service), l0, func(c command) (struct{}, error) { return struct{}{}, openEveryHoldAsk(c, d) }))(t)
 			other := domain.Ask{
 				ID: "other", Kind: domain.AskProductTradeoff, Addressee: owner.ID, DossierIDs: []domain.ID{d.ID},
-				RootCauseKey: domain.ConsolidateIntentAskPrefix + string(d.ID), Question: "Keep this open for bob?",
+				RootCauseKey: domain.ExternalChangeAskPrefix + string(d.ID), Question: "Keep this open for bob?",
 				Options: []string{"yes"}, Deadline: ff.clock.at.Add(time.Hour), State: domain.AskOpen, OpenedAt: ff.clock.at,
 			}
 			put(&ff.db.tx.asks, other.ID, other)
@@ -439,7 +439,6 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 
 	expectedPrefixes := []string{
 		"relayed_spot_check:",
-		"consolidate_intent_revision:",
 		"rework_cap:",
 		"l2_wake_budget_exhausted:",
 		"escalate_intent:",

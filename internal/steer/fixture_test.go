@@ -28,17 +28,25 @@ type testIDs struct{ seq atomic.Int64 }
 
 func (ids *testIDs) NewID() domain.ID { return domain.ID(fmt.Sprintf("id-%04d", ids.seq.Add(1))) }
 
-type lifecycleFunc func(context.Context, store.Tx, domain.Dossier, domain.Steer) (domain.Dossier, error)
+type testLifecycleHook struct {
+	apply      func(context.Context, store.Tx, domain.Dossier, domain.Steer) (domain.Dossier, error)
+	interrupts *bool
+}
 
-func (fn lifecycleFunc) ApplySteerEffect(ctx context.Context, tx store.Tx, d domain.Dossier, s domain.Steer) (domain.Dossier, error) {
-	return fn(ctx, tx, d, s)
+func (h testLifecycleHook) ApplySteerEffect(ctx context.Context, tx store.Tx, d domain.Dossier, s domain.Steer) (domain.Dossier, error) {
+	return h.apply(ctx, tx, d, s)
+}
+
+func (h testLifecycleHook) Interrupts(_ context.Context, _ store.Tx, _ domain.Dossier, _ domain.Steer) (bool, error) {
+	return h.interrupts != nil && *h.interrupts, nil
 }
 
 type fixture struct {
-	path      string
-	db        store.Database
-	processor Processor
-	lifecycle lifecycleFunc
+	path       string
+	db         store.Database
+	processor  Processor
+	lifecycle  Lifecycle
+	interrupts bool
 }
 
 func newFixture(t *testing.T, state domain.DossierState) *fixture {
@@ -92,7 +100,9 @@ func newFixture(t *testing.T, state domain.DossierState) *fixture {
 		t.Fatal(err)
 	}
 	ids := &testIDs{}
-	return &fixture{path, db, New(ids), testLifecycle(ids)}
+	f := &fixture{path: path, db: db, processor: New(ids)}
+	f.lifecycle = testLifecycleHook{apply: testLifecycle(ids), interrupts: &f.interrupts}
+	return f
 }
 
 func seedEvent(kind domain.EventKind, entity domain.EntityKind, id domain.ID, at time.Time) domain.AuditRow {
@@ -171,7 +181,7 @@ func (s snapshot) events(kind domain.EventKind) []domain.AuditRow {
 	return events
 }
 
-func testLifecycle(ids *testIDs) lifecycleFunc {
+func testLifecycle(ids *testIDs) func(context.Context, store.Tx, domain.Dossier, domain.Steer) (domain.Dossier, error) {
 	return func(ctx context.Context, tx store.Tx, d domain.Dossier, s domain.Steer) (domain.Dossier, error) {
 		next := d
 		next.Rev++

@@ -844,7 +844,7 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		}
 		return fmt.Sprintf("steer rejected (stale) on dossier %s: current rev %d%s\n", dos, res.CurrentRev, delta)
 	case steer.RateLimited:
-		return fmt.Sprintf("steer rate-limited on dossier %s (current rev %d)\n", dos, res.CurrentRev)
+		return fmt.Sprintf("steer rate-limited on dossier %s (current rev %d): %s\n", dos, res.CurrentRev, res.RateLimitMessage())
 	default:
 		return fmt.Sprintf("steer %s on dossier %s (rev %d)\n", res.Outcome, dos, res.CurrentRev)
 	}

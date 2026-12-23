@@ -1550,34 +1550,33 @@ func (c command) revokeRunsExcept(id domain.ID, reason string, skipRunID domain.
 	return c.revokeRunsWhere(id, reason, func(run domain.Run) bool { return run.ID == skipRunID })
 }
 
-// revokeRunsWhere revokes (K6: bumps the lease epoch of) every active run of the dossier that skip
-// does not exempt, and the runs behind its requested side effects.
-func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.Run) bool) error {
+// revocableRuns returns every active run of the dossier that skip does not exempt,
+// and the active runs behind its requested side effects in fleet mode.
+func (c command) revocableRuns(id domain.ID, reason string, skip func(domain.Run) bool) ([]domain.Run, error) {
 	runs, err := c.tx.Runs(c.ctx, &id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	preserveShadow := reason == "confirmed" || reason == "acceptance_failed" || reason == "audit_rework"
-	revoked := make(map[domain.ID]bool)
-	revokeOne := func(run domain.Run) error {
-		if run.EndedAt != nil || skip(run) || revoked[run.ID] || (preserveShadow && run.ShadowProposalID != nil) {
-			return nil
+	seen := make(map[domain.ID]bool)
+	var out []domain.Run
+	add := func(run domain.Run) {
+		if run.EndedAt != nil || skip(run) || seen[run.ID] || (preserveShadow && run.ShadowProposalID != nil) {
+			return
 		}
-		revoked[run.ID] = true
-		return c.revokeRun(run, reason)
+		seen[run.ID] = true
+		out = append(out, run)
 	}
 	for _, run := range runs {
-		if err := revokeOne(run); err != nil {
-			return err
-		}
+		add(run)
 	}
 	if c.s.fleetMode() {
 		effects, err := c.tx.SideEffects(c.ctx, &id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, se := range effects {
-			if se.State != domain.SideEffectRequested || revoked[se.RunID] {
+			if se.State != domain.SideEffectRequested || seen[se.RunID] {
 				continue
 			}
 			run, err := c.tx.Run(c.ctx, se.RunID)
@@ -1585,11 +1584,28 @@ func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.R
 				continue
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if err := revokeOne(run); err != nil {
-				return err
-			}
+			add(run)
+		}
+	}
+	return out, nil
+}
+
+// revokeRunsWhere revokes (K6: bumps the lease epoch of) every active run of the dossier that skip
+// does not exempt, and the runs behind its requested side effects.
+func (c command) revokeRunsWhere(id domain.ID, reason string, skip func(domain.Run) bool) error {
+	runs, err := c.revocableRuns(id, reason, skip)
+	if err != nil {
+		return err
+	}
+	return c.revokeRunList(runs, reason)
+}
+
+func (c command) revokeRunList(runs []domain.Run, reason string) error {
+	for _, run := range runs {
+		if err := c.revokeRun(run, reason); err != nil {
+			return err
 		}
 	}
 	return nil

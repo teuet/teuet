@@ -216,17 +216,25 @@ func inCorrectionWindow(at, now time.Time) bool {
 	return at.After(now.Add(-CorrectionWindow)) && !at.After(now)
 }
 
-func correctionLimitReached(history []domain.Steer, candidate domain.Steer) bool {
-	count := 0
-	for _, prior := range history {
-		if prior.Author.ID == candidate.Author.ID && isCorrective(prior) && inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
-			count++
-			if count >= CorrectionLimit {
-				return true
-			}
+const interruptedReason = "interrupted"
+
+func correctionLimit(ctx context.Context, tx store.Tx, dossierID domain.ID, candidate domain.Steer) (time.Time, bool, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &dossierID, Kinds: []domain.EventKind{domain.EventSteerApplied}})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var times []time.Time
+	for _, row := range rows {
+		if row.Actor.ID == candidate.Author.ID && row.Detail.ReasonCode == interruptedReason &&
+			inCorrectionWindow(row.At, candidate.CreatedAt) {
+			times = append(times, row.At)
 		}
 	}
-	return false
+	if len(times) < CorrectionLimit {
+		return time.Time{}, false, nil
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	return times[len(times)-CorrectionLimit].Add(CorrectionWindow), true, nil
 }
 
 // Park and reactivate change the same reversible lifecycle decision. Cancellation
@@ -411,7 +419,7 @@ func resolutionTarget(conflicts []domain.SteerConflict, dossier domain.Dossier, 
 	return nil, fmt.Errorf("steer contest %q on dossier %q: %w", *id, dossier.ID, store.ErrNotFound)
 }
 
-func (p *processor) contest(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier domain.Dossier, previous, steer domain.Steer) (Result, error) {
+func (p *processor) contest(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier domain.Dossier, previous, steer domain.Steer, interrupts bool) (Result, error) {
 	conflict := domain.SteerConflict{
 		ID: p.ids.NewID(), DossierID: dossier.ID, Owner: dossier.Owner,
 		PreviousSteerID: previous.ID, ChallengingSteerID: steer.ID,
@@ -428,7 +436,7 @@ func (p *processor) contest(ctx context.Context, tx store.Tx, lifecycle Lifecycl
 	} else {
 		steer.Disposition = domain.SteerDissent
 	}
-	result, err := p.record(ctx, tx, dossier, steer, Contested, &conflict)
+	result, err := p.record(ctx, tx, dossier, steer, Contested, &conflict, ownerChallenges && interrupts)
 	if err != nil {
 		return Result{}, err
 	}

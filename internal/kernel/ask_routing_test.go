@@ -56,7 +56,6 @@ func TestSupervisorAskRootsAndExceptions(t *testing.T) {
 		{domain.L2WakeBudgetAskPrefix, d, domain.InboxP1, true},
 		{domain.EscalateIntentAskPrefix, d, domain.InboxP1, true},
 		{mergeRetryLimitAskPrefix, d, domain.InboxP1, true},
-		{domain.ConsolidateIntentAskPrefix, d, domain.InboxP1, true},
 		{domain.PlatformRefusedAskPrefix, d, domain.InboxP1, false},
 		{domain.FixForwardNoNewTestAskPrefix, d, domain.InboxP1, false},
 		{"outcome_unknown:", d, domain.InboxP1, false},
@@ -164,7 +163,7 @@ func TestSupervisorAskTransferAndOwnerAnswer(t *testing.T) {
 	equal(t, "audited supervisor", rows[0].Actor, aliceL3)
 	equal(t, "owner decisions after transfer", len(unwrap(f.svc.AttentionView(ctx, aliceOwner, ""))(t).Owner), 1)
 
-	held := routeTestAsk(t, f, d, domain.ConsolidateIntentAskPrefix, domain.InboxP1)
+	held := routeTestAsk(t, f, d, mergeRetryLimitAskPrefix, domain.InboxP1)
 	answer := unwrap(f.svc.AnswerAsk(ctx, aliceOwner, AskAnswer{AskID: held.ID, Option: "acknowledge"}))(t)
 	equal(t, "owner can answer while held", answer.State, domain.AskAnswered)
 }

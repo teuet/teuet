@@ -184,7 +184,7 @@ func (s *Server) applySteer(w http.ResponseWriter, r *http.Request, auth domain.
 	case steer.Stale:
 		failure = errStaleSteer
 	case steer.RateLimited:
-		failure = errSteerRateLimit
+		failure = &rpcError{http.StatusTooManyRequests, "rate_limited", result.RateLimitMessage()}
 	default:
 		writeJSON(w, http.StatusOK, result)
 		return

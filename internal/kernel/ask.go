@@ -104,7 +104,6 @@ const escalationPrefix = "human_context_escalation:"
 var reservedAskRootCausePrefixes = []string{
 	commentAsk,
 	domain.RelayedSpotCheckAskPrefix,
-	domain.ConsolidateIntentAskPrefix,
 	domain.ReworkCapAskPrefix,
 	domain.L2WakeBudgetAskPrefix,
 	domain.EscalateIntentAskPrefix,

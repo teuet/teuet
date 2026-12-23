@@ -63,11 +63,21 @@ type Result struct {
 	Steer          *domain.Steer
 	Delta          []domain.AuditRow
 	Conflict       *domain.SteerConflict
+	RetryAt        *time.Time  `json:",omitempty"`
 	EndedRuns      []domain.ID `json:",omitempty"`
 	ContinuingRuns []domain.ID `json:",omitempty"`
 	RunNotice      string      `json:",omitempty"`
 	OldRouting     *Routing    `json:",omitempty"`
 	NewRouting     *Routing    `json:",omitempty"`
+}
+
+// RateLimitMessage formats the refusal for an interrupting correction limit.
+func (r Result) RateLimitMessage() string {
+	when := ""
+	if r.RetryAt != nil {
+		when = "next accepted at " + r.RetryAt.UTC().Format(time.RFC3339) + "; "
+	}
+	return "interrupting correction limit reached; " + when + "use `teuet say` to reach the running worker without ending it"
 }
 
 type Routing struct {
@@ -83,6 +93,7 @@ func RoutingOf(d domain.Dossier) Routing {
 // transaction, including any lifecycle transitions and epoch revocations (SPEC §3.2, §7.1).
 type Lifecycle interface {
 	ApplySteerEffect(context.Context, store.Tx, domain.Dossier, domain.Steer) (domain.Dossier, error)
+	Interrupts(context.Context, store.Tx, domain.Dossier, domain.Steer) (bool, error)
 }
 
 // Processor decides conflict outcomes inside the caller's transaction. A Go error rolls
@@ -154,7 +165,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 			}
 		}
 		steer.ID = p.ids.NewID()
-		return p.record(ctx, tx, dossier, steer, Applied, nil)
+		return p.record(ctx, tx, dossier, steer, Applied, nil, false)
 	}
 
 	base := *req.BaseRev
@@ -183,14 +194,28 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err != nil {
 		return Result{}, err
 	}
-	if isCorrective(steer) && correctionLimitReached(history, steer) {
-		event := p.event(steer, domain.EventSteerRateLimited)
-		event.EntityID = event.EventID
-		event.Detail.ReasonCode = "consolidate_intent_revision"
-		if err := tx.AppendEvent(ctx, event); err != nil {
+	willApply := resolution != nil || open == nil && (previous == nil || !isContest(history, *previous, steer) || steer.Author.ID == dossier.Owner)
+	interrupts := false
+	if willApply && isCorrective(steer) {
+		interrupts, err = lifecycle.Interrupts(ctx, tx, dossier, steer)
+		if err != nil {
 			return Result{}, err
 		}
-		return Result{Outcome: RateLimited, CurrentRev: dossier.Rev}, nil
+		if interrupts {
+			retryAt, limited, err := correctionLimit(ctx, tx, dossier.ID, steer)
+			if err != nil {
+				return Result{}, err
+			}
+			if limited {
+				event := p.event(steer, domain.EventSteerRateLimited)
+				event.EntityID = event.EventID
+				event.Detail.ReasonCode = "interrupting_correction_limit"
+				if err := tx.AppendEvent(ctx, event); err != nil {
+					return Result{}, err
+				}
+				return Result{Outcome: RateLimited, CurrentRev: dossier.Rev, RetryAt: &retryAt}, nil
+			}
+		}
 	}
 	if err := classifyAsk(ctx, tx, &steer, req.AskID); err != nil {
 		return Result{}, err
@@ -199,17 +224,17 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if resolution == nil {
 		if open != nil {
 			steer.Disposition = domain.SteerDissent
-			return p.record(ctx, tx, dossier, steer, Dissent, open)
+			return p.record(ctx, tx, dossier, steer, Dissent, open, false)
 		}
 		if previous != nil && isContest(history, *previous, steer) {
-			return p.contest(ctx, tx, lifecycle, dossier, *previous, steer)
+			return p.contest(ctx, tx, lifecycle, dossier, *previous, steer, interrupts)
 		}
 	}
 	dossier, steer, err = applyEffect(ctx, tx, lifecycle, dossier, steer)
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := p.record(ctx, tx, dossier, steer, Applied, resolution)
+	result, err := p.record(ctx, tx, dossier, steer, Applied, resolution, interrupts)
 	if err != nil {
 		return Result{}, err
 	}
@@ -314,7 +339,7 @@ func applyEffect(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier 
 	return updated, steer, nil
 }
 
-func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, outcome Outcome, conflict *domain.SteerConflict) (Result, error) {
+func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, outcome Outcome, conflict *domain.SteerConflict, interrupts bool) (Result, error) {
 	kind := domain.EventSteerApplied
 	if steer.Disposition == domain.SteerDissent {
 		kind = domain.EventSteerDissentRecorded
@@ -323,6 +348,9 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 	event.Detail.Action = steer.Mark
 	event.Detail.HumanIntervention = steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
 	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !RoutingOnly(steer)
+	if interrupts && kind == domain.EventSteerApplied {
+		event.Detail.ReasonCode = interruptedReason
+	}
 	if conflict != nil {
 		event.Detail.RelatedIDs = []domain.ID{conflict.ID, conflict.Owner}
 	}

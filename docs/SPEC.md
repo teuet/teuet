@@ -214,7 +214,7 @@ Invariant **Q1**: authorization and irreversible actions are never executed by t
 
 When an item is confirmed or cancelled, L0 withdraws in the same transaction, with reason `obsolete`, every open or timed-out Ask whose items have all ended, except a `relayed_spot_check:` Ask and an Ask about a side effect whose outcome is still unknown. The maintenance sweep applies the same rule to Asks opened before their items ended; an Ask opened afterwards stays.
 
-Callers of `OpenAsk` (humans, L3s, and runs) may not open an Ask with a kernel-reserved `root_cause_key` prefix (`relayed_spot_check:`, `consolidate_intent_revision:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `fix_forward_no_new_test:`, `platform_refused:`, `post_merge_regression:`, `outcome_unknown:`, `credential_invalid:`, `upgrade_available:`, `upgrade_rollback:`, `l3_attention:`, `merge_scope_rejected:`, `merge_retry_limit:`, `l2_unavailable:`); only L0 opens those Asks. The two exceptions are `human_context_escalation:` and `side_effect_authorization:`, which callers may open subject to escalation and authorization validation.
+Callers of `OpenAsk` (humans, L3s, and runs) may not open an Ask with a kernel-reserved `root_cause_key` prefix (`relayed_spot_check:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `fix_forward_no_new_test:`, `platform_refused:`, `post_merge_regression:`, `outcome_unknown:`, `credential_invalid:`, `upgrade_available:`, `upgrade_rollback:`, `l3_attention:`, `merge_scope_rejected:`, `merge_retry_limit:`, `l2_unavailable:`); only L0 opens those Asks. The two exceptions are `human_context_escalation:` and `side_effect_authorization:`, which callers may open subject to escalation and authorization validation.
 
 A supervisor-first Ask keeps its human addressee. The Ask projection exposes how long it has been with the supervisor (`supervisor_since`, the opening time) or why it went to the owner (`owner_reason`). L0 records the first route to the owner as `ask.routed_to_owner`; subsequent presence changes leave that route in place.
 
@@ -766,7 +766,7 @@ An applied `approach` steer on a dossier waiting on L2 resolves its rework decis
 
 Routing and goal are separate override positions within `goal_acceptance`. Reversing another author’s effective routing steer requires a routing citation. Reversing a goal steer requires a goal citation.
 
-**Rate limits** apply to approach and goal steers per author per dossier, at most **2** per **30 min**. A third is refused. Routing-only steers consume no corrections and open no consolidation Ask. In the same transaction as `steer.rate_limited` with reason `consolidate_intent_revision`, the kernel opens a P1 `product_tradeoff` Ask to consolidate the corrections into one intent revision after the window clears. The Ask goes to the human author, the verified human represented by a relayed steer, or the L3 author's token owner. If the L3 has no registered token, the dossier owner receives it. The Ask is advisory and repeated attempts reuse the request while it is open or was opened in the last 30 min. Two mutual reversals between different authors within 30 min automatically mark the steer contested (step 4).
+**Rate limits** apply per author per item only to approach or goal corrections that interrupt work by ending a leased run or taking back a review-approved delivery, at most **2** per **30 min**. A third is refused (`steer.rate_limited`), telling the author when the next one is accepted and naming `teuet say` to reach the running worker without ending it. Other corrections (including while no run is leased or only queued, and routing-only steers) apply at once and do not count. Two mutual reversals between different authors within 30 min automatically mark the steer contested (step 4).
 
 ### 7.2 Owner resolution
 The owner resolves a contested item by issuing a state-mutating steer (or verdict) that cites the conflict. Unresolved contests time out per the inbox rules (§7.4) with safe default `keep_waiting` for the held side effect; non-irreversible work continues.
@@ -781,7 +781,7 @@ Each setting records who, when and why. What a person set, only that person chan
 
 **Root-cause aggregation:** items sharing `root_cause_key` (e.g., `(quota_exhausted, pool_id)`) merge into one item listing affected dossiers; resolving the cause resolves the item.
 
-**Supervisor-first delivery.** L0 initially routes its `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, `merge_retry_limit:`, and `consolidate_intent_revision:` product-tradeoff Asks to the supervisor, except P0 Asks and Asks on irreversible items. `l3 wait` still returns them to the supervisor. The item and question list show the opening time and the owner can answer throughout. L0 excludes them from the owner's decision count, notification and digests until there is no supervisor, the supervisor is absent by the existing presence rule (§5.1), four hours have elapsed, or the supervisor transfers the question (§4.5). Maintenance checks elapsed time and queues one owner notification with the reason, respecting quiet hours even if the current digest has already run.
+**Supervisor-first delivery.** L0 initially routes its `post_merge_regression:`, `rework_cap:`, `l2_wake_budget_exhausted:`, `escalate_intent:`, and `merge_retry_limit:` product-tradeoff Asks to the supervisor, except P0 Asks and Asks on irreversible items. `l3 wait` still returns them to the supervisor. The item and question list show the opening time and the owner can answer throughout. L0 excludes them from the owner's decision count, notification and digests until there is no supervisor, the supervisor is absent by the existing presence rule (§5.1), four hours have elapsed, or the supervisor transfers the question (§4.5). Maintenance checks elapsed time and queues one owner notification with the reason, respecting quiet hours even if the current digest has already run.
 
 **Tiers:**
 
@@ -1425,7 +1425,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Shadow cold start | 2 weeks | Evidence before change | Op |
 | Max global rules | 15 | Prevent bloat | H |
 | Rule expiry | 30 d unmatched | Subtract, not accumulate | Pol |
-| Steer rate limit | 2 approach or goal steers / 30 min / author / dossier. Routing-only steers are exempt. Refusal records `steer.rate_limited` and asks the author to consolidate the intent revision (§7.1) | Repeated corrections mean the intent is wrong | Op |
+| Steer rate limit | 2 interrupting approach or goal corrections / 30 min / author / item (§7.1) | Protect running work from repeated interruption | Op |
 | Ping-pong contest trigger | 2 reversals / 30 min | Escalate to owner | Op |
 | P1 digest interval | 4 h in the addressee's timezone (§7.4) | Fewer interruptions | H (visibility) |
 | Ask deadlines | auth 24 h; irreversible 24 h; tradeoff 48 h; acceptance 72 h | Bounded waiting | H (visibility) |
