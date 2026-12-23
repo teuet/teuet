@@ -413,9 +413,13 @@ func (a *agent) unlessReserved(ctx context.Context, name string, call func() err
 }
 
 // reportReserved reports the pool of a completely reserved runtime as empty, without asking the
-// vendor, and says whether the runtime is reserved. No reset time is noted: only node.json
-// opens the pool again (SPEC §8.5).
+// vendor, and says whether the vendor must be left alone. No reset time is noted: only node.json
+// opens the pool again (SPEC §8.5). A superseded process leaves the vendor alone and reports
+// nothing, because its reserve may be out of date.
 func (a *agent) reportReserved(ctx context.Context, name string) (bool, error) {
+	if a.superseded() {
+		return true, nil
+	}
 	a.mu.Lock()
 	spec := a.specs[name]
 	a.mu.Unlock()
@@ -695,6 +699,9 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		var cancel context.CancelFunc
 		reportCtx, cancel = context.WithTimeout(reportCtx, probeReportTimeout)
 		defer cancel()
+	}
+	if a.superseded() { // the other process took over during the call to the vendor
+		return nil, nil
 	}
 	snapshot, err := a.client.ReportProbe(reportCtx, req)
 	if err != nil {
@@ -2861,7 +2868,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	concZero := a.concurrency == 0
 	configErr := a.configError
-	if draining && a.observedInstance != "" && a.observedInstance != a.instance {
+	if a.supersededLocked() {
 		configErr = "" // node.json belongs to the process that took over
 	}
 	failure := a.upgradeFailure
@@ -3261,6 +3268,18 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 // Draining reports whether the node has stopped claiming new leases and is waiting
 // for runs already in flight to finish (SPEC §8.1).
 func (a *agent) Draining() bool { return a.draining.Load() }
+
+// superseded reports whether this process drains because another process of the node took over.
+// node.json and the readings of the pools belong to that process.
+func (a *agent) superseded() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.supersededLocked()
+}
+
+func (a *agent) supersededLocked() bool {
+	return (a.Draining() || a.upgradePending.Load()) && a.observedInstance != "" && a.observedInstance != a.instance
+}
 
 var mergeOnlyRoles = []domain.RunRole{domain.RunMerge}
 
