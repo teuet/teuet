@@ -675,7 +675,7 @@ func TestL2MessagesMigration(t *testing.T) {
 			insert := func(id, kind string) error {
 				_, err := db.ExecContext(t.Context(), `INSERT INTO steers
 					(id,dossier_id,author_id,author_kind,kind,scope,overrides_json,payload_json,unsolicited,disposition,created_at,live,reply)
-					VALUES ('`+id+`','item','alice','`+kind+`','append_only','info','[]','{}',0,'applied',10,1,'from bob')`)
+					VALUES ('`+id+`','item','alice','`+kind+`','append_only','info','[]','{}',FALSE,'applied',10,TRUE,'from bob')`)
 				return err
 			}
 			must(t, insert("old", "l3"))
@@ -688,7 +688,7 @@ func TestL2MessagesMigration(t *testing.T) {
 				t.Fatal("an unknown author must stay rejected")
 			}
 			var n int
-			must(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM steers WHERE reply='from bob' AND live=1 AND created_at=10`).Scan(&n))
+			must(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM steers WHERE reply='from bob' AND live AND created_at=10`).Scan(&n))
 			equal(t, n, 2)
 		})
 	}

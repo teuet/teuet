@@ -74,7 +74,7 @@ func TestFetchSharedBranchUsesUserInsteadOfAndRespectsDivergedLocalMain(t *testi
 	dir := t.TempDir()
 	bare := filepath.Join(dir, "remote.git")
 	checkout := filepath.Join(dir, "alice")
-	runTestGit(t, dir, "init", "--bare", bare)
+	runTestGit(t, dir, "init", "--bare", "-b", "main", bare)
 	runTestGit(t, dir, "clone", bare, checkout)
 	runTestGit(t, checkout, "checkout", "-B", "main")
 	writeFile(t, filepath.Join(checkout, "a.txt"), "base\n")

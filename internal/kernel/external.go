@@ -622,7 +622,8 @@ func validateSharedGitTarget(t domain.PublicationTarget) error {
 	if strings.HasPrefix(rawURL, "-") || strings.ContainsAny(rawURL, " \t\r\n") {
 		return invalid("shared Git URL must not start with '-' or contain whitespace")
 	}
-	if redacted, _ := domain.RedactText(rawURL); redacted != rawURL {
+	// Only secrets are refused here: an ordinary path or https address is fine.
+	if len(domain.SecretHits("shared Git URL", []byte(rawURL))) > 0 {
 		return invalid("shared Git URL must not contain credentials or tokens")
 	}
 	if strings.Contains(rawURL, "://") {
