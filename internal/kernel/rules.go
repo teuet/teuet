@@ -155,7 +155,8 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 		return d, err
 	}
 	finding := ev.detail
-	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools}
+	cause := domain.RunCauseInterrupted
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if here {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
@@ -163,7 +164,10 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 			if err != nil {
 				return d, err
 			}
-			finding += failingChecks(d, probes)
+			if failed := failingChecks(d, probes); failed != "" {
+				finding += failed
+				req.Cause = domain.RunCauseFailedCheck
+			}
 		}
 	}
 	req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s\nContinue where that run stopped and commit the result.", d.Intent.Rev, finding)

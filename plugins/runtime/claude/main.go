@@ -392,8 +392,10 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	var totals runtimecli.CumulativeUsage
 	var assistantParts, resultParts domain.TokenParts
 	var turns *int64
+	var beforeFirstWrite *int64
+	var sawFileWrite bool
 	sendUsage := func() error {
-		usage := plugin.Usage{}
+		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite}
 		if hasResultTokens {
 			tokens := resultTokens
 			usage.Tokens, usage.TokenParts = &tokens, resultParts
@@ -445,6 +447,12 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 					hasAssistant = true
 				}
 				for _, block := range row.Message.Content {
+					if !sawFileWrite && block.Type == "tool_use" && runtimecli.IsFileWriteTool(block.Name) {
+						sawFileWrite = true
+						if hasAssistant {
+							beforeFirstWrite = new(assistantTokens)
+						}
+					}
 					if block.Type == "" || block.Type == "text" {
 						runtimecli.AppendMiddle(&assistantText, block.Text, 1<<20)
 					}
@@ -620,6 +628,7 @@ func main() {
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"claude", "session_assign", "stream_usage", plugin.CapabilityStructuredOutput},
+		UsageScope:      domain.UsageScopeRun,
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(claudeInstructionSurfaceRoots())
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

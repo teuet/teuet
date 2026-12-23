@@ -140,7 +140,8 @@ L0 computes the tier once at creation. The `dossier.created` audit event records
 | `lease_epoch` | int | §8.3. |
 | `router_state_ver`, `policy_pack_ver` | version | Actual exposure, recorded per run (§6.6). |
 | `intent_rev` | int | Intent revision the run was briefed on. |
-| `tokens`, `cost`, `cost_basis` | | `cost_basis ∈ {measured, estimated}`. |
+| `tokens`, `cost`, `cost_basis` | | Per-run usage only (total, parts, and cost; `cost_basis ∈ {measured, estimated}`), used by token limits (§10.1). Interrupted runs record tokens used until then or mark them unavailable (K7). Optional `tokens_before_first_write` records pre-write tokens where the stream tells it. |
+| `cause` | enum{first, rejected, conflict, failed_check, goal_changed, interrupted} | Why L0 queued this run; feeds the efficiency further-rounds share. |
 | `started_at`, `ended_at` | ts | |
 | `outcome` | enum{succeeded, failed, cancelled, lease_lost, outcome_unknown} | |
 | `failover_from?` | ref<Run> | The run this one replaces after a quota, auth or environment failure. The lease reads the pool and node to avoid from it. |
@@ -1188,13 +1189,10 @@ A missing or stale backup (no good snapshot newer than **26 h**) is a reading wi
 
 ### 12.2 Process model and contract outline
 
-Runtime usage can include optional `input` (including cache writes), `cache_read`,
-`output`, and `turns` alongside the existing cumulative `tokens` field. Run receipts
-persist these measurements beside the original total. Missing parts from older
-runs or adapters are unavailable (K7).
-- A probe is a read-only health/quota read and never starts a model turn. Each periodic probe starts a short-lived adapter process of its own and closes it after reporting, never sharing the process that serves runs.
-- Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport. Plugin packages are outside the kernel group reported by `make size`.
-- **Handshake:** `{kind, contract_version, capabilities[]}`. Unknown kinds and any contract version other than `1.0` are refused.
+- Runtime usage carries optional `tokens`, `input` (including cache writes), `cache_read`, `output`, `turns`, `before_first_write`, and `cost`/`basis`; missing parts are unavailable (K7). An adapter declares `usage_scope` (`run`, default, or `session`) once in its handshake. When `usage_scope` is `session`, L0 subtracts the prior ended run's raw session total once: a smaller total means the vendor counter restarted (taken as-is), and an unknown earlier total makes the reading unavailable with a reason (K7).
+- A probe is a read-only health/quota read and never starts a model turn; each probe runs a short-lived adapter process of its own.
+- Runtime adapters run out of process and speak JSON lines on stdio. HTTP is not a plugin transport.
+- **Handshake:** `{kind, contract_version, capabilities[], usage_scope?}`. Unknown kinds, unknown `usage_scope`, and any contract version other than `1.0` are refused.
 - Each runtime binary maps start, resume, session id, and model tier onto that CLI's argv. Those templates live with the adapter, not in the handshake. Errors map to `{quota, auth, environment, failure, refused}`.
 - An adapter MAY declare the `login` capability and implement the optional `login` operation: a non-interactive credential refresh attempt, with no human present. When a pool's probe or a run fails `auth`, the node tries `login` first, before the kernel ever sees the failure. If it completes, the node re-probes and reports that instead. If it cannot complete without a human, the adapter returns a device-login URL and its expiry instead of any credential material; the node hands these to L0 (`ReportLoginChallenge`), which opens one `authorization` Ask addressed to the node's owner, root cause key `credential_invalid:<pool>`, deduplicated per still-open challenge. The URL crosses that one call and is forwarded to the notifier once, as a P0 push; it is never written to the ledger (K5) — the stored Ask carries only a hash of it and the expiry (as its deadline). When the next probe on that pool passes, the circuit closes and the Ask closes as answered, with no human action. Secrets never leave the node; L0 never sees a token.
 - An adapter MAY declare the `inject` capability and implement the optional `inject` operation: accepting one more human/L3 turn (`teuet say`, §2.7) into the run it is currently executing, without waiting for it to finish. The node calls it off the adapter's normal start/resume dispatch, so it can reach the adapter mid-run; it is fire-and-forget; any reply rides the run's ordinary event stream rather than answering the call. An adapter that never declares it, or whose run has already ended, is simply never asked — the message waits for the dossier's next run brief instead.

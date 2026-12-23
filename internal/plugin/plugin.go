@@ -62,6 +62,8 @@ type Handshake struct {
 	Capabilities    []string                `json:"capabilities"`
 	// Deliveries lists the forms of finished work a publisher takes: commit, files or both.
 	Deliveries []string `json:"deliveries,omitempty"`
+	// UsageScope declares whether a runtime adapter reports per-run or cumulative session totals.
+	UsageScope domain.UsageScope `json:"usage_scope,omitempty"`
 	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed
 	// once at adapter startup from local process state only (never a request field), of the
 	// digest and file list — never contents — of the node owner's user-level instructions,
@@ -110,9 +112,10 @@ type StartRequest struct {
 // Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
 type Usage struct {
 	domain.TokenParts
-	Tokens *int64        `json:"tokens,omitempty"`
-	Cost   *float64      `json:"cost,omitempty"`
-	Basis  *domain.Basis `json:"basis,omitempty"`
+	Tokens           *int64        `json:"tokens,omitempty"`
+	BeforeFirstWrite *int64        `json:"before_first_write,omitempty"`
+	Cost             *float64      `json:"cost,omitempty"`
+	Basis            *domain.Basis `json:"basis,omitempty"`
 }
 
 // RuntimeError is a vendor failure mapped by an adapter into the fixed error classes (SPEC §8.5, §12.2).

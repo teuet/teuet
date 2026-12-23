@@ -35,6 +35,15 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	_ = table.Flush()
 	c := report.Confirmed
 	fmt.Fprintf(b, "\nTokens per confirmed item (n=%d)  Mean %s  Median %s  Top tenth mean %s\n", c.Count, number(c.Mean), number(c.Median), number(c.TopTenthMean))
+	if len(report.FurtherRounds) > 0 {
+		fmt.Fprintln(b, "\nFurther rounds by cause")
+		causes := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(causes, "CAUSE\tRUNS\tTOTAL\tSHARE OF WINDOW TOKENS")
+		for _, g := range report.FurtherRounds {
+			fmt.Fprintf(causes, "%s\t%d\t%s\t%s\n", name(g.Name), g.Runs, tokens(g.Tokens), formatReadingPercent(domain.Reading[float64]{Value: g.Share}))
+		}
+		_ = causes.Flush()
+	}
 	fmt.Fprintln(b, "\nSpent for nothing")
 	for _, g := range report.Waste {
 		fmt.Fprintf(b, "  %s  %s\n", name(g.Name), tokens(g.Tokens))
@@ -43,6 +52,11 @@ func writeTokenReport(b *strings.Builder, report domain.TokenReport) {
 	for _, run := range report.Expensive {
 		fmt.Fprintf(b, "  %s  %s  %s  %s  total=%s  input=%s  cache read=%s  output=%s",
 			run.ID, run.Item, name(run.Stage), run.Model, tokens(run.Tokens), tokens(run.Input), tokens(run.CacheRead), tokens(run.Output))
+		if run.BeforeFirstWrite != nil && run.AfterFirstWrite != nil {
+			fmt.Fprintf(b, "  before first write=%d  after first write=%d", *run.BeforeFirstWrite, *run.AfterFirstWrite)
+		} else {
+			fmt.Fprint(b, "  before/after first write=no data")
+		}
 		if run.Turns != nil {
 			fmt.Fprintf(b, "  turns=%d", *run.Turns)
 		}

@@ -85,10 +85,14 @@ type Run struct {
 	RouterStateVer       string               `json:"router_state_ver,omitempty"`
 	PolicyPackVer        string               `json:"policy_pack_ver,omitempty"`
 	// InstructionSurfaceDigest is the adapter-reported execution digest. Empty means unreported.
-	InstructionSurfaceDigest string   `json:"instruction_surface_digest,omitempty"`
-	IntentRev                Revision `json:"intent_rev"`
-	Tokens                   *int64   `json:"tokens,omitempty"`
-	ReservedCost             float64  `json:"reserved_cost"`
+	InstructionSurfaceDigest string        `json:"instruction_surface_digest,omitempty"`
+	IntentRev                Revision      `json:"intent_rev"`
+	Cause                    RunCause      `json:"cause,omitempty"`
+	Tokens                   *int64        `json:"tokens,omitempty"`
+	TokensBeforeFirstWrite   *int64        `json:"tokens_before_first_write,omitempty"`
+	TokensUnavailable        string        `json:"tokens_unavailable,omitempty"`
+	SessionUsage             *SessionUsage `json:"-"`
+	ReservedCost             float64       `json:"reserved_cost"`
 	// Cost is observed only and never limits a run (SPEC §10.1).
 	Cost             *float64       `json:"cost,omitempty"`
 	CostBasis        *Basis         `json:"cost_basis,omitempty"`

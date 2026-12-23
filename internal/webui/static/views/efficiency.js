@@ -463,6 +463,7 @@ function tokenReportSection(report, ctx, handles) {
     ['perTurn', run.input_per_turn, count],
   ].filter(([, value]) => value != null)
     .map(([key, value, format]) => msg(key, { value: format(value) })).join(' · ');
+  const writeCount = (value) => value == null ? msg('noData') : fmtNum(value, 0);
   return section('token-report', msg('byStage'), null, el('div', {},
     el('p', { class: 'muted small' }, msg('scope')),
     el('p', {}, msg('recorded', { value: count(report.total_tokens) })),
@@ -471,13 +472,17 @@ function tokenReportSection(report, ctx, handles) {
     el('h3', {}, msg('confirmed')),
     el('p', {}, msg('summary', { count: confirmed.count, mean: count(confirmed.mean),
       median: count(confirmed.median), top: count(confirmed.top_tenth_mean) })),
+    report.further_rounds?.length ? el('h3', {}, msg('furtherRounds')) : null,
+    report.further_rounds?.length ? table('furtherRounds', ['cause', 'runs', 'total', 'share'],
+      report.further_rounds.map((g) => [stage(g.name), fmtNum(g.runs, 0), count(g.tokens), g.share == null ? dash : fmtPct(g.share)])) : null,
     el('h3', {}, msg('waste')),
     table('waste', ['outcome', 'total'], (report.waste || []).map((g) => [stage(g.name), count(g.tokens)])),
     el('h3', {}, msg('expensive')),
-    report.expensive?.length ? table('expensive', ['run', 'item', 'stage', 'model', ...columns, 'explanation'],
+    report.expensive?.length ? table('expensive', ['run', 'item', 'stage', 'model', ...columns, 'beforeFirstWrite', 'afterFirstWrite', 'explanation'],
       report.expensive.map((run) => [shortID(run.id),
         run.item ? dossierLink(ctx, run.item, handles.get(run.item)?.handle || shortID(run.item)) : dash,
-        stage(run.stage), run.model || dash, ...parts(run), explanation(run)]))
+        stage(run.stage), run.model || dash, ...parts(run),
+        writeCount(run.before_first_write), writeCount(run.after_first_write), explanation(run)]))
       : renderEmptyState(msg('noRuns'))));
 }
 

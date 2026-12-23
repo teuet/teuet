@@ -218,7 +218,7 @@ func (u *CumulativeUsage) Emit(usage plugin.Usage, emit func(plugin.Event) error
 }
 
 func cloneUsage(u plugin.Usage) *plugin.Usage {
-	for _, n := range []**int64{&u.Tokens, &u.Input, &u.CacheRead, &u.Output, &u.Turns} {
+	for _, n := range []**int64{&u.Tokens, &u.BeforeFirstWrite, &u.Input, &u.CacheRead, &u.Output, &u.Turns} {
 		if *n != nil {
 			*n = new(**n)
 		}
@@ -233,9 +233,21 @@ func cloneUsage(u plugin.Usage) *plugin.Usage {
 }
 
 func sameUsage(a, b plugin.Usage) bool {
-	return sameInt64(a.Tokens, b.Tokens) && sameInt64(a.Input, b.Input) &&
-		sameInt64(a.CacheRead, b.CacheRead) && sameInt64(a.Output, b.Output) &&
-		sameInt64(a.Turns, b.Turns) && sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)
+	return sameInt64(a.Tokens, b.Tokens) && sameInt64(a.BeforeFirstWrite, b.BeforeFirstWrite) &&
+		sameInt64(a.Input, b.Input) && sameInt64(a.CacheRead, b.CacheRead) &&
+		sameInt64(a.Output, b.Output) && sameInt64(a.Turns, b.Turns) &&
+		sameFloat64(a.Cost, b.Cost) && sameBasis(a.Basis, b.Basis)
+}
+
+// IsFileWriteTool reports whether a runtime tool name writes or edits a file.
+func IsFileWriteTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "write", "edit", "multiedit", "notebookedit",
+		"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+		"file_change", "apply_patch":
+		return true
+	}
+	return false
 }
 
 func sameInt64(a, b *int64) bool {

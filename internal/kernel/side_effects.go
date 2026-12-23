@@ -903,8 +903,12 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		}
 		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and "+handIn+".", false
 	}
+	cause := domain.RunCauseConflict
+	if !lowest && !external {
+		cause = domain.RunCauseFailedCheck
+	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,
 		LowestEffort:  lowest,
 	}

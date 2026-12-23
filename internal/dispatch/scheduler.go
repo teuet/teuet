@@ -449,10 +449,20 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		intentRev = dossierPtr.Intent.Rev
 	}
 
+	cause := req.Cause
+	if cause == "" {
+		if req.FailoverFrom != nil {
+			cause = domain.RunCauseInterrupted
+		} else {
+			cause = domain.RunCauseFirst
+		}
+	}
+
 	run := domain.Run{
 		ID:               s.ids.NewID(),
 		DossierID:        dossierIDPtr,
 		Role:             role,
+		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
 		SessionID:        req.ResumeSessionID,
 		RouterStateVer:   RouterStateVer,
@@ -1214,6 +1224,9 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		lost.LeaseEpoch = oldEpoch + 1
 		lost.EndedAt = &ended
 		lost.Outcome = &outcome
+		if lost.Tokens == nil && lost.TokensUnavailable == "" {
+			lost.TokensUnavailable = domain.TokensUnavailableInterrupted
+		}
 
 		ev := domain.AuditRow{
 			EventID:    s.ids.NewID(),
@@ -1359,6 +1372,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	}
 	req := hint
 	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
+	req.Cause = domain.RunCauseInterrupted
 	req.BriefOverride, req.LowestEffort = brief, lowest
 	if lost.CommentReview() {
 		req.FailoverFrom, req.TriggerKind = &lost.ID, lost.TriggerKind

@@ -2014,6 +2014,16 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		if err := c.resumeRevisedWorker(*dp, &req); err != nil {
 			return dispatch.EnqueueResult{}, err
 		}
+		if req.ResumeRunID != "" && (req.Cause == "" || req.Cause == domain.RunCauseFirst) {
+			req.Cause = domain.RunCauseGoalChanged
+		}
+	}
+	if req.Cause == "" {
+		cause, err := c.inferRunCause(dp, req)
+		if err != nil {
+			return dispatch.EnqueueResult{}, err
+		}
+		req.Cause = cause
 	}
 
 	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
@@ -2057,6 +2067,67 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		}
 	}
 	return res, nil
+}
+
+// inferRunCause derives why L0 is queueing a run when the caller did not set an explicit cause.
+func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) (domain.RunCause, error) {
+	if req.FailoverFrom != nil {
+		return domain.RunCauseInterrupted, nil
+	}
+	if dp == nil || req.Role != domain.RunWorker || req.ShadowProposalID != nil {
+		return domain.RunCauseFirst, nil
+	}
+	runs, err := c.tx.Runs(c.ctx, &dp.ID)
+	if err != nil {
+		return "", err
+	}
+	var last *domain.Run
+	for i := range runs {
+		r := &runs[i]
+		if r.Role != domain.RunWorker || r.ShadowProposalID != nil {
+			continue
+		}
+		if last == nil || r.StartedAt.After(last.StartedAt) || (r.StartedAt.Equal(last.StartedAt) && r.ID > last.ID) {
+			last = r
+		}
+	}
+	if last == nil {
+		return domain.RunCauseFirst, nil
+	}
+	if last.IntentRev != dp.Intent.Rev {
+		return domain.RunCauseGoalChanged, nil
+	}
+	if dp.Delivery != nil && dp.Delivery.IntentRev == dp.Intent.Rev {
+		verdicts, err := c.tx.Verdicts(c.ctx, dp.ID)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(verdicts, func(v domain.Verdict) bool {
+			return v.IntentRev == dp.Intent.Rev && v.ArtifactSHA256 == dp.Delivery.ArtifactSHA256 &&
+				v.Decision == domain.DecisionReject && v.DeniedAt == nil
+		}) {
+			return domain.RunCauseRejected, nil
+		}
+		probes, err := c.tx.ProbeResults(c.ctx, dp.ID)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
+			return p.IntentRev == dp.Intent.Rev && p.DeliverySHA256 == dp.Delivery.ArtifactSHA256 && p.Result == domain.VerificationFail
+		}) {
+			return domain.RunCauseFailedCheck, nil
+		}
+	}
+	if last.Outcome != nil && (*last.Outcome == domain.RunCancelled || *last.Outcome == domain.RunLeaseLost || *last.Outcome == domain.RunFailed) {
+		return domain.RunCauseInterrupted, nil
+	}
+	if req.Provenance == domain.RunFromRework || req.Provenance == domain.RunFromAudit {
+		return domain.RunCauseRejected, nil
+	}
+	if req.Provenance == domain.RunFromSteer {
+		return domain.RunCauseGoalChanged, nil
+	}
+	return domain.RunCauseFirst, nil
 }
 
 const (

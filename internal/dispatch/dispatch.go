@@ -41,6 +41,7 @@ const (
 type EnqueueRequest struct {
 	DossierID          domain.ID
 	Role               domain.RunRole
+	Cause              domain.RunCause
 	FailoverFrom       *domain.ID
 	Provenance         domain.RunProvenance
 	Pools              []domain.PoolSnapshot

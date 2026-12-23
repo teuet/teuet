@@ -49,6 +49,9 @@ func ValidateHandshake(h Handshake, expectedKind Kind) error {
 			return fmt.Errorf("%w: empty capability entry", ErrBadHandshake)
 		}
 	}
+	if h.UsageScope != "" && h.UsageScope != domain.UsageScopeRun && h.UsageScope != domain.UsageScopeSession {
+		return fmt.Errorf("%w: unknown usage_scope %q", ErrBadHandshake, h.UsageScope)
+	}
 	return nil
 }
 
@@ -65,7 +68,8 @@ func validateEvent(ev Event) error {
 	}
 	if ev.Usage != nil {
 		count++
-		if !ev.Usage.TokenParts.Valid() || (ev.Usage.Tokens != nil && *ev.Usage.Tokens < 0) || (ev.Usage.Cost != nil && *ev.Usage.Cost < 0) {
+		if !ev.Usage.TokenParts.Valid() || (ev.Usage.Tokens != nil && *ev.Usage.Tokens < 0) ||
+			(ev.Usage.BeforeFirstWrite != nil && *ev.Usage.BeforeFirstWrite < 0) || (ev.Usage.Cost != nil && *ev.Usage.Cost < 0) {
 			return errors.New("negative usage value")
 		}
 		if (ev.Usage.Cost == nil) != (ev.Usage.Basis == nil) {

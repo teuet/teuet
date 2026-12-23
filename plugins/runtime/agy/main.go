@@ -237,10 +237,21 @@ func (a *agyAdapter) run(ctx context.Context, req plugin.StartRequest, args []st
 	var finalOut, cliText string
 	var usage plugin.Usage
 	var totals runtimecli.CumulativeUsage
+	var stepTokens int64
+	var sawStepTokens, sawFileWrite bool
 	var emitErr error
 	emitUsage := func() error { return totals.Emit(usage, emit) }
 
 	stderr, exitCode, err := plugin.StreamDetachedCommand(ctx, runtimecli.WorkDir(req), env, nil, func(raw []byte) error {
+		if tokens, fileWrite := agyStepAccount(raw); tokens != nil {
+			stepTokens += *tokens
+			sawStepTokens = true
+		} else if fileWrite && !sawFileWrite {
+			sawFileWrite = true
+			if sawStepTokens {
+				usage.BeforeFirstWrite = new(stepTokens)
+			}
+		}
 		progress, fragment := agyProgress(raw)
 		if progress != "" {
 			if emitErr = emit(plugin.Event{Progress: progress}); emitErr != nil {
@@ -484,12 +495,35 @@ func agyProgress(line []byte) (progress, fragment string) {
 	}
 }
 
+// agyStepAccount reads per-step token usage and file-write tool invocations from agy step_update rows.
+func agyStepAccount(line []byte) (tokens *int64, fileWrite bool) {
+	var row struct {
+		Event      string `json:"event"`
+		StepUpdate *struct {
+			StepType string           `json:"step_type"`
+			ToolName string           `json:"tool_name"`
+			Usage    runtimecli.Spend `json:"usage"`
+		} `json:"step_update"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.Event != "step_update" || row.StepUpdate == nil {
+		return nil, false
+	}
+	if row.StepUpdate.StepType == "tool" && runtimecli.IsFileWriteTool(row.StepUpdate.ToolName) {
+		return nil, true
+	}
+	if u := runtimecli.ReportedUsage(row.StepUpdate.Usage); u.Tokens != nil {
+		return u.Tokens, false
+	}
+	return nil, false
+}
+
 func main() {
 	hs := plugin.Handshake{
 		DefaultModel:    &domain.ModelCapability{Name: "gemini-4-neon", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput},
+		UsageScope:      domain.UsageScopeSession,
 	}
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy"}}
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {

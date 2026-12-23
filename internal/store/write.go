@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -637,6 +638,11 @@ func (t *ledgerTx) TouchDossier(ctx context.Context, id domain.ID, e domain.Audi
 }
 
 func runValues(d domain.Run) []any {
+	var sessionUsage any
+	if d.SessionUsage != nil {
+		raw, _ := json.Marshal(d.SessionUsage)
+		sessionUsage = string(raw)
+	}
 	return []any{d.ID, d.DossierID, d.Role, d.Runtime, d.Model, d.ModelTier, d.Effort, d.NodeID, d.LeaseEpoch,
 		unixMicro(d.LeaseExpiresAt), unixMicro(d.LastEventAt), nullString(d.SessionID), nullString(string(d.PoolID)),
 		nullString(d.ShardKey), nullString(d.WorktreePath), nullString(string(d.ReviewerIndependence)),
@@ -644,7 +650,8 @@ func runValues(d domain.Run) []any {
 		d.StartedAt.UnixMicro(), unixMicro(d.EndedAt), d.Outcome, d.FailoverFrom, d.Provenance,
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
-		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns}
+		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns,
+		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage}
 }
 
 func (t *ledgerTx) InsertRun(ctx context.Context, d domain.Run, e domain.AuditRow) error {

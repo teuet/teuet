@@ -8,10 +8,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
 )
 
 // bundleClient is a ledger that serves the artifacts of its own CAS to the node.
@@ -356,5 +359,98 @@ func TestRefusedReceiptEndsRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRefusedReceiptPreservesSessionUsageScope(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	clock := fixedClock{baseTime}
+	ids := &atomicIDs{}
+	svc := kernel.New(db, clock, ids, kernel.NewFleetConfig(db, clock, ids, nil, 0), nil, work.New(ids))
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodeAct := domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}
+
+	obj, err := svc.CreateObjective(ctx, alice, "Objective", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID:   kr.ID,
+		Owner:  alice.ID,
+		Intent: domain.IntentDraft{Goal: "Continue session"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertRun := func(id domain.ID, offset int) domain.Run {
+		r := domain.Run{
+			ID: id, DossierID: &d.ID, Role: domain.RunWorker, Runtime: "codex",
+			NodeID: "node-alice", LeaseEpoch: 1, SessionID: "sess-alice", IntentRev: d.Intent.Rev,
+			Cause: domain.RunCauseFirst, RouterStateVer: "r1", PolicyPackVer: "p1",
+			StartedAt: baseTime.Add(time.Duration(offset) * time.Minute),
+		}
+		if err := db.Update(ctx, func(tx store.Tx) error {
+			return tx.InsertRun(ctx, r, domain.AuditRow{
+				EventID: ids.NewID(), Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
+				EntityID: r.ID, DossierID: &d.ID, Actor: alice, At: r.StartedAt,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	run1 := insertRun("run-1", 0)
+	if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+		RunID: run1.ID, LeaseEpoch: 1, Outcome: domain.RunSucceeded,
+		SessionID: "sess-alice", UsageScope: domain.UsageScopeSession,
+		Tokens: ptr(int64(1_000_000)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 2 has cumulative 1.1M tokens and an invalid delivery (missing artifact), so L0 refuses the
+	// first receipt and recordReceipt sends the fallback failed receipt. UsageScope and pre-write tokens
+	// must survive into the fallback so L0 records only the 100k difference.
+	run2 := insertRun("run-2", 1)
+	var log strings.Builder
+	ag := New(Config{NodeID: "node-alice", CASRoot: t.TempDir(), Stderr: &log}, directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: svc, node: nodeAct}, &fakeHost{}, nil, nil, nil, nil, clock).(*agent)
+	missing := domain.Hash("deadbeef")
+	if err := ag.recordReceipt(ctx, kernel.RunReceipt{
+		RunID: run2.ID, LeaseEpoch: 1, Outcome: domain.RunSucceeded,
+		SessionID: "sess-alice", UsageScope: domain.UsageScopeSession,
+		Tokens: ptr(int64(1_100_000)), TokensBeforeFirstWrite: ptr(int64(42_000)),
+		DeliverySHA256: &missing,
+	}); err != nil {
+		t.Fatalf("recordReceipt fallback failed: %v", err)
+	}
+
+	var got domain.Run
+	if err := db.View(ctx, func(rd store.Reader) error {
+		var err error
+		got, err = rd.Run(ctx, run2.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome == nil || *got.Outcome != domain.RunFailed {
+		t.Fatalf("run2 outcome = %v, want failed", got.Outcome)
+	}
+	if got.Tokens == nil || *got.Tokens != 100_000 {
+		t.Fatalf("run2 tokens = %v, want 100000 (delta, not cumulative 1100000)", got.Tokens)
+	}
+	if got.TokensBeforeFirstWrite == nil || *got.TokensBeforeFirstWrite != 42_000 {
+		t.Fatalf("run2 tokens_before_first_write = %v, want 42000", got.TokensBeforeFirstWrite)
 	}
 }

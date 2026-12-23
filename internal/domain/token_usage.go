@@ -2,6 +2,38 @@ package domain
 
 import "math"
 
+// UsageScope states whether a runtime adapter's usage numbers are for one run or the whole session.
+type UsageScope string
+
+const (
+	UsageScopeRun     UsageScope = "run"
+	UsageScopeSession UsageScope = "session"
+)
+
+// RunCause records why L0 queued a run.
+type RunCause string
+
+const (
+	RunCauseFirst       RunCause = "first"
+	RunCauseRejected    RunCause = "rejected"
+	RunCauseConflict    RunCause = "conflict"
+	RunCauseFailedCheck RunCause = "failed_check"
+	RunCauseGoalChanged RunCause = "goal_changed"
+	RunCauseInterrupted RunCause = "interrupted"
+)
+
+const (
+	TokensUnavailableUnknownPrior = "unknown_earlier_session_total"
+	TokensUnavailableInterrupted  = "interrupted_before_usage"
+)
+
+// SessionUsage holds the vendor's raw cumulative session totals from the end of a session-counting run.
+type SessionUsage struct {
+	TokenParts
+	Tokens *int64   `json:"tokens,omitempty"`
+	Cost   *float64 `json:"cost,omitempty"`
+}
+
 // TokenParts are optional runtime measurements. Input includes cache writes.
 type TokenParts struct {
 	Input     *int64 `json:"input,omitempty"`
@@ -49,9 +81,11 @@ type ExpensiveRun struct {
 	Stage string `json:"stage"`
 	Model string `json:"model,omitempty"`
 	TokenTally
-	WorkingSeconds *float64 `json:"working_seconds,omitempty"`
-	QueueSeconds   *float64 `json:"queue_seconds,omitempty"`
-	InputPerTurn   *float64 `json:"input_per_turn,omitempty"`
+	BeforeFirstWrite *int64   `json:"before_first_write,omitempty"`
+	AfterFirstWrite  *int64   `json:"after_first_write,omitempty"`
+	WorkingSeconds   *float64 `json:"working_seconds,omitempty"`
+	QueueSeconds     *float64 `json:"queue_seconds,omitempty"`
+	InputPerTurn     *float64 `json:"input_per_turn,omitempty"`
 }
 
 type ConfirmedTokenCost struct {
@@ -62,9 +96,10 @@ type ConfirmedTokenCost struct {
 }
 
 type TokenReport struct {
-	Total     *int64             `json:"total_tokens"`
-	Stages    []TokenGroup       `json:"stages"`
-	Waste     []TokenGroup       `json:"waste"`
-	Confirmed ConfirmedTokenCost `json:"confirmed"`
-	Expensive []ExpensiveRun     `json:"expensive"`
+	Total         *int64             `json:"total_tokens"`
+	Stages        []TokenGroup       `json:"stages"`
+	FurtherRounds []TokenGroup       `json:"further_rounds,omitempty"`
+	Waste         []TokenGroup       `json:"waste"`
+	Confirmed     ConfirmedTokenCost `json:"confirmed"`
+	Expensive     []ExpensiveRun     `json:"expensive"`
 }

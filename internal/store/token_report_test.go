@@ -165,3 +165,56 @@ func TestTokenReportAvailability(t *testing.T) {
 		}
 	})
 }
+
+func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
+	testLedgerDialects(t, func(t *testing.T, open func() TeamDatabase) {
+		db := open()
+		ctx := t.Context()
+		d := makeDossier("alice-rounds")
+		insertDossiers(t, db, d)
+		must(t, db.Update(ctx, func(tx Tx) error {
+			add := func(id domain.ID, cause domain.RunCause, tokens int64, beforeWrite *int64) {
+				run := domain.Run{
+					ID: id, DossierID: &d.ID, IntentRev: 1, Role: domain.RunWorker, Runtime: "claude",
+					Cause: cause, StartedAt: testTime, EndedAt: &testTime, LeaseEpoch: 1,
+					Outcome: new(domain.RunSucceeded), Tokens: new(tokens), TokensBeforeFirstWrite: beforeWrite,
+				}
+				must(t, tx.InsertRun(ctx, run, event(id, domain.EventRunQueued, domain.EntityRun, id)))
+			}
+			add("r-first", domain.RunCauseFirst, 500, new(int64(200)))
+			add("r-rej", domain.RunCauseRejected, 250, nil)
+			add("r-conf", domain.RunCauseConflict, 100, new(int64(40)))
+			add("r-chk", domain.RunCauseFailedCheck, 150, nil)
+			return nil
+		}))
+		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
+			return r.TokenReport(ctx, domain.TimeRange{From: testTime, To: testTime.Add(time.Second)}, false)
+		})
+		equal(t, *report.Total, int64(1000))
+		causes := map[string]domain.TokenGroup{}
+		for _, g := range report.FurtherRounds {
+			causes[g.Name] = g
+		}
+		equal(t, *causes["rejected"].Tokens, int64(250))
+		equal(t, *causes["rejected"].Share, 0.25)
+		equal(t, *causes["conflict"].Tokens, int64(100))
+		equal(t, *causes["conflict"].Share, 0.10)
+		equal(t, *causes["failed_check"].Tokens, int64(150))
+		equal(t, *causes["failed_check"].Share, 0.15)
+		equal(t, *causes["goal_changed"].Tokens, int64(0))
+		equal(t, *causes["interrupted"].Tokens, int64(0))
+
+		if len(report.Expensive) < 2 {
+			t.Fatalf("expensive runs = %d, want >= 2", len(report.Expensive))
+		}
+		// r-first (500 tokens, 200 before write -> 300 after write)
+		equal(t, report.Expensive[0].ID, domain.ID("r-first"))
+		equal(t, *report.Expensive[0].BeforeFirstWrite, int64(200))
+		equal(t, *report.Expensive[0].AfterFirstWrite, int64(300))
+		// r-rej (250 tokens, no write data -> nil/nil)
+		equal(t, report.Expensive[1].ID, domain.ID("r-rej"))
+		if report.Expensive[1].BeforeFirstWrite != nil || report.Expensive[1].AfterFirstWrite != nil {
+			t.Fatalf("r-rej write split = %v/%v, want nil/nil", report.Expensive[1].BeforeFirstWrite, report.Expensive[1].AfterFirstWrite)
+		}
+	})
+}

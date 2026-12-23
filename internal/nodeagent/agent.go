@@ -1059,6 +1059,11 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
 	if errors.Is(err, errRunEnded) {
+		// Only a model run carries usage; a verifier or merge has nothing to report.
+		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
+			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+			_ = a.recordReceipt(ctx, receipt)
+		}
 		return nil
 	}
 	if err != nil {
@@ -1118,7 +1123,11 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	a.mu.Unlock()
 	stop(nil)
 	if context.Cause(runCtx) == errRunEnded {
-		return kernel.RunReceipt{}, errRunEnded
+		receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
+		receipt.Outcome = domain.RunCancelled
+		receipt.Artifacts, receipt.Probes = nil, nil
+		receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+		return receipt, errRunEnded
 	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
 		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
@@ -1216,7 +1225,8 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 	}
 	failed := kernel.RunReceipt{
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
-		TokenParts: receipt.TokenParts, Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
@@ -1689,7 +1699,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		startReq.OutputSchema = reviewOutputSchema
 	}
 
-	receipt = kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
+	receipt = kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path,
+		UsageScope: rt.Handshake().UsageScope,
+	}
 	var exitCode int
 	var rtErr *plugin.RuntimeError
 	var sawWork atomic.Bool // Output, Progress or Usage seen: the session was known
@@ -1784,6 +1797,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
+			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil {
+				receipt.TokensBeforeFirstWrite = new(*ev.Usage.BeforeFirstWrite)
+			}
 			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
 				receipt.TokenParts = ev.Usage.TokenParts
 				if retryParts != nil {
@@ -1851,7 +1867,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	if context.Cause(ctx) == errRunEnded {
-		return kernel.RunReceipt{Outcome: domain.RunCancelled}
+		receipt.Outcome = domain.RunCancelled
+		return receipt
 	}
 
 	commitRoot, commitRef := wt.Path, "HEAD"
@@ -1906,24 +1923,27 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
 	if receipt.Outcome == domain.RunSucceeded && !isShadow && errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
 		retry := startReq
-		retryParts = new(receipt.TokenParts)
-		receipt.TokenParts = domain.TokenParts{}
 		retry.SessionID, retry.Prompt = receipt.SessionID, outputFormatFollowUp
 		if retry.SessionID == "" {
 			retry.Prompt = prompt + "\n\n" + outputFormatFollowUp
 		}
-		if receipt.Tokens != nil {
-			baseTokens = *receipt.Tokens
-		}
-		if receipt.Cost != nil {
-			baseCost = *receipt.Cost
+		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
+			retryParts = new(receipt.TokenParts)
+			receipt.TokenParts = domain.TokenParts{}
+			if receipt.Tokens != nil {
+				baseTokens = *receipt.Tokens
+			}
+			if receipt.Cost != nil {
+				baseCost = *receipt.Cost
+			}
 		}
 		outputChunks, exitCode, rtErr = nil, 0, nil
 		tee.writeLine("teuet: output did not decode; asking once for only the JSON")
 		stream.writeLine("teuet: output did not decode; asking once for only the JSON")
 		execErr = execute(retry)
 		if context.Cause(ctx) == errRunEnded {
-			return kernel.RunReceipt{Outcome: domain.RunCancelled}
+			receipt.Outcome = domain.RunCancelled
+			return receipt
 		}
 		settle(execErr)
 		output = strings.Join(outputChunks, "\n")

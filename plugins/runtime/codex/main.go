@@ -439,8 +439,10 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 	// not repeat the same one after exit.
 	var totals runtimecli.CumulativeUsage
 	var parts domain.TokenParts
+	var beforeFirstWrite *int64
+	var sawFileWrite bool
 	sendUsage := func() error {
-		usage := plugin.Usage{TokenParts: parts}
+		usage := plugin.Usage{TokenParts: parts, BeforeFirstWrite: beforeFirstWrite}
 		if hasTokens {
 			tokens := totalTokens
 			usage.Tokens = &tokens
@@ -455,6 +457,12 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 
 	onLine := func(line []byte) error {
 		if text, opened, closed := codexProgress(line); text != "" {
+			if !sawFileWrite && strings.Contains(text, "file_change") {
+				sawFileWrite = true
+				if hasTokens && req.SessionID == "" {
+					beforeFirstWrite = new(totalTokens)
+				}
+			}
 			if err := progress.Row(text, opened, closed); err != nil {
 				return err
 			}
@@ -756,6 +764,7 @@ func main() {
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"codex", "session_capture", "sandbox_extra_writable", plugin.CapabilityStructuredOutput},
+		UsageScope:      domain.UsageScopeSession,
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(codexInstructionSurfaceRoots(runtimecli.CodexHome(nil)))
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {
