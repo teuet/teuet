@@ -1,0 +1,2 @@
+# Preserve changelog entries from parallel changes.
+CHANGELOG.md merge=union
