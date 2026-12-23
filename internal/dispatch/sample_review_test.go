@@ -53,7 +53,7 @@ func TestOneSampleReviewAtATime(t *testing.T) {
 	pull := func(at time.Time, want domain.ID) (leased domain.Run) {
 		t.Helper()
 		update(func(tx store.Tx) error {
-			res, err := s.Pull(ctx, tx, dispatch.PullRequest{NodeID: node.ID, Now: at})
+			res, err := s.Pull(ctx, tx, dispatch.PullRequest{NodeID: node.ID, Now: at, Pools: []domain.PoolSnapshot{pool}})
 			if res.Run != nil {
 				leased = *res.Run
 			}
@@ -68,6 +68,14 @@ func TestOneSampleReviewAtATime(t *testing.T) {
 	for _, id := range []domain.ID{"alice-1", "alice-2", "alice-3"} {
 		queue(id, domain.DossierConfirmed, string(domain.TriggerRandomSample))
 	}
+	// The first sample goes to the other node. This node cannot jump to the second.
+	update(func(tx store.Tx) error {
+		res, err := s.Pull(ctx, tx, dispatch.PullRequest{NodeID: node.ID, Now: now})
+		if res.Leased {
+			t.Fatalf("later sample leased out of order: %s", res.Run.ID)
+		}
+		return err
+	})
 	first := pull(now, "review-alice-1")
 	pull(now, "")
 

@@ -174,6 +174,21 @@ func (c *Client) L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) 
 	return send[domain.L3Journal](ctx, c, "/api/v1/l3/journal", req)
 }
 
+// KnownShow reads GET /api/v1/known.
+func (c *Client) KnownShow(ctx context.Context) (domain.KnownPage, error) {
+	return get[domain.KnownPage](ctx, c, "/api/v1/known", nil)
+}
+
+// KnownHistory reads GET /api/v1/known/history.
+func (c *Client) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {
+	return get[[]domain.KnownVersion](ctx, c, "/api/v1/known/history", nil)
+}
+
+// KnownMutate posts POST /api/v1/known.
+func (c *Client) KnownMutate(ctx context.Context, req kernel.KnownMutationRequest) (domain.KnownPage, error) {
+	return send[domain.KnownPage](ctx, c, "/api/v1/known", req)
+}
+
 // WaitInbox long-polls GET /api/v1/l3/wait (SPEC §7.4): req.Timeout, when set, asks the server to
 // bound its own wait by the same duration the caller used for ctx, so the call returns with a
 // server-reported timeout rather than ctx's deadline cutting the response off first.
@@ -274,6 +289,10 @@ func (c *Client) SetFirst(ctx context.Context, dossierID domain.ID, set domain.S
 
 func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error {
 	return c.json(ctx, http.MethodPost, "/api/v1/limits", nil, limitRequest{Scope: scope, Max: most, settingRequest: settingRequest{set.Reason, set.Pin}}, nil)
+}
+
+func (c *Client) SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error {
+	return c.json(ctx, http.MethodPost, "/api/v1/l2", nil, l2SwitchRequest{Scope: scope, On: on, Reason: set.Reason}, nil)
 }
 
 func (c *Client) RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {

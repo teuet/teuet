@@ -475,7 +475,7 @@ func (c command) sweepTimeouts() error {
 // is open at send time and groups by root cause, it folds unchanged into the first batch sent
 // after quiet ends, deduplicated, and still sends exactly once per period key.
 func (c command) sweepDigests() error {
-	if c.s.cfg.Inbox == nil {
+	if c.s.cfg.Inbox == nil || c.s.cfg.Notifier == nil {
 		return nil
 	}
 	asks, err := c.tx.Asks(c.ctx, nil)

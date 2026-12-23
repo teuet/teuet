@@ -64,9 +64,12 @@ func reviewRunPool(ctx context.Context, tx store.Reader, run domain.Run) (domain
 // sampleReviewBrief is the brief of a sample review run: the goal, the acceptance checks, the
 // changed files and the review rules, and nothing of the item's history. It does not say that
 // the review is a sample.
-func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, changed []string) (string, error) {
+func (s *scheduler) sampleReviewBrief(ctx context.Context, tx store.Reader, d domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, changed []string, knownText string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
+	if knownText != "" {
+		b.WriteString(knownText)
+	}
 	fmt.Fprintf(&b, "Dossier: %s (intent rev %d)\n", d.ID, d.Intent.Rev)
 	fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	for _, id := range slices.Sorted(maps.Keys(baseRefs)) {

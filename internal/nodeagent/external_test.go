@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/teuet/teuet/internal/audit"
 	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -122,7 +121,7 @@ func newLedgerDrill(t *testing.T) *externalDrill {
 	ids := &testIDs{}
 	gm := genome.New(ids)
 	x.l0 = kernel.New(x.db, x.clock, ids, kernel.Config{
-		Dispatch: dispatch.NewWithGenome(ids, gm), Genome: gm, Broker: broker.New(ids), Coord: coord.New(ids), Inbox: inbox.New(ids), Audit: audit.New(ids),
+		Dispatch: dispatch.NewWithGenome(ids, gm), Genome: gm, Broker: broker.New(ids), Inbox: inbox.New(ids), Coord: coord.New(ids),
 	}, steer.New(ids), work.New(ids))
 	obj, err := x.l0.CreateObjective(x.ctx, x.owner, "Publish outside", 1)
 	x.ok(err)
@@ -215,10 +214,10 @@ func (x *externalDrill) create(goal string, checks ...domain.Check) domain.Dossi
 
 func (x *externalDrill) pull(role domain.RunRole) kernel.PullLeaseResult {
 	x.t.Helper()
-	res, err := x.node.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID, OnlyRoles: []domain.RunRole{role}})
+	res, err := x.node.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID})
 	x.ok(err)
-	if !res.Leased {
-		x.t.Fatalf("no %s run is queued", role)
+	if !res.Leased || res.Run.Role != role {
+		x.t.Fatalf("want %s, got %+v", role, res.Run)
 	}
 	return res
 }
@@ -478,11 +477,15 @@ func (x *externalDrill) rework(d domain.Dossier) {
 func (x *externalDrill) idle(role domain.RunRole) {
 	x.t.Helper()
 	x.ok(x.l0.Sweep(x.ctx))
-	res, err := x.node.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: x.node.cfg.NodeID, OnlyRoles: []domain.RunRole{role}})
-	x.ok(err)
-	if res.Leased {
-		x.t.Fatalf("a %s run was queued", role)
-	}
+	x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+		runs, err := r.ActiveRuns(x.ctx)
+		for _, run := range runs {
+			if run.Role == role && run.LeaseEpoch == 0 {
+				x.t.Errorf("a %s run was queued", role)
+			}
+		}
+		return err
+	}))
 }
 
 func TestExternalReworkWhileWaiting(t *testing.T) {

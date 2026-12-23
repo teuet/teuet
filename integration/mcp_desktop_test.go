@@ -18,6 +18,7 @@ import (
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/cas"
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/mcp"
@@ -428,7 +429,7 @@ func (f desktopFixture) run(id domain.ID) domain.Run {
 func (c *desktopMCP) pull() kernel.PullLeaseResult {
 	c.t.Helper()
 	var lease kernel.PullLeaseResult
-	c.call("next_item", kernel.PullLeaseRequest{OnlyRoles: []domain.RunRole{domain.RunWorker}}, &lease)
+	c.call("next_item", kernel.PullLeaseRequest{}, &lease)
 	return lease
 }
 
@@ -532,9 +533,9 @@ func TestMCPDesktopJoinLeaseSubmit(t *testing.T) {
 	equal(t, "no probes before verifier", len(f.viewDossier(d.ID).ProbeResults), 0)
 	f.sweep()
 	agent := nodeagent.New(nodeagent.Config{NodeID: node, CASRoot: f.desktopCAS,
-		RepoRoots: map[domain.ID]string{f.repo.ID: f.git.root}}, desktopVerifierClient{f.client("node")},
+		RepoRoots: map[domain.ID]string{f.repo.ID: f.git.root}}, f.client("node"),
 		nil, nil, nodeagent.NewGitWorktreeManager(t.TempDir()), nil, plugin.NewCommandVerifier(f.desktopCAS), f.clock)
-	worked, err := agent.RunOnce(f.ctx())
+	worked, err := agent.RunUntilLeased(f.ctx(), time.Second, &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: artifact.SHA256})
 	check(t, err)
 	equal(t, "verifier ran", worked, true)
 
@@ -570,13 +571,6 @@ func TestMCPDesktopJoinLeaseSubmit(t *testing.T) {
 		t.Fatalf("probe IDs = %v", checkIDs)
 	}
 	t.Log("desktop verifier passed both probes for the delivery staged locally and uploaded to L0")
-}
-
-type desktopVerifierClient struct{ *api.Client }
-
-func (c desktopVerifierClient) PullLease(ctx context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
-	req.OnlyRoles = []domain.RunRole{domain.RunVerifier}
-	return c.Client.PullLease(ctx, req)
 }
 
 func (f desktopFixture) uploadCommit(oid string) domain.Artifact {

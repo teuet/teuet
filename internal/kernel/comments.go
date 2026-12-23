@@ -18,7 +18,7 @@ import (
 const (
 	commentLimit                  = 3
 	commentEvent domain.EventKind = "publication.comments"
-	commentAsk                    = "publication_comments:"
+	commentAsk                    = domain.PublicationCommentsAskPrefix
 )
 
 type commentReport struct {

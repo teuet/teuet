@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -476,7 +477,7 @@ func TestHostedCompactRemindsOnceAfterRecovery(t *testing.T) {
 				pct = 35
 				tick()
 				pct, idle = 36, false
-				tick(compactRecoveryMessage)
+				tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
 				idle = true
 				tick()
 			}
@@ -1259,7 +1260,7 @@ func TestCompactWithoutNewTurnRemindsOnce(t *testing.T) {
 	if writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	tick(compactRecoveryMessage)
+	tick(fmt.Sprintf(compactRecoveryMessage, sup.briefPath()))
 	clock.at = clock.at.Add(kernel.HostL3CompactFallbackDelay)
 	tick()
 	idle = true
@@ -1292,5 +1293,76 @@ func TestHostedSessionWithoutTranscriptNeedsInput(t *testing.T) {
 		if got := tick(step.after).AttentionKind; got != step.want {
 			t.Fatalf("after %v with reason %q: attention = %q, want %q", clock.at.Sub(baseTime), reason, got, step.want)
 		}
+	}
+}
+
+func TestHostedCompactRecoveryRefreshesBriefFileAndRetriesOnError(t *testing.T) {
+	clock := &movingClock{at: baseTime}
+	pct, idle := 35.0, true
+	journal := domain.L3JournalBrief{Version: 1}
+	sup := newTestHostL3SupervisorWithClock(t, clock,
+		func(context.Context) (*float64, bool, string) { return &pct, idle, "" },
+		func(context.Context) (domain.L3JournalBrief, error) { return journal, nil },
+		HostL3ContextCompact)
+	briefText := `{"known":{"version":1,"entries":[{"id":"k1","text":"Old freeze rule"}]}}`
+	var briefErr error
+	sup.brief = func(context.Context) (string, error) {
+		if briefErr != nil {
+			return "", briefErr
+		}
+		return briefText, nil
+	}
+	var messages []string
+	sup.wakeOverride = func(_ context.Context, message string) error {
+		messages = append(messages, message)
+		return nil
+	}
+	// Initial start writes v1 brief, then soft prepare + journal ready + /compact run.
+	if _, _, _, err := sup.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	journal.Version++
+	journal.Ready = true
+	if _, _, _, err := sup.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	messages = nil
+
+	// Page changes between /compact and recovery. First recovery tick fails to render the brief:
+	// must return an error, send no wake, and leave compactReminder armed for retry.
+	briefText = `{"known":{"version":2,"entries":[{"id":"k2","text":"New rollout rule"}]}}`
+	briefErr = errors.New("l0 temporarily unreachable")
+	pct, idle = 60.0, false
+	if _, _, rotated, err := sup.tick(t.Context()); err == nil || rotated {
+		t.Fatalf("failed brief render tick: rotated=%t err=%v, want error", rotated, err)
+	}
+	if len(messages) != 0 {
+		t.Fatalf("unexpected wake on failed brief render: %q", messages)
+	}
+
+	// Next tick succeeds: writes refreshed brief file and names it in a single-line recovery wake.
+	briefErr = nil
+	if _, _, rotated, err := sup.tick(t.Context()); err != nil || rotated {
+		t.Fatalf("retry recovery tick: rotated=%t err=%v", rotated, err)
+	}
+	wantPath := sup.briefPath()
+	if len(messages) != 1 || !strings.Contains(messages[0], wantPath) || strings.ContainsAny(messages[0], "\r\n") {
+		t.Fatalf("compact recovery wake = %q, want single-line message naming %q", messages, wantPath)
+	}
+	gotBrief, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read refreshed brief %s: %v", wantPath, err)
+	}
+	if !strings.Contains(string(gotBrief), "New rollout rule") || strings.Contains(string(gotBrief), "Old freeze rule") {
+		t.Fatalf("refreshed brief = %q, want New rollout rule and not Old freeze rule", string(gotBrief))
+	}
+
+	// Subsequent tick does not resend the recovery reminder.
+	messages = nil
+	if _, _, _, err := sup.tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 0 {
+		t.Fatalf("unexpected repeat recovery wake: %q", messages)
 	}
 }

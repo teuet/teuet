@@ -70,7 +70,7 @@ type hostL3ContextProbe func(ctx context.Context) (contextLeftPct *float64, idle
 type hostL3AttentionProbe func(ctx context.Context) domain.L3AttentionKind
 
 const contextPrepareMessage = "Your context is running low. Review progress against your goals and update the journal and any lasting rule. Use the journal version from your brief or from `teuet l3 journal show` (0 if none). Run `teuet l3 journal set --expected-version <version> --ready` with your status against goals, ordered todos, decisions and owner directions, and lessons, then resume `teuet l3 wait`."
-const compactRecoveryMessage = "Reread the project guidance and the journal (`teuet l3 journal show`), then continue."
+const compactRecoveryMessage = "Reread the project guidance and the refreshed brief at %s (including the journal and current space context), then continue."
 
 // Rotation gives the predecessor's journal priority within the brief (SPEC §8.3).
 const rotatedSessionFirstPrompt = "You have just rotated. Read the journal section of your brief first, then the rest of the brief."
@@ -397,21 +397,33 @@ func (h *hostL3Supervisor) stopSession() error {
 	return nil
 }
 
-func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error) {
+func (h *hostL3Supervisor) briefPath() string {
+	return filepath.Join(h.cfg.StateDir, "l3-brief-"+string(h.spec.Member)+".json")
+}
+
+func (h *hostL3Supervisor) writeBrief(ctx context.Context) (string, error) {
 	brief := ""
 	if h.brief != nil {
 		b, err := h.brief(ctx)
 		if err != nil {
-			return fmt.Errorf("render l3 brief: %w", err)
+			return "", fmt.Errorf("render l3 brief: %w", err)
 		}
 		brief = b
 	}
-	briefPath := filepath.Join(h.cfg.StateDir, "l3-brief-"+string(h.spec.Member)+".json")
+	briefPath := h.briefPath()
 	if err := os.MkdirAll(h.cfg.StateDir, 0o700); err != nil {
-		return fmt.Errorf("write l3 brief: %w", err)
+		return "", fmt.Errorf("write l3 brief: %w", err)
 	}
 	if err := os.WriteFile(briefPath, []byte(brief), 0o600); err != nil {
-		return fmt.Errorf("write l3 brief: %w", err)
+		return "", fmt.Errorf("write l3 brief: %w", err)
+	}
+	return briefPath, nil
+}
+
+func (h *hostL3Supervisor) start(ctx context.Context, rotating bool) (err error) {
+	briefPath, err := h.writeBrief(ctx)
+	if err != nil {
+		return err
 	}
 	if err := h.stopSession(); err != nil {
 		return err
@@ -600,10 +612,16 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	soft := kernel.ShouldRotateHostedL3Soft(pct, idle)
 	hard := kernel.ShouldRotateHostedL3Hard(pct, idle)
 
+	isRecovery := false
 	message := "/compact"
 	switch {
 	case recovered && h.compactReminder:
-		message = compactRecoveryMessage
+		briefPath, err := h.writeBrief(ctx)
+		if err != nil {
+			return false, err
+		}
+		isRecovery = true
+		message = fmt.Sprintf(compactRecoveryMessage, briefPath)
 	case hard && policy == HostL3ContextRotate:
 		return true, nil
 	case hard && !h.hardWokenAt.IsZero():
@@ -632,15 +650,15 @@ func (h *hostL3Supervisor) shouldRotate(ctx context.Context, pct *float64, idle 
 	if err := h.wakeForContext(ctx, message); err != nil {
 		return false, err
 	}
-	switch message {
-	case contextPrepareMessage:
+	switch {
+	case message == contextPrepareMessage:
 		h.softPrepared = true
 		// Sample after delivery so a concurrent pre-send write cannot qualify.
 		_, err := h.readContextJournal(ctx)
 		return false, err
-	case compactRecoveryMessage:
+	case isRecovery:
 		h.compactReminder = false
-	case "/compact":
+	case message == "/compact":
 		h.softCompacted, h.compactReminder = true, true
 		if hard {
 			h.hardWokenAt = h.now()

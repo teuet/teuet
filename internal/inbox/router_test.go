@@ -339,11 +339,8 @@ func TestDigestDeliveryAndIdempotency(t *testing.T) {
 	quiet := &mem{}
 	emptyReq := inbox.DigestRequest{Kind: inbox.DigestDaily, Addressee: owner, PeriodKey: period, Now: epoch, Notify: nil}
 	empty, err := inbox.New(&seq{}).Digest(t.Context(), quiet, emptyReq)
-	if err != nil || !empty.Created || empty.Digest.ItemCount != 0 || empty.Digest.Delivered || empty.Digest.Unavailable != inbox.NotifierUnconfigured {
-		t.Fatalf("unconfigured digest = %+v, %v", empty, err)
-	}
-	if len(quiet.events) != 1 || quiet.events[0].Kind != domain.EventDigestSent {
-		t.Fatalf("unconfigured events = %+v", quiet.events)
+	if err != nil || empty.Created || len(quiet.digests) != 0 || len(quiet.events) != 0 {
+		t.Fatalf("unconfigured digest = %+v, digests=%d, events=%d, %v", empty, len(quiet.digests), len(quiet.events), err)
 	}
 
 	declined := &pushes{reason: "channel down"}

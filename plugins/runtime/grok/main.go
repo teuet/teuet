@@ -189,6 +189,7 @@ func main() {
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"grok", "session_assign", "sandbox_extra_writable", "stream_usage"},
+		UsageScope:      domain.UsageScopeRun,
 	}
 	adapter := &grokAdapter{cli: runtimecli.CLI{Name: "grok"}, newID: runtimecli.NewUUIDv4}
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {

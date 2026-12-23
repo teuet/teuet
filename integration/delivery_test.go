@@ -270,6 +270,14 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 		},
 	})
 	check(t, err)
+	reviewer, _ := f.pullRole(node.ID, domain.RunReviewer)
+	revLog := fixtureArtifact(domain.ArtifactLog, "reviewed both repositories")
+	_, err = f.l0.RecordReceipt(f.ctx(), nodePrincipal(node.ID), kernel.RunReceipt{
+		RunID: reviewer.ID, LeaseEpoch: reviewer.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Artifacts: []domain.Artifact{revLog},
+		Review:    &kernel.ReviewDisposition{ArtifactSHA256: manifest.SHA256, Decision: domain.DecisionApprove},
+	})
+	check(t, err)
 	var expected []domain.ID
 	for _, repo := range repos {
 		opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, merge.RepositoryTarget(repo.RepoID, "refs/heads/main"))

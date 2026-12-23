@@ -3,7 +3,9 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -11,6 +13,27 @@ import (
 
 // ContractVersion is the only supported plugin handshake version (SPEC §12.2).
 const ContractVersion = "1.0"
+
+// CapabilityStructuredOutput marks a runtime adapter that accepts OutputSchema and returns StructuredOutput.
+const CapabilityStructuredOutput = "structured_output"
+
+// CutMiddle bounds s to at most limit runes by cutting from the middle, preserving both opening and conclusion.
+func CutMiddle(s string, limit int) string {
+	runes := []rune(s)
+	if limit <= 0 || len(runes) <= limit {
+		if limit <= 0 {
+			return ""
+		}
+		return s
+	}
+	const marker = "\n... [truncated] ...\n"
+	if limit <= len(marker)+2 {
+		return string(runes[len(runes)-limit:])
+	}
+	head := (limit - len(marker)) / 3
+	tail := limit - len(marker) - head
+	return strings.TrimRight(string(runes[:head]), "\r\n") + marker + strings.TrimLeft(string(runes[len(runes)-tail:]), "\r\n")
+}
 
 var (
 	ErrBadHandshake       = errors.New("invalid plugin handshake")
@@ -39,6 +62,8 @@ type Handshake struct {
 	Capabilities    []string                `json:"capabilities"`
 	// Deliveries lists the forms of finished work a publisher takes: commit, files or both.
 	Deliveries []string `json:"deliveries,omitempty"`
+	// UsageScope declares whether a runtime adapter reports per-run or cumulative session totals.
+	UsageScope domain.UsageScope `json:"usage_scope,omitempty"`
 	// InstructionSurfaceDigest and InstructionSurfaceFiles are an optional report, computed
 	// once at adapter startup from local process state only (never a request field), of the
 	// digest and file list — never contents — of the node owner's user-level instructions,
@@ -71,24 +96,26 @@ type Sandbox struct {
 
 // StartRequest carries structured stdin-JSON parameters and broker-minted env for Start/Resume (SPEC §9.1, §12.2).
 type StartRequest struct {
-	RunID      domain.ID         `json:"run_id"`
-	LeaseEpoch int64             `json:"lease_epoch"`
-	SessionID  string            `json:"session_id,omitempty"`
-	CWD        string            `json:"cwd"`
-	Prompt     string            `json:"prompt"`
-	Model      string            `json:"model"`
-	Tier       domain.ModelTier  `json:"tier"`
-	Effort     string            `json:"effort,omitempty"`
-	Sandbox    Sandbox           `json:"sandbox"`
-	Env        map[string]string `json:"env,omitempty"`
+	RunID        domain.ID         `json:"run_id"`
+	LeaseEpoch   int64             `json:"lease_epoch"`
+	SessionID    string            `json:"session_id,omitempty"`
+	CWD          string            `json:"cwd"`
+	Prompt       string            `json:"prompt"`
+	Model        string            `json:"model"`
+	Tier         domain.ModelTier  `json:"tier"`
+	Effort       string            `json:"effort,omitempty"`
+	OutputSchema json.RawMessage   `json:"output_schema,omitempty"`
+	Sandbox      Sandbox           `json:"sandbox"`
+	Env          map[string]string `json:"env,omitempty"`
 }
 
 // Usage reports runtime-observed token and cost values; absent means unavailable (SPEC §1.3 K7, §12.2).
 type Usage struct {
 	domain.TokenParts
-	Tokens *int64        `json:"tokens,omitempty"`
-	Cost   *float64      `json:"cost,omitempty"`
-	Basis  *domain.Basis `json:"basis,omitempty"`
+	Tokens           *int64        `json:"tokens,omitempty"`
+	BeforeFirstWrite *int64        `json:"before_first_write,omitempty"`
+	Cost             *float64      `json:"cost,omitempty"`
+	Basis            *domain.Basis `json:"basis,omitempty"`
 }
 
 // RuntimeError is a vendor failure mapped by an adapter into the fixed error classes (SPEC §8.5, §12.2).
@@ -113,14 +140,15 @@ type ExitEvent struct {
 // (dossier id-MO45L7P5UABACWUV4ACVYRRDRT). Attention is an optional signal emitted when a hosted
 // session pauses awaiting human approval or input (SPEC §8.3, attention signal).
 type Event struct {
-	SessionID string                 `json:"session_id,omitempty"`
-	Output    string                 `json:"output,omitempty"`
-	Progress  string                 `json:"progress,omitempty"`
-	Approach  string                 `json:"approach,omitempty"`
-	Usage     *Usage                 `json:"usage,omitempty"`
-	Exit      *ExitEvent             `json:"exit,omitempty"`
-	Error     *RuntimeError          `json:"error,omitempty"`
-	Attention domain.L3AttentionKind `json:"attention,omitempty"`
+	SessionID        string                 `json:"session_id,omitempty"`
+	Output           string                 `json:"output,omitempty"`
+	StructuredOutput json.RawMessage        `json:"structured_output,omitempty"`
+	Progress         string                 `json:"progress,omitempty"`
+	Approach         string                 `json:"approach,omitempty"`
+	Usage            *Usage                 `json:"usage,omitempty"`
+	Exit             *ExitEvent             `json:"exit,omitempty"`
+	Error            *RuntimeError          `json:"error,omitempty"`
+	Attention        domain.L3AttentionKind `json:"attention,omitempty"`
 }
 
 // ProbeRequest asks an adapter for one cheap live auth check without touching the ledger (SPEC §8.1, §12.2).

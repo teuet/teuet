@@ -37,8 +37,8 @@ type Reference struct {
 // FilesMark stands in Reference.Text for the place of the files of an upstream item.
 func FilesMark(id domain.ID) string { return "[files of " + string(id) + "]" }
 
-// referenceMarks matches text that would close the block or name a place when quoted in it.
-var referenceMarks = regexp.MustCompile(`(?i)(BEGIN|END) UPSTREAM REFERENCE|\[files of `)
+// referenceMarks matches text that would close a marked reference block or name a place when quoted in it.
+var referenceMarks = regexp.MustCompile(`(?i)(BEGIN|END) (UPSTREAM REFERENCE|ITEM HISTORY|EARLIER OBJECTIONS)|\[files of `)
 
 // quoted returns foreign text redacted, on one line and without marks.
 func quoted(s string) string {

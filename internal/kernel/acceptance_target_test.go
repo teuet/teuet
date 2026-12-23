@@ -8,6 +8,14 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
+func acceptancePull(node domain.ID, d domain.Dossier, role domain.RunRole) PullLeaseRequest {
+	req := PullLeaseRequest{NodeID: node}
+	if role == domain.RunReviewer || role == domain.RunVerifier {
+		req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256}
+	}
+	return req
+}
+
 func TestPullAcceptanceTarget(t *testing.T) {
 	ff, d, first := reviewFixture(t, domain.ComplexityM, 250)
 	target := dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: first.SHA256}
@@ -70,7 +78,7 @@ func TestReviewWaitNamesMissingRepository(t *testing.T) {
 		ff.db.tx.pools[id] = pool
 	}
 	check(t, ff.svc.Sweep(ctx))
-	res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunReviewer}}))(t)
+	res := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, acceptancePull(ff.node.ID, d, domain.RunReviewer)))(t)
 	equal(t, "a node that serves both gets the review", res.Leased, true)
 	equal(t, "directories of the review", len(res.RepoDirs), 2)
 	equal(t, "second directory", res.RepoDirs["repo-2"], "2-web")

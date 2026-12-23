@@ -31,6 +31,10 @@ const VENDOR_WAIT_PREFIX = "waiting for a reviewer of another vendor than ";
 export function waitDetailText(w) {
   const { token, held_predicate: held } = w.detail;
   if (held) return t("wait.detail.held", { token: held });
+  if (token?.startsWith("limit:")) {
+    const [, scope, max] = token.split(":");
+    return t("wait.limit", { scope, max, by: w.detail.ref });
+  }
   const key = w.waiting_on === "human" || w.waiting_on === "deps" ? w.waiting_on : w.waiting_on === "none" ? "review" : "reason";
   if (key === "reason" && token?.startsWith(VENDOR_WAIT_PREFIX)) return t("wait.otherVendor", { vendor: token.slice(VENDOR_WAIT_PREFIX.length) });
   const word = key === "human" ? humanToken("status", token) : humanToken("reason", token);

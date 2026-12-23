@@ -43,6 +43,12 @@ func (c *committer) Close() error      { return nil }
 func (c *committer) Pgid() (int, bool) { return 0, false }
 
 func (c *committer) Start(ctx context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	if domain.RunRole(req.Env["TEUET_RUN_ROLE"]) == domain.RunReviewer {
+		if err := emit(plugin.Event{Output: "1-checkout/work.txt:1 and 2-checkout/work.txt:1 look right.\nReview-Disposition: approve"}); err != nil {
+			return err
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}
 	c.mu.Lock()
 	c.runs = append(c.runs, req.Prompt)
 	c.mu.Unlock()
@@ -109,7 +115,7 @@ func newSeveralDrill(t *testing.T, local ...int) *severalDrill {
 	}
 	x.registerNode(x.node, []domain.ID{x.repos[0].ID, x.repos[1].ID})
 	x.reportProbe(x.node, "pool-1", 99, true, "", nil)
-	tier := domain.ComplexityS // with the required check and a small change, the present rule asks for no review
+	tier := domain.ComplexityS
 	d := x.create(domain.DossierDraft{
 		KRID: x.kr(), Owner: owner.ID, ComplexityTier: &tier, RepoTargets: targets,
 		Intent: domain.IntentDraft{Goal: "Change two repositories", Acceptance: []domain.Check{{ID: "check-1", Kind: domain.CheckProbe, Spec: "true", Required: true}}},

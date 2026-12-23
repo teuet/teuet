@@ -44,7 +44,7 @@ func (h *blockingQualifyHost) QualifyRuntime(ctx context.Context, rt plugin.Runt
 	return h.fakeHost.QualifyRuntime(ctx, rt, req)
 }
 
-// queuedRoleClient serves queued runs that match PullLeaseRequest's role filters
+// queuedRoleClient serves queued runs within the reported capacity
 // and notifies channels as heartbeats, pulls, and receipts arrive.
 type queuedRoleClient struct {
 	*fakeKernelClient
@@ -78,10 +78,7 @@ func (c *queuedRoleClient) PullLease(ctx context.Context, req kernel.PullLeaseRe
 		if !item.Leased || item.Run == nil {
 			continue
 		}
-		if len(req.OnlyRoles) > 0 && !slices.Contains(req.OnlyRoles, item.Run.Role) {
-			continue
-		}
-		if slices.Contains(req.ExcludeRoles, item.Run.Role) {
+		if !canStart(req, item.Run) {
 			continue
 		}
 		c.queue = append(c.queue[:i], c.queue[i+1:]...)

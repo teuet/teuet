@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,11 +25,12 @@ func (f *fleet) restart() {
 // pullItem leases one run of role for d, or none when d has to wait.
 func (f *fleet) pullItem(node domain.ID, role domain.RunRole, d domain.Dossier) *domain.Run {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node, OnlyRoles: []domain.RunRole{role}})
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node})
 	check(f.t, err)
 	if !res.Leased {
 		return nil
 	}
+	equal(f.t, "leased role", res.Run.Role, role)
 	equal(f.t, "leased item", *res.Run.DossierID, d.ID)
 	f.nonces[res.Run.ID] = res.LeaseNonce
 	return res.Run
@@ -152,4 +154,76 @@ func TestLimitsHoldNewWorkersOnly(t *testing.T) {
 		t.Fatal("the removed limit still holds")
 	}
 	pairedEvents(t, f.db)
+}
+
+func TestMachineTotalAcrossRestart(t *testing.T) {
+	f := newFleet(t)
+	f.setCap(1000)
+	node := f.registerNode(alice, nil).ID
+	f.reportProbe(node, "pool-alice", 5, true, "", nil)
+	beat := func(instance string, active, more int, drain bool) {
+		t.Helper()
+		_, err := f.l0.Heartbeat(f.ctx(), nodePrincipal(node), kernel.HeartbeatRequest{NodeID: node, Instance: instance, Draining: drain, Capacity: &domain.NodeCapacity{Active: active, More: more, Verifiers: 1, Reason: "memory (3 runs at once)"}})
+		check(t, err)
+	}
+	beat("old", 0, 3, false)
+	items := make([]domain.Dossier, 20)
+	for i := range items {
+		items[i] = f.openDossier(fmt.Sprintf("Write part %d", i), nil, []domain.RepoTarget{}, nil)
+	}
+	_, err := f.l0.SetFirst(f.ctx(), owner, items[19].ID, domain.Setting{})
+	check(t, err)
+	f.restart()
+	start := func(i int) {
+		t.Helper()
+		if r := f.pullItem(node, domain.RunWorker, items[i]); r == nil {
+			t.Fatalf("item %d did not start", i)
+		}
+	}
+	start(19)
+	start(0)
+	start(1)
+	if f.pull(node).Leased {
+		t.Fatal("exceeded memory")
+	}
+	waits := readValue(t, "waiting", f.now().Waiting)
+	equal(t, "items waiting", len(waits), 17)
+	for _, w := range waits {
+		if w.Detail == nil || !strings.Contains(w.Detail.Token, "memory") {
+			t.Fatalf("missing memory reason: %+v", w)
+		}
+	}
+	set := func(n *int) {
+		check(t, f.l0.SetRunLimit(f.ctx(), owner, "node/"+node, n, domain.Setting{}))
+		beat("old", 3, 4, false)
+	}
+	set(new(1))
+	if f.pull(node).Leased || len(readValue(t, "running", f.now().ActiveRuns)) != 3 {
+		t.Fatal("lowering the total changed existing work or let more start")
+	}
+	w := f.waitOf(items[2])
+	if w.Detail == nil || w.Detail.Ref != owner.ID || !strings.HasPrefix(w.Detail.Token, kernel.LimitWaitPrefix) {
+		t.Fatalf("limit wait=%+v", w)
+	}
+	for _, line := range f.now().Status {
+		if line.DossierID == items[2].ID && len(line.WaitsFor) != 0 {
+			t.Fatal("limit setter appeared as an item dependency")
+		}
+	}
+	set(nil)
+	start(2)
+	beat("old", 4, 0, true)
+	if f.pull(node).Leased || f.waitOf(items[3]).Detail.Token != "no machine online" {
+		t.Fatal("draining machine is still available")
+	}
+	beat("new", 0, 7, false)
+	beat("old", 4, 0, true)
+	f.restart()
+	start(3)
+	if f.pull(node).Leased {
+		t.Fatal("exceeded pool quota")
+	}
+	if w := f.waitOf(items[4]); w.WaitingOn != domain.WaitQuota || w.Detail == nil || !strings.Contains(w.Detail.Token, "pool-alice") {
+		t.Fatalf("quota wait=%+v", w)
+	}
 }

@@ -35,6 +35,8 @@ type DeliveryReviewStatus struct {
 	ExplicitRejection bool
 	Inconclusive      int
 	Small             bool
+	SmallPending      bool
+	SmallReason       string
 	Approvers         []domain.ID
 	Verdicts          []domain.Verdict
 	Runs              []domain.Run
@@ -67,7 +69,7 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	if result.Failed {
 		return result, nil
 	}
-	result.Small, err = smallDeliverySkipsReviewer(d, history)
+	result.Small, result.SmallPending, result.SmallReason, err = smallDeliveryReview(ctx, tx, d, history, runs, matches)
 	// A previous one-checkout approval is not proof for the other repositories.
 	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
 		result.Approvers = f.retainedApprovers(history, current)

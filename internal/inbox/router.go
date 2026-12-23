@@ -117,6 +117,9 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 	if err := validateDigest(req); err != nil {
 		return DigestResult{}, err
 	}
+	if req.Notify == nil {
+		return DigestResult{}, nil
+	}
 	if r.ids == nil {
 		return DigestResult{}, errors.New("inbox ID generator is not configured")
 	}
@@ -140,10 +143,7 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 	}
 
 	at := domain.UTC(req.Now)
-	reason := NotifierUnconfigured
-	if req.Notify != nil {
-		reason = "delivery_pending"
-	}
+	const reason = "delivery_pending"
 	digest := domain.Digest{
 		ID: r.ids.NewID(), Kind: req.Kind, Addressee: req.Addressee,
 		PeriodKey: req.PeriodKey, ItemCount: itemCount, Unavailable: reason, SentAt: at,
@@ -159,11 +159,9 @@ func (r *router) Digest(ctx context.Context, tx store.Tx, req DigestRequest) (Di
 		}
 		return DigestResult{}, fmt.Errorf("record digest: %w", err)
 	}
-	if req.Notify != nil {
-		ev := r.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, at)
-		if err := QueuePush(ctx, tx, ev, tier, text, req.Recipient); err != nil {
-			return DigestResult{}, err
-		}
+	ev := r.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, at)
+	if err := QueuePush(ctx, tx, ev, tier, text, req.Recipient); err != nil {
+		return DigestResult{}, err
 	}
 	return DigestResult{Created: true, Digest: digest}, nil
 }

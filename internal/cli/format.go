@@ -70,10 +70,21 @@ var statusHeadings = map[domain.StatusGroup]string{
 	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 
-func formatStatus(lines []domain.StatusLine, asOf time.Time, all bool) string {
+func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, all bool, nodes *[]domain.NodeStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Status (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	for _, w := range warnings {
+		fmt.Fprintf(&b, "warning: %s\n", w)
+	}
 	room := statusItemLines
+	if nodes != nil {
+		for _, n := range *nodes {
+			if n.RunLimit != "" {
+				fmt.Fprintf(&b, "  %s  %s\n", nodeDisplayID(n.ID), n.RunLimit)
+				room = max(0, room-1)
+			}
+		}
+	}
 	for _, group := range domain.StatusGroups {
 		rows := slices.DeleteFunc(slices.Clone(lines), func(l domain.StatusLine) bool { return l.Group != group })
 		if len(rows) == 0 {
@@ -393,9 +404,13 @@ func routingWaitText(w *domain.DossierWait) string {
 	}
 	if limit, ok := strings.CutPrefix(token, kernel.LimitWaitPrefix); ok {
 		scope, most, _ := strings.Cut(limit, ":")
-		return fmt.Sprintf("limit %s of %s reached", most, nodeDisplayID(domain.ID(scope)))
+		text := fmt.Sprintf("limit %s of %s reached", most, nodeDisplayID(domain.ID(scope)))
+		if w.Detail.Ref != "" {
+			text += " (set by " + string(w.Detail.Ref) + ")"
+		}
+		return text
 	}
-	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
+	if strings.HasPrefix(token, "waiting for ") || token == "no machine online" || strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait ||
 		token == kernel.ApprovalWait {
 		return token
@@ -464,6 +479,16 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy.ID, relativeTime(rev.ChangedAt, asOf), rev.Intent.Goal)
 		})
 	}
+	dossierSection(&b, "Last actions", view.Actions, func(a domain.ItemAction) {
+		fmt.Fprintf(&b, "    - %s by %s %s", a.Did, a.By.ID, relativeTime(a.At, asOf))
+		if a.Cause != "" {
+			fmt.Fprintf(&b, "  cause=%s", a.Cause)
+		}
+		if a.Reason != "" {
+			fmt.Fprintf(&b, "  reason=%q", a.Reason)
+		}
+		b.WriteByte('\n')
+	})
 	dossierSection(&b, "Attempts", view.Attempts, func(a domain.Attempt) {
 		fmt.Fprintf(&b, "    - #%d  intent=%d  result=%s", a.AttemptNo, a.IntentRev, a.Verification.Result)
 		if a.FailureClass != nil {

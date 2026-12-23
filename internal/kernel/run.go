@@ -28,7 +28,6 @@ import (
 const (
 	reasonReviewerVerifierConcurrent       = "reviewer_verifier_concurrent"
 	reasonPostMergeVerifierSkippedSameTree = "postmerge_verifier_skipped_same_tree"
-	reasonSmallDeliverySkipsReviewer       = "small_delivery_skips_reviewer"
 )
 
 // noteDecision records a deterministic pipeline-latency policy decision on the dossier's audit
@@ -46,11 +45,26 @@ func (c command) noteDecision(d domain.Dossier, reasonCode string) error {
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool { return row.Detail.ReasonCode == reasonCode }) {
+	var art domain.Hash
+	if d.Delivery != nil {
+		art = d.Delivery.ArtifactSHA256
+	}
+	if slices.ContainsFunc(rows, func(row domain.AuditRow) bool {
+		if row.Detail.ReasonCode != reasonCode {
+			return false
+		}
+		if art == "" {
+			return len(row.Detail.ArtifactHashes) == 0
+		}
+		return slices.Contains(row.Detail.ArtifactHashes, art)
+	}) {
 		return nil
 	}
 	ev := c.event(domain.EventDossierTouched, domain.EntityDossier, d.ID, &d.ID)
 	ev.Detail.ReasonCode = reasonCode
+	if art != "" {
+		ev.Detail.ArtifactHashes = []domain.Hash{art}
+	}
 	return c.tx.AppendEvent(c.ctx, ev)
 }
 
@@ -237,7 +251,8 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 	if err != nil {
 		return receiptEvidence{}, err
 	}
-	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.Cost == nil) != (req.CostBasis == nil) ||
+	if !req.TokenParts.Valid() || (req.Tokens != nil && *req.Tokens < 0) || (req.TokensBeforeFirstWrite != nil && *req.TokensBeforeFirstWrite < 0) ||
+		(req.Cost == nil) != (req.CostBasis == nil) ||
 		(req.Cost != nil && (!validCost(*req.Cost) || (*req.CostBasis != domain.BasisMeasured && *req.CostBasis != domain.BasisEstimated))) {
 		return receiptEvidence{}, invalid("invalid receipt usage")
 	}
@@ -339,6 +354,17 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
 			return domain.Run{}, err
+		}
+		// An interrupted run's node may report the usage observed before interruption once
+		// (exact prior epoch, cancelled outcome, no prior usage, no delivery or artifacts).
+		if run.EndedAt != nil && run.Outcome != nil && isInterruptedOutcome(*run.Outcome) &&
+			req.Outcome == domain.RunCancelled && req.LeaseEpoch > 0 && run.LeaseEpoch == req.LeaseEpoch+1 &&
+			run.Tokens == nil && run.SessionUsage == nil && run.TokenParts == (domain.TokenParts{}) && run.Cost == nil &&
+			len(req.Artifacts) == 0 && req.DeliverySHA256 == nil {
+			if _, err := validateReceipt(run, req); err != nil {
+				return domain.Run{}, err
+			}
+			return c.recordInterruptedUsage(run, req)
 		}
 		// A completed receipt may replay after expiry, provided its epoch is still current.
 		if !currentEpoch(run, req.LeaseEpoch) || (run.EndedAt == nil && leaseExpired(run, c.at)) {
@@ -580,6 +606,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
+			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
+				return domain.Run{}, err
+			}
 			if err := c.withdrawRegressionAsks(d, p.CheckID); err != nil {
 				return domain.Run{}, err
 			}
@@ -747,6 +776,23 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			return run, c.touch(d) // the owner has the question; a coordinator could not answer it
 		}
 		if stopped {
+			if strings.TrimSpace(req.Approach) != "" && strings.TrimSpace(req.Approach) != domain.AttemptApproachNotReported {
+				var err error
+				d, err = c.appendAttempt(d, domain.Attempt{
+					IntentRev:           run.IntentRev,
+					Approach:            attemptApproachOrNotReported(req.Approach),
+					RunIDs:              []domain.ID{run.ID},
+					ArtifactHashes:      slices.Clone(evidence.hashes),
+					Verification:        domain.Verification{Result: domain.VerificationInconclusive},
+					CountsAgainstBudget: false,
+					RouterStateVer:      run.RouterStateVer,
+					PolicyPackVer:       run.PolicyPackVer,
+					DecidedBy:           l0,
+				}, "worker_stopped")
+				if err != nil {
+					return domain.Run{}, err
+				}
+			}
 			d, err := c.workerStopped(d, run, evidence.stopped)
 			if err != nil {
 				return domain.Run{}, err
@@ -965,10 +1011,11 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
 	ended := later(c.at, run.StartedAt)
 	run.EndedAt, run.Outcome = &ended, &req.Outcome
-	run.TokenParts = req.TokenParts
-	run.Tokens, run.Cost, run.CostBasis = req.Tokens, req.Cost, req.CostBasis
 	if req.SessionID != "" {
 		run.SessionID = req.SessionID
+	}
+	if err := c.applyReceiptUsage(&run, req); err != nil {
+		return domain.Run{}, err
 	}
 	if req.WorktreePath != "" {
 		run.WorktreePath = req.WorktreePath
@@ -1110,7 +1157,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						se.Reason == merge.ReasonStaleBase || merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
+						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
+						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}
@@ -1323,18 +1371,17 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	if err != nil {
 		return d, err
 	}
-	if review.Small {
-		if err := c.noteDecision(d, reasonSmallDeliverySkipsReviewer); err != nil {
+	if review.SmallReason != "" {
+		if err := c.noteDecision(d, review.SmallReason); err != nil {
 			return d, err
 		}
 	}
 
 	beforeMerge := dispatch.VerifierBeforeMerge(d)
 	var roles []domain.RunRole
-	// Review is queued unconditionally whenever it is still outstanding, whatever else is
-	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
-	// below decides the verifier/merge side independently, never gating this on it).
-	if !reviewed && trial == nil {
+	// Review is queued unconditionally whenever it is still outstanding, except while a
+	// complexity-S delivery waits for its fail_on_base check to prove the change (SPEC §4.4).
+	if !reviewed && !review.SmallPending && trial == nil {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
@@ -1456,11 +1503,8 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	if err != nil {
 		return err
 	}
-	for _, run := range runs {
-		if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev &&
-			run.ShadowProposalID == nil && run.EndedAt == nil {
-			return nil
-		}
+	if probesRunning(runs, d) {
+		return nil
 	}
 	pools, err := c.currentPools()
 	if err != nil {
@@ -1468,6 +1512,13 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	}
 	_, err = c.tryEnqueue(d, domain.RunVerifier, nil, domain.RunFromScheduled, pools)
 	return err
+}
+
+// probesRunning reports whether a verifier of the present goal is queued or running.
+func probesRunning(runs []domain.Run, d domain.Dossier) bool {
+	return slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && run.EndedAt == nil
+	})
 }
 
 // environmentRetryBackoff spaces the fresh verifier runs that follow an environment-inconclusive
@@ -1619,6 +1670,9 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 	outcome := domain.RunCancelled
 	ended := later(c.at, run.StartedAt)
 	run.EndedAt, run.Outcome = &ended, &outcome
+	if run.Tokens == nil && run.TokensUnavailable == "" && epoch > 0 {
+		run.TokensUnavailable = domain.TokensUnavailableInterrupted
+	}
 	if run.Cost == nil && epoch == 0 && run.NodeID == "" {
 		run.ReservedCost = 0
 		run.Cost = new(0.0)
@@ -1633,4 +1687,121 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 		return c.releaseRunPathClaims(run.ID, reason)
 	}
 	return nil
+}
+
+func (c command) recordInterruptedUsage(run domain.Run, req RunReceipt) (domain.Run, error) {
+	if req.SessionID != "" {
+		run.SessionID = req.SessionID
+	}
+	if err := c.applyReceiptUsage(&run, req); err != nil {
+		return domain.Run{}, err
+	}
+	ev := c.event(domain.EventRunCompleted, domain.EntityRun, run.ID, run.DossierID)
+	ev.Detail.ReasonCode = "interrupted_usage"
+	if err := c.tx.UpdateRun(c.ctx, run.LeaseEpoch, run, ev); err != nil {
+		return domain.Run{}, err
+	}
+	return run, nil
+}
+
+// applyReceiptUsage records per-run usage, subtracting the prior session total once
+// when the runtime adapter reports cumulative session totals (SPEC §2.2, §12.2).
+func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
+	run.TokensBeforeFirstWrite = req.TokensBeforeFirstWrite
+	if req.UsageScope == domain.UsageScopeSession && run.SessionID != "" {
+		runs, err := c.tx.Runs(c.ctx, run.DossierID)
+		if err != nil {
+			return err
+		}
+		var prior *domain.Run
+		for i := range runs {
+			r := &runs[i]
+			if r.ID == run.ID || r.SessionID != run.SessionID || r.EndedAt == nil {
+				continue
+			}
+			if prior == nil || r.EndedAt.After(*prior.EndedAt) ||
+				(r.EndedAt.Equal(*prior.EndedAt) && (r.StartedAt.After(prior.StartedAt) || (r.StartedAt.Equal(prior.StartedAt) && r.ID > prior.ID))) {
+				prior = r
+			}
+		}
+		hasRaw := req.Tokens != nil || req.Cost != nil || req.TokenParts != (domain.TokenParts{})
+		var raw *domain.SessionUsage
+		if hasRaw {
+			raw = &domain.SessionUsage{TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost}
+			run.SessionUsage = raw
+		}
+		if prior == nil {
+			run.Tokens, run.TokenParts = req.Tokens, req.TokenParts
+			run.Cost, run.CostBasis = req.Cost, req.CostBasis
+			run.TokensUnavailable = ""
+		} else {
+			var earlier *domain.SessionUsage
+			if prior.SessionUsage != nil {
+				earlier = prior.SessionUsage
+			} else if prior.Tokens != nil || prior.Cost != nil || prior.TokenParts != (domain.TokenParts{}) {
+				earlier = &domain.SessionUsage{TokenParts: prior.TokenParts, Tokens: prior.Tokens, Cost: prior.Cost}
+			}
+			subtractSessionUsage(run, req, earlier)
+		}
+	} else {
+		run.Tokens, run.TokenParts = req.Tokens, req.TokenParts
+		run.Cost, run.CostBasis = req.Cost, req.CostBasis
+		run.TokensUnavailable = ""
+	}
+	if run.Tokens == nil && run.TokensUnavailable == "" && run.Outcome != nil && isInterruptedOutcome(*run.Outcome) {
+		run.TokensUnavailable = domain.TokensUnavailableInterrupted
+	}
+	return nil
+}
+
+func isInterruptedOutcome(o domain.RunOutcome) bool {
+	return o == domain.RunCancelled || o == domain.RunLeaseLost || o == domain.RunOutcomeUnknown
+}
+
+func subtractSessionUsage(run *domain.Run, req RunReceipt, earlier *domain.SessionUsage) {
+	if earlier != nil && req.Tokens != nil && earlier.Tokens != nil && *req.Tokens < *earlier.Tokens {
+		run.Tokens, run.TokenParts = req.Tokens, req.TokenParts
+		run.Cost, run.CostBasis = req.Cost, req.CostBasis
+		run.TokensUnavailable = ""
+		return
+	}
+	subInt := func(cur, prev *int64) (*int64, bool) {
+		if cur == nil {
+			return nil, false
+		}
+		if prev == nil {
+			return nil, true
+		}
+		if *cur < *prev {
+			return new(*cur), false
+		}
+		return new(*cur - *prev), false
+	}
+	var prevTokens, prevIn, prevCache, prevOut, prevTurns *int64
+	var prevCost *float64
+	if earlier != nil {
+		prevTokens, prevIn, prevCache, prevOut, prevTurns, prevCost =
+			earlier.Tokens, earlier.Input, earlier.CacheRead, earlier.Output, earlier.Turns, earlier.Cost
+	}
+	var unknownTotal bool
+	run.Tokens, unknownTotal = subInt(req.Tokens, prevTokens)
+	if unknownTotal {
+		run.TokensUnavailable = domain.TokensUnavailableUnknownPrior
+	} else {
+		run.TokensUnavailable = ""
+	}
+	run.Input, _ = subInt(req.Input, prevIn)
+	run.CacheRead, _ = subInt(req.CacheRead, prevCache)
+	run.Output, _ = subInt(req.Output, prevOut)
+	run.Turns, _ = subInt(req.Turns, prevTurns)
+	if req.Cost != nil && req.CostBasis != nil && prevCost != nil {
+		if *req.Cost < *prevCost {
+			run.Cost = new(*req.Cost)
+		} else {
+			run.Cost = new(*req.Cost - *prevCost)
+		}
+		run.CostBasis = new(*req.CostBasis)
+	} else {
+		run.Cost, run.CostBasis = nil, nil
+	}
 }

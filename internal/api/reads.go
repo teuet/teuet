@@ -107,6 +107,12 @@ func (rt router) reads() {
 		}
 		return svc.L3JournalShow(r.Context(), auth.Principal, owner)
 	})
+	query(rt, "GET /api/v1/known", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.KnownPage, error) {
+		return svc.KnownShow(r.Context())
+	})
+	query(rt, "GET /api/v1/known/history", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.KnownVersion, error) {
+		return svc.KnownHistory(r.Context())
+	})
 	query(rt, "GET /api/v1/l3/wait", viewers, func(r *http.Request, auth domain.AuthenticatedPrincipal) (domain.WaitInboxResult, error) {
 		q := r.URL.Query()
 		cursor, err := eventCursor(q.Get("after"))

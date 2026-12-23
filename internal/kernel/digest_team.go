@@ -10,6 +10,9 @@ import (
 )
 
 func (c command) sweepRelayedDigests() error {
+	if c.s.cfg.Notifier == nil {
+		return nil
+	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
@@ -121,10 +124,7 @@ func (c command) sweepRelayedDigests() error {
 }
 
 func (c command) recordRelayedDigest(ev domain.AuditRow, human domain.ID, period, text string) error {
-	reason := inbox.NotifierUnconfigured
-	if c.s.cfg.Notifier != nil {
-		reason = "delivery_pending"
-	}
+	const reason = "delivery_pending"
 	digest := domain.Digest{
 		ID: ev.EntityID, Kind: domain.DigestRelayedDaily, Addressee: human, PeriodKey: period,
 		ItemCount: len(ev.Detail.RelatedIDs), Unavailable: reason, SentAt: c.at,
@@ -132,9 +132,6 @@ func (c command) recordRelayedDigest(ev domain.AuditRow, human domain.ID, period
 	ev.Detail.ReasonCode = reason
 	if err := c.tx.InsertDigest(c.ctx, digest, ev); err != nil {
 		return err
-	}
-	if c.s.cfg.Notifier == nil {
-		return nil
 	}
 	push := c.event(domain.EventInboxPushRequested, domain.EntityDigest, digest.ID, nil)
 	text, _ = domain.RedactText(text)

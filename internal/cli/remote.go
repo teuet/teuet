@@ -152,6 +152,9 @@ type operatorLedger interface {
 	L3Brief(context.Context, domain.Principal, domain.ID) (domain.L3Brief, error)
 	L3JournalSet(context.Context, domain.Principal, kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(context.Context, domain.Principal, domain.ID) (domain.L3Journal, error)
+	KnownShow(context.Context) (domain.KnownPage, error)
+	KnownHistory(context.Context) ([]domain.KnownVersion, error)
+	KnownMutate(context.Context, domain.Principal, kernel.KnownMutationRequest) (domain.KnownPage, error)
 	ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Proposals(context.Context, *domain.ProposalState) ([]domain.Proposal, error)
 	Tokens(context.Context, *domain.ID) ([]domain.PrincipalToken, error)
@@ -175,6 +178,7 @@ type operatorLedger interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, actor domain.Principal, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -215,6 +219,9 @@ type commandClient interface {
 	L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, error)
 	L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error)
+	KnownShow(ctx context.Context) (domain.KnownPage, error)
+	KnownHistory(ctx context.Context) ([]domain.KnownVersion, error)
+	KnownMutate(ctx context.Context, req kernel.KnownMutationRequest) (domain.KnownPage, error)
 	WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error)
 	ExternalSnapshot(ctx context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error)
@@ -240,6 +247,7 @@ type commandClient interface {
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -306,6 +314,18 @@ func (r remoteLedger) L3JournalShow(ctx context.Context, _ domain.Principal, own
 	return r.commandClient.L3JournalShow(ctx, owner)
 }
 
+func (r remoteLedger) KnownShow(ctx context.Context) (domain.KnownPage, error) {
+	return r.commandClient.KnownShow(ctx)
+}
+
+func (r remoteLedger) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {
+	return r.commandClient.KnownHistory(ctx)
+}
+
+func (r remoteLedger) KnownMutate(ctx context.Context, _ domain.Principal, req kernel.KnownMutationRequest) (domain.KnownPage, error) {
+	return r.commandClient.KnownMutate(ctx, req)
+}
+
 func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
 	return r.commandClient.CreateObjective(ctx, title, priority, fields...)
 }
@@ -336,6 +356,10 @@ func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, d
 
 func (r remoteLedger) SetFirst(ctx context.Context, _ domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
 	return r.commandClient.SetFirst(ctx, dossierID, set)
+}
+
+func (r remoteLedger) SwitchL2(ctx context.Context, _ domain.Principal, scope domain.ID, on bool, set domain.Setting) error {
+	return r.commandClient.SwitchL2(ctx, scope, on, set)
 }
 
 func (r remoteLedger) SetRunLimit(ctx context.Context, _ domain.Principal, scope domain.ID, most *int, set domain.Setting) error {

@@ -418,7 +418,7 @@ func TestStandardMergeAuthorizationRequiresApprovedReview(t *testing.T) {
 			completeReviewProbe(t, ff, *verifier.Run, commit.SHA256)
 			if tc.noApproval {
 				pull := unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
-					NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+					NodeID: ff.node.ID,
 				}))(t)
 				equal(t, "merge leased", pull.Leased, false)
 				return

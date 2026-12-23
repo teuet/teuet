@@ -419,6 +419,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	}
 	text := fmt.Sprintf("this machine joined %s as %s\n%s\n%s\n%s\n%s\n",
 		profile.Server, shortID(profile.MemberID), cmp.Or(strings.Join(report, ", "), "runtimes already configured"), repoLine, serviceLine, hint)
+	for _, w := range result.Warnings {
+		text += "warning: " + w + "\n"
+	}
 	out := joinOutput{
 		JoinResult: result, ActiveRouter: genomeRefOf(result.ActiveRouter), ActivePolicy: genomeRefOf(result.ActivePolicy),
 		RuntimeDetection: report, NodeDoctor: nodeDoctorReport{OK: hint == "this machine is ready", Checks: checks},

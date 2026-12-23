@@ -95,6 +95,9 @@ func appendClaudeArgs(args []string, req plugin.StartRequest) []string {
 		args = append(args, "--setting-sources", "project")
 	}
 	args = runtimecli.AddDirs(args, req.Sandbox.ExtraWritable)
+	if len(req.OutputSchema) > 0 {
+		args = append(args, "--json-schema", string(req.OutputSchema))
+	}
 	return append(args, "--output-format", "stream-json", "--verbose")
 }
 
@@ -381,6 +384,7 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		streamCodes     string
 		assistantText   strings.Builder
 		resultText      string
+		structuredOut   json.RawMessage
 		refusal         *plugin.RuntimeError // set while the last message of the run is a refusal
 	)
 	// Claude's stream carries the running total. Prefer the result-row count over
@@ -388,8 +392,10 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	var totals runtimecli.CumulativeUsage
 	var assistantParts, resultParts domain.TokenParts
 	var turns *int64
+	var beforeFirstWrite *int64
+	var sawFileWrite bool
 	sendUsage := func() error {
-		usage := plugin.Usage{}
+		usage := plugin.Usage{BeforeFirstWrite: beforeFirstWrite}
 		if hasResultTokens {
 			tokens := resultTokens
 			usage.Tokens, usage.TokenParts = &tokens, resultParts
@@ -441,11 +447,14 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 					hasAssistant = true
 				}
 				for _, block := range row.Message.Content {
-					if block.Type == "" || block.Type == "text" {
-						if t := strings.TrimSpace(block.Text); t != "" && assistantText.Len() < 1<<20 {
-							assistantText.WriteString(t[:min(len(t), (1<<20)-assistantText.Len())])
-							assistantText.WriteByte('\n')
+					if !sawFileWrite && block.Type == "tool_use" && runtimecli.IsFileWriteTool(block.Name) {
+						sawFileWrite = true
+						if hasAssistant {
+							beforeFirstWrite = new(assistantTokens)
 						}
+					}
+					if block.Type == "" || block.Type == "text" {
+						runtimecli.AppendMiddle(&assistantText, block.Text, 1<<20)
 					}
 				}
 			}
@@ -469,6 +478,9 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 			if !row.IsError && !strings.HasPrefix(row.Subtype, "error") {
 				completed = true
 				resultText = strings.TrimSpace(row.Result)
+				if raw := strings.TrimSpace(string(row.StructuredOutput)); raw != "" && raw != "null" {
+					structuredOut = json.RawMessage(raw)
+				}
 				break
 			}
 			fallthrough
@@ -517,8 +529,11 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	}
 	// Keep assistant output available when the result row is missing.
 	if exitCode == 0 && (rtErr == nil || (!resultError && rtErr.Class == plugin.ErrorFailure)) {
-		if out := runtimecli.FirstText(resultText, assistantText.String()); out != "" {
-			if err := emit(runtimecli.OutputEvent(out)); err != nil {
+		out := runtimecli.FirstText(resultText, assistantText.String())
+		if out != "" || len(structuredOut) > 0 {
+			ev := runtimecli.OutputEvent(out)
+			ev.StructuredOutput = structuredOut
+			if err := emit(ev); err != nil {
 				return err
 			}
 		}
@@ -531,16 +546,17 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 }
 
 type claudeStreamRow struct {
-	Turns        *int64            `json:"num_turns"`
-	Type         string            `json:"type"`
-	Subtype      string            `json:"subtype"`
-	SessionID    string            `json:"session_id"`
-	IsError      bool              `json:"is_error"`
-	Result       string            `json:"result"`
-	TotalCostUSD *float64          `json:"total_cost_usd"`
-	CostUSD      *float64          `json:"cost_usd"`
-	Usage        *runtimecli.Spend `json:"usage"`
-	Error        json.RawMessage   `json:"error"`
+	Turns            *int64            `json:"num_turns"`
+	Type             string            `json:"type"`
+	Subtype          string            `json:"subtype"`
+	SessionID        string            `json:"session_id"`
+	IsError          bool              `json:"is_error"`
+	Result           string            `json:"result"`
+	StructuredOutput json.RawMessage   `json:"structured_output"`
+	TotalCostUSD     *float64          `json:"total_cost_usd"`
+	CostUSD          *float64          `json:"cost_usd"`
+	Usage            *runtimecli.Spend `json:"usage"`
+	Error            json.RawMessage   `json:"error"`
 	// ParentToolUseID names the call that started the subagent a row belongs to.
 	ParentToolUseID string `json:"parent_tool_use_id"`
 	Message         *struct {
@@ -611,7 +627,8 @@ func main() {
 		DefaultModel:    &domain.ModelCapability{Name: "sonnet", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"claude", "session_assign", "stream_usage"},
+		Capabilities:    []string{"claude", "session_assign", "stream_usage", plugin.CapabilityStructuredOutput},
+		UsageScope:      domain.UsageScopeRun,
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(claudeInstructionSurfaceRoots())
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

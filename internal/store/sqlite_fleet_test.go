@@ -294,8 +294,8 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 
 	// The heartbeat test covers the audit exception; include these in the reopen fixture.
 	initialEvents := readEvents(t, db)
-	must(t, db.RecordHeartbeat(ctx, node1.ID, "build-1", "", "", "", false, later, later.Add(time.Minute), nil))
-	must(t, db.RecordHeartbeat(ctx, node2.ID, "", "", "", "", false, now, later, nil))
+	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node1.ID, Build: "build-1", LastSeenAt: later}, later.Add(time.Minute), nil))
+	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, LastSeenAt: now}, later, nil))
 
 	// Replay the writes whose exact input is also part of this round trip.
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -539,7 +539,7 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := db.RecordHeartbeat(ctx, tc.nodeID, "", "", "", "", false, tc.at, tc.expires, tc.leases)
+			err := db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: tc.nodeID, LastSeenAt: tc.at}, tc.expires, tc.leases)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("got err %v, want %v", err, tc.wantErr)
@@ -576,7 +576,7 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 	}
 
 	// A standalone host can finish its first heartbeat after a worker starts.
-	must(t, db.RecordHeartbeat(ctx, node2.ID, "worker", "worker-a", "", "", false, tHB1, tExp2, nil))
+	must(t, db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: node2.ID, Build: "worker", Instance: "worker-a", LastSeenAt: tHB1}, tExp2, nil))
 	observer, ok := db.(interface {
 		RecordObserverHeartbeat(context.Context, domain.ID, string, string, string, bool, time.Time) error
 	})

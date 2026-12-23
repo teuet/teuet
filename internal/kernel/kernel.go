@@ -100,6 +100,14 @@ type ProbeEvidence struct {
 	TestedCommit string `json:",omitempty"`
 }
 
+// ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).
+type ReviewFinding struct {
+	Location string          `json:"location,omitempty"`
+	Severity domain.Severity `json:"severity,omitempty"`
+	Scenario string          `json:"scenario,omitempty"`
+	Summary  string          `json:"summary,omitempty"`
+}
+
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
 	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
@@ -107,7 +115,9 @@ type ReviewDisposition struct {
 	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
 	Decision       domain.Decision
-	Reason         string `json:",omitempty"`
+	Reason         string          `json:",omitempty"`
+	Conclusion     string          `json:",omitempty"`
+	Findings       []ReviewFinding `json:",omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
@@ -125,20 +135,22 @@ type RunReceipt struct {
 	Probes      []ProbeEvidence
 	// PackagesBrokenOnBase is a verifier's sorted list of at most MaxPackagesBrokenOnBase
 	// packages its scoped check skipped because they also fail on the base commit.
-	PackagesBrokenOnBase []string `json:"packages_broken_on_base,omitempty"`
-	Approach             string   // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
-	Tokens               *int64
-	Cost                 *float64
-	CostBasis            *domain.Basis
-	SessionID            string
-	WorktreePath         string
-	ChangedPaths         []string
-	FileStats            []domain.FileStat `json:"file_stats,omitempty"`
-	PatchIdentity        domain.Hash       `json:"patch_identity,omitempty"`
-	PatchWithheld        string            `json:"patch_withheld,omitempty"`
-	ErrorClass           string
-	ErrorMessage         string
-	RetryAt              *time.Time
+	PackagesBrokenOnBase   []string          `json:"packages_broken_on_base,omitempty"`
+	Approach               string            // worker's one-paragraph approach mapping the change to each numbered requirement (domain.AttemptApproachNotReported when absent)
+	UsageScope             domain.UsageScope `json:"usage_scope,omitempty"`
+	Tokens                 *int64
+	TokensBeforeFirstWrite *int64 `json:"tokens_before_first_write,omitempty"`
+	Cost                   *float64
+	CostBasis              *domain.Basis
+	SessionID              string
+	WorktreePath           string
+	ChangedPaths           []string
+	FileStats              []domain.FileStat `json:"file_stats,omitempty"`
+	PatchIdentity          domain.Hash       `json:"patch_identity,omitempty"`
+	PatchWithheld          string            `json:"patch_withheld,omitempty"`
+	ErrorClass             string
+	ErrorMessage           string
+	RetryAt                *time.Time
 	// InstructionSurfaceDigest is the adapter's own report (plugin.Handshake) of the digest
 	// of the node owner's user-level instructions, memory, skills, hooks, and MCP config it
 	// would load outside the project (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
@@ -264,27 +276,26 @@ type ReportLoginChallengeRequest struct {
 // PullLeaseRequest asks L0 to grant one eligible queued run to an authenticated node (SPEC §4.1, §8.3, §9.3).
 type PullLeaseRequest struct {
 	// Omit on ordinary pulls. Older servers reject unknown request fields.
-	Target *dispatch.AcceptanceTarget `json:",omitempty"`
-	NodeID domain.ID
-	// OnlyRoles and ExcludeRoles are the node's own scheduling filters (SPEC §4,
-	// requirements 4 and 6): see dispatch.PullRequest, which these pass through to
-	// unchanged.
-	OnlyRoles    []domain.RunRole
-	ExcludeRoles []domain.RunRole
+	Target   *dispatch.AcceptanceTarget `json:",omitempty"`
+	NodeID   domain.ID
+	Capacity *domain.NodeCapacity `json:"capacity,omitempty"`
+	Instance string               `json:",omitempty"`
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
-	Leased     bool
-	Run        *domain.Run
-	LeaseNonce string `json:",omitempty"`
-	Brief      string
-	PathClaims []domain.PathClaim
+	Leased       bool
+	Run          *domain.Run
+	LeaseNonce   string `json:",omitempty"`
+	Brief        string
+	SpaceContext string `json:",omitempty"`
+	PathClaims   []domain.PathClaim
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
-	RepoIDs  []domain.ID          `json:",omitempty"`
-	BaseRefs map[domain.ID]string `json:",omitempty"`
-	RepoDirs map[domain.ID]string `json:",omitempty"`
-	Place    string               `json:",omitempty"`
+	RepoIDs       []domain.ID          `json:",omitempty"`
+	BaseRefs      map[domain.ID]string `json:",omitempty"`
+	SharedTargets map[domain.ID]string `json:",omitempty"`
+	RepoDirs      map[domain.ID]string `json:",omitempty"`
+	Place         string               `json:",omitempty"`
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only, SPEC §4.3): the node resolves this hash's
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs
@@ -381,9 +392,8 @@ type HeartbeatRequest struct {
 	Upgrade *domain.NodeUpgradeReport
 	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
 	// so the node owner sees it; empty once neither holds.
-	ConfigError string `json:"config_error,omitempty"`
-	// RunLimit states in one line what currently limits starting another run on this node.
-	RunLimit string `json:"run_limit,omitempty"`
+	ConfigError string               `json:"config_error,omitempty"`
+	Capacity    *domain.NodeCapacity `json:"capacity,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
@@ -429,10 +439,11 @@ type CheckSideEffectRequest struct {
 
 // MergeRefUpdate asks the local target proxy to apply a protected fast-forward under the lease fence.
 type MergeRefUpdate struct {
-	RepoID domain.ID
-	Root   string
-	OldOID string
-	NewOID string
+	RepoID    domain.ID
+	Root      string
+	OldOID    string
+	NewOID    string
+	PublishTo string `json:",omitempty"`
 }
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
@@ -497,6 +508,7 @@ type ApplyCoordinatorDecisionResult struct {
 	StaleBaseRev  bool
 	CurrentRev    domain.Revision
 	EscalatedToL3 bool
+	Refused       string // why L0 gave the item to the supervisor instead of doing what L2 decided
 	Attempt       *domain.Attempt
 }
 
@@ -641,6 +653,7 @@ type JoinResult struct {
 	Node         *domain.Node           `json:"node,omitempty"`
 	ActiveRouter *domain.GenomeVersion  `json:"active_router,omitempty"`
 	ActivePolicy *domain.GenomeVersion  `json:"active_policy,omitempty"`
+	Warnings     []string               `json:"warnings,omitempty"`
 }
 
 // TeamFilter scopes TeamView reads (SPEC §14.1). Empty fields select the full team ledger.
@@ -706,6 +719,7 @@ type Commands interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error
@@ -741,6 +755,8 @@ type Commands interface {
 	// requirement 1): K1 (L0 is the sole writer) and K3 (one transaction with its audit and
 	// outbox row).
 	L3JournalSet(context.Context, domain.Principal, L3JournalRequest) (domain.L3Journal, error)
+	// KnownMutate appends a new version of the space's "what holds now" page in l3_journals.
+	KnownMutate(context.Context, domain.Principal, KnownMutationRequest) (domain.KnownPage, error)
 	Heartbeat(context.Context, domain.Principal, HeartbeatRequest) (HeartbeatResult, error)
 	// LiveMessages hands a node its active leases' pending `teuet say` notes and
 	// records delivery for the ones it acknowledges (SPEC §2.7).
@@ -797,6 +813,10 @@ type Queries interface {
 	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,
 	// requirement 1), or ErrNotFound when none has ever been set.
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)
+	// KnownShow returns the space's current "what holds now" page.
+	KnownShow(context.Context) (domain.KnownPage, error)
+	// KnownHistory lists every version of the space's "what holds now" page.
+	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
 	MineView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.MineView, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)
@@ -865,5 +885,5 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		executor := *cfg.LocalExecutor
 		cfg.LocalExecutor = &executor
 	}
-	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time), processGone: make(map[domain.ID]map[domain.ID]bool)}
+	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, processGone: make(map[domain.ID]map[domain.ID]bool)}
 }

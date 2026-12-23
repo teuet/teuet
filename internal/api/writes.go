@@ -59,6 +59,12 @@ type limitRequest struct {
 	settingRequest
 }
 
+type l2SwitchRequest struct {
+	Scope  domain.ID `json:"scope"`
+	On     bool      `json:"on"`
+	Reason string    `json:"reason,omitempty"`
+}
+
 type proposalApproval struct {
 	Proposal domain.Proposal      `json:"proposal"`
 	Version  domain.GenomeVersion `json:"version"`
@@ -117,6 +123,10 @@ func (rt router) writes() {
 		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())
 		return success{OK: err == nil}, err
 	})
+	post(rt, "POST /api/v1/l2", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req l2SwitchRequest) (success, error) {
+		err := svc.SwitchL2(r.Context(), auth.Principal, req.Scope, req.On, domain.Setting{Reason: req.Reason})
+		return success{OK: err == nil}, err
+	})
 	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {
 		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title, req.GoalFields)
 	})
@@ -151,6 +161,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
 	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
+	command(rt, "POST /api/v1/known", planners, svc.KnownMutate, nil)
 	command(rt, "POST /api/v1/tokens", human, svc.IssueToken, nil)
 	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(rt.revokeToken))
 	command(rt, "POST /api/v1/members/profile", human, svc.UpsertMember, nil)

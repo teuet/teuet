@@ -164,3 +164,17 @@ func TestPullLeasesSameRunAsBefore(t *testing.T) {
 		t.Fatalf("leased dossier = %s, want %s (higher-priority objective)", *pull.Run.DossierID, dB.ID)
 	}
 }
+
+func TestQuietPullWith200WaitingItems(t *testing.T) {
+	f := newChoiceFleet(t)
+	for i := range 200 {
+		f.queue(domain.ID(fmt.Sprint(i)))
+	}
+	f.tx.limits = []domain.RunLimit{{Scope: f.d.KRID, Max: 0}}
+	rows := 0
+	result, err := f.s.Pull(t.Context(), countingTx{f.tx, &rows}, PullRequest{NodeID: "bob", Now: f.now})
+	// One active queue, one live item set (including the fixture), one history per item.
+	if err != nil || result.Leased || rows > 601 {
+		t.Fatalf("quiet pull: leased=%v, rows=%d, err=%v", result.Leased, rows, err)
+	}
+}

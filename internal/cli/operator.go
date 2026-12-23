@@ -108,6 +108,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 		name, rest = name+" "+rest[0], rest[1:]
 	}
+	if name == "known" && len(rest) > 0 && slices.Contains([]string{"add", "remove", "history"}, rest[0]) {
+		name, rest = name+" "+rest[0], rest[1:]
+	}
 	// "l3 journal set|show" is the one three-word operator command: a second grouping pass
 	// folds in its own subcommand the same way the first folded in "journal".
 	if name == "l3 journal" {
@@ -120,6 +123,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	var validate func() error
 	var op operation
 	switch name {
+	case "known", "known add", "known remove", "known history":
+		return parseKnownCommand(name, p, rest)
 	case "objective add":
 		fields := goalFlags(p, false)
 		title := p.text("title", "Objective title")
@@ -324,6 +329,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return unclaimedOperation(p, rest)
 	case "route":
 		return routeOperation(p, rest)
+	case "l2":
+		return l2Operation(p, rest)
 	case "order", "limit", "first":
 		return settingOperation(p, name, rest)
 	case "steer":
@@ -482,7 +489,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				from := (*since).from(view.AsOf)
 				view.Status = slices.DeleteFunc(slices.Clone(view.Status), func(l domain.StatusLine) bool { return l.Since.Before(from) })
 			}
-			return opResult{data: encodeNow(view), text: formatStatus(view.Status, view.AsOf, *all)}, nil
+			return opResult{data: encodeNow(view), text: formatStatus(view.Status, view.Warnings, view.AsOf, *all, view.Nodes.Value)}, nil
 		}
 	case "goals":
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -633,7 +640,7 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 	external := p.String("external", "", "register an external place without a checkout under this `name` instead of a path")
 	since := optional(p, "since", "retro-registration window as duration (e.g. 7d, 48h) or UTC date (YYYY-MM-DD or RFC3339); default 7d", parseRetroSince)
 	all := p.Bool("all", false, "include all historical commits as unclaimed work (no retro-registration cutoff)")
-	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>" or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"`,
+	rawTargets := repeated(p, "target", `replace the list of branches deliveries land on: "<branch>:<publisher>=<external target>", "<branch>:git=<URL>#<branch>", or "<branch>:local", repeatable; "none" clears it and every branch merges locally; with --external "<publisher>=<external target>"`,
 		nonempty[string])
 	var targets []domain.PublicationTarget
 	return p.build(args, func() error {
@@ -705,7 +712,10 @@ func parseTargets(raw []string, external bool) ([]domain.PublicationTarget, erro
 			branch, to, ok = "", value, true
 		}
 		if !ok || to == "" || !external && to != "local" && !strings.Contains(to, "=") {
-			return nil, fmt.Errorf(`--target %q: want "<branch>:<publisher>=<external target>", "<branch>:local" or a single "none"`, value)
+			return nil, fmt.Errorf(`--target %q: want "<branch>:<publisher>=<external target>", "<branch>:git=<URL>#<branch>", "<branch>:local" or a single "none"`, value)
+		}
+		if !external && branch != "" && !strings.HasPrefix(branch, "refs/") {
+			branch = "refs/heads/" + branch
 		}
 		if !external && to == "local" {
 			to = ""
@@ -1488,6 +1498,14 @@ func (s *operator) registerNode(ctx context.Context, reg nodeRegistration) (opRe
 	if len(node.Runtimes) > 0 {
 		runtimes = fmt.Sprintf(" runtimes=[%s]", strings.Join(node.Runtimes, ","))
 	}
-	return summary(node, "node %s registered (rev %d, owner=%s, sharing=%s)%s",
-		shortID(node.ID), node.Rev, node.Owner, node.QuotaSharing, runtimes), nil
+	extra := ""
+	if len(node.Repos) > 0 {
+		if view, err := s.l0.Now(ctx); err == nil {
+			for _, w := range view.Warnings {
+				extra += "\nwarning: " + w
+			}
+		}
+	}
+	return summary(node, "node %s registered (rev %d, owner=%s, sharing=%s)%s%s",
+		shortID(node.ID), node.Rev, node.Owner, node.QuotaSharing, runtimes, extra), nil
 }

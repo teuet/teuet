@@ -4,23 +4,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 )
 
 // An item's queued merge run waits while another item's leased merge run is active on the same
 // repository, even when their paths are disjoint (SPEC §4.9). The item's wait names which item's
-// merge is running, using the same dispatch.ActiveRepoMerge PullLease uses (SPEC §1.3 K7), and
+// merge is running, using the same decision as PullLease (SPEC §1.3 K7), and
 // the detail clears once that running merge finishes.
 func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
-	ff := newFleetFixture(t)
-	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ff, held, commit := reviewFixture(t, domain.ComplexityS, 10)
 	ctx := t.Context()
-	unwrap(ff.svc.SetRollingCap(ctx, owner, SetRollingCapRequest{Scope: "team", DailyCapUSD: 100}))(t)
-	unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
-		PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", Models: []string{"fake-model"}, OK: true,
-		AllowedRepos: []domain.ID{"repo-1"},
-	}))(t)
+	probe := pullReviewFixtureRole(t, ff, domain.RunVerifier)
+	completeReviewProbe(t, ff, *probe.Run, commit.SHA256)
 
 	// Running: an active leased merge run on repo-1.
 	runningDraft := ff.repoDraft()
@@ -36,19 +31,6 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 		Paths: []string{"internal/cli"}, ClaimedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.pathClaims, runningClaim.ID, runningClaim)
-
-	// Held: delivered with a queued merge run on repo-1, touching a disjoint path.
-	heldDraft := ff.repoDraft()
-	heldDraft.RepoTargets[0].PathsHint = []string{"internal/broker"}
-	held := unwrap(ff.svc.CreateDossier(ctx, owner, heldDraft))(t)
-	held = ff.dossier(held.ID)
-	held.State, held.WaitingOn = domain.DossierDelivered, domain.WaitNone
-	put(&ff.db.tx.dossiers, held.ID, held)
-	mergeRun := domain.Run{
-		ID: ff.ids.NewID(), DossierID: &held.ID, Role: domain.RunMerge, Runtime: "merge",
-		IntentRev: held.Intent.Rev, StartedAt: ff.clock.at,
-	}
-	put(&ff.db.tx.runs, mergeRun.ID, mergeRun)
 
 	view := unwrap(ff.svc.DossierView(ctx, held.ID))(t)
 	if view.Wait == nil || view.Wait.Detail == nil {

@@ -155,7 +155,8 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 		return d, err
 	}
 	finding := ev.detail
-	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: pools}
+	cause := domain.RunCauseInterrupted
+	req := dispatch.EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromScheduled, Pools: pools}
 	if here {
 		req.ResumeSessionID, req.ResumeNodeID, req.ResumeRunID = stopped.SessionID, stopped.NodeID, stopped.ID
 		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
@@ -163,7 +164,10 @@ func (c command) continueStopped(d domain.Dossier, stopped domain.Run, here bool
 			if err != nil {
 				return d, err
 			}
-			finding += failingChecks(d, probes)
+			if failed := failingChecks(d, probes); failed != "" {
+				finding += failed
+				req.Cause = domain.RunCauseFailedCheck
+			}
 		}
 	}
 	req.ResumeBriefDelta = fmt.Sprintf("Intent rev %d\n%s\nContinue where that run stopped and commit the result.", d.Intent.Rev, finding)
@@ -348,6 +352,9 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 // question for the owner waits until L2 leaves it open (SPEC §4.5). Repositories that all landed
 // leave a worker nothing to change, so an item with several asks at once.
 func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
+	if runs, err := c.tx.Runs(c.ctx, &d.ID); err != nil || probesRunning(runs, d) {
+		return d, err // the check is being repeated: its result decides
+	}
 	if d.WaitingOn != domain.WaitL2 && len(d.RepoTargets) == 1 {
 		checks := make([]string, len(regressions))
 		for i, reg := range regressions {

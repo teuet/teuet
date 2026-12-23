@@ -199,6 +199,16 @@ func (d IntentDraft) HasRequiredCommandCheck() bool {
 	return false
 }
 
+// HasRequiredFailOnBaseCheck reports whether a required command check declares fail_on_base.
+func (d IntentDraft) HasRequiredFailOnBaseCheck() bool {
+	for _, check := range d.Acceptance {
+		if check.Required && check.Kind.IsCommand() && check.FailOnBase {
+			return true
+		}
+	}
+	return false
+}
+
 // Intent is a kernel-numbered, content-hashed goal and checklist (SPEC §2.1).
 type Intent struct {
 	IntentDraft
@@ -375,9 +385,9 @@ type Order struct {
 	Setting
 }
 
-// RunLimit is the most worker runs of one key result or runtime at the same time (SPEC §7.3).
+// RunLimit caps model runs of a node or worker runs of one key result or runtime at the same time (SPEC §7.3).
 type RunLimit struct {
-	Scope ID  `json:"scope"` // key result ID or runtime name
+	Scope ID  `json:"scope"` // key result ID, runtime name or node/<id>
 	Max   int `json:"max"`
 	Setting
 }

@@ -1,6 +1,10 @@
 package kernel
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/teuet/teuet/internal/domain"
+)
 
 // TestRunLimitFollowsTheWorkerHeartbeat shows the agent's own words in both views until it drains.
 func TestRunLimitFollowsTheWorkerHeartbeat(t *testing.T) {
@@ -12,10 +16,10 @@ func TestRunLimitFollowsTheWorkerHeartbeat(t *testing.T) {
 		equal(t, "limit in Now", (*unwrap(ff.svc.Now(t.Context()))(t).Nodes.Value)[0].RunLimit, want)
 		equal(t, "limit in Team", unwrap(ff.svc.TeamView(t.Context(), TeamFilter{}))(t).Nodes[0].RunLimit, want)
 	}
-	worker := HeartbeatRequest{Instance: "worker", Runtimes: []string{"alpha"}, RunLimit: "given limit (1 runs at once)"}
-	beat(worker, worker.RunLimit)
+	worker := HeartbeatRequest{Instance: "worker", Runtimes: []string{"alpha"}, Capacity: &domain.NodeCapacity{Reason: "given limit (1 runs at once)"}}
+	beat(worker, worker.Capacity.Reason)
 	host := "alpha"
-	beat(HeartbeatRequest{Instance: "host", HostRuntime: &host}, worker.RunLimit)
-	worker.RunLimit, worker.Draining = "", true
+	beat(HeartbeatRequest{Instance: "host", HostRuntime: &host}, worker.Capacity.Reason)
+	worker.Capacity, worker.Draining = nil, true
 	beat(worker, "")
 }

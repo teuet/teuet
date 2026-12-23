@@ -651,7 +651,7 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 			continue
 		}
 		if _, err := c.enqueueRun(&saved, dispatch.EnqueueRequest{
-			DossierID: d.ID, Role: run.Role, Provenance: domain.RunFromSteer, Pools: pools,
+			DossierID: d.ID, Role: run.Role, Cause: domain.RunCauseInterrupted, Provenance: domain.RunFromSteer, Pools: pools,
 			ShadowProposalID: run.ShadowProposalID, ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind,
 			LowestEffort: run.LowestEffort, ResumeNodeID: run.ResumeNodeID,
 			ResumeRunID: run.ResumeRunID, ResumeBriefDelta: run.ResumeBriefDelta,
@@ -762,8 +762,14 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	cause := domain.RunCauseRejected
+	if prior != nil && prior.IntentRev != d.Intent.Rev {
+		cause = domain.RunCauseGoalChanged
+	} else if prior != nil && prior.Outcome != nil && (*prior.Outcome == domain.RunCancelled || *prior.Outcome == domain.RunLeaseLost) && d.Delivery == nil {
+		cause = domain.RunCauseInterrupted
+	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Provenance: provenance, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: provenance, Pools: pools,
 		BriefOverride: d.Approach,
 	}
 	if prior != nil && prior.IntentRev != d.Intent.Rev {

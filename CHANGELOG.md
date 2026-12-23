@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Share current space decisions, limits, and known traps with `teuet known` (`add [--replaces <id>]`, `remove`, `history`), stored as append-only versions in `l3_journals` with a 3 KB rendered limit, relayed-message verification for person entries, supervisor brief and Activity visibility, and read-only display on Work. Workers, reviewers, and L2 receive the current page when each round starts and record the version seen on the run.
+- Register a shared Git branch with `teuet repo add --path . --target "main:git=<URL>#<branch>"` so nodes on different machines fetch before work, replay and test on the newest tip, fast-forward push using each user's Git configuration (never `--force`, no credentials in L0), and verify post-merge on the shared branch. Lost push answers are resolved by any node checking whether the shared branch contains the recorded commit; refused pushes go to the supervisor without retrying; multi-node repositories without a target warn once on join, node registration, and `teuet status` until a target (or `--target "main:local"`) is set.
 - Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - Efficiency breaks down token use by stage and token part, includes hosted supervisor
   usage, and adds a weekly comparison to the daily digest.
@@ -15,6 +17,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Workers, reviewers and coordinators see what the direct upstream items of their item delivered, concluded and decided,
   in one bounded and redacted reference block. Delivered files are readable in the run's temporary directory.
   `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
+- Worker briefs include the item's own marked, bounded history from the ledger (latest two rounds in full with runtime/model, closing lines, rejection reasons and failed checks; older rounds in one line each; answered and open questions) and guidance on ending rounds at natural points, delegating heavy reading, and running independent commands together. Reviewer briefs show a clean view with earlier objections on the current goal revision and without the author's closing lines.
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.
@@ -26,14 +29,28 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checked or its session resumed; a dead silent run and a first merge conflict are queued again.
   L2 is woken only when that is not enough, also before the owner is asked about a check that
   failed after the merge. The item's activity lists each step as `rule.applied`.
+- L2 can add a line to a running worker, restart it, change an item's runtime or tier, its order or the limit of its
+  key result, and close a question about a check that failed after the merge once that check passes on main. L0 refuses
+  what a person or the supervisor decided. `teuet l2 off|on` switches L2 for an item, key result or objective, and
+  `teuet show` lists the last actions with their reasons.
 
 ### Changed
 
+- L0 assigns agents and machines in item order. Fleet and `teuet status` show the machine total and its cause. Set or lift a cap with `teuet limit node/<ID> <n>|none`.
+- **Breaking** — Upgrade nodes and L0 together. Heartbeats and lease requests carry `capacity`. Ordinary pulls no longer select roles.
+
 - Reviewers reject only for an unmet goal or check, or when ordinary use fails, loses data or
   weakens security; a further round judges only what changed. Ledgers with the original text get it too.
+- Record only each run's own tokens, parts, and cost in continued sessions: adapters declare `usage_scope` (`run` or `session`) in their handshake, and L0 subtracts the prior session total once (handling counter resets and reporting an unknown earlier total as unavailable per K7), so token limits and reports do not double-count. Runs already recorded stay as they are.
+- Record why L0 queued each run (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`), preserve tokens used before interruption (or mark them unavailable), show the share of tokens spent in further rounds by cause on Efficiency, and show tokens before and after the first file write (or `no data`) on the ten most expensive runs.
+
+- L2 wakes at most twice for the same kind of event and eight times for a goal revision. The automatic extra wake is gone.
+  weakens security; a further round judges only what changed; they leave the test suite to the checks. Ledgers with the original text get it too.
 - Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
+- Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.
 
+- Skip creating digests and push-only notifications when no `--notifier` command is configured; `teuet node doctor` notes that questions and reports are then seen only on the web page and by the supervisor.
 - Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
 - Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
 

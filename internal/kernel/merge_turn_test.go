@@ -89,7 +89,7 @@ func TestExpiredMergeFreesTheRepository(t *testing.T) {
 	pullMerge := func() PullLeaseResult {
 		t.Helper()
 		return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
-			NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+			NodeID: ff.node.ID,
 		}))(t)
 	}
 
@@ -142,7 +142,7 @@ func TestSubmittedChangeDoesNotHoldMerges(t *testing.T) {
 	pullMerge := func() PullLeaseResult {
 		t.Helper()
 		return unwrap(ff.svc.PullLease(ctx, ff.nodeAct, PullLeaseRequest{
-			NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+			NodeID: ff.node.ID,
 		}))(t)
 	}
 
@@ -213,7 +213,7 @@ func TestStaleBaseNeverStopsMerges(t *testing.T) {
 	leaseNextMerge := func(t *testing.T, ff *fleetFixture) (domain.Run, string) {
 		t.Helper()
 		res := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{
-			NodeID: ff.node.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+			NodeID: ff.node.ID,
 		}))(t)
 		if !res.Leased || res.Run == nil {
 			t.Fatalf("PullLease did not lease a merge run: %+v", res)

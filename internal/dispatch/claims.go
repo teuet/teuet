@@ -89,40 +89,20 @@ func predictedPaths(dossierID domain.ID, target domain.RepoTarget, allClaims []d
 	return slices.Compact(combined)
 }
 
-// MergeHold names the active leased merge run holding a repository, so an item's wait can
-// name the item whose merge is running (SPEC §4.9, §1.3 K7).
-type MergeHold struct {
-	DossierID domain.ID
-	RunID     domain.ID
-	RepoID    domain.ID
-}
-
-// activeMergeRunIDs returns the set of leased merge run IDs that have not ended. A queued run
-// (LeaseEpoch == 0) or an ended run (succeeded, failed, cancelled, lease_lost, outcome_unknown)
-// is never active here even if a PathClaim row has not yet been released.
-func activeMergeRunIDs(allRuns []domain.Run) map[domain.ID]bool {
-	out := make(map[domain.ID]bool, len(allRuns))
-	for _, r := range allRuns {
+// mergeOwners tracks the item holding each repository for this pass (§4.9).
+// Ignore claims left behind by ended runs.
+func mergeOwners(claims []domain.PathClaim, runs []domain.Run) map[domain.ID]domain.ID {
+	active := map[domain.ID]bool{}
+	for _, r := range runs {
 		if r.Role == domain.RunMerge && r.LeaseEpoch > 0 && r.EndedAt == nil {
-			out[r.ID] = true
+			active[r.ID] = true
 		}
 	}
-	return out
-}
-
-// ActiveRepoMerge reports the active leased merge run holding any of dossier's target
-// repositories, if one is running (SPEC §4.9). PullLease uses it to allow at most one merge
-// run per repository at a time; the wait projection uses the same function to name the item
-// whose merge is running (SPEC §1.3 K7).
-func ActiveRepoMerge(dossier domain.Dossier, runID domain.ID, allClaims []domain.PathClaim, allRuns []domain.Run) *MergeHold {
-	activeMerge := activeMergeRunIDs(allRuns)
-	for _, target := range dossier.RepoTargets {
-		for _, claim := range allClaims {
-			if claim.ReleasedAt != nil || claim.RepoID != target.RepoID || claim.RunID == runID || !activeMerge[claim.RunID] {
-				continue
-			}
-			return &MergeHold{DossierID: claim.DossierID, RunID: claim.RunID, RepoID: claim.RepoID}
+	owners := map[domain.ID]domain.ID{}
+	for _, c := range claims {
+		if c.ReleasedAt == nil && active[c.RunID] {
+			owners[c.RepoID] = c.DossierID
 		}
 	}
-	return nil
+	return owners
 }

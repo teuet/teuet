@@ -283,3 +283,44 @@ func pathWithinDir(child, parent string) bool {
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
+// Check each checkout independently so Git cannot hold up the heartbeat or
+// another checkout. An unfinished check already covers overlapping heartbeats.
+func (a *agent) checkRepositoryHooks(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, root := range a.cfg.RepoRoots {
+		if root == "" || a.hookChecks[id] != nil {
+			continue
+		}
+		if a.hookChecks == nil {
+			a.hookChecks = make(map[domain.ID]chan struct{})
+		}
+		done := make(chan struct{})
+		a.hookChecks[id] = done
+		go func() {
+			defer func() {
+				a.mu.Lock()
+				delete(a.hookChecks, id)
+				close(done)
+				a.mu.Unlock()
+			}()
+			path, managed, err := merge.RepositoryHooksInForce(ctx, root)
+			if managed || ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				err = merge.ProtectRepository(ctx, root)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				a.stopServingUnprotected(ctx, id, root, fmt.Errorf("%w: effective hooks directory %q: %v", merge.ErrUnprotectedRepository, path, err))
+				return
+			}
+			msg, _ := domain.RedactText(fmt.Sprintf("teuet node run: restored hooks for repository %s after finding %q", id, path))
+			fmt.Fprintln(a.stderr(), msg)
+		}()
+	}
+}

@@ -71,7 +71,7 @@ func (t *transcriptTee) bytes() []byte {
 // CAS-verify safety net still records artifact.scan_blocked for anything that
 // reaches a real CAS store unredacted.
 func (a *agent) storeTranscript(tee *transcriptTee) (*domain.Artifact, error) {
-	if a.cfg.CASRoot == "" || tee == nil {
+	if (a.cfg.CASRoot == "" && a.cfg.CASPresigner == nil) || tee == nil {
 		return nil, nil
 	}
 	body := tee.bytes()
@@ -87,16 +87,9 @@ func (a *agent) storeTranscript(tee *transcriptTee) (*domain.Artifact, error) {
 		return nil, nil
 	}
 	framed, digest := cas.Envelope(domain.ArtifactLog, 1, sanitized)
-	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+	art, err := a.putArtifact(domain.ArtifactLog, framed, digest, "log", status)
+	if err != nil {
 		return nil, err
 	}
-	return &domain.Artifact{
-		SHA256:         digest,
-		Type:           domain.ArtifactLog,
-		SchemaVer:      1,
-		CASRef:         "cas:sha256:" + string(digest),
-		Size:           int64(len(framed)),
-		RetentionClass: "log",
-		SecretScan:     status,
-	}, nil
+	return &art, nil
 }

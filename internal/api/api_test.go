@@ -101,6 +101,14 @@ func (f *testKernel) Members(context.Context) ([]domain.TeamMember, error) {
 	return []domain.TeamMember{{ID: ownerID, Timezone: "UTC"}}, nil
 }
 
+func (f *testKernel) KnownShow(context.Context) (domain.KnownPage, error) {
+	return domain.KnownPage{Entries: []domain.KnownEntry{}, MaxBytes: domain.KnownMaxBytes}, nil
+}
+
+func (f *testKernel) KnownHistory(context.Context) ([]domain.KnownVersion, error) {
+	return []domain.KnownVersion{}, nil
+}
+
 func (f *testKernel) Now(context.Context) (domain.NowView, error) {
 	return domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime}, nil
 }

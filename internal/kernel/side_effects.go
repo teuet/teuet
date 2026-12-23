@@ -148,22 +148,29 @@ func (s *service) CheckSideEffect(ctx context.Context, actor domain.Principal, r
 			return CheckSideEffectResult{Allowed: false, SideEffect: se, Reason: rejectReason}, nil
 		}
 
-		se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, "", "", decision)
-		if err != nil {
-			return CheckSideEffectResult{}, err
-		}
 		if req.Publish != nil {
 			// L0 only authorizes the protected merge; it performs no Git work. The
 			// node that ran the merge applies the ref under its own permit fence and
 			// records the committed outcome via RecordSideEffect (SPEC §4.10, §9.7).
 			if err := c.authorizePublish(d, run, req); err != nil {
 				if errors.Is(err, merge.ErrPushRejected) {
-					reason, _ := domain.RedactText(err.Error())
-					se, saveErr := c.saveSideEffectOutcome(se, domain.SideEffectFenceRejected, "", reason, false)
+					reason := merge.ReasonTargetChanged
+					if !errors.Is(err, merge.ErrTargetChanged) {
+						reason, _ = domain.RedactText(err.Error())
+					}
+					if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) {
+						se, saveErr := c.saveSideEffectOutcome(*existing, domain.SideEffectFenceRejected, "", reason, false)
+						return CheckSideEffectResult{SideEffect: se, Reason: reason}, saveErr
+					}
+					se, saveErr := c.persistSideEffectCheck(existing, d, run, req, fenced, reason, "", decision)
 					return CheckSideEffectResult{SideEffect: se, Reason: reason}, saveErr
 				}
 				return CheckSideEffectResult{}, err
 			}
+		}
+		se, err := c.persistSideEffectCheck(existing, d, run, req, fenced, "", "", decision)
+		if err != nil {
+			return CheckSideEffectResult{}, err
 		}
 		result := CheckSideEffectResult{Allowed: true, SideEffect: se}
 		if existing != nil && merge.IsExternal(se) {
@@ -434,16 +441,26 @@ func sameSideEffectLease(se domain.SideEffect, run domain.Run) bool {
 func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Dossier, run domain.Run, req CheckSideEffectRequest, fenced bool, reason, heldPredicate string, decision *domain.DecisionLog) (domain.SideEffect, error) {
 	state := domain.SideEffectRequested
 	kind := domain.EventSideEffectRequested
+	pendingOID := ""
+	if reason == "" && req.Publish != nil && domain.ValidOID(req.Publish.NewOID) {
+		pendingOID = req.Publish.NewOID
+	}
 	if reason != "" {
 		state = domain.SideEffectFenceRejected
 		kind = domain.EventSideEffectFenceRejected
-	} else if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) && existing.Irreversible == fenced {
+	} else if existing != nil && existing.State == domain.SideEffectRequested && sameSideEffectLease(*existing, run) && existing.Irreversible == fenced && (pendingOID == "" || existing.ResultRef == pendingOID) {
 		return *existing, nil
 	}
 	ev := c.event(kind, domain.EntitySideEffect, domain.ID(req.OpID), &req.DossierID)
 	ev.Detail.RelatedIDs = []domain.ID{req.RunID}
 	ev.Detail.ReasonCode = reason
 	ev.Detail.Decision = decision
+	if reason == "" && req.Publish != nil && req.Publish.PublishTo != "" {
+		var err error
+		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, dispatch.SideEffectPublishToField, "", req.Publish.PublishTo); err != nil {
+			return domain.SideEffect{}, err
+		}
+	}
 
 	// A denied check records the denial without erasing a grant whose outcome may still arrive.
 	if existing != nil && state == domain.SideEffectFenceRejected && (existing.State == domain.SideEffectRequested || existing.State == domain.SideEffectSubmitted || reason == staleLeaseEpoch) {
@@ -460,6 +477,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 		Target:        req.Target,
 		Irreversible:  fenced,
 		State:         state,
+		ResultRef:     pendingOID,
 		Reason:        reason,
 		HeldPredicate: heldPredicate,
 		RequestedAt:   c.at,
@@ -475,7 +493,7 @@ func (c command) persistSideEffectCheck(existing *domain.SideEffect, d domain.Do
 
 	next.UpdatedAt = later(c.at, existing.UpdatedAt)
 	next.RequestedAt = next.UpdatedAt
-	if merge.ExternalOpen(*existing) {
+	if next.ResultRef == "" && merge.ExternalOpen(*existing) {
 		next.ResultRef = existing.ResultRef
 	}
 	if state == domain.SideEffectFenceRejected {
@@ -545,7 +563,7 @@ func (s *service) RecordSideEffect(ctx context.Context, actor domain.Principal, 
 }
 
 func (c command) saveSideEffectOutcome(se domain.SideEffect, state domain.SideEffectState, ref, reason string, conflict bool, changes ...domain.FieldChange) (domain.SideEffect, error) {
-	if merge.IsExternal(se) {
+	if merge.IsExternal(se) || strings.HasPrefix(reason, merge.ReasonRemoteRefused) {
 		reason, _ = domain.RedactText(reason) // it can carry text from outside
 	}
 	next := se
@@ -674,6 +692,32 @@ func (s *service) ResolveSideEffect(ctx context.Context, actor domain.Principal,
 			}
 			if merge.IsExternal(se) {
 				return c.reportExternal(se, req)
+			}
+			repos, err := c.tx.Repositories(ctx)
+			if err != nil {
+				return domain.SideEffect{}, err
+			}
+			if repo, _, shared := sharedGitRepo(ctx, c.tx, repos, se); shared && !pending && nodeServesRepo(ctx, c.tx, actor.ID, repo.ID) {
+				next, err := c.resolveSideEffect(req.OpID, req.State, req.ResultRef, req.Reason)
+				if err != nil {
+					return domain.SideEffect{}, err
+				}
+				if err := c.withdrawEffectAsks(next, outcomeUnknownAskPrefix); err != nil {
+					return next, err
+				}
+				if d, err := c.tx.Dossier(ctx, next.DossierID); err == nil {
+					if d, err = c.refreshWait(d); err == nil {
+						if next.State == domain.SideEffectFenceRejected {
+							_, err = c.reconcileDelivery(d, nil)
+						} else {
+							_, err = c.settle(d, "")
+						}
+					}
+					if err != nil {
+						return next, err
+					}
+				}
+				return next, nil
 			}
 			run, err := c.tx.Run(ctx, se.RunID)
 			if err != nil {
@@ -903,8 +947,12 @@ func (c command) sendBack(d domain.Dossier, se domain.SideEffect, limit int) (do
 		}
 		finding, lowest = externalFinding(se, prevCommit)+" Then run the named acceptance checks and "+handIn+".", false
 	}
+	cause := domain.RunCauseConflict
+	if !lowest && !external {
+		cause = domain.RunCauseFailedCheck
+	}
 	req := dispatch.EnqueueRequest{
-		DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromRework, Pools: pools,
+		DossierID: d.ID, Role: domain.RunWorker, Cause: cause, Provenance: domain.RunFromRework, Pools: pools,
 		BriefOverride: finding,
 		LowestEffort:  lowest,
 	}

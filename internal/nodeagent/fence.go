@@ -59,6 +59,9 @@ func (f *clientFence) check(ctx context.Context, req merge.FenceCheckRequest, an
 		state = domain.SideEffectFenceRejected
 	}
 	result := merge.FenceCheckResult{Allowed: res.Allowed, State: state, Reason: res.Reason}
+	if domain.ValidOID(res.SideEffect.ResultRef) {
+		result.PendingOID = res.SideEffect.ResultRef
+	}
 	if answers != nil && res.Answers != nil {
 		*answers = *res.Answers
 	}
@@ -107,9 +110,17 @@ func NewLocalGit(client KernelClient) merge.Git {
 	return &localMergeGit{client: client}
 }
 
-func (g *localMergeGit) FetchRef(ctx context.Context, repoRoot, ref string) (string, error) {
+func resolveLocalRef(ctx context.Context, repoRoot, ref string) (string, error) {
 	oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref)
 	return strings.TrimSpace(oid), err
+}
+
+func (g *localMergeGit) FetchRef(ctx context.Context, repoRoot, ref string) (string, error) {
+	if target, ok := merge.SharedTargetFrom(ctx); ok && !strings.HasPrefix(ref, "refs/teuet-tmp/") && !merge.IsFleetBranch(ref) {
+		oid, _, err := merge.FetchSharedBranch(ctx, repoRoot, target.URL, target.Branch, ref)
+		return oid, err
+	}
+	return resolveLocalRef(ctx, repoRoot, ref)
 }
 
 func (g *localMergeGit) CreateTempRef(ctx context.Context, repoRoot, baseOID string) (string, error) {
@@ -124,7 +135,7 @@ func (g *localMergeGit) CreateTempRef(ctx context.Context, repoRoot, baseOID str
 // descends from the tip, otherwise to the delivery commits replayed onto the tip. The
 // published history stays linear, with no merge commit (SPEC §4.9).
 func (g *localMergeGit) ApplyCandidate(ctx context.Context, repoRoot, tempRef string, candidate merge.Candidate) (string, error) {
-	baseOID, err := g.FetchRef(ctx, repoRoot, tempRef)
+	baseOID, err := resolveLocalRef(ctx, repoRoot, tempRef)
 	if err != nil {
 		return "", err
 	}
@@ -204,7 +215,7 @@ func scratchWorktree(ctx context.Context, repoRoot, oid string) (string, func() 
 // candidateCommit is the delivery commit of candidate, or "" for a zero candidate.
 func (g *localMergeGit) candidateCommit(ctx context.Context, repoRoot string, candidate merge.Candidate) (string, error) {
 	if candidate.CommitOID == "" && candidate.Branch != "" {
-		return g.FetchRef(ctx, repoRoot, candidate.Branch)
+		return resolveLocalRef(ctx, repoRoot, candidate.Branch)
 	}
 	return candidate.CommitOID, nil
 }
@@ -330,12 +341,17 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 			return "", err
 		}
 	}
-	newOID, err := g.FetchRef(ctx, repoRoot, tempRef)
+	newOID, err := resolveLocalRef(ctx, repoRoot, tempRef)
 	if err != nil {
 		return "", err
 	}
+	target, isShared := merge.SharedTargetFrom(ctx)
+	publishTo := ""
+	if isShared {
+		publishTo = domain.SharedGitPrefix + target.URL + "#" + target.Branch
+	}
 	req := kernelFenceRequest(ctx, token)
-	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID}
+	req.Publish = &kernel.MergeRefUpdate{RepoID: repoID, Root: repoRoot, OldOID: oldOID, NewOID: newOID, PublishTo: publishTo}
 	res, err := g.client.CheckSideEffect(ctx, req)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", merge.ErrOutcomeUnknown, err)
@@ -343,6 +359,9 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	if !res.Allowed {
 		if res.Reason == merge.ReasonStaleBase {
 			return "", fmt.Errorf("%w", merge.ErrStaleBase)
+		}
+		if res.Reason == merge.ReasonTargetChanged {
+			return "", merge.ErrTargetChanged
 		}
 		return "", fmt.Errorf("%w: %s", merge.ErrPushRejected, res.Reason)
 	}
@@ -354,6 +373,12 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	}
 	applyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	if isShared {
+		if err := merge.PushSharedBranch(applyCtx, repoRoot, target.URL, target.Branch, oldOID, newOID, targetRef); err != nil {
+			return "", err
+		}
+		return newOID, nil
+	}
 	if err := merge.UpdateProtectedRef(applyCtx, repoRoot, targetRef, oldOID, newOID, opID, nil, func() error { return nil }); err != nil {
 		return "", err
 	}
@@ -361,6 +386,20 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 }
 
 func (g *localMergeGit) QueryOpID(ctx context.Context, repoRoot, targetRef string, opID domain.Hash) (bool, bool, string, error) {
+	if target, ok := merge.SharedTargetFrom(ctx); ok {
+		pending := merge.PendingOIDFrom(ctx)
+		if pending == "" {
+			return false, true, "", nil
+		}
+		contains, known, _, err := merge.SharedBranchContains(ctx, repoRoot, target.URL, target.Branch, targetRef, pending)
+		if err != nil || !known {
+			return false, false, "", err
+		}
+		if contains {
+			return true, true, pending, nil
+		}
+		return false, true, "", nil
+	}
 	oid, err := merge.ReadOperation(ctx, repoRoot, opID)
 	if err != nil {
 		return false, false, "", err

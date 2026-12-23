@@ -23,7 +23,7 @@ func reviewFixture(t *testing.T, tier domain.ComplexityTier, lines int) (*fleetF
 	draft := ff.draft()
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 	draft.ComplexityTier = &tier
-	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
+	draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: tier == domain.ComplexityS}}
 	d := unwrap(ff.svc.CreateDossier(t.Context(), owner, draft))(t)
 	check(t, ff.svc.Sweep(t.Context()))
 	worker := pullReviewFixtureRole(t, ff, domain.RunWorker)

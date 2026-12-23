@@ -39,7 +39,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, err
 	}
-	if req.DossierID == "" || !validCause(req.Cause) {
+	if req.DossierID == "" || domain.WakeRules[req.Cause].Wakes == "" {
 		return NoteResult{}, fmt.Errorf("coord: dossier %q cause %q: %w", req.DossierID, req.Cause, ErrInvalidTrigger)
 	}
 	dossier, err := tx.Dossier(ctx, req.DossierID)
@@ -57,7 +57,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, err
 	}
-	escalate, err := w.wakeBudgetDecision(ctx, tx, dossier, []domain.WakeCause{req.Cause}, now)
+	escalate, err := wakeBudgetSpent(ctx, tx, dossier, []domain.WakeCause{req.Cause})
 	if err != nil {
 		return NoteResult{}, err
 	}
@@ -85,47 +85,13 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	return NoteResult{ShardKey: key, Trigger: &trigger}, nil
 }
 
-// wakeBudgetDecision reports whether dossier's per-rev wake budget (MaxWakesPerDossierRev,
-// SPEC §4.2) is spent and, if so, whether this spends L0's one automatic extra wake for the
-// dossier's current intent_rev or escalates to L3. The first exhaustion for a rev records
-// EventL2WakeBudgetAutoRetried and lets the wake proceed with no Ask, reusing the same budget
-// constant rather than adding a second one; only a second exhaustion for the same rev — this
-// extra wake also spent — escalates (holdForWakeBudget, kernel/fleet.go).
-//
-// A cause of domain.WakeRules has its own budget, per cause and per item, and no extra wake.
-func (w waker) wakeBudgetDecision(ctx context.Context, tx store.Tx, dossier domain.Dossier, causes []domain.WakeCause, now time.Time) (escalate bool, err error) {
-	ruled := func(cause domain.WakeCause) bool { return domain.WakeRules[cause].Rule != "" }
-	for _, cause := range causes {
-		if !ruled(cause) {
-			continue
-		}
-		same, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(c domain.WakeCause) bool { return c == cause })
-		if err != nil {
-			return false, err
-		}
-		all, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(domain.WakeCause) bool { return true })
-		if err != nil || same >= MaxWakesPerRuleCause || all >= MaxWakesWithRules {
-			return err == nil, err
-		}
-	}
-	if !slices.ContainsFunc(causes, func(c domain.WakeCause) bool { return !ruled(c) }) {
-		return false, nil
-	}
-	wakes, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev, func(c domain.WakeCause) bool { return !ruled(c) })
-	if err != nil || wakes < MaxWakesPerDossierRev {
-		return false, err
-	}
-	granted, err := autoWakeRetryGranted(ctx, tx, dossier.ID, dossier.Intent.Rev)
-	if err != nil {
-		return false, err
-	}
-	if granted {
-		return true, nil
-	}
-	event := w.event(now, domain.EventL2WakeBudgetAutoRetried, domain.EntityDossier, dossier.ID)
-	event.DossierID = &dossier.ID
-	event.Detail.ReasonCode = autoWakeRetryReason(dossier.Intent.Rev)
-	return false, tx.AppendEvent(ctx, event)
+// wakeBudgetSpent reports whether the item has had all wakes of one of causes, or of any cause,
+// for its goal revision (SPEC §4.2).
+func wakeBudgetSpent(ctx context.Context, tx store.Tx, dossier domain.Dossier, causes []domain.WakeCause) (bool, error) {
+	wakes, all, err := dossierWakes(ctx, tx, dossier.ID, dossier.Intent.Rev)
+	return all >= MaxWakesPerDossierRev || slices.ContainsFunc(causes, func(cause domain.WakeCause) bool {
+		return wakes[cause] >= MaxWakesPerCause
+	}), err
 }
 
 func (w waker) CloseWindow(ctx context.Context, tx store.Tx, shardKey string, now time.Time) (CloseWindowResult, error) {
@@ -269,7 +235,7 @@ func (w waker) enqueuePack(ctx context.Context, tx store.Tx, pack *ContextPack, 
 	tier := string(domain.BaseTier(nil, domain.RunCoordinator, false))
 	provenance := domain.RunFromScheduled
 	run := domain.Run{
-		ID: w.ids.NewID(), Role: domain.RunCoordinator, ModelTier: &tier, ShardKey: pack.ShardKey,
+		ID: w.ids.NewID(), Role: domain.RunCoordinator, Cause: domain.RunCauseFirst, ModelTier: &tier, ShardKey: pack.ShardKey,
 		RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy, Provenance: &provenance, StartedAt: now,
 	}
 	queued := w.event(now, domain.EventRunQueued, domain.EntityRun, run.ID)
@@ -315,15 +281,6 @@ func requireNow(now time.Time) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("coord: zero timestamp: %w", ErrInvalidTrigger)
 	}
 	return domain.UTC(now), nil
-}
-
-func validCause(cause domain.WakeCause) bool {
-	switch cause {
-	case domain.WakeAcceptanceFailure, domain.WakeInconclusive, domain.WakeCoordination, domain.WakeReviewBlock, domain.WakeL3Request:
-		return true
-	default:
-		return domain.WakeRules[cause].Wakes != ""
-	}
 }
 
 func sortTriggers(triggers []domain.WakeTrigger) {

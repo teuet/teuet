@@ -14,22 +14,23 @@ import (
 
 // dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
 type dossierFacts struct {
-	runs          []domain.Run
-	probes        []domain.ProbeResult
-	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
-	verdicts      []domain.Verdict
-	effects       []domain.SideEffect
-	findings      []domain.AuditFinding
-	confirmedAt   *time.Time
-	noMerge       bool   // an item without a merge run has no merge stage
-	mergeName     string // domain.Dossier.MergeName
-	outcome       *domain.Outcome
-	probed        bool // the intent declares probe checks, so a verify stage applies
-	requirement   noteFacts
-	design        noteFacts
-	reviewNot     string            // the author's vendor while the queued review waits for another one
-	auditNot      string            // the same for the queued audit
-	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
+	runs             []domain.Run
+	probes           []domain.ProbeResult
+	currentProbes    []domain.ProbeResult // non-nil when verification is bound to a landed delivery
+	verdicts         []domain.Verdict
+	effects          []domain.SideEffect
+	findings         []domain.AuditFinding
+	confirmedAt      *time.Time
+	noMerge          bool   // an item without a merge run has no merge stage
+	mergeName        string // domain.Dossier.MergeName
+	outcome          *domain.Outcome
+	probed           bool // the intent declares probe checks, so a verify stage applies
+	requirement      noteFacts
+	design           noteFacts
+	reviewNot        string            // the author's vendor while the queued review waits for another one
+	reviewSkipReason string            // current delivery's check-proven review skip reason, if any
+	auditNot         string            // the same for the queued audit
+	defects          []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
 }
 
 // itemOutcome names how a confirmed item ended, or is nil before that.
@@ -165,8 +166,12 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 
 func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []domain.Dossier, facts map[domain.ID]*dossierFacts, effects []domain.SideEffect) error {
 	reader := pipelineProbeReader{history: make(map[domain.ID][]domain.AuditRow)}
+	deliveryHash := make(map[domain.ID]domain.Hash)
 	needsPublication := false
 	for _, d := range dossiers {
+		if d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
+			deliveryHash[d.ID] = d.Delivery.ArtifactSHA256
+		}
 		if d.State != domain.DossierConfirmed || d.Delivery == nil {
 			continue
 		}
@@ -177,7 +182,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
 		}
 	}
-	kinds := []domain.EventKind{domain.EventDefectReported}
+	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched}
 	if len(reader.history) > 0 {
 		kinds = append(kinds, domain.EventProbeRecorded)
 	}
@@ -207,12 +212,23 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			continue
 		}
 		id := *row.DossierID
-		if row.Kind == domain.EventDefectReported {
+		switch row.Kind {
+		case domain.EventDefectReported:
 			if f := facts[id]; f != nil {
 				f.defects = append(f.defects, row)
 			}
-		} else if history, ok := reader.history[id]; ok {
-			reader.history[id] = append(history, row)
+		case domain.EventDossierTouched:
+			if row.Detail.ReasonCode == dispatch.ReasonSmallDeliverySkipsReviewer {
+				if art := deliveryHash[id]; art != "" && slices.Contains(row.Detail.ArtifactHashes, art) {
+					if f := facts[id]; f != nil {
+						f.reviewSkipReason = row.Detail.ReasonCode
+					}
+				}
+			}
+		default:
+			if history, ok := reader.history[id]; ok {
+				reader.history[id] = append(history, row)
+			}
 		}
 	}
 	for _, d := range dossiers {
@@ -595,6 +611,8 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 		st.Status = domain.PipelineRunning
 	case f.reviewNot != "": // earlier verdicts do not speak for the review that waits
 		st.OtherVendorThan = f.reviewNot
+	case f.reviewSkipReason != "":
+		st.Status, st.SkipReason = domain.PipelineSkipped, f.reviewSkipReason
 	case len(vs) > 0:
 		v := vs[len(vs)-1]
 		st.ReviewDecision = v.Decision

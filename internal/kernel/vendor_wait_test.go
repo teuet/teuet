@@ -134,7 +134,7 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	pull := func(role domain.RunRole) *domain.Run {
 		t.Helper()
 		check(t, f.svc.Sweep(f.ctx))
-		return unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}}))(t).Run
+		return unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, unwrap(f.svc.Dossier(f.ctx, d.ID))(t), role)))(t).Run
 	}
 	unwrap(f.svc.RecordReceipt(f.ctx, f.nodeActor, bundleReceipt(t, *pull(domain.RunWorker), "result")))(t)
 

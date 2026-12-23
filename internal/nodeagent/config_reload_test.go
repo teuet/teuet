@@ -229,7 +229,7 @@ func TestConfigChangeAppliesWhileRunning(t *testing.T) {
 		},
 	)
 	client.mu.Unlock()
-	ag.(*agent).resetLeasePolls()
+	ag.(*agent).wakePoll()
 
 	select {
 	case <-bobStarted:

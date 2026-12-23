@@ -37,6 +37,7 @@ func TestFleetRunningWorkersByHandleCompactOnPhone(t *testing.T) {
 	t.Parallel()
 	chromeBin := cdp.RequireChromium(t)
 	view := compactFixture()
+	(*view.Nodes.Value)[0].RunLimit = "memory (3 runs at once)"
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
@@ -55,13 +56,14 @@ func TestFleetRunningWorkersByHandleCompactOnPhone(t *testing.T) {
 		const rows = [...page.querySelectorAll('.fleet-worker, .fleet-pool')];
 		return [
 			workers.length,
+			page.querySelector(".fleet-band-limit").textContent,
 			first.querySelector("a").getAttribute("href"),
 			first.querySelector("a").textContent,
 			Math.max(...rows.map((r) => r.getBoundingClientRect().height)) < 80,
 			document.documentElement.scrollWidth <= 390,
 		].join("|");
 	})()`)
-	want := "2|#/work/O4.KR2.W11|O4.KR2.W11 · Board: everything expanded by default · Review|true|true"
+	want := "2|memory (3 runs at once)|#/work/O4.KR2.W11|O4.KR2.W11 · Board: everything expanded by default · Review|true|true"
 	if got != want {
 		t.Errorf("fleet phone layout = %q, want %q", got, want)
 	}

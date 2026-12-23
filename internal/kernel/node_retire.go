@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -140,8 +141,7 @@ func retiredNodes(ctx context.Context, r store.Reader) (map[domain.ID]*time.Time
 
 // retiredNodesCache memoizes retiredNodes for one transaction: PullLease and other
 // commands check node retirement from several call sites, and the underlying query
-// is a kind-filtered audit scan that otherwise runs again at each one (every lease
-// pull across every polling node slot).
+// is a kind-filtered audit scan that otherwise runs again at each one.
 type retiredNodesCache struct {
 	nodes  map[domain.ID]*time.Time
 	loaded bool
@@ -236,6 +236,17 @@ func readNodeHealth(ctx context.Context, r store.Reader, asOf time.Time, retired
 	heartbeats, err := r.NodeHeartbeats(ctx)
 	if err != nil {
 		return nil, domain.Reading[int]{}, err
+	}
+	limits, err := r.RunLimits(ctx)
+	if err != nil {
+		return nil, domain.Reading[int]{}, err
+	}
+	for _, l := range limits {
+		for i, hb := range heartbeats {
+			if l.Scope == "node/"+hb.NodeID && (hb.Capacity == nil || l.Max <= hb.Capacity.Active+hb.Capacity.More) {
+				heartbeats[i].Capacity = &domain.NodeCapacity{Reason: fmt.Sprintf("limit of %d runs at once set by %s", l.Max, l.By.ID)}
+			}
+		}
 	}
 	statuses, health := buildNodeHealth(nodes, heartbeats, asOf, retired, all)
 	return statuses, health, nil

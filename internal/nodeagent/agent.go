@@ -108,6 +108,7 @@ type agent struct {
 	verifier    plugin.Verifier
 	clock       domain.Clock
 	scanContent func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan)
+	store       nodeStore
 
 	mu             sync.Mutex
 	specs          map[string]RuntimeSpec
@@ -165,10 +166,7 @@ type agent struct {
 	inFlightWorkers    int
 	settledRuns        map[domain.ID]bool // active model runs whose memory use a reading shows
 	activeVerifiers    int
-	activeMerges       int
-	workerNotify       chan struct{}
-	verifierNotify     chan struct{}
-	mergeNotify        chan struct{}
+	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
 	// Live node.json watch state: reloadMu is held by the one reload in flight, reloads waits for it; configError is
@@ -176,7 +174,8 @@ type agent struct {
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	reloads          sync.WaitGroup
-	joiningPools     []domain.ID // pools a reload is about to add, guarded by mu
+	joiningPools     []domain.ID                 // pools a reload is about to add, guarded by mu
+	hookChecks       map[domain.ID]chan struct{} // guarded by mu
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
@@ -194,10 +193,6 @@ type agent struct {
 	// activeRuns is the node-local list of runs this node is currently executing, for
 	// `teuet node runs`/`teuet node attach`; nil disables it (attach.go).
 	activeRuns *activeRunRegistry
-
-	// idle, verifierIdle and mergeIdle coordinate PullLease backoff and coalescing per
-	// slot class while idle (SPEC §4.1, §8.3); see idle_poll.go.
-	idle, verifierIdle, mergeIdle *idlePoll
 
 	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §8.3); see
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
@@ -260,9 +255,6 @@ func New(
 	if cfg.Concurrency < 0 {
 		cfg.Concurrency = 0
 	}
-	if cfg.MergeConcurrency < 0 {
-		cfg.MergeConcurrency = 0
-	}
 	if clock == nil {
 		clock = wallClock{}
 	}
@@ -295,17 +287,12 @@ func New(
 		failed:             failed,
 		concurrency:        cfg.Concurrency,
 		verifierConfigured: cfg.VerifierConcurrency,
-		workerNotify:       make(chan struct{}),
-		verifierNotify:     make(chan struct{}),
-		mergeNotify:        make(chan struct{}),
+		workReady:          make(chan struct{}, 1),
 		pools:              make(map[domain.ID]domain.PoolSnapshot),
 		probeSync:          make(chan struct{}, 1),
 		registry:           newProcessRegistry(cfg.StateDir),
 		activeRuns:         newActiveRunRegistry(cfg.StateDir),
 		instance:           rand.Text(),
-		idle:               newIdlePoll(),
-		verifierIdle:       newIdlePoll(),
-		mergeIdle:          newIdlePoll(),
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
@@ -598,7 +585,7 @@ func (a *agent) requalifyFailed(ctx context.Context) error {
 		qualifiedAny = true
 	}
 	if qualifiedAny {
-		a.resetLeasePolls()
+		a.wakePoll()
 	}
 	return errors.Join(errs...)
 }
@@ -717,7 +704,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	}
 	a.mu.Lock()
 	a.pools[spec.PoolID] = snapshot
-	notifySlotLocked(&a.workerNotify)
+	a.wakePoll()
 	a.mu.Unlock()
 	if reset := quotaResetFromProbe(req, snapshot); reset != nil {
 		a.noteQuotaReset(spec.PoolID, *reset)
@@ -1055,14 +1042,8 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	req := kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target}
-	capacity := a.admitRun()
-	if capacity.Allowed {
-		defer a.release(&a.inFlightWorkers, &a.workerNotify)
-	} else {
-		req.OnlyRoles = []domain.RunRole{domain.RunVerifier, domain.RunMerge} // these wait for no model
-	}
-	pull, err := a.pullLease(ctx, req)
+	capacity, room := a.capacity()
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target, Capacity: room})
 	if err != nil {
 		return false, err
 	}
@@ -1072,14 +1053,26 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		}
 		return false, nil
 	}
+	defer a.countRun(pull.Run.Role)()
+	return true, a.runClaimedLease(ctx, pull)
+}
+
+func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
 	if errors.Is(err, errRunEnded) {
-		return true, nil
+		// Only a model run carries usage; a verifier or merge has nothing to report.
+		if model := pull.Run.Role != domain.RunVerifier && pull.Run.Role != domain.RunMerge; model && receipt.RunID != "" &&
+			(receipt.Tokens != nil || receipt.TokenParts != (domain.TokenParts{}) || receipt.Cost != nil) {
+			_ = a.recordReceipt(ctx, receipt)
+		}
+		return nil
 	}
 	if err != nil {
-		return true, err
+		return err
 	}
-	return true, a.recordReceipt(ctx, receipt)
+	err = a.recordReceipt(ctx, receipt)
+	_, _ = a.reportReserved(ctx, pull.Run.Runtime)
+	return err
 }
 
 var errRunEnded = errors.New("run ended in the ledger")
@@ -1116,7 +1109,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 			receipt = a.executeRuntimeRun(runCtx, run, pull, a.repoRoots())
 		}
 	case domain.RunVerifier:
-		receipt = a.executeVerifierRun(runCtx, run, pull.Brief, pull.PathClaims)
+		receipt = a.executeVerifierWithTargets(runCtx, run, pull.Brief, pull.PathClaims, pull.SharedTargets)
 		setZeroCost(&receipt)
 	case domain.RunMerge:
 		receipt = a.executeMergeRun(WithLeaseNonce(runCtx, pull.LeaseNonce), run, pull.Brief)
@@ -1131,7 +1124,11 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 	a.mu.Unlock()
 	stop(nil)
 	if context.Cause(runCtx) == errRunEnded {
-		return kernel.RunReceipt{}, errRunEnded
+		receipt.RunID, receipt.LeaseEpoch = run.ID, run.LeaseEpoch
+		receipt.Outcome = domain.RunCancelled
+		receipt.Artifacts, receipt.Probes = nil, nil
+		receipt.DeliverySHA256, receipt.RepoDeliveries, receipt.RetryAt = nil, nil, nil
+		return receipt, errRunEnded
 	}
 	if a.cfg.CASPresigner != nil && len(receipt.Artifacts) != 0 {
 		if err := a.uploadReceiptArtifacts(ctx, &receipt); err != nil {
@@ -1229,7 +1226,8 @@ func (a *agent) recordReceipt(ctx context.Context, receipt kernel.RunReceipt) er
 	}
 	failed := kernel.RunReceipt{
 		RunID: receipt.RunID, LeaseEpoch: receipt.LeaseEpoch, SessionID: receipt.SessionID, WorktreePath: receipt.WorktreePath,
-		TokenParts: receipt.TokenParts, Tokens: receipt.Tokens, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
+		UsageScope: receipt.UsageScope, TokenParts: receipt.TokenParts, Tokens: receipt.Tokens,
+		TokensBeforeFirstWrite: receipt.TokensBeforeFirstWrite, Cost: receipt.Cost, CostBasis: receipt.CostBasis,
 		InstructionSurfaceDigest: receipt.InstructionSurfaceDigest,
 	}
 	failReceipt(&failed, plugin.ErrorFailure, "L0 refused the receipt: %v", err)
@@ -1281,7 +1279,7 @@ func transientNetworkError(err error) bool {
 }
 
 // acquireAdapter gives a run an adapter process of its own. An adapter runs one
-// operation at a time, so while another slot's run holds the qualified adapter this
+// operation at a time, so while another run holds the qualified adapter this
 // run starts another process of the same qualified command, closed when it ends.
 func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
 	a.mu.Lock()
@@ -1388,15 +1386,24 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 	return func() { _ = a.activeRuns.forget(run.ID) }
 }
 
-// resumePrompt decides the prompt for a worker run carrying a resume delta: only a real
-// resume (non-empty sessionID) gets the delta alone; any fresh start gets the full brief
-// followed by the delta (SPEC §8.7).
-func resumePrompt(brief, delta, sessionID string) string {
+// resumePrompt decides the prompt for a worker run carrying a resume delta: a real resume
+// (non-empty sessionID) gets the current space context (when changed), any marked item
+// history from brief, and the delta; any fresh start gets the full brief followed by the
+// delta (SPEC §4.1, §8.7).
+func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 	if delta == "" {
 		return brief
 	}
 	if sessionID != "" {
-		return delta
+		var parts []string
+		if spaceContext != "" {
+			parts = append(parts, spaceContext)
+		}
+		if hist := dispatch.ExtractWorkerHistory(brief); hist != "" {
+			parts = append(parts, hist)
+		}
+		parts = append(parts, delta)
+		return strings.Join(parts, "\n")
 	}
 	return brief + "\n\n" + delta
 }
@@ -1416,7 +1423,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	prompt := brief
 	var shadowChecks []domain.Check
 	if run.Role == domain.RunCoordinator {
-		prompt = coordinatorPrompt + brief
+		if pull.SpaceContext != "" {
+			prompt = coordinatorPrompt + pull.SpaceContext + "\n" + brief
+		} else {
+			prompt = coordinatorPrompt + brief
+		}
 	}
 	if isShadow {
 		prompt, shadowChecks = parseShadowBrief(brief)
@@ -1442,7 +1453,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		repoID, repoRoot = reviews[0].repoID, reviews[0].root
 	}
 	var wt Worktree
-	var preparedBase, replayedOID, outputDir string
+	var preparedBase, priorDeliveryOID, replayedOID, outputDir string
 	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
@@ -1488,6 +1499,16 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		prompt += bases
 	} else if a.worktrees != nil && repoRoot != "" {
 		dossierID, baseRef := worktreeOwner(run), pull.BaseRefs[repoID]
+		resumeRef := baseRef
+		if raw, ok := pull.SharedTargets[repoID]; ok {
+			if url, branch, ok := domain.ParseSharedGit(raw); ok {
+				fetchedOID, trackingRef, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, baseRef)
+				if err != nil {
+					return environmentFailure("fetch shared branch: %v", err)
+				}
+				baseRef, resumeRef = fetchedOID, trackingRef
+			}
+		}
 		if resumeEligible {
 			a.mu.Lock()
 			prior, active := a.activeRuntimes[run.ResumeRunID]
@@ -1502,9 +1523,16 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					return environmentFailure("wait for predecessor cleanup: %v", ctx.Err())
 				}
 			}
-			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID, baseRef); ok {
+			if prepared, ok := a.resumeWorktree(ctx, repoRoot, dossierID, run.ResumeRunID, resumeRef); ok {
 				wt, resumed = prepared, true
 			}
+		}
+		if !readOnly && pull.ReviewArtifact != "" {
+			oid, err := a.readCommit(ctx, pull.ReviewArtifact)
+			if err != nil {
+				return environmentFailure("read earlier delivery commit: %v", err)
+			}
+			priorDeliveryOID = oid
 		}
 		if !resumed {
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
@@ -1520,8 +1548,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 					preparedBase = strings.TrimSpace(h)
 				}
-				if pull.ReviewArtifact != "" && preparedBase != "" {
-					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, pull.ReviewArtifact)
+				if priorDeliveryOID != "" && preparedBase != "" {
+					replayedOID = a.replayEarlierDelivery(ctx, repoRoot, wt.Path, preparedBase, priorDeliveryOID)
 				}
 			}
 		}
@@ -1585,7 +1613,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// latest recorded delivery, and any replayed earlier delivery (SPEC §4.5) so a clean
 	// exit with no new work is classified as a failure rather than re-delivering an
 	// unchanged or already-recorded commit.
-	var preHEAD, patchBase, priorDeliveryOID string
+	var preHEAD, patchBase string
 	if !readOnly && !bundled && wt.Path != "" {
 		if h, err := merge.RunGit(ctx, wt.Path, "rev-parse", "HEAD"); err == nil {
 			preHEAD = strings.TrimSpace(h)
@@ -1599,11 +1627,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 				if oid, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
 					patchBase = strings.TrimSpace(oid)
 				}
-			}
-		}
-		if pull.ReviewArtifact != "" && a.cfg.CASRoot != "" {
-			if oid, err := plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact); err == nil {
-				priorDeliveryOID = oid
 			}
 		}
 	}
@@ -1686,18 +1709,26 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		delta = run.ResumeBriefDelta
 	}
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
-	freshPrompt := reference + resumePrompt(prompt, delta, "")
-	prompt = reference + resumePrompt(prompt, delta, sessionID)
+	freshPrompt := reference + resumePrompt(prompt, delta, "", "")
+	prompt = reference + resumePrompt(prompt, delta, sessionID, pull.SpaceContext)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
+	if run.Role == domain.RunReviewer && !run.CommentReview() &&
+		slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
+		startReq.OutputSchema = reviewOutputSchema
+	}
 
-	receipt = kernel.RunReceipt{Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path}
+	receipt = kernel.RunReceipt{
+		Outcome: domain.RunSucceeded, SessionID: sessionID, WorktreePath: wt.Path,
+		UsageScope: rt.Handshake().UsageScope,
+	}
 	var exitCode int
 	var rtErr *plugin.RuntimeError
 	var sawWork atomic.Bool // Output, Progress or Usage seen: the session was known
 	var outputChunks []string
+	var structuredOutput json.RawMessage
 	// Usage events carry an invocation's cumulative total; an output-format follow-up
 	// (below) is a second invocation, whose totals add to the first one's.
 	var baseTokens int64
@@ -1762,7 +1793,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if ev.Approach != "" {
 			receipt.Approach = boundApproachText(ev.Approach)
 		}
-		if ev.Output != "" || ev.Progress != "" || ev.Usage != nil {
+		if ev.Output != "" || len(ev.StructuredOutput) > 0 || ev.Progress != "" || ev.Usage != nil {
 			sawWork.Store(true)
 			a.settleRun(run.ID)
 		}
@@ -1770,14 +1801,26 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case ev.SessionID != "":
 			receipt.SessionID = ev.SessionID
 			a.touchSessionID(run.ID, ev.SessionID)
-		case ev.Output != "":
-			outputChunks = append(outputChunks, ev.Output)
-			tee.writeLine(ev.Output)
-			stream.writeLine(ev.Output)
+		case ev.Output != "" || len(ev.StructuredOutput) > 0:
+			if ev.Output != "" {
+				outputChunks = append(outputChunks, ev.Output)
+				tee.writeLine(ev.Output)
+				stream.writeLine(ev.Output)
+			}
+			if len(ev.StructuredOutput) > 0 {
+				structuredOutput = slices.Clone(ev.StructuredOutput)
+				if strings.TrimSpace(string(ev.StructuredOutput)) != strings.TrimSpace(ev.Output) {
+					tee.writeLine(string(ev.StructuredOutput))
+					stream.writeLine(string(ev.StructuredOutput))
+				}
+			}
 		case ev.Progress != "":
 			tee.writeLine(ev.Progress)
 			stream.writeLine(ev.Progress)
 		case ev.Usage != nil:
+			if ev.Usage.BeforeFirstWrite != nil && receipt.TokensBeforeFirstWrite == nil {
+				receipt.TokensBeforeFirstWrite = new(*ev.Usage.BeforeFirstWrite)
+			}
 			if ev.Usage.Tokens != nil || ev.Usage.TokenParts != (domain.TokenParts{}) {
 				receipt.TokenParts = ev.Usage.TokenParts
 				if retryParts != nil {
@@ -1845,7 +1888,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		}
 	}
 	if context.Cause(ctx) == errRunEnded {
-		return kernel.RunReceipt{Outcome: domain.RunCancelled}
+		receipt.Outcome = domain.RunCancelled
+		return receipt
 	}
 
 	commitRoot, commitRef := wt.Path, "HEAD"
@@ -1900,24 +1944,27 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// The follow-up stays inside this run and lease, so it adds no attempt and no rework.
 	if receipt.Outcome == domain.RunSucceeded && !isShadow && errors.Is(checkMetaOutput(run.Role, brief, output), errOutputFormat) {
 		retry := startReq
-		retryParts = new(receipt.TokenParts)
-		receipt.TokenParts = domain.TokenParts{}
 		retry.SessionID, retry.Prompt = receipt.SessionID, outputFormatFollowUp
 		if retry.SessionID == "" {
 			retry.Prompt = prompt + "\n\n" + outputFormatFollowUp
 		}
-		if receipt.Tokens != nil {
-			baseTokens = *receipt.Tokens
-		}
-		if receipt.Cost != nil {
-			baseCost = *receipt.Cost
+		if receipt.UsageScope != domain.UsageScopeSession || retry.SessionID == "" {
+			retryParts = new(receipt.TokenParts)
+			receipt.TokenParts = domain.TokenParts{}
+			if receipt.Tokens != nil {
+				baseTokens = *receipt.Tokens
+			}
+			if receipt.Cost != nil {
+				baseCost = *receipt.Cost
+			}
 		}
 		outputChunks, exitCode, rtErr = nil, 0, nil
 		tee.writeLine("teuet: output did not decode; asking once for only the JSON")
 		stream.writeLine("teuet: output did not decode; asking once for only the JSON")
 		execErr = execute(retry)
 		if context.Cause(ctx) == errRunEnded {
-			return kernel.RunReceipt{Outcome: domain.RunCancelled}
+			receipt.Outcome = domain.RunCancelled
+			return receipt
 		}
 		settle(execErr)
 		output = strings.Join(outputChunks, "\n")
@@ -1938,22 +1985,27 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	case run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded:
 		// An unavailable checkout is an environment retry. Missing citations
 		// are a failed review of the supplied delivery.
+		reviewText := strings.TrimSpace(output + "\n" + string(structuredOutput))
 		switch {
-		case reviewerReportsNoDelivery(output):
+		case reviewerReportsNoDelivery(reviewText):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
-		case !run.CommentReview() && !reviewCitesChangedFile(output, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
+		case !run.CommentReview() && !reviewCitesChangedFile(reviewText, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			answer := strings.ReplaceAll(output, wt.Path+"/", "")
-			decision, reason := reviewDecision(answer)
-			if left := unnamed(answer, exposed); decision == domain.DecisionApprove && len(left) > 0 {
-				decision = "" // a review without a conclusion runs again
-				note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
-				tee.writeLine(note)
-				stream.writeLine(note)
+			structured := json.RawMessage(strings.ReplaceAll(string(structuredOutput), wt.Path+"/", ""))
+			review := ParseReview(answer, structured)
+			if review != nil {
+				if left := unnamed(strings.ReplaceAll(reviewText, wt.Path+"/", ""), exposed); review.Decision == domain.DecisionApprove && len(left) > 0 {
+					review = nil // a review without a conclusion runs again
+					note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
+					tee.writeLine(note)
+					stream.writeLine(note)
+				}
 			}
-			if decision != "" && pull.ReviewArtifact != "" {
-				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision, Reason: reason}
+			if review != nil && pull.ReviewArtifact != "" {
+				review.ArtifactSHA256 = pull.ReviewArtifact
+				receipt.Review = review
 				if run.CommentReview() {
 					readCommentReview(answer, receipt.Review)
 				}
@@ -1971,11 +2023,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			err = errNoNewCommit
 		}
 		var art domain.Artifact
-		if err == nil && a.cfg.CASRoot == "" {
-			err = errors.New("CASRoot is required to stage worker artifacts")
-		}
 		if err == nil {
-			art, err = plugin.PutCommit(a.cfg.CASRoot, tip)
+			art, err = a.putCommit(tip)
 		}
 		switch {
 		case errors.Is(err, errNoNewCommit):
@@ -2005,6 +2054,9 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	if art, err := a.storeTranscript(tee); err == nil && art != nil {
 		receipt.Artifacts = append(receipt.Artifacts, *art)
+	} else if err != nil && run.Role == domain.RunReviewer && receipt.Outcome == domain.RunSucceeded && receipt.Review != nil {
+		receipt.Review = nil
+		failReceipt(&receipt, plugin.ErrorEnvironment, "stage review transcript: %v", err)
 	}
 	return receipt
 }
@@ -2024,15 +2076,11 @@ func (a *agent) describeChange(ctx context.Context, root, tip, base string, rece
 
 const replayedDeliveryPrompt = "The worktree already contains the earlier delivery on top of main; any instruction to cherry-pick it is already done, and leave one commit.\n\n"
 
-// replayEarlierDelivery replays the item's unmerged delivery onto the prepared base when
-// both the CAS commit envelope and its Git object exist on this node and replay cleanly.
-// Missing commits or conflicts leave the fresh worktree at its prepared base (SPEC §8.7).
-func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID string, artifact domain.Hash) string {
-	if artifact == "" || a.cfg.CASRoot == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
-		return ""
-	}
-	commitOID, err := plugin.ReadCommit(a.cfg.CASRoot, artifact)
-	if err != nil || commitOID == "" {
+// replayEarlierDelivery replays the item's unmerged delivery commit onto the prepared base
+// when its Git object exists on this node and replays cleanly. Missing commits or conflicts
+// leave the fresh worktree at its prepared base (SPEC §8.7).
+func (a *agent) replayEarlierDelivery(ctx context.Context, repoRoot, wtPath, baseOID, commitOID string) string {
+	if commitOID == "" || repoRoot == "" || wtPath == "" || baseOID == "" {
 		return ""
 	}
 	if _, err := merge.RunGit(ctx, repoRoot, "cat-file", "-e", commitOID+"^{commit}"); err != nil {
@@ -2092,7 +2140,7 @@ const maxPatchBytes = 256 << 10
 const docDiffContextLines = 10
 
 func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string) (*domain.Artifact, []domain.FileStat, string, error) {
-	if a.cfg.CASRoot == "" || base == "" {
+	if (a.cfg.CASRoot == "" && a.cfg.CASPresigner == nil) || base == "" {
 		return nil, nil, "", nil
 	}
 	rangeSpec := base + ".." + tip
@@ -2124,17 +2172,9 @@ func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string)
 		return nil, stats, domain.PatchWithheldSecretScan, nil
 	}
 	framed, digest := cas.Envelope(domain.ArtifactPatch, 1, sanitized)
-	if err := stageCASBytes(a.cfg.CASRoot, digest, framed); err != nil {
+	art, err := a.putArtifact(domain.ArtifactPatch, framed, digest, "evidence", status)
+	if err != nil {
 		return nil, stats, "", err
-	}
-	art := domain.Artifact{
-		SHA256:         digest,
-		Type:           domain.ArtifactPatch,
-		SchemaVer:      1,
-		CASRef:         "cas:sha256:" + string(digest),
-		Size:           int64(len(framed)),
-		RetentionClass: "evidence",
-		SecretScan:     status,
 	}
 	return &art, stats, "", nil
 }
@@ -2245,6 +2285,10 @@ type verifyBriefPayload struct {
 }
 
 func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim) kernel.RunReceipt {
+	return a.executeVerifierWithTargets(ctx, run, brief, claims, nil)
+}
+
+func (a *agent) executeVerifierWithTargets(ctx context.Context, run domain.Run, brief string, claims []domain.PathClaim, sharedTargets map[domain.ID]string) kernel.RunReceipt {
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
 	}
@@ -2290,7 +2334,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 	if len(commits) == 0 && len(payload.Deliveries) > 1 {
 		commits = map[domain.ID]string{}
 		for id, hash := range payload.Deliveries {
-			oid, err := plugin.ReadCommit(a.cfg.CASRoot, hash)
+			oid, err := a.readCommit(ctx, hash)
 			if err != nil {
 				return environmentFailure("read delivery commit for repository %q: %v", id, err)
 			}
@@ -2303,7 +2347,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			return environmentFailure("prepare verifier workspace: %v", err)
 		}
 		defer os.RemoveAll(root)
-		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, roots, root); err != nil {
+		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, roots, sharedTargets, root); err != nil {
 			return environmentFailure("checkout main for batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
@@ -2326,8 +2370,12 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		}
 		defer os.RemoveAll(root)
 		// A head that cannot be resolved, or that does not contain the merged commit, proves
-		// nothing about the item: the checks report inconclusive without running.
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, root); err != nil {
+		// nothing about the item: the checks report inconclusive without running. A fetch failure
+		// is an environment failure, never an old state.
+		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, sharedTargets, root); err != nil {
+			if errors.Is(err, merge.ErrEnvironment) {
+				return environmentFailure("%v", err)
+			}
 			unavailable = err.Error()
 		}
 	} else if len(commits) > 1 {
@@ -2340,52 +2388,82 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
+			if _, err := fetchSharedForVerify(ctx, id, roots[id], sharedTargets, "", payload.Published[id]); err != nil {
+				if errors.Is(err, merge.ErrEnvironment) {
+					return environmentFailure("fetch shared branch for repository %q: %v", id, err)
+				}
+				unavailable = err.Error()
+				break
+			}
 			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
 				return environmentFailure("checkout published repository %q: %v", id, err)
 			}
 		}
-		worktreePath = root
+		if unavailable == "" {
+			worktreePath = root
+		}
 	} else if payload.CommitSHA256 != "" {
 		repoRoot := roots[payload.RepoID]
 		if a.worktrees == nil || repoRoot == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
 			return environmentFailure("verifier lacks a workspace for its commit artifact")
 		}
-		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.CommitSHA256)
+		oid, err := a.readCommit(ctx, payload.CommitSHA256)
 		if err != nil {
 			return environmentFailure("read verifier commit artifact: %v", err)
 		}
-		oid = cmp.Or(payload.Published[payload.RepoID], oid)
-		wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, payload.BaseRef)
+		publishedOID := payload.Published[payload.RepoID]
+		oid = cmp.Or(publishedOID, oid)
+		verifyBaseRef := payload.BaseRef
+		fetchedTip, err := fetchSharedForVerify(ctx, payload.RepoID, repoRoot, sharedTargets, verifyBaseRef, publishedOID)
 		if err != nil {
-			a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, err)
-			return environmentFailure("prepare verifier worktree: %v", err)
-		}
-		defer a.releaseVerifierWorktree(ctx, wt.Path)
-		worktreePath = wt.Path
-		if payload.BaseRef != "" {
-			base, err := merge.RunGit(ctx, worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
+			if errors.Is(err, merge.ErrEnvironment) {
+				return environmentFailure("fetch shared branch: %v", err)
+			}
+			unavailable = err.Error()
+		} else {
+			if fetchedTip != "" && verifyBaseRef != "" {
+				verifyBaseRef = fetchedTip
+			}
+			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, verifyBaseRef)
 			if err != nil {
-				return environmentFailure("resolve verifier base: %v", err)
+				a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, err)
+				return environmentFailure("prepare verifier worktree: %v", err)
 			}
-			baseOID = strings.TrimSpace(base)
-			if len(payload.Published) == 0 {
-				protectedRef := "refs/heads/main"
-				if !domain.ValidOID(payload.BaseRef) {
-					protectedRef = payload.BaseRef
-				}
-				tip, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", protectedRef+"^{commit}")
+			defer a.releaseVerifierWorktree(ctx, wt.Path)
+			worktreePath = wt.Path
+			if payload.BaseRef != "" {
+				base, err := merge.RunGit(ctx, worktreePath, "rev-parse", "--verify", "HEAD^{commit}")
 				if err != nil {
-					return environmentFailure("resolve protected branch tip: %v", err)
+					return environmentFailure("resolve verifier base: %v", err)
 				}
-				protectedTipOID = strings.TrimSpace(tip)
+				baseOID = strings.TrimSpace(base)
+				if len(payload.Published) == 0 {
+					if fetchedTip != "" {
+						protectedTipOID = fetchedTip
+					} else {
+						protectedRef := "refs/heads/main"
+						if !domain.ValidOID(payload.BaseRef) {
+							protectedRef = payload.BaseRef
+						}
+						tip, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", protectedRef+"^{commit}")
+						if err != nil {
+							return environmentFailure("resolve protected branch tip: %v", err)
+						}
+						protectedTipOID = strings.TrimSpace(tip)
+					}
+				}
 			}
-		}
-		if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
-			return environmentFailure("checkout verifier delivery: %v", err)
+			if _, err := merge.RunGit(ctx, worktreePath, "checkout", "--detach", oid, "--"); err != nil {
+				return environmentFailure("checkout verifier delivery: %v", err)
+			}
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
 		if repoID, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
-			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, "")
+			baseRef, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, "refs/heads/main", "")
+			if err != nil {
+				return environmentFailure("fetch shared branch: %v", err)
+			}
+			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, baseRef)
 			if err != nil {
 				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
 				return environmentFailure("prepare verifier worktree: %v", err)
@@ -2500,14 +2578,14 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 // checkoutMainHead clones the batch-suite repository into a scratch directory under
 // root, detached at the head of main (the brief's base ref when it names one), and
 // returns the checkout's path. The repository is the brief's, or the node's only one.
-func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, root string) (string, error) {
-	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, roots, root)
+func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, error) {
+	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, roots, sharedTargets, root)
 	return path, err
 }
 
 // checkoutMainContaining is checkoutMainHead that also returns the head it checked out and,
 // when merged is not empty, requires merged to be an ancestor of that head.
-func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, root string) (string, string, error) {
+func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, sharedTargets map[domain.ID]string, root string) (string, string, error) {
 	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
 		repoID, repoRoot = resolveRepo(roots, claims, nil)
@@ -2526,17 +2604,27 @@ func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefP
 		return "", "", fmt.Errorf("repository %q is not configured on node %s", repoID, a.cfg.NodeID)
 	}
 	ref := cmp.Or(payload.BaseRef, "refs/heads/main")
-	out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
-	if err != nil {
-		return "", "", fmt.Errorf("resolve %s: %w", ref, err)
-	}
-	oid := strings.TrimSpace(out)
+	checkPublished := ""
 	if payload.MainHead {
-		if !domain.ValidOID(merged) {
-			return "", "", errors.New("the merged commit is unknown")
+		checkPublished = merged
+	}
+	oid, err := fetchSharedForVerify(ctx, repoID, repoRoot, sharedTargets, ref, checkPublished)
+	if err != nil {
+		return "", "", err
+	}
+	if oid == "" {
+		out, err := merge.RunGit(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+		if err != nil {
+			return "", "", fmt.Errorf("resolve %s: %w", ref, err)
 		}
-		if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, oid); err != nil {
-			return "", "", fmt.Errorf("merged commit %s is not an ancestor of %s", merged, oid)
+		oid = strings.TrimSpace(out)
+		if payload.MainHead {
+			if !domain.ValidOID(merged) {
+				return "", "", errors.New("the merged commit is unknown")
+			}
+			if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", merged, oid); err != nil {
+				return "", "", fmt.Errorf("merged commit %s is not an ancestor of %s", merged, oid)
+			}
 		}
 	}
 	path := filepath.Join(root, "main")
@@ -2544,6 +2632,39 @@ func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefP
 		return "", "", err
 	}
 	return path, oid, nil
+}
+
+// fetchSharedForVerify fetches a repository's shared Git branch (when sharedTargets names one)
+// and, if publishedOID is non-empty, requires publishedOID to be an ancestor of or equal to
+// the fetched tip. A fetch failure returns merge.ErrEnvironment; an absent published commit
+// returns a non-environment error naming the repository, branch, and commit.
+func fetchSharedForVerify(ctx context.Context, repoID domain.ID, repoRoot string, sharedTargets map[domain.ID]string, localRef, publishedOID string) (string, error) {
+	raw, ok := sharedTargets[repoID]
+	if !ok {
+		return "", nil
+	}
+	url, branch, ok := domain.ParseSharedGit(raw)
+	if !ok {
+		return "", nil
+	}
+	tip, _, err := merge.FetchSharedBranch(ctx, repoRoot, url, branch, localRef)
+	if err != nil {
+		return "", err
+	}
+	if publishedOID != "" {
+		if !domain.ValidOID(publishedOID) {
+			return tip, fmt.Errorf("repository %s shared branch %s: published commit %q is invalid", repoID, branch, publishedOID)
+		}
+		if tip != publishedOID {
+			if _, err := merge.RunGit(ctx, repoRoot, "merge-base", "--is-ancestor", publishedOID, tip); err != nil {
+				if ctx.Err() != nil {
+					return "", fmt.Errorf("%w: %w", merge.ErrEnvironment, ctx.Err())
+				}
+				return tip, fmt.Errorf("repository %s shared branch %s (%s) does not contain published commit %s", repoID, branch, tip, publishedOID)
+			}
+		}
+	}
+	return tip, nil
 }
 
 func checkoutPublished(ctx context.Context, source, path, oid string) error {
@@ -2599,7 +2720,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		if payload.PublishTo != "" && batch.TargetRef == "" {
 			return a.publishExternal(ctx, run, payload, "")
 		}
-		oid, err := plugin.ReadCommit(a.cfg.CASRoot, payload.DeliverySHA256)
+		oid, err := a.readCommit(ctx, payload.DeliverySHA256)
 		if err != nil {
 			return environmentFailure("read merge commit artifact: %v", err)
 		}
@@ -2613,7 +2734,11 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	}
 
 	if payload.PublishTo != "" {
-		return a.publishExternal(ctx, run, payload, repoRoot)
+		if url, branch, ok := domain.ParseSharedGit(payload.PublishTo); ok {
+			ctx = merge.WithSharedTarget(ctx, merge.SharedTarget{URL: url, Branch: branch})
+		} else {
+			return a.publishExternal(ctx, run, payload, repoRoot)
+		}
 	}
 
 	candidate := batch.Candidates[0]
@@ -2690,6 +2815,76 @@ func failReceipt(receipt *kernel.RunReceipt, class plugin.ErrorClass, format str
 	receipt.ErrorMessage = fmt.Sprintf(format, args...)
 }
 
+const reviewReasonLimit = 4000
+
+var reviewOutputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["disposition","findings","conclusion"],"properties":{"disposition":{"type":"string","enum":["approve","request_changes"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["location","severity","scenario","summary"],"properties":{"location":{"type":"string"},"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"scenario":{"type":"string"},"summary":{"type":"string"}}}},"conclusion":{"type":"string"}}}`)
+
+// ParseReview extracts a reviewer's conclusion from one source: structured JSON output
+// when present (without scanning text for markers), or the Review-Disposition marker lines
+// otherwise. Long reasons and conclusions are cut from the middle after reading the result.
+func ParseReview(output string, structured json.RawMessage) *kernel.ReviewDisposition {
+	if raw := strings.TrimSpace(string(structured)); raw != "" {
+		return parseStructuredReview([]byte(raw))
+	}
+	if trimmed := stripJSONFence(strings.TrimSpace(output)); strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		if parsed := parseStructuredReview([]byte(trimmed)); parsed != nil {
+			return parsed
+		}
+	}
+	decision, reason := reviewDecision(output)
+	if decision == "" {
+		return nil
+	}
+	return &kernel.ReviewDisposition{Decision: decision, Reason: reason}
+}
+
+func stripJSONFence(s string) string {
+	if nl := strings.IndexByte(s, '\n'); strings.HasPrefix(s, "```") && strings.HasSuffix(s, "```") && nl >= 0 {
+		return strings.TrimSpace(s[nl+1 : len(s)-3])
+	}
+	return s
+}
+
+func parseStructuredReview(raw []byte) *kernel.ReviewDisposition {
+	var payload struct {
+		Disposition string                 `json:"disposition"`
+		Findings    []kernel.ReviewFinding `json:"findings"`
+		Conclusion  string                 `json:"conclusion"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	decision := map[string]domain.Decision{"approve": domain.DecisionApprove, "request_changes": domain.DecisionReject}[strings.TrimSpace(payload.Disposition)]
+	if decision == "" {
+		return nil
+	}
+	conclusion, _ := domain.RedactText(strings.TrimSpace(payload.Conclusion))
+	conclusion = plugin.CutMiddle(conclusion, reviewReasonLimit)
+	findings := make([]kernel.ReviewFinding, 0, len(payload.Findings))
+	var reasonLines []string
+	validSev := []domain.Severity{"", domain.SeverityP0, domain.SeverityP1, domain.SeverityP2, domain.SeverityP3}
+	for _, f := range payload.Findings {
+		if !slices.Contains(validSev, f.Severity) {
+			return nil
+		}
+		f.Location, _ = domain.RedactText(strings.TrimSpace(f.Location))
+		f.Scenario, _ = domain.RedactText(strings.TrimSpace(f.Scenario))
+		f.Summary, _ = domain.RedactText(strings.TrimSpace(f.Summary))
+		findings = append(findings, f)
+		if parts := strings.Join(slices.DeleteFunc([]string{string(f.Severity), f.Location, f.Scenario, f.Summary}, func(s string) bool { return s == "" }), " "); parts != "" {
+			reasonLines = append(reasonLines, parts)
+		}
+	}
+	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings}
+	if decision == domain.DecisionReject {
+		if conclusion != "" {
+			reasonLines = append(reasonLines, conclusion)
+		}
+		out.Reason = plugin.CutMiddle(strings.Join(reasonLines, "\n"), reviewReasonLimit)
+	}
+	return out
+}
+
 // reviewDecision accepts matching dispositions ending the reviewer output.
 func reviewDecision(output string) (domain.Decision, string) {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
@@ -2709,16 +2904,8 @@ func reviewDecision(output string) (domain.Decision, string) {
 	case "Review-Disposition: approve":
 		return domain.DecisionApprove, ""
 	case "Review-Disposition: request_changes":
-		const reasonLimit = 4000
 		reason, _ := domain.RedactText(strings.TrimSpace(strings.Join(lines[start:last], "\n")))
-		if runes := []rune(reason); len(runes) > reasonLimit {
-			reason = string(runes[:reasonLimit])
-			// A newline immediately after the prefix also ends a complete line.
-			if cut := strings.LastIndexByte(reason, '\n'); runes[reasonLimit] != '\n' && cut >= 0 {
-				reason = strings.TrimSpace(reason[:cut])
-			}
-		}
-		return domain.DecisionReject, reason
+		return domain.DecisionReject, plugin.CutMiddle(reason, reviewReasonLimit)
 	default:
 		return "", ""
 	}
@@ -2870,7 +3057,7 @@ func (a *agent) settleRun(id domain.ID) {
 			a.settledRuns = make(map[domain.ID]bool)
 		}
 		a.settledRuns[id] = true
-		notifySlotLocked(&a.workerNotify)
+		a.wakePoll()
 	}
 	a.mu.Unlock()
 }
@@ -2984,6 +3171,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	draining := a.Draining() || a.upgradePending.Load()
 	if !draining {
 		a.maybeReloadConfig(ctx)
+		a.checkRepositoryHooks(ctx)
 	}
 	var hostedL3 *domain.HostedL3Report
 	var hostRuntime *string
@@ -3003,10 +3191,16 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.heartbeats++
 	heartbeat := a.heartbeats
-	poolIDs := make([]domain.ID, 0, len(a.specs))
-	for _, name := range slices.Sorted(maps.Keys(a.specs)) {
-		if id := a.specs[name].PoolID; id != "" {
-			poolIDs = append(poolIDs, id)
+	// A reload may already have probed a new pool. Sending the old set
+	// would retire it and erase its probe before the next heartbeat.
+	var poolIDs []domain.ID
+	if a.reloadMu.TryLock() {
+		a.reloadMu.Unlock()
+		poolIDs = make([]domain.ID, 0, len(a.specs))
+		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
+			if id := a.specs[name].PoolID; id != "" {
+				poolIDs = append(poolIDs, id)
+			}
 		}
 	}
 	// L0 retires a pool that is missing here and forgets its probe.
@@ -3035,12 +3229,12 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	runtimes := a.heartbeatRuntimes()
-	var runLimit string
+	var room *domain.NodeCapacity
 	if hosting {
 		// The separate hosted service cannot declare the worker's pools unavailable.
 		poolIDs, runtimes = nil, nil
 	} else if !draining {
-		runLimit = a.runCapacity().Reason
+		_, room = a.capacity()
 	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
@@ -3057,7 +3251,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Roots:       a.rootReport(),
 		Upgrade:     upgrade,
 		ConfigError: configErr,
-		RunLimit:    runLimit,
+		Capacity:    room,
 	})
 	if err != nil {
 		return err
@@ -3081,6 +3275,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		a.upgradeFailure = nil
 	}
 	a.mu.Unlock()
+	a.wakePoll()
 	return nil
 }
 
@@ -3295,15 +3490,8 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 // ErrUpgraded signals that the node installed an upgrade and drained its runs.
 var ErrUpgraded = errors.New("node upgraded")
 
-// Run executes the steady-state poll, probe, and heartbeat loops. Cancelling claimCtx
-// (the node's first SIGTERM/SIGINT) starts draining: every worker slot stops claiming
-// new leases immediately, while the heartbeat, probe, and worktree-GC loops and any
-// run already in flight keep going on runCtx. Draining ends, and Run returns nil, once
-// every slot has stopped (no more leases in flight); cancelling runCtx directly (a
-// second signal) or letting Config.DrainTimeout elapse while draining cancels any
-// still-running run exactly as a lost lease does today (SPEC §8.1, §8.3).
-// Ordinary leases run while CheckRunCapacity allows one more; verifier leases (SPEC §4.11, rule 4)
-// and merge leases (rule 5) have dedicated capacity.
+// Run stops pulling on claimCtx cancellation. Heartbeats and in-flight runs
+// continue until they finish, runCtx is cancelled or the drain timeout expires.
 func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if a.client == nil {
 		return errors.New("kernel client is required")
@@ -3328,14 +3516,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 
 	var runs sync.WaitGroup
 	if a.cfg.HostL3 == nil {
-		runs.Go(func() { a.pollWorkerLeases(claimCtx, runCtx, &runs) })
-		runs.Go(func() { a.pollVerifierLeases(claimCtx, runCtx, &runs) })
-		if a.cfg.MergeConcurrency > 0 {
-			runs.Go(func() { a.pollMergeLeases(claimCtx, runCtx, &runs) })
-		}
+		runs.Go(func() { a.pollLeases(claimCtx, runCtx, &runs) })
 	}
 	go func() {
-		// Draining is complete once claimCtx is cancelled and every poller and in-flight
+		// Draining is complete once claimCtx is cancelled and the poller and every in-flight
 		// run has finished (or runCtx was already cancelled).
 		<-claimCtx.Done()
 		runs.Wait()
@@ -3437,28 +3621,6 @@ func (a *agent) supersededLocked() bool {
 	return (a.Draining() || a.upgradePending.Load()) && a.observedInstance != "" && a.observedInstance != a.instance
 }
 
-var mergeOnlyRoles = []domain.RunRole{domain.RunMerge}
-
-// workerOnlyRoles restricts ordinary worker slots to merge runs while any
-// configured runtime is awaiting its first qualification check, or when
-// runtimes are configured and none are qualified yet (SPEC §8.1, §12.2).
-func (a *agent) workerOnlyRoles() []domain.RunRole {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.specs) == 0 {
-		return nil
-	}
-	if len(a.runtimes) == 0 {
-		return mergeOnlyRoles
-	}
-	for _, fr := range a.failed {
-		if fr.backoff == 0 {
-			return mergeOnlyRoles
-		}
-	}
-	return nil
-}
-
 // poolUnavailableLocked applies dispatch's own circuit rule to L0's last answers, so the node never
 // waits on a pool L0 would let recover.
 func (a *agent) poolUnavailableLocked() bool {
@@ -3470,12 +3632,6 @@ func (a *agent) poolUnavailableLocked() bool {
 	return len(a.specs) > 0
 }
 
-func (a *agent) runCapacity() RunCapacity {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.runCapacityLocked()
-}
-
 func (a *agent) readMachine() Machine {
 	if a.cfg.Machine != nil {
 		return a.cfg.Machine()
@@ -3483,147 +3639,74 @@ func (a *agent) readMachine() Machine {
 	return CurrentMachine()
 }
 
-// runCapacityLocked reads the machine under mu, so the reading is never older than the charges.
-func (a *agent) runCapacityLocked() RunCapacity {
-	return CheckRunCapacity(RunCapacityInput{
-		Configured:      a.concurrency,
-		Active:          a.inFlightWorkers,
-		Starting:        max(0, a.inFlightWorkers-len(a.settledRuns)),
-		Machine:         a.readMachine(),
-		PoolUnavailable: a.poolUnavailableLocked(),
-		HostingL3:       a.cfg.HostL3 != nil,
-	})
-}
-
-// admitRun grants and charges one model run if it may start. The caller releases the grant.
-func (a *agent) admitRun() RunCapacity {
+// Read memory and outstanding starts together so a new grant cannot slip between them.
+func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	capacity := a.runCapacityLocked()
-	if capacity.Allowed {
-		a.inFlightWorkers++
+	machine := a.readMachine()
+	c := CheckRunCapacity(RunCapacityInput{
+		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.inFlightWorkers-len(a.settledRuns)),
+		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
+	})
+	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
+		c = RunCapacity{Reason: "waiting for runtime qualification"}
 	}
-	return capacity
+	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason,
+		Verifying: a.activeVerifiers, Verifiers: max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)}
 }
 
-// pollWorkerLeases pulls ordinary worker/reviewer/coordinator/auditor leases while admitRun
-// allows another run, spawning each claimed run on runs.
-func (a *agent) pollWorkerLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	exclude := []domain.RunRole{domain.RunVerifier}
-	a.pollClassLeases(claimCtx, runCtx, runs, a.idle, a.workerOnlyRoles, exclude, &a.inFlightWorkers, &a.workerNotify,
-		func() bool { return a.admitRun().Allowed })
-}
-
-// pollVerifierLeases pulls verifier leases up to verifier_concurrency in dedicated capacity (SPEC §4.11, rule 4).
-func (a *agent) pollVerifierLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	only := []domain.RunRole{domain.RunVerifier}
-	a.pollClassLeases(claimCtx, runCtx, runs, a.verifierIdle, func() []domain.RunRole { return only }, nil, &a.activeVerifiers, &a.verifierNotify, func() bool {
-		cores := a.readMachine().UsableCores()
+// Count the grant before the next pull, including while the goroutine is starting.
+func (a *agent) countRun(role domain.RunRole) func() {
+	count := &a.inFlightWorkers
+	if role == domain.RunVerifier {
+		count = &a.activeVerifiers
+	}
+	if role != domain.RunMerge {
 		a.mu.Lock()
-		ok := a.activeVerifiers < effectiveVerifierLimit(a.verifierConfigured, cores)
-		if ok {
-			a.activeVerifiers++
-		}
+		*count++
 		a.mu.Unlock()
-		return ok
-	})
+	}
+	return func() {
+		if role != domain.RunMerge {
+			a.mu.Lock()
+			*count--
+			a.mu.Unlock()
+		}
+		a.wakePoll()
+	}
 }
 
-// pollMergeLeases pulls merge leases in dedicated capacity (SPEC §4.11, rule 5).
-func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	a.pollClassLeases(claimCtx, runCtx, runs, a.mergeIdle, func() []domain.RunRole { return mergeOnlyRoles }, nil, &a.activeMerges, &a.mergeNotify, func() bool {
-		a.mu.Lock()
-		ok := a.activeMerges < a.cfg.MergeConcurrency
-		if ok {
-			a.activeMerges++
-		}
-		a.mu.Unlock()
-		return ok
-	})
+func (a *agent) wakePoll() {
+	select {
+	case a.workReady <- struct{}{}:
+	default:
+	}
 }
 
-func (a *agent) pollClassLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup, idle *idlePoll, onlyRoles func() []domain.RunRole, excludeRoles []domain.RunRole, active *int, notify *chan struct{}, tryAcquire func() bool) {
-	for {
-		if claimCtx.Err() != nil {
-			return
-		}
-		if !a.waitForCapacity(claimCtx, notify, tryAcquire) {
-			return
-		}
-		var claimed *kernel.PullLeaseResult
-		leased, err := idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
-			pull, err := a.claimLease(ctx, onlyRoles(), excludeRoles)
-			if err != nil {
-				return false, err
-			}
-			claimed = pull
-			return pull != nil, nil
-		})
-		if claimed != nil && runCtx.Err() == nil {
-			pull := *claimed
+func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
+	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	backoff := time.Second
+	for claimCtx.Err() == nil {
+		_, room := a.capacity()
+		pull, err := a.pullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
+		if err == nil && pull.Leased && pull.Run != nil && runCtx.Err() == nil {
+			done := a.countRun(pull.Run.Role)
 			runs.Go(func() {
-				defer a.release(active, notify)
-				a.runClaimedLease(runCtx, pull)
+				defer done()
+				_ = a.runClaimedLease(runCtx, pull)
 			})
-			continue // more work may be queued; try again immediately
+			backoff = time.Second
+			continue
 		}
-		a.release(active, notify)
-		if claimCtx.Err() != nil {
-			return
-		}
-		if err != nil {
-			leased = false // a transient claim error is not "nothing queued", but still waits
-		}
-		wake := idle.waitChan()
-		timer := time.NewTimer(idle.next(leased))
 		select {
 		case <-claimCtx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
-		case <-wake:
-			timer.Stop()
+		case <-a.workReady:
+			backoff = time.Second
+		case <-time.After(min(jitter(backoff), dispatch.HeartbeatInterval)):
+			backoff = min(2*backoff, dispatch.HeartbeatInterval)
 		}
 	}
-}
-
-// release returns what a granted start took, whether it ran, failed, or found nothing queued.
-func (a *agent) release(active *int, notify *chan struct{}) {
-	a.mu.Lock()
-	*active--
-	notifySlotLocked(notify)
-	a.mu.Unlock()
-}
-
-func (a *agent) waitForCapacity(ctx context.Context, notify *chan struct{}, tryAcquire func() bool) bool {
-	for {
-		if tryAcquire() {
-			return true
-		}
-		a.mu.Lock()
-		ch := *notify
-		a.mu.Unlock()
-		recheck := a.cfg.PollInterval
-		if recheck <= 0 {
-			recheck = minPollBackoff
-		}
-		timer := time.NewTimer(recheck)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-func notifySlotLocked(notify *chan struct{}) {
-	if *notify != nil {
-		close(*notify)
-	}
-	*notify = make(chan struct{})
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
@@ -3645,49 +3728,6 @@ func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (ker
 		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
 	}
 	return pull, err
-}
-
-// claimLease issues one PullLease RPC, reporting the grant only to its own caller:
-// idle.poll coalesces this call itself across idle slots with the same role
-// filter, sending one request per class per round (SPEC §4.1, §8.3).
-// onlyRoles and excludeRoles are the node's own scheduling filters for this one
-// call (SPEC §4.11, rules 4 and 5); either or both may be nil.
-func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain.RunRole) (*kernel.PullLeaseResult, error) {
-	// Reap, once, before this node claims its first lease (SPEC §9.11): any adapter
-	// process group a prior incarnation of this node left running is this node's own
-	// responsibility, and it must not start claiming work while one might still be
-	// running unsupervised.
-	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{
-		NodeID: a.cfg.NodeID, OnlyRoles: onlyRoles, ExcludeRoles: excludeRoles,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !pull.Leased || pull.Run == nil {
-		return nil, nil
-	}
-	return &pull, nil
-}
-
-func (a *agent) resetLeasePolls() {
-	a.idle.reset()
-	a.verifierIdle.reset()
-	a.mergeIdle.reset()
-}
-
-// runClaimedLease executes and reports a lease this slot (and no other) claimed. Its
-// grant, and then its end, each reset every slot's idle wait to the minimum (SPEC
-// §4.1, §8.3): the queue has very likely changed either way.
-func (a *agent) runClaimedLease(runCtx context.Context, pull kernel.PullLeaseResult) {
-	a.resetLeasePolls()
-	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
-	if err == nil {
-		_ = a.recordReceipt(runCtx, receipt)
-		// A quota or login failure in the receipt replaced the reading of a reserved pool.
-		_, _ = a.reportReserved(runCtx, pull.Run.Runtime)
-	}
-	a.resetLeasePolls()
 }
 
 // reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.

@@ -25,6 +25,7 @@ type commentDrill struct {
 
 func newCommentDrill(t *testing.T, optedIn bool, withL3 bool) *commentDrill {
 	f := branchFixtureWithL3(t, withL3, published("main")...)
+	f.publisher = f.registerNode("node-bob", []domain.ID{f.repo.ID})
 	d, err := f.l0.CreateDossier(f.ctx(), owner, domain.DossierDraft{KRID: f.kr(), Owner: owner.ID,
 		Intent:      domain.IntentDraft{Goal: "Improve the explanation.", Acceptance: []domain.Check{{ID: "check", Kind: domain.CheckProbe, Spec: "true", Required: true}}},
 		RepoTargets: []domain.RepoTarget{{RepoID: f.repo.ID, PathsHint: []string{"docs/alice.md"}}},

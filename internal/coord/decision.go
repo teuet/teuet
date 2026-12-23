@@ -2,9 +2,11 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
@@ -67,15 +69,20 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 		return w.rejectStale(ctx, tx, run, dossier, consumed, at)
 	}
 
-	updated, attempt, err := lifecycle.ApplyCoordinatorEffect(ctx, tx, run, dossier, decision, at)
-	if err != nil {
-		return ApplyResult{}, err
-	}
+	// The decision comes before its effect, so that a question the effect opens can cite it.
 	event := w.event(at, domain.EventL2Decision, domain.EntityDossier, dossier.ID)
+	event.Actor = domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}
 	event.DossierID = &dossier.ID
 	event.Detail.ReasonCode = string(decision.Decision)
 	event.Detail.RelatedIDs = []domain.ID{run.ID}
+	if event.Detail.Changes, err = decisionChanges(consumed, decision); err != nil {
+		return ApplyResult{}, err
+	}
 	if err := tx.AppendEvent(ctx, event); err != nil {
+		return ApplyResult{}, err
+	}
+	updated, attempt, err := lifecycle.ApplyCoordinatorEffect(ctx, tx, run, dossier, decision, at)
+	if err != nil {
 		return ApplyResult{}, err
 	}
 	current := updated.Rev
@@ -86,6 +93,22 @@ func (w waker) ApplyDecision(ctx context.Context, tx store.Tx, lifecycle Lifecyc
 		Applied: true, CurrentRev: current,
 		EscalatedToL3: decision.Decision == domain.CoordEscalateIntent, Attempt: attempt,
 	}, nil
+}
+
+func decisionChanges(consumed []domain.WakeTrigger, decision domain.CoordinatorDecision) ([]domain.FieldChange, error) {
+	var causes []string
+	for _, trigger := range consumed {
+		causes = append(causes, string(trigger.Cause))
+	}
+	slices.Sort(causes)
+	cause, err := json.Marshal(strings.Join(slices.Compact(causes), ", "))
+	if err != nil {
+		return nil, err
+	}
+	decision.Brief, _ = domain.RedactText(decision.Brief)
+	decision.Hypothesis, _ = domain.RedactText(decision.Hypothesis)
+	decided, err := json.Marshal(decision)
+	return []domain.FieldChange{{Field: domain.L2CauseField, After: cause}, {Field: domain.L2DecisionField, After: decided}}, err
 }
 
 func (w waker) rejectStale(ctx context.Context, tx store.Tx, run domain.Run, dossier domain.Dossier, consumed []domain.WakeTrigger, now time.Time) (ApplyResult, error) {
@@ -116,7 +139,7 @@ func (w waker) retryWake(ctx context.Context, tx store.Tx, d domain.Dossier, tri
 	for i, trigger := range triggers {
 		causes[i] = trigger.Cause
 	}
-	escalate, err := w.wakeBudgetDecision(ctx, tx, d, causes, now)
+	escalate, err := wakeBudgetSpent(ctx, tx, d, causes)
 	if err != nil {
 		return false, err
 	}
@@ -264,9 +287,7 @@ func validateRun(run domain.Run) error {
 }
 
 func validateDecision(decision domain.CoordinatorDecision) error {
-	switch decision.Decision {
-	case domain.CoordPatch, domain.CoordRedesign, domain.CoordEscalateIntent, domain.CoordStop:
-	default:
+	if !decision.Decision.Valid() {
 		return fmt.Errorf("coord: decision %q: %w", decision.Decision, ErrInvalidDecision)
 	}
 	if decision.DossierID == "" {

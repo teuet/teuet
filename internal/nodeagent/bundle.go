@@ -1,6 +1,8 @@
 package nodeagent
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/dispatch"
@@ -70,54 +73,148 @@ func (a *agent) takeOperation(ctx context.Context, run domain.Run, place string)
 	return nil
 }
 
-// unpackBundle writes the files of a bundle below dir and returns their paths. Content this
-// node lacks is fetched from the ledger first.
-func (a *agent) unpackBundle(ctx context.Context, hash domain.Hash, dir string) ([]string, error) {
-	if err := a.fetchArtifact(ctx, hash); err != nil {
-		return nil, err
-	}
-	files, err := plugin.ReadBundle(a.cfg.CASRoot, hash)
-	if err != nil {
-		return nil, err
-	}
-	paths := make([]string, len(files))
-	for i, f := range files {
-		if err := a.fetchArtifact(ctx, f.ArtifactSHA256); err != nil {
-			return nil, err
-		}
-		paths[i] = f.Path
-	}
-	return paths, plugin.UnpackBundle(a.cfg.CASRoot, hash, dir)
+// nodeStore is the node's single artifact store: local CAS first, then the ledger artifact
+// API on reads (hash-checked) and in-memory staging for presigned upload when the local
+// store cannot be written.
+type nodeStore struct {
+	mu     sync.Mutex
+	staged map[domain.Hash][]byte
 }
 
-func (a *agent) fetchArtifact(ctx context.Context, hash domain.Hash) error {
-	if a.cfg.CASRoot == "" || !domain.ValidDigest(hash) {
-		return fmt.Errorf("invalid artifact location %q", hash)
+func (s *nodeStore) get(ctx context.Context, root string, client any, hash domain.Hash) ([]byte, error) {
+	if !domain.ValidDigest(hash) {
+		return nil, fmt.Errorf("invalid artifact location %q", hash)
 	}
-	if _, err := os.Lstat(filepath.Join(a.cfg.CASRoot, string(hash))); !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if root != "" {
+		if local, err := cas.NewLocal(cas.LocalConfig{Root: root}); err == nil {
+			if data, err := local.Get(ctx, hash); err == nil {
+				return data, nil
+			}
+		}
 	}
-	client, ok := a.client.(ArtifactFetcher)
+	s.mu.Lock()
+	if b, ok := s.staged[hash]; ok {
+		s.mu.Unlock()
+		return bytes.Clone(b), nil
+	}
+	s.mu.Unlock()
+	fetcher, ok := client.(ArtifactFetcher)
 	if !ok {
-		return fmt.Errorf("artifact %s is not on this node", hash)
+		return nil, fmt.Errorf("artifact %s is not on this node", hash)
 	}
-	content, err := client.NodeArtifact(ctx, hash)
+	content, err := fetcher.NodeArtifact(ctx, hash)
 	if err != nil {
-		return fmt.Errorf("fetch artifact %s: %w", hash, err)
+		return nil, fmt.Errorf("fetch artifact %s: %w", hash, err)
 	}
 	if domain.SHA256Hex(content) != hash {
-		return fmt.Errorf("fetched artifact %s does not match its hash", hash)
+		return nil, fmt.Errorf("fetched artifact %s does not match its hash", hash)
 	}
-	return stageCASBytes(a.cfg.CASRoot, hash, content)
+	if root != "" {
+		_ = stageCASBytes(root, hash, content)
+	}
+	return content, nil
+}
+
+func (s *nodeStore) put(root string, presigner CASPresigner, digest domain.Hash, content []byte) error {
+	var localErr error
+	if root != "" {
+		if localErr = stageCASBytes(root, digest, content); localErr == nil {
+			return nil
+		}
+	}
+	if presigner == nil {
+		return cmp.Or(localErr, errors.New("CASRoot is required to stage artifacts"))
+	}
+	s.mu.Lock()
+	if s.staged == nil {
+		s.staged = make(map[domain.Hash][]byte)
+	}
+	s.staged[digest] = bytes.Clone(content)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *nodeStore) readStaged(root string, art domain.Artifact) ([]byte, error) {
+	data, err := readStagedArtifact(root, art)
+	if err == nil || s == nil {
+		return data, err
+	}
+	s.mu.Lock()
+	b, ok := s.staged[art.SHA256]
+	s.mu.Unlock()
+	if !ok {
+		return nil, err
+	}
+	if art.SecretScan != domain.ScanClean && art.SecretScan != domain.ScanRedacted {
+		return nil, cas.ErrSecretBlocked
+	}
+	if int64(len(b)) != art.Size || domain.SHA256Hex(b) != art.SHA256 {
+		return nil, cas.ErrDigestMismatch
+	}
+	return bytes.Clone(b), nil
+}
+
+func (s *nodeStore) forget(artifacts []domain.Artifact) {
+	s.mu.Lock()
+	for _, art := range artifacts {
+		delete(s.staged, art.SHA256)
+	}
+	s.mu.Unlock()
+}
+
+func (a *agent) putArtifact(artType domain.ArtifactType, framed []byte, digest domain.Hash, retention string, scan domain.SecretScan) (domain.Artifact, error) {
+	if err := a.store.put(a.cfg.CASRoot, a.cfg.CASPresigner, digest, framed); err != nil {
+		return domain.Artifact{}, err
+	}
+	return domain.Artifact{
+		SHA256: digest, Type: artType, SchemaVer: 1,
+		CASRef: "cas:sha256:" + string(digest), Size: int64(len(framed)),
+		RetentionClass: retention, SecretScan: scan,
+	}, nil
+}
+
+func (a *agent) readCommit(ctx context.Context, hash domain.Hash) (string, error) {
+	content, err := a.store.get(ctx, a.cfg.CASRoot, a.client, hash)
+	if err != nil {
+		return "", err
+	}
+	return plugin.ParseCommit(hash, content)
+}
+
+func (a *agent) putCommit(oid string) (domain.Artifact, error) {
+	if !domain.ValidOID(oid) {
+		return domain.Artifact{}, errors.New("invalid commit ID for CAS envelope")
+	}
+	content, digest := cas.Envelope(domain.ArtifactCommit, 1, []byte(oid+"\n"))
+	return a.putArtifact(domain.ArtifactCommit, content, digest, "evidence", domain.ScanClean)
+}
+
+func (a *agent) putDelivery(repos []domain.RepositoryDelivery) (domain.Artifact, error) {
+	content := plugin.DeliveryManifest(repos)
+	return a.putArtifact(domain.ArtifactCommit, content, domain.SHA256Hex(content), "evidence", domain.ScanClean)
+}
+
+func (a *agent) putBundle(dir string) (domain.Artifact, []domain.Artifact, []domain.BundleFile, error) {
+	return plugin.PutBundleTo(func(artType domain.ArtifactType, body []byte) (domain.Artifact, error) {
+		framed, digest := cas.Envelope(artType, 1, body)
+		return a.putArtifact(artType, framed, digest, "evidence", domain.ScanClean)
+	}, dir)
+}
+
+// unpackBundle writes the files of a bundle below dir and returns their paths.
+func (a *agent) unpackBundle(ctx context.Context, hash domain.Hash, dir string) ([]string, error) {
+	return plugin.UnpackBundleFrom(func(h domain.Hash) ([]byte, error) {
+		return a.store.get(ctx, a.cfg.CASRoot, a.client, h)
+	}, hash, dir)
 }
 
 // deliverBundle packs the output directory of a successful worker run into its receipt.
 func (a *agent) deliverBundle(dir string, previous domain.Hash, answer string, receipt *kernel.RunReceipt) {
-	if a.cfg.CASRoot == "" {
+	if a.cfg.CASRoot == "" && a.cfg.CASPresigner == nil {
 		failReceipt(receipt, plugin.ErrorEnvironment, "CASRoot is required to stage worker artifacts")
 		return
 	}
-	manifest, files, list, err := plugin.PutBundle(a.cfg.CASRoot, dir)
+	manifest, files, list, err := a.putBundle(dir)
 	switch {
 	case errors.Is(err, domain.ErrEmptyBundle), err == nil && manifest.SHA256 == previous:
 		failReceipt(receipt, plugin.ErrorFailure, "%s", withAnswer(noResultMessage, answer))
@@ -139,7 +236,7 @@ func (a *agent) observeBundle(dir string, delivery domain.Hash, out *kernel.Reso
 	if held, _, err := plugin.HashDir(dir); err == nil && held == delivery {
 		return nil
 	}
-	manifest, files, list, err := plugin.PutBundle(a.cfg.CASRoot, dir)
+	manifest, files, list, err := a.putBundle(dir)
 	if errors.Is(err, domain.ErrEmptyBundle) || errors.Is(err, plugin.ErrBundleLimits) || errors.Is(err, cas.ErrSecretBlocked) {
 		out.State, out.Reason = domain.SideEffectFenceRejected, merge.ReasonContentMismatch+": "+err.Error()
 		return nil

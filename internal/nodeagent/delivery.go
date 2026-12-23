@@ -69,7 +69,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		}
 		if repeated {
 			// The rework is about another repository: this one keeps its commit.
-			kept, err := a.keptCommit(earlier)
+			kept, err := a.keptCommit(ctx, earlier)
 			if err != nil {
 				return environmentFailure("read earlier delivery of repository %s: %v", claim.RepoID, err)
 			}
@@ -123,7 +123,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.RepoDeliveries, receipt.ChangedPaths, receipt.FileStats = nil, nil, nil
 		return receipt
 	}
-	artifact, err := plugin.PutDelivery(a.cfg.CASRoot, receipt.RepoDeliveries)
+	artifact, err := a.putDelivery(receipt.RepoDeliveries)
 	if err != nil {
 		failReceipt(&receipt, plugin.ErrorEnvironment, "store delivery manifest: %v", err)
 		receipt.RepoDeliveries = nil
@@ -135,10 +135,10 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 }
 
 // keptCommit is the stored commit artifact of an earlier delivery.
-func (a *agent) keptCommit(earlier domain.Hash) (domain.Artifact, error) {
-	oid, err := plugin.ReadCommit(a.cfg.CASRoot, earlier)
+func (a *agent) keptCommit(ctx context.Context, earlier domain.Hash) (domain.Artifact, error) {
+	oid, err := a.readCommit(ctx, earlier)
 	if err != nil {
 		return domain.Artifact{}, err
 	}
-	return plugin.PutCommit(a.cfg.CASRoot, oid)
+	return a.putCommit(oid)
 }

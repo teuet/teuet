@@ -105,6 +105,10 @@ func (d *fakeDispatch) Enqueue(ctx context.Context, tx store.Tx, req dispatch.En
 	return dispatch.EnqueueResult{Queued: true, Run: &run}, nil
 }
 
+func (d *fakeDispatch) Waits(ctx context.Context, r store.Reader, req dispatch.PullRequest) (map[domain.ID]domain.DossierWait, error) {
+	return dispatch.New(d.ids).Waits(ctx, r, req)
+}
+
 func (d *fakeDispatch) Pull(ctx context.Context, tx store.Tx, req dispatch.PullRequest) (dispatch.PullResult, error) {
 	if d.pullFn != nil {
 		return d.pullFn(ctx, tx, req)
@@ -398,11 +402,11 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	return ff
 }
 
-// smallDelivery stores the delivered d as a change small enough to need no reviewer, with its check passed.
+// smallDelivery stores the delivered d as a change small enough to need no reviewer, with its fail_on_base check passed.
 func (ff *fleetFixture) smallDelivery(d domain.Dossier) domain.Dossier {
 	ff.t.Helper()
 	d.ComplexityTier = ptr(domain.ComplexityS)
-	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./..."})
+	d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: "check-1", Kind: domain.CheckProbe, Required: true, Spec: "go test ./...", FailOnBase: true})
 	put(&ff.db.tx.dossiers, d.ID, d)
 	done := processorEvent(ff.ids, domain.EventRunCompleted, domain.EntityRun, "worker", &d.ID, ff.clock.at)
 	done.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
@@ -989,7 +993,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		equal(t, "local branch refused", refused("refs/heads/main"), true)
 		equal(t, "external target refused", refused(external), false)
 		d.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}, {RepoID: "repo-2"}}
-		ff.smallDelivery(d)
+		put(&ff.db.tx.dossiers, d.ID, d)
 		equal(t, "external target of the first of several refused", refused(external), false)
 		for _, target := range []string{"repo-1:refs/heads/main", "repo-1:" + external} {
 			equal(t, "several repositories refuse "+target, refused(target), true)
@@ -1848,6 +1852,9 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 	t.Run("exact sweep order", func(t *testing.T) {
 		ff := newFleetFixture(t)
 		ctx := t.Context()
+		ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+			return true, "", nil
+		}
 		ff.create()
 		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
 			PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", OK: true,
@@ -1949,6 +1956,9 @@ func TestSweepOrderNodeDropAndDeadman(t *testing.T) {
 	// 4. Digests & RecordDeadmanAlert.
 	t.Run("digests and deadman alert", func(t *testing.T) {
 		ff := newFleetFixture(t)
+		ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+			return true, "", nil
+		}
 		ctx := t.Context()
 		check(t, ff.svc.Sweep(ctx))
 		daily := unwrap(ff.svc.Digests(ctx, "daily"))(t)

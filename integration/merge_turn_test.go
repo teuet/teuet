@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
@@ -91,8 +92,8 @@ func TestShared(t *testing.T) {
 	g.run("commit", "-m", "advance main on shared")
 
 	repo := f.registerRepo(g)
-	node := f.registerNode("node-turn", []domain.ID{repo.ID})
-	peer := f.registerNode("node-peer", []domain.ID{repo.ID})
+	node := f.registerNode("node-alice", []domain.ID{repo.ID})
+	peer := f.registerNode("node-bob", []domain.ID{repo.ID})
 	for _, id := range []domain.ID{node.ID, peer.ID} {
 		f.reportProbe(id, "pool-"+string(id), 8, true, "", nil)
 		f.heartbeat(id, nil)
@@ -101,11 +102,11 @@ func TestShared(t *testing.T) {
 	pullOnly := func(role domain.RunRole) domain.Run {
 		t.Helper()
 		res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node.ID), kernel.PullLeaseRequest{
-			NodeID: node.ID, OnlyRoles: []domain.RunRole{role},
+			NodeID: node.ID,
 		})
 		check(t, err)
-		if !res.Leased || res.Run == nil {
-			t.Fatalf("expected %s lease", role)
+		if !res.Leased || res.Run == nil || res.Run.Role != role {
+			t.Fatalf("expected %s lease, got %+v", role, res.Run)
 		}
 		f.nonces[res.Run.ID] = res.LeaseNonce
 		return *res.Run
@@ -123,6 +124,9 @@ func TestShared(t *testing.T) {
 		})
 		check(t, err)
 		specs[i].item = d
+		_, err = f.l0.SetFirst(f.ctx(), owner, d.ID, domain.Setting{})
+		check(t, err)
+		f.advance(time.Second)
 
 		f.sweep()
 		worker := pullOnly(domain.RunWorker)
@@ -159,7 +163,7 @@ func TestShared(t *testing.T) {
 		kernelClient: baseClient,
 		onCheckSideEffect: func(ctx context.Context) {
 			res, err := f.l0.PullLease(ctx, nodePrincipal(peer.ID), kernel.PullLeaseRequest{
-				NodeID: peer.ID, OnlyRoles: []domain.RunRole{domain.RunMerge},
+				NodeID: peer.ID,
 			})
 			check(t, err)
 			if res.Leased {
@@ -177,6 +181,9 @@ func TestShared(t *testing.T) {
 
 	// Drain all six queued merge runs through the real node merge path.
 	for i := 0; i < len(specs); i++ {
+		_, err := f.l0.SetFirst(f.ctx(), owner, specs[i].item.ID, domain.Setting{})
+		check(t, err)
+		f.advance(time.Second)
 		worked, err := agent.RunOnce(f.ctx())
 		check(t, err)
 		if !worked {

@@ -52,8 +52,9 @@ Commands:
   claim                     Claim observed work (--item or --ref)
   unclaimed                 List open unclaimed work items
   order <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)
-  limit <KR|runtime> <n>    Cap the worker runs at the same time (0 holds new ones, none removes)
+  limit <KR|runtime|node/ID> <n>  Cap simultaneous runs (0 holds new ones, none removes)
   first <item>              Put an item before the others of its rank
+  l2 off|on <scope>         Send the events of an item, KR or objective past L2 to the supervisor, or back
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
   say <item> <text>         Append a note or decision (--decision, --replaces) to an item
@@ -148,6 +149,10 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 	}
 	if args[0] == "version" {
 		fmt.Fprintln(stdout, Version)
+		return 0
+	}
+	if args[0] == "known" && len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
+		fmt.Fprint(stdout, knownHelp)
 		return 0
 	}
 	if (args[0] == "node" || slices.Contains(operatorGroups, args[0])) &&

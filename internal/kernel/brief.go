@@ -55,6 +55,26 @@ func briefText(text string) string {
 	return string(runes[:min(len(runes), 400)])
 }
 
+// knownChangeFieldCap bounds the excerpt and reason carried in one space-context change line
+// (Activity, push, and L3 brief) so long entries cannot blow the brief past l3BriefRenderedCap.
+// Full text stays available in `teuet known history`.
+const knownChangeFieldCap = 160
+
+// clipKnownText collapses whitespace and bounds s to maxBytes on a UTF-8 rune boundary,
+// appending "..." when shortened.
+func clipKnownText(s string, maxBytes int) string {
+	line := strings.Join(strings.Fields(redact(s)), " ")
+	if len(line) <= maxBytes {
+		return line
+	}
+	if maxBytes <= 3 {
+		clipped, _ := capBytes(line, maxBytes)
+		return clipped
+	}
+	clipped, _ := capBytes(line, maxBytes-3)
+	return clipped + "..."
+}
+
 // capBytes returns the longest prefix of s within limit bytes that ends on a rune boundary,
 // and whether it cut anything.
 func capBytes(s string, limit int) (string, bool) {
@@ -116,16 +136,22 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 	})
 }
 
-// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): every list
-// buildBrief caps is small by construction, so only the policy pack's free-text intent guidance
-// can still push the brief past l3BriefRenderedCap. It is dropped first; the journal is never
-// dropped, since a rotated session reads it before anything else.
+// enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): drop
+// intent_guidance first, then reduce or drop recent_known_changes (marking
+// known_changes_truncated). The journal and the space-context page itself are never cut.
 func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
-	data, err := json.Marshal(brief)
-	if err != nil || len(data) <= l3BriefRenderedCap {
+	over := func() bool {
+		data, err := json.Marshal(brief)
+		return err == nil && len(data) > l3BriefRenderedCap
+	}
+	if !over() {
 		return
 	}
 	brief.IntentGuidance = ""
+	for len(brief.RecentKnownChanges) > 0 && over() {
+		brief.RecentKnownChanges = brief.RecentKnownChanges[:len(brief.RecentKnownChanges)-1]
+		brief.KnownChangesTruncated = true
+	}
 }
 
 // briefObjective projects one objective into the brief: Key Results carry their dossier
@@ -299,6 +325,40 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		brief.Journal = &domain.L3JournalBrief{
 			Version: journal.Version, Ready: journal.Ready, Author: journal.CreatedBy.ID,
 			At: journal.CreatedAt, Body: body, Truncated: truncated,
+		}
+	}
+	known, err := loadKnownPage(ctx, r)
+	if err != nil {
+		return brief, err
+	}
+	if len(known.Entries) > 0 {
+		brief.Known = &known
+	}
+	if knownRows, err := r.RecentL3Journals(ctx, domain.KnownMemberID, limit*4); err != nil {
+		return brief, err
+	} else if len(knownRows) > 0 {
+		for _, j := range knownRows {
+			if len(brief.RecentKnownChanges) >= limit {
+				break
+			}
+			authorOwner, err := resolveL3Owner(ctx, r, j.CreatedBy, "", at)
+			if err != nil {
+				authorOwner = j.CreatedBy.ID
+			}
+			if authorOwner == owner {
+				continue
+			}
+			snap, err := domain.DecodeKnownSnapshot(j.Content)
+			if err != nil {
+				continue
+			}
+			brief.RecentKnownChanges = append(brief.RecentKnownChanges, domain.KnownChange{
+				Version: j.Version,
+				At:      j.CreatedAt,
+				Author:  j.CreatedBy,
+				What:    clipKnownText(snap.Summary, knownChangeFieldCap),
+				Reason:  clipKnownText(snap.Reason, knownChangeFieldCap),
+			})
 		}
 	}
 	return brief, nil

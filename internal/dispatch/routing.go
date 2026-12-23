@@ -181,8 +181,9 @@ type armCandidate struct {
 	returning   bool // its pool is closed for a quota that returns soon
 	band        int  // tier rank, up to the wanted one
 	otherVendor bool // reviews or audits the work of another vendor
-	resume      int  // 1 on the node with the worktree, 2 with the runtime of its session too
-	failed      int  // 1 on the node of the run it replaces, 2 on its pool
+	previous    bool
+	resume      int // 1 on the node with the worktree, 2 with the runtime of its session too
+	failed      int // 1 on the node of the run it replaces, 2 on its pool
 }
 
 func (c armCandidate) scoringInput() genome.ArmCandidate {
@@ -411,7 +412,11 @@ func filterArms(
 		})
 	}
 	if len(candidates) == 0 {
-		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectNoPool, cause: string(RejectNoPool)}
+		cause := string(RejectNoPool)
+		if len(nodeByID) == 0 {
+			cause = "no machine online"
+		}
+		return filterOutcome{waitReason: domain.WaitNode, rejection: RejectNoPool, cause: cause}
 	}
 
 	// Deterministic input order before filtering (K2).
@@ -440,9 +445,14 @@ func filterArms(
 			return c.returning || poolCircuitEligible(c.pool, inFlightByPool[c.pool.ID], now)
 		}},
 	} {
+		first := candidates[0].pool
 		candidates = slices.DeleteFunc(candidates, func(c armCandidate) bool { return !stage.allow(c) })
 		if len(candidates) == 0 {
-			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: string(stage.rejection), missing: missing}
+			cause := string(stage.rejection)
+			if stage.rejection == RejectQuota {
+				cause = quotaReason(first)
+			}
+			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: cause, missing: missing}
 		}
 	}
 
@@ -551,6 +561,7 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 	slices.SortStableFunc(sorted, func(a, b armCandidate) int {
 		order := cmp.Or(
 			trueFirst(a.otherVendor, b.otherVendor),
+			trueFirst(a.previous, b.previous),
 			cmp.Compare(b.band, a.band),
 			trueFirst(a.workTagMatch, b.workTagMatch),
 			cmp.Compare(b.resume, a.resume),
@@ -585,29 +596,60 @@ func rankArms(arms []armCandidate, static bool) []armCandidate {
 	return sorted
 }
 
-// takeArm returns the best arm of node, unless the run has to wait for one ranked above it
-// (SPEC §4.3): its node has room, its pool returns soon, or, while holding, it keeps a
-// session, a worktree or a stronger tier that node cannot give. vendorRule holds a run for
-// another vendor.
-func takeArm(ranked []armCandidate, node domain.ID, idle map[domain.ID]bool, holding bool) (armCandidate, bool) {
-	own := slices.IndexFunc(ranked, func(c armCandidate) bool { return c.node.ID == node && !c.returning })
-	if own < 0 {
-		return armCandidate{}, false
-	}
-	arm := ranked[own]
-	for _, better := range ranked[:own] {
-		keepsMore := better.resume > arm.resume || better.band > arm.band
-		otherVendor := better.otherVendor && !arm.otherVendor
-		sameCost := better.cost == arm.cost || better.cost != nil && arm.cost != nil && *better.cost == *arm.cost
-		if !keepsMore && !otherVendor && sameCost && better.pool.Runtime == arm.pool.Runtime &&
-			modelName(better.model) == modelName(arm.model) && better.effort == arm.effort {
-			continue
+// choose walks the fleet ranking. A full machine can be skipped, a preferred
+// account due back shortly keeps its bounded wait.
+func (u usage) choose(run domain.Run, ranked []armCandidate, room map[domain.ID]domain.NodeCapacity) (armCandidate, domain.DossierWait) {
+	var wait domain.DossierWait
+	for _, a := range ranked {
+		id := a.node.ID
+		c, known := room[id]
+		var reason string
+		switch {
+		case run.Role == domain.RunMerge:
+			return a, domain.DossierWait{}
+		case run.Role == domain.RunVerifier:
+			if !known || c.Verifiers > 0 && u.busy["verify/"+id] < c.Verifying+c.Verifiers {
+				return a, domain.DossierWait{}
+			}
+			reason = fmt.Sprintf("waiting for verification on %s", id)
+		case a.returning:
+			if wait.WaitingOn != domain.WaitQuota {
+				wait = domain.DossierWait{WaitingOn: domain.WaitQuota, Detail: &domain.WaitDetail{Token: quotaReason(a.pool)}}
+			}
+		case u.reached["node/"+id].Scope != "":
+			if wait.Detail == nil {
+				wait = limitWait(u.reached["node/"+id])
+			}
+		case known && (c.More <= 0 || u.busy["node/"+id] >= c.Active+c.More):
+			reason = fmt.Sprintf("waiting for %s on %s (%s/%s)", cmp.Or(c.Reason, "capacity"), id, a.pool.Runtime, modelName(a.model))
+		default:
+			if wait.WaitingOn == domain.WaitQuota {
+				wait.Detail.Token += fmt.Sprintf(" (alternative %s/%s on %s)", a.pool.Runtime, modelName(a.model), id)
+				return armCandidate{}, wait
+			}
+			return a, domain.DossierWait{}
 		}
-		if better.returning || idle[better.node.ID] || holding && keepsMore {
-			return armCandidate{}, false
+		if wait.Detail == nil {
+			wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: reason}}
 		}
 	}
-	return arm, true
+	return armCandidate{}, wait
+}
+
+func quotaReason(p domain.PoolSnapshot) string {
+	reason := "waiting for quota of " + string(p.ID) + " (" + p.Runtime + ")"
+	at := p.ResetsAt
+	if at == nil {
+		at = p.RetryAt
+	}
+	if at != nil {
+		reason += " until " + domain.UTC(*at).Format(time.RFC3339)
+	}
+	return reason
+}
+
+func limitWait(l domain.RunLimit) domain.DossierWait {
+	return domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Token: fmt.Sprintf("limit:%s:%d", l.Scope, l.Max), Ref: l.By.ID}}
 }
 
 // vendorRule is the vendor part of the waits in SPEC §4.3: how long a review or audit waits
@@ -645,38 +687,6 @@ func (v vendorRule) hold(arms []armCandidate, age time.Duration) ([]armCandidate
 		return arms, false
 	}
 	return other, len(other) < len(arms)
-}
-
-// VendorWait names what a queued review waits for while the vendor rule holds arms back from
-// it, by the function that decides its lease. It is empty when the rule holds nothing.
-func VendorWait(ctx context.Context, r store.Reader, d domain.Dossier, run domain.Run, nodes []domain.Node, pools []domain.PoolSnapshot, active []domain.Run, now time.Time) (string, error) {
-	rule, err := authorVendorRule(ctx, r, d, run.Role)
-	if err != nil {
-		return "", err
-	}
-	raised, err := tierFlag(ctx, r, &d, run, nil)
-	if err != nil {
-		return "", err
-	}
-	inFlight := countInFlight(active)
-	returning, err := returningPools(ctx, r, pools, inFlight, now)
-	if err != nil {
-		return "", err
-	}
-	if rule.minutes < 0 { // no quota of the author's vendor ends this wait
-		for _, p := range pools {
-			returning[p.ID] = true
-		}
-	}
-	exclude, err := runExclusions(ctx, r, run, pools)
-	if err != nil {
-		return "", err
-	}
-	arms := filterArms(nodes, pools, &d, run.Role, raised, "", inFlight, now, exclude, returning).survivors
-	if _, held := rule.hold(arms, now.Sub(run.StartedAt)); !held {
-		return "", nil
-	}
-	return VendorWaitPrefix + domain.PoolVendor(rule.avoid), nil
 }
 
 // returningPools reports the pools closed for a quota that returns soon (SPEC §8.5). The

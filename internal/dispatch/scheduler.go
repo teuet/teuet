@@ -168,6 +168,20 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	vendorKnown := domain.PoolVendor(avoid) != ""
 	for i := range arms {
 		arm := &arms[i]
+		if resumed.Runtime != "" && arm.pool.Runtime == resumed.Runtime && modelName(arm.model) == modelName(resumed.Model) && !arm.returning && !run.LowestEffort {
+			arm.previous = arm.effort == resumed.Effort
+			for _, cap := range arm.pool.ModelCapabilities {
+				if cap.Name != modelName(arm.model) {
+					continue
+				}
+				for _, profile := range cap.Efforts {
+					tier, cost := cap.EffortTierCost(profile)
+					if profile.Name == resumed.Effort && tierRank(tier) >= arm.band {
+						arm.previous, arm.effort, arm.tier, arm.cost = true, profile.Name, tier, cost
+					}
+				}
+			}
+		}
 		arm.otherVendor = vendorKnown && !domain.SamePoolVendor(avoid, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
@@ -303,7 +317,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 					return EnqueueResult{Cause: "sample review retry backoff"}, nil
 				}
 			}
-			_, refs, commits, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+			_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return EnqueueResult{}, err
 			}
@@ -435,10 +449,20 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		intentRev = dossierPtr.Intent.Rev
 	}
 
+	cause := req.Cause
+	if cause == "" {
+		if req.FailoverFrom != nil {
+			cause = domain.RunCauseInterrupted
+		} else {
+			cause = domain.RunCauseFirst
+		}
+	}
+
 	run := domain.Run{
 		ID:               s.ids.NewID(),
 		DossierID:        dossierIDPtr,
 		Role:             role,
+		Cause:            cause,
 		LowestEffort:     req.LowestEffort,
 		SessionID:        req.ResumeSessionID,
 		RouterStateVer:   RouterStateVer,
@@ -503,15 +527,19 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 }
 
 func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error) {
-	now := domain.UTC(req.Now)
-	node, err := tx.Node(ctx, req.NodeID)
-	if err != nil {
-		return PullResult{}, err
-	}
-	if node.LostAt != nil {
-		return PullResult{Leased: false}, nil
-	}
+	return s.schedule(ctx, tx, req, tx, nil)
+}
 
+// Waits projects the same queue pass without granting leases or repairing stranded runs.
+func (s *scheduler) Waits(ctx context.Context, r store.Reader, req PullRequest) (map[domain.ID]domain.DossierWait, error) {
+	waits := map[domain.ID]domain.DossierWait{}
+	_, err := s.schedule(ctx, r, req, nil, waits)
+	return waits, err
+}
+
+func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullRequest, grant store.Tx, waits map[domain.ID]domain.DossierWait) (PullResult, error) {
+	now := domain.UTC(req.Now)
+	var err error
 	allPools := req.Pools
 	if allPools == nil {
 		allPools, err = tx.Pools(ctx, nil)
@@ -635,21 +663,39 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	if err != nil {
 		return PullResult{}, err
 	}
-	reached, err := ReachedLimits(ctx, tx, allRuns)
+	used, err := runUsage(ctx, tx, allRuns, dossierByID)
 	if err != nil {
 		return PullResult{}, err
 	}
+	beats, err := tx.NodeHeartbeats(ctx)
+	if err != nil {
+		return PullResult{}, err
+	}
+	room := map[domain.ID]domain.NodeCapacity{}
+	offline := map[domain.ID]bool{}
+	for _, hb := range beats {
+		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
+		if hb.Capacity != nil {
+			room[hb.NodeID] = *hb.Capacity
+		}
+		if hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance != "" && hb.Instance != req.Instance {
+			return PullResult{}, nil
+		}
+	}
+	if req.Capacity != nil {
+		room[req.NodeID] = *req.Capacity
+	}
+	fleetNodes = slices.DeleteFunc(fleetNodes, func(n domain.Node) bool {
+		// Registration alone must not divert work from a reporting machine.
+		_, reported := room[n.ID]
+		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
+	})
+	merging := mergeOwners(allClaims, allRuns)
+	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
+		return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+	})
+queue:
 	for _, run := range queued {
-		// Node-side scheduling filters (SPEC §4, requirements 4 and 6): a merge-priority
-		// slot asking OnlyRoles=[merge] never claims a model run in its place, and a node
-		// already at its local verifier/probe cap excludes verifier so it is never leased
-		// more of it than it can run.
-		if len(req.OnlyRoles) > 0 && !slices.Contains(req.OnlyRoles, run.Role) {
-			continue
-		}
-		if slices.Contains(req.ExcludeRoles, run.Role) {
-			continue
-		}
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
 		var pinned *domain.Run // the only node that has the commit of this run
@@ -696,18 +742,23 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				return PullResult{}, err
 			}
 			if d.Delivery != nil && (run.Role == domain.RunMerge || run.Role == domain.RunVerifier) {
-				reviewed, published, err := DeliveryProgress(ctx, tx, d)
+				review, err := DeliveryReview(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
 				}
-				if !reviewed && run.ShadowProposalID == nil && pinned == nil {
+				published, err := DeliveryPublished(ctx, tx, d, review)
+				if err != nil {
+					return PullResult{}, err
+				}
+				reviewed := review.Cleared
+				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
 					// it now, in this same transaction (K3). Enqueue's own active-run check
 					// (reused, not duplicated here) makes this a no-op once a reviewer is already
 					// queued or in flight for this delivery.
-					if _, err := s.Enqueue(ctx, tx, EnqueueRequest{
+					if _, err := s.Enqueue(ctx, grant, EnqueueRequest{
 						DossierID:  d.ID,
 						Role:       domain.RunReviewer,
 						Pools:      allPools,
@@ -761,15 +812,18 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			}
 			// At most one merge run per repository is leased at a time (SPEC §4.9).
 			if run.ShadowProposalID == nil && run.Role == domain.RunMerge {
-				if ActiveRepoMerge(d, run.ID, allClaims, allRuns) != nil {
-					continue
+				for _, target := range d.RepoTargets {
+					if owner := merging[target.RepoID]; owner != "" {
+						if waits != nil {
+							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("merge_busy:%s:%s", owner, target.RepoID)}}
+						}
+						continue queue
+					}
 				}
 			}
 			if run.SampleReview() {
 				// At most one sample review of the ledger holds a live lease (SPEC §5.6).
-				if slices.ContainsFunc(allRuns, func(r domain.Run) bool {
-					return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
-				}) {
+				if sampleBusy {
 					continue
 				}
 				review, err := DeliveryReview(ctx, tx, d)
@@ -828,10 +882,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if pinned != nil {
 			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
+		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
-			filtered.survivors, _ = limitArms(reached, dossier.KRID, filtered.survivors)
+			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
-		if !slices.ContainsFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID == node.ID }) {
+		if len(filtered.survivors) == 0 && waits == nil {
 			continue
 		}
 		var resumed domain.Run
@@ -844,12 +899,41 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
-		ranked, _ = vendor.hold(ranked, now.Sub(run.StartedAt))
-		selected, ok := takeArm(ranked, node.ID, req.Idle, now.Before(run.StartedAt.Add(QuotaWaitWindow)))
-		if !ok {
+		ranked, held := vendor.hold(ranked, now.Sub(run.StartedAt))
+		if req.Target != nil {
+			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
+		}
+		selected, wait := used.choose(run, ranked, room)
+		if selected.node.ID == "" {
+			if waits != nil {
+				switch {
+				case held || vendor.minutes < 0 && len(ranked) == 0:
+					wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: VendorWaitPrefix + domain.PoolVendor(vendor.avoid)}}
+				case limit != nil && len(ranked) == 0:
+					wait = limitWait(*limit)
+				case filtered.cause != "":
+					wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
+				}
+				if wait.Detail != nil {
+					waits[run.ID] = wait
+				}
+			}
 			continue
 		}
-
+		if selected.node.ID != req.NodeID || grant == nil {
+			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
+			if run.SampleReview() {
+				sampleBusy = true
+			}
+			if run.Role == domain.RunMerge && run.ShadowProposalID == nil {
+				for _, target := range dossier.RepoTargets {
+					merging[target.RepoID] = dossier.ID
+				}
+			}
+			inFlightByPool[selected.pool.ID]++
+			continue
+		}
+		tx := grant
 		expires := now.Add(LeaseTTL)
 		leased := run
 		if priced {
@@ -895,6 +979,20 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				leased.ReviewerIndependence = domain.ReviewerCrossVendor
 			} else {
 				leased.ReviewerIndependence = domain.ReviewerSessionOnly
+			}
+		}
+		var spaceContext string
+		if leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer || leased.Role == domain.RunCoordinator {
+			knownVer, knownText, err := loadSpaceContext(ctx, tx)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if knownText != "" {
+				leased.KnownVersion = knownVer
+				spaceContext = knownText
+			} else if leased.Role == domain.RunWorker && leased.SessionID != "" && resumed.KnownVersion > 0 && resumed.KnownVersion != knownVer {
+				leased.KnownVersion = knownVer
+				spaceContext = fmt.Sprintf("Space context (what holds now, v%d): empty; earlier entries no longer hold.\n", knownVer)
 			}
 		}
 
@@ -979,7 +1077,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			}
 		}
 
-		repoIDs, baseRefs, deliverySHA256s, err := leaseTargets(ctx, tx, dossierPtr, leased)
+		repoIDs, baseRefs, deliverySHA256s, sharedTargets, err := leaseTargets(ctx, tx, dossierPtr, leased)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1030,9 +1128,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			Run:             &leased,
 			LeaseNonce:      nonce,
 			Brief:           brief,
+			SpaceContext:    spaceContext,
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
+			SharedTargets:   sharedTargets,
 			RepoDirs:        dirs,
 			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
@@ -1140,6 +1240,9 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 		lost.LeaseEpoch = oldEpoch + 1
 		lost.EndedAt = &ended
 		lost.Outcome = &outcome
+		if lost.Tokens == nil && lost.TokensUnavailable == "" {
+			lost.TokensUnavailable = domain.TokensUnavailableInterrupted
+		}
 
 		ev := domain.AuditRow{
 			EventID:    s.ids.NewID(),
@@ -1285,6 +1388,7 @@ func (s *scheduler) requeueAfterLeaseLoss(
 	}
 	req := hint
 	req.DossierID, req.Role, req.Provenance, req.Pools, req.Now = d.ID, lost.Role, prov, pools, now
+	req.Cause = domain.RunCauseInterrupted
 	req.BriefOverride, req.LowestEffort = brief, lowest
 	if lost.CommentReview() {
 		req.FailoverFrom, req.TriggerKind = &lost.ID, lost.TriggerKind
@@ -1406,6 +1510,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 const (
 	MergeScopeRejected = "merge_scope_rejected"
 	MergeRetryLimit    = "merge_retry_limit"
+	MergeRemoteRefused = "merge_remote_refused"
 )
 
 // environmentFailureCircuitThreshold is how many consecutive environment-class
@@ -1658,16 +1763,19 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 			if ScopeRejectedText(message) {
 				return MergeScopeRejected, nil
 			}
-			switch fence.Detail.ReasonCode {
-			case domain.SideEffectAuthorizationRequired:
+			switch {
+			case fence.Detail.ReasonCode == domain.SideEffectAuthorizationRequired:
 				if message == domain.SideEffectAuthorizationRequired {
 					continue
 				}
-			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
-				// The target moved out from under this candidate; neither a stale base nor a
-				// speculative rejection ever counts toward the merge retry limit (SPEC §4.9).
+			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
+				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
+				// The target moved out from under this candidate or its registration changed;
+				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).
 				continue
+			case strings.HasPrefix(fence.Detail.ReasonCode, merge.ReasonRemoteRefused):
+				return MergeRemoteRefused, nil
 			}
 			failures++
 		case domain.EventSideEffectFenceRejected:
@@ -1882,12 +1990,27 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer whose worktree stays on its base ref never
 // sees the delivery it was leased to review, and a review drawn from that checkout is not
 // a review result.
-func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, error) {
+func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, error) {
 	if d == nil {
-		return nil, nil, nil, nil
+		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
+			shared := map[domain.ID]string{}
+			if repos, err := tx.Repositories(ctx); err == nil {
+				for _, repo := range repos {
+					if entry, err := repo.Target("refs/heads/main"); err == nil {
+						if _, _, ok := entry.SharedGit(); ok {
+							shared[repo.ID] = entry.PublishTo
+						}
+					}
+				}
+			}
+			if len(shared) > 0 {
+				return nil, nil, nil, shared, nil
+			}
+		}
+		return nil, nil, nil, nil, nil
 	}
 	if d.Bundled() {
-		return nil, nil, nil, nil // the lease names repositories to check out only
+		return nil, nil, nil, nil, nil // the lease names repositories to check out only
 	}
 	var ids []domain.ID
 	for _, t := range d.RepoTargets {
@@ -1897,12 +2020,44 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	if !delivers { // the manifest of a worker names the repositories in publication order
 		slices.Sort(ids)
 	}
+	shared := map[domain.ID]string{}
+	addShared := func(repo domain.Repository, ref string) {
+		if entry, err := repo.Target(ref); err == nil {
+			if _, _, ok := entry.SharedGit(); ok {
+				shared[repo.ID] = entry.PublishTo
+			}
+		}
+	}
 	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
-		return ids, nil, nil, nil
+		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
+			var publishedEffects map[domain.ID]domain.SideEffect
+			if matches, err := DeliveryRuns(ctx, tx, *d); err == nil {
+				publishedEffects, _ = PublishedSideEffects(ctx, tx, *d, matches)
+			}
+			for _, t := range d.RepoTargets {
+				if se, landed := publishedEffects[t.RepoID]; landed {
+					if pubTo, err := RecordedPublishTo(ctx, tx, se); err == nil {
+						if _, _, ok := domain.ParseSharedGit(pubTo); ok {
+							shared[t.RepoID] = pubTo
+						}
+					}
+					continue
+				}
+				if repo, err := tx.Repository(ctx, t.RepoID); err == nil {
+					if ref, err := ProtectedRef(repo, *d); err == nil {
+						addShared(repo, ref)
+					}
+				}
+			}
+		}
+		if len(shared) == 0 {
+			shared = nil
+		}
+		return ids, nil, nil, shared, nil
 	}
 	open, err := openTargets(ctx, tx, *d, run)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	refs := map[domain.ID]string{}
 	for _, t := range open {
@@ -1913,15 +2068,19 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		}
 		if ref, err := ProtectedRef(repo, *d); err == nil {
 			refs[id] = ref
+			addShared(repo, ref)
 		}
 	}
 	var deliveries map[domain.ID]domain.Hash
 	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
-	return ids, refs, deliveries, nil
+	if len(shared) == 0 {
+		shared = nil
+	}
+	return ids, refs, deliveries, shared, nil
 }
 
 // repoDirs names the directory of each repository of an item with several, in the workspace of
@@ -2021,11 +2180,16 @@ func reviewerDeliveryCommits(ctx context.Context, tx store.Reader, d domain.Doss
 }
 
 // leanReadingNote is a fixed section every worker brief carries so a worker session does not
-// burn its budget reading whole reference files or the full test suite before it has to:
-// docs/SPEC.md alone is roughly 98KB, and most worker sessions need only a few of its sections.
+// burn its budget reading whole reference files or the full test suite before it has to,
+// delegates heavy reading, runs independent commands together, and ends rounds cleanly.
 const leanReadingNote = "Stay lean: read docs/SPEC.md and docs/DESIGN.md by grepping for the " +
 	"sections you need, never load either whole. Run the named tests first with -run, then the " +
-	"full suite once. Pipe long command output through tail.\n"
+	"full suite once. Pipe long command output through tail. " +
+	"Give heavy reading to your own subagents, which bring back conclusions, and send commands " +
+	"that do not depend on each other at once. " +
+	"End a round at a natural point (understood, plan settled, written) and write there what the " +
+	"next agent needs: what you found out, what you decided and why, and what is left (a small " +
+	"item is one round).\n"
 
 // reviewRealPathNote instructs reviewers to trace each acceptance criterion from entry point to
 // result and verify that production code writes every value the change depends on.
@@ -2065,8 +2229,15 @@ func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
+	var knownText string
+	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
+		var err error
+		if _, knownText, err = loadSpaceContext(ctx, tx); err != nil {
+			return "", err
+		}
+	}
 	if run.SampleReview() && d != nil {
-		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths)
+		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths, knownText)
 	}
 	var payload any
 	switch run.Role {
@@ -2190,13 +2361,16 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return gateQueuedAuditBrief(ctx, tx, queued)
 		}
 		if run.Role == domain.RunCoordinator {
-			return withIntentGuidance(ctx, tx, queued)
+			return withCoordinatorContext(ctx, tx, queued)
 		}
 		return queued, nil
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
+	if knownText != "" {
+		b.WriteString(knownText)
+	}
 	if d == nil {
 		fmt.Fprintf(&b, "Run: %s | Shard: %s\n", run.ID, run.ShardKey)
 		return b.String(), nil
@@ -2205,11 +2379,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}
-	if strings.TrimSpace(d.Approach) != "" && !rebaseOnly {
-		fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
+	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
+		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
+		if (strings.TrimSpace(queued) == "" || strings.TrimSpace(queued) != strings.TrimSpace(d.Approach)) &&
+			!deltaCarries(run.ResumeBriefDelta, d.Approach) {
+			fmt.Fprintf(&b, "Approach: %s\n", d.Approach)
+		}
 	}
 	var notes []string
-	if tx != nil && !rebaseOnly {
+	if tx != nil && run.Role != domain.RunReviewer && !rebaseOnly {
 		var err error
 		if notes, err = infoNotes(ctx, tx, d.ID); err != nil {
 			return "", err
@@ -2313,16 +2491,18 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			fmt.Fprintf(&b, "- [%s] %s (%s): %s\n", reqLabel, chk.ID, chk.Kind, chk.Spec)
 		}
 	}
-	if len(d.Attempts) > 0 && !rebaseOnly {
-		b.WriteString("Prior attempts (hypotheses, not rules):\n")
-		for _, a := range d.Attempts {
-			fc := "none"
-			if a.FailureClass != nil {
-				fc = string(*a.FailureClass)
-			}
-			fmt.Fprintf(&b, "- #%d (intent rev %d, class=%s, verification=%s): %s\n",
-				a.AttemptNo, a.IntentRev, fc, a.Verification.Result, a.LearnedHypothesis)
+	if run.Role == domain.RunReviewer {
+		objections, err := renderReviewObjections(ctx, tx, *d)
+		if err != nil {
+			return "", err
 		}
+		b.WriteString(objections)
+	} else if !rebaseOnly {
+		history, err := renderWorkerHistory(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(history)
 	}
 	if s.genome != nil && !rebaseOnly {
 		bc, err := s.genome.BriefContext(ctx, tx, run.PolicyPackVer, run.Role, d.Tags)
@@ -2365,7 +2545,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	}
 
 	if run.Role == domain.RunWorker && !shadow {
-		if queued != "" {
+		if queued != "" && !deltaCarries(run.ResumeBriefDelta, queued) {
 			fmt.Fprintf(&b, "Rework: %s\n", queued)
 		}
 		if !rebaseOnly {
@@ -2647,20 +2827,43 @@ func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run) ([
 	return slices.Compact(out), nil
 }
 
-// A queued coordinator pack is stored before its lease; the active policy's intent guidance is added at lease time.
-func withIntentGuidance(ctx context.Context, r store.Reader, brief string) (string, error) {
+func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) {
+	if r == nil {
+		return 0, "", nil
+	}
+	j, err := r.LatestL3Journal(ctx, domain.KnownMemberID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	page, err := domain.KnownPageFromJournal(j)
+	if err != nil {
+		return 0, "", err
+	}
+	return page.Version, domain.RenderKnown(page), nil
+}
+
+// A queued coordinator pack is stored before its lease; the active policy's intent guidance
+// is added at lease time.
+func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (string, error) {
+	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return brief, nil
+		}
+		return "", err
+	}
+	guidance, _ := domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
+	if guidance == "" {
+		return brief, nil
+	}
 	var pack coord.ContextPack
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
 	}
-	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
-	if errors.Is(err, store.ErrNotFound) {
-		return brief, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	pack.IntentGuidance, _ = domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
+	pack.IntentGuidance = guidance
 	out, err := json.Marshal(pack)
 	return string(out), err
 }
@@ -2766,8 +2969,8 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 			return nil, err
 		}
 		payload.Batches = append(payload.Batches, batch)
-		if batch.PublishTo != "" {
-			break // the next repository starts once this one landed
+		if (domain.PublicationTarget{PublishTo: batch.PublishTo}).External() != "" {
+			break // the next repository starts once this external change landed
 		}
 	}
 	return payload, nil

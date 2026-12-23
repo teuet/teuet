@@ -244,8 +244,9 @@ input and exit status preserved. The reference hook there runs after teuet's
 check. Relative paths use Git's hook working directory, normally the current
 worktree's top level. A path from repository config is saved as
 `teuet.originalHooksPath`. Without a saved path, forwarding reads the current
-global and system settings. If Husky resets the repository setting, teuet
-restores protection on the next check and remembers Husky's path.
+global and system settings. If a tool such as Husky resets the repository
+setting, the running node notices on the next heartbeat and restores protection
+while remembering the tool's path.
 
 Teuet verifies protection from the checkout and from the common Git directory
 using a temporary branch. If Git accepts the update, teuet removes the branch
@@ -286,6 +287,22 @@ same open change. If a decision needs you or your L3, answer the Ask before
 rework begins. The item page and `teuet show` display the author,
 decision, reason and delivery for each comment.
 
+
+When several people or machines share one repository, register the shared Git
+branch so every node fetches before work and fast-forward pushes to the same
+line:
+
+```sh
+teuet repo add --path /path/to/checkout --target "main:git=ssh://git@example.invalid/alice/project.git#main"
+```
+
+Only a person can set or change targets (L0 refuses a supervisor). The URL must
+not embed a password or token; each machine uses its own Git configuration and
+credentials (including `url.<base>.insteadOf`), non-interactively. Without a
+target list everything merges locally and nothing is pushed; when two or more
+nodes serve such a repository, `teuet join`, `teuet node register`, and
+`teuet status` warn once until a target (including `--target "main:local"`) is
+registered.
 
 When deliveries are reviewed and merged elsewhere, bind the repository to a
 [publisher](EXTENSIONS.md#publisher) on the machine that holds the

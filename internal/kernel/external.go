@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -39,7 +41,7 @@ func externalWanted(d domain.Dossier, se domain.SideEffect) bool {
 // externalChanges lists the open external changes nodeID answers for.
 func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]ExternalChange, error) {
 	repos, err := r.Repositories(ctx)
-	if err != nil || !slices.ContainsFunc(repos, func(repo domain.Repository) bool { return len(repo.Targets) > 0 }) {
+	if err != nil || len(repos) == 0 {
 		return nil, err
 	}
 	effects, err := r.SideEffects(ctx, nil)
@@ -49,6 +51,14 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 	var out []ExternalChange
 	for _, se := range effects {
 		if !merge.ExternalOpen(se) {
+			if se.State == domain.SideEffectOutcomeUnknown && domain.ValidOID(se.ResultRef) {
+				if repo, entry, ok := sharedGitRepo(ctx, r, repos, se); ok && nodeServesRepo(ctx, r, nodeID, repo.ID) {
+					out = append(out, ExternalChange{
+						OpID: se.OpID, RunID: se.RunID, RepoID: repo.ID, PublishTo: entry.PublishTo,
+						LocalRef: entry.Branch, ExternalRef: se.ResultRef, AskNow: true,
+					})
+				}
+			}
 			continue
 		}
 		repo, entry, ok := publishingRepo(repos, se)
@@ -501,16 +511,21 @@ func (c command) setTargets(repo domain.Repository, targets []domain.Publication
 		return domain.Repository{}, invalid("an external place has one target")
 	}
 	for i, t := range targets {
+		if slices.ContainsFunc(targets[:i], func(other domain.PublicationTarget) bool { return other.Branch == t.Branch }) {
+			return domain.Repository{}, invalid("branch " + t.Branch + " is listed twice")
+		}
 		switch {
-		case repo.External() && (t.Branch != "" || t.PublishTo == ""):
+		case repo.External() && (t.Branch != "" || t.PublishTo == "" || strings.HasPrefix(t.PublishTo, domain.SharedGitPrefix)):
 			return domain.Repository{}, invalid("the target of an external place is <publisher>=<external target>")
 		case !repo.External() && (!branchPattern.MatchString(t.Branch) || domain.IsFleetBranch(t.Branch)):
 			return domain.Repository{}, invalid(fmt.Sprintf("target branch %q must be a full ref such as refs/heads/main", t.Branch))
+		case strings.HasPrefix(t.PublishTo, domain.SharedGitPrefix):
+			if err := validateSharedGitTarget(t); err != nil {
+				return domain.Repository{}, err
+			}
 		case t.PublishTo != "" && (!publishToPattern.MatchString(t.PublishTo) || strings.Contains(t.PublishTo, "refs/heads/")):
-			return domain.Repository{}, invalid("a target publishes to <publisher>=<external target>, and the external target may not contain refs/heads/")
-		case slices.ContainsFunc(targets[:i], func(other domain.PublicationTarget) bool { return other.Branch == t.Branch }):
-			return domain.Repository{}, invalid("branch " + t.Branch + " is listed twice")
-		case slices.ContainsFunc(slices.Concat(taken, targets[:i]), func(other domain.PublicationTarget) bool {
+			return domain.Repository{}, invalid("a target publishes to <publisher>=<external target>, git=<URL>#<branch>, or local, and an external target may not contain refs/heads/")
+		case t.External() != "" && slices.ContainsFunc(slices.Concat(taken, targets[:i]), func(other domain.PublicationTarget) bool {
 			return other.PublishesTo(t.External()) || t.PublishesTo(other.External())
 		}):
 			return domain.Repository{}, invalid("another target already publishes to " + t.External())
@@ -590,4 +605,146 @@ func (c command) checkBind(before, after domain.Repository, ref string, id domai
 		}
 	}
 	return nil
+}
+
+func validateSharedGitTarget(t domain.PublicationTarget) error {
+	rawURL, branch, ok := t.SharedGit()
+	if !ok {
+		return invalid(`a shared Git target must be "git=<URL>#<branch>"`)
+	}
+	ref := branch
+	if !strings.HasPrefix(ref, "refs/") {
+		ref = "refs/heads/" + ref
+	}
+	if !branchPattern.MatchString(ref) || domain.IsFleetBranch(ref) {
+		return invalid(fmt.Sprintf("shared Git branch %q is invalid", branch))
+	}
+	if strings.HasPrefix(rawURL, "-") || strings.ContainsAny(rawURL, " \t\r\n") {
+		return invalid("shared Git URL must not start with '-' or contain whitespace")
+	}
+	if redacted, _ := domain.RedactText(rawURL); redacted != rawURL {
+		return invalid("shared Git URL must not contain credentials or tokens")
+	}
+	if strings.Contains(rawURL, "://") {
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Scheme == "" {
+			return invalid("shared Git URL is malformed")
+		}
+		if u.RawQuery != "" {
+			return invalid("shared Git URL must not contain query parameters or tokens")
+		}
+		if u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				return invalid("shared Git URL must not contain a password or token")
+			}
+			if strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https") {
+				return invalid("HTTP(S) shared Git URL must not contain a username or token")
+			}
+		}
+	} else if at := strings.Index(rawURL, "@"); at >= 0 {
+		beforeAt := rawURL[:at]
+		if !strings.Contains(beforeAt, "/") && strings.Contains(beforeAt, ":") {
+			return invalid("shared Git URL must not contain a password or token")
+		}
+	}
+	return nil
+}
+
+func mergeSideEffectRepo(ctx context.Context, r store.Reader, repos []domain.Repository, se domain.SideEffect) (domain.Repository, string, bool) {
+	stripDelivery := func(ref string) string {
+		base, _, _ := strings.Cut(ref, "@")
+		return base
+	}
+	if id, suffix, ok := strings.Cut(se.Target, ":"); ok && strings.HasPrefix(suffix, "refs/heads/") {
+		ref := stripDelivery(suffix)
+		for _, repo := range repos {
+			if repo.ID == domain.ID(id) {
+				return repo, ref, true
+			}
+		}
+		return domain.Repository{}, "", false
+	}
+	if !strings.HasPrefix(se.Target, "refs/heads/") {
+		return domain.Repository{}, "", false
+	}
+	ref := stripDelivery(se.Target)
+	d, err := r.Dossier(ctx, se.DossierID)
+	if err != nil || len(d.RepoTargets) != 1 {
+		return domain.Repository{}, "", false
+	}
+	for _, repo := range repos {
+		if repo.ID == d.RepoTargets[0].RepoID {
+			return repo, ref, true
+		}
+	}
+	return domain.Repository{}, "", false
+}
+
+func sharedGitRepo(ctx context.Context, r store.Reader, repos []domain.Repository, se domain.SideEffect) (domain.Repository, domain.PublicationTarget, bool) {
+	if se.Action != domain.ActionMerge || merge.IsExternal(se) {
+		return domain.Repository{}, domain.PublicationTarget{}, false
+	}
+	repo, ref, ok := mergeSideEffectRepo(ctx, r, repos, se)
+	if !ok {
+		return domain.Repository{}, domain.PublicationTarget{}, false
+	}
+	publishTo, err := dispatch.RecordedPublishTo(ctx, r, se)
+	if err != nil {
+		return domain.Repository{}, domain.PublicationTarget{}, false
+	}
+	if _, _, shared := domain.ParseSharedGit(publishTo); !shared {
+		return domain.Repository{}, domain.PublicationTarget{}, false
+	}
+	return repo, domain.PublicationTarget{Branch: ref, PublishTo: publishTo}, true
+}
+
+func nodeServesRepo(ctx context.Context, r store.Reader, nodeID, repoID domain.ID) bool {
+	node, err := r.Node(ctx, nodeID)
+	if err != nil {
+		return false
+	}
+	retired, err := retiredNodes(ctx, r)
+	if err != nil || retired[nodeID] != nil {
+		return false
+	}
+	return slices.Contains(node.Repos, repoID)
+}
+
+// unregisteredSharedRepoWarnings returns one warning per non-external repository that has no
+// registered target while served by at least two active nodes (different machines or members).
+func unregisteredSharedRepoWarnings(ctx context.Context, r store.Reader, filter []domain.ID) ([]string, error) {
+	repos, err := r.Repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := r.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retired, err := retiredNodes(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[domain.ID]int{}
+	for _, node := range nodes {
+		if retired[node.ID] != nil {
+			continue
+		}
+		for _, id := range node.Repos {
+			counts[id]++
+		}
+	}
+	var warnings []string
+	for _, repo := range repos {
+		if repo.External() || len(repo.Targets) > 0 || counts[repo.ID] < 2 {
+			continue
+		}
+		if len(filter) > 0 && !slices.Contains(filter, repo.ID) {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			`repository %s (%s) is served by %d nodes with no shared target, so each will merge for itself; register one with: teuet repo add --path %s --target "main:git=<URL>#main" (or --target "main:local" to keep local merges)`,
+			repo.ID, path.Base(repo.Root), counts[repo.ID], strconv.Quote(repo.Root)))
+	}
+	return warnings, nil
 }

@@ -118,9 +118,9 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
 	}
 	hostedNumber := func(field string) string { return "CAST(" + hosted("token_increase", field) + " AS BIGINT)" }
 	window := facts + `, usage AS (
-  SELECT stage,waste,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
+  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
   FROM facts WHERE COALESCE(ended_at,started_at) >= ? AND COALESCE(ended_at,started_at) < ?
-  UNION ALL SELECT 'supervisor', NULL, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
+  UNION ALL SELECT 'supervisor', NULL, NULL, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
 		hostedNumber("tokens") + ", " + hostedNumber("input") + ", " + hostedNumber("cache_read") + ", " + hostedNumber("output") + ", " +
 		hosted("hosted_token_usage", "unavailable") + " FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)"
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
@@ -130,7 +130,9 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
   CASE WHEN COUNT(output_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(output_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END
  FROM usage GROUP BY stage
- UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste`, to, from, to, from, to)
+ UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
+ UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage
+  WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted') GROUP BY cause`, to, from, to, from, to)
 	if err != nil {
 		return view, err
 	}
@@ -153,11 +155,19 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
 		}
 		view.Stages = append(view.Stages, group)
 	}
+	for _, name := range []string{"rejected", "conflict", "failed_check", "goal_changed", "interrupted"} {
+		group := tokenGroup(byName, "cause:"+name)
+		group.Name = name
+		if total > 0 && group.Tokens != nil {
+			group.Share = new(float64(*group.Tokens) / float64(total))
+		}
+		view.FurtherRounds = append(view.FurtherRounds, group)
+	}
 	for _, name := range []string{"failed", "cancelled", "lease_lost", "rejected"} {
 		view.Waste = append(view.Waste, tokenGroup(byName, name))
 	}
 	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, facts+`
- SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,turns,
+ SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,turns,tokens_before_first_write,
   CASE WHEN leased_at BETWEEN started_at AND ended_at THEN (ended_at-leased_at)/1000000.0
        WHEN node_id='' AND outcome='cancelled' THEN 0.0 END,
   CASE WHEN leased_at BETWEEN started_at AND ended_at THEN (leased_at-started_at)/1000000.0
@@ -186,8 +196,13 @@ func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
 
 func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
 	var run domain.ExpensiveRun
-	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.WorkingSeconds, &run.QueueSeconds)
+	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, &run.WorkingSeconds, &run.QueueSeconds)
 	run.Unavailable = tokenUnavailable(run.TokenTally)
+	if run.Tokens != nil && run.BeforeFirstWrite != nil {
+		before := min(*run.BeforeFirstWrite, *run.Tokens)
+		run.BeforeFirstWrite = new(before)
+		run.AfterFirstWrite = new(*run.Tokens - before)
+	}
 	if run.Input != nil && run.Turns != nil && *run.Turns > 0 {
 		run.InputPerTurn = new(float64(*run.Input) / float64(*run.Turns))
 	}

@@ -3,7 +3,7 @@
 // cache or skeleton and returns; the board hydrates in place, and every later update patches by data-key so nodes,
 // scroll and focus survive (R1, R5).
 import { getBoard, primeBoard } from "../lib/api.js";
-import { fmtRelative, parseDate } from "../lib/format.js";
+import { fmtRelative, parseDate, shortID } from "../lib/format.js";
 import { el } from "../lib/components.js";
 import { t } from "../lib/i18n.js";
 import { skeleton, whenSlow, scrollToAndFlash, frame } from "../lib/motion.js";
@@ -62,19 +62,7 @@ function unfoldTo(c) {
   if (blk) unfoldKR(blk);
 }
 
-// selectCell brings a cell's row on screen: unfold its KR if a reader shut it, mark it current, then scroll and
-// flash it unless it is on screen already. Every entry point that selects an item (a tree click, the Now
-// strip, a deep link, search, the item panel's own prev/next) goes through here, not just markSelected, so the
-// row is never left off-screen or collapsed behind a fold the reader forgot about (SPEC §2.8: selecting an item
-// always reveals it). `resame` skips the scroll for a no-op reselect (the panel's own stage cells pick the same
-// row again, just at a different stage): it is already wherever its first selection put it. The scroll itself
-// is instant, never the usual smooth one (motion.js's `instant` option): a caller like this one, picking one
-// row right after another (the Now strip, search), can start a second scroll before the browser's own
-// compositor has settled the first, which otherwise leaves it stuck on neither target. A selection that arrived
-// through a hash change the shell's own router saw (search, a deep link, a step inside the panel) runs this
-// while the page is still a detached staging root the shell hasn't swapped in yet, and the shell's own scroll
-// restore for that same route change runs right after it does; scrolling such a row waits one frame, by which
-// point it is live and the restore has already happened, so it is not the one undone a tick later.
+// selectCell reveals cell c's row: unfold its KR, mark it current, and scroll instantly if off-screen.
 function selectCell(c, resame) {
   unfoldTo(c);
   markSelected();
@@ -263,11 +251,7 @@ function lastLandedText(view) {
   return t(outcome ? "work.now.lastDone" : "work.now.lastLanded", { handle: best.c.handle, when: fmtRelative(best.ended, view.as_of), outcome });
 }
 
-// rowsPlan decides which of a Key Result's rows this paint reveals. Every Objective shares the same
-// budget, the first included (R2): a board's first lane can hold as many rows as any other, so handing it
-// an unlimited budget would turn the very first paint into one unchunked task sized by that lane alone, not
-// by what the reader can see. A KR too big to finish in what budget is left takes only a prefix of its own
-// rows (R2: "chunked per KR"), so one outsized KR never lands in a single task sized by its own total either.
+// rowsPlan budgets how many rows of each KR this paint reveals (chunked per KR).
 function rowsPlan(lane, left) {
   return (lane.key_results || []).map((kr) => {
     const own = rowsOf(kr);
@@ -310,6 +294,7 @@ function paint(view, budget, fx) {
     W._lastLandedText = lastLandedText(view);
   }
   patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastLandedText, fx, pickLine);
+  paintKnown(view.known);
   const left = { n: budget };
   let complete = true;
   const plans = lanes.map((lane) => {
@@ -339,6 +324,26 @@ function paint(view, budget, fx) {
 // A pending mark goes once L0 moved the item on.
 function clearLanded() {
   for (const mark of W.tree.querySelectorAll(".w-pending")) if (mark.closest(".w-row")._cell?.state !== "delivered") mark.remove();
+}
+
+function paintKnown(known) {
+  const entries = known?.entries || [];
+  W.knownStrip.hidden = !entries.length;
+  if (!entries.length) return;
+  const sig = JSON.stringify(known);
+  if (W._knownSig === sig) return;
+  W._knownSig = sig;
+  W.knownHead.querySelector(".known-ver").textContent = `v${known.version}`;
+  W.knownList.replaceChildren(...entries.map((e) => {
+    const parts = [t(e.source === "person" ? "work.known.saidBy" : "work.known.concludedBy", { who: e.whose }), e.date];
+    if (e.dossier_id) parts.push(t("work.known.item", { id: shortID(e.dossier_id) }));
+    if (e.source_msg_id) parts.push(t(e.quote ? "work.known.msgQuote" : "work.known.msg", { id: e.source_msg_id, quote: e.quote }));
+    return el("li", { class: "known-item", dataset: { entryId: e.id } },
+      el("span", { class: "known-id mono" }, e.id),
+      el("div", { class: "known-body" },
+        el("div", { class: "known-text" }, e.text),
+        el("div", { class: "known-meta muted small" }, parts.filter(Boolean).join(" · "))));
+  }));
 }
 
 // showProgressive paints a board: headers, figures and the Now strip for every Objective at once (cheap
@@ -510,12 +515,18 @@ function build(root, ctx) {
   const nowStrip = el("div", { class: "now-strip" },
     el("div", { class: "now-head" }, t("work.now.heading"), nowExpand),
     nowEmpty, now);
+  const knownList = el("ul", { class: "known-list" });
+  const knownHead = el("div", { class: "known-head" },
+    el("span", { class: "known-title" }, t("work.known.heading")),
+    el("span", { class: "known-ver mono muted" }));
+  const knownStrip = el("section", { class: "known-strip", dataset: { section: "known" }, "aria-label": t("work.known.heading"), hidden: true },
+    knownHead, knownList);
   const tree = el("div", { class: "work-tree", dataset: { section: "tree" } });
   const empty = el("p", { class: "work-empty muted", hidden: true }, t("work.empty"));
-  const main = el("div", { class: "work-main" }, nowStrip, tree, empty);
+  const main = el("div", { class: "work-main" }, nowStrip, knownStrip, tree, empty);
   root.classList.add("work");
   root.replaceChildren(el("div", { class: "work-layout" }, rail, main));
-  W = { root, ctx, rail, scopeBar, now, nowEmpty, nowExpand, tree, empty, main, scope: "open", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
+  W = { root, ctx, rail, scopeBar, now, nowEmpty, nowExpand, knownStrip, knownHead, knownList, tree, empty, main, scope: "open", view: null, cells: new Map(), selected: "", painted: false, slice: 0, down: 0, pending: null };
   root.addEventListener("pointerdown", () => { W.down = Date.now(); });
   rail.addEventListener("click", (e) => { const b = e.target.closest("[data-target]"); if (b) jumpTo(b.dataset.target); });
   pullToRefresh(root, () => refresh(true).catch(fail));

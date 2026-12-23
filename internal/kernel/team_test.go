@@ -139,6 +139,9 @@ func TestKernelRelayedVerdictDenialAndDailyDigest(t *testing.T) {
 	_, err = f.svc.RecordVerdict(ctx, teamL3, changed)
 	wantTeamError(t, err, store.ErrConflict)
 
+	f.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+		return true, "", nil
+	}
 	check(t, f.svc.Sweep(ctx))
 	check(t, f.svc.Sweep(ctx))
 	digests := unwrap(f.svc.Digests(ctx, domain.DigestRelayedDaily))(t)

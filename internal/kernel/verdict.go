@@ -932,6 +932,10 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	analysis, err := c.l2Analysis(d)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
 	for _, reg := range regressions {
 		key := postMergeRegressionKey(reg.CheckID, d.Delivery.ArtifactSHA256, reg.ProbeID)
 		if slices.ContainsFunc(asks, func(a domain.Ask) bool { return a.RootCauseKey == key }) {
@@ -947,7 +951,7 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 		question := fmt.Sprintf(
 			"Required check %s failed again on the merged delivery after one retry. The merge "+
 				"already landed and stays; this dossier stays delivered. Run the check again, or file a fix-forward item?",
-			reg.CheckID)
+			reg.CheckID) + analysis
 		prev := c.actor
 		c.actor = l0
 		_, err := c.openAsk(domain.Ask{

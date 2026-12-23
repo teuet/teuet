@@ -671,7 +671,7 @@ func TestWakeBudget(t *testing.T) {
 	sibling := testDossier("d-b", "kr-1")
 	h.save(primary, sibling)
 	life := &recordingLife{bump: true}
-	for window := 0; window < MaxWakesPerDossierRev; window++ {
+	for window := 0; window < MaxWakesPerCause; window++ {
 		at := epoch.Add(time.Duration(window) * time.Hour)
 		for n := 0; n < 3; n++ {
 			noted := h.note(primary.ID, domain.WakeAcceptanceFailure, fmt.Sprintf("w%d-%d", window, n), at.Add(time.Duration(n)*time.Second))
@@ -690,55 +690,20 @@ func TestWakeBudget(t *testing.T) {
 		}
 		h.finishRun(closed.QueuedRuns[0], at.Add(CoalesceWindow))
 	}
-	if life.calls != MaxWakesPerDossierRev {
+	if life.calls != MaxWakesPerCause {
 		t.Fatalf("lifecycle calls = %d", life.calls)
 	}
 
-	// The budget is now spent, but L0 grants one automatic extra wake for this intent_rev
-	// instead of escalating: the third window still wakes L2 normally, with the grant recorded
-	// in the audit trail.
-	extraAt := epoch.Add(2 * time.Hour)
-	extraNote := h.note(primary.ID, domain.WakeAcceptanceFailure, "extra wake", extraAt)
-	if extraNote.EscalatedToL3 || extraNote.Trigger == nil {
-		t.Fatalf("automatic extra wake note = %+v", extraNote)
-	}
-	grants := 0
-	for _, event := range h.events() {
-		if event.Kind != domain.EventL2WakeBudgetAutoRetried {
-			continue
-		}
-		grants++
-		if event.EntityID != primary.ID || event.Detail.ReasonCode != autoWakeRetryReason(primary.Intent.Rev) {
-			t.Fatalf("auto-retry grant event = %+v", event)
-		}
-	}
-	if grants != 1 {
-		t.Fatalf("auto-retry grants = %d, want 1", grants)
-	}
-	extraClosed := h.close("KR:kr-1", extraAt.Add(CoalesceWindow))
-	if len(extraClosed.QueuedRuns) != 1 || len(extraClosed.Packs) != 1 || len(extraClosed.Packs[0].Triggers) != 1 {
-		t.Fatalf("extra window close = %+v", extraClosed)
-	}
-	extraCurrent := h.dossier(primary.ID)
-	extraApplied := h.decide(life, extraClosed.QueuedRuns[0], decisionFor(extraCurrent, domain.CoordPatch), extraAt.Add(CoalesceWindow))
-	if !extraApplied.Applied || extraApplied.RequeuedRun != nil || extraApplied.EscalatedToL3 {
-		t.Fatalf("extra window apply = %+v", extraApplied)
-	}
-	h.finishRun(extraClosed.QueuedRuns[0], extraAt.Add(CoalesceWindow))
-	if life.calls != MaxWakesPerDossierRev+1 {
-		t.Fatalf("lifecycle calls after automatic extra wake = %d", life.calls)
-	}
-
-	// The extra wake is now also spent: the next would-be wake escalates to L3.
-	blockedAt := epoch.Add(3 * time.Hour)
-	blocked := h.note(primary.ID, domain.WakeAcceptanceFailure, "fourth wake", blockedAt)
+	// The wakes for this cause are spent: the next escalates to L3.
+	blockedAt := epoch.Add(2 * time.Hour)
+	blocked := h.note(primary.ID, domain.WakeAcceptanceFailure, "third wake", blockedAt)
 	if !blocked.EscalatedToL3 || blocked.Reason != ReasonWakeBudget || blocked.Trigger != nil {
 		t.Fatalf("escalation = %+v", blocked)
 	}
 	if len(h.triggers("", true)) != 0 {
 		t.Fatal("escalation left a pending trigger")
 	}
-	if h.dossier(primary.ID).Rev != 6 || h.dossier(primary.ID).WaitingOn != domain.WaitNone || h.dossier(primary.ID).State != domain.DossierOpen {
+	if h.dossier(primary.ID).Rev != 5 || h.dossier(primary.ID).WaitingOn != domain.WaitNone || h.dossier(primary.ID).State != domain.DossierOpen {
 		t.Fatalf("escalation mutated dossier %+v", h.dossier(primary.ID))
 	}
 	escalations := 0
@@ -758,7 +723,7 @@ func TestWakeBudget(t *testing.T) {
 	current := h.dossier(primary.ID)
 	current.Intent.Rev = 3
 	h.save(current)
-	reset := h.note(primary.ID, domain.WakeInconclusive, "new intent", blockedAt)
+	reset := h.note(primary.ID, domain.WakeAcceptanceFailure, "new intent", blockedAt)
 	if reset.EscalatedToL3 || reset.Trigger == nil || reset.Trigger.IntentRev != 3 {
 		t.Fatalf("intent reset = %+v", reset)
 	}
@@ -772,7 +737,7 @@ func TestWakeBudget(t *testing.T) {
 	admitted.save(late)
 	pending := admitted.note(late.ID, domain.WakeCoordination, "admitted", epoch)
 	admitted.do(func(tx *ledgerTx) error {
-		for i := 0; i < MaxWakesPerDossierRev; i++ {
+		for i := 0; i < MaxWakesPerCause; i++ {
 			runID := domain.ID(fmt.Sprintf("seed-wake-%d", i))
 			if err := seedCoordinatorRun(admitted.ctx(), tx, runID, "KR:kr-late", epoch.Add(-time.Minute)); err != nil {
 				return err
@@ -787,18 +752,9 @@ func TestWakeBudget(t *testing.T) {
 	if len(closed.Packs) != 1 || closed.Packs[0].Triggers[0].ID != pending.Trigger.ID {
 		t.Fatalf("admitted close = %+v", closed)
 	}
-	// The budget is filled, but this is the first exhaustion for late's intent_rev: L0 grants
-	// the automatic extra wake instead of escalating.
 	later := admitted.note(late.ID, domain.WakeCoordination, "after the budget filled", epoch.Add(CoalesceWindow))
-	if later.EscalatedToL3 || later.Trigger == nil {
+	if !later.EscalatedToL3 || later.Trigger != nil {
 		t.Fatalf("post-close note = %+v", later)
-	}
-
-	// The extra wake is now also spent (the grant for this intent_rev already happened): the
-	// next would-be wake escalates.
-	again := admitted.note(late.ID, domain.WakeCoordination, "after the extra wake too", epoch.Add(CoalesceWindow))
-	if !again.EscalatedToL3 || again.Trigger != nil {
-		t.Fatalf("post-extra note = %+v", again)
 	}
 }
 
@@ -1033,30 +989,10 @@ func TestApplyDecision(t *testing.T) {
 	if len(retried.QueuedRuns) != 1 || retried.ShardEpoch != 2 {
 		t.Fatalf("retry close = %+v", retried)
 	}
-	// Left's per-rev wake budget is now spent, but this is the first exhaustion for its
-	// intent_rev: L0 grants one automatic extra wake instead of escalating.
+	// Left has had both wakes for these causes: the next stale decision escalates to L3.
 	second := h.decide(life, retried.QueuedRuns[0], stale, epoch.Add(2*CoalesceWindow))
-	if life.calls != 1 || second.Applied || !second.StaleBaseRev || second.EscalatedToL3 || second.RequeuedRun != nil {
+	if life.calls != 1 || second.Applied || !second.StaleBaseRev || !second.EscalatedToL3 || second.RequeuedRun != nil {
 		t.Fatalf("second stale = %+v calls = %d", second, life.calls)
-	}
-	grantedPending := h.triggers("KR:kr-1", true)
-	if len(grantedPending) != 2 {
-		t.Fatalf("requeued after automatic extra wake = %+v", grantedPending)
-	}
-	if countKind(h.events(), domain.EventL2WakeBudgetAutoRetried) != 1 || countKind(h.events(), domain.EventL3Escalated) != 0 {
-		t.Fatal("missing automatic extra wake grant")
-	}
-	h.finishRun(retried.QueuedRuns[0], epoch.Add(2*CoalesceWindow))
-
-	// The extra wake is also spent once that second close+decide cycle resolves: the next
-	// stale decision for the same intent_rev escalates to L3.
-	thirdClose := h.close("KR:kr-1", epoch.Add(3*CoalesceWindow))
-	if len(thirdClose.QueuedRuns) != 1 || thirdClose.ShardEpoch != 3 {
-		t.Fatalf("third close = %+v", thirdClose)
-	}
-	third := h.decide(life, thirdClose.QueuedRuns[0], stale, epoch.Add(3*CoalesceWindow))
-	if life.calls != 1 || third.Applied || !third.StaleBaseRev || !third.EscalatedToL3 || third.RequeuedRun != nil {
-		t.Fatalf("third stale = %+v calls = %d", third, life.calls)
 	}
 	if len(h.triggers("KR:kr-1", true)) != 0 {
 		t.Fatalf("pending after escalation = %+v", h.triggers("KR:kr-1", true))
@@ -1064,9 +1000,9 @@ func TestApplyDecision(t *testing.T) {
 	if countKind(h.events(), domain.EventL3Escalated) != 1 || reasons(h.events(), domain.EventL3Escalated)[0] != ReasonWakeBudget {
 		t.Fatal("missing wake-budget escalation")
 	}
-	h.finishRun(thirdClose.QueuedRuns[0], epoch.Add(3*CoalesceWindow))
+	h.finishRun(retried.QueuedRuns[0], epoch.Add(2*CoalesceWindow))
 	released, _ := h.lock("KR:kr-1")
-	if released.Epoch != 3 || released.HolderRunID != nil {
+	if released.Epoch != 2 || released.HolderRunID != nil {
 		t.Fatalf("lock after stale retry = %+v", released)
 	}
 
@@ -1359,9 +1295,8 @@ func TestCoordinatorRunUsesBaseTier(t *testing.T) {
 	}
 }
 
-// A cause with a rule wakes L2 twice, and only while the item has had fewer than eight wakes; the
-// budget of the other causes counts none of these wakes.
-func TestRuleCauseBudgets(t *testing.T) {
+// Every cause wakes L2 twice, and only while the item has had fewer than eight wakes in all.
+func TestCauseBudgets(t *testing.T) {
 	h := newHarness(t)
 	h.save(testDossier("dos-1", "kr-1"))
 	at := epoch
@@ -1386,16 +1321,10 @@ func TestRuleCauseBudgets(t *testing.T) {
 			t.Fatalf("wake for %s = %v, want %v", cause, got, want)
 		}
 	}
-	for _, cause := range []domain.WakeCause{domain.WakeWorkerStopped, domain.WakeRunSilent} {
+	for _, cause := range []domain.WakeCause{domain.WakeWorkerStopped, domain.WakeAcceptanceFailure, domain.WakeRunSilent, domain.WakeReviewBlock} {
 		expect(cause, true)
 		expect(cause, true)
 		expect(cause, false)
 	}
-	for range MaxWakesPerDossierRev + 1 { // with the one extra wake
-		expect(domain.WakeAcceptanceFailure, true)
-	}
-	expect(domain.WakeAcceptanceFailure, false)
-	expect(domain.WakeMergeConflict, true) // the eighth
-	expect(domain.WakeMergeConflict, false)
-	expect(domain.WakePostMergeFailure, false)
+	expect(domain.WakeMergeConflict, false) // the ninth of all
 }

@@ -607,11 +607,16 @@ func nonZero(code int) int {
 }
 
 func main() {
+	scope := domain.UsageScopeRun
+	if os.Getenv("TEUET_FAKE_USAGE_SCOPE") == string(domain.UsageScopeSession) {
+		scope = domain.UsageScopeSession
+	}
 	hs := plugin.Handshake{
 		DefaultModel:    &domain.ModelCapability{Name: "fake-mid", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
 		Capabilities:    []string{"fake", "deterministic", "probe_suite", plugin.CapabilityLogin},
+		UsageScope:      scope,
 	}
 	hs.InstructionSurfaceDigest, hs.InstructionSurfaceFiles = runtimecli.InstructionSurfaceDigest(fakeInstructionSurfaceRoots())
 	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, newAdapter()); err != nil {

@@ -36,18 +36,20 @@ func (t *ledgerTx) upsert(ctx context.Context, table, columns string, values []a
 		" WHERE ("+current+") IS DISTINCT FROM ("+incoming+")", values...)
 }
 
-func (s *ledgerDB) RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.recordHeartbeat(ctx, nodeID, build, instance, version, upgradePolicy, draining, at, leaseExpiresAt, leases, false)
+func (s *ledgerDB) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+	return s.recordHeartbeat(ctx, hb, leaseExpiresAt, leases, false)
 }
 
 func (s *ledgerDB) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true)
+	hb := domain.NodeHeartbeat{NodeID: nodeID, Build: build, Version: version, UpgradePolicy: upgradePolicy, Draining: draining, LastSeenAt: at}
+	return s.recordHeartbeat(ctx, hb, time.Time{}, nil, true)
 }
 
-func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (s *ledgerDB) recordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+	nodeID, at := hb.NodeID, hb.LastSeenAt
 	// Bound as a bare parameter so it takes the column type; Postgres types a CASE over parameters as text.
 	var buildChangedAt *time.Time
-	if build != "" {
+	if hb.Build != "" {
 		buildChangedAt = &at
 	}
 	return s.heartbeat(ctx, func(tx ledgerSQL) error {
@@ -63,13 +65,13 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 		// version and upgrade_policy (SPEC requirement 1-3) are plain last-reported facts, like
 		// instance: an empty report (an older node) leaves the stored value untouched rather
 		// than clearing it.
-		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy)
-			SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ? FROM nodes WHERE id = ?
+		affected, err := execAffected(ctx, tx, `INSERT INTO node_heartbeats (node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, capacity)
+			SELECT id, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ? FROM nodes WHERE id = ?
 			ON CONFLICT(node_id) DO UPDATE SET last_seen_at = `+tx.scalarMax()+`(node_heartbeats.last_seen_at, excluded.last_seen_at),
 				build = CASE WHEN excluded.build = '' THEN node_heartbeats.build ELSE excluded.build END,
 				build_changed_at = CASE WHEN excluded.build <> '' AND excluded.build <> node_heartbeats.build
 					THEN excluded.last_seen_at ELSE node_heartbeats.build_changed_at END,
-				instance = excluded.instance, draining = excluded.draining, legacy_host = FALSE,
+				instance = excluded.instance, draining = excluded.draining, capacity = excluded.capacity, legacy_host = FALSE,
 				instance_changed_at = CASE WHEN excluded.instance <> node_heartbeats.instance
 					THEN excluded.last_seen_at ELSE node_heartbeats.instance_changed_at END,
 				superseded_instance = CASE WHEN excluded.instance = node_heartbeats.instance THEN node_heartbeats.superseded_instance
@@ -82,7 +84,7 @@ func (s *ledgerDB) recordHeartbeat(ctx context.Context, nodeID domain.ID, build,
 				upgrade_policy = CASE WHEN excluded.upgrade_policy = '' THEN node_heartbeats.upgrade_policy ELSE excluded.upgrade_policy END
 			WHERE (NOT ? OR node_heartbeats.instance = '')
 				AND NOT (excluded.draining AND node_heartbeats.instance <> '' AND excluded.instance <> '' AND node_heartbeats.instance <> excluded.instance)`,
-			at.UnixMicro(), build, unixMicro(buildChangedAt), instance, draining, at.UnixMicro(), version, upgradePolicy, nodeID, observer)
+			at.UnixMicro(), hb.Build, unixMicro(buildChangedAt), hb.Instance, hb.Draining, at.UnixMicro(), hb.Version, hb.UpgradePolicy, jsonColumn{value: hb.Capacity, nullable: true}, nodeID, observer)
 		if err != nil {
 			return fmt.Errorf("record node heartbeat %q: %w", nodeID, err)
 		}
@@ -176,12 +178,12 @@ func (r *ledgerReader) Nodes(ctx context.Context) ([]domain.Node, error) {
 	return readList(ctx, r.tx, scanNode, "SELECT "+nodeColumns+" FROM nodes ORDER BY id")
 }
 
-const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, host_instance, host_seen_at"
+const nodeHeartbeatColumns = "node_id, last_seen_at, build, build_changed_at, instance, draining, instance_changed_at, superseded_instance, superseded_since, version, upgrade_policy, host_instance, host_seen_at, capacity"
 
 func scanNodeHeartbeat(row scanner) (domain.NodeHeartbeat, error) {
 	var d domain.NodeHeartbeat
 	err := row.Scan(&d.NodeID, timestampColumn{&d.LastSeenAt}, &d.Build, timestampColumn{&d.BuildChangedAt}, &d.Instance, &d.Draining,
-		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, timestampColumn{&d.SupersededSince}, &d.Version, &d.UpgradePolicy, &d.HostInstance, timestampColumn{&d.HostSeenAt})
+		timestampColumn{&d.InstanceChangedAt}, &d.SupersededInstance, timestampColumn{&d.SupersededSince}, &d.Version, &d.UpgradePolicy, &d.HostInstance, timestampColumn{&d.HostSeenAt}, jsonColumn{value: &d.Capacity, nullable: true})
 	return d, err
 }
 
@@ -573,6 +575,19 @@ func l3JournalValues(d domain.L3Journal) []any {
 func (r *ledgerReader) LatestL3Journal(ctx context.Context, memberID domain.ID) (domain.L3Journal, error) {
 	return readOne(ctx, r.tx, scanL3Journal,
 		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT 1", memberID)
+}
+
+func (r *ledgerReader) L3Journals(ctx context.Context, memberID domain.ID) ([]domain.L3Journal, error) {
+	return readList(ctx, r.tx, scanL3Journal,
+		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version ASC", memberID)
+}
+
+func (r *ledgerReader) RecentL3Journals(ctx context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error) {
+	if limit <= 0 {
+		return []domain.L3Journal{}, nil
+	}
+	return readList(ctx, r.tx, scanL3Journal,
+		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT ?", memberID, limit)
 }
 
 // InsertL3Journal appends the next version of a member's journal artifact (SPEC §8.3,

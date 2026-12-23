@@ -63,6 +63,7 @@ type RunCapacityInput struct {
 
 // RunCapacity is the single decision shared by node run, its heartbeat, and `teuet do`.
 type RunCapacity struct {
+	More    int          // additional model runs that can start now
 	Allowed bool         // may one more run start here?
 	Limit   RunLimitKind // "", "pool", "memory", or "limit"
 	Reason  string       // one-line summary for operators using "runs at once"
@@ -78,9 +79,9 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 	if in.HostingL3 {
 		return RunCapacity{Limit: LimitConfigured, Reason: "hosts L3 only (0 runs at once)"}
 	}
-	ceiling, mode := MaxAutomaticRuns, "automatic, "
+	ceiling, mode := MaxAutomaticRuns, "automatic"
 	if in.Configured > 0 {
-		ceiling, mode = in.Configured, ""
+		ceiling, mode = in.Configured, "given limit"
 	}
 	room := ceiling - in.Active
 	if m := in.Machine; m.MemoryTotal > 0 {
@@ -96,7 +97,10 @@ func CheckRunCapacity(in RunCapacityInput) RunCapacity {
 		return RunCapacity{Limit: LimitMemory, Reason: fmt.Sprintf("memory (%d runs at once, %d of them starting; %.1f GiB available)",
 			in.Active, in.Starting, float64(in.Machine.MemoryAvailable)/(1<<30))}
 	}
-	return RunCapacity{Allowed: true, Reason: fmt.Sprintf("nothing (%sup to %d runs at once)", mode, in.Active+room)}
+	if in.Active+room < ceiling {
+		mode = "memory"
+	}
+	return RunCapacity{Allowed: true, More: room, Reason: fmt.Sprintf("%s (up to %d runs at once)", mode, in.Active+room)}
 }
 
 // parseCPUList counts CPUs in a Linux kernel cpuset list such as "0-3,8-11,15".

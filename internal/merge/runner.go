@@ -155,7 +155,7 @@ func acceptableSource(c Candidate) bool {
 // conflictRetried narrows that to a confirmed apply conflict, since a verify failure after only
 // a first-attempt replay is not itself proof of a textual conflict.
 func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceCheckRequest, c Candidate, acc *RunResult, rebased, conflictRetried bool, attempt int) (retry, viaConflict bool, err error) {
-	temp, base, err := r.buildTemp(ctx, repoRoot, c)
+	temp, base, newOID, err := r.buildTemp(ctx, repoRoot, c)
 	if err != nil {
 		if errors.Is(err, ErrForbiddenCommitMessage) {
 			acc.State = domain.SideEffectFenceRejected
@@ -193,7 +193,7 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	}
 
 	// The target query can block. Recheck the lease just before publishing.
-	state, reason, err := r.checkFence(ctx, req)
+	state, reason, pendingOID, err := r.checkFence(ctx, req)
 	if err != nil {
 		return false, false, err
 	}
@@ -203,6 +203,9 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 			return false, false, ErrOutcomeUnknown
 		}
 		return false, false, nil
+	}
+	if pendingOID != "" {
+		ctx = WithPendingOID(ctx, pendingOID)
 	}
 
 	_, repoID := Publication(ctx)
@@ -219,12 +222,31 @@ func (r *runner) attemptLand(ctx context.Context, repoRoot string, req FenceChec
 	if errors.Is(pushErr, ErrStaleBase) && attempt < maxAutoRebase {
 		return true, false, nil
 	}
+	if errors.Is(pushErr, ErrTargetChanged) {
+		acc.State = domain.SideEffectFenceRejected
+		acc.RejectionReason = ReasonTargetChanged
+		return false, false, nil
+	}
+	if errors.Is(pushErr, ErrEnvironment) {
+		return false, false, r.failNotApplied(ctx, repoRoot, req, c.TargetRef, pushErr)
+	}
 
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if errors.Is(pushErr, ErrRemoteRefused) {
+		if recErr := r.recordNotApplied(recovery, repoRoot, req, c.TargetRef, notAppliedReason(pushErr)); recErr != nil {
+			return false, false, recErr
+		}
+		acc.State = domain.SideEffectFenceRejected
+		acc.RejectionReason = pushErr.Error()
+		return false, false, nil
+	}
+	if newOID != "" {
+		recovery = WithPendingOID(recovery, newOID)
+	}
 	// Whatever the failure, read the target back: the op marker is written in the
 	// same ref transaction as the update, so an absent marker on a readable target
 	// proves nothing changed and the grant is released as not applied.
-	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	resolved, rerr := r.resolvePush(recovery, repoRoot, req, c.TargetRef, acc)
 	if rerr != nil || resolved {
 		return false, false, rerr
@@ -249,9 +271,12 @@ func (r *runner) preflight(ctx context.Context, repoRoot string, req FenceCheckR
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	state, value, err := r.checkFence(ctx, req)
+	state, value, pendingOID, err := r.checkFence(ctx, req)
 	if err != nil {
 		return "", err
+	}
+	if pendingOID != "" {
+		ctx = WithPendingOID(ctx, pendingOID)
 	}
 	switch state {
 	case domain.SideEffectRequested:
@@ -265,18 +290,18 @@ func (r *runner) preflight(ctx context.Context, repoRoot string, req FenceCheckR
 	return state, err
 }
 
-func (r *runner) checkFence(ctx context.Context, req FenceCheckRequest) (domain.SideEffectState, string, error) {
+func (r *runner) checkFence(ctx context.Context, req FenceCheckRequest) (domain.SideEffectState, string, string, error) {
 	res, err := r.fence.Check(ctx, req)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	switch {
 	case res.State == domain.SideEffectOutcomeUnknown || res.State == domain.SideEffectCommitted:
-		return res.State, "", nil
+		return res.State, "", res.PendingOID, nil
 	case !res.Allowed || res.State == domain.SideEffectFenceRejected:
-		return domain.SideEffectFenceRejected, res.Reason, nil
+		return domain.SideEffectFenceRejected, res.Reason, res.PendingOID, nil
 	default:
-		return domain.SideEffectRequested, "", nil
+		return domain.SideEffectRequested, "", res.PendingOID, nil
 	}
 }
 
@@ -319,54 +344,54 @@ func (r *runner) queryOutcome(ctx context.Context, repoRoot string, req FenceChe
 
 // buildTemp fetches the protected tip only after the caller has fenced the candidate,
 // then applies it onto a private temporary ref.
-func (r *runner) buildTemp(ctx context.Context, repoRoot string, c Candidate) (string, string, error) {
+func (r *runner) buildTemp(ctx context.Context, repoRoot string, c Candidate) (string, string, string, error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	base, err := r.git.FetchRef(ctx, repoRoot, c.TargetRef)
 	if err != nil {
-		return "", "", fmt.Errorf("merge: fetch protected tip: %w", err)
+		return "", "", "", fmt.Errorf("merge: fetch protected tip: %w", err)
 	}
 	if base == "" {
-		return "", "", errEmptyTip
+		return "", "", "", errEmptyTip
 	}
 	temp, err := r.git.CreateTempRef(ctx, repoRoot, base)
 	if err != nil {
-		return "", "", fmt.Errorf("merge: create temporary ref: %w", err)
+		return "", "", "", fmt.Errorf("merge: create temporary ref: %w", err)
 	}
 	if IsFleetBranch(temp) || temp == c.TargetRef || !validRef(temp) {
 		r.deleteTemp(ctx, repoRoot, temp)
-		return "", "", errTempRef
+		return "", "", "", errTempRef
 	}
 	newOID, err := r.git.ApplyCandidate(ctx, repoRoot, temp, c)
 	if err != nil {
 		r.deleteTemp(ctx, repoRoot, temp)
 		if errors.Is(err, ErrApplyFailed) {
-			return "", "", err
+			return "", "", "", err
 		}
-		return "", "", fmt.Errorf("merge: apply %s: %w", c.DossierID, err)
+		return "", "", "", fmt.Errorf("merge: apply %s: %w", c.DossierID, err)
 	}
 	msg, err := r.git.CommitMessage(ctx, repoRoot, newOID)
 	if err != nil {
 		r.deleteTemp(ctx, repoRoot, temp)
-		return "", "", fmt.Errorf("merge: read commit message for %s: %w", c.DossierID, err)
+		return "", "", "", fmt.Errorf("merge: read commit message for %s: %w", c.DossierID, err)
 	}
 	if ForbiddenCommitMessage(msg) {
 		r.deleteTemp(ctx, repoRoot, temp)
-		return "", "", ErrForbiddenCommitMessage
+		return "", "", "", ErrForbiddenCommitMessage
 	}
 	if err := r.git.VerifyTempRef(ctx, repoRoot, temp, base, c); err != nil {
 		r.deleteTemp(ctx, repoRoot, temp)
 		var combined *CombinedFailure
 		if errors.As(err, &combined) {
-			return "", "", err
+			return "", "", "", err
 		}
 		if errors.Is(err, ErrVerifyFailed) {
-			return "", "", ErrVerifyFailed
+			return "", "", "", ErrVerifyFailed
 		}
-		return "", "", fmt.Errorf("merge: verify temporary ref: %w", err)
+		return "", "", "", fmt.Errorf("merge: verify temporary ref: %w", err)
 	}
-	return temp, base, nil
+	return temp, base, newOID, nil
 }
 
 // recordNotApplied releases the grant as fence_rejected with the observed target tip as
@@ -388,6 +413,13 @@ func notAppliedReason(err error) string {
 	switch {
 	case errors.Is(err, ErrStaleBase):
 		return ReasonStaleBase
+	case errors.Is(err, ErrRemoteRefused):
+		detail := strings.TrimPrefix(err.Error(), ErrRemoteRefused.Error())
+		detail = strings.TrimSpace(strings.TrimPrefix(detail, ":"))
+		if detail != "" {
+			return ReasonRemoteRefused + ": " + detail
+		}
+		return ReasonRemoteRefused
 	case errors.Is(err, ErrRefTransactionRejected):
 		return ReasonRefTransactionRejected
 	case errors.Is(err, ErrMigrationKindsRegression):

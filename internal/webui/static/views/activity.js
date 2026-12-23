@@ -70,6 +70,7 @@ const GLYPH_BY_KIND = {
   renumber: '№',
   park: '⏸',
   info: 'ℹ',
+  known: '§',
 };
 
 // glyphFor is the one-column kind glyph the design calls for (SPEC §4.1 lists landed ✓, goal revised ✎,
@@ -183,6 +184,7 @@ function gotoItem(ctx, handle) {
 
 function handleLink(ctx, item) {
   const handle = item.handle || item.dossier_id;
+  if (!handle) return null;
   const href = `#/work/${encodeURIComponent(handle)}`;
   const a = el('a', { class: 'link mono feed-handle', href, 'data-handle': handle }, ...handleChildren(item.handle || shortID(item.dossier_id)));
   a.addEventListener('click', (e) => {
@@ -200,7 +202,12 @@ function handleLink(ctx, item) {
 // so a handle's column lines up across every entry regardless of a neighbouring entry's longer or shorter
 // handle; each cell after the first still opens with a literal space so the merged line still reads as a plain
 // sentence to a test (or a screen reader) that only looks at textContent.
-function itemLine(ctx, st, it, glyphChild) {
+function itemLine(ctx, st, it, glyphChild, isKnown = false) {
+  if (isKnown) {
+    const text = (it.text || '').replace(/\s+/g, ' ').trim();
+    const titleSpan = text ? el('span', { class: 'feed-title-wrap muted' }, ' ' + text) : null;
+    return el('div', { class: 'feed-item-line' }, ...[glyphChild, titleSpan].filter(Boolean));
+  }
   // it.title is the dossier's own DisplayTitle, set once by L0 (K4): the same title the Board and the Now
   // strip show. It wins over the Board's own title lookup (kept for servers that predate the field) and
   // over it.text, the steer's rationale -- never a title, and never shown as if it were one, so a goal
@@ -208,7 +215,7 @@ function itemLine(ctx, st, it, glyphChild) {
   // on the same line (SPEC review: mixed titles).
   const title = it.title || titleFor(st, it.dossier_id) || it.text || '';
   const handle = handleLink(ctx, it);
-  handle.prepend(' ');
+  if (handle) handle.prepend(' ');
   const titleSpan = title ? el('span', { class: 'feed-title muted' }, ' ' + oneLine(title, TEXT_MAX)) : null;
   return el('div', { class: 'feed-item-line' }, ...[glyphChild, handle, titleSpan].filter(Boolean));
 }
@@ -220,12 +227,12 @@ const glyphSpacer = () => el('span', { class: 'feed-glyph', 'aria-hidden': 'true
 // column row1/row2 already stack in), never as a sibling of it, so it drops below the verb/time line instead of
 // becoming a second flex column beside it; the "+N more" link that opened it hides until it is folded back, so
 // there is never a visible way to "open" an already-open entry a second time (SPEC review: a-d-more.png).
-function toggleExpand(node, ctx, st, items) {
+function toggleExpand(node, ctx, st, items, isKnown = false) {
   const main = node.querySelector('.feed-entry-main');
   const more = node.querySelector('.feed-more');
   const open = main.querySelector('.feed-expand');
   if (open) { open.remove(); more?.removeAttribute('hidden'); return; }
-  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, st, it, glyphSpacer()))));
+  main.appendChild(el('div', { class: 'feed-expand stack-xs' }, ...items.map((it) => itemLine(ctx, st, it, glyphSpacer(), isKnown))));
   more?.setAttribute('hidden', '');
 }
 
@@ -301,6 +308,7 @@ function buildEntry(st, burst) {
   const total = Math.max(newest.total || 0, items.length);
   const bulk = total > 1;
   const item = items[0];
+  const isKnown = effectiveKind(st, newest) === 'known';
   const glyph = glyphFor(effectiveKind(st, newest));
   const showActor = Boolean(newest.actor) && newest.actor !== st.principal;
   // Consecutive identical verbs (e.g. a plain approve and its later confirmation both reading as "Landed") fold
@@ -316,7 +324,7 @@ function buildEntry(st, burst) {
   if (bulk) {
     const shown = items.slice(0, HANDLES_SHOWN);
     rest = items.slice(shown.length);
-    const itemLines = shown.map((it, i) => itemLine(ctx, st, it, i === 0 ? el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph) : glyphSpacer()));
+    const itemLines = shown.map((it, i) => itemLine(ctx, st, it, i === 0 ? el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph) : glyphSpacer(), isKnown));
     if (rest.length) {
       // The label is its own element, not a bare text node: a grid item built from a lone text
       // run (as every other engine's inline-content auto-placement does it too) has no reliable
@@ -326,6 +334,12 @@ function buildEntry(st, burst) {
       itemLines.push(more);
     }
     row1 = el('div', { class: 'feed-entry-line1 stack-xs' }, ...itemLines);
+  } else if (isKnown) {
+    const knownText = (item?.text || '').replace(/\s+/g, ' ').trim();
+    row1 = el('div', { class: 'feed-entry-line1' }, ...[
+      el('span', { class: 'feed-glyph', 'aria-hidden': 'true' }, glyph),
+      knownText ? el('span', { class: 'feed-title-wrap muted' }, ' ' + knownText) : null,
+    ].filter(Boolean));
   } else {
     // Never "wrap": the title line must stay one line (it shrinks and ellipsises instead) so a single-item
     // entry is always exactly two lines (SPEC §4.1, phone 390). Glyph/handle/title are the same three
@@ -353,12 +367,12 @@ function buildEntry(st, burst) {
   const node = el('div', { class: 'feed-entry', 'data-key': `decision:${newest.id}`, 'data-entry': '', tabindex: '0', role: 'button' },
     el('div', { class: 'feed-entry-main' }, row1, row2));
   if (bulk && rest.length) {
-    row1.querySelector('.feed-more').addEventListener('click', (e) => { e.stopPropagation(); toggleExpand(node, ctx, st, rest); });
+    row1.querySelector('.feed-more').addEventListener('click', (e) => { e.stopPropagation(); toggleExpand(node, ctx, st, rest, isKnown); });
   }
   node.addEventListener('click', (e) => {
     if (e.target.closest('a,button')) return;
-    if (bulk) { if (rest.length) toggleExpand(node, ctx, st, rest); }
-    else if (item) gotoItem(ctx, item.handle || item.dossier_id);
+    if (bulk) { if (rest.length) toggleExpand(node, ctx, st, rest, isKnown); }
+    else if (item && (item.handle || item.dossier_id)) gotoItem(ctx, item.handle || item.dossier_id);
   });
   node.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;

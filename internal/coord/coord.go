@@ -13,9 +13,8 @@ import (
 // L2 wake, context-cap, and hot-shard defaults (SPEC §4.2, Appendix A).
 const (
 	CoalesceWindow          = 60 * time.Second
-	MaxWakesPerDossierRev   = 2
-	MaxWakesPerRuleCause    = 2 // for each cause of domain.WakeRules
-	MaxWakesWithRules       = 8 // all wakes of an item; a cause of domain.WakeRules adds none beyond it
+	MaxWakesPerCause        = 2 // of an item and goal revision
+	MaxWakesPerDossierRev   = 8 // of all causes together
 	DefaultContextCapTokens = 64000
 	HotShardActiveLimit     = 15
 	HotShardMergeBelow      = 5
@@ -38,10 +37,12 @@ type NoteResult struct {
 	Reason        string
 }
 
-// DossierContext carries one triggered dossier and its open steers inside an L2 context pack (SPEC §1.4, §4.2).
+// DossierContext carries one triggered dossier, its open steers and the last actions with their
+// reasons inside an L2 context pack (SPEC §1.4, §4.2).
 type DossierContext struct {
-	Dossier    domain.Dossier
-	OpenSteers []domain.Steer
+	Dossier     domain.Dossier
+	OpenSteers  []domain.Steer
+	LastActions []domain.ItemAction
 }
 
 // ContextPack is one hard-capped stateless L2 input scoped to triggered dossiers only (SPEC §1.4, §4.2).

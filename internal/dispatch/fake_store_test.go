@@ -30,6 +30,7 @@ type fakeTx struct {
 	store.Tx
 	objectives map[domain.ID]domain.Objective
 	limits     []domain.RunLimit
+	beats      []domain.NodeHeartbeat
 	krs        map[domain.ID]domain.KeyResult
 	dossiers   map[domain.ID]domain.Dossier
 	runs       map[domain.ID]domain.Run
@@ -52,7 +53,29 @@ type fakeTx struct {
 	probes       []domain.ProbeResult
 	steers       []domain.Steer
 	triggers     []domain.WakeTrigger
+	l3Journals   map[domain.ID][]domain.L3Journal
 	policyPack   string // payload of the active policy pack, none when empty
+}
+
+func (f *fakeTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {
+	rows := f.l3Journals[memberID]
+	if len(rows) == 0 {
+		return domain.L3Journal{}, store.ErrNotFound
+	}
+	return rows[len(rows)-1], nil
+}
+
+func (f *fakeTx) L3Journals(_ context.Context, memberID domain.ID) ([]domain.L3Journal, error) {
+	return append([]domain.L3Journal(nil), f.l3Journals[memberID]...), nil
+}
+
+func (f *fakeTx) RecentL3Journals(_ context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error) {
+	rows := f.l3Journals[memberID]
+	out := make([]domain.L3Journal, 0, min(len(rows), max(0, limit)))
+	for i := len(rows) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, rows[i])
+	}
+	return out, nil
 }
 
 func (f *fakeTx) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {
@@ -334,6 +357,7 @@ func (f *fakeTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.Path
 func (f *fakeTx) SideEffects(_ context.Context, _ *domain.ID) ([]domain.SideEffect, error) {
 	return slices.Clone(f.sideEffects), nil
 }
+func (f *fakeTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error) { return f.beats, nil }
 func (f *fakeTx) Nodes(_ context.Context) ([]domain.Node, error) {
 	out := make([]domain.Node, 0, len(f.nodes))
 	for _, n := range f.nodes {
@@ -447,16 +471,37 @@ func hashHex(seed string) domain.Hash {
 	return domain.SideEffectOpID(domain.ID(seed), 1, domain.ActionPush, seed)
 }
 
-// smallDelivery stores d as delivered with a change small enough to need no reviewer.
+// smallDelivery stores d as delivered with a change small enough to need no reviewer, proven by a fail_on_base check.
 func (tx *fakeTx) smallDelivery(d domain.Dossier, now time.Time) domain.Dossier {
 	tier := domain.ComplexityS
 	d.ComplexityTier, d.State = &tier, domain.DossierDelivered
 	d.Delivery = &domain.Delivery{ArtifactSHA256: hashHex("delivery"), IntentRev: d.Intent.Rev, DeliveredAt: now}
+	var checkID domain.ID
+	d.Intent.Acceptance = append([]domain.Check(nil), d.Intent.Acceptance...)
+	for i := range d.Intent.Acceptance {
+		if d.Intent.Acceptance[i].Required && d.Intent.Acceptance[i].Kind == domain.CheckProbe {
+			d.Intent.Acceptance[i].FailOnBase = true
+			checkID = d.Intent.Acceptance[i].ID
+			break
+		}
+	}
+	if checkID == "" {
+		checkID = "chk-fob"
+		d.Intent.Acceptance = append(d.Intent.Acceptance, domain.Check{ID: checkID, Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true})
+	}
 	tx.dossiers[d.ID] = d
-	tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &d.ID, Detail: domain.EventDetail{
-		ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
-		Changes:        []domain.FieldChange{{Field: FileStatsField, After: []byte(`[{"path":"a.go","added":1}]`)}},
-	}})
+	probeID := domain.ID("probe-" + string(d.ID))
+	tx.probes = append(tx.probes, domain.ProbeResult{
+		ID: probeID, DossierID: d.ID, IntentRev: d.Intent.Rev, DeliverySHA256: d.Delivery.ArtifactSHA256,
+		CheckID: checkID, RunID: "verify-1", Result: domain.VerificationPass, RecordedAt: now,
+	})
+	tx.audit = append(tx.audit,
+		domain.AuditRow{Kind: domain.EventRunCompleted, DossierID: &d.ID, Detail: domain.EventDetail{
+			ArtifactHashes: []domain.Hash{d.Delivery.ArtifactSHA256},
+			Changes:        []domain.FieldChange{{Field: FileStatsField, After: []byte(`[{"path":"a.go","added":1}]`)}},
+		}},
+		domain.AuditRow{Kind: domain.EventProbeRecorded, EntityID: probeID, DossierID: &d.ID},
+	)
 	return d
 }
 

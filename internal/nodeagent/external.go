@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,8 +161,10 @@ func (a *agent) askExternal(ctx context.Context) error {
 			watch.failures++
 			if err == nil {
 				watch.failures = 0
-			} else if answer = (kernel.ResolveSideEffectRequest{}); watch.failures >= externalFailureLimit {
+			} else if _, _, shared := domain.ParseSharedGit(change.PublishTo); !shared && watch.failures >= externalFailureLimit {
 				answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, Reason: "external_unreachable"}
+			} else {
+				answer = kernel.ResolveSideEffectRequest{}
 			}
 			watch.next = a.now().Add(time.Duration(cmp.Or(seconds, externalAskSeconds)) * time.Second)
 			if answer.State != "" {
@@ -198,6 +201,28 @@ func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEff
 // of the change needs no query, except that only a query fills the directory of landed files. It also returns the seconds
 // the publisher wants to be left alone.
 func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) (answer kernel.ResolveSideEffectRequest, seconds int, err error) {
+	if url, branch, ok := domain.ParseSharedGit(change.PublishTo); ok {
+		root := a.repoRoots()[change.RepoID]
+		if root == "" {
+			return answer, 0, fmt.Errorf("repository %q is not configured on node %s", change.RepoID, a.cfg.NodeID)
+		}
+		contains, known, tipOID, err := merge.SharedBranchContains(ctx, root, url, branch, change.LocalRef, change.ExternalRef)
+		if err != nil || !known {
+			return answer, 0, err
+		}
+		if contains {
+			return kernel.ResolveSideEffectRequest{
+				State:     domain.SideEffectCommitted,
+				ResultRef: change.ExternalRef,
+				Reason:    "commit observed on shared branch",
+			}, 0, nil
+		}
+		return kernel.ResolveSideEffectRequest{
+			State:     domain.SideEffectFenceRejected,
+			ResultRef: tipOID,
+			Reason:    "commit absent from shared branch",
+		}, 0, nil
+	}
 	observe, err := os.MkdirTemp("", "teuet-observed-*")
 	if err != nil {
 		return answer, 0, err
@@ -240,7 +265,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 	root := call.Repository
 	out := kernel.ResolveSideEffectRequest{Comments: reply.Comments, State: domain.SideEffectOutcomeUnknown, ResultRef: reply.ExternalRef, Reason: reply.Reason}
 	if reply.ObservedCommit != "" && (reply.State == plugin.PublisherSubmitted || reply.State == plugin.PublisherCommitted) {
-		delivery, err := plugin.ReadCommit(a.cfg.CASRoot, change.DeliverySHA256)
+		delivery, err := a.readCommit(ctx, change.DeliverySHA256)
 		if err != nil {
 			return out, err
 		}
@@ -249,7 +274,7 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 			return out, err
 		}
 		if !same {
-			content, err := plugin.PutCommit(a.cfg.CASRoot, reply.ObservedCommit)
+			content, err := a.putCommit(reply.ObservedCommit)
 			if err != nil {
 				return out, err
 			}
@@ -292,7 +317,7 @@ func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.Resol
 			out.RepoDeliveries[i].CommitSHA256 = out.ObservedArtifact.SHA256
 		}
 	}
-	manifest, err := plugin.PutDelivery(a.cfg.CASRoot, out.RepoDeliveries)
+	manifest, err := a.putDelivery(out.RepoDeliveries)
 	out.ObservedFiles, out.ObservedArtifact = []domain.Artifact{*out.ObservedArtifact}, &manifest
 	return err
 }

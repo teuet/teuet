@@ -236,6 +236,8 @@ type NowView struct {
 	BudgetCapped bool `json:"budget_capped"`
 	// Coverage aggregates the unavailable and stale readings above; empty means every tracked value is measured and fresh.
 	Coverage []CoverageGap `json:"coverage"`
+	// Warnings lists operator-visible configuration warnings (e.g. a repository served by several nodes without a shared target).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // CoverageGap names one reading that is unavailable (Reason set) or measured but Stale (SPEC §1.3 K7).
@@ -297,11 +299,13 @@ type DossierView struct {
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
-	LiveMessages []Steer          `json:"live_messages"`
-	Findings     []AuditFinding   `json:"findings"`
-	Cost         Reading[float64] `json:"cost"`
-	Change       *ChangeSummary   `json:"change,omitempty"`
-	Evidence     Evidence         `json:"evidence"`
+	LiveMessages []Steer `json:"live_messages"`
+	// Actions lists what L0, L2 and the planners last did about the item, and why.
+	Actions  []ItemAction     `json:"actions,omitempty"`
+	Findings []AuditFinding   `json:"findings"`
+	Cost     Reading[float64] `json:"cost"`
+	Change   *ChangeSummary   `json:"change,omitempty"`
+	Evidence Evidence         `json:"evidence"`
 	// StageArtifacts groups the dossier's CAS artifacts by the pipeline stage and run that
 	// produced them (SPEC §1.3 K4, §14.1): the detail panel lists each stage's evidence without
 	// deriving the run -> stage mapping itself.
@@ -655,6 +659,8 @@ type BoardView struct {
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
 	Archived []BoardLane  `json:"archived"`
 	Status   []StatusLine `json:"status"`
+	// Known is the space's current "what holds now" page, nil when empty.
+	Known *KnownPage `json:"known,omitempty"`
 }
 
 // MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).

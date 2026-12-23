@@ -256,7 +256,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		if res.Queued {
 			t.Fatalf("worker unexpectedly moved to %s/%s", res.Run.Runtime, res.Run.PoolID)
 		}
-		if res.WaitReason != domain.WaitQuota || res.Cause != string(RejectQuota) {
+		if res.WaitReason != domain.WaitQuota || res.Cause != "waiting for quota of pool-bob (bob-rt)" {
 			t.Fatalf("wait = %s, cause = %s, want quota/%s", res.WaitReason, res.Cause, RejectQuota)
 		}
 	})
@@ -316,7 +316,7 @@ func TestRequiredRuntimeRestrictsWorkers(t *testing.T) {
 		if res.Queued {
 			t.Fatalf("worker unexpectedly moved to %s/%s", res.Run.Runtime, res.Run.PoolID)
 		}
-		if res.WaitReason != domain.WaitQuota || res.Cause != string(RejectQuota) {
+		if res.WaitReason != domain.WaitQuota || res.Cause != "waiting for quota of pool-bob (bob-rt)" {
 			t.Fatalf("wait = %s, cause = %s, want quota/%s", res.WaitReason, res.Cause, RejectQuota)
 		}
 	})

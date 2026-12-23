@@ -332,12 +332,16 @@ reminder to the attention view until the declaration is finished.
 
 ## 5. Landing confirmed work upstream
 
-A reviewed branch merges into the node checkout's **local** `main`. To land work
-in a review system or another external place, give the repository a target:
-teuet then publishes each reviewed delivery through a publisher and follows it
-until it lands. [Setup](SETUP.md#publish-to-an-external-system) shows how, and
+Without a registered target, a reviewed branch merges into the node checkout's
+**local** `main` and nothing is pushed. When several machines share one
+repository, register a shared Git branch (`--target "main:git=<URL>#main"`):
+nodes fetch before work, replay and run combined tests on the newest tip, and
+fast-forward push with the node user's Git configuration and credentials (never
+`--force`). To land work in a review system or another external place, give the
+repository a publisher target instead (`--target "main:<publisher>=<target>"`).
+[Setup](SETUP.md#publish-to-an-external-system) shows both, and
 `teuet publisher check` [checks a publisher](EXTENSIONS.md#check-a-publisher)
-before you use it. teuet itself never pushes to a Git remote.
+before you use it.
 
 ## 6. Security checklist
 

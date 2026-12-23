@@ -616,3 +616,53 @@ func TestAgyUsageIncludesCacheReadTokens(t *testing.T) {
 		t.Fatalf("usage events = %v, want [33984] (input + output + cache_read_tokens)", usages)
 	}
 }
+
+//go:embed testdata/continued_session.jsonl
+var capturedAgyContinuedSession string
+
+func TestAgyContinuedSessionAndBeforeFirstWrite(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(capturedAgyContinuedSession), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("continued_session.jsonl lines = %d, want 4", len(lines))
+	}
+	turn1 := runAgyTranscript(t, strings.Join(lines[:2], "\n")+"\n")
+	turn2 := runAgyTranscript(t, strings.Join(lines[2:], "\n")+"\n")
+	var u1, u2 *plugin.Usage
+	for _, ev := range turn1 {
+		if ev.Usage != nil {
+			u1 = ev.Usage
+		}
+	}
+	for _, ev := range turn2 {
+		if ev.Usage != nil {
+			u2 = ev.Usage
+		}
+	}
+	if u1 == nil || u2 == nil {
+		t.Fatalf("missing usage: turn1=%+v turn2=%+v", u1, u2)
+	}
+	// Real agy result.usage on turn 2 is cumulative across both turns:
+	// input: 16887 + 2431 = 19318, output: 25 + 24 = 49, cache_read: 0 + 14691 = 14691, turns: 1 -> 2.
+	if *u1.Input != 16887 || *u1.Output != 25 || *u1.Turns != 1 {
+		t.Fatalf("turn1 usage = %+v", u1)
+	}
+	if *u2.Input != 19318 || *u2.Output != 49 || *u2.CacheRead != 14691 || *u2.Turns != 2 {
+		t.Fatalf("turn2 cumulative usage = %+v", u2)
+	}
+
+	// Verify BeforeFirstWrite is captured when a file-writing tool follows step_update usage.
+	withWrite := `{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000002","step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":500,"output_tokens":50,"cache_read_tokens":0,"total_tokens":550}}}
+{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000002","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"write_file"}}
+{"event":"step_update","step_update":{"conversation_id":"00000000-0000-4000-8000-000000000002","step_index":3,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":300,"output_tokens":50,"cache_read_tokens":0,"total_tokens":350}}}
+{"event":"result","result":{"conversation_id":"00000000-0000-4000-8000-000000000002","status":"SUCCESS","response":"done","num_turns":1,"usage":{"input_tokens":800,"output_tokens":100,"cache_read_tokens":0,"total_tokens":900}}}
+`
+	var uWrite *plugin.Usage
+	for _, ev := range runAgyTranscript(t, withWrite) {
+		if ev.Usage != nil {
+			uWrite = ev.Usage
+		}
+	}
+	if uWrite == nil || uWrite.BeforeFirstWrite == nil || *uWrite.BeforeFirstWrite != 550 {
+		t.Fatalf("BeforeFirstWrite = %+v, want 550", uWrite)
+	}
+}

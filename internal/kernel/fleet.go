@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -538,15 +539,12 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if s.cfg.Dispatch == nil {
 		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
-	var at time.Time
-	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
-		at = c.at
+	return write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
 			return PullLeaseResult{}, err
 		}
-		if err := c.requireActiveNode(req.NodeID); errors.Is(err, ErrForbidden) {
-			return PullLeaseResult{Leased: false}, nil
-		} else if err != nil {
+		retired, err := c.retiredNodes()
+		if err != nil || retired[req.NodeID] != nil {
 			return PullLeaseResult{}, err
 		}
 		pools, err := c.currentPools()
@@ -554,13 +552,11 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		pulled, err := s.cfg.Dispatch.Pull(ctx, c.tx, dispatch.PullRequest{
-			Target:       req.Target,
-			NodeID:       req.NodeID,
-			Pools:        pools,
-			Now:          c.at,
-			Idle:         s.idleNodes(c.at),
-			OnlyRoles:    req.OnlyRoles,
-			ExcludeRoles: req.ExcludeRoles,
+			Target:   req.Target,
+			NodeID:   req.NodeID,
+			Pools:    pools,
+			Now:      c.at,
+			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -590,9 +586,11 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Run:             run,
 			LeaseNonce:      pulled.LeaseNonce,
 			Brief:           pulled.Brief,
+			SpaceContext:    pulled.SpaceContext,
 			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,
+			SharedTargets:   pulled.SharedTargets,
 			RepoDirs:        pulled.RepoDirs,
 			Place:           pulled.Place,
 			DeliverySHA256s: pulled.DeliverySHA256s,
@@ -602,34 +600,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Reference:       pulled.Reference,
 		}, nil
 	})
-	// Only an ordinary pull speaks for model runs, not a merge-only or an acceptance pull.
-	if err == nil && req.Target == nil && len(req.OnlyRoles) == 0 {
-		s.recordPull(req.NodeID, result.Leased, at)
-	}
-	return result, err
-}
-
-// recordPull remembers that a node has room after a pull that found nothing, and forgets it
-// after a filled one. Like batchSuite it is a hint in memory, not ledger state.
-func (s *service) recordPull(node domain.ID, leased bool, at time.Time) {
-	s.emptyPullsMu.Lock()
-	defer s.emptyPullsMu.Unlock()
-	if leased {
-		delete(s.emptyPulls, node)
-	} else {
-		s.emptyPulls[node] = at
-	}
-}
-
-// idleNodes names the nodes whose last pull found nothing and that have not missed the next one.
-func (s *service) idleNodes(now time.Time) map[domain.ID]bool {
-	s.emptyPullsMu.Lock()
-	defer s.emptyPullsMu.Unlock()
-	idle := make(map[domain.ID]bool, len(s.emptyPulls))
-	for node, at := range s.emptyPulls {
-		idle[node] = now.Before(at.Add(dispatch.IdlePullMax + dispatch.IdlePullMargin))
-	}
-	return idle
 }
 
 func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req HeartbeatRequest) (HeartbeatResult, error) {
@@ -776,13 +746,14 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if observer {
 			err = s.db.RecordObserverHeartbeat(ctx, req.NodeID, req.Build, version, upgradePolicy, req.Draining, at)
 		} else {
-			err = s.db.RecordHeartbeat(ctx, req.NodeID, req.Build, req.Instance, version, upgradePolicy, req.Draining, at, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
+			hb := domain.NodeHeartbeat{
+				NodeID: req.NodeID, Build: req.Build, Instance: req.Instance, Version: version, UpgradePolicy: upgradePolicy,
+				Draining: req.Draining, LastSeenAt: at, Capacity: req.Capacity,
+			}
+			err = s.db.RecordHeartbeat(ctx, hb, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
 		}
 		if err != nil {
 			return HeartbeatResult{}, err
-		}
-		if !observer && !drainingSuperseded && (hasText(req.RunLimit) || req.Draining) {
-			s.setNodeRunLimit(req.NodeID, req.RunLimit)
 		}
 	}
 	currentInstance := priorHB.Instance
@@ -1212,9 +1183,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 		!hasText(string(req.Decision.DossierID)) || req.Decision.BaseRev <= 0 {
 		return ApplyCoordinatorDecisionResult{}, invalid("coordinator decision requires run, epoch, dossier, and base revision")
 	}
-	switch req.Decision.Decision {
-	case domain.CoordPatch, domain.CoordRedesign, domain.CoordEscalateIntent, domain.CoordStop:
-	default:
+	if !req.Decision.Decision.Valid() {
 		return ApplyCoordinatorDecisionResult{}, invalid("unknown coordinator decision action")
 	}
 	if req.Decision.FailureClass != "" && !req.Decision.FailureClass.Valid() {
@@ -1223,6 +1192,22 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 	if s.cfg.Coord == nil {
 		return ApplyCoordinatorDecisionResult{}, invalid("coordinator processor is unavailable")
 	}
+	result, err := s.applyCoordinatorDecision(ctx, actor, req)
+	var refused l2Refusal
+	if !errors.As(err, &refused) {
+		return result, err
+	}
+	// Nothing of the refused decision was written. The supervisor gets it with both reasons.
+	req.Decision = domain.CoordinatorDecision{
+		DossierID: req.Decision.DossierID, BaseRev: req.Decision.BaseRev, Decision: domain.CoordEscalateIntent,
+		Brief: fmt.Sprintf("L0 refused %s: %v. L2 wanted it because: %s", req.Decision.Decision, refused, req.Decision.Reason()),
+	}
+	result, err = s.applyCoordinatorDecision(ctx, actor, req)
+	result.Refused = refused.Error()
+	return result, err
+}
+
+func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Principal, req ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error) {
 	return write(ctx, s, actor, func(c command) (ApplyCoordinatorDecisionResult, error) {
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
@@ -1243,7 +1228,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			if d, err = c.holdForWakeBudget(d); err != nil {
+			if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
 			res.CurrentRev = d.Rev
@@ -1311,12 +1296,29 @@ type coordEffects struct {
 }
 
 func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, run domain.Run, d domain.Dossier, decision domain.CoordinatorDecision, now time.Time) (domain.Dossier, *domain.Attempt, error) {
-	cmd := command{s: c.s, ctx: ctx, tx: tx, actor: c.actor, at: utc(now)}
+	cmd := command{s: c.s, ctx: ctx, tx: tx, actor: domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, at: utc(now)}
 	if d.Rev != decision.BaseRev {
 		return domain.Dossier{}, nil, store.ErrConflict
 	}
 	if domain.TerminalState(d.State) {
 		return domain.Dossier{}, nil, invalid("terminal dossier")
+	}
+	var refused error
+	switch decision.Decision {
+	case domain.CoordEscalateIntent:
+	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
+		refused = cmd.refuseOverruledRework(d, decision.Decision)
+	default:
+		var saved domain.Dossier
+		if saved, refused = cmd.applyL2Action(d, decision); refused == nil {
+			return saved, nil, nil
+		}
+	}
+	if errors.Is(refused, ErrInvalid) || errors.Is(refused, ErrForbidden) || errors.Is(refused, store.ErrConflict) || errors.Is(refused, store.ErrNotFound) {
+		refused = l2Refusal{refused}
+	}
+	if refused != nil {
+		return domain.Dossier{}, nil, refused
 	}
 	fc := decision.FailureClass
 	if fc == "" {
@@ -1373,7 +1375,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		CountsAgainstBudget: counts,
 		RouterStateVer:      run.RouterStateVer,
 		PolicyPackVer:       d.PolicyPackVer,
-		DecidedBy:           domain.Principal{ID: run.ID, Kind: domain.PrincipalRun},
+		DecidedBy:           cmd.actor,
 	}
 
 	next := d
@@ -1425,7 +1427,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		var asked bool
 		if saved, asked, err = cmd.askRegressions(saved); err == nil && !asked {
 			err = cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
-				l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3"), "retry")
+				l3HoldAskQuestion(saved, "L2 escalated the item to L3"), "retry")
 		}
 		if err != nil {
 			return domain.Dossier{}, nil, err
@@ -1638,7 +1640,7 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := c.holdForWakeBudget(d); err != nil {
+		if _, err := c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
 			return err
 		}
 	}
@@ -1790,6 +1792,16 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		return c.escalateReworkCap(d, detail)
 	}
 	if c.s.cfg.Dispatch != nil && !domain.TerminalState(d.State) && d.State != domain.DossierParked {
+		switches, err := c.l2Switches()
+		if err != nil {
+			return err
+		}
+		if off, err := c.l2OffFor(d, switches); err != nil {
+			return err
+		} else if off != "" {
+			_, err = c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline)
+			return err
+		}
 		configured, err := c.coordinatorPoolConfigured()
 		if err != nil {
 			return err
@@ -1833,7 +1845,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		if err != nil {
 			return err
 		}
-		_, err = c.holdForWakeBudget(d)
+		_, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted")
 		return err
 	}
 	if res.Trigger != nil && (d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered) {
@@ -1911,16 +1923,17 @@ func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 	return fmt.Sprintf("%s for %q without a confirmed delivery. Retry?", headline, d.Intent.Goal)
 }
 
-// holdForWakeBudget holds the item on L3 once its L2 wake budget is spent (SPEC §4.2).
-func (c command) holdForWakeBudget(d domain.Dossier) (domain.Dossier, error) {
+// holdForSupervisor gives the supervisor an event that L2 does not handle: its wakes are spent, or
+// it is off (SPEC §4.2).
+func (c command) holdForSupervisor(d domain.Dossier, prefix, headline string) (domain.Dossier, error) {
 	if d, asked, err := c.askRegressions(d); asked || err != nil {
 		return d, err
 	}
-	d, err := c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
+	d, err := c.setWaiting(d, domain.WaitL3, strings.TrimSuffix(prefix, ":"))
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return d, c.openHoldAsk(d, domain.L2WakeBudgetAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 wake budget exhausted"), "retry")
+	return d, c.openHoldAsk(d, prefix+string(d.ID), l3HoldAskQuestion(d, headline), "retry")
 }
 
 // holdForRefusal holds the item on L3 after the model platforms refused it in role (SPEC §4.5).
@@ -1945,6 +1958,13 @@ func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
+	if isEscalated(key) {
+		analysis, err := c.l2Analysis(d)
+		if err != nil {
+			return err
+		}
+		question += analysis
+	}
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,
@@ -2046,6 +2066,16 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		if err := c.resumeRevisedWorker(*dp, &req); err != nil {
 			return dispatch.EnqueueResult{}, err
 		}
+		if req.ResumeRunID != "" && (req.Cause == "" || req.Cause == domain.RunCauseFirst) {
+			req.Cause = domain.RunCauseGoalChanged
+		}
+	}
+	if req.Cause == "" {
+		cause, err := c.inferRunCause(dp, req)
+		if err != nil {
+			return dispatch.EnqueueResult{}, err
+		}
+		req.Cause = cause
 	}
 
 	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
@@ -2091,15 +2121,92 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	return res, nil
 }
 
+// inferRunCause derives why L0 is queueing a run when the caller did not set an explicit cause.
+func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) (domain.RunCause, error) {
+	if req.FailoverFrom != nil {
+		return domain.RunCauseInterrupted, nil
+	}
+	if dp == nil || req.Role != domain.RunWorker || req.ShadowProposalID != nil {
+		return domain.RunCauseFirst, nil
+	}
+	runs, err := c.tx.Runs(c.ctx, &dp.ID)
+	if err != nil {
+		return "", err
+	}
+	var last *domain.Run
+	for i := range runs {
+		r := &runs[i]
+		if r.Role != domain.RunWorker || r.ShadowProposalID != nil {
+			continue
+		}
+		if last == nil || r.StartedAt.After(last.StartedAt) || (r.StartedAt.Equal(last.StartedAt) && r.ID > last.ID) {
+			last = r
+		}
+	}
+	if last == nil {
+		return domain.RunCauseFirst, nil
+	}
+	if last.IntentRev != dp.Intent.Rev {
+		return domain.RunCauseGoalChanged, nil
+	}
+	if dp.Delivery != nil && dp.Delivery.IntentRev == dp.Intent.Rev {
+		verdicts, err := c.tx.Verdicts(c.ctx, dp.ID)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(verdicts, func(v domain.Verdict) bool {
+			return v.IntentRev == dp.Intent.Rev && v.ArtifactSHA256 == dp.Delivery.ArtifactSHA256 &&
+				v.Decision == domain.DecisionReject && v.DeniedAt == nil
+		}) {
+			return domain.RunCauseRejected, nil
+		}
+		probes, err := c.tx.ProbeResults(c.ctx, dp.ID)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(probes, func(p domain.ProbeResult) bool {
+			return p.IntentRev == dp.Intent.Rev && p.DeliverySHA256 == dp.Delivery.ArtifactSHA256 && p.Result == domain.VerificationFail
+		}) {
+			return domain.RunCauseFailedCheck, nil
+		}
+	}
+	if last.Outcome != nil && (*last.Outcome == domain.RunCancelled || *last.Outcome == domain.RunLeaseLost || *last.Outcome == domain.RunFailed) {
+		return domain.RunCauseInterrupted, nil
+	}
+	if req.Provenance == domain.RunFromRework || req.Provenance == domain.RunFromAudit {
+		return domain.RunCauseRejected, nil
+	}
+	if req.Provenance == domain.RunFromSteer {
+		return domain.RunCauseGoalChanged, nil
+	}
+	return domain.RunCauseFirst, nil
+}
+
 const (
-	mergeScopeAskPrefix      = dispatch.MergeScopeRejected + ":"
-	mergeRetryLimitAskPrefix = dispatch.MergeRetryLimit + ":"
+	mergeScopeAskPrefix         = dispatch.MergeScopeRejected + ":"
+	mergeRetryLimitAskPrefix    = dispatch.MergeRetryLimit + ":"
+	mergeRemoteRefusedAskPrefix = dispatch.MergeRemoteRefused + ":"
 )
 
 func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
 	question := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
-	if reason == dispatch.MergeScopeRejected {
+	switch reason {
+	case dispatch.MergeScopeRejected:
 		question = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
+	case dispatch.MergeRemoteRefused:
+		detail := ""
+		if effects, err := c.tx.SideEffects(c.ctx, &d.ID); err == nil {
+			for _, se := range effects {
+				if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && strings.HasPrefix(se.Reason, merge.ReasonRemoteRefused) {
+					detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(se.Reason, merge.ReasonRemoteRefused), ":"))
+				}
+			}
+		}
+		question = "The remote refused the push and did not land it."
+		if detail != "" {
+			question = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
+		}
+		question += " Fix the remote rights, branch protection, hook, or target before retrying."
 	}
 	return c.openMergeAsk(d, fmt.Sprintf("%s:%s:%d", reason, d.ID, d.Intent.Rev), question)
 }
@@ -2126,6 +2233,7 @@ func (c command) withdrawMergeAsks(id domain.ID) error {
 	for _, ask := range asks {
 		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeAskPrefix+string(id)) ||
 			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id)) ||
+			strings.HasPrefix(ask.RootCauseKey, mergeRemoteRefusedAskPrefix+string(id)) ||
 			strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix)
 		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue

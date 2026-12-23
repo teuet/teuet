@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -34,6 +35,11 @@ func TestGrantedL3AnswersPostMergeAsk(t *testing.T) {
 		t.Run(option, func(t *testing.T) {
 			ff, d, ask, grant := l3RegressionFixture(t, "acceptance", []domain.ID{"repo-1"})
 			ctx := t.Context()
+			ff.svc.(*service).cfg.Notifier = func(context.Context, domain.InboxTier, string) (bool, string, error) {
+				return true, "", nil
+			}
+			check(t, ff.svc.Sweep(ctx))
+			ff.clock.at = ff.clock.at.Add(24 * time.Hour)
 
 			answered := unwrap(answerAs(ff, ask, option, "flaky check, merge is sound"))(t)
 			equal(t, "ask answered", answered.State, domain.AskAnswered)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
 )
@@ -17,7 +18,7 @@ func settingOperation(p *options, name string, args []string) (parsedOp, error) 
 		after = repeated(p, "after", "item that has to land before (repeatable; replaces the present order), or none to clear", nonempty[domain.ID])
 		at = p.String("at", "start", "what waits: start, or merge to write, review and check meanwhile")
 	case "limit":
-		p.positionalUsage, p.maxPositional = "<key result or runtime> <n>|none", 2
+		p.positionalUsage, p.maxPositional = "<key result, runtime or node/ID> <n>|none", 2
 	}
 	reason := p.String("reason", "", "why, kept with who and when")
 	pin := p.Bool("pin", false, "keep the coordinator and other supervisors from changing it")
@@ -49,7 +50,13 @@ func settingOperation(p *options, name string, args []string) (parsedOp, error) 
 	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
 		target, set := domain.ID(p.positionals[0]), domain.Setting{Reason: *reason, Pin: *pin}
 		if name == "limit" {
-			if kr, err := resolveID(ctx, s, domain.EntityKeyResult, target); err == nil {
+			if id, node := strings.CutPrefix(string(target), "node/"); node {
+				resolved, err := resolveID(ctx, s, domain.EntityNode, domain.ID(id))
+				if err != nil {
+					return opResult{}, err
+				}
+				target = "node/" + resolved
+			} else if kr, err := resolveID(ctx, s, domain.EntityKeyResult, target); err == nil {
 				target = kr // otherwise a runtime, or L0 refuses the name
 			}
 			if err := s.l0.SetRunLimit(ctx, s.actor, target, most, set); err != nil {
@@ -80,5 +87,33 @@ func settingOperation(p *options, name string, args []string) (parsedOp, error) 
 			return summary(d, "%s waits for no other item", shortID(id)), nil
 		}
 		return summary(d, "%s: its %s waits for %s", shortID(id), *at, formatShortIDs(firsts)), nil
+	})
+}
+
+// l2Operation parses `teuet l2 off|on` (SPEC §4.2).
+func l2Operation(p *options, args []string) (parsedOp, error) {
+	p.positionalUsage, p.maxPositional = "off|on <objective, key result or item>", 2
+	reason := p.String("reason", "", "why, kept with who and when")
+	return p.build(args, func() error {
+		if len(p.positionals) != 2 || p.positionals[0] != "off" && p.positionals[0] != "on" {
+			return errors.New("usage: teuet l2 " + p.positionalUsage)
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		scope := domain.ID(p.positionals[1])
+		for _, kind := range []domain.EntityKind{domain.EntityDossier, domain.EntityKeyResult, domain.EntityObjective} {
+			id, err := resolveID(ctx, s, kind, scope)
+			if err != nil {
+				return opResult{}, err
+			}
+			if id != scope {
+				scope = id
+				break
+			}
+		}
+		if err := s.l0.SwitchL2(ctx, s.actor, scope, p.positionals[0] == "on", domain.Setting{Reason: *reason}); err != nil {
+			return opResult{}, err
+		}
+		return summary(success{true}, "L2 is %s for %s", p.positionals[0], p.positionals[1]), nil
 	})
 }
