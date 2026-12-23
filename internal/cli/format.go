@@ -186,6 +186,9 @@ func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
 			if w.CancelledDependency() {
 				fmt.Fprintf(&b, "  reason=dependency %s is cancelled", shortID(w.Detail.Ref))
 			}
+			if also := alsoOrdered(&w.DossierWait); also != "" {
+				fmt.Fprintf(&b, "  also=%s", also)
+			}
 			b.WriteByte('\n')
 			// A delivered item can also wait for a reviewer, a check or the external system.
 			if w.State == domain.DossierDelivered && w.WaitingOn == domain.WaitHuman {
@@ -448,6 +451,9 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	if len(d.DependsOn) > 0 {
 		fmt.Fprintf(&b, "  Depends on: %s\n", formatShortIDs(d.DependsOn))
 	}
+	if len(d.MergeAfter) > 0 {
+		fmt.Fprintf(&b, "  Only the merge waits for: %s\n", formatShortIDs(d.MergeAfter))
+	}
 	if len(d.RepoTargets) > 0 {
 		targets := mapList(d.RepoTargets, func(t domain.RepoTarget) string {
 			text := shortID(t.RepoID)
@@ -511,11 +517,30 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	return b.String()
 }
 
+func orderText(state domain.DossierState, on *domain.WaitDetail) string {
+	return fmt.Sprintf("%s after %s (%s)", pick(state == domain.DossierDelivered, "merge", "start"), shortID(on.Ref), on.Token)
+}
+
+// alsoOrdered words the order that holds an item beside its main wait.
+func alsoOrdered(w *domain.DossierWait) string {
+	if w == nil || w.WaitingOn == domain.WaitDeps || w.SecondaryDetail == nil || w.SecondaryDetail.Ref == "" {
+		return ""
+	}
+	return orderText(w.State, w.SecondaryDetail)
+}
+
 func routingWaitText(w *domain.DossierWait) string {
 	if w == nil || w.Detail == nil {
 		return ""
 	}
 	token := w.Detail.Token
+	if w.WaitingOn == domain.WaitDeps && w.Detail.Ref != "" && !w.CancelledDependency() {
+		return orderText(w.State, w.Detail)
+	}
+	if limit, ok := strings.CutPrefix(token, kernel.LimitWaitPrefix); ok {
+		scope, most, _ := strings.Cut(limit, ":")
+		return fmt.Sprintf("limit %s of %s reached", most, nodeDisplayID(domain.ID(scope)))
+	}
 	if strings.HasPrefix(token, dispatch.RepoWaitPrefix) || strings.HasPrefix(token, dispatch.VendorWaitPrefix) ||
 		strings.HasPrefix(token, kernel.CapabilityWaitPrefix) || token == kernel.NoModelWait ||
 		token == kernel.ApprovalWait {
@@ -558,6 +583,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	}
 	if reason := routingWaitText(view.Wait); reason != "" {
 		fmt.Fprintf(&b, "  Reason:     %s\n", reason)
+	}
+	if also := alsoOrdered(view.Wait); also != "" {
+		fmt.Fprintf(&b, "  Also waits: %s\n", also)
 	}
 
 	if view.Cost.Value != nil {

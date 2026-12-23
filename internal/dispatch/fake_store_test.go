@@ -29,6 +29,7 @@ func (g *seqIDs) NewID() domain.ID {
 type fakeTx struct {
 	store.Tx
 	objectives map[domain.ID]domain.Objective
+	limits     []domain.RunLimit
 	krs        map[domain.ID]domain.KeyResult
 	dossiers   map[domain.ID]domain.Dossier
 	runs       map[domain.ID]domain.Run
@@ -104,6 +105,8 @@ func (f *fakeTx) KeyResult(_ context.Context, id domain.ID) (domain.KeyResult, e
 	}
 	return kr, nil
 }
+
+func (f *fakeTx) RunLimits(context.Context) ([]domain.RunLimit, error) { return f.limits, nil }
 
 func (f *fakeTx) KeyResults(_ context.Context) ([]domain.KeyResult, error) {
 	out := make([]domain.KeyResult, 0, len(f.krs))

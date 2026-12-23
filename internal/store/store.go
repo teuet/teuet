@@ -150,6 +150,7 @@ type Reader interface {
 	// Fleet execution reads (SPEC §4.2, §4.9–§4.10, §7.4, §8.1–§8.5, §9.3, §10.1).
 	Objectives(context.Context) ([]domain.Objective, error)
 	KeyResults(context.Context) ([]domain.KeyResult, error)
+	RunLimits(context.Context) ([]domain.RunLimit, error)
 	FormerHandles(context.Context) ([]domain.FormerHandle, error)
 	Node(context.Context, domain.ID) (domain.Node, error)
 	NodeByTokenHash(context.Context, domain.Hash) (domain.Node, error)
@@ -262,6 +263,7 @@ type Tx interface {
 	InsertDossier(context.Context, domain.Dossier, domain.AuditRow) error
 	UpdateDossier(context.Context, domain.Revision, domain.Dossier, domain.AuditRow) error
 	TouchDossier(context.Context, domain.ID, domain.AuditRow) error
+	SetRunLimit(ctx context.Context, scope domain.ID, limit *domain.RunLimit, e domain.AuditRow) error
 	InsertRun(context.Context, domain.Run, domain.AuditRow) error
 	UpdateRun(context.Context, int64, domain.Run, domain.AuditRow) error
 	InsertArtifact(context.Context, domain.Artifact, domain.AuditRow) error

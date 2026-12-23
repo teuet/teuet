@@ -90,6 +90,10 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	for _, pool := range pools {
 		poolWait[pool.ID] = broker.ProviderWait(pool, at)
 	}
+	reached, err := dispatch.ReachedLimits(ctx, tx, runs)
+	if err != nil {
+		return DetectorResult{}, err
+	}
 	providerWait := make(map[domain.ID]bool)
 	for _, r := range runs {
 		if r.EndedAt != nil || r.LeaseEpoch != 0 {
@@ -105,6 +109,13 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			return DetectorResult{}, err
 		}
 		providerWait[r.ID] = !until.IsZero()
+		if d != nil {
+			limit, err := dispatch.LimitHold(ctx, tx, reached, *d, r, nodes, pools, at)
+			if err != nil {
+				return DetectorResult{}, err
+			}
+			providerWait[r.ID] = providerWait[r.ID] || limit != nil // held on purpose
+		}
 	}
 	activeExecRun := make(map[domain.ID]bool)
 	buildActivity := make(map[domain.ID]*domain.Run)

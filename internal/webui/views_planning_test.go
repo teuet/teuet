@@ -100,7 +100,11 @@ func TestWorkPlanningFields(t *testing.T) {
 		ALTER TABLE key_results DROP COLUMN target_value;
 		ALTER TABLE key_results DROP COLUMN current_value;
 		ALTER TABLE dossiers DROP COLUMN due_on;
-		DELETE FROM schema_migrations WHERE version = 14;
+		ALTER TABLE dossier_dependencies DROP COLUMN kind;
+		ALTER TABLE dossiers DROP COLUMN order_json;
+		ALTER TABLE dossiers DROP COLUMN first_json;
+		DROP TABLE run_limits;
+		DELETE FROM schema_migrations WHERE version >= 14;
 	`)
 	check(previous.Close())
 	check(err)

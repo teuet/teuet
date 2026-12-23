@@ -314,6 +314,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return unclaimedOperation(p, rest)
 	case "route":
 		return routeOperation(p, rest)
+	case "order", "limit", "first":
+		return settingOperation(p, name, rest)
 	case "steer":
 		return steerOperation(p, rest)
 	case "say":

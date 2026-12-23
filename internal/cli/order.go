@@ -1,0 +1,84 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+// settingOperation parses `teuet order`, `limit` and `first` (SPEC §7.3).
+func settingOperation(p *options, name string, args []string) (parsedOp, error) {
+	p.positionalUsage, p.maxPositional = "<item>", 1
+	after, at := &[]domain.ID{}, new(string)
+	switch name {
+	case "order":
+		after = repeated(p, "after", "item that has to land before (repeatable; replaces the present order), or none to clear", nonempty[domain.ID])
+		at = p.String("at", "start", "what waits: start, or merge to write, review and check meanwhile")
+	case "limit":
+		p.positionalUsage, p.maxPositional = "<key result or runtime> <n>|none", 2
+	}
+	reason := p.String("reason", "", "why, kept with who and when")
+	pin := p.Bool("pin", false, "keep the coordinator and other supervisors from changing it")
+	var most *int
+	return p.build(args, func() error {
+		if len(p.positionals) != p.maxPositional {
+			return errors.New("usage: teuet " + name + " " + p.positionalUsage)
+		}
+		if name == "limit" && p.positionals[1] != "none" {
+			n, err := integer(p.positionals[1])
+			if err != nil || n < 0 {
+				return errors.New("the limit is a number from 0, or none")
+			}
+			most = &n
+		}
+		if name != "order" {
+			return nil
+		}
+		if len(*after) == 0 || (*at != "start" && *at != "merge") {
+			return errors.New("order requires --after, and --at takes start or merge")
+		}
+		if slices.Contains(*after, "none") {
+			if len(*after) > 1 {
+				return errors.New("--after none must be used alone")
+			}
+			*after = nil
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		target, set := domain.ID(p.positionals[0]), domain.Setting{Reason: *reason, Pin: *pin}
+		if name == "limit" {
+			if kr, err := resolveID(ctx, s, domain.EntityKeyResult, target); err == nil {
+				target = kr // otherwise a runtime, or L0 refuses the name
+			}
+			if err := s.l0.SetRunLimit(ctx, s.actor, target, most, set); err != nil {
+				return opResult{}, err
+			}
+			return summary(success{true}, "limit of %s set to %s", p.positionals[0], p.positionals[1]), nil
+		}
+		id, err := resolveID(ctx, s, domain.EntityDossier, target)
+		if err != nil {
+			return opResult{}, err
+		}
+		if name == "first" {
+			d, err := s.l0.SetFirst(ctx, s.actor, id, set)
+			return summary(d, "%s comes first in its rank", shortID(id)), notFound(domain.EntityDossier, id, err)
+		}
+		firsts, err := resolveIDs(ctx, s, domain.EntityDossier, *after)
+		if err != nil {
+			return opResult{}, err
+		}
+		d, err := s.l0.Dossier(ctx, id)
+		if err == nil {
+			d, err = s.l0.SetDependencies(ctx, s.actor, id, d.Rev, domain.Order{After: firsts, AtMerge: *at == "merge", Setting: set})
+		}
+		if err != nil {
+			return opResult{}, notFound(domain.EntityDossier, id, err)
+		}
+		if len(firsts) == 0 {
+			return summary(d, "%s waits for no other item", shortID(id)), nil
+		}
+		return summary(d, "%s: its %s waits for %s", shortID(id), *at, formatShortIDs(firsts)), nil
+	})
+}

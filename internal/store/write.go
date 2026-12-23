@@ -507,15 +507,17 @@ func dossierValues(d domain.Dossier) []any {
 		d.MinModelTier, jsonColumn{value: d.RequiredCapabilities, nullable: true},
 		parkKind, parkText, reactivate,
 		d.Approach, d.Priority, deliveryHash, deliveryRev, delivered, unixMicro(d.ConfirmedAt), d.ConfirmBasis,
-		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, nullString(d.Alias), d.FoldedInto, nullString(d.DueOn), d.LastEventAt.UnixMicro()}
+		d.CreatedBy.ID, d.CreatedBy.Kind, d.CreatedAt.UnixMicro(), d.Ordinal, d.Handle.Handle, nullString(d.Alias), d.FoldedInto, nullString(d.DueOn),
+		jsonColumn{value: d.Order, nullable: true}, jsonColumn{value: d.First, nullable: true}, d.LastEventAt.UnixMicro()}
 }
 
-type memberTable struct{ table, owner, member string }
+type memberTable struct{ table, owner, member, filter string }
 
 var (
-	dependencies = memberTable{"dossier_dependencies", "dossier_id", "depends_on_id"}
-	askMembers   = memberTable{"ask_dossiers", "ask_id", "dossier_id"}
-	alertMembers = memberTable{"alert_dossiers", "alert_id", "dossier_id"}
+	dependencies      = memberTable{table: "dossier_dependencies", owner: "dossier_id", member: "depends_on_id"}
+	mergeDependencies = memberTable{table: "dossier_dependencies", owner: "dossier_id", member: "depends_on_id", filter: " AND kind = 'merge'"}
+	askMembers        = memberTable{table: "ask_dossiers", owner: "ask_id", member: "dossier_id"}
+	alertMembers      = memberTable{table: "alert_dossiers", owner: "alert_id", member: "dossier_id"}
 )
 
 func (t *ledgerTx) insertWithMembers(ctx context.Context, table, columns string, values []any,
@@ -561,7 +563,11 @@ func (t *ledgerTx) InsertDossier(ctx context.Context, d domain.Dossier, e domain
 		if d.Rev != 1 || d.Intent.Rev != 1 {
 			return false, ErrConflict
 		}
-		return t.insertWithMembers(ctx, "dossiers", dossierColumns, dossierValues(d), dependencies, d.ID, d.DependsOn)
+		inserted, err := t.insertWithMembers(ctx, "dossiers", dossierColumns, dossierValues(d), dependencies, d.ID, d.DependsOn)
+		if err != nil {
+			return false, err
+		}
+		return inserted, t.syncMergeKind(ctx, d, inserted)
 	})
 }
 
@@ -579,8 +585,42 @@ func (t *ledgerTx) UpdateDossier(ctx context.Context, base domain.Revision, d do
 		if err != nil {
 			return false, err
 		}
-		_, err = t.syncMembers(ctx, dependencies, d.ID, d.DependsOn, true)
-		return changed, err
+		if _, err = t.syncMembers(ctx, dependencies, d.ID, d.DependsOn, true); err != nil {
+			return false, err
+		}
+		return changed, t.syncMergeKind(ctx, d, true)
+	})
+}
+
+// syncMergeKind marks the dependencies of d that hold only its merge, under the replay rule of syncMembers.
+func (t *ledgerTx) syncMergeKind(ctx context.Context, d domain.Dossier, canChange bool) error {
+	var current []domain.ID
+	err := t.tx.QueryRowContext(ctx, t.tx.selectIDs(mergeDependencies, "?"), d.ID).Scan(jsonColumn{value: &current})
+	if err != nil || slices.Equal(current, d.MergeAfter) {
+		return err
+	}
+	if !canChange {
+		return ErrConflict
+	}
+	for _, id := range d.DependsOn {
+		var kind any
+		if slices.Contains(d.MergeAfter, id) {
+			kind = "merge"
+		}
+		if _, err := t.tx.ExecContext(ctx, "UPDATE dossier_dependencies SET kind = ? WHERE dossier_id = ? AND depends_on_id = ?", kind, d.ID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetRunLimit writes the limit of scope, or removes it when limit is nil.
+func (t *ledgerTx) SetRunLimit(ctx context.Context, scope domain.ID, limit *domain.RunLimit, e domain.AuditRow) error {
+	return t.change(ctx, e, domain.EntityLimit, scope, nil, func() (bool, error) {
+		if limit == nil {
+			return t.execChanged(ctx, "DELETE FROM run_limits WHERE scope = ?", scope)
+		}
+		return t.upsert(ctx, "run_limits", runLimitColumns, []any{scope, limit.Max, jsonColumn{value: limit.Setting}})
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -310,13 +311,16 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		// mergeHolds needs every item's runs to tell whether a claim it finds is held by
+		// runHolds needs every item's runs to tell whether a claim it finds is held by
 		// another active leased merge run (SPEC §4.9).
 		allRuns, err := r.Runs(ctx, nil)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		holds := mergeHolds(map[domain.ID]domain.Dossier{d.ID: d}, allRuns, claims)
+		holds, err := runHolds(ctx, r, map[domain.ID]domain.Dossier{d.ID: d}, allRuns, claims, asOf)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		var wait *domain.DossierWait
 		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
 			if err := markVendorWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf); err != nil {
@@ -578,7 +582,7 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		}
 		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 			domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
-			domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventIntentRevised,
+			domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventIntentRevised,
 			domain.EventObservationRecorded, domain.EventUnclaimedDetected, domain.EventRunCompleted,
 		}})
 		if err != nil {
@@ -604,7 +608,10 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		byDossier := indexDossiers(dossiers)
-		holds := mergeHolds(byDossier, runs, claims)
+		holds, err := runHolds(ctx, r, byDossier, runs, claims, asOf)
+		if err != nil {
+			return domain.NowView{}, err
+		}
 
 		waits := dossierWaits(dossiers, rows, asks, sideEffects, holds)
 		if err := markVendorWaits(ctx, r, waits, byDossier, runs, asOf); err != nil {
@@ -921,6 +928,20 @@ const acceptanceReview = "acceptance_review"
 // ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 const ApprovalWait = "no required check: a person has to approve or reject the delivery"
 
+// openDependency names a dependency that holds d in its state, a cancelled one first.
+func openDependency(d domain.Dossier, states map[domain.ID]domain.DossierState) *domain.WaitDetail {
+	var open *domain.WaitDetail
+	for _, id := range d.Holding() {
+		switch st, ok := states[id]; {
+		case st == domain.DossierCancelled:
+			return &domain.WaitDetail{Ref: id, Token: string(st)}
+		case ok && st != domain.DossierConfirmed && open == nil:
+			open = &domain.WaitDetail{Ref: id, Token: string(st)}
+		}
+	}
+	return open
+}
+
 // waitDetail uses only facts already loaded by the query.
 func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
@@ -942,15 +963,8 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 		}
 	}
 	if kind == domain.WaitDeps || legacyTimedPark {
-		for _, id := range d.DependsOn {
-			if states[id] == domain.DossierCancelled {
-				return domain.WaitDeps, &domain.WaitDetail{Ref: id, Token: string(domain.DossierCancelled)}
-			}
-		}
-		for _, id := range d.DependsOn {
-			if st, ok := states[id]; ok && st != domain.DossierConfirmed {
-				return domain.WaitDeps, &domain.WaitDetail{Ref: id, Token: string(st)}
-			}
+		if open := openDependency(d, states); open != nil {
+			return domain.WaitDeps, open
 		}
 	}
 	if kind != domain.WaitHuman && kind != domain.WaitDeps && !legacyTimedPark && reason != "" {
@@ -972,35 +986,54 @@ func heldPredicates(sideEffects []domain.SideEffect) map[domain.ID]string {
 	return held
 }
 
-// mergeHolds names, for each item whose queued merge run waits behind another active leased
-// merge in the same repository, the WaitDetail reporting it: it reuses dispatch.ActiveRepoMerge,
-// the same check PullLease uses, so the explanation cannot drift (SPEC §4.9, §1.3 K7).
-func mergeHolds(byDossier map[domain.ID]domain.Dossier, runs []domain.Run, claims []domain.PathClaim) map[domain.ID]*domain.WaitDetail {
+// LimitWaitPrefix precedes the scope and the number of the limit that holds an item's worker.
+const LimitWaitPrefix = "limit:"
+
+// runHolds names, for each item with a queued run that is held although the item is ready, what
+// holds it: another merge in the same repository (SPEC §4.9) or a limit (§7.3). It reuses the
+// functions Pull applies, so the explanation cannot drift (§1.3 K7).
+func runHolds(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, claims []domain.PathClaim, now time.Time) (map[domain.ID]*domain.WaitDetail, error) {
 	out := make(map[domain.ID]*domain.WaitDetail)
+	reached, err := dispatch.ReachedLimits(ctx, r, runs)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []domain.Node
+	var pools []domain.PoolSnapshot
+	if len(reached) > 0 {
+		if nodes, err = r.Nodes(ctx); err != nil {
+			return nil, err
+		}
+		if pools, err = r.Pools(ctx, nil); err != nil {
+			return nil, err
+		}
+	}
 	for _, run := range runs {
 		if run.DossierID == nil || run.EndedAt != nil || run.LeaseEpoch != 0 {
 			continue
 		}
-		if run.Role != domain.RunMerge {
-			continue
-		}
-		if _, already := out[*run.DossierID]; already {
-			continue
-		}
 		d, ok := byDossier[*run.DossierID]
-		if !ok {
+		if !ok || out[d.ID] != nil || d.WaitingOn == domain.WaitDeps {
 			continue
 		}
-		hold := dispatch.ActiveRepoMerge(d, run.ID, claims, runs)
-		if hold == nil {
-			continue
-		}
-		out[d.ID] = &domain.WaitDetail{
-			Ref:   hold.DossierID,
-			Token: "merge_busy:" + string(hold.DossierID) + ":" + string(hold.RepoID),
+		if run.Role == domain.RunMerge {
+			if hold := dispatch.ActiveRepoMerge(d, run.ID, claims, runs); hold != nil {
+				out[d.ID] = &domain.WaitDetail{
+					Ref:   hold.DossierID,
+					Token: "merge_busy:" + string(hold.DossierID) + ":" + string(hold.RepoID),
+				}
+			}
+		} else if d.WaitingOn == domain.WaitNone && run.ShadowProposalID == nil {
+			limit, err := dispatch.LimitHold(ctx, r, reached, d, run, nodes, pools, now)
+			if err != nil {
+				return nil, err
+			}
+			if limit != nil {
+				out[d.ID] = &domain.WaitDetail{Token: LimitWaitPrefix + string(limit.Scope) + ":" + strconv.Itoa(limit.Max)}
+			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, conflicts map[domain.ID]*domain.WaitDetail) []domain.DossierWait {
@@ -1082,6 +1115,9 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			default:
 				wait.SecondaryDetail = outside
 			}
+		}
+		if wait.SecondaryDetail == nil && wait.WaitingOn != domain.WaitDeps {
+			wait.SecondaryDetail = openDependency(d, states)
 		}
 		if d.Delivery != nil && !slices.Contains(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256) {
 			wait.Evidence.ArtifactHashes = append(wait.Evidence.ArtifactHashes, d.Delivery.ArtifactSHA256)

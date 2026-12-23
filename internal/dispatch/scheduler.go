@@ -142,7 +142,7 @@ func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.K
 			return domain.WaitHuman, "open ask", nil
 		}
 	}
-	if blocked, err := hasUnconfirmedDeps(ctx, r, d.DependsOn); err != nil {
+	if blocked, err := hasUnconfirmedDeps(ctx, r, d.After(role)); err != nil {
 		return "", "", err
 	} else if blocked {
 		return domain.WaitDeps, "unconfirmed dependency", nil
@@ -635,6 +635,10 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	if err != nil {
 		return PullResult{}, err
 	}
+	reached, err := ReachedLimits(ctx, tx, allRuns)
+	if err != nil {
+		return PullResult{}, err
+	}
 	for _, run := range queued {
 		// Node-side scheduling filters (SPEC §4, requirements 4 and 6): a merge-priority
 		// slot asking OnlyRoles=[merge] never claims a model run in its place, and a node
@@ -817,6 +821,9 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			return PullResult{}, err
 		}
 		filtered := filterArms(fleetNodes, runPools, dossierPtr, run.Role, raised, "", inFlightByPool, now, exclude, returning)
+		if run.Role == domain.RunWorker {
+			filtered.survivors, _ = limitArms(reached, dossier.KRID, filtered.survivors)
+		}
 		if !slices.ContainsFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID == node.ID }) {
 			continue
 		}

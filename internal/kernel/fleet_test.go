@@ -1163,7 +1163,7 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 		ff, d, _, req := setupMerge(t, false)
 		ctx := t.Context()
 		upstream := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t)
-		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, []domain.ID{upstream.ID}))(t)
+		waiting := unwrap(ff.svc.SetDependencies(ctx, owner, d.ID, d.Rev, domain.Order{After: []domain.ID{upstream.ID}}))(t)
 		equal(t, "dependency holds delivery", waiting.WaitingOn, domain.WaitDeps)
 		res := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
 		equal(t, "dependent merge denied", res.Allowed, false)

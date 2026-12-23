@@ -25,6 +25,10 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	d.KRID = "kr-a"
 	d.ComplexityTier = ptr(domain.ComplexityM)
 	d.DependsOn = []domain.ID{"missing-z", "missing-a"}
+	d.MergeAfter = []domain.ID{"missing-z"}
+	set := domain.Setting{By: testActor, At: testTime, Reason: "shared files", Pin: true}
+	d.Order, d.First = &set, &set
+	limit := domain.RunLimit{Scope: "kr-a", Max: 2, Setting: set}
 	d.Intent.Acceptance = []domain.Check{
 		{ID: "check-b", Kind: domain.CheckProbe, Spec: "probe example", Required: true},
 		{ID: "check-a", Kind: domain.CheckHuman, Spec: "review example"},
@@ -107,6 +111,18 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		must(t, tx.InsertConflict(ctx, conflict, event("conflict-create", domain.EventSteerContested, domain.EntityConflict, conflict.ID)))
 		return nil
 	}))
+
+	setLimit := func(id domain.ID, limit *domain.RunLimit, want ...domain.RunLimit) {
+		t.Helper()
+		must(t, db.Update(ctx, func(tx Tx) error {
+			return tx.SetRunLimit(ctx, "kr-a", limit, event(id, domain.EventLimitSet, domain.EntityLimit, "kr-a"))
+		}))
+		equal(t, readValue(t, db, func(r Reader) ([]domain.RunLimit, error) { return r.RunLimits(ctx) }), want)
+	}
+	setLimit("limit-set", &limit, limit)
+	limit.Max = 0
+	setLimit("limit-lower", &limit, limit)
+	setLimit("limit-none", nil, []domain.RunLimit{}...)
 
 	d.DependsOn = []domain.ID{"missing-a", "missing-z"}
 	ask.DossierIDs = []domain.ID{d.ID, z.ID}
@@ -244,6 +260,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	d.State, d.WaitingOn = domain.DossierConfirmed, domain.WaitNone
 	d.Delivery = &domain.Delivery{ArtifactSHA256: artifact.SHA256, IntentRev: d.Intent.Rev, DeliveredAt: testTime}
 	d.DependsOn = []domain.ID{"missing-other"}
+	d.MergeAfter = d.DependsOn
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.SetObjectivePriority(ctx, o.ID, o.Priority, event("o-priority", domain.EventOKRPrioritySet, domain.EntityObjective, o.ID)))
 		must(t, tx.UpdateRun(ctx, 2, run, event("run-complete", domain.EventRunCompleted, domain.EntityRun, run.ID)))
@@ -277,7 +294,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	}))
 
 	final := readEvents(t, db)
-	equal(t, len(final), 25)
+	equal(t, len(final), 28)
 	for _, tc := range []struct {
 		name  string
 		write func(Tx) error

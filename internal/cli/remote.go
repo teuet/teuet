@@ -171,6 +171,9 @@ type operatorLedger interface {
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, actor domain.Principal, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -232,6 +235,9 @@ type commandClient interface {
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error
 	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -320,6 +326,18 @@ func (r remoteLedger) CreateKeyResult(ctx context.Context, _ domain.Principal, o
 
 func (r remoteLedger) CreateDossier(ctx context.Context, _ domain.Principal, draft domain.DossierDraft) (domain.Dossier, error) {
 	return r.commandClient.CreateDossier(ctx, draft)
+}
+
+func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error) {
+	return r.commandClient.SetDependencies(ctx, dossierID, baseRev, order)
+}
+
+func (r remoteLedger) SetFirst(ctx context.Context, _ domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
+	return r.commandClient.SetFirst(ctx, dossierID, set)
+}
+
+func (r remoteLedger) SetRunLimit(ctx context.Context, _ domain.Principal, scope domain.ID, most *int, set domain.Setting) error {
+	return r.commandClient.SetRunLimit(ctx, scope, most, set)
 }
 
 func (r remoteLedger) RetitleDossier(ctx context.Context, _ domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {

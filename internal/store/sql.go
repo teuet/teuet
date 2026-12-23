@@ -71,8 +71,11 @@ func (d dialect) auditJoin() string {
 	return join
 }
 
-func (d dialect) withMembers(table, columns string, relation memberTable) string {
-	return "SELECT " + columns + ", (" + d.selectIDs(relation, table+".id") + ") FROM " + table
+func (d dialect) withMembers(table, columns string, relations ...memberTable) string {
+	for _, relation := range relations {
+		columns += ", (" + d.selectIDs(relation, table+".id") + ")"
+	}
+	return "SELECT " + columns + " FROM " + table
 }
 
 // owner is a fixed column reference or a placeholder.
@@ -82,7 +85,7 @@ func (d dialect) selectIDs(r memberTable, owner string) string {
 	if d == postgresDialect {
 		aggregate = "COALESCE(json_agg(" + ordered + ` COLLATE "C")::text, '[]')`
 	}
-	return "SELECT " + aggregate + " FROM " + r.table + " WHERE " + r.owner + " = " + owner
+	return "SELECT " + aggregate + " FROM " + r.table + " WHERE " + r.owner + " = " + owner + r.filter
 }
 
 func qualifyFields(table, fields string) string {

@@ -1081,7 +1081,7 @@ func (c command) confirmationReadyWithReview(d domain.Dossier, basis domain.Conf
 			}
 		}
 	}
-	return c.readyForDelivery(d)
+	return c.unblocked(d, d.DependsOn)
 }
 
 func (c command) confirmDelivery(d domain.Dossier, basis domain.ConfirmBasis, evidence domain.EventDetail) (domain.Dossier, error) {

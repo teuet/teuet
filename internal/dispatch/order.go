@@ -11,26 +11,35 @@ import (
 // queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Objective and
 // item priorities are nonnegative, so -1 sorts ahead of every stored one.
 type queueKey struct {
-	sample    int // 1 for a blind-sample review, which follows all other queued work
-	objective int // -1 for an emergency Objective, MaxInt without one
-	item      int // -1 for a coordinator run, MaxInt without an item priority
-	rank      int // 0 finishes started work, 1 starts an item, 2 is everything else
+	sample    int       // 1 for a blind-sample review, which follows all other queued work
+	objective int       // -1 for an emergency Objective, MaxInt without one
+	item      int       // -1 for a coordinator run, MaxInt without an item priority
+	firstBy   int       // 0 a person put the item first, 1 an agent did, 2 nobody
+	firstAt   time.Time // the latest comes first
+	rank      int       // 0 finishes started work, 1 starts an item, 2 is everything else
 	queuedAt  time.Time
 	id        domain.ID
 }
 
 func (k queueKey) compare(o queueKey) int {
-	return cmp.Or(cmp.Compare(k.sample, o.sample), cmp.Compare(k.objective, o.objective), cmp.Compare(k.item, o.item), cmp.Compare(k.rank, o.rank),
+	return cmp.Or(cmp.Compare(k.sample, o.sample), cmp.Compare(k.objective, o.objective), cmp.Compare(k.item, o.item),
+		cmp.Compare(k.firstBy, o.firstBy), o.firstAt.Compare(k.firstAt), cmp.Compare(k.rank, o.rank),
 		k.queuedAt.Compare(o.queuedAt), cmp.Compare(k.id, o.id))
 }
 
 // newQueueKey places run in the queue. started reports that a worker was leased for its item before.
 func newQueueKey(run domain.Run, d domain.Dossier, objective int, started bool) queueKey {
-	key := queueKey{objective: objective, item: math.MaxInt, rank: 2, queuedAt: run.StartedAt, id: run.ID}
+	key := queueKey{objective: objective, item: math.MaxInt, firstBy: 2, rank: 2, queuedAt: run.StartedAt, id: run.ID}
 	if run.Role == domain.RunCoordinator {
 		key.item = -1
 	} else if d.Priority != nil {
 		key.item = *d.Priority
+	}
+	if d.First != nil {
+		key.firstBy, key.firstAt = 1, d.First.At
+		if d.First.By.Kind == domain.PrincipalHuman {
+			key.firstBy = 0
+		}
 	}
 	if run.SampleReview() {
 		key.sample = 1

@@ -391,7 +391,21 @@ func (c steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossie
 			return domain.Dossier{}, err
 		}
 		if event.Payload.DependsOn != nil {
+			if !slices.Equal(newDeps, d.DependsOn) {
+				by := c.command
+				by.actor = event.Author
+				if event.OnBehalfOf != nil {
+					by.actor = domain.Principal{ID: *event.OnBehalfOf, Kind: domain.PrincipalHuman}
+				}
+				if next.Order, err = by.setting(d.Order, d.KRID, domain.Setting{}); err != nil {
+					return domain.Dossier{}, err
+				}
+			}
 			next.DependsOn = newDeps
+			next.MergeAfter = slices.DeleteFunc(slices.Clone(d.MergeAfter), func(id domain.ID) bool { return !slices.Contains(newDeps, id) })
+			if len(newDeps) == 0 {
+				next.Order = nil
+			}
 			if _, err := c.dependencyDepth(d.ID, next.DependsOn); err != nil {
 				return domain.Dossier{}, err
 			}
