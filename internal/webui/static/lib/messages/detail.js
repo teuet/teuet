@@ -35,6 +35,7 @@ export const messages = {
   "detail.repository.closed": { en: "closed", zh: "已关闭" },
   "detail.repository.outcome_unknown": { en: "outcome unknown", zh: "结果未知" },
   "detail.change.title": { en: "What it did", zh: "做了什么" },
+  "detail.change.external": { en: "Changed on the external system", zh: "在外部系统上发生了变更" },
   "detail.change.decision": { en: "Decision", zh: "决策" },
   "detail.change.risk": { en: "Risk", zh: "风险" },
   "detail.change.evidence": { en: "Evidence", zh: "证据" },

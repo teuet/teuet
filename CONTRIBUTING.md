@@ -53,6 +53,8 @@ Run the Postgres tests and `make test-race` before any release.
   `example.invalid`), never a real user or path.
 - Keep changes scoped to one concern. Process notes (plans, lane notes, reviews)
   do not belong in the repository — the roadmap and git history are the record.
+- Changelog entries from parallel changes merge automatically, so check their
+  order when preparing a release.
 - Open a pull request against `main`. CI runs gofmt, vet, build, tests, `-race`,
   a cross-compile, and the Postgres integration suite; keep it green.
 - By submitting a contribution you certify that you wrote it or have the right to

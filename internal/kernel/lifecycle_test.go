@@ -3,7 +3,7 @@ package kernel
 import (
 	"errors"
 	"reflect"
-	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -140,12 +140,12 @@ func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {
 	if len(none.RepoTargets) != 0 {
 		t.Fatalf("zero repositories defaulted %+v", none.RepoTargets)
 	}
-	f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
 	f.db.tx.repositories = []domain.Repository{{ID: "repo-only"}}
 	one := unwrap(f.svc.CreateDossier(ctx, owner, f.draft()))(t)
 	if len(one.RepoTargets) != 1 || one.RepoTargets[0].RepoID != "repo-only" {
 		t.Fatalf("single repository targets = %+v", one.RepoTargets)
 	}
+	f.db.tx.repositories = append(f.db.tx.repositories, domain.Repository{ID: "repo-other"})
 	explicit := f.draft()
 	explicit.RepoTargets = []domain.RepoTarget{{RepoID: "repo-other"}}
 	kept := unwrap(f.svc.CreateDossier(ctx, owner, explicit))(t)
@@ -154,12 +154,12 @@ func TestRepoTargetDefaultsOnlyWhenUnambiguous(t *testing.T) {
 	}
 }
 
-func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
+func TestDependenciesAcrossKRs(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	a := f.create()
 	otherKR := unwrap(f.svc.CreateKeyResult(ctx, owner, f.kr.ObjectiveID, "Second result"))(t)
-	draft := f.draft(a.ID, "future")
+	draft := f.draft(a.ID)
 	draft.KRID = otherKR.ID
 	b := unwrap(f.svc.CreateDossier(ctx, owner, draft))(t)
 	c := f.create(b.ID)
@@ -174,7 +174,6 @@ func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
 		})
 	}
 	equal(t, "known upstream takes precedence", b.WaitingOn, domain.WaitDeps)
-	equal(t, "unknown ID retained", slices.Contains(b.DependsOn, "future"), true)
 	var enq dispatch.EnqueueResult
 	check(t, f.db.Update(ctx, func(tx store.Tx) error {
 		var err error
@@ -188,7 +187,6 @@ func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
 	a = f.deliver(a)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(a, "accept-a", domain.DecisionApprove)))(t)
 	b = f.dossier(b.ID)
-	equal(t, "remaining missing dependency", string(b.WaitingOn), "external")
 	b = unwrap(f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, []domain.ID{a.ID, a.ID}))(t)
 	equal(t, "dependency set size", len(b.DependsOn), 1)
 	equal(t, "dependency wait cleared", b.WaitingOn, domain.WaitNone)
@@ -197,8 +195,38 @@ func TestDependenciesAcrossKRsAndUnresolvedEdges(t *testing.T) {
 	equal(t, "stale dependency revision", errors.Is(err, store.ErrConflict), true)
 }
 
+func TestUnknownItemReferences(t *testing.T) {
+	f := newWaitFixture(t)
+	ctx := t.Context()
+	d := f.create()
+	draft := f.draft("missing-item")
+	draft.RepoTargets = []domain.RepoTarget{{RepoID: "missing-repo"}}
+	checkError := func(err error, fields ...string) {
+		t.Helper()
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("error = %v, want invalid reference", err)
+		}
+		for _, field := range fields {
+			if !strings.Contains(err.Error(), field) {
+				t.Fatalf("error = %q, want %q", err, field)
+			}
+		}
+	}
+	_, err := f.svc.CreateDossier(ctx, owner, draft)
+	checkError(err, `repo_id "missing-repo"`, `depends_on "missing-item"`)
+	_, err = f.svc.ApplySteer(ctx, owner, steer.Request{
+		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{Intent: &draft.Intent, RepoTargets: &draft.RepoTargets, DependsOn: &draft.DependsOn},
+	})
+	checkError(err, `repo_id "missing-repo"`, `depends_on "missing-item"`)
+	_, err = f.svc.SetDependencies(ctx, owner, d.ID, d.Rev, draft.DependsOn)
+	checkError(err, `depends_on "missing-item"`)
+	equal(t, "unchanged item revision", f.dossier(d.ID).Rev, d.Rev)
+}
+
 func TestMutationIntentRejectsMultipleRepositories(t *testing.T) {
 	f := newFixture(t)
+	f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
 	valid := `{"command":"go test ./...","assertion":"answer"}`
 	mutation := func(spec string) domain.IntentDraft {
 		return domain.IntentDraft{Goal: "Deliver the fixture", Acceptance: []domain.Check{
@@ -233,13 +261,14 @@ func TestMutationIntentRejectsMultipleRepositories(t *testing.T) {
 	})
 	t.Run("no repository", func(t *testing.T) {
 		draft := f.draft()
+		draft.RepoTargets = []domain.RepoTarget{}
 		draft.Intent = mutation(valid)
 		_, err := f.svc.CreateDossier(t.Context(), owner, draft)
 		equal(t, "mutation without a repository rejected", errors.Is(err, ErrInvalid), true)
 	})
 	t.Run("sole registered repository is the target", func(t *testing.T) {
 		f.db.tx.repositories = []domain.Repository{{ID: "repo-only"}}
-		t.Cleanup(func() { f.db.tx.repositories = nil })
+		t.Cleanup(func() { f.db.tx.repositories = []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}} })
 		draft := f.draft()
 		draft.Intent = mutation(valid)
 		d := unwrap(f.svc.CreateDossier(t.Context(), owner, draft))(t)

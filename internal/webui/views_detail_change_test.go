@@ -212,6 +212,24 @@ func TestDetailWhatItDidLeadsWithChange(t *testing.T) {
 	mp.eq("mobile no horizontal overflow", `String(document.querySelector('.ip-body').scrollWidth <= document.querySelector('.ip-body').clientWidth + 1)`, "true")
 }
 
+func TestDetailTranslatesExternalChange(t *testing.T) {
+	t.Parallel()
+	f := newChangeDetailFixture()
+	f.changeByID["d-w9"] = map[string]any{"closeout": map[string]any{"changed": "Changed on the external system"}}
+	srv := f.startChange(t)
+	b, cancel := workBrowser(t)
+	defer cancel()
+	b.Navigate(t, srv.URL+"/h.html#/work")
+	b.Eval(t, `localStorage.setItem("teuet.lang", "zh")`)
+	b.Navigate(t, srv.URL+"/h.html?zh#/work")
+	b.Wait(t, `window.__detail`)
+	b.Eval(t, `void window.__detail.openItem(window.__ctx, "O4.KR2.W9")`)
+	b.WaitSelector(t, `[data-change="changed"]`)
+	if got := b.EvalString(t, `document.querySelector('[data-change="changed"]').textContent`); got != "在外部系统上发生了变更" {
+		t.Fatalf("external change = %q", got)
+	}
+}
+
 // TestDetailDiffOnDemandAndHiddenForViewer verifies Requirement 3 (mobile full-width diff) and the
 // owner decision that superseded the original Requirement 2: "View changes" and "Read the design"
 // both open the same on-demand, git-style diff view — a file list with +/- counts, then per-file

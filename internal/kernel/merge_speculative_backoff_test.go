@@ -101,8 +101,8 @@ func TestSpeculativeRejectConflictRoutesToRebase(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 	introRev := d.Intent.Rev
 

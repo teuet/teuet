@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -159,4 +160,46 @@ func TestBrowserSessionKeepsExistingWriteChecks(t *testing.T) {
 			requireBrowserL3Response(t, res, tc.status, tc.code)
 		})
 	}
+}
+
+func TestHostedL3DirectVerdictsUseWebPage(t *testing.T) {
+	f := newBaselineFixture(t)
+	id := f.deliverRun("")
+	d, err := f.svc.Dossier(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestServer(t, Config{Service: f.svc}).Handler(TransportHTTP)
+	cookie := browserL3Login(t, h, f.ownerRaw)
+	selectBrowserL3(t, f, domain.L3Hosted, 0)
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	for _, tc := range []struct{ proof, message string }{
+		{"", "a hosted L3 is on duty. Approve or reject on the web page"},
+		{"2." + browserTestProof, "stale lease epoch: stale lease epoch"},
+	} {
+		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: f.ownerRaw, L3Session: tc.proof})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decision := range []domain.Decision{domain.DecisionApprove, domain.DecisionReject} {
+			req := kernel.VerdictRequest{
+				DossierID: id, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256,
+				Decision: decision, Provenance: domain.VerdictHuman, IdempotencyKey: string(decision), Reason: "Reviewed",
+			}
+			_, err := client.RecordVerdict(t.Context(), req)
+			if !errors.Is(err, kernel.ErrStaleEpoch) || !strings.HasPrefix(err.Error(), tc.message) {
+				t.Fatalf("%s error = %v, want %q", decision, err, tc.message)
+			}
+		}
+	}
+	body, err := json.Marshal(kernel.VerdictRequest{
+		DossierID: id, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256,
+		Decision: domain.DecisionApprove, Provenance: domain.VerdictHuman, IdempotencyKey: "approve",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := browserL3Post(h, "verdicts", string(body), "", cookie, browserTestOrigin, "")
+	requireBrowserL3Response(t, res, http.StatusOK, "")
 }

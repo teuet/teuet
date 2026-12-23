@@ -178,7 +178,7 @@ func (r *reporter) measure(ctx context.Context, window domain.TimeRange, efficie
 		}
 		median, p95 := askResponseTimes(asks, evidence, window, asOf)
 		var bypass []Measurement
-		report.RepoIDs, report.Repositories, report.BaselineExcluded, report.BaselineExclusionReason, bypass, err = bypassRates(ctx, rd, evidence, window, asOf, r.scanInterval)
+		report.RepoIDs, report.Repositories, report.BaselineExcluded, report.BaselineExclusionReason, bypass, err = bypassRates(ctx, rd, evidence, events, window, asOf, r.scanInterval)
 		if err != nil {
 			return err
 		}

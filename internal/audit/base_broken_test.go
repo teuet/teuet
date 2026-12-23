@@ -26,7 +26,7 @@ func (f *auditFixture) reportBrokenBase(item domain.ID, packages []string, at ti
 func (f *auditFixture) openBaseBroken(now time.Time) map[string]domain.Alert {
 	f.t.Helper()
 	f.update(func(tx store.Tx) error {
-		_, err := f.eng.RunDetectors(f.t.Context(), tx, nil, now)
+		_, err := f.eng.RunDetectors(f.t.Context(), tx, nil, now, nil)
 		return err
 	})
 	open := domain.AlertOpen

@@ -153,6 +153,7 @@ func TestGrantedSupervisorClosesHumanCheck(t *testing.T) {
 
 	t.Run("wrong repository rejected", func(t *testing.T) {
 		f := newFixture(t)
+		f.db.tx.repositories = []domain.Repository{{ID: "repo-alice"}, {ID: "repo-bob"}}
 		grant := unwrap(f.svc.CreateGrant(ctx, alice, CreateGrantRequest{
 			GranteeID: aliceL3.ID, Scope: "acceptance", Repos: []domain.ID{"repo-alice"},
 		}))(t)

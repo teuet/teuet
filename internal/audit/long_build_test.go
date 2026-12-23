@@ -167,7 +167,7 @@ func longBuildAlerts(f *auditFixture, pools []domain.PoolSnapshot, now time.Time
 	var result audit.DetectorResult
 	f.update(func(tx store.Tx) error {
 		var err error
-		result, err = f.eng.RunDetectors(f.t.Context(), tx, pools, now)
+		result, err = f.eng.RunDetectors(f.t.Context(), tx, pools, now, nil)
 		return err
 	})
 	return result.Opened

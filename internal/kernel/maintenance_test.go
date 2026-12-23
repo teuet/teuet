@@ -274,7 +274,7 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 	f.steer(parked, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Revisit later", ReactivateWhen: &reactivate}})
 	parked = f.dossier(parked.ID)
 	waiting := f.create(activeUpstream.ID, parked.ID)
-	noActive := f.create(parked.ID, "missing")
+	noActive := f.create(parked.ID)
 	asked := f.create()
 	req := askRequest(asked)
 	req.Deadline = ptr(utc(f.clock.at).Add(10 * 24 * time.Hour))
@@ -413,6 +413,7 @@ func TestObservedClaimReconcilesAfterDependencyConfirmation(t *testing.T) {
 		return work.ClaimResult{Dossier: d}, lifecycle.TryDeliverObserved(ctx, tx, actor, link, at)
 	}}
 	f.db.tx.observations = []domain.Observation{{ID: "observation", RepoID: "repo-1", Ref: "refs/heads/alice"}}
+	f.db.tx.repositories = []domain.Repository{{ID: "repo-1"}}
 	draft := f.draft(dep.ID)
 	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1"}}
 	got := unwrap(f.svc.Claim(ctx, owner, work.ClaimRequest{ItemID: "work", NewDossier: &draft}))(t).Dossier

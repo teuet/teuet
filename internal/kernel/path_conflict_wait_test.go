@@ -23,8 +23,8 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 	}))(t)
 
 	// Running: an active leased merge run on repo-1.
-	runningDraft := ff.draft()
-	runningDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/cli"}}}
+	runningDraft := ff.repoDraft()
+	runningDraft.RepoTargets[0].PathsHint = []string{"internal/cli"}
 	running := unwrap(ff.svc.CreateDossier(ctx, owner, runningDraft))(t)
 	runningRun := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &running.ID, Role: domain.RunMerge, Runtime: "merge",
@@ -38,8 +38,8 @@ func TestPathConflictHoldNamesConflictingDossier(t *testing.T) {
 	put(&ff.db.tx.pathClaims, runningClaim.ID, runningClaim)
 
 	// Held: delivered with a queued merge run on repo-1, touching a disjoint path.
-	heldDraft := ff.draft()
-	heldDraft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/broker"}}}
+	heldDraft := ff.repoDraft()
+	heldDraft.RepoTargets[0].PathsHint = []string{"internal/broker"}
 	held := unwrap(ff.svc.CreateDossier(ctx, owner, heldDraft))(t)
 	held = ff.dossier(held.ID)
 	held.State, held.WaitingOn = domain.DossierDelivered, domain.WaitNone

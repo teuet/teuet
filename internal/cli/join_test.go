@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,7 +183,7 @@ func TestJoinJSONOmitsGenomePayload(t *testing.T) {
 	if out.ActivePolicy.Label != "policy-v4" || out.ActivePolicy.Version != 4 || out.ActivePolicy.SHA256 != "def456" {
 		t.Fatalf("active_policy = %+v", out.ActivePolicy)
 	}
-	if !strings.Contains(out.NextCommand, "teuet node run --node node-1") {
+	if !strings.Contains(out.NextCommand, "node run --node 'node-1'") {
 		t.Fatalf("next_command = %q", out.NextCommand)
 	}
 }
@@ -248,7 +250,7 @@ func backtickCommands(s string) []string {
 // quotes must actually parse (the bug was `teuet node service install --node id-…`
 // failing because `node service` defines no --node flag).
 func TestJoinNextCommandRuns(t *testing.T) {
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "alice's node")
 	const server = "https://team.invalid"
 	fake := &teamClientFake{join: func(req kernel.JoinRequest) (kernel.JoinResult, error) {
 		return kernel.JoinResult{Member: domain.TeamMember{ID: req.MemberID}, L3Token: &domain.PrincipalToken{},
@@ -276,23 +278,21 @@ func TestJoinNextCommandRuns(t *testing.T) {
 	if len(cmds) < 2 {
 		t.Fatalf("next_command = %q, want at least two quoted commands", out.NextCommand)
 	}
-	for _, cmd := range cmds {
-		fields := strings.Fields(cmd)
-		if len(fields) < 2 || fields[0] != "teuet" || fields[1] != "node" {
-			t.Fatalf("hint command %q is not a recognized teuet node command", cmd)
-		}
-		var err error
-		switch {
-		case len(fields) >= 3 && fields[2] == "run":
-			_, err = parseNodeRunArgs(fields[3:])
-		case len(fields) >= 3 && fields[2] == "service":
-			_, err = parseNodeServiceArgs(fields[3:])
-		default:
-			t.Fatalf("hint command %q is not a recognized teuet node command", cmd)
-		}
-		if err != nil {
-			t.Fatalf("hint command %q does not parse: %v", cmd, err)
-		}
+	// Run the hint in a shell with a fake teuet to inspect the arguments it receives.
+	output, err := exec.CommandContext(t.Context(), "sh", "-c", `teuet() { printf '%s\n' "$@"; }
+`+cmds[0]).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run hint: %v: %s", err, output)
+	}
+	fields := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+	if !slices.Equal(fields, []string{"--home", home, "node", "run", "--node", "node-1"}) {
+		t.Fatalf("run hint arguments = %q", fields)
+	}
+	if _, err := parseNodeRunArgs(fields[4:]); err != nil {
+		t.Fatalf("run hint does not parse: %v", err)
+	}
+	if _, err := parseNodeServiceArgs(strings.Fields(cmds[1])[3:]); err != nil {
+		t.Fatalf("service hint does not parse: %v", err)
 	}
 }
 

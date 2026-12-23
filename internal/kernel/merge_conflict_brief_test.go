@@ -89,8 +89,8 @@ func TestMergeConflictReworkBriefCarriesPreviousCommit(t *testing.T) {
 			svc.cfg.CAS = objects
 			put(&ff.db.tx.artifacts, commitArtifact.SHA256, commitArtifact)
 
-			draft := ff.draft()
-			draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a.go"}}}
+			draft := ff.repoDraft()
+			draft.RepoTargets[0].PathsHint = []string{"pkg/a.go"}
 			draft.Intent.Acceptance = []domain.Check{{ID: "probe-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true}}
 			d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 

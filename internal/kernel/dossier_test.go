@@ -91,9 +91,6 @@ func TestDossierComplexityUsesLongestDependencyChain(t *testing.T) {
 	a, b := f.create(), f.create()
 	wide := f.create(a.ID, b.ID)
 	deep := f.create(wide.ID)
-	unresolved := f.create("missing")
 	equal(t, "two parallel edges", *wide.ComplexityTier, domain.ComplexityM)
 	equal(t, "two edges in a chain", *deep.ComplexityTier, domain.ComplexityL)
-	equal(t, "edge to unresolved dependency", *unresolved.ComplexityTier, domain.ComplexityM)
-	equal(t, "unresolved dependency still blocks dispatch", string(unresolved.WaitingOn), "external")
 }

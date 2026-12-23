@@ -382,7 +382,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		text += "doctor: " + check.line() + "\n"
 		ok = ok && check.OK
 	}
-	nextRun := fmt.Sprintf("teuet node run --node %s", nodeDisplayID(result.Node.ID))
+	nextRun := fmt.Sprintf("teuet --home %s node run --node %s", domain.ShellQuote(home), domain.ShellQuote(nodeDisplayID(result.Node.ID)))
 	// `node service install` takes no --node flag at all (the service it installs runs
 	// `node run` bare, resolving this node from the joined profile): a hint with --node
 	// here is one that fails on its first run.

@@ -288,6 +288,17 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 	next := d
 	switch event.Scope {
 	case domain.SteerGoalAcceptance:
+		var newTargets []domain.RepoTarget
+		if event.Payload.RepoTargets != nil {
+			newTargets = *event.Payload.RepoTargets
+		}
+		var newDeps []domain.ID
+		if event.Payload.DependsOn != nil {
+			newDeps = *event.Payload.DependsOn
+		}
+		if err := c.validateReferences(newTargets, newDeps); err != nil {
+			return domain.Dossier{}, err
+		}
 		// Without a new goal the steer changes routing fields only (SPEC §2.1).
 		draft := d.Intent.IntentDraft
 		if event.Payload.Intent != nil {
@@ -301,7 +312,7 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 		targets := d.RepoTargets
 		if event.Payload.RepoTargets != nil {
 			var err error
-			if targets, err = c.repoTargets(*event.Payload.RepoTargets, d); err != nil {
+			if targets, err = c.repoTargets(newTargets, d); err != nil {
 				return domain.Dossier{}, err
 			}
 		}
@@ -329,8 +340,8 @@ func (c steerEffects) ApplySteerEffect(_ context.Context, _ store.Tx, d domain.D
 			return domain.Dossier{}, err
 		}
 		if event.Payload.DependsOn != nil {
-			next.DependsOn = *event.Payload.DependsOn
-			if _, err := c.dependencyDepth(d.ID, next.DependsOn, true); err != nil {
+			next.DependsOn = newDeps
+			if _, err := c.dependencyDepth(d.ID, next.DependsOn); err != nil {
 				return domain.Dossier{}, err
 			}
 		}

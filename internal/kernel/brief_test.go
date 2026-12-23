@@ -27,8 +27,8 @@ func TestMergeConflictReworkBriefIsRebaseOnlyAtLowEffort(t *testing.T) {
 		return plain.Enqueue(ctx, tx, req)
 	}
 
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"internal/kernel/board.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"internal/kernel/board.go"}
 	d := unwrap(ff.svc.CreateDossier(ctx, owner, draft))(t)
 
 	// The dossier already carries a delivery that a merge run is now trying, and failing, to land.

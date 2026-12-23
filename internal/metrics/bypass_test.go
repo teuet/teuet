@@ -170,20 +170,33 @@ func TestBypassExcludesFleetOnlyObservations(t *testing.T) {
 	}
 }
 
-// TestBypassExcludesLandedCommits: what teuet landed is no bypass; a requested merge has landed nothing.
-func TestBypassExcludesLandedCommits(t *testing.T) {
+func TestBypassExcludesDeliveredCommits(t *testing.T) {
 	lastScan, seen := now.Add(-time.Minute), now.Add(-day)
 	merged, pending := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	report := read(t, &reader{
 		repos: []domain.Repository{{ID: "r1", LastScanAt: &lastScan}},
 		observations: []domain.Observation{
 			{ID: "merged", RepoID: "r1", GitOID: merged, ObservedAt: seen},
+			{ID: "earlier", RepoID: "r1", ArtifactSHA256: "earlier-commit", ObservedAt: seen},
+			{ID: "outside", RepoID: "r1", ArtifactSHA256: "outside-commit", ObservedAt: seen},
 			{ID: "pending", RepoID: "r1", GitOID: pending, ObservedAt: seen},
 			{ID: "linked", RepoID: "r1", ObservedAt: seen, AutoLinkedDossierID: new(domain.ID("d1"))},
 		},
 		items: []domain.UnclaimedWork{
 			{ID: "u1", ObservationID: "merged", State: domain.UnclaimedOpen},
 			{ID: "u2", ObservationID: "pending", State: domain.UnclaimedOpen},
+		},
+		events: []domain.AuditRow{
+			{Kind: domain.EventRunCompleted, At: seen, Detail: domain.EventDetail{
+				ArtifactHashes: []domain.Hash{"manifest"},
+				Changes:        []domain.FieldChange{{Field: "repo_deliveries", After: []byte(`[{"RepoID":"r1","CommitSHA256":"earlier-commit"}]`)}},
+			}},
+			{Kind: domain.EventDossierStateChanged, At: seen, Detail: domain.EventDetail{
+				ReasonCode: "run_receipt", ArtifactHashes: []domain.Hash{"manifest"},
+			}},
+			{Kind: domain.EventDossierStateChanged, At: seen, Detail: domain.EventDetail{
+				ReasonCode: "external_commit", ArtifactHashes: []domain.Hash{"outside-commit"},
+			}},
 		},
 		effects: []domain.SideEffect{
 			{OpID: "op-1", State: domain.SideEffectCommitted, ResultRef: merged},

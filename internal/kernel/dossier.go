@@ -80,8 +80,32 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 	return domain.Intent{IntentDraft: draft, Rev: rev, SHA256: domain.SHA256Hex(data)}, nil
 }
 
-// dependencyDepth validates the proposed edges and finds the longest upstream chain.
-func (c command) dependencyDepth(id domain.ID, deps []domain.ID, requireKnown bool) (int, error) {
+func (c command) validateReferences(targets []domain.RepoTarget, deps []domain.ID) error {
+	var missing []string
+	for _, target := range targets {
+		_, err := c.tx.Repository(c.ctx, target.RepoID)
+		if errors.Is(err, store.ErrNotFound) {
+			missing = append(missing, fmt.Sprintf("repo_id %q is not registered", target.RepoID))
+		} else if err != nil {
+			return err
+		}
+	}
+	for _, id := range domain.OrderedIDs(deps) {
+		_, err := c.tx.Dossier(c.ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			missing = append(missing, fmt.Sprintf("depends_on %q names no item", id))
+		} else if err != nil {
+			return err
+		}
+	}
+	if len(missing) > 0 {
+		return invalid(strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// dependencyDepth rejects cycles and finds the longest upstream chain.
+func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
 	const visiting = -1
 	depths := make(map[domain.ID]int)
 	var visit func(domain.ID) (int, error)
@@ -98,9 +122,6 @@ func (c command) dependencyDepth(id domain.ID, deps []domain.ID, requireKnown bo
 				return 0, invalid("empty dependency ID")
 			}
 			d, err := c.tx.Dossier(c.ctx, current)
-			if errors.Is(err, store.ErrNotFound) && requireKnown && slices.Contains(deps, current) {
-				return 0, invalid(fmt.Sprintf("unknown dependency %s", current))
-			}
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return 0, err
 			}
@@ -225,9 +246,6 @@ func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]
 	}
 	seen := make(map[domain.ID]bool, len(targets))
 	for i := range targets {
-		if strings.TrimSpace(string(targets[i].RepoID)) == "" {
-			return nil, invalid("repository target requires a repository ID")
-		}
 		if seen[targets[i].RepoID] {
 			return nil, invalid("repository targets must be distinct")
 		}
@@ -305,6 +323,9 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	if err := checkDossierBudget(draft.Budget); err != nil {
 		return domain.Dossier{}, err
 	}
+	if err := c.validateReferences(draft.RepoTargets, draft.DependsOn); err != nil {
+		return domain.Dossier{}, err
+	}
 	// Resolve targets before the intent so a mutation check sees the defaulted
 	// repository.
 	targets, err := c.repoTargets(draft.RepoTargets, domain.Dossier{})
@@ -352,7 +373,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 		MinModelTier: minTier, RequiredCapabilities: reqCaps,
 		CreatedBy: c.actor, CreatedAt: c.at, LastEventAt: c.at,
 	}
-	depth, err := c.dependencyDepth(d.ID, d.DependsOn, false)
+	depth, err := c.dependencyDepth(d.ID, d.DependsOn)
 	if err != nil {
 		return domain.Dossier{}, err
 	}
@@ -423,10 +444,13 @@ func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, i
 		}
 		next := d
 		next.DependsOn = domain.OrderedIDs(deps)
+		if err := c.validateReferences(nil, next.DependsOn); err != nil {
+			return domain.Dossier{}, err
+		}
 		if slices.Equal(d.DependsOn, next.DependsOn) {
 			return d, nil
 		}
-		if _, err := c.dependencyDepth(id, next.DependsOn, false); err != nil {
+		if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
 			return domain.Dossier{}, err
 		}
 		next, err = c.save(d, next, domain.EventDependencyChanged, domain.EventDetail{})
@@ -490,14 +514,11 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation
 		// only. So does a missing command check, which only a person can add.
-		humanCheck := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
-			return check.Required && !check.Kind.IsCommand()
-		})
 		res, err := c.acceptance(d)
 		if err != nil {
 			return "", err
 		}
-		if (humanCheck && res.human.Decision == "" && !res.blockingReview) || res.missing == missingCommandCheck {
+		if res.pendingHumanCheck(d) || res.missing == missingCommandCheck {
 			return domain.WaitHuman, nil
 		}
 		approvalOwed = res.missing == missingApproval

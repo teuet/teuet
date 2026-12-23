@@ -66,6 +66,9 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 	v, err := plannerWrite(ctx, s, actor, func(c command) (domain.Verdict, error) {
 		return c.recordVerdict(req, verify)
 	})
+	if errors.Is(err, errHostedL3OnDuty) && req.Provenance == domain.VerdictHuman {
+		return domain.Verdict{}, fmt.Errorf("a hosted L3 is on duty. Approve or reject on the web page: %w", ErrStaleEpoch)
+	}
 	if err == nil && v.ID == "" {
 		return domain.Verdict{}, ErrForbidden
 	}
@@ -708,6 +711,12 @@ const missingCommandCheck = "a required command check"
 
 // missingApproval is what acceptance owes when only a person's decision is left.
 const missingApproval = "the human check"
+
+func (a acceptanceDecision) pendingHumanCheck(d domain.Dossier) bool {
+	return a.human.Decision == "" && !a.blockingReview && slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
+		return check.Required && !check.Kind.IsCommand()
+	})
+}
 
 // openReason says why an approved item is not closed: its state and wait when it is not
 // delivered, otherwise the first thing acceptance still owes. Empty once it is confirmed.

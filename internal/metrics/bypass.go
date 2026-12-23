@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
 )
@@ -48,22 +49,47 @@ func DecodeReasonCode(reason string) (code string, params map[string]any, ok boo
 	return code, payload, true
 }
 
-// LandedCommits holds the commits that committed merges and publications put on a target.
-func LandedCommits(effects []domain.SideEffect) map[string]bool {
+// DeliveredCommits matches landed results, recorded deliveries and their manifest entries.
+func DeliveredCommits(effects []domain.SideEffect, rows []domain.AuditRow) func(domain.Observation) bool {
 	landed := make(map[string]bool)
 	for _, se := range effects {
 		if se.State == domain.SideEffectCommitted && domain.ValidOID(se.ResultRef) {
 			landed[se.ResultRef] = true
 		}
 	}
-	return landed
+	delivered := make(map[domain.Hash]bool)
+	for _, row := range rows {
+		if dispatch.DeliveryEvent(row) {
+			delivered[row.Detail.ArtifactHashes[0]] = true
+		}
+	}
+	commits := make(map[domain.Hash]bool)
+	for _, row := range rows {
+		if len(row.Detail.ArtifactHashes) != 1 || !delivered[row.Detail.ArtifactHashes[0]] {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			if change.Field != dispatch.RepoDeliveriesField {
+				continue
+			}
+			var repos []domain.RepositoryDelivery
+			if json.Unmarshal(change.After, &repos) == nil {
+				for _, repo := range repos {
+					commits[repo.CommitSHA256] = true
+				}
+			}
+		}
+	}
+	return func(obs domain.Observation) bool {
+		return landed[obs.GitOID] || delivered[obs.ArtifactSHA256] || commits[obs.ArtifactSHA256]
+	}
 }
 
 // Bypass includes commits from registered local Git repositories. Sessions and
 // work without an observed commit are outside the collection scope.
-// Pre-registration baseline commits, unlinked fleet-only commits and commits teuet landed are excluded
+// Pre-registration baseline commits and unlinked fleet-only or delivered commits are excluded
 // from bypass denominators (SPEC §13.3 and K7).
-func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, window domain.TimeRange, asOf time.Time, scanInterval time.Duration) ([]domain.ID, []domain.RepositoryStatus, int, string, []Measurement, error) {
+func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, events []domain.AuditRow, window domain.TimeRange, asOf time.Time, scanInterval time.Duration) ([]domain.ID, []domain.RepositoryStatus, int, string, []Measurement, error) {
 	repos, err := rd.Repositories(ctx)
 	if err != nil {
 		return nil, nil, 0, "", nil, fmt.Errorf("read registered repositories: %w", err)
@@ -109,7 +135,7 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 	if err != nil {
 		return nil, nil, 0, "", nil, fmt.Errorf("read side effects: %w", err)
 	}
-	landed := LandedCommits(effects)
+	delivered := DeliveredCommits(effects, events)
 	byObservation := make(map[domain.ID]domain.UnclaimedWork, len(items))
 	for _, item := range items {
 		byObservation[item.ObservationID] = item
@@ -127,7 +153,9 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 			baselineExcluded++
 			continue
 		}
-		if observation.IsUnlinkedFleetCommit() || (observation.AutoLinkedDossierID == nil && landed[observation.GitOID]) {
+		item, ok := byObservation[observation.ID]
+		if observation.IsUnlinkedFleetCommit() || (observation.AutoLinkedDossierID == nil &&
+			item.State != domain.UnclaimedClaimed && delivered(observation)) {
 			fleetExcluded = true
 			continue
 		}
@@ -141,7 +169,6 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 			linked.count++
 			continue
 		}
-		item, ok := byObservation[observation.ID]
 		if !ok {
 			if missing == "" || observation.ID < missing {
 				missing = observation.ID

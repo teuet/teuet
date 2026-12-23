@@ -20,8 +20,8 @@ import (
 func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 	ff := newFleetFixture(t)
 	ctx := t.Context()
-	draft := ff.draft()
-	draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"pkg/a.go"}}}
+	draft := ff.repoDraft()
+	draft.RepoTargets[0].PathsHint = []string{"pkg/a.go"}
 	draft.Intent.Acceptance = []domain.Check{
 		{ID: "chk-1", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true},
 	}

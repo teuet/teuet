@@ -980,7 +980,8 @@ function renderChangeSection(ctx, view) {
   const ch = view?.change;
   if (!ch || typeof ch !== "object") return null;
   const closeout = ch.closeout || {};
-  const changed = String(closeout.changed || "").trim();
+  const origin = String(closeout.changed || "").trim();
+  const changed = origin === "Changed on the external system" ? t("detail.change.external") : origin;
   const decision = String(closeout.decision || "").trim();
   const tests = verifiedTests(view);
   const areas = Array.isArray(ch.areas) ? ch.areas.filter((a) => a && a.component) : [];
@@ -1109,9 +1110,14 @@ function paintContent(entry, { quiet = false } = {}) {
   const checks = d.intent?.acceptance || [];
   const goal = $(".ip-goal");
   delete goal.dataset.skeleton;
-  goal.replaceChildren(el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || ""),
-    checks.length ? el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })) : null,
-    d.required_capabilities?.length ? el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })) : null);
+  const goalContent = [el("h3", { class: "ip-label" }, t("detail.goal")), ...goalBlocks(d.intent?.goal || "")];
+  if (checks.length) {
+    goalContent.push(el("p", { class: "muted small" }, t("detail.acceptance", { n: checks.length, p: latestProbes(view).filter((p) => p.result === "pass").length })));
+  }
+  if (d.required_capabilities?.length) {
+    goalContent.push(el("p", { class: "muted small", dataset: { routing: "" } }, t("detail.routing", { words: routingWords(d.required_capabilities) })));
+  }
+  goal.replaceChildren(...goalContent);
   const messagesSec = renderMessagesSection(view);
   const existingMessages = $(".ip-messages");
   if (messagesSec) {

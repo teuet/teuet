@@ -17,9 +17,11 @@ import (
 func TestMultiRepoFailOnBaseNotSilentlyPassed(t *testing.T) {
 	failOnBase := domain.Check{ID: "check", Kind: domain.CheckProbe, Spec: "go test ./...", Required: true, FailOnBase: true}
 	twoRepos := []domain.RepoTarget{{RepoID: "repo-a"}, {RepoID: "repo-b"}}
+	repos := []domain.Repository{{ID: "repo-a"}, {ID: "repo-b"}}
 
 	t.Run("rejected at dossier add", func(t *testing.T) {
 		f := newFixture(t)
+		f.db.tx.repositories = repos
 		draft := f.draft()
 		draft.RepoTargets = twoRepos
 		draft.Intent.Acceptance = []domain.Check{failOnBase}
@@ -31,6 +33,7 @@ func TestMultiRepoFailOnBaseNotSilentlyPassed(t *testing.T) {
 
 	t.Run("a single repo target is unaffected", func(t *testing.T) {
 		f := newFixture(t)
+		f.db.tx.repositories = repos
 		draft := f.draft()
 		draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-a"}}
 		draft.Intent.Acceptance = []domain.Check{failOnBase}
@@ -50,6 +53,7 @@ func TestMultiRepoFailOnBaseNotSilentlyPassed(t *testing.T) {
 
 	t.Run("rejected at a goal_acceptance steer too", func(t *testing.T) {
 		f := newFixture(t)
+		f.db.tx.repositories = repos
 		draft := f.draft()
 		draft.RepoTargets = []domain.RepoTarget{{RepoID: "repo-a"}}
 		d := unwrap(f.svc.CreateDossier(f.t.Context(), owner, draft))(t)
