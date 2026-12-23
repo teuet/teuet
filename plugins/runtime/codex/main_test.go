@@ -455,6 +455,7 @@ echo '{"type":"thread.started","thread_id":"thr-recovered-1"}'
 echo '{"type":"error","message":"stream disconnected, retrying"}'
 echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok","phase":"final_answer"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+echo "exec_command failed: rg unauthorized protected ref update unexpectedly succeeded" >&2
 exit 0
 `)
 	adapter := &codexAdapter{binary: bin, now: func() time.Time { return time.Now().UTC() }}
@@ -603,5 +604,47 @@ exit 1
 	want := time.Date(2026, 12, 19, 9, 5, 0, 0, sydney).UTC()
 	if gotErr == nil || gotErr.Class != plugin.ErrorQuota || gotErr.RetryAt == nil || !gotErr.RetryAt.Equal(want) {
 		t.Fatalf("error = %+v, want quota retrying at %s", gotErr, want)
+	}
+}
+
+func TestCodexStreamDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, row, stderr, exit string
+		class                   plugin.ErrorClass
+	}{
+		{"capacity", `{"type":"turn.completed"}`, "capacity", "0", ""},
+		{"rate limit", `{"type":"turn.completed"}`, "rate limit", "0", ""},
+		{"invalid token", `{"type":"turn.completed"}`, "invalid token", "0", ""},
+		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth},
+		{"event excludes stderr", `{"type":"turn.failed","error":{"message":"alice failed"}}`, "unauthorized", "1", plugin.ErrorFailure},
+		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth},
+		{"429 beats text", `{"type":"turn.failed","error":{"http_status":429,"message":"invalid token, retry in 30s"}}`, "", "1", plugin.ErrorQuota},
+		{"tool report", "", "unauthorized\nexec_command failed: invalid token", "1", plugin.ErrorFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := writeScript(t, t.TempDir(), "codex", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.row+"'\nprintf '%s\\n' '"+tc.stderr+"' >&2\nexit "+tc.exit+"\n")
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			adapter := &codexAdapter{binary: bin, now: func() time.Time { return now }}
+			var failure *plugin.RuntimeError
+			var exit *plugin.ExitEvent
+			err := adapter.Start(context.Background(), plugin.StartRequest{CWD: t.TempDir()}, func(ev plugin.Event) error {
+				if ev.Error != nil {
+					failure = ev.Error
+				}
+				if ev.Exit != nil {
+					exit = ev.Exit
+				}
+				return nil
+			})
+			if err != nil || exit == nil || (exit.Code == 0) != (tc.exit == "0") {
+				t.Fatalf("Start returned %v, exit %+v, want exit %s", err, exit, tc.exit)
+			}
+			if (failure == nil && tc.class != "") || (failure != nil && failure.Class != tc.class) {
+				t.Fatalf("error = %+v, want %q", failure, tc.class)
+			}
+			if tc.class == plugin.ErrorQuota && (failure.RetryAt == nil || !failure.RetryAt.Equal(now.Add(30*time.Second))) {
+				t.Fatalf("retry_at = %v, want 30 seconds after the injected time", failure.RetryAt)
+			}
+		})
 	}
 }

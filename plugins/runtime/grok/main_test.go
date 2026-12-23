@@ -368,6 +368,18 @@ func TestGrokAdapterWithFakeCLI(t *testing.T) {
 		}
 	})
 
+	for _, diagnostic := range []string{"capacity", "rate limit", "invalid token"} {
+		t.Run("completed with "+diagnostic+" on stderr", func(t *testing.T) {
+			var res runResult
+			err := adapter.Start(context.Background(), plugin.StartRequest{
+				CWD: t.TempDir(), Env: map[string]string{"FAKE_RUNTIME_STDERR": diagnostic},
+			}, collect(&res))
+			if err != nil || res.rtErr != nil || res.exit == nil || res.exit.Code != 0 {
+				t.Fatalf("Start returned %v, error %+v, exit %+v", err, res.rtErr, res.exit)
+			}
+		})
+	}
+
 	t.Run("error mapping", func(t *testing.T) {
 		retry := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
 		cases := []struct {

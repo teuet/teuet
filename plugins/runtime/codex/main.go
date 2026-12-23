@@ -412,6 +412,8 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		totalCost      float64
 		hasCost        bool
 		jsonErrors     []string
+		streamCodes    string
+		completed      bool
 		// lastOutput holds the most recent agent message seen; finalOutput
 		// holds one explicitly marked phase "final_answer". Only one of the
 		// two (final_answer, when present) becomes the run's Output -
@@ -458,13 +460,16 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 			totalCost += cost
 			hasCost = true
 		}
-		if msg := extractCodexErrorMessage(line); msg != "" {
+		if msg, codes := extractCodexError(line); msg != "" {
+			streamCodes += codes
 			jsonErrors = append(jsonErrors, msg)
 		}
 		if extractCodexLineType(line) == "turn.completed" {
 			// turn.completed means the turn succeeded; any transient stream
 			// error rows seen earlier in this same turn are superseded.
 			jsonErrors = nil
+			streamCodes = ""
+			completed = true
 		}
 		if out, final := extractCodexOutput(line); out != "" {
 			out = out[:min(len(out), 1<<20)]
@@ -495,27 +500,13 @@ func (a *codexAdapter) run(ctx context.Context, req plugin.StartRequest, args []
 		return err
 	}
 
-	var errParts []string
-	errParts = append(errParts, jsonErrors...)
-	if s := strings.TrimSpace(stderr); s != "" {
-		errParts = append(errParts, s)
-	}
-	combinedErr := strings.TrimSpace(strings.Join(errParts, "\n"))
-
 	// Only the errors of the stream count: stderr can repeat what the model or a tool wrote.
 	if i := slices.IndexFunc(jsonErrors, func(msg string) bool { return strings.Contains(msg, codexRefusal) }); i >= 0 {
 		if err := emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorRefused, Message: codexRefusal}}); err != nil {
 			return err
 		}
-	} else if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
+	} else if rtErr := runtimecli.ClassifyStream(exitCode, completed, streamCodes, strings.Join(jsonErrors, "\n"), stderr, "", a.currentTime()); rtErr != nil {
 		if err := emit(plugin.Event{Error: rtErr}); err != nil {
-			return err
-		}
-	} else if len(jsonErrors) > 0 {
-		if err := emit(plugin.Event{Error: &plugin.RuntimeError{
-			Class:   plugin.ErrorFailure,
-			Message: strings.Join(jsonErrors, "; "),
-		}}); err != nil {
 			return err
 		}
 	} else if exitCode == 0 {
@@ -642,31 +633,17 @@ func extractCodexCost(line []byte) (float64, bool) {
 	}
 }
 
-func extractCodexErrorMessage(line []byte) string {
-	var raw struct {
+func extractCodexError(line []byte) (string, string) {
+	var row struct {
 		Type    string          `json:"type"`
 		Message string          `json:"message"`
 		Error   json.RawMessage `json:"error"`
 	}
-	if err := json.Unmarshal(line, &raw); err != nil {
-		return ""
+	if json.Unmarshal(line, &row) != nil || (row.Type != "error" && row.Type != "turn.failed") {
+		return "", ""
 	}
-	if len(raw.Error) > 0 && string(raw.Error) != "null" {
-		var errStr string
-		if json.Unmarshal(raw.Error, &errStr) == nil && strings.TrimSpace(errStr) != "" {
-			return strings.TrimSpace(errStr)
-		}
-		var errObj struct {
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(raw.Error, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
-			return strings.TrimSpace(errObj.Message)
-		}
-	}
-	if raw.Type == "error" || raw.Type == "turn.failed" {
-		return strings.TrimSpace(raw.Message)
-	}
-	return ""
+	return runtimecli.FirstText(runtimecli.ErrorText(row.Error), row.Message, "codex reported an error"),
+		runtimecli.ErrorCodes(line, row.Error)
 }
 
 // extractCodexOutput returns the agent-visible text of one stream line, if

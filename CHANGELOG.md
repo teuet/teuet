@@ -17,6 +17,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
+
 - Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
 - Remove stray `null` text next to the full-goal link on the item page.

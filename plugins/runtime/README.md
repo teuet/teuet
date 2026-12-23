@@ -86,6 +86,8 @@ front of it. A transient `{"type": "error", ...}` row mid-stream is cleared
 for the same turn and the process exits `0`; only an error still standing at
 the end of the stream is reported.
 
+The streaming adapters prefer structured error codes and then error event text, falling back on incomplete runs to the last CLI stderr line or, without a terminal row or stderr, plain CLI stdout.
+
 ### Claude Code
 
 ```text

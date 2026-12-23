@@ -377,6 +377,8 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		hasCost         bool
 		jsonErrors      []string
 		resultError     bool
+		completed       bool
+		streamCodes     string
 		assistantText   strings.Builder
 		resultText      string
 		refusal         *plugin.RuntimeError // set while the last message of the run is a refusal
@@ -409,7 +411,7 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 
 	onLine := func(line []byte) error {
 		var row claudeStreamRow
-		if err := json.Unmarshal(line, &row); err != nil {
+		if err := json.Unmarshal(line, &row); err != nil && row.Type != "error" {
 			return nil
 		}
 		if text, opened, closed := claudeProgress(row); text != "" {
@@ -448,19 +450,20 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 				resultCost = *row.CostUSD
 				hasCost = true
 			}
-			if row.IsError || strings.HasPrefix(row.Subtype, "error") {
-				resultError = true
-				if msg := strings.TrimSpace(row.Result); msg != "" {
-					jsonErrors = append(jsonErrors, msg)
-				}
-			} else if t := strings.TrimSpace(row.Result); t != "" {
-				resultText = t
+			if !row.IsError && !strings.HasPrefix(row.Subtype, "error") {
+				completed = true
+				resultText = strings.TrimSpace(row.Result)
+				break
 			}
+			fallthrough
 		case "error":
-			resultError = true
-			if msg, _ := extractClaudeError(line); msg != "" {
-				jsonErrors = append(jsonErrors, msg)
+			var detail struct {
+				Message json.RawMessage `json:"message"`
 			}
+			_ = json.Unmarshal(line, &detail)
+			resultError = true
+			streamCodes += runtimecli.ErrorCodes(line, row.Error, detail.Message)
+			jsonErrors = append(jsonErrors, runtimecli.FirstText(runtimecli.ErrorText(row.Error), row.Result, runtimecli.ErrorText(detail.Message)))
 		}
 		return sendUsage()
 	}
@@ -482,33 +485,22 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		return err
 	}
 
-	var errParts []string
-	errParts = append(errParts, jsonErrors...)
-	if s := strings.TrimSpace(stderr); s != "" {
-		errParts = append(errParts, s)
+	failure := strings.TrimSpace(strings.Join(jsonErrors, "\n"))
+	if resultError && failure == "" {
+		failure = "claude stream reported error result"
 	}
-	combinedErr := strings.TrimSpace(strings.Join(errParts, "\n"))
 
-	if refusal != nil {
-		if err := emit(plugin.Event{Error: refusal}); err != nil {
-			return err
-		}
-	} else if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
+	rtErr := refusal
+	if rtErr == nil {
+		rtErr = runtimecli.ClassifyStream(exitCode, completed, streamCodes, failure, stderr, "", a.currentTime())
+	}
+	if rtErr != nil {
 		if err := emit(plugin.Event{Error: rtErr}); err != nil {
 			return err
 		}
-	} else if resultError {
-		msg := strings.TrimSpace(strings.Join(jsonErrors, "; "))
-		if msg == "" {
-			msg = "claude stream reported error result"
-		}
-		if err := emit(plugin.Event{Error: &plugin.RuntimeError{
-			Class:   plugin.ErrorFailure,
-			Message: msg,
-		}}); err != nil {
-			return err
-		}
-	} else if exitCode == 0 {
+	}
+	// Keep assistant output available when the result row is missing.
+	if exitCode == 0 && (rtErr == nil || (!resultError && rtErr.Class == plugin.ErrorFailure)) {
 		if out := runtimecli.FirstText(resultText, assistantText.String()); out != "" {
 			if err := emit(runtimecli.OutputEvent(out)); err != nil {
 				return err
@@ -601,29 +593,6 @@ func claudeProgress(row claudeStreamRow) (text string, opened, closed []string) 
 		return "", nil, nil
 	}
 	return runtimecli.ProgressText(kind, detail), opened, closed
-}
-
-func extractClaudeError(line []byte) (string, bool) {
-	var row claudeStreamRow
-	if err := json.Unmarshal(line, &row); err != nil {
-		return "", false
-	}
-	if row.Type == "error" || (row.Type == "result" && (row.IsError || strings.HasPrefix(row.Subtype, "error"))) {
-		if len(row.Error) > 0 && string(row.Error) != "null" {
-			var errStr string
-			if json.Unmarshal(row.Error, &errStr) == nil && strings.TrimSpace(errStr) != "" {
-				return strings.TrimSpace(errStr), true
-			}
-			var errObj struct {
-				Message string `json:"message"`
-			}
-			if json.Unmarshal(row.Error, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
-				return strings.TrimSpace(errObj.Message), true
-			}
-		}
-		return strings.TrimSpace(row.Result), true
-	}
-	return "", false
 }
 
 func isExitError(err error) bool {

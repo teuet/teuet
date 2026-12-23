@@ -203,6 +203,26 @@ func TestAgyUsageTextParsedPerModelFamily(t *testing.T) {
 func TestAgyErrorsAndMissingUsage(t *testing.T) {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy", Binary: fakeCLI(t)}}
 	worktree := t.TempDir()
+	for _, diagnostic := range []string{"capacity", "rate limit", "invalid token"} {
+		t.Run("completed with "+diagnostic+" on stderr", func(t *testing.T) {
+			var exit *plugin.ExitEvent
+			err := adapter.Start(context.Background(), plugin.StartRequest{
+				CWD: worktree, Env: map[string]string{"FAKE_RUNTIME_STDERR": diagnostic},
+			}, func(event plugin.Event) error {
+				if event.Error != nil {
+					t.Errorf("unexpected error: %+v", event.Error)
+				}
+				if event.Exit != nil {
+					exit = event.Exit
+				}
+				return nil
+			})
+			if err != nil || exit == nil || exit.Code != 0 {
+				t.Fatalf("Start returned %v, exit %+v", err, exit)
+			}
+		})
+	}
+
 	for _, tc := range []struct {
 		scenario string
 		class    plugin.ErrorClass

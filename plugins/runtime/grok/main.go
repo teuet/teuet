@@ -102,7 +102,7 @@ func parseGrokLine(line []byte) runtimecli.Line {
 		runtimecli.Spend
 		Type              string           `json:"type"`
 		Subtype           string           `json:"subtype"`
-		Status            string           `json:"status"`
+		Status            json.RawMessage  `json:"status"`
 		IsError           bool             `json:"is_error"`
 		Result            json.RawMessage  `json:"result"`
 		StopReason        string           `json:"stopReason"`
@@ -119,31 +119,34 @@ func parseGrokLine(line []byte) runtimecli.Line {
 		UsageIsIncomplete bool             `json:"usage_is_incomplete"`
 	}
 	if err := json.Unmarshal(line, &row); err != nil {
-		return runtimecli.Line{Text: string(line)}
+		if json.Valid(line) {
+			return runtimecli.Line{}
+		}
+		return runtimecli.Line{CLIText: string(line)}
 	}
 
-	result := runtimecli.Line{
-		Terminal: row.Type == "end" || row.Type == "result" || (row.Type == "" && len(row.Result) > 0),
-	}
 	message := runtimecli.ErrorText(row.Message)
 	resultText := runtimecli.ErrorText(row.Result)
+	dataText := runtimecli.ErrorText(row.Data)
 	errorText := runtimecli.ErrorText(row.Error)
+	status := runtimecli.ErrorText(row.Status)
+	result := runtimecli.Line{
+		Text:     runtimecli.FirstText(message, resultText, dataText),
+		Terminal: row.Type == "end" || row.Type == "result" || (row.Type == "" && len(row.Result) > 0),
+	}
 	switch reason := runtimecli.FirstText(row.StopReason, row.StopReasonSnake); {
+	case row.Type == "text":
+		result.Output = dataText
+	case row.Type == "thought" || row.Type == "tool_call" || row.Type == "tool_call_update":
 	case errorText != "":
 		result.Failure = errorText
 	case row.Type == "error" || row.IsError || strings.HasPrefix(row.Subtype, "error") ||
-		row.Status == "error" || row.Status == "failure" || row.Status == "failed":
+		status == "error" || status == "failure" || status == "failed":
 		result.Failure = runtimecli.FirstText(runtimecli.ErrorText(row.Errors), message, resultText, "grok reported an error")
 	case result.Terminal && reason != "" && reason != "end_turn":
 		result.Failure = runtimecli.FirstText(message, resultText, "grok turn ended with stop reason "+reason)
-	default:
-		dataText := runtimecli.ErrorText(row.Data)
-		result.Text = runtimecli.FirstText(message, resultText, dataText)
-		if row.Type == "text" {
-			result.Output = dataText
-		} else if result.Terminal && resultText != "" {
-			result.Output = resultText
-		}
+	case result.Terminal:
+		result.Output = resultText
 	}
 	// A usage row is a live cumulative total, not only a terminal receipt.
 	// end.total_tokens stays authoritative because each row replaces the last.
@@ -153,8 +156,9 @@ func parseGrokLine(line []byte) runtimecli.Line {
 			result.Usage.Cost, result.Usage.Basis = nil, nil
 		}
 	}
-	result.Progress, result.Opened, result.Closed = grokProgress(row.Type, row.Status, row.ToolCallID, row.ToolName, runtimecli.ToolCommand(row.RawInput))
+	result.Progress, result.Opened, result.Closed = grokProgress(row.Type, status, row.ToolCallID, row.ToolName, runtimecli.ToolCommand(row.RawInput))
 	if result.Failure != "" {
+		result.ErrorCode = runtimecli.ErrorCodes(line, row.Error, row.Message, row.Result)
 		result.Progress = "" // an error row is not work
 	}
 	return result
