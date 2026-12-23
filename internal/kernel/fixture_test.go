@@ -334,6 +334,7 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 		tx.l3Journals[id] = slices.Clone(versions)
 	}
 	tx.budgets = maps.Clone(tx.budgets)
+	tx.limits = maps.Clone(tx.limits)
 	tx.findings = slices.Clone(tx.findings)
 	tx.events = slices.Clone(tx.events)
 	tx.failOn = s.failOn
@@ -386,6 +387,7 @@ type testTx struct {
 	hostedL3Heartbeats map[domain.ID]domain.HostedL3Heartbeat
 	l3Journals         map[domain.ID][]domain.L3Journal
 	budgets            map[string]domain.BudgetPolicy
+	limits             map[domain.ID]domain.RunLimit
 	findings           []domain.AuditFinding
 	events             []domain.AuditRow
 	failOn             domain.EventKind
@@ -1195,4 +1197,21 @@ func countedAttempts(d domain.Dossier, n int) []domain.Attempt {
 		out = append(out, domain.Attempt{AttemptNo: i, IntentRev: d.Intent.Rev, CountsAgainstBudget: true})
 	}
 	return out
+}
+
+func (tx *testTx) RunLimits(context.Context) ([]domain.RunLimit, error) {
+	out := make([]domain.RunLimit, 0, len(tx.limits))
+	for _, k := range slices.Sorted(maps.Keys(tx.limits)) {
+		out = append(out, tx.limits[k])
+	}
+	return out, nil
+}
+
+func (tx *testTx) SetRunLimit(ctx context.Context, scope domain.ID, limit *domain.RunLimit, ev domain.AuditRow) error {
+	if limit == nil {
+		delete(tx.limits, scope)
+	} else {
+		put(&tx.limits, scope, *limit)
+	}
+	return tx.AppendEvent(ctx, ev)
 }

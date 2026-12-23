@@ -40,6 +40,23 @@ type keyResultRequest struct {
 type dependenciesRequest struct {
 	BaseRev      domain.Revision `json:"base_rev"`
 	Dependencies []domain.ID     `json:"dependencies"`
+	AtMerge      bool            `json:"at_merge,omitempty"`
+	settingRequest
+}
+
+type settingRequest struct {
+	Reason string `json:"reason,omitempty"`
+	Pin    bool   `json:"pin,omitempty"`
+}
+
+func (r settingRequest) setting() domain.Setting {
+	return domain.Setting{Reason: r.Reason, Pin: r.Pin}
+}
+
+type limitRequest struct {
+	Scope domain.ID `json:"scope"`
+	Max   *int      `json:"max"` // null removes the limit
+	settingRequest
 }
 
 type proposalApproval struct {
@@ -90,7 +107,15 @@ func (rt router) writes() {
 	}, nil)
 	command(rt, "POST /api/v1/dossiers", planners, svc.CreateDossier, nil)
 	post(rt, "POST /api/v1/dossiers/{id}/dependencies", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req dependenciesRequest) (domain.Dossier, error) {
-		return svc.SetDependencies(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.BaseRev, req.Dependencies)
+		return svc.SetDependencies(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.BaseRev,
+			domain.Order{After: req.Dependencies, AtMerge: req.AtMerge, Setting: req.setting()})
+	})
+	post(rt, "POST /api/v1/dossiers/{id}/first", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req settingRequest) (domain.Dossier, error) {
+		return svc.SetFirst(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.setting())
+	})
+	post(rt, "POST /api/v1/limits", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req limitRequest) (success, error) {
+		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())
+		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {
 		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title, req.GoalFields)

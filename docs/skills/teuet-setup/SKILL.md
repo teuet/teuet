@@ -42,9 +42,10 @@ in `repository_id=checkout_path` form. Set `TEUET_RUNTIME_SPEC` to one entry
 from the [runtime configuration example](../../SETUP.md#3-join-the-team) with
 the runtime's name, its adapter command, a unique pool ID, and models you can
 run. Join saves the runtime and the checkout in the new profile's `node.json`.
+Install protection for the mapped checkout so doctor can verify it.
 
 ```sh
-teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --text
+teuet join "$TEUET_SERVER" --member "$TEUET_MEMBER" --token-file "$TEUET_INVITE_FILE" --runtime "$TEUET_RUNTIME_SPEC" --repo "$TEUET_REPO" --install-hooks --text
 ```
 
 Record the node ID in the `joined` line. Check local qualification and

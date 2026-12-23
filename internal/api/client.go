@@ -257,8 +257,17 @@ func (c *Client) CreateDossier(ctx context.Context, draft domain.DossierDraft) (
 	return send[domain.Dossier](ctx, c, "/api/v1/dossiers", draft)
 }
 
-func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, deps []domain.ID) (domain.Dossier, error) {
-	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/dependencies"), dependenciesRequest{BaseRev: baseRev, Dependencies: deps})
+func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/dependencies"),
+		dependenciesRequest{BaseRev: baseRev, Dependencies: order.After, AtMerge: order.AtMerge, settingRequest: settingRequest{order.Reason, order.Pin}})
+}
+
+func (c *Client) SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/first"), settingRequest{set.Reason, set.Pin})
+}
+
+func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error {
+	return c.json(ctx, http.MethodPost, "/api/v1/limits", nil, limitRequest{Scope: scope, Max: most, settingRequest: settingRequest{set.Reason, set.Pin}}, nil)
 }
 
 func (c *Client) RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {

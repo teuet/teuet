@@ -182,6 +182,7 @@ type AskRequest struct {
 // AskAnswer selects an option, optionally anchored to a verdict (SPEC §2.5, §9.2).
 type AskAnswer struct {
 	AskID     domain.ID
+	ToOwner   bool `json:"to_owner,omitempty"`
 	Option    string
 	VerdictID *domain.ID
 	// Reason is required from an L3 that answers on a grant (SPEC §4.5); a person may omit it.
@@ -697,7 +698,9 @@ type Commands interface {
 	// dossier has ever referenced; human or L3 principal only (SPEC §2.6).
 	OKRPrune(ctx context.Context, actor domain.Principal, apply bool) (domain.OKRPruneReport, error)
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
-	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, dependencies []domain.ID) (domain.Dossier, error)
+	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
+	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error

@@ -21,6 +21,7 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/observer"
 	"github.com/teuet/teuet/internal/plugin"
 	"github.com/teuet/teuet/internal/steer"
@@ -234,13 +235,14 @@ func watch(ctx context.Context, home string, cfg watchConfig, stderr io.Writer, 
 		return fmt.Errorf("open CAS: %w", redactedError(err))
 	}
 	s := &operator{
-		l0:      kernel.New(db, clock, ids, kcfg, steer.New(ids), work.New(ids)),
-		casRoot: casRoot,
-		git:     observer.NewGit(casRoot),
-		metrics: kcfg.Metrics,
-		actor:   domain.Principal{ID: owner, Kind: domain.PrincipalHuman},
-		clock:   clock,
-		ids:     ids,
+		l0:                kernel.New(db, clock, ids, kcfg, steer.New(ids), work.New(ids)),
+		casRoot:           casRoot,
+		git:               observer.NewGit(casRoot),
+		protectRepository: merge.ProtectRepository,
+		metrics:           kcfg.Metrics,
+		actor:             domain.Principal{ID: owner, Kind: domain.PrincipalHuman},
+		clock:             clock,
+		ids:               ids,
 	}
 	if cfg.s3.Bucket != "" {
 		s.artifactStore = kcfg.CAS

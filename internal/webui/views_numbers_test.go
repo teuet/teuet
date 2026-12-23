@@ -333,11 +333,7 @@ func TestEffectiveWindowShownInText(t *testing.T) {
 		browser := cdp.Start(t, ctx, chromeBin)
 		browser.Navigate(t, srv.URL+"/#/fleet")
 		browser.WaitSelector(t, `.fleet-cost`)
-		browser.Wait(t, `document.querySelector('.fleet-cost').textContent.includes('$7.14')`)
-		got := browser.EvalString(t, `document.querySelector('.fleet-cost').textContent`)
-		if !strings.Contains(got, "7") || !strings.Contains(got, "all history") {
-			t.Errorf("fleet cost line = %q, want the effective 7d window and \"all history\" in visible text", got)
-		}
+		browser.Wait(t, `(() => { const t = document.querySelector('.fleet-cost')?.textContent || ""; return t.includes('$7.14') && t.includes('7') && t.includes('all history'); })()`)
 		browser.AssertClean(t)
 	})
 

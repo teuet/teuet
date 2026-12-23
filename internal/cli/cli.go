@@ -50,6 +50,9 @@ Commands:
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
   claim                     Claim observed work (--item or --ref)
   unclaimed                 List open unclaimed work items
+  order <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)
+  limit <KR|runtime> <n>    Cap the worker runs at the same time (0 holds new ones, none removes)
+  first <item>              Put an item before the others of its rank
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
   say <dossier> <text>      Append an informational note to a dossier

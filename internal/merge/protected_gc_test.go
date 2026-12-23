@@ -14,8 +14,6 @@ func gitWithHooks(t *testing.T, root string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...)
 	cmd.Env = append(os.Environ(),
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_AUTHOR_DATE=2025-01-02T03:04:05Z",
 		"GIT_COMMITTER_DATE=2025-01-02T03:04:05Z",
 		"GIT_TERMINAL_PROMPT=0",

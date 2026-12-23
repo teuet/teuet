@@ -10,6 +10,7 @@ import { fmtRelative } from "./format.js";
 import { t } from "./i18n.js";
 import { enter, flip, leave, tick } from "./motion.js";
 import { openItem } from "./item-detail.js";
+import { askRoutingText } from "./action-sheet.js";
 import { act } from "./optimistic.js";
 
 const ARM_PX = 96; // a swipe arms past this distance, or past 35% of the face
@@ -140,7 +141,7 @@ function fill(q, item, it, first) {
   face.querySelector(".queue-handle").hidden = !it.handle;
   set(".queue-title", it.title || "");
   set(".queue-kind", t(`attention.kind.${it.kind}`));
-  set(".queue-summary", it.summary || "");
+  set(".queue-summary", [it.summary, askRoutingText(it)].filter(Boolean).join(" · "));
   if (!first && item._sig === signature(it)) return;
   item._sig = signature(it);
   const button = (name, tone, extra = {}) => el("button", { type: "button", class: `btn ${tone}`, dataset: { action: name, ...extra.dataset }, onclick: extra.onclick || (() => run(q, item, name)) }, extra.text || label(name));

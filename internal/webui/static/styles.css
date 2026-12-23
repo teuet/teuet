@@ -336,6 +336,8 @@ code, pre, .mono, .tabular, .brand-mark, .auth-principal, .kpi-value, .input.mon
 
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
+.planning { display: block; color: var(--muted); font-size: var(--t-meta); line-height: 18px; overflow-wrap: anywhere; }
+.planning [data-due="overdue"] { color: var(--danger-text); font-weight: 600; }
 .hidden { display: none !important; }
 
 /* ---------- Shell ---------- */

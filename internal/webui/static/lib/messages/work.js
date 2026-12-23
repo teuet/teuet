@@ -1,6 +1,12 @@
 // Work page: the one Objective > Key Result > item tree, its Objective rail and its Now strip (en/zh).
 
 export const messages = {
+  "planning.due": { en: "Due {date}", zh: "截止 {date}" },
+  "planning.inherited": { en: "Due {date} (from key result)", zh: "截止 {date}（来自关键结果）" },
+  "planning.current": { en: "Current {value}", zh: "当前值 {value}" },
+  "planning.target": { en: "Target {value}", zh: "目标值 {value}" },
+  "planning.soon": { en: "Due soon", zh: "即将到期" },
+  "planning.overdue": { en: "Overdue", zh: "已逾期" },
   // Pipeline stage and stage-status names (the tree, the detail panel and Fleet share them). "Build" so the
   // first column does not repeat the page name; Requirement, Design and Feedback appear only with a note or a
   // defect behind them.

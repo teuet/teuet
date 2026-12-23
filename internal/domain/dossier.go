@@ -245,6 +245,23 @@ func (d Dossier) Operation() string {
 // HasMerge reports whether a merge run brings the reviewed delivery to its target.
 func (d Dossier) HasMerge() bool { return len(d.RepoTargets) > 0 && d.Operation() == "" }
 
+// After lists the dependencies that hold a run of role: all of them the merge, and every other
+// role those that hold the start.
+func (d Dossier) After(role RunRole) []ID {
+	if role == RunMerge || len(d.MergeAfter) == 0 {
+		return d.DependsOn
+	}
+	return slices.DeleteFunc(slices.Clone(d.DependsOn), func(id ID) bool { return slices.Contains(d.MergeAfter, id) })
+}
+
+// Holding lists the dependencies the item can wait for in its state.
+func (d Dossier) Holding() []ID {
+	if d.State == DossierDelivered {
+		return d.After(RunMerge)
+	}
+	return d.After(RunWorker)
+}
+
 // MergeName is what clients call the merge stage when it is not a merge, or is empty.
 func (d Dossier) MergeName() string {
 	if d.HasMerge() && d.Bundled() {
@@ -337,6 +354,34 @@ type DossierDraft struct {
 	RequiredCapabilities []string     `json:"required_capabilities,omitempty"`
 }
 
+// Setting says who set an order, a first place or a limit, when and why (SPEC §7.3).
+type Setting struct {
+	By     Principal `json:"by"`
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason,omitempty"`
+	Pin    bool      `json:"pin,omitempty"`
+}
+
+// Yields reports whether actor may replace s: only its author replaces what a person set, and
+// only its author or a person what is pinned.
+func (s *Setting) Yields(actor Principal) bool {
+	return s == nil || s.By == actor || s.By.Kind != PrincipalHuman && (actor.Kind == PrincipalHuman || !s.Pin)
+}
+
+// Order is a request to replace what an item waits for. AtMerge holds only its merge.
+type Order struct {
+	After   []ID
+	AtMerge bool
+	Setting
+}
+
+// RunLimit is the most worker runs of one key result or runtime at the same time (SPEC §7.3).
+type RunLimit struct {
+	Scope ID  `json:"scope"` // key result ID or runtime name
+	Max   int `json:"max"`
+	Setting
+}
+
 // Dossier is the unit of work under one KR. Owner is a human principal ID (SPEC §2.1, §4.3, §6.6, §10.3).
 type Dossier struct {
 	DueOn                string          `json:"due_on,omitempty"`
@@ -350,6 +395,9 @@ type Dossier struct {
 	TaskType             string          `json:"task_type,omitempty"`
 	Tags                 []string        `json:"tags,omitempty"`
 	DependsOn            []ID            `json:"depends_on,omitempty"`
+	MergeAfter           []ID            `json:"merge_after,omitempty"` // the DependsOn members that hold only the merge
+	Order                *Setting        `json:"order,omitempty"`       // who set DependsOn
+	First                *Setting        `json:"first,omitempty"`       // set: before the others of its rank
 	RepoTargets          []RepoTarget    `json:"repo_targets,omitempty"`
 	State                DossierState    `json:"state"`
 	WaitingOn            WaitingOn       `json:"waiting_on"`

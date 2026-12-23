@@ -2,6 +2,11 @@
 // Domain tokens (runtimes, circuit states, ids) stay canonical English in both languages.
 
 export const messages = {
+  "inbox.withSupervisor": { en: "With the supervisor", zh: "主管处理中" },
+  "inbox.supervisorSince": { en: "With the supervisor since {time}", zh: "自 {time} 起由主管处理" },
+  "inbox.noSupervisor": { en: "No supervisor is assigned.", zh: "尚未指定主管。" },
+  "inbox.supervisorAbsent": { en: "The supervisor is absent.", zh: "主管当前不在线。" },
+  "inbox.supervisorExpired": { en: "The question has been open for four hours.", zh: "此提问已等待四小时。" },
   "inbox.title": { en: "Inbox", zh: "收件箱" },
   "inbox.empty": { en: "Inbox is clear.", zh: "收件箱暂无待处理事项。" },
   "inbox.relatedQuestions": { en: "Related questions", zh: "相关问题" },

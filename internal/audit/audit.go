@@ -92,6 +92,40 @@ func HostedL3Present(hb domain.HostedL3Heartbeat, at time.Time) bool {
 	return hb.Unavailable == "" && !hb.StartedAt.IsZero() && at.Sub(hb.LastSeenAt) < L3AbsentAfter
 }
 
+// L3Presence combines interactive and hosted sessions by member.
+type L3Presence struct {
+	LastSeen     time.Time
+	HostedBefore bool
+}
+
+func (p L3Presence) Absent(at, waitingSince time.Time) bool {
+	seen := p.LastSeen
+	if seen.IsZero() && !p.HostedBefore {
+		seen = waitingSince
+	}
+	return at.Sub(seen) >= L3AbsentAfter
+}
+
+func MemberL3Presence(interactive []domain.L3Heartbeat, hosted []domain.HostedL3Heartbeat, at time.Time) map[domain.ID]L3Presence {
+	presence := make(map[domain.ID]L3Presence)
+	for _, hb := range interactive {
+		p := presence[hb.Owner]
+		if hb.LastSeenAt.After(p.LastSeen) {
+			p.LastSeen = hb.LastSeenAt
+			presence[hb.Owner] = p
+		}
+	}
+	for _, hb := range hosted {
+		p := presence[hb.MemberID]
+		p.HostedBefore = p.HostedBefore || !hb.StartedAt.IsZero()
+		if HostedL3Present(hb, at) && hb.LastSeenAt.After(p.LastSeen) {
+			p.LastSeen = hb.LastSeenAt
+		}
+		presence[hb.MemberID] = p
+	}
+	return presence
+}
+
 var (
 	// ErrInvalidInput means a finding draft, decision, blind-sample review, or evaluation request failed validation.
 	ErrInvalidInput = errors.New("invalid audit input")

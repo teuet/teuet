@@ -31,6 +31,9 @@ func (s *service) AttentionView(ctx context.Context, actor domain.Principal, own
 		if err != nil {
 			return domain.AttentionView{}, err
 		}
+		if err := routeAsks(ctx, r, asks, at); err != nil {
+			return domain.AttentionView{}, err
+		}
 		findings, err := r.AuditFindings(ctx, nil)
 		if err != nil {
 			return domain.AttentionView{}, err
@@ -104,6 +107,9 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 		if d.WaitingOn != domain.WaitHuman || d.State == domain.DossierCancelled || d.State == domain.DossierConfirmed {
 			continue
 		}
+		if a := blockingAsk(asks, d.ID); a != nil && a.SupervisorSince != nil {
+			continue
+		}
 		kind := domain.AttentionConfirm
 		if d.State != domain.DossierDelivered {
 			kind = domain.AttentionConflict
@@ -112,7 +118,7 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 	}
 	var fleet []*domain.AttentionItem
 	for _, a := range asks {
-		if a.Addressee != owner || a.State != domain.AskOpen {
+		if a.Addressee != owner || a.State != domain.AskOpen || a.SupervisorSince != nil {
 			continue
 		}
 		var it *domain.AttentionItem
@@ -129,7 +135,10 @@ func buildAttentionView(dossiers []domain.Dossier, krs []domain.KeyResult, asks 
 		}
 		deadline := a.Deadline
 		it.AskID, it.Question, it.Options, it.Since = a.ID, a.Question, slices.Clone(a.Options), a.OpenedAt
-		it.AskKind, it.UniquelyHuman = a.Kind, a.UniquelyHuman
+		it.AskKind, it.UniquelyHuman, it.OwnerReason = a.Kind, a.UniquelyHuman, a.OwnerReason
+		if a.OwnerReason != "" {
+			it.Kind = domain.AttentionAsk
+		}
 		it.Summary = a.Question
 		if !deadline.IsZero() {
 			it.Deadline = &deadline

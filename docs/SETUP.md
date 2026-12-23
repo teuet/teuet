@@ -80,7 +80,8 @@ this machine in the same step, checking this machine's environment (PATH
 tools, a short-enough `TMPDIR`, every declared repository checkout, and
 that the server is reachable) along the way. Add
 `--repo <REPO_ID>=/path/to/checkout` for each repository you already have
-checked out locally, and `--runtime <name>=<command>` for each coding-agent
+checked out locally. Include `--install-hooks` to verify their branch protection
+before starting the node. Add `--runtime <name>=<command>` for each coding-agent
 adapter built or installed on this machine (for example
 `--runtime claude=teuet-runtime-claude`; the adapter execs the vendor CLI
 itself, so point `--runtime` at the adapter binary, never the vendor CLI
@@ -387,6 +388,8 @@ Use `dossier add --due` or `dossier retitle <id> --due` to give an item its own
 date. Pass `none` to clear a field and `--reason` when moving or clearing a set
 date or changing or clearing a set owner. Without its own date, an item follows
 its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
+In Work, goal headers show the fields you set. Item rows and pages show the
+effective date, its source when inherited, and any due status.
 
 ## Require a reviewer of another vendor
 
@@ -442,19 +445,55 @@ current behavior. See the [extension contracts](EXTENSIONS.md#commands-and-data)
 
 ## Protected branches in your checkout
 
-A node installs a Git hook, `reference-transaction`, in every checkout in its
-`repo_roots` when it starts. `teuet join --install-hooks` installs it at once;
-`teuet repo add` alone does not. The hook refuses every change of a local branch outside
-`fleet/`, also your own `git commit`, with `refs/heads/main is protected`. A hook of the
-same name that was there before still runs.
+Teuet installs a Git `reference-transaction` hook on `teuet repo add`,
+`teuet join --install-hooks`, and when a node starts or changes its
+`repo_roots`. It checks again before each protected merge. The hook
+refuses direct changes to branches outside `fleet/`, including local commits
+on those branches.
 
-To move a branch yourself, switch the hooks off for that one command:
+With Git's default hook path, the hook lives in the common Git directory's
+`hooks` directory. The previous reference hook is kept as
+`reference-transaction.teuet-original` and still runs after teuet accepts
+the transaction. With a custom `core.hooksPath` (such as Husky's), teuet
+sets a repository-local path to `teuet-hooks` in the common Git directory.
+It forwards Git's other hooks to your own directory with their arguments,
+input and exit status preserved. The reference hook there runs after teuet's
+check. Relative paths use Git's hook working directory, normally the current
+worktree's top level. A path from repository config is saved as
+`teuet.originalHooksPath`. Without a saved path, forwarding reads the current
+global and system settings. If Husky resets the repository setting, teuet
+restores protection on the next check and remembers Husky's path.
+
+Teuet verifies protection from the checkout and from the common Git directory
+using a temporary branch. If Git accepts the update, teuet removes the branch
+and reports the checkout as unprotected. `teuet node doctor` runs the same
+check. A node leaves an unprotected repository out of its served repositories.
+
+To remove protection, first remove the checkout from the node's `repo_roots`.
+For a custom path, restore the saved value or unset the local override to
+inherit your global or system configuration. Then remove `teuet.originalHooksPath`
+if present. You can remove the unused `teuet-hooks` directory afterwards.
+
+```sh
+if original=$(git config --local --get teuet.originalHooksPath); then
+  git config --local core.hooksPath "$original" &&
+    git config --local --unset teuet.originalHooksPath
+else
+  git config --local --unset core.hooksPath
+fi
+```
+
+With the default hook path, remove teuet's `reference-transaction` from the
+common Git directory's `hooks` directory. If there is a
+`reference-transaction.teuet-original` backup, rename it to `reference-transaction`.
+A subsequent registration or node check installs protection again.
+
+For an intentional one-off branch update, Git can skip hooks for a single
+command. This also skips your other hooks for that command.
 
 ```sh
 git -c core.hooksPath=/dev/null commit -m "Fix the notes"
 ```
-
-This also skips your other hooks for that command.
 
 ## Publish to an external system
 

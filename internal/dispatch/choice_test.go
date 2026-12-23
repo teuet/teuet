@@ -698,3 +698,47 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 		}
 	})
 }
+
+func TestRuntimeLimitMovesWorkToAnotherRuntime(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.queue("run")
+	run, d := f.tx.runs["run"], f.tx.dossiers["item-run"]
+	hold := func(limits ...domain.RunLimit) *domain.RunLimit {
+		t.Helper()
+		f.tx.limits = limits
+		reached, err := ReachedLimits(t.Context(), f.tx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes, _ := f.tx.Nodes(t.Context())
+		pools, _ := f.tx.Pools(t.Context(), nil)
+		limit, err := LimitHold(t.Context(), f.tx, reached, d, run, nodes, pools, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return limit
+	}
+	if limit := hold(domain.RunLimit{Scope: "codex"}, domain.RunLimit{Scope: "claude"}); limit == nil || f.pull("bob", 0) != nil {
+		t.Fatalf("two closed runtimes: limit %+v", limit)
+	}
+	if limit := hold(domain.RunLimit{Scope: "codex"}); limit != nil || f.pull("bob", 0) == nil {
+		t.Fatalf("one open runtime: limit %+v", limit)
+	}
+}
+
+func TestFirstPlace(t *testing.T) {
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	key := func(by domain.PrincipalKind, minute int) queueKey {
+		d := domain.Dossier{}
+		if by != "" {
+			d.First = &domain.Setting{By: domain.Principal{Kind: by}, At: at.Add(time.Duration(minute) * time.Minute)}
+		}
+		return newQueueKey(domain.Run{Role: domain.RunWorker, StartedAt: at}, d, 0, false)
+	}
+	order := []queueKey{key(domain.PrincipalHuman, 2), key(domain.PrincipalHuman, 1), key(domain.PrincipalL3, 3), key("", 0)}
+	for i := range order[1:] {
+		if order[i].compare(order[i+1]) >= 0 {
+			t.Fatalf("place %d does not come before place %d", i, i+1)
+		}
+	}
+}

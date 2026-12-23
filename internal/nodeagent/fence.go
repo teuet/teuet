@@ -88,7 +88,12 @@ func (f *clientFence) record(ctx context.Context, req kernel.RecordSideEffectReq
 	if f.client == nil {
 		return errors.New("kernel client is required")
 	}
-	// A dropped connection is resubmitted because recording an outcome is idempotent.
+	if req.State == domain.SideEffectCommitted {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	// Recording a known outcome is idempotent, so a dropped connection is resubmitted.
 	return retryTransient(ctx, func() error {
 		_, err := f.client.RecordSideEffect(ctx, req)
 		return err
@@ -344,7 +349,10 @@ func (g *localMergeGit) PushFastForward(ctx context.Context, repoRoot, tempRef, 
 	// L0 authorized the publish from ledger state alone; apply the protected-ref
 	// update here, on this node's own checkout, under its permit fence. A stale or
 	// rejected local apply surfaces to the runner exactly as before.
-	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	applyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err := merge.UpdateProtectedRef(applyCtx, repoRoot, targetRef, oldOID, newOID, opID, nil, func() error { return nil }); err != nil {
 		return "", err
@@ -365,7 +373,9 @@ func (g *localMergeGit) QueryOpID(ctx context.Context, repoRoot, targetRef strin
 }
 
 func (g *localMergeGit) DeleteTempRef(ctx context.Context, repoRoot, tempRef string) error {
-	_, err := merge.RunGit(ctx, repoRoot, "update-ref", "-d", tempRef)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := merge.RunGit(cleanup, repoRoot, "update-ref", "-d", tempRef)
 	return err
 }
 

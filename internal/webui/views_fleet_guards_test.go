@@ -203,9 +203,6 @@ func TestFleetHeadlineRendersCost(t *testing.T) {
 	browser := cdp.Start(t, ctx, chromeBin)
 	browser.Navigate(t, srv.URL+"/#/fleet")
 	browser.WaitSelector(t, `.fleet-cost`)
-	browser.Wait(t, `document.querySelector('.fleet-cost').textContent.includes('$12.25')`)
-	if got := browser.EvalString(t, `document.querySelector('.fleet-cost').textContent`); got != "Cost / confirmed item (last 28 days): $12.25" {
-		t.Errorf("fleet cost headline = %q", got)
-	}
+	browser.Wait(t, `document.querySelector('.fleet-cost')?.textContent === "Cost / confirmed item (last 28 days): $12.25"`)
 	browser.AssertClean(t)
 }

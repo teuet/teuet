@@ -280,13 +280,15 @@ type Ask struct {
 	Options      []string `json:"options"`
 	// UniquelyHuman states what only a human knows that would change the decision. Required on a
 	// human-context escalation (EVHI); the proposed alternatives are the Options.
-	UniquelyHuman  string     `json:"uniquely_human,omitempty"`
-	Deadline       time.Time  `json:"deadline"`
-	TimeoutDefault AskTimeout `json:"timeout_default,omitempty"`
-	Tier           InboxTier  `json:"tier"`
-	State          AskState   `json:"state"`
-	AnswerVerdict  *ID        `json:"answer_verdict,omitempty"`
-	AnswerOption   *string    `json:"answer_option,omitempty"`
-	OpenedAt       time.Time  `json:"opened_at"`
-	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+	UniquelyHuman   string     `json:"uniquely_human,omitempty"`
+	Deadline        time.Time  `json:"deadline"`
+	TimeoutDefault  AskTimeout `json:"timeout_default,omitempty"`
+	Tier            InboxTier  `json:"tier"`
+	State           AskState   `json:"state"`
+	AnswerVerdict   *ID        `json:"answer_verdict,omitempty"`
+	AnswerOption    *string    `json:"answer_option,omitempty"`
+	OpenedAt        time.Time  `json:"opened_at"`
+	ClosedAt        *time.Time `json:"closed_at,omitempty"`
+	SupervisorSince *time.Time `json:"supervisor_since,omitempty"`
+	OwnerReason     string     `json:"owner_reason,omitempty"`
 }

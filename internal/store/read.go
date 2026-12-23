@@ -150,6 +150,16 @@ func (r *ledgerReader) KeyResult(ctx context.Context, id domain.ID) (domain.KeyR
 	return readOne(ctx, r.tx, scanKeyResult, "SELECT "+keyResultColumns+" FROM key_results WHERE id = ?", id)
 }
 
+func (r *ledgerReader) RunLimits(ctx context.Context) ([]domain.RunLimit, error) {
+	return readList(ctx, r.tx, func(row scanner) (domain.RunLimit, error) {
+		var l domain.RunLimit
+		err := row.Scan(&l.Scope, &l.Max, jsonColumn{value: &l.Setting})
+		return l, err
+	}, "SELECT "+runLimitColumns+" FROM run_limits ORDER BY scope")
+}
+
+const runLimitColumns = "scope, max_workers, set_json"
+
 func (r *ledgerReader) FormerHandles(ctx context.Context) ([]domain.FormerHandle, error) {
 	return readList(ctx, r.tx, func(row scanner) (domain.FormerHandle, error) {
 		var h domain.FormerHandle
@@ -164,7 +174,7 @@ const dossierFields = `kr_id, owner, rev, intent_rev, intent_goal, intent_title,
 	policy_pack_ver, tokens_cap, cost_cap, wall_cap, min_model_tier, required_capabilities_json,
 	park_kind, park_text, reactivate_when,
 	approach, priority, delivery_sha256, delivery_intent_rev, delivered_at, confirmed_at,
-	confirm_basis, created_by, created_by_kind, created_at, ordinal, handle, alias, folded_into, due_on`
+	confirm_basis, created_by, created_by_kind, created_at, ordinal, handle, alias, folded_into, due_on, order_json, first_json`
 
 const dossierColumns = "id, " + dossierFields + ", last_event_at"
 
@@ -184,12 +194,16 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 		textColumn(&park.Kind), textColumn(&park.Text), timestampColumn{&park.ReactivateWhen}, &d.Approach, &d.Priority,
 		&deliveryHash, &deliveryRev, timestampColumn{&delivered}, timestampColumn{&d.ConfirmedAt}, &d.ConfirmBasis,
 		&d.CreatedBy.ID, &d.CreatedBy.Kind, timestampColumn{&d.CreatedAt}, &d.Ordinal, &d.Handle.Handle, textColumn(&d.Alias), &d.FoldedInto, textColumn(&d.DueOn),
-		timestampColumn{&d.LastEventAt}, jsonColumn{value: &d.DependsOn})
+		jsonColumn{value: &d.Order, nullable: true}, jsonColumn{value: &d.First, nullable: true},
+		timestampColumn{&d.LastEventAt}, jsonColumn{value: &d.DependsOn}, jsonColumn{value: &d.MergeAfter})
 	if err != nil {
 		return d, err
 	}
 	if len(d.Tags) == 0 {
 		d.Tags = nil
+	}
+	if len(d.MergeAfter) == 0 {
+		d.MergeAfter = nil
 	}
 	if park.Kind != "" {
 		d.ParkReason = &park
@@ -201,16 +215,16 @@ func scanDossier(row scanner) (domain.Dossier, error) {
 }
 
 func (r *ledgerReader) Dossier(ctx context.Context, id domain.ID) (domain.Dossier, error) {
-	return readOne(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies)+" WHERE id = ?", id)
+	return readOne(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE id = ?", id)
 }
 
 func (r *ledgerReader) Dossiers(ctx context.Context) ([]domain.Dossier, error) {
-	return readList(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies)+" ORDER BY id")
+	return readList(ctx, r.tx, scanDossier, r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" ORDER BY id")
 }
 
 func (r *ledgerReader) ActiveDossiers(ctx context.Context) ([]domain.Dossier, error) {
 	return readList(ctx, r.tx, scanDossier,
-		r.tx.withMembers("dossiers", dossierColumns, dependencies)+" WHERE state NOT IN ('confirmed', 'cancelled') ORDER BY id")
+		r.tx.withMembers("dossiers", dossierColumns, dependencies, mergeDependencies)+" WHERE state NOT IN ('confirmed', 'cancelled') ORDER BY id")
 }
 
 const runColumns = `id, dossier_id, role, runtime, model, model_tier, effort, node_id, lease_epoch,

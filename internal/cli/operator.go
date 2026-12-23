@@ -25,16 +25,17 @@ import (
 )
 
 type operator struct {
-	l0            operatorLedger
-	artifactStore cas.Store
-	casRoot       string
-	git           observer.Observer
-	metrics       metrics.Reporter
-	actor         domain.Principal
-	clock         domain.Clock
-	ids           domain.IDGenerator
-	currentBranch func(context.Context, string) (string, error)
-	scanSoon      func()
+	l0                operatorLedger
+	artifactStore     cas.Store
+	casRoot           string
+	git               observer.Observer
+	metrics           metrics.Reporter
+	actor             domain.Principal
+	clock             domain.Clock
+	ids               domain.IDGenerator
+	currentBranch     func(context.Context, string) (string, error)
+	protectRepository func(context.Context, string) error
+	scanSoon          func()
 }
 
 func (s *operator) local() kernel.Service { return s.l0.(kernel.Service) }
@@ -313,6 +314,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return unclaimedOperation(p, rest)
 	case "route":
 		return routeOperation(p, rest)
+	case "order", "limit", "first":
+		return settingOperation(p, name, rest)
 	case "steer":
 		return steerOperation(p, rest)
 	case "say":
@@ -359,11 +362,15 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 	case "ask answer":
 		id := p.text("ask", "Ask ID")
-		option := p.text("option", "selected option")
+		option := p.String("option", "", "selected option (required when answering)")
 		verdict := optional(p, "verdict", "verdict ID anchoring the answer", nonempty[domain.ID])
-		reason := p.String("reason", "", "why an L3 answers under its grant (required for an L3)")
+		reason := p.String("reason", "", "why the supervisor answers under a grant or transfers to the owner")
+		toOwner := p.Bool("to-owner", false, "transfer the question to its owner without answering")
 		token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			if !*toOwner && strings.TrimSpace(*option) == "" {
+				return opResult{}, errors.New("--option is required")
+			}
 			askID, err := resolveID(ctx, s, domain.EntityAsk, domain.ID(*id))
 			if err != nil {
 				return opResult{}, err
@@ -372,9 +379,12 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			if err != nil {
 				return opResult{}, err
 			}
-			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
+			a, err := s.l0.AnswerAsk(ctx, s.actor, kernel.AskAnswer{AskID: askID, ToOwner: *toOwner, Option: *option, VerdictID: verdictID, Reason: *reason, ActionToken: strings.TrimSpace(*token)})
 			if err != nil {
 				return opResult{}, err
+			}
+			if *toOwner {
+				return summary(a, "ask %s transferred to %s", shortID(a.ID), a.Addressee), nil
 			}
 			return summary(a, "ask %s answered: %q", shortID(a.ID), *option), nil
 		}
@@ -631,6 +641,11 @@ func repoAddOperation(p *options, args []string) (parsedOp, error) {
 			var err error
 			if canonical, err = s.git.Discover(ctx, root); err != nil {
 				return opResult{}, err
+			}
+			if s.protectRepository != nil {
+				if err := s.protectRepository(ctx, canonical); err != nil {
+					return opResult{}, err
+				}
 			}
 		}
 		var err error

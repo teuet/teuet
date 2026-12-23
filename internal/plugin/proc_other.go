@@ -12,3 +12,5 @@ func killProcessGroup(cmd *exec.Cmd) {
 	}
 	_ = cmd.Process.Kill()
 }
+
+func terminateProcessGroup(_ *exec.Cmd) bool { return false }

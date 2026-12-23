@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,16 +105,16 @@ func (c command) validateReferences(targets []domain.RepoTarget, deps []domain.I
 	return nil
 }
 
-// dependencyDepth rejects cycles and finds the longest upstream chain.
+// dependencyDepth finds the longest upstream chain and rejects a cycle with its path.
 func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
-	const visiting = -1
 	depths := make(map[domain.ID]int)
+	var path []domain.ID
 	var visit func(domain.ID) (int, error)
 	visit = func(current domain.ID) (int, error) {
+		if at := slices.Index(path, current); at >= 0 {
+			return 0, c.cycle(append(path[at:], current))
+		}
 		if depth, ok := depths[current]; ok {
-			if depth == visiting {
-				return 0, invalid("dependency cycle")
-			}
 			return depth, nil
 		}
 		upstream := deps
@@ -127,7 +128,7 @@ func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
 			}
 			upstream = d.DependsOn
 		}
-		depths[current] = visiting
+		path = append(path, current)
 		longest := 0
 		for _, dep := range upstream {
 			depth, err := visit(dep)
@@ -136,10 +137,23 @@ func (c command) dependencyDepth(id domain.ID, deps []domain.ID) (int, error) {
 			}
 			longest = max(longest, depth+1)
 		}
+		path = path[:len(path)-1]
 		depths[current] = longest
 		return longest, nil
 	}
 	return visit(id)
+}
+
+func (c command) cycle(path []domain.ID) error {
+	names := make([]string, len(path))
+	for i, id := range path {
+		d, err := c.tx.Dossier(c.ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		names[i] = cmp.Or(d.Handle.Handle, string(id))
+	}
+	return invalid("dependency cycle: " + strings.Join(names, " after "))
 }
 
 // dependencyStatus distinguishes a blocked dossier from one waiting on active upstream work.
@@ -437,37 +451,158 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	return d, nil
 }
 
-func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, deps []domain.ID) (domain.Dossier, error) {
-	if !canPlan(actor) {
-		return domain.Dossier{}, ErrForbidden
+// setting returns what the actor sets in place of held, on an item or key result of kr (empty for
+// a runtime). A coordinator run sets defaults in the key result of its shard only (SPEC §7.3).
+func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting) (*domain.Setting, error) {
+	if !canPlan(c.actor) {
+		if c.actor.Kind != domain.PrincipalRun {
+			return nil, ErrForbidden
+		}
+		run, err := c.tx.Run(c.ctx, c.actor.ID)
+		if err != nil {
+			return nil, err
+		}
+		shard, _, _ := strings.Cut(run.ShardKey, "#")
+		if set.Pin || kr == "" || run.Role != domain.RunCoordinator || shard != "KR:"+string(kr) ||
+			run.LeaseEpoch == 0 || run.EndedAt != nil || leaseExpired(run, c.at) {
+			return nil, ErrForbidden
+		}
 	}
+	if !held.Yields(c.actor) {
+		return nil, invalid(fmt.Sprintf("%s set this at %s and it stays: %s", held.By.ID, held.At.Format(time.RFC3339), cmp.Or(held.Reason, "no reason given")))
+	}
+	reason, _ := domain.RedactText(strings.TrimSpace(set.Reason))
+	return &domain.Setting{By: c.actor, At: c.at, Reason: reason, Pin: set.Pin}, nil
+}
+
+func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
 	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
-		d, err := c.tx.Dossier(ctx, id)
+		d, err := c.openDossier(id)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
 		if d.Rev != base {
 			return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
 		}
-		if domain.TerminalState(d.State) {
-			return domain.Dossier{}, invalid("terminal dossier")
-		}
 		next := d
-		next.DependsOn = domain.OrderedIDs(deps)
+		next.DependsOn, next.MergeAfter = domain.OrderedIDs(order.After), nil
 		if err := c.validateReferences(nil, next.DependsOn); err != nil {
 			return domain.Dossier{}, err
 		}
-		if slices.Equal(d.DependsOn, next.DependsOn) {
-			return d, nil
+		by, err := c.setting(d.Order, d.KRID, order.Setting)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		next.Order = by
+		for _, dep := range next.DependsOn {
+			if upstream, err := c.tx.Dossier(ctx, dep); err != nil {
+				return domain.Dossier{}, err
+			} else if !canPlan(actor) && upstream.KRID != d.KRID {
+				return domain.Dossier{}, ErrForbidden
+			}
+		}
+		switch {
+		case len(next.DependsOn) == 0:
+			next.Order = nil
+		case order.AtMerge && !d.HasMerge():
+			return domain.Dossier{}, invalid("the item has no merge to hold: order its start")
+		case order.AtMerge:
+			next.MergeAfter = next.DependsOn
+		}
+		if len(next.After(domain.RunWorker)) > 0 {
+			runs, err := c.tx.Runs(ctx, &id)
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if slices.ContainsFunc(runs, func(r domain.Run) bool {
+				return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.LeaseEpoch > 0 && r.EndedAt == nil
+			}) {
+				return domain.Dossier{}, invalid("a worker is already running: order the merge instead (--at merge)")
+			}
 		}
 		if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
 			return domain.Dossier{}, err
 		}
-		next, err = c.save(d, next, domain.EventDependencyChanged, domain.EventDetail{})
+		var detail domain.EventDetail
+		if detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
+			return domain.Dossier{}, err
+		}
+		next, err = c.save(d, next, domain.EventDependencyChanged, detail)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
 		return c.reconcile(next, false)
+	})
+}
+
+func (c command) openDossier(id domain.ID) (domain.Dossier, error) {
+	d, err := c.tx.Dossier(c.ctx, id)
+	if err == nil && domain.TerminalState(d.State) {
+		err = invalid("terminal dossier")
+	}
+	return d, err
+}
+
+// SetFirst puts an item before the others of its rank (SPEC §4.3).
+func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domain.ID, set domain.Setting) (domain.Dossier, error) {
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
+		d, err := c.openDossier(id)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		next := d
+		if next.First, err = c.setting(d.First, d.KRID, set); err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.save(d, next, domain.EventDossierFirstSet, domain.EventDetail{})
+	})
+}
+
+// SetRunLimit limits the worker runs of a key result or runtime, or removes the limit when most is nil.
+func (s *service) SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error {
+	if most != nil && *most < 0 {
+		return invalid("a limit is 0 or more")
+	}
+	return s.plannerUpdate(ctx, actor, func(c command) error {
+		kr := scope
+		if _, err := c.tx.KeyResult(ctx, scope); errors.Is(err, store.ErrNotFound) {
+			pools, err := c.tx.Pools(ctx, nil)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.Runtime == string(scope) }) {
+				return invalid(fmt.Sprintf("%q is neither a key result nor a runtime with a pool", scope))
+			}
+			kr = ""
+		} else if err != nil {
+			return err
+		}
+		limits, err := c.tx.RunLimits(ctx)
+		if err != nil {
+			return err
+		}
+		var before, after *domain.RunLimit
+		var held *domain.Setting
+		if i := slices.IndexFunc(limits, func(l domain.RunLimit) bool { return l.Scope == scope }); i >= 0 {
+			before, held = &limits[i], &limits[i].Setting
+		}
+		by, err := c.setting(held, kr, set)
+		if err != nil {
+			return err
+		}
+		if most != nil {
+			after = &domain.RunLimit{Scope: scope, Max: *most, Setting: *by}
+		} else if before == nil {
+			return nil
+		}
+		ev := c.event(domain.EventLimitSet, domain.EntityLimit, scope, nil)
+		if ev.Detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
+			return err
+		}
+		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "limit", before, after); err != nil {
+			return err
+		}
+		return c.tx.SetRunLimit(ctx, scope, after, ev)
 	})
 }
 
@@ -496,7 +631,7 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 	if waitingForAsk(asks) {
 		return domain.WaitHuman, nil
 	}
-	depWait, _, err := c.dependencyWait(d.DependsOn)
+	depWait, _, err := c.dependencyWait(d.After(domain.RunWorker))
 	if err != nil {
 		return "", err
 	}
@@ -540,6 +675,9 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 		if err != nil || submittedChange(effects, d.ID) != nil {
 			return domain.WaitExternal, err
+		}
+		if mergeWait, _, err := c.dependencyWait(d.Holding()); err != nil || mergeWait == domain.WaitDeps {
+			return mergeWait, err
 		}
 		if approvalOwed {
 			// Nothing but a person's approval is left once it alone would confirm the delivery.
@@ -597,6 +735,9 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		{"handle", before.Handle.Handle, after.Handle.Handle},
 		{"waiting_on", before.WaitingOn, after.WaitingOn},
 		{"depends_on", append([]domain.ID{}, before.DependsOn...), append([]domain.ID{}, after.DependsOn...)},
+		{"merge_after", before.MergeAfter, after.MergeAfter},
+		{"order", before.Order, after.Order},
+		{"first", before.First, after.First},
 		{"repo_targets", append([]domain.RepoTarget{}, before.RepoTargets...), append([]domain.RepoTarget{}, after.RepoTargets...)},
 		{"intent", before.Intent, after.Intent},
 		{"approach", before.Approach, after.Approach},
@@ -654,10 +795,14 @@ func transitionAllowed(from, to domain.DossierState) bool {
 }
 
 func (c command) readyForDelivery(d domain.Dossier) (bool, error) {
+	return c.unblocked(d, d.After(domain.RunWorker))
+}
+
+func (c command) unblocked(d domain.Dossier, deps []domain.ID) (bool, error) {
 	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 		return false, nil
 	}
-	blocked, _, err := c.dependencyStatus(d.DependsOn)
+	blocked, _, err := c.dependencyStatus(deps)
 	if blocked || err != nil {
 		return false, err
 	}

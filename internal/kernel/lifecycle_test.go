@@ -174,7 +174,7 @@ func TestDependenciesAcrossKRs(t *testing.T) {
 		dep  domain.ID
 	}{{"self", a.ID}, {"indirect across KRs", c.ID}} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := f.svc.SetDependencies(ctx, owner, a.ID, a.Rev, []domain.ID{tc.dep})
+			_, err := f.svc.SetDependencies(ctx, owner, a.ID, a.Rev, domain.Order{After: []domain.ID{tc.dep}})
 			equal(t, "cycle blocked", errors.Is(err, ErrInvalid), true)
 			equal(t, "unchanged revision", f.dossier(a.ID).Rev, a.Rev)
 		})
@@ -193,11 +193,11 @@ func TestDependenciesAcrossKRs(t *testing.T) {
 	a = f.deliver(a)
 	unwrap(f.svc.RecordVerdict(ctx, owner, verdict(a, "accept-a", domain.DecisionApprove)))(t)
 	b = f.dossier(b.ID)
-	b = unwrap(f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, []domain.ID{a.ID, a.ID}))(t)
+	b = unwrap(f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, domain.Order{After: []domain.ID{a.ID, a.ID}}))(t)
 	equal(t, "dependency set size", len(b.DependsOn), 1)
 	equal(t, "dependency wait cleared", b.WaitingOn, domain.WaitNone)
 	f.start(b, domain.RunWorker)
-	_, err := f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, nil)
+	_, err := f.svc.SetDependencies(ctx, owner, b.ID, b.Rev, domain.Order{})
 	equal(t, "stale dependency revision", errors.Is(err, store.ErrConflict), true)
 }
 
@@ -225,7 +225,7 @@ func TestUnknownItemReferences(t *testing.T) {
 		Payload: domain.SteerPayload{Intent: &draft.Intent, RepoTargets: &draft.RepoTargets, DependsOn: &draft.DependsOn},
 	})
 	checkError(err, `repo_id "missing-repo"`, `depends_on "missing-item"`)
-	_, err = f.svc.SetDependencies(ctx, owner, d.ID, d.Rev, draft.DependsOn)
+	_, err = f.svc.SetDependencies(ctx, owner, d.ID, d.Rev, domain.Order{After: draft.DependsOn})
 	checkError(err, `depends_on "missing-item"`)
 	equal(t, "unchanged item revision", f.dossier(d.ID).Rev, d.Rev)
 }

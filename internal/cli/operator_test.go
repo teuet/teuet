@@ -65,6 +65,21 @@ func (r *routes) SetObjectiveEmergency(_ context.Context, p domain.Principal, id
 	return nil
 }
 
+func (r *routes) SetDependencies(_ context.Context, p domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
+	r.record("order", p, id, base, order)
+	return domain.Dossier{ID: id}, nil
+}
+
+func (r *routes) SetFirst(_ context.Context, p domain.Principal, id domain.ID, set domain.Setting) (domain.Dossier, error) {
+	r.record("first", p, id, set)
+	return domain.Dossier{ID: id}, nil
+}
+
+func (r *routes) SetRunLimit(_ context.Context, p domain.Principal, scope domain.ID, most *int, set domain.Setting) error {
+	r.record("limit", p, scope, most, set)
+	return nil
+}
+
 func (r *routes) CreateKeyResult(_ context.Context, p domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
 	r.record("kr add", p, id, title)
 	return domain.KeyResult{ID: "kr-1", ObjectiveID: id, Title: title}, nil
@@ -301,6 +316,12 @@ func TestOperatorRouting(t *testing.T) {
 	}{
 		{args: "objective add --title Ship --priority 2", want: []any{"objective add", testActor, "Ship", 2}},
 		{args: "objective priority --objective o-1 --priority 0", want: []any{"objective priority", testActor, domain.ID("o-1"), 0}},
+		{args: "order d-1 --after d-2 --after d-3 --at merge --reason files --pin", want: []any{"order", testActor, domain.ID("d-1"), domain.Revision(0),
+			domain.Order{After: []domain.ID{"d-2", "d-3"}, AtMerge: true, Setting: domain.Setting{Reason: "files", Pin: true}}}},
+		{args: "order d-1 --after none", want: []any{"order", testActor, domain.ID("d-1"), domain.Revision(0), domain.Order{}}},
+		{args: "first d-1 --reason demo", want: []any{"first", testActor, domain.ID("d-1"), domain.Setting{Reason: "demo"}}},
+		{args: "limit claude 0", want: []any{"limit", testActor, domain.ID("claude"), new(0), domain.Setting{}}},
+		{args: "limit kr-1 none", want: []any{"limit", testActor, domain.ID("kr-1"), (*int)(nil), domain.Setting{}}},
 		{args: "kr add --objective o-1 --title Ship", want: []any{"kr add", testActor, domain.ID("o-1"), "Ship"}},
 		{args: "dossier add --kr kr-1 --goal Ship --depends-on d-0 --complexity M --tokens-cap 500 --cost-cap 0 --wall-cap 1h", more: []string{
 			"--check", `{"id":"c1","kind":"human","spec":"inspected","required":true}`, "--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
@@ -343,6 +364,7 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
 			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
 		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
+		{args: "ask answer --ask a-1 --to-owner --reason reviewed", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", ToOwner: true, Reason: "reviewed"}}},
 		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},
 		{args: "defect report --dossier d-1 --evidence hash --follow-up d-2", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash")), FollowUpDossierID: ptr(domain.ID("d-2"))}}},
 		{args: "now", want: []any{"now"}},

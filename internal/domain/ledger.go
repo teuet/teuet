@@ -311,6 +311,7 @@ const (
 	EntityShardLock   EntityKind = "shard_lock"
 	EntityBudget      EntityKind = "budget"
 	EntityDigest      EntityKind = "digest"
+	EntityLimit       EntityKind = "run_limit"
 	// EntityHostL3Lease is the per-member hosting lease a node holds to run a member's L3
 	// agent session (SPEC §8.3; keyed by MemberID, like EntityShardLock's
 	// ShardKey).
@@ -353,6 +354,8 @@ const (
 	EventDossierMoved          EventKind = "dossier.moved"
 	EventDossierCreated        EventKind = "dossier.created"
 	EventDependencyChanged     EventKind = "dossier.dependency_changed"
+	EventDossierFirstSet       EventKind = "dossier.first_set"
+	EventLimitSet              EventKind = "limit.set"
 	EventDossierBudgetRaised   EventKind = "dossier.budget_raised"
 	EventDossierRetitled       EventKind = "dossier.retitled"
 	EventIntentRevised         EventKind = "dossier.intent_revised"
@@ -370,6 +373,7 @@ const (
 	EventProbeRecorded         EventKind = "probe.result"
 	EventVerdictRecorded       EventKind = "verdict.recorded"
 	EventAskOpened             EventKind = "ask.opened"
+	EventAskRoutedToOwner      EventKind = "ask.routed_to_owner"
 	EventAskAnswered           EventKind = "ask.answered"
 	EventAskTimedOut           EventKind = "ask.timed_out"
 	EventAskWithdrawn          EventKind = "ask.withdrawn"

@@ -630,17 +630,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 			active[tok.Owner][tok.Principal.ID] = true
 		}
 	}
-	// lastSeen aggregates every L3 and headless-L3 principal's heartbeat by owner (SPEC §7.6, §8.3):
-	// a covering headless L3 keeps the member present even while their own regular L3 is down. A
-	// hosted L3 authenticates with the same human token as the member's own interactive L3, so it
-	// never writes l3_heartbeats; a live hosted_l3_heartbeats row (audit.HostedL3Present) counts as
-	// present too, the same rule the l3_absent detector uses, so the portal and the alert agree.
-	lastSeen := make(map[domain.ID]time.Time, len(l3Heartbeats))
-	for _, hb := range l3Heartbeats {
-		if hb.LastSeenAt.After(lastSeen[hb.Owner]) {
-			lastSeen[hb.Owner] = hb.LastSeenAt
-		}
-	}
+	presence := audit.MemberL3Presence(l3Heartbeats, hostedL3Heartbeats, at)
 	hostedLease := make(map[domain.ID]domain.HostedL3Lease, len(hostedL3Leases))
 	for _, lease := range hostedL3Leases {
 		if lease.NodeID != "" && at.Before(lease.ExpiresAt) {
@@ -650,9 +640,6 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 	hostedHeartbeat := make(map[domain.ID]domain.HostedL3Heartbeat, len(hostedL3Heartbeats))
 	for _, hb := range hostedL3Heartbeats {
 		hostedHeartbeat[hb.MemberID] = hb
-		if audit.HostedL3Present(hb, at) && hb.LastSeenAt.After(lastSeen[hb.MemberID]) {
-			lastSeen[hb.MemberID] = hb.LastSeenAt
-		}
 	}
 	owned := make(map[domain.ID]int)
 	inFlight := make(map[domain.ID][]domain.MineRow)
@@ -686,7 +673,7 @@ func teamMembers(ctx context.Context, r store.Reader, dossiers []domain.Dossier,
 		if last := lastActivity[member.ID]; !last.IsZero() {
 			status.LastActivityAt = &last
 		}
-		if seen, ok := lastSeen[member.ID]; ok {
+		if seen := presence[member.ID].LastSeen; !seen.IsZero() {
 			status.L3LastSeen = domain.MeasuredAt(seen, seen, at, audit.L3AbsentAfter)
 		} else {
 			status.L3LastSeen = domain.Unavailable[time.Time]("never_seen", at)

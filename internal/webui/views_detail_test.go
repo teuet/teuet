@@ -672,22 +672,33 @@ func TestItemDetailReadsRequirementAndDesignNotes(t *testing.T) {
 
 	// The panel opens straight at the DESIGN section, showing its note as text and the source item it came from.
 	b.Navigate(t, srv.URL+"/h.html#/work/O5.KR1.W1?stage=design")
-	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="design"] .ip-note-text')?.textContent === %q`, f.artifacts["sha-design"]))
-	if got := b.EvalString(t, `document.querySelector('[data-stage="design"] .ip-note-text').textContent`); got != f.artifacts["sha-design"] {
-		t.Errorf("design note text = %q, want %q", got, f.artifacts["sha-design"])
-	}
-	if got := b.EvalString(t, `document.querySelector('[data-stage="design"]').textContent`); !strings.Contains(got, "O5.KR1.D2") {
-		t.Errorf("design section = %q, want the source item O5.KR1.D2", got)
-	}
+	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="design"] .ip-note-text')?.textContent === %q && document.querySelector('[data-stage="design"]').textContent.includes("O5.KR1.D2")`, f.artifacts["sha-design"]))
 
 	// The REQUIREMENT section reads its own note and carries no source item (its `from` is unset).
-	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="requirement"] .ip-note-text')?.textContent === %q`, f.artifacts["sha-req"]))
-	if got := b.EvalString(t, `document.querySelector('[data-stage="requirement"] .ip-note-text').textContent`); got != f.artifacts["sha-req"] {
-		t.Errorf("requirement note text = %q, want %q", got, f.artifacts["sha-req"])
+	b.Wait(t, fmt.Sprintf(`document.querySelector('[data-stage="requirement"] .ip-note-text')?.textContent === %q && !document.querySelector('[data-stage="requirement"]').textContent.includes("O5.KR1")`, f.artifacts["sha-req"]))
+
+	// A forced second refresh on the same item must keep the already-loaded notes without flashing "Loading...".
+	b.Eval(t, `(() => {
+		window.__noteMutations = 0;
+		window.__designNoteEl = document.querySelector('[data-stage="design"] .ip-note-text');
+		window.__reqNoteEl = document.querySelector('[data-stage="requirement"] .ip-note-text');
+		const obs = new MutationObserver((list) => { window.__noteMutations += list.length; });
+		for (const sel of ['[data-stage="design"] .ip-stage-body', '[data-stage="requirement"] .ip-stage-body']) {
+			obs.observe(document.querySelector(sel), { childList: true, subtree: true, characterData: true });
+		}
+		window.__noteObs = obs;
+		window.__refreshDone = false;
+		window.__detail.openItem(window.__ctx, "O5.KR1.W1", "design", true).then(() => { window.__refreshDone = true; });
+	})()`)
+	b.Wait(t, `window.__refreshDone === true`)
+	if got := b.EvalString(t, `JSON.stringify({
+		mutations: window.__noteMutations,
+		sameDesign: document.querySelector('[data-stage="design"] .ip-note-text') === window.__designNoteEl,
+		sameReq: document.querySelector('[data-stage="requirement"] .ip-note-text') === window.__reqNoteEl,
+	})`); got != `{"mutations":0,"sameDesign":true,"sameReq":true}` {
+		t.Errorf("forced refresh replaced or mutated loaded notes: %s", got)
 	}
-	if got := b.EvalString(t, `String(document.querySelector('[data-stage="requirement"]').textContent.includes("O5.KR1"))`); got != "false" {
-		t.Error("requirement section names a source item it should not have")
-	}
+	b.Eval(t, `window.__noteObs.disconnect()`)
 
 	// An item with neither note shows neither section.
 	b.Navigate(t, srv.URL+"/h.html#/work/O5.KR1.W2?stage=work")

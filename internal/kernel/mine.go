@@ -30,6 +30,9 @@ func (s *service) MineView(ctx context.Context, actor domain.Principal, owner do
 		if err != nil {
 			return domain.MineView{}, err
 		}
+		if err := routeAsks(ctx, r, asks, at); err != nil {
+			return domain.MineView{}, err
+		}
 		return buildMineView(dossiers, asks, owner, at), nil
 	})
 }
@@ -46,7 +49,7 @@ func buildMineView(dossiers []domain.Dossier, asks []domain.Ask, owner domain.ID
 	listed := map[domain.ID]bool{}
 	slices.SortFunc(asks, func(a, b domain.Ask) int { return cmp.Or(a.Deadline.Compare(b.Deadline), cmp.Compare(a.ID, b.ID)) })
 	for _, a := range asks {
-		if a.Addressee != owner || a.State != domain.AskOpen {
+		if a.Addressee != owner || a.State != domain.AskOpen || a.SupervisorSince != nil {
 			continue
 		}
 		for _, id := range a.DossierIDs {
@@ -63,6 +66,9 @@ func buildMineView(dossiers []domain.Dossier, asks []domain.Ask, owner domain.ID
 	}
 	for _, d := range dossiers {
 		if d.Owner != owner || listed[d.ID] {
+			continue
+		}
+		if a := blockingAsk(asks, d.ID); a != nil && a.SupervisorSince != nil {
 			continue
 		}
 		if d.State == domain.DossierDelivered && d.WaitingOn == domain.WaitHuman {

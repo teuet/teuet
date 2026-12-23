@@ -8,13 +8,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Order work with `teuet order`, `teuet limit` and `teuet first`: hold an item's start or only its merge until others landed, cap the worker runs of a key result or runtime, and put an item first in its rank. Waiting items name the order or limit that holds them. `POST /api/v1/dossiers/{id}/dependencies` also takes `at_merge`, `reason` and `pin`.
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.
 - Review comments from opted-in publishers together and apply adopted feedback as one correction to the same external change.
 - Use `teuet route` to change an item's runtime, model, or tier without consuming a correction. Leased work finishes its round on routing changes by default. Goal changes let leased workers finish and resume against the revised goal. Use `--now` to end affected work immediately.
+- Show goal owners, dates, key result values and item dates in Work, with due status
+  and the source of inherited dates.
 
 ### Changed
+
+- Route eligible operational questions to the supervisor first, with a reason when they reach the owner.
 
 - Walk through fresh hosted L3 setup, four work shapes, and an inbox wake in the [supervisor guide](docs/L3.md).
 
@@ -26,7 +31,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
+- Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
+- **Security fix.** Keep protected branches guarded when Git sets `core.hooksPath`,
+  while forwarding the checkout's existing hooks. On 0.3.0, set the repository's
+  local hook path in each registered checkout with
+  `git config --local core.hooksPath "$(git rev-parse --path-format=absolute --git-common-dir)/hooks"`
+  and run `teuet join --install-hooks` or restart the node to install the hook there.
+  This workaround uses the common Git directory's hooks in place of the configured custom hooks.
 
+- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
 - Remove stray `null` text next to the full-goal link on the item page.

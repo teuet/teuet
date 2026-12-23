@@ -108,7 +108,11 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	for _, row := range rows {
 		cursor = row.Cursor
 		switch row.Event.EntityKind {
-		case domain.EntityAsk, domain.EntityAlert, domain.EntityFinding, domain.EntityConflict:
+		case domain.EntityAsk:
+			if row.Event.Kind == domain.EventAskOpened {
+				changed[row.Event.EntityID] = true
+			}
+		case domain.EntityAlert, domain.EntityFinding, domain.EntityConflict:
 			changed[row.Event.EntityID] = true
 		case domain.EntityDossier:
 			if dossierID != "" && row.Event.EntityID == dossierID && row.Event.Kind == domain.EventDossierStateChanged {
