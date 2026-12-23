@@ -133,6 +133,9 @@ type PullResult struct {
 	ChangedPaths []string
 	// WallCap is the dossier wall-time cap, when set: the node bounds one run by it.
 	WallCap *time.Duration
+	// NamedModel reports that the item explicitly named the run's model (runtime/model),
+	// so adapters that encode effort into the model name pass it verbatim.
+	NamedModel bool `json:",omitempty"`
 	// Reference is kept out of Brief and of the resume delta, so the node adds it once to either.
 	Reference Reference
 	// DesignRun is true when a worker lease asks for a design-only run before code.

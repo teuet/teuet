@@ -1144,8 +1144,16 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 		format := func(r *steer.Routing) string {
 			return fmt.Sprintf("entries %q, tier %s", r.Capabilities, tierLabel(r.Tier))
 		}
+		note := ""
+		if rt, model := domain.NamedWorkerModel(result.NewRouting.Capabilities); model != "" {
+			if result.NewRouting.Tier != nil {
+				note = fmt.Sprintf("Named model %s/%s takes precedence over minimum tier %s and difficulty tier.\n", rt, model, *result.NewRouting.Tier)
+			} else {
+				note = fmt.Sprintf("Named model %s/%s takes precedence over the item's difficulty tier.\n", rt, model)
+			}
+		}
 		return opResult{data: result, text: formatSteerResult(result, id) +
-			fmt.Sprintf("Old routing: %s\nCurrent routing: %s\n", format(result.OldRouting), format(result.NewRouting))}, nil
+			fmt.Sprintf("Old routing: %s\nCurrent routing: %s\n", format(result.OldRouting), format(result.NewRouting)) + note}, nil
 	})
 }
 

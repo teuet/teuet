@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/dispatch"
@@ -370,7 +371,7 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 		if event.Payload.RequiredCapabilities != nil {
 			if len(*event.Payload.RequiredCapabilities) == 0 {
 				plan.next.RequiredCapabilities = nil
-			} else if plan.next.RequiredCapabilities, err = orderedRouting(*event.Payload.RequiredCapabilities); err != nil {
+			} else if plan.next.RequiredCapabilities, err = c.validateRouting(*event.Payload.RequiredCapabilities); err != nil {
 				return nil, err
 			}
 		}
@@ -694,6 +695,28 @@ func (c steerEffects) reroute(d, next domain.Dossier, detail domain.EventDetail)
 			ResumeRunID: run.ResumeRunID, ResumeBriefDelta: run.ResumeBriefDelta,
 		}); err != nil {
 			return domain.Dossier{}, err
+		}
+	}
+	if saved.WaitingOn == domain.WaitL3 {
+		asks, err := c.tx.Asks(c.ctx, &d.ID)
+		if err != nil {
+			return domain.Dossier{}, err
+		}
+		if slices.ContainsFunc(asks, func(a domain.Ask) bool {
+			return (a.State == domain.AskOpen || a.State == domain.AskTimedOut) &&
+				strings.HasPrefix(a.RootCauseKey, domain.UnknownModelAskPrefix)
+		}) {
+			if err := c.closeHoldAsks(saved.ID, nil); err != nil {
+				return domain.Dossier{}, err
+			}
+			saved, err = c.setWaiting(saved, domain.WaitNone, "routing_revised")
+			if err != nil {
+				return domain.Dossier{}, err
+			}
+			if _, err := c.tryEnqueue(saved, domain.RunWorker, nil, domain.RunFromSteer, pools); err != nil {
+				return domain.Dossier{}, err
+			}
+			return c.tx.Dossier(c.ctx, d.ID)
 		}
 	}
 	return c.tx.Dossier(c.ctx, d.ID)

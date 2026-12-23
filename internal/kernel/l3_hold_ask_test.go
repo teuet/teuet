@@ -437,6 +437,7 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"escalate_intent:",
 		"fix_forward_no_new_test:",
 		"platform_refused:",
+		"unknown_model:",
 		"post_merge_regression:",
 		"outcome_unknown:",
 		"external_change:",

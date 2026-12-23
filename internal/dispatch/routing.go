@@ -170,6 +170,7 @@ type armCandidate struct {
 	node         domain.Node
 	pool         domain.PoolSnapshot
 	model        *string
+	namedModel   bool
 	tier         domain.ModelTier
 	effort       string
 	workTagMatch bool
@@ -326,6 +327,57 @@ func entriesAllow(entries []domain.RoutingEntry, role domain.RunRole, runtime, m
 	return true
 }
 
+func namedWorkerModel(entries []domain.RoutingEntry, role domain.RunRole) (runtime, model string) {
+	if role != domain.RunWorker {
+		return "", ""
+	}
+	for _, e := range entries {
+		if e.Not || e.Model == "" {
+			continue
+		}
+		if model != "" && (runtime != e.Runtime || model != e.Model) {
+			return "", ""
+		}
+		runtime, model = e.Runtime, e.Model
+	}
+	return runtime, model
+}
+
+func poolAllowsModel(pool domain.PoolSnapshot, model string) bool {
+	pf, mf := domain.PoolModelFamily(pool), domain.ModelFamily(model)
+	return pf == "" || mf == "" || pf == mf
+}
+
+func namedModelArm(arm armCandidate, model string, target int, desired, workTags []string) armCandidate {
+	choice := arm
+	m := model
+	choice.model = &m
+	choice.namedModel = true
+	for _, cap := range arm.pool.ModelCapabilities {
+		if strings.TrimSpace(cap.Name) != model {
+			continue
+		}
+		choice.tier, choice.cost = cmp.Or(cap.Tier, domain.TierMid), cap.Cost
+		// Adapters that encode effort in the model name pass named models verbatim without
+		// mutating them; leave effort empty so no unapplied effort is recorded on the run.
+		if !arm.pool.EffortInModel && len(cap.Efforts) > 0 {
+			if profile, ok := pickProfile(cap, 0, target); ok {
+				choice.effort, choice.tier, choice.cost = profile.Name, profile.Tier, profile.Cost
+			}
+		}
+		choice.workTagMatch = countTagMatches(cap.Tags, workTags) > 0
+		choice.tagMatches = countTagMatches(cap.Tags, desired)
+		return choice
+	}
+	for _, raw := range arm.pool.Models {
+		if strings.TrimSpace(raw) == model {
+			choice.tier = domain.TierMid
+			return choice
+		}
+	}
+	return choice
+}
+
 func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role domain.RunRole, rebase bool, fleetRuntimes map[string]bool) bool {
 	for _, e := range entries {
 		if e.Machine != "" && role == domain.RunWorker && arm.node.ID != e.Machine {
@@ -334,6 +386,9 @@ func armHasCapabilities(arm armCandidate, entries []domain.RoutingEntry, role do
 		if e.Plain() && !fleetRuntimes[e.Runtime] && !slices.Contains(arm.node.Capabilities, e.Runtime) {
 			return false
 		}
+	}
+	if _, model := namedWorkerModel(entries, role); model != "" {
+		return entriesAllow(entries, role, arm.pool.Runtime, model, fleetRuntimes) && poolAllowsModel(arm.pool, model)
 	}
 	// A model-scoped entry must leave the pool at least one model to run.
 	choices := modelArms(arm, 0, len(modelTiers)-1, nil, nil, rebase)
@@ -350,9 +405,11 @@ func RunForbidden(d domain.Dossier, run domain.Run, pools []domain.PoolSnapshot)
 	for _, p := range pools {
 		fleet[p.Runtime] = true
 	}
+	entries := routingEntries(d.RequiredCapabilities)
+	_, named := namedWorkerModel(entries, run.Role)
 	return run.LeaseEpoch > 0 &&
-		(!entriesAllow(routingEntries(d.RequiredCapabilities), run.Role, run.Runtime, modelName(run.Model), fleet) ||
-			run.Role == domain.RunWorker && d.MinModelTier != nil && run.ModelTier != nil &&
+		(!entriesAllow(entries, run.Role, run.Runtime, modelName(run.Model), fleet) ||
+			named == "" && run.Role == domain.RunWorker && d.MinModelTier != nil && run.ModelTier != nil &&
 				tierRank(domain.ModelTier(*run.ModelTier)) < tierRank(*d.MinModelTier))
 }
 
@@ -456,6 +513,12 @@ func filterArms(
 			cause := string(stage.rejection)
 			if stage.rejection == RejectQuota {
 				cause = quotaReason(first)
+			} else if stage.rejection == RejectCapabilities {
+				if rt, model := namedWorkerModel(entries, role); model != "" {
+					if msg := domain.FamilyRefusal(rt, model, pools); msg != "" {
+						cause = msg
+					}
+				}
 			}
 			return filterOutcome{waitReason: stage.wait, rejection: stage.rejection, cause: cause, missing: missing}
 		}
@@ -477,6 +540,17 @@ func filterArms(
 		floor = tierRank(domain.BaseTier(dossier, role, rebase))
 	}
 	desired, workTags := desiredTags(dossier, role, rebase), desiredTags(dossier, "", rebase)
+	if _, model := namedWorkerModel(entries, role); model != "" {
+		var arms []armCandidate
+		for _, arm := range candidates {
+			if entriesAllow(entries, role, arm.pool.Runtime, model, fleetRuntimes) && poolAllowsModel(arm.pool, model) {
+				choice := namedModelArm(arm, model, target, desired, workTags)
+				choice.band = max(min(tierRank(choice.tier), target), 0)
+				arms = append(arms, choice)
+			}
+		}
+		return filterOutcome{survivors: arms, waitReason: domain.WaitNone}
+	}
 	choices := func(floor, target int) (out []armCandidate) {
 		for _, arm := range candidates {
 			for _, choice := range modelArms(arm, floor, target, desired, workTags, rebase) {

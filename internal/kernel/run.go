@@ -234,7 +234,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("unknown receipt outcome")
 	}
 	switch req.ErrorClass {
-	case "", "quota", "auth", "environment", "failure", string(plugin.ErrorRefused), string(domain.FailureVerificationDefect):
+	case "", "quota", "auth", "environment", "failure", string(plugin.ErrorRefused), string(plugin.ErrorUnknownModel), string(domain.FailureVerificationDefect):
 	default:
 		return receiptEvidence{}, invalid("unknown receipt error class")
 	}
@@ -1230,6 +1230,24 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			return domain.Dossier{}, err
 		}
 		return c.tx.Dossier(c.ctx, saved.ID)
+	}
+	if req.ErrorClass == string(plugin.ErrorUnknownModel) {
+		if !c.matchesNamedRoute(d, run) {
+			if !domain.TerminalState(d.State) && d.State != domain.DossierParked {
+				pools, err := c.currentPools()
+				if err != nil {
+					return domain.Dossier{}, err
+				}
+				if _, err := c.tryEnqueue(d, run.Role, nil, domain.RunFromSteer, pools); err != nil {
+					return domain.Dossier{}, err
+				}
+			}
+			return c.tx.Dossier(c.ctx, d.ID)
+		}
+		if err := c.holdForUnknownModel(d, run, req.ErrorMessage); err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.tx.Dossier(c.ctx, d.ID)
 	}
 	if req.ErrorClass == "failure" {
 		if run.Role == domain.RunMerge {

@@ -447,8 +447,9 @@ const (
 // PoolSnapshot is the kernel-stored health and quota posture of one credential pool (SPEC §8.1, §8.5, §9.1).
 // It carries no vendor secret, token, or account string (SPEC §1.3 K5).
 type QuotaWindow struct {
-	Window   string     `json:"window,omitempty"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	Window      string     `json:"window,omitempty"`
+	ResetsAt    *time.Time `json:"resets_at,omitempty"`
+	QuotaFamily string     `json:"quota_family,omitempty"`
 	// Display metadata. Routing uses the adjusted readings on PoolSnapshot.
 	ActualRemainingPercent *float64 `json:"actual_remaining_percent,omitempty"`
 	ReservePercent         *float64 `json:"reserve_percent,omitempty"`
@@ -483,6 +484,7 @@ type PoolSnapshot struct {
 	// node ever uploading file contents (SPEC §8.1, §9.1, §12.2; dossier
 	// id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the adapter reported none.
 	InstructionSurfaceDigest string     `json:"instruction_surface_digest,omitempty"`
+	EffortInModel            bool       `json:"effort_in_model,omitempty"`
 	DeclarationsAt           *time.Time `json:"declarations_at,omitempty"`
 }
 

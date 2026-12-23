@@ -611,15 +611,17 @@ func TestCodexStreamDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		name, row, stderr, exit string
 		class                   plugin.ErrorClass
+		wantMsg                 string
 	}{
-		{"capacity", `{"type":"turn.completed"}`, "capacity", "0", ""},
-		{"rate limit", `{"type":"turn.completed"}`, "rate limit", "0", ""},
-		{"invalid token", `{"type":"turn.completed"}`, "invalid token", "0", ""},
-		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth},
-		{"event excludes stderr", `{"type":"turn.failed","error":{"message":"alice failed"}}`, "unauthorized", "1", plugin.ErrorFailure},
-		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth},
-		{"429 beats text", `{"type":"turn.failed","error":{"http_status":429,"message":"invalid token, retry in 30s"}}`, "", "1", plugin.ErrorQuota},
-		{"tool report", "", "unauthorized\nexec_command failed: invalid token", "1", plugin.ErrorFailure},
+		{"capacity", `{"type":"turn.completed"}`, "capacity", "0", "", ""},
+		{"rate limit", `{"type":"turn.completed"}`, "rate limit", "0", "", ""},
+		{"invalid token", `{"type":"turn.completed"}`, "invalid token", "0", "", ""},
+		{"last stderr line", "", "rate limit\nunauthorized\n  ", "1", plugin.ErrorAuth, ""},
+		{"event excludes stderr", `{"type":"turn.failed","error":{"message":"alice failed"}}`, "unauthorized", "1", plugin.ErrorFailure, ""},
+		{"401 beats text", `{"type":"error","error":{"code":401,"message":"rate limit"}}`, "", "1", plugin.ErrorAuth, ""},
+		{"429 beats text", `{"type":"turn.failed","error":{"http_status":429,"message":"invalid token, retry in 30s"}}`, "", "1", plugin.ErrorQuota, ""},
+		{"unknown model", `{"type":"error","error":{"type":"invalid_request_error","code":"model_not_found","message":"The model gpt-99 does not exist or you do not have access to it."}}`, "", "1", plugin.ErrorUnknownModel, "The model gpt-99 does not exist or you do not have access to it."},
+		{"tool report", "", "unauthorized\nexec_command failed: invalid token", "1", plugin.ErrorFailure, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := writeScript(t, t.TempDir(), "codex", "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '"+tc.row+"'\nprintf '%s\\n' '"+tc.stderr+"' >&2\nexit "+tc.exit+"\n")
@@ -641,6 +643,9 @@ func TestCodexStreamDiagnostics(t *testing.T) {
 			}
 			if (failure == nil && tc.class != "") || (failure != nil && failure.Class != tc.class) {
 				t.Fatalf("error = %+v, want %q", failure, tc.class)
+			}
+			if tc.wantMsg != "" && (failure == nil || !strings.Contains(failure.Message, tc.wantMsg)) {
+				t.Fatalf("error message = %+v, want substring %q", failure, tc.wantMsg)
 			}
 			if tc.class == plugin.ErrorQuota && (failure.RetryAt == nil || !failure.RetryAt.Equal(now.Add(30*time.Second))) {
 				t.Fatalf("retry_at = %v, want 30 seconds after the injected time", failure.RetryAt)

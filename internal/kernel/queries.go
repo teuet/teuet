@@ -529,7 +529,13 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 
 func dossierCostReading(runs []domain.Run, asOf time.Time) domain.Reading[float64] {
 	for _, run := range runs {
-		if run.ShadowProposalID == nil && run.EndedAt != nil && run.Cost == nil {
+		if run.ShadowProposalID != nil || run.Cost != nil {
+			continue
+		}
+		if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
+			return domain.Unavailable[float64]("unlisted_model", asOf)
+		}
+		if run.EndedAt != nil {
 			return domain.Unavailable[float64]("run_cost_unavailable", asOf)
 		}
 	}

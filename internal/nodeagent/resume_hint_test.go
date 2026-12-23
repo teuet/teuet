@@ -335,6 +335,9 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 	refuse := func(emit func(plugin.Event) error) error {
 		return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorRefused, Message: "the platform stopped the run"}})
 	}
+	unknownModel := func(emit func(plugin.Event) error) error {
+		return emit(plugin.Event{Error: &plugin.RuntimeError{Class: plugin.ErrorUnknownModel, Message: "model not found: gpt-99"}})
+	}
 	for _, tc := range []struct {
 		name          string
 		resume, start func(emit func(plugin.Event) error) error
@@ -350,6 +353,8 @@ func TestFailedResumeStartsFresh(t *testing.T) {
 		}, finish, 0, domain.RunFailed, string(plugin.ErrorEnvironment)},
 		{"resume refused", refuse, finish, 0, domain.RunFailed, string(plugin.ErrorRefused)},
 		{"new start refused", failSilently, refuse, 1, domain.RunFailed, string(plugin.ErrorRefused)},
+		{"resume unknown model", unknownModel, finish, 0, domain.RunFailed, string(plugin.ErrorUnknownModel)},
+		{"new start unknown model", failSilently, unknownModel, 1, domain.RunFailed, string(plugin.ErrorUnknownModel)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := testRepository(t)

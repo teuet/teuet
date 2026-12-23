@@ -26,6 +26,10 @@ const (
 	// platforms refuse; the role and the item ID follow.
 	PlatformRefusedAskPrefix = "platform_refused:"
 
+	// UnknownModelAskPrefix marks the L3 hold Ask of an item whose named model was refused
+	// by the vendor as unknown; the item ID follows.
+	UnknownModelAskPrefix = "unknown_model:"
+
 	// PostMergeRegressionAskPrefix keys an Ask about a check that keeps failing after its
 	// delivery merged.
 	PostMergeRegressionAskPrefix = "post_merge_regression:"
@@ -46,7 +50,7 @@ const L3RetryReason = "l3_retry"
 
 // HoldAsk reports whether ask explains an L3 hold to the owner. It ends with the hold.
 func HoldAsk(ask Ask) bool {
-	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix, PlatformRefusedAskPrefix)
+	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix, PlatformRefusedAskPrefix, UnknownModelAskPrefix)
 }
 
 // AskBlocksWork reports whether an ask should hold a dossier on WaitHuman and keep its work

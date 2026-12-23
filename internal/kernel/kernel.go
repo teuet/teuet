@@ -260,6 +260,7 @@ type ReportProbeRequest struct {
 	// other reported facts (dossier id-CL3YPEOZX3ADR7KV5NA67HHPIN). Empty means the
 	// adapter reported none.
 	InstructionSurfaceDigest string
+	EffortInModel            bool
 }
 
 // ReportLoginChallengeRequest hands L0 a device-login challenge a node's adapter returned after
@@ -310,6 +311,8 @@ type PullLeaseResult struct {
 	ChangedPaths []string `json:",omitempty"`
 	// WallCap is the dossier wall-time cap when set; the node bounds one run by it.
 	WallCap *time.Duration `json:",omitempty"`
+	// NamedModel reports that the item explicitly named the run's model (runtime/model).
+	NamedModel bool `json:",omitempty"`
 	// Reference is the block about upstream items and decisions; the node adds it once to the prompt.
 	Reference dispatch.Reference `json:",omitzero"`
 	// DesignRun is true when a worker lease asks for a design-only run before code.

@@ -477,6 +477,10 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 
+	reservedTier := genome.RequestedTier(dossierVal, role, raised)
+	if _, model := namedWorkerModel(routingEntries(dossierVal.RequiredCapabilities), role); model != "" && len(filtered.survivors) > 0 {
+		reservedTier = filtered.survivors[0].tier
+	}
 	run := domain.Run{
 		ID:               s.ids.NewID(),
 		DossierID:        dossierIDPtr,
@@ -487,7 +491,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		RouterStateVer:   RouterStateVer,
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
-		ReservedCost:     budget.reservation(dossierVal, role, genome.RequestedTier(dossierVal, role, raised)),
+		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
 		StartedAt:        now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
@@ -974,8 +978,12 @@ queue:
 			leased.Model, leased.ModelTier, leased.Effort = nil, nil, ""
 		} else {
 			leased.Model = selected.model
-			t := string(selected.tier)
-			leased.ModelTier = &t
+			if selected.tier != "" {
+				t := string(selected.tier)
+				leased.ModelTier = &t
+			} else {
+				leased.ModelTier = nil
+			}
 			leased.Effort = selected.effort
 		}
 		// A session belongs to the runtime that made it (SPEC §8.7). The node, predecessor run
@@ -1172,6 +1180,7 @@ queue:
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
 			WallCap:         wallCap,
+			NamedModel:      selected.namedModel,
 			Reference:       reference,
 			DesignRun:       isDesignRun,
 			DesignReview:    isDesignReview,

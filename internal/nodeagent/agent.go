@@ -665,7 +665,9 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	}
 	req := a.probeReport(spec)
 	if rt != nil {
-		req.InstructionSurfaceDigest = rt.Handshake().InstructionSurfaceDigest
+		hs := rt.Handshake()
+		req.InstructionSurfaceDigest = hs.InstructionSurfaceDigest
+		req.EffortInModel = slices.Contains(hs.Capabilities, plugin.CapabilityEffortInModel)
 	}
 	// Preserve live quota and auth failures for backoff even when qualification
 	// failed. A passing credential probe alone cannot open the pool for routing.
@@ -678,7 +680,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 		req.CapacityUnits = resp.CapacityUnits
 		req.RemainingPercent = resp.RemainingPercent
 		req.QuotaUnavailable = resp.QuotaUnavailable
-		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt}
+		req.QuotaWindow = domain.QuotaWindow{Window: resp.Window, ResetsAt: resp.ResetsAt, QuotaFamily: resp.QuotaFamily}
 		if spec.Reserve != nil {
 			applyQuotaReserve(&req, *spec.Reserve)
 		}
@@ -1751,7 +1753,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	prompt = reference + resumePrompt(prompt, delta, sessionID, pull.SpaceContext)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
-		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
+		CWD: wt.Path, Prompt: prompt, Model: model, NamedModel: pull.NamedModel, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,
 	}
 	if run.Role == domain.RunReviewer && !pull.DesignReview && !run.CommentReview() &&
 		slices.Contains(rt.Handshake().Capabilities, plugin.CapabilityStructuredOutput) {
@@ -1907,16 +1909,18 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// A resume that ended with an error before any Output, Progress or Usage event means the
 	// vendor no longer knows the session: start a new one once, in the same run and
 	// worktree. Failing again is an environment failure, not rework (SPEC §8.7). A platform
-	// refusal is no lost session: it stays the result, before and after the new start (§8.5).
-	refused := func() bool { return rtErr != nil && rtErr.Class == plugin.ErrorRefused }
-	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !refused() && !sawWork.Load() &&
+	// refusal or unknown model is no lost session: it stays the result, before and after the new start (§8.5).
+	keepError := func() bool {
+		return rtErr != nil && (rtErr.Class == plugin.ErrorRefused || rtErr.Class == plugin.ErrorUnknownModel)
+	}
+	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !keepError() && !sawWork.Load() &&
 		runCtx.Err() == nil && context.Cause(ctx) != errRunEnded {
 		startReq.SessionID, startReq.Prompt = "", freshPrompt
 		receipt.SessionID, rtErr, exitCode = "", nil, 0
 		tee.writeLine("teuet: resume failed; starting a new session")
 		stream.writeLine("teuet: resume failed; starting a new session")
 		execErr = execute(startReq)
-		if !refused() {
+		if !keepError() {
 			if rtErr != nil && execErr == nil {
 				execErr = fmt.Errorf("new session after failed resume: %s", rtErr.Message)
 			}

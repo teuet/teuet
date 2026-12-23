@@ -109,6 +109,7 @@ var reservedAskRootCausePrefixes = []string{
 	domain.EscalateIntentAskPrefix,
 	domain.FixForwardNoNewTestAskPrefix,
 	domain.PlatformRefusedAskPrefix,
+	domain.UnknownModelAskPrefix,
 	domain.PostMergeRegressionAskPrefix,
 	domain.ExternalChangeAskPrefix,
 	outcomeUnknownAskPrefix,

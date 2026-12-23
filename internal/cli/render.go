@@ -85,6 +85,10 @@ type runJSON struct {
 }
 
 func encodeRun(run domain.Run, asOf time.Time) runJSON {
+	costReason := "run cost is missing"
+	if run.Model != nil && (run.ModelTier == nil || *run.ModelTier == "") {
+		costReason = "unlisted model"
+	}
 	return runJSON{
 		ID: run.ID, DossierID: run.DossierID, Role: run.Role, NodeID: run.NodeID,
 		LeaseEpoch: run.LeaseEpoch, LeaseExpiresAt: run.LeaseExpiresAt,
@@ -97,7 +101,7 @@ func encodeRun(run domain.Run, asOf time.Time) runJSON {
 		FailoverFrom: run.FailoverFrom, ShadowProposalID: run.ShadowProposalID,
 		ShadowOfRunID: run.ShadowOfRunID, TriggerKind: run.TriggerKind, IntentRev: run.IntentRev,
 		Tokens: displayReading(domain.Reading[int64]{Value: run.Tokens}, asOf, "run token usage is missing"),
-		Cost:   displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis}, asOf, "run cost is missing"),
+		Cost:   displayReading(domain.Reading[float64]{Value: run.Cost, Basis: run.CostBasis}, asOf, costReason),
 	}
 }
 

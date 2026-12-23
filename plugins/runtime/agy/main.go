@@ -60,7 +60,11 @@ func buildAgyArgs(req plugin.StartRequest, sessionID string) []string {
 	prompt := "Your shell may start outside your working directory: run `cd " + path + "` before any command.\n\n" + req.Prompt
 
 	args := []string{"--output-format", "stream-json"}
-	if model := agyModel(req.Model, req.Effort); model != "" {
+	model := strings.TrimSpace(req.Model)
+	if !req.NamedModel {
+		model = agyModel(model, req.Effort)
+	}
+	if model != "" {
 		args = append(args, "--model", model)
 	}
 	args = append(args, "--mode", "auto", "--dangerously-skip-permissions", "--add-dir", dir)
@@ -200,6 +204,7 @@ func (a *agyAdapter) applyAgyUsage(ctx context.Context, env map[string]string, m
 	resp.RemainingPercent = &remaining
 	resp.Window = reading.window
 	resp.ResetsAt = reading.resetsAt
+	resp.QuotaFamily = domain.ModelFamily(model)
 	units := int(math.Round(remaining * 100))
 	capacity := 10000
 	resp.RemainingUnits = &units
@@ -517,16 +522,19 @@ func agyStepAccount(line []byte) (tokens *int64, fileWrite bool) {
 	return nil, false
 }
 
-func main() {
-	hs := plugin.Handshake{
+func agyHandshake() plugin.Handshake {
+	return plugin.Handshake{
 		DefaultModel:    &domain.ModelCapability{Name: "gemini-4-neon", Tier: domain.TierMid},
 		Kind:            plugin.KindRuntime,
 		ContractVersion: plugin.ContractVersion,
-		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput},
+		Capabilities:    []string{"agy", "session_capture", "sandbox_extra_writable", "stream_usage", plugin.CapabilityStructuredOutput, plugin.CapabilityEffortInModel},
 		UsageScope:      domain.UsageScopeSession,
 	}
+}
+
+func main() {
 	adapter := &agyAdapter{cli: runtimecli.CLI{Name: "agy"}}
-	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, hs, adapter); err != nil {
+	if err := plugin.ServeRuntime(context.Background(), os.Stdin, os.Stdout, agyHandshake(), adapter); err != nil {
 		fmt.Fprintf(os.Stderr, "agy runtime adapter: %v\n", err)
 		os.Exit(1)
 	}

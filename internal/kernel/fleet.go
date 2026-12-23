@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -50,6 +51,59 @@ func orderedStrings(items []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// validateRouting orders required_capabilities, rejects malformed/contradictory entries,
+// and refuses unknown runtimes or cross-family models when pools are registered.
+func (c command) validateRouting(items []string) ([]string, error) {
+	out, err := orderedRouting(items)
+	if err != nil {
+		return nil, err
+	}
+	entries, _ := domain.RoutingEntries(out)
+	if !slices.ContainsFunc(entries, func(e domain.RoutingEntry) bool { return !e.Not && e.Model != "" }) {
+		return out, nil
+	}
+	pools, err := c.tx.Pools(c.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := c.tx.Nodes(c.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var runtimes []string
+	for _, p := range pools {
+		if p.Unavailable == "" && p.Runtime != "" {
+			runtimes = append(runtimes, p.Runtime)
+		}
+	}
+	for _, n := range nodes {
+		if n.LostAt == nil {
+			for _, rt := range n.Runtimes {
+				if rt != "" {
+					runtimes = append(runtimes, rt)
+				}
+			}
+		}
+	}
+	slices.Sort(runtimes)
+	runtimes = slices.Compact(runtimes)
+	for _, e := range entries {
+		if e.Not || e.Model == "" {
+			continue
+		}
+		if len(runtimes) == 0 {
+			return nil, invalid(fmt.Sprintf("unknown runtime %q (no runtime is registered yet)", e.Runtime))
+		}
+		if !slices.Contains(runtimes, e.Runtime) {
+			return nil, invalid(fmt.Sprintf("unknown runtime %q (available runtimes: %s)", e.Runtime, strings.Join(runtimes, ", ")))
+		}
+		if msg := domain.FamilyRefusal(e.Runtime, e.Model, pools); msg != "" {
+			return nil, invalid(msg)
+		}
+	}
+	return out, nil
 }
 
 // orderedRouting orders required_capabilities and refuses an empty part or a list that
@@ -371,6 +425,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		current.ModelCapabilities = modelCaps
 		current.AllowedRepos = allowedRepos
 		current.InstructionSurfaceDigest = strings.TrimSpace(req.InstructionSurfaceDigest)
+		current.EffortInModel = req.EffortInModel
 		// A fresh successful probe is the node's own evidence that the pool works
 		// again, clearing a lease-loss mark (SPEC §4.5, §8.1). Runtime eligibility is
 		// governed only by the node's heartbeated runtime set (syncPoolAvailability),
@@ -383,6 +438,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 			current.Unavailable = ""
 		}
 
+		req.QuotaWindow.QuotaFamily = strings.TrimSpace(req.QuotaWindow.QuotaFamily)
 		input := broker.ProbeInput{
 			PoolID:           req.PoolID,
 			OK:               req.OK,
@@ -599,6 +655,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			ReviewArtifact:  pulled.ReviewArtifact,
 			ChangedPaths:    pulled.ChangedPaths,
 			WallCap:         pulled.WallCap,
+			NamedModel:      pulled.NamedModel,
 			Reference:       pulled.Reference,
 			DesignRun:       pulled.DesignRun,
 			DesignReview:    pulled.DesignReview,
@@ -1963,6 +2020,122 @@ func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
 		"Retry offers the same content again, also to these vendors. Retry or cancel?",
 		d.Intent.Goal, role, strings.Join(vendors, ", "))
 	return c.openHoldAsk(d, dispatch.RefusedAskKey(d.ID, role), question, "retry", "cancel")
+}
+
+// holdForUnknownModel stops retries when the vendor refuses a named model, records the
+// reason on the item, and tells whoever named it without waking L2.
+func (c command) holdForUnknownModel(d domain.Dossier, run domain.Run, errMsg string) error {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return nil
+	}
+	model := ""
+	if run.Model != nil {
+		model = *run.Model
+	}
+	msg := fmt.Sprintf("%s does not know the model %s", run.Runtime, model)
+	if vendorWords, _ := domain.RedactText(strings.TrimSpace(errMsg)); vendorWords != "" {
+		msg += ": " + vendorWords
+	}
+	if _, err := c.setWaiting(d, domain.WaitL3, msg); err != nil {
+		return err
+	}
+	ask := c
+	ask.actor = l0
+	_, err := ask.openAsk(domain.Ask{
+		Kind: domain.AskProductTradeoff, Addressee: c.modelNamer(d, run.Runtime, model), DossierIDs: []domain.ID{d.ID},
+		RootCauseKey: domain.UnknownModelAskPrefix + string(d.ID),
+		Question:     msg + ". Route this item to another model or cancel?",
+		Options:      []string{"cancel"},
+		Deadline:     c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
+		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: c.at,
+	})
+	return err
+}
+
+func namedModelFromJSON(raw json.RawMessage) (string, string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var caps []string
+	if json.Unmarshal(raw, &caps) != nil {
+		return "", ""
+	}
+	return domain.NamedWorkerModel(caps)
+}
+
+func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
+	if run.Role != domain.RunWorker {
+		return true
+	}
+	runModel := ""
+	if run.Model != nil {
+		runModel = *run.Model
+	}
+	curRuntime, curModel := domain.NamedWorkerModel(d.RequiredCapabilities)
+	if curModel != "" {
+		return curRuntime == run.Runtime && curModel == runModel
+	}
+	if runModel == "" {
+		return true
+	}
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}})
+	if err != nil {
+		return true
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].At.Before(run.StartedAt) {
+			break
+		}
+		for _, ch := range rows[i].Detail.Changes {
+			if ch.Field != "required_capabilities" {
+				continue
+			}
+			if brt, bm := namedModelFromJSON(ch.Before); brt == run.Runtime && bm == runModel {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c command) principalOwner(actor domain.Principal) domain.ID {
+	if actor.Kind == domain.PrincipalHuman && actor.ID != "" {
+		return actor.ID
+	}
+	if actor.Kind == domain.PrincipalL3 {
+		if tokens, err := c.tx.Tokens(c.ctx, nil); err == nil {
+			for _, t := range tokens {
+				if t.Principal.ID == actor.ID && t.Owner != "" {
+					return t.Owner
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (c command) modelNamer(d domain.Dossier, runtime, model string) domain.ID {
+	actor := d.CreatedBy
+	if rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDossierSteered, domain.EventIntentRevised}}); err == nil {
+		for i := len(rows) - 1; i >= 0; i-- {
+			for _, ch := range rows[i].Detail.Changes {
+				if ch.Field != "required_capabilities" {
+					continue
+				}
+				art, am := namedModelFromJSON(ch.After)
+				brt, bm := namedModelFromJSON(ch.Before)
+				if art == runtime && am == model && (brt != runtime || bm != model) {
+					actor = rows[i].Actor
+					goto found
+				}
+			}
+		}
+	}
+found:
+	if id := c.principalOwner(actor); id != "" {
+		return id
+	}
+	return d.Owner
 }
 
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.

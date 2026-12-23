@@ -108,3 +108,80 @@ func ExcludesRuntime(list []string) bool {
 	entries, _ := RoutingEntries(list)
 	return slices.ContainsFunc(entries, func(e RoutingEntry) bool { return e.Not })
 }
+
+// NamedWorkerModel returns the runtime and model named for workers, or empty strings when
+// none is named or two entries disagree.
+func NamedWorkerModel(list []string) (runtime, model string) {
+	entries, err := RoutingEntries(list)
+	if err != nil {
+		return "", ""
+	}
+	for _, e := range entries {
+		if e.Not || e.Model == "" {
+			continue
+		}
+		if model != "" && (runtime != e.Runtime || model != e.Model) {
+			return "", ""
+		}
+		runtime, model = e.Runtime, e.Model
+	}
+	return runtime, model
+}
+
+// ModelFamily returns the quota family of a model name when it belongs to a known
+// multi-family runtime split, or "" otherwise.
+func ModelFamily(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(m, "gemini"):
+		return "gemini"
+	case strings.HasPrefix(m, "claude"), strings.HasPrefix(m, "gpt"):
+		return "claude/gpt"
+	default:
+		return ""
+	}
+}
+
+// PoolModelFamily returns the quota model family reported by p's probe, or "" when
+// p does not read quota per family or the family is unknown.
+func PoolModelFamily(p PoolSnapshot) string {
+	return strings.TrimSpace(p.QuotaFamily)
+}
+
+// FamilyRefusal explains why runtime's pools cannot run model when every pool of runtime
+// reads quota for another model family, naming a working alternative when one exists.
+func FamilyRefusal(runtime, model string, pools []PoolSnapshot) string {
+	want := ModelFamily(model)
+	if want == "" {
+		return ""
+	}
+	var poolFamily string
+	matched := false
+	for _, p := range pools {
+		if p.Unavailable != "" || p.Runtime != runtime {
+			continue
+		}
+		matched = true
+		pf := PoolModelFamily(p)
+		if pf == "" || pf == want {
+			return ""
+		}
+		poolFamily = pf
+	}
+	if !matched {
+		return ""
+	}
+	var alt string
+	for _, p := range pools {
+		if p.Unavailable != "" || p.Runtime == runtime {
+			continue
+		}
+		if PoolModelFamily(p) == want && (alt == "" || p.Runtime < alt) {
+			alt = p.Runtime
+		}
+	}
+	if alt != "" {
+		return fmt.Sprintf("account %s reads quota for %s models and cannot run %s; use %s/%s", runtime, poolFamily, model, alt, model)
+	}
+	return fmt.Sprintf("account %s reads quota for %s models and cannot run %s; use an account for %s models", runtime, poolFamily, model, want)
+}

@@ -63,8 +63,9 @@ func TestExcludedRuntimeGetsNoModelRun(t *testing.T) {
 	if got, out := runtimes(domain.RunWorker, "not:codex", "not:claude"); len(got) != 0 || out.rejection != RejectCapabilities {
 		t.Fatalf("no pool: survivors %v, rejection %q", got, out.rejection)
 	}
-	if got, out := runtimes(domain.RunWorker, "codex/other-model"); len(got) != 0 || out.rejection != RejectCapabilities {
-		t.Fatalf("unknown pinned model: survivors %v, rejection %q", got, out.rejection)
+	// An unlisted model runs on any eligible pool of its runtime, with empty tier and cost.
+	if got, out := runtimes(domain.RunWorker, "codex/other-model"); len(got) != 1 || got[0] != "codex/other-model" || out.survivors[0].tier != "" || out.survivors[0].cost != nil {
+		t.Fatalf("unlisted pinned model: survivors %v, tier=%q cost=%v", got, out.survivors[0].tier, out.survivors[0].cost)
 	}
 	// The wait reason comes from the first filter that fails. With codex out of quota, claude
 	// excluded by model has no model left at stage 3, so the item waits for quota.
@@ -75,9 +76,9 @@ func TestExcludedRuntimeGetsNoModelRun(t *testing.T) {
 	if got, out := runtimes(domain.RunWorker, "not:claude/claude-mid"); len(got) != 0 || out.rejection != RejectQuota || out.waitReason != domain.WaitQuota {
 		t.Fatalf("excluded model, other pool out of quota: survivors %v, rejection %q, wait %q", got, out.rejection, out.waitReason)
 	}
-	// A pinned model no pool offers is a capability mismatch even when its pool is out of quota.
-	if got, out := runtimes(domain.RunWorker, "codex/unknown-model"); len(got) != 0 || out.rejection != RejectCapabilities || out.waitReason != domain.WaitNode {
-		t.Fatalf("unknown pinned model, pool out of quota: survivors %v, rejection %q, wait %q", got, out.rejection, out.waitReason)
+	// An unlisted model on an out-of-quota runtime waits on quota, not capabilities.
+	if got, out := runtimes(domain.RunWorker, "codex/unknown-model"); len(got) != 0 || out.rejection != RejectQuota || out.waitReason != domain.WaitQuota {
+		t.Fatalf("unlisted pinned model, pool out of quota: survivors %v, rejection %q, wait %q", got, out.rejection, out.waitReason)
 	}
 }
 

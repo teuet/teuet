@@ -84,7 +84,7 @@ func validateEvent(ev Event) error {
 	}
 	if ev.Error != nil {
 		count++
-		if !slices.Contains([]ErrorClass{ErrorQuota, ErrorAuth, ErrorEnvironment, ErrorFailure, ErrorRefused}, ev.Error.Class) {
+		if !slices.Contains([]ErrorClass{ErrorQuota, ErrorAuth, ErrorEnvironment, ErrorFailure, ErrorRefused, ErrorUnknownModel}, ev.Error.Class) {
 			return fmt.Errorf("invalid error class %q", ev.Error.Class)
 		}
 	}

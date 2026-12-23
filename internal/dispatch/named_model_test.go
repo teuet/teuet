@@ -1,0 +1,153 @@
+package dispatch
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+)
+
+func TestNamedModelListedUnlistedAndBelowMinTier(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+
+	pullWorker := func(t *testing.T, runtime string, effortInModel bool, caps []string, minTier *domain.ModelTier) PullResult {
+		t.Helper()
+		tx, d, node, pool := seedBasicFixture(now)
+		lowCost := 0.25
+		node.Runtimes = []string{runtime}
+		pool.Runtime = runtime
+		pool.EffortInModel = effortInModel
+		pool.Models = []string{"codex-low", "codex-mid", "gemini-2.5-pro"}
+		pool.ModelCapabilities = []domain.ModelCapability{
+			{Name: "codex-low", Tier: domain.TierLow, Cost: &lowCost, Efforts: []domain.EffortProfile{{Name: "low", Tier: domain.TierLow, Cost: &lowCost}}},
+			{Name: "codex-mid", Tier: domain.TierMid},
+			{Name: "gemini-2.5-pro", Tier: domain.TierHigh, Cost: &lowCost, Efforts: []domain.EffortProfile{{Name: "high", Tier: domain.TierHigh, Cost: &lowCost}}},
+		}
+		d.RequiredCapabilities = caps
+		d.MinModelTier = minTier
+		tx.nodes[node.ID] = node
+		tx.pools[pool.ID] = pool
+		tx.dossiers[d.ID] = d
+
+		sched := New(&seqIDs{prefix: "nm"})
+		enq, err := sched.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Now: now})
+		if err != nil || !enq.Queued {
+			t.Fatalf("Enqueue(%v): %+v err=%v", caps, enq, err)
+		}
+		pulled, err := sched.Pull(ctx, tx, PullRequest{NodeID: node.ID, Now: now.Add(time.Second)})
+		if err != nil || !pulled.Leased {
+			t.Fatalf("Pull(%v): leased=%v err=%v", caps, pulled.Leased, err)
+		}
+		return pulled
+	}
+
+	t.Run("listed model keeps declared tier, effort and cost", func(t *testing.T) {
+		pulled := pullWorker(t, "codex", false, []string{"codex/codex-low"}, nil)
+		run := *pulled.Run
+		if !pulled.NamedModel || modelName(run.Model) != "codex-low" || run.ModelTier == nil || *run.ModelTier != string(domain.TierLow) || run.Effort != "low" {
+			t.Fatalf("listed run = named:%v model:%q tier:%v effort:%q, want true/codex-low/low/low", pulled.NamedModel, modelName(run.Model), run.ModelTier, run.Effort)
+		}
+	})
+
+	t.Run("effort-in-model pool records no unapplied effort even under a custom runtime name", func(t *testing.T) {
+		pulled := pullWorker(t, "alice-runtime", true, []string{"alice-runtime/gemini-2.5-pro"}, nil)
+		run := *pulled.Run
+		if !pulled.NamedModel || modelName(run.Model) != "gemini-2.5-pro" || run.ModelTier == nil || *run.ModelTier != string(domain.TierHigh) || run.Effort != "" {
+			t.Fatalf("custom effort-in-model run = named:%v model:%q tier:%v effort:%q, want true/gemini-2.5-pro/high/empty", pulled.NamedModel, modelName(run.Model), run.ModelTier, run.Effort)
+		}
+	})
+
+	t.Run("unlisted model runs unchanged with empty tier, effort and reserved cost", func(t *testing.T) {
+		pulled := pullWorker(t, "codex", false, []string{"codex/gpt-99-preview"}, nil)
+		run := *pulled.Run
+		if !pulled.NamedModel || modelName(run.Model) != "gpt-99-preview" {
+			t.Fatalf("named=%v model=%q, want true/gpt-99-preview", pulled.NamedModel, modelName(run.Model))
+		}
+		if run.ModelTier != nil {
+			t.Fatalf("unlisted ModelTier = %q, want nil (never mid)", *run.ModelTier)
+		}
+		if run.Effort != "" || run.ReservedCost != 0 {
+			t.Fatalf("unlisted effort=%q reserved=%v, want empty and 0", run.Effort, run.ReservedCost)
+		}
+	})
+
+	t.Run("named model wins over stated minimum tier and RunForbidden allows it", func(t *testing.T) {
+		high := domain.TierHigh
+		run := *pullWorker(t, "codex", false, []string{"codex/codex-low"}, &high).Run
+		if modelName(run.Model) != "codex-low" || run.ModelTier == nil || *run.ModelTier != string(domain.TierLow) {
+			t.Fatalf("named below min tier = model:%q tier:%v, want codex-low/low", modelName(run.Model), run.ModelTier)
+		}
+		d := domain.Dossier{RequiredCapabilities: []string{"codex/codex-low"}, MinModelTier: &high}
+		if RunForbidden(d, run, []domain.PoolSnapshot{{Runtime: "codex"}}) {
+			t.Fatal("RunForbidden must allow a named worker model below min_model_tier")
+		}
+	})
+}
+
+func TestQuotaFamilyRule(t *testing.T) {
+	now := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	_, d, node, base := seedBasicFixture(now)
+	node.Runtimes = []string{"agy-gemini", "agy-claude", "agy"}
+
+	gem := base
+	gem.ID, gem.Runtime, gem.Vendor = "pool-gem", "agy-gemini", "google"
+	gem.QuotaFamily = "gemini"
+	// Mixed declared models (sorted with claude first) must still follow probed QuotaFamily.
+	gem.Models = []string{"claude-sonnet-4", "gemini-2.5-pro"}
+	gem.ModelCapabilities = []domain.ModelCapability{
+		{Name: "claude-sonnet-4", Tier: domain.TierHigh},
+		{Name: "gemini-2.5-pro", Tier: domain.TierHigh},
+	}
+
+	cl := base
+	cl.ID, cl.Runtime, cl.Vendor = "pool-cl", "agy-claude", "anthropic"
+	cl.QuotaFamily = "claude/gpt"
+	cl.Models = []string{"claude-sonnet-4", "gemini-2.5-pro"}
+	cl.ModelCapabilities = []domain.ModelCapability{
+		{Name: "claude-sonnet-4", Tier: domain.TierHigh},
+		{Name: "gemini-2.5-pro", Tier: domain.TierHigh},
+	}
+
+	// Cross-family requests on mixed-list pools are refused in both directions with a working alternative.
+	d.RequiredCapabilities = []string{"agy-gemini/claude-opus-5"}
+	out := filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	if out.rejection != RejectCapabilities || !strings.Contains(out.cause, "agy-gemini") ||
+		!strings.Contains(out.cause, "claude-opus-5") || !strings.Contains(out.cause, "agy-claude/claude-opus-5") {
+		t.Fatalf("cross-family outcome = rejection:%q cause:%q", out.rejection, out.cause)
+	}
+	d.RequiredCapabilities = []string{"agy-claude/gemini-3-ultra"}
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	if out.rejection != RejectCapabilities || !strings.Contains(out.cause, "agy-claude") ||
+		!strings.Contains(out.cause, "gemini-3-ultra") || !strings.Contains(out.cause, "agy-gemini/gemini-3-ultra") {
+		t.Fatalf("reverse cross-family outcome = rejection:%q cause:%q", out.rejection, out.cause)
+	}
+
+	// A runtime whose probe reports no quota family never refuses by family.
+	plain := base
+	plain.ID, plain.Runtime, plain.Vendor = "pool-plain", "codex", "openai"
+	plain.Models = []string{"gpt-5-codex"}
+	node.Runtimes = append(node.Runtimes, "codex")
+	d.RequiredCapabilities = []string{"codex/gemini-3-ultra"}
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{plain}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	if len(out.survivors) != 1 || out.survivors[0].pool.ID != plain.ID {
+		t.Fatalf("empty QuotaFamily must not refuse, got survivors=%+v rejection=%q", out.survivors, out.rejection)
+	}
+
+	// Same-family unlisted model is allowed and keeps the account's vendor.
+	d.RequiredCapabilities = []string{"agy-gemini/gemini-3-ultra"}
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	if len(out.survivors) != 1 || out.survivors[0].pool.Vendor != "google" || modelName(out.survivors[0].model) != "gemini-3-ultra" {
+		t.Fatalf("same-family unlisted survivors = %+v", out.survivors)
+	}
+
+	// Two pools sharing one runtime pick the matching family pool (right quota and vendor).
+	gem.Runtime, cl.Runtime = "agy", "agy"
+	d.RequiredCapabilities = []string{"agy/claude-opus-5"}
+	out = filterArms([]domain.Node{node}, []domain.PoolSnapshot{gem, cl}, &d, domain.RunWorker, false, "", nil, now, nil, nil)
+	if len(out.survivors) != 1 || out.survivors[0].pool.ID != cl.ID || out.survivors[0].pool.Vendor != "anthropic" {
+		t.Fatalf("shared-runtime family survivors = %+v, want pool-cl (anthropic)", out.survivors)
+	}
+}
