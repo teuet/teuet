@@ -114,12 +114,14 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 | `approach` | text? | Current hypothesis. A redesign or patch brief replaces it (§4.5). |
 | `priority` | int? | Dossier steer priority (non-negative; lower numbers come first within the Objective, §7.3). Distinct from Objective priority. |
 | `policy_pack_ver` | version | **Pinned at creation** (§6.6). |
-| `budget` | {tokens_cap, cost_cap, wall_cap} | Dossier caps (§10.1): an exhausted `tokens_cap` or `wall_cap` holds new runs; `cost_cap` is an observed reference only. |
+| `budget` | {tokens_cap, cost_cap, wall_cap} | Dossier caps (§10.1): an exhausted `tokens_cap` or `wall_cap` holds new runs, so L0 refuses one that is not greater than 0 at creation; `cost_cap` is an observed reference only. |
 | `park_reason` | {kind, text, reactivate_when?}? | Required when `state=parked`. |
 | `delivery` | {artifact_sha256, intent_rev, delivered_at}? | Set at T3. |
 | `confirmed_at` | ts? | Set at T4. |
 | `confirm_basis` | enum{probe, human}? | T4 records `probe` for verifier evidence alone and `human` for human approval (§3.4). |
 | `created_by`, `created_at`, `last_event_at` | | `last_event_at` drives auto-park. |
+
+A delivered item without a required check reports `human` with a reason once only a person's approval (T4) is left: after its review and, when it has one, its merge or publication.
 
 A timed park reports `time` with the park reason and UTC reactivation instant. A park with kind `external` names an outstanding external check in its reason text. An unresolved dependency reference identifies an outside dependency and still blocks readiness. External checks and outside dependencies report `external`. A known dependency, quota, or decision hold takes precedence and the wait view carries the outside cause in `secondary_detail`.
 
@@ -473,6 +475,7 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 - An observer that sees a commit not bound to any dossier MUST create an unclaimed-work item. Sessions are not collected (§13.3).
 - Items can be claimed into an existing dossier or converted into a new dossier in one action.
 - Unclaimed items expire after `unclaimed_ttl` (default **7 days**); expiry is counted in the bypass metric (§13.3).
+- The list leaves out a commit that is the result of a committed merge or publication: teuet landed it itself.
 
 ### 4.9 Merge coordination and multi-repo
 - The merge queue is **not** part of the kernel. A code-host native merge queue is not implemented. A node runs a deterministic `merge` run.
@@ -562,7 +565,7 @@ A node's verifier and merge execution stay bounded as team throughput grows, ins
 | `ready_unrunnable` | Dossier ready for 15 min with no eligible node/runtime; alert MUST name the cause (invalid account, missing capability, declaration mismatch, model tier mismatch) |
 | `dispatch_stall` | Run enqueued 15 min without a lease, one alert per role. Not raised while every pool that could take the run has a scheduled retry, or while one returns soon (§8.5) |
 | `run_silent` | A leased, heartbeating run with no runtime event or verifier command output for 20 min (default; operator flag), unless its pool sits in an accepted RetryAt/backoff window (§8.5). Root cause `run_silent:<pool>`; resolves on the run's next event or on run end |
-| `l3_absent` | An addressee who has ever had an L3 principal issued (any headless L3 counts) has not authenticated an API call for 2 h, while they have an open P0/P1 Ask addressed to them (§7.6, §8.3). A hosted L3 authenticates with the same human token as the member's own interactive L3, so neither ever advances an L3 principal's own heartbeat; a member counts as present instead while their `hosted_l3_heartbeats` row was seen within the same 2 h, carries no unavailable reason, and has a started session — the same rule the Team view's L3 presence uses (§7.6), so the two agree. Root cause `l3_absent:<addressee>`; resolves once the L3 (or hosted session) is seen again or the Ask closes. Always P0 to the owning human ("your L3 is not picking up work"); when the addressee is a registered member with a `deputy_id`, a second P1 copy (`l3_absent:<addressee>:deputy`) addresses the deputy |
+| `l3_absent` | An addressee who has ever had an L3 principal issued (any headless L3 counts) has not authenticated an API call for 2 h, while they have an open P0/P1 Ask addressed to them (§7.6, §8.3). A hosted L3 authenticates with the same human token as the member's own interactive L3, so neither ever advances an L3 principal's own heartbeat; a member counts as present instead while their `hosted_l3_heartbeats` row was seen within the same 2 h, carries no unavailable reason, and has a started session — the same rule the Team view's L3 presence uses (§7.6), so the two agree. An L3 that was never seen counts as absent only once the oldest of those Asks has been open for 2 h. Root cause `l3_absent:<addressee>`; resolves once the L3 (or hosted session) is seen again or the Ask closes. Always P0 to the owning human ("your L3 is not picking up work"); when the addressee is a registered member with a `deputy_id`, a second P1 copy (`l3_absent:<addressee>:deputy`) addresses the deputy |
 | `node_lost` | A node has sat `node.lost` for >=10 min without its last heartbeat reporting it draining (§8.3, §9.3). Root cause `node_lost:<node>`; P1 to the node's owner; resolves on `node.recovered`. A drained node's final heartbeat (`draining=true`) logs `node.lost` reason `drained` and never reaches this detector, so a rolling restart (drain -> exit -> new instance) never pages |
 | `node_flapping` | A node has gone `node.lost` 3 or more times within 1 h, for any reason (§8.3). Root cause `node_flapping:<node>`; P1 to the node's owner |
 | `base_broken` | A verifier receipt of an item with one repository reported packages that also fail on the base commit within the last 24 h (§4.11). One alert per repository, root cause `base_broken:<repository id>`, FYI to the owner of the latest item that reported it; the message names the packages reported in the last 24 h. Not repeated while open; resolves once no receipt reported such a package for 24 h, so it stays open up to 24 h after a repair |
@@ -1139,7 +1142,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 
 ### 13.3 Weight metrics
 - **Meta-overhead share** = `(coordinator + auditor + proposer + shadow settled measured cost) / settled measured cost in W`. A zero settled total is unavailable, not 0%. A run that overlaps W and is not settled measured makes the share unavailable (K7).
-- **Bypass** rates share one denominator: observed Git commits on registered repositories. *Linkage* = auto-linked units / observed units; *backfill* = claimed units / observed units; *expired-unclaimed* = expired units / observed units. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits and unlinked fleet-only commits are excluded. Work that produces no commit is out of scope. A missing unclaimed record makes backfill and expired-unclaimed unavailable; linkage can still be reported.
+- **Bypass** rates share one denominator: observed Git commits on registered repositories. *Linkage* = auto-linked units / observed units; *backfill* = claimed units / observed units; *expired-unclaimed* = expired units / observed units. Sessions are not collected, so a session scope is unavailable. Pre-registration baseline commits, unlinked fleet-only commits and unlinked commits that are the result of a committed merge or publication are excluded. Work that produces no commit is out of scope. A missing unclaimed record makes backfill and expired-unclaimed unavailable; linkage can still be reported.
 - **Structure:** `active_global_rule_count` (global rules on the active policy pack; unavailable when no pack is active) and `core_object_count` (the constant 5). Concept count is not a metric. Kernel lines are `make size`, not a metric reading.
 
 ### 13.4 Statistical discipline

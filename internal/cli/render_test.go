@@ -412,6 +412,8 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 	}
 	noNode := domain.DossierWait{DossierID: "gpu-item", State: domain.DossierOpen, WaitingOn: domain.WaitNode, Since: testTime,
 		Detail: &domain.WaitDetail{Token: kernel.CapabilityWaitPrefix + "gpu"}}
+	approval := delivered("alice-item", domain.WaitHuman)
+	approval.Detail = &domain.WaitDetail{Token: kernel.ApprovalWait}
 	item := func(changed string, independence domain.ReviewerIndependence, wait *domain.DossierWait) string {
 		return formatDossierView(encodeDossier(domain.DossierView{
 			AsOf:    testTime,
@@ -435,6 +437,7 @@ func TestTerminalSaysWhatIsNeeded(t *testing.T) {
 		{"no decision due", now(delivered("review-item", domain.WaitNone)), "waiting_on=none", "awaiting approve/reject"},
 		{"delivery from outside", item(kernel.ChangedOutside, "", nil), outside, sameVendor},
 		{"delivery of a worker", item("Adds a flag", domain.ReviewerSessionOnly, nil), sameVendor, "external system"},
+		{"approval without a check", now(approval), "reason=" + kernel.ApprovalWait + "\n  awaiting approve/reject: ", ""},
 		{"missing capability in now", now(noNode), "reason=no node offers the capability gpu\n", ""},
 		{"missing capability of the item", item("", "", &noNode), "Reason:     no node offers the capability gpu\n", ""},
 		{"cost cap", help.String(), "it limits nothing", "spend cap"},

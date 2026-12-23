@@ -686,7 +686,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	}
 	needHuman = needHuman || !required
 	if needHuman && human.Decision != domain.DecisionApprove {
-		miss("the human check")
+		miss(missingApproval)
 	}
 	if result.failed || pending || (needHuman && human.Decision != domain.DecisionApprove) {
 		return result, nil
@@ -705,6 +705,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 
 // missingCommandCheck is what acceptance owes when the risk floor applies and no check can meet it.
 const missingCommandCheck = "a required command check"
+
+// missingApproval is what acceptance owes when only a person's decision is left.
+const missingApproval = "the human check"
 
 // openReason says why an approved item is not closed: its state and wait when it is not
 // delivered, otherwise the first thing acceptance still owes. Empty once it is confirmed.

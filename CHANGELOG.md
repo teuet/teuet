@@ -77,6 +77,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names the field and what was expected.
 - A person's approval confirms an item that delivers files and has no check, unless the
   item is irreversible.
+- A delivered item without a required check says that it waits for a person's
+  approval, and `teuet now` lists it there.
+- An item with a token or wall cap of zero or less is refused at creation instead of
+  waiting for ever.
+- The inbox no longer reports an L3 as absent for two hours when none was ever seen
+  and nothing has waited that long.
+- Commits that teuet landed itself no longer count as unclaimed work or against
+  `linkage_rate`.
 - A worker that restores approved files after somebody changed them outside is no longer
   refused, and a node that gets a result refused ends the run at once with the reason.
 - `teuet repo bind` no longer moves another open item to main, and a merge commit that

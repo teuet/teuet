@@ -468,7 +468,8 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	// they have an open P0/P1 Ask addressed to them: their L3 is not picking up work. A hosted
 	// L3 authenticates with the same human token as the member's own interactive L3, so it never
 	// writes l3_heartbeats; a live hosted_l3_heartbeats row (HostedL3Present) counts as present
-	// too, the same rule the Team view's L3 presence uses. A member with no L3 ever configured
+	// too, the same rule the Team view's L3 presence uses. An L3 that was never seen is absent only
+	// once the oldest of those Asks has been open that long. A member with no L3 ever configured
 	// has nothing to be absent, so it never fires for a single-human ledger. It keys off open
 	// Asks, not team_members, so it also fires without a team roster. It always pushes P0 to the
 	// owning human; when that addressee is a registered member with a configured deputy (SPEC
@@ -508,17 +509,23 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 	if err != nil {
 		return DetectorResult{}, fmt.Errorf("audit: read hosted l3 heartbeats: %w", err)
 	}
+	hostedBefore := make(map[domain.ID]bool)
 	for _, hb := range hostedHeartbeats {
+		hostedBefore[hb.MemberID] = hostedBefore[hb.MemberID] || !hb.StartedAt.IsZero()
 		if HostedL3Present(hb, at) && hb.LastSeenAt.After(l3LastSeen[hb.MemberID]) {
 			l3LastSeen[hb.MemberID] = hb.LastSeenAt
 		}
 	}
 	waitingDossiers := make(map[domain.ID][]domain.ID)
+	waitingSince := make(map[domain.ID]time.Time)
 	for _, a := range asks {
 		if a.State != domain.AskOpen || (a.Tier != domain.InboxP0 && a.Tier != domain.InboxP1) || a.Addressee == "" {
 			continue
 		}
 		waitingDossiers[a.Addressee] = append(waitingDossiers[a.Addressee], a.DossierIDs...)
+		if since, ok := waitingSince[a.Addressee]; !ok || a.OpenedAt.Before(since) {
+			waitingSince[a.Addressee] = a.OpenedAt
+		}
 	}
 	addressees := make([]domain.ID, 0, len(waitingDossiers))
 	for id := range waitingDossiers {
@@ -530,7 +537,10 @@ func (e *engine) RunDetectors(ctx context.Context, tx store.Tx, pools []domain.P
 			continue
 		}
 		seen, ok := l3LastSeen[addr]
-		if ok && at.Sub(seen) < L3AbsentAfter {
+		if !ok && !hostedBefore[addr] {
+			seen = waitingSince[addr] // never seen: absent only once work has waited that long
+		}
+		if at.Sub(seen) < L3AbsentAfter {
 			continue
 		}
 		ids := domain.OrderedIDs(waitingDossiers[addr])

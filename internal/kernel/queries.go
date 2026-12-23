@@ -559,14 +559,14 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		active := describeRuns(activeRuns(runs), goals.DAG)
-		unclaimed := unclaimedItems(items, observations, repos, rows, asOf)
-		status := make([]domain.RepositoryStatus, 0, len(repos))
-		for _, repo := range repos {
-			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
-		}
 		sideEffects, err := r.SideEffects(ctx, nil)
 		if err != nil {
 			return domain.NowView{}, err
+		}
+		unclaimed := unclaimedItems(items, observations, repos, rows, metrics.LandedCommits(sideEffects), asOf)
+		status := make([]domain.RepositoryStatus, 0, len(repos))
+		for _, repo := range repos {
+			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
 		}
 		claims, err := r.PathClaims(ctx, nil)
 		if err != nil {
@@ -815,7 +815,7 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, asOf time.Time) []domain.UnclaimedItem {
+func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, landed map[string]bool, asOf time.Time) []domain.UnclaimedItem {
 	obsByID := make(map[domain.ID]domain.Observation, len(observations))
 	for _, obs := range observations {
 		obsByID[obs.ID] = obs
@@ -841,7 +841,7 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 
 	out := []domain.UnclaimedItem{}
 	for _, item := range items {
-		if !asOf.Before(item.ExpiresAt) {
+		if !asOf.Before(item.ExpiresAt) || landed[obsByID[item.ObservationID].GitOID] {
 			continue
 		}
 		evidence := domain.EmptyEvidence()
@@ -878,6 +878,9 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.
 const acceptanceReview = "acceptance_review"
 
+// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
+const ApprovalWait = "no required check: a person has to approve or reject the delivery"
+
 // waitDetail uses only facts already loaded by the query.
 func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
@@ -892,6 +895,9 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 			return domain.WaitHuman, &domain.WaitDetail{Ref: a.ID, Token: string(a.Kind)}
 		}
 		if kind == domain.WaitHuman && (d.State == domain.DossierDelivered || (d.State == domain.DossierParked && d.Delivery != nil)) {
+			if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Required }) {
+				return kind, &domain.WaitDetail{Token: ApprovalWait}
+			}
 			return kind, &domain.WaitDetail{Token: "human_decision"}
 		}
 	}
