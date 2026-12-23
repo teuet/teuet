@@ -242,8 +242,8 @@ The [changelog](../CHANGELOG.md) lists what breaks.
    check kind `human` where a person decides.
 3. List every repository a node serves in `repo_roots` of its `node.json`. The list
    replaces the one from `--repo` at registration.
-4. Replace the server and every command line together. An older command line sends
-   `weight` with each new item and is refused.
+4. Replace the server and every command line together. An older command line on
+   another machine sends `weight` with each new item and is refused.
 5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
 6. Upgrade your publishers and check each one, and again with `--publish` where test
    changes are allowed:

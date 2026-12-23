@@ -142,8 +142,8 @@ The commands are in [SETUP](docs/SETUP.md#upgrade-from-v020).
 2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the check
    kind `human` where a person decides.
 3. List every repository a node serves in `repo_roots` of its `node.json`.
-4. Replace the server and every command line together. An older command line sends
-   `weight` with each new item and is refused.
+4. Replace the server and every command line together. An older command line on
+   another machine sends `weight` with each new item and is refused.
 5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
 6. Upgrade your publishers and run `teuet publisher check` on them. An existing
    `publish_to` became the target of `refs/heads/main`. For each other branch items are
