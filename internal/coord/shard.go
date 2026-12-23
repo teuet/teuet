@@ -20,11 +20,12 @@ const (
 
 // assignShard selects KR:<id>, or O:<id> when the dossier has no KR and the ledger
 // has exactly one objective. Hot shards become KR:<id>#<bucket> (SPEC §4.2, §11.5).
-// Existing trigger rows keep the key they were written with.
+// Existing trigger rows keep the key they were written with. A closed item is no load and always
+// uses the base key, so that its findings stay in one batch.
 func (w waker) assignShard(ctx context.Context, tx store.Tx, dossier domain.Dossier, now time.Time) (string, error) {
 	base, objectiveMode, err := baseShardKey(ctx, tx, dossier)
-	if err != nil {
-		return "", err
+	if err != nil || domain.TerminalState(dossier.State) {
+		return base, err
 	}
 	dossiers, err := tx.Dossiers(ctx)
 	if err != nil {

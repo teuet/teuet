@@ -16,14 +16,21 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-func ValidRuleRole(role domain.RunRole) bool {
-	return role == domain.RunWorker || role == domain.RunReviewer || role == domain.RunCoordinator
-}
+// RuleReaders are the roles a rule can name.
+var RuleReaders = []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.ReaderSupervisor}
 
-// RuleReachesReviewers reports whether a global rule applies to reviewer briefs
-// (explicitly scoped to reviewer or unscoped with an empty role).
-func RuleReachesReviewers(role domain.RunRole) bool {
-	return role == "" || role == domain.RunReviewer
+// ParseRuleRole returns a comma-separated list of readers in one fixed order.
+func ParseRuleRole(role domain.RunRole) (domain.RunRole, bool) {
+	var readers []string
+	for part := range strings.SplitSeq(string(role), ",") {
+		part = strings.TrimSpace(part)
+		if !slices.Contains(RuleReaders, domain.RunRole(part)) {
+			return "", false
+		}
+		readers = append(readers, part)
+	}
+	slices.Sort(readers)
+	return domain.RunRole(strings.Join(slices.Compact(readers), ",")), true
 }
 
 // ChangeApplies reports whether a policy change (rule, anti-pattern, or lens) applies to dossierID.
@@ -95,6 +102,13 @@ func (bc BriefContext) ForItem(dossierID domain.ID) BriefContext {
 	return bc
 }
 
+// Carries reports whether the brief holds the rule, anti-pattern or lens with this ID.
+func (bc BriefContext) Carries(id domain.ID) bool {
+	return hasRuleID(bc.GlobalRules, id) ||
+		slices.ContainsFunc(bc.AntiPatterns, func(ap domain.AntiPattern) bool { return ap.ID == id }) ||
+		slices.ContainsFunc(bc.Lenses, func(l domain.Lens) bool { return l.ID == id })
+}
+
 // ResolveBrief resolves the policy_pack content for one role and item (or non-comparing active
 // changes when dossierID is empty).
 func ResolveBrief(ctx context.Context, r store.Reader, policyPackVer string, role domain.RunRole, tags []string, dossierID domain.ID) (BriefContext, error) {
@@ -131,14 +145,7 @@ func resolveBrief(ctx context.Context, r store.Reader, policyPackVer string, rol
 		if r.State == domain.RulePendingApproval {
 			continue
 		}
-		if role == domain.RunReviewer {
-			if !RuleReachesReviewers(r.Role) {
-				continue
-			}
-			if r.State == domain.RuleComparing && r.Author.Kind != domain.PrincipalHuman {
-				continue
-			}
-		} else if r.Role != "" && r.Role != role {
+		if !r.ReadBy(role) || role == domain.RunReviewer && r.State == domain.RuleComparing && r.Author.Kind != domain.PrincipalHuman {
 			continue
 		}
 		globalRules = append(globalRules, r)
@@ -370,10 +377,19 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		if strings.TrimSpace(gr.Text) == "" {
 			return domain.PolicyPackPayload{}, errors.New("global rule requires non-empty text")
 		}
-		if gr.Role != "" && !ValidRuleRole(gr.Role) {
-			return domain.PolicyPackPayload{}, fmt.Errorf("invalid rule role %q", gr.Role)
-		}
 		item := gr
+		if gr.Role != "" {
+			var ok bool
+			if item.Role, ok = ParseRuleRole(gr.Role); !ok {
+				return domain.PolicyPackPayload{}, fmt.Errorf("invalid rule role %q", gr.Role)
+			}
+		}
+		if item.State == domain.RuleComparing && item.ReadBy(domain.ReaderSupervisor) {
+			return domain.PolicyPackPayload{}, fmt.Errorf("a rule for supervisors cannot be compared: %w", store.ErrConflict)
+		}
+		if req.ProposalID != nil {
+			item.Relay, item.Stricter = nil, false // a proposal speaks for no person
+		}
 		if item.ID == "" {
 			item.ID = derivedItemID("rule", string(item.Role)+"|"+item.Text)
 		}
@@ -399,8 +415,8 @@ func (m *manager) ValidatePolicyDiff(current domain.PolicyPackPayload, actor dom
 		}
 		next.GlobalRules = upsertByID(next.GlobalRules, item, func(g domain.GlobalRule) domain.ID { return g.ID })
 	}
-	if len(next.GlobalRules) > MaxGlobalRules {
-		return domain.PolicyPackPayload{}, fmt.Errorf("%w: resulting count %d exceeds %d", ErrRuleCapExceeded, len(next.GlobalRules), MaxGlobalRules)
+	if err := checkRuleCap(next.GlobalRules); err != nil {
+		return domain.PolicyPackPayload{}, err
 	}
 
 	// Review and audit lenses.
@@ -496,6 +512,9 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		m.auditForbiddenZone(ctx, tx, actor, req, err, at)
 		return domain.GenomeVersion{}, err
 	}
+	if err := guardPersonRules(current.GlobalRules, nextPayload.GlobalRules, actor, req.Relay); err != nil {
+		return domain.GenomeVersion{}, err
+	}
 	stampPolicyAddedAt(&nextPayload, req.Diff, at, active.Version+1, actor)
 
 	payloadJSON, err := marshalJSON(nextPayload)
@@ -530,6 +549,7 @@ func (m *manager) PromotePolicyPack(ctx context.Context, tx store.Tx, actor doma
 		Detail: domain.EventDetail{
 			RelatedIDs: ptrIDSlice(req.ProposalID),
 			ReasonCode: cmp.Or(req.ReasonCode, string(layer)),
+			Relay:      req.Relay,
 		},
 	})
 }
@@ -700,8 +720,74 @@ func canPromotePolicy(actor domain.Principal, req PromotePolicyRequest) bool {
 	if strings.TrimSpace(string(actor.ID)) == "" {
 		return false
 	}
-	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalKernel || (actor.Kind == domain.PrincipalL3 &&
-		((strings.TrimSpace(req.SourceMsgID) != "" && strings.TrimSpace(req.Quote) != "") || isComparableOnlyDiff(req.Diff)))
+	return actor.Kind == domain.PrincipalHuman || actor.Kind == domain.PrincipalKernel ||
+		actor.Kind == domain.PrincipalL3 && isComparableOnlyDiff(req.Diff)
+}
+
+// guardPersonRules refuses a change that drops, rewrites or compares a rule of a person without
+// that person's approval: their own command or, below a review, their verified message (SPEC §6.5).
+func guardPersonRules(current, next []domain.GlobalRule, actor domain.Principal, relay *domain.MessageRelay) error {
+	for _, old := range current {
+		person := old.Person()
+		if person == "" || actor.Kind == domain.PrincipalHuman && actor.ID == person ||
+			relay != nil && relay.OnBehalfOf == person && !old.ReadBy(domain.RunReviewer) {
+			continue
+		}
+		kept := slices.ContainsFunc(next, func(r domain.GlobalRule) bool {
+			return r.ID == old.ID && r.Person() == person && r.Text == old.Text && r.Role == old.Role &&
+				(r.State == old.State || r.State == domain.RuleActive)
+		})
+		compared := slices.ContainsFunc(next, func(r domain.GlobalRule) bool {
+			return r.State == domain.RuleComparing && r.ReplacesRuleID != nil && *r.ReplacesRuleID == old.ID
+		})
+		if !kept || compared {
+			return fmt.Errorf("rule %s is a rule of %s, who must approve its change or removal: %w", old.ID, person, store.ErrConflict)
+		}
+	}
+	return nil
+}
+
+func checkRuleCap(rules []domain.GlobalRule) error {
+	for _, reader := range RuleReaders {
+		n := 0
+		for _, r := range rules {
+			if r.ReadBy(reader) {
+				n++
+			}
+		}
+		if n > MaxGlobalRules {
+			return fmt.Errorf("%w: %d for %s", ErrRuleCapExceeded, n, reader)
+		}
+	}
+	return nil
+}
+
+// keepPersonRules returns the payload a rollback restores: target with the rules of persons as they
+// stand in active, because only the person takes back their own rule.
+func keepPersonRules(active, target domain.GenomeVersion) (string, error) {
+	_, current, err := decodePolicyPack(active, nil)
+	if err != nil {
+		return "", err
+	}
+	_, next, err := decodePolicyPack(target, nil)
+	if err != nil {
+		return "", err
+	}
+	ofPerson := func(r domain.GlobalRule) bool { return r.Person() != "" }
+	if !slices.ContainsFunc(slices.Concat(current.GlobalRules, next.GlobalRules), ofPerson) {
+		return target.PayloadJSON, nil
+	}
+	next.GlobalRules = slices.DeleteFunc(next.GlobalRules, ofPerson)
+	for _, r := range current.GlobalRules {
+		if ofPerson(r) {
+			next.GlobalRules = append(next.GlobalRules, r)
+		}
+	}
+	if err := checkRuleCap(next.GlobalRules); err != nil {
+		return "", err
+	}
+	sortPolicyPayload(&next)
+	return marshalJSON(next)
 }
 
 func isComparableOnlyDiff(d domain.PolicyDiff) bool {

@@ -52,6 +52,8 @@ type DigestRequest struct {
 
 	// Headline, when set, supplies the first line of a new digest.
 	Headline func() string
+	// Supplement, when set, supplies a last line; an empty one is left out.
+	Supplement func() string
 }
 
 // DigestResult reports the durable digest row and whether a new digest was recorded (SPEC §7.4, §8.2).

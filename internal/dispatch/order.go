@@ -11,12 +11,12 @@ import (
 // queueKey orders queued runs, field by field and lowest first (SPEC §4.3). Objective and
 // item priorities are nonnegative, so -1 sorts ahead of every stored one.
 type queueKey struct {
-	sample    int       // 1 for a blind-sample review, which follows all other queued work
+	sample    int       // 1 for a review of the weekly blind draw, which follows all other queued work
 	objective int       // -1 for an emergency Objective, MaxInt without one
 	item      int       // -1 for a coordinator run, MaxInt without an item priority
 	firstBy   int       // 0 a person put the item first, 1 an agent did, 2 nobody
 	firstAt   time.Time // the latest comes first
-	rank      int       // 0 finishes started work, 1 starts an item, 2 is everything else
+	rank      int       // 0 finishes started work, 1 checks a closed item, 2 starts an item, 3 is everything else
 	queuedAt  time.Time
 	id        domain.ID
 }
@@ -27,9 +27,10 @@ func (k queueKey) compare(o queueKey) int {
 		k.queuedAt.Compare(o.queuedAt), cmp.Compare(k.id, o.id))
 }
 
-// newQueueKey places run in the queue. started reports that a worker was leased for its item before.
-func newQueueKey(run domain.Run, d domain.Dossier, objective int, started bool) queueKey {
-	key := queueKey{objective: objective, item: math.MaxInt, firstBy: 2, rank: 2, queuedAt: run.QueuedAt, id: run.ID}
+// newQueueKey places run in the queue. started reports that a worker was leased for its item
+// before, weekly that the run reviews an item of the weekly blind draw.
+func newQueueKey(run domain.Run, d domain.Dossier, objective int, started, weekly bool) queueKey {
+	key := queueKey{objective: objective, item: math.MaxInt, firstBy: 2, rank: 3, queuedAt: run.QueuedAt, id: run.ID}
 	if run.Role == domain.RunCoordinator {
 		key.item = -1
 	} else if d.Priority != nil {
@@ -41,16 +42,18 @@ func newQueueKey(run domain.Run, d domain.Dossier, objective int, started bool) 
 			key.firstBy = 0
 		}
 	}
-	if run.SampleReview() {
+	if weekly {
 		key.sample = 1
 	}
 	switch {
 	case run.ShadowProposalID != nil:
+	case run.SampleReview():
+		key.rank = 1
 	case run.Role == domain.RunMerge, run.Role == domain.RunVerifier, run.Role == domain.RunReviewer,
 		run.DossierID != nil && (run.Role == domain.RunAuditor || run.Role == domain.RunWorker && started):
 		key.rank = 0
 	case run.DossierID != nil && run.Role == domain.RunWorker:
-		key.rank = 1
+		key.rank = 2
 	}
 	return key
 }

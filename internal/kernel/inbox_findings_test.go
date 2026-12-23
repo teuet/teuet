@@ -9,7 +9,7 @@ import (
 
 // TestInboxExcludesDecidedFindings: a finding an L3 or human has already decided -- acknowledged,
 // acted, or dismissed -- is no longer live work; only a still-open finding belongs in the Now
-// inbox (AttentionView) and the L3 brief's open_findings (SPEC §5.3–§5.4, requirement 1). A
+// inbox (AttentionView), here a P0 one, and the L3 brief's open_findings (SPEC §5.3–§5.4, requirement 1). A
 // decided finding stays readable on its dossier, not surfaced as something to act on again.
 func TestInboxExcludesDecidedFindings(t *testing.T) {
 	f := newFixture(t)
@@ -19,7 +19,7 @@ func TestInboxExcludesDecidedFindings(t *testing.T) {
 	mk := func(id string, state domain.FindingState) domain.AuditFinding {
 		return domain.AuditFinding{
 			ID: domain.ID(id), DossierID: d.ID, Addressee: owner.ID, State: state,
-			Severity: domain.SeverityP1, RecommendedAction: "Check the delivered receipt.",
+			Severity: domain.SeverityP0, RecommendedAction: "Check the delivered receipt.",
 			CreatedAt: f.clock.at,
 		}
 	}

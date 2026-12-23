@@ -269,7 +269,12 @@ func evidenceAlreadyFound(findings []domain.AuditFinding, evHash domain.Hash, ra
 }
 
 func deterministicAuditSample(dossierID domain.ID, dayKey string) float64 {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|audit-sample", dossierID, dayKey)))
+	return hashFraction(fmt.Sprintf("%s|%s|audit-sample", dossierID, dayKey))
+}
+
+// hashFraction maps text to a fixed number in [0, 1).
+func hashFraction(text string) float64 {
+	sum := sha256.Sum256([]byte(text))
 	return float64(binary.BigEndian.Uint64(sum[:8])>>11) / float64(uint64(1)<<53)
 }
 

@@ -117,6 +117,7 @@ type ReviewFinding struct {
 // ReviewDisposition records the final decision on the delivery pinned by a reviewer lease.
 type ReviewDisposition struct {
 	CommentAnswers []domain.CommentAnswer `json:",omitempty"`
+	FindingAnswers []domain.CommentAnswer `json:",omitempty"` // holds or does_not_hold for each open finding
 	Assessment     string                 `json:",omitempty"`
 	Correction     string                 `json:",omitempty"`
 	ArtifactSHA256 domain.Hash
@@ -632,12 +633,22 @@ type RejectProposalRequest struct {
 }
 
 type AddRuleRequest struct {
+	domain.MessageRelay
 	Text          string         `json:"text"`
-	Role          domain.RunRole `json:"role"`
-	Why           string         `json:"why"`
+	Role          domain.RunRole `json:"role"` // readers, comma-separated when several
+	Why           string         `json:"why,omitempty"`
+	Stricter      bool           `json:"stricter,omitempty"` // the supervisor states that no review gets looser
 	ForAll        bool           `json:"for_all,omitempty"`
 	ReplaceRuleID *domain.ID     `json:"replace_rule_id,omitempty"`
 	TargetFields  []string       `json:"target_fields,omitempty"`
+}
+
+// RepeatRuleRequest records that a person said an existing rule again. DossierID names the item it
+// was said about; without one it concerns the supervisor itself.
+type RepeatRuleRequest struct {
+	domain.MessageRelay
+	RuleID    domain.ID  `json:"rule_id"`
+	DossierID *domain.ID `json:"dossier_id,omitempty"`
 }
 
 // RollbackGenomeRequest performs a human one-click rollback on router_state or policy_pack (SPEC §6.8).
@@ -830,7 +841,8 @@ type Commands interface {
 	RollbackGenome(context.Context, domain.Principal, RollbackGenomeRequest) (domain.GenomeVersion, error)
 	SetAutonomy(context.Context, domain.Principal, domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	AddRule(context.Context, domain.Principal, AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error)
-	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
+	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string, relay ...domain.MessageRelay) (domain.GlobalRule, domain.GenomeVersion, error)
+	RepeatRule(context.Context, domain.Principal, RepeatRuleRequest) (domain.RuleRepetition, error)
 
 	// Team commands (SPEC §2.4, §7.5–§7.7, §9.2, §9.7).
 	IssueToken(context.Context, domain.Principal, IssueTokenRequest) (domain.PrincipalToken, error)
@@ -865,6 +877,8 @@ type Queries interface {
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)
 	// KnownShow returns the space's current "what holds now" page.
 	KnownShow(context.Context) (domain.KnownPage, error)
+	// Recall renders what the items of the space concluded about the words, in at most limit bytes.
+	Recall(ctx context.Context, words []string, limit int) (string, error)
 	// KnownHistory lists every version of the space's "what holds now" page.
 	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)

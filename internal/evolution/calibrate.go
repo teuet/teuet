@@ -325,17 +325,13 @@ func (c *Calibration) calibrateAudit(asks []domain.Ask, findings []domain.AuditF
 		category domain.AuditCategory
 	}
 	groups := make(map[findingPair][]time.Time)
-	var decisions, gaps []float64
+	var gaps []float64
 	for _, f := range findings {
 		if f.CreatedAt.IsZero() || !f.CreatedAt.Before(w.To) {
 			continue
 		}
 		key := findingPair{f.DossierID, f.Category}
 		groups[key] = append(groups[key], f.CreatedAt)
-		if f.DecidedAt != nil && metrics.InWindow(*f.DecidedAt, w) && !f.DecidedAt.Before(f.CreatedAt) &&
-			(f.State == domain.FindingActed || f.State == domain.FindingDismissed) {
-			decisions = append(decisions, f.DecidedAt.Sub(f.CreatedAt).Hours())
-		}
 	}
 	for _, times := range groups {
 		slices.SortFunc(times, time.Time.Compare)
@@ -345,6 +341,5 @@ func (c *Calibration) calibrateAudit(asks []domain.Ask, findings []domain.AuditF
 			}
 		}
 	}
-	c.parameter("finding_ttl", "hours", calibrationHuman, decisions)
 	c.parameter("finding_cooldown", "hours", calibrationHuman, gaps)
 }

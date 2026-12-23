@@ -221,7 +221,7 @@ func FinishRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, run dom
 		if err != nil {
 			return nil, err
 		}
-		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		if stale(d, byDossier[id][0]) || d.State == domain.DossierParked {
 			continue
 		}
 		exhausted, err := w.retryWake(ctx, tx, d, byDossier[id], run.ID, now, reason)

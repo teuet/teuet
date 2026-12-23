@@ -150,3 +150,35 @@ func TestReopenBriefCarriesFindingForWorkerAndReviewer(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefsCarryOpenFindingsAsClaims(t *testing.T) {
+	tx, d, _, _ := seedBasicFixture(time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC))
+	claim := domain.AuditFinding{ID: "claim-1", DossierID: d.ID, State: domain.FindingOpen, Severity: domain.SeverityP2,
+		Category: domain.AuditOverBuilding, RecommendedAction: "Drop the flag\n" + claimsTail, EvidenceRefs: []string{"pkg/a.go:1"}}
+	urgent, decided := claim, claim
+	urgent.ID, urgent.Severity = "urgent-1", domain.SeverityP0
+	decided.ID, decided.State = "decided-1", domain.FindingDismissed
+	tx.findings = []domain.AuditFinding{claim, urgent, decided}
+	for _, tc := range []struct {
+		run         domain.Run
+		told, asked int
+	}{
+		{domain.Run{Role: domain.RunWorker}, 1, 0},
+		{domain.Run{Role: domain.RunReviewer}, 1, 1},
+		{domain.Run{Role: domain.RunReviewer, TriggerKind: string(domain.TriggerRandomSample)}, 0, 0},
+		{domain.Run{Role: domain.RunAuditor}, 0, 0},
+	} {
+		brief, err := (&scheduler{}).renderLeaseBrief(t.Context(), tx, &d, tc.run, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(brief, claimsHead) != tc.told || strings.Count(brief, claimsTail) != tc.told ||
+			strings.Count(brief, "- claim-1 (P2 over_building): Drop the flag") != tc.told || strings.Count(brief, claimsReview) != tc.asked ||
+			strings.Contains(brief, "urgent-1") || strings.Contains(brief, "decided-1") {
+			t.Errorf("%s %s brief:\n%s", tc.run.Role, tc.run.TriggerKind, brief)
+		}
+		if tc.run.Role == domain.RunWorker && !strings.Contains(ExtractWorkerHistory(brief), "claim-1") {
+			t.Error("a resumed session does not get the findings")
+		}
+	}
+}

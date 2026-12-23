@@ -25,10 +25,12 @@ func TestKeyResultMoveRehomesHandlesAndNeverReissuesOrdinals(t *testing.T) {
 		must(t, db.Update(ctx, func(tx Tx) error {
 			kr, err := tx.KeyResult(ctx, "kr-1")
 			must(t, err)
-			kr.ObjectiveID, kr.Ordinal, kr.Handle = "o-2", 1, domain.NewHandle("O2", "KR", 1)
+			kr.ObjectiveID, kr.Ordinal, kr.Handle, kr.Recheck = "o-2", 1, domain.NewHandle("O2", "KR", 1), "25"
 			return tx.SetKeyResult(ctx, kr, event("ev-move", domain.EventOKRMoved, domain.EntityKeyResult, kr.ID))
 		}))
 
+		kr := readValue(t, db, func(r Reader) (domain.KeyResult, error) { return r.KeyResult(ctx, "kr-1") })
+		equal(t, kr.Recheck, "25")
 		got := readValue(t, db, func(r Reader) (domain.Dossier, error) { return r.Dossier(ctx, "d-1") })
 		equal(t, got.Handle.Handle, "O2.KR1.W1")
 		former := readValue(t, db, func(r Reader) ([]domain.FormerHandle, error) { return r.FormerHandles(ctx) })

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
 	"github.com/teuet/teuet/internal/genome"
 )
 
@@ -47,11 +48,16 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 				if kr.ReopenedCount > 0 {
 					reopened = fmt.Sprintf("  reopened=%d", kr.ReopenedCount)
 				}
-				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s\n",
+				checks := ""
+				if n := kr.Checks; n != (domain.ClosedChecks{}) {
+					checks = fmt.Sprintf("  closed=%d (checked right=%d judged wrong=%d not checked yet=%d cannot be checked=%d)",
+						kr.ConfirmedCount, n.Right, n.Wrong, n.NotYet, n.Impossible)
+				}
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s%s%s\n",
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
-					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened,
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened, checks,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
-					goalValue("current", kr.KeyResult.CurrentValue), deadlineText(kr.KeyResult.Deadline))
+					goalValue("current", kr.KeyResult.CurrentValue), goalValue("recheck", kr.KeyResult.Recheck), deadlineText(kr.KeyResult.Deadline))
 			}
 		}
 	}
@@ -222,8 +228,8 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 	fmt.Fprintf(&b, "  catch_rate:              %s (n=%d, basis=%s)\n", formatMetricReadingStatus(ah.CatchRate), ah.CatchRate.SampleSize, formatBasis(ah.CatchRate.Reading.Basis))
 	fmt.Fprintf(&b, "  findings_per_100:        %s\n", formatReadingFloat(ah.FindingsPer100Dossiers, "%.2f"))
 	fmt.Fprintf(&b, "  wrong_share:             %s\n", formatWrongShare(ah.WrongShare))
-	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d, expired=%d\n",
-		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.ExpiredFindings)
+	fmt.Fprintf(&b, "  dismissals:              l3_provisional=%d, human_verbatim=%d; undecided findings=%d\n",
+		ah.L3ProvisionalDismissals, ah.HumanVerbatimDismissals, ah.UndecidedFindings)
 	if ah.ColdStartEval != nil {
 		cs := ah.ColdStartEval
 		fmt.Fprintf(&b, "  cold_start_eval:         %s %s (held_out=%d, precision=%s, catch_rate=%s)\n",
@@ -354,6 +360,13 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 	writeActiveGenome("Active router", view.ActiveRouter)
 	writeActiveGenome("Active policy", view.ActivePolicy)
 
+	if len(view.Comparisons) > 0 {
+		fmt.Fprintf(&b, "\nComparisons (%d)\n", len(view.Comparisons))
+		for _, comp := range view.Comparisons {
+			fmt.Fprintf(&b, "  %s  %q  %s\n", shortID(comp.ChangeID), comp.Text, evolution.FormatComparison(comp))
+		}
+	}
+
 	if len(view.Proposals) > 0 {
 		fmt.Fprintf(&b, "\nProposals (%d)\n", len(view.Proposals))
 		for _, p := range view.Proposals {
@@ -362,7 +375,7 @@ func formatEvolutionView(view domain.EvolutionView, now time.Time) string {
 		}
 	}
 
-	fmt.Fprintf(&b, "\nGlobal rules (%d/%d)\n", len(view.GlobalRules), genome.MaxGlobalRules)
+	fmt.Fprintf(&b, "\nGlobal rules (%d, at most %d for each reader)\n", len(view.GlobalRules), genome.MaxGlobalRules)
 	if len(view.GlobalRules) == 0 {
 		b.WriteString("  none\n")
 	}

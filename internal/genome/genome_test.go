@@ -1046,10 +1046,8 @@ func TestPromoteCooldownRollbackBriefContextAndStaleRules(t *testing.T) {
 
 		// Promotion in audit layer succeeds via relayed L3 with verbatim proof (no layer cooldown).
 		v3, err := mgr.PromotePolicyPack(ctx, tx, l3Actor, PromotePolicyRequest{
-			Layer:       domain.LayerAudit,
-			LadderRung:  domain.LadderProbe,
-			SourceMsgID: "msg-42",
-			Quote:       "Approved, ship audit lens",
+			Layer:      domain.LayerAudit,
+			LadderRung: domain.LadderProbe,
 			Diff: domain.PolicyDiff{
 				UpsertLenses: []domain.Lens{{ID: "lens-aud-2", Name: "intent-audit", Kind: "audit", Prompt: "Check intent", Active: true}},
 			},

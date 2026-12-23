@@ -26,9 +26,10 @@ func isComparableProposal(p domain.Proposal) bool {
 	return hasComparable && !hasOther
 }
 
-func hasReviewerRule(diff domain.PolicyDiff) bool {
+// needsApproval reports a rule for reviewers, or one for supervisors, which no comparison of items can judge.
+func needsApproval(diff domain.PolicyDiff) bool {
 	return slices.ContainsFunc(diff.AddGlobalRules, func(r domain.GlobalRule) bool {
-		return genome.RuleReachesReviewers(r.Role)
+		return r.ReadBy(domain.RunReviewer) || r.ReadBy(domain.ReaderSupervisor)
 	})
 }
 
@@ -64,7 +65,7 @@ func comparingChangeIDs(ctx context.Context, r store.Reader, proposalID domain.I
 
 func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.Proposal, now time.Time) (*domain.Proposal, error) {
 	if p.State != domain.ProposalDraft || !now.Before(p.ExpiresAt) || p.CreatedBy.Kind == domain.PrincipalHuman ||
-		!isComparableProposal(p) || hasReviewerRule(p.Diff) {
+		!isComparableProposal(p) || needsApproval(p.Diff) {
 		return nil, nil
 	}
 	_, payload, err := genome.ReadPolicyPack(ctx, tx, "")

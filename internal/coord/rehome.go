@@ -80,35 +80,42 @@ func (w waker) rehomePending(ctx context.Context, tx store.Tx, now time.Time) er
 	return nil
 }
 
-// rehome drops the pending triggers of a confirmed or cancelled item and moves the rest to the
-// shard of the item's current key result. Triggers already in that key result stay put.
+// stale reports whether a wake no longer fits the state of its item: one about findings needs a
+// closed item, every other one an item that is not closed.
+func stale(d domain.Dossier, t domain.WakeTrigger) bool {
+	return domain.TerminalState(d.State) != (t.Cause == domain.WakeClosedFindings)
+}
+
+// rehome drops the stale pending triggers of an item and moves the rest to the shard of its
+// current key result. Triggers already in that key result stay put.
 func (w waker) rehome(ctx context.Context, tx store.Tx, dossier domain.Dossier, pending []domain.WakeTrigger, now time.Time) error {
 	if len(pending) == 0 {
 		return nil
 	}
-	terminal := domain.TerminalState(dossier.State)
+	kept := slices.DeleteFunc(slices.Clone(pending), func(t domain.WakeTrigger) bool { return stale(dossier, t) })
 	var key, base string
-	if !terminal {
+	if len(kept) > 0 {
 		var err error
 		if key, err = w.assignShard(ctx, tx, dossier, now); err != nil {
 			return err
 		}
 		base, _, _ = strings.Cut(key, "#")
-		if !slices.ContainsFunc(pending, func(t domain.WakeTrigger) bool { return !strings.HasPrefix(t.ShardKey+"#", base+"#") }) {
+		if len(kept) == len(pending) &&
+			!slices.ContainsFunc(kept, func(t domain.WakeTrigger) bool { return !strings.HasPrefix(t.ShardKey+"#", base+"#") }) {
 			return nil
 		}
 	}
 	reason := ReasonRehomed
-	if terminal {
+	if len(kept) == 0 && domain.TerminalState(dossier.State) {
 		reason = ReasonItemClosed
 	}
 	event := w.event(now, domain.EventL2WakeRequested, domain.EntityDossier, dossier.ID)
 	event.DossierID = &dossier.ID
 	event.Detail.ReasonCode = reason
-	if err := tx.ResolvePendingWakeTriggers(ctx, dossier.ID, event); err != nil || terminal {
+	if err := tx.ResolvePendingWakeTriggers(ctx, dossier.ID, event); err != nil {
 		return err
 	}
-	for _, trigger := range pending {
+	for _, trigger := range kept {
 		if !strings.HasPrefix(trigger.ShardKey+"#", base+"#") {
 			trigger.ShardKey = key
 		}

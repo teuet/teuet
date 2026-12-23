@@ -27,7 +27,13 @@ type GoalFields struct {
 	DueOn        *string `json:"due_on,omitempty"`
 	TargetValue  *string `json:"target_value,omitempty"`
 	CurrentValue *string `json:"current_value,omitempty"`
+	Recheck      *string `json:"recheck,omitempty"`
 	Reason       string  `json:"reason,omitempty"`
+}
+
+// Empty reports whether the patch changes no planning field.
+func (f GoalFields) Empty() bool {
+	return f.Owner == nil && f.DueOn == nil && f.TargetValue == nil && f.CurrentValue == nil && f.Recheck == nil
 }
 
 // Deadline is calculated by the server from the effective calendar date.

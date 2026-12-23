@@ -293,14 +293,37 @@ func TestRulesExpireAtSevenDaysBeforeSweepAndInDigest(t *testing.T) {
 		t.Fatal("failed to find an item in the treatment half")
 	}
 
-	// Advance injected clock to exactly 7 days and create a new item BEFORE any Sweep.
+	// Advance injected clock to exactly 7 days: rule stays comparing as propose_remove until the supervisor decides.
 	f.clock.at = f.clock.at.Add(genome.RuleCompareWindow)
-	newItem := f.createItem("at exact seven-day deadline")
-	if newItem.PolicyPackVer == oldItem.PolicyPackVer {
-		t.Fatalf("new item at deadline should not pin to expired comparing pack %s", oldItem.PolicyPackVer)
+	rules := unwrap(f.svc.Rules(ctx))(t)
+	equal(t, "rule still present at 7 days for supervisor decision", len(rules), 1)
+	if rules[0].Comparison == nil {
+		t.Fatal("missing comparison on 7-day rule")
+	}
+	equal(t, "verdict at 7 days", rules[0].Comparison.Verdict, evolution.ComparisonVerdictProposeRemove)
+	if !strings.Contains(rules[0].Comparison.Summary, "no difference shown") {
+		t.Fatalf("7-day summary = %q, want 'no difference shown'", rules[0].Comparison.Summary)
 	}
 
-	// Old item keeps its rule; new item does not get it.
+	// Sweep notifies supervisor and includes the comparison in the daily digest.
+	check(t, f.svc.Sweep(ctx))
+	open := domain.AlertOpen
+	var alerts []domain.Alert
+	check(t, f.db.View(ctx, func(r store.Reader) error {
+		var err error
+		alerts, err = r.Alerts(ctx, &open)
+		return err
+	}))
+	if !slices.ContainsFunc(alerts, func(a domain.Alert) bool {
+		return a.Kind == domain.AlertRuleComparison && strings.Contains(a.Message, "no difference shown")
+	}) {
+		t.Fatalf("missing supervisor alert for 7-day propose_remove: %+v", alerts)
+	}
+
+	// Supervisor drops the rule; older item keeps its pin, new item does not get it.
+	_, _, err = f.svc.DecideRule(ctx, f.l3, rule.ID, false, "no difference shown")
+	check(t, err)
+	newItem := f.createItem("after supervisor drop")
 	var oldBrief, newBrief genome.BriefContext
 	check(t, f.db.View(ctx, func(r store.Reader) error {
 		var err error
@@ -311,22 +334,14 @@ func TestRulesExpireAtSevenDaysBeforeSweepAndInDigest(t *testing.T) {
 		newBrief, err = genome.ResolveBrief(ctx, r, newItem.PolicyPackVer, domain.RunWorker, nil, newItem.ID)
 		return err
 	}))
-	equal(t, "older item keeps expired comparing rule", len(oldBrief.GlobalRules), 1)
-	equal(t, "new item after deadline does not get expired rule", len(newBrief.GlobalRules), 0)
+	equal(t, "older item keeps dropped comparing rule", len(oldBrief.GlobalRules), 1)
+	equal(t, "new item after drop does not get dropped rule", len(newBrief.GlobalRules), 0)
 
-	// Expiry version records kernel author and reason, and shows in the daily digest.
-	evo := unwrap(f.svc.EvolutionView(ctx))(t)
-	equal(t, "expiry version author is kernel", evo.ActivePolicy.CreatedBy.Kind, domain.PrincipalKernel)
-	var diff domain.PolicyDiff
-	check(t, json.Unmarshal([]byte(evo.ActivePolicy.DiffJSON), &diff))
-	equal(t, "expiry version reason", diff.Reason, "comparison_window_ended_undecided")
-
-	// Advance to next morning digest hour and sweep to emit the daily digest.
 	f.clock.at = f.clock.at.Add(24 * time.Hour)
 	check(t, f.svc.Sweep(ctx))
 	digestText := strings.Join(f.pushed, "\n")
-	if !strings.Contains(digestText, "comparison_window_ended_undecided") {
-		t.Fatalf("daily digest missing expiry reason:\n%s", digestText)
+	if !strings.Contains(digestText, "no difference shown") {
+		t.Fatalf("daily digest missing drop reason:\n%s", digestText)
 	}
 }
 
@@ -807,12 +822,22 @@ func TestRulesReplacementComparisonKeepDropExpiry(t *testing.T) {
 		t.Fatalf("after drop, new item should keep old rule only:\n%s", dropBrief)
 	}
 
-	// Expiry after 7 days removes only the replacement; old rule stays active.
+	// At 7 days without an effect, replacement is proposed for removal; supervisor dropping it leaves old rule active.
 	rep2, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
 		Text: "Replacement worker rule v2", Role: domain.RunWorker, Why: "trial expiry", ReplaceRuleID: &oldRule.ID,
 	})
 	check(t, err)
 	f.clock.at = f.clock.at.Add(genome.RuleCompareWindow)
+	check(t, f.svc.Sweep(ctx))
+	var rep2Verdict string
+	for _, r := range unwrap(f.svc.Rules(ctx))(t) {
+		if r.Rule.ID == rep2.ID && r.Comparison != nil {
+			rep2Verdict = r.Comparison.Verdict
+		}
+	}
+	equal(t, "replacement verdict at 7 days", rep2Verdict, evolution.ComparisonVerdictProposeRemove)
+	_, _, err = f.svc.DecideRule(ctx, f.l3, rep2.ID, false, "no difference shown")
+	check(t, err)
 	afterExpiry := f.createItem("after expiry")
 	check(t, f.svc.Sweep(ctx))
 	var expiryBrief string
@@ -876,8 +901,8 @@ func TestRulesReplacementComparisonKeepDropExpiry(t *testing.T) {
 		}
 	}
 
-	// Both stored rules count toward the cap of 15.
-	cur := unwrap(f.svc.Rules(ctx))(t)
+	// Both stored rules count toward the cap of 15 for their reader.
+	cur := slices.DeleteFunc(unwrap(f.svc.Rules(ctx))(t), func(r domain.RuleSummary) bool { return !r.Rule.ReadBy(domain.RunWorker) })
 	for i := len(cur); i < genome.MaxGlobalRules; i++ {
 		_, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
 			Text: fmt.Sprintf("Filler rule %d", i), Role: domain.RunWorker, Why: "fill cap", ForAll: true,
@@ -1064,27 +1089,20 @@ func TestRulesFixedSevenDayWindowIgnoresLegacyObservationWindowDays(t *testing.T
 	equal(t, "rule still comparing just before 7 days", len(rules), 1)
 	equal(t, "rule state still comparing", rules[0].Rule.State, domain.RuleComparing)
 
-	// At exactly 7 days: rule is taken out for new items, with the reason in the version and digest.
+	// At exactly 7 days: rule is proposed for removal (not before 7 days), and supervisor decides.
 	f.clock.at = v2.CreatedAt.Add(genome.RuleCompareWindow)
-	atSevenDays := f.createItem("at exact 7 days")
-	if atSevenDays.PolicyPackVer == legacyVer.Label {
-		t.Fatalf("item at 7 days should not stay on comparing pack %s", legacyVer.Label)
-	}
-	equal(t, "rule removed at 7 days", len(unwrap(f.svc.Rules(ctx))(t)), 0)
-	evo := unwrap(f.svc.EvolutionView(ctx))(t)
-	var diff domain.PolicyDiff
-	check(t, json.Unmarshal([]byte(evo.ActivePolicy.DiffJSON), &diff))
-	equal(t, "expiry reason in version", diff.Reason, "comparison_window_ended_undecided")
-	if !slices.Equal(diff.RemoveGlobalRuleIDs, []domain.ID{rule.ID}) {
-		t.Fatalf("removed rule IDs = %v, want [%s]", diff.RemoveGlobalRuleIDs, rule.ID)
-	}
-
-	f.clock.at = f.clock.at.Add(24 * time.Hour)
 	check(t, f.svc.Sweep(ctx))
-	digestText := strings.Join(f.pushed, "\n")
-	if !strings.Contains(digestText, "comparison_window_ended_undecided") {
-		t.Fatalf("daily digest missing expiry reason:\n%s", digestText)
+	rules = unwrap(f.svc.Rules(ctx))(t)
+	equal(t, "rule remains for supervisor decision at 7 days", len(rules), 1)
+	if rules[0].Comparison == nil || rules[0].Comparison.Verdict != evolution.ComparisonVerdictProposeRemove {
+		t.Fatalf("comparison at 7 days = %+v, want propose_remove", rules[0].Comparison)
 	}
+	if !strings.Contains(rules[0].Comparison.Summary, "no difference shown") {
+		t.Fatalf("summary at 7 days = %q, want 'no difference shown'", rules[0].Comparison.Summary)
+	}
+	_, _, err = f.svc.DecideRule(ctx, f.l3, rule.ID, false, "no difference shown")
+	check(t, err)
+	equal(t, "rule removed after supervisor drop", len(unwrap(f.svc.Rules(ctx))(t)), 0)
 }
 
 func TestRulesForbiddenFieldsRejected(t *testing.T) {

@@ -105,6 +105,8 @@ func (f *testKernel) KnownShow(context.Context) (domain.KnownPage, error) {
 	return domain.KnownPage{Entries: []domain.KnownEntry{}, MaxBytes: domain.KnownMaxBytes}, nil
 }
 
+func (f *testKernel) Recall(context.Context, []string, int) (string, error) { return "", nil }
+
 func (f *testKernel) KnownHistory(context.Context) ([]domain.KnownVersion, error) {
 	return []domain.KnownVersion{}, nil
 }

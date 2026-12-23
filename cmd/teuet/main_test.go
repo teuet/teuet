@@ -19,7 +19,7 @@ func TestCommandExit(t *testing.T) {
 		{"blind-sample", "blind-sample review", 0},
 		{"eval", "eval add", 0},
 		{"proposal", "proposal show|replay|approve|reject", 0},
-		{"rule", "rule add|keep|drop|rollback", 0},
+		{"rule", "rule add|again|keep|drop|rollback", 0},
 		{"genome", "genome rollback", 0},
 		{"unexpected", "unknown operator command", 2},
 	} {

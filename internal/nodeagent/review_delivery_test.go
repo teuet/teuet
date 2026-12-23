@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -646,4 +647,21 @@ func TestReviewerSeesMergeTarget(t *testing.T) {
 			t.Fatalf("missing target receipt = %+v, want RunFailed/environment", clientMissing.receipts)
 		}
 	})
+}
+
+func TestParseReviewReadsFindingAnswers(t *testing.T) {
+	const line = "Finding-Answer: claim-1 | does_not_hold | example.go:1 keeps it"
+	want := []domain.CommentAnswer{{ID: "claim-1", Decision: "does_not_hold", Reason: "example.go:1 keeps it"}}
+	structured, err := json.Marshal(map[string]any{"disposition": "approve", "findings": []any{}, "conclusion": "Read example.go:1.\n" + line})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]*kernel.ReviewDisposition{
+		"text":       ParseReview("Read example.go:1.\n"+line+"\nReview-Disposition: approve", nil),
+		"structured": ParseReview("", structured),
+	} {
+		if got == nil || !slices.Equal(got.FindingAnswers, want) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
 }

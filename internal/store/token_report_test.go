@@ -186,6 +186,10 @@ func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
 			add("r-rej", domain.RunCauseRejected, 250, nil)
 			add("r-conf", domain.RunCauseConflict, 100, new(int64(40)))
 			add("r-chk", domain.RunCauseFailedCheck, 150, nil)
+			recheck := domain.Run{ID: "r-recheck", DossierID: &d.ID, IntentRev: 1, Role: domain.RunReviewer, Runtime: "claude",
+				TriggerKind: string(domain.TriggerRandomSample), QueuedAt: testTime, EndedAt: &testTime, LeaseEpoch: 1,
+				Outcome: new(domain.RunSucceeded), Tokens: new(int64(0))}
+			must(t, tx.InsertRun(ctx, recheck, event(recheck.ID, domain.EventRunQueued, domain.EntityRun, recheck.ID)))
 			return nil
 		}))
 		report := readValue(t, db, func(r Reader) (domain.TokenReport, error) {
@@ -204,6 +208,11 @@ func TestTokenReportFurtherRoundsAndFirstWrite(t *testing.T) {
 		equal(t, *causes["failed_check"].Share, 0.15)
 		equal(t, *causes["goal_changed"].Tokens, int64(0))
 		equal(t, *causes["interrupted"].Tokens, int64(0))
+		for _, g := range report.Stages {
+			if g.Name == "recheck" || g.Name == "review" {
+				equal(t, g.Runs, map[string]int{"recheck": 1}[g.Name])
+			}
+		}
 
 		if len(report.Expensive) < 2 {
 			t.Fatalf("expensive runs = %d, want >= 2", len(report.Expensive))

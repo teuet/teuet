@@ -271,6 +271,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	var dossierPtr *domain.Dossier
 	var dossierVal domain.Dossier
 	var dossierRuns []domain.Run
+	var kr domain.KeyResult
 
 	if req.DossierID == "" && isSystemScopedRole(role) && !isShadow {
 		allRuns, err := tx.Runs(ctx, nil)
@@ -291,7 +292,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		if err != nil {
 			return EnqueueResult{}, err
 		}
-		kr, err := tx.KeyResult(ctx, d.KRID)
+		kr, err = tx.KeyResult(ctx, d.KRID)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
@@ -361,11 +362,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 				}, nil
 			}
 			if isSample {
-				for _, run := range dossierRuns {
-					if run.SampleReview() && run.EndedAt != nil &&
-						now.Before(run.EndedAt.Add(6*time.Hour)) {
-						return EnqueueResult{Cause: "sample review retry backoff"}, nil
-					}
+				if now.Before(sampleReviewAfter(dossierRuns, dossierPtr.Intent.Rev, kr)) {
+					return EnqueueResult{Cause: "sample review retry backoff"}, nil
 				}
 				_, refs, commits, _, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -668,6 +666,20 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		dossierByID[d.ID] = d
 	}
 
+	// A sampled item is confirmed, so it is not among them.
+	for _, r := range allRuns {
+		if r.SampleReview() && r.DossierID != nil {
+			d, err := tx.Dossier(ctx, *r.DossierID)
+			if err != nil {
+				return PullResult{}, err
+			}
+			dossierByID[d.ID] = d
+		}
+	}
+	weekly := func(r domain.Run) bool {
+		return r.SampleReview() && r.DossierID != nil && krByID[dossierByID[*r.DossierID].KRID].Recheck == ""
+	}
+
 	allClaims, err := tx.PathClaims(ctx, nil)
 	if err != nil {
 		return PullResult{}, err
@@ -716,7 +728,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 		if !ok {
 			objective = math.MaxInt
 		}
-		keys[r.ID] = newQueueKey(r, d, objective, started)
+		keys[r.ID] = newQueueKey(r, d, objective, started, weekly(r))
 	}
 	slices.SortFunc(queued, func(a, b domain.Run) int { return keys[a.ID].compare(keys[b.ID]) })
 
@@ -757,7 +769,7 @@ func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullReque
 	})
 	merging := mergeOwners(allClaims, allRuns)
 	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
-		return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+		return weekly(r) && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
 	})
 queue:
 	for _, run := range queued {
@@ -769,8 +781,8 @@ queue:
 		var publicationComplete bool
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
-			if !ok && (run.ShadowProposalID != nil || run.SampleReview() || run.Role == domain.RunVerifier) {
-				// A shadow run (SPEC §6.3), a sample review (SPEC §5.6), and a post-merge
+			if !ok && (run.ShadowProposalID != nil || run.Role == domain.RunVerifier) {
+				// A shadow run (SPEC §6.3) and a post-merge
 				// verifier on a confirmed item (SPEC §3.2) target dossiers outside the live
 				// set above; fetch them directly by id and let itemHold enforce eligibility.
 				var derr error
@@ -886,8 +898,8 @@ queue:
 				}
 			}
 			if run.SampleReview() {
-				// At most one sample review of the ledger holds a live lease (SPEC §5.6).
-				if sampleBusy {
+				// At most one review of the weekly draw holds a live lease (SPEC §5.6).
+				if weekly(run) && sampleBusy {
 					continue
 				}
 				review, err := DeliveryReview(ctx, tx, d)
@@ -986,9 +998,7 @@ queue:
 		}
 		if selected.node.ID != req.NodeID || grant == nil {
 			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
-			if run.SampleReview() {
-				sampleBusy = true
-			}
+			sampleBusy = sampleBusy || weekly(run)
 			if run.Role == domain.RunMerge && run.ShadowProposalID == nil {
 				for _, target := range dossier.RepoTargets {
 					merging[target.RepoID] = dossier.ID
@@ -2676,6 +2686,17 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 		b.WriteString(history)
 	}
+	review := run.Role == domain.RunReviewer && !run.CommentReview() && !isDesignReview
+	if review || run.Role == domain.RunWorker && !shadow && !rebaseOnly {
+		claims, err := renderClaims(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(claims)
+		if review && claims != "" {
+			b.WriteString(claimsReview)
+		}
+	}
 	if s.genome != nil && !rebaseOnly {
 		bc, err := s.genome.BriefContext(ctx, tx, run.PolicyPackVer, run.Role, d.Tags)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -2767,12 +2788,15 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			}
 			// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 			// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into
-			// the receipt and L0 can parse its four one-sentence fields into DossierView.Change.
+			// the receipt and L0 can parse its fields into DossierView.Change.
 			b.WriteString("Finish with a section headed \"Approach:\" containing four one-sentence lines:\n")
 			b.WriteString("Changed: <user-visible effect>\n")
 			b.WriteString("Decision: <key choice and alternative rejected, if any>\n")
 			b.WriteString("Evidence: <named tests or probes that prove it>\n")
 			b.WriteString("Risk: <remaining risk, or \"none\">\n")
+			b.WriteString("Then at most five lines \"Learned: <one fact with its place: file, symbol, address or setting>\". " +
+				"Write only what will be useful again, not what was done, and no line when there is nothing. " +
+				"A round that only replayed, solved a conflict or ran checks leaves out Decision and Learned: the earlier ones stay.\n")
 		}
 	}
 

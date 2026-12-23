@@ -33,7 +33,7 @@ func TestReportEmpty(t *testing.T) {
 	if report.AsOf != now || report.Window != (domain.TimeRange{From: now.Add(-28 * day), To: now}) {
 		t.Fatalf("report time = %v, window = %+v", report.AsOf, report.Window)
 	}
-	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != 1 || len(report.Measurements) != 11 {
+	if report.ContractVersion != domain.ReadContractVersion || report.MetricDefVer != metrics.DefinitionVersion || len(report.Measurements) != 11 {
 		t.Fatalf("unexpected report metadata: %+v", report)
 	}
 	if len(report.RepoIDs) != 0 || report.Repositories == nil || len(report.Repositories) != 0 || len(report.ConfirmedByBasis) != 2 {

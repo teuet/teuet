@@ -74,7 +74,6 @@ const (
 	// unlike the other detector thresholds above (visibility-only, human forbidden
 	// zone), it is an operator flag, so it is a var (RunSilentAfter), not a const.
 	RunSilentAfterDefault = 20 * time.Minute
-	FindingTTL            = 72 * time.Hour
 	FindingCooldown       = 4 * time.Hour
 	PerL3DailyNonP0Cap    = 10
 	PerShardHourlyCap     = 3
@@ -249,11 +248,11 @@ type Engine interface {
 	SubmitFindings(ctx context.Context, tx store.Tx, run domain.Run, drafts []FindingDraft, now time.Time) ([]domain.AuditFinding, error)
 	// DecideFinding applies open -> acknowledged -> acted|dismissed and tracks L3-provisional vs human-verbatim dismissals (SPEC §5.3).
 	DecideFinding(ctx context.Context, tx store.Tx, actor domain.Principal, dec FindingDecision, now time.Time) (domain.AuditFinding, error)
-	// ExpireFindings expires open/acknowledged findings past finding_ttl (72h); expired findings count as false positives (SPEC §5.3).
-	ExpireFindings(ctx context.Context, tx store.Tx, now time.Time) ([]domain.AuditFinding, error)
 	// SelectBlindSamples deterministically selects 5% (min 1) of the dossiers confirmed in the last complete ISO week (SPEC §5.6).
 	SelectBlindSamples(ctx context.Context, tx store.Tx, now time.Time) ([]domain.BlindSample, error)
-	// ReviewBlindSample records human or cross-vendor review of a weekly blind sample (SPEC §5.6).
+	// SampleAtClose draws the item d, which has just closed, at the rate of its key result (SPEC §5.6).
+	SampleAtClose(ctx context.Context, tx store.Tx, d domain.Dossier, now time.Time) error
+	// ReviewBlindSample records human or cross-vendor review of a blind sample (SPEC §5.6).
 	ReviewBlindSample(ctx context.Context, tx store.Tx, actor domain.Principal, rev BlindSampleReview, now time.Time) (domain.BlindSample, error)
 	// EvaluateColdStart scores auditor predictions against held-out eval_cases on/after SplitAt (SPEC §5.7).
 	EvaluateColdStart(ctx context.Context, r store.Reader, req ColdStartEvalRequest, now time.Time) (domain.ColdStartEvalReport, error)

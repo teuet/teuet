@@ -339,6 +339,8 @@ type L3Brief struct {
 	IntentGuidance  string           `json:"intent_guidance,omitempty"`
 	ActivePolicyVer string           `json:"active_policy_ver,omitempty"`
 	Evidence        Evidence         `json:"evidence"`
+	// Rules holds the rules for supervisors, the most repeated first.
+	Rules []BriefRule `json:"rules,omitempty"`
 	// Journal is the owner's latest stored journal artifact, nil when none has ever been set
 	// (SPEC §8.3, requirement 1-2).
 	Journal *L3JournalBrief `json:"journal,omitempty"`
@@ -348,6 +350,14 @@ type L3Brief struct {
 	RecentKnownChanges []KnownChange `json:"recent_known_changes,omitempty"`
 	// KnownChangesTruncated is true when the brief size backstop reduced or dropped RecentKnownChanges.
 	KnownChangesTruncated bool `json:"known_changes_truncated,omitempty"`
+}
+
+// BriefRule is one rule for supervisors in the L3 brief.
+type BriefRule struct {
+	ID   ID     `json:"id"`
+	Text string `json:"text"`
+	From ID     `json:"from,omitempty"`
+	RuleRepeats
 }
 
 // BriefObjective is one Objective in the L3 brief: its title and Key Results with counts only
@@ -371,6 +381,8 @@ type BriefKeyResult struct {
 	ParkedCount    int    `json:"parked_count"`
 	CancelledCount int    `json:"cancelled_count"`
 	Remaining      int    `json:"remaining"`
+
+	Checks ClosedChecks `json:"checks,omitzero"`
 }
 
 // BriefFinding is an open audit finding in the L3 brief: its id, severity, category and one

@@ -24,12 +24,21 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-export function patchPlanning(anchor, { owner, deadline, current_value, target_value } = {}) {
+// closedText splits the closed items of a Key Result by their blind check, as L0 counted them.
+function closedText({ confirmed_count, checks } = {}) {
+  if (!checks) return "";
+  const parts = ["right", "wrong", "not_yet", "impossible"].filter((k) => checks[k]).map((k) => t(`planning.checks.${k}`, { n: checks[k] }));
+  return t("planning.closed", { n: confirmed_count, parts: parts.join(", ") });
+}
+
+export function patchPlanning(anchor, { owner, deadline, current_value, target_value, recheck, closed } = {}) {
   const fields = [
     owner && t("work.krOwner", { owner }),
     deadline?.due_on && t(deadline.own === false ? "planning.inherited" : "planning.due", { date: deadline.due_on }),
     current_value && t("planning.current", { value: current_value }),
     target_value && t("planning.target", { value: target_value }),
+    recheck && t("planning.recheck", { percent: recheck }),
+    closed,
   ].filter(Boolean);
   const status = deadline?.overdue ? "overdue" : deadline?.due_soon ? "soon" : "";
   let line = anchor.nextElementSibling;
@@ -520,7 +529,7 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   outlook.hidden = !outlookOwner && !etaText;
   setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
-  patchPlanning(outlook, k);
+  patchPlanning(outlook, { ...k, closed: closedText(kr.progress) });
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
   const bar = blk.querySelector(".kr-bar");

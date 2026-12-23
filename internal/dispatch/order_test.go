@@ -20,6 +20,7 @@ func TestQueueOrder(t *testing.T) {
 		priority  *int
 		objective int
 		started   bool
+		weekly    bool
 	}
 	entryOf := func(role domain.RunRole, objective int, queued time.Duration, mutate ...func(*entry)) entry {
 		e := entry{run: domain.Run{ID: "run-m", Role: role, DossierID: &item, QueuedAt: now.Add(queued)}, objective: objective}
@@ -35,6 +36,8 @@ func TestQueueOrder(t *testing.T) {
 	started := func(e *entry) { e.started = true }
 	shadowed := func(e *entry) { e.run.ShadowProposalID = &shadow }
 	noItem := func(e *entry) { e.run.DossierID = nil }
+	sampled := func(e *entry) { e.run.TriggerKind = string(domain.TriggerRandomSample) }
+	weekly := func(e *entry) { sampled(e); e.weekly = true }
 	id := func(id domain.ID) func(*entry) { return func(e *entry) { e.run.ID = id } }
 
 	for _, tc := range []struct {
@@ -51,6 +54,9 @@ func TestQueueOrder(t *testing.T) {
 		{"review before first worker run", entryOf(domain.RunReviewer, 1, newer), entryOf(domain.RunWorker, 1, older)},
 		{"merge before first worker run", entryOf(domain.RunMerge, 1, newer), entryOf(domain.RunWorker, 1, older)},
 		{"verifier before first worker run", entryOf(domain.RunVerifier, 1, newer), entryOf(domain.RunWorker, 1, older)},
+		{"review of open work before a recheck", entryOf(domain.RunReviewer, 1, newer), entryOf(domain.RunReviewer, 1, older, sampled)},
+		{"recheck before first worker run", entryOf(domain.RunReviewer, 1, newer, sampled), entryOf(domain.RunWorker, 1, older)},
+		{"weekly draw behind all other work", entryOf(domain.RunProposer, 2, newer), entryOf(domain.RunReviewer, 1, older, weekly)},
 		{"item audit before first worker run", entryOf(domain.RunAuditor, 1, newer), entryOf(domain.RunWorker, 1, older)},
 		{"continued worker before first worker run", entryOf(domain.RunWorker, 1, newer, started), entryOf(domain.RunWorker, 1, older)},
 		{"first worker run before audit without an item", entryOf(domain.RunWorker, 1, newer), entryOf(domain.RunAuditor, 1, older, noItem)},
@@ -61,7 +67,7 @@ func TestQueueOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := func(e entry) queueKey {
-				return newQueueKey(e.run, domain.Dossier{Priority: e.priority}, e.objective, e.started)
+				return newQueueKey(e.run, domain.Dossier{Priority: e.priority}, e.objective, e.started, e.weekly)
 			}
 			if a, b := key(tc.first), key(tc.later); a.compare(b) >= 0 || b.compare(a) <= 0 {
 				t.Fatalf("%+v does not sort before %+v", a, b)

@@ -582,7 +582,7 @@ function auditDetails(ah, asOf, ctx, handles, days, anyPrior) {
     renderFactStrip([
       { label: t('efficiency.audit.l3Provisional'), value: String(ah.l3_provisional_dismissals ?? 0) },
       { label: t('efficiency.audit.humanVerbatim'), value: String(ah.human_verbatim_dismissals ?? 0) },
-      { label: t('efficiency.audit.expired'), value: String(ah.expired_findings ?? 0) },
+      { label: t('efficiency.audit.undecided'), value: String(ah.undecided_findings ?? 0) },
     ]),
     wrongShareBlock(ah.wrong_share, ctx, handles),
   ];

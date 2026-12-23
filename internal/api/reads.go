@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -112,6 +113,14 @@ func (rt router) reads() {
 	})
 	query(rt, "GET /api/v1/known", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) (domain.KnownPage, error) {
 		return svc.KnownShow(r.Context())
+	})
+	query(rt, "GET /api/v1/recall", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) (string, error) {
+		q := r.URL.Query()
+		limit, err := strconv.Atoi(q.Get("limit"))
+		if err != nil {
+			return "", fmt.Errorf("%w: recall limit must be a number of bytes", kernel.ErrInvalid)
+		}
+		return svc.Recall(r.Context(), q["word"], limit)
 	})
 	query(rt, "GET /api/v1/known/history", viewers, func(r *http.Request, _ domain.AuthenticatedPrincipal) ([]domain.KnownVersion, error) {
 		return svc.KnownHistory(r.Context())

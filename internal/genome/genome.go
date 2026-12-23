@@ -41,8 +41,8 @@ const (
 var (
 	// ErrForbiddenZone means an automated actor attempted to alter a §6.10 human-only parameter.
 	ErrForbiddenZone = errors.New("forbidden zone modification rejected")
-	// ErrRuleCapExceeded means adding a global rule would exceed 15 without one-in-one-out replacement (SPEC §6.9).
-	ErrRuleCapExceeded = errors.New("global rule cap of 15 exceeded without replacement")
+	// ErrRuleCapExceeded means adding a global rule would exceed 15 for one reader without one-in-one-out replacement (SPEC §6.9).
+	ErrRuleCapExceeded = errors.New("cap of 15 rules for each reader exceeded without replacement")
 	// ErrComparingCapExceeded means starting another comparison would exceed 2 concurrent comparisons.
 	ErrComparingCapExceeded = errors.New("at most 2 changes may be compared at once")
 	// ErrColdStartActive means auto-promotion is blocked during the 2-week shadow cold-start window (SPEC §6.11).
@@ -121,8 +121,7 @@ type PromotePolicyRequest struct {
 	Diff              domain.PolicyDiff
 	ReplaceRuleID     *domain.ID
 	DeletesRuleID     *domain.ID
-	SourceMsgID       string
-	Quote             string
+	Relay             *domain.MessageRelay // the person behind the change, verified by the kernel
 }
 
 // RollbackRequest rolls back either genome track to ToVersion or to its parent version when ToVersion is nil (SPEC §6.8).
@@ -284,6 +283,13 @@ func (m *manager) Rollback(ctx context.Context, tx store.Tx, actor domain.Princi
 		return domain.GenomeVersion{}, fmt.Errorf("list %s versions: %w", req.Track, err)
 	}
 
+	payload := target.PayloadJSON
+	if req.Track == domain.TrackPolicyPack {
+		if payload, err = keepPersonRules(active, target); err != nil {
+			return domain.GenomeVersion{}, err
+		}
+	}
+
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		reason = "manual_rollback"
@@ -309,7 +315,7 @@ func (m *manager) Rollback(ctx context.Context, tx store.Tx, actor domain.Princi
 		Active:         true,
 		RolledBackFrom: &active.Version,
 		DiffJSON:       diffJSON,
-		PayloadJSON:    target.PayloadJSON,
+		PayloadJSON:    payload,
 		CreatedAt:      domain.UTC(now),
 	}, domain.AuditRow{Kind: eventKind, Detail: domain.EventDetail{ReasonCode: reason}})
 }
@@ -366,6 +372,9 @@ func (m *manager) StaleRules(ctx context.Context, r store.Reader, now time.Time)
 	at := domain.UTC(now)
 	stale := []domain.GlobalRule{}
 	for _, rule := range payload.GlobalRules {
+		if rule.Person() != "" {
+			continue
+		}
 		lastActivity := rule.AddedAt
 		if rule.LastMatchedAt != nil && !rule.LastMatchedAt.IsZero() {
 			lastActivity = *rule.LastMatchedAt

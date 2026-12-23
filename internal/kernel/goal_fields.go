@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -30,9 +31,14 @@ func changedDueOn(before, after, reason string) error {
 }
 
 // applyGoalFields updates only supplied values and records their differences in the edit event.
-func (c command) applyGoalFields(fields domain.GoalFields, owner *domain.ID, due, target, current *string, detail *domain.EventDetail) error {
-	if target == nil && (fields.TargetValue != nil || fields.CurrentValue != nil) {
-		return invalid("only key results take target_value or current_value")
+func (c command) applyGoalFields(fields domain.GoalFields, owner *domain.ID, due, target, current, recheck *string, detail *domain.EventDetail) error {
+	if target == nil && (fields.TargetValue != nil || fields.CurrentValue != nil || fields.Recheck != nil) {
+		return invalid("only key results take target_value, current_value or recheck")
+	}
+	if fields.Recheck != nil && *fields.Recheck != "" {
+		if n, err := strconv.Atoi(*fields.Recheck); err != nil || n < 0 || n > 100 || strconv.Itoa(n) != *fields.Recheck {
+			return invalid("recheck must be a whole percent from 0 to 100")
+		}
 	}
 	if c.actor.Kind != domain.PrincipalHuman && c.relay == nil && (fields.Owner != nil || fields.DueOn != nil || fields.TargetValue != nil) {
 		return ErrForbidden
@@ -64,6 +70,7 @@ func (c command) applyGoalFields(fields domain.GoalFields, owner *domain.ID, due
 		{"due_on", due, fields.DueOn},
 		{"target_value", target, fields.TargetValue},
 		{"current_value", current, fields.CurrentValue},
+		{"recheck", recheck, fields.Recheck},
 	} {
 		if field.update == nil {
 			continue

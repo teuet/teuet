@@ -525,6 +525,7 @@ const (
 	EventProposalExpired      EventKind = "proposal.expired"
 	EventPolicyPromoted       EventKind = "policy.promoted"
 	EventPolicyRolledBack     EventKind = "policy.rolled_back"
+	EventRuleRepeated         EventKind = "rule.repeated"
 	EventShadowRecorded       EventKind = "shadow.recorded"
 	EventForbiddenZoneBlocked EventKind = "forbidden_zone.blocked"
 
@@ -532,13 +533,14 @@ const (
 	EventVerdictRejectedProvenance EventKind = "verdict.rejected_provenance"
 	EventVerdictDenied             EventKind = "verdict.denied"
 	EventDigestRelayedSent         EventKind = "digest.relayed_sent"
-	EventL3BriefGenerated          EventKind = "l3.brief_generated"
-	EventTokenIssued               EventKind = "token.issued"
-	EventTokenRevoked              EventKind = "token.revoked"
-	EventMemberUpdated             EventKind = "member.updated"
-	EventMemberJoined              EventKind = "member.joined"
-	EventGrantCreated              EventKind = "grant.created"
-	EventGrantRevoked              EventKind = "grant.revoked"
+	// EventL3BriefGenerated records the version of the rules a supervisor's brief carried, once per version.
+	EventL3BriefGenerated EventKind = "l3.brief_generated"
+	EventTokenIssued      EventKind = "token.issued"
+	EventTokenRevoked     EventKind = "token.revoked"
+	EventMemberUpdated    EventKind = "member.updated"
+	EventMemberJoined     EventKind = "member.joined"
+	EventGrantCreated     EventKind = "grant.created"
+	EventGrantRevoked     EventKind = "grant.revoked"
 )
 
 // FieldChange is an allowlisted, canonical JSON before/after value in a dossier delta (SPEC §7.1).

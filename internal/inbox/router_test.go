@@ -158,13 +158,13 @@ func TestInboxExcludesDecidedFindings(t *testing.T) {
 		findings: []domain.AuditFinding{
 			// P0 is never capped/held even if HeldFromDigest is erroneously true.
 			finding("f-p0-open", "d1", domain.AuditIntentDeviation, domain.SeverityP0, owner, domain.FindingOpen, true),
-			// P1 open & acknowledged on same (addressee, category, dossier) merge into one group.
+			// Open P1 and P2 findings wait for the next review or for L2.
 			finding("f-p1-open", "d2", domain.AuditOverBuilding, domain.SeverityP1, l3, domain.FindingOpen, false),
 			finding("f-p1-ack", "d2", domain.AuditOverBuilding, domain.SeverityP1, l3, domain.FindingAcknowledged, false),
-			// Held P1 stays in DossierView only.
-			finding("f-p1-held", "d3", domain.AuditMisprioritization, domain.SeverityP1, l3, domain.FindingOpen, true),
-			// P2 never enters inbox.
 			finding("f-p2", "d4", domain.AuditOverBuilding, domain.SeverityP2, l3, domain.FindingOpen, false),
+			// Those L0 passed on from one key result share a group.
+			passedOn(finding("f-passed-1", "d2", domain.AuditOverBuilding, domain.SeverityP1, l3, domain.FindingAcknowledged, false)),
+			passedOn(finding("f-passed-2", "d3", domain.AuditMisprioritization, domain.SeverityP2, l3, domain.FindingAcknowledged, true)),
 			// Closed findings never enter inbox.
 			finding("f-acted", "d5", domain.AuditIntentDeviation, domain.SeverityP0, owner, domain.FindingActed, false),
 			finding("f-dismissed", "d6", domain.AuditIntentDeviation, domain.SeverityP1, l3, domain.FindingDismissed, false),
@@ -174,6 +174,7 @@ func TestInboxExcludesDecidedFindings(t *testing.T) {
 			{EventID: "ev-f-p0", Kind: domain.EventFindingOpened, EntityKind: domain.EntityFinding, EntityID: "f-p0-open"},
 			{EventID: "ev-f-p1-open", Kind: domain.EventFindingOpened, EntityKind: domain.EntityFinding, EntityID: "f-p1-open"},
 			{EventID: "ev-f-p1-ack", Kind: domain.EventFindingAcknowledged, EntityKind: domain.EntityFinding, EntityID: "f-p1-ack"},
+			{EventID: "ev-f-passed-1", Kind: domain.EventFindingAcknowledged, EntityKind: domain.EntityFinding, EntityID: "f-passed-1"},
 		},
 	}
 
@@ -190,17 +191,17 @@ func TestInboxExcludesDecidedFindings(t *testing.T) {
 		!slices.Equal(groups[0].Evidence.EventIDs, []domain.ID{"ev-f-p0"}) {
 		t.Fatalf("p0 finding group = %+v", groups[0])
 	}
-	if groups[1].Tier != domain.InboxP1 || groups[1].Addressee != l3 || groups[1].RootCauseKey != "audit:over_building:d2" ||
-		!slices.Equal(idsOfFindings(groups[1].Findings), []domain.ID{"f-p1-open"}) ||
-		!slices.Equal(groups[1].DossierIDs, []domain.ID{"d2"}) ||
-		!slices.Equal(groups[1].Evidence.EventIDs, []domain.ID{"ev-f-p1-open"}) {
+	if groups[1].Tier != domain.InboxP1 || groups[1].Addressee != l3 || groups[1].RootCauseKey != "closed_findings:KR:kr-1" ||
+		!slices.Equal(idsOfFindings(groups[1].Findings), []domain.ID{"f-passed-1", "f-passed-2"}) ||
+		!slices.Equal(groups[1].DossierIDs, []domain.ID{"d2", "d3"}) ||
+		!slices.Equal(groups[1].Evidence.EventIDs, []domain.ID{"ev-f-passed-1"}) {
 		t.Fatalf("p1 finding group = %+v", groups[1])
 	}
 	if groups[0].Findings[0].EvidenceRefs == nil {
 		t.Fatal("nil evidence refs was not normalized to empty slice")
 	}
 
-	// P1 digest for l3 includes the single merged non-held P1 group (and excludes held/P2/closed).
+	// P1 digest for l3 includes the one group of findings passed on (and excludes the rest).
 	notify := &pushes{accept: true}
 	router := inbox.New(&seq{})
 	res, err := router.Digest(t.Context(), db, inbox.DigestRequest{
@@ -556,8 +557,13 @@ func finding(id, dossierID domain.ID, cat domain.AuditCategory, sev domain.Sever
 	return domain.AuditFinding{
 		ID: id, DossierID: dossierID, Category: cat, Severity: sev,
 		RecommendedAction: "align with KR intent", Addressee: addressee, State: state,
-		HeldFromDigest: held, CreatedAt: epoch, ExpiresAt: epoch.Add(72 * time.Hour),
+		HeldFromDigest: held, CreatedAt: epoch,
 	}
+}
+
+func passedOn(f domain.AuditFinding) domain.AuditFinding {
+	f.ShardKey, f.DecisionBy = "KR:kr-1", &domain.Principal{ID: domain.L0ActorID, Kind: domain.PrincipalKernel}
+	return f
 }
 
 func idsOfFindings(findings []domain.AuditFinding) []domain.ID {

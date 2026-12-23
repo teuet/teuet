@@ -1382,7 +1382,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		return domain.Dossier{}, nil, store.ErrConflict
 	}
 	if domain.TerminalState(d.State) {
-		return domain.Dossier{}, nil, invalid("terminal dossier")
+		return d, nil, cmd.answerClosedFindings(d, run, decision.Findings)
 	}
 	upstreamOnly, err := c.isUpstreamOnlyWake(run, d.ID)
 	if err != nil {
@@ -1779,6 +1779,9 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 		d, err := c.tx.Dossier(c.ctx, id)
 		if err != nil {
 			return err
+		}
+		if domain.TerminalState(d.State) {
+			continue // the next sweep passes its findings on
 		}
 		if _, err := c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
 			return err

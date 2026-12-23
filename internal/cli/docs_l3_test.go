@@ -25,7 +25,7 @@ func TestL3DocsCommandsParse(t *testing.T) {
 			_, _, err = parseL3Control(strings.TrimPrefix(sub, "l3 "), args)
 		case "l3 wait":
 			_, err = parseL3WaitArgs(args)
-		case "l3 journal", "l3 brief":
+		case "l3 journal", "l3 brief", "rule":
 			if redirect := slices.Index(args, "<"); redirect >= 0 {
 				args = args[:redirect]
 			}

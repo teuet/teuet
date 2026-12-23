@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -234,14 +235,43 @@ func (s *service) SetAutonomy(ctx context.Context, actor domain.Principal, polic
 	})
 }
 
-func (s *service) writeRule(ctx context.Context, actor domain.Principal, fn func(command, domain.PolicyPackPayload) (genome.PromotePolicyRequest, error)) (domain.GenomeVersion, error) {
+// ruleMutation runs a rule command for a person or their supervisor. A person acts directly, also
+// while a supervisor is on duty, and is named by c.relay; a supervisor names one only with a
+// verified message (SPEC §7.5).
+func ruleMutation[T any](ctx context.Context, s *service, actor domain.Principal, relay domain.MessageRelay, texts []string, apply func(command) (T, error)) (T, error) {
+	var zero T
 	if !canPlan(actor) {
-		return domain.GenomeVersion{}, ErrForbidden
+		return zero, ErrForbidden
 	}
 	if s.cfg.Genome == nil {
-		return domain.GenomeVersion{}, invalid("genome manager is unavailable")
+		return zero, invalid("genome manager is unavailable")
 	}
-	return plannerWrite(ctx, s, actor, func(c command) (domain.GenomeVersion, error) {
+	if slices.ContainsFunc(append(texts, relay.Quote), func(text string) bool { return len(domain.SecretHits("", []byte(text))) > 0 }) {
+		return zero, invalid("secret detected in a rule or its quote; remove it before writing")
+	}
+	verify := s.messageVerifier(ctx, relay)
+	return mutate(ctx, s, actor, actor.Kind == domain.PrincipalL3, func(c command) (T, error) {
+		switch {
+		case actor.Kind == domain.PrincipalHuman:
+			if relay.Any() {
+				return zero, invalid("a person writes rules in their own name, without --from, --quote and --source-msg-id")
+			}
+			if c.planner != nil {
+				return zero, fmt.Errorf("%w: a supervisor session writes rules with its L3 credential", ErrForbidden)
+			}
+			c.relay = &domain.MessageRelay{OnBehalfOf: actor.ID}
+		case relay.Any():
+			if err := verifyRelayedMessage(actor, relay, c.at, verify); err != nil {
+				return zero, err
+			}
+			c.relay = &relay
+		}
+		return apply(c)
+	})
+}
+
+func (s *service) writeRule(ctx context.Context, actor domain.Principal, relay domain.MessageRelay, texts []string, fn func(command, domain.PolicyPackPayload) (genome.PromotePolicyRequest, error)) (domain.GenomeVersion, error) {
+	return ruleMutation(ctx, s, actor, relay, texts, func(c command) (domain.GenomeVersion, error) {
 		if err := c.ensureGenome(); err != nil {
 			return domain.GenomeVersion{}, err
 		}
@@ -259,32 +289,41 @@ func (s *service) writeRule(ctx context.Context, actor domain.Principal, fn func
 		if req.LadderRung == 0 {
 			req.LadderRung = domain.LadderGlobalRule
 		}
+		req.Relay = c.relay
 		return s.cfg.Genome.PromotePolicyPack(ctx, c.tx, actor, req, c.at)
 	})
 }
 
 func (s *service) AddRule(ctx context.Context, actor domain.Principal, req AddRuleRequest) (domain.GlobalRule, domain.GenomeVersion, error) {
 	text, why := strings.TrimSpace(req.Text), strings.TrimSpace(req.Why)
-	if text == "" || !genome.ValidRuleRole(req.Role) || why == "" {
-		return domain.GlobalRule{}, domain.GenomeVersion{}, invalid("rule requires text, --for worker|reviewer|coordinator, and --why")
+	role, ok := genome.ParseRuleRole(req.Role)
+	ofPerson := actor.Kind == domain.PrincipalHuman || req.MessageRelay.Any()
+	if text == "" || !ok || why == "" && !ofPerson {
+		return domain.GlobalRule{}, domain.GenomeVersion{}, invalid("rule requires text, --for with worker, reviewer, coordinator or supervisor, and --why or --from")
 	}
 	var saved domain.GlobalRule
-	gv, err := s.writeRule(ctx, actor, func(c command, _ domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
-		state := domain.RuleComparing
-		switch {
-		case genome.RuleReachesReviewers(req.Role) && actor.Kind != domain.PrincipalHuman:
-			state = domain.RulePendingApproval
-		case req.ForAll:
-			state = domain.RuleActive
-		}
+	gv, err := s.writeRule(ctx, actor, req.MessageRelay, []string{text, why}, func(c command, _ domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
 		saved = domain.GlobalRule{
-			ID: s.ids.NewID(), Text: text, Role: req.Role, Author: actor, Reason: why,
-			State: state, AddedAt: c.at,
+			ID: s.ids.NewID(), Text: text, Role: role, Author: actor, Relay: c.relay,
+			State: domain.RuleComparing, AddedAt: c.at,
 		}
+		reviews := saved.ReadBy(domain.RunReviewer) && actor.Kind != domain.PrincipalHuman
+		saved.Stricter = reviews && ofPerson && req.Stricter
+		state := &saved.State
+		switch {
+		case reviews && !saved.Stricter:
+			*state = domain.RulePendingApproval
+		case ofPerson || req.ForAll:
+			*state = domain.RuleActive
+		}
+		if why == "" {
+			why = "said by " + string(saved.Person())
+		}
+		saved.Reason = why
 		var replaceNow *domain.ID
 		if req.ReplaceRuleID != nil && *req.ReplaceRuleID != "" {
 			id := *req.ReplaceRuleID
-			if state == domain.RuleActive {
+			if *state == domain.RuleActive {
 				replaceNow = &id
 			} else {
 				saved.ReplacesRuleID = &id
@@ -330,9 +369,12 @@ func findLens(p domain.PolicyPackPayload, id domain.ID) (domain.Lens, bool) {
 	return domain.Lens{}, false
 }
 
-func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error) {
+func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string, relays ...domain.MessageRelay) (domain.GlobalRule, domain.GenomeVersion, error) {
 	var decided domain.GlobalRule
-	gv, err := s.writeRule(ctx, actor, func(_ command, payload domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+	gv, err := s.writeRule(ctx, actor, domain.FirstRelay(relays), []string{reason}, func(c command, payload domain.PolicyPackPayload) (genome.PromotePolicyRequest, error) {
+		if err := c.resolveRuleComparisonAlerts(ruleID); err != nil {
+			return genome.PromotePolicyRequest{}, err
+		}
 		reason = strings.TrimSpace(reason)
 		dropReasonFor := func(author domain.Principal) string {
 			if reason == "" && actor.Kind == domain.PrincipalHuman && author.Kind != domain.PrincipalHuman {
@@ -343,7 +385,7 @@ func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID
 		if idx := slices.IndexFunc(payload.GlobalRules, func(r domain.GlobalRule) bool { return r.ID == ruleID }); idx >= 0 {
 			rule := payload.GlobalRules[idx]
 			if keep {
-				if rule.State == domain.RulePendingApproval && actor.Kind != domain.PrincipalHuman {
+				if rule.State == domain.RulePendingApproval && (actor.Kind != domain.PrincipalHuman || rule.Person() != "" && rule.Person() != actor.ID) {
 					return genome.PromotePolicyRequest{}, ErrForbidden
 				}
 				var removeIDs []domain.ID
@@ -427,6 +469,134 @@ func (s *service) DecideRule(ctx context.Context, actor domain.Principal, ruleID
 	return decided, gv, err
 }
 
+// RepeatRule records that a person had to say a rule again and whether the reader's brief carried it:
+// by the version pinned to the item, or for a supervisor by the version its last brief carried.
+func (s *service) RepeatRule(ctx context.Context, actor domain.Principal, req RepeatRuleRequest) (domain.RuleRepetition, error) {
+	return ruleMutation(ctx, s, actor, req.MessageRelay, nil, func(c command) (domain.RuleRepetition, error) {
+		var out domain.RuleRepetition
+		if c.relay == nil {
+			return out, invalid("rule again requires --from, --quote and --source-msg-id")
+		}
+		_, pack, err := genome.ReadPolicyPack(ctx, c.tx, "")
+		if err != nil {
+			return out, err
+		}
+		rules := ruleSummaries(pack)
+		i := slices.IndexFunc(rules, func(r domain.RuleSummary) bool { return r.Rule.ID == req.RuleID })
+		if i < 0 {
+			return out, store.ErrNotFound
+		}
+		out.Rule = rules[i]
+		var version string
+		var tags []string
+		var item domain.ID
+		roles := []domain.RunRole{domain.RunWorker, domain.RunReviewer, domain.RunCoordinator, domain.RunAuditor}
+		switch {
+		case out.Rule.Rule.Role == domain.ReaderSupervisor || req.DossierID == nil && out.Rule.Kind == "rule" && out.Rule.Rule.ReadBy(domain.ReaderSupervisor):
+			roles = []domain.RunRole{domain.ReaderSupervisor}
+			member, err := resolveL3Owner(ctx, c.tx, actor, "", c.at)
+			if err != nil {
+				return out, err
+			}
+			if version, err = lastRulesRead(ctx, c.tx, member); err != nil {
+				return out, err
+			}
+		case req.DossierID == nil:
+			return out, invalid("--item is required: this rule is read by the runs of an item")
+		default:
+			d, err := c.tx.Dossier(ctx, *req.DossierID)
+			if err != nil {
+				return out, err
+			}
+			version, tags, item = d.PolicyPackVer, d.Tags, d.ID
+		}
+		out.Case = domain.RuleNotReached
+		for _, role := range roles {
+			if version == "" {
+				break
+			}
+			bc, err := genome.ResolveBrief(ctx, c.tx, version, role, tags, item)
+			if err != nil {
+				return out, err
+			}
+			if bc.Carries(req.RuleID) {
+				out.Case = domain.RuleNotFollowed
+			}
+		}
+		ev := c.event(domain.EventRuleRepeated, domain.EntityGenome, req.RuleID, req.DossierID)
+		ev.Detail.ReasonCode, ev.Detail.Relay = out.Case, c.relay
+		if err := c.tx.AppendEvent(ctx, ev); err != nil {
+			return out, err
+		}
+		repeated, err := withRepeats(ctx, c.tx, []domain.RuleSummary{out.Rule})
+		if err != nil {
+			return out, err
+		}
+		out.Rule = repeated[0]
+		return out, nil
+	})
+}
+
+// lastRulesRead returns the policy version that the member's supervisor last got in its brief, or "".
+func lastRulesRead(ctx context.Context, r store.Reader, member domain.ID) (string, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{EntityID: &member, Kinds: []domain.EventKind{domain.EventL3BriefGenerated}})
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rows[len(rows)-1].Detail.ReasonCode, nil
+}
+
+// withRepeats adds how often each rule was said and puts the most repeated first.
+func withRepeats(ctx context.Context, r store.Reader, rules []domain.RuleSummary) ([]domain.RuleSummary, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRuleRepeated}})
+	if err != nil {
+		return nil, err
+	}
+	for i := range rules {
+		row := &rules[i]
+		if row.Rule.Person() != "" {
+			row.TimesSaid, row.LastSaidAt = 1, new(row.Rule.AddedAt)
+		}
+		for _, ev := range rows {
+			if ev.EntityID != row.Rule.ID {
+				continue
+			}
+			row.TimesSaid, row.LastSaidAt = row.TimesSaid+1, &ev.At
+			if ev.Detail.ReasonCode == domain.RuleNotReached {
+				row.NotReached++
+			} else {
+				row.NotFollowed++
+			}
+		}
+	}
+	slices.SortStableFunc(rules, func(a, b domain.RuleSummary) int {
+		return cmp.Compare(b.NotReached+b.NotFollowed, a.NotReached+a.NotFollowed)
+	})
+	return rules, nil
+}
+
+// ruleSummaries lists the rules, anti-patterns and changed lenses of a policy pack.
+func ruleSummaries(pack domain.PolicyPackPayload) []domain.RuleSummary {
+	out := make([]domain.RuleSummary, 0, len(pack.GlobalRules)+len(pack.AntiPatterns))
+	for _, rule := range pack.GlobalRules {
+		out = append(out, domain.RuleSummary{Kind: "rule", Rule: rule})
+	}
+	for _, ap := range pack.AntiPatterns {
+		out = append(out, domain.RuleSummary{Kind: "anti_pattern", Rule: antiPatternAsRule(ap)})
+	}
+	for _, l := range slices.Concat(pack.ReviewLenses, pack.AuditLenses) {
+		if l.State != domain.RuleComparing && l.State != domain.RulePendingApproval && l.Version == 0 && l.SourceProposalID == nil {
+			continue
+		}
+		kind := "review_lens"
+		if l.Kind == "audit" {
+			kind = "audit_lens"
+		}
+		out = append(out, domain.RuleSummary{Kind: kind, Rule: lensAsRule(l)})
+	}
+	return out
+}
+
 func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 	return read(ctx, s.viewDB(), func(r store.Reader) ([]domain.RuleSummary, error) {
 		_, active, err := genome.ReadPolicyPack(ctx, r, "")
@@ -434,6 +604,9 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 			if errors.Is(err, store.ErrNotFound) {
 				return []domain.RuleSummary{}, nil
 			}
+			return nil, err
+		}
+		if err := s.markStaleRules(ctx, r, active.GlobalRules, utc(s.clock.Now())); err != nil {
 			return nil, err
 		}
 		dossiers, err := r.Dossiers(ctx)
@@ -495,24 +668,26 @@ func (s *service) Rules(ctx context.Context) ([]domain.RuleSummary, error) {
 				}
 			}
 		}
-		out := make([]domain.RuleSummary, 0, len(active.GlobalRules)+len(active.AntiPatterns))
-		for _, rule := range active.GlobalRules {
-			out = append(out, domain.RuleSummary{Kind: "rule", Rule: rule, Items: items[rule.ID], ControlItems: controls[rule.ID]})
+		comparisons, err := evolution.EvaluateComparisons(ctx, r, utc(s.clock.Now()))
+		if err != nil {
+			return nil, err
 		}
-		for _, ap := range active.AntiPatterns {
-			out = append(out, domain.RuleSummary{Kind: "anti_pattern", Rule: antiPatternAsRule(ap), Items: items[ap.ID], ControlItems: controls[ap.ID]})
+		out := ruleSummaries(active)
+		for i := range out {
+			out[i].Items, out[i].ControlItems = items[out[i].Rule.ID], controls[out[i].Rule.ID]
 		}
-		for _, l := range slices.Concat(active.ReviewLenses, active.AuditLenses) {
-			if l.State != domain.RuleComparing && l.State != domain.RulePendingApproval && l.Version == 0 && l.SourceProposalID == nil {
-				continue
+		for i := range comparisons {
+			comp := &comparisons[i]
+			if at := slices.IndexFunc(out, func(row domain.RuleSummary) bool { return row.Rule.ID == comp.ChangeID }); at >= 0 {
+				out[at].Comparison = comp
+			} else if comp.StoppedAt != nil {
+				out = append(out, domain.RuleSummary{
+					Kind: comp.Kind, Rule: domain.GlobalRule{ID: comp.ChangeID, Text: comp.Text, State: domain.RuleStopped, AddedAt: comp.WindowEndsAt.Add(-genome.RuleCompareWindow)},
+					Items: comp.With.Items, ControlItems: comp.Without.Items, Comparison: comp,
+				})
 			}
-			kind := "review_lens"
-			if l.Kind == "audit" {
-				kind = "audit_lens"
-			}
-			out = append(out, domain.RuleSummary{Kind: kind, Rule: lensAsRule(l), Items: items[l.ID], ControlItems: controls[l.ID]})
 		}
-		return out, nil
+		return withRepeats(ctx, r, out)
 	})
 }
 
@@ -520,42 +695,101 @@ func (c command) sweepComparingChanges() error {
 	if c.s.cfg.Genome == nil {
 		return nil
 	}
-	_, payload, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
+	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
 	if err != nil {
 		return err
 	}
-	expired := func(state domain.RuleState, addedAt time.Time) bool {
-		return state == domain.RuleComparing && !addedAt.IsZero() && !c.at.Before(addedAt.Add(genome.RuleCompareWindow))
-	}
 	var diff domain.PolicyDiff
-	for _, r := range payload.GlobalRules {
-		if expired(r.State, r.AddedAt) {
-			diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, r.ID)
+	var reasons []string
+	var stopped []domain.RuleComparison
+	for _, comp := range comparisons {
+		if comp.StoppedAt != nil {
+			continue
+		}
+		switch comp.Verdict {
+		case evolution.ComparisonVerdictStopWorse:
+			switch comp.Kind {
+			case "rule":
+				diff.RemoveGlobalRuleIDs = append(diff.RemoveGlobalRuleIDs, comp.ChangeID)
+			case "anti_pattern":
+				diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, comp.ChangeID)
+			default:
+				diff.RemoveLensIDs = append(diff.RemoveLensIDs, comp.ChangeID)
+			}
+			reasons = append(reasons, comp.Summary)
+			stopped = append(stopped, comp)
+		case evolution.ComparisonVerdictProposeKeep, evolution.ComparisonVerdictProposeRemove:
+			if err := c.notifyRuleComparison(comp); err != nil {
+				return err
+			}
 		}
 	}
-	for _, ap := range payload.AntiPatterns {
-		if expired(ap.State, ap.AddedAt) {
-			diff.RemoveAntiPatternIDs = append(diff.RemoveAntiPatternIDs, ap.ID)
-		}
-	}
-	for _, l := range slices.Concat(payload.ReviewLenses, payload.AuditLenses) {
-		if expired(l.State, l.AddedAt) {
-			diff.RemoveLensIDs = append(diff.RemoveLensIDs, l.ID)
-		}
-	}
-	if len(diff.RemoveGlobalRuleIDs)+len(diff.RemoveAntiPatternIDs)+len(diff.RemoveLensIDs) == 0 {
+	if len(stopped) == 0 {
 		return nil
 	}
-	const reason = "comparison_window_ended_undecided"
+	reason := evolution.ComparisonStoppedPrefix + strings.Join(reasons, "; ")
 	diff.Reason = reason
-	_, err = c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
+	if _, err := c.s.cfg.Genome.PromotePolicyPack(c.ctx, c.tx, l0, genome.PromotePolicyRequest{
 		Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
 		SkipJustification: reason, ReasonCode: reason, Diff: diff,
-	}, c.at)
-	return err
+	}, c.at); err != nil {
+		return err
+	}
+	for _, comp := range stopped {
+		if err := c.notifyRuleComparison(comp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) digestComparisonLine() string {
+	comparisons, err := evolution.EvaluateComparisons(c.ctx, c.tx, c.at)
+	if err != nil || len(comparisons) == 0 {
+		return ""
+	}
+	parts := make([]string, len(comparisons))
+	for i, comp := range comparisons {
+		parts[i] = fmt.Sprintf("%s: %s", comp.ChangeID, evolution.FormatComparison(comp))
+	}
+	return "Rule comparisons: " + strings.Join(parts, "; ")
+}
+
+func (c command) notifyRuleComparison(comp domain.RuleComparison) error {
+	owners, err := c.digestAddressees()
+	if err != nil || len(owners) == 0 {
+		return err
+	}
+	rootKey := "rule_comparison:" + string(comp.ChangeID) + ":" + comp.Verdict
+	msg := "Rule " + string(comp.ChangeID) + ": " + evolution.FormatComparison(comp)
+	for _, owner := range owners {
+		if _, err := c.upsertOperationalAlert(domain.AlertRuleComparison, rootKey, owner, domain.InboxP1, msg, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c command) resolveRuleComparisonAlerts(ruleID domain.ID) error {
+	open := domain.AlertOpen
+	alerts, err := c.tx.Alerts(c.ctx, &open)
+	if err != nil {
+		return err
+	}
+	prefix := "rule_comparison:" + string(ruleID) + ":"
+	for _, alert := range alerts {
+		if alert.Kind != domain.AlertRuleComparison || !strings.HasPrefix(alert.RootCauseKey, prefix) {
+			continue
+		}
+		resolvedAt := c.at
+		alert.State, alert.ResolvedAt = domain.AlertResolved, &resolvedAt
+		ev := c.event(domain.EventAlertResolved, domain.EntityAlert, alert.ID, nil)
+		ev.Detail.ReasonCode = "rule_decided"
+		if err := c.tx.UpdateAlert(c.ctx, domain.AlertOpen, alert, ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validProposalState(state domain.ProposalState) bool {
@@ -605,20 +839,8 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			if err != nil {
 				return domain.EvolutionView{}, err
 			}
-			stale, err := s.cfg.Genome.StaleRules(ctx, r, asOf)
-			if err != nil {
+			if err := s.markStaleRules(ctx, r, policy.GlobalRules, asOf); err != nil {
 				return domain.EvolutionView{}, err
-			}
-			if len(stale) > 0 {
-				staleIDs := make(map[domain.ID]bool, len(stale))
-				for _, rule := range stale {
-					staleIDs[rule.ID] = true
-				}
-				for i := range policy.GlobalRules {
-					if staleIDs[policy.GlobalRules[i].ID] {
-						policy.GlobalRules[i].DeletionCandidate = true
-					}
-				}
 			}
 		}
 
@@ -681,6 +903,11 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			blockers = nil
 		}
 
+		comparisons, err := evolution.EvaluateComparisons(ctx, r, asOf)
+		if err != nil {
+			return domain.EvolutionView{}, err
+		}
+
 		return evolution.WithTrackStatus(ctx, r, domain.EvolutionView{
 			ContractVersion:  domain.ReadContractVersion,
 			AsOf:             asOf,
@@ -692,6 +919,7 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			RouterTrajectory: domain.NonNilSlice(routerVersions),
 			PolicyVersions:   domain.NonNilSlice(policyVersions),
 			Proposals:        domain.NonNilSlice(proposals),
+			Comparisons:      comparisons,
 			GlobalRules:      domain.NonNilSlice(policy.GlobalRules),
 			AntiPatterns:     domain.NonNilSlice(policy.AntiPatterns),
 			VerifierScripts:  domain.NonNilSlice(policy.VerifierScripts),
@@ -702,6 +930,18 @@ func (s *service) EvolutionView(ctx context.Context) (domain.EvolutionView, erro
 			TopBlockers:      top,
 		})
 	})
+}
+
+// markStaleRules flags the deletion candidates among rules.
+func (s *service) markStaleRules(ctx context.Context, r store.Reader, rules []domain.GlobalRule, at time.Time) error {
+	if s.cfg.Genome == nil {
+		return nil
+	}
+	stale, err := s.cfg.Genome.StaleRules(ctx, r, at)
+	for i := range rules {
+		rules[i].DeletionCandidate = slices.ContainsFunc(stale, func(c domain.GlobalRule) bool { return c.ID == rules[i].ID })
+	}
+	return err
 }
 
 func proposalBlocker(p domain.Proposal) string {

@@ -279,7 +279,7 @@ func openWorkDossiers(ctx context.Context, r store.Reader) (map[domain.ID]bool, 
 		return nil, err
 	}
 	for _, f := range findings {
-		if f.State == domain.FindingOpen {
+		if f.Undecided() {
 			blocked[f.DossierID] = true
 		}
 	}

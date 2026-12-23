@@ -192,12 +192,56 @@ func loadGoals(ctx context.Context, r store.Reader, dossiers []domain.Dossier, r
 	}
 	view := buildGoalsViewWithReleased(objectives, krs, dossiers, rows, at, released)
 	view.FormerHandles = former
+	samples, err := r.BlindSamples(ctx, "")
+	if err != nil {
+		return domain.GoalsView{}, err
+	}
+	countChecks(&view, dossiers, samples)
 	for _, d := range dossiers {
 		if d.KRID == domain.UnfiledKR && d.FoldedInto == nil {
 			view.Unfiled = append(view.Unfiled, d.ID)
 		}
 	}
 	return view, nil
+}
+
+// countChecks splits the confirmed items of each Key Result by the newest blind sample that covers
+// their present delivery.
+func countChecks(view *domain.GoalsView, dossiers []domain.Dossier, samples []domain.BlindSample) {
+	closed := make(map[domain.ID]domain.Dossier)
+	for _, d := range dossiers {
+		if d.State == domain.DossierConfirmed && d.FoldedInto == nil {
+			closed[d.ID] = d
+		}
+	}
+	newest := make(map[domain.ID]domain.BlindSample)
+	for _, s := range samples {
+		if s.Covers(closed[s.DossierID]) && s.SelectedAt.After(newest[s.DossierID].SelectedAt) {
+			newest[s.DossierID] = s
+		}
+	}
+	checks := make(map[domain.ID]domain.ClosedChecks)
+	for _, d := range closed {
+		n := checks[d.KRID]
+		switch state := newest[d.ID].State; {
+		case state == domain.BlindSampleMissedDrift:
+			n.Wrong++
+		case state == domain.BlindSampleReviewedClean, state == domain.BlindSampleWronglyJudged:
+			n.Right++
+		case len(d.RepoTargets) != 1:
+			n.Impossible++
+		default:
+			n.NotYet++
+		}
+		checks[d.KRID] = n
+	}
+	for _, group := range [][]domain.ObjectiveProgress{view.Objectives, view.Closed} {
+		for _, objective := range group {
+			for i := range objective.KeyResults {
+				objective.KeyResults[i].Checks = checks[objective.KeyResults[i].KeyResult.ID]
+			}
+		}
+	}
 }
 
 func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossiers []domain.Dossier, rows []domain.AuditRow, asOf time.Time) domain.GoalsView {

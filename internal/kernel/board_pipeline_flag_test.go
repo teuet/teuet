@@ -15,7 +15,7 @@ func TestBoardPipelineAuditFlagged(t *testing.T) {
 		return []domain.Run{{ID: "a1", Role: domain.RunAuditor, QueuedAt: at, EndedAt: &ended, Outcome: outcome}}
 	}
 	finding := func(s domain.FindingState) domain.AuditFinding {
-		return domain.AuditFinding{AuditorRunID: "a1", State: s}
+		return domain.AuditFinding{AuditorRunID: "a1", State: s, Severity: domain.SeverityP0}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -27,7 +27,7 @@ func TestBoardPipelineAuditFlagged(t *testing.T) {
 		{"failed run without findings", auditor(&failed), nil, domain.PipelineFailed, nil},
 		{"failed run that raised findings", auditor(&failed), []domain.AuditFinding{finding(domain.FindingActed), finding(domain.FindingDismissed)},
 			domain.PipelineFlagged, map[domain.FindingState]int{domain.FindingActed: 1, domain.FindingDismissed: 1}},
-		{"open finding still waits on the owner", auditor(&failed), []domain.AuditFinding{finding(domain.FindingOpen)},
+		{"open P0 finding still waits on the owner", auditor(&failed), []domain.AuditFinding{finding(domain.FindingOpen)},
 			domain.PipelineWaitingHuman, map[domain.FindingState]int{domain.FindingOpen: 1}},
 	} {
 		st := auditStep(&dossierFacts{runs: tc.runs, findings: tc.findings})

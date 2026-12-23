@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/store"
@@ -34,6 +35,27 @@ func sampleReviewPools(ctx context.Context, tx store.Reader, runs []domain.Run, 
 		}
 	}
 	return eligible, nil
+}
+
+// sampleReviewAfter is when the next sample review of an item may be queued. The weekly draw
+// pauses six hours after any. Under a rate of its key result only a review that keeps ending
+// without a result on this goal revision is held back.
+func sampleReviewAfter(runs []domain.Run, rev domain.Revision, kr domain.KeyResult) time.Time {
+	var last time.Time
+	ended := 0
+	for _, run := range runs {
+		if !run.SampleReview() || run.EndedAt == nil || kr.Recheck != "" && run.IntentRev != rev {
+			continue
+		}
+		ended++
+		if run.EndedAt.After(last) {
+			last = *run.EndedAt
+		}
+	}
+	if kr.Recheck != "" {
+		return last.Add(sessionlessBackoff(ended))
+	}
+	return last.Add(6 * time.Hour)
 }
 
 func sampleApproverPool(ctx context.Context, tx store.Reader, review DeliveryReviewStatus) (domain.PoolSnapshot, error) {

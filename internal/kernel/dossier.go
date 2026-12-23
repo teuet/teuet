@@ -814,6 +814,11 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 			return domain.Dossier{}, err
 		}
 	}
+	if after.State == domain.DossierConfirmed && before.State != after.State && c.s.cfg.Audit != nil {
+		if err := c.s.cfg.Audit.SampleAtClose(c.ctx, c.tx, after, c.at); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
 	if change := upstreamChange(before, after, detail.ReasonCode); change != "" {
 		return after, c.noteUpstream(after, change)
 	}

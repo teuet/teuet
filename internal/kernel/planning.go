@@ -23,7 +23,7 @@ func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, t
 		o := domain.Objective{ID: s.ids.NewID(), Title: title, Priority: priority, CreatedBy: actor, CreatedAt: c.at,
 			Handle: domain.NewHandle("", "O", n)}
 		ev := c.event(domain.EventOKREntered, domain.EntityObjective, o.ID, nil)
-		if err := c.applyGoalFields(patch, &o.Owner, &o.DueOn, nil, nil, &ev.Detail); err != nil {
+		if err := c.applyGoalFields(patch, &o.Owner, &o.DueOn, nil, nil, nil, &ev.Detail); err != nil {
 			return domain.Objective{}, err
 		}
 		if err := c.tx.InsertObjective(ctx, o, ev); err != nil {
@@ -105,7 +105,7 @@ func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, o
 			Handle: domain.NewHandle(parent.Handle.Handle, "KR", n)}
 		ev := c.event(domain.EventOKREntered, domain.EntityKeyResult, kr.ID, nil)
 		ev.Detail.RelatedIDs = []domain.ID{objectiveID}
-		if err := c.applyGoalFields(patch, &kr.Owner, &kr.DueOn, &kr.TargetValue, &kr.CurrentValue, &ev.Detail); err != nil {
+		if err := c.applyGoalFields(patch, &kr.Owner, &kr.DueOn, &kr.TargetValue, &kr.CurrentValue, &kr.Recheck, &ev.Detail); err != nil {
 			return domain.KeyResult{}, err
 		}
 		if err := c.tx.InsertKeyResult(ctx, kr, ev); err != nil {

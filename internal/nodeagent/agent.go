@@ -3051,7 +3051,7 @@ func ParseReview(output string, structured json.RawMessage, allowGoalWrong ...bo
 	if decision == "" {
 		return nil
 	}
-	return &kernel.ReviewDisposition{Decision: decision, Reason: reason}
+	return &kernel.ReviewDisposition{Decision: decision, Reason: reason, FindingAnswers: answers(output, "Finding-Answer")}
 }
 
 func stripJSONFence(s string) string {
@@ -3102,7 +3102,7 @@ func parseStructuredReview(raw []byte, allowGoalWrong ...bool) *kernel.ReviewDis
 			reasonLines = append(reasonLines, parts)
 		}
 	}
-	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings}
+	out := &kernel.ReviewDisposition{Decision: decision, Conclusion: conclusion, Findings: findings, FindingAnswers: answers(payload.Conclusion, "Finding-Answer")}
 	if decision == domain.DecisionReject || decision == domain.DecisionModify {
 		if conclusion != "" {
 			reasonLines = append(reasonLines, conclusion)
@@ -4182,11 +4182,19 @@ func readCommentReview(output string, review *kernel.ReviewDisposition) {
 			review.Assessment = value
 		case "Correction":
 			review.Correction = value
-		case "Comment-Decision":
-			parts := strings.SplitN(value, " | ", 3)
-			if len(parts) == 3 {
-				review.CommentAnswers = append(review.CommentAnswers, domain.CommentAnswer{ID: parts[0], Decision: parts[1], Reason: parts[2]})
-			}
 		}
 	}
+	review.CommentAnswers = answers(output, "Comment-Decision")
+}
+
+// answers reads the lines "key: <ID> | <decision> | <reason>" of a review.
+func answers(text, key string) []domain.CommentAnswer {
+	var out []domain.CommentAnswer
+	for _, line := range strings.Split(text, "\n") {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), key+": ")
+		if parts := strings.SplitN(value, " | ", 3); ok && len(parts) == 3 {
+			out = append(out, domain.CommentAnswer{ID: parts[0], Decision: parts[1], Reason: parts[2]})
+		}
+	}
+	return out
 }

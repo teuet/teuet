@@ -15,14 +15,13 @@ var findingEvidenceKinds = []domain.EventKind{
 	domain.EventFindingAcknowledged,
 	domain.EventFindingActed,
 	domain.EventFindingDismissed,
-	domain.EventFindingExpired,
 }
 
 // matchAuditHits executes the SPEC §5.5 greedy earliest-finding 5-part hit matcher:
 // (1) same dossier, (2) same category, (3) finding.CreatedAt < correction.At && correction.At - finding.CreatedAt <= 24h,
 // (4) actionable (non-empty RecommendedAction), (5) finding not dismissed.
 // Each finding and each active correction matches at most once, ordered by earliest finding (tie-break by finding ID).
-func matchAuditHits(findings []domain.AuditFinding, corrections []Correction) (map[domain.ID]domain.AuditRow, map[domain.ID]domain.AuditFinding) {
+func matchAuditHits(findings []domain.AuditFinding, corrections []Correction) map[domain.ID]domain.AuditFinding {
 	orderedFindings := slices.Clone(findings)
 	slices.SortFunc(orderedFindings, func(a, b domain.AuditFinding) int {
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
@@ -38,7 +37,6 @@ func matchAuditHits(findings []domain.AuditFinding, corrections []Correction) (m
 		return cmp.Compare(a.Event.EventID, b.Event.EventID)
 	})
 
-	matchedFindings := make(map[domain.ID]domain.AuditRow)
 	matchedCorrections := make(map[domain.ID]domain.AuditFinding)
 	usedCorrection := make([]bool, len(orderedCorrections))
 
@@ -58,12 +56,11 @@ func matchAuditHits(findings []domain.AuditFinding, corrections []Correction) (m
 				continue
 			}
 			usedCorrection[i] = true
-			matchedFindings[f.ID] = c.Event
 			matchedCorrections[c.Event.EventID] = f
 			break
 		}
 	}
-	return matchedFindings, matchedCorrections
+	return matchedCorrections
 }
 
 func auditHealthMetrics(
@@ -86,7 +83,7 @@ func auditHealthMetrics(
 	findings = slices.DeleteFunc(slices.Clone(findings), func(f domain.AuditFinding) bool { return sampleRun[f.AuditorRunID] })
 	var windowFindings []domain.AuditFinding
 	var allFindingEv cohort
-	var l3Prov, humanVerb, expiredCount int
+	var l3Prov, humanVerb, undecided int
 	for _, f := range findings {
 		if !InWindow(f.CreatedAt, window) {
 			continue
@@ -101,39 +98,33 @@ func auditHealthMetrics(
 			case domain.DismissalHumanVerbatim:
 				humanVerb++
 			}
-		case domain.FindingExpired:
-			expiredCount++
+		case domain.FindingActed:
+		default:
+			undecided++ // also those that expired before findings stopped expiring
 		}
 	}
 
-	matchedFindings, matchedCorrections := matchAuditHits(windowFindings, corrections)
+	matchedCorrections := matchAuditHits(windowFindings, corrections)
 
-	var actedOrHit, decided cohort
+	var acted, decided cohort
+	count := func(f domain.AuditFinding, c *cohort) {
+		c.count++
+		if f.DossierID != "" {
+			c.dossiers = append(c.dossiers, f.DossierID)
+		}
+		addFindingEvidence(f.ID, evidence, c)
+	}
 	for _, f := range windowFindings {
-		matchedCorr, isHit := matchedFindings[f.ID]
-		switch {
-		case f.State == domain.FindingActed || isHit:
-			actedOrHit.count++
-			decided.count++
-			if f.DossierID != "" {
-				actedOrHit.dossiers = append(actedOrHit.dossiers, f.DossierID)
-				decided.dossiers = append(decided.dossiers, f.DossierID)
-			}
-			addFindingEvidence(f.ID, evidence, &actedOrHit)
-			addFindingEvidence(f.ID, evidence, &decided)
-			if isHit {
-				actedOrHit.addEvent(matchedCorr)
-			}
-		case f.State == domain.FindingDismissed, f.State == domain.FindingExpired:
-			decided.count++
-			if f.DossierID != "" {
-				decided.dossiers = append(decided.dossiers, f.DossierID)
-			}
-			addFindingEvidence(f.ID, evidence, &decided)
+		switch f.State {
+		case domain.FindingActed:
+			count(f, &acted)
+			count(f, &decided)
+		case domain.FindingDismissed:
+			count(f, &decided)
 		}
 	}
 	prec := toMetricReading(
-		rate(AuditPrecision, actedOrHit, decided, asOf, "no decided or expired findings in the window"),
+		rate(AuditPrecision, acted, decided, asOf, "no decided findings in the window"),
 		"diagnostic",
 	)
 
@@ -173,7 +164,7 @@ func auditHealthMetrics(
 		WrongShare:              wrong,
 		L3ProvisionalDismissals: l3Prov,
 		HumanVerbatimDismissals: humanVerb,
-		ExpiredFindings:         expiredCount,
+		UndecidedFindings:       undecided,
 	}
 	ev := mergeEvidence(prec.Evidence, catchRate.Evidence, missRate.Evidence, allFindingEv.evidence)
 	return health, ev

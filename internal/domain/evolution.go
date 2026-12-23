@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -62,6 +63,7 @@ const (
 	RuleActive          RuleState = "active"
 	RuleComparing       RuleState = "comparing"
 	RulePendingApproval RuleState = "pending_approval"
+	RuleStopped         RuleState = "stopped"
 )
 
 // RouterArmState stores the exponentially decayed Beta posterior for one (runtime, model,
@@ -135,10 +137,15 @@ type AntiPattern struct {
 
 // GlobalRule is a ladder-rung-4 policy rule subject to the hard cap of 15 and 30-day retirement (SPEC §6.1, §6.9, §15).
 type GlobalRule struct {
-	ID                ID         `json:"id"`
-	Text              string     `json:"text"`
-	Role              RunRole    `json:"role,omitempty"`
-	Author            Principal  `json:"author,omitempty"`
+	ID   ID     `json:"id"`
+	Text string `json:"text"`
+	// Role names the readers, comma-separated when several; empty means every run.
+	Role   RunRole   `json:"role,omitempty"`
+	Author Principal `json:"author,omitempty"`
+	// Relay names the person whose rule this is, with the verified message when a supervisor wrote it.
+	Relay *MessageRelay `json:"relay,omitempty"`
+	// Stricter records the supervisor's statement that the rule loosens no review.
+	Stricter          bool       `json:"stricter,omitempty"`
 	Reason            string     `json:"reason,omitempty"`
 	Version           int64      `json:"version,omitempty"`
 	State             RuleState  `json:"state,omitempty"`
@@ -150,11 +157,82 @@ type GlobalRule struct {
 	DeletionCandidate bool       `json:"deletion_candidate,omitempty"`
 }
 
+type ComparisonHalf struct {
+	Items             int              `json:"items"`
+	ComparedItems     int              `json:"compared_items"`
+	FirstPassRate     Reading[float64] `json:"first_pass_rate"`
+	TokensPerClosed   Reading[float64] `json:"tokens_per_closed"`
+	PostMergeProblems Reading[float64] `json:"post_merge_problems"`
+}
+
+type RuleComparison struct {
+	ChangeID       ID               `json:"change_id"`
+	Kind           string           `json:"kind,omitempty"`
+	Text           string           `json:"text,omitempty"`
+	With           ComparisonHalf   `json:"with"`
+	Without        ComparisonHalf   `json:"without"`
+	Verdict        string           `json:"verdict"`
+	Summary        string           `json:"summary"`
+	DetectableDiff Reading[float64] `json:"detectable_diff"`
+	Concurrent     []ID             `json:"concurrent,omitempty"`
+	WindowEndsAt   time.Time        `json:"window_ends_at,omitempty"`
+	StoppedAt      *time.Time       `json:"stopped_at,omitempty"`
+}
+
+// ReaderSupervisor is the reader of rules that stand in the L3 brief; no run has this role.
+const ReaderSupervisor RunRole = "supervisor"
+
+// ReadBy reports whether role is among the rule's readers.
+func (r GlobalRule) ReadBy(role RunRole) bool {
+	if r.Role == "" {
+		return role != ReaderSupervisor
+	}
+	return slices.Contains(strings.Split(string(r.Role), ","), string(role))
+}
+
+// Person returns whose rule this is, or "" for a rule of a supervisor or of the system.
+func (r GlobalRule) Person() ID {
+	if r.Relay == nil {
+		return ""
+	}
+	return r.Relay.OnBehalfOf
+}
+
+// The two cases of a repeated correction (SPEC §6.5).
+const (
+	RuleNotReached  = "not_reached"
+	RuleNotFollowed = "not_followed"
+)
+
+// RuleRepeats counts how often persons said a rule.
+type RuleRepeats struct {
+	TimesSaid   int        `json:"times_said,omitempty"`
+	LastSaidAt  *time.Time `json:"last_said_at,omitempty"`
+	NotReached  int        `json:"not_reached,omitempty"`
+	NotFollowed int        `json:"not_followed,omitempty"`
+}
+
+func (r RuleRepeats) String() string {
+	if r.TimesSaid == 0 || r.LastSaidAt == nil {
+		return ""
+	}
+	return fmt.Sprintf("said %dx, last %s, not reached %d, not followed %d",
+		r.TimesSaid, r.LastSaidAt.UTC().Format(time.DateOnly), r.NotReached, r.NotFollowed)
+}
+
 type RuleSummary struct {
 	Kind         string     `json:"kind,omitempty"`
 	Rule         GlobalRule `json:"rule"`
 	Items        int        `json:"items"`
 	ControlItems int        `json:"control_items,omitempty"`
+	RuleRepeats
+	Comparison *RuleComparison `json:"comparison,omitempty"`
+}
+
+// RuleRepetition is one recorded repetition: its case and the rule with its new counts.
+type RuleRepetition struct {
+	Case string      `json:"case"`
+	Rule RuleSummary `json:"rule"`
 }
 
 // VerifierScript is a ladder-rung-1 zero-token deterministic check specification (SPEC §6.1, §6.9).
@@ -344,7 +422,6 @@ var ForbiddenZoneTargets = []string{
 	"detector_thresholds",
 	"inbox_tier_rules",
 	"audit_triggers",
-	"finding_ttl",
 	"finding_cooldown",
 	"finding_caps",
 	"blind_sample_rate",

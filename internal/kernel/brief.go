@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -122,23 +123,36 @@ func (s *service) L3Brief(ctx context.Context, actor domain.Principal, owner dom
 		return domain.L3Brief{}, ErrForbidden
 	}
 	at := utc(s.clock.Now())
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.L3Brief, error) {
-		owner, err := resolveL3Owner(ctx, r, actor, owner, at)
+	unread := false
+	brief, err := read(ctx, s.viewDB(), func(r store.Reader) (domain.L3Brief, error) {
+		own, err := resolveL3Owner(ctx, r, actor, "", at)
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
+		owner := cmp.Or(owner, own)
 		brief, err := buildBrief(ctx, r, owner, at, l3BriefTopLimit)
 		if err != nil {
 			return domain.L3Brief{}, err
 		}
 		enforceL3BriefRenderedCap(&brief)
-		return brief, nil
+		last, err := lastRulesRead(ctx, r, owner)
+		unread = owner == own && brief.ActivePolicyVer != last
+		return brief, err
+	})
+	if err != nil || !unread {
+		return brief, err
+	}
+	// Remember the version of the rules this supervisor now has, for RepeatRule.
+	return brief, s.update(ctx, l0, func(c command) error {
+		ev := c.event(domain.EventL3BriefGenerated, domain.EntityMember, brief.Owner, nil)
+		ev.Detail.ReasonCode = brief.ActivePolicyVer
+		return c.tx.AppendEvent(ctx, ev)
 	})
 }
 
 // enforceL3BriefRenderedCap is `L3Brief`'s backstop (SPEC §8.3, requirement 2): drop
 // intent_guidance first, then reduce or drop recent_known_changes (marking
-// known_changes_truncated). The journal and the space-context page itself are never cut.
+// known_changes_truncated). The rules, the journal and the space-context page itself are never cut.
 func enforceL3BriefRenderedCap(brief *domain.L3Brief) {
 	over := func() bool {
 		data, err := json.Marshal(brief)
@@ -166,7 +180,7 @@ func briefObjective(o domain.ObjectiveProgress, limit int) domain.BriefObjective
 			ID: kr.KeyResult.ID, Title: briefText(kr.KeyResult.Title),
 			TotalDossiers: kr.TotalDossiers, OpenCount: kr.OpenCount, RunningCount: kr.RunningCount,
 			DeliveredCount: kr.DeliveredCount, ConfirmedCount: kr.ConfirmedCount, ParkedCount: kr.ParkedCount,
-			CancelledCount: kr.CancelledCount, Remaining: kr.Remaining,
+			CancelledCount: kr.CancelledCount, Remaining: kr.Remaining, Checks: kr.Checks,
 		})
 	}
 	return out
@@ -218,7 +232,7 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		return brief, err
 	}
 	findings = slices.DeleteFunc(findings, func(f domain.AuditFinding) bool {
-		return f.Addressee != owner || f.State != domain.FindingOpen
+		return f.Addressee != owner || !f.ForSupervisor()
 	})
 	brief.Totals.OpenFindings = cappedCount(len(findings), limit)
 	brief.OpenFindings = []domain.BriefFinding{}
@@ -268,6 +282,19 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 			return brief, err
 		}
 		brief.IntentGuidance = redact(pack.BriefTemplates[domain.RunCoordinator])
+		bc, err := genome.ResolveBrief(ctx, r, policy.Label, domain.ReaderSupervisor, nil, "")
+		if err != nil {
+			return brief, err
+		}
+		rules, err := withRepeats(ctx, r, ruleSummaries(domain.PolicyPackPayload{GlobalRules: bc.GlobalRules}))
+		if err != nil {
+			return brief, err
+		}
+		for _, row := range rules {
+			brief.Rules = append(brief.Rules, domain.BriefRule{
+				ID: row.Rule.ID, Text: redact(row.Rule.Text), From: row.Rule.Person(), RuleRepeats: row.RuleRepeats,
+			})
+		}
 	}
 
 	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{

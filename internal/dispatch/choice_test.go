@@ -735,7 +735,7 @@ func TestFirstPlace(t *testing.T) {
 		if by != "" {
 			d.First = &domain.Setting{By: domain.Principal{Kind: by}, At: at.Add(time.Duration(minute) * time.Minute)}
 		}
-		return newQueueKey(domain.Run{Role: domain.RunWorker, QueuedAt: at}, d, 0, false)
+		return newQueueKey(domain.Run{Role: domain.RunWorker, QueuedAt: at}, d, 0, false, false)
 	}
 	order := []queueKey{key(domain.PrincipalHuman, 2), key(domain.PrincipalHuman, 1), key(domain.PrincipalL3, 3), key("", 0)}
 	for i := range order[1:] {

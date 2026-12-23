@@ -2,12 +2,19 @@ package kernel
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/genome"
 	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/store"
 )
+
+type digestItem struct {
+	id      domain.ID
+	summary string
+}
 
 func (c command) sweepRelayedDigests() error {
 	if c.s.cfg.Notifier == nil {
@@ -17,7 +24,7 @@ func (c command) sweepRelayedDigests() error {
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
 			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied,
-			domain.EventPolicyPromoted, domain.EventDigestRelayedSent,
+			domain.EventPolicyPromoted, domain.EventRuleRepeated, domain.EventDigestRelayedSent,
 		},
 	})
 	if err != nil {
@@ -31,15 +38,25 @@ func (c command) sweepRelayedDigests() error {
 			}
 		}
 	}
-	type item struct {
-		id      domain.ID
-		summary string
-	}
+	type item = digestItem
 	items := make(map[domain.ID][]item)
 	verdicts := make(map[domain.ID][]domain.Verdict)
 	steers := make(map[domain.ID][]domain.Steer)
+	repeated, err := c.repeatedRules(rows, sent)
+	if err != nil {
+		return err
+	}
+	if len(repeated) > 0 {
+		owners, err := c.digestAddressees()
+		if err != nil {
+			return err
+		}
+		for _, human := range owners {
+			items[human] = slices.Clone(repeated)
+		}
+	}
 	for _, row := range rows {
-		if sent[row.EntityID] {
+		if sent[row.EntityID] || row.Kind == domain.EventRuleRepeated {
 			continue
 		}
 		if row.Kind == domain.EventPolicyPromoted && (row.Actor.Kind == domain.PrincipalL3 || row.Actor.Kind == domain.PrincipalKernel || row.Detail.ReasonCode == "owner_veto") && row.Detail.ReasonCode != "seed" {
@@ -132,13 +149,45 @@ func (c command) sweepRelayedDigests() error {
 		lines := []string{fmt.Sprintf("Relayed activity for %s", human)}
 		for _, item := range items[human] {
 			ev.Detail.RelatedIDs = append(ev.Detail.RelatedIDs, item.id)
-			lines = append(lines, item.summary)
+			if item.summary != "" {
+				lines = append(lines, item.summary)
+			}
 		}
 		if err := c.recordRelayedDigest(ev, human, period, strings.Join(lines, "\n")); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// repeatedRules returns the repetitions no digest named yet, the most repeated rule first. Only the
+// first of each rule carries the line.
+func (c command) repeatedRules(rows []domain.AuditRow, sent map[domain.ID]bool) ([]digestItem, error) {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(row domain.AuditRow) bool {
+		return row.Kind != domain.EventRuleRepeated || sent[row.EventID]
+	})
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	_, pack, err := genome.ReadPolicyPack(c.ctx, c.tx, "")
+	if err != nil {
+		return nil, err
+	}
+	rules, err := withRepeats(c.ctx, c.tx, ruleSummaries(pack))
+	if err != nil {
+		return nil, err
+	}
+	var out []digestItem
+	for _, rule := range rules {
+		line := fmt.Sprintf("Rule %s %s: %s", rule.Rule.ID, rule.RuleRepeats, rule.Rule.Text)
+		for _, row := range rows {
+			if row.EntityID == rule.Rule.ID {
+				out = append(out, digestItem{row.EventID, line})
+				line = ""
+			}
+		}
+	}
+	return out, nil
 }
 
 func (c command) recordRelayedDigest(ev domain.AuditRow, human domain.ID, period, text string) error {

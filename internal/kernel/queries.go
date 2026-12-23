@@ -414,6 +414,15 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 	})
 }
 
+func (s *service) Recall(ctx context.Context, words []string, limit int) (string, error) {
+	if limit <= 0 {
+		return "", invalid("recall limit must be a positive number of bytes")
+	}
+	return read(ctx, s.viewDB(), func(r store.Reader) (string, error) {
+		return dispatch.Recall(ctx, r, words, limit)
+	})
+}
+
 func normalizeFindingEvidence(findings []domain.AuditFinding) {
 	for i := range findings {
 		findings[i].EvidenceRefs = append([]string{}, findings[i].EvidenceRefs...)
@@ -434,16 +443,9 @@ func deriveDossierChange(
 		// The summary, files and patch on record describe the worker's delivery, not this one.
 		return &domain.ChangeSummary{Closeout: &domain.ApproachCloseout{Changed: ChangedOutside}}, nil
 	}
-	var closeout *domain.ApproachCloseout
-	for _, a := range slices.Backward(attempts) {
-		if a.IntentRev != d.Intent.Rev {
-			continue
-		}
-		if trimmed := a.Approach; trimmed != "" && trimmed != domain.AttemptApproachNotReported {
-			closeout = domain.ParseApproachCloseout(trimmed)
-			break
-		}
-	}
+	closeout := dispatch.Conclude(slices.DeleteFunc(slices.Clone(attempts), func(a domain.Attempt) bool {
+		return a.IntentRev != d.Intent.Rev
+	}), rows)
 
 	var stats []domain.FileStat
 	var patchWithheld string

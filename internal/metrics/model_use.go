@@ -18,6 +18,15 @@ import (
 // worker run that actually delivered it. Audit order distinguishes replacement
 // deliveries even when they carry the same artifact or share a clock tick.
 func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, through time.Time) (map[domain.ID]bool, error) {
+	return WorkerFirstPassBy(ctx, r, runs, func(domain.ID) time.Time { return through })
+}
+
+// WorkerFirstPassBy is WorkerFirstPass with a separate end for each dossier; a zero end is open.
+func WorkerFirstPassBy(ctx context.Context, r store.Reader, runs []domain.Run, through func(domain.ID) time.Time) (map[domain.ID]bool, error) {
+	after := func(id domain.ID, at time.Time) bool {
+		end := through(id)
+		return !end.IsZero() && at.After(end)
+	}
 	type revision struct {
 		dossier domain.ID
 		intent  domain.Revision
@@ -61,7 +70,7 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 	failed := make(map[revision]bool)
 	results := make(map[revision]result)
 	for _, row := range rows {
-		if row.DossierID == nil || (!through.IsZero() && row.At.After(through)) {
+		if row.DossierID == nil || after(*row.DossierID, row.At) {
 			continue
 		}
 		id := *row.DossierID
@@ -121,7 +130,7 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 	}
 	for _, v := range verdicts {
 		key := revision{v.DossierID, v.IntentRev}
-		if res, ok := results[key]; ok && v.Decision == domain.DecisionReject && v.DeniedAt == nil &&
+		if res, ok := results[key]; ok && v.Decision == domain.DecisionReject && (v.DeniedAt == nil || after(v.DossierID, *v.DeniedAt)) &&
 			res.hash == v.ArtifactSHA256 && !v.CreatedAt.After(res.confirmed) {
 			failed[key] = true
 		}

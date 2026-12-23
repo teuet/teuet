@@ -655,6 +655,9 @@ const (
 	// warn (SPEC §10.1). The kind stays so alerts opened before that are still recognized
 	// and resolved by the detector sweep.
 	AlertBudgetStop AlertKind = "budget_stop"
+
+	// AlertRuleComparison notifies the supervisor when a rule comparison stops a worse rule or needs a decision.
+	AlertRuleComparison AlertKind = "rule_comparison"
 )
 
 // AlertState tracks an operational inbox alert (SPEC §7.4).
@@ -706,6 +709,7 @@ const (
 	WakeMergeConflict     WakeCause = "merge_conflict"
 	WakePostMergeFailure  WakeCause = "post_merge_failure"
 	WakeUpstreamChanged   WakeCause = "upstream_changed"
+	WakeClosedFindings    WakeCause = "closed_findings"
 	WakeL2Transfer        WakeCause = "l2_transfer"
 	WakeItemStopped       WakeCause = "item_stopped"
 	WakeAwaited           WakeCause = "awaited"
@@ -732,6 +736,7 @@ var WakeRules = map[WakeCause]WakeRule{
 	WakeMergeConflict:     {"send the item back to its worker with the conflict named, up to the rework limit", 0, "", ""},
 	WakePostMergeFailure:  {"repeat the check once", 0, "l2", "the repetition fails too"},
 	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
+	WakeClosedFindings:    {"collect the open findings of closed items by key result", 0, "l2", "ten are open or the oldest is a day old"},
 	WakeAcceptanceFailure: {"", 0, "l2", "a required check fails"},
 	WakeReviewBlock:       {"", 0, "l2", "a review ends without approval"},
 	WakeInconclusive:      {"", 0, "l2", "the evidence does not decide"},
@@ -817,6 +822,7 @@ type CoordinatorDecision struct {
 	Limit        *int              `json:"limit,omitempty"`    // limit
 	CheckID      ID                `json:"check_id,omitempty"` // close_check
 	Commit       string            `json:"commit,omitempty"`   // close_check: the repair L2 found on main
+	Findings     []CommentAnswer   `json:"findings,omitempty"` // closed_findings: act, dismiss or unsure for each
 }
 
 // Reason is why L2 decided as it did, in its own words.

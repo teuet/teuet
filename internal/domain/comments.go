@@ -12,6 +12,7 @@ type PublicationComment struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
+// CommentAnswer is what an agent decided about one external comment or audit finding, and why.
 type CommentAnswer struct {
 	ID       string `json:"id"`
 	Decision string `json:"decision"`

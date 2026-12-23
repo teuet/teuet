@@ -102,7 +102,7 @@ func (s *service) Sweep(ctx context.Context) error {
 			return err
 		}
 		for _, step := range []func() error{
-			c.sweepDetectors, c.sweepFindingAndProposalExpiry, c.sweepBlindSamples,
+			c.sweepDetectors, c.sweepClosedFindings, c.sweepProposalExpiry, c.sweepBlindSamples,
 			c.sweepAuditorTriggers, c.sweepProposerTriggers, c.sweepComparingChanges, c.sweepWaitingProposals, c.sweepRouterRegression,
 		} {
 			if err := step(); err != nil {
@@ -489,6 +489,7 @@ func (c command) sweepDigests() error {
 		addressees = []domain.ID{"fleet"}
 	}
 	tokenWaste := sync.OnceValues(c.tokenWaste)
+	comparisons := sync.OnceValue(c.digestComparisonLine)
 	for _, addressee := range addressees {
 		member, err := c.notificationMember(addressee)
 		if err != nil {
@@ -510,7 +511,8 @@ func (c command) sweepDigests() error {
 				}
 				return waste.DigestLine(addressee)
 			},
-			Kind: inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
+			Supplement: comparisons,
+			Kind:       inbox.DigestDaily, Addressee: addressee, Recipient: recipient, PeriodKey: dailyKey, Now: c.at, Notify: c.s.cfg.Notifier,
 		}); err != nil {
 			return err
 		}
@@ -706,12 +708,7 @@ func (c command) parkInactive(dossiers []domain.Dossier) error {
 	return nil
 }
 
-func (c command) sweepFindingAndProposalExpiry() error {
-	if c.s.cfg.Audit != nil {
-		if _, err := c.s.cfg.Audit.ExpireFindings(c.ctx, c.tx, c.at); err != nil {
-			return err
-		}
-	}
+func (c command) sweepProposalExpiry() error {
 	if c.s.cfg.Evolution != nil {
 		if _, err := c.s.cfg.Evolution.ExpireProposals(c.ctx, c.tx, c.at); err != nil {
 			return err

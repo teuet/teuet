@@ -77,8 +77,11 @@ type ruleMutation struct {
 }
 
 type ruleDecideRequest struct {
+	domain.MessageRelay
 	Keep   bool   `json:"keep"`
 	Reason string `json:"reason,omitempty"`
+	// ActionToken is sent by the web client; deciding twice changes nothing, so it is not recorded.
+	ActionToken string `json:"action_token,omitempty"`
 }
 
 type steerCommand interface {
@@ -185,9 +188,11 @@ func (rt router) writes() {
 		return ruleMutation{Rule: rule, Version: version}, err
 	}, nil)
 	post(rt, "POST /api/v1/rules/{id}/decide", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req ruleDecideRequest) (ruleMutation, error) {
-		rule, version, err := svc.DecideRule(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Keep, req.Reason)
+		rule, version, err := svc.DecideRule(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Keep, req.Reason, req.MessageRelay)
 		return ruleMutation{Rule: rule, Version: version}, err
 	})
+	command(rt, "POST /api/v1/rules/{id}/again", planners, svc.RepeatRule,
+		func(req *kernel.RepeatRuleRequest) *domain.ID { return &req.RuleID })
 	command(rt, "POST /api/v1/autonomy", human, svc.SetAutonomy, nil)
 	command(rt, "POST /api/v1/defects", human, optionalAction(svc, defectCommand.ReportDefect), nil)
 	command(rt, "POST /api/v1/budget", human, optionalCommand(svc, capCommand.SetRollingCap), nil)
