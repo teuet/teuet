@@ -149,17 +149,17 @@ func pageSlice[T any](rows []T, limit, offset int) []T {
 	return slices.Clone(rows[offset:end])
 }
 
-func (tx *testTx) RecentSteers(_ context.Context, dossierID *domain.ID, dissentOnly bool, limit, offset int) ([]domain.Steer, error) {
+func (tx *testTx) RecentSteers(_ context.Context, dossierID *domain.ID, limit, offset int) ([]domain.Steer, error) {
 	rows := slices.DeleteFunc(sortedTeamSteers(tx.steers), func(s domain.Steer) bool {
-		return (dossierID != nil && s.DossierID != *dossierID) || (dissentOnly && s.Disposition != domain.SteerDissent)
+		return dossierID != nil && s.DossierID != *dossierID
 	})
 	return pageSlice(rows, limit, offset), nil
 }
 
-func (tx *testTx) CountSteers(_ context.Context, dossierID *domain.ID, dissentOnly bool) (int, error) {
+func (tx *testTx) CountSteers(_ context.Context, dossierID *domain.ID) (int, error) {
 	n := 0
 	for _, s := range tx.steers {
-		if (dossierID == nil || s.DossierID == *dossierID) && (!dissentOnly || s.Disposition == domain.SteerDissent) {
+		if dossierID == nil || s.DossierID == *dossierID {
 			n++
 		}
 	}
@@ -179,23 +179,6 @@ func (tx *testTx) CountRelayedVerdicts(_ context.Context, dossierID *domain.ID) 
 	n := 0
 	for _, v := range tx.verdicts {
 		if relayedVerdict(v.Provenance) && (dossierID == nil || v.DossierID == *dossierID) {
-			n++
-		}
-	}
-	return n, nil
-}
-
-func (tx *testTx) RecentConflicts(_ context.Context, dossierID *domain.ID, limit, offset int) ([]domain.SteerConflict, error) {
-	rows := slices.Clone(tx.conflicts)
-	slices.SortFunc(rows, func(a, b domain.SteerConflict) int { return recentFirst(a.OpenedAt, a.ID, b.OpenedAt, b.ID) })
-	rows = slices.DeleteFunc(rows, func(c domain.SteerConflict) bool { return dossierID != nil && c.DossierID != *dossierID })
-	return pageSlice(rows, limit, offset), nil
-}
-
-func (tx *testTx) CountConflicts(_ context.Context, dossierID *domain.ID) (int, error) {
-	n := 0
-	for _, c := range tx.conflicts {
-		if dossierID == nil || c.DossierID == *dossierID {
 			n++
 		}
 	}

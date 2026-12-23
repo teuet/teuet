@@ -139,6 +139,9 @@ func TestOKRRestructureRequiresHuman(t *testing.T) {
 		}
 	}
 	equal(t, "nothing moved", f.dossier(d.ID).KRID, f.kr.ID)
+	unwrap(f.svc.IssueToken(ctx, owner, IssueTokenRequest{
+		Owner: owner.ID, Principal: l3, TokenHash: domain.SHA256Hex([]byte("okr-l3-token")),
+	}))(t)
 	unwrap(f.svc.MoveDossier(ctx, l3, d.ID, d.Rev, kr2.ID))(t)
 	check(t, f.svc.EditObjective(ctx, owner, o2.ID, "Milestone"))
 }

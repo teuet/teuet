@@ -851,7 +851,7 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		AsOf:            testTime,
 		Inbox: measured([]domain.InboxGroup{{
 			Addressee: testActor.ID, Tier: domain.InboxP0, RootCauseKey: "audit:" + string(dos1ID),
-			Asks: []domain.Ask{}, Alerts: []domain.Alert{}, Conflicts: []domain.SteerConflict{},
+			Asks: []domain.Ask{}, Alerts: []domain.Alert{},
 			Findings: []domain.AuditFinding{{
 				ID: findID, DossierID: dos1ID, Category: domain.AuditIntentDeviation, Severity: domain.SeverityP0,
 				EvidenceRefs: []string{"ev-1"}, RecommendedAction: "Realign with KR acceptance checks", State: domain.FindingOpen,
@@ -891,7 +891,6 @@ func TestV3ViewsNowDossierGoalsEfficiencyEvolution(t *testing.T) {
 		Verdicts:      []domain.Verdict{},
 		SideEffects:   []domain.SideEffect{},
 		Asks:          []domain.Ask{},
-		Conflicts:     []domain.SteerConflict{},
 		Findings:      []domain.AuditFinding{finding},
 		Cost:          measured(0.45),
 		Evidence:      domain.Evidence{EventIDs: []domain.ID{"ev-dos-1"}, ArtifactHashes: []domain.Hash{}},

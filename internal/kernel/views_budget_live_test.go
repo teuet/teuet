@@ -107,7 +107,7 @@ func TestGoalsDagAndTeamSteersOmitGoalText(t *testing.T) {
 		t.Fatal("DAG node title must be set once its goal text is withheld from the wire")
 	}
 
-	addSteer(f, d.ID, 1, false, f.clock.at)
+	addSteer(f, d.ID, 1, f.clock.at)
 	team := unwrap(f.svc.TeamView(ctx, TeamFilter{}))(t)
 	rawTeam := unwrap(json.Marshal(team))(t)
 	if strings.Contains(string(rawTeam), marker) {
@@ -168,7 +168,7 @@ func TestViewsGzipBudgetLiveShape(t *testing.T) {
 		dossiers = append(dossiers, seedLongGoalDossier(f, i, base.Add(time.Duration(i)*time.Second)))
 	}
 	for i := range teamPageSize {
-		addSteer(f, dossiers[i].ID, i, false, base.Add(time.Duration(i)*time.Minute))
+		addSteer(f, dossiers[i].ID, i, base.Add(time.Duration(i)*time.Minute))
 	}
 
 	goals := unwrap(f.svc.GoalsView(ctx))(t)

@@ -224,8 +224,45 @@ func (s *service) ApplySteer(ctx context.Context, actor domain.Principal, req st
 		if err := validateDecisionSteer(c.ctx, c.tx, req); err != nil {
 			return steer.Result{}, err
 		}
-		effects := steerEffects{command: c, resolution: req.ResolvesConflictID, now: req.Now}
+		d, err := c.tx.Dossier(c.ctx, req.DossierID)
+		if err != nil {
+			return steer.Result{}, err
+		}
+		strangerRemark := false
+		if req.Scope == domain.SteerInfo && !req.Payload.Decision && req.Payload.Replaces == nil {
+			allowed, err := c.mayChangeItem(d.Owner)
+			if err != nil {
+				return steer.Result{}, err
+			}
+			if !allowed {
+				strangerRemark = true
+				req.Live = false
+				req.TargetRunID = nil
+				req.Payload.Remark = true
+			}
+		} else {
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return steer.Result{}, err
+			}
+		}
+		effects := steerEffects{command: c, now: req.Now}
 		result, err := s.steering.Apply(ctx, c.tx, &effects, actor, req, c.at)
+		if err == nil && strangerRemark && result.Steer != nil {
+			hasSup, err := c.hasSupervisor(d.Owner)
+			if err != nil {
+				return steer.Result{}, err
+			}
+			if !hasSup {
+				note := ""
+				if result.Steer.Payload.Note != nil {
+					note = *result.Steer.Payload.Note
+				}
+				msg := fmt.Sprintf("Remark on %s from %s: %s", d.Handle.Handle, actor.ID, note)
+				if err := c.notifyMember(d.Owner, domain.EntitySteer, result.Steer.ID, &d.ID, msg); err != nil {
+					return steer.Result{}, err
+				}
+			}
+		}
 		if err == nil && req.Scope != domain.SteerInfo && (result.Outcome == steer.Applied || result.Steer != nil && result.Steer.AppliedRev != nil) {
 			result.EndedRuns, result.ContinuingRuns = effects.ended, effects.continuing
 			result.OldRouting, result.NewRouting = effects.oldRouting, effects.newRouting
@@ -262,7 +299,6 @@ func validateDecisionSteer(ctx context.Context, tx store.Reader, req steer.Reque
 
 type steerEffects struct {
 	command
-	resolution             *domain.ID
 	now                    bool
 	ended, continuing      []domain.ID
 	oldRouting, newRouting *steer.Routing
@@ -788,17 +824,8 @@ func (c command) resumeWorkerWithApproach(d domain.Dossier, prior *domain.Run, p
 	return c.tx.Dossier(c.ctx, d.ID)
 }
 
-// An authorized owner can close a contest by reaffirming the effective position.
-// The steer processor has checked the open contest before invoking the effect.
-func (c steerEffects) reaffirm(d domain.Dossier, detail domain.EventDetail) (domain.Dossier, error) {
-	if c.resolution == nil {
-		return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
-	}
-	detail.RelatedIDs = append(detail.RelatedIDs, *c.resolution)
-	detail.Changes = []domain.FieldChange{{
-		Field: "steer_conflict", Before: []byte(`"open"`), After: []byte(`"resolved"`),
-	}}
-	return c.save(d, d, domain.EventDossierSteered, detail)
+func (c steerEffects) reaffirm(_ domain.Dossier, _ domain.EventDetail) (domain.Dossier, error) {
+	return domain.Dossier{}, invalid("steer would leave the dossier unchanged")
 }
 
 func (c command) park(d domain.Dossier, reason domain.ParkReason, detail domain.EventDetail) (domain.Dossier, error) {

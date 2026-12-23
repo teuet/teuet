@@ -9,6 +9,7 @@ import (
 
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
 )
@@ -126,7 +127,10 @@ func TestEndedItemWithdrawsItsAsks(t *testing.T) {
 		equal(f.t, "item", f.dossier(d.ID).State, domain.DossierConfirmed)
 	}
 	cancel := func(f *fixture, d domain.Dossier) {
-		f.steer(f.dossier(d.ID), domain.SteerCancel, domain.SteerPayload{})
+		cur := f.dossier(d.ID)
+		unwrap(f.svc.ApplySteer(f.t.Context(), alice, steer.Request{
+			DossierID: cur.ID, BaseRev: &cur.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerCancel,
+		}))(f.t)
 		equal(f.t, "item", f.dossier(d.ID).State, domain.DossierCancelled)
 	}
 	create := func(f *fixture) domain.Dossier {
@@ -306,7 +310,6 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 		domain.AuditRow{EventID: "ev-obs", Kind: domain.EventObservationRecorded, EntityKind: domain.EntityObservation, EntityID: "obs-claimable", At: start},
 		domain.AuditRow{EventID: "ev-unclaimed", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: "claimable", At: start},
 	)
-	f.db.tx.conflicts = []domain.SteerConflict{{ID: "conflict", DossierID: waiting.ID, Owner: owner.ID, OpenedAt: start}}
 	view := unwrap(f.svc.Now(ctx))(t)
 	equal(t, "contract", view.ContractVersion, domain.ReadContractVersion)
 	equal(t, "snapshot time", view.AsOf, start)
@@ -323,7 +326,7 @@ func TestSweepExemptionsAutomaticReactivationAndNow(t *testing.T) {
 		!slices.Equal(claimable.Evidence.ArtifactHashes, []domain.Hash{hash}) {
 		t.Fatalf("claimable evidence = %+v", claimable.Evidence)
 	}
-	equal(t, "one Ask and one contest group", len(*view.Inbox.Value), 2)
+	equal(t, "one Ask group", len(*view.Inbox.Value), 1)
 	waitIndex := slices.IndexFunc(*view.Waiting.Value, func(item domain.DossierWait) bool { return item.DossierID == waiting.ID })
 	if waitIndex < 0 || len((*view.Waiting.Value)[waitIndex].Evidence.EventIDs) == 0 {
 		t.Fatal("dependency wait or evidence absent from Now")

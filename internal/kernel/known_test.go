@@ -55,7 +55,8 @@ func openKnownSQLite(t *testing.T) (store.Store, Service, *manualClock, *[]pushe
 		{Principal: domain.Principal{ID: "alice-l3", Kind: domain.PrincipalL3}, Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("alice-l3-tok"))},
 		{Principal: domain.Principal{ID: "bob-l3", Kind: domain.PrincipalL3}, Owner: bob.ID, TokenHash: domain.SHA256Hex([]byte("bob-l3-tok"))},
 	} {
-		if _, err := svc.IssueToken(t.Context(), alice, tok); err != nil {
+		issuer := domain.Principal{ID: tok.Owner, Kind: domain.PrincipalHuman}
+		if _, err := svc.IssueToken(t.Context(), issuer, tok); err != nil {
 			t.Fatalf("IssueToken %s: %v", tok.Principal.ID, err)
 		}
 	}

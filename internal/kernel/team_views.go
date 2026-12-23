@@ -110,10 +110,10 @@ func effectiveWindowDays(historySince *time.Time, from, to time.Time, requestedD
 // teamDecisionAuditKinds are the audit kinds teamDecisions merges into the Activity feed (SPEC
 // §7.1, §9.9): confirmations, steers, verdicts, finding decisions, and OKR/dossier restructuring.
 var teamDecisionAuditKinds = []domain.EventKind{
-	domain.EventSteerApplied, domain.EventSteerDissentRecorded, domain.EventSteerContested, domain.EventSteerResolved,
+	domain.EventSteerApplied,
 	domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventMemberUpdated, domain.EventMemberJoined,
 	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKRClosed, domain.EventOKRReopened,
-	domain.EventOKRMoved, domain.EventDossierMoved, domain.EventL3JournalSet,
+	domain.EventOKRMoved, domain.EventDossierMoved, domain.EventDossierTransferred, domain.EventL3JournalSet,
 }
 
 // parseTeamCursor decodes one TeamFilter.Cursors entry: an empty cursor starts at the most recent
@@ -237,15 +237,7 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 	if err != nil {
 		return domain.TeamView{}, err
 	}
-	dissentsCursor, err := parseTeamCursor(filter.Cursors[TeamPageDissents])
-	if err != nil {
-		return domain.TeamView{}, err
-	}
 	relayedCursor, err := parseTeamCursor(filter.Cursors[TeamPageRelayed])
-	if err != nil {
-		return domain.TeamView{}, err
-	}
-	conflictsCursor, err := parseTeamCursor(filter.Cursors[TeamPageConflicts])
 	if err != nil {
 		return domain.TeamView{}, err
 	}
@@ -317,29 +309,17 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			ids[member.Member.ID] = true
 		}
 
-		resolveSteer := conflictSteerResolver(ctx, r, byID)
-
 		if unfiltered {
-			steerItems, steerTotal, err := steerPageRows(ctx, r, byID, filter.DossierID, false, steersCursor, teamPageSize)
+			steerItems, steerTotal, err := steerPageRows(ctx, r, byID, filter.DossierID, steersCursor, teamPageSize)
 			if err != nil {
 				return view, err
 			}
 			view.Steers = teamPage(steerItems, steerTotal, steersCursor)
-			dissentItems, dissentTotal, err := steerPageRows(ctx, r, byID, filter.DossierID, true, dissentsCursor, teamPageSize)
-			if err != nil {
-				return view, err
-			}
-			view.Dissents = teamPage(dissentItems, dissentTotal, dissentsCursor)
 			relayedItems, relayedTotal, err := relayedPageRows(ctx, r, byID, at, filter.DossierID, relayedCursor, teamPageSize)
 			if err != nil {
 				return view, err
 			}
 			view.RelayedVerdicts = teamPage(relayedItems, relayedTotal, relayedCursor)
-			conflictItems, conflictTotal, err := conflictPageRows(ctx, r, byID, filter.DossierID, conflictsCursor, teamPageSize, resolveSteer)
-			if err != nil {
-				return view, err
-			}
-			view.Conflicts = teamPage(conflictItems, conflictTotal, conflictsCursor)
 		} else {
 			allSteers, allVerdicts, err := s.teamScanInputs(ctx, r, cursor)
 			if err != nil {
@@ -347,34 +327,17 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 			}
 			matchedSteers := filterSteerRows(allSteers, byID, filter, matchesMember)
 			view.Steers = teamPage(slicePage(matchedSteers, steersCursor), len(matchedSteers), steersCursor)
-			dissentRows := dissentOnlyRows(matchedSteers)
-			view.Dissents = teamPage(slicePage(dissentRows, dissentsCursor), len(dissentRows), dissentsCursor)
 			relayedRows, err := filterRelayedRows(ctx, r, allVerdicts, byID, at, filter, matchesMember)
 			if err != nil {
 				return view, err
 			}
 			view.RelayedVerdicts = teamPage(slicePage(relayedRows, relayedCursor), len(relayedRows), relayedCursor)
-			allConflicts, err := r.Conflicts(ctx, filter.DossierID)
-			if err != nil {
-				return view, err
-			}
-			conflictRows, err := filterConflictRows(allConflicts, byID, filter, matchesMember, resolveSteer)
-			if err != nil {
-				return view, err
-			}
-			view.Conflicts = teamPage(slicePage(conflictRows, conflictsCursor), len(conflictRows), conflictsCursor)
 		}
 		for _, row := range view.Steers.Items {
 			ids[row.ID] = true
 		}
-		for _, row := range view.Dissents.Items {
-			ids[row.ID] = true
-		}
 		for _, row := range view.RelayedVerdicts.Items {
 			ids[row.ID] = true
-		}
-		for _, row := range view.Conflicts.Items {
-			ids[row.Conflict.ID], ids[row.Conflict.PreviousSteerID], ids[row.Conflict.ChallengingSteerID], ids[row.Conflict.EffectiveSteerID] = true, true, true, true
 		}
 
 		// Decisions always needs every matching steer and verdict, not only the page a display
@@ -409,15 +372,14 @@ func (s *service) TeamView(ctx context.Context, filter TeamFilter) (domain.TeamV
 	})
 }
 
-// steerPageRows answers one indexed page of steers (optionally dissent-only) for TeamView's
-// default, unfiltered read (SPEC §14.1): the Team view's Steers and Dissents pages, without
-// loading the rest of the steers table.
-func steerPageRows(ctx context.Context, r store.Reader, byID map[domain.ID]domain.Dossier, dossierID *domain.ID, dissentOnly bool, offset, size int) ([]domain.TeamSteerRow, int, error) {
-	rows, err := r.RecentSteers(ctx, dossierID, dissentOnly, size, offset)
+// steerPageRows answers one indexed page of steers for TeamView's default, unfiltered read
+// (SPEC §14.1), without loading the rest of the steers table.
+func steerPageRows(ctx context.Context, r store.Reader, byID map[domain.ID]domain.Dossier, dossierID *domain.ID, offset, size int) ([]domain.TeamSteerRow, int, error) {
+	rows, err := r.RecentSteers(ctx, dossierID, size, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := r.CountSteers(ctx, dossierID, dissentOnly)
+	total, err := r.CountSteers(ctx, dossierID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -451,77 +413,6 @@ func relayedPageRows(ctx context.Context, r store.Reader, byID map[domain.ID]dom
 	return out, total, nil
 }
 
-// conflictSteerResolver resolves a conflict's Previous/Challenging/Effective steer by id, reading
-// each referenced dossier's own (always small) steer list at most once per TeamView call — bounded
-// by the dossiers the displayed conflicts page names, never the ledger's full steer history (SPEC
-// §14.1, §7.1–§7.2).
-func conflictSteerResolver(ctx context.Context, r store.Reader, byID map[domain.ID]domain.Dossier) func(dossierID, steerID domain.ID) (*domain.TeamSteerRow, error) {
-	cache := map[domain.ID][]domain.Steer{}
-	return func(dossierID, steerID domain.ID) (*domain.TeamSteerRow, error) {
-		if steerID == "" {
-			return nil, nil
-		}
-		list, ok := cache[dossierID]
-		if !ok {
-			var err error
-			list, err = r.Steers(ctx, dossierID)
-			if err != nil {
-				return nil, err
-			}
-			cache[dossierID] = list
-		}
-		for _, s := range list {
-			if s.ID == steerID {
-				row := teamSteer(s, byID[dossierID])
-				return &row, nil
-			}
-		}
-		return nil, nil
-	}
-}
-
-// conflictPageRows answers one indexed page of conflicts for TeamView's default, unfiltered read
-// (SPEC §14.1): the Team view's Conflicts page, without loading the rest of the conflicts table.
-func conflictPageRows(ctx context.Context, r store.Reader, byID map[domain.ID]domain.Dossier, dossierID *domain.ID, offset, size int,
-	resolve func(domain.ID, domain.ID) (*domain.TeamSteerRow, error)) ([]domain.TeamConflictRow, int, error) {
-	rows, err := r.RecentConflicts(ctx, dossierID, size, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	total, err := r.CountConflicts(ctx, dossierID)
-	if err != nil {
-		return nil, 0, err
-	}
-	out := make([]domain.TeamConflictRow, 0, len(rows))
-	for _, conflict := range rows {
-		row, err := conflictRow(conflict, byID, resolve)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, row)
-	}
-	return out, total, nil
-}
-
-func conflictRow(conflict domain.SteerConflict, byID map[domain.ID]domain.Dossier, resolve func(domain.ID, domain.ID) (*domain.TeamSteerRow, error)) (domain.TeamConflictRow, error) {
-	previous, err := resolve(conflict.DossierID, conflict.PreviousSteerID)
-	if err != nil {
-		return domain.TeamConflictRow{}, err
-	}
-	challenging, err := resolve(conflict.DossierID, conflict.ChallengingSteerID)
-	if err != nil {
-		return domain.TeamConflictRow{}, err
-	}
-	effective, err := resolve(conflict.DossierID, conflict.EffectiveSteerID)
-	if err != nil {
-		return domain.TeamConflictRow{}, err
-	}
-	return domain.TeamConflictRow{
-		Conflict: conflict, DossierGoal: redact(byID[conflict.DossierID].Intent.Goal), DossierTitle: redact(byID[conflict.DossierID].DisplayTitle()),
-		PreviousSteer: previous, ChallengingSteer: challenging, EffectiveSteer: effective, Open: conflict.ResolvedAt == nil,
-	}, nil
-}
-
 // filterSteerRows is the in-memory fallback TeamView uses once a member or window filter rules
 // out the indexed steersPageRows query (SPEC §14.1): every steer matching filter and matches,
 // newest first. Decisions always reads this (with matches and window trivially true when filter
@@ -538,16 +429,6 @@ func filterSteerRows(all []domain.Steer, byID map[domain.ID]domain.Dossier, filt
 			continue
 		}
 		out = append(out, teamSteer(event, byID[event.DossierID]))
-	}
-	return out
-}
-
-func dissentOnlyRows(rows []domain.TeamSteerRow) []domain.TeamSteerRow {
-	out := []domain.TeamSteerRow{}
-	for _, row := range rows {
-		if row.Disposition == domain.SteerDissent {
-			out = append(out, row)
-		}
 	}
 	return out
 }
@@ -572,39 +453,6 @@ func filterRelayedRows(ctx context.Context, r store.Reader, all []domain.Verdict
 		if matches(v.Principal, row.OnBehalfOf, v.DossierID) {
 			out = append(out, row)
 		}
-	}
-	return out, nil
-}
-
-// filterConflictRows is the in-memory fallback for Conflicts once a member or window filter rules
-// out conflictPageRows (SPEC §14.1); all is already scoped to filter.DossierID by its own fetch.
-func filterConflictRows(all []domain.SteerConflict, byID map[domain.ID]domain.Dossier, filter TeamFilter,
-	matches func(domain.Principal, *domain.ID, domain.ID) bool, resolve func(domain.ID, domain.ID) (*domain.TeamSteerRow, error)) ([]domain.TeamConflictRow, error) {
-	sorted := slices.Clone(all)
-	slices.SortFunc(sorted, func(a, b domain.SteerConflict) int { return recentFirst(a.OpenedAt, a.ID, b.OpenedAt, b.ID) })
-	out := []domain.TeamConflictRow{}
-	for _, conflict := range sorted {
-		previous, err := resolve(conflict.DossierID, conflict.PreviousSteerID)
-		if err != nil {
-			return nil, err
-		}
-		challenging, err := resolve(conflict.DossierID, conflict.ChallengingSteerID)
-		if err != nil {
-			return nil, err
-		}
-		matchesSide := func(row *domain.TeamSteerRow) bool {
-			return row != nil && matches(row.Author, row.OnBehalfOf, row.DossierID)
-		}
-		if (filter.MemberID != nil && *filter.MemberID != conflict.Owner && !matchesSide(previous) && !matchesSide(challenging)) ||
-			(!metrics.InWindow(conflict.OpenedAt, filter.Window) && (conflict.ResolvedAt == nil || !metrics.InWindow(*conflict.ResolvedAt, filter.Window))) {
-			continue
-		}
-		row, err := conflictRow(conflict, byID, resolve)
-		if err != nil {
-			return nil, err
-		}
-		row.PreviousSteer, row.ChallengingSteer = previous, challenging
-		out = append(out, row)
 	}
 	return out, nil
 }
@@ -719,7 +567,7 @@ func teamSteer(event domain.Steer, d domain.Dossier) domain.TeamSteerRow {
 	return domain.TeamSteerRow{
 		ID: event.ID, DossierID: event.DossierID, DossierTitle: redact(d.DisplayTitle()), Author: event.Author,
 		OnBehalfOf: event.OnBehalfOf, SourceMsgID: redact(event.SourceMsgID), Kind: event.Kind, Scope: event.Scope,
-		BaseRev: event.BaseRev, AppliedRev: event.AppliedRev, Overrides: domain.NonNilSlice(event.Overrides), Summary: redact(summary),
+		BaseRev: event.BaseRev, AppliedRev: event.AppliedRev, Summary: redact(summary),
 		Disposition: event.Disposition, Unsolicited: event.Unsolicited, CreatedAt: event.CreatedAt,
 	}
 }

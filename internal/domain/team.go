@@ -204,7 +204,6 @@ type TeamSteerRow struct {
 	Scope        SteerScope       `json:"scope"`
 	BaseRev      *Revision        `json:"base_rev,omitempty"`
 	AppliedRev   *Revision        `json:"applied_rev,omitempty"`
-	Overrides    []ID             `json:"overrides"`
 	Summary      string           `json:"summary"`
 	Disposition  SteerDisposition `json:"disposition"`
 	Unsolicited  bool             `json:"unsolicited"`
@@ -266,17 +265,6 @@ type TeamPage[T any] struct {
 	NextCursor string `json:"next_cursor,omitempty"`
 }
 
-// TeamConflictRow projects one multi-L3 conflict with its participating steer positions (SPEC §7.1–§7.2, §14.1).
-type TeamConflictRow struct {
-	Conflict         SteerConflict `json:"conflict"`
-	DossierGoal      string        `json:"dossier_goal"`
-	DossierTitle     string        `json:"dossier_title"`
-	PreviousSteer    *TeamSteerRow `json:"previous_steer,omitempty"`
-	ChallengingSteer *TeamSteerRow `json:"challenging_steer,omitempty"`
-	EffectiveSteer   *TeamSteerRow `json:"effective_steer,omitempty"`
-	Open             bool          `json:"open"`
-}
-
 // TeamView is the L0-computed sixth visibility view answering "What each person and L3 did in whose name"
 // (SPEC §1.3 K4, §7.1–§7.6, §9.9, §14.1–§14.2).
 type TeamView struct {
@@ -284,16 +272,13 @@ type TeamView struct {
 	AsOf            time.Time          `json:"as_of"`
 	Members         []TeamMemberStatus `json:"members"`
 	Nodes           []NodeStatus       `json:"nodes"`
-	// Steers, Decisions, RelayedVerdicts, Conflicts and Dissents are history lists capped to their
-	// most recent page (SPEC §14.1): the client's "Show more" fetches the next page with the
-	// TeamFilter.Cursors entry TeamPage.NextCursor gave it. Members, Nodes and the cost headline
-	// below are always complete.
-	Steers          TeamPage[TeamSteerRow]    `json:"steers"`
-	Decisions       TeamPage[TeamDecision]    `json:"decisions"`
-	RelayedVerdicts TeamPage[TeamVerdictRow]  `json:"relayed_verdicts"`
-	Conflicts       TeamPage[TeamConflictRow] `json:"conflicts"`
-	Dissents        TeamPage[TeamSteerRow]    `json:"dissents"`
-	Evidence        Evidence                  `json:"evidence"`
+	// Steers, Decisions and RelayedVerdicts are history lists capped to their most recent page
+	// (SPEC §14.1): the client's "Show more" fetches the next page with the TeamFilter.Cursors
+	// entry TeamPage.NextCursor gave it. Members, Nodes and the cost headline below are complete.
+	Steers          TeamPage[TeamSteerRow]   `json:"steers"`
+	Decisions       TeamPage[TeamDecision]   `json:"decisions"`
+	RelayedVerdicts TeamPage[TeamVerdictRow] `json:"relayed_verdicts"`
+	Evidence        Evidence                 `json:"evidence"`
 	// CostPerConfirmedItem is the same confirmed-item cost metric Insights' own verdict strip
 	// reports (metrics.CostPerConfirmed), measured over the trailing CostWindowDays. It is carried
 	// here, not only on the Efficiency view, so Fleet's headline can show it without ever
@@ -319,7 +304,6 @@ type BriefTotals struct {
 	Objectives    ListCount `json:"objectives"`
 	Escalations   ListCount `json:"escalations"`
 	OpenAsks      ListCount `json:"open_asks"`
-	OpenConflicts ListCount `json:"open_conflicts"`
 	OpenFindings  ListCount `json:"open_findings"`
 	RecentRelayed ListCount `json:"recent_relayed"`
 }
@@ -333,7 +317,6 @@ type L3Brief struct {
 	Objectives      []BriefObjective `json:"objectives"`
 	Escalations     []DossierWait    `json:"escalations"`
 	OpenAsks        []Ask            `json:"open_asks"`
-	OpenConflicts   []SteerConflict  `json:"open_conflicts"`
 	OpenFindings    []BriefFinding   `json:"open_findings"`
 	RecentRelayed   []TeamVerdictRow `json:"recent_relayed"`
 	Totals          BriefTotals      `json:"totals"`

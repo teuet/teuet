@@ -172,7 +172,7 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 			}
 		}
 
-		// 3. Human steer overriding a non-human steer (AI decision overturn, SPEC §6.2, §13.2).
+		// 3. Human steer correcting a non-human steer in the same scope (AI decision overturn, SPEC §6.2, §13.2).
 		steers, err := r.Steers(ctx, d.ID)
 		if err != nil {
 			return nil, fmt.Errorf("read steers for %s: %w", d.ID, err)
@@ -181,12 +181,11 @@ func (e *engine) collectSignals(ctx context.Context, r store.Reader, dossiers []
 			steersByID[s.ID] = s
 		}
 		for _, s := range steers {
-			if !metrics.InWindow(s.CreatedAt, w) || s.Author.Kind != domain.PrincipalHuman || len(s.Overrides) == 0 {
+			if !metrics.InWindow(s.CreatedAt, w) || s.Author.Kind != domain.PrincipalHuman || s.Kind != domain.SteerStateMutating {
 				continue
 			}
-			for _, ovID := range s.Overrides {
-				prev, ok := steersByID[ovID]
-				if ok && prev.DossierID == d.ID && metrics.HumanSteerOverrides(prev, s) {
+			for _, prev := range steers {
+				if metrics.HumanSteerOverrides(prev, s) {
 					cb.add(SignalAIOverturn, fmt.Sprintf("ai_overturn:steer:%s", s.Scope), 1.0, d.ID, fmt.Sprintf("steer:%s", s.ID))
 					break
 				}

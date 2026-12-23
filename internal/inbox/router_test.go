@@ -27,13 +27,12 @@ func TestAggregateEmpty(t *testing.T) {
 	}
 }
 
-func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
+func TestAggregateRootCauseTiers(t *testing.T) {
 	now := epoch
 	soon := now.Add(inbox.P1DigestInterval)
 	later := soon.Add(time.Microsecond)
 	pool := domain.ID("pool-a")
 	cause := "(quota_exhausted, pool-a)"
-	resolved := now.Add(-time.Hour)
 	db := &mem{
 		asks: []domain.Ask{
 			ask("ask-b", domain.AskProductTradeoff, owner, cause, domain.InboxP1, []domain.ID{"d2", "d1"}, later, domain.AskOpen),
@@ -42,11 +41,6 @@ func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
 			ask("ask-closed", domain.AskAuthorization, owner, cause, domain.InboxP0, []domain.ID{"d1"}, soon, domain.AskAnswered),
 			ask("ask-solo", domain.AskAuthorization, owner, "", domain.InboxP1, []domain.ID{"d4"}, later, domain.AskOpen),
 			ask("ask-other", domain.AskProductTradeoff, other, cause, domain.InboxP1, []domain.ID{"d9"}, later, domain.AskOpen),
-		},
-		conflicts: []domain.SteerConflict{
-			{ID: "conflict-open", DossierID: "d5", Owner: owner, OpenedAt: now},
-			{ID: "conflict-resolved", DossierID: "d6", Owner: owner, OpenedAt: now, ResolvedAt: &resolved},
-			{ID: "conflict-dissent", DossierID: "d7", Owner: owner, OpenedAt: now, ResolvedAt: &resolved},
 		},
 		alerts: []domain.Alert{
 			alert("alert-failover", domain.AlertFailover, owner, cause, domain.InboxP1, []domain.ID{"d2"}, &pool),
@@ -58,10 +52,6 @@ func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
 		events: []domain.AuditRow{
 			{EventID: "ev-ask-a", Kind: domain.EventAskOpened, EntityKind: domain.EntityAsk, EntityID: "ask-a"},
 			{EventID: "ev-ask-b", Kind: domain.EventAskOpened, EntityKind: domain.EntityAsk, EntityID: "ask-b"},
-			{EventID: "ev-open", Kind: domain.EventSteerContested, EntityKind: domain.EntityConflict, EntityID: "conflict-open"},
-			{EventID: "ev-dissent-steer", Kind: domain.EventSteerDissentRecorded, EntityKind: domain.EntitySteer, EntityID: "steer-lost", Detail: domain.EventDetail{RelatedIDs: []domain.ID{"conflict-dissent"}}},
-			{EventID: "ev-dissent", Kind: domain.EventSteerResolved, EntityKind: domain.EntityConflict, EntityID: "conflict-dissent", Detail: domain.EventDetail{ReasonCode: "owner_precedence"}},
-			{EventID: "ev-resolved", Kind: domain.EventSteerResolved, EntityKind: domain.EntityConflict, EntityID: "conflict-resolved"},
 			{EventID: "ev-failover", Kind: domain.EventAlertOpened, EntityKind: domain.EntityAlert, EntityID: "alert-failover"},
 		},
 	}
@@ -70,19 +60,17 @@ func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(groups) != 9 {
-		t.Fatalf("groups = %d, want 9: %#v", len(groups), summarize(groups))
+	if len(groups) != 7 {
+		t.Fatalf("groups = %d, want 7: %#v", len(groups), summarize(groups))
 	}
 	// P0, then P1, then FYI. Ties break by addressee, root cause, and item id.
-	assertGroup(t, groups[0], owner, cause, domain.InboxP0, []domain.ID{"ask-a", "ask-b"}, nil, []domain.ID{"alert-failover"}, []domain.ID{"d1", "d2"}, []domain.ID{"ev-ask-a", "ev-ask-b", "ev-failover"})
-	assertGroup(t, groups[1], owner, "deadman:daily", domain.InboxP0, nil, nil, []domain.ID{"alert-deadman"}, nil, nil)
-	assertGroup(t, groups[2], other, "budget:team", domain.InboxP0, nil, nil, []domain.ID{"alert-stop"}, []domain.ID{"d8"}, nil)
-	assertGroup(t, groups[3], owner, "", domain.InboxP1, []domain.ID{"ask-solo"}, nil, nil, []domain.ID{"d4"}, nil)
-	assertGroup(t, groups[4], owner, "", domain.InboxP1, nil, []domain.ID{"conflict-dissent"}, nil, []domain.ID{"d7"}, []domain.ID{"ev-dissent", "ev-dissent-steer"})
-	assertGroup(t, groups[5], owner, "", domain.InboxP1, nil, []domain.ID{"conflict-open"}, nil, []domain.ID{"d5"}, []domain.ID{"ev-open"})
-	assertGroup(t, groups[6], other, cause, domain.InboxP1, []domain.ID{"ask-other"}, nil, nil, []domain.ID{"d9"}, nil)
-	assertGroup(t, groups[7], other, "", domain.InboxFYI, []domain.ID{"ask-fyi"}, nil, nil, []domain.ID{"d3"}, nil)
-	assertGroup(t, groups[8], other, "budget:warn", domain.InboxFYI, nil, nil, []domain.ID{"alert-warn"}, nil, nil)
+	assertGroup(t, groups[0], owner, cause, domain.InboxP0, []domain.ID{"ask-a", "ask-b"}, []domain.ID{"alert-failover"}, []domain.ID{"d1", "d2"}, []domain.ID{"ev-ask-a", "ev-ask-b", "ev-failover"})
+	assertGroup(t, groups[1], owner, "deadman:daily", domain.InboxP0, nil, []domain.ID{"alert-deadman"}, nil, nil)
+	assertGroup(t, groups[2], other, "budget:team", domain.InboxP0, nil, []domain.ID{"alert-stop"}, []domain.ID{"d8"}, nil)
+	assertGroup(t, groups[3], owner, "", domain.InboxP1, []domain.ID{"ask-solo"}, nil, []domain.ID{"d4"}, nil)
+	assertGroup(t, groups[4], other, cause, domain.InboxP1, []domain.ID{"ask-other"}, nil, []domain.ID{"d9"}, nil)
+	assertGroup(t, groups[5], other, "", domain.InboxFYI, []domain.ID{"ask-fyi"}, nil, []domain.ID{"d3"}, nil)
+	assertGroup(t, groups[6], other, "budget:warn", domain.InboxFYI, nil, []domain.ID{"alert-warn"}, nil, nil)
 
 	failover := groups[0].Alerts[0]
 	if failover.ID != "alert-failover" || failover.PoolID == nil || *failover.PoolID != pool {
@@ -92,9 +80,6 @@ func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
 		if slices.ContainsFunc(group.Asks, func(ask domain.Ask) bool { return ask.ID == "ask-closed" }) {
 			t.Fatal("answered Ask remained in the inbox")
 		}
-		if slices.ContainsFunc(group.Conflicts, func(conflict domain.SteerConflict) bool { return conflict.ID == "conflict-resolved" }) {
-			t.Fatal("resolved contest remained without a dissent")
-		}
 		if slices.ContainsFunc(group.Alerts, func(alert domain.Alert) bool { return alert.ID == "alert-closed" }) {
 			t.Fatal("resolved alert remained in the inbox")
 		}
@@ -103,7 +88,7 @@ func TestAggregateRootCauseTiersAndDissents(t *testing.T) {
 
 func TestAggregateReadErrorsAndCancel(t *testing.T) {
 	broken := errors.New("fixture read failure")
-	for _, stage := range []string{"Asks", "conflicts", "alerts", "audit findings", "inbox evidence"} {
+	for _, stage := range []string{"Asks", "alerts", "audit findings", "inbox evidence"} {
 		t.Run(stage, func(t *testing.T) {
 			_, err := inbox.New(nil).Aggregate(t.Context(), &mem{fail: stage, err: broken}, epoch)
 			if !errors.Is(err, broken) || !strings.Contains(err.Error(), stage) {
@@ -427,15 +412,14 @@ func (p *pushes) call(_ context.Context, tier domain.InboxTier, text string) (bo
 
 type mem struct {
 	store.Tx
-	asks      []domain.Ask
-	conflicts []domain.SteerConflict
-	alerts    []domain.Alert
-	findings  []domain.AuditFinding
-	digests   []domain.Digest
-	dossiers  map[domain.ID]domain.Dossier
-	events    []domain.AuditRow
-	fail      string
-	err       error
+	asks     []domain.Ask
+	alerts   []domain.Alert
+	findings []domain.AuditFinding
+	digests  []domain.Digest
+	dossiers map[domain.ID]domain.Dossier
+	events   []domain.AuditRow
+	fail     string
+	err      error
 }
 
 func (m *mem) read(stage string) error {
@@ -456,10 +440,6 @@ func (m *mem) Ask(_ context.Context, id domain.ID) (domain.Ask, error) {
 		}
 	}
 	return domain.Ask{}, store.ErrNotFound
-}
-
-func (m *mem) Conflicts(_ context.Context, _ *domain.ID) ([]domain.SteerConflict, error) {
-	return append([]domain.SteerConflict{}, m.conflicts...), m.read("conflicts")
 }
 
 func (m *mem) Alerts(_ context.Context, state *domain.AlertState) ([]domain.Alert, error) {
@@ -588,16 +568,15 @@ func idsOfFindings(findings []domain.AuditFinding) []domain.ID {
 	return out
 }
 
-func assertGroup(t *testing.T, group domain.InboxGroup, addressee domain.ID, cause string, tier domain.InboxTier, asks, conflicts, alerts, dossiers, events []domain.ID) {
+func assertGroup(t *testing.T, group domain.InboxGroup, addressee domain.ID, cause string, tier domain.InboxTier, asks, alerts, dossiers, events []domain.ID) {
 	t.Helper()
 	if group.Addressee != addressee || group.RootCauseKey != cause || group.Tier != tier ||
 		!slices.Equal(idsOfAsks(group.Asks), orEmpty(asks)) ||
-		!slices.Equal(idsOfConflicts(group.Conflicts), orEmpty(conflicts)) ||
 		!slices.Equal(idsOfAlerts(group.Alerts), orEmpty(alerts)) ||
 		!slices.Equal(group.DossierIDs, orEmpty(dossiers)) ||
 		!slices.Equal(group.Evidence.EventIDs, orEmpty(events)) {
-		t.Fatalf("group = addressee %s cause %q tier %s asks %v conflicts %v alerts %v dossiers %v events %v",
-			group.Addressee, group.RootCauseKey, group.Tier, idsOfAsks(group.Asks), idsOfConflicts(group.Conflicts),
+		t.Fatalf("group = addressee %s cause %q tier %s asks %v alerts %v dossiers %v events %v",
+			group.Addressee, group.RootCauseKey, group.Tier, idsOfAsks(group.Asks),
 			idsOfAlerts(group.Alerts), group.DossierIDs, group.Evidence.EventIDs)
 	}
 }
@@ -613,14 +592,6 @@ func idsOfAsks(asks []domain.Ask) []domain.ID {
 	out := make([]domain.ID, len(asks))
 	for i, ask := range asks {
 		out[i] = ask.ID
-	}
-	return out
-}
-
-func idsOfConflicts(conflicts []domain.SteerConflict) []domain.ID {
-	out := make([]domain.ID, len(conflicts))
-	for i, conflict := range conflicts {
-		out[i] = conflict.ID
 	}
 	return out
 }

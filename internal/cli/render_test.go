@@ -42,17 +42,13 @@ func TestNow(t *testing.T) {
 		Deadline: testTime.Add(time.Hour), DossierIDs: []domain.ID{waiting}, State: domain.AskOpen,
 		Question: "Ready to ship?", Options: []string{"yes", "no"},
 	}
-	conflict := domain.SteerConflict{
-		ID: "id-conf-000conf2222", DossierID: waiting,
-		EffectiveSteerID: "id-steer-00effe3333", ChallengingSteerID: "id-steer-00chal4444",
-	}
 	parkReason := &domain.ParkReason{Kind: domain.ParkSteer, Text: "Pause work"}
 	ops := &projection{
 		view: domain.NowView{
 			ContractVersion: domain.ReadContractVersion, AsOf: testTime,
 			Inbox: measured([]domain.InboxGroup{{
 				Addressee: testActor.ID, Tier: "P1", RootCauseKey: "acceptance", DossierIDs: []domain.ID{waiting},
-				Asks: []domain.Ask{ask}, Conflicts: []domain.SteerConflict{conflict}, Alerts: []domain.Alert{},
+				Asks: []domain.Ask{ask}, Alerts: []domain.Alert{},
 				Evidence: domain.Evidence{EventIDs: []domain.ID{"ask-event"}, ArtifactHashes: []domain.Hash{}},
 			}}),
 			Waiting: measured([]domain.DossierWait{
@@ -120,8 +116,8 @@ func TestNow(t *testing.T) {
 	if row := group.Asks[0]; row.ID != ask.ID || row.Kind != ask.Kind || row.Tier != ask.Tier || row.Deadline != ask.Deadline || !reflect.DeepEqual(row.DossierIDs, ask.DossierIDs) {
 		t.Fatalf("Ask row = %+v", row)
 	}
-	if group.Conflicts[0] != conflict || !reflect.DeepEqual(group.Evidence.EventIDs, []domain.ID{"ask-event"}) {
-		t.Fatalf("inbox evidence or contest changed: %+v", group)
+	if !reflect.DeepEqual(group.Evidence.EventIDs, []domain.ID{"ask-event"}) {
+		t.Fatalf("inbox evidence changed: %+v", group)
 	}
 	wait := (*got.Waiting.Value)[0]
 	if wait.DossierID != waiting || wait.State != domain.DossierOpen || wait.WaitingOn != domain.WaitNode || wait.Evidence.EventIDs[0] != "tier-wait-event" {

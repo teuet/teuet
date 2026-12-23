@@ -10,7 +10,6 @@ import (
 
 func TestWhoMayChangeAnOrder(t *testing.T) {
 	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
-	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	l3 := domain.Principal{ID: "supervisor", Kind: domain.PrincipalL3}
 	peer := domain.Principal{ID: "other-supervisor", Kind: domain.PrincipalL3}
 	l2 := domain.Principal{ID: "coordinator-run", Kind: domain.PrincipalRun}
@@ -21,7 +20,6 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 		change domain.Principal
 		ok     bool
 	}{
-		{"person keeps from person", alice, false, bob, false},
 		{"person keeps from supervisor", alice, false, l3, false},
 		{"person keeps from coordinator", alice, false, l2, false},
 		{"person changes own", alice, true, alice, true},
@@ -30,13 +28,23 @@ func TestWhoMayChangeAnOrder(t *testing.T) {
 		{"pin holds against coordinator", l3, true, l2, false},
 		{"pin holds against supervisor", l3, true, peer, false},
 		{"pin yields to its author", l3, true, l3, true},
-		{"pin yields to person", l3, true, bob, true},
+		{"pin yields to person", l3, true, alice, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := t.Context()
+			for _, sup := range []domain.Principal{l3, peer} {
+				unwrap(f.svc.IssueToken(ctx, alice, IssueTokenRequest{
+					Owner: alice.ID, Principal: sup, TokenHash: domain.SHA256Hex([]byte(sup.ID)),
+				}))(t)
+			}
 			put(&f.db.tx.runs, l2.ID, domain.Run{ID: l2.ID, Role: domain.RunCoordinator, ShardKey: "KR:" + string(f.kr.ID) + "#1", LeaseEpoch: 1, StartedAt: f.clock.at})
-			first, later := f.create(), f.create()
+			createOwned := func() domain.Dossier {
+				draft := f.draft()
+				draft.Owner = alice.ID
+				return unwrap(f.svc.CreateDossier(ctx, alice, draft))(t)
+			}
+			first, later := createOwned(), createOwned()
 			change := func(by domain.Principal, set domain.Setting, most int, after ...domain.ID) [3]error {
 				_, order := f.svc.SetDependencies(ctx, by, later.ID, f.dossier(later.ID).Rev, domain.Order{After: after, Setting: set})
 				_, place := f.svc.SetFirst(ctx, by, later.ID, set)

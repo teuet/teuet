@@ -29,7 +29,7 @@ func (s *service) RecordVerdict(ctx context.Context, actor domain.Principal, req
 				return domain.Verdict{}, ErrForbidden
 			}
 		case domain.VerdictAgent:
-			if actor.Kind != domain.PrincipalRun || req.AskID != nil || req.ResolvesConflictID != nil {
+			if actor.Kind != domain.PrincipalRun || req.AskID != nil {
 				return domain.Verdict{}, ErrForbidden
 			}
 		default:
@@ -86,10 +86,6 @@ func verdictReferences(req VerdictRequest) (code string, refs []domain.ID) {
 	if req.AskID != nil {
 		code = "ask_answer"
 		refs = append(refs, *req.AskID)
-	}
-	if req.ResolvesConflictID != nil {
-		code = strings.TrimPrefix(code+"_conflict_resolution", "_")
-		refs = append(refs, *req.ResolvesConflictID)
 	}
 	return code, refs
 }
@@ -192,14 +188,6 @@ func (c command) recordVerdict(req VerdictRequest, verify func(time.Time) bool) 
 		(v.Decision == domain.DecisionReject || v.Decision == domain.DecisionModify)
 	if err := c.tx.InsertVerdict(c.ctx, v, ev); err != nil {
 		return domain.Verdict{}, err
-	}
-	if req.ResolvesConflictID != nil {
-		if c.s.steering == nil {
-			return domain.Verdict{}, invalid("steering is unavailable")
-		}
-		if err := c.s.steering.ResolveByVerdict(c.ctx, c.tx, *req.ResolvesConflictID, v); err != nil {
-			return domain.Verdict{}, err
-		}
 	}
 	if req.AskID != nil {
 		if _, err := c.closeAsk(ask, domain.AskAnswered, nil, &v.ID, false, d.ID); err != nil {

@@ -8,38 +8,32 @@ import (
 	"github.com/teuet/teuet/internal/domain"
 )
 
-// addSteer injects one steer directly into the fake ledger (bypassing ApplySteer, the same shortcut
-// fleet_test.go already uses for conflicts): fast enough to seed hundreds of rows, and sufficient
-// since this test only exercises TeamView's read path.
-func addSteer(f *fixture, dossierID domain.ID, seq int, dissent bool, at time.Time) domain.Steer {
-	disposition := domain.SteerApplied
-	if dissent {
-		disposition = domain.SteerDissent
-	}
+// addSteer injects one steer directly into the fake ledger: fast enough to seed hundreds of rows,
+// and sufficient since this test only exercises TeamView's read path.
+func addSteer(f *fixture, dossierID domain.ID, seq int, at time.Time) domain.Steer {
 	s := domain.Steer{
 		ID: domain.ID(fmt.Sprintf("steer-%04d", seq)), DossierID: dossierID,
 		Author: domain.Principal{ID: "l3-session", Kind: domain.PrincipalL3},
 		Kind:   domain.SteerAppendOnly, Scope: domain.SteerInfo,
 		Payload:     domain.SteerPayload{Note: ptr(fmt.Sprintf("note %d", seq))},
-		Disposition: disposition, CreatedAt: at,
+		Disposition: domain.SteerApplied, CreatedAt: at,
 	}
 	f.db.tx.steers = append(f.db.tx.steers, s)
 	return s
 }
 
 // TestTeamViewPaginatesHistory covers dossier goal requirement 1 (and requirement 3's contract):
-// the Team view answers its Steers and Dissents history lists one page at a time, newest first,
+// the Team view answers its Steers history list one page at a time, newest first,
 // with the true total and a cursor for "Show more" — not the full history in one response.
 func TestTeamViewPaginatesHistory(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	d := f.create()
 	const total = 75
-	const dissents = 3
 	var all []domain.Steer
 	for i := range total {
 		at := f.clock.at.Add(time.Duration(i) * time.Minute)
-		all = append(all, addSteer(f, d.ID, i, i < dissents, at))
+		all = append(all, addSteer(f, d.ID, i, at))
 	}
 
 	page1 := unwrap(f.svc.TeamView(ctx, TeamFilter{}))(t)
@@ -56,12 +50,6 @@ func TestTeamViewPaginatesHistory(t *testing.T) {
 	equal(t, "total stays the same across pages", page2.Steers.Total, total)
 	equal(t, "no further page", page2.Steers.NextCursor, "")
 	equal(t, "page two picks up right after page one", page2.Steers.Items[0].ID, all[total-teamPageSize-1].ID)
-
-	// Dissents page independently of Steers: only the dissenting rows, same cursor contract.
-	dissentPage := unwrap(f.svc.TeamView(ctx, TeamFilter{}))(t)
-	equal(t, "dissent total", dissentPage.Dissents.Total, dissents)
-	equal(t, "dissents fit on one page", len(dissentPage.Dissents.Items), dissents)
-	equal(t, "dissents page has no further cursor", dissentPage.Dissents.NextCursor, "")
 }
 
 // TestTeamViewBoundedWorkLiveSize covers dossier goal requirement 2 (REVISION: deterministic
@@ -84,7 +72,7 @@ func TestTeamViewBoundedWorkLiveSize(t *testing.T) {
 	}
 	base := f.clock.at
 	for i := range steerCount {
-		addSteer(f, dossiers[i%dossierCount].ID, i, false, base.Add(time.Duration(i)*time.Second))
+		addSteer(f, dossiers[i%dossierCount].ID, i, base.Add(time.Duration(i)*time.Second))
 	}
 
 	f.db.tx.teamScanCalls = 0
@@ -93,9 +81,7 @@ func TestTeamViewBoundedWorkLiveSize(t *testing.T) {
 	// Bounded payload: every history list caps to one page regardless of the ledger's live size.
 	equal(t, "steers page bounded", len(first.Steers.Items), teamPageSize)
 	equal(t, "steers total is the true count", first.Steers.Total, steerCount)
-	equal(t, "dissents page bounded", len(first.Dissents.Items) <= teamPageSize, true)
 	equal(t, "relayed verdicts page bounded", len(first.RelayedVerdicts.Items) <= teamPageSize, true)
-	equal(t, "conflicts page bounded", len(first.Conflicts.Items) <= teamPageSize, true)
 	equal(t, "decisions page bounded", len(first.Decisions.Items) <= teamPageSize, true)
 
 	afterFirst := f.db.tx.teamScanCalls

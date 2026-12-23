@@ -106,6 +106,15 @@ func (s *service) SetAlias(ctx context.Context, actor domain.Principal, kind dom
 		return invalid("alias must be 2-32 lowercase letters, digits, or hyphens, starting with a letter, and not start with id-")
 	}
 	return s.restructure(ctx, actor, func(c command) error {
+		if kind == domain.EntityDossier {
+			d, err := c.tx.Dossier(c.ctx, id)
+			if err != nil {
+				return err
+			}
+			if err := c.requireMayChangeItem(d.Owner); err != nil {
+				return err
+			}
+		}
 		current, taken, err := c.aliases(kind, id, alias)
 		if err != nil || current == alias {
 			return err

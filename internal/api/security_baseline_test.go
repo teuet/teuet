@@ -295,7 +295,7 @@ func TestSecurityBaselineMemberCannotActAsOther(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate member-b token: %v", err)
 	}
-	if _, err := f.svc.IssueToken(ctx, f.owner, kernel.IssueTokenRequest{Principal: memberB, Owner: memberB.ID, TokenHash: memberBHash}); err != nil {
+	if _, err := f.svc.IssueToken(ctx, memberB, kernel.IssueTokenRequest{Principal: memberB, Owner: memberB.ID, TokenHash: memberBHash}); err != nil {
 		t.Fatalf("issue member-b token: %v", err)
 	}
 

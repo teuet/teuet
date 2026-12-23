@@ -68,29 +68,33 @@ func (s *service) WaitInbox(ctx context.Context, actor domain.Principal, req Wai
 	}
 }
 
-// resolveWaitOwner mirrors L3Brief: an explicit Owner is used as given, otherwise an L3 token
-// resolves to its human owner and any other principal is its own owner (SPEC §7.6).
-func (s *service) resolveWaitOwner(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.ID, error) {
-	if owner != "" {
-		return owner, nil
-	}
-	owner = actor.ID
-	if actor.Kind != domain.PrincipalL3 {
-		return owner, nil
-	}
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.ID, error) {
-		tokens, err := r.Tokens(ctx, nil)
+// resolveWaitOwner binds WaitInbox to the authenticated caller's own owner side: a human is
+// their own owner, and an L3 principal resolves to the owner of its active token (SPEC §7.6).
+// An explicit owner that does not match the caller's own owner side is rejected.
+func (s *service) resolveWaitOwner(ctx context.Context, actor domain.Principal, requested domain.ID) (domain.ID, error) {
+	resolved := actor.ID
+	if actor.Kind == domain.PrincipalL3 {
+		var err error
+		resolved, err = read(ctx, s.db, func(r store.Reader) (domain.ID, error) {
+			return resolveL3Owner(ctx, r, actor, "", utc(s.clock.Now()))
+		})
 		if err != nil {
-			return owner, err
+			return "", err
 		}
-		at := utc(s.clock.Now())
-		for _, token := range tokens {
-			if token.Principal == actor && credentialActive(token.CreatedAt, token.ExpiresAt, token.RevokedAt, at) {
-				return token.Owner, nil
-			}
-		}
-		return owner, nil
-	})
+	}
+	if requested != "" && requested != resolved {
+		return "", ErrForbidden
+	}
+	return resolved, nil
+}
+
+type waitNoticeRef struct {
+	kind      string
+	dossierID domain.ID
+	steerID   domain.ID
+	author    domain.Principal
+	text      string
+	at        time.Time
 }
 
 // checkWaitInbox reads a page and matches it in the same ledger snapshot, so a
@@ -105,6 +109,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 		rows = rows[:waitOutboxBatch]
 	}
 	changed := map[domain.ID]bool{}
+	var noticeRefs []waitNoticeRef
 	dossierChanged := false
 	for _, row := range rows {
 		cursor = row.Cursor
@@ -113,9 +118,22 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 			if row.Event.Kind == domain.EventAskOpened {
 				changed[row.Event.EntityID] = true
 			}
-		case domain.EntityAlert, domain.EntityFinding, domain.EntityConflict:
+		case domain.EntityAlert, domain.EntityFinding:
 			changed[row.Event.EntityID] = true
+		case domain.EntitySteer:
+			if row.Event.Kind == domain.EventSteerApplied && row.Event.Detail.ReasonCode == "remark" && row.Event.DossierID != nil {
+				noticeRefs = append(noticeRefs, waitNoticeRef{
+					kind: "remark", dossierID: *row.Event.DossierID, steerID: row.Event.EntityID,
+					author: row.Event.Actor, at: row.Event.At,
+				})
+			}
 		case domain.EntityDossier:
+			if row.Event.Kind == domain.EventDossierTransferred {
+				noticeRefs = append(noticeRefs, waitNoticeRef{
+					kind: "transfer", dossierID: row.Event.EntityID,
+					author: row.Event.Actor, text: row.Event.Detail.ReasonCode, at: row.Event.At,
+				})
+			}
 			if dossierID != "" && row.Event.EntityID == dossierID && row.Event.Kind == domain.EventDossierStateChanged {
 				dossierChanged = true
 			}
@@ -123,8 +141,8 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 	}
 
 	result := domain.WaitInboxResult{Cursor: cursor, HasMore: hasMore}
-	if len(changed) != 0 || dossierChanged {
-		err = s.matchWaitInbox(ctx, r, owner, changed, dossierID, dossierChanged, &result)
+	if len(changed) != 0 || len(noticeRefs) != 0 || dossierChanged {
+		err = s.matchWaitInbox(ctx, r, owner, changed, noticeRefs, dossierID, dossierChanged, &result)
 	}
 	return result, err
 }
@@ -132,7 +150,7 @@ func (s *service) checkWaitInbox(ctx context.Context, r store.Reader, owner doma
 // matchWaitInbox reuses the inbox router's own Aggregate (no second "addressed to me" rule to
 // drift from Now's inbox or the digest): a group counts when it is addressed to owner and pressing.
 // Status then holds the lines of the status that show what matched.
-func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, dossierID domain.ID, dossierChanged bool, result *domain.WaitInboxResult) error {
+func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner domain.ID, changed map[domain.ID]bool, noticeRefs []waitNoticeRef, dossierID domain.ID, dossierChanged bool, result *domain.WaitInboxResult) error {
 	at := utc(s.clock.Now())
 	result.ContractVersion, result.AsOf, result.Owner = domain.ReadContractVersion, at, owner
 	woke := map[domain.ID]bool{}
@@ -158,12 +176,6 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 					wake(a.ID, a.DossierIDs...)
 				}
 			}
-			for _, c := range g.Conflicts {
-				if changed[c.ID] {
-					result.Conflicts = append(result.Conflicts, c)
-					wake(c.ID, c.DossierID)
-				}
-			}
 			for _, al := range g.Alerts {
 				if changed[al.ID] {
 					result.Alerts = append(result.Alerts, al)
@@ -178,6 +190,51 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 			}
 		}
 	}
+	if len(noticeRefs) > 0 {
+		dossiers := map[domain.ID]*domain.Dossier{}
+		steersByDossier := map[domain.ID]map[domain.ID]string{}
+		for _, ref := range noticeRefs {
+			d, seen := dossiers[ref.dossierID]
+			if !seen {
+				loaded, err := r.Dossier(ctx, ref.dossierID)
+				switch {
+				case errors.Is(err, store.ErrNotFound):
+					dossiers[ref.dossierID] = nil
+				case err != nil:
+					return err
+				default:
+					d = &loaded
+					dossiers[ref.dossierID] = d
+				}
+			}
+			if d == nil || d.Owner != owner {
+				continue
+			}
+			text := ref.text
+			if ref.kind == "remark" {
+				notes, loaded := steersByDossier[d.ID]
+				if !loaded {
+					steers, err := r.Steers(ctx, d.ID)
+					if err != nil {
+						return err
+					}
+					notes = make(map[domain.ID]string, len(steers))
+					for _, st := range steers {
+						if st.Payload.Note != nil {
+							notes[st.ID] = *st.Payload.Note
+						}
+					}
+					steersByDossier[d.ID] = notes
+				}
+				text = notes[ref.steerID]
+			}
+			result.Notices = append(result.Notices, domain.WaitNotice{
+				Kind: ref.kind, DossierID: d.ID, Handle: d.Handle.Handle,
+				Author: ref.author, Text: text, At: ref.at,
+			})
+			wake(d.ID)
+		}
+	}
 	if dossierChanged {
 		d, err := r.Dossier(ctx, dossierID)
 		switch {
@@ -190,7 +247,7 @@ func (s *service) matchWaitInbox(ctx context.Context, r store.Reader, owner doma
 			result.Count++
 		}
 	}
-	result.Count += len(result.Asks) + len(result.Conflicts) + len(result.Alerts) + len(result.Findings)
+	result.Count += len(result.Asks) + len(result.Alerts) + len(result.Findings) + len(result.Notices)
 	if result.Count == 0 {
 		return nil
 	}

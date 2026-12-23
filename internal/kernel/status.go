@@ -145,9 +145,6 @@ func statusLines(w workFacts) []domain.StatusLine {
 		for _, a := range g.Asks {
 			ask(a)
 		}
-		for _, c := range g.Conflicts {
-			entry(c.ID, "conflict", "decide", "", c.OpenedAt, c.DossierID)
-		}
 		for _, a := range g.Alerts {
 			entry(a.ID, "alert", "look", cmp.Or(a.Message, string(a.Kind)), a.OpenedAt, a.DossierIDs...)
 		}
@@ -171,10 +168,10 @@ func statusLines(w workFacts) []domain.StatusLine {
 	return out
 }
 
-// pressing reports whether an inbox group is for its addressee now: every Ask and conflict, and
+// pressing reports whether an inbox group is for its addressee now: every Ask, and
 // alerts and findings of tier P0 or P1 (SPEC §7.4).
 func pressing(g domain.InboxGroup) bool {
-	return len(g.Asks) > 0 || len(g.Conflicts) > 0 || g.Tier == domain.InboxP0 || g.Tier == domain.InboxP1
+	return len(g.Asks) > 0 || g.Tier == domain.InboxP0 || g.Tier == domain.InboxP1
 }
 
 // place decides the group of a live item from its own state, before the inbox speaks.

@@ -48,6 +48,7 @@ Commands:
   dossier add|show          Create a dossier, or print its view as JSON
   dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
+  dossier transfer <D>      Transfer an item to another team member (--to, --reason)
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
   claim                     Claim observed work (--item or --ref)
   unclaimed                 List open unclaimed work items

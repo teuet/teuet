@@ -82,9 +82,7 @@ func TestM3BrowserViewsAndLiveWrites(t *testing.T) {
 			page.Click(t, "#drawer-close")
 			page.WaitSelector(t, "#evidence-drawer.hidden")
 		case "activity":
-			// The conflict keeps both positions in its evidence inset, folded until opened.
-			page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll('[data-key="verdict:%s"] .pill-danger')].some(e => e.textContent === 'denied')
-				&& document.querySelector('[data-section="conflicts-dissents"]')?.textContent.includes('Review raw evidence')`, f.delegated.ID))
+			page.Wait(t, fmt.Sprintf(`[...document.querySelectorAll('[data-key="verdict:%s"] .pill-danger')].some(e => e.textContent === 'denied')`, f.delegated.ID))
 		case "decisions":
 			// The Ask and the open finding ride on their item, which L3 holds: nothing there is the owner's alone.
 			page.Wait(t, fmt.Sprintf(`document.querySelector('[data-section="l3-handling"] [data-key="l3:%s"]')

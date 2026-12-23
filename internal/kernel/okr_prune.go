@@ -48,6 +48,13 @@ func (s *service) OKRPrune(ctx context.Context, actor domain.Principal, apply bo
 			return err
 		}
 		for _, kr := range plan.krs {
+			for _, d := range plan.removedDossiers[kr.ID] {
+				if err := c.requireMayChangeItem(d.Owner); err != nil {
+					return err
+				}
+			}
+		}
+		for _, kr := range plan.krs {
 			removed := plan.removedDossiers[kr.ID]
 			for _, d := range removed {
 				if err := c.tx.DeleteDossier(ctx, d.ID, dossierPruneEvent(c, d)); err != nil {

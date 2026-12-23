@@ -27,6 +27,16 @@ func (s *service) IssueToken(ctx context.Context, actor domain.Principal, req Is
 	if actor.Kind != domain.PrincipalHuman {
 		return domain.PrincipalToken{}, ErrForbidden
 	}
+	switch req.Principal.Kind {
+	case domain.PrincipalHuman:
+		if !req.Scope.InviteOnly && (req.Owner != actor.ID || req.Principal.ID != actor.ID) {
+			return domain.PrincipalToken{}, ErrForbidden
+		}
+	case domain.PrincipalL3:
+		if req.Owner != actor.ID {
+			return domain.PrincipalToken{}, ErrForbidden
+		}
+	}
 	return write(ctx, s, actor, func(c command) (domain.PrincipalToken, error) {
 		return c.issueToken(req)
 	})
@@ -122,7 +132,7 @@ func validateTokenBinding(ctx context.Context, r store.Reader, token domain.Prin
 		if err != nil {
 			return err
 		}
-		if d.Owner == token.Owner && d.Intent.Rev == run.IntentRev {
+		if d.Intent.Rev == run.IntentRev {
 			return nil
 		}
 	}
@@ -320,12 +330,29 @@ func (s *service) Join(ctx context.Context, actor domain.Principal, req JoinRequ
 			if !tok.Scope.InviteOnly || tok.Owner != req.MemberID || !credentialActive(tok.CreatedAt, tok.ExpiresAt, tok.RevokedAt, c.at) {
 				return JoinResult{}, ErrForbidden
 			}
+			if _, err := c.tx.TeamMember(ctx, req.MemberID); err == nil {
+				return JoinResult{}, ErrForbidden
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return JoinResult{}, err
+			}
+			tokens, err := c.tx.Tokens(ctx, &req.MemberID)
+			if err != nil {
+				return JoinResult{}, err
+			}
+			for _, existing := range tokens {
+				if existing.ID != tok.ID && !existing.Scope.InviteOnly {
+					return JoinResult{}, ErrForbidden
+				}
+			}
 			c.actor = tok.CreatedBy
 			if err := c.revokeToken(tok.ID); err != nil {
 				return JoinResult{}, err
 			}
 			return c.join(req)
 		})
+	}
+	if actor.ID != req.MemberID {
+		return JoinResult{}, ErrForbidden
 	}
 	return write(ctx, s, actor, func(c command) (JoinResult, error) { return c.join(req) })
 }

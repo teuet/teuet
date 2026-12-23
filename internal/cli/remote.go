@@ -174,6 +174,7 @@ type operatorLedger interface {
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, actor domain.Principal, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
@@ -243,6 +244,7 @@ type commandClient interface {
 	MoveKeyResult(ctx context.Context, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	CreateDossier(ctx context.Context, draft domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
@@ -516,4 +518,8 @@ func (r remoteLedger) MoveDossier(ctx context.Context, _ domain.Principal, id do
 
 func (r remoteLedger) FoldDossier(ctx context.Context, _ domain.Principal, id domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error) {
 	return r.commandClient.FoldDossier(ctx, id, baseRev, parentID)
+}
+
+func (r remoteLedger) TransferDossier(ctx context.Context, _ domain.Principal, id, to domain.ID, reason string) (domain.Dossier, error) {
+	return r.commandClient.TransferDossier(ctx, id, to, reason)
 }

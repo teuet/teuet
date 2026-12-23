@@ -16,7 +16,7 @@ func (c command) sweepRelayedDigests() error {
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
 		Window: domain.TimeRange{From: c.at.Add(-domain.RelayedDenyWindow)},
 		Kinds: []domain.EventKind{
-			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied, domain.EventSteerDissentRecorded,
+			domain.EventVerdictRecorded, domain.EventAskAnswered, domain.EventSteerApplied,
 			domain.EventDigestRelayedSent,
 		},
 	})
@@ -72,7 +72,7 @@ func (c command) sweepRelayedDigests() error {
 				return err
 			}
 			items[grant.HumanID] = append(items[grant.HumanID], item{row.EntityID, fmt.Sprintf("Ask %s on dossier %s answered by L3 under grant %s", row.EntityID, dossierID, grant.ID)})
-		case domain.EventSteerApplied, domain.EventSteerDissentRecorded:
+		case domain.EventSteerApplied:
 			if _, ok := steers[dossierID]; !ok {
 				steers[dossierID], err = c.tx.Steers(c.ctx, dossierID)
 				if err != nil {

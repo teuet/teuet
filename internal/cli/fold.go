@@ -44,3 +44,33 @@ func parseFoldOperator(name string, p *options, args []string) (parsedOp, bool, 
 	})
 	return parsed, true, err
 }
+
+// parseTransferOperator handles `dossier transfer <item> --to <member> --reason "..."` (SPEC §7.1).
+func parseTransferOperator(name string, p *options, args []string) (parsedOp, bool, error) {
+	if name != "dossier transfer" {
+		return parsedOp{}, false, nil
+	}
+	rawArg := p.dossierArg()
+	to := p.text("to", "target team member ID")
+	reason := p.text("reason", "reason for transferring the item")
+	var raw domain.ID
+	parsed, err := p.build(args, func() (err error) {
+		raw, err = resolveDossierArg(*rawArg, p.positionals)
+		return err
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		id, err := resolveID(ctx, s, domain.EntityDossier, raw)
+		if err != nil {
+			return opResult{}, err
+		}
+		memberID, err := resolveID(ctx, s, domain.EntityMember, domain.ID(*to))
+		if err != nil {
+			return opResult{}, err
+		}
+		moved, err := s.l0.TransferDossier(ctx, s.actor, id, memberID, *reason)
+		if err != nil {
+			return opResult{}, err
+		}
+		return summary(moved, "transferred %s to %s", moved.Handle.Handle, moved.Owner), nil
+	})
+	return parsed, true, err
+}

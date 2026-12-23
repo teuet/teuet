@@ -220,15 +220,6 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 	if d.Intent.Rev != req.IntentRev {
 		return "stale_intent_rev", "", nil
 	}
-	conflicts, err := c.tx.Conflicts(c.ctx, &d.ID)
-	if err != nil {
-		return "", "", err
-	}
-	for _, conflict := range conflicts {
-		if conflict.ResolvedAt == nil {
-			return "open_steer_contest", "", nil
-		}
-	}
 	kr, err := c.tx.KeyResult(c.ctx, d.KRID)
 	if err != nil {
 		return "", "", err

@@ -23,7 +23,7 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHALL NOT**, **
 - Section references like §4.3 are internal to this document.
 
 ### 0.3 Conformance
-An implementation conforms if it implements the five core objects (§2), the dossier lifecycle (§3), the kernel invariants (§1.3), the side-effect fencing protocol (§4.10), the conflict protocol (§7.1), the forbidden zone (§6.10), and the metric definitions (§13). Everything else is RECOMMENDED behavior with configurable defaults. A statement marked "(not yet implemented)" is outside conformance until it ships.
+An implementation conforms if it implements the five core objects (§2), the dossier lifecycle (§3), the kernel invariants (§1.3), the side-effect fencing protocol (§4.10), the ownership and steer protocol (§7.1), the forbidden zone (§6.10), and the metric definitions (§13). Everything else is RECOMMENDED behavior with configurable defaults. A statement marked "(not yet implemented)" is outside conformance until it ships.
 
 ---
 
@@ -34,10 +34,10 @@ An implementation conforms if it implements the five core objects (§2), the dos
 | Layer | Who / what | Model calls | Responsibility |
 |---|---|---|---|
 | **Human** | A team member | — | Enters Objectives and Key Results (OKRs), sets Objective priority, answers Asks, issues verdicts and corrections. |
-| **L3 supervisor** | Each human's *own* agent session, usually; a node may also host one for a member under an epoch-fenced lease (§8.3) | Yes | Decomposes KRs into dossiers and their DAG; handles escalations, audit summaries, and conflicts; relays the human's verdicts with message references. |
+| **L3 supervisor** | Each human's *own* agent session, usually; a node may also host one for a member under an epoch-fenced lease (§8.3) | Yes | Decomposes KRs into dossiers and their DAG; handles escalations and audit summaries; relays the human's verdicts with message references. |
 | **L2 coordinator** | Stateless wake function keyed by an O/KR shard | Yes, budgeted | Handles rework routing, ambiguity, and cross-dossier coordination. Off the fast path. |
 | **L1 worker / reviewer** | One run in one sandbox | Yes | Workers produce artifacts and reviewers critique them. |
-| **L0 kernel** | Deterministic service | **Never** | Sole state writer: objects, scheduling, leases, budgets, conflict checks, inbox routing, detectors, genome distribution. |
+| **L0 kernel** | Deterministic service | **Never** | Sole state writer: objects, scheduling, leases, budgets, ownership checks, inbox routing, detectors, genome distribution. |
 
 L0–L3 are responsibility labels. Every action is attributed to a concrete **principal** (a human, an L3 session, a run, a node) via its token (§9.2).
 
@@ -96,7 +96,7 @@ Exactly five core objects exist. Adding a sixth REQUIRES removing one (§15).
 |---|---|---|
 | `id` | id | |
 | `kr_id` | ref<KR> | Exactly one. |
-| `owner` | principal (human) | Resolves contested steers (§7.1). When an L3 with a registered token owner creates a dossier, L0 sets `owner` to that human regardless of the requested owner; an L3 without a registered token owner keeps the requested owner. Delegated approvals also cover older dossiers whose `owner` is the grant's grantee. |
+| `owner` | principal (human) | Sole human with change authority over the item (§7.1). When an L3 with a registered token owner creates an item, L0 sets `owner` to that human regardless of the requested owner. Delegated approvals also cover older items whose `owner` is the grant's grantee. |
 | `rev` | int | Monotonic; incremented by every state-mutating change. Target of `base_rev` CAS. |
 | `intent` | object | `{intent_rev:int, goal:text, acceptance:[]Check, sha256}`. A change creates a new `intent_rev` and hash; no approval is required. |
 | `acceptance[].Check` | object | `{id, kind:enum{probe,mutation,human}, spec, required:bool, fail_on_base:bool}`. `mutation` is opt-in, requires exactly one repository and a parseable spec, and a required mutation passes like a probe. The kind `spot_check` was removed and is refused; an older list that carries one is still shown, and a required one needs human approval. `fail_on_base` is valid only on a `probe` check of an item with exactly one repository; before the merge the verifier runs the probe on both the protected branch and the delivery, passing only when base fails and delivery passes — a base that already passes fails verification with a reason, and a base commit the verifier cannot obtain is inconclusive, never pass. After the merge there is no base: the probe runs on the merged commit alone and that result decides. Absent, it defaults to `false` and the probe checks only the delivery (§4.11). |
@@ -231,7 +231,7 @@ Humans and L3 (never runs, nodes, or the kernel) may reorganise the tree; each c
 - `objective edit <O> --title`, `kr edit <KR> --title`: rename (`okr.edited`).
 - `objective close|reopen <O>`, `kr close|reopen <KR>` (`okr.closed`, `okr.reopened`): a closed Objective, with its KRs, and a closed KR leave the active Goals and Board lists and appear in the `closed` group of the Goals view. Closing is rejected with a reason listing every open, running, or delivered dossier beneath it. New dossiers, moved KRs, and moved dossiers cannot target a closed Objective or KR.
 - `kr move <KR> --objective <O>` (`okr.moved`): the KR takes the next KR ordinal under the target Objective, and its dossiers' handles follow.
-- `okr prune [--apply]` (human or L3 only; `okr.pruned`): lists (default) or removes a closed Objective or Key Result that is otherwise permanently stuck in the `closed` group. A closed Key Result qualifies when every dossier it currently holds, if any, is `cancelled` and named by no open Ask, finding, or alert — a confirmed or delivered dossier always blocks it, and an open or running one already blocked closing the KR in the first place, so only all-`cancelled` (including none at all) ever qualifies. A closed Objective qualifies when every Key Result under it qualifies too, so removing both together never orphans a live Key Result. Removing such a Key Result also removes its cancelled dossiers and every row that exists only because of them — runs, probe results, artifact links, steers, side effects, and any already-closed Ask or finding that named only this dossier — so the delete needs no new schema beyond dropping the one foreign key (on `audit_events.dossier_id`/`outbox.rev_dossier_id`) that would otherwise block it; audit history is untouched (K3, §11.2), it simply stops resolving by dossier id, the same way a pruned Objective or Key Result's history already stops resolving by entity id. The removal's audit event carries the handle, the title, and the ids and titles of every dossier removed with it, so that history survives in the log even once every one of these records is gone; each removed dossier also gets its own paired removal event. This also prunes a shell whose dossiers were long ago moved to the current OKRs: the event also carries those dossiers' ids (from the `dossier.moved` trail), without needing any of them to still exist. Idempotent: a removed record cannot be found again, so a second run is a no-op.
+- `okr prune [--apply]` (human or L3 only; `okr.pruned`): lists (default) or removes a closed Objective or Key Result that is otherwise permanently stuck in the `closed` group. A closed Key Result qualifies when every dossier it currently holds, if any, is `cancelled` and named by no open Ask, finding, or alert — a confirmed or delivered dossier always blocks it, and an open or running one already blocked closing the KR in the first place, so only all-`cancelled` (including none at all) ever qualifies. A closed Objective qualifies when every Key Result under it qualifies too, so removing both together never orphans a live Key Result. `--apply` checks item ownership (§7.1) for every item it would remove before the first deletion and refuses the whole command if any fails; preview stays readable. Removing such a Key Result also removes its cancelled dossiers and every row that exists only because of them — runs, probe results, artifact links, steers, side effects, and any already-closed Ask or finding that named only this dossier; audit history is untouched (K3, §11.2), stopping resolution by dossier id like a pruned Objective or Key Result. The removal's audit event carries the handle, title, moved-out ids, and the ids and titles of every removed dossier, and each removed dossier gets its own paired removal event. Idempotent: a second run is a no-op.
 
 Objectives and Key Results accept an optional member `owner` and calendar `due_on`.
 Key Results also accept optional `target_value` and `current_value` as single-line text
@@ -280,7 +280,6 @@ Progress and status are L0-computed read-model fields, never stored, derived fre
 | `kind` | enum{append_only, state_mutating} | |
 | `scope` | enum{info, goal_acceptance, approach, priority, park, cancel, reactivate} | `info` ⇔ `append_only`; all others are `state_mutating`. |
 | `base_rev` | int | REQUIRED for `state_mutating`. |
-| `overrides?` | []steer_id | Set when knowingly superseding another author's mutation (§7.1). |
 | `payload` | object | Scope-selected; see §2.1. A `goal_acceptance` payload carries the new `intent` (goal and `acceptance` checks; the title is kept unless given), or omits it. A payload with only `min_model_tier` or `required_capabilities` changes routing only: L0 keeps the intent revision, delivery, and evidence. One that carries both intent and routing remains a goal steer. It MAY replace `repo_targets` with their `paths_hint` (§2.1, D5), `min_model_tier` (`low`, `mid`, `high`, `strong`, or `none` to clear it), `required_capabilities` and `depends_on` (an empty list clears either); what it omits is kept. A replacement MUST reject unknown dependencies and cycles. A change to the goal text clears the approach in the same revision. A `priority` payload sets the non-negative integer `priority` (lower first within the Objective, §7.3) for queued runs from the next pull on. An `info` payload carries a `note`. `decision` marks it as a decision; `replaces` names the one, on any item, that it makes invalid (`teuet say <item> --decision "<text>" [--replaces <decision>]`). `teuet decisions [--kr <key result>]` lists the valid ones, redacted, with author and date. |
 | `unsolicited` | bool | Computed by the kernel. Default true. False only when the steer cites an open Ask addressed to the author, inside that Ask's window, whose dossiers include this one. Feeds *active correction* (§13.1). |
 | `live?` | bool | `info`-only, never on a decision: `teuet say <item> <text>` marks the note for live delivery to `target_run_id`, the active worker run at send time. The node hands it to an adapter that declares `inject` (§12.2); otherwise, or once the run ends first, L0 folds it into the item's next run brief. Delivery, `delivered_at` and any reply are unaudited, like a run's `last_event_at` (§8.3). The reply shows beside its message in the Detail view. |
@@ -528,7 +527,7 @@ Changing the taxonomy is a metric-definition change (forbidden zone, §6.10).
 ### 4.10 Side-effect fencing and idempotency
 Every external side effect (push, merge, deploy, publish, delete, message send on behalf of a human) MUST carry `{dossier_id, run_id, lease_epoch, op_id}` where `op_id = sha256(dossier_id, intent_rev, action, target)` is stable across retries.
 1. **Fence:** immediately before acting, the caller MUST present the epoch and fresh nonce issued with its lease, and the kernel MUST reject a mismatch as stale ownership. The kernel MUST store only the nonce hash on the lease and operation grant, and MUST check the nonce echoed in the side-effect receipt against that grant. For a protected merge, the final fence request carries the candidate commit (`Publish.NewOID`) and leased publication target (`Publish.PublishTo`): in the same transaction L0 compares `Publish.PublishTo` against the current registration, refuses a mismatch without pushing (so the merge is leased again with the current target), and records the candidate commit and granted target before the push.
-2. **Final check** for irreversible actions (§9.7): dossier not parked/cancelled, no open contested steer (§7.1), shard not paused, authorization valid, the dossier's token/wall caps not exhausted.
+2. **Final check** for irreversible actions (§9.7): dossier not parked/cancelled, shard not paused, authorization valid, the dossier's token/wall caps not exhausted.
 3. **Idempotency:** the external system SHOULD receive `op_id` as its idempotency key.
 4. **Outcome unknown:** if a receipt is lost, the successor MUST first query the target before acting again (for a shared Git branch, any node serving the repository fetches the recorded remote — never pushing — even if the registration changed or was removed, and asks whether that branch contains the recorded commit: yes is landed, no is not landed). If the outcome cannot be determined, the action is suspended, the run outcome is `outcome_unknown`, and an `irreversible_risk` Ask is opened. Blind retry is forbidden.
 
@@ -738,24 +737,19 @@ For a two-arm comparison of proportions reducing an overturn rate from 0.30 to 0
 
 ## 7. Collaboration
 
-### 7.1 Multi-L3 conflict protocol
-**Append-only steers** (`scope=info`) never conflict and are applied immediately.
+### 7.1 Ownership, steers, remarks and transfer
 
-**State-mutating steers:**
-1. **CAS.** The kernel applies the steer iff `base_rev == dossier.rev`. If the author had already seen the intervening change (i.e., it cites it in `overrides`) it is an informed override: applied and recorded.
-2. **Reject + delta.** Otherwise the kernel rejects with the delta `base_rev → rev`.
-3. **Auto-rebase.** The rejected L3 re-evaluates against the delta and resubmits with the new `base_rev`; orthogonal changes resolve here. If the resubmission reverses another author's change, it MUST set `overrides`, and the overridden author is notified.
-4. **Owner decides.** If the overridden author re-asserts (a counter-override), the steer is **contested**. If the owner is a party, the owner's position applies immediately; otherwise the latest applied value stands, irreversible side effects on the dossier are held, and a conflict item goes to the owner. The losing position is recorded as a dissent in the owner's inbox.
-5. **Final check** before irreversible side effects (§4.10 step 2).
+**Who may change an item.** One kernel check decides whether an actor may change an item: its owner; the supervisor whose active token belongs to that owner; L2 and the rules of L0 within their limits. Every command that changes or removes an item asks it: every steer scope (except a plain remark), `order`, `limit` on its key result, `first`, title, due date, `alias`, `move`, `fold`, `okr prune --apply`, and claiming work for it. L0 refuses anyone else, writing nothing, and names the owner and `teuet ask open`. Verdicts, reviews, audit findings, rechecks and grants of acceptance judge an item without changing it and are unaffected; an item may still depend on another person's item.
 
-An applied `approach` steer on a dossier waiting on L2 resolves its rework decision. In the same transaction, the kernel consumes that dossier’s pending wake triggers, records the rework, clears the L2 wait, and submits the worker for enqueue with the steered approach under normal dispatch rules. Any coordinator already assigned that dossier has a stale base revision. Its decision cannot change the dossier or retry the resolved wake. Other dossiers in the shard keep their triggers.
+**Remarks.** An append-only `info` note (`teuet say`, not a decision) from anybody else is kept with the item and marked with its author, never enters a run brief, and never reaches a running worker. The owner's supervisor is told once and passes on what it wants to; without a supervisor the owner is told.
 
-Routing and goal are separate override positions within `goal_acceptance`. Reversing another author’s effective routing steer requires a routing citation. Reversing a goal steer requires a goal citation.
+**Transfer.** `teuet dossier transfer <item> --to <member> --reason "..."` gives an item to another team member. Only a human may do it: the owner, or any human member when the owner is no longer in the team. The item, its runs and its evidence stay as they are; open questions move to the new owner; the new owner and their supervisor are told.
 
-**Rate limits** apply per author per item only to approach or goal corrections that interrupt work by ending a leased run or taking back a review-approved delivery, at most **2** per **30 min**. A third is refused (`steer.rate_limited`), telling the author when the next one is accepted and naming `teuet say` to reach the running worker without ending it. Other corrections (including while no run is leased or only queued, and routing-only steers) apply at once and do not count. Two mutual reversals between different authors within 30 min automatically mark the steer contested (step 4).
+**State-mutating steers (CAS).** Only the owner and their own supervisor can change an item. L0 applies a state-mutating steer iff `base_rev == dossier.rev`; otherwise it rejects with the delta `base_rev → rev`. When one changes what the other set in the same scope, L0 records `steer.override_notified`.
 
-### 7.2 Owner resolution
-The owner resolves a contested item by issuing a state-mutating steer (or verdict) that cites the conflict. Unresolved contests time out per the inbox rules (§7.4) with safe default `keep_waiting` for the held side effect; non-irreversible work continues.
+An applied `approach` steer on an item waiting on L2 resolves its rework decision in the same transaction, clearing pending wake triggers and the L2 wait and enqueuing the worker; any in-flight coordinator has a stale base revision.
+
+**Rate limits** apply per author per item only to approach or goal corrections that interrupt work by ending a leased run or taking back a review-approved delivery, at most **2** per **30 min**. A third is refused (`steer.rate_limited`), telling the author when the next one is accepted and naming `teuet say` to reach the running worker without ending it. Other corrections (including while no run is leased or only queued, and routing-only steers) apply at once and do not count.
 
 ### 7.3 Objective priority, order and limits
 Humans set a total order over Os; ready work is served in the queue order of §4.3. Three settings adjust it without a new goal revision or a correction. `teuet order` replaces what an item waits for (§2.1); a start cannot be ordered while its worker runs. `teuet limit` caps workers of a key result or runtime. `teuet limit node/<ID> <n>|none` caps all model runs on a machine or lifts that cap by the next heartbeat. Zero stops new starts. `teuet first` puts an item before the others of its Objective and priority: those a person put first lead, then the latest. A change leaves running work alone.
@@ -763,7 +757,7 @@ Humans set a total order over Os; ready work is served in the queue order of §4
 Each setting records who, when and why. What a person set, only that person changes. What an L3 set is a default for other L3s and for L2 (§4.2) unless pinned, and a person can always change it. Dependencies given when an item is filed belong to nobody.
 
 ### 7.4 Inbox
-**Sources:** Asks; contested-steer items and dissents; P0/P1 audit findings; detector alerts; daily relayed-verdict digest.
+**Sources:** Asks; P0/P1 audit findings; detector alerts; daily relayed-verdict digest.
 
 **Root-cause aggregation:** items sharing `root_cause_key` (e.g., `(quota_exhausted, pool_id)`) merge into one item listing affected dossiers; resolving the cause resolves the item.
 
@@ -774,14 +768,14 @@ Each setting records who, when and why. What a person set, only that person chan
 | Tier | Contents | Delivery |
 |---|---|---|
 | P0 | P0 findings; irreversible-risk Asks due before next digest; dead-man alert; `credential_invalid` | Immediate push through the notifier command (§12.1), ignoring the addressee's quiet hours. If `deputy_id` is set and the deputy's own local time is not inside the deputy's own quiet hours, the deputy is pushed a copy. IM and email are not built in |
-| P1 | Other Asks, conflicts, P1 findings, other detector alerts, digests | Batched digest every **4 h** in the addressee's `timezone`. A batch due in `notification_prefs.quiet` folds, deduplicated by root cause, into the first post-quiet batch. The same notifier delivers it |
+| P1 | Other Asks, P1 findings, other detector alerts, digests | Batched digest every **4 h** in the addressee's `timezone`. A batch due in `notification_prefs.quiet` folds, deduplicated by root cause, into the first post-quiet batch. The same notifier delivers it |
 | FYI | Zombie alerts and everything else | Dashboard only; FYI items open during quiet hours fold into that same first post-quiet P1 batch |
 
 Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates no digests and queues no push-only messages; Asks, alerts, and findings are still recorded, and `teuet node doctor` notes that they appear only on the web page and to the supervisor. Setting a notifier later starts digests with the current period; an unsent digest is retried only within its own period and closed as not sent once that period ends. Each notifier request includes the optional `recipient` ID of the member receiving that delivery, including a deputy on their copy, and omits it for shared or role addressees.
 
 **Timeouts and safe defaults:** default Ask deadlines — authorization 24 h, irreversible_risk 24 h, product_tradeoff 48 h, field_acceptance 72 h. On timeout, the `timeout_default` applies (park, route to deputy, keep waiting, take fallback). Irreversible actions are **never** auto-approved. There is **no** per-person cap on pending items.
 
-**`l3 wait` long-poll (`GET /api/v1/l3/wait`):** a read, not a command. It blocks on the caller's own outbox cursor (`--after`, or a file the CLI keeps with `--cursor-file`) until an event appears that the inbox router would address to the caller's principal — an Ask of any tier, a contested steer they own, or a P0/P1 finding or alert — or, with `--dossier <D>`, that dossier's next state change. It ignores events addressed to another principal. On a match it returns the status lines (§14.1) of what matched and the next cursor and exits 0; on `--timeout` with no match it exits a distinct nonzero status (never 0, 1, or 2).
+**`l3 wait` long-poll (`GET /api/v1/l3/wait`):** a read, not a command. It blocks on the caller's own outbox cursor (`--after`, or a file the CLI keeps with `--cursor-file`) until an event appears that addresses the caller's principal — an Ask of any tier, a P0/P1 finding or alert, or a remark or transfer on an item they own — or, with `--dossier <D>`, that dossier's next state change. It ignores events addressed to another principal. On a match it returns the status lines (§14.1), one notice entry per remark or transfer (kind, item ID and handle, author, text or reason, time) even for finished items, and the next cursor, and exits 0; on `--timeout` with no match it exits a distinct nonzero status (never 0, 1, or 2).
 
 **Dead-man liveness:** `teuet deadman [--interval N]` repeats the daily-digest check above. Each tick also watches, read-only, the two channels that check depends on, paging only through its own local notifier:
 - If the L0 API fails continuously for `--max-unreachable` (default 15 min), it pages one P0 per outage, keyed by when the outage started; recovery clears that state silently.
@@ -798,7 +792,7 @@ Without a notifier command (`--notifier` on `teuet watch`/`serve`), L0 creates n
 - Each human configures a time zone and a **deputy**. Ask timeouts MAY route to the deputy.
 - `notification_prefs.quiet` is an optional `"HH:MM-HH:MM"` window (local to `timezone`, wrapping past midnight when the end is earlier than the start, e.g. `"22:00-07:30"`) during which P1 and FYI items are held, not pushed; `team member set` rejects a malformed window. It is a pure function of these existing fields — no new entity — and never delays a P0 push (§7.4).
 - OPTIONAL restricted headless L3 as offline fallback: MAY handle non-irreversible escalations; MUST NOT issue irreversible authorizations, create KRs, or produce `human`/`human-relayed` verdicts.
-- The kernel generates an L3 brief on demand (open escalations, findings, conflicts, Asks, KR progress) so a human can resume in a fresh session without replaying raw events. L3 sessions consume summaries, not the raw event stream.
+- The kernel generates an L3 brief on demand (open escalations, findings, Asks, KR progress) so a human can resume in a fresh session without replaying raw events. L3 sessions consume summaries, not the raw event stream.
 - The kernel records `last_seen_at` per L3 principal from every authenticated API call, including `l3 wait` (§7.4), in the same unaudited heartbeat shape as a node's (§8.3). The Fleet view — where supervision and runtime health already live, not Activity — shows each member's L3 presence in one compact row: **active** (with how long ago it was last seen), **idle** (ditto, once stale), or **not connected**, plus the member's own last activity when known. It aggregates across that member's L3 and any headless L3, so a covering headless L3 keeps the member present while their own L3 session is down. A member with no L3 ever seen and no node has nothing to report individually; such members collapse into one muted line naming them. The `l3_absent` detector (§5.1) uses the same 2 h bound and aggregation to decide when to alert.
 
 ### 7.7 Ledger selection and onboarding
@@ -993,8 +987,8 @@ See [SETUP](SETUP.md#protected-branches-in-your-checkout) for restoration.
 
 | Token | Holder | Can |
 |---|---|---|
-| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits |
-| L3 | A human's L3 session | Decompose, steer, `human-relayed` / `l3-delegated` verdicts |
+| Human | Dashboard login or the human's own CLI config, never in agent environments | `human` verdicts, Ask answers, irreversible authorizations, genome approvals, forbidden-zone edits; only the member may issue a human or L3 token for themselves (invites are for new members only and cannot claim an existing member) |
+| L3 | A human's L3 session (issued by that human or on new-member join) | Decompose, steer, `human-relayed` / `l3-delegated` verdicts |
 | Run | One run, scoped to its dossier and lease | Receipts, artifacts, `agent` verdicts |
 | Node | One node | Pull leases, heartbeat |
 | Merge-queue credential | Merge runs (broker-issued) | Write protected branches |
@@ -1239,7 +1233,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 
 ### 13.2 Diagnostic metrics
 - **Predictability:** per complexity tier (S, M, L), the median and p95 of `actual / expected` for wall time and tokens. Expected is the historical median of confirmed dossiers in that tier whose confirmation is before `W.to`. Confirmed dossiers inside W are the sample. Shadow runs are excluded. A missing wall time or token total is unavailable. The creation audit records `complexity_basis` (`declared` or `derived`); the tier value is the dossier field.
-- **AI decision overturn rate:** human overturns / decisions, as a count rate (§13.4). The decisions are an L2 decision later followed by a human active correction; a non-human `router.updated` later rolled back by a human; an applied L3 state-mutating steer overturned by a human override, a later same-scope human steer, or an owner-resolved conflict whose effective steer is not that L3 steer; an L3-delegated or agent verdict denied, or overridden by a later disagreeing human or relayed verdict on the same intent and artifact; an auditor finding dismissed human-verbatim; an L3 provisional dismissal followed by a same-category correction inside the hit window.
+- **AI decision overturn rate:** human overturns / decisions, as a count rate (§13.4). The decisions are an L2 decision later followed by a human active correction; a non-human `router.updated` later rolled back by a human; an applied L3 state-mutating steer followed by a later same-scope human steer; an L3-delegated or agent verdict denied, or overridden by a later disagreeing human or relayed verdict on the same intent and artifact; an auditor finding dismissed human-verbatim; an L3 provisional dismissal followed by a same-category correction inside the hit window.
 - **Audit precision and catch rate** (§5.5), always paired, plus findings per 100 confirmed dossiers (`100 × findings in W / confirmed in W`, unavailable when that count is 0) and the judged-wrong share with its Wilson interval (§5.6). Sample review findings are excluded from the three audit measures. Findings per 100 is a scaled count and stays numeric below n = 10.
 - **Ask response time:** median and p95 from open to answered or timed out. Withdrawn asks are excluded.
 - **Human interventions per confirmed dossier:** all human-originated writes (verdicts, Ask answers, steers, denials), counted, not timed.
@@ -1268,7 +1262,7 @@ Only `confirmed` dossiers appear in rate denominators. Reports split confirmatio
 | **Status** | What needs me, what stopped and why, what runs, what waits for what, quota left | Inbox, board pipeline, waits, evidence of failed checks, broker pool status |
 | **Goals & dependencies** | How far from each goal; who waits on whom | O/KR tree, `depends_on` DAG, critical path, wait chains, O-priority |
 | **Dossier** | What happened and why | Intent revision diffs, attempts with failure classes, run timeline, artifacts and verdicts with provenance, findings, cost |
-| **Team** | What each person and L3 did in whose name | Steers, delegated and relayed verdicts, conflicts, dissents, resolutions, deny actions |
+| **Team** | What each person and L3 did in whose name | Steers, delegated and relayed verdicts, deny actions |
 | **Efficiency** | Is it saving human effort without hurting quality | §13 primary, diagnostic, weight metrics |
 | **Evolution** | Why the harness changed and whether it helped | `router_state` trajectory, `policy_pack` versions, replay/shadow/canary reports, promotions/rollbacks, rule list with source, hit count, deletion candidates |
 
@@ -1280,7 +1274,7 @@ A `confirmed` or `cancelled` cell is terminal: no step reads `waiting_human`, `r
 
 L0 names how a confirmed item ended in `outcome` of the item view and of its board cell: `reviewed` (no outside target), `published` (files at an external place, with `version` at the target when it is known), `operated` (an operation on a place) or `merged`. Clients only translate it, and only a merge reads as landed there.
 
-L0 computes one list of status lines. `teuet status`, `teuet show`, `l3 wait` and the Work page show it and compute nothing themselves. Groups come in the order needs you, stopped, running, waiting, quota, and within a group the longest standing line first. Each live item has one line: title, ID, why it stands there, since when, and what comes next. An Ask, contested steer, or P0/P1 alert or finding moves its one item to "needs you", and has a line of its own when it names no item or several. An Ask that is with the supervisor (§7.4) keeps its line and says so. A waiting item names the titles it waits for and their states. Without `--all` the command prints at most 60 lines and counts the rest; `--since` keeps the lines that changed. The reason of a stop comes from the evidence of the current goal revision: the failed tests with the first lines of the error, the first P0/P1 finding of the review, or what the run said last. It is redacted (§9.9) and has at most 300 characters. When the evidence cannot be read, the line says so (K7).
+L0 computes one list of status lines. `teuet status`, `teuet show`, `l3 wait` and the Work page show it and compute nothing themselves. Groups come in the order needs you, stopped, running, waiting, quota, and within a group the longest standing line first. Each live item has one line: title, ID, why it stands there, since when, and what comes next. An Ask or P0/P1 alert or finding moves its one item to "needs you", and has a line of its own when it names no item or several. An Ask that is with the supervisor (§7.4) keeps its line and says so. A waiting item names the titles it waits for and their states. Without `--all` the command prints at most 60 lines and counts the rest; `--since` keeps the lines that changed. The reason of a stop comes from the evidence of the current goal revision: the failed tests with the first lines of the error, the first P0/P1 finding of the review, or what the run said last. It is redacted (§9.9) and has at most 300 characters. When the evidence cannot be read, the line says so (K7).
 
 `TreeProgress.Failed` sub-counts, within `Waiting`/`Running`, the items whose headline status is failed; `BoardLane.Outcome` (`TreeOutcome`) tallies a lane's Key Results by `KRState` (§2.6.2); its five counts sum to `KRs`. `NowView.BudgetCapped` is false when no spend cap is configured at all (no team rolling cap and no local executor cap); the budget reading is then unavailable with reason `no cap`, never a sentinel amount.
 
@@ -1402,7 +1396,6 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Max global rules | 15 | Prevent bloat | H |
 | Rule expiry | 30 d unmatched | Subtract, not accumulate | Pol |
 | Steer rate limit | 2 interrupting approach or goal corrections / 30 min / author / item (§7.1) | Protect running work from repeated interruption | Op |
-| Ping-pong contest trigger | 2 reversals / 30 min | Escalate to owner | Op |
 | P1 digest interval | 4 h in the addressee's timezone (§7.4) | Fewer interruptions | H (visibility) |
 | Ask deadlines | auth 24 h; irreversible 24 h; tradeoff 48 h; acceptance 72 h | Bounded waiting | H (visibility) |
 | Relayed deny window | 7 d | Correct misattribution | Op |
@@ -1420,7 +1413,7 @@ Non-goals that keep weight down: kernel sharding, message broker, cache cluster,
 | Metric window W / defect window D | 28 d / 30 d | Stable reporting | H |
 | Min sample for ratios | 10 | No small-n count rates (§13.4) | H |
 
-These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the ping-pong trigger, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
+These defaults are compile-time constants, with no operator flag and no `policy_pack` field: `l2_coalesce_window`, `l2_model`, the hot-shard limits, `unclaimed_ttl`, one active experiment per layer (and no execution-plus-audit co-evolution), shadow cold start, the steer rate limit, the relayed deny window, failover backoff, the quota wait window and overdue grace, the lease TTL, the start tier and its escalation, the review default, and which severities block. Heartbeat interval, probe interval, dead-man grace, and the initial canary share are operator flags that default to the table.
 
 ### Calibration
 
@@ -1444,9 +1437,9 @@ These are the audit events the kernel writes. A name marked below is not emitted
 
 | Family | Events |
 |---|---|
-| Planning | `okr.entered`, `okr.priority_set`, `okr.emergency_set`, `okr.alias_set`, `okr.edited`, `okr.closed`, `okr.reopened`, `okr.moved`, `dossier.created`, `dossier.moved`, `dossier.dependency_changed`, `dossier.first_set`, `limit.set`, `dossier.budget_raised`, `dossier.intent_revised` |
+| Planning | `okr.entered`, `okr.priority_set`, `okr.emergency_set`, `okr.alias_set`, `okr.edited`, `okr.closed`, `okr.reopened`, `okr.moved`, `dossier.created`, `dossier.moved`, `dossier.transferred`, `dossier.dependency_changed`, `dossier.first_set`, `limit.set`, `dossier.budget_raised`, `dossier.intent_revised` |
 | Lifecycle | `dossier.state_changed`, `dossier.waiting_changed`, `dossier.auto_parked`, `dossier.steered`, `dossier.activity_recorded` |
-| Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.contested`, `steer.dissent_recorded`, `steer.rate_limited`, `steer.resolved` |
+| Steer | `steer.applied`, `steer.rejected_stale`, `steer.override_notified`, `steer.rate_limited` |
 | Execution | `run.queued`, `run.started`, `run.leased`, `run.receipt`, `run.completed`, `run.revoked`, `run.lease_lost`, `run.failover`, `attempt.recorded`, `rework.decided`, `rule.applied` (§4.2) |
 | L2 / L3 | `l2.wake_requested`, `l2.woken`, `l2.decision`, `l2.switched`, `l2.budget_exhausted` (per dossier; historical shard events remain readable), `l3.escalated`. `l3.brief_generated` is not emitted; the brief is a read (`l3 brief`, `GET /api/v1/l3/brief`). |
 | Artifacts & verdicts | `artifact.recorded`, `artifact.linked`, `artifact.scan_blocked`, `artifact.expiry_requested`, `artifact.expired`, `verdict.recorded`, `verdict.rejected_provenance`, `verdict.denied` |

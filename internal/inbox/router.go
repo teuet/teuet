@@ -21,9 +21,6 @@ const timeoutNotApproved = "timeout_not_approved"
 // inboxAuditKinds are the events that support an inbox projection (SPEC §5.1, §5.3, §7.4, §14.2).
 var inboxAuditKinds = []domain.EventKind{
 	domain.EventAskOpened,
-	domain.EventSteerContested,
-	domain.EventSteerDissentRecorded,
-	domain.EventSteerResolved,
 	domain.EventAlertOpened,
 	domain.EventAlertResolved,
 	domain.EventDetectorAlert,
@@ -43,10 +40,6 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("read Asks: %w", err)
 	}
-	conflicts, err := rd.Conflicts(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("read conflicts: %w", err)
-	}
 	open := domain.AlertOpen
 	alerts, err := rd.Alerts(ctx, &open)
 	if err != nil {
@@ -60,7 +53,7 @@ func (r *router) Aggregate(ctx context.Context, rd store.Reader, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("read inbox evidence: %w", err)
 	}
-	return buildGroups(asks, conflicts, alerts, findings, rows, now.UTC()), nil
+	return buildGroups(asks, alerts, findings, rows, now.UTC()), nil
 }
 
 func (r *router) Timeouts(ctx context.Context, tx store.Tx, lifecycle Lifecycle, now time.Time) (TimeoutResult, error) {
@@ -332,12 +325,10 @@ type groupKey struct {
 	item      domain.ID
 }
 
-func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []domain.Alert, findings []domain.AuditFinding, rows []domain.AuditRow, now time.Time) []domain.InboxGroup {
+func buildGroups(asks []domain.Ask, alerts []domain.Alert, findings []domain.AuditFinding, rows []domain.AuditRow, now time.Time) []domain.InboxGroup {
 	askEvents := map[domain.ID][]domain.ID{}
-	conflictEvents := map[domain.ID][]domain.ID{}
 	alertEvents := map[domain.ID][]domain.ID{}
 	findingEvents := map[domain.ID][]domain.ID{}
-	ownerDissent := map[domain.ID]bool{}
 	for _, row := range rows {
 		switch row.EntityKind {
 		case domain.EntityAsk:
@@ -346,15 +337,6 @@ func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []d
 			alertEvents[row.EntityID] = append(alertEvents[row.EntityID], row.EventID)
 		case domain.EntityFinding:
 			findingEvents[row.EntityID] = append(findingEvents[row.EntityID], row.EventID)
-		case domain.EntityConflict:
-			conflictEvents[row.EntityID] = append(conflictEvents[row.EntityID], row.EventID)
-			if row.Kind == domain.EventSteerResolved && row.Detail.ReasonCode == "owner_precedence" {
-				ownerDissent[row.EntityID] = true
-			}
-		case domain.EntitySteer:
-			if row.Kind == domain.EventSteerDissentRecorded && len(row.Detail.RelatedIDs) > 0 {
-				conflictEvents[row.Detail.RelatedIDs[0]] = append(conflictEvents[row.Detail.RelatedIDs[0]], row.EventID)
-			}
 		}
 	}
 
@@ -371,7 +353,7 @@ func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []d
 		index[key] = len(groups)
 		groups = append(groups, domain.InboxGroup{
 			Addressee: key.addressee, RootCauseKey: key.cause, Tier: tier,
-			Asks: []domain.Ask{}, Conflicts: []domain.SteerConflict{}, Alerts: []domain.Alert{},
+			Asks: []domain.Ask{}, Alerts: []domain.Alert{},
 			DossierIDs: []domain.ID{}, Evidence: domain.EmptyEvidence(),
 		})
 		return &groups[len(groups)-1]
@@ -397,18 +379,6 @@ func buildGroups(asks []domain.Ask, conflicts []domain.SteerConflict, alerts []d
 		group.Asks = append(group.Asks, ask)
 		group.DossierIDs = append(group.DossierIDs, ask.DossierIDs...)
 		group.Evidence.EventIDs = append(group.Evidence.EventIDs, askEvents[ask.ID]...)
-	}
-
-	orderedConflicts := slices.Clone(conflicts)
-	slices.SortFunc(orderedConflicts, func(a, b domain.SteerConflict) int { return cmp.Compare(a.ID, b.ID) })
-	for _, conflict := range orderedConflicts {
-		if conflict.ResolvedAt != nil && !ownerDissent[conflict.ID] {
-			continue
-		}
-		group := add(groupKey{addressee: conflict.Owner, item: conflict.ID}, domain.InboxP1)
-		group.Conflicts = append(group.Conflicts, conflict)
-		group.DossierIDs = append(group.DossierIDs, conflict.DossierID)
-		group.Evidence.EventIDs = append(group.Evidence.EventIDs, conflictEvents[conflict.ID]...)
 	}
 
 	orderedAlerts := slices.Clone(alerts)
@@ -524,9 +494,6 @@ func findingRootCauseKey(finding domain.AuditFinding) string {
 func groupTie(group domain.InboxGroup) domain.ID {
 	if len(group.Asks) > 0 {
 		return group.Asks[0].ID
-	}
-	if len(group.Conflicts) > 0 {
-		return group.Conflicts[0].ID
 	}
 	if len(group.Alerts) > 0 {
 		return group.Alerts[0].ID

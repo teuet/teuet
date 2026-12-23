@@ -2614,7 +2614,7 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 	var notes []string
 	for i := len(steers) - 1; i >= 0 && len(notes) < infoNotesCap; i-- {
 		s := steers[i]
-		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision {
+		if s.Scope != domain.SteerInfo || s.Payload.Note == nil || s.Payload.Decision || s.Payload.Remark {
 			continue
 		}
 		if note := strings.TrimSpace(*s.Payload.Note); note != "" {

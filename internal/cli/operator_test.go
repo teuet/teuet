@@ -351,25 +351,25 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "dossier add --kr kr-1 --goal Ship", want: []any{"dossier add", testActor, newDraft}},
 		{args: "claim --item u-1 --kr kr-1 --goal Ship", want: []any{"claim", testActor, work.ClaimRequest{ItemID: "u-1", NewDossier: &newDraft}}},
 		{args: "steer --dossier d-1 --scope info --note Update", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
 		{args: "steer d-1 --scope info --note Update", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
 		{args: "steer --scope info d-1 --note Update", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Overrides: []domain.ID{}, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
-		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --overrides s-1 --overrides s-2 --ask a-1 --resolves-conflict x-1", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Overrides: []domain.ID{"s-1", "s-2"}, AskID: ptr(domain.ID("a-1")), ResolvesConflictID: ptr(domain.ID("x-1")), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}}}}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("Update")}}}},
+		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --ask a-1", want: []any{"steer", testActor,
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), AskID: ptr(domain.ID("a-1")), Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "revised", Acceptance: []domain.Check{}}}}}},
 		{args: "steer --dossier d-1 --scope goal_acceptance --base-rev 3 --goal revised --title Portal", more: []string{
 			"--repo-target", `{"repo_id":"repo-1","paths_hint":["src"]}`,
 		}, want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)), Overrides: []domain.ID{},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, BaseRev: ptr(domain.Revision(3)),
 				Payload: domain.SteerPayload{
 					Intent:      &domain.IntentDraft{Goal: "revised", Title: "Portal", Acceptance: []domain.Check{}},
 					RepoTargets: &[]domain.RepoTarget{{RepoID: "repo-1", PathsHint: []string{"src"}}},
 				}}}},
 		{args: "steer --dossier d-1 --scope park --base-rev 4 --reason Paused --reactivate-at 2026-01-02T11:04:05+08:00", want: []any{"steer", testActor,
-			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerPark, BaseRev: ptr(domain.Revision(4)), Overrides: []domain.ID{}, Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Paused", ReactivateWhen: ptr(testTime)}}}}},
-		{args: "verdict --dossier d-1 --intent-rev 2 --artifact hash --decision reject --reason Failure --severity P1 --production-scenario Regression --idempotency-key v-1 --ask a-1 --resolves-conflict x-1", want: []any{"verdict", testActor,
-			kernel.VerdictRequest{DossierID: "d-1", IntentRev: 2, ArtifactSHA256: "hash", Decision: domain.DecisionReject, Reason: "Failure", Severity: ptr(domain.SeverityP1), ProductionScenario: "Regression", Provenance: domain.VerdictHuman, IdempotencyKey: "v-1", AskID: ptr(domain.ID("a-1")), ResolvesConflictID: ptr(domain.ID("x-1"))}}},
+			steer.Request{DossierID: "d-1", Kind: domain.SteerStateMutating, Scope: domain.SteerPark, BaseRev: ptr(domain.Revision(4)), Payload: domain.SteerPayload{Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Paused", ReactivateWhen: ptr(testTime)}}}}},
+		{args: "verdict --dossier d-1 --intent-rev 2 --artifact hash --decision reject --reason Failure --severity P1 --production-scenario Regression --idempotency-key v-1 --ask a-1", want: []any{"verdict", testActor,
+			kernel.VerdictRequest{DossierID: "d-1", IntentRev: 2, ArtifactSHA256: "hash", Decision: domain.DecisionReject, Reason: "Failure", Severity: ptr(domain.SeverityP1), ProductionScenario: "Regression", Provenance: domain.VerdictHuman, IdempotencyKey: "v-1", AskID: ptr(domain.ID("a-1"))}}},
 		{args: "ask open --kind authorization --question Proceed? --dossier d-1 --dossier d-2 --option yes --option no --deadline 2026-01-02T03:04:05Z --root-cause fixture --timeout park --tier P0", want: []any{"ask open", testActor,
 			kernel.AskRequest{Kind: "authorization", Addressee: testActor.ID, DossierIDs: []domain.ID{"d-1", "d-2"}, RootCauseKey: "fixture", Question: "Proceed?", Options: []string{"yes", "no"}, Deadline: ptr(testTime), TimeoutDefault: "park", Tier: "P0"}}},
 		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
@@ -737,7 +737,6 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 		{EventID: "e11", Kind: domain.EventUnclaimedDetected, EntityKind: domain.EntityUnclaimed, EntityID: itemB},
 		{EventID: "e12", Kind: domain.EventAskOpened, EntityKind: domain.EntityAsk, EntityID: askFull},
 		{EventID: "e13", Kind: domain.EventSteerApplied, EntityKind: domain.EntitySteer, EntityID: steerFull},
-		{EventID: "e14", Kind: domain.EventSteerContested, EntityKind: domain.EntityConflict, EntityID: conflictFull},
 		{EventID: "e15", Kind: domain.EventVerdictRecorded, EntityKind: domain.EntityVerdict, EntityID: verdictFull},
 	}
 	repos := []domain.Repository{
@@ -817,21 +816,21 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			},
 		},
 		{
-			name: "steer short dossier, override, ask, conflict",
-			args: []string{"steer", "3333cccc", "--scope", "priority", "--base-rev", "4", "--priority", "1", "--overrides", "8888bbbb", "--ask", "7777aaaa", "--resolves-conflict", "9999cccc"},
+			name: "steer short dossier and ask",
+			args: []string{"steer", "3333cccc", "--scope", "priority", "--base-rev", "4", "--priority", "1", "--ask", "7777aaaa"},
 			check: func(t *testing.T, invoked []any) {
 				req := invoked[2].(steer.Request)
-				if req.DossierID != d1Full || req.Overrides[0] != steerFull || *req.AskID != askFull || *req.ResolvesConflictID != conflictFull {
+				if req.DossierID != d1Full || *req.AskID != askFull {
 					t.Fatalf("steer req = %+v", req)
 				}
 			},
 		},
 		{
-			name: "approve short dossier, ask, conflict",
-			args: []string{"approve", "3333cccc", "--ask", "7777aaaa", "--resolves-conflict", "9999cccc"},
+			name: "approve short dossier and ask",
+			args: []string{"approve", "3333cccc", "--ask", "7777aaaa"},
 			check: func(t *testing.T, invoked []any) {
 				req := invoked[2].(kernel.VerdictRequest)
-				if req.DossierID != d1Full || *req.AskID != askFull || *req.ResolvesConflictID != conflictFull {
+				if req.DossierID != d1Full || *req.AskID != askFull {
 					t.Fatalf("verdict req = %+v", req)
 				}
 			},

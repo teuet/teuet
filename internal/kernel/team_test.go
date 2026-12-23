@@ -300,13 +300,13 @@ func TestKernelSnapshotUsesReplicaAndOmitsInternalEvidence(t *testing.T) {
 	note := "internal transcript /home/example/work"
 	f.db.tx.steers = []domain.Steer{{
 		ID: "projected-steer", DossierID: d.ID, Author: teamL3, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &note},
-		CreatedAt: utc(f.clock.at), Disposition: domain.SteerDissent,
+		CreatedAt: utc(f.clock.at), Disposition: domain.SteerApplied,
 	}}
 	f.db.tx.genomes = map[domain.GenomeTrack]domain.GenomeVersion{
 		domain.TrackPolicyPack: {Label: "policy-v4", PayloadJSON: `{"global_rules":[{"id":"sensitive-rule"}]}`},
 	}
 	team := unwrap(primary.svc.TeamView(ctx, TeamFilter{DossierID: &d.ID}))(t)
-	equal(t, "replica steer", team.Dissents.Items[0].Summary, "internal transcript [REDACTED_PATH]")
+	equal(t, "replica steer", team.Steers.Items[0].Summary, "internal transcript [REDACTED_PATH]")
 	goals := unwrap(primary.svc.GoalsView(ctx))(t)
 	hasReplicaKR := slices.ContainsFunc(goals.Objectives, func(o domain.ObjectiveProgress) bool {
 		return o.Objective.ID == obj.ID && o.KeyResults[0].KeyResult.ID == kr.ID

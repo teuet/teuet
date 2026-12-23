@@ -313,7 +313,6 @@ func (s *testStore) Update(ctx context.Context, write func(store.Tx) error) erro
 	tx.probes = slices.Clone(tx.probes)
 	tx.verdicts = slices.Clone(tx.verdicts)
 	tx.steers = slices.Clone(tx.steers)
-	tx.conflicts = slices.Clone(tx.conflicts)
 	tx.nodes = maps.Clone(tx.nodes)
 	tx.tokens = maps.Clone(tx.tokens)
 	tx.members = maps.Clone(tx.members)
@@ -370,7 +369,6 @@ type testTx struct {
 	repositories       []domain.Repository
 	observations       []domain.Observation
 	unclaimed          []domain.UnclaimedWork
-	conflicts          []domain.SteerConflict
 	nodes              map[domain.ID]domain.Node
 	tokens             map[domain.ID]domain.PrincipalToken
 	members            map[domain.ID]domain.TeamMember
@@ -510,27 +508,6 @@ func (tx *testTx) Asks(_ context.Context, dossier *domain.ID) ([]domain.Ask, err
 	return slices.DeleteFunc(ordered(tx.asks), func(a domain.Ask) bool {
 		return dossier != nil && !slices.Contains(a.DossierIDs, *dossier)
 	}), nil
-}
-
-func (tx *testTx) Conflicts(_ context.Context, dossier *domain.ID) ([]domain.SteerConflict, error) {
-	return slices.DeleteFunc(slices.Clone(tx.conflicts), func(c domain.SteerConflict) bool {
-		return dossier != nil && c.DossierID != *dossier
-	}), nil
-}
-
-func (tx *testTx) InsertConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
-	tx.conflicts = append(tx.conflicts, conflict)
-	return tx.AppendEvent(ctx, event)
-}
-
-func (tx *testTx) ResolveConflict(ctx context.Context, conflict domain.SteerConflict, event domain.AuditRow) error {
-	for i := range tx.conflicts {
-		if tx.conflicts[i].ID == conflict.ID {
-			tx.conflicts[i] = conflict
-			return tx.AppendEvent(ctx, event)
-		}
-	}
-	return store.ErrNotFound
 }
 
 func (tx *testTx) PendingLiveMessages(_ context.Context, dossier domain.ID) ([]domain.Steer, error) {

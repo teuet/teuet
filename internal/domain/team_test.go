@@ -69,8 +69,6 @@ func TestTeamViewAndSnapshotJSONContract(t *testing.T) {
 		Members:         []TeamMemberStatus{},
 		Steers:          TeamPage[TeamSteerRow]{Items: []TeamSteerRow{}},
 		RelayedVerdicts: TeamPage[TeamVerdictRow]{Items: []TeamVerdictRow{}},
-		Conflicts:       TeamPage[TeamConflictRow]{Items: []TeamConflictRow{}},
-		Dissents:        TeamPage[TeamSteerRow]{Items: []TeamSteerRow{}},
 		Evidence:        EmptyEvidence(),
 	}
 	rawTV, err := json.Marshal(tv)
@@ -81,7 +79,7 @@ func TestTeamViewAndSnapshotJSONContract(t *testing.T) {
 	if err := json.Unmarshal(rawTV, &tvObj); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"contract_version", "as_of", "members", "steers", "relayed_verdicts", "conflicts", "dissents", "evidence"} {
+	for _, key := range []string{"contract_version", "as_of", "members", "steers", "relayed_verdicts", "evidence"} {
 		if _, ok := tvObj[key]; !ok {
 			t.Fatalf("TeamView JSON missing key %q: %s", key, rawTV)
 		}

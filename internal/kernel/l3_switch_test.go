@@ -60,7 +60,8 @@ func newPlannerFixture(t *testing.T) *plannerFixture {
 		if p.Kind == domain.PrincipalL3 {
 			member = alice.ID
 		}
-		require(f.svc.IssueToken(t.Context(), alice, kernel.IssueTokenRequest{Principal: p, Owner: member, TokenHash: api.TokenHash(string(p.ID))}))(t)
+		issuer := domain.Principal{ID: member, Kind: domain.PrincipalHuman}
+		require(f.svc.IssueToken(t.Context(), issuer, kernel.IssueTokenRequest{Principal: p, Owner: member, TokenHash: api.TokenHash(string(p.ID))}))(t)
 	}
 	return f
 }

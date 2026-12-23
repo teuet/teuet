@@ -372,7 +372,7 @@ func (t *ledgerTx) DeleteObjective(ctx context.Context, id domain.ID, e domain.A
 // repositories, which `teuet okr prune` never touches), so by the time a later statement runs,
 // nothing earlier in the list can still be pointing the other way.
 var dossierOwnedTables = []string{
-	"steer_conflicts", "steers", "path_claims", "side_effects", "shadow_observations",
+	"steers", "path_claims", "side_effects", "shadow_observations",
 	"probe_results", "artifact_links", "wake_triggers", "audit_findings", "blind_samples",
 	"eval_cases", "experiment_assignments", "dossier_dependencies", "alert_dossiers",
 }
@@ -726,7 +726,7 @@ func (t *ledgerTx) InsertSteer(ctx context.Context, d domain.Steer, e domain.Aud
 	}
 	return t.insertRecord(ctx, e, domain.EntitySteer, d.ID, "steers", steerColumns,
 		d.ID, d.DossierID, d.Author.ID, d.Author.Kind, d.OnBehalfOf, nullString(d.SourceMsgID), d.Kind, d.Scope,
-		d.BaseRev, d.AppliedRev, jsonArray(d.Overrides), jsonColumn{value: payload}, d.Unsolicited, d.AskID, d.Disposition, d.CreatedAt.UnixMicro(),
+		d.BaseRev, d.AppliedRev, "[]", jsonColumn{value: payload}, d.Unsolicited, d.AskID, d.Disposition, d.CreatedAt.UnixMicro(),
 		d.Live, d.TargetRunID, unixMicro(d.DeliveredAt), nullString(d.Reply), unixMicro(d.RepliedAt))
 }
 
@@ -744,24 +744,6 @@ func (t *ledgerTx) MarkLiveMessagesDelivered(ctx context.Context, ids []domain.I
 		}
 	}
 	return nil
-}
-
-func (t *ledgerTx) InsertConflict(ctx context.Context, d domain.SteerConflict, e domain.AuditRow) error {
-	return t.insertRecord(ctx, e, domain.EntityConflict, d.ID, "steer_conflicts", conflictColumns,
-		d.ID, d.DossierID, d.Owner, d.PreviousSteerID, d.ChallengingSteerID, d.EffectiveSteerID,
-		d.ResolutionSteerID, d.ResolutionVerdictID, d.OpenedAt.UnixMicro(), unixMicro(d.ResolvedAt))
-}
-
-func (t *ledgerTx) ResolveConflict(ctx context.Context, d domain.SteerConflict, e domain.AuditRow) error {
-	return t.change(ctx, e, domain.EntityConflict, d.ID, nil, func() (bool, error) {
-		if d.ResolvedAt == nil {
-			return false, ErrConflict
-		}
-		return t.requireChange(ctx, `UPDATE steer_conflicts
-			SET effective_steer_id = ?, resolution_steer_id = ?, resolution_verdict_id = ?, resolved_at = ?
-			WHERE id = ? AND resolved_at IS NULL`,
-			d.EffectiveSteerID, d.ResolutionSteerID, d.ResolutionVerdictID, d.ResolvedAt.UnixMicro(), d.ID)
-	})
 }
 
 func repositoryValues(d domain.Repository) []any {

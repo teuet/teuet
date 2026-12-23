@@ -141,8 +141,8 @@ function unpagePage(view, field) {
 
 async function load() {
   const view = await getTeam({});
-  for (const field of ['steers', 'decisions', 'dissents', 'relayed_verdicts', 'conflicts']) unpagePage(view, field);
-  const extra = list(view.relayed_verdicts).length || list(view.conflicts).length || list(view.dissents).length;
+  for (const field of ['steers', 'decisions', 'relayed_verdicts']) unpagePage(view, field);
+  const extra = list(view.relayed_verdicts).length;
   const [handles, titles] = await Promise.all([
     extra ? loadHandles() : Promise.resolve([]),
     list(view.decisions).length ? loadTitles() : Promise.resolve([]),
@@ -527,7 +527,7 @@ function revealHeld(st) {
   if (scroller) scroller.scrollTop = 0;
 }
 
-// --- feed extras: conflicts, dissents, relayed verdicts ---
+// --- feed extras: relayed verdicts ---
 
 function extras(st) {
   const { view } = st.data;
@@ -542,10 +542,7 @@ function extras(st) {
     return wrap;
   };
   const box = el('div', { class: 'stack', 'data-key': 'extras' });
-  const conflicts = list(view.conflicts);
-  const dissents = list(view.dissents);
   const relayed = list(view.relayed_verdicts);
-  if (conflicts.length || dissents.length) box.appendChild(conflictsSection(conflicts, dissents, asOf, ref, handleOf, goalOf));
   if (relayed.length) box.appendChild(relayedSection(relayed, asOf, ref, handleOf, goalOf));
   return box;
 }
@@ -688,88 +685,6 @@ function relayedSection(relayed, asOf, ref, handleOf, goalOf) {
   const sec = el('section', { class: 'section stack', 'data-section': 'relayed-verdicts' });
   sec.appendChild(renderSectionHeader(t('team.relayed.title'), { subtitle: t('team.relayed.subtitle'), count: relayed.length }));
   sec.appendChild(el('div', { class: 'stack-sm' }, ...rows));
-  return sec;
-}
-
-function positionRecord(steerRow, fallbackId, effective) {
-  return record({
-    steer_id: steerRow?.id || fallbackId,
-    effective: effective ? t('team.pos.effectiveBadge') : '',
-    author: steerRow ? principalText(steerRow.author) : '',
-    on_behalf_of: steerRow?.on_behalf_of,
-    scope: steerRow?.scope,
-    applied_rev: steerRow?.applied_rev,
-    summary: steerRow ? steerRow.summary || '—' : t('team.pos.missing'),
-  });
-}
-
-function conflictsSection(conflicts, dissents, asOf, ref, handleOf, goalOf) {
-  const rows = conflicts.map((row) => {
-    const c = row.conflict;
-    const timing = [
-      c.opened_at ? t('team.conflicts.opened', { time: fmtRelative(c.opened_at, asOf) }) : '',
-      c.resolved_at ? t('team.conflicts.resolved', { time: fmtRelative(c.resolved_at, asOf) }) : '',
-    ].filter(Boolean).join(' · ');
-    const eff = c.effective_steer_id;
-    const insets = [
-      renderEvidenceInset(record({
-        conflict_id: c.id,
-        dossier_id: c.dossier_id,
-        owner: c.owner,
-        resolution_steer_id: c.resolution_steer_id,
-        resolution_verdict_id: c.resolution_verdict_id,
-      }), t('team.inset.conflict')),
-      renderEvidenceInset(positionRecord(row.previous_steer, c.previous_steer_id, eff === c.previous_steer_id), t('team.pos.previous')),
-      renderEvidenceInset(positionRecord(row.challenging_steer, c.challenging_steer_id, eff === c.challenging_steer_id), t('team.pos.challenging')),
-    ];
-    if (row.effective_steer && eff !== c.previous_steer_id && eff !== c.challenging_steer_id) {
-      insets.push(renderEvidenceInset(positionRecord(row.effective_steer, eff, true), t('team.pos.effective')));
-    }
-    return renderWorkRow({
-      key: `conflict:${c.id}`,
-      handle: handleOf(c.dossier_id),
-      status: row.open ? 'contested' : 'resolved',
-      tone: row.open ? 'warn' : 'ok',
-      summary: goalOf(c.dossier_id, row.dossier_title || row.dossier_goal) || shortID(c.id),
-      meta: meta(
-        mono(shortID(c.id)),
-        el('span', {}, `${t('team.conflicts.owner')}: `, mono(c.owner || '—')),
-        timing,
-        row.open ? renderAwaitingHuman() : null,
-      ),
-      detail: [...insets, ref(c.dossier_id, '')],
-    });
-  });
-  const dissentRows = dissents.map((d) => renderWorkRow({
-    key: `dissent:${d.id}`,
-    handle: handleOf(d.dossier_id),
-    status: d.scope,
-    tone: 'warn',
-    summary: d.summary || '—',
-    meta: meta(
-      principalText(d.author),
-      d.on_behalf_of ? t('team.dissents.for', { who: d.on_behalf_of }) : '',
-      when(d.created_at, asOf),
-    ),
-    detail: renderEvidenceInset(record({
-      steer_id: d.id,
-      dossier_id: d.dossier_id,
-      author: principalText(d.author),
-      on_behalf_of: d.on_behalf_of,
-      scope: d.scope,
-      kind: d.kind,
-      overrides: d.overrides,
-      disposition: d.disposition,
-      summary: d.summary,
-    }), t('team.inset.dissent')),
-  }));
-  const sec = el('section', { class: 'section stack', 'data-section': 'conflicts-dissents' });
-  sec.appendChild(renderSectionHeader(t('team.conflicts.title'), { subtitle: t('team.conflicts.subtitle') }));
-  if (rows.length) sec.appendChild(el('div', { class: 'stack-sm', 'data-key': 'conflicts' }, ...rows));
-  if (dissentRows.length) {
-    sec.appendChild(el('h3', { class: 'subsection-title', 'data-key': 'dissents-h' }, t('team.dissents.heading', { n: dissents.length })));
-    sec.appendChild(el('div', { class: 'stack-sm', 'data-key': 'dissents' }, ...dissentRows));
-  }
   return sec;
 }
 

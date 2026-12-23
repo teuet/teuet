@@ -205,7 +205,7 @@ func (s *Server) audit(r *http.Request, _ domain.AuthenticatedPrincipal) ([]doma
 // its own "<list>_cursor" query parameter (e.g. ?decisions_cursor=50), the list names
 // kernel.TeamPage* name. A list with no such parameter starts at its most recent row.
 func teamCursors(q url.Values) map[string]string {
-	names := []string{kernel.TeamPageSteers, kernel.TeamPageDecisions, kernel.TeamPageDissents, kernel.TeamPageRelayed, kernel.TeamPageConflicts}
+	names := []string{kernel.TeamPageSteers, kernel.TeamPageDecisions, kernel.TeamPageRelayed}
 	cursors := make(map[string]string, len(names))
 	for _, name := range names {
 		if cursor := q.Get(name + "_cursor"); cursor != "" {

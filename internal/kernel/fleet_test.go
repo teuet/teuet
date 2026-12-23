@@ -901,15 +901,6 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			reason: "stale_intent_rev",
 		},
 		{
-			name: "open steer contest",
-			prepare: func(ff *fleetFixture, d domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
-				ff.db.tx.conflicts = append(ff.db.tx.conflicts, domain.SteerConflict{
-					ID: "conflict-1", DossierID: d.ID, Owner: owner.ID, OpenedAt: ff.clock.at,
-				})
-			},
-			reason: "open_steer_contest",
-		},
-		{
 			name: "paused KR shard",
 			prepare: func(ff *fleetFixture, _ domain.Dossier, _ domain.Run, _ *CheckSideEffectRequest) {
 				kr := ff.db.tx.krs[ff.kr.ID]
@@ -1196,25 +1187,6 @@ func TestCheckSideEffectAllGuardsAndFaultDrills(t *testing.T) {
 			RunID: mergeRun.ID, LeaseEpoch: mergeRun.LeaseEpoch, Outcome: domain.RunSucceeded,
 		})
 		equal(t, "stale merge receipt rejected", errors.Is(err, ErrStaleEpoch), true)
-	})
-
-	// Fault drill (M1 §297): Multi-steer contest blocks CheckSideEffect, then resolution permits retry on same OpID.
-	t.Run("fault drill multi-steer contest hold and release", func(t *testing.T) {
-		ff, d, _, req := setupMerge(t, false)
-		ctx := t.Context()
-		ff.db.tx.conflicts = append(ff.db.tx.conflicts, domain.SteerConflict{
-			ID: "contest-1", DossierID: d.ID, Owner: owner.ID, OpenedAt: ff.clock.at,
-		})
-		blocked := unwrap(ff.svc.CheckSideEffect(ctx, ff.nodeAct, req))(t)
-		equal(t, "blocked during contest", blocked.Allowed, false)
-		equal(t, "reason open_steer_contest", blocked.Reason, "open_steer_contest")
-
-		// Resolve contest.
-		resolvedAt := ff.clock.at.Add(time.Minute)
-		ff.db.tx.conflicts[0].ResolvedAt = &resolvedAt
-		allowed := unwrap(ff.svc.CheckSideEffect(ctx, owner, req))(t)
-		equal(t, "allowed after resolution", allowed.Allowed, true)
-		equal(t, "state requested", allowed.SideEffect.State, domain.SideEffectRequested)
 	})
 
 	// An answered irreversible authorization Ask allows the check (SPEC §4.4).

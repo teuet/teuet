@@ -25,16 +25,12 @@ func note(value string) Request {
 	return Request{DossierID: dossierID, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: &value}}
 }
 
-func goal(base domain.Revision, value string, overrides ...domain.ID) Request {
-	req := mutation(domain.SteerGoalAcceptance, base, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: value}})
-	req.Overrides = overrides
-	return req
+func goal(base domain.Revision, value string) Request {
+	return mutation(domain.SteerGoalAcceptance, base, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: value}})
 }
 
-func approach(base domain.Revision, value string, overrides ...domain.ID) Request {
-	req := mutation(domain.SteerApproach, base, domain.SteerPayload{Approach: &value})
-	req.Overrides = overrides
-	return req
+func approach(base domain.Revision, value string) Request {
+	return mutation(domain.SteerApproach, base, domain.SteerPayload{Approach: &value})
 }
 
 func park(base domain.Revision) Request {
@@ -79,8 +75,6 @@ func TestScopePayloadAndAuthority(t *testing.T) {
 		{"context cannot invalidate runs", owner, func(r *Request) { *r = note("context"); r.Payload.Invalidates = []domain.ID{"run"} }},
 		{"park cannot invalidate runs", owner, func(r *Request) { r.Payload.Invalidates = []domain.ID{"run"} }},
 		{"missing note", owner, func(r *Request) { *r = note("context"); r.Payload.Note = nil }},
-		{"note with override", owner, func(r *Request) { *r = note("context"); r.Overrides = []domain.ID{"steer"} }},
-		{"note with resolution", owner, func(r *Request) { *r = note("context"); r.ResolvesConflictID = ptr(domain.ID("contest")) }},
 		{"missing approach", owner, func(r *Request) { r.Scope = domain.SteerApproach; r.Payload = domain.SteerPayload{} }},
 		{"missing goal", owner, func(r *Request) { *r = goal(1, " ") }},
 		{"duplicate checks", owner, func(r *Request) {
@@ -210,13 +204,13 @@ func TestAppendOnlySteer(t *testing.T) {
 			second := submit(t, f, peer, secondReq, at.Add(time.Microsecond), Applied)
 			for _, result := range []Result{first, second} {
 				if result.CurrentRev != wantRev || result.Steer.BaseRev != nil || result.Steer.AppliedRev != nil ||
-					len(result.Steer.Overrides) != 0 || result.Steer.CreatedAt.Location() != time.UTC || result.Steer.CreatedAt.Nanosecond()%1000 != 0 {
+					result.Steer.CreatedAt.Location() != time.UTC || result.Steer.CreatedAt.Nanosecond()%1000 != 0 {
 					t.Fatalf("unexpected append result: %+v, steer=%+v", result, result.Steer)
 				}
 			}
 			got := f.read(t)
 			if got.dossier.State != state || got.dossier.Rev != wantRev || !got.dossier.LastEventAt.Equal(second.Steer.CreatedAt) ||
-				len(got.events(domain.EventSteerRejectedStale)) != 0 || len(got.conflicts) != 0 {
+				len(got.events(domain.EventSteerRejectedStale)) != 0 {
 				t.Fatalf("append changed business state or lost activity: %+v", got)
 			}
 			tail := got.steers[len(got.steers)-2:]
@@ -289,7 +283,7 @@ func TestSameBaseRaceAndOrthogonalRetry(t *testing.T) {
 	submit(t, f, actors[loser.index], req, testEpoch.Add(2*time.Minute), Applied)
 	after := f.read(t)
 	if after.dossier.Rev != 3 || after.dossier.Approach != "design first" || after.dossier.Priority == nil ||
-		*after.dossier.Priority != 3 || len(after.steers) != 3 || len(after.conflicts) != 0 {
+		*after.dossier.Priority != 3 || len(after.steers) != 3 {
 		t.Fatalf("orthogonal retry state = %+v", after)
 	}
 	stale := submit(t, f, owner, goal(1, "stale"), testEpoch.Add(3*time.Minute), Stale)
@@ -308,34 +302,25 @@ func TestSameBaseRaceAndOrthogonalRetry(t *testing.T) {
 	}
 }
 
-func TestInformedOverrideRequiresCurrentBaseAndEffectiveCitation(t *testing.T) {
+func TestSameScopeChangeNotifiesPreviousAuthor(t *testing.T) {
 	f := newFixture(t, domain.DossierOpen)
-	first := submit(t, f, peer, goal(1, "first goal"), testEpoch, Applied)
+	first := submit(t, f, owner, goal(1, "first goal"), testEpoch, Applied)
 	firstState := f.read(t).dossier
 	if firstState.Intent.Rev != 2 || firstState.Intent.Goal != "first goal" || firstState.Intent.SHA256 == "" {
 		t.Fatalf("first intent = %+v", firstState.Intent)
 	}
-	orthogonal := submit(t, f, owner, priority(2, 4), testEpoch, Applied)
-	stale := submit(t, f, owner, goal(2, "owner goal", first.Steer.ID), testEpoch, Stale)
+	submit(t, f, session, priority(2, 4), testEpoch, Applied)
+	stale := submit(t, f, session, goal(2, "supervisor goal"), testEpoch, Stale)
 	if len(stale.Delta) != 1 || *stale.Delta[0].DossierRev != 3 {
-		t.Fatalf("informed override had wrong stale delta: %+v", stale)
+		t.Fatalf("stale steer had wrong delta: %+v", stale)
 	}
-	for _, citations := range [][]domain.ID{nil, {"unknown"}, {first.Steer.ID, first.Steer.ID}, {orthogonal.Steer.ID}} {
-		_, err := f.apply(t.Context(), owner, goal(3, "owner goal", citations...), testEpoch)
-		if !errors.Is(err, store.ErrConflict) {
-			t.Fatalf("citations %v gave error %v", citations, err)
-		}
-	}
-	second := submit(t, f, owner, goal(3, "owner goal", first.Steer.ID), testEpoch, Applied)
-	if _, err := f.apply(t.Context(), session, goal(4, "obsolete citation", first.Steer.ID), testEpoch); !errors.Is(err, store.ErrConflict) {
-		t.Fatalf("obsolete citation error = %v", err)
-	}
+	second := submit(t, f, session, goal(3, "supervisor goal"), testEpoch, Applied)
 	got := f.read(t)
 	notifications := got.events(domain.EventSteerOverrideNotified)
-	if got.dossier.Intent.Rev != 3 || got.dossier.Intent.Goal != "owner goal" || got.dossier.Intent.SHA256 == firstState.Intent.SHA256 ||
+	if got.dossier.Intent.Rev != 3 || got.dossier.Intent.Goal != "supervisor goal" || got.dossier.Intent.SHA256 == firstState.Intent.SHA256 ||
 		got.dossier.Owner != owner.ID || len(notifications) != 1 || notifications[0].EntityID != second.Steer.ID ||
-		!slices.Equal(notifications[0].Detail.RelatedIDs, []domain.ID{first.Steer.ID, peer.ID}) {
-		t.Fatalf("informed override snapshot = %+v", got)
+		!slices.Equal(notifications[0].Detail.RelatedIDs, []domain.ID{first.Steer.ID, owner.ID}) {
+		t.Fatalf("override notification snapshot = %+v", got)
 	}
 }
 

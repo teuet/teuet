@@ -96,46 +96,23 @@ func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
 	check(t, err)
 	equal(t, "orthogonal rebase outcome", rebased.Outcome, steer.Applied)
 	equal(t, "rebased revision", rebased.CurrentRev, 3)
-	firstApproach := won.result.Steer
-	if lost.index == 0 {
-		firstApproach = rebased.Steer
-	}
-
 	d = f.dossier(d.ID)
 	equal(t, "applied approach", d.Approach, "Stream records")
 	if d.Priority == nil {
 		t.Fatal("orthogonal priority change missing")
 	}
 	equal(t, "applied priority", *d.Priority, 2)
-	reverse := approachSteer(d, "Buffer records", firstApproach.ID)
-	second, err := clients[1].ApplySteer(f.ctx(), reverse)
+	second, err := clients[1].ApplySteer(f.ctx(), approachSteer(d, "Buffer records"))
 	check(t, err)
-	equal(t, "informed override applied", second.Outcome, steer.Applied)
-	d = f.dossier(d.ID)
-	counter, err := clients[0].ApplySteer(f.ctx(), approachSteer(d, "Stream records", second.Steer.ID))
-	check(t, err)
-	equal(t, "counter-override outcome", counter.Outcome, steer.Contested)
-	if counter.Conflict == nil || counter.Steer == nil {
-		t.Fatalf("response omitted contest or dissent: %+v", counter)
-	}
+	equal(t, "supervisor update applied", second.Outcome, steer.Applied)
 
-	run, d, _ := f.deliverThroughMerge(node.ID, d, 0.05)
+	run, d, _ := f.deliverThroughMerge(node.ID, f.dossier(d.ID), 0.05)
 	edge := teamClient(t, server, "token-"+string(node.ID))
 	fence := kernel.CheckSideEffectRequest{
 		RunID: run.ID, DossierID: d.ID, LeaseEpoch: run.LeaseEpoch, LeaseNonce: f.nonces[run.ID], IntentRev: d.Intent.Rev,
 		Action: domain.ActionMerge, Target: "refs/heads/main",
 	}
-	blocked, err := edge.CheckSideEffect(f.ctx(), fence)
-	check(t, err)
-	equal(t, "open contest blocks the side effect", blocked.Allowed, false)
-	equal(t, "fenced reason", blocked.Reason, "open_steer_contest")
-
-	resolve := approachSteer(f.dossier(d.ID), "Stream the reviewed records")
-	resolve.ResolvesConflictID = &counter.Conflict.ID
-	resolved, err := human.ApplySteer(f.ctx(), resolve)
-	check(t, err)
-	equal(t, "human resolution", resolved.Outcome, steer.Applied)
-	// The human must also authorize the irreversible effect.
+	// The human must authorize the irreversible effect.
 	opID := domain.SideEffectOpID(d.ID, d.Intent.Rev, fence.Action, fence.Target)
 	ask, err := human.OpenAsk(f.ctx(), kernel.AskRequest{
 		Kind: domain.AskAuthorization, DossierIDs: []domain.ID{d.ID},
@@ -148,21 +125,12 @@ func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
 	allowed, err := edge.CheckSideEffect(f.ctx(), fence)
 	check(t, err)
 	if !allowed.Allowed {
-		t.Fatalf("resolved and authorized effect is still fenced: %+v", allowed)
+		t.Fatalf("authorized effect is still fenced: %+v", allowed)
 	}
 
 	view, err := human.TeamView(f.ctx(), kernel.TeamFilter{DossierID: &d.ID})
 	check(t, err)
-	equal(t, "team conflict count", len(view.Conflicts.Items), 1)
-	conflict := view.Conflicts.Items[0]
-	equal(t, "team conflict identity", conflict.Conflict.ID, counter.Conflict.ID)
-	equal(t, "team conflict closed", conflict.Open, false)
-	if conflict.EffectiveSteer == nil || conflict.EffectiveSteer.ID != resolved.Steer.ID {
-		t.Fatalf("team view omitted the owner's resolution: %+v", conflict)
-	}
-	equal(t, "team steer count", len(view.Steers.Items), 5)
-	equal(t, "team dissent count", len(view.Dissents.Items), 1)
-	equal(t, "team dissent identity", view.Dissents.Items[0].ID, counter.Steer.ID)
+	equal(t, "team steer count", len(view.Steers.Items), 3)
 
 	delivery := f.dossier(d.ID)
 	req := relayedRejection(delivery, "conflict-drill-relay")
@@ -187,10 +155,10 @@ func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
 	equal(t, "denial is durable", countEvents(audit, domain.EventVerdictDenied, verdict.ID), 1)
 }
 
-func approachSteer(d domain.Dossier, approach string, overrides ...domain.ID) steer.Request {
+func approachSteer(d domain.Dossier, approach string) steer.Request {
 	return steer.Request{
 		DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-		Payload: domain.SteerPayload{Approach: &approach}, Overrides: overrides,
+		Payload: domain.SteerPayload{Approach: &approach},
 	}
 }
 

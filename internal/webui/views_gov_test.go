@@ -66,13 +66,11 @@ func TestWebGovBrowserViews(t *testing.T) {
 		browser.ResetErrors()
 		browser.Navigate(t, srv.URL+"/#/team")
 		browser.WaitSelector(t, `[data-view="activity"] [data-key^="decision:"]`)
-		browser.WaitSelector(t, `[data-view="activity"] [data-section="conflicts-dissents"]`)
 		browser.AssertClean(t)
 
-		// Instrument structure: relayed verdicts and conflicts stay work-rows; the feed is one line per decision.
+		// Instrument structure: relayed verdicts stay work-rows; the feed is one line per decision.
 		for _, sel := range []string{
 			`[data-view="activity"] [data-section="relayed-verdicts"] .work-row[data-key="verdict:verdict-relayed-1"] .meta-line`,
-			`[data-view="activity"] [data-section="conflicts-dissents"] .work-row[data-key="conflict:conflict-1"]`,
 		} {
 			if n := browser.EvalString(t, `String(document.querySelectorAll('`+sel+`').length)`); n == "0" {
 				t.Errorf("team instrument structure missing %s", sel)
@@ -82,14 +80,13 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Error("decision log missing bob's note sentence")
 		}
 
-		// Expand every remaining work-row (relayed verdicts, conflicts) so their evidence is part of the readable text.
+		// Expand every remaining work-row (relayed verdicts) so their evidence is part of the readable text.
 		browser.EvalString(t, `document.querySelectorAll('[data-view="activity"] .work-row.is-expandable').forEach((r) => r.setAttribute('open', '')); ''`)
 
 		text := browser.EvalString(t, `document.querySelector('[data-view="activity"]').innerText`)
 		for _, want := range []string{
 			"alice", "human-relayed", "l3-delegated", "msg-im-42", "Ship it after lint passes",
-			"unchecked · 0.5× weight", "grant-abc-1", "contested",
-			"Use streaming parser", "Keep buffered reader", "Recorded Dissents",
+			"unchecked · 0.5× weight", "grant-abc-1",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("team view missing %q\nDOM text:\n%s", want, text)
@@ -102,10 +99,7 @@ func TestWebGovBrowserViews(t *testing.T) {
 			t.Errorf("verdict inset missing artifact sha256, got: %s", artText)
 		}
 
-		// Read-only: an open conflict is a status routed to L3, with no deny/resolve controls.
-		if !strings.Contains(text, "awaiting human decision") {
-			t.Errorf("team view must show open conflicts as awaiting a human decision")
-		}
+		// Read-only: no deny/resolve write controls.
 		if n := browser.EvalString(t, `String(document.querySelectorAll('[data-view="activity"] [data-action="deny-verdict"], [data-view="activity"] [data-action="resolve-conflict"], [data-conflict-id] input').length)`); n != "0" {
 			t.Errorf("team view rendered %s write controls, want 0", n)
 		}
@@ -374,7 +368,7 @@ func newGovMockState() *govMockState {
 		ID: "steer-prev-1", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
 		Author: domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3}, OnBehalfOf: &alice,
 		SourceMsgID: "msg-steer-1", Kind: domain.SteerStateMutating, Scope: domain.SteerApproach,
-		BaseRev: &rev1, AppliedRev: &rev2, Overrides: []domain.ID{},
+		BaseRev: &rev1, AppliedRev: &rev2,
 		Summary: "Use streaming parser", Disposition: domain.SteerApplied, Unsolicited: true,
 		CreatedAt: now.Add(-2 * time.Hour),
 	}
@@ -382,24 +376,16 @@ func newGovMockState() *govMockState {
 		ID: "steer-chal-2", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
 		Author: domain.Principal{ID: "l3-bob", Kind: domain.PrincipalL3},
 		Kind:   domain.SteerStateMutating, Scope: domain.SteerApproach,
-		BaseRev: &rev2, AppliedRev: &rev3, Overrides: []domain.ID{"steer-prev-1"},
+		BaseRev: &rev2, AppliedRev: &rev3,
 		Summary: "Keep buffered reader", Disposition: domain.SteerApplied, Unsolicited: false,
 		CreatedAt: now.Add(-1 * time.Hour),
 	}
-	dissentSteer := domain.TeamSteerRow{
-		ID: "steer-dis-3", DossierID: "dos-alpha-001", DossierGoal: "Harden JSONL stream parser",
-		Author: domain.Principal{ID: "l3-alice", Kind: domain.PrincipalL3},
-		Kind:   domain.SteerStateMutating, Scope: domain.SteerApproach,
-		Overrides: []domain.ID{"steer-chal-2"}, Summary: "Streaming avoids OOM on 200MB logs",
-		Disposition: domain.SteerDissent, CreatedAt: now.Add(-45 * time.Minute),
-	}
 
-	// infoSteer is a plain info steer, not part of any conflict or dissent: long enough that the Redacted
-	// Steer Log must truncate it to its first sentence until the line is tapped open.
+	// infoSteer is a plain info steer: long enough that the Redacted Steer Log must truncate it
+	// to its first sentence until the line is tapped open.
 	infoSteer := domain.TeamSteerRow{
 		ID: "steer-info-4", DossierID: "dos-beta-002", DossierGoal: "Add retry jitter",
 		Author: domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}, Kind: domain.SteerAppendOnly, Scope: domain.SteerInfo,
-		Overrides:   []domain.ID{},
 		Summary:     "Noted the jitter ceiling for now. Will revisit once the retry budget metric ships next week.",
 		Disposition: domain.SteerApplied, CreatedAt: now.Add(-10 * time.Minute),
 	}
@@ -432,7 +418,7 @@ func newGovMockState() *govMockState {
 			{ID: "node-alice-2", Owner: alice, Healthy: true},
 			{ID: "node-bob-1", Owner: bob, Healthy: true},
 		},
-		Steers: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{infoSteer, prevSteer, chalSteer, dissentSteer}, Total: 4},
+		Steers: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{infoSteer, prevSteer, chalSteer}, Total: 3},
 		Decisions: domain.TeamPage[domain.TeamDecision]{Items: []domain.TeamDecision{{
 			ID: infoSteer.ID, Actor: "bob", Kind: "info", At: infoSteer.CreatedAt, EventIDs: []domain.ID{},
 			Items: []domain.TeamDecisionItem{{DossierID: infoSteer.DossierID, Handle: "O1.KR1.W2", Text: infoSteer.Summary}},
@@ -457,21 +443,6 @@ func newGovMockState() *govMockState {
 				CreatedAt: now.Add(-6 * time.Hour),
 			},
 		}},
-		Conflicts: domain.TeamPage[domain.TeamConflictRow]{Total: 1, Items: []domain.TeamConflictRow{
-			{
-				Conflict: domain.SteerConflict{
-					ID: "conflict-1", DossierID: "dos-alpha-001", Owner: alice,
-					PreviousSteerID: prevSteer.ID, ChallengingSteerID: chalSteer.ID, EffectiveSteerID: chalSteer.ID,
-					OpenedAt: now.Add(-1 * time.Hour),
-				},
-				DossierGoal:      "Harden JSONL stream parser",
-				PreviousSteer:    &prevSteer,
-				ChallengingSteer: &chalSteer,
-				EffectiveSteer:   &chalSteer,
-				Open:             true,
-			},
-		}},
-		Dissents: domain.TeamPage[domain.TeamSteerRow]{Items: []domain.TeamSteerRow{dissentSteer}, Total: 1},
 		Evidence: domain.Evidence{
 			EventIDs:       []domain.ID{"ev-team-1", "ev-team-2"},
 			ArtifactHashes: []domain.Hash{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -750,8 +721,6 @@ func (m *govMockState) resetMutableActions() {
 	defer m.mu.Unlock()
 	m.team.RelayedVerdicts.Items[0].DeniedAt = nil
 	m.team.RelayedVerdicts.Items[0].DenyEligible = true
-	m.team.Conflicts.Items[0].Open = true
-	m.team.Conflicts.Items[0].Conflict.ResolvedAt = nil
 }
 
 func (m *govMockState) deniedVerdictID() string {
@@ -923,21 +892,8 @@ func (m *govMockState) handler(t *testing.T) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		confID, _ := body["resolves_conflict_id"].(string)
 		m.mu.Lock()
-		now := m.team.AsOf.Add(2 * time.Minute)
 		m.dossierRev++
-		m.lastResolvedConfID = confID
-		for i := range m.team.Conflicts.Items {
-			if string(m.team.Conflicts.Items[i].Conflict.ID) == confID {
-				m.team.Conflicts.Items[i].Open = false
-				m.team.Conflicts.Items[i].Conflict.ResolvedAt = &now
-				resID := domain.ID("steer-res-1")
-				m.team.Conflicts.Items[i].Conflict.ResolutionSteerID = &resID
-			}
-		}
 		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"outcome": "applied"})
 	})

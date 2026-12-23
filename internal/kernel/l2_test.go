@@ -24,6 +24,9 @@ type l2Fixture struct {
 
 func newL2Fixture(t *testing.T) *l2Fixture {
 	f := &l2Fixture{l3HoldFixture: newL3HoldFixture(t), t: t}
+	unwrap(f.svc.IssueToken(f.ctx, owner, IssueTokenRequest{
+		Owner: owner.ID, Principal: supervisor, TokenHash: domain.SHA256Hex([]byte("supervisor-tok")),
+	}))(t)
 	f.d = f.createDossier(t)
 	return f
 }

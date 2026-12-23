@@ -130,7 +130,6 @@ type Reader interface {
 	// PendingLiveMessages returns a dossier's undelivered live steer notes (`teuet say`,
 	// SPEC §2.7), in send order.
 	PendingLiveMessages(context.Context, domain.ID) ([]domain.Steer, error)
-	Conflicts(context.Context, *domain.ID) ([]domain.SteerConflict, error)
 	Repository(context.Context, domain.ID) (domain.Repository, error)
 	Repositories(context.Context) ([]domain.Repository, error)
 	Observation(context.Context, domain.ID) (domain.Observation, error)
@@ -219,22 +218,17 @@ type Reader interface {
 	// (SPEC §11.2, §14.1): the cheap fingerprint a cached read aggregate (e.g. TeamView's
 	// Decisions/Evidence scan) checks before reusing a prior computation instead of repeating it.
 	LatestOutboxCursor(context.Context) (int64, error)
-	// RecentSteers returns up to limit of the most recent steers (optionally scoped to one dossier
-	// and, when dissentOnly, to disposition = dissent), newest first, ties broken ascending by id —
-	// the same order TeamView sorts by — skipping offset rows first. It is the indexed query behind
-	// the Team view's capped Steers and Dissents pages (SPEC §14.1), used instead of AllSteers so
-	// paging that history never loads the rest of the table. CountSteers answers the same scope's
-	// true total with a single COUNT query.
-	RecentSteers(ctx context.Context, dossierID *domain.ID, dissentOnly bool, limit, offset int) ([]domain.Steer, error)
-	CountSteers(ctx context.Context, dossierID *domain.ID, dissentOnly bool) (int, error)
+	// RecentSteers returns up to limit of the most recent steers (optionally scoped to one dossier),
+	// newest first, ties broken ascending by id — the same order TeamView sorts by — skipping offset
+	// rows first. It is the indexed query behind the Team view's capped Steers page (SPEC §14.1),
+	// used instead of AllSteers so paging that history never loads the rest of the table.
+	// CountSteers answers the same scope's true total with a single COUNT query.
+	RecentSteers(ctx context.Context, dossierID *domain.ID, limit, offset int) ([]domain.Steer, error)
+	CountSteers(ctx context.Context, dossierID *domain.ID) (int, error)
 	// RecentRelayedVerdicts / CountRelayedVerdicts are the same bounded shape for relayed and
 	// delegated verdicts (SPEC §7.5, §14.1), behind the Team view's capped RelayedVerdicts page.
 	RecentRelayedVerdicts(ctx context.Context, dossierID *domain.ID, limit, offset int) ([]domain.Verdict, error)
 	CountRelayedVerdicts(ctx context.Context, dossierID *domain.ID) (int, error)
-	// RecentConflicts / CountConflicts are the same bounded shape for steer conflicts
-	// (SPEC §7.1–§7.2, §14.1), behind the Team view's capped Conflicts page.
-	RecentConflicts(ctx context.Context, dossierID *domain.ID, limit, offset int) ([]domain.SteerConflict, error)
-	CountConflicts(ctx context.Context, dossierID *domain.ID) (int, error)
 }
 
 // Tx writes each changed record and its audit/outbox pair together (SPEC §1.3 K3, §11.2).
@@ -283,8 +277,6 @@ type Tx interface {
 	// acknowledges live injection or the dossier's next run brief folds them in
 	// (SPEC §2.7); unaudited, like TouchRepository.
 	MarkLiveMessagesDelivered(ctx context.Context, ids []domain.ID, at time.Time) error
-	InsertConflict(context.Context, domain.SteerConflict, domain.AuditRow) error
-	ResolveConflict(context.Context, domain.SteerConflict, domain.AuditRow) error
 	InsertRepository(context.Context, domain.Repository, domain.AuditRow) error
 	UpdateRepository(context.Context, domain.Revision, domain.Repository, domain.AuditRow) error
 	TouchRepository(ctx context.Context, id domain.ID, scannedAt time.Time) error

@@ -150,7 +150,6 @@ func TestCorrectionsAndInterventions(t *testing.T) {
 					action("steer", domain.EventSteerApplied, now.Add(-28*day), true, true),
 					action("info", domain.EventSteerApplied, now.Add(-day), false, true),
 					action("stale", domain.EventSteerRejectedStale, now.Add(-day), false, false),
-					action("contested", domain.EventSteerContested, now.Add(-day), false, false),
 					action("before", domain.EventSteerApplied, now.Add(-28*day-time.Microsecond), true, true),
 					action("end", domain.EventVerdictRecorded, now, true, true),
 				)
@@ -300,9 +299,6 @@ func (r *reader) AuditFindings(context.Context, *domain.ID) ([]domain.AuditFindi
 	return nil, nil
 }
 func (r *reader) BlindSamples(context.Context, string) ([]domain.BlindSample, error) {
-	return nil, nil
-}
-func (r *reader) Conflicts(context.Context, *domain.ID) ([]domain.SteerConflict, error) {
 	return nil, nil
 }
 func (r *reader) ActiveGenome(context.Context, domain.GenomeTrack) (domain.GenomeVersion, error) {

@@ -175,7 +175,6 @@ type VerdictRequest struct {
 	GrantRef           string
 	IdempotencyKey     string
 	AskID              *domain.ID
-	ResolvesConflictID *domain.ID
 }
 
 // AskRequest opens or aggregates a question with a kernel-defaulted deadline (SPEC §2.5, §7.4).
@@ -657,10 +656,10 @@ type JoinResult struct {
 }
 
 // TeamFilter scopes TeamView reads (SPEC §14.1). Empty fields select the full team ledger.
-// Cursors pages each history list (Steers, Decisions, Dissents, RelayedVerdicts, Conflicts)
-// independently, keyed by list name (see the TeamPage* cursor constants): an absent or empty
-// entry starts at that list's most recent row; a client echoes back the TeamPage.NextCursor it
-// got for that list to fetch the next page ("Show more").
+// Cursors pages each history list (Steers, Decisions, RelayedVerdicts) independently, keyed by
+// list name (see the TeamPage* cursor constants): an absent or empty entry starts at that list's
+// most recent row; a client echoes back the TeamPage.NextCursor it got for that list to fetch
+// the next page ("Show more").
 type TeamFilter struct {
 	All       bool              `json:"all,omitempty"`
 	MemberID  *domain.ID        `json:"member_id,omitempty"`
@@ -674,9 +673,7 @@ type TeamFilter struct {
 const (
 	TeamPageSteers    = "steers"
 	TeamPageDecisions = "decisions"
-	TeamPageDissents  = "dissents"
 	TeamPageRelayed   = "relayed_verdicts"
-	TeamPageConflicts = "conflicts"
 )
 
 // teamPageSize is the fixed page length every TeamView history list caps to (SPEC §14.1).
@@ -711,6 +708,7 @@ type Commands interface {
 	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
+	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
 	RenumberObjectives(ctx context.Context, actor domain.Principal) error
 	// OKRPrune lists (apply false) or removes (apply true) closed Objectives and Key Results no
 	// dossier has ever referenced; human or L3 principal only (SPEC §2.6).

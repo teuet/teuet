@@ -80,15 +80,13 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		Options: []string{"ship", "revise"}, Deadline: later, TimeoutDefault: domain.TimeoutKeepWaiting,
 		Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: testTime}
 	info := domain.Steer{ID: "steer-b", DossierID: d.ID, Author: testActor, Kind: domain.SteerAppendOnly,
-		Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("A note")}, Overrides: []domain.ID{},
+		Scope: domain.SteerInfo, Payload: domain.SteerPayload{Note: ptr("A note")},
 		Disposition: domain.SteerApplied, CreatedAt: testTime}
 	challenge := domain.Steer{ID: "steer-a", DossierID: d.ID, Author: verdict.Principal, OnBehalfOf: &human,
 		SourceMsgID: "source-2", Kind: domain.SteerStateMutating, Scope: domain.SteerPark, BaseRev: ptr(domain.Revision(1)),
-		Overrides: []domain.ID{info.ID}, Payload: domain.SteerPayload{
+		AppliedRev: ptr(domain.Revision(2)), Payload: domain.SteerPayload{
 			Park: &domain.ParkReason{Kind: domain.ParkSteer, Text: "Try later", ReactivateWhen: &unrounded},
-		}, Unsolicited: true, AskID: &ask.ID, Disposition: domain.SteerDissent, CreatedAt: later}
-	conflict := domain.SteerConflict{ID: "conflict-a", DossierID: d.ID, Owner: human, PreviousSteerID: info.ID,
-		ChallengingSteerID: challenge.ID, EffectiveSteerID: info.ID, OpenedAt: testTime}
+		}, Unsolicited: true, AskID: &ask.ID, Disposition: domain.SteerApplied, CreatedAt: later}
 
 	must(t, db.Update(ctx, func(tx Tx) error {
 		must(t, tx.InsertObjective(ctx, o, event("o-create", domain.EventOKREntered, domain.EntityObjective, o.ID)))
@@ -107,8 +105,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		must(t, tx.InsertVerdict(ctx, verdict, event("verdict-create", domain.EventVerdictRecorded, domain.EntityVerdict, verdict.ID)))
 		must(t, tx.InsertAsk(ctx, ask, event("ask-create", domain.EventAskOpened, domain.EntityAsk, ask.ID)))
 		must(t, tx.InsertSteer(ctx, info, event("info-create", domain.EventSteerApplied, domain.EntitySteer, info.ID)))
-		must(t, tx.InsertSteer(ctx, challenge, event("challenge-create", domain.EventSteerDissentRecorded, domain.EntitySteer, challenge.ID)))
-		must(t, tx.InsertConflict(ctx, conflict, event("conflict-create", domain.EventSteerContested, domain.EntityConflict, conflict.ID)))
+		must(t, tx.InsertSteer(ctx, challenge, event("challenge-create", domain.EventSteerApplied, domain.EntitySteer, challenge.ID)))
 		return nil
 	}))
 
@@ -219,9 +216,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		checkValue(t, []domain.Ask{ask}, r.Asks, ctx, &z.ID)
 		checkValue(t, []domain.Ask{}, r.Asks, ctx, ptr(domain.ID("missing")))
 		checkValue(t, []domain.Steer{challenge, info}, r.Steers, ctx, d.ID)
-		checkValue(t, []domain.SteerConflict{conflict}, r.Conflicts, ctx, nil)
-		checkValue(t, []domain.SteerConflict{conflict}, r.Conflicts, ctx, &d.ID)
-		checkValue(t, []domain.SteerConflict{}, r.Conflicts, ctx, &z.ID)
 		checkValue(t, repo, r.Repository, ctx, repo.ID)
 		repositories, err := r.Repositories(ctx)
 		must(t, err)
@@ -243,7 +237,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	run.Cost, run.CostBasis, run.Tokens = ptr(0.0), ptr(domain.BasisMeasured), ptr(int64(0))
 	run.EndedAt, run.Outcome = &later, ptr(domain.RunSucceeded)
 	ask.State, ask.ClosedAt, ask.AnswerVerdict, ask.DossierIDs = domain.AskAnswered, &later, &verdict.ID, []domain.ID{d.ID}
-	conflict.ResolvedAt, conflict.ResolutionVerdictID, conflict.EffectiveSteerID = &later, &verdict.ID, challenge.ID
 	repo.Rev++
 	repo.LastScanAt = &testTime
 	repo.RefTips = []domain.GitTip{{Ref: "refs/heads/example", OID: oid}}
@@ -267,7 +260,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 		must(t, tx.UpdateAsk(ctx, domain.AskOpen, ask, event("ask-answer", domain.EventAskAnswered, domain.EntityAsk, ask.ID)))
 		must(t, tx.UpdateRepository(ctx, 1, repo, event("repo-scan", domain.EventRepoScanned, domain.EntityRepository, repo.ID)))
 		must(t, tx.ResolveUnclaimed(ctx, unclaimed, event("item-claim", domain.EventUnclaimedClaimed, domain.EntityUnclaimed, unclaimed.ID)))
-		must(t, tx.ResolveConflict(ctx, conflict, event("conflict-resolve", domain.EventSteerResolved, domain.EntityConflict, conflict.ID)))
 		return tx.UpdateDossier(ctx, 1, d, dossierEvent("d-confirm", domain.EventDossierStateChanged, d))
 	}))
 	repo.Bindings[0].BoundAt = testTime
@@ -286,7 +278,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 			t.Fatalf("missing claim key returned %v", err)
 		}
 		checkValue(t, []domain.UnclaimedWork{}, r.Unclaimed, ctx, ptr(domain.UnclaimedOpen))
-		checkValue(t, []domain.SteerConflict{conflict}, r.Conflicts, ctx, nil)
 		checkValue(t, obs, r.Observation, ctx, obs.ID)
 		checkValue(t, artifact, r.Artifact, ctx, hash)
 		checkValue(t, d, r.Dossier, ctx, d.ID)
@@ -294,7 +285,7 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 	}))
 
 	final := readEvents(t, db)
-	equal(t, len(final), 28)
+	equal(t, len(final), 26)
 	for _, tc := range []struct {
 		name  string
 		write func(Tx) error
@@ -323,9 +314,6 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 			item2.State, item2.ClaimedDossierID, item2.ResolvedAt = domain.UnclaimedClaimed, &d.ID, &testTime
 			item2.ClaimRequest = unclaimed.ClaimRequest
 			return tx.ResolveUnclaimed(ctx, item2, event("item-c-claim", domain.EventUnclaimedClaimed, domain.EntityUnclaimed, item2.ID))
-		}},
-		{"conflict state", func(tx Tx) error {
-			return tx.ResolveConflict(ctx, conflict, event("conflict-stale", domain.EventSteerResolved, domain.EntityConflict, conflict.ID))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

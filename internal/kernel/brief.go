@@ -213,15 +213,6 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 		}
 	}
 
-	conflicts, err := r.Conflicts(ctx, nil)
-	if err != nil {
-		return brief, err
-	}
-	conflicts = slices.DeleteFunc(conflicts, func(c domain.SteerConflict) bool {
-		return c.Owner != owner || c.ResolvedAt != nil
-	})
-	brief.Totals.OpenConflicts = cappedCount(len(conflicts), limit)
-	brief.OpenConflicts = cappedList(conflicts, limit)
 	findings, err := r.AuditFindings(ctx, nil)
 	if err != nil {
 		return brief, err
@@ -281,7 +272,7 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 
 	rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
 		domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
-		domain.EventL3Escalated, domain.EventAskOpened, domain.EventSteerContested,
+		domain.EventL3Escalated, domain.EventAskOpened,
 		domain.EventFindingOpened, domain.EventVerdictRecorded, domain.EventVerdictDenied,
 	}})
 	if err != nil {
@@ -298,9 +289,6 @@ func buildBrief(ctx context.Context, r store.Reader, owner domain.ID, at time.Ti
 	}
 	for _, a := range brief.OpenAsks {
 		ids[a.ID] = true
-	}
-	for _, c := range brief.OpenConflicts {
-		ids[c.ID] = true
 	}
 	for _, f := range brief.OpenFindings {
 		ids[f.ID] = true

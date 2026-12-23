@@ -75,7 +75,7 @@ func TestDecisionsCLILocalAndRemote(t *testing.T) {
 	_, err = svc.UpsertMember(ctx, alice, kernel.UpsertMemberRequest{MemberID: bob.ID})
 	fail(err)
 	rawToken := strings.Repeat("b", 64)
-	_, err = svc.IssueToken(ctx, alice, kernel.IssueTokenRequest{Owner: bob.ID, Principal: bob, TokenHash: api.TokenHash(rawToken)})
+	_, err = svc.IssueToken(ctx, bob, kernel.IssueTokenRequest{Owner: bob.ID, Principal: bob, TokenHash: api.TokenHash(rawToken)})
 	fail(err)
 	server, err := api.NewServer(api.Config{Service: svc, Clock: clock})
 	fail(err)

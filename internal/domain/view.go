@@ -38,18 +38,17 @@ type Evidence struct {
 	Digest        Hash `json:"digest,omitempty"`
 }
 
-// InboxGroup groups open Asks, steer disputes, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
+// InboxGroup groups open Asks, operational/detector alerts, and P0/P1 audit findings by addressee and root cause (SPEC §5.1–§5.4, §7.4, §14.1).
 type InboxGroup struct {
-	Addressee      ID              `json:"addressee"`
-	RootCauseKey   string          `json:"root_cause_key,omitempty"`
-	Tier           InboxTier       `json:"tier"`
-	Asks           []Ask           `json:"asks"`
-	Conflicts      []SteerConflict `json:"conflicts"`
-	Alerts         []Alert         `json:"alerts"`
-	Findings       []AuditFinding  `json:"findings,omitempty"`
-	DossierIDs     []ID            `json:"dossier_ids"`
-	Evidence       Evidence        `json:"evidence"`
-	DossierHandles []string        `json:"dossier_handles,omitempty"`
+	Addressee      ID             `json:"addressee"`
+	RootCauseKey   string         `json:"root_cause_key,omitempty"`
+	Tier           InboxTier      `json:"tier"`
+	Asks           []Ask          `json:"asks"`
+	Alerts         []Alert        `json:"alerts"`
+	Findings       []AuditFinding `json:"findings,omitempty"`
+	DossierIDs     []ID           `json:"dossier_ids"`
+	Evidence       Evidence       `json:"evidence"`
+	DossierHandles []string       `json:"dossier_handles,omitempty"`
 }
 
 // ShortGitOIDLen is the deterministic prefix length for ShortOID in L0 projections (SPEC §1.3 K2, K4).
@@ -295,7 +294,6 @@ type DossierView struct {
 	SideEffects  []SideEffect     `json:"side_effects"`
 	Decisions    []EffectDecision `json:"decisions"`
 	Asks         []Ask            `json:"asks"`
-	Conflicts    []SteerConflict  `json:"conflicts"`
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
@@ -912,23 +910,33 @@ type MineView struct {
 	RecentlyDelivered []MineRow `json:"recently_delivered"`
 }
 
+// WaitNotice is a remark or transfer delivered to the present owner's side by WaitInbox (SPEC §7.4).
+type WaitNotice struct {
+	Kind      string    `json:"kind"` // "remark" or "transfer"
+	DossierID ID        `json:"dossier_id"`
+	Handle    string    `json:"handle,omitempty"`
+	Author    Principal `json:"author"`
+	Text      string    `json:"text"`
+	At        time.Time `json:"at"`
+}
+
 // WaitInboxResult is the outcome of a long-poll on the outbox cursor for items the inbox router
-// (InboxGroup's Addressee) would address to Owner: an open Ask, a contested steer they own, or a
-// P0/P1 finding or alert, plus, when the request named a dossier, that dossier once its state
-// changes (SPEC §7.4, §14.1). Cursor is the next value to pass back; the cursor itself stays
-// client-side. TimedOut means nothing matched before the caller's context ended.
+// (InboxGroup's Addressee) would address to Owner: an open Ask, a P0/P1 finding or alert, a
+// remark or transfer on an item they own, or, when the request named a dossier, that dossier
+// once its state changes (SPEC §7.4, §14.1). Cursor is the next value to pass back; the cursor
+// itself stays client-side. TimedOut means nothing matched before the caller's context ended.
 type WaitInboxResult struct {
-	ContractVersion int             `json:"contract_version"`
-	AsOf            time.Time       `json:"as_of"`
-	Owner           ID              `json:"owner"`
-	Cursor          int64           `json:"cursor"`
-	TimedOut        bool            `json:"timed_out"`
-	HasMore         bool            `json:"has_more"` // Additional outbox rows follow Cursor.
-	Count           int             `json:"count"`    // Number of items returned in this response.
-	Asks            []Ask           `json:"asks,omitempty"`
-	Conflicts       []SteerConflict `json:"conflicts,omitempty"`
-	Alerts          []Alert         `json:"alerts,omitempty"`
-	Findings        []AuditFinding  `json:"findings,omitempty"`
-	Dossier         *Dossier        `json:"dossier,omitempty"`
-	Status          []StatusLine    `json:"status,omitempty"` // the lines of the status for what matched
+	ContractVersion int            `json:"contract_version"`
+	AsOf            time.Time      `json:"as_of"`
+	Owner           ID             `json:"owner"`
+	Cursor          int64          `json:"cursor"`
+	TimedOut        bool           `json:"timed_out"`
+	HasMore         bool           `json:"has_more"` // Additional outbox rows follow Cursor.
+	Count           int            `json:"count"`    // Number of items returned in this response.
+	Asks            []Ask          `json:"asks,omitempty"`
+	Alerts          []Alert        `json:"alerts,omitempty"`
+	Findings        []AuditFinding `json:"findings,omitempty"`
+	Notices         []WaitNotice   `json:"notices,omitempty"`
+	Dossier         *Dossier       `json:"dossier,omitempty"`
+	Status          []StatusLine   `json:"status,omitempty"` // the lines of the status for what matched
 }

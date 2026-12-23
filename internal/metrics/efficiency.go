@@ -158,10 +158,6 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("read blind samples: %w", err)
 	}
-	conflicts, err := rd.Conflicts(ctx, nil)
-	if err != nil {
-		return domain.EfficiencyView{}, fmt.Errorf("read steer conflicts: %w", err)
-	}
 	window, asOf := report.Window, report.AsOf
 	rules, err := activeGlobalRuleCount(ctx, rd, evidence, asOf)
 	if err != nil {
@@ -171,7 +167,7 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 	if err != nil {
 		return domain.EfficiencyView{}, fmt.Errorf("compute worker first pass: %w", err)
 	}
-	overturns := aiOverturnRate(events, corrections, decisions.byDossier, conflicts, findings, evidence, window, asOf)
+	overturns := aiOverturnRate(events, corrections, decisions.byDossier, findings, evidence, window, asOf)
 	health, auditEvidence := auditHealthMetrics(findings, samples, corrections, confirmed, evidence, window, asOf)
 	byName := map[Name]Measurement{ActiveGlobalRuleCount: rules, AIOverturnRate: overturns}
 	for _, m := range report.Measurements {
@@ -320,7 +316,6 @@ func aiOverturnRate(
 	events []domain.AuditRow,
 	corrections []Correction,
 	byDossier map[domain.ID]dossierDecisions,
-	conflicts []domain.SteerConflict,
 	findings []domain.AuditFinding,
 	evidence evidenceIndex,
 	window domain.TimeRange,
@@ -384,7 +379,7 @@ func aiOverturnRate(
 		}
 	}
 
-	// 2a. L3 state-mutating steers overturned by human override, same-scope human steer, or owner-resolved conflict.
+	// 2a. L3 state-mutating steers overturned by a later human steer in the same scope.
 	for dossierID, d := range byDossier {
 		for _, s := range d.steers {
 			if s.Author.Kind != domain.PrincipalL3 || s.Kind != domain.SteerStateMutating ||
@@ -394,7 +389,7 @@ func aiOverturnRate(
 			decisions.count++
 			decisions.dossiers = append(decisions.dossiers, dossierID)
 			evidence.add(&decisions, s.ID, domain.EventSteerApplied)
-			if l3SteerOverturned(s, d.steers, conflicts) {
+			if l3SteerOverturned(s, d.steers) {
 				overturns.count++
 				overturns.dossiers = append(overturns.dossiers, dossierID)
 				evidence.add(&overturns, s.ID, domain.EventSteerApplied)
@@ -461,20 +456,9 @@ func aiOverturnRate(
 	return rate(AIOverturnRate, overturns, decisions, asOf, "no AI decisions in the window")
 }
 
-func l3SteerOverturned(l3 domain.Steer, steers []domain.Steer, conflicts []domain.SteerConflict) bool {
+func l3SteerOverturned(l3 domain.Steer, steers []domain.Steer) bool {
 	for _, other := range steers {
-		if other.Author.Kind != domain.PrincipalHuman || other.Kind != domain.SteerStateMutating || other.Disposition != domain.SteerApplied {
-			continue
-		}
-		if HumanSteerOverrides(l3, other) || (other.CreatedAt.After(l3.CreatedAt) && other.Scope == l3.Scope) {
-			return true
-		}
-	}
-	for _, c := range conflicts {
-		if c.DossierID != l3.DossierID || c.ResolvedAt == nil {
-			continue
-		}
-		if (c.PreviousSteerID == l3.ID || c.ChallengingSteerID == l3.ID) && c.EffectiveSteerID != l3.ID {
+		if other.Disposition == domain.SteerApplied && HumanSteerOverrides(l3, other) {
 			return true
 		}
 	}

@@ -67,10 +67,10 @@ func approval(d domain.Dossier, key string) kernel.VerdictRequest {
 	}
 }
 
-func goalRequest(d domain.Dossier, draft domain.IntentDraft, overrides ...domain.ID) steer.Request {
+func goalRequest(d domain.Dossier, draft domain.IntentDraft) steer.Request {
 	return steer.Request{
 		DossierID: d.ID, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-		BaseRev: &d.Rev, Overrides: overrides, Payload: domain.SteerPayload{Intent: &draft},
+		BaseRev: &d.Rev, Payload: domain.SteerPayload{Intent: &draft},
 	}
 }
 
@@ -318,53 +318,30 @@ func TestConcurrentSteerCAS(t *testing.T) {
 	}
 }
 
-// P0-35: an override still needs CAS, and a counter-override preserves the participating owner.
-func TestOwnerPositionSurvivesCounterOverride(t *testing.T) {
+// P0-35: a stranger cannot steer another owner's item; owner and their supervisor use CAS.
+func TestOwnerAndSupervisorCAS(t *testing.T) {
 	f := newLedger(t)
 	d := f.create(f.draft("Owner's initial brief"))
 	ctx := t.Context()
-	peer := domain.Principal{ID: "test-peer", Kind: domain.PrincipalHuman}
-	peerBrief := domain.IntentDraft{Goal: "Peer's proposed brief"}
-	first, err := f.l0.ApplySteer(ctx, peer, goalRequest(d, peerBrief))
-	check(t, err)
-	equal(t, "peer applies first", first.Outcome, steer.Applied)
-	if first.Steer == nil {
-		t.Fatal("applied steer is missing")
+	peer := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	if _, err := f.l0.ApplySteer(ctx, peer, goalRequest(d, domain.IntentDraft{Goal: "Stranger's brief"})); !errors.Is(err, kernel.ErrForbidden) {
+		t.Fatalf("stranger steer err = %v, want forbidden", err)
 	}
+	sup := domain.Principal{ID: "owner-l3", Kind: domain.PrincipalL3}
+	issueTeamToken(t, f.l0, sup, owner.ID, "owner-l3-cas-token", domain.TokenScope{})
+	supBrief := domain.IntentDraft{Goal: "Supervisor's revised brief"}
+	first, err := f.l0.ApplySteer(ctx, sup, goalRequest(d, supBrief))
+	check(t, err)
+	equal(t, "supervisor applies first", first.Outcome, steer.Applied)
 	ownerBrief := domain.IntentDraft{Goal: "Owner's revised brief"}
-	stale, err := f.l0.ApplySteer(ctx, owner, goalRequest(d, ownerBrief, first.Steer.ID))
+	stale, err := f.l0.ApplySteer(ctx, owner, goalRequest(d, ownerBrief))
 	check(t, err)
-	equal(t, "override with stale base", stale.Outcome, steer.Stale)
+	equal(t, "stale base refused", stale.Outcome, steer.Stale)
 	equal(t, "stale delta current revision", stale.CurrentRev, f.dossier(d.ID).Rev)
-	current, err := f.l0.ApplySteer(ctx, owner, goalRequest(f.dossier(d.ID), ownerBrief, first.Steer.ID))
+	current, err := f.l0.ApplySteer(ctx, owner, goalRequest(f.dossier(d.ID), ownerBrief))
 	check(t, err)
-	equal(t, "owner overrides on current base", current.Outcome, steer.Applied)
-	if current.Steer == nil {
-		t.Fatal("owner's applied steer is missing")
-	}
-	decision := f.dossier(d.ID)
-	contested, err := f.l0.ApplySteer(ctx, peer, goalRequest(decision, peerBrief, current.Steer.ID))
-	check(t, err)
-	if contested.Outcome == steer.Applied || contested.Conflict == nil {
-		t.Fatalf("counter-override did not record a contest: %+v", contested)
-	}
-	equal(t, "effective contest position", contested.Conflict.EffectiveSteerID, current.Steer.ID)
+	equal(t, "owner applies on current base", current.Outcome, steer.Applied)
 	equal(t, "owner's goal remains in force", f.dossier(d.ID).Intent.Goal, ownerBrief.Goal)
-	equal(t, "owner's intent hash remains in force", f.dossier(d.ID).Intent.SHA256, decision.Intent.SHA256)
-	audit := pairedEvents(t, f.db)
-	if !hasEvent(audit, domain.EventSteerContested, contested.Conflict.ID) && !slices.ContainsFunc(audit, func(row domain.AuditRow) bool {
-		return row.Kind == domain.EventSteerContested && row.DossierID != nil && *row.DossierID == d.ID
-	}) {
-		t.Fatal("contest missing from paired ledger events")
-	}
-	groups := readValue(t, "owner's inbox", f.now().Inbox)
-	if !slices.ContainsFunc(groups, func(g domain.InboxGroup) bool {
-		return g.Addressee == owner.ID && slices.ContainsFunc(g.Conflicts, func(c domain.SteerConflict) bool {
-			return c.ID == contested.Conflict.ID && len(g.Evidence.EventIDs) > 0
-		})
-	}) {
-		t.Fatalf("owner inbox omitted the dissent or its evidence: %+v", groups)
-	}
 }
 
 func openAsk(f *ledger, d domain.Dossier, deadline time.Time) domain.Ask {

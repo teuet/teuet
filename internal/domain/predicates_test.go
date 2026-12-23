@@ -290,7 +290,7 @@ func TestViewJSONKeys(t *testing.T) {
 	for _, key := range []string{
 		"contract_version", "as_of", "dossier", "intent_history", "attempts", "runs",
 		"artifacts", "artifact_links", "probe_results", "verdicts", "side_effects",
-		"asks", "conflicts", "findings", "cost", "evidence", "stage_artifacts",
+		"asks", "findings", "cost", "evidence", "stage_artifacts",
 	} {
 		if _, ok := keys[key]; !ok {
 			t.Errorf("DossierView missing %s in %s", key, raw)

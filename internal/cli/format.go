@@ -570,9 +570,6 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 		}
 		b.WriteByte('\n')
 	})
-	dossierSection(&b, "Conflicts", view.Conflicts, func(c domain.SteerConflict) {
-		fmt.Fprintf(&b, "    - %s  effective=%s vs %s\n", shortID(c.ID), shortID(c.EffectiveSteerID), shortID(c.ChallengingSteerID))
-	})
 	dossierSection(&b, "Findings", view.Findings, func(f domain.AuditFinding) {
 		fmt.Fprintf(&b, "    - [%s] %s  %s  state=%s", f.Severity, shortID(f.ID), f.Category, f.State)
 		if f.HeldFromDigest {
@@ -713,14 +710,6 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 			scope = fmt.Sprintf("scope=%s, ", res.Steer.Scope)
 		}
 		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + runs
-	case steer.Dissent:
-		return fmt.Sprintf("steer %srecorded as dissent on dossier %s (rev %d)\n", id, dos, res.CurrentRev)
-	case steer.Contested:
-		conflict := ""
-		if res.Conflict != nil {
-			conflict = fmt.Sprintf("conflict %s, ", shortID(res.Conflict.ID))
-		}
-		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev) + runs
 	case steer.Stale:
 		delta := ""
 		if len(res.Delta) > 0 {

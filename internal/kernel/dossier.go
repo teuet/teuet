@@ -484,6 +484,9 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 	if err != nil {
 		return domain.Dossier{}, err
 	}
+	if err := c.requireMayChangeItem(d.Owner); err != nil {
+		return domain.Dossier{}, err
+	}
 	if d.Rev != base {
 		return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
 	}
@@ -497,15 +500,7 @@ func (c command) setDependencies(id domain.ID, base domain.Revision, order domai
 		return domain.Dossier{}, err
 	}
 	next.Order = by
-	if !canPlan(c.actor) {
-		if d.Order == nil && len(d.DependsOn) > 0 {
-			return domain.Dossier{}, invalid("the item was created with this order")
-		}
-		if err := c.refuseOverruled(d, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventDependencyChanged}}, nil); err != nil {
-			return domain.Dossier{}, err
-		}
-	}
-	for _, dep := range slices.Concat(d.DependsOn, next.DependsOn) {
+	for _, dep := range next.DependsOn {
 		if upstream, err := c.tx.Dossier(c.ctx, dep); err != nil {
 			return domain.Dossier{}, err
 		} else if !canPlan(c.actor) && upstream.KRID != d.KRID {
@@ -560,6 +555,9 @@ func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domai
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.requireMayChangeItem(d.Owner); err != nil {
+			return domain.Dossier{}, err
+		}
 		next := d
 		if next.First, err = c.setting(d.First, d.KRID, set); err != nil {
 			return domain.Dossier{}, err
@@ -583,7 +581,7 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 			return err
 		}
 		kr = ""
-	} else if _, err := c.tx.KeyResult(c.ctx, scope); errors.Is(err, store.ErrNotFound) {
+	} else if krObj, err := c.tx.KeyResult(c.ctx, scope); errors.Is(err, store.ErrNotFound) {
 		pools, err := c.tx.Pools(c.ctx, nil)
 		if err != nil {
 			return err
@@ -594,6 +592,23 @@ func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) err
 		kr = ""
 	} else if err != nil {
 		return err
+	} else {
+		if krObj.Owner != "" {
+			if err := c.requireMayChangeItem(krObj.Owner); err != nil {
+				return err
+			}
+		}
+		dossiers, err := c.tx.Dossiers(c.ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dossiers {
+			if d.KRID == kr && !domain.TerminalState(d.State) {
+				if err := c.requireMayChangeItem(d.Owner); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	limits, err := c.tx.RunLimits(c.ctx)
 	if err != nil {
@@ -747,6 +762,7 @@ func (c command) save(before, after domain.Dossier, kind domain.EventKind, detai
 		before, after any
 	}{
 		{"state", before.State, after.State},
+		{"owner", before.Owner, after.Owner},
 		{"due_on", before.DueOn, after.DueOn},
 		{"kr_id", before.KRID, after.KRID},
 		{"handle", before.Handle.Handle, after.Handle.Handle},

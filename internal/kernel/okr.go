@@ -148,6 +148,9 @@ func (s *service) MoveDossier(ctx context.Context, actor domain.Principal, id do
 		if err != nil {
 			return domain.Dossier{}, err
 		}
+		if err := c.requireMayChangeItem(d.Owner); err != nil {
+			return domain.Dossier{}, err
+		}
 		if d.Rev != base {
 			return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
 		}

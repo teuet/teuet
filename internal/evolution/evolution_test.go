@@ -908,3 +908,48 @@ func TestTrackStatusRecordingOnly(t *testing.T) {
 		t.Fatalf("router track status must not say until: %q", got)
 	}
 }
+
+func TestCollectSignalsSteerOverrideByAppliedRev(t *testing.T) {
+	f := newEvoFixture(t)
+	sameTime := baseTime.Add(time.Hour)
+	rev1, rev2, rev3 := domain.Revision(1), domain.Revision(2), domain.Revision(3)
+
+	f.insertDossier(domain.Dossier{ID: "d-rising", Rev: 1, State: domain.DossierOpen, CreatedAt: baseTime, LastEventAt: sameTime})
+	f.insertDossier(domain.Dossier{ID: "d-reverse", Rev: 1, State: domain.DossierOpen, CreatedAt: baseTime, LastEventAt: sameTime})
+	f.update(func(tx store.Tx) error {
+		steers := []domain.Steer{
+			// Rising AppliedRev at identical CreatedAt: must count as ai_overturn.
+			{ID: "s-l3-1", DossierID: "d-rising", Author: l3Actor, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach, BaseRev: &rev1, Disposition: domain.SteerApplied, AppliedRev: &rev2, CreatedAt: sameTime},
+			{ID: "s-hu-1", DossierID: "d-rising", Author: human, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach, BaseRev: &rev2, Disposition: domain.SteerApplied, AppliedRev: &rev3, CreatedAt: sameTime},
+			// Reverse AppliedRev at identical CreatedAt: must NOT count.
+			{ID: "s-hu-2", DossierID: "d-reverse", Author: human, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach, BaseRev: &rev1, Disposition: domain.SteerApplied, AppliedRev: &rev2, CreatedAt: sameTime},
+			{ID: "s-l3-2", DossierID: "d-reverse", Author: l3Actor, Kind: domain.SteerStateMutating, Scope: domain.SteerApproach, BaseRev: &rev2, Disposition: domain.SteerApplied, AppliedRev: &rev3, CreatedAt: sameTime},
+		}
+		for _, s := range steers {
+			dID := s.DossierID
+			if err := tx.InsertSteer(t.Context(), s, f.ev(domain.EventSteerApplied, domain.EntitySteer, s.ID, &dID, s.CreatedAt)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	var clusters []evolution.SignalCluster
+	if err := f.db.View(t.Context(), func(r store.Reader) error {
+		var err error
+		clusters, err = f.eng.CollectSignals(t.Context(), r, domain.TimeRange{From: baseTime, To: sameTime.Add(time.Hour)}, sameTime.Add(time.Hour))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var found *evolution.SignalCluster
+	for i := range clusters {
+		if clusters[i].Kind == evolution.SignalAIOverturn && clusters[i].PatternKey == "ai_overturn:steer:approach" {
+			found = &clusters[i]
+			break
+		}
+	}
+	if found == nil || found.WeightedCount != 1.0 || !reflect.DeepEqual(found.DossierIDs, []domain.ID{"d-rising"}) {
+		t.Fatalf("ai_overturn steer cluster = %+v, want weight 1.0 on [d-rising] only", found)
+	}
+}

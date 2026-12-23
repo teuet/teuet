@@ -181,10 +181,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			asks[i].DossierIDs = append([]domain.ID{}, asks[i].DossierIDs...)
 			asks[i].Options = append([]string{}, asks[i].Options...)
 		}
-		conflicts, err := r.Conflicts(ctx, &d.ID)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
 		steers, err := r.Steers(ctx, d.ID)
 		if err != nil {
 			return domain.DossierView{}, err
@@ -396,7 +392,6 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			SideEffects:     domain.NonNilSlice(sideEffects),
 			Decisions:       decisions,
 			Asks:            asks,
-			Conflicts:       domain.NonNilSlice(conflicts),
 			LiveMessages:    liveMessages,
 			Actions:         domain.ItemActions(rows),
 			Findings:        findings,

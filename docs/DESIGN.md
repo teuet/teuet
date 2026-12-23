@@ -162,10 +162,7 @@ Each member's L3 works on that member's machine and quota. Sharing quota or runn
 - **Upstream results:** A dependent worker starts with the upstream goal, delivery, conclusion, and recorded decisions as reference data.
 - **Upstream changes:** When an upstream dossier gets a new goal or date, is parked or cancelled, or goes back to rework, L2 checks which dependents are affected and tells the L3s that need to know. Their work is not stopped automatically.
 
-![Figure 9: Multi-L3 conflict convergence via base_rev compare-and-swap, auto-rebase, owner precedence, and pre-side-effect check](figures/09-multi-l3-conflict-seq.png)
-*Figure 9: Two L3s steer the same dossier. The kernel resolves the race before anyone is paged.*
-
-Steers fall into two scopes: `append-only` context notes never conflict, while `state-mutating` steers require optimistic concurrency (`base_rev` compare-and-swap). Informed overwrites commit with an audit trail; stale blind writes are rejected with the intervening diff so the rejected L3 can auto-rebase orthogonal edits without paging humans. When both L3s still insist on conflicting plans, L0 executes the dossier owner's plan immediately and delivers the competing view as dissent to the owner's inbox.
+Only an item's owner, their own supervisor, L2, and L0 rules may change an item. State-mutating steers use optimistic concurrency (`base_rev` compare-and-swap); stale writes are rejected with the intervening diff. Remarks from others stay on the item without entering run briefs or reaching running workers, and notify the owner's supervisor (or the owner when there is none).
 
 Before irreversible side effects run, L0 executes a final constraint re-check (for example, blocking a release if the shard was just paused). Where members share capacity, human-set Objective priority decides who goes first. Each member configures a timezone, a deputy, and optionally a restricted headless L3 for offline continuity.
 
@@ -174,7 +171,7 @@ A member's L3 can be hosted, so that it keeps working when the terminal is close
 ![Figure 10: Single human inbox with root-cause grouping, verifiable L3 relayed verdicts, and team onboarding](figures/10-single-inbox-relay.png)
 *Figure 10: One inbox grouped by root cause. Relayed verdicts stay verifiable and reversible.*
 
-Humans work from **one unified inbox**. It is fed by Asks (four categories), unresolved multi-L3 conflicts, audit findings, and detector alerts, and it never imposes a cap on pending items. L0 collapses shared-root-cause storms (such as a provider quota outage affecting many dossiers) into one item, routes alerts by tier (`P0` immediate push, `P1` batched digest every 4 h in the addressee's timezone, `FYI` UI-only), and enforces safe timeout defaults (auto-park or hand off to a deputy—never auto-approving authorization or irreversible actions).
+Humans work from **one unified inbox**. It is fed by Asks (four categories), audit findings, and detector alerts, and it never imposes a cap on pending items. L0 collapses shared-root-cause storms (such as a provider quota outage affecting many dossiers) into one item, routes alerts by tier (`P0` immediate push, `P1` batched digest every 4 h in the addressee's timezone, `FYI` UI-only), and enforces safe timeout defaults (auto-park or hand off to a deputy—never auto-approving authorization or irreversible actions).
 
 Because humans often speak through their L3, `human-relayed` verdicts must carry a verifiable message ID and verbatim quote, appear in a daily digest with one-click denial, and receive lower weight in RSI until audited. New members join with one command, `teuet join`. It finds their agents and names whatever is missing.
 

@@ -534,6 +534,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		if parsed, ok, err := parseFoldOperator(name, p, rest); ok {
 			return parsed, err
 		}
+		if parsed, ok, err := parseTransferOperator(name, p, rest); ok {
+			return parsed, err
+		}
 		if parsed, ok, err := parseOKROperator(name, p, rest); ok {
 			return parsed, err
 		}
@@ -876,7 +879,6 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 	scenario := p.String("production-scenario", "", "production failure scenario")
 	key := p.String("idempotency-key", "", "stable key for retrying this verdict (auto-generated when omitted)")
 	ask := optional(p, "ask", "open Ask ID this verdict answers", nonempty[domain.ID])
-	conflict := optional(p, "resolves-conflict", "open steer conflict ID", nonempty[domain.ID])
 	provenance := string(domain.VerdictHuman)
 	var behalf *domain.ID
 	onBehalf := &behalf
@@ -922,10 +924,6 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 			return opResult{}, err
 		}
 		askID, err := resolveOptID(ctx, s, domain.EntityAsk, *ask)
-		if err != nil {
-			return opResult{}, err
-		}
-		conflictID, err := resolveOptID(ctx, s, domain.EntityConflict, *conflict)
 		if err != nil {
 			return opResult{}, err
 		}
@@ -979,7 +977,7 @@ func verdictOperation(p *options, args []string, fixedDecision domain.Decision, 
 		req := kernel.VerdictRequest{
 			DossierID: dossierID, IntentRev: intentRev, ArtifactSHA256: artifactHash,
 			Decision: chosenDecision, Severity: *severity, Reason: *reason, ProductionScenario: *scenario,
-			Provenance: domain.VerdictProvenance(provenance), IdempotencyKey: idempotencyKey, AskID: askID, ResolvesConflictID: conflictID,
+			Provenance: domain.VerdictProvenance(provenance), IdempotencyKey: idempotencyKey, AskID: askID,
 			OnBehalfOf: memberID, SourceMsgID: sourceID, Quote: quote, GrantRef: string(grantID),
 		}
 		v, err := s.l0.RecordVerdict(ctx, s.actor, req)
@@ -1090,7 +1088,6 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 	p.positionalUsage, p.maxPositional = "<item> [<entry>...]", len(args)+1
 	tier := optional(p, "tier", "minimum worker model tier (none to clear)", modelTier)
 	now := p.Bool("now", false, "end leased runs the new routing forbids")
-	overrides := repeated(p, "overrides", "effective routing steer ID knowingly overridden (repeatable)", nonempty[domain.ID])
 	var caps *[]string
 	return p.build(args, func() error {
 		if len(p.positionals) == 0 || len(p.positionals) == 1 && *tier == nil {
@@ -1104,10 +1101,6 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 		if err != nil {
 			return opResult{}, err
 		}
-		cites, err := resolveIDs(ctx, s, domain.EntitySteer, *overrides)
-		if err != nil {
-			return opResult{}, err
-		}
 		d, err := s.l0.Dossier(ctx, id)
 		if err != nil {
 			return opResult{}, err
@@ -1115,7 +1108,7 @@ func routeOperation(p *options, args []string) (parsedOp, error) {
 		old := steer.RoutingOf(d)
 		base := d.Rev
 		req := steer.Request{DossierID: id, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
-			BaseRev: &base, Overrides: cites, Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
+			BaseRev: &base, Now: *now, Payload: domain.SteerPayload{RequiredCapabilities: caps, MinModelTier: *tier}}
 		result, err := s.l0.ApplySteer(ctx, s.actor, req)
 		if result.Outcome == steer.Stale {
 			d, err = s.l0.Dossier(ctx, id)
@@ -1149,7 +1142,6 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	dossierFlag := p.dossierArg()
 	scope := p.text("scope", "info, goal_acceptance, approach, priority, park, cancel, or reactivate")
 	base := optional(p, "base-rev", "dossier revision (required for state changes)", revision)
-	overrides := repeated(p, "overrides", "effective steer ID knowingly overridden (repeatable)", nonempty[domain.ID])
 	note := optional(p, "note", "append-only note for scope info", nonempty[string])
 	goal := optional(p, "goal", "new goal for scope goal_acceptance", nonempty[string])
 	title := optional(p, "title", "new title for scope goal_acceptance (optional; keeps the current title unless given)", nonempty[string])
@@ -1166,7 +1158,6 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 	park := optional(p, "reason", "park reason for scope park", nonempty[string])
 	reactivate := optional(p, "reactivate-at", "optional RFC3339 reactivation time for scope park", date)
 	ask := optional(p, "ask", "related open Ask ID", nonempty[domain.ID])
-	conflict := optional(p, "resolves-conflict", "open steer conflict ID", nonempty[domain.ID])
 	behalf := optional(p, "on-behalf-of", "represented human member ID for a relayed steer", nonempty[domain.ID])
 	sourceID := p.String("source-msg-id", "", "verified source message ID for a relayed steer")
 	token := p.String("action-token", "", "replay key: the same token and request returns the original result; a different request under it conflicts")
@@ -1179,7 +1170,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		}
 		req = steer.Request{
 			DossierID: rawDossier, Scope: domain.SteerScope(*scope), Kind: domain.SteerStateMutating,
-			BaseRev: *base, Overrides: *overrides, Now: *now, AskID: *ask, ResolvesConflictID: *conflict,
+			BaseRev: *base, Now: *now, AskID: *ask,
 			OnBehalfOf: *behalf, SourceMsgID: strings.TrimSpace(*sourceID), ActionToken: strings.TrimSpace(*token),
 		}
 		if (*behalf == nil) != (req.SourceMsgID == "") {
@@ -1191,8 +1182,8 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		if req.Kind == domain.SteerStateMutating && req.BaseRev == nil {
 			return errors.New("--base-rev is required for a state-changing steer")
 		}
-		if req.Kind == domain.SteerAppendOnly && (req.BaseRev != nil || len(req.Overrides) > 0 || req.ResolvesConflictID != nil) {
-			return errors.New("scope info takes no revision, overrides, or conflict resolution")
+		if req.Kind == domain.SteerAppendOnly && req.BaseRev != nil {
+			return errors.New("scope info takes no revision")
 		}
 		var mismatch error
 		p.Visit(func(f *flag.Flag) {
@@ -1279,13 +1270,7 @@ func steerOperation(p *options, args []string) (parsedOp, error) {
 		if resolved.DossierID, err = resolveID(ctx, s, domain.EntityDossier, req.DossierID); err != nil {
 			return opResult{}, err
 		}
-		if resolved.Overrides, err = resolveIDs(ctx, s, domain.EntitySteer, req.Overrides); err != nil {
-			return opResult{}, err
-		}
 		if resolved.AskID, err = resolveOptID(ctx, s, domain.EntityAsk, req.AskID); err != nil {
-			return opResult{}, err
-		}
-		if resolved.ResolvesConflictID, err = resolveOptID(ctx, s, domain.EntityConflict, req.ResolvesConflictID); err != nil {
 			return opResult{}, err
 		}
 		if resolved.OnBehalfOf, err = resolveOptID(ctx, s, domain.EntityMember, req.OnBehalfOf); err != nil {

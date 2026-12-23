@@ -219,7 +219,7 @@ func (s *Server) recordVerdict(r *http.Request, auth domain.AuthenticatedPrincip
 			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
 		}
 	case run:
-		if req.Provenance == domain.VerdictAgent && req.DossierID == *auth.Scope.DossierID && req.AskID == nil && req.ResolvesConflictID == nil {
+		if req.Provenance == domain.VerdictAgent && req.DossierID == *auth.Scope.DossierID && req.AskID == nil {
 			return s.cfg.Service.RecordVerdict(r.Context(), auth.Principal, req)
 		}
 	}

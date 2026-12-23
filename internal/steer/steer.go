@@ -1,4 +1,4 @@
-// Package steer implements the L0 steer conflict protocol (SPEC §7.1–§7.2).
+// Package steer implements the L0 steer protocol (SPEC §7.1).
 package steer
 
 import (
@@ -13,28 +13,25 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// Defaults bound corrective steers and counter-overrides (SPEC §7.1, Appendix A).
+// Defaults bound interrupting corrective steers (SPEC §7.1, Appendix A).
 const (
 	CorrectionWindow = 30 * time.Minute
 	CorrectionLimit  = 2
-	ReversalLimit    = 2
 )
 
 // Request is an authenticated proposal. Unsolicited and applied revision are computed by L0.
 // An Ask reference counts as solicitation only when L0 verifies it against an open Ask (SPEC §2.7, §13.1).
 type Request struct {
-	DossierID          domain.ID
-	OnBehalfOf         *domain.ID
-	SourceMsgID        string
-	Kind               domain.SteerKind
-	Scope              domain.SteerScope
-	BaseRev            *domain.Revision
-	Overrides          []domain.ID
-	Payload            domain.SteerPayload
-	AskID              *domain.ID
-	ResolvesConflictID *domain.ID
-	ActionToken        string
-	Now                bool `json:",omitempty"`
+	DossierID   domain.ID
+	OnBehalfOf  *domain.ID
+	SourceMsgID string
+	Kind        domain.SteerKind
+	Scope       domain.SteerScope
+	BaseRev     *domain.Revision
+	Payload     domain.SteerPayload
+	AskID       *domain.ID
+	ActionToken string
+	Now         bool `json:",omitempty"`
 	// Live and TargetRunID mark an info steer sent by `teuet say` for live delivery
 	// rather than history only (SPEC §2.7). A nil TargetRunID asks
 	// L0 to target the dossier's current active worker run, if any; it stays nil when
@@ -51,18 +48,15 @@ const (
 	Applied     Outcome = "applied"
 	Stale       Outcome = "stale"
 	RateLimited Outcome = "rate_limited"
-	Contested   Outcome = "contested"
-	Dissent     Outcome = "dissent"
 )
 
-// Result carries the current revision, intervening delta, and any contest.
+// Result carries the current revision and intervening delta.
 // Stale and rate-limited are committed results. The caller may then report rejection (SPEC §7.1).
 type Result struct {
 	Outcome        Outcome
 	CurrentRev     domain.Revision
 	Steer          *domain.Steer
 	Delta          []domain.AuditRow
-	Conflict       *domain.SteerConflict
 	RetryAt        *time.Time  `json:",omitempty"`
 	EndedRuns      []domain.ID `json:",omitempty"`
 	ContinuingRuns []domain.ID `json:",omitempty"`
@@ -96,11 +90,9 @@ type Lifecycle interface {
 	Interrupts(context.Context, store.Tx, domain.Dossier, domain.Steer) (bool, error)
 }
 
-// Processor decides conflict outcomes inside the caller's transaction. A Go error rolls
-// back the decision. ResolveByVerdict validates the dossier owner and open conflict (SPEC §7.1–§7.2).
+// Processor applies steers inside the caller's transaction. A Go error rolls back the decision (SPEC §7.1).
 type Processor interface {
 	Apply(context.Context, store.Tx, Lifecycle, domain.Principal, Request, time.Time) (Result, error)
-	ResolveByVerdict(context.Context, store.Tx, domain.ID, domain.Verdict) error
 }
 
 // MessageVerifier verifies that a relayed steer's source_msg_id came from onBehalfOf before at (SPEC §7.5).
@@ -146,7 +138,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	steer := domain.Steer{
 		DossierID: dossier.ID, Author: actor, OnBehalfOf: req.OnBehalfOf, SourceMsgID: req.SourceMsgID,
 		Kind: req.Kind, Scope: req.Scope,
-		Overrides: append([]domain.ID{}, req.Overrides...), Payload: req.Payload, CreatedAt: now,
+		Payload: req.Payload, CreatedAt: now,
 		Disposition: domain.SteerApplied, Unsolicited: true, Mark: req.Mark,
 	}
 	if steer.Scope == domain.SteerInfo {
@@ -165,7 +157,7 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 			}
 		}
 		steer.ID = p.ids.NewID()
-		return p.record(ctx, tx, dossier, steer, Applied, nil, false)
+		return p.record(ctx, tx, dossier, steer, false)
 	}
 
 	base := *req.BaseRev
@@ -174,29 +166,13 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 	if err := validateTransition(dossier.State, steer.Scope); err != nil {
 		return Result{}, err
 	}
-	conflicts, err := tx.Conflicts(ctx, &dossier.ID)
-	if err != nil {
-		return Result{}, err
-	}
-	resolution, err := resolutionTarget(conflicts, dossier, actor, req.ResolvesConflictID)
-	if err != nil {
-		return Result{}, err
-	}
 	history, err := tx.Steers(ctx, dossier.ID)
 	if err != nil {
 		return Result{}, err
 	}
-	open := openContest(conflicts, history, steer)
-	if resolution != nil && open != nil && resolution.ID != open.ID {
-		return Result{}, fmt.Errorf("the requested scope is held by steer contest %q: %w", open.ID, store.ErrConflict)
-	}
-	previous, err := informedOverride(history, dossier, steer, resolution != nil)
-	if err != nil {
-		return Result{}, err
-	}
-	willApply := resolution != nil || open == nil && (previous == nil || !isContest(history, *previous, steer) || steer.Author.ID == dossier.Owner)
+	previous := previousPosition(history, dossier, steer)
 	interrupts := false
-	if willApply && isCorrective(steer) {
+	if isCorrective(steer) {
 		interrupts, err = lifecycle.Interrupts(ctx, tx, dossier, steer)
 		if err != nil {
 			return Result{}, err
@@ -221,36 +197,16 @@ func (p *processor) Apply(ctx context.Context, tx store.Tx, lifecycle Lifecycle,
 		return Result{}, err
 	}
 	steer.ID = p.ids.NewID()
-	if resolution == nil {
-		if open != nil {
-			steer.Disposition = domain.SteerDissent
-			return p.record(ctx, tx, dossier, steer, Dissent, open, false)
-		}
-		if previous != nil && isContest(history, *previous, steer) {
-			return p.contest(ctx, tx, lifecycle, dossier, *previous, steer, interrupts)
-		}
-	}
 	dossier, steer, err = applyEffect(ctx, tx, lifecycle, dossier, steer)
 	if err != nil {
 		return Result{}, err
 	}
-	result, err := p.record(ctx, tx, dossier, steer, Applied, resolution, interrupts)
+	result, err := p.record(ctx, tx, dossier, steer, interrupts)
 	if err != nil {
 		return Result{}, err
 	}
 	if previous != nil {
 		if err := p.notifyOverride(ctx, tx, *previous, steer); err != nil {
-			return Result{}, err
-		}
-	}
-	if resolution != nil {
-		// If this scope is held, the check above ensures it is held by this contest.
-		if open != nil {
-			resolution.EffectiveSteerID = steer.ID
-		}
-		resolution.ResolvedAt, resolution.ResolutionSteerID = &steer.CreatedAt, &steer.ID
-		event := p.conflictEvent(*resolution, steer.Author, steer.CreatedAt, domain.EventSteerResolved)
-		if err := tx.ResolveConflict(ctx, *resolution, event); err != nil {
 			return Result{}, err
 		}
 	}
@@ -339,20 +295,15 @@ func applyEffect(ctx context.Context, tx store.Tx, lifecycle Lifecycle, dossier 
 	return updated, steer, nil
 }
 
-func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, outcome Outcome, conflict *domain.SteerConflict, interrupts bool) (Result, error) {
-	kind := domain.EventSteerApplied
-	if steer.Disposition == domain.SteerDissent {
-		kind = domain.EventSteerDissentRecorded
-	}
-	event := p.event(steer, kind)
+func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Dossier, steer domain.Steer, interrupts bool) (Result, error) {
+	event := p.event(steer, domain.EventSteerApplied)
 	event.Detail.Action = steer.Mark
 	event.Detail.HumanIntervention = steer.Author.Kind == domain.PrincipalHuman || (steer.OnBehalfOf != nil && steer.SourceMsgID != "")
 	event.Detail.ActiveCorrection = event.Detail.HumanIntervention && steer.Unsolicited && steer.AppliedRev != nil && !RoutingOnly(steer)
-	if interrupts && kind == domain.EventSteerApplied {
+	if interrupts {
 		event.Detail.ReasonCode = interruptedReason
-	}
-	if conflict != nil {
-		event.Detail.RelatedIDs = []domain.ID{conflict.ID, conflict.Owner}
+	} else if steer.Payload.Remark {
+		event.Detail.ReasonCode = "remark"
 	}
 	if err := tx.InsertSteer(ctx, steer, event); err != nil {
 		return Result{}, err
@@ -364,7 +315,7 @@ func (p *processor) record(ctx context.Context, tx store.Tx, dossier domain.Doss
 			return Result{}, err
 		}
 	}
-	return Result{Outcome: outcome, CurrentRev: dossier.Rev, Steer: &steer, Conflict: conflict}, nil
+	return Result{Outcome: Applied, CurrentRev: dossier.Rev, Steer: &steer}, nil
 }
 
 func (p *processor) event(steer domain.Steer, kind domain.EventKind) domain.AuditRow {
