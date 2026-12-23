@@ -175,6 +175,7 @@ type operatorLedger interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, actor domain.Principal, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, actor domain.Principal, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -240,6 +241,7 @@ type commandClient interface {
 	SetDependencies(ctx context.Context, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	ApplySteer(ctx context.Context, req steer.Request) (steer.Result, error)
 	RecordVerdict(ctx context.Context, req kernel.VerdictRequest) (domain.Verdict, error)
@@ -336,6 +338,10 @@ func (r remoteLedger) SetDependencies(ctx context.Context, _ domain.Principal, d
 
 func (r remoteLedger) SetFirst(ctx context.Context, _ domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
 	return r.commandClient.SetFirst(ctx, dossierID, set)
+}
+
+func (r remoteLedger) SwitchL2(ctx context.Context, _ domain.Principal, scope domain.ID, on bool, set domain.Setting) error {
+	return r.commandClient.SwitchL2(ctx, scope, on, set)
 }
 
 func (r remoteLedger) SetRunLimit(ctx context.Context, _ domain.Principal, scope domain.ID, most *int, set domain.Setting) error {

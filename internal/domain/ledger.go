@@ -455,11 +455,8 @@ const (
 	EventL2Woken           EventKind = "l2.woken"
 	EventL2Decision        EventKind = "l2.decision"
 	EventL2BudgetExhausted EventKind = "l2.budget_exhausted"
-	// EventL2WakeBudgetAutoRetried records L0 granting the one automatic extra wake per
-	// intent_rev it spends before opening an owner-facing Ask (SPEC §4.2): the first time a
-	// dossier's per-rev wake budget is exhausted, L0 grants this instead of escalating; only a
-	// second exhaustion for the same intent_rev escalates to L3 (coord.waker.wakeBudgetDecision).
-	EventL2WakeBudgetAutoRetried  EventKind = "l2.wake_budget_auto_retried"
+	// EventL2Switched turns L2 off or on, as its reason code says, for an item, key result or objective.
+	EventL2Switched               EventKind = "l2.switched"
 	EventL3Escalated              EventKind = "l3.escalated"
 	EventSideEffectRequested      EventKind = "side_effect.requested"
 	EventSideEffectFenceRejected  EventKind = "side_effect.fence_rejected"
@@ -582,6 +579,69 @@ type EventDetail struct {
 	Action            *ActionMark        `json:"action,omitempty"`
 
 	Decision *DecisionLog `json:"decision,omitempty"`
+}
+
+// The changes of an l2.decision that hold what woke L2 and what it decided.
+const (
+	L2CauseField    = "cause"
+	L2DecisionField = "decision"
+)
+
+// L2DecisionOf returns the decision an l2.decision event holds, or nil.
+func L2DecisionOf(row AuditRow) *CoordinatorDecision {
+	for _, change := range row.Detail.Changes {
+		var decision CoordinatorDecision
+		if row.Kind == EventL2Decision && change.Field == L2DecisionField && json.Unmarshal(change.After, &decision) == nil {
+			return &decision
+		}
+	}
+	return nil
+}
+
+// ItemAction is one thing L0, L2 or a planner did about an item, with its cause and reason.
+type ItemAction struct {
+	At     time.Time `json:"at"`
+	By     Principal `json:"by"`
+	Did    string    `json:"did"`
+	Cause  string    `json:"cause,omitempty"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+const lastActions = 10
+
+// ItemActions returns the last actions on an item from its events, oldest first.
+func ItemActions(rows []AuditRow) []ItemAction {
+	var actions []ItemAction
+	for _, row := range rows {
+		action := ItemAction{At: row.At, By: row.Actor, Did: row.Detail.ReasonCode}
+		for _, change := range row.Detail.Changes {
+			switch change.Field {
+			case L2CauseField:
+				_ = json.Unmarshal(change.After, &action.Cause)
+			case "reason", "detail":
+				_ = json.Unmarshal(change.After, &action.Reason)
+			}
+		}
+		switch row.Kind {
+		case EventRuleApplied:
+			action.Cause, action.Did, _ = strings.Cut(action.Did, ":")
+		case EventL2Decision:
+			decision := L2DecisionOf(row)
+			if decision == nil {
+				continue
+			}
+			action.Reason = decision.Reason()
+		case EventL2Switched:
+			action.Did = "l2_" + action.Did
+		case EventDependencyChanged:
+			action.Did = "order"
+		case EventDossierSteered:
+		default:
+			continue
+		}
+		actions = append(actions, action)
+	}
+	return actions[max(0, len(actions)-lastActions):]
 }
 
 // ActionMark ties the one event an operator action wrote to its client-minted token and request

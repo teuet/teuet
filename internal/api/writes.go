@@ -59,6 +59,12 @@ type limitRequest struct {
 	settingRequest
 }
 
+type l2SwitchRequest struct {
+	Scope  domain.ID `json:"scope"`
+	On     bool      `json:"on"`
+	Reason string    `json:"reason,omitempty"`
+}
+
 type proposalApproval struct {
 	Proposal domain.Proposal      `json:"proposal"`
 	Version  domain.GenomeVersion `json:"version"`
@@ -115,6 +121,10 @@ func (rt router) writes() {
 	})
 	post(rt, "POST /api/v1/limits", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req limitRequest) (success, error) {
 		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())
+		return success{OK: err == nil}, err
+	})
+	post(rt, "POST /api/v1/l2", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req l2SwitchRequest) (success, error) {
+		err := svc.SwitchL2(r.Context(), auth.Principal, req.Scope, req.On, domain.Setting{Reason: req.Reason})
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {

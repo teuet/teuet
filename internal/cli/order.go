@@ -89,3 +89,31 @@ func settingOperation(p *options, name string, args []string) (parsedOp, error) 
 		return summary(d, "%s: its %s waits for %s", shortID(id), *at, formatShortIDs(firsts)), nil
 	})
 }
+
+// l2Operation parses `teuet l2 off|on` (SPEC §4.2).
+func l2Operation(p *options, args []string) (parsedOp, error) {
+	p.positionalUsage, p.maxPositional = "off|on <objective, key result or item>", 2
+	reason := p.String("reason", "", "why, kept with who and when")
+	return p.build(args, func() error {
+		if len(p.positionals) != 2 || p.positionals[0] != "off" && p.positionals[0] != "on" {
+			return errors.New("usage: teuet l2 " + p.positionalUsage)
+		}
+		return nil
+	}, func(ctx context.Context, s *operator, _ string) (opResult, error) {
+		scope := domain.ID(p.positionals[1])
+		for _, kind := range []domain.EntityKind{domain.EntityDossier, domain.EntityKeyResult, domain.EntityObjective} {
+			id, err := resolveID(ctx, s, kind, scope)
+			if err != nil {
+				return opResult{}, err
+			}
+			if id != scope {
+				scope = id
+				break
+			}
+		}
+		if err := s.l0.SwitchL2(ctx, s.actor, scope, p.positionals[0] == "on", domain.Setting{Reason: *reason}); err != nil {
+			return opResult{}, err
+		}
+		return summary(success{true}, "L2 is %s for %s", p.positionals[0], p.positionals[1]), nil
+	})
+}

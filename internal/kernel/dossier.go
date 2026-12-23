@@ -476,63 +476,73 @@ func (c command) setting(held *domain.Setting, kr domain.ID, set domain.Setting)
 }
 
 func (s *service) SetDependencies(ctx context.Context, actor domain.Principal, id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
-	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) {
-		d, err := c.openDossier(id)
+	return plannerWrite(ctx, s, actor, func(c command) (domain.Dossier, error) { return c.setDependencies(id, base, order) })
+}
+
+func (c command) setDependencies(id domain.ID, base domain.Revision, order domain.Order) (domain.Dossier, error) {
+	d, err := c.openDossier(id)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	if d.Rev != base {
+		return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
+	}
+	next := d
+	next.DependsOn, next.MergeAfter = domain.OrderedIDs(order.After), nil
+	if err := c.validateReferences(nil, next.DependsOn); err != nil {
+		return domain.Dossier{}, err
+	}
+	by, err := c.setting(d.Order, d.KRID, order.Setting)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	next.Order = by
+	if !canPlan(c.actor) {
+		if d.Order == nil && len(d.DependsOn) > 0 {
+			return domain.Dossier{}, invalid("the item was created with this order")
+		}
+		if err := c.refuseOverruled(d, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventDependencyChanged}}, nil); err != nil {
+			return domain.Dossier{}, err
+		}
+	}
+	for _, dep := range slices.Concat(d.DependsOn, next.DependsOn) {
+		if upstream, err := c.tx.Dossier(c.ctx, dep); err != nil {
+			return domain.Dossier{}, err
+		} else if !canPlan(c.actor) && upstream.KRID != d.KRID {
+			return domain.Dossier{}, ErrForbidden
+		}
+	}
+	switch {
+	case len(next.DependsOn) == 0:
+		next.Order = nil
+	case order.AtMerge && !d.HasMerge():
+		return domain.Dossier{}, invalid("the item has no merge to hold: order its start")
+	case order.AtMerge:
+		next.MergeAfter = next.DependsOn
+	}
+	if len(next.After(domain.RunWorker)) > 0 {
+		runs, err := c.tx.Runs(c.ctx, &id)
 		if err != nil {
 			return domain.Dossier{}, err
 		}
-		if d.Rev != base {
-			return domain.Dossier{}, store.StaleRevision(d.ID, d.Rev)
+		if slices.ContainsFunc(runs, func(r domain.Run) bool {
+			return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.LeaseEpoch > 0 && r.EndedAt == nil
+		}) {
+			return domain.Dossier{}, invalid("a worker is already running: order the merge instead (--at merge)")
 		}
-		next := d
-		next.DependsOn, next.MergeAfter = domain.OrderedIDs(order.After), nil
-		if err := c.validateReferences(nil, next.DependsOn); err != nil {
-			return domain.Dossier{}, err
-		}
-		by, err := c.setting(d.Order, d.KRID, order.Setting)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		next.Order = by
-		for _, dep := range next.DependsOn {
-			if upstream, err := c.tx.Dossier(ctx, dep); err != nil {
-				return domain.Dossier{}, err
-			} else if !canPlan(actor) && upstream.KRID != d.KRID {
-				return domain.Dossier{}, ErrForbidden
-			}
-		}
-		switch {
-		case len(next.DependsOn) == 0:
-			next.Order = nil
-		case order.AtMerge && !d.HasMerge():
-			return domain.Dossier{}, invalid("the item has no merge to hold: order its start")
-		case order.AtMerge:
-			next.MergeAfter = next.DependsOn
-		}
-		if len(next.After(domain.RunWorker)) > 0 {
-			runs, err := c.tx.Runs(ctx, &id)
-			if err != nil {
-				return domain.Dossier{}, err
-			}
-			if slices.ContainsFunc(runs, func(r domain.Run) bool {
-				return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.LeaseEpoch > 0 && r.EndedAt == nil
-			}) {
-				return domain.Dossier{}, invalid("a worker is already running: order the merge instead (--at merge)")
-			}
-		}
-		if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
-			return domain.Dossier{}, err
-		}
-		var detail domain.EventDetail
-		if detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
-			return domain.Dossier{}, err
-		}
-		next, err = c.save(d, next, domain.EventDependencyChanged, detail)
-		if err != nil {
-			return domain.Dossier{}, err
-		}
-		return c.reconcile(next, false)
-	})
+	}
+	if _, err := c.dependencyDepth(id, next.DependsOn); err != nil {
+		return domain.Dossier{}, err
+	}
+	var detail domain.EventDetail
+	if detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
+		return domain.Dossier{}, err
+	}
+	next, err = c.save(d, next, domain.EventDependencyChanged, detail)
+	if err != nil {
+		return domain.Dossier{}, err
+	}
+	return c.reconcile(next, false)
 }
 
 func (c command) openDossier(id domain.ID) (domain.Dossier, error) {
@@ -560,55 +570,57 @@ func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domai
 
 // SetRunLimit limits model runs on a node or workers of a key result or runtime, or removes the limit when most is nil.
 func (s *service) SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error {
+	return s.plannerUpdate(ctx, actor, func(c command) error { return c.setRunLimit(scope, most, set) })
+}
+
+func (c command) setRunLimit(scope domain.ID, most *int, set domain.Setting) error {
 	if most != nil && *most < 0 {
 		return invalid("a limit is 0 or more")
 	}
-	return s.plannerUpdate(ctx, actor, func(c command) error {
-		kr := scope
-		if id, ok := strings.CutPrefix(string(scope), "node/"); ok {
-			if _, err := c.tx.Node(ctx, domain.ID(id)); err != nil {
-				return err
-			}
-			kr = ""
-		} else if _, err := c.tx.KeyResult(ctx, scope); errors.Is(err, store.ErrNotFound) {
-			pools, err := c.tx.Pools(ctx, nil)
-			if err != nil {
-				return err
-			}
-			if !slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.Runtime == string(scope) }) {
-				return invalid(fmt.Sprintf("%q is neither a key result nor a runtime with a pool", scope))
-			}
-			kr = ""
-		} else if err != nil {
+	kr := scope
+	if id, ok := strings.CutPrefix(string(scope), "node/"); ok {
+		if _, err := c.tx.Node(c.ctx, domain.ID(id)); err != nil {
 			return err
 		}
-		limits, err := c.tx.RunLimits(ctx)
+		kr = ""
+	} else if _, err := c.tx.KeyResult(c.ctx, scope); errors.Is(err, store.ErrNotFound) {
+		pools, err := c.tx.Pools(c.ctx, nil)
 		if err != nil {
 			return err
 		}
-		var before, after *domain.RunLimit
-		var held *domain.Setting
-		if i := slices.IndexFunc(limits, func(l domain.RunLimit) bool { return l.Scope == scope }); i >= 0 {
-			before, held = &limits[i], &limits[i].Setting
+		if !slices.ContainsFunc(pools, func(p domain.PoolSnapshot) bool { return p.Runtime == string(scope) }) {
+			return invalid(fmt.Sprintf("%q is neither a key result nor a runtime with a pool", scope))
 		}
-		by, err := c.setting(held, kr, set)
-		if err != nil {
-			return err
-		}
-		if most != nil {
-			after = &domain.RunLimit{Scope: scope, Max: *most, Setting: *by}
-		} else if before == nil {
-			return nil
-		}
-		ev := c.event(domain.EventLimitSet, domain.EntityLimit, scope, nil)
-		if ev.Detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
-			return err
-		}
-		if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "limit", before, after); err != nil {
-			return err
-		}
-		return c.tx.SetRunLimit(ctx, scope, after, ev)
-	})
+		kr = ""
+	} else if err != nil {
+		return err
+	}
+	limits, err := c.tx.RunLimits(c.ctx)
+	if err != nil {
+		return err
+	}
+	var before, after *domain.RunLimit
+	var held *domain.Setting
+	if i := slices.IndexFunc(limits, func(l domain.RunLimit) bool { return l.Scope == scope }); i >= 0 {
+		before, held = &limits[i], &limits[i].Setting
+	}
+	by, err := c.setting(held, kr, set)
+	if err != nil {
+		return err
+	}
+	if most != nil {
+		after = &domain.RunLimit{Scope: scope, Max: *most, Setting: *by}
+	} else if before == nil {
+		return nil
+	}
+	ev := c.event(domain.EventLimitSet, domain.EntityLimit, scope, nil)
+	if ev.Detail.Changes, err = fieldChange(nil, "reason", "", by.Reason); err != nil {
+		return err
+	}
+	if ev.Detail.Changes, err = fieldChange(ev.Detail.Changes, "limit", before, after); err != nil {
+		return err
+	}
+	return c.tx.SetRunLimit(c.ctx, scope, after, ev)
 }
 
 func parkWait(d domain.Dossier) (domain.WaitingOn, *domain.WaitDetail) {

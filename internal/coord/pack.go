@@ -50,10 +50,16 @@ func (w waker) loadUnits(ctx context.Context, tx store.Tx, pending []domain.Wake
 		// Decisions reach the coordinator only in the reference of its lease (SPEC §4.1).
 		steers = slices.DeleteFunc(steers, func(s domain.Steer) bool { return s.Payload.Decision })
 		sortSteers(steers)
+		rows, err := tx.Audit(ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{
+			domain.EventRuleApplied, domain.EventL2Decision, domain.EventDependencyChanged, domain.EventDossierSteered,
+		}})
+		if err != nil {
+			return nil, fmt.Errorf("coord: load actions %s: %w", id, err)
+		}
 		triggers := append([]domain.WakeTrigger(nil), grouped[id]...)
 		sortTriggers(triggers)
 		units = append(units, unit{
-			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers},
+			ctx:      DossierContext{Dossier: dossier, OpenSteers: steers, LastActions: domain.ItemActions(rows)},
 			triggers: triggers,
 		})
 	}

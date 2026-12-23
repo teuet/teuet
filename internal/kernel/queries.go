@@ -398,6 +398,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Asks:            asks,
 			Conflicts:       domain.NonNilSlice(conflicts),
 			LiveMessages:    liveMessages,
+			Actions:         domain.ItemActions(rows),
 			Findings:        findings,
 			Cost:            dossierCostReading(runs, asOf),
 			Change:          change,

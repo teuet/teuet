@@ -652,3 +652,44 @@ func TestTimestampMigrations(t *testing.T) {
 		})
 	})
 }
+
+// TestL2MessagesMigration: the script lets a run write a message and keeps the recorded steers.
+func TestL2MessagesMigration(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			driver, dsn, dir, scripts, suffix := "sqlite", ":memory:", "migrations", migrations, " STRICT"
+			if backend == "postgres" {
+				driver, dsn, dir, scripts, suffix = "pgx", testPostgresConfig(t).DSN, "pgmigrations", pgMigrations, ""
+			}
+			db, err := sql.Open(driver, dsn)
+			must(t, err)
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			applyLegacySchemaSnapshotMigrations(t, db, scripts, dir, suffix)
+			off := "PRAGMA foreign_keys = OFF"
+			if backend == "postgres" {
+				off = "SET session_replication_role = replica"
+			}
+			_, err = db.ExecContext(t.Context(), off)
+			must(t, err)
+			insert := func(id, kind string) error {
+				_, err := db.ExecContext(t.Context(), `INSERT INTO steers
+					(id,dossier_id,author_id,author_kind,kind,scope,overrides_json,payload_json,unsolicited,disposition,created_at,live,reply)
+					VALUES ('`+id+`','item','alice','`+kind+`','append_only','info','[]','{}',0,'applied',10,1,'from bob')`)
+				return err
+			}
+			must(t, insert("old", "l3"))
+			script, err := scripts.ReadFile(dir + "/202612232301_l2_messages.sql")
+			must(t, err)
+			_, err = db.ExecContext(t.Context(), string(script))
+			must(t, err)
+			must(t, insert("new", "run"))
+			if insert("unknown", "node") == nil {
+				t.Fatal("an unknown author must stay rejected")
+			}
+			var n int
+			must(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM steers WHERE reply='from bob' AND live=1 AND created_at=10`).Scan(&n))
+			equal(t, n, 2)
+		})
+	}
+}

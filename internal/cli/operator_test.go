@@ -80,6 +80,11 @@ func (r *routes) SetRunLimit(_ context.Context, p domain.Principal, scope domain
 	return nil
 }
 
+func (r *routes) SwitchL2(_ context.Context, p domain.Principal, scope domain.ID, on bool, set domain.Setting) error {
+	r.record("l2", p, scope, on, set)
+	return nil
+}
+
 func (r *routes) CreateKeyResult(_ context.Context, p domain.Principal, id domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
 	r.record("kr add", p, id, title)
 	return domain.KeyResult{ID: "kr-1", ObjectiveID: id, Title: title}, nil
@@ -323,6 +328,8 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "limit node/alice 2", want: []any{"limit", testActor, domain.ID("node/alice"), new(2), domain.Setting{}}},
 		{args: "limit node/bob none", want: []any{"limit", testActor, domain.ID("node/bob"), (*int)(nil), domain.Setting{}}},
 		{args: "limit claude 0", want: []any{"limit", testActor, domain.ID("claude"), new(0), domain.Setting{}}},
+		{args: "l2 off d-1 --reason alice", want: []any{"l2", testActor, domain.ID("d-1"), false, domain.Setting{Reason: "alice"}}},
+		{args: "l2 on kr-1", want: []any{"l2", testActor, domain.ID("kr-1"), true, domain.Setting{}}},
 		{args: "limit kr-1 none", want: []any{"limit", testActor, domain.ID("kr-1"), (*int)(nil), domain.Setting{}}},
 		{args: "kr add --objective o-1 --title Ship", want: []any{"kr add", testActor, domain.ID("o-1"), "Ship"}},
 		{args: "dossier add --kr kr-1 --goal Ship --depends-on d-0 --complexity M --tokens-cap 500 --cost-cap 0 --wall-cap 1h", more: []string{

@@ -1180,9 +1180,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 		!hasText(string(req.Decision.DossierID)) || req.Decision.BaseRev <= 0 {
 		return ApplyCoordinatorDecisionResult{}, invalid("coordinator decision requires run, epoch, dossier, and base revision")
 	}
-	switch req.Decision.Decision {
-	case domain.CoordPatch, domain.CoordRedesign, domain.CoordEscalateIntent, domain.CoordStop:
-	default:
+	if !req.Decision.Decision.Valid() {
 		return ApplyCoordinatorDecisionResult{}, invalid("unknown coordinator decision action")
 	}
 	if req.Decision.FailureClass != "" && !req.Decision.FailureClass.Valid() {
@@ -1191,6 +1189,22 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 	if s.cfg.Coord == nil {
 		return ApplyCoordinatorDecisionResult{}, invalid("coordinator processor is unavailable")
 	}
+	result, err := s.applyCoordinatorDecision(ctx, actor, req)
+	var refused l2Refusal
+	if !errors.As(err, &refused) {
+		return result, err
+	}
+	// Nothing of the refused decision was written. The supervisor gets it with both reasons.
+	req.Decision = domain.CoordinatorDecision{
+		DossierID: req.Decision.DossierID, BaseRev: req.Decision.BaseRev, Decision: domain.CoordEscalateIntent,
+		Brief: fmt.Sprintf("L0 refused %s: %v. L2 wanted it because: %s", req.Decision.Decision, refused, req.Decision.Reason()),
+	}
+	result, err = s.applyCoordinatorDecision(ctx, actor, req)
+	result.Refused = refused.Error()
+	return result, err
+}
+
+func (s *service) applyCoordinatorDecision(ctx context.Context, actor domain.Principal, req ApplyCoordinatorDecisionRequest) (ApplyCoordinatorDecisionResult, error) {
 	return write(ctx, s, actor, func(c command) (ApplyCoordinatorDecisionResult, error) {
 		run, err := c.submissionRun(req.RunID)
 		if err != nil {
@@ -1211,7 +1225,7 @@ func (s *service) ApplyCoordinatorDecision(ctx context.Context, actor domain.Pri
 			if err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
-			if d, err = c.holdForWakeBudget(d); err != nil {
+			if d, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
 				return ApplyCoordinatorDecisionResult{}, err
 			}
 			res.CurrentRev = d.Rev
@@ -1279,12 +1293,29 @@ type coordEffects struct {
 }
 
 func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, run domain.Run, d domain.Dossier, decision domain.CoordinatorDecision, now time.Time) (domain.Dossier, *domain.Attempt, error) {
-	cmd := command{s: c.s, ctx: ctx, tx: tx, actor: c.actor, at: utc(now)}
+	cmd := command{s: c.s, ctx: ctx, tx: tx, actor: domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, at: utc(now)}
 	if d.Rev != decision.BaseRev {
 		return domain.Dossier{}, nil, store.ErrConflict
 	}
 	if domain.TerminalState(d.State) {
 		return domain.Dossier{}, nil, invalid("terminal dossier")
+	}
+	var refused error
+	switch decision.Decision {
+	case domain.CoordEscalateIntent:
+	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
+		refused = cmd.refuseOverruledRework(d, decision.Decision)
+	default:
+		var saved domain.Dossier
+		if saved, refused = cmd.applyL2Action(d, decision); refused == nil {
+			return saved, nil, nil
+		}
+	}
+	if errors.Is(refused, ErrInvalid) || errors.Is(refused, ErrForbidden) || errors.Is(refused, store.ErrConflict) || errors.Is(refused, store.ErrNotFound) {
+		refused = l2Refusal{refused}
+	}
+	if refused != nil {
+		return domain.Dossier{}, nil, refused
 	}
 	fc := decision.FailureClass
 	if fc == "" {
@@ -1341,7 +1372,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		CountsAgainstBudget: counts,
 		RouterStateVer:      run.RouterStateVer,
 		PolicyPackVer:       d.PolicyPackVer,
-		DecidedBy:           domain.Principal{ID: run.ID, Kind: domain.PrincipalRun},
+		DecidedBy:           cmd.actor,
 	}
 
 	next := d
@@ -1393,7 +1424,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		var asked bool
 		if saved, asked, err = cmd.askRegressions(saved); err == nil && !asked {
 			err = cmd.openHoldAsk(saved, domain.EscalateIntentAskPrefix+string(saved.ID),
-				l3HoldAskQuestion(saved, "L2 escalated an ambiguous intent to L3"), "retry")
+				l3HoldAskQuestion(saved, "L2 escalated the item to L3"), "retry")
 		}
 		if err != nil {
 			return domain.Dossier{}, nil, err
@@ -1606,7 +1637,7 @@ func (c command) finishCoordinator(run domain.Run, reason string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := c.holdForWakeBudget(d); err != nil {
+		if _, err := c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted"); err != nil {
 			return err
 		}
 	}
@@ -1758,6 +1789,16 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		return c.escalateReworkCap(d, detail)
 	}
 	if c.s.cfg.Dispatch != nil && !domain.TerminalState(d.State) && d.State != domain.DossierParked {
+		switches, err := c.l2Switches()
+		if err != nil {
+			return err
+		}
+		if off, err := c.l2OffFor(d, switches); err != nil {
+			return err
+		} else if off != "" {
+			_, err = c.holdForSupervisor(d, domain.EscalateIntentAskPrefix, l2OffHeadline)
+			return err
+		}
 		configured, err := c.coordinatorPoolConfigured()
 		if err != nil {
 			return err
@@ -1801,7 +1842,7 @@ func (c command) noteWakeTrigger(d domain.Dossier, cause domain.WakeCause, detai
 		if err != nil {
 			return err
 		}
-		_, err = c.holdForWakeBudget(d)
+		_, err = c.holdForSupervisor(d, domain.L2WakeBudgetAskPrefix, "L2 wake budget exhausted")
 		return err
 	}
 	if res.Trigger != nil && (d.State == domain.DossierOpen || d.State == domain.DossierRunning || d.State == domain.DossierDelivered) {
@@ -1879,16 +1920,17 @@ func l3HoldAskQuestion(d domain.Dossier, headline string) string {
 	return fmt.Sprintf("%s for %q without a confirmed delivery. Retry?", headline, d.Intent.Goal)
 }
 
-// holdForWakeBudget holds the item on L3 once its L2 wake budget is spent (SPEC §4.2).
-func (c command) holdForWakeBudget(d domain.Dossier) (domain.Dossier, error) {
+// holdForSupervisor gives the supervisor an event that L2 does not handle: its wakes are spent, or
+// it is off (SPEC §4.2).
+func (c command) holdForSupervisor(d domain.Dossier, prefix, headline string) (domain.Dossier, error) {
 	if d, asked, err := c.askRegressions(d); asked || err != nil {
 		return d, err
 	}
-	d, err := c.setWaiting(d, domain.WaitL3, "l2_wake_budget_exhausted")
+	d, err := c.setWaiting(d, domain.WaitL3, strings.TrimSuffix(prefix, ":"))
 	if err != nil {
 		return domain.Dossier{}, err
 	}
-	return d, c.openHoldAsk(d, domain.L2WakeBudgetAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 wake budget exhausted"), "retry")
+	return d, c.openHoldAsk(d, prefix+string(d.ID), l3HoldAskQuestion(d, headline), "retry")
 }
 
 // holdForRefusal holds the item on L3 after the model platforms refused it in role (SPEC §4.5).
@@ -1913,6 +1955,13 @@ func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
+	if isEscalated(key) {
+		analysis, err := c.l2Analysis(d)
+		if err != nil {
+			return err
+		}
+		question += analysis
+	}
 	_, err := c.openAsk(domain.Ask{
 		Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
 		RootCauseKey: key, Question: question, Options: options,

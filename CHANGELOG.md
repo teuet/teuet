@@ -27,6 +27,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checked or its session resumed; a dead silent run and a first merge conflict are queued again.
   L2 is woken only when that is not enough, also before the owner is asked about a check that
   failed after the merge. The item's activity lists each step as `rule.applied`.
+- L2 can add a line to a running worker, restart it, change an item's runtime or tier, its order or the limit of its
+  key result, and close a question about a check that failed after the merge once that check passes on main. L0 refuses
+  what a person or the supervisor decided. `teuet l2 off|on` switches L2 for an item, key result or objective, and
+  `teuet show` lists the last actions with their reasons.
 
 ### Changed
 
@@ -38,6 +42,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Record only each run's own tokens, parts, and cost in continued sessions: adapters declare `usage_scope` (`run` or `session`) in their handshake, and L0 subtracts the prior session total once (handling counter resets and reporting an unknown earlier total as unavailable per K7), so token limits and reports do not double-count. Runs already recorded stay as they are.
 - Record why L0 queued each run (`first`, `rejected`, `conflict`, `failed_check`, `goal_changed`, `interrupted`), preserve tokens used before interruption (or mark them unavailable), show the share of tokens spent in further rounds by cause on Efficiency, and show tokens before and after the first file write (or `no data`) on the ten most expensive runs.
 
+- L2 wakes at most twice for the same kind of event and eight times for a goal revision. The automatic extra wake is gone.
 - Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
 - Complexity-S deliveries (at most 200 changed lines) are reviewed by default and skip review only when a required `fail_on_base` check proves the change; if that check passes on the base or is missing or inconclusive, review runs before the merge, and L0 records why a small delivery skipped or required review.

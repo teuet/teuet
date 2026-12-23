@@ -476,6 +476,16 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 				rev.Intent.Rev, shortHash(rev.Intent.SHA256), rev.ChangedBy.ID, relativeTime(rev.ChangedAt, asOf), rev.Intent.Goal)
 		})
 	}
+	dossierSection(&b, "Last actions", view.Actions, func(a domain.ItemAction) {
+		fmt.Fprintf(&b, "    - %s by %s %s", a.Did, a.By.ID, relativeTime(a.At, asOf))
+		if a.Cause != "" {
+			fmt.Fprintf(&b, "  cause=%s", a.Cause)
+		}
+		if a.Reason != "" {
+			fmt.Fprintf(&b, "  reason=%q", a.Reason)
+		}
+		b.WriteByte('\n')
+	})
 	dossierSection(&b, "Attempts", view.Attempts, func(a domain.Attempt) {
 		fmt.Fprintf(&b, "    - #%d  intent=%d  result=%s", a.AttemptNo, a.IntentRev, a.Verification.Result)
 		if a.FailureClass != nil {

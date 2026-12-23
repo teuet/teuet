@@ -129,19 +129,9 @@ func TestHoldAskRetry(t *testing.T) {
 			})
 		}},
 		{domain.L2WakeBudgetAskPrefix, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
-			wake := func(want domain.WaitingOn) {
-				f.write(t, func(c command) error {
-					d, err := c.tx.Dossier(c.ctx, d.ID)
-					if err != nil {
-						return err
-					}
-					return c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "acceptance check failed")
-				})
-				equal(t, "waiting on", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, want)
-			}
-			wake(domain.WaitL2) // L0's one automatic extra wake
-			spendWakeTriggers(t, f, d, 1, coord.MaxWakesPerDossierRev)
-			wake(domain.WaitL3)
+			f.write(t, func(c command) error {
+				return c.noteWakeTrigger(d, domain.WakeAcceptanceFailure, "acceptance check failed")
+			})
 		}},
 		{domain.EscalateIntentAskPrefix, retry, func(t *testing.T, f l3HoldFixture, d domain.Dossier) {
 			f.write(t, func(c command) error {
@@ -149,14 +139,14 @@ func TestHoldAskRetry(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 escalated an ambiguous intent to L3"), retry)
+				return c.openHoldAsk(d, domain.EscalateIntentAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 escalated the item to L3"), retry)
 			})
 		}},
 	} {
 		t.Run(tc.prefix, func(t *testing.T) {
 			f := newL3HoldFixture(t)
 			d := f.createDossier(t)
-			spendWakeTriggers(t, f, d, coord.MaxWakesPerDossierRev, 0)
+			spendWakeTriggers(t, f, d, coord.MaxWakesPerCause, 0)
 			tc.hold(t, f, d)
 			d = unwrap(f.svc.Dossier(f.ctx, d.ID))(t)
 			equal(t, "waiting on before retry", d.WaitingOn, domain.WaitL3)

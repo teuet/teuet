@@ -505,6 +505,7 @@ type ApplyCoordinatorDecisionResult struct {
 	StaleBaseRev  bool
 	CurrentRev    domain.Revision
 	EscalatedToL3 bool
+	Refused       string // why L0 gave the item to the supervisor instead of doing what L2 decided
 	Attempt       *domain.Attempt
 }
 
@@ -714,6 +715,7 @@ type Commands interface {
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
+	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
 	RecordReceipt(context.Context, domain.Principal, RunReceipt) (domain.Run, error)
 	RecordArtifactScanBlocked(context.Context, domain.Hash) error

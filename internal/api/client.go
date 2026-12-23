@@ -276,6 +276,10 @@ func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, se
 	return c.json(ctx, http.MethodPost, "/api/v1/limits", nil, limitRequest{Scope: scope, Max: most, settingRequest: settingRequest{set.Reason, set.Pin}}, nil)
 }
 
+func (c *Client) SwitchL2(ctx context.Context, scope domain.ID, on bool, set domain.Setting) error {
+	return c.json(ctx, http.MethodPost, "/api/v1/l2", nil, l2SwitchRequest{Scope: scope, On: on, Reason: set.Reason}, nil)
+}
+
 func (c *Client) RetitleDossier(ctx context.Context, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error) {
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/title"), editFieldsRequest{GoalFields: domain.FirstGoalFields(fields), Title: title})
 }

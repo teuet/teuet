@@ -218,60 +218,34 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// dossierWakes counts the coordinator runs this dossier's current intent_rev has already woken
-// (SPEC §4.2). A wake trigger consumed before the dossier's latest owner "retry" answer
-// (domain.L3RetryReason, kernel.retryHeld) does not count: that answer is the owner
-// manually authorizing one more attempt after a wake-budget or escalate-intent L3 hold, and
-// without this cutoff the next trigger would immediately re-trip the same spent budget and
-// re-escalate, since intent_rev itself does not change on a bare retry.
-func dossierWakes(ctx context.Context, tx store.Tx, dossierID domain.ID, intentRev domain.Revision, counts func(domain.WakeCause) bool) (int, error) {
+// dossierWakes counts the coordinator runs this dossier's current intent_rev has already woken,
+// per cause and in all (SPEC §4.2). A wake before the latest "retry" answer to a hold
+// (domain.L3RetryReason, kernel.retryHeld) does not count: that answer allows new attempts.
+func dossierWakes(ctx context.Context, tx store.Tx, dossierID domain.ID, intentRev domain.Revision) (map[domain.WakeCause]int, int, error) {
 	triggers, err := loadTriggers(ctx, tx, "", false)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	resetAt, err := latestWakeBudgetResetAt(ctx, tx, dossierID)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	seen := map[domain.ID]struct{}{}
+	type wake struct {
+		run   domain.ID
+		cause domain.WakeCause
+	}
+	seen, runs, wakes := map[wake]bool{}, map[domain.ID]bool{}, map[domain.WakeCause]int{}
 	for _, trigger := range triggers {
-		if trigger.DossierID != dossierID || trigger.IntentRev != intentRev || trigger.ConsumedByRunID == nil || !counts(trigger.Cause) {
+		if trigger.DossierID != dossierID || trigger.IntentRev != intentRev || trigger.ConsumedByRunID == nil ||
+			resetAt != nil && !trigger.CreatedAt.After(*resetAt) {
 			continue
 		}
-		if resetAt != nil && !trigger.CreatedAt.After(*resetAt) {
-			continue
-		}
-		seen[*trigger.ConsumedByRunID] = struct{}{}
-	}
-	return len(seen), nil
-}
-
-// autoWakeRetryGranted reports whether L0 has already spent its one automatic extra wake
-// (wakeBudgetDecision, waker.go) for dossierID's intentRev. Unlike dossierWakes, this is not
-// reset by an owner "retry" answer: the grant is a one-time-per-revision allowance, so once it
-// is spent a later exhaustion for the same intent_rev escalates even after the owner has
-// manually retried past an earlier hold.
-func autoWakeRetryGranted(ctx context.Context, tx store.Tx, dossierID domain.ID, intentRev domain.Revision) (bool, error) {
-	rows, err := tx.Audit(ctx, store.AuditFilter{
-		DossierID: &dossierID,
-		Kinds:     []domain.EventKind{domain.EventL2WakeBudgetAutoRetried},
-	})
-	if err != nil {
-		return false, err
-	}
-	marker := autoWakeRetryReason(intentRev)
-	for _, row := range rows {
-		if row.Detail.ReasonCode == marker {
-			return true, nil
+		if one := (wake{*trigger.ConsumedByRunID, trigger.Cause}); !seen[one] {
+			seen[one], runs[one.run] = true, true
+			wakes[one.cause]++
 		}
 	}
-	return false, nil
-}
-
-// autoWakeRetryReason encodes the intent_rev an automatic wake-budget retry was granted for,
-// so autoWakeRetryGranted can tell a grant for the dossier's current revision from a stale one.
-func autoWakeRetryReason(intentRev domain.Revision) string {
-	return fmt.Sprintf("intent_rev=%d", intentRev)
+	return wakes, len(runs), nil
 }
 
 // latestWakeBudgetResetAt returns the time of the dossier's most recent owner "retry" answer

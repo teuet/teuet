@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -705,13 +706,19 @@ type WakeRule struct {
 	Wakes string // what wakes L2, empty if nothing does
 }
 
-// WakeRules holds the causes L0 has a rule for. The other causes wake L2 at once.
+// WakeRules holds every cause: what L0 does itself, how often, and what then wakes L2. Where L2
+// is off, or its limit is spent, the supervisor hears of the event instead.
 var WakeRules = map[WakeCause]WakeRule{
-	WakeWorkerStopped:    {"check the commit left behind, otherwise resume the session", 1, "the second stop, or a commit whose node is gone"},
-	WakeRunSilent:        {"end and requeue a run whose process is gone", 0, "a process that lives"},
-	WakeMergeConflict:    {"replay the commit on the current main", 1, "the second conflict"},
-	WakePostMergeFailure: {"repeat the check once", 0, "the repetition fails too"},
-	WakeUpstreamChanged:  {"record the change on each direct dependent", 0, ""},
+	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "the second stop, or a commit whose node is gone"},
+	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "a process that lives"},
+	WakeMergeConflict:     {"replay the commit on the current main", 1, "the second conflict"},
+	WakePostMergeFailure:  {"repeat the check once", 0, "the repetition fails too"},
+	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, ""},
+	WakeAcceptanceFailure: {"", 0, "a required check fails"},
+	WakeReviewBlock:       {"", 0, "a review ends without approval"},
+	WakeInconclusive:      {"", 0, "the evidence does not decide"},
+	WakeCoordination:      {"", 0, "several items need one order"},
+	WakeL3Request:         {"", 0, "the supervisor asks for it"},
 }
 
 // WakeTrigger records one pending or consumed L2 wake signal (SPEC §4.2).
@@ -738,7 +745,7 @@ type ShardLock struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
-// CoordinatorAction is the set of durable rework decisions an L2 run may output (SPEC §4.2, §4.5).
+// CoordinatorAction is what an L2 run may decide about an item (SPEC §4.2, §4.5).
 type CoordinatorAction string
 
 const (
@@ -746,7 +753,21 @@ const (
 	CoordRedesign       CoordinatorAction = "redesign"
 	CoordEscalateIntent CoordinatorAction = "escalate_intent"
 	CoordStop           CoordinatorAction = "stop"
+	CoordSay            CoordinatorAction = "say"         // add a line to the running worker
+	CoordRestart        CoordinatorAction = "restart"     // end the worker run and start it again
+	CoordRoute          CoordinatorAction = "route"       // another allowed runtime or tier
+	CoordOrder          CoordinatorAction = "order"       // what the item waits for, in its key result
+	CoordLimit          CoordinatorAction = "limit"       // the worker runs of its key result
+	CoordCloseCheck     CoordinatorAction = "close_check" // a check that failed after the merge
 )
+
+// CoordinatorActions lists every decision L0 accepts from L2.
+func CoordinatorActions() []CoordinatorAction {
+	return []CoordinatorAction{CoordPatch, CoordRedesign, CoordEscalateIntent, CoordStop,
+		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck}
+}
+
+func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }
 
 // CoordinatorDecision is a validated L2 output applied with dossier CAS (SPEC §4.2, §4.5).
 //
@@ -760,7 +781,17 @@ type CoordinatorDecision struct {
 	BaseRev      Revision          `json:"base_rev"`
 	FailureClass FailureClass      `json:"failure_class,omitempty"`
 	Hypothesis   string            `json:"hypothesis,omitempty"`
+	Runtime      string            `json:"runtime,omitempty"`  // route: runtime or runtime/model
+	Tier         ModelTier         `json:"tier,omitempty"`     // route
+	After        []ID              `json:"after,omitempty"`    // order: replaces the present one
+	AtMerge      bool              `json:"at_merge,omitempty"` // order
+	Limit        *int              `json:"limit,omitempty"`    // limit
+	CheckID      ID                `json:"check_id,omitempty"` // close_check
+	Commit       string            `json:"commit,omitempty"`   // close_check: the repair L2 found on main
 }
+
+// Reason is why L2 decided as it did, in its own words.
+func (d CoordinatorDecision) Reason() string { return cmp.Or(d.Brief, d.Hypothesis) }
 
 // BudgetPolicy stores the human-configured rolling cap and cold-start execution defaults (SPEC §6.10, §10.1–§10.2).
 // Scope is "team" or "kr:<id>".

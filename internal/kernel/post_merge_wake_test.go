@@ -58,7 +58,7 @@ func TestPostMergeFailureWakesL2BeforeTheQuestion(t *testing.T) {
 			equal(t, "L2 comes first", ff.dossier(d.ID).WaitingOn, domain.WaitL2)
 			equal(t, "no question yet", questions(), 0)
 
-			for range coord.MaxWakesPerRuleCause {
+			for range coord.MaxWakesPerCause {
 				ff.clock.at = ff.clock.at.Add(coord.CoalesceWindow)
 				unwrap(ff.svc.Heartbeat(ctx, ff.nodeAct, HeartbeatRequest{NodeID: ff.node.ID}))(t)
 				check(t, ff.svc.Sweep(ctx))

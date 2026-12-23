@@ -606,6 +606,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 		}
 		if p.Result == domain.VerificationPass {
 			// The check passes now, so no regression Ask for it is still a question (SPEC §4.5).
+			if err := c.noteCheckClosed(d, p, input.TestedCommit); err != nil {
+				return domain.Run{}, err
+			}
 			if err := c.withdrawRegressionAsks(d, p.CheckID); err != nil {
 				return domain.Run{}, err
 			}
@@ -1499,11 +1502,8 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	if err != nil {
 		return err
 	}
-	for _, run := range runs {
-		if run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev &&
-			run.ShadowProposalID == nil && run.EndedAt == nil {
-			return nil
-		}
+	if probesRunning(runs, d) {
+		return nil
 	}
 	pools, err := c.currentPools()
 	if err != nil {
@@ -1511,6 +1511,13 @@ func (c command) scheduleProbeRetry(d domain.Dossier) error {
 	}
 	_, err = c.tryEnqueue(d, domain.RunVerifier, nil, domain.RunFromScheduled, pools)
 	return err
+}
+
+// probesRunning reports whether a verifier of the present goal is queued or running.
+func probesRunning(runs []domain.Run, d domain.Dossier) bool {
+	return slices.ContainsFunc(runs, func(run domain.Run) bool {
+		return run.Role == domain.RunVerifier && run.IntentRev == d.Intent.Rev && run.ShadowProposalID == nil && run.EndedAt == nil
+	})
 }
 
 // environmentRetryBackoff spaces the fresh verifier runs that follow an environment-inconclusive

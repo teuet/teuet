@@ -13,7 +13,9 @@ import (
 )
 
 func validateRequest(actor domain.Principal, req Request, canVerifyRelay bool) error {
-	if strings.TrimSpace(string(actor.ID)) == "" || (actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3) {
+	// A run is L2, which only adds a line to a running worker (SPEC §4.2).
+	if strings.TrimSpace(string(actor.ID)) == "" || (actor.Kind != domain.PrincipalHuman && actor.Kind != domain.PrincipalL3 &&
+		(actor.Kind != domain.PrincipalRun || !req.Live)) {
 		return fmt.Errorf("a human or L3 principal is required to steer")
 	}
 	if req.OnBehalfOf != nil || req.SourceMsgID != "" {

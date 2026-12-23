@@ -297,11 +297,13 @@ type DossierView struct {
 	// LiveMessages lists the dossier's `teuet say` notes (Steer.Live), newest last, each
 	// with any reply the running adapter gave it: the Detail pane shows the reply beside
 	// its message (SPEC §2.7).
-	LiveMessages []Steer          `json:"live_messages"`
-	Findings     []AuditFinding   `json:"findings"`
-	Cost         Reading[float64] `json:"cost"`
-	Change       *ChangeSummary   `json:"change,omitempty"`
-	Evidence     Evidence         `json:"evidence"`
+	LiveMessages []Steer `json:"live_messages"`
+	// Actions lists what L0, L2 and the planners last did about the item, and why.
+	Actions  []ItemAction     `json:"actions,omitempty"`
+	Findings []AuditFinding   `json:"findings"`
+	Cost     Reading[float64] `json:"cost"`
+	Change   *ChangeSummary   `json:"change,omitempty"`
+	Evidence Evidence         `json:"evidence"`
 	// StageArtifacts groups the dossier's CAS artifacts by the pipeline stage and run that
 	// produced them (SPEC §1.3 K4, §14.1): the detail panel lists each stage's evidence without
 	// deriving the run -> stage mapping itself.
