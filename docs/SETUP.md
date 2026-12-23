@@ -390,9 +390,18 @@ marked `local` merges locally:
 teuet repo add --path /path/to/checkout --target "refs/heads/main:fake=example.invalid/alice/project:main" --target "refs/heads/release/1:local"
 ```
 
-An item lands on `refs/heads/main` unless `teuet repo bind` binds it to another
-branch, so keep main listed to create items. `--target none` returns every branch to local merges. A target stays as
-it is while an external change made under it is open.
+An item lands on `refs/heads/main` unless it names another branch when it is created:
+
+```sh
+teuet dossier add --kr <KR_ID> --goal "Fix the release" --repo-target '{"repo_id":"<REPO_ID>","branch":"release/1"}'
+```
+
+A supervisor or an extension sets the same `branch` in `repo_targets`. Several items can name
+one branch, and an item keeps its branch. `--target none` returns every branch to local merges.
+A target stays as it is while an external change made under it is open.
+
+`teuet repo bind` is for commits you make by hand on a branch without a publisher.
+On a branch with one, claim them with `teuet claim --ref refs/heads/<branch>`.
 
 A place without a checkout is registered by name:
 

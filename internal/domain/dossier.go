@@ -205,6 +205,9 @@ type Intent struct {
 type RepoTarget struct {
 	RepoID    ID       `json:"repo_id"`
 	PathsHint []string `json:"paths_hint"`
+	// Branch is the full ref the item lands on in this repository, set when the item gets the
+	// repository. Empty leaves it to a ref binding, else refs/heads/main.
+	Branch string `json:"branch,omitempty"`
 	// Place is the name of the repository when it is an external place, and Publishes whether that
 	// place had a publisher when L0 set both (SPEC §4.10).
 	Place     string `json:"place,omitempty"`

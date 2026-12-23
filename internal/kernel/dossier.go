@@ -158,9 +158,10 @@ func validDossierBudget(b domain.Budget) bool {
 }
 
 // repoTargets copies explicit targets, or defaults the only registered repository with a
-// checkout. The branch item selects (id is empty for a new one) has to be listed in each.
+// checkout. The branch each names, else the one item selects (zero for a new one), has to be
+// listed; item keeps the branch of a repository it already has.
 // The result is never nil: an empty slice is a dossier with no merge target.
-func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.RepoTarget, error) {
+func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]domain.RepoTarget, error) {
 	repos, err := c.tx.Repositories(c.ctx)
 	if err != nil {
 		return nil, err
@@ -176,7 +177,14 @@ func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.
 		}
 	}
 	for i := range targets {
-		targets[i].Place, targets[i].Publishes = "", false // only L0 names a place
+		t := &targets[i]
+		t.Place, t.Publishes = "", false // only L0 names a place
+		if t.Branch != "" && !strings.HasPrefix(t.Branch, "refs/") {
+			t.Branch = "refs/heads/" + t.Branch
+		}
+		if t.Branch != "" && (!branchPattern.MatchString(t.Branch) || domain.IsFleetBranch(t.Branch)) {
+			return nil, invalid(fmt.Sprintf("an item cannot land on %q: name a branch such as release/1 that is no fleet branch", t.Branch))
+		}
 	}
 	for _, repo := range repos {
 		i := slices.IndexFunc(targets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
@@ -184,6 +192,10 @@ func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.
 			continue
 		}
 		if repo.External() {
+			if targets[i].Branch != "" {
+				_, err := repo.Target(targets[i].Branch)
+				return nil, invalid(err.Error())
+			}
 			if len(targets) > 1 {
 				return nil, invalid(repo.Root + " is an external place: its item names no other repository")
 			}
@@ -191,7 +203,16 @@ func (c command) repoTargets(draft []domain.RepoTarget, id domain.ID) ([]domain.
 			targets[i].Place = strings.TrimPrefix(repo.Root, domain.ExternalRootPrefix)
 			continue
 		}
-		branch, _ := dispatch.ItemBranch(repo, id)
+		if had := slices.IndexFunc(item.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID }); had >= 0 {
+			keeps, _ := dispatch.ItemBranch(repo, item)
+			if named := targets[i].Branch; named != "" && named != keeps {
+				return nil, invalid(fmt.Sprintf("the item lands on %s and keeps that branch; create another item for %s", keeps, named))
+			}
+			targets[i].Branch = item.RepoTargets[had].Branch
+		} else if named := targets[i].Branch; named != "" && len(repo.Targets) == 0 && repo.Lacks(named) {
+			return nil, invalid(fmt.Sprintf("repository %s has no branch %s", repo.ID, named))
+		}
+		branch, _ := dispatch.ItemBranch(repo, domain.Dossier{ID: item.ID, RepoTargets: targets})
 		if _, err := repo.Target(branch); err != nil {
 			return nil, invalid(err.Error())
 		}
@@ -280,7 +301,7 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 	}
 	// Resolve targets before the intent so a mutation check sees the defaulted
 	// repository.
-	targets, err := c.repoTargets(draft.RepoTargets, "")
+	targets, err := c.repoTargets(draft.RepoTargets, domain.Dossier{})
 	if err != nil {
 		return domain.Dossier{}, err
 	}

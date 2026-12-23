@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,6 +217,11 @@ func (r Repository) Target(branch string) (PublicationTarget, error) {
 		command += fmt.Sprintf(" --target %q", t.Branch+":"+cmp.Or(t.PublishTo, "local"))
 	}
 	return PublicationTarget{}, fmt.Errorf("repository %s does not list branch %s; add it with: %s --target %q", r.ID, branch, command, branch+":local")
+}
+
+// Lacks reports that r was scanned and has no such ref. Before the first scan nothing is known.
+func (r Repository) Lacks(ref string) bool {
+	return len(r.RefTips) > 0 && !slices.ContainsFunc(r.RefTips, func(t GitTip) bool { return t.Ref == ref })
 }
 
 // ExternalTarget returns the entry of r that publishes to target.

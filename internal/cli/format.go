@@ -435,10 +435,14 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	}
 	if len(d.RepoTargets) > 0 {
 		targets := mapList(d.RepoTargets, func(t domain.RepoTarget) string {
-			if len(t.PathsHint) > 0 {
-				return fmt.Sprintf("%s (%s)", shortID(t.RepoID), strings.Join(t.PathsHint, ", "))
+			text := shortID(t.RepoID)
+			if t.Branch != "" {
+				text += " on " + strings.TrimPrefix(t.Branch, "refs/heads/")
 			}
-			return shortID(t.RepoID)
+			if len(t.PathsHint) > 0 {
+				text += " (" + strings.Join(t.PathsHint, ", ") + ")"
+			}
+			return text
 		})
 		fmt.Fprintf(&b, "  Targets:    %s\n", strings.Join(targets, "; "))
 	} else {

@@ -400,8 +400,8 @@ func (c command) setTargets(repo domain.Repository, targets []domain.Publication
 		return domain.Repository{}, err
 	}
 	for _, d := range items {
-		branch, bound := dispatch.ItemBranch(repo, d.ID)
-		uses := bound || slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
+		branch, selected := dispatch.ItemBranch(repo, d)
+		uses := selected || slices.ContainsFunc(d.RepoTargets, func(t domain.RepoTarget) bool { return t.RepoID == repo.ID })
 		if domain.TerminalState(d.State) || !uses {
 			continue
 		}
@@ -426,20 +426,27 @@ func (c command) openChanges(repo domain.Repository) ([]domain.SideEffect, error
 	}), err
 }
 
-// checkBind refuses a binding to an unlisted branch, and one that moves an item away from the
-// branch its open external change was made for.
-func (c command) checkBind(before, after domain.Repository, ref string) error {
+// checkBind refuses a binding of item id to an unlisted branch, and one that moves the item away
+// from the branch its open external change was made for.
+func (c command) checkBind(before, after domain.Repository, ref string, id domain.ID) error {
 	if _, err := after.Target(ref); err != nil && !domain.IsFleetBranch(ref) {
 		return invalid(err.Error())
+	}
+	d, err := c.tx.Dossier(c.ctx, id)
+	if err != nil {
+		return err
+	}
+	was, _ := dispatch.ItemBranch(before, d)
+	if is, _ := dispatch.ItemBranch(after, d); is == was {
+		return nil
 	}
 	open, err := c.openChanges(before)
 	if err != nil {
 		return err
 	}
 	for _, se := range open {
-		was, _ := dispatch.ItemBranch(before, se.DossierID)
-		if is, _ := dispatch.ItemBranch(after, se.DossierID); is != was {
-			return fmt.Errorf("external change %s of item %s for branch %s is still open: %w", cmp.Or(se.ResultRef, string(se.OpID)), se.DossierID, was, store.ErrConflict)
+		if se.DossierID == id {
+			return fmt.Errorf("external change %s of item %s for branch %s is still open: %w", cmp.Or(se.ResultRef, string(se.OpID)), id, was, store.ErrConflict)
 		}
 	}
 	return nil

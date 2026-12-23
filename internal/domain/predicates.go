@@ -188,7 +188,8 @@ func TerminalState(state DossierState) bool {
 }
 
 // EqualRepoTargets reports whether two repository target lists name the same
-// repositories with the same path hints, in the same order.
+// repositories with the same path hints, in the same order. An item keeps its branch, so a
+// branch is no difference.
 func EqualRepoTargets(a, b []RepoTarget) bool {
 	return slices.EqualFunc(a, b, func(x, y RepoTarget) bool {
 		return x.RepoID == y.RepoID && slices.Equal(x.PathsHint, y.PathsHint)

@@ -121,6 +121,15 @@ func (p processor) Bind(ctx context.Context, tx store.Tx, actor domain.Principal
 		if !current.Suspended() && current.BaseOID == binding.BaseOID && current.DossierID == binding.DossierID && current.IntentRev == binding.IntentRev {
 			return repo, nil
 		}
+		if current.DossierID != dossier.ID {
+			holder, err := tx.Dossier(ctx, current.DossierID)
+			if err != nil {
+				return domain.Repository{}, err
+			}
+			if !domain.TerminalState(holder.State) {
+				return domain.Repository{}, fmt.Errorf("branch %s is bound to item %s, which is still open; to land another item on it, name the branch in its repo target: %w", req.Ref, holder.ID, store.ErrConflict)
+			}
+		}
 		bindings[i] = binding
 	}
 	slices.SortFunc(bindings, func(a, b domain.RefBinding) int { return strings.Compare(a.Ref, b.Ref) })

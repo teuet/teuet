@@ -73,7 +73,7 @@ func (c command) publicationMatch(d domain.Dossier, target string, repos []domai
 			continue
 		}
 		hasProtectedRef = hasProtectedRef || len(repo.Targets) > 0
-		ref, err := dispatch.ProtectedRef(repo, d.ID)
+		ref, err := dispatch.ProtectedRef(repo, d)
 		if err != nil {
 			continue
 		}

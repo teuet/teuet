@@ -223,7 +223,7 @@ func (s *service) BindRef(ctx context.Context, actor domain.Principal, req work.
 		if err != nil {
 			return domain.Repository{}, err
 		}
-		return after, c.checkBind(before, after, req.Ref)
+		return after, c.checkBind(before, after, req.Ref, req.DossierID)
 	})
 }
 

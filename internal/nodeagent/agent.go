@@ -2154,7 +2154,7 @@ type verifyBriefPayload struct {
 	Published      map[domain.ID]string      `json:"published,omitempty"`
 	Deliveries     map[domain.ID]domain.Hash `json:"deliveries,omitempty"`
 	BaseRef        string                    `json:"base_ref,omitempty"`
-	// MainHead runs the checks on the head of main instead of the merged commit (SPEC §4.5).
+	// MainHead runs the checks on the head of BaseRef, or main, instead of the merged commit (SPEC §4.5).
 	MainHead bool `json:"main_head,omitempty"`
 }
 
