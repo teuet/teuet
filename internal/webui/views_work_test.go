@@ -736,13 +736,22 @@ func TestNowLastLandedPicksMostRecentConfirmation(t *testing.T) {
 	for i, at := range []*time.Time{&older, &whole, &latest} {
 		rows[i].Pipeline[5].EndedAt = at
 	}
-	h := newWorkShell(t, view)
 	browser, cancel := workBrowser(t)
 	defer cancel()
-	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".w-row").length === 3`)
-	if got := browser.EvalString(t, `document.querySelector(".now-empty").textContent`); !strings.Contains(got, "last landed O1.KR1.W3 29m ago") {
-		t.Errorf("unexpected Now strip: %q", got)
+	for _, tc := range []struct {
+		outcome domain.Outcome
+		want    string
+	}{
+		{domain.Outcome{Kind: domain.OutcomeMerged}, "last landed O1.KR1.W3 29m ago"},
+		{domain.Outcome{Kind: domain.OutcomeReviewed}, "last O1.KR1.W3 29m ago · done after review, no outside target"},
+	} {
+		rows[2].Outcome = &tc.outcome
+		h := newWorkShell(t, view)
+		browser.Navigate(t, h.srv.URL+"/#/work")
+		browser.Wait(t, `document.querySelectorAll(".w-row").length === 3`)
+		if got := browser.EvalString(t, `document.querySelector(".now-empty").textContent`); !strings.Contains(got, tc.want) {
+			t.Errorf("Now strip = %q, want %q", got, tc.want)
+		}
 	}
 }
 

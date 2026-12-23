@@ -253,6 +253,8 @@ type DossierView struct {
 	NoTarget bool `json:"no_target"`
 	// Operation is set for an item that is an operation on an outside place.
 	Operation *OperationStatus `json:"operation,omitempty"`
+	// Outcome is set once the item is confirmed.
+	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
 	MergeName     string           `json:"merge_name,omitempty"`
 	Risk          Risk             `json:"risk"`
@@ -295,6 +297,23 @@ type DossierView struct {
 type OperationStatus struct {
 	Place string `json:"place"`
 	State string `json:"state"`
+}
+
+// OutcomeKind names how a confirmed item ended.
+type OutcomeKind string
+
+const (
+	OutcomeReviewed  OutcomeKind = "reviewed"  // no outside target: the review was the end
+	OutcomePublished OutcomeKind = "published" // its files are at an external place
+	OutcomeOperated  OutcomeKind = "operated"  // its operation on an external place is done
+	OutcomeMerged    OutcomeKind = "merged"
+)
+
+// Outcome is what happened to a confirmed item. Version is the version at the target of
+// published files, when it is known.
+type Outcome struct {
+	Kind    OutcomeKind `json:"kind"`
+	Version string      `json:"version,omitempty"`
 }
 
 // StageArtifactGroup is one run's CAS artifacts under one pipeline stage, computed by L0 from the
@@ -437,6 +456,8 @@ type BoardCell struct {
 	Title      string       `json:"title"`
 	Headline   CellHeadline `json:"headline"`
 	NeedsHuman bool         `json:"needs_human"`
+	// Outcome is set once the item is confirmed.
+	Outcome *Outcome `json:"outcome,omitempty"`
 }
 
 // CellHeadline is the one-line state of a cell: the stage that holds it, that stage's status, and since when

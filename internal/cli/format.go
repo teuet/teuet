@@ -510,6 +510,9 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	if view.Dossier.Place() != "" {
 		fmt.Fprintf(&b, "  Outside target: %s\n", view.Dossier.Place())
 	}
+	if text := outcomeText(view.Outcome); text != "" {
+		fmt.Fprintf(&b, "  Outcome:    %s\n", text)
+	}
 	if view.Deliveries > 0 || view.GoalRevisions > 0 {
 		fmt.Fprintf(&b, "  History:    delivered %d times, %d goal revisions\n", view.Deliveries, view.GoalRevisions)
 	}
@@ -706,6 +709,22 @@ func formatMetrics(view metricView) string {
 
 // noTargetText tells that an item has no repository (DossierView.NoTarget).
 const noTargetText = "No outside target: the item ends with its review and checks."
+
+// outcomeText says how an item without a merge ended, in the words of the item page.
+func outcomeText(o *domain.Outcome) string {
+	if o == nil {
+		return ""
+	}
+	switch o.Kind {
+	case domain.OutcomeReviewed:
+		return "done after review, no outside target"
+	case domain.OutcomeOperated:
+		return "done"
+	case domain.OutcomePublished:
+		return "published" + pick(o.Version != "", " · "+o.Version, "")
+	}
+	return ""
+}
 
 func summary(data any, format string, args ...any) opResult {
 	return opResult{data: data, text: fmt.Sprintf(format, args...) + "\n"}

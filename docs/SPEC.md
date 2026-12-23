@@ -1148,6 +1148,8 @@ The Board's per-dossier pipeline read is the fixed six stages (work, verify, rev
 
 A `confirmed` or `cancelled` cell is terminal: no step reads `waiting_human`, `running`, or `pending` (a live wait left over from before landing reads `skipped`, except that an audit step with recorded findings reads `flagged` — a finding is history on a landed item, not an open wait), and `BoardCell.NeedsHuman` is false.
 
+L0 names how a confirmed item ended in `outcome` of the item view and of its board cell: `reviewed` (no outside target), `published` (files at an external place, with `version` at the target when it is known), `operated` (an operation on a place) or `merged`. Clients only translate it, and only a merge reads as landed there.
+
 `BoardView.InFlight` lists the dossier ids of items that are not landed, cancelled, or parked and carry a non-pending headline, ordered needs-human, failed, running, waiting, then handle order: the fleet's at-a-glance "what still needs looking at" list. `TreeProgress.Failed` sub-counts, within `Waiting`/`Running`, the items whose headline status is failed — not a new scope term, so the Work tree's "stuck" chip is computed by L0. `BoardLane.Outcome` (`TreeOutcome`) tallies a lane's Key Results by `KRState` (§2.6.2); its five counts sum to `KRs`.
 
 `NowView.BudgetCapped` is false when no spend cap is configured at all (no team rolling cap and no local executor cap); the budget reading is then unavailable with reason `no cap`, never a sentinel amount, so "zero remaining" and "uncapped" are never confused.

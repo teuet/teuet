@@ -319,6 +319,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Dossier:         d,
 			NoTarget:        len(d.RepoTargets) == 0,
 			Operation:       operationStatus(d, sideEffects, asks),
+			Outcome:         itemOutcome(d, sideEffects),
 			MergeName:       d.MergeName(),
 			Wait:            wait,
 			IntentHistory:   history,

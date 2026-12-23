@@ -25,10 +25,32 @@ type dossierFacts struct {
 	confirmedAt   *time.Time
 	noMerge       bool   // an item without a merge run has no merge stage
 	mergeName     string // domain.Dossier.MergeName
-	probed        bool   // the intent declares probe checks, so a verify stage applies
+	outcome       *domain.Outcome
+	probed        bool // the intent declares probe checks, so a verify stage applies
 	requirement   noteFacts
 	design        noteFacts
 	defects       []domain.AuditRow // defect.reported events; a confirmed dossier is never reopened, so every one postdates landing
+}
+
+// itemOutcome names how a confirmed item ended, or is nil before that.
+func itemOutcome(d domain.Dossier, effects []domain.SideEffect) *domain.Outcome {
+	switch {
+	case d.State != domain.DossierConfirmed:
+		return nil
+	case len(d.RepoTargets) == 0:
+		return &domain.Outcome{Kind: domain.OutcomeReviewed}
+	case d.Operation() != "":
+		return &domain.Outcome{Kind: domain.OutcomeOperated}
+	case !d.Bundled():
+		return &domain.Outcome{Kind: domain.OutcomeMerged}
+	}
+	var last domain.SideEffect
+	for _, e := range effects {
+		if e.Action == domain.ActionMerge && e.State == domain.SideEffectCommitted && e.IntentRev == d.Intent.Rev && !e.UpdatedAt.Before(last.UpdatedAt) {
+			last = e
+		}
+	}
+	return &domain.Outcome{Kind: domain.OutcomePublished, Version: last.ResultRef}
 }
 
 // noteFacts is the evidence behind one Requirement or Design step: the plan/design artifact
@@ -123,6 +145,9 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 		if f := facts[e.DossierID]; f != nil && (e.Action == domain.ActionMerge || e.Action == domain.ActionPush) {
 			f.effects = append(f.effects, e)
 		}
+	}
+	for _, d := range dossiers {
+		facts[d.ID].outcome = itemOutcome(d, facts[d.ID].effects)
 	}
 	findings, err := r.AuditFindings(ctx, nil)
 	if err != nil {
@@ -367,6 +392,9 @@ func pipeline(state domain.DossierState, wait domain.WaitingOn, f *dossierFacts)
 			switch state {
 			case domain.DossierConfirmed:
 				st.SkipReason = "landed_before_stage"
+				if f.outcome != nil && f.outcome.Kind != domain.OutcomeMerged {
+					st.SkipReason = "done_before_stage"
+				}
 			case domain.DossierCancelled:
 				st.SkipReason = "item_cancelled"
 			}

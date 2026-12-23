@@ -261,6 +261,9 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 				Title: titles[n.DossierID],
 			}
 			cell.Pipeline = pipeline(n.State, n.WaitingOn, facts[n.DossierID])
+			if f := facts[n.DossierID]; f != nil {
+				cell.Outcome = f.outcome
+			}
 			cell.NeedsHuman = needsHuman(n.State, n.WaitingOn)
 			cell.Headline = headline(n.State, cell.Pipeline, n.WaitingOn, n.BlockedBy, handles)
 			if cell.Label == "" {

@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- The item page, the board and `teuet dossier show` say how an item without a merge
+  ended: done after review, published with its version, or done. They called it landed.
+- Tables in a rendered report keep words and inline code whole and scroll in their own box.
 - A changed `repo_roots` in `node.json` applies without a restart, and the node reports
   its repositories to the server. **Breaking:** the list in `repo_roots` replaces the one
   from `--repo` at registration, and the server refuses the report of an older node, so

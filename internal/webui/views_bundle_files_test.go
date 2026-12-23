@@ -16,6 +16,30 @@ import (
 	"github.com/teuet/teuet/internal/webui"
 )
 
+// startArtifacts serves the fixture with these artifacts, and its page under the CSP the server sends.
+func (f *changeDetailFixture) startArtifacts(t *testing.T, artifacts map[string]string) *httptest.Server {
+	t.Helper()
+	fixture := f.startChange(t).Config.Handler
+	shell := httptest.NewRecorder()
+	webui.Handler().ServeHTTP(shell, httptest.NewRequest(http.MethodGet, "/", nil))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := artifacts[strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")]; ok {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		if r.URL.Path == "/h.html" {
+			w.Header().Set("Content-Security-Policy", shell.Header().Get("Content-Security-Policy"))
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(detailHarnessHTML))
+			return
+		}
+		fixture.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // TestBundleFilesOpenInTheItemPage covers an item without a repository: its delivered files are listed first, open in
 // the page or are saved without their frame, and the page names no merge. The page carries the CSP the server sends.
 func TestBundleFilesOpenInTheItemPage(t *testing.T) {
@@ -66,24 +90,7 @@ func TestBundleFilesOpenInTheItemPage(t *testing.T) {
 		d["delivery"].(map[string]any)["artifact_sha256"] = bundleSHA
 		v["artifacts"] = []any{stageArtifact(bundleSHA, "bundle", int64(len(list)))}
 	}
-	fixture := f.startChange(t).Config.Handler
-	shell := httptest.NewRecorder()
-	webui.Handler().ServeHTTP(shell, httptest.NewRequest(http.MethodGet, "/", nil))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if body, ok := artifacts[strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")]; ok {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte(body))
-			return
-		}
-		if r.URL.Path == "/h.html" {
-			w.Header().Set("Content-Security-Policy", shell.Header().Get("Content-Security-Policy"))
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte(detailHarnessHTML))
-			return
-		}
-		fixture.ServeHTTP(w, r)
-	}))
-	t.Cleanup(srv.Close)
+	srv := f.startArtifacts(t, artifacts)
 
 	b := cdp.Start(t, t.Context(), cdp.RequireChromium(t))
 	for _, width := range []int{390, 1280} {
