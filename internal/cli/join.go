@@ -376,7 +376,7 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 
 	// Run the same checks `teuet node doctor` would against the settings now saved: the
 	// repos just accepted by this join are known locally, so this needs no extra round trip.
-	checks := nodeDoctorChecks(nodeRunConfig{NodeConfig: settings}, node.Repos, nil)
+	checks := nodeDoctorChecks(ctx, nodeRunConfig{NodeConfig: settings}, node.Repos, nil, false)
 	ok := true
 	for _, check := range checks {
 		text += "doctor: " + check.line() + "\n"

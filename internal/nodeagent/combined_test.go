@@ -62,12 +62,12 @@ func (m combinedModule) runs(t *testing.T) int {
 	return strings.Count(string(raw), "run\n")
 }
 
-// commit writes files and commits them on the checked out branch.
+// commit simulates a human changing the checked out branch, even between merge attempts.
 func (m combinedModule) commit(t *testing.T, msg string, files map[string]string) string {
 	t.Helper()
 	writeFiles(t, m.repo, files)
 	testGit(t, m.repo, "add", ".")
-	testGit(t, m.repo, "commit", "-m", msg)
+	testGit(t, m.repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", msg)
 	return testGit(t, m.repo, "rev-parse", "HEAD")
 }
 

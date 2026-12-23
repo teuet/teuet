@@ -925,6 +925,26 @@ The system has no fine-grained RBAC; it still enforces a minimal baseline.
 ### 9.1 Secret broker
 Vendor and repository secrets stay on the owning node, outside the ledger. Runtimes can use the node's own authentication or credentials supplied through the broker. The broker issues short-lived handles scoped to `repository × action`, runs probes, and manages pool token buckets.
 
+**Local branch protection.** Checkout registration, hook installation on join,
+node startup and updates to `repo_roots`, and each protected merge MUST
+verify the reference-transaction hook using the inherited Git configuration.
+The verification MUST observe teuet reject an update to a temporary branch
+from both the checkout and the common Git directory. If Git accepts the update,
+teuet MUST delete the temporary branch and treat the repository as unprotected.
+Registration and protected updates fail in that case. Nodes omit the affected
+repository from their served repositories, and `teuet node doctor` reports
+the result of the same verification.
+
+With a custom `core.hooksPath`, teuet MUST use an absolute repository-local
+path in the common Git directory and preserve the effective user hooks,
+including the reference-transaction hook after teuet approves. Teuet saves
+a previous repository-local path under `teuet.originalHooksPath` and looks up
+inherited paths when forwarding. A reset of the local path is reconciled at
+the next check. Teuet MUST stop with a repair message if it cannot preserve
+the configured hooks. With the default path, the hook and any original
+reference hook remain in the common Git directory's `hooks` directory.
+See [SETUP](SETUP.md#protected-branches-in-your-checkout) for restoration.
+
 ### 9.2 Token types
 
 | Token | Holder | Can |

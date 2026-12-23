@@ -31,7 +31,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
+- **Security fix.** Keep protected branches guarded when Git sets `core.hooksPath`,
+  while forwarding the checkout's existing hooks. On 0.3.0, set the repository's
+  local hook path in each registered checkout with
+  `git config --local core.hooksPath "$(git rev-parse --path-format=absolute --git-common-dir)/hooks"`
+  and run `teuet join --install-hooks` or restart the node to install the hook there.
+  This workaround uses the common Git directory's hooks in place of the configured custom hooks.
 
+- Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Exclude current and earlier item deliveries from unclaimed work in `teuet unclaimed`, `teuet now`, and bypass metrics.
 - Count deliveries from external systems in the text and JSON history of `teuet dossier show`.
 - Remove stray `null` text next to the full-goal link on the item page.

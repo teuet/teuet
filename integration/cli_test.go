@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/metrics"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/steer"
@@ -410,6 +411,7 @@ func TestCLIReleaseGate(t *testing.T) {
 		return cliJSON[domain.Dossier](f, append(args, flags...)...)
 	}
 	repo := cliJSON[domain.Repository](f, "repo", "add", "--path", g.root, "--all")
+	check(t, merge.CheckRepositoryProtection(t.Context(), g.root))
 	target := add("Link evidence from the bound ref")
 	existing := add("Claim work from the independent ref")
 	waiting := add("Wait for a dependency", "--depends-on", string(target.ID))
@@ -443,9 +445,10 @@ func TestCLIReleaseGate(t *testing.T) {
 		}
 		return true
 	})
-	boundOID := g.commit("A normal commit on the bound branch")
+	// Simulate a deliberate local change to a protected branch.
+	boundOID := g.commit("A normal commit on the bound branch", "-c", "core.hooksPath="+os.DevNull)
 	g.run("switch", "--quiet", "independent")
-	onlineOID := g.commit("A normal commit on an independent branch")
+	onlineOID := g.commit("A normal commit on an independent branch", "-c", "core.hooksPath="+os.DevNull)
 	var online cliNow
 	var delivered domain.Dossier
 	f.poll("bound delivery and unclaimed work from background observation", func() bool {
@@ -548,7 +551,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	cursor := onlineEvents[len(onlineEvents)-1].Cursor
 
 	stop()
-	offlineOID := g.commit("A normal commit while the watcher is down")
+	offlineOID := g.commit("A normal commit while the watcher is down", "-c", "core.hooksPath="+os.DevNull)
 	f.start("1h") // Only startup maintenance can catch the offline commit in this test.
 	var restarted cliNow
 	f.poll("startup catch-up after an unclean restart", func() bool {
@@ -784,7 +787,7 @@ func TestCLIQuickstartOrder(t *testing.T) {
 		}
 		return true
 	})
-	g.commit("Implement change")
+	g.commit("Implement change", "-c", "core.hooksPath="+os.DevNull)
 	f.poll("delivery", func() bool { return f.show(d.ID).State == domain.DossierDelivered })
 	cliJSON[domain.Verdict](f, "approve", string(d.ID), "--reason", "Verified locally")
 	f.poll("confirmation", func() bool { return f.show(d.ID).State == domain.DossierConfirmed })

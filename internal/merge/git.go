@@ -71,15 +71,19 @@ func resolveRef(ctx context.Context, root, ref string) (string, error) {
 }
 
 func gitCommand(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	cmd := localGitCommand(ctx, dir, args...)
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	cmd.Env = append(cmd.Env, env...)
+	return cmd
+}
+
+func localGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	fullArgs := append([]string{"--no-pager", "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "TEUET_REF_PERMIT=")
+		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "TEUET_REF_PERMIT=") ||
+			strings.HasPrefix(entry, "TEUET_HOOK_")
 	})
-	cmd.Env = append(cmd.Env,
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0",
-	)
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 	return cmd
 }

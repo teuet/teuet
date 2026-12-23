@@ -133,6 +133,8 @@ exec "$TEUET_TEST_GIT" "$@"
 }
 
 func TestProtectRepositoryPreservesForeignPermitHook(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	for _, backup := range []bool{false, true} {
 		t.Run(map[bool]string{false: "installed", true: "chained"}[backup], func(t *testing.T) {
 			root := initRepo(t)

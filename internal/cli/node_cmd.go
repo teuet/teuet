@@ -234,27 +234,28 @@ func resolveRepoRoots(roots map[domain.ID]string, registered []domain.ID) (map[d
 	return resolved, nil
 }
 
-// checkRepoRoots refuses a repository the server does not know and protects every checkout
-// before the node serves it, at startup and when repo_roots changes.
-func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered []domain.ID, regErr error) error {
+// checkRepoRoots reports only the checkouts the node can safely serve.
+func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered []domain.ID, regErr error, stderr io.Writer) (map[domain.ID]string, error) {
 	if len(roots) > 0 && regErr != nil {
-		return fmt.Errorf("check registered repositories: %w", regErr)
+		return nil, fmt.Errorf("check registered repositories: %w", regErr)
 	}
 	ids := slices.Sorted(maps.Keys(roots))
 	for _, id := range ids {
 		if registered != nil && !slices.Contains(registered, id) {
-			return fmt.Errorf("repo_roots %s=%s: repository %q is not registered; run `teuet repo add` first", id, roots[id], id)
+			return nil, fmt.Errorf("repo_roots %s=%s: repository %q is not registered; run `teuet repo add` first", id, roots[id], id)
 		}
 	}
+	served := maps.Clone(roots)
 	for _, id := range ids {
 		if roots[id] == "" {
 			continue // an external place has no checkout
 		}
 		if err := merge.ProtectRepository(ctx, roots[id]); err != nil {
-			return fmt.Errorf("protect repository %s: %w", id, err)
+			fmt.Fprintf(stderr, "teuet node run: repository %s not served: %s\n", id, redactedError(err))
+			delete(served, id)
 		}
 	}
-	return nil
+	return served, ctx.Err()
 }
 
 func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {
@@ -290,8 +291,8 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			return err
 		}
 	}
-	logDoctorWarnings(cfg, registered, regErr, stderr)
-	if err := checkRepoRoots(ctx, cfg.RepoRoots, registered, regErr); err != nil {
+	logDoctorWarnings(ctx, cfg, registered, regErr, stderr)
+	if cfg.RepoRoots, err = checkRepoRoots(ctx, cfg.RepoRoots, registered, regErr, stderr); err != nil {
 		return err
 	}
 	casDir := filepath.Join(home, casName)
@@ -349,7 +350,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 				if err != nil {
 					return nil, err
 				}
-				return roots, checkRepoRoots(ctx, roots, registered, regErr)
+				return checkRepoRoots(ctx, roots, registered, regErr, stderr)
 			},
 		},
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),

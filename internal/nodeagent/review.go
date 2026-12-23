@@ -67,6 +67,7 @@ func (a *agent) prepareReview(ctx context.Context, run domain.Run, reviews []rev
 	}
 	for _, r := range reviews {
 		if wt, err = a.worktrees.Prepare(ctx, r.root, worktreeOwner(run), run.ID, true, r.oid); err != nil {
+			a.stopServingUnprotected(ctx, r.repoID, r.root, err)
 			return Worktree{}, "", fmt.Errorf("prepare worktree: %w", err)
 		}
 		if wt.Path == "" {

@@ -118,7 +118,7 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 		if refused != nil {
 			answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectFenceRejected, Reason: merge.ReasonPublishRefused}
 		} else if answer, err = a.externalOutcome(ctx, call, kernel.ExternalChange{
-			LocalRef: batch.TargetRef, OpID: req.OpID, DeliverySHA256: batch.DeliverySHA256,
+			RepoID: batch.RepoID, LocalRef: batch.TargetRef, OpID: req.OpID, DeliverySHA256: batch.DeliverySHA256,
 		}, reply); err != nil || answer.ObservedArtifact != nil {
 			// It was not compared, or holds other content, which only a report can carry. As
 			// submitted it stays on the list this node asks about.
@@ -271,7 +271,9 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 			return out, err
 		}
 		out.State, out.ResultRef, out.Reason = domain.SideEffectCommitted, reply.ObservedCommit, "external content compared"
-		return out, containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
+		err := containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
+		a.stopServingUnprotected(ctx, change.RepoID, root, err)
+		return out, err
 	}
 	return out, nil
 }

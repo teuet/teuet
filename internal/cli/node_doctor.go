@@ -16,6 +16,7 @@ import (
 
 	"github.com/teuet/teuet/internal/api"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/nodeagent"
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -62,7 +63,7 @@ func (c doctorCheck) line() string {
 // budget, each mapped repository, and server reachability. registered and regErr come from
 // one shared authenticated GET (nodeagent.KernelClient.RepositoryIDs) so reachability and
 // per-repo registration share a single round trip; the caller already made that call.
-func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) []doctorCheck {
+func nodeDoctorChecks(ctx context.Context, cfg nodeRunConfig, registered []domain.ID, regErr error, verifyHooks bool) []doctorCheck {
 	var checks []doctorCheck
 	for _, spec := range cfg.Runtimes {
 		checks = append(checks, checkRuntime(spec))
@@ -76,7 +77,7 @@ func nodeDoctorChecks(cfg nodeRunConfig, registered []domain.ID, regErr error) [
 	}
 	checks = append(checks, checkTmpdir())
 	for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
-		checks = append(checks, checkRepoRoot(id, cfg.RepoRoots[id], registered, regErr))
+		checks = append(checks, checkRepoRoot(ctx, id, cfg.RepoRoots[id], registered, regErr, verifyHooks))
 	}
 	checks = append(checks, checkServerReachable(regErr))
 	return checks
@@ -176,7 +177,7 @@ func checkTmpdir() doctorCheck {
 // origin remote, registered under this repository ID, with room for a run's worktree and CAS
 // objects. It only needs local state and the registered list already fetched for every repo,
 // not a dedicated round trip per repo.
-func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr error) doctorCheck {
+func checkRepoRoot(ctx context.Context, id domain.ID, root string, registered []domain.ID, regErr error, verifyHooks bool) doctorCheck {
 	name := "repo " + string(id)
 	if root == "" && (regErr != nil || slices.Contains(registered, id)) {
 		return doctorCheck{Name: name, OK: true, Detail: "external place, no checkout"}
@@ -184,18 +185,23 @@ func checkRepoRoot(id domain.ID, root string, registered []domain.ID, regErr err
 	if info, err := os.Stat(root); root != "" && (err != nil || !info.IsDir()) {
 		return doctorCheck{Name: name, Detail: root, Hint: "the repo_roots path must be an existing directory"}
 	}
-	if out, err := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree").Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
+	if out, err := merge.RunGit(ctx, root, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(string(out)) != "true" {
 		return doctorCheck{Name: name, Detail: root, Hint: "the repo_roots path must be a git work tree (git clone or git worktree add it)"}
 	}
 	// A missing origin remote is a warning, not a failure: plenty of bound repos are
 	// local-only or push through a different remote name, and a joining node still works
 	// without one.
 	originNote := ""
-	if out, err := exec.Command("git", "-C", root, "remote", "get-url", "origin").Output(); err != nil || strings.TrimSpace(string(out)) == "" {
+	if out, err := merge.RunGit(ctx, root, "remote", "get-url", "origin"); err != nil || strings.TrimSpace(string(out)) == "" {
 		originNote = "; no origin remote (add one with `git remote add origin <url>` if this repo pushes there)"
 	}
 	if regErr == nil && !slices.Contains(registered, id) {
 		return doctorCheck{Name: name, Detail: root, Hint: "run `teuet repo add` for this ID, or fix the repository ID in repo_roots"}
+	}
+	if verifyHooks {
+		if err := merge.CheckRepositoryProtection(ctx, root); err != nil {
+			return doctorCheck{Name: name, Detail: fmt.Sprintf("not served: %s", redactedError(err))}
+		}
 	}
 	free, err := freeDiskBytes(root)
 	switch {
@@ -227,8 +233,8 @@ func checkServerReachable(regErr error) doctorCheck {
 // logDoctorWarnings runs the same checks `teuet node doctor` reports and logs one
 // line per warning or failed check, without blocking `node run` (SPEC §9.3): a joining machine
 // should see its environment traps, not be refused work over them.
-func logDoctorWarnings(cfg nodeRunConfig, registered []domain.ID, regErr error, stderr io.Writer) {
-	for _, check := range nodeDoctorChecks(cfg, registered, regErr) {
+func logDoctorWarnings(ctx context.Context, cfg nodeRunConfig, registered []domain.ID, regErr error, stderr io.Writer) {
+	for _, check := range nodeDoctorChecks(ctx, cfg, registered, regErr, false) {
 		if !check.OK || check.Warning {
 			fmt.Fprintf(stderr, "teuet node doctor: %s\n", check.line())
 		}
@@ -270,7 +276,7 @@ func runNodeDoctor(ctx context.Context, home string, options nodeDoctorConfig, d
 			return nil, err
 		}
 	}
-	checks := nodeDoctorChecks(cfg, registered, regErr)
+	checks := nodeDoctorChecks(ctx, cfg, registered, regErr, true)
 	if len(cfg.Runtimes) > 0 {
 		host := deps.newHost()
 		// The environment report starts with runtime checks, in declaration order.

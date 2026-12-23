@@ -317,14 +317,14 @@ func (g gitRepo) run(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (g gitRepo) commit(message string) string {
+func (g gitRepo) commit(message string, gitOptions ...string) string {
 	g.t.Helper()
 	// Change the worktree as an ordinary developer would. The fixture has no
 	// reference trailers, hooks, credentials, or external Git configuration.
 	path := filepath.Join(g.root, "fixture.txt")
 	check(g.t, os.WriteFile(path, []byte(message+"\n"), 0o600))
 	g.run("add", "fixture.txt")
-	g.run("commit", "--quiet", "-m", message)
+	g.run(append(gitOptions, "commit", "--quiet", "-m", message)...)
 	return g.run("rev-parse", "HEAD")
 }
 

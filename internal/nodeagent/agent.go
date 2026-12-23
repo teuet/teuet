@@ -976,6 +976,30 @@ func (a *agent) allowedRepos() []domain.ID {
 	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.repoRoots()))...)
 }
 
+// Stop reporting a checkout when an operation discovers that protection was lost.
+// As with a reload, in-flight runs keep the paths they already took.
+func (a *agent) stopServingUnprotected(ctx context.Context, id domain.ID, root string, cause error) {
+	if id == "" || !errors.Is(cause, merge.ErrUnprotectedRepository) {
+		return
+	}
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
+	a.mu.Lock()
+	if a.cfg.RepoRoots[id] != root {
+		a.mu.Unlock()
+		return
+	}
+	roots := maps.Clone(a.cfg.RepoRoots)
+	delete(roots, id)
+	a.cfg.RepoRoots = roots
+	a.mu.Unlock()
+	msg, _ := domain.RedactText(cause.Error())
+	fmt.Fprintf(a.stderr(), "teuet node run: repository %s not served: %s\n", id, msg)
+	if err := a.reportDeclaration(ctx); err != nil {
+		a.recordConfigError(nil, false, err)
+	}
+}
+
 func (a *agent) mintProbeEnv(ctx context.Context, poolID domain.ID) (map[string]string, func(), error) {
 	repos := a.allowedRepos()
 	if len(repos) == 0 {
@@ -1467,6 +1491,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if !resumed {
 			prepared, err := a.worktrees.Prepare(ctx, repoRoot, dossierID, run.ID, readOnly, baseRef)
 			if err != nil {
+				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
 				return environmentFailure("prepare worktree: %v", err)
 			}
 			if !readOnly && prepared.Branch != "" && !merge.IsFleetBranch(prepared.Branch) {
@@ -2279,6 +2304,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		oid = cmp.Or(payload.Published[payload.RepoID], oid)
 		wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, payload.BaseRef)
 		if err != nil {
+			a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, err)
 			return environmentFailure("prepare verifier worktree: %v", err)
 		}
 		defer a.releaseVerifierWorktree(ctx, wt.Path)
@@ -2305,9 +2331,10 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			return environmentFailure("checkout verifier delivery: %v", err)
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
-		if _, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
+		if repoID, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
 			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, "")
 			if err != nil {
+				a.stopServingUnprotected(ctx, repoID, repoRoot, err)
 				return environmentFailure("prepare verifier worktree: %v", err)
 			}
 			defer a.releaseVerifierWorktree(ctx, wt.Path)
@@ -2539,6 +2566,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 	candidate := batch.Candidates[0]
 	candidate.TargetRef = batch.TargetRef
 	res, execErr := a.mergeRunner.Execute(ctx, repoRoot, run.ID, run.LeaseEpoch, batch.RepoID, candidate)
+	a.stopServingUnprotected(ctx, payload.RepoID, repoRoot, execErr)
 	receipt := kernel.RunReceipt{Outcome: domain.RunSucceeded}
 	switch {
 	case res.State == domain.SideEffectOutcomeUnknown:
@@ -2552,7 +2580,7 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		receipt.Outcome = domain.RunFailed
 		receipt.ErrorClass = string(plugin.ErrorFailure)
 		receipt.ErrorMessage = "merge target advanced past delivery base"
-	case errors.Is(execErr, merge.ErrEnvironment):
+	case errors.Is(execErr, merge.ErrEnvironment), errors.Is(execErr, merge.ErrUnprotectedRepository):
 		// A Git invocation needed to build the merge failed for a reason other than a
 		// content conflict (e.g. a missing feature on an older Git). That is a node/host
 		// problem, not a rejected candidate, so classify it like any other environment

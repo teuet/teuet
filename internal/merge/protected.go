@@ -23,7 +23,8 @@ const hookMarker = "# teuet:reference-transaction-hook"
 // Git invocations can update fleet branches but cannot move a protected branch
 // or write its operation marker. The worker has no write access to this Git dir.
 const referenceTransaction = "#!/bin/sh\n" + hookMarker + `
-updates=$(cat) || exit 1
+updates=$(cat && printf .) || exit 1
+updates=${updates%.}
 reject() {
     echo "teuet: $1 is protected; only teuet's own merge runner may move it directly (SPEC §9.1)." >&2
     echo "teuet: to update it yourself anyway, bypass hooks for this one command: git -c core.hooksPath=/dev/null ..." >&2
@@ -63,8 +64,10 @@ if [ "$1" = prepared ]; then
 $updates
 EOF
 fi
-if [ -x "$0.teuet-original" ]; then
-    printf '%s\n' "$updates" | "$0.teuet-original" "$@"
+`
+
+const originalReferenceHook = `if [ -x "$0.teuet-original" ]; then
+    printf '%s' "$updates" | "$0.teuet-original" "$@"
 fi
 `
 
@@ -83,64 +86,58 @@ func ownHook(content []byte) bool {
 	return strings.Contains(text, "teuet-permits/") && strings.Contains(text, `"$pid" = "$PPID"`)
 }
 
-// ProtectRepository installs the reference transaction hook at Git's configured hook path.
-func ProtectRepository(ctx context.Context, root string) error {
-	_, err := protectRepository(ctx, root)
-	return err
-}
-
-func protectRepository(ctx context.Context, root string) (string, error) {
-	path, err := RunGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
-	if err != nil {
-		return "", err
-	}
-	hook := strings.TrimSpace(path)
+func installDefaultHook(hook string) error {
+	template := referenceTransaction + originalReferenceHook
 	info, err := os.Stat(hook)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("reference transaction hook is not a regular file: %s", hook)
+			return fmt.Errorf("reference transaction hook is not a regular file: %s", hook)
 		}
 		existing, err := os.ReadFile(hook)
 		if err != nil {
-			return "", err
+			return err
 		}
-		if string(existing) == referenceTransaction && info.Mode()&0o100 != 0 {
-			return hook, nil
+		if string(existing) == template && info.Mode()&0o100 != 0 {
+			return nil
 		}
 		backup := hook + ".teuet-original"
 		if previous, err := os.ReadFile(backup); err == nil && ownHook(previous) {
 			if err := os.Remove(backup); err != nil {
-				return "", err
+				return err
 			}
 		}
 		if !ownHook(existing) {
 			if err := os.Link(hook, backup); err != nil {
 				if !errors.Is(err, os.ErrExist) {
-					return "", err
+					return err
 				}
 				previous, err := os.ReadFile(backup)
 				if err != nil || !bytes.Equal(previous, existing) {
-					return "", fmt.Errorf("reference transaction hook backup conflicts: %s", backup)
+					return fmt.Errorf("reference transaction hook backup conflicts: %s", backup)
 				}
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return err
 	}
+	return writeHook(hook, template)
+}
+
+func writeHook(hook, contents string) error {
 	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
-		return "", err
+		return err
 	}
 	file, err := os.CreateTemp(filepath.Dir(hook), ".teuet-hook-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.Remove(file.Name())
-	_, writeErr := file.WriteString(referenceTransaction)
+	_, writeErr := file.WriteString(contents)
 	err = errors.Join(writeErr, file.Chmod(0o755), file.Close())
 	if err != nil {
-		return "", err
+		return err
 	}
-	return hook, os.Rename(file.Name(), hook)
+	return os.Rename(file.Name(), hook)
 }
 
 // OperationRef is the durable marker written with a protected ref update.
@@ -187,7 +184,7 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	if _, err := RunGit(ctx, root, "check-ref-format", target); err != nil {
 		return ErrPushRejected
 	}
-	common, err := gitCommonDir(ctx, root)
+	common, hookDir, err := repositoryProtection(ctx, root, true)
 	if err != nil {
 		return err
 	}
@@ -207,15 +204,6 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	if current, err := resolveRef(ctx, root, target); err == nil && current != oldOID {
 		return ErrStaleBase
 	}
-	hook, err := protectRepository(ctx, root)
-	if err != nil {
-		return err
-	}
-	common, err = gitCommonDir(ctx, root)
-	if err != nil {
-		return err
-	}
-	record = filepath.Join(common, checkoutRecoveryName)
 	dir := filepath.Join(common, "teuet-permits")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -231,8 +219,8 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	permission := fmt.Sprintf("%s %s %s\n%s %s %s\n",
 		oldOID, newOID, target, strings.Repeat("0", len(newOID)), newOID, marker)
 	updates := fmt.Sprintf("update %s %s %s\ncreate %s %s\n", target, newOID, oldOID, marker, newOID)
-	cmd := gitCommand(ctx, root, []string{"TEUET_REF_PERMIT=" + filepath.Base(file.Name())},
-		"-c", "core.hooksPath="+filepath.Dir(hook), "update-ref", "--no-deref", "--stdin")
+	cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+filepath.Base(file.Name())),
+		"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
 	if writerLock != nil {
 		cmd.ExtraFiles = []*os.File{writerLock}
 	}
