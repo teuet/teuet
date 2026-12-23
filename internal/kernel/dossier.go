@@ -53,8 +53,8 @@ func makeIntent(draft domain.IntentDraft, rev domain.Revision, targets []domain.
 			if !item.Required {
 				return domain.Intent{}, invalid("probe checks must be required: the verifier runs only required probes")
 			}
-			// fail_on_base compares the delivery against a single recorded base commit (SPEC
-			// §3.4), which only an item with exactly one repository has.
+			// fail_on_base compares the delivery against a single base commit (SPEC
+			// §2.1), which only an item with exactly one repository has.
 			if item.FailOnBase && !oneRepository {
 				return domain.Intent{}, invalid("fail_on_base checks require a single repository")
 			}

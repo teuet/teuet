@@ -141,11 +141,11 @@ func TestOptionalInconclusiveProbeDoesNotBlockMerge(t *testing.T) {
 }
 
 // TestMissingBaseExemptionOnlyPostMerge covers requirement 3 of the dossier goal: the
-// failOnBaseMissingMergeBase exemption (internal/kernel/node_hold.go) must apply only to an
-// identified post-merge, no-recorded-base fail_on_base receipt (see
+// postMergeFailOnBase exemption (internal/kernel/node_hold.go) must apply only to an
+// identified post-merge fail_on_base receipt (see
 // TestPostMergeMissingBaseNeverHoldsNode), never to an Inconclusive caused by the probe itself on
-// a pre-merge run. A pre-merge fail_on_base check always carries a base (renderLeaseBrief falls
-// back to the protected ref), so an Inconclusive there is a real environment signal and must
+// a pre-merge run. A pre-merge fail_on_base check always carries a base (renderLeaseBrief names
+// the protected ref), so an Inconclusive there is a real environment signal and must
 // still go through the ordinary bounded backoff and node hold, the same as any other
 // environment-inconclusive probe.
 func TestMissingBaseExemptionOnlyPostMerge(t *testing.T) {
@@ -199,7 +199,7 @@ func TestMissingBaseExemptionOnlyPostMerge(t *testing.T) {
 			advance(backoff)
 		}
 	}
-	// Unlike the post-merge, no-recorded-base case, a pre-merge fail_on_base Inconclusive
+	// Unlike the post-merge case, a pre-merge fail_on_base Inconclusive
 	// never qualifies for the missing-base exemption: three consecutive rounds still
 	// escalate to an ordinary node hold.
 	equal(t, "held on the node like any other environment-inconclusive probe", ff.dossier(d.ID).WaitingOn, domain.WaitNode)
