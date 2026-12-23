@@ -2,6 +2,7 @@ package metrics_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,6 +168,29 @@ func TestBypassExcludesFleetOnlyObservations(t *testing.T) {
 			assertRatio(t, get(t, report, metrics.LinkageRate), 1, 2)
 		})
 	}
+}
+
+// TestBypassExcludesLandedCommits: what teuet landed is no bypass; a requested merge has landed nothing.
+func TestBypassExcludesLandedCommits(t *testing.T) {
+	lastScan, seen := now.Add(-time.Minute), now.Add(-day)
+	merged, pending := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	report := read(t, &reader{
+		repos: []domain.Repository{{ID: "r1", LastScanAt: &lastScan}},
+		observations: []domain.Observation{
+			{ID: "merged", RepoID: "r1", GitOID: merged, ObservedAt: seen},
+			{ID: "pending", RepoID: "r1", GitOID: pending, ObservedAt: seen},
+			{ID: "linked", RepoID: "r1", ObservedAt: seen, AutoLinkedDossierID: new(domain.ID("d1"))},
+		},
+		items: []domain.UnclaimedWork{
+			{ID: "u1", ObservationID: "merged", State: domain.UnclaimedOpen},
+			{ID: "u2", ObservationID: "pending", State: domain.UnclaimedOpen},
+		},
+		effects: []domain.SideEffect{
+			{OpID: "op-1", State: domain.SideEffectCommitted, ResultRef: merged},
+			{OpID: "op-2", State: domain.SideEffectOutcomeUnknown, ResultRef: pending},
+		},
+	}, domain.TimeRange{})
+	assertRatio(t, get(t, report, metrics.LinkageRate), 1, 2)
 }
 
 func TestBypassBaselineExclusion(t *testing.T) {

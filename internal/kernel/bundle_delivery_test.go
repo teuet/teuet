@@ -297,7 +297,14 @@ func TestRestoredBundleIsAccepted(t *testing.T) {
 	equal(t, "restored delivery", item().Delivery.ArtifactSHA256, *original.DeliverySHA256)
 	equal(t, "item", item().State, domain.DossierDelivered)
 	review(domain.DecisionApprove)
-	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, publish(target+"@"+string(*original.DeliverySHA256))))(t)
+	equal(t, "wait before publishing", item().WaitingOn, domain.WaitNone)
+	restored := publish(target + "@" + string(*original.DeliverySHA256))
+	equal(t, "wait for the open change", item().WaitingOn, domain.WaitExternal)
+	unwrap(f.svc.ResolveSideEffect(f.ctx, f.nodeActor, restored))(t)
+	wait := unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Wait
+	if wait == nil || wait.WaitingOn != domain.WaitHuman || wait.Detail == nil || wait.Detail.Token != ApprovalWait {
+		t.Fatalf("wait of a published item without a check = %+v", wait)
+	}
 	unwrap(f.svc.RecordVerdict(f.ctx, owner, verdict(item(), "approve", domain.DecisionApprove)))(t)
 	equal(t, "item after publishing the restored files", item().State, domain.DossierConfirmed)
 }

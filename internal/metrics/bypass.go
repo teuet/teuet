@@ -48,9 +48,20 @@ func DecodeReasonCode(reason string) (code string, params map[string]any, ok boo
 	return code, payload, true
 }
 
+// LandedCommits holds the commits that committed merges and publications put on a target.
+func LandedCommits(effects []domain.SideEffect) map[string]bool {
+	landed := make(map[string]bool)
+	for _, se := range effects {
+		if se.State == domain.SideEffectCommitted && domain.ValidOID(se.ResultRef) {
+			landed[se.ResultRef] = true
+		}
+	}
+	return landed
+}
+
 // Bypass includes commits from registered local Git repositories. Sessions and
 // work without an observed commit are outside the collection scope.
-// Pre-registration baseline commits and unlinked fleet-only commits are excluded
+// Pre-registration baseline commits, unlinked fleet-only commits and commits teuet landed are excluded
 // from bypass denominators (SPEC §13.3 and K7).
 func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, window domain.TimeRange, asOf time.Time, scanInterval time.Duration) ([]domain.ID, []domain.RepositoryStatus, int, string, []Measurement, error) {
 	repos, err := rd.Repositories(ctx)
@@ -94,6 +105,11 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 	if err != nil {
 		return nil, nil, 0, "", nil, fmt.Errorf("read unclaimed work: %w", err)
 	}
+	effects, err := rd.SideEffects(ctx, nil)
+	if err != nil {
+		return nil, nil, 0, "", nil, fmt.Errorf("read side effects: %w", err)
+	}
+	landed := LandedCommits(effects)
 	byObservation := make(map[domain.ID]domain.UnclaimedWork, len(items))
 	for _, item := range items {
 		byObservation[item.ObservationID] = item
@@ -111,7 +127,7 @@ func bypassRates(ctx context.Context, rd store.Reader, evidence evidenceIndex, w
 			baselineExcluded++
 			continue
 		}
-		if observation.IsUnlinkedFleetCommit() {
+		if observation.IsUnlinkedFleetCommit() || (observation.AutoLinkedDossierID == nil && landed[observation.GitOID]) {
 			fleetExcluded = true
 			continue
 		}

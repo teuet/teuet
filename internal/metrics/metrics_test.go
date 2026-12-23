@@ -196,7 +196,7 @@ func TestCorrectionsAndInterventions(t *testing.T) {
 
 func TestReportReadFailure(t *testing.T) {
 	broken := errors.New("fixture read failure")
-	for _, stage := range []string{"dossiers", "Asks", "audit facts", "evidence", "repositories", "observations", "unclaimed", "runs"} {
+	for _, stage := range []string{"dossiers", "Asks", "audit facts", "evidence", "repositories", "observations", "unclaimed", "side effects", "runs"} {
 		t.Run(stage, func(t *testing.T) {
 			fixture := &reader{failure: stage, err: broken, repos: []domain.Repository{{ID: "r1", LastScanAt: &now}}}
 			db := &snapshot{reader: fixture}
@@ -245,6 +245,7 @@ type reader struct {
 	runs         []domain.Run
 	repos        []domain.Repository
 	observations []domain.Observation
+	effects      []domain.SideEffect
 	items        []domain.UnclaimedWork
 	events       []domain.AuditRow
 	failure      string
@@ -276,6 +277,10 @@ func (r *reader) Repositories(context.Context) ([]domain.Repository, error) {
 
 func (r *reader) Observations(context.Context, *domain.ID) ([]domain.Observation, error) {
 	return r.observations, r.readError("observations")
+}
+
+func (r *reader) SideEffects(context.Context, *domain.ID) ([]domain.SideEffect, error) {
+	return r.effects, r.readError("side effects")
 }
 
 func (r *reader) Unclaimed(context.Context, *domain.UnclaimedState) ([]domain.UnclaimedWork, error) {

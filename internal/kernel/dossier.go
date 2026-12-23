@@ -151,10 +151,16 @@ func (c command) dependencyWait(deps []domain.ID) (wait domain.WaitingOn, active
 	return wait, active, nil
 }
 
-func validDossierBudget(b domain.Budget) bool {
-	return (b.TokensCap == nil || *b.TokensCap >= 0) &&
-		(b.WallCap == nil || *b.WallCap >= 0) &&
-		(b.CostCap == nil || validCost(*b.CostCap))
+func checkDossierBudget(b domain.Budget) error {
+	switch {
+	case b.TokensCap != nil && *b.TokensCap <= 0:
+		return invalid(fmt.Sprintf("tokens_cap must be greater than 0, got %d", *b.TokensCap))
+	case b.WallCap != nil && *b.WallCap <= 0:
+		return invalid(fmt.Sprintf("wall_cap must be greater than 0, got %s", *b.WallCap))
+	case b.CostCap != nil && !validCost(*b.CostCap):
+		return invalid("invalid dossier budget")
+	}
+	return nil
 }
 
 // repoTargets copies explicit targets, or defaults the only registered repository with a
@@ -296,8 +302,8 @@ func (c command) createDossier(draft domain.DossierDraft) (domain.Dossier, error
 			return domain.Dossier{}, err
 		}
 	}
-	if !validDossierBudget(draft.Budget) {
-		return domain.Dossier{}, invalid("invalid dossier budget")
+	if err := checkDossierBudget(draft.Budget); err != nil {
+		return domain.Dossier{}, err
 	}
 	// Resolve targets before the intent so a mutation check sees the defaulted
 	// repository.
@@ -479,6 +485,7 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 			return domain.WaitBudget, nil
 		}
 	}
+	approvalOwed := false
 	if (d.State == domain.DossierDelivered || parkedWait != domain.WaitNone) &&
 		!isFleetWait(d.WaitingOn) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		// A pending human decision is acceptance evidence the owner still owes; it holds confirmation
@@ -493,6 +500,7 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		if (humanCheck && res.human.Decision == "" && !res.blockingReview) || res.missing == missingCommandCheck {
 			return domain.WaitHuman, nil
 		}
+		approvalOwed = res.missing == missingApproval
 	}
 	if parkedWait != domain.WaitNone {
 		return parkedWait, nil
@@ -501,6 +509,16 @@ func (c command) waiting(d domain.Dossier) (domain.WaitingOn, error) {
 		effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 		if err != nil || submittedChange(effects, d.ID) != nil {
 			return domain.WaitExternal, err
+		}
+		if approvalOwed {
+			// Nothing but a person's approval is left once it alone would confirm the delivery.
+			ready, err := c.confirmationReady(d, domain.ConfirmHuman)
+			if err != nil {
+				return "", err
+			}
+			if ready {
+				return domain.WaitHuman, nil
+			}
 		}
 	}
 	return depWait, nil

@@ -232,6 +232,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		return err
 	}
 	lock, err := acquireWriter(home)
+	if errors.Is(err, errWriterActive) {
+		return fmt.Errorf("%w: on the machine of the server, join the node from a home of its own with teuet --home <dir> join ...", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -344,6 +347,11 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 	// Declared runtimes stay: they carry models and costs that discovery cannot know.
 	if len(settings.Runtimes) == 0 {
 		settings.Runtimes = cfg.runtimes
+	}
+	for i := range settings.Runtimes {
+		if settings.Runtimes[i].PoolID == "" { // without a pool the server never offers it work
+			settings.Runtimes[i].PoolID = localIDs{}.NewID()
+		}
 	}
 	if len(cfg.repoRoots) > 0 {
 		settings.RepoRoots = cfg.repoRoots

@@ -6,6 +6,7 @@
 // network on the external side:
 //
 //	fake merge unchanged|squash <target> <op_id>    (squash changes a commit only)
+//	fake land <commit> <target> <op_id>    (merged, and the branch outside holds this commit)
 //	fake push <commit> <target> <op_id>    (the change holds this commit from now on)
 //	fake edit <file> <target> <op_id>    (overwrites one published file)
 //	fake reject <reason> <target> <op_id>
@@ -25,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/teuet/teuet/internal/plugin"
 )
@@ -109,6 +111,11 @@ func (s store) serve(in io.Reader, out io.Writer) error {
 		return err
 	}
 
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	fault := s.takeFault()
 	if fault == "rate-limit" {
 		emit(plugin.PublisherReply{Error: &plugin.PublisherError{Class: "transient", Message: "rate limited"}, RetryAfterSeconds: 30})
@@ -219,7 +226,8 @@ func (s store) describe(c *change) (plugin.PublisherReply, error) {
 	case "unknown":
 		return plugin.PublisherReply{State: plugin.PublisherUnknown, ExternalRef: c.Ref, Reason: "fate cannot be determined"}, nil
 	}
-	return plugin.PublisherReply{State: plugin.PublisherSubmitted, ExternalRef: c.Ref, ObservedCommit: c.Observed}, nil
+	// It costs nothing to ask this place again soon.
+	return plugin.PublisherReply{State: plugin.PublisherSubmitted, ExternalRef: c.Ref, ObservedCommit: c.Observed, RetryAfterSeconds: 1}, nil
 }
 
 func gitOut(repo string, args ...string) (string, error) {
@@ -230,12 +238,26 @@ func gitOut(repo string, args ...string) (string, error) {
 	return strings.TrimSpace(string(raw)), err
 }
 
+// lock keeps a call of the node and the people outside from overwriting each other's change.
+func (s store) lock() (unlock func(), err error) {
+	if err := os.MkdirAll(s.path(), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path("lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return func() { f.Close() }, syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+}
+
 func (s store) control(args []string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	verb, rest := args[0], args[1:]
 	if verb == "arm" && len(rest) == 1 {
-		if err := os.MkdirAll(s.path(), 0o755); err != nil {
-			return err
-		}
 		return os.WriteFile(s.path("fault"), []byte(rest[0]), 0o644)
 	}
 	if len(rest) < 2 {
@@ -249,6 +271,8 @@ func (s store) control(args []string) error {
 	switch {
 	case verb == "merge" && len(rest) == 3 && (rest[0] == "unchanged" || rest[0] == "squash"):
 		c.Status, c.Merge = "merged", rest[0]
+	case verb == "land" && len(rest) == 3 && c.Delivery.Commit != nil:
+		c.Status, c.Observed = "merged", rest[0]
 	case verb == "push" && len(rest) == 3 && c.Delivery.Commit != nil:
 		c.Observed = rest[0]
 	case verb == "edit" && len(rest) == 3 && c.Delivery.Files != nil:

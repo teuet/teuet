@@ -167,3 +167,52 @@ func TestL3AbsentClearsWhenL3Returns(t *testing.T) {
 		t.Fatalf("expected l3_absent to auto-resolve once the L3 returned; resolved=%+v", res.Resolved)
 	}
 }
+
+// TestL3AbsentNeedsAnL3SeenOrWaitedFor: an L3 that was never seen is absent only once the oldest
+// waiting Ask is as old as the message says; one that was seen before is absent at once.
+func TestL3AbsentNeedsAnL3SeenOrWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		waited     time.Duration
+		seenBefore bool
+		want       bool
+	}{
+		{"never seen, young ledger", 14 * time.Minute, false, false},
+		{"never seen, waited for", audit.L3AbsentAfter, false, true},
+		{"hosted session seen before", 14 * time.Minute, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAuditFixture(t)
+			now := baseTime.Add(6 * time.Hour)
+			f.insertDossier(domain.Dossier{ID: "d-new", State: domain.DossierRunning, WaitingOn: domain.WaitHuman})
+			f.issueL3Token(t, "l3-human-1", human.ID)
+			ask := domain.Ask{
+				ID: "ask-new", Kind: domain.AskFieldAcceptance, Addressee: human.ID, DossierIDs: []domain.ID{"d-new"},
+				Question: "Does this meet acceptance?", Options: []string{"yes", "no"}, Deadline: now.Add(24 * time.Hour),
+				TimeoutDefault: domain.TimeoutKeepWaiting, Tier: domain.InboxP1, State: domain.AskOpen, OpenedAt: now.Add(-tc.waited),
+			}
+			var res audit.DetectorResult
+			f.update(func(tx store.Tx) error {
+				if tc.seenBefore {
+					if err := tx.(interface {
+						RecordHostedL3Heartbeat(context.Context, domain.HostedL3Heartbeat) error
+					}).RecordHostedL3Heartbeat(t.Context(), domain.HostedL3Heartbeat{
+						MemberID: human.ID, NodeID: "node-1", Epoch: 1, SessionID: "sess-1",
+						StartedAt: now.Add(-5 * time.Hour), LastSeenAt: now.Add(-3 * time.Hour),
+					}); err != nil {
+						return err
+					}
+				}
+				if err := tx.InsertAsk(t.Context(), ask, f.ev(domain.EventAskOpened, domain.EntityAsk, ask.ID, ptr(domain.ID("d-new")), ask.OpenedAt)); err != nil {
+					return err
+				}
+				var err error
+				res, err = f.eng.RunDetectors(t.Context(), tx, nil, now)
+				return err
+			})
+			if _, found := findAlert(res.Opened, domain.AlertL3Absent, human.ID); found != tc.want {
+				t.Fatalf("l3_absent raised = %v, want %v: %+v", found, tc.want, res.Opened)
+			}
+		})
+	}
+}

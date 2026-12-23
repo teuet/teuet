@@ -594,6 +594,68 @@ func TestOpenChangeWithNewCommitBecomesTheDelivery(t *testing.T) {
 	x.equal("local branch", x.main(), squash)
 }
 
+// lateHeartbeatClient runs before while the answer of a heartbeat is on its way.
+type lateHeartbeatClient struct {
+	KernelClient
+	before func()
+}
+
+func (c lateHeartbeatClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	res, err := c.KernelClient.Heartbeat(ctx, req)
+	c.before()
+	return res, err
+}
+
+// TestExternalReportWaitsForNewerList: after a report of other content the node asks again only
+// when a heartbeat that began after the report has listed the change.
+func TestExternalReportWaitsForNewerList(t *testing.T) {
+	for name, wentBack := range map[string]bool{"reviewed content lands": false, "change goes back": true} {
+		t.Run(name, func(t *testing.T) {
+			x := newExternalDrill(t, "fake")
+			base := x.main()
+			first, edited := x.commit(base, "a.txt=1"), x.commit(base, "a.txt=other")
+			d := x.submitted(first)
+			ask := func() { // the fake wants to be asked again after a second
+				x.clock.at = x.clock.at.Add(2 * time.Second)
+				x.ok(x.node.askExternal(x.ctx))
+			}
+			holds := func(commit string) {
+				t.Helper()
+				content, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
+				x.ok(err)
+				x.equal("delivery", x.dossier(d).Delivery.ArtifactSHA256, content.SHA256)
+			}
+			x.ok(x.node.sendHeartbeat(x.ctx))
+			x.observe(x.effect(d), edited)
+			client := x.node.client
+			x.node.client = lateHeartbeatClient{client, ask}
+			x.ok(x.node.sendHeartbeat(x.ctx)) // answered before the report, received after it
+			x.node.client = client
+			holds(edited)
+			x.reviewed(edited)
+			x.approve(d)
+
+			landed := edited
+			if wentBack {
+				landed = first
+			}
+			x.land(x.effect(d), landed)
+			before := x.audit()
+			ask()
+			x.equal("events with the old list", x.audit(), before)
+
+			x.pass(x.node, askDue)
+			holds(landed)
+			if wentBack {
+				x.equal("item before its review", x.dossier(d).State, domain.DossierDelivered)
+				x.reviewed(first)
+				x.approve(d)
+			}
+			x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+		})
+	}
+}
+
 // TestExternalCommitDuringRework: a commit from outside replaces the rejected delivery and ends
 // the worker run that was correcting it.
 func TestExternalCommitDuringRework(t *testing.T) {
@@ -693,7 +755,7 @@ func TestExternalRateLimit(t *testing.T) {
 	// A rate-limited query is repeated after the time the publisher named, not earlier.
 	x.outside(domain.SideEffect{}, "arm", "rate-limit")
 	x.pass(x.node, time.Second)
-	limited := x.node.externalWatches[x.node.external[0]]
+	limited := x.node.externalWatches[x.node.external[0].OpID]
 	x.equal("next call", limited.next, x.clock.at.Add(30*time.Second))
 	x.equal("failed calls", limited.failures, 1)
 
@@ -1066,5 +1128,49 @@ func TestSameContent(t *testing.T) {
 	}
 	if _, err := sameContent(t.Context(), root, strings.Repeat("a", 40), delivery); err == nil {
 		t.Fatal("a commit that was not fetched must be an error, not a mismatch")
+	}
+}
+
+// A person resolved a conflict with main in a merge commit, and main moved again before the
+// change landed. Replaying the delivery without its merge commit conflicts.
+func TestSameContentAfterResolvedConflict(t *testing.T) {
+	edit := func(first, last string) string { return "shared.txt=" + first + "\n1\n2\n3\n4\n5\n6\n" + last }
+	root := testRepository(t)
+	land := func(content string, parents ...string) string {
+		t.Helper()
+		args := []string{"commit-tree", content + "^{tree}", "-m", "landed"}
+		for _, parent := range parents {
+			args = append(args, "-p", parent)
+		}
+		return testGit(t, root, args...)
+	}
+	base := commitFiles(t, root, "main", edit("old", "old"))
+	alice := commitFiles(t, root, base, edit("alice", "old"))
+	bob := commitFiles(t, root, base, edit("bob", "old"))
+	delivery := land(commitFiles(t, root, bob, edit("alice and bob", "old")), alice, bob)
+	moved := commitFiles(t, root, bob, edit("bob", "moved"))
+	merged := commitFiles(t, root, moved, edit("alice and bob", "moved"))
+	edited := commitFiles(t, root, moved, edit("alice or bob", "moved"))
+	conflicting := commitFiles(t, root, bob, edit("bob again", "old"))
+
+	for name, tc := range map[string]struct {
+		landed string
+		want   bool
+	}{
+		"merge commit":                    {land(merged, moved, delivery), true},
+		"squash":                          {land(merged, moved), true},
+		"merge commit with a line edited": {land(edited, moved, delivery), false},
+		"squash with a line edited":       {land(edited, moved), false},
+		"a merge that conflicts too":      {land(delivery, conflicting, delivery), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := sameContent(t.Context(), root, tc.landed, delivery)
+			if err != nil || got != tc.want {
+				t.Fatalf("sameContent = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	if got := testGit(t, root, "worktree", "list"); strings.Count(got, "\n") != 0 {
+		t.Fatalf("a scratch worktree is left:\n%s", got)
 	}
 }

@@ -780,6 +780,9 @@ const proposerDecodeFailureLimit = 2
 // proposer's output fails to decode (internal/nodeagent/audit_evolution.go finishProposerRun).
 const proposerDecodeFailurePrefix = "decode proposer output:"
 
+// proposerFailureWait is how long no proposer run is queued after a failed one.
+const proposerFailureWait = time.Hour
+
 func (c command) sweepProposerTriggers() error {
 	if c.s.cfg.Evolution == nil || c.s.cfg.Dispatch == nil {
 		return nil
@@ -804,6 +807,9 @@ func (c command) sweepProposerTriggers() error {
 		case domain.RunSucceeded:
 			succeeded[r.ID] = true
 		case domain.RunFailed:
+			if c.at.Sub(*r.EndedAt) < proposerFailureWait {
+				return nil
+			}
 			failed[r.ID] = true
 		}
 	}
@@ -860,8 +866,8 @@ func (c command) declinedFingerprints(succeeded, failed map[domain.ID]bool, prop
 	}
 
 	// A failed run only counts toward the decode-failure limit when it failed to decode: other
-	// failures (quota, auth, environment, a rejected or lease-lost proposal) keep the existing
-	// retry path.
+	// failures (quota, auth, environment, a rejected proposal) are retried after
+	// proposerFailureWait.
 	decodeFailed := make(map[domain.ID]bool, len(failed))
 	if len(failed) > 0 {
 		completions, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventRunCompleted}})

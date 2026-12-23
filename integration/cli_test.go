@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ type cliFixture struct {
 	t          *testing.T
 	bin, home  string
 	watcherLog string
+	tick       time.Duration // between two attempts of poll, 25ms when zero
 }
 
 var (
@@ -127,7 +129,7 @@ func (f *cliFixture) poll(description string, timeout time.Duration, attempt fun
 	f.t.Helper()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(25 * time.Millisecond)
+	tick := time.NewTicker(cmp.Or(f.tick, 25*time.Millisecond))
 	defer tick.Stop()
 	for {
 		if attempt() {

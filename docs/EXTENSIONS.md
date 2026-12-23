@@ -5,7 +5,7 @@ Pin a teuet release. Check its markers before processing work and report mismatc
 Keep implementation, secrets and state in your own project. Use the host app's existing
 channels, push service and scheduler. No installation in L0 is needed.
 
-Unmarked contracts are tested against teuet `v0.2.0`.
+Unmarked contracts are tested against teuet `v0.3.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 

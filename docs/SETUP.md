@@ -32,7 +32,7 @@ github.com/teuet/teuet/cmd/teuet@latest` works as a fallback.
 teuet version
 ```
 
-Expected output: a version string (for example `v0.2.0` for an installed
+Expected output: a version string (for example `v0.3.0` for an installed
 release, or `dev` for a source build), not an error such as
 `command not found`.
 
@@ -64,7 +64,16 @@ member ID.
 teuet join <server> --member <member> --token-file teuet-invite.token
 ```
 
-This registers you as a team member and registers one pull-only node for
+On the machine of the server, the server already uses the default home, and join
+there ends with `a writer already owns this ledger`. Give the node a home of its own:
+
+```sh
+teuet --home <dir> join <server> --member <member> --token-file teuet-invite.token
+```
+
+Use the same `--home <dir>` with every later `teuet node` command for this node.
+
+Join registers you as a team member and registers one pull-only node for
 this machine in the same step, checking this machine's environment (PATH
 tools, a short-enough `TMPDIR`, every declared repository checkout, and
 that the server is reachable) along the way. Add
@@ -73,7 +82,11 @@ checked out locally, and `--runtime <name>=<command>` for each coding-agent
 adapter built or installed on this machine (for example
 `--runtime claude=teuet-runtime-claude`; the adapter execs the vendor CLI
 itself, so point `--runtime` at the adapter binary, never the vendor CLI
-directly), so the node can take work right away.
+directly). Join gives each runtime a pool of its own. The node takes work once
+`models` in `node.json` names at least one model for the runtime.
+
+A node gets a capability that items ask for with `--capability` when it is registered; a further node joins from its own home:
+`teuet --home <dir> join <server> --member <member> --token-file <token file> --capability browser`.
 
 Join saves the runtimes and checkouts in `node.json` in this node's teuet home
 (the directory selected by `--home`), and keeps runtimes the file already
@@ -222,6 +235,37 @@ manager to restart the node after a clean exit.
 If the new binary fails after installation, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
 the node.
+
+### Upgrade from v0.2.0
+
+The [changelog](../CHANGELOG.md) lists what breaks.
+
+1. Back up the ledger on the team server, for Postgres with `pg_dump`:
+
+   ```sh
+   teuet ledger backup --to /path/to/backups
+   ```
+
+   The new server migrates the ledger at startup, and an older binary refuses it then.
+2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
+   check kind `human` where a person decides.
+3. List every repository a node serves in `repo_roots` of its `node.json`. The list
+   replaces the one from `--repo` at registration.
+4. Replace the server and every command line together. An older command line on
+   another machine sends `weight` with each new item and is refused.
+5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
+6. Upgrade your publishers and check each one, and again with `--publish` where test
+   changes are allowed:
+
+   ```sh
+   teuet publisher check ./teuet-publisher-fake --target example.invalid/alice/project:main
+   ```
+
+   An existing `publish_to` became the target of `refs/heads/main`. For each other
+   branch items are bound to, set the [whole list](#publish-to-an-external-system)
+   again, main included, because `--target` replaces it.
+7. Set `concurrency` again if you had lowered it to leave room for verifier runs. They
+   now have their own slots, `verifier_concurrency`.
 
 ### Move old flags to node.json
 
@@ -416,6 +460,15 @@ give no transaction over several repositories, so the first may have landed whil
 the second is still open, was closed, or never starts because you cancelled the
 item. What landed stays. If the parts must not depend on each other this way,
 create one item for each repository and tie them with `--depends-on`.
+
+The checks of such an item run in a directory that holds one clone for each
+repository, detached at its delivered or landed commit. Each clone is named by its
+repository ID, the one `teuet repo add` prints, not by the name of the repository. A
+check starts above the clones, so it has to enter them:
+
+```sh
+--check '{"id":"tests","kind":"probe","spec":"(cd <ALICE_REPO_ID> && go test ./...) && (cd <BOB_REPO_ID> && go test ./...)","required":true}'
+```
 
 A place without a checkout is registered by name:
 

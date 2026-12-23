@@ -15,6 +15,16 @@ review.
    make test-race
    ```
 
+   The gate includes `TestReleaseWalkthrough` in `integration`. It builds the real
+   binaries and walks through join, items, reviews, publications and every option of
+   `teuet dossier add` with the command line alone, as a person with the release
+   archive does. A step that fails there is a defect of the release: fix the product,
+   do not bend the test. To run only this walk, which takes over a minute:
+
+   ```sh
+   go test -count=1 ./integration -run '^TestReleaseWalkthrough$' -v
+   ```
+
 2. **Security baseline review.** Confirm the invariants in `SECURITY.md` still
    hold:
    - No vendor or repository secrets in the ledger or in committed fixtures;

@@ -323,6 +323,10 @@ func (a *fakeAdapter) execute(ctx context.Context, req plugin.StartRequest, isRe
 		return a.runQualifyWork(ctx, workDir, req.Env, emit)
 	}
 
+	if script := fakeOpt(req.Env, "TEUET_FAKE_SCRIPT"); script != "" {
+		return a.runScript(ctx, script, workDir, req, emit)
+	}
+
 	if workDir != "" && !isReadOnlyRole(req.Env) {
 		fileName := fakeOpt(req.Env, "TEUET_FAKE_FILE")
 		if fileName == "" {
@@ -367,6 +371,30 @@ func (a *fakeAdapter) execute(ctx context.Context, req plugin.StartRequest, isRe
 		return err
 	}
 	return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: fakeExitCode(req.Env, 0)}})
+}
+
+// runScript lets the shell script of a test play the agent in every role: it runs in the workspace
+// with the environment of the run, reads the prompt from stdin and prints the answer.
+func (a *fakeAdapter) runScript(ctx context.Context, script, workDir string, req plugin.StartRequest, emit func(plugin.Event) error) error {
+	res, err := plugin.RunDetachedCommand(ctx, workDir, plugin.MergeEnv(nil, req.Env), []byte(req.Prompt), 1<<20, "sh", script)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || res.ExitCode != 0 {
+		if err := emit(plugin.Event{Error: plugin.ClassifyRuntimeError(res.ExitCode, fmt.Sprintf("script: %v %s", err, res.Stderr), a.currentTime())}); err != nil {
+			return err
+		}
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: nonZero(res.ExitCode)}})
+	}
+	if res.Stdout != "" {
+		if err := emit(plugin.Event{Output: res.Stdout}); err != nil {
+			return err
+		}
+	}
+	if err := emitFakeUsage(req.Env, emit); err != nil {
+		return err
+	}
+	return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
 }
 
 func (a *fakeAdapter) runQualifyWork(ctx context.Context, workDir string, reqEnv map[string]string, emit func(plugin.Event) error) error {

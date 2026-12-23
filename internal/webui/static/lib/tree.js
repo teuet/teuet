@@ -199,6 +199,7 @@ export function headlineKind(c) {
     if (h.waiting_on === "quota") return "waitingQuota";
     return (h.blocked_by || []).length > 0 ? "waitingOn" : "waiting";
   }
+  if (step(c, h.stage).other_vendor_than) return "waitingVendor";
   return "running";
 }
 
@@ -226,6 +227,8 @@ export function phrase(c) {
       return t("work.phrase.waitingNode");
     case "waitingQuota":
       return t("work.phrase.waitingQuota");
+    case "waitingVendor":
+      return t("wait.otherVendor", { vendor: step(c, h.stage).other_vendor_than });
     case "waitingOn":
       return t("work.phrase.waitingOn", { on: (h.blocked_by || []).map(lastSeg).join(", ") });
     case "waiting":

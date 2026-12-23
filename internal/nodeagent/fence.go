@@ -249,20 +249,44 @@ func replay(ctx context.Context, repoRoot, baseOID, commitOID string) (headOID s
 		if pickErr == nil {
 			continue
 		}
-		unmerged, unmergedErr := merge.RunGit(ctx, scratch, "diff", "--name-only", "--diff-filter=U")
-		if unmergedErr != nil {
-			return "", fmt.Errorf("list unmerged paths: %w", unmergedErr)
-		}
-		if strings.TrimSpace(unmerged) != "" {
-			return "", merge.ErrTextConflict
-		}
-		return "", fmt.Errorf("cherry-pick %s: %w", oid, pickErr)
+		return "", conflictOr(ctx, scratch, fmt.Errorf("cherry-pick %s: %w", oid, pickErr))
 	}
 	head, headErr := merge.RunGit(ctx, scratch, "rev-parse", "--verify", "HEAD")
 	if headErr != nil {
 		return "", fmt.Errorf("read replayed head: %w", headErr)
 	}
 	return strings.TrimSpace(head), nil
+}
+
+// conflictOr is merge.ErrTextConflict when the failed Git command left unmerged paths in
+// scratch, and err otherwise.
+func conflictOr(ctx context.Context, scratch string, err error) error {
+	unmerged, unmergedErr := merge.RunGit(ctx, scratch, "diff", "--name-only", "--diff-filter=U")
+	if unmergedErr != nil {
+		return fmt.Errorf("list unmerged paths: %w", unmergedErr)
+	}
+	if strings.TrimSpace(unmerged) != "" {
+		return merge.ErrTextConflict
+	}
+	return err
+}
+
+// mergedTree returns the one tree of a three-way merge of baseOID and commitOID, made in a
+// scratch worktree without a commit. A conflict returns merge.ErrTextConflict.
+func mergedTree(ctx context.Context, repoRoot, baseOID, commitOID string) (trees []string, err error) {
+	scratch, remove, err := scratchWorktree(ctx, repoRoot, baseOID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, remove()) }()
+	// Git asks for a committer even though nothing is committed.
+	if _, err := merge.RunGit(ctx, scratch, "-c", "core.hooksPath="+os.DevNull,
+		"-c", "committer.name=teuet", "-c", "committer.email=teuet@localhost",
+		"merge", "--no-commit", "--no-ff", commitOID); err != nil {
+		return nil, conflictOr(ctx, scratch, fmt.Errorf("merge %s: %w", commitOID, err))
+	}
+	tree, err := gitLine(ctx, scratch, "write-tree")
+	return []string{tree}, err
 }
 
 // CommitMessage returns the full raw message (subject and body, trailers included) of

@@ -202,8 +202,8 @@ func TestGlobalTargetReachesNodeDoctor(t *testing.T) {
 func TestNodeDoctorShowsRuntimeVendor(t *testing.T) {
 	cfg := nodeRunConfig{
 		Runtimes: []nodeagent.RuntimeSpec{
-			{Name: "alice", Vendor: "example", Command: "sh"},
-			{Name: "bob", Command: "sh"},
+			{Name: "alice", Vendor: "example", Command: "sh", PoolID: "alice-pool", Models: []string{"fast"}},
+			{Name: "bob", Command: "sh", PoolID: "bob-pool", Models: []string{"fast"}},
 		},
 	}
 	checks := nodeDoctorChecks(cfg, nil, nil)

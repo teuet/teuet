@@ -351,7 +351,7 @@ func (s *service) ReportProbe(ctx context.Context, actor domain.Principal, req R
 		case err != nil:
 			return domain.PoolSnapshot{}, err
 		case current.NodeID != req.NodeID:
-			return domain.PoolSnapshot{}, ErrForbidden
+			return domain.PoolSnapshot{}, fmt.Errorf("%w: pool %q belongs to another node; use another home or pool_id", ErrForbidden, req.PoolID)
 		}
 		// The pool's own node may probe a retired pool before the heartbeat that
 		// returns it; that report is stored, and the heartbeat decides availability.

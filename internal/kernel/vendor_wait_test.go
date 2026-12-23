@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,12 +88,49 @@ func TestCapabilityWaitNamesWhatNoNodeOffers(t *testing.T) {
 	}
 }
 
+// An item that waited before the node joined keeps its recorded reason, so both orders are read.
+func TestWaitSaysThatNoNodeOffersAModel(t *testing.T) {
+	ff := newFleetFixture(t)
+	ff.svc.(*service).cfg.Dispatch = dispatch.New(ff.ids)
+	ctx := t.Context()
+	report := func(models ...string) {
+		t.Helper()
+		unwrap(ff.svc.ReportProbe(ctx, ff.nodeAct, ReportProbeRequest{
+			PoolID: "pool-1", NodeID: ff.node.ID, Runtime: "fake", Models: models, OK: true, AllowedRepos: []domain.ID{"repo-1"},
+		}))(t)
+	}
+	create := func() domain.ID {
+		t.Helper()
+		id := unwrap(ff.svc.CreateDossier(ctx, owner, ff.draft()))(t).ID
+		check(t, ff.svc.Sweep(ctx))
+		return id
+	}
+	before := create()
+	report()
+	after := create()
+	for name, id := range map[string]domain.ID{"before": before, "after": after} {
+		if w := unwrap(ff.svc.DossierView(ctx, id))(t).Wait; w == nil || w.Detail == nil || w.Detail.Token != NoModelWait {
+			t.Errorf("wait of the item created %s the pool = %+v", name, w)
+		}
+	}
+	report("fake-model")
+	check(t, ff.svc.Sweep(ctx))
+	if w := unwrap(ff.svc.DossierView(ctx, after))(t).Wait; w != nil {
+		t.Errorf("wait with a model = %+v", w)
+	}
+}
+
 func TestVendorWaitFollowsAutonomy(t *testing.T) {
 	f := newL3HoldFixture(t)
 	unwrap(f.svc.ReportProbe(f.ctx, f.nodeActor, ReportProbeRequest{
 		NodeID: f.node.ID, PoolID: "pool", Runtime: "test", Vendor: "alice", OK: true, Models: []string{"test-model"},
 	}))(t)
-	d := f.createDossier(t)
+	o := unwrap(f.svc.CreateObjective(f.ctx, owner, "Ship the fixture", 1))(t)
+	kr := unwrap(f.svc.CreateKeyResult(f.ctx, owner, o.ID, "Meet acceptance"))(t)
+	// The check queues a verifier beside the review, so Verify is pending too.
+	d := unwrap(f.svc.CreateDossier(f.ctx, owner, domain.DossierDraft{KRID: kr.ID, Owner: owner.ID, Intent: domain.IntentDraft{
+		Goal: "Ship the change", Acceptance: []domain.Check{{ID: "suite", Kind: domain.CheckProbe, Spec: "true", Required: true}},
+	}}))(t)
 	pull := func(role domain.RunRole) *domain.Run {
 		t.Helper()
 		check(t, f.svc.Sweep(f.ctx))
@@ -106,19 +144,68 @@ func TestVendorWaitFollowsAutonomy(t *testing.T) {
 		wait := unwrap(f.svc.DossierView(f.ctx, d.ID))(t).Wait
 		return wait != nil && wait.Detail != nil && wait.Detail.Token == reason
 	}
+	row := func() domain.BoardCell {
+		t.Helper()
+		return unwrap(f.svc.BoardView(f.ctx))(t).Lanes[0].KeyResults[0].Rows[0]
+	}
+	step := func(stage domain.PipelineStage) domain.PipelineStep {
+		t.Helper()
+		steps := row().Pipeline
+		return steps[slices.IndexFunc(steps, func(s domain.PipelineStep) bool { return s.Stage == stage })]
+	}
 	set := func(minutes int) {
 		t.Helper()
 		unwrap(f.svc.SetAutonomy(f.ctx, owner, domain.AutonomyPolicy{OtherVendorWaitMinutes: minutes}))(t)
 	}
 	equal(t, "held by default", held(), false)
+	equal(t, "vendor on the review step by default", step(domain.StageReview).OtherVendorThan, "")
 	set(-1)
+	f.write(t, func(c command) error {
+		audit := domain.Run{ID: "audit", DossierID: &d.ID, Role: domain.RunAuditor, IntentRev: d.Intent.Rev, StartedAt: c.at}
+		return c.tx.InsertRun(c.ctx, audit, c.event(domain.EventRunQueued, domain.EntityRun, audit.ID, &d.ID))
+	})
 	equal(t, "held without end", held(), true)
+	for _, stage := range []domain.PipelineStage{domain.StageReview, domain.StageAudit} {
+		got := step(stage)
+		equal(t, string(stage)+" status", got.Status, domain.PipelinePending)
+		equal(t, string(stage)+" vendor", got.OtherVendorThan, "alice")
+	}
+	equal(t, "verify status beside the held review", step(domain.StageVerify).Status, domain.PipelinePending)
+	equal(t, "headline while held", row().Headline.Stage, domain.StageReview)
 	if run := pull(domain.RunReviewer); run != nil {
 		t.Fatalf("the author's vendor was offered the review: %+v", run)
 	}
 	set(0)
 	equal(t, "held after the reset", held(), false)
+	equal(t, "headline after the reset", row().Headline.Stage, domain.StageVerify)
 	if pull(domain.RunReviewer) == nil {
 		t.Fatal("the queued review was not offered after the reset")
+	}
+	equal(t, "vendor once the review runs", step(domain.StageReview).OtherVendorThan, "")
+}
+
+func TestHeadlinePrefersHeldStage(t *testing.T) {
+	const passed, pending, running = domain.PipelinePassed, domain.PipelinePending, domain.PipelineRunning
+	for name, tc := range map[string]struct {
+		state                domain.DossierState
+		work, verify, review domain.PipelineStatus
+		reviewNot, auditNot  string
+		want                 domain.PipelineStage
+	}{
+		"held review behind a queued check":  {domain.DossierDelivered, passed, pending, pending, "alice", "alice", domain.StageReview},
+		"held audit behind a queued check":   {domain.DossierDelivered, passed, pending, passed, "", "alice", domain.StageAudit},
+		"held audit behind a queued review":  {domain.DossierDelivered, passed, passed, pending, "", "alice", domain.StageReview},
+		"held review beside a running check": {domain.DossierDelivered, passed, running, pending, "alice", "", domain.StageVerify},
+		"nothing held":                       {domain.DossierDelivered, passed, pending, pending, "", "", domain.StageVerify},
+		"held audit of an item to rework":    {domain.DossierOpen, pending, passed, passed, "", "alice", domain.StageWork},
+	} {
+		steps := []domain.PipelineStep{
+			{Stage: domain.StageWork, Status: tc.work},
+			{Stage: domain.StageVerify, Status: tc.verify},
+			{Stage: domain.StageReview, Status: tc.review, OtherVendorThan: tc.reviewNot},
+			{Stage: domain.StageAudit, Status: pending, OtherVendorThan: tc.auditNot},
+			{Stage: domain.StageConfirm, Status: pending},
+		}
+		equal(t, name, headline(tc.state, steps, domain.WaitNone, nil, nil).Stage, tc.want)
 	}
 }

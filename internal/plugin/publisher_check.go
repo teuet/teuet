@@ -111,7 +111,9 @@ type publisherRun struct {
 	deliveries         []PublisherDelivery // two contents for the same operation
 	skip               string              // why nothing more is published
 	ref                string              // the change the first publish made
-	open               []string            // every change made and not withdrawn
+	earlier            []string            // changes named before the first publish, not made here
+	refs               []string            // every change named since
+	withdrawn          []string            // those of refs that were withdrawn
 	lost               bool                // a publish failed in a way that may have taken effect
 	landed             bool
 	overLimit          error
@@ -287,12 +289,17 @@ func oneLine(s string) string {
 }
 
 func (r *publisherRun) left() []string {
-	var left []string
-	for _, ref := range r.open {
-		left = append(left, oneLine(fmt.Sprintf("change %s at %s (operation %s)", ref, r.target, r.opID)))
+	if r.ref == "" {
+		if r.lost {
+			return []string{oneLine(fmt.Sprintf("possibly a change at %s (operation %s): publish gave no usable answer", r.target, r.opID))}
+		}
+		return nil
 	}
-	if r.lost && r.ref == "" {
-		left = append(left, oneLine(fmt.Sprintf("possibly a change at %s (operation %s): publish gave no usable answer", r.target, r.opID)))
+	var left []string
+	for _, ref := range r.refs {
+		if !slices.Contains(r.withdrawn, ref) {
+			left = append(left, oneLine(fmt.Sprintf("change %s at %s (operation %s)", ref, r.target, r.opID)))
+		}
 	}
 	return left
 }
@@ -383,6 +390,15 @@ func (r *publisherRun) answered(reply PublisherReply, err error) {
 		r.overLimit = err
 	}
 	r.landed = r.landed || reply.State == PublisherCommitted
+	if reply.State != PublisherRejected && !slices.Contains(r.earlier, reply.ExternalRef) {
+		r.keep(reply.ExternalRef)
+	}
+}
+
+func (r *publisherRun) keep(ref string) {
+	if ref != "" && !slices.Contains(r.refs, ref) {
+		r.refs = append(r.refs, ref)
+	}
 }
 
 func (r *publisherRun) query(ctx context.Context) (PublisherReply, PublisherRequest, error) {
@@ -427,9 +443,7 @@ func (r *publisherRun) malformedTarget(ctx context.Context) error {
 func (r *publisherRun) publish(ctx context.Context, content int) (PublisherReply, error) {
 	reply, err := r.client.Publish(ctx, PublisherRequest{OpID: r.opID, Target: r.target, Delivery: &r.deliveries[content]})
 	r.answered(reply, err)
-	if reply.ExternalRef != "" && !slices.Contains(r.open, reply.ExternalRef) {
-		r.open = append(r.open, reply.ExternalRef)
-	}
+	r.keep(reply.ExternalRef)
 	var refused *PublisherError
 	if reply.ExternalRef == "" && (!errors.As(err, &refused) || refused.Class == "transient") {
 		r.lost = true
@@ -448,6 +462,7 @@ func wantLive(reply PublisherReply) error {
 }
 
 func (r *publisherRun) publishCreates(ctx context.Context) error {
+	r.earlier, r.refs = r.refs, nil
 	reply, err := r.publish(ctx, 0)
 	if r.ref = reply.ExternalRef; r.ref == "" {
 		r.skip = "the first publish made no known change"
@@ -495,14 +510,18 @@ func (r *publisherRun) queryFinds(ctx context.Context) error {
 	return nil
 }
 
-// withdrawCloses also cleans up, so it runs after an interrupt and covers every change made.
+// withdrawCloses also cleans up, so it runs after an interrupt and covers every change named.
 func (r *publisherRun) withdrawCloses(ctx context.Context) error {
 	if r.landed {
 		return notChecked("the change landed at once and is no longer open")
 	}
 	ctx = context.WithoutCancel(ctx)
 	var failed []error
-	for _, ref := range slices.Clone(r.open) {
+	for i := 0; i < len(r.refs); i++ { // an answer may name one more
+		ref := r.refs[i]
+		if slices.Contains(r.withdrawn, ref) {
+			continue
+		}
 		req, err := r.request()
 		if err != nil {
 			return err
@@ -517,23 +536,31 @@ func (r *publisherRun) withdrawCloses(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("expected state rejected, got %w", err))
 		case reply.State != PublisherRejected:
 			failed = append(failed, fmt.Errorf("expected state rejected, got %s", reply.State))
+		case reply.ExternalRef != "" && reply.ExternalRef != ref:
+			failed = append(failed, fmt.Errorf("expected external_ref %q, got %q", ref, reply.ExternalRef))
 		default:
-			r.open = slices.DeleteFunc(r.open, func(open string) bool { return open == ref })
+			r.withdrawn = append(r.withdrawn, ref)
 		}
 	}
 	return errors.Join(failed...)
 }
 
 func (r *publisherRun) queryWithdrawn(ctx context.Context) error {
-	if len(r.open) > 0 {
+	if len(r.left()) > 0 {
 		return notChecked("the change was not withdrawn")
 	}
 	reply, _, err := r.query(ctx)
 	if err != nil {
 		return fmt.Errorf("expected state rejected or unknown, got %w", err)
 	}
-	if reply.State != PublisherRejected && reply.State != PublisherUnknown {
-		return fmt.Errorf("expected state rejected or unknown, got %s", reply.State)
+	live := reply.State != PublisherRejected && reply.State != PublisherUnknown
+	if i := slices.Index(r.withdrawn, reply.ExternalRef); live && i >= 0 {
+		r.withdrawn = slices.Delete(r.withdrawn, i, i+1)
+	} else {
+		err = r.withdrawCloses(ctx) // the answer may name one more change
 	}
-	return nil
+	if live {
+		return fmt.Errorf("expected state rejected or unknown, got %s for %s", reply.State, reply.ExternalRef)
+	}
+	return err
 }

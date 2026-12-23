@@ -6,55 +6,150 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- `teuet publisher check COMMAND --target TARGET` checks a publisher against the
-  contract, without a ledger or a node. With `--publish` it also creates,
-  updates and withdraws a change at the target. It replaces `TEUET_TEST_PUBLISHER`.
-- Delivered files may contain links, email addresses, IP addresses and paths. Only real
-  secrets refuse them, and the refusal names every place. Before files are published, the
-  reviewer has to judge each address, internal host name and local path in them.
-- The item page, the board and `teuet dossier show` say how an item without a merge
-  ended: done after review, published with its version, or done. They called it landed.
+## [0.3.0] - 2026-12-23
+
+### Added
+
+- **Work without a commit.** An item without a repository (`--no-repo`) delivers a bundle:
+  a set of files under one hash. Reviewer and checks work on those files, and the
+  item ends after them without a merge. The item page lists the files and opens
+  Markdown, text and images in place.
+- **Outside places.** `teuet repo add --external <name>` registers a place without
+  a checkout. With a publisher, reviewed files are published there and the item is
+  confirmed when the node has compared what the place holds. Without a publisher,
+  an item is one operation on the place: its owner is asked first when the policy
+  holds it, it runs once, and an unknown outcome is never repeated by itself.
+- **A target for each branch.** `teuet repo add --target "<branch>:<publisher>=<external target>"`
+  gives every branch of a repository its own external target, or `local`. An item names
+  its branch when it is created, `--repo-target '{"repo_id":"<ID>","branch":"release/1"}'`,
+  and any number of items can go to the same branch. A branch that does not exist or has
+  no target is refused at once and never falls back to main.
+- **Items over several repositories.** One item can change several repositories. They are
+  reviewed together and published one after another: the next starts when the one before
+  has landed and was compared. After a failure only what has not landed is done again,
+  and what landed is never sent twice. The item shows one line for each repository.
+- **Outside edits are reviewed directly.** When somebody changes the content on the
+  external system, that content becomes the delivery and gets its own review,
+  without another worker run. This is always on (see [SETUP](docs/SETUP.md)).
+- A publisher can report a commit added to an open change as `observed_commit` with `submitted`.
+- **Wait for a reviewer of another vendor.** `teuet autonomy set --other-vendor-wait <minutes|-1>`
+  sets how long a review waits for a vendor other than the author's; `-1` waits
+  without end. One setting covers the whole ledger, and only a person changes it.
+- **Accounts for extensions.** The extension guide shows how to give an extension its own
+  member and token, what that token can do to the work of others, and how to end it.
+- **`teuet publisher check`** checks a publisher against the contract without a ledger
+  or a node. With `--publish` it also creates, updates and withdraws a change at the
+  target, and `--form` checks one form of delivery. It replaces `TEUET_TEST_PUBLISHER`.
+- **Take one vendor out of use.** `"reserve": 100` on a runtime in `node.json` gives it
+  no work and never calls it. A lower value brings it back, both without a restart.
+- **Refused by a platform.** When a model platform stops a run for safety reasons, the
+  item goes to another vendor once instead of back to the same one. If that vendor
+  refuses too, or none is left, the owner is asked.
+- Efficiency reports how many reviewed confirmations were judged wrong, with a 95%
+  interval and the review and dismissal counts.
+
+### Changed
+
+- **The publisher contract is stable at `1.0`.** It is no longer experimental and keeps
+  its marker until the next breaking change. See Breaking for what differs from v0.2.0.
+- One merge per repository runs at a time, so a merge is no longer tested again because
+  another one landed first. A stale base does not count as a failed merge. The unused code
+  for merging several items together is gone.
+- Verifier runs have their own slots. The load of a node is `concurrency` plus
+  `verifier_concurrency`.
+- A changed `repo_roots` applies without a restart, and the node reports its
+  repositories to the server.
+- Delivered files may contain links, addresses and paths. Only real secrets refuse them,
+  and the refusal names every place. Before files are published, the reviewer has to
+  judge each address, internal host name and local path in them.
+- The item page, the board and `teuet dossier show` say how an item ended: landed,
+  published with its version, done after review, or done.
+- The `awaiting approve/reject` line of `teuet now` names only the items that need a
+  decision of a person, and `teuet dossier show` says when a delivery came from outside.
+- One review of a random sample runs at a time.
+- When a person says that an unknown publication landed, the node still compares it first.
+
+### Fixed
+
+- **An item with `--wall-cap` was never worked on**, also in v0.1.0 and v0.2.0. The node
+  could not read a lease that carries a duration, and dropped it without a word. It can
+  now, and an answer it cannot read shows in its log and as an alert. A refused request
+  names the field and what was expected.
+- A person's approval confirms an item that delivers files and has no check, unless the
+  item is irreversible.
+- A delivered item without a required check says that it waits for a person's
+  approval, and `teuet now` lists it there.
+- An item with a token or wall cap of zero or less is refused at creation instead of
+  waiting for ever.
+- The inbox no longer reports an L3 as absent for two hours when none was ever seen
+  and nothing has waited that long.
+- Commits that teuet landed itself no longer count as unclaimed work or against
+  `linkage_rate`.
+- A worker that restores approved files after somebody changed them outside is no longer
+  refused, and a node that gets a result refused ends the run at once with the reason.
+- `teuet repo bind` no longer moves another open item to main, and a merge commit that
+  lands outside is no longer published a second time.
+- After an upgrade the old node process no longer overwrites the quota that the new one
+  reports.
+- Open questions of an item are withdrawn when it is confirmed, as they were when it was
+  cancelled. The first maintenance sweep clears the old ones.
+- The web page says when a review waits for another vendor, as the command line does.
+- One runtime without quota or login no longer blocks other changes to `node.json`.
+- A failing check counts as a regression only when the same test fails twice.
+- A change whose conflict a person resolved in a merge commit is no longer reviewed again
+  when it lands unchanged on a target that moved. A failed proposer run is retried after an hour.
+- `teuet publisher check --publish` withdraws every change the publisher named and lists each
+  one that stays open.
+- Rework finds the current target commit in a resumed worktree, and a replacement run
+  keeps the brief of the run it replaces.
+- A repeated merge conflict asks the owner instead of leaving the item without a next step.
+- `teuet node service install` restarts a running service and keeps `--home`.
+- A node sends its first heartbeat before it qualifies its runtimes.
+- The web UI no longer shows the server as unreachable before the first health check.
 - Tables in a rendered report keep words and inline code whole and scroll in their own box.
-- **Breaking:** the weight of an item and its confirmation by a daily sample are
-  removed. Every item is reviewed the same way, including one claimed from
-  unclaimed work. `--weight`, `weight` in an item draft and the check kind
-  `spot_check` are refused; leave the weight out and use kind `human`. Items no
-  longer carry `weight` in JSON output, and `confirmed_by_basis` no longer lists
-  `spot_check`. The policy threshold `spot_check_rate` is gone; an older pack that
-  carries it still loads and imports. Existing rows need no migration: a stored
-  light item is treated as an ordinary one, so an open one now needs a review.
+- A node joined with `--runtime name=command` gets a pool for it, and join, `teuet node doctor` and the item say when no model is named.
+- Content that was changed outside and reviewed is no longer reviewed again when it lands before the node's next heartbeat.
+- A pool ID that belongs to another node is refused by name, with what to change.
+- The guides say how a node gets a capability and how an adapter sees the repository of a worker run.
+
+### Breaking
+
+- **The weight of an item is gone.** `--weight`, `weight` in an item draft and the check
+  kind `spot_check` are refused, and items no longer carry `weight` in JSON output. An
+  open light item now needs a review.
+- **Confirmation by a daily sample is gone.** `confirmed_by_basis` no longer lists `spot_check`,
+  and the policy threshold `spot_check_rate` is ignored in older packs, which still load.
   The sampling of relayed verdicts is unchanged.
-- A changed `repo_roots` in `node.json` applies without a restart, and the node reports
-  its repositories to the server. **Breaking:** the list in `repo_roots` replaces the one
-  from `--repo` at registration, and the server refuses the report of an older node, so
-  upgrade the nodes with it.
-- Efficiency reports the judged-wrong share of reviewed confirmations with
-  review and dismissal counts and a 95% Wilson interval.
-- The publisher contract is no longer experimental. Its marker stays
-  `contract_version: "1.0"`, and a breaking change raises it.
-- **Breaking publisher contract.** A publisher prints its handshake
-  before it reads the request and lists the `deliveries` it takes, `commit` or
-  `files`. `publish` carries one `delivery` object, and `committed` requires
-  `result_ref`.
-- **Breaking:** `teuet repo add --target "<branch>:<publisher>=<external target>"`
-  replaces `--publish-to`, and the repository field `targets` replaces
-  `publish_to`. Each branch has its own target, and a branch missing from a
-  non-empty list is refused. An existing setting becomes the target of
-  `refs/heads/main`; add a target for every other branch items are bound to.
-- An item that targets only an external place without a publisher is one operation
-  on it. It waits for its owner's authorization when the policy holds it, and an
-  operation with an unknown outcome is not repeated before a person answers.
-- `teuet autonomy set --other-vendor-wait <minutes|-1>` sets how long a review waits
-  for a vendor other than the author's. `other_vendor_wait_minutes` moved from the
-  policy thresholds to the autonomy policy, which only a person changes.
-- `teuet repo add --external <name>` registers a place without a checkout.
-- An item for an external place with a publisher delivers files. They are published
-  after review and checks, and confirmed when the node has compared what the place
-  holds. A person who says that an unknown publication landed no longer settles it
-  without that comparison.
-- Content changed on the external system becomes a delivery of the item and is
-  reviewed directly, without a worker run. A publisher can report a commit added
-  to an open change as `observed_commit` with `submitted`.
+- **`repo add --publish-to` is now `--target`**, and the repository field `targets`
+  replaces `publish_to`.
+- **Publishers.** A publisher prints its handshake before it reads the request and lists
+  the `deliveries` it takes, `commit` or `files`. `publish` carries one `delivery` object,
+  and `committed` requires `result_ref`. A publisher written for v0.2.0 is refused.
+- **`repo_roots` in `node.json` replaces the list from `--repo` at registration**, and the
+  server refuses the report of an older node.
+- **Items without a repository deliver a bundle.** L0 no longer guesses a repository when
+  several are registered: an item has to name one or pass `--no-repo`. A single registered
+  checkout stays the default. The artifact type `bundle` replaces `deploy_receipt`.
+- `teuet repo bind` refuses a branch that is bound to another open item. Name the branch in
+  the repo target instead.
+- **Migrations `0012` and `0013`** run at startup and cannot be undone. An older binary
+  refuses the migrated ledger.
+
+### Upgrade from v0.2.0
+
+The commands are in [SETUP](docs/SETUP.md#upgrade-from-v020).
+
+1. Back up the ledger: `teuet ledger backup --to <dir>`, or `pg_dump` for Postgres.
+2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the check
+   kind `human` where a person decides.
+3. List every repository a node serves in `repo_roots` of its `node.json`.
+4. Replace the server and every command line together. An older command line on
+   another machine sends `weight` with each new item and is refused.
+5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
+6. Upgrade your publishers and run `teuet publisher check` on them. An existing
+   `publish_to` became the target of `refs/heads/main`. For each other branch items are
+   bound to, set the whole list again, main included: `--target` replaces it.
+7. Set `concurrency` again if you had lowered it to leave room for verifier runs.
 
 ## [0.2.0] - 2026-12-23
 
@@ -278,6 +373,7 @@ The mechanisms below are in place; what remains is proof that they hold in daily
 - A node-environment hold releases itself on a fresh verifier run, every 30
   minutes, and on reactivation, instead of needing a manual clear.
 
-[Unreleased]: https://github.com/teuet/teuet/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/teuet/teuet/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/teuet/teuet/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/teuet/teuet/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/teuet/teuet/releases/tag/v0.1.0

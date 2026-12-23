@@ -559,14 +559,14 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			return domain.NowView{}, err
 		}
 		active := describeRuns(activeRuns(runs), goals.DAG)
-		unclaimed := unclaimedItems(items, observations, repos, rows, asOf)
-		status := make([]domain.RepositoryStatus, 0, len(repos))
-		for _, repo := range repos {
-			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
-		}
 		sideEffects, err := r.SideEffects(ctx, nil)
 		if err != nil {
 			return domain.NowView{}, err
+		}
+		unclaimed := unclaimedItems(items, observations, repos, rows, metrics.LandedCommits(sideEffects), asOf)
+		status := make([]domain.RepositoryStatus, 0, len(repos))
+		for _, repo := range repos {
+			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
 		}
 		claims, err := r.PathClaims(ctx, nil)
 		if err != nil {
@@ -815,7 +815,7 @@ func (s *service) buildFleetBudgetReading(ctx context.Context, r store.Reader, r
 	return domain.Unavailable[float64]("no cap", asOf), false, nil
 }
 
-func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, asOf time.Time) []domain.UnclaimedItem {
+func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observation, repos []domain.Repository, rows []domain.AuditRow, landed map[string]bool, asOf time.Time) []domain.UnclaimedItem {
 	obsByID := make(map[domain.ID]domain.Observation, len(observations))
 	for _, obs := range observations {
 		obsByID[obs.ID] = obs
@@ -841,7 +841,7 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 
 	out := []domain.UnclaimedItem{}
 	for _, item := range items {
-		if !asOf.Before(item.ExpiresAt) {
+		if !asOf.Before(item.ExpiresAt) || landed[obsByID[item.ObservationID].GitOID] {
 			continue
 		}
 		evidence := domain.EmptyEvidence()
@@ -878,6 +878,9 @@ func unclaimedItems(items []domain.UnclaimedWork, observations []domain.Observat
 // acceptanceReview is the wait of a delivered item that nothing more specific holds.
 const acceptanceReview = "acceptance_review"
 
+// ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
+const ApprovalWait = "no required check: a person has to approve or reject the delivery"
+
 // waitDetail uses only facts already loaded by the query.
 func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
@@ -892,6 +895,9 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 			return domain.WaitHuman, &domain.WaitDetail{Ref: a.ID, Token: string(a.Kind)}
 		}
 		if kind == domain.WaitHuman && (d.State == domain.DossierDelivered || (d.State == domain.DossierParked && d.Delivery != nil)) {
+			if !slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool { return check.Required }) {
+				return kind, &domain.WaitDetail{Token: ApprovalWait}
+			}
 			return kind, &domain.WaitDetail{Token: "human_decision"}
 		}
 	}
@@ -1345,36 +1351,58 @@ func describeRuns(runs []domain.Run, dag []domain.DAGNode) []domain.ActiveRun {
 	return out
 }
 
-// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
-// more specific wait. An audit does not hold its item, so its wait is not the item's.
-func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
+// queuedStage is an item's queued review or audit.
+type queuedStage struct {
+	dossier domain.ID
+	role    domain.RunRole
+}
+
+// vendorWaits names the author's vendor for each queued review or audit of the given items that
+// waits for another one.
+func vendorWaits(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) (map[queuedStage]string, error) {
 	var nodes []domain.Node
 	var pools []domain.PoolSnapshot
+	held := map[queuedStage]string{}
 	for _, run := range runs {
-		if run.Role != domain.RunReviewer || run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil || run.DossierID == nil {
+		if run.Role != domain.RunReviewer && run.Role != domain.RunAuditor || run.SampleReview() ||
+			run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil {
 			continue
 		}
-		i := slices.IndexFunc(waits, func(w domain.DossierWait) bool {
-			return w.DossierID == *run.DossierID && w.Detail != nil && w.Detail.Token == acceptanceReview
-		})
-		if i < 0 || byDossier[*run.DossierID].Intent.Rev != run.IntentRev {
+		d, ok := byDossier[ptrID(run.DossierID)]
+		if !ok || domain.TerminalState(d.State) || d.Intent.Rev != run.IntentRev {
 			continue
 		}
 		if nodes == nil {
 			var err error
 			if nodes, err = r.Nodes(ctx); err != nil {
-				return err
+				return nil, err
 			}
 			if pools, err = r.Pools(ctx, nil); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		reason, err := dispatch.VendorWait(ctx, r, byDossier[*run.DossierID], run, nodes, pools, runs, now)
+		reason, err := dispatch.VendorWait(ctx, r, d, run, nodes, pools, runs, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if reason != "" {
-			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: reason}
+			held[queuedStage{d.ID, run.Role}] = strings.TrimPrefix(reason, dispatch.VendorWaitPrefix)
+		}
+	}
+	return held, nil
+}
+
+// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
+// more specific wait. An audit does not hold its item, so its wait is not the item's.
+func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
+	held, err := vendorWaits(ctx, r, byDossier, runs, now)
+	if err != nil {
+		return err
+	}
+	for i, w := range waits {
+		vendor := held[queuedStage{w.DossierID, domain.RunReviewer}]
+		if vendor != "" && w.Detail != nil && w.Detail.Token == acceptanceReview {
+			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: dispatch.VendorWaitPrefix + vendor}
 		}
 	}
 	return nil
@@ -1383,18 +1411,26 @@ func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.Dossier
 // CapabilityWaitPrefix precedes the required capabilities that no live node offers.
 const CapabilityWaitPrefix = "no node offers the capability "
 
-// markCapabilityWaits names the missing capabilities on each item that found no node. The
+// NoModelWait is the wait while no pool of a live node names a model.
+const NoModelWait = "no node offers a model"
+
+// markCapabilityWaits names the missing capabilities or models on each item that found no node. The
 // recorded reason can predate the nodes of today, so it is only the hint to look.
 func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier) error {
 	var offered map[string]bool
+	var noModel bool
 	for i, w := range waits {
 		if w.WaitingOn != domain.WaitNode || w.Detail == nil ||
-			w.Detail.Token != string(dispatch.RejectCapabilities) && w.Detail.Token != string(dispatch.RejectNoPool) {
+			w.Detail.Token != string(dispatch.RejectCapabilities) && w.Detail.Token != string(dispatch.RejectNoPool) &&
+				!strings.HasPrefix(w.Detail.Token, string(dispatch.RejectModelTier)) {
 			continue
 		}
 		if offered == nil {
 			var err error
 			if offered, err = offeredCapabilities(ctx, r); err != nil {
+				return err
+			}
+			if noModel, err = poolsWithoutModels(ctx, r); err != nil {
 				return err
 			}
 		}
@@ -1410,9 +1446,34 @@ func markCapabilityWaits(ctx context.Context, r store.Reader, waits []domain.Dos
 		}
 		if len(missing) > 0 {
 			waits[i].Detail = &domain.WaitDetail{Token: CapabilityWaitPrefix + strings.Join(missing, ", ")}
+		} else if noModel {
+			waits[i].Detail = &domain.WaitDetail{Token: NoModelWait}
 		}
 	}
 	return nil
+}
+
+// poolsWithoutModels reports that live nodes have pools and none of them names a model.
+func poolsWithoutModels(ctx context.Context, r store.Reader) (bool, error) {
+	pools, err := r.Pools(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, p := range pools {
+		node, err := r.Node(ctx, p.NodeID)
+		if err != nil {
+			return false, err
+		}
+		if p.Unavailable != "" || node.LostAt != nil {
+			continue
+		}
+		if len(p.Models) > 0 {
+			return false, nil
+		}
+		found = true
+	}
+	return found, nil
 }
 
 // offeredCapabilities holds what satisfies a plain routing entry (SPEC §4.3): a capability of a

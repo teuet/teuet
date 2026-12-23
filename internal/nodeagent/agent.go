@@ -138,10 +138,12 @@ type agent struct {
 	// this heartbeat (SPEC requirement 2): recomputed on every upgrade check, so it clears
 	// again once the node catches up.
 	upgradeAvailable string
-	upgradeFailure   *string                                 // A pending failure, cleared only when that report is acknowledged.
-	observedInstance string                                  // current worker instance reported by L0 in the last heartbeat
-	external         []kernel.ExternalChange                 // open external changes listed by the last heartbeat
-	externalWatches  map[kernel.ExternalChange]externalWatch // owned by askExternal
+	upgradeFailure   *string                       // A pending failure, cleared only when that report is acknowledged.
+	observedInstance string                        // current worker instance reported by L0 in the last heartbeat
+	heartbeats       int64                         // heartbeats started so far
+	external         []kernel.ExternalChange       // open external changes listed by the newest answered heartbeat
+	externalFrom     int64                         // the number of that heartbeat
+	externalWatches  map[domain.Hash]externalWatch // by operation, owned by askExternal
 	// failed holds runtimes that did not qualify, scheduled for a background
 	// requalification attempt (SPEC §4.3, §8.1, §8.3): a quota failure schedules
 	// against its pool's circuit retry_at, otherwise defaultRequalifyBackoff with
@@ -2880,6 +2882,8 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		}
 	}
 	a.mu.Lock()
+	a.heartbeats++
+	heartbeat := a.heartbeats
 	poolIDs := make([]domain.ID, 0, len(a.specs))
 	for _, name := range slices.Sorted(maps.Keys(a.specs)) {
 		if id := a.specs[name].PoolID; id != "" {
@@ -2938,7 +2942,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.targetVersion = res.TargetVersion
 	a.observedInstance = res.Instance
-	a.external = res.External
+	if heartbeat > a.externalFrom {
+		a.external, a.externalFrom = res.External, heartbeat
+	}
 	if a.upgradeFailure == failure {
 		a.upgradeFailure = nil
 	}
