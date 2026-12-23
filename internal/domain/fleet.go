@@ -758,19 +758,20 @@ const (
 	CoordRedesign       CoordinatorAction = "redesign"
 	CoordEscalateIntent CoordinatorAction = "escalate_intent"
 	CoordStop           CoordinatorAction = "stop"
-	CoordSay            CoordinatorAction = "say"         // add a line to the running worker
-	CoordRestart        CoordinatorAction = "restart"     // end the worker run and start it again
-	CoordRoute          CoordinatorAction = "route"       // another allowed runtime or tier
-	CoordOrder          CoordinatorAction = "order"       // what the item waits for, in its key result
-	CoordLimit          CoordinatorAction = "limit"       // the worker runs of its key result
-	CoordCloseCheck     CoordinatorAction = "close_check" // a check that failed after the merge
-	CoordNoAction       CoordinatorAction = "no_action"   // clearly not affected by upstream_changed
+	CoordSay            CoordinatorAction = "say"            // add a line to the running worker
+	CoordRestart        CoordinatorAction = "restart"        // end the worker run and start it again
+	CoordRoute          CoordinatorAction = "route"          // another allowed runtime or tier
+	CoordOrder          CoordinatorAction = "order"          // what the item waits for, in its key result
+	CoordLimit          CoordinatorAction = "limit"          // the worker runs of its key result
+	CoordCloseCheck     CoordinatorAction = "close_check"    // a check that failed after the merge
+	CoordNoAction       CoordinatorAction = "no_action"      // clearly not affected by upstream_changed
+	CoordCloseAsRight   CoordinatorAction = "close_as_right" // close a reopened item as already right
 )
 
 // CoordinatorActions lists every decision L0 accepts from L2.
 func CoordinatorActions() []CoordinatorAction {
 	return []CoordinatorAction{CoordPatch, CoordRedesign, CoordEscalateIntent, CoordStop,
-		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck, CoordNoAction}
+		CoordSay, CoordRestart, CoordRoute, CoordOrder, CoordLimit, CoordCloseCheck, CoordNoAction, CoordCloseAsRight}
 }
 
 func (a CoordinatorAction) Valid() bool { return slices.Contains(CoordinatorActions(), a) }
@@ -784,6 +785,7 @@ type CoordinatorDecision struct {
 	DossierID    ID                `json:"dossier_id"`
 	Decision     CoordinatorAction `json:"decision"`
 	Brief        string            `json:"brief,omitempty"`
+	Evidence     []string          `json:"evidence,omitempty"`
 	BaseRev      Revision          `json:"base_rev"`
 	FailureClass FailureClass      `json:"failure_class,omitempty"`
 	Hypothesis   string            `json:"hypothesis,omitempty"`

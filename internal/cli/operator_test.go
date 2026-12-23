@@ -234,6 +234,16 @@ func (r *routes) ReportDefect(_ context.Context, p domain.Principal, req kernel.
 	return nil
 }
 
+func (r *routes) ReopenDossier(_ context.Context, p domain.Principal, req kernel.ReopenRequest) (domain.Dossier, error) {
+	r.record("reopen", p, req)
+	return domain.Dossier{ID: req.DossierID, Rev: 2, Intent: domain.Intent{Rev: 2}}, nil
+}
+
+func (r *routes) CloseAsRight(_ context.Context, p domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error) {
+	r.record("close as right", p, req)
+	return domain.Dossier{ID: req.DossierID, Rev: 3, State: domain.DossierConfirmed}, nil
+}
+
 func (r *routes) Now(context.Context) (domain.NowView, error) {
 	r.record("now")
 	return domain.NowView{ContractVersion: 1, AsOf: testTime, Status: []domain.StatusLine{}}, nil
@@ -380,7 +390,9 @@ func TestOperatorRouting(t *testing.T) {
 		{args: "ask answer --ask a-1 --option yes --verdict v-1", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", Option: "yes", VerdictID: ptr(domain.ID("v-1"))}}},
 		{args: "ask answer --ask a-1 --to-owner --reason reviewed", want: []any{"ask answer", testActor, kernel.AskAnswer{AskID: "a-1", ToOwner: true, Reason: "reviewed"}}},
 		{args: "ask withdraw --ask a-1", want: []any{"ask withdraw", testActor, domain.ID("a-1")}},
-		{args: "defect report --dossier d-1 --evidence hash --follow-up d-2", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash")), FollowUpDossierID: ptr(domain.ID("d-2"))}}},
+		{args: "defect report --dossier d-1 --evidence hash", want: []any{"defect report", testActor, kernel.DefectReport{DossierID: "d-1", EvidenceSHA256: ptr(domain.Hash("hash"))}}},
+		{args: "reopen d-1 --reason broken --evidence file.go:10", want: []any{"reopen", testActor, kernel.ReopenRequest{DossierID: "d-1", Reason: "broken", Evidence: []string{"file.go:10"}}}},
+		{args: "reopen d-1 --close --reason verified --evidence run:r-1", want: []any{"close as right", testActor, kernel.CloseAsRightRequest{DossierID: "d-1", Reason: "verified", Evidence: []string{"run:r-1"}}}},
 		{args: "status", want: []any{"now"}},
 		{args: "status --since 2h", want: []any{"now"}},
 		{args: "show d-1", want: []any{"now"}},
@@ -860,11 +872,11 @@ func TestShortIDResolutionAndAmbiguity(t *testing.T) {
 			},
 		},
 		{
-			name: "defect report short dossier and follow-up",
-			args: []string{"defect", "report", "--dossier", "3333cccc", "--follow-up", "4444dddd"},
+			name: "defect report short dossier",
+			args: []string{"defect", "report", "--dossier", "3333cccc"},
 			check: func(t *testing.T, invoked []any) {
 				req := invoked[2].(kernel.DefectReport)
-				if req.DossierID != d1Full || *req.FollowUpDossierID != d2Full {
+				if req.DossierID != d1Full {
 					t.Fatalf("defect req = %+v", req)
 				}
 			},

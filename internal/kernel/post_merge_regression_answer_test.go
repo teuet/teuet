@@ -62,42 +62,18 @@ func TestPostMergeRegressionNoActionConfirms(t *testing.T) {
 	equal(t, "no_action disposes the regression and the item confirms", d.State, domain.DossierConfirmed)
 }
 
-// TestPostMergeRegressionFixForwardFilesOneItem proves requirement 2: file_fix_forward creates
-// one follow-up work item under the same KR, depending on nothing, naming the failing check and
-// its evidence, and the original item confirms (the merge stands; the regression is tracked by
-// the new item). Answering the same Ask twice must still create only one item.
-func TestPostMergeRegressionFixForwardFilesOneItem(t *testing.T) {
-	ff, d, _, ask := regressedPostMergeFixture(t)
+// TestPostMergeRegressionRejectsFileFixForward proves file_fix_forward is removed: a post-merge
+// regression Ask only offers rerun_check and no_action, and never creates a follow-up item.
+func TestPostMergeRegressionRejectsFileFixForward(t *testing.T) {
+	ff, _, _, ask := regressedPostMergeFixture(t)
 	ctx := ff.t.Context()
 
-	before := len(ff.db.tx.dossiers)
-
-	answered := unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "file_fix_forward"}))(t)
-	equal(t, "ask answered", answered.State, domain.AskAnswered)
-
-	// Answering the same Ask a second time (same request) must not file a second item.
-	unwrap(ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "file_fix_forward"}))(t)
-
-	after := len(ff.db.tx.dossiers)
-	equal(t, "exactly one follow-up work item filed", after-before, 1)
-
-	var followUp domain.Dossier
-	found := 0
-	for _, dd := range ff.db.tx.dossiers {
-		if dd.ID != d.ID {
-			followUp = dd
-			found++
-		}
+	equal(t, "options exclude file_fix_forward", len(ask.Options), 2)
+	_, err := ff.svc.AnswerAsk(ctx, owner, AskAnswer{AskID: ask.ID, Option: "file_fix_forward"})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("file_fix_forward err = %v, want ErrInvalid", err)
 	}
-	equal(t, "exactly one new dossier", found, 1)
-	equal(t, "follow-up filed under the same KR", followUp.KRID, d.KRID)
-	equal(t, "follow-up depends on nothing", len(followUp.DependsOn), 0)
-	if !strings.Contains(followUp.Intent.Goal, "probe-1") {
-		t.Fatalf("follow-up goal = %q, want it to name the failing check probe-1", followUp.Intent.Goal)
-	}
-
-	d = ff.dossier(d.ID)
-	equal(t, "the original item confirms; the merge stands", d.State, domain.DossierConfirmed)
+	equal(t, "no follow-up item created", len(ff.db.tx.dossiers), 1)
 }
 
 // TestPostMergeRegressionAnswerAudited proves requirement 3: answering a post_merge_regression
@@ -208,7 +184,7 @@ func TestPostMergeRegressionCanBeRerun(t *testing.T) {
 			}
 		}
 		refused(aliceL3, ask.ID, "no_action")
-		refused(aliceL3, ask.ID, "file_fix_forward")
+		refused(aliceL3, ask.ID, "no_action")
 		refused(aliceL3, other.ID, "rerun_check")
 		refused(bobL3, ask.ID, "rerun_check")
 

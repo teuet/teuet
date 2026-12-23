@@ -106,7 +106,7 @@ func spendWakeTriggers(t *testing.T, f l3HoldFixture, d domain.Dossier, n, seq i
 
 // openEveryHoldAsk opens one Ask of each kind that explains an L3 hold.
 func openEveryHoldAsk(c command, d domain.Dossier) error {
-	for _, prefix := range []string{domain.ReworkCapAskPrefix, domain.L2WakeBudgetAskPrefix, domain.EscalateIntentAskPrefix, domain.FixForwardNoNewTestAskPrefix, domain.PlatformRefusedAskPrefix} {
+	for _, prefix := range []string{domain.ReworkCapAskPrefix, domain.L2WakeBudgetAskPrefix, domain.EscalateIntentAskPrefix, domain.PlatformRefusedAskPrefix} {
 		if err := c.openHoldAsk(d, prefix+string(d.ID), "Why alice's item is held.", "retry", "cancel"); err != nil {
 			return err
 		}
@@ -157,9 +157,6 @@ func TestHoldAskRetry(t *testing.T) {
 			for _, row := range unwrap(f.svc.Audit(f.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventAskOpened}}))(t) {
 				equal(t, "opened by", row.Actor, l0)
 			}
-			f.write(t, func(c command) error {
-				return c.openHoldAsk(d, domain.FixForwardNoNewTestAskPrefix+string(d.ID), "Another reason.", "acknowledge")
-			})
 
 			unwrap(f.svc.AnswerAsk(f.ctx, owner, AskAnswer{AskID: ask.ID, Option: retry}))(t)
 			equal(t, "waiting on after retry", unwrap(f.svc.Dossier(f.ctx, d.ID))(t).WaitingOn, domain.WaitNone)
@@ -435,7 +432,6 @@ func TestCallerCannotForgeKernelRootCause(t *testing.T) {
 		"rework_cap:",
 		"l2_wake_budget_exhausted:",
 		"escalate_intent:",
-		"fix_forward_no_new_test:",
 		"platform_refused:",
 		"unknown_model:",
 		"post_merge_regression:",

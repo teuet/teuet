@@ -82,6 +82,26 @@ func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
 	return false
 }
 
+// DependencyMet reports whether upstream dossier dep satisfies a dependency: either it is
+// confirmed now, or it was confirmed once and reopened (its first landing stands, SPEC §3.2).
+func DependencyMet(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
+	if dep.State == domain.DossierConfirmed {
+		return true, nil
+	}
+	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+	return len(rows) > 0, err
+}
+
+// confirmedPostMergeVerifier reports whether d is a confirmed item eligible for a post-merge
+// verifier run: it has a published delivery on its current intent revision (SPEC §3.2, §4.5).
+func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
+	if d.State != domain.DossierConfirmed || !d.HasMerge() || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev {
+		return false, nil
+	}
+	_, published, err := DeliveryProgress(ctx, r, d)
+	return published, err
+}
+
 func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (bool, error) {
 	for _, depID := range deps {
 		dep, err := r.Dossier(ctx, depID)
@@ -91,7 +111,11 @@ func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (
 		if err != nil {
 			return false, err
 		}
-		if dep.State != domain.DossierConfirmed {
+		met, err := DependencyMet(ctx, r, dep)
+		if err != nil {
+			return false, err
+		}
+		if !met {
 			return true, nil
 		}
 	}
@@ -130,8 +154,20 @@ func (s *scheduler) Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest
 
 // itemHold reports why d keeps a run of role from starting, or an empty cause.
 func itemHold(ctx context.Context, r store.Reader, d domain.Dossier, kr domain.KeyResult, role domain.RunRole, shadow bool) (domain.WaitingOn, string, error) {
-	if d.State == domain.DossierParked || d.State == domain.DossierCancelled || !shadow && !roleEligibleForState(role, d.State) {
+	if d.State == domain.DossierParked || d.State == domain.DossierCancelled {
 		return domain.WaitNone, "dossier state is not runnable for role", nil
+	}
+	if !shadow && !roleEligibleForState(role, d.State) {
+		allowed := false
+		if role == domain.RunVerifier {
+			var err error
+			if allowed, err = confirmedPostMergeVerifier(ctx, r, d); err != nil {
+				return "", "", err
+			}
+		}
+		if !allowed {
+			return domain.WaitNone, "dossier state is not runnable for role", nil
+		}
 	}
 	if role != domain.RunAuditor && !shadow {
 		asks, err := r.Asks(ctx, &d.ID)
@@ -743,11 +779,10 @@ queue:
 		var publicationComplete bool
 		if run.DossierID != nil {
 			d, ok := dossierByID[*run.DossierID]
-			if !ok && (run.ShadowProposalID != nil || run.SampleReview()) {
-				// A shadow run deliberately targets its dossier regardless of terminal
-				// state (SPEC §6.3: a replay can shadow an already-confirmed dossier), and
-				// so does a sample review (SPEC §5.6), so it is not in the live set above;
-				// fetch it directly, by id, instead.
+			if !ok && (run.ShadowProposalID != nil || run.SampleReview() || run.Role == domain.RunVerifier) {
+				// A shadow run (SPEC §6.3), a sample review (SPEC §5.6), and a post-merge
+				// verifier on a confirmed item (SPEC §3.2) target dossiers outside the live
+				// set above; fetch them directly by id and let itemHold enforce eligibility.
 				var derr error
 				d, derr = tx.Dossier(ctx, *run.DossierID)
 				if errors.Is(derr, store.ErrNotFound) {
@@ -790,7 +825,7 @@ queue:
 					return PullResult{}, err
 				}
 				reviewed := review.Cleared
-				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil {
+				if grant != nil && !reviewed && !review.SmallPending && run.ShadowProposalID == nil && pinned == nil && d.State != domain.DossierConfirmed {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
@@ -2473,6 +2508,27 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 	if !rebaseOnly {
 		fmt.Fprintf(&b, "Goal: %s\n", d.Intent.Goal)
 	}
+	if tx != nil && !rebaseOnly && (run.Role == domain.RunWorker || run.Role == domain.RunReviewer) {
+		reason, evidence, reopened, err := reopenedFinding(ctx, tx, *d)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			fmt.Fprintf(&b, "Reopened finding (must be settled in this round): %s\n", reason)
+			if len(evidence) > 0 {
+				fmt.Fprintf(&b, "Reopen evidence: %s\n", strings.Join(evidence, ", "))
+			}
+			if run.Role == domain.RunWorker && run.ShadowProposalID == nil {
+				b.WriteString("Where one can be written, add a check that fails before your change and passes after it.\n")
+				if reopened {
+					b.WriteString("If you find with evidence that the prior result was already right, make no change and report the evidence so L2 or the supervisor can close the item as it was.\n")
+				}
+			}
+			if run.Role == domain.RunReviewer && !run.CommentReview() {
+				b.WriteString("Verify that this delivery settles the reopened finding above.\n")
+			}
+		}
+	}
 	if run.Role != domain.RunReviewer && !rebaseOnly && strings.TrimSpace(d.Approach) != "" {
 		// When queued or ResumeBriefDelta carries the same rework text, emit it once as the round's instruction.
 		if (strings.TrimSpace(queued) == "" || strings.TrimSpace(queued) != strings.TrimSpace(d.Approach)) &&
@@ -2754,6 +2810,47 @@ func infoNotes(ctx context.Context, tx store.Reader, id domain.ID) ([]string, er
 		}
 	}
 	return notes, nil
+}
+
+func reopenedFinding(ctx context.Context, tx store.Reader, d domain.Dossier) (string, []string, bool, error) {
+	rows, err := tx.Audit(ctx, store.AuditFilter{
+		DossierID: &d.ID,
+		Kinds:     []domain.EventKind{domain.EventDossierReopened, domain.EventIntentRevised},
+	})
+	if err != nil {
+		return "", nil, false, err
+	}
+	reason, evidence, reopened := roundFinding(rows, d.Intent.Rev)
+	return reason, evidence, reopened, nil
+}
+
+func roundFinding(rows []domain.AuditRow, intentRev domain.Revision) (string, []string, bool) {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if row := rows[i]; row.Kind != domain.EventDossierReopened &&
+			(row.Kind != domain.EventIntentRevised || row.Detail.ReasonCode != "post_merge_rework") {
+			continue
+		}
+		var rev domain.Revision
+		var reason string
+		var evidence []string
+		for _, ch := range rows[i].Detail.Changes {
+			switch ch.Field {
+			case "intent":
+				var after domain.Intent
+				if json.Unmarshal(ch.After, &after) == nil {
+					rev = after.Rev
+				}
+			case "reason":
+				_ = json.Unmarshal(ch.After, &reason)
+			case "evidence":
+				_ = json.Unmarshal(ch.After, &evidence)
+			}
+		}
+		if rev == intentRev && reason != "" {
+			return reason, evidence, rows[i].Kind == domain.EventDossierReopened
+		}
+	}
+	return "", nil, false
 }
 
 // lowestEffortField marks, on a run's queued event, that it was enqueued with

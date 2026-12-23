@@ -18,7 +18,7 @@ func indexEvidence(events []domain.AuditRow) evidenceIndex {
 	index := make(evidenceIndex)
 	for _, event := range events {
 		id := event.EntityID
-		if (event.Kind == domain.EventDossierStateChanged || event.Kind == domain.EventDefectReported) && event.DossierID != nil {
+		if (event.Kind == domain.EventDossierStateChanged || event.Kind == domain.EventDefectReported || event.Kind == domain.EventDossierReopened) && event.DossierID != nil {
 			id = *event.DossierID
 		}
 		key := evidenceKey{event.Kind, id}
@@ -72,10 +72,12 @@ func confirmationCohorts(dossiers []domain.Dossier, evidence evidenceIndex, repo
 		}
 		mature.addConfirmation(dossier, evidence)
 		reported := false
-		for _, event := range evidence[evidenceKey{domain.EventDefectReported, dossier.ID}] {
-			if !event.At.Before(at) && event.At.Before(end) {
-				defects.addEvent(event)
-				reported = true
+		for _, kind := range []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened} {
+			for _, event := range evidence[evidenceKey{kind, dossier.ID}] {
+				if !event.At.Before(at) && event.At.Before(end) {
+					defects.addEvent(event)
+					reported = true
+				}
 			}
 		}
 		if reported {

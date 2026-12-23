@@ -9,11 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/teuet/teuet/internal/broker"
+	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/inbox"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/store"
 	"github.com/teuet/teuet/internal/work"
 )
@@ -1020,5 +1024,190 @@ func TestKnownResumePromptDeliveredToRuntime(t *testing.T) {
 	fresh := resumePrompt(pull2.Brief, pull2.Run.ResumeBriefDelta, "", "")
 	if strings.Count(fresh, "Space context (what holds now, v2):") != 1 {
 		t.Fatalf("fresh fallback prompt repeated space context:\n%s", fresh)
+	}
+}
+
+// TestReopenedWorkerStartsFreshOnAdvancedTarget proves that even when the prior worker's session
+// and worktree still exist on the node and the target branch has advanced, the first worker round
+// after reopening gets no resume hint: it starts a new session in a fresh worktree at the
+// advanced target commit and receives the full brief with reason, evidence, and regression check.
+func TestReopenedWorkerStartsFreshOnAdvancedTarget(t *testing.T) {
+	ctx := t.Context()
+	repo, _ := initTestRepo(t)
+	wm := NewGitWorktreeManager(t.TempDir())
+
+	db, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "ledger.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ids := &seqIDs{}
+	clk := &testClock{at: baseTime}
+	svc := kernel.New(db, clk, ids, kernel.Config{
+		Broker: broker.New(ids), Dispatch: dispatch.New(ids), Coord: coord.New(ids), Inbox: inbox.New(ids),
+	}, steer.New(ids), work.New(ids))
+
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	nodeAct := domain.Principal{ID: "node-1", Kind: domain.PrincipalNode}
+	repoRec, err := svc.RegisterRepository(ctx, alice, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoID := repoRec.ID
+	obj, err := svc.CreateObjective(ctx, alice, "Keep main green", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := svc.CreateKeyResult(ctx, alice, obj.ID, "Reopen starts fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RegisterNode(ctx, alice, kernel.RegisterNodeRequest{
+		ID: "node-1", Owner: alice.ID, TokenHash: domain.SHA256Hex([]byte("tok")),
+		AcceptFrom: []domain.ID{alice.ID}, Repos: []domain.ID{repoID}, Runtimes: []string{"fake"}, QuotaSharing: domain.QuotaOwnOnly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReportProbe(ctx, nodeAct, kernel.ReportProbeRequest{
+		PoolID: "pool-1", NodeID: "node-1", Runtime: "fake",
+		ModelCapabilities: []domain.ModelCapability{
+			{Name: "m-low", Tier: domain.TierLow},
+			{Name: "m-mid", Tier: domain.TierMid},
+			{Name: "m-high", Tier: domain.TierHigh},
+		},
+		AllowedRepos: []domain.ID{repoID},
+		OK:           true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := svc.CreateDossier(ctx, alice, domain.DossierDraft{
+		KRID: kr.ID, Owner: alice.ID, Intent: domain.IntentDraft{Goal: "Fix alice parser"},
+		RepoTargets: []domain.RepoTarget{{RepoID: repoID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pull worker run 1, create a surviving worktree on the old commit, and record a session.
+	pull1, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+	if err != nil || !pull1.Leased || pull1.Run == nil {
+		t.Fatalf("pull1 = (%+v, %v)", pull1, err)
+	}
+	priorWT, err := wm.Prepare(ctx, repo, d.ID, pull1.Run.ID, false, "refs/heads/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCommit := testGit(t, priorWT.Path, "rev-parse", "HEAD")
+	c1Hash := domain.SHA256Hex([]byte("c1"))
+	commit1 := domain.Artifact{SHA256: c1Hash, Type: domain.ArtifactCommit, SchemaVer: 1, CASRef: "cas:sha256:" + string(c1Hash), Size: 10, RetentionClass: "standard", SecretScan: domain.ScanClean}
+	if _, err := svc.RecordReceipt(ctx, nodeAct, kernel.RunReceipt{
+		RunID: pull1.Run.ID, LeaseEpoch: pull1.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		SessionID: "sess-rev1", WorktreePath: priorWT.Path,
+		Artifacts: []domain.Artifact{commit1}, DeliverySHA256: &commit1.SHA256,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm the item (simulating a landed item) and advance refs/heads/main to a new commit.
+	if err := db.Update(ctx, func(tx store.Tx) error {
+		cur, err := tx.Dossier(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		next := cur
+		next.Rev = cur.Rev + 1
+		next.State = domain.DossierConfirmed
+		next.ConfirmedAt = &clk.at
+		basis := domain.ConfirmHuman
+		next.ConfirmBasis = &basis
+		ev := domain.AuditRow{
+			EventID: ids.NewID(), Kind: domain.EventDossierStateChanged, EntityKind: domain.EntityDossier,
+			EntityID: d.ID, DossierID: &d.ID, DossierRev: &next.Rev, Actor: alice, At: clk.at,
+		}
+		return tx.UpdateDossier(ctx, cur.Rev, next, ev)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(repo, "advanced.txt"), []byte("target advanced\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, repo, "add", "advanced.txt")
+	testGit(t, repo, "-c", "core.hooksPath=/dev/null", "commit", "-m", "advance target main")
+	advancedHead := testGit(t, repo, "rev-parse", "refs/heads/main")
+	if advancedHead == oldCommit {
+		t.Fatalf("expected target branch to advance past %s", oldCommit)
+	}
+
+	// Reopen the item with reason and evidence.
+	clk.at = clk.at.Add(time.Minute)
+	if _, err := svc.ReopenDossier(ctx, alice, kernel.ReopenRequest{
+		DossierID: d.ID, Reason: "bob found empty-input panic", Evidence: []string{"pkg/parse.go:42", "run:r-recheck"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pull the reopened worker lease from the production scheduler and verify no resume hint was set.
+	pull2, err := svc.PullLease(ctx, nodeAct, kernel.PullLeaseRequest{NodeID: "node-1"})
+	if err != nil || !pull2.Leased || pull2.Run == nil {
+		t.Fatalf("pull2 = (%+v, %v)", pull2, err)
+	}
+	if pull2.Run.ResumeRunID != "" || pull2.Run.ResumeNodeID != "" || pull2.Run.SessionID != "" || pull2.Run.ResumeBriefDelta != "" {
+		t.Fatalf("reopened worker must have no resume hint, got run=%+v", pull2.Run)
+	}
+
+	// Execute the lease through the real nodeagent + gitWorktreeManager while priorWT still exists.
+	var startHead string
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			startHead = testGit(t, req.CWD, "rev-parse", "HEAD")
+			if err := os.WriteFile(filepath.Join(req.CWD, "fix.txt"), []byte("fixed\n"), 0600); err != nil {
+				return err
+			}
+			testGit(t, req.CWD, "add", "fix.txt")
+			testGit(t, req.CWD, "commit", "-m", "fix panic")
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{
+		runtimes:   map[string]*fakeRuntime{"cmd": rt},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}},
+	}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{pull2}}
+	ag := New(Config{
+		NodeID: "node-1", CASRoot: t.TempDir(), RepoRoots: map[domain.ID]string{repoID: repo},
+		Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd", PoolID: "pool-1"}},
+	}, client, host, &fakeKeystore{}, wm, nil, nil, fixedClock{clk.at})
+	if err := ag.Qualify(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := ag.RunOnce(ctx); !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+
+	if len(rt.resumeReqs) != 0 || len(rt.startReqs) != 1 {
+		t.Fatalf("expected 1 fresh Start and 0 Resume, got start=%d resume=%d", len(rt.startReqs), len(rt.resumeReqs))
+	}
+	if startHead != advancedHead {
+		t.Fatalf("worker started at %s, want advanced target %s (old=%s)", startHead, advancedHead, oldCommit)
+	}
+	if filepath.Clean(rt.startReqs[0].CWD) == filepath.Clean(priorWT.Path) {
+		t.Fatalf("worker reused old worktree %s instead of creating a fresh one", priorWT.Path)
+	}
+	prompt := rt.startReqs[0].Prompt
+	for _, want := range []string{
+		"bob found empty-input panic",
+		"pkg/parse.go:42",
+		"add a check that fails before your change and passes after it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("reopened worker prompt missing %q:\n%s", want, prompt)
+		}
 	}
 }

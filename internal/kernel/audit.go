@@ -210,6 +210,23 @@ func (s *service) ReviewBlindSample(ctx context.Context, actor domain.Principal,
 				}
 			}
 		}
+		if sample.State == domain.BlindSampleMissedDrift && req.StillOnTarget {
+			d, err := c.tx.Dossier(ctx, sample.DossierID)
+			if err != nil {
+				return domain.BlindSample{}, err
+			}
+			if d.State == domain.DossierConfirmed {
+				reason := strings.TrimSpace(sample.Notes)
+				if reason == "" {
+					reason = "Blind sample review judged the item wrong"
+				}
+				evidence := append([]string{"blind_sample:" + string(sample.ID)}, sample.EvidenceRefs...)
+				c.actor = l0
+				if _, err := c.reopen(d, reason, evidence, &sample.ID); err != nil {
+					return domain.BlindSample{}, err
+				}
+			}
+		}
 		return sample, nil
 	})
 }
@@ -487,7 +504,14 @@ func (c command) recordSampleReview(run domain.Run, req RunReceipt) error {
 	default:
 		return nil
 	}
-	_, err = c.s.cfg.Audit.ReviewBlindSample(c.ctx, c.tx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, review, c.at)
+	sample, err := c.s.cfg.Audit.ReviewBlindSample(c.ctx, c.tx, domain.Principal{ID: run.ID, Kind: domain.PrincipalRun}, review, c.at)
+	if err != nil || sample.State != domain.BlindSampleMissedDrift || d.State != domain.DossierConfirmed || !sampleStillOnTarget(r) {
+		return err
+	}
+	prev := c.actor
+	c.actor = l0
+	defer func() { c.actor = prev }()
+	_, err = c.reopen(d, review.Notes, []string{"blind_sample:" + string(sample.ID), "run:" + string(run.ID)}, &sample.ID)
 	return err
 }
 

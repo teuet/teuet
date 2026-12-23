@@ -55,10 +55,10 @@ func (c command) applyRule(d domain.Dossier, ev ruleEvent, act func() (domain.Do
 
 // handledSubjects returns what was last done about each subject of cause since the last goal change.
 func (c command) handledSubjects(id domain.ID, cause domain.WakeCause) (map[domain.ID]string, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRuleApplied, domain.EventIntentRevised}})
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{DossierID: &id, Kinds: []domain.EventKind{domain.EventRuleApplied, domain.EventIntentRevised, domain.EventDossierReopened}})
 	handled := make(map[domain.ID]string)
 	for _, row := range rows {
-		if row.Kind == domain.EventIntentRevised {
+		if row.Kind == domain.EventIntentRevised || row.Kind == domain.EventDossierReopened {
 			clear(handled)
 		} else if did, ok := strings.CutPrefix(row.Detail.ReasonCode, string(cause)+":"); ok {
 			handled[row.Detail.RelatedIDs[0]] = did
@@ -357,13 +357,12 @@ func (c command) sweepSilentRuns(pools []domain.PoolSnapshot) error {
 }
 
 // wakeForRegressions wakes L2 once per delivery for a check that failed again after the merge. The
-// question for the owner waits until L2 leaves it open (SPEC §4.5). Repositories that all landed
-// leave a worker nothing to change, so an item with several asks at once.
+// question for the owner waits until L2 leaves it open (SPEC §4.5).
 func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
 	if runs, err := c.tx.Runs(c.ctx, &d.ID); err != nil || probesRunning(runs, d) {
 		return d, err // the check is being repeated: its result decides
 	}
-	if d.WaitingOn != domain.WaitL2 && len(d.RepoTargets) == 1 {
+	if d.WaitingOn != domain.WaitL2 {
 		checks := make([]string, len(regressions))
 		for i, reg := range regressions {
 			checks[i] = string(reg.CheckID)
@@ -400,6 +399,8 @@ func (c command) askRegressions(d domain.Dossier) (domain.Dossier, bool, error) 
 // upstreamChange names what a direct dependent must know about a changed item, or "".
 func upstreamChange(before, after domain.Dossier, reason string) string {
 	switch {
+	case before.State == domain.DossierConfirmed && after.State == domain.DossierRunning:
+		return "reopened"
 	case before.Intent.Rev != after.Intent.Rev:
 		return "new_goal"
 	case before.DueOn != after.DueOn:
@@ -420,9 +421,16 @@ type upstreamAlertItem struct {
 	details []string
 }
 
-// noteUpstream records a change of d on every direct dependent that is not finished.
+// noteUpstream records a change of d on every direct dependent. Reopening notifies closed
+// dependents too (once each); other changes notify active dependents only.
 func (c command) noteUpstream(d domain.Dossier, change string) error {
-	dossiers, err := c.tx.ActiveDossiers(c.ctx)
+	var dossiers []domain.Dossier
+	var err error
+	if change == "reopened" {
+		dossiers, err = c.tx.Dossiers(c.ctx)
+	} else {
+		dossiers, err = c.tx.ActiveDossiers(c.ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -450,13 +458,13 @@ func (c command) noteUpstream(d domain.Dossier, change string) error {
 	}
 	byOwner := make(map[domain.ID][]upstreamAlertItem)
 	for _, dependent := range dossiers {
-		if !slices.Contains(dependent.DependsOn, d.ID) {
+		if !slices.Contains(dependent.DependsOn, d.ID) || dependent.State == domain.DossierCancelled || dependent.FoldedInto != nil {
 			continue
 		}
 		if err := c.recordRule(dependent.ID, ruleEvent{cause: domain.WakeUpstreamChanged, subject: d.ID, detail: detail}, change); err != nil {
 			return err
 		}
-		if c.s.cfg.Coord == nil {
+		if c.s.cfg.Coord == nil || dependent.State == domain.DossierConfirmed {
 			continue
 		}
 		off, err := c.l2OffFor(dependent, switches)

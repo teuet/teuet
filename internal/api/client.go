@@ -371,6 +371,14 @@ func (c *Client) ReportDefect(ctx context.Context, req kernel.DefectReport) erro
 	return c.json(ctx, http.MethodPost, "/api/v1/defects", nil, req, nil)
 }
 
+func (c *Client) ReopenDossier(ctx context.Context, req kernel.ReopenRequest) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", req.DossierID, "/reopen"), req)
+}
+
+func (c *Client) CloseAsRight(ctx context.Context, req kernel.CloseAsRightRequest) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", req.DossierID, "/close-as-right"), req)
+}
+
 func (c *Client) SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error) {
 	return send[domain.BudgetPolicy](ctx, c, "/api/v1/budget", req)
 }

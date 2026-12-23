@@ -294,50 +294,6 @@ func (c command) endWakes(d domain.Dossier, related []domain.ID) error {
 	return c.tx.ResolvePendingWakeTriggers(c.ctx, d.ID, ev)
 }
 
-// fixForwardHasNoNewTest reports whether next's required command checks (probe or mutation)
-// add nothing beyond prior's: every spec next requires was already required by prior. A
-// reject or goal_acceptance steer on a dossier whose delivery already merged, under this
-// condition, cannot possibly prove anything new by reworking -- the same checks already
-// passed against the merged commit and would just pass again (SPEC §4.5).
-func fixForwardHasNoNewTest(prior, next []domain.Check) bool {
-	landed := make(map[domain.Check]bool, len(prior))
-	for _, check := range prior {
-		if check.Required && check.Kind.IsCommand() {
-			landed[domain.Check{Kind: check.Kind, Spec: check.Spec}] = true
-		}
-	}
-	for _, check := range next {
-		if !check.Required || !check.Kind.IsCommand() {
-			continue
-		}
-		if !landed[domain.Check{Kind: check.Kind, Spec: check.Spec}] {
-			return false
-		}
-	}
-	return true
-}
-
-// openFixForwardFinding holds a merged item on L3 after a reject or goal steer that adds no new
-// check: another rework could prove nothing (SPEC §4.5). State and Intent stay as the caller set them.
-func (c command) openFixForwardFinding(d domain.Dossier) (domain.Dossier, error) {
-	next, err := c.setWaiting(d, domain.WaitL3, "fix_forward_no_new_test")
-	if err != nil {
-		return domain.Dossier{}, err
-	}
-	question := fmt.Sprintf("fix-forward has no new failing test: delivery %s for %q already merged, and its "+
-		"acceptance still names only checks already proved against that commit, so another rework cannot "+
-		"prove anything new. Add a check that fails on the merged code (a goal_acceptance steer)",
-		d.Delivery.ArtifactSHA256, d.Intent.Goal)
-	if d.Delivery.IntentRev == d.Intent.Rev {
-		question += ", or approve to accept the merge as is"
-	}
-	key := domain.FixForwardNoNewTestAskPrefix + string(d.ID) + ":" + string(d.Delivery.ArtifactSHA256)
-	if err := c.openHoldAsk(next, key, question+".", "acknowledge"); err != nil {
-		return domain.Dossier{}, err
-	}
-	return c.tx.Dossier(c.ctx, next.ID)
-}
-
 // mergedDelivery reports whether every target of the item carries its current delivery (SPEC
 // §4.5). It reads at the revision of the delivery, which a held goal steer leaves behind.
 func (c command) mergedDelivery(d domain.Dossier) (bool, error) {
@@ -625,9 +581,8 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			case p.Result == domain.VerificationFail && postMerge:
 				switch {
 				case disposed[check.ID]:
-					// The owner already answered the post_merge_regression Ask for this check
-					// (no_action or file_fix_forward): the merge stands either way, and the
-					// disposition, not another retry or a second Ask, is this check's evidence.
+					// The owner already answered no_action for this check.
+					// The disposition is the evidence for the check on the merged delivery.
 					disposedRegression = true
 				case publishedFails[check.ID] <= 1:
 					// First failure since this delivery merged: a flake check, not rework. The
@@ -861,10 +816,6 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	}
 	next := d
 	if result.failed {
-		// Several repositories that all landed are final, so no worker has anything left to change.
-		if result.merged && (result.human.Decision == domain.DecisionReject || len(d.RepoTargets) > 1) {
-			return c.openFixForwardFinding(d)
-		}
 		next.State = domain.DossierRunning
 		if result.rejection != nil {
 			next.Approach = rejectReworkNote(*result.rejection, d)
@@ -942,13 +893,13 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 		}
 		question := fmt.Sprintf(
 			"Required check %s failed again on the merged delivery after one retry. The merge "+
-				"already landed and stays; this dossier stays delivered. Run the check again, or file a fix-forward item?",
+				"already landed and stays; this item stays delivered. Run the check again, or accept with no action?",
 			reg.CheckID) + analysis
 		prev := c.actor
 		c.actor = l0
 		_, err := c.openAsk(domain.Ask{
 			Kind: domain.AskProductTradeoff, Addressee: d.Owner, DossierIDs: []domain.ID{d.ID},
-			RootCauseKey: key, Question: question, Options: []string{postMergeRerunOption, "file_fix_forward", "no_action"},
+			RootCauseKey: key, Question: question, Options: []string{postMergeRerunOption, "no_action"},
 			Deadline: c.at.Add(askDuration(domain.AskProductTradeoff)), TimeoutDefault: domain.TimeoutKeepWaiting,
 			Tier: tier, State: domain.AskOpen, OpenedAt: c.at,
 		})
@@ -998,22 +949,6 @@ func parsePostMergeRegressionKey(key string) (checkID domain.ID, sha domain.Hash
 		return "", "", "", false
 	}
 	return domain.ID(parts[0]), domain.Hash(parts[1]), domain.ID(parts[2]), true
-}
-
-// fileFixForwardWorkItem opens the one follow-up dossier a file_fix_forward answer owes (SPEC
-// §4.5): a new item under the same KR that depends on nothing, naming the
-// check that regressed and the probe evidence it regressed against, so the regression is
-// tracked without reopening the delivery that already merged.
-func (c command) fileFixForwardWorkItem(d domain.Dossier, checkID domain.ID, sha domain.Hash, probeID domain.ID) (domain.Dossier, error) {
-	prev := c.actor
-	c.actor = l0
-	defer func() { c.actor = prev }()
-	goal := fmt.Sprintf(
-		"Fix forward: required check %s regressed on merged delivery %s (post-merge probe %s)",
-		checkID, sha, probeID)
-	return c.createDossier(domain.DossierDraft{
-		KRID: d.KRID, Owner: d.Owner, Intent: domain.IntentDraft{Goal: goal}, RepoTargets: d.RepoTargets,
-	})
 }
 
 const preMergeProbeFlakeRootCause = "pre_merge_probe_flaky:"

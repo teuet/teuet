@@ -43,9 +43,13 @@ func formatGoalsView(view domain.GoalsView, now time.Time) string {
 			for _, kr := range op.KeyResults {
 				paused := pick(kr.KeyResult.Paused, " (paused)", "")
 				ratio := formatReadingFloat(kr.ConfirmedRatio, "%.2f")
-				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s\n",
+				reopened := ""
+				if kr.ReopenedCount > 0 {
+					reopened = fmt.Sprintf("  reopened=%d", kr.ReopenedCount)
+				}
+				fmt.Fprintf(&b, "    KR %s  %s%s  total=%d (open=%d running=%d delivered=%d confirmed=%d parked=%d cancelled=%d)  confirmed=%s%s%s%s%s%s\n",
 					shortID(kr.KeyResult.ID), kr.KeyResult.Title, paused, kr.TotalDossiers,
-					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio,
+					kr.OpenCount, kr.RunningCount, kr.DeliveredCount, kr.ConfirmedCount, kr.ParkedCount, kr.CancelledCount, ratio, reopened,
 					goalValue("owner", string(kr.KeyResult.Owner)), goalValue("target", kr.KeyResult.TargetValue),
 					goalValue("current", kr.KeyResult.CurrentValue), deadlineText(kr.KeyResult.Deadline))
 			}
@@ -207,6 +211,9 @@ func formatEfficiencyView(view domain.EfficiencyView) string {
 			return fmt.Sprintf("%s=%d", k, view.ConfirmedByBasis[k])
 		})
 		fmt.Fprintf(&b, "\nConfirmed by basis: %s\n", strings.Join(parts, ", "))
+	}
+	if view.ReopenedCount > 0 {
+		fmt.Fprintf(&b, "Reopened: %d\n", view.ReopenedCount)
 	}
 
 	ah := view.AuditHealth

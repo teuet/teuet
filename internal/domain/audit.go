@@ -129,6 +129,7 @@ const (
 	BlindSampleOpen          BlindSampleState = "open"
 	BlindSampleReviewedClean BlindSampleState = "reviewed_clean"
 	BlindSampleMissedDrift   BlindSampleState = "missed_drift"
+	BlindSampleWronglyJudged BlindSampleState = "wrongly_judged"
 )
 
 // BlindSample records a confirmed dossier sampled to discover missed process drift (SPEC §5.6).

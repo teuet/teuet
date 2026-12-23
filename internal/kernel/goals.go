@@ -21,7 +21,7 @@ func (s *service) GoalsView(ctx context.Context) (domain.GoalsView, error) {
 			domain.EventOKREntered, domain.EventOKRPrioritySet, domain.EventOKREmergencySet, domain.EventAliasSet,
 			domain.EventOKREdited, domain.EventOKRClosed, domain.EventOKRReopened, domain.EventOKRMoved, domain.EventDossierMoved,
 			domain.EventDossierCreated, domain.EventDependencyChanged,
-			domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
+			domain.EventDossierStateChanged, domain.EventDossierWaitingChanged, domain.EventDossierReopened,
 		}})
 		if err != nil {
 			return domain.GoalsView{}, err
@@ -232,17 +232,25 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 		dossiersByKR[d.KRID] = append(dossiersByKR[d.KRID], d)
 	}
 
+	reopenedByDossier := make(map[domain.ID]int)
+	for _, row := range rows {
+		if row.Kind == domain.EventDossierReopened && row.DossierID != nil {
+			reopenedByDossier[*row.DossierID]++
+		}
+	}
+
 	blockedBy := make(map[domain.ID][]domain.ID, len(visibleDossiers))
 	for _, d := range visibleDossiers {
 		blockers := []domain.ID{}
 		for _, depID := range domain.OrderedIDs(d.DependsOn) {
-			if dossierByID[depID].State != domain.DossierConfirmed {
+			if dossierByID[depID].State != domain.DossierConfirmed && reopenedByDossier[depID] == 0 {
 				blockers = append(blockers, depID)
 			}
 		}
 		blockedBy[d.ID] = blockers
 	}
 
+	totalReopened := 0
 	objProgress := make([]domain.ObjectiveProgress, 0, len(sortedObjs))
 	closedProgress := []domain.ObjectiveProgress{}
 	for _, obj := range sortedObjs {
@@ -260,6 +268,8 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 			}
 			for _, d := range ds {
 				prog.DossierIDs = append(prog.DossierIDs, d.ID)
+				prog.ReopenedCount += reopenedByDossier[d.ID]
+				totalReopened += reopenedByDossier[d.ID]
 				if isRemainingDossier(d) {
 					prog.Remaining++
 				}
@@ -341,6 +351,7 @@ func buildGoalsView(objectives []domain.Objective, krs []domain.KeyResult, dossi
 		AsOf:            asOf,
 		Objectives:      objProgress,
 		Closed:          closedProgress,
+		ReopenedCount:   totalReopened,
 		FormerHandles:   []domain.FormerHandle{},
 		DAG:             dag,
 		CriticalPath:    criticalPath,

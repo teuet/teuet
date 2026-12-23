@@ -128,7 +128,7 @@ func (c command) fleetExposure(window time.Duration, self domain.Hash) (domain.I
 // The breaker is derived from the ledger on every check: it holds transiently, writes no policy, and
 // clears when the window passes.
 func (c command) breakerTripped(d domain.Dossier, action domain.SideEffectAction, window time.Duration) (bool, error) {
-	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported}})
+	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventDefectReported, domain.EventDossierReopened}})
 	if err != nil {
 		return false, err
 	}

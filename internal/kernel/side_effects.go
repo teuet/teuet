@@ -289,6 +289,22 @@ func (c command) sideEffectGuardFailure(d domain.Dossier, run domain.Run, req Ch
 		}
 		*decision = &logged
 		disposition := logged.Disposition
+		reopenNeedsAuth := req.Action == domain.ActionPublish ||
+			reversibilityOf(req.Action, req.Target) == domain.Irreversible ||
+			merge.IsExternal(domain.SideEffect{Action: req.Action, Target: req.Target})
+		if reopenNeedsAuth {
+			if reauth, err := c.needsReauthOnNewRev(d); err != nil {
+				return "", "", err
+			} else if reauth {
+				authorized, err := c.hasIrreversibleAuthorization(d, req.OpID)
+				if err != nil {
+					return "", "", err
+				}
+				if !authorized {
+					return authorizationRequired, "human authorization recorded for the reopened revision", nil
+				}
+			}
+		}
 		if disposition.Kind == domain.DispositionHold {
 			authorized, err := c.hasIrreversibleAuthorization(d, req.OpID)
 			if err != nil {

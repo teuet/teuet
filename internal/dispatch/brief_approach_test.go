@@ -110,3 +110,43 @@ func TestReviewBriefsAskForTheRealPath(t *testing.T) {
 		}
 	}
 }
+
+func TestReopenBriefCarriesFindingForWorkerAndReviewer(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	tx, d, _, _ := seedBasicFixture(now)
+	d.Intent.Rev = 2
+	tx.dossiers[d.ID] = d
+	tx.audit = append(tx.audit, domain.AuditRow{
+		EventID: "ev-reopen", Kind: domain.EventDossierReopened, EntityKind: domain.EntityDossier,
+		EntityID: d.ID, DossierID: &d.ID, At: now,
+		Detail: domain.EventDetail{
+			ReasonCode: "reopened",
+			Changes: []domain.FieldChange{
+				{Field: "intent", After: []byte(`{"rev":2,"goal":"Deliver"}`)},
+				{Field: "reason", After: []byte(`"edge case fails on empty input"`)},
+				{Field: "evidence", After: []byte(`["pkg/calc.go:42"]`)},
+			},
+		},
+	})
+
+	workerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunWorker, IntentRev: 2}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("renderLeaseBrief(worker): %v", err)
+	}
+	for _, want := range []string{"edge case fails on empty input", "pkg/calc.go:42", "fails before your change and passes after it"} {
+		if !strings.Contains(workerBrief, want) {
+			t.Fatalf("worker brief missing %q:\n%s", want, workerBrief)
+		}
+	}
+
+	reviewerBrief, err := (&scheduler{}).renderLeaseBrief(ctx, tx, &d, domain.Run{Role: domain.RunReviewer, IntentRev: 2}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("renderLeaseBrief(reviewer): %v", err)
+	}
+	for _, want := range []string{"edge case fails on empty input", "pkg/calc.go:42", "Verify that this delivery settles the reopened finding above."} {
+		if !strings.Contains(reviewerBrief, want) {
+			t.Fatalf("reviewer brief missing %q:\n%s", want, reviewerBrief)
+		}
+	}
+}

@@ -105,7 +105,7 @@ type reporter struct {
 }
 
 var baseEvidenceKinds = []domain.EventKind{
-	domain.EventDossierStateChanged, domain.EventDefectReported,
+	domain.EventDossierStateChanged, domain.EventDefectReported, domain.EventDossierReopened,
 	domain.EventAskOpened, domain.EventAskAnswered, domain.EventAskTimedOut,
 	domain.EventRepoScanned, domain.EventObservationRecorded,
 	domain.EventUnclaimedClaimed, domain.EventUnclaimedExpired,

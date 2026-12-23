@@ -180,10 +180,16 @@ func projectEfficiency(ctx context.Context, rd store.Reader, report Report, doss
 		}
 		return out
 	}
+	reopened := 0
+	for _, ev := range events {
+		if ev.Kind == domain.EventDossierReopened && InWindow(ev.At, window) {
+			reopened++
+		}
+	}
 	view := domain.EfficiencyView{
 		ContractVersion: report.ContractVersion, MetricDefVer: report.MetricDefVer, AsOf: asOf, Window: window,
 		HistorySince:     EarliestDossier(dossiers),
-		ConfirmedByBasis: report.ConfirmedByBasis, Repositories: report.Repositories,
+		ConfirmedByBasis: report.ConfirmedByBasis, ReopenedCount: reopened, Repositories: report.Repositories,
 		Primary:            rows("primary", ActiveCorrections, ReportedDefectRate, CostPerConfirmed),
 		Diagnostic:         rows("diagnostic", AskResponseMedian, AskResponseP95, HumanInterventions, AIOverturnRate),
 		Weight:             rows("weight", MetaOverheadShare, LinkageRate, BackfillRate, ExpiredRate, ActiveGlobalRuleCount, CoreObjectCount),

@@ -211,7 +211,7 @@ func wrongShare(samples []domain.BlindSample, findings []domain.AuditFinding, ev
 	var wrong, reviewed cohort
 	var m int
 	for _, s := range samples {
-		if (s.State != domain.BlindSampleReviewedClean && s.State != domain.BlindSampleMissedDrift) ||
+		if (s.State != domain.BlindSampleReviewedClean && s.State != domain.BlindSampleMissedDrift && s.State != domain.BlindSampleWronglyJudged) ||
 			s.ReviewedAt == nil || !InWindow(*s.ReviewedAt, window) {
 			continue
 		}

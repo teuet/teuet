@@ -187,7 +187,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 			needsPublication = needsPublication || dispatch.VerifierBeforeMerge(d)
 		}
 	}
-	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched}
+	kinds := []domain.EventKind{domain.EventDefectReported, domain.EventDossierTouched, domain.EventDossierReopened}
 	if len(reader.history) > 0 {
 		kinds = append(kinds, domain.EventProbeRecorded)
 	}
@@ -218,7 +218,7 @@ func collectPipelineHistory(ctx context.Context, r store.Reader, dossiers []doma
 		}
 		id := *row.DossierID
 		switch row.Kind {
-		case domain.EventDefectReported:
+		case domain.EventDefectReported, domain.EventDossierReopened:
 			if f := facts[id]; f != nil {
 				f.defects = append(f.defects, row)
 			}

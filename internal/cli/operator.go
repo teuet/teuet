@@ -399,29 +399,51 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			}
 			return summary(a, "ask %s withdrawn", shortID(a.ID)), nil
 		}
+	case "reopen":
+		id := p.idArg("dossier", "confirmed item")
+		reason := p.text("reason", "finding this round has to settle (or why the result was right)")
+		evidence := repeated(p, "evidence", "artifact, run, check, commit, or file:line (repeatable)", nonempty[string])
+		closeRight := p.Bool("close", false, "close a reopened item again as right with the given evidence")
+		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
+			rawID, err := resolveIDArg("dossier", "item", *id, p.positionals)
+			if err != nil {
+				return opResult{}, err
+			}
+			dossierID, err := resolveID(ctx, s, domain.EntityDossier, rawID)
+			if err != nil {
+				return opResult{}, err
+			}
+			if *closeRight {
+				d, err := s.l0.CloseAsRight(ctx, s.actor, kernel.CloseAsRightRequest{
+					DossierID: dossierID, Reason: *reason, Evidence: *evidence,
+				})
+				if err != nil {
+					return opResult{}, err
+				}
+				return summary(d, "item %s closed as right (rev %d)", shortID(d.ID), d.Rev), nil
+			}
+			d, err := s.l0.ReopenDossier(ctx, s.actor, kernel.ReopenRequest{
+				DossierID: dossierID, Reason: *reason, Evidence: *evidence,
+			})
+			if err != nil {
+				return opResult{}, err
+			}
+			return summary(d, "item %s reopened (intent rev %d, rev %d)", shortID(d.ID), d.Intent.Rev, d.Rev), nil
+		}
 	case "defect report":
 		id := p.text("dossier", "confirmed dossier ID")
 		evidence := optional(p, "evidence", "evidence SHA-256", nonempty[domain.Hash])
-		followUp := optional(p, "follow-up", "existing follow-up dossier ID", nonempty[domain.ID])
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
 			dossierID, err := resolveID(ctx, s, domain.EntityDossier, domain.ID(*id))
 			if err != nil {
 				return opResult{}, err
 			}
-			followUpID, err := resolveOptID(ctx, s, domain.EntityDossier, *followUp)
-			if err != nil {
-				return opResult{}, err
-			}
 			if err := s.l0.ReportDefect(ctx, s.actor, kernel.DefectReport{
-				DossierID: dossierID, EvidenceSHA256: *evidence, FollowUpDossierID: followUpID,
+				DossierID: dossierID, EvidenceSHA256: *evidence,
 			}); err != nil {
 				return opResult{}, err
 			}
-			followUpNote := ""
-			if followUpID != nil {
-				followUpNote = " (follow-up " + shortID(*followUpID) + ")"
-			}
-			return summary(success{true}, "defect reported on dossier %s%s", shortID(dossierID), followUpNote), nil
+			return summary(success{true}, "defect reported on dossier %s", shortID(dossierID)), nil
 		}
 	case "finding ack":
 		return decideFindingOperation(p, rest, domain.FindingAcknowledged)

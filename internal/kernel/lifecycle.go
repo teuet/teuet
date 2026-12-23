@@ -311,7 +311,6 @@ type correctionPlan struct {
 	changes       []domain.FieldChange
 	reaffirm      bool
 	routingOnly   bool
-	noNewTest     bool
 	revokeReason  string
 	revokeRuns    []domain.Run
 	takesDelivery bool
@@ -414,18 +413,8 @@ func (c *steerEffects) planSteer(d domain.Dossier, event domain.Steer) (*correct
 		if intent.Goal != d.Intent.Goal {
 			plan.next.Approach = ""
 		}
-		// A goal_acceptance steer on a delivery that already merged without adding a new check
-		// holds on WaitL3 instead of looping (SPEC §4.5).
 		if d.State == domain.DossierDelivered {
-			merged, err := c.mergedDelivery(d)
-			if err != nil {
-				return nil, err
-			}
-			if merged && fixForwardHasNoNewTest(d.Intent.Acceptance, intent.Acceptance) {
-				plan.noNewTest = true
-			} else {
-				plan.next.State = domain.DossierRunning
-			}
+			plan.next.State = domain.DossierRunning
 		}
 		if d.State == domain.DossierDelivered || d.State == domain.DossierParked {
 			if plan.takesDelivery, err = c.hasApprovedDelivery(d); err != nil {
@@ -580,9 +569,6 @@ func (c *steerEffects) apply(d domain.Dossier, event domain.Steer) (domain.Dossi
 			if err := c.closeHoldAsks(saved.ID, nil); err != nil {
 				return domain.Dossier{}, err
 			}
-		}
-		if plan.noNewTest {
-			return c.openFixForwardFinding(saved)
 		}
 		return saved, nil
 	case domain.SteerApproach:

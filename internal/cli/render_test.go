@@ -547,8 +547,12 @@ func TestOperatorTextSummaries(t *testing.T) {
 			want: `ask 5678efgh answered: "yes"`},
 		{args: strings.Fields("ask withdraw --ask id-a-00005678efgh"),
 			want: "ask 5678efgh withdrawn"},
-		{args: strings.Fields("defect report --dossier id-d-0000cccc3333 --follow-up id-d-0000ffff9999"),
-			want: "defect reported on dossier cccc3333 (follow-up ffff9999)"},
+		{args: strings.Fields("defect report --dossier id-d-0000cccc3333"),
+			want: "defect reported on dossier cccc3333"},
+		{args: strings.Fields("reopen id-d-0000cccc3333 --reason broken --evidence file.go:10"),
+			want: "item cccc3333 reopened (intent rev 2, rev 2)"},
+		{args: strings.Fields("reopen id-d-0000cccc3333 --close --reason verified --evidence run:r-1"),
+			want: "item cccc3333 closed as right (rev 3)"},
 		{args: strings.Fields("events --after 41"), want: "no events after cursor 41"},
 	}
 	for _, tc := range tests {

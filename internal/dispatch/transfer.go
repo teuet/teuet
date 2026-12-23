@@ -42,6 +42,11 @@ func workerContinuation(ctx context.Context, tx store.Reader, d domain.Dossier, 
 	if err != nil {
 		return "", "", "", "", err
 	}
+	if prev.IntentRev < d.Intent.Rev {
+		if reason, _, _ := roundFinding(rows, d.Intent.Rev); reason != "" {
+			return "", "", "", "", nil
+		}
+	}
 	if landed, err := deliveryLandedSince(ctx, tx, d, *prev, rows); err != nil || landed {
 		return "", "", "", "", err
 	}

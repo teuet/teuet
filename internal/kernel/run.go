@@ -458,7 +458,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			}
 			return saved, nil
 		}
-		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		if (domain.TerminalState(d.State) && !(d.State == domain.DossierConfirmed && run.Role == domain.RunVerifier && len(req.Probes) > 0)) || d.State == domain.DossierParked {
 			return domain.Run{}, invalid("dossier cannot accept receipts")
 		}
 		if d.Intent.Rev != run.IntentRev {
@@ -537,7 +537,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEvidence) error {
 	seen := make(map[domain.ID]bool)
 	for _, p := range probes {
-		if d.State != domain.DossierDelivered || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev ||
+		if (d.State != domain.DossierDelivered && d.State != domain.DossierConfirmed) || d.Delivery == nil || d.Delivery.IntentRev != d.Intent.Rev ||
 			d.Delivery.ArtifactSHA256 != p.DeliverySHA256 || seen[p.CheckID] {
 			return invalid("probe must identify a distinct check on the current delivery")
 		}
@@ -949,7 +949,11 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 	} else {
 		d, err = c.refreshWait(d)
 		if err == nil && len(req.Probes) > 0 {
-			d, err = c.evaluateAcceptance(d, "")
+			if d.State == domain.DossierConfirmed {
+				d, err = c.reopenForPostMergeFailure(d)
+			} else {
+				d, err = c.evaluateAcceptance(d, "")
+			}
 		}
 	}
 	if err != nil {

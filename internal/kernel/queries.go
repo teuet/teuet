@@ -380,6 +380,7 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 			Attempts:        domain.NonNilSlice(attempts),
 			Deliveries:      tally.Deliveries,
 			GoalRevisions:   tally.GoalRevisions,
+			ReopenedCount:   tally.Reopened,
 			Runs:            domain.NonNilSlice(runs),
 			FoldedRuns:      foldedRuns,
 			Artifacts:       artifacts,
@@ -496,7 +497,7 @@ func buildIntentHistory(d domain.Dossier, rows []domain.AuditRow) ([]domain.Inte
 			history[0].EventID, history[0].ChangedBy, history[0].ChangedAt = row.EventID, row.Actor, row.At
 			foundCreation = true
 		}
-		if row.Kind != domain.EventIntentRevised {
+		if row.Kind != domain.EventIntentRevised && row.Kind != domain.EventDossierReopened {
 			continue
 		}
 		for _, ch := range row.Detail.Changes {

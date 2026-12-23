@@ -1401,7 +1401,7 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 	}
 	var refused error
 	switch decision.Decision {
-	case domain.CoordEscalateIntent:
+	case domain.CoordEscalateIntent, domain.CoordCloseAsRight:
 	case domain.CoordPatch, domain.CoordRedesign, domain.CoordStop:
 		refused = cmd.refuseOverruledRework(d, decision.Decision)
 	default:
@@ -1487,25 +1487,34 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if hasText(decision.Brief) {
 			next.Approach = decision.Brief
 		}
-		if next.State == domain.DossierDelivered {
-			next.State = domain.DossierRunning
-		}
-		next.WaitingOn = domain.WaitNone
-		saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
-		if err != nil {
+		if landed, err := cmd.deliveryLandedCompletely(d); err != nil {
 			return domain.Dossier{}, nil, err
-		}
-		// Woken for a silent run: the decision replaces the worker that is still leased, also one
-		// that finishes its round on an earlier goal.
-		if i := slices.IndexFunc(runs, func(r domain.Run) bool {
-			return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
-		}); i >= 0 {
-			active := &runs[i]
-			if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
+		} else if landed {
+			saved, err = cmd.advanceLandedRound(d, next, run.ID, decision.Brief)
+			if err != nil {
 				return domain.Dossier{}, nil, err
 			}
-			if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+		} else {
+			if next.State == domain.DossierDelivered {
+				next.State = domain.DossierRunning
+			}
+			next.WaitingOn = domain.WaitNone
+			saved, err = cmd.save(d, next, domain.EventL2Decision, detail)
+			if err != nil {
 				return domain.Dossier{}, nil, err
+			}
+			// Woken for a silent run: the decision replaces the worker that is still leased, also one
+			// that finishes its round on an earlier goal.
+			if i := slices.IndexFunc(runs, func(r domain.Run) bool {
+				return r.Role == domain.RunWorker && r.ShadowProposalID == nil && r.EndedAt == nil
+			}); i >= 0 {
+				active := &runs[i]
+				if err := cmd.revokeRun(*active, "coordinator_"+string(decision.Decision)); err != nil {
+					return domain.Dossier{}, nil, err
+				}
+				if saved, err = cmd.resumeWorkerWithApproach(saved, active, domain.RunFromRework); err != nil {
+					return domain.Dossier{}, nil, err
+				}
 			}
 		}
 	case domain.CoordEscalateIntent:
@@ -1548,6 +1557,16 @@ func (c coordEffects) ApplyCoordinatorEffect(ctx context.Context, tx store.Tx, r
 		if err != nil {
 			return domain.Dossier{}, nil, err
 		}
+	case domain.CoordCloseAsRight:
+		text := strings.TrimSpace(decision.Brief)
+		if text == "" {
+			text = "Coordinator confirmed prior result was right"
+		}
+		saved, err = cmd.closeAsRight(d, text, decision.Evidence, run.ID)
+		if err != nil {
+			return domain.Dossier{}, nil, err
+		}
+		return saved, nil, nil
 	default:
 		return domain.Dossier{}, nil, invalid("unknown coordinator decision action")
 	}
@@ -2332,16 +2351,6 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		}
 		if held, err := c.holdOperation(*dp); held || err != nil {
 			return dispatch.EnqueueResult{WaitReason: domain.WaitHuman, Cause: "operation waits for a person"}, err
-		}
-	}
-	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil {
-		landed, err := dispatch.Landed(c.ctx, c.tx, *dp)
-		if err != nil {
-			return dispatch.EnqueueResult{}, err
-		}
-		if len(landed) > 0 && len(landed) == len(dp.RepoTargets) {
-			_, err := c.openFixForwardFinding(*dp)
-			return dispatch.EnqueueResult{WaitReason: domain.WaitL3, Cause: "every repository has landed"}, err
 		}
 	}
 	req.Now = c.at

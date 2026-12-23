@@ -65,6 +65,7 @@ Commands:
   verdict deny              Deny a relayed or delegated verdict
   approve <dossier>         Approve a dossier's current delivery
   reject <dossier>          Reject a dossier's current delivery (--reason required)
+  reopen <item>             Reopen a confirmed item (--reason, --evidence; --close to close as right)
   ask open|answer|withdraw  Manage an Ask
   side-effect resolve       Record a verified outcome for an irreversible action
   defect report             Report a post-confirmation defect

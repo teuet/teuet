@@ -279,9 +279,10 @@ type DossierView struct {
 	IntentHistory []IntentRevision `json:"intent_history"`
 	Moves         []DossierMove    `json:"moves"`
 	Attempts      []Attempt        `json:"attempts"`
-	// Deliveries and GoalRevisions are how often the item was delivered and its goal revised.
+	// Deliveries, GoalRevisions and ReopenedCount are how often the item was delivered, its goal revised, and reopened after closing.
 	Deliveries    int            `json:"deliveries"`
 	GoalRevisions int            `json:"goal_revisions"`
+	ReopenedCount int            `json:"reopened_count,omitempty"`
 	Runs          []Run          `json:"runs"`
 	FoldedRuns    []Run          `json:"folded_runs,omitempty"`
 	Artifacts     []Artifact     `json:"artifacts"`
@@ -372,6 +373,7 @@ type KRProgress struct {
 	ConfirmedCount int              `json:"confirmed_count"`
 	ParkedCount    int              `json:"parked_count"`
 	CancelledCount int              `json:"cancelled_count"`
+	ReopenedCount  int              `json:"reopened_count,omitempty"`
 	ConfirmedRatio Reading[float64] `json:"confirmed_ratio"`
 	DossierIDs     []ID             `json:"dossier_ids"`
 	Owner          ID               `json:"owner"`
@@ -442,6 +444,7 @@ type GoalsView struct {
 	Objectives      []ObjectiveProgress `json:"objectives"`
 	// Closed holds archived (human-closed) objectives with all their Key Results.
 	Closed        []ObjectiveProgress `json:"closed"`
+	ReopenedCount int                 `json:"reopened_count,omitempty"`
 	FormerHandles []FormerHandle      `json:"former_handles"`
 	DAG           []DAGNode           `json:"dag"`
 	// DAGTotal is DAG's true size before the bound the public read contract keeps it to: every
@@ -804,6 +807,7 @@ type EfficiencyView struct {
 	// explain identical readings across windows rather than let them look stuck (SPEC §5.2 item 7).
 	HistorySince     *time.Time           `json:"history_since,omitempty"`
 	ConfirmedByBasis map[ConfirmBasis]int `json:"confirmed_by_basis"`
+	ReopenedCount    int                  `json:"reopened_count,omitempty"`
 	Primary          []MetricReading      `json:"primary"`
 	Diagnostic       []MetricReading      `json:"diagnostic"`
 	Weight           []MetricReading      `json:"weight"`

@@ -58,7 +58,6 @@ func TestSupervisorAskRootsAndExceptions(t *testing.T) {
 		{domain.EscalateIntentAskPrefix, d, domain.InboxP1, true},
 		{mergeRetryLimitAskPrefix, d, domain.InboxP1, true},
 		{domain.PlatformRefusedAskPrefix, d, domain.InboxP1, false},
-		{domain.FixForwardNoNewTestAskPrefix, d, domain.InboxP1, false},
 		{"outcome_unknown:", d, domain.InboxP1, false},
 		{domain.ReworkCapAskPrefix, d, domain.InboxP0, false},
 		{domain.ReworkCapAskPrefix, irreversible, domain.InboxP1, false},

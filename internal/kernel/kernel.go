@@ -119,6 +119,7 @@ type ReviewDisposition struct {
 	Reason         string          `json:",omitempty"`
 	Conclusion     string          `json:",omitempty"`
 	Findings       []ReviewFinding `json:",omitempty"`
+	StillOnTarget  *bool           `json:"still_on_target,omitempty"`
 }
 
 // RunReceipt is a terminal run receipt with scan-accepted artifacts and execution metadata.
@@ -203,11 +204,27 @@ type AskAnswer struct {
 	ActionToken string
 }
 
-// DefectReport records evidence against a confirmed dossier without reopening it (SPEC §3.2, §13.1).
+// DefectReport records evidence against a confirmed dossier (SPEC §13.1).
 type DefectReport struct {
-	DossierID         domain.ID
-	EvidenceSHA256    *domain.Hash
-	FollowUpDossierID *domain.ID
+	DossierID      domain.ID
+	EvidenceSHA256 *domain.Hash
+}
+
+// ReopenRequest returns a confirmed item to running on a new intent revision (SPEC §3.2).
+type ReopenRequest struct {
+	DossierID   domain.ID `json:"dossier_id"`
+	Reason      string    `json:"reason"`
+	Evidence    []string  `json:"evidence"`
+	ActionToken string    `json:"action_token,omitempty"`
+}
+
+// CloseAsRightRequest closes a reopened item again as it was when evidence proves the prior
+// result was right (SPEC §3.2).
+type CloseAsRightRequest struct {
+	DossierID   domain.ID `json:"dossier_id"`
+	Reason      string    `json:"reason"`
+	Evidence    []string  `json:"evidence"`
+	ActionToken string    `json:"action_token,omitempty"`
 }
 
 // SetRollingCapRequest configures the human-only rolling spend cap and cold-start run/dossier caps (SPEC §6.10, §10.1).
@@ -557,6 +574,7 @@ type ReviewBlindSampleRequest struct {
 	MissedCategory *domain.AuditCategory
 	Notes          string
 	EvidenceRefs   []string
+	StillOnTarget  bool
 }
 
 // AddEvalCaseRequest adds one human-curated ground-truth example to the forbidden-zone evaluation set (SPEC §5.7, §6.4, §6.10).
@@ -752,6 +770,8 @@ type Commands interface {
 	Claim(context.Context, domain.Principal, work.ClaimRequest) (work.ClaimResult, error)
 	ClaimRef(context.Context, domain.Principal, work.ClaimRefRequest) (work.ClaimRefResult, error)
 	ReportDefect(context.Context, domain.Principal, DefectReport) error
+	ReopenDossier(context.Context, domain.Principal, ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(context.Context, domain.Principal, CloseAsRightRequest) (domain.Dossier, error)
 	Sweep(context.Context) error
 
 	// Fleet execution commands (SPEC §4, §7.4, §8, §9.1–§9.7, §10.1–§10.3).

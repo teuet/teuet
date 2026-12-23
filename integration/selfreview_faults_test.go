@@ -587,9 +587,14 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	p.runJSON("approve", string(d2))
 	p.poll("d2 published and confirmed", func() bool { return p.showFleetDossier(d2).Dossier.State == domain.DossierConfirmed })
 	headBeforeShadow = g.run("rev-parse", "HEAD")
+	d1View := decodeJSON[struct {
+		Dossier struct {
+			Delivery *domain.Delivery `json:"delivery"`
+		} `json:"dossier"`
+	}](t, p.runJSON("dossier", "show", string(d1)))
 	p.runJSON("defect", "report", "--dossier", string(d1))
 	p.runJSON("defect", "report", "--dossier", string(d2))
-	p.runJSON("defect", "report", "--dossier", string(d1), "--follow-up", string(d2))
+	p.runJSON("defect", "report", "--dossier", string(d1), "--evidence", string(d1View.Dossier.Delivery.ArtifactSHA256))
 
 	var propID domain.ID
 	p.poll("proposer submits proposal via plugin contract", func() bool {

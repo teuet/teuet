@@ -197,6 +197,8 @@ type operatorLedger interface {
 	DecideRule(ctx context.Context, actor domain.Principal, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, actor domain.Principal, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, actor domain.Principal, req kernel.DefectReport) error
+	ReopenDossier(ctx context.Context, actor domain.Principal, req kernel.ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(ctx context.Context, actor domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, actor domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, actor domain.Principal, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
 	EvaluateAuditColdStart(ctx context.Context, actor domain.Principal, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
@@ -271,6 +273,8 @@ type commandClient interface {
 	DecideRule(ctx context.Context, ruleID domain.ID, keep bool, reason string) (domain.GlobalRule, domain.GenomeVersion, error)
 	SetAutonomy(ctx context.Context, policy domain.AutonomyPolicy) (domain.GenomeVersion, error)
 	ReportDefect(ctx context.Context, req kernel.DefectReport) error
+	ReopenDossier(ctx context.Context, req kernel.ReopenRequest) (domain.Dossier, error)
+	CloseAsRight(ctx context.Context, req kernel.CloseAsRightRequest) (domain.Dossier, error)
 	SetRollingCap(ctx context.Context, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 	AddEvalCase(ctx context.Context, req kernel.AddEvalCaseRequest) (domain.EvalCase, error)
 	EvaluateAuditColdStart(ctx context.Context, req kernel.EvaluateColdStartRequest) (domain.ColdStartEvalReport, error)
@@ -440,6 +444,14 @@ func (r remoteLedger) SetAutonomy(ctx context.Context, _ domain.Principal, polic
 
 func (r remoteLedger) ReportDefect(ctx context.Context, _ domain.Principal, req kernel.DefectReport) error {
 	return r.commandClient.ReportDefect(ctx, req)
+}
+
+func (r remoteLedger) ReopenDossier(ctx context.Context, _ domain.Principal, req kernel.ReopenRequest) (domain.Dossier, error) {
+	return r.commandClient.ReopenDossier(ctx, req)
+}
+
+func (r remoteLedger) CloseAsRight(ctx context.Context, _ domain.Principal, req kernel.CloseAsRightRequest) (domain.Dossier, error) {
+	return r.commandClient.CloseAsRight(ctx, req)
 }
 
 func (r remoteLedger) SetRollingCap(ctx context.Context, _ domain.Principal, req kernel.SetRollingCapRequest) (domain.BudgetPolicy, error) {

@@ -1555,7 +1555,8 @@ func TestCLIRulesDecideAutoChanges(t *testing.T) {
 			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[1]}); err != nil {
 				t.Fatal(err)
 			}
-			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[0], FollowUpDossierID: &failureIDs[1]}); err != nil {
+			artifactEvidence := domain.SHA256Hex([]byte("art-" + string(failureIDs[0])))
+			if err := svc.ReportDefect(ctx, alice, kernel.DefectReport{DossierID: failureIDs[0], EvidenceSHA256: &artifactEvidence}); err != nil {
 				t.Fatal(err)
 			}
 

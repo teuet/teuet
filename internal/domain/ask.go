@@ -16,11 +16,6 @@ const (
 	ReworkCapAskPrefix        = "rework_cap:"
 	L2WakeBudgetAskPrefix     = "l2_wake_budget_exhausted:"
 	EscalateIntentAskPrefix   = "escalate_intent:"
-	// FixForwardNoNewTestAskPrefix marks the L3 hold Ask a reject or goal_acceptance steer on
-	// an already-merged dossier opens when its acceptance still names only checks already
-	// proved against that merged commit: the owner is told why rework would prove nothing,
-	// not asked a question that blocks it.
-	FixForwardNoNewTestAskPrefix = "fix_forward_no_new_test:"
 
 	// PlatformRefusedAskPrefix marks the L3 hold Ask of an item whose content the model
 	// platforms refuse; the role and the item ID follow.
@@ -50,7 +45,7 @@ const L3RetryReason = "l3_retry"
 
 // HoldAsk reports whether ask explains an L3 hold to the owner. It ends with the hold.
 func HoldAsk(ask Ask) bool {
-	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, FixForwardNoNewTestAskPrefix, PlatformRefusedAskPrefix, UnknownModelAskPrefix)
+	return hasAnyPrefix(ask, ReworkCapAskPrefix, L2WakeBudgetAskPrefix, EscalateIntentAskPrefix, PlatformRefusedAskPrefix, UnknownModelAskPrefix)
 }
 
 // AskBlocksWork reports whether an ask should hold a dossier on WaitHuman and keep its work

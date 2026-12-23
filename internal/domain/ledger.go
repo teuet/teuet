@@ -398,6 +398,7 @@ const (
 	EventDossierBudgetRaised   EventKind = "dossier.budget_raised"
 	EventDossierRetitled       EventKind = "dossier.retitled"
 	EventIntentRevised         EventKind = "dossier.intent_revised"
+	EventDossierReopened       EventKind = "dossier.reopened"
 	EventDossierStateChanged   EventKind = "dossier.state_changed"
 	EventDossierWaitingChanged EventKind = "dossier.waiting_changed"
 	EventDossierAutoParked     EventKind = "dossier.auto_parked"
@@ -444,8 +445,8 @@ const (
 	// on a delivery and then passed on L0's one re-run (SPEC §4.5): a passive record
 	// for L3, not an Ask, so it never gates waitingForAsk or reaches the owner's Needs-you list.
 	EventProbeFlakyNoted EventKind = "probe.flaky_noted"
-	// EventPostMergeRegressionDisposed records the owner's answer to a post_merge_regression
-	// Ask (SPEC §4.5): no_action or file_fix_forward, either way disposing of
+	// EventPostMergeRegressionDisposed records the owner's no_action answer to a post_merge_regression
+	// Ask (SPEC §4.5), disposing of
 	// the failed post-merge evidence so acceptance stops treating it as pending and the merged
 	// delivery can reach confirmed on its other evidence.
 	EventPostMergeRegressionDisposed EventKind = "probe.post_merge_regression_disposed"

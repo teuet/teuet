@@ -135,7 +135,8 @@ func (f *ruleTestFixture) seedFailures(n int) []domain.ID {
 	// Three defects across two items satisfy recurrence threshold.
 	check(f.t, f.svc.ReportDefect(ctx, f.owner, DefectReport{DossierID: ids[0]}))
 	check(f.t, f.svc.ReportDefect(ctx, f.owner, DefectReport{DossierID: ids[1]}))
-	check(f.t, f.svc.ReportDefect(ctx, f.owner, DefectReport{DossierID: ids[0], FollowUpDossierID: &ids[1]}))
+	artifactEvidence := artifact(domain.ArtifactCommit, "delivery-0").SHA256
+	check(f.t, f.svc.ReportDefect(ctx, f.owner, DefectReport{DossierID: ids[0], EvidenceSHA256: &artifactEvidence}))
 	return ids
 }
 

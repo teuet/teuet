@@ -96,6 +96,14 @@ type defectCommand interface {
 	ReportDefect(context.Context, domain.Principal, kernel.DefectReport) error
 }
 
+type reopenCommand interface {
+	ReopenDossier(context.Context, domain.Principal, kernel.ReopenRequest) (domain.Dossier, error)
+}
+
+type closeAsRightCommand interface {
+	CloseAsRight(context.Context, domain.Principal, kernel.CloseAsRightRequest) (domain.Dossier, error)
+}
+
 type capCommand interface {
 	SetRollingCap(context.Context, domain.Principal, kernel.SetRollingCapRequest) (domain.BudgetPolicy, error)
 }
@@ -140,6 +148,10 @@ func (rt router) writes() {
 	post(rt, "POST /api/v1/dossiers/{id}/title", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req editFieldsRequest) (domain.Dossier, error) {
 		return svc.RetitleDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Title, req.GoalFields)
 	})
+	command(rt, "POST /api/v1/dossiers/{id}/reopen", planners, optionalCommand(svc, reopenCommand.ReopenDossier),
+		func(req *kernel.ReopenRequest) *domain.ID { return &req.DossierID })
+	command(rt, "POST /api/v1/dossiers/{id}/close-as-right", planners, optionalCommand(svc, closeAsRightCommand.CloseAsRight),
+		func(req *kernel.CloseAsRightRequest) *domain.ID { return &req.DossierID })
 	rt.handle("POST /api/v1/dossiers/{id}/steer", viewers, rt.applySteer)
 	post(rt, "POST /api/v1/verdicts", planners|run, rt.recordVerdict)
 	command(rt, "POST /api/v1/verdicts/{id}/deny", human, svc.DenyVerdict,

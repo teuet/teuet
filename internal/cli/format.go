@@ -267,6 +267,9 @@ func formatDossier(view domain.DossierView, now time.Time) string {
 	} else {
 		fmt.Fprintf(&b, "  State:      %s\n", d.State)
 	}
+	if view.ReopenedCount > 0 {
+		fmt.Fprintf(&b, "  Reopened:   %d\n", view.ReopenedCount)
+	}
 	if d.Deadline != nil {
 		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(deadlineText(d.Deadline)))
 	}

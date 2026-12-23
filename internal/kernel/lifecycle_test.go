@@ -662,8 +662,7 @@ func TestTerminalDossiersAndDefects(t *testing.T) {
 				return err
 			}))
 			equal(t, "terminal run rejected", enq.Queued, false)
-			follow := f.create()
-			req := DefectReport{DossierID: d.ID, FollowUpDossierID: &follow.ID}
+			req := DefectReport{DossierID: d.ID}
 			err := f.svc.ReportDefect(t.Context(), owner, req)
 			if confirmed {
 				check(t, err)
@@ -672,7 +671,6 @@ func TestTerminalDossiersAndDefects(t *testing.T) {
 				equal(t, "defect replay", len(f.db.tx.events), before)
 				rows := unwrap(f.svc.Audit(t.Context(), store.AuditFilter{DossierID: &d.ID, Kinds: []domain.EventKind{domain.EventDefectReported}}))(t)
 				equal(t, "defect recorded", len(rows), 1)
-				equal(t, "defect points to follow-up", rows[0].Detail.RelatedIDs[0], follow.ID)
 			} else {
 				equal(t, "defect only applies to confirmed", errors.Is(err, ErrInvalid), true)
 			}
