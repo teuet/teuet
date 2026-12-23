@@ -34,6 +34,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Select the ledger by Git checkout and finish team onboarding with one `teuet join`, including runtime setup, branch protection, and a background service named for the profile.
 
 - `concurrency` in `node.json` is now optional and defaults to automatic (`0` or omitted): model runs start while a pool may take work and system memory has headroom, builds and tests share the process's live CPU set across active runs (at least 2 cores each) at lower scheduling priority so heartbeats keep going, and the Fleet view and `teuet node doctor` show what the running node reports to limit runs at once. A changed limit applies at the next heartbeat even while a new runtime in the same file still qualifies, and `teuet node run --once` fails with the reason when no model run may start.
+- A runtime added to `node.json` of a running node takes work at once. A heartbeat sent while it qualified retired its pool, and it then waited up to ten minutes for the next probe.
 
 - `teuet status` replaces `teuet now`, which is removed. It shows what needs you, stopped, runs and waits, and the
   quota, with one line for each item: title, short ID, reason, age, what comes next and the command. `--all` shows

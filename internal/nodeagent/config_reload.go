@@ -298,6 +298,20 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 		a.recordConfigError(data, true, errors.New("plugin host is required to qualify runtimes"))
 		return
 	}
+	// A joining pool is probed before the switch below. Heartbeats must name it by then.
+	var joining []domain.ID
+	for _, spec := range needQualify {
+		if spec.PoolID != "" {
+			joining = append(joining, spec.PoolID)
+		}
+	}
+	setJoining := func(ids []domain.ID) {
+		a.mu.Lock()
+		a.joiningPools = ids
+		a.mu.Unlock()
+	}
+	setJoining(joining)
+	defer setJoining(nil)
 	closeStaged := func() {
 		for _, rt := range staged {
 			_ = rt.Close()

@@ -176,6 +176,7 @@ type agent struct {
 	startConfig      NodeConfig // node.json at startup, the base for needsRestart
 	reloadMu         sync.Mutex
 	reloads          sync.WaitGroup
+	joiningPools     []domain.ID // pools a reload is about to add, guarded by mu
 	lastConfigBytes  []byte
 	lastConfigExists bool
 	lastConfigErrKey string
@@ -3008,6 +3009,8 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 			poolIDs = append(poolIDs, id)
 		}
 	}
+	// L0 retires a pool that is missing here and forgets its probe.
+	poolIDs = append(poolIDs, a.joiningPools...)
 	hosting := a.cfg.HostL3 != nil
 	configErr := a.configError
 	if a.leaseError != "" {

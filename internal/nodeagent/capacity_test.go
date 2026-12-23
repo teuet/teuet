@@ -686,6 +686,10 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 				if len(last.Leases) != 2 || !strings.HasPrefix(last.RunLimit, "nothing (automatic") || !slices.Equal(last.Runtimes, []string{"alice"}) {
 					t.Fatalf("while bob qualifies: %d leases, limit %q, runtimes %v", len(last.Leases), last.RunLimit, last.Runtimes)
 				}
+				// L0 retires a pool that a heartbeat leaves out, and its first probe comes before the switch.
+				if !slices.Equal(last.PoolIDs, []domain.ID{"pool-alice", "pool-bob"}) {
+					t.Fatalf("while bob qualifies: pools %v, want the joining one too", last.PoolIDs)
+				}
 				if name == "shut down" {
 					return // stop must end the qualification
 				}
