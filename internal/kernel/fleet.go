@@ -1969,6 +1969,25 @@ func (c command) holdForWakeBudget(d domain.Dossier) (domain.Dossier, error) {
 	return d, c.openHoldAsk(d, domain.L2WakeBudgetAskPrefix+string(d.ID), l3HoldAskQuestion(d, "L2 wake budget exhausted"), "retry")
 }
 
+// holdForRefusal holds the item on L3 after the model platforms refused it in role (SPEC §4.5).
+func (c command) holdForRefusal(d domain.Dossier, role domain.RunRole) error {
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked || d.WaitingOn == domain.WaitL3 {
+		return nil
+	}
+	vendors, err := dispatch.RefusedVendors(c.ctx, c.tx, d.ID, role)
+	if err != nil {
+		return err
+	}
+	if _, err := c.setWaiting(d, domain.WaitL3, dispatch.PlatformRefused); err != nil {
+		return err
+	}
+	question := fmt.Sprintf("The platform refused %q in the %s role for safety reasons. Vendors that refused: %s. "+
+		"No other vendor gets it without your decision. The content was not changed. "+
+		"Retry offers the same content again, also to these vendors. Retry or cancel?",
+		d.Intent.Goal, role, strings.Join(vendors, ", "))
+	return c.openHoldAsk(d, dispatch.RefusedAskKey(d.ID, role), question, "retry", "cancel")
+}
+
 // openHoldAsk opens, as L0, the Ask that tells the owner why the item is held.
 func (c command) openHoldAsk(d domain.Dossier, key, question string, options ...string) error {
 	c.actor = l0
@@ -2080,6 +2099,9 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 		return res, err
 	}
 	d := *dp
+	if res.Cause == dispatch.PlatformRefused {
+		return res, c.holdForRefusal(d, req.Role)
+	}
 	if res.Queued {
 		if d.WaitingOn != domain.WaitNone {
 			if _, err := c.setWaiting(d, domain.WaitNone, "run_queued"); err != nil {

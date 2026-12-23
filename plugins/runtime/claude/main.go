@@ -379,6 +379,7 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		resultError     bool
 		assistantText   strings.Builder
 		resultText      string
+		refusal         *plugin.RuntimeError // set while the last message of the run is a refusal
 	)
 	// Claude's stream carries the running total. Prefer the result-row count over
 	// the summed assistant usage, and skip a second copy of the same total.
@@ -419,6 +420,9 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 		switch row.Type {
 		case "assistant":
 			if row.Message != nil {
+				if row.ParentToolUseID == "" { // the run's own message, not a subagent's
+					refusal = claudeRefusal(row)
+				}
 				if row.Message.Usage != nil {
 					assistantTokens += row.Message.Usage.totalTokens()
 					hasAssistant = true
@@ -485,7 +489,11 @@ func (a *claudeAdapter) run(ctx context.Context, req plugin.StartRequest, sessio
 	}
 	combinedErr := strings.TrimSpace(strings.Join(errParts, "\n"))
 
-	if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
+	if refusal != nil {
+		if err := emit(plugin.Event{Error: refusal}); err != nil {
+			return err
+		}
+	} else if rtErr := plugin.ClassifyRuntimeError(exitCode, combinedErr, a.currentTime()); rtErr != nil {
 		if err := emit(plugin.Event{Error: rtErr}); err != nil {
 			return err
 		}
@@ -535,7 +543,15 @@ type claudeStreamRow struct {
 	CostUSD      *float64        `json:"cost_usd"`
 	Usage        *claudeUsage    `json:"usage"`
 	Error        json.RawMessage `json:"error"`
-	Message      *struct {
+	// ParentToolUseID names the call that started the subagent a row belongs to.
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	Message         *struct {
+		StopReason  string `json:"stop_reason"`
+		StopDetails *struct {
+			Type        string `json:"type"`
+			Category    string `json:"category"`
+			Explanation string `json:"explanation"`
+		} `json:"stop_details"`
 		Usage   *claudeUsage `json:"usage"`
 		Content []struct {
 			Type      string          `json:"type"`
@@ -546,6 +562,17 @@ type claudeStreamRow struct {
 			Input     json.RawMessage `json:"input"`
 		} `json:"content"`
 	} `json:"message"`
+}
+
+// claudeRefusal returns the platform refusal an assistant row reports, or nil. The CLI writes
+// such a row only when it gives up: a response it continues after has no stop_reason here.
+func claudeRefusal(row claudeStreamRow) *plugin.RuntimeError {
+	details := row.Message.StopDetails
+	if row.Message.StopReason != "refusal" || details == nil || details.Type != "refusal" {
+		return nil
+	}
+	msg := fmt.Sprintf("the platform refused the content (%s): %s", details.Category, details.Explanation)
+	return &plugin.RuntimeError{Class: plugin.ErrorRefused, Message: msg[:min(len(msg), 1024)]}
 }
 
 // claudeProgress names an assistant row (message or tool call) or a user row

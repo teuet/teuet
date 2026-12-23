@@ -219,7 +219,7 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, invalid("unknown receipt outcome")
 	}
 	switch req.ErrorClass {
-	case "", "quota", "auth", "environment", "failure", string(domain.FailureVerificationDefect):
+	case "", "quota", "auth", "environment", "failure", string(plugin.ErrorRefused), string(domain.FailureVerificationDefect):
 	default:
 		return receiptEvidence{}, invalid("unknown receipt error class")
 	}
@@ -1048,7 +1048,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		}
 		return c.tx.Dossier(c.ctx, d.ID)
 	}
-	// quota, environment, and auth failures are kernel-classified without consuming rework budget.
+	// quota, environment, auth and refused failures are kernel-classified without consuming rework budget.
 	pools, err := c.currentPools()
 	if err != nil {
 		return domain.Dossier{}, err
@@ -1095,7 +1095,7 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		}
 	}
 
-	// Enforce SPEC §4.5–§4.6: quota/environment/auth never consume
+	// Enforce SPEC §4.5–§4.6: quota/environment/auth/refused never consume
 	// rework budget.
 	res.Attempt.CountsAgainstBudget = false
 	saved, err := c.appendAttempt(d, res.Attempt, req.ErrorClass)
@@ -1103,6 +1103,11 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 		return domain.Dossier{}, err
 	}
 	switch {
+	case res.PlatformRefused:
+		if err := c.holdForRefusal(saved, run.Role); err != nil {
+			return domain.Dossier{}, err
+		}
+		return c.tx.Dossier(c.ctx, saved.ID)
 	case res.EnvironmentStop != "":
 		if err := c.stopForEnvironment(saved, res.EnvironmentStop); err != nil {
 			return domain.Dossier{}, err

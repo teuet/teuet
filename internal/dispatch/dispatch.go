@@ -179,6 +179,9 @@ type KernelFailureResult struct {
 	RequeuedRun    *domain.Run
 	OpenPoolID     *domain.ID
 	MergeRetryStop string
+	// PlatformRefused reports that a second vendor refused the item in this role, or that no
+	// other vendor can take it: the kernel asks the owner instead of queuing a run (SPEC §4.5).
+	PlatformRefused bool
 	// EnvironmentStop, when set, reports that consecutive environment failures hit
 	// the circuit-breaker threshold: the kernel parks the dossier (with a backoff
 	// reactivation) instead of leasing yet another doomed retry (SPEC §4.6).

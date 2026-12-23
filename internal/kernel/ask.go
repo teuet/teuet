@@ -109,6 +109,7 @@ var reservedAskRootCausePrefixes = []string{
 	domain.L2WakeBudgetAskPrefix,
 	domain.EscalateIntentAskPrefix,
 	domain.FixForwardNoNewTestAskPrefix,
+	domain.PlatformRefusedAskPrefix,
 	domain.PostMergeRegressionAskPrefix,
 	domain.ExternalChangeAskPrefix,
 	outcomeUnknownAskPrefix,
@@ -514,7 +515,7 @@ type delegatedAnswer struct {
 // rerun_check on a post-merge regression Ask: that runs the check again and decides nothing.
 // It may answer retry on an escalate_intent or l2_wake_budget_exhausted Ask with its own
 // token (it can end that hold with a steer anyway). It may choose the other options on a post-merge regression Ask, or retry on a rework_cap
-// Ask (at most twice per goal revision), only under an acceptance grant that would let its
+// or platform_refused Ask (at most twice per goal revision), only under an acceptance grant that would let its
 // approval confirm the item (SPEC §4.5); that answer is returned so it is recorded with the grant.
 func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswer, error) {
 	if c.actor.Kind == domain.PrincipalHuman {
@@ -530,7 +531,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if owner != ask.Addressee || req.VerdictID != nil {
 		return nil, ErrForbidden
 	}
-	isReworkCap := strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix)
+	needsGrant := retryNeedsGrant(ask.RootCauseKey)
 	switch {
 	case isEscalated(ask.RootCauseKey):
 		if req.Option != "retry" {
@@ -541,7 +542,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 		if req.Option == postMergeRerunOption {
 			return nil, nil
 		}
-	case isReworkCap:
+	case needsGrant:
 		if req.Option != "retry" {
 			return nil, ErrForbidden
 		}
@@ -558,7 +559,7 @@ func (c command) requireAnswerer(ask domain.Ask, req AskAnswer) (*delegatedAnswe
 	if !hasText(req.Reason) {
 		return nil, invalid("an L3 answering under a grant must give a reason")
 	}
-	if isReworkCap {
+	if needsGrant {
 		if err := c.checkL3RetryLimit(ask); err != nil {
 			return nil, err
 		}
@@ -572,6 +573,12 @@ func isEscalated(key string) bool {
 	return strings.HasPrefix(key, domain.EscalateIntentAskPrefix) || strings.HasPrefix(key, domain.L2WakeBudgetAskPrefix)
 }
 
+// retryNeedsGrant reports whether the L3 may answer retry only under a grant that would let its
+// approval confirm the item.
+func retryNeedsGrant(key string) bool {
+	return strings.HasPrefix(key, domain.ReworkCapAskPrefix) || strings.HasPrefix(key, domain.PlatformRefusedAskPrefix)
+}
+
 func (c command) checkL3RetryLimit(ask domain.Ask) error {
 	retries, err := c.l3ReworkRetries(ask.DossierIDs[0])
 	if err != nil {
@@ -583,7 +590,7 @@ func (c command) checkL3RetryLimit(ask domain.Ask) error {
 	return nil
 }
 
-// l3ReworkRetries counts how many rework_cap, escalate_intent and l2_wake_budget_exhausted
+// l3ReworkRetries counts how many rework_cap, platform_refused, escalate_intent and l2_wake_budget_exhausted
 // Ask retries an L3 has recorded for dossierID in its current goal revision.
 func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	asks, err := c.tx.Asks(c.ctx, &dossierID)
@@ -592,7 +599,7 @@ func (c command) l3ReworkRetries(dossierID domain.ID) (int, error) {
 	}
 	retryAsk := make(map[domain.ID]bool)
 	for _, ask := range asks {
-		if (strings.HasPrefix(ask.RootCauseKey, domain.ReworkCapAskPrefix) || isEscalated(ask.RootCauseKey)) &&
+		if (retryNeedsGrant(ask.RootCauseKey) || isEscalated(ask.RootCauseKey)) &&
 			ask.AnswerOption != nil && *ask.AnswerOption == "retry" {
 			retryAsk[ask.ID] = true
 		}

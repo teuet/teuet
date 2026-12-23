@@ -395,7 +395,8 @@ func filterArms(
 	if dossier != nil {
 		targets, capabilities = dossier.RepoTargets, dossier.RequiredCapabilities
 	}
-	entries := routingEntries(slices.Concat(capabilities, exclude))
+	// Parsed apart: an exclusion may contradict the runtime an item names for its worker.
+	entries := slices.Concat(routingEntries(capabilities), routingEntries(exclude))
 	rebase := role == domain.RunWorker && raised
 	for _, stage := range []struct {
 		rejection Rejection
@@ -637,7 +638,11 @@ func VendorWait(ctx context.Context, r store.Reader, d domain.Dossier, run domai
 			returning[p.ID] = true
 		}
 	}
-	arms := filterArms(nodes, pools, &d, run.Role, raised, "", inFlight, now, nil, returning).survivors
+	exclude, err := runExclusions(ctx, r, run, pools)
+	if err != nil {
+		return "", err
+	}
+	arms := filterArms(nodes, pools, &d, run.Role, raised, "", inFlight, now, exclude, returning).survivors
 	if _, held := rule.hold(arms, now.Sub(run.StartedAt)); !held {
 		return "", nil
 	}
@@ -677,13 +682,17 @@ func CapacityWait(ctx context.Context, r store.Reader, d *domain.Dossier, run do
 	if err != nil {
 		return time.Time{}, err
 	}
+	exclude, err := runExclusions(ctx, r, run, pools)
+	if err != nil {
+		return time.Time{}, err
+	}
 	all := make(map[domain.ID]bool, len(pools))
 	for _, p := range pools {
 		all[p.ID] = true
 	}
 	var until time.Time
 	open := false
-	for _, arm := range filterArms(nodes, pools, d, run.Role, raised, "", nil, now, nil, all).survivors {
+	for _, arm := range filterArms(nodes, pools, d, run.Role, raised, "", nil, now, exclude, all).survivors {
 		if returning[arm.pool.ID] {
 			return domain.UTC(*arm.pool.ResetsAt), nil
 		}

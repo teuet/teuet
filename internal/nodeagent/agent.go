@@ -1662,19 +1662,23 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	execErr := execute(startReq)
 	// A resume that ended with an error before any Output, Progress or Usage event means the
 	// vendor no longer knows the session: start a new one once, in the same run and
-	// worktree. Failing again is an environment failure, not rework (SPEC §8.7).
-	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !sawWork.Load() &&
+	// worktree. Failing again is an environment failure, not rework (SPEC §8.7). A platform
+	// refusal is no lost session: it stays the result, before and after the new start (§8.5).
+	refused := func() bool { return rtErr != nil && rtErr.Class == plugin.ErrorRefused }
+	if startReq.SessionID != "" && (execErr != nil || rtErr != nil) && !refused() && !sawWork.Load() &&
 		runCtx.Err() == nil && context.Cause(ctx) != errRunEnded {
 		startReq.SessionID, startReq.Prompt = "", freshPrompt
 		receipt.SessionID, rtErr, exitCode = "", nil, 0
 		tee.writeLine("teuet: resume failed; starting a new session")
 		stream.writeLine("teuet: resume failed; starting a new session")
 		execErr = execute(startReq)
-		if rtErr != nil && execErr == nil {
-			execErr = fmt.Errorf("new session after failed resume: %s", rtErr.Message)
-		}
-		if execErr != nil {
-			rtErr = nil
+		if !refused() {
+			if rtErr != nil && execErr == nil {
+				execErr = fmt.Errorf("new session after failed resume: %s", rtErr.Message)
+			}
+			if execErr != nil {
+				rtErr = nil
+			}
 		}
 	}
 	if context.Cause(ctx) == errRunEnded {
