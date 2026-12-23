@@ -3,8 +3,6 @@ package plugin
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/teuet/teuet/internal/merge"
 )
 
 const (
@@ -53,155 +52,74 @@ func fakePublisherBinary(t *testing.T) string {
 	return fakePubBin
 }
 
-// pubRepo is a local repository with a base commit and two candidate commits.
-type pubRepo struct {
-	path, base string
-	commits    map[string]string
+// newPubRepo is a local checkout with one commit.
+func newPubRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "-c", "user.name=bob", "-c", "user.email=bob@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+	return dir
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=bob", "GIT_AUTHOR_EMAIL=bob@example.invalid",
-		"GIT_COMMITTER_NAME=bob", "GIT_COMMITTER_EMAIL=bob@example.invalid")
-	raw, err := cmd.CombinedOutput()
+	out, err := merge.RunGit(t.Context(), dir, args...)
 	if err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, raw)
+		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(raw))
+	return strings.TrimSpace(out)
 }
 
-func newPubRepo(t *testing.T) pubRepo {
-	t.Helper()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q")
-	commit := func(name string) string {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, dir, "add", name)
-		gitIn(t, dir, "commit", "-q", "-m", name)
-		return gitIn(t, dir, "rev-parse", "HEAD")
-	}
-	r := pubRepo{path: dir, base: commit("base")}
-	r.commits = map[string]string{"first": commit("first"), "second": commit("second")}
-	return r
-}
-
-// pubBackend runs one publisher: the fake with its controls, or an external command.
+// pubBackend is a check of the fake in one form, with the fake's controls.
 type pubBackend struct {
-	t      *testing.T
-	bin    string
-	dir    string // fake state directory; empty for an external publisher
-	form   string // DeliveryCommit or DeliveryFiles
-	target string // one per form: the state of an external publisher outlives a case
-	repo   pubRepo
-	client *CommandPublisher
+	*publisherRun
+	t        *testing.T
+	bin, env string
+	state    string // the fake's directory
 }
 
-func newPubBackend(t *testing.T, external bool, form string, repo pubRepo) *pubBackend {
+func newPubBackend(t *testing.T, form, repo string) *pubBackend {
 	t.Helper()
-	b := &pubBackend{t: t, form: form, target: pubTarget, repo: repo}
+	b := &pubBackend{t: t, bin: fakePublisherBinary(t), state: t.TempDir()}
+	b.env = "TEUET_FAKE_PUBLISHER_DIR=" + b.state
+	target := pubTarget
 	if form == DeliveryFiles {
-		b.target = pubSite
+		target = pubSite
 	}
-	if external {
-		b.bin = os.Getenv("TEUET_TEST_PUBLISHER")
-		b.client = NewCommandPublisher(b.bin)
-		return b
+	check := PublisherCheck{Client: NewCommandPublisher("env", b.env, b.bin), Target: target, Repository: repo, OpID: "op-alice", Publish: true}
+	run, err := check.prepare(t.Context(), t.TempDir(), form)
+	if err != nil {
+		t.Fatal(err)
 	}
-	b.bin, b.dir = fakePublisherBinary(t), t.TempDir()
-	b.client = NewCommandPublisher("env", b.fakeDir(), b.bin) // t.Setenv would rule out parallel cases
+	b.publisherRun = run
 	return b
 }
 
-func (b *pubBackend) fakeDir() string { return "TEUET_FAKE_PUBLISHER_DIR=" + b.dir }
-
-// delivery is finished work in the form under test. Another text is other content.
-func (b *pubBackend) delivery(text string) *PublisherDelivery {
+func (b *pubBackend) mustPublish(content int) PublisherReply {
 	b.t.Helper()
-	sum := sha256.Sum256([]byte(text))
-	d := &PublisherDelivery{SHA256: hex.EncodeToString(sum[:])}
-	if b.form == DeliveryCommit {
-		d.Commit = &PublisherCommit{Repository: b.repo.path, ID: b.repo.commits[text], Base: b.repo.base}
-		return d
-	}
-	d.Files = &PublisherFiles{Path: b.t.TempDir()}
-	for name, content := range map[string]string{"index.txt": text, "sub/bob.txt": "bob"} {
-		file := filepath.Join(d.Files.Path, name)
-		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(content), 0o444)); err != nil {
-			b.t.Fatal(err)
-		}
-	}
-	return d
-}
-
-func (b *pubBackend) publishReq(op, text string) PublisherRequest {
-	return PublisherRequest{Op: PublisherPublish, OpID: op, Target: b.target, Delivery: b.delivery(text)}
-}
-
-func (b *pubBackend) queryReq(op string) PublisherRequest {
-	req := PublisherRequest{Op: PublisherQuery, OpID: op, Target: b.target}
-	if b.form == DeliveryCommit {
-		req.Repository = b.repo.path
-	} else {
-		req.ObservePath = b.t.TempDir()
-	}
-	return req
-}
-
-// observe queries a files change and returns the reply and what the target holds now.
-func (b *pubBackend) observe(op string) (PublisherReply, map[string]string) {
-	b.t.Helper()
-	req := b.queryReq(op)
-	reply, err := b.client.Query(b.t.Context(), req)
+	reply, err := b.publish(b.t.Context(), content)
 	if err != nil {
-		b.t.Fatalf("query: %v", err)
+		b.t.Fatal(err)
 	}
-	held := map[string]string{}
-	for _, name := range []string{"index.txt", "sub/bob.txt"} {
-		raw, err := os.ReadFile(filepath.Join(req.ObservePath, name))
-		if err != nil {
-			b.t.Fatal(err)
-		}
-		held[name] = string(raw)
-	}
-	return reply, held
+	return reply
 }
 
-func (b *pubBackend) handshake() Handshake {
+func (b *pubBackend) mustQuery(want PublisherState) (PublisherReply, PublisherRequest) {
 	b.t.Helper()
-	out, _ := b.raw(b.queryReq("op-alice-hs"))
-	first, _, _ := strings.Cut(out, "\n")
-	var hs Handshake
-	if err := json.Unmarshal([]byte(first), &hs); err != nil {
-		b.t.Fatalf("handshake %q: %v", first, err)
+	reply, req, err := b.query(b.t.Context())
+	if err != nil || reply.State != want {
+		b.t.Fatalf("query = %+v, %v, want state %s", reply, err, want)
 	}
-	return hs
+	return reply, req
 }
 
-func (b *pubBackend) publish(op, text string) PublisherReply {
-	b.t.Helper()
-	r, err := b.client.Publish(b.t.Context(), b.publishReq(op, text))
-	if err != nil {
-		b.t.Fatalf("publish: %v", err)
-	}
-	return r
-}
+// control plays the external side for the change of this run.
+func (b *pubBackend) control(args ...string) { b.controlRaw(append(args, b.target, b.opID)...) }
 
-func (b *pubBackend) query(op string) PublisherReply {
-	b.t.Helper()
-	r, err := b.client.Query(b.t.Context(), b.queryReq(op))
-	if err != nil {
-		b.t.Fatalf("query: %v", err)
-	}
-	return r
-}
-
-func (b *pubBackend) control(args ...string) {
+func (b *pubBackend) controlRaw(args ...string) {
 	b.t.Helper()
 	cmd := exec.Command(b.bin, args...)
-	cmd.Env = append(os.Environ(), b.fakeDir())
+	cmd.Env = append(os.Environ(), b.env)
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		b.t.Fatalf("control %v: %v: %s", args, err, raw)
 	}
@@ -212,10 +130,7 @@ func (b *pubBackend) raw(req PublisherRequest) (string, string) {
 	b.t.Helper()
 	payload, _ := json.Marshal(req)
 	cmd := exec.Command(b.bin)
-	cmd.Env = append(os.Environ(), "TEUET_FAKE_PUBLISHER_TOKEN=token-alice-secret")
-	if b.dir != "" {
-		cmd.Env = append(cmd.Env, b.fakeDir())
-	}
+	cmd.Env = append(os.Environ(), "TEUET_FAKE_PUBLISHER_TOKEN=token-alice-secret", b.env)
 	cmd.Stdin = bytes.NewReader(append(payload, '\n'))
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -223,188 +138,162 @@ func (b *pubBackend) raw(req PublisherRequest) (string, string) {
 	return out.String(), errOut.String()
 }
 
-func (b *pubBackend) changeRecord(op string) map[string]any {
+// wantEffects compares the fake's record: how often content took effect and what it holds.
+func (b *pubBackend) wantEffects(updates, content int) {
 	b.t.Helper()
-	raw, err := os.ReadFile(filepath.Join(b.dir, "changes", refFor(b.target, op)+".json"))
+	files, _ := filepath.Glob(filepath.Join(b.state, "changes", "*.json"))
+	if len(files) != 1 {
+		b.t.Fatalf("changes %v, want one", files)
+	}
+	raw, err := os.ReadFile(files[0])
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	var rec map[string]any
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		b.t.Fatal(err)
+	var record struct {
+		Updates  int               `json:"updates"`
+		Delivery PublisherDelivery `json:"delivery"`
 	}
-	return rec
+	if err := json.Unmarshal(raw, &record); err != nil || record.Updates != updates || record.Delivery.SHA256 != b.deliveries[content].SHA256 {
+		b.t.Fatalf("record %s, want %d updates and content %d", raw, updates, content)
+	}
 }
 
-// refFor mirrors the fake's external reference so a test can find its state file.
-func refFor(target, op string) string {
-	sum := sha256.Sum256([]byte(target + "\x00" + op))
-	return "change-" + hex.EncodeToString(sum[:6])
+// publisherOutsideCases show each rule of publisherOutsideRules with the fake's controls.
+var publisherOutsideCases = map[string]func(t *testing.T, b *pubBackend){
+	"a commit merged unchanged is in the repository": func(t *testing.T, b *pubBackend) {
+		b.mustPublish(0)
+		b.control("merge", "unchanged")
+		got, _ := b.mustQuery(PublisherCommitted)
+		if got.ObservedCommit != b.deliveries[0].Commit.ID || got.ResultRef == "" {
+			t.Fatalf("query = %+v", got)
+		}
+		gitIn(t, b.repository, "cat-file", "-e", got.ObservedCommit+"^{commit}")
+	},
+	"a commit merged with changes is fetched into the repository": func(t *testing.T, b *pubBackend) {
+		b.mustPublish(0)
+		b.control("merge", "squash")
+		got, _ := b.mustQuery(PublisherCommitted)
+		sent := b.deliveries[0].Commit.ID
+		if got.ObservedCommit == sent {
+			t.Fatalf("query = %+v, want a rewritten commit", got)
+		}
+		if a, c := gitIn(t, b.repository, "rev-parse", got.ObservedCommit+"^{tree}"), gitIn(t, b.repository, "rev-parse", sent+"^{tree}"); a != c {
+			t.Fatalf("tree %s, want %s", a, c)
+		}
+	},
+	"a commit others added to an open change is reported": func(t *testing.T, b *pubBackend) {
+		b.mustPublish(0)
+		added := b.deliveries[1].Commit.ID
+		b.control("push", added)
+		if got, _ := b.mustQuery(PublisherSubmitted); got.ObservedCommit != added {
+			t.Fatalf("query = %+v, want observed_commit %s", got, added)
+		}
+	},
+	"published files and later edits are written into observe_path": func(t *testing.T, b *pubBackend) {
+		nested := filepath.Join(b.deliveries[1].Files.Path, "sub", "bob.txt")
+		if err := errors.Join(os.Mkdir(filepath.Dir(nested), 0o755), os.WriteFile(nested, []byte("bob"), 0o444)); err != nil {
+			t.Fatal(err)
+		}
+		sent, _, err := HashDir(b.deliveries[1].Files.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.mustPublish(0)
+		b.mustPublish(1)
+		b.control("merge", "unchanged")
+		released, req := b.mustQuery(PublisherCommitted)
+		if held, _, err := HashDir(req.ObservePath); err != nil || held != sent || released.ResultRef == "" {
+			t.Fatalf("query = %+v, target holds %s, %v, want %s", released, held, err, sent)
+		}
+		b.control("edit", publisherCheckFile)
+		edited, req := b.mustQuery(PublisherCommitted)
+		text, err := os.ReadFile(filepath.Join(req.ObservePath, publisherCheckFile))
+		if err != nil || string(text) != "edited outside\n" || edited.ResultRef == released.ResultRef {
+			t.Fatalf("query after an outside edit = %+v, target holds %q, %v", edited, text, err)
+		}
+	},
+	"a change closed outside is rejected with a bounded reason": func(t *testing.T, b *pubBackend) {
+		b.mustPublish(0)
+		b.control("reject", strings.Repeat("no ", 2000))
+		if got, _ := b.mustQuery(PublisherRejected); got.Reason == "" || len(got.Reason) > 1024 {
+			t.Fatalf("%d reason bytes", len(got.Reason))
+		}
+	},
+	"a fate that cannot be determined is unknown": func(t *testing.T, b *pubBackend) {
+		b.mustPublish(0)
+		b.control("unknown")
+		if got, _ := b.mustQuery(PublisherUnknown); got.Reason == "" {
+			t.Fatal("unknown without a reason")
+		}
+	},
+	"a change whose reply was lost is found again": func(t *testing.T, b *pubBackend) {
+		b.controlRaw("arm", "lose-reply")
+		if _, err := b.publish(t.Context(), 0); !errors.Is(err, ErrBadPublisherReply) {
+			t.Fatalf("lost reply error = %v", err)
+		}
+		if len(b.left()) != 1 {
+			t.Fatalf("left %q, want the possible change", b.left())
+		}
+		got, _ := b.mustQuery(PublisherSubmitted)
+		if again := b.mustPublish(0); again.ExternalRef != got.ExternalRef {
+			t.Fatalf("retry made another change: %+v vs %+v", again, got)
+		}
+	},
+	"a rate limit is an error and never a state": func(t *testing.T, b *pubBackend) {
+		b.controlRaw("arm", "rate-limit")
+		got, err := b.publish(t.Context(), 0)
+		var pe *PublisherError
+		if !errors.As(err, &pe) || pe.Class != "transient" || pe.RetryAfterSeconds != 30 || got.State != "" {
+			t.Fatalf("publish = %+v, %v", got, err)
+		}
+		b.mustQuery(PublisherUnknown)
+	},
+	"credentials are never printed": func(t *testing.T, b *pubBackend) {
+		out, errOut := b.raw(PublisherRequest{Op: PublisherPublish, OpID: b.opID, Target: b.target, Delivery: &b.deliveries[0]})
+		if !strings.Contains(out, `"submitted"`) || strings.Contains(out+errOut, "token-alice-secret") {
+			t.Fatalf("publisher printed %s%s", out, errOut)
+		}
+	},
 }
 
 func TestPublisherContract(t *testing.T) {
-	cases := []struct {
-		rule     string
-		form     string // empty for both
-		fakeOnly bool   // needs controls only the fake has
-		run      func(t *testing.T, b *pubBackend)
-	}{
-		{"handshake lists operations", "", false, func(t *testing.T, b *pubBackend) {
-			hs := b.handshake()
-			if err := ValidateHandshake(hs, KindPublisher); err != nil {
-				t.Fatal(err)
-			}
-			for _, op := range []string{PublisherPublish, PublisherQuery} {
-				if !slices.Contains(hs.Capabilities, op) {
-					t.Fatalf("capabilities %v lack %s", hs.Capabilities, op)
-				}
-			}
-		}},
-		{"same op_id and content takes effect once", "", false, func(t *testing.T, b *pubBackend) {
-			first, second := b.publish("op-alice-1", "first"), b.publish("op-alice-1", "first")
-			if first.State != PublisherSubmitted || first.ExternalRef == "" || first.ExternalRef != second.ExternalRef {
-				t.Fatalf("replies %+v then %+v", first, second)
-			}
-			if b.dir != "" && b.changeRecord("op-alice-1")["updates"] != float64(1) {
-				t.Fatalf("record %v, want one effect", b.changeRecord("op-alice-1"))
-			}
-		}},
-		{"same op_id with other content updates the same change", "", false, func(t *testing.T, b *pubBackend) {
-			first, second := b.publish("op-alice-2", "first"), b.publish("op-alice-2", "second")
-			if first.ExternalRef == "" || first.ExternalRef != second.ExternalRef || second.State != PublisherSubmitted {
-				t.Fatalf("replies %+v then %+v", first, second)
-			}
-			if b.dir != "" {
-				rec := b.changeRecord("op-alice-2")
-				if rec["delivery"].(map[string]any)["sha256"] != b.delivery("second").SHA256 || rec["updates"] != float64(2) {
-					t.Fatalf("record %v, want the second content applied once", rec)
-				}
-			}
-		}},
-		{"query finds the change from op_id and target alone", "", false, func(t *testing.T, b *pubBackend) {
-			if b.dir != "" { // The first publish takes effect and its reply is lost.
-				b.control("arm", "lose-reply")
-				if _, err := b.client.Publish(t.Context(), b.publishReq("op-alice-3", "first")); !errors.Is(err, ErrBadPublisherReply) {
-					t.Fatalf("lost reply error = %v", err)
-				}
-			} else {
-				b.publish("op-alice-3", "first")
-			}
-			got := b.query("op-alice-3")
-			if got.State != PublisherSubmitted || got.ExternalRef == "" {
-				t.Fatalf("query = %+v", got)
-			}
-			if again := b.publish("op-alice-3", "first"); again.ExternalRef != got.ExternalRef {
-				t.Fatalf("retry made another change: %+v vs %+v", again, got)
-			}
-		}},
-		{"unknown is not a rejection", "", false, func(t *testing.T, b *pubBackend) {
-			if got := b.query("op-bob-never"); got.State != PublisherUnknown || got.Reason == "" {
-				t.Fatalf("query of an unpublished op = %+v", got)
-			}
-			if b.dir == "" {
-				return
-			}
-			b.publish("op-bob-4", "first")
-			b.control("unknown", b.target, "op-bob-4")
-			if got := b.query("op-bob-4"); got.State != PublisherUnknown || got.Reason == "" {
-				t.Fatalf("query = %+v", got)
-			}
-		}},
-		{"committed unchanged is already in the repository", DeliveryCommit, true, func(t *testing.T, b *pubBackend) {
-			b.publish("op-alice-5", "first")
-			b.control("merge", "unchanged", b.target, "op-alice-5")
-			got := b.query("op-alice-5")
-			if got.State != PublisherCommitted || got.ObservedCommit != b.repo.commits["first"] || got.ResultRef == "" {
-				t.Fatalf("query = %+v", got)
-			}
-			gitIn(t, b.repo.path, "cat-file", "-e", got.ObservedCommit+"^{commit}")
-		}},
-		{"committed squashed is fetched into the repository", DeliveryCommit, true, func(t *testing.T, b *pubBackend) {
-			b.publish("op-alice-6", "first")
-			b.control("merge", "squash", b.target, "op-alice-6")
-			got := b.query("op-alice-6")
-			if got.State != PublisherCommitted || got.ObservedCommit == b.repo.commits["first"] {
-				t.Fatalf("query = %+v, want a rewritten commit", got)
-			}
-			gitIn(t, b.repo.path, "cat-file", "-e", got.ObservedCommit+"^{commit}")
-			if a, c := gitIn(t, b.repo.path, "rev-parse", got.ObservedCommit+"^{tree}"), gitIn(t, b.repo.path, "rev-parse", b.repo.commits["first"]+"^{tree}"); a != c {
-				t.Fatalf("tree %s, want %s", a, c)
-			}
-		}},
-		{"committed files are written into observe_path", DeliveryFiles, true, func(t *testing.T, b *pubBackend) {
-			b.publish("op-alice-11", "first")
-			b.publish("op-alice-11", "second")
-			b.control("merge", "unchanged", b.target, "op-alice-11")
-			got, held := b.observe("op-alice-11")
-			if got.State != PublisherCommitted || got.ResultRef == "" || held["index.txt"] != "second" || held["sub/bob.txt"] != "bob" {
-				t.Fatalf("query = %+v, target holds %v", got, held)
-			}
-			b.control("edit", "index.txt", b.target, "op-alice-11")
-			edited, held := b.observe("op-alice-11")
-			if edited.State != PublisherCommitted || edited.ResultRef == got.ResultRef || held["index.txt"] != "edited outside\n" || held["sub/bob.txt"] != "bob" {
-				t.Fatalf("query after an outside edit = %+v, target holds %v", edited, held)
-			}
-		}},
-		{"rejected carries untrusted bounded reason", "", true, func(t *testing.T, b *pubBackend) {
-			b.publish("op-bob-7", "first")
-			b.control("reject", strings.Repeat("no ", 2000), b.target, "op-bob-7")
-			got := b.query("op-bob-7")
-			if got.State != PublisherRejected || got.Reason == "" || len(got.Reason) > 1024 {
-				t.Fatalf("query = state %q, %d reason bytes", got.State, len(got.Reason))
-			}
-		}},
-		{"withdraw closes an open change", "", false, func(t *testing.T, b *pubBackend) {
-			pub := b.publish("op-bob-8", "first")
-			req := PublisherRequest{OpID: "op-bob-8", Target: b.target, ExternalRef: pub.ExternalRef}
-			got, err := b.client.Withdraw(t.Context(), req)
-			if errors.Is(err, ErrBadHandshake) {
-				t.Skip("withdraw is optional and not listed")
-			}
-			if err != nil || got.State != PublisherRejected {
-				t.Fatalf("withdraw = %+v, %v", got, err)
-			}
-			if q := b.query("op-bob-8"); q.State != PublisherRejected {
-				t.Fatalf("query after withdraw = %+v", q)
-			}
-		}},
-		{"an error reply is never a state", "", true, func(t *testing.T, b *pubBackend) {
-			b.control("arm", "rate-limit")
-			got, err := b.client.Publish(t.Context(), b.publishReq("op-alice-9", "first"))
-			var pe *PublisherError
-			if !errors.As(err, &pe) || pe.Class != "transient" || pe.RetryAfterSeconds != 30 || got.State != "" {
-				t.Fatalf("publish = %+v, %v", got, err)
-			}
-			if q := b.query("op-alice-9"); q.State != PublisherUnknown {
-				t.Fatalf("rate limited call took effect: %+v", q)
-			}
-		}},
-		{"credentials are never printed", "", false, func(t *testing.T, b *pubBackend) {
-			out, errOut := b.raw(b.publishReq("op-alice-10", "first"))
-			if strings.Contains(out+errOut, "token-alice-secret") {
-				t.Fatal("publisher printed its credential")
-			}
-		}},
-	}
 	repo := newPubRepo(t)
-	for _, tc := range cases {
-		for _, form := range []string{DeliveryCommit, DeliveryFiles} {
-			if tc.form != "" && tc.form != form {
+	pass := func(t *testing.T, r *publisherRun, rule publisherRule) {
+		t.Helper()
+		if got := r.check(t.Context(), rule); got.Status != RulePassed {
+			t.Fatalf("%s: %s: %s", rule.name, got.Status, got.Detail)
+		}
+	}
+	for _, form := range []string{DeliveryCommit, DeliveryFiles} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			b := newPubBackend(t, form, repo)
+			pass(t, b.publisherRun, publisherHandshakeRules[0])
+			pass(t, b.publisherRun, publisherHandshakeRules[1])
+			for _, rule := range publisherFormRules {
+				pass(t, b.publisherRun, rule)
+				switch rule.name {
+				case "the same op_id and content keeps the change":
+					b.wantEffects(1, 0)
+				case "the same op_id with other content updates the change":
+					b.wantEffects(2, 1)
+				}
+			}
+			if left := b.left(); len(left) != 0 {
+				t.Fatalf("left %q", left)
+			}
+		})
+		for _, rule := range publisherOutsideRules {
+			if rule.form != "" && rule.form != form {
 				continue
 			}
-			t.Run(tc.rule+"/"+form+"/fake", func(t *testing.T) {
+			t.Run(rule.name+"/"+form, func(t *testing.T) {
 				t.Parallel()
-				tc.run(t, newPubBackend(t, false, form, repo))
-			})
-			t.Run(tc.rule+"/"+form+"/external", func(t *testing.T) {
-				if os.Getenv("TEUET_TEST_PUBLISHER") == "" || tc.fakeOnly {
-					t.Skip("set TEUET_TEST_PUBLISHER to run this rule against another publisher")
+				show, ok := publisherOutsideCases[rule.name]
+				if !ok {
+					t.Fatal("no case shows this rule with the fake")
 				}
-				b := newPubBackend(t, true, form, repo)
-				if !slices.Contains(b.handshake().Deliveries, form) {
-					t.Skip("the publisher does not list " + form)
-				}
-				tc.run(t, b)
+				show(t, newPubBackend(t, form, repo))
 			})
 		}
 	}
@@ -413,9 +302,12 @@ func TestPublisherContract(t *testing.T) {
 			got := filepath.Join(t.TempDir(), "request")
 			client := NewCommandPublisher("sh", "-c", `printf '%s\n' "$1"; read -r line && printf '%s' "$line" >"$2"; printf '{"state":"unknown"}\n'`,
 				"publisher", `{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query"],"deliveries":["`+listed+`"]}`, got)
-			b := &pubBackend{t: t, form: form, target: pubTarget, repo: repo}
-			_, publishErr := client.Publish(t.Context(), b.publishReq("op-alice-12", "first"))
-			_, queryErr := client.Query(t.Context(), b.queryReq("op-alice-12"))
+			run, err := PublisherCheck{Client: client, Target: pubTarget, Repository: repo, OpID: "op-alice"}.prepare(t.Context(), t.TempDir(), form)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, publishErr := run.publish(t.Context(), 0)
+			_, _, queryErr := run.query(t.Context())
 			for _, err := range []error{publishErr, queryErr} {
 				var pe *PublisherError
 				if !errors.As(err, &pe) || pe.Class != "invalid" {
@@ -452,28 +344,21 @@ func TestPublisherContract(t *testing.T) {
 		}
 		for _, file := range files {
 			t.Run(strings.TrimSuffix(filepath.Base(file), ".jsonl"), func(t *testing.T) {
-				replayPublisherTranscript(t, file, newPubBackend(t, false, DeliveryCommit, repo), true)
-				if os.Getenv("TEUET_TEST_PUBLISHER") == "" {
-					return
-				}
-				if b := newPubBackend(t, true, DeliveryCommit, repo); slices.Contains(b.handshake().Deliveries, DeliveryCommit) {
-					replayPublisherTranscript(t, file, b, false)
-				}
+				replayPublisherTranscript(t, file, newPubBackend(t, DeliveryCommit, repo))
 			})
 		}
 	})
 }
 
 // replayPublisherTranscript sends each recorded request and compares the reply line.
-// An external publisher cannot be driven by controls, so it is only held to the state.
-func replayPublisherTranscript(t *testing.T, file string, b *pubBackend, exact bool) {
+func replayPublisherTranscript(t *testing.T, file string, b *pubBackend) {
 	t.Helper()
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	subst := strings.NewReplacer("$REPO", b.repo.path, "$COMMIT", b.repo.commits["first"], "$BASE", b.repo.base)
+	subst := strings.NewReplacer("$REPO", b.repository, "$COMMIT", b.deliveries[0].Commit.ID, "$BASE", b.deliveries[0].Commit.Base)
 	for _, line := range lines {
 		var step struct {
 			Control []string        `json:"control"`
@@ -484,10 +369,7 @@ func replayPublisherTranscript(t *testing.T, file string, b *pubBackend, exact b
 			t.Fatal(err)
 		}
 		if step.Control != nil {
-			if !exact {
-				t.Skip("transcript needs fake controls")
-			}
-			b.control(step.Control...)
+			b.controlRaw(step.Control...)
 			continue
 		}
 		var req PublisherRequest
@@ -504,9 +386,6 @@ func replayPublisherTranscript(t *testing.T, file string, b *pubBackend, exact b
 				t.Fatalf("observed_commit %v is not a commit ID", got["observed_commit"])
 			}
 			want["observed_commit"] = got["observed_commit"]
-		}
-		if !exact {
-			got, want = map[string]any{"state": got["state"]}, map[string]any{"state": want["state"]}
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("reply %v, want %v", got, want)

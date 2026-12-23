@@ -34,6 +34,7 @@ Commands:
   node runs                 List this node's active runs (dossier, role, runtime, age)
   node attach <run>         Follow a run's live event stream (--tmux, or --all --tmux)
   node service              Install, remove, or check a per-user background service running node run (--host-l3 for a separate hosted-L3 service)
+  publisher check COMMAND   Check a publisher against the contract (--target, --publish, --repository)
   mcp                       Serve the stdio MCP protocol so a desktop or IDE agent can act as a node
   deadman                   Check daily digest liveness and alert if missing
   ledger backup --to DIR    Snapshot the local ledger (--keep N for retention)
@@ -379,6 +380,13 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 			}
 			return runNodeRegisterClient(ctx, home, cfg, stdout, jsonOut)
 		}
+	case args[0] == "publisher" && args[1] == "check":
+		check, mode, err := parsePublisherCheck(args[2:])
+		if err != nil {
+			return optionResult(err, stdout, stderr)
+		}
+		subMode = mode
+		runOut = func(_ string, jsonOut bool) error { return runPublisherCheck(ctx, check, stdout, stderr, jsonOut) }
 	case len(args) > 1 && args[0] == "genome" && (args[1] == "export" || args[1] == "import"):
 		op, mode, err := parseGenomePack(args[1:])
 		if err != nil {

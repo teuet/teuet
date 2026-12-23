@@ -44,7 +44,6 @@ a repository the test creates, and `$OBSERVED` for any commit ID.
 
 ```sh
 go test ./internal/plugin -run '^TestPublisherContract$' -v
-TEUET_TEST_PUBLISHER=/absolute/path/to/publisher go test ./internal/plugin -run '^TestPublisherContract$' -v
 ```
 
-Another publisher is held to the replies' `state` only, and transcripts with controls are skipped.
+They are replayed against the fake only. `teuet publisher check` checks another publisher.

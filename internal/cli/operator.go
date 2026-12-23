@@ -85,7 +85,7 @@ func (p *options) build(args []string, validate func() error, run operation) (pa
 }
 
 var operatorGroups = []string{"node", "alias", "objective", "kr", "okr", "dossier", "repo", "ask", "side-effect", "defect",
-	"budget", "finding", "blind-sample", "eval", "proposal", "genome", "autonomy", "token", "member", "grant", "l3", "snapshot"}
+	"budget", "finding", "blind-sample", "eval", "proposal", "genome", "autonomy", "token", "member", "grant", "l3", "snapshot", "publisher"}
 
 func localOperation(parsed parsedOp, err error) (parsedOp, error) {
 	parsed.localOnly = true

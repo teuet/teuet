@@ -118,7 +118,7 @@ line and prints one reply line. The handshake is
 `files` or both. The client refuses a request that is not listed before it sends
 it; for a delivery form the error class is `invalid`. The publisher keeps no
 state in memory, because every call is a new process. The contract stays
-experimental until two independent publishers run on it.
+experimental until the next release.
 
 Install the command as `teuet-publisher-<name>` on the `PATH` of every node
 that serves the repository, and give a branch of the repository the target
@@ -143,7 +143,7 @@ limited or lacked credentials replies `{error: {class, message},
 retry_after_seconds}` instead, with class `transient`, `auth` or `invalid`.
 That means nothing was learned and the client never reads it as a state.
 
-Rules, enforced by `TestPublisherContract`:
+Rules, checked by `teuet publisher check` as far as it can (see below):
 
 - The same `op_id` with the same content takes effect once.
 - The same `op_id` with other content updates the same external change.
@@ -198,6 +198,47 @@ The same for files, with the query that follows:
 {"op":"query","op_id":"op-bob-1","target":"example.invalid/bob/site","external_ref":"site-1","observe_path":"/var/lib/teuet/observed/bob-site"}
 {"state":"committed","external_ref":"site-1","result_ref":"version-7"}
 ```
+
+#### Check a publisher
+
+The check needs the `teuet` binary and your command, no ledger and no node:
+
+```sh
+teuet publisher check ./teuet-publisher-example --target example.invalid/alice/project:main
+teuet publisher check ./teuet-publisher-example --target example.invalid/alice/project:main --repository . --publish
+```
+
+It prints one line per rule: `passed`, `failed` with what was expected and what
+came, or `not checked` with the reason. It exits with 1 when a rule failed, and
+`--json` prints the same as data. Your command runs with your environment and
+its own credentials, as on a node.
+
+Without `--publish` the check only reads the handshake and sends queries, so a
+correct publisher writes nothing outside. The handshake has to arrive within 10
+seconds. The target is refused when it is empty; test the malformed targets of
+your own system yourself.
+
+With `--publish` it creates a change at the target for each listed form, sends
+the same content again, then other content, queries the change and withdraws it.
+Use a target where that is welcome. Files are one small text file. Commits add
+that file on top of `HEAD` in a temporary clone of `--repository`, so give a
+checkout of the project the target belongs to. The clone has no remote: a
+publisher takes the destination from `target`. The check prints one operation
+ID per run; the `op_id` of each form is that ID with `-commit` or `-files`
+appended, because one operation has one form. What could not be withdrawn is
+named at the end, for you to remove.
+
+A check from outside cannot show these rules and lists them as not checked:
+
+- A commit that was merged, unchanged or with changes, is in `repository`.
+- A commit other people added to an open change is reported.
+- Released files, and later edits to them, are written into `observe_path`.
+- A change a person closed is `rejected`; one whose fate is lost is `unknown`.
+- A change whose reply was lost is found again, and a rate limit is an error.
+- Credentials are never printed.
+
+Play them through once by hand at your target. `TestPublisherContract` shows
+them for the fake.
 
 ### Message verifier and verifier scripts
 
@@ -322,7 +363,7 @@ Use the target tag's tests as examples. Under `internal/`, see
 `cli/team_test.go` (message verification), `evolution/pack_test.go`,
 `api/api_test.go` (including SSE), `mcp/{server,operator_tools}_test.go`,
 `kernel/action_token_test.go` and `cas/cas_test.go`.
-The standalone adapter check is planned for M12. Run the publisher conformance cases against your command with `TEUET_TEST_PUBLISHER=/absolute/path/to/publisher go test ./internal/plugin -run '^TestPublisherContract$'`; rules that need the fake's controls are skipped. The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
+The standalone adapter check is planned for M12. Check a publisher with [`teuet publisher check`](#check-a-publisher). The checked transcripts are in `internal/plugin/testdata/transcripts`, and `plugins/publisher/fake` is the reference.
 Portable vectors cover the [policy-pack archive](../internal/genome/testdata/policy-pack.json), [forbidden policy field](../internal/genome/testdata/policy-pack-forbidden.json), and [CAS artifact](../internal/cas/testdata/artifact.json).
 
 See [SETUP](SETUP.md) for MCP. The planned owner-maintained `teuet/extensions`
