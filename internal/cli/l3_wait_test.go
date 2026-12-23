@@ -194,3 +194,26 @@ func TestL3WaitFormatsNoticesInTextAndJSON(t *testing.T) {
 		t.Fatalf("decoded notices = %+v", decoded.Notices)
 	}
 }
+
+func TestFormatWaitResultSummaryAndEfficiencyActions(t *testing.T) {
+	text := formatWaitResult(domain.WaitInboxResult{
+		Owner: "alice", Cursor: 12, Count: 2,
+		Summary: []string{"settled (merge_conflict (replayed)): 1 — Add login [12345678]", "closed: Ad-hoc script [87654321] — confirmed"},
+	})
+	for _, want := range []string{"Summary (2):", "settled (merge_conflict (replayed))", "closed: Ad-hoc script"} {
+		if !bytes.Contains([]byte(text), []byte(want)) {
+			t.Fatalf("formatWaitResult missing %q:\n%s", want, text)
+		}
+	}
+	eff := formatEfficiencyView(domain.EfficiencyView{
+		Actions: []domain.ActionCounts{
+			{Kind: "order", Supervisor: 2, L2: 1, Rules: 0},
+			{Kind: "replay", Supervisor: 0, L2: 1, Rules: 3},
+		},
+	})
+	for _, want := range []string{"Actions", "KIND", "SUPERVISOR", "order", "replay"} {
+		if !bytes.Contains([]byte(eff), []byte(want)) {
+			t.Fatalf("formatEfficiencyView missing %q:\n%s", want, eff)
+		}
+	}
+}

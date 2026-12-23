@@ -48,7 +48,7 @@ func insertConfirmedDossier(t *testing.T, db store.Database, id domain.ID, confi
 	run := domain.Run{
 		ID: domain.ID("run-" + id), DossierID: &id, Role: domain.RunWorker, Runtime: "local",
 		NodeID: "node-a", LeaseEpoch: 1, RouterStateVer: "phase1-static", PolicyPackVer: "phase0-v1",
-		IntentRev: 1, Cost: &amount, CostBasis: &costBasis, StartedAt: confirmedAt, EndedAt: &confirmedAt, Outcome: &outcome,
+		IntentRev: 1, Cost: &amount, CostBasis: &costBasis, QueuedAt: confirmedAt, EndedAt: &confirmedAt, Outcome: &outcome,
 	}
 	if err := db.Update(t.Context(), func(tx store.Tx) error {
 		art := domain.Artifact{

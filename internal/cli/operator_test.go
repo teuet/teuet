@@ -55,7 +55,7 @@ func (r *routes) CreateObjective(_ context.Context, p domain.Principal, title st
 	return domain.Objective{ID: "objective-1", Title: title, Priority: rank}, nil
 }
 
-func (r *routes) SetObjectivePriority(_ context.Context, p domain.Principal, id domain.ID, rank int) error {
+func (r *routes) SetObjectivePriority(_ context.Context, p domain.Principal, id domain.ID, rank int, _ ...domain.MessageRelay) error {
 	r.record("objective priority", p, id, rank)
 	return nil
 }

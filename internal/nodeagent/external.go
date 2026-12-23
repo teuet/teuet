@@ -161,7 +161,7 @@ func (a *agent) askExternal(ctx context.Context) error {
 			watch.failures++
 			if err == nil {
 				watch.failures = 0
-			} else if _, _, shared := domain.ParseSharedGit(change.PublishTo); !shared && watch.failures >= externalFailureLimit {
+			} else if _, _, shared := domain.ParseSharedGit(change.PublishTo); !shared && change.PublishTo != "" && watch.failures >= externalFailureLimit {
 				answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, Reason: "external_unreachable"}
 			} else {
 				answer = kernel.ResolveSideEffectRequest{}
@@ -201,6 +201,19 @@ func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEff
 // of the change needs no query, except that only a query fills the directory of landed files. It also returns the seconds
 // the publisher wants to be left alone.
 func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) (answer kernel.ResolveSideEffectRequest, seconds int, err error) {
+	if change.PublishTo == "" {
+		// A merge into a local branch leaves its mark in the same transaction. Without the mark
+		// a slow merge may still be running, so nothing is reported.
+		root := a.repoRoots()[change.RepoID]
+		if root == "" {
+			return answer, 0, fmt.Errorf("repository %q is not configured on node %s", change.RepoID, a.cfg.NodeID)
+		}
+		oid, err := merge.ReadOperation(ctx, root, change.OpID)
+		if err != nil || oid == "" {
+			return answer, 0, err
+		}
+		return kernel.ResolveSideEffectRequest{State: domain.SideEffectCommitted, ResultRef: oid, Reason: "op_id observed on target"}, 0, nil
+	}
 	if url, branch, ok := domain.ParseSharedGit(change.PublishTo); ok {
 		root := a.repoRoots()[change.RepoID]
 		if root == "" {

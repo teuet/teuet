@@ -125,7 +125,7 @@ function workerUpdate(row, item) {
     link._sig = sig;
     link.replaceChildren(itemLink(item));
   }
-  setRel(since, { value: item.runs.map((r) => r.started_at).sort()[0] }, "fleet.node.noStart");
+  setRel(since, { value: item.runs.map((r) => r.leased_at || r.queued_at).sort()[0] }, "fleet.node.noStart");
 }
 
 // --- pools --------------------------------------------------------------------------------------------

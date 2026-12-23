@@ -8,6 +8,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -59,9 +60,108 @@ func TestReworkOfSeveralRepositories(t *testing.T) {
 	if got.ChangedPaths != nil || !slices.ContainsFunc(got.FileStats, func(s domain.FileStat) bool { return s.Path == "2-app/main.go" }) {
 		t.Fatalf("paths = %v, want none for a partial list; stats = %v, want those of the change", got.ChangedPaths, got.FileStats)
 	}
+	if !domain.ValidDigest(got.PatchIdentity) {
+		t.Fatalf("PatchIdentity = %q, want valid manifest patch identity", got.PatchIdentity)
+	}
+	wantPatches := map[domain.ID]domain.Hash{}
+	for _, entry := range got.RepoDeliveries {
+		oid, err := plugin.ReadCommit(cas, entry.CommitSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testGit(t, roots[entry.RepoID], "rev-parse", oid+"^")
+		if entry.RepoID == "changed" {
+			base = testGit(t, roots[entry.RepoID], "rev-parse", "main")
+		}
+		wantPatches[entry.RepoID] = merge.PatchIdentity(t.Context(), roots[entry.RepoID], base, oid)
+	}
+	if want := merge.ManifestPatchIdentity(wantPatches); got.PatchIdentity != want {
+		t.Fatalf("PatchIdentity = %q, want %q", got.PatchIdentity, want)
+	}
 	changes, run.ID = false, "idle"
 	if got := a.executeWorkerRun(t.Context(), run, pull); got.Outcome != domain.RunFailed || got.ErrorClass != string(plugin.ErrorFailure) {
 		t.Fatalf("a run without any change = %+v", got)
+	}
+}
+
+// TestReworkOfSeveralRepositoriesMultiCommitLanded verifies that a repeated landed repository
+// with multiple commits preserves its full original patch identity rather than hashing tip^..tip.
+func TestReworkOfSeveralRepositoriesMultiCommitLanded(t *testing.T) {
+	cas := t.TempDir()
+	roots := map[domain.ID]string{"landed": testRepository(t), "changed": testRepository(t)}
+	order := []domain.ID{"landed", "changed"}
+
+	// Create two commits in the landed repository.
+	baseLanded := testGit(t, roots["landed"], "rev-parse", "main")
+	testGit(t, roots["landed"], "checkout", "-b", "delivery-landed", "main")
+	writeFile(t, roots["landed"], "first.txt", "first commit\n")
+	testGit(t, roots["landed"], "add", "first.txt")
+	testGit(t, roots["landed"], "commit", "-m", "first commit")
+	midLanded := testGit(t, roots["landed"], "rev-parse", "HEAD")
+	writeFile(t, roots["landed"], "second.txt", "second commit\n")
+	testGit(t, roots["landed"], "add", "second.txt")
+	testGit(t, roots["landed"], "commit", "-m", "second commit")
+	tipLanded := testGit(t, roots["landed"], "rev-parse", "HEAD")
+	testGit(t, roots["landed"], "checkout", "main")
+	testGit(t, roots["landed"], "merge", "--ff-only", tipLanded)
+
+	fullLandedPatch := merge.PatchIdentity(t.Context(), roots["landed"], baseLanded, tipLanded)
+	lastOnlyPatch := merge.PatchIdentity(t.Context(), roots["landed"], midLanded, tipLanded)
+	if fullLandedPatch == "" || fullLandedPatch == lastOnlyPatch {
+		t.Fatalf("full patch %q should differ from tip^..tip %q", fullLandedPatch, lastOnlyPatch)
+	}
+
+	landedArt, err := plugin.PutCommit(cas, tipLanded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedBase := testGit(t, roots["changed"], "rev-parse", "main")
+	changedTip := commitFiles(t, roots["changed"], "main", "app.go=package app\n")
+	changedArt, err := plugin.PutCommit(cas, changedTip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origChangedPatch := merge.PatchIdentity(t.Context(), roots["changed"], changedBase, changedTip)
+	origPatches := map[domain.ID]domain.Hash{"landed": fullLandedPatch, "changed": origChangedPatch}
+	origManifestPatch := merge.ManifestPatchIdentity(origPatches)
+
+	// Advance main in changed repo with an unrelated commit so rework replays on a newer base.
+	testGit(t, roots["changed"], "checkout", "main")
+	writeFile(t, roots["changed"], "unrelated.txt", "upstream\n")
+	testGit(t, roots["changed"], "add", "unrelated.txt")
+	testGit(t, roots["changed"], "commit", "-m", "upstream change")
+
+	pull := kernel.PullLeaseResult{
+		RepoIDs:                 order,
+		PathClaims:              []domain.PathClaim{{RepoID: "changed"}},
+		DeliverySHA256s:         map[domain.ID]domain.Hash{"landed": landedArt.SHA256, "changed": changedArt.SHA256},
+		DeliveryPatchIdentities: origPatches,
+		RepoDirs:                map[domain.ID]string{"landed": "1-landed", "changed": "2-changed"},
+	}
+	runtime := &fakeRuntime{startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+		// Rebase the changed repo onto the new main with the identical patch.
+		testGit(t, req.CWD, "reset", "--hard", "main")
+		writeFile(t, req.CWD, "app.go", "package app\n")
+		testGit(t, req.CWD, "add", "app.go")
+		testGit(t, req.CWD, "commit", "-m", "replay identical change")
+		return emit(plugin.Event{Exit: &plugin.ExitEvent{}})
+	}}
+	a := New(Config{NodeID: "node", CASRoot: cas, RepoRoots: roots, Runtimes: []RuntimeSpec{{Name: "fake", Command: "fake"}}}, &fakeKernelClient{},
+		&fakeHost{runtimes: map[string]*fakeRuntime{"fake": runtime}, qualifyRes: map[string]plugin.ProbeSuiteResult{"fake": {Passed: true}}},
+		nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime}).(*agent)
+	if err := a.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	run := domain.Run{ID: "rework-multi", DossierID: ptr(domain.ID("dossier")), Role: domain.RunWorker, Runtime: "fake", LeaseEpoch: 1}
+	got := a.executeWorkerRun(t.Context(), run, pull)
+	if got.Outcome != domain.RunSucceeded {
+		t.Fatalf("receipt = %+v", got)
+	}
+	if got.PatchIdentity != origManifestPatch {
+		t.Fatalf("PatchIdentity = %q, want %q (full two-commit landed patch)", got.PatchIdentity, origManifestPatch)
+	}
+	if got.RepoPatchIdentities["landed"] != fullLandedPatch {
+		t.Fatalf("RepoPatchIdentities[landed] = %q, want %q", got.RepoPatchIdentities["landed"], fullLandedPatch)
 	}
 }
 

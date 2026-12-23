@@ -45,7 +45,7 @@ func TestOneSampleReviewAtATime(t *testing.T) {
 				return err
 			}
 			run := domain.Run{ID: "review-" + id, DossierID: &d.ID, Role: domain.RunReviewer, TriggerKind: trigger,
-				IntentRev: d.Intent.Rev, StartedAt: now, RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer}
+				IntentRev: d.Intent.Rev, QueuedAt: now, RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer}
 			return tx.InsertRun(ctx, run, event(domain.EventRunQueued, domain.EntityRun, run.ID))
 		})
 	}

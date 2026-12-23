@@ -233,7 +233,7 @@ func TestFleetRunStageHasNoLeadingSeparatorLive(t *testing.T) {
 		existing = *view.ActiveRuns.Value
 	}
 	view.ActiveRuns = domain.Measured(append(append([]domain.ActiveRun{}, existing...),
-		domain.ActiveRun{Run: domain.Run{ID: "run-2", DossierID: &dos, Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", StartedAt: view.AsOf.Add(-2 * time.Minute)},
+		domain.ActiveRun{Run: domain.Run{ID: "run-2", DossierID: &dos, Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", QueuedAt: view.AsOf.Add(-2 * time.Minute)},
 			Handle: "O1.KR1.W2", Title: "", Stage: domain.StageWork}), view.AsOf)
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)

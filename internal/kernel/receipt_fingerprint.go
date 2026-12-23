@@ -25,18 +25,19 @@ type receiptFingerprintPayload struct {
 	RepoDeliveries []receiptFingerprintDelivery `json:",omitempty"`
 	Probes         []receiptFingerprintProbe
 	domain.TokenParts
-	Tokens        *int64
-	Cost          *float64
-	CostBasis     *domain.Basis
-	SessionID     string
-	WorktreePath  string
-	ChangedPaths  []string
-	FileStats     []domain.FileStat `json:",omitempty"`
-	PatchIdentity domain.Hash       `json:",omitempty"`
-	PatchWithheld string            `json:",omitempty"`
-	ErrorClass    string
-	ErrorMessage  string
-	RetryAt       *time.Time
+	Tokens              *int64
+	Cost                *float64
+	CostBasis           *domain.Basis
+	SessionID           string
+	WorktreePath        string
+	ChangedPaths        []string
+	FileStats           []domain.FileStat         `json:",omitempty"`
+	PatchIdentity       domain.Hash               `json:",omitempty"`
+	RepoPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
+	PatchWithheld       string                    `json:",omitempty"`
+	ErrorClass          string
+	ErrorMessage        string
+	RetryAt             *time.Time
 }
 
 type receiptFingerprintArtifact struct {
@@ -55,13 +56,15 @@ type receiptFingerprintDelivery struct {
 }
 
 type receiptFingerprintProbe struct {
-	DeliverySHA256 domain.Hash
-	CheckID        domain.ID
-	EvidenceSHA256 domain.Hash
-	Result         domain.VerificationResult
-	ReusedFrom     domain.Hash
-	TestedCommit   string `json:",omitempty"`
-	ScopedBase     string `json:",omitempty"`
+	DeliverySHA256   domain.Hash
+	CheckID          domain.ID
+	EvidenceSHA256   domain.Hash
+	Result           domain.VerificationResult
+	ReusedFrom       domain.Hash
+	TestedCommit     string           `json:",omitempty"`
+	ScopedBase       string           `json:",omitempty"`
+	DurationMs       *int64           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
 // fingerprintReceipt receives the validated, normalized receipt.
@@ -83,7 +86,7 @@ func fingerprintReceipt(req RunReceipt) (domain.Hash, error) {
 		DeliverySHA256: req.DeliverySHA256, RepoDeliveries: deliveries, Probes: probes,
 		TokenParts: req.TokenParts, Tokens: req.Tokens, Cost: req.Cost, CostBasis: req.CostBasis, SessionID: req.SessionID,
 		WorktreePath: req.WorktreePath, ChangedPaths: req.ChangedPaths, FileStats: req.FileStats,
-		PatchIdentity: req.PatchIdentity, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
+		PatchIdentity: req.PatchIdentity, RepoPatchIdentities: req.RepoPatchIdentities, PatchWithheld: req.PatchWithheld, ErrorClass: req.ErrorClass,
 		ErrorMessage: req.ErrorMessage, RetryAt: req.RetryAt,
 	}
 	raw, err := json.Marshal(payload)

@@ -26,11 +26,11 @@ func TestBoardPipelineStageStatuses(t *testing.T) {
 		dos("cancel", domain.DossierCancelled, domain.WaitNone),
 	}
 	runs := []domain.Run{
-		{ID: "w1", DossierID: id("conf"), Role: domain.RunWorker, Runtime: "claude", Effort: "high", StartedAt: at, EndedAt: &ended, Outcome: &ok},
-		{ID: "v1", DossierID: id("conf"), Role: domain.RunVerifier, StartedAt: at, EndedAt: &ended, Outcome: &ok},
-		{ID: "v2", DossierID: id("conf"), Role: domain.RunVerifier, StartedAt: ended, EndedAt: &ended, Outcome: &ok},
-		{ID: "w2", DossierID: id("run"), Role: domain.RunWorker, Runtime: "claude", Effort: "medium", LeaseEpoch: 1, StartedAt: at},
-		{ID: "w3", DossierID: id("cancel"), Role: domain.RunWorker, Runtime: "claude", StartedAt: at, EndedAt: &ended, Outcome: &bad},
+		{ID: "w1", DossierID: id("conf"), Role: domain.RunWorker, Runtime: "claude", Effort: "high", QueuedAt: at, EndedAt: &ended, Outcome: &ok},
+		{ID: "v1", DossierID: id("conf"), Role: domain.RunVerifier, QueuedAt: at, EndedAt: &ended, Outcome: &ok},
+		{ID: "v2", DossierID: id("conf"), Role: domain.RunVerifier, QueuedAt: ended, EndedAt: &ended, Outcome: &ok},
+		{ID: "w2", DossierID: id("run"), Role: domain.RunWorker, Runtime: "claude", Effort: "medium", LeaseEpoch: 1, QueuedAt: at},
+		{ID: "w3", DossierID: id("cancel"), Role: domain.RunWorker, Runtime: "claude", QueuedAt: at, EndedAt: &ended, Outcome: &bad},
 	}
 	facts := map[domain.ID]*dossierFacts{}
 	for _, d := range ds {
@@ -98,8 +98,8 @@ func TestReviewStageCountsReviewerRuns(t *testing.T) {
 	d.Handle.Handle = "O3.KR4.W54"
 	d.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Required: true}}
 	runs := []domain.Run{
-		{ID: "KVJN3IQG", DossierID: &dossierID, Role: domain.RunReviewer, StartedAt: at, EndedAt: &ended, Outcome: &ok},
-		{ID: "KQKILPLF", DossierID: &dossierID, Role: domain.RunReviewer, StartedAt: ended, EndedAt: &ended, Outcome: &ok},
+		{ID: "KVJN3IQG", DossierID: &dossierID, Role: domain.RunReviewer, QueuedAt: at, EndedAt: &ended, Outcome: &ok},
+		{ID: "KQKILPLF", DossierID: &dossierID, Role: domain.RunReviewer, QueuedAt: ended, EndedAt: &ended, Outcome: &ok},
 	}
 	facts := map[domain.ID]*dossierFacts{dossierID: {probed: true, runs: runs}}
 
@@ -111,7 +111,7 @@ func TestReviewStageCountsReviewerRuns(t *testing.T) {
 	if review.Stage != domain.StageReview {
 		t.Fatalf("step 2 = %s, want review", review.Stage)
 	}
-	if review.Status != domain.PipelinePassed || review.DurationSeconds == nil || *review.DurationSeconds != 0 {
+	if review.Status != domain.PipelinePassed || review.WaitingSeconds == nil || *review.WaitingSeconds != 0 {
 		t.Errorf("completed review must carry a passed result and measured duration: %+v", review)
 	}
 	if row.Headline.Stage != domain.StageConfirm {
@@ -239,9 +239,9 @@ func TestConfirmedItemHeadlineReadsLanded(t *testing.T) {
 	d.Intent.Acceptance = []domain.Check{{ID: "c1", Kind: domain.CheckProbe, Required: true}}
 
 	runs := []domain.Run{
-		{ID: "w1", DossierID: id("landed"), Role: domain.RunWorker, Runtime: "claude", StartedAt: at, EndedAt: &ended, Outcome: &ok},
-		{ID: "v1", DossierID: id("landed"), Role: domain.RunVerifier, StartedAt: at, EndedAt: &ended, Outcome: &ok},
-		{ID: "v2", DossierID: id("landed"), Role: domain.RunVerifier, StartedAt: postMerge, EndedAt: &postMerge, Outcome: &ok},
+		{ID: "w1", DossierID: id("landed"), Role: domain.RunWorker, Runtime: "claude", QueuedAt: at, EndedAt: &ended, Outcome: &ok},
+		{ID: "v1", DossierID: id("landed"), Role: domain.RunVerifier, QueuedAt: at, EndedAt: &ended, Outcome: &ok},
+		{ID: "v2", DossierID: id("landed"), Role: domain.RunVerifier, QueuedAt: postMerge, EndedAt: &postMerge, Outcome: &ok},
 	}
 	facts := &dossierFacts{probed: true, runs: runs}
 	facts.probes = []domain.ProbeResult{

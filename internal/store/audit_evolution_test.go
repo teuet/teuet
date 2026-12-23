@@ -40,7 +40,7 @@ func seedAuditEvolution(t *testing.T, db Database, now time.Time) (domain.Dossie
 		PolicyPackVer:  "policy-v1",
 		IntentRev:      1,
 		ReservedCost:   0.5,
-		StartedAt:      now,
+		QueuedAt:       now,
 	}
 	auditorRun := domain.Run{
 		ID:                   "run-auditor-1",
@@ -57,7 +57,7 @@ func seedAuditEvolution(t *testing.T, db Database, now time.Time) (domain.Dossie
 		PolicyPackVer:        "policy-v1",
 		IntentRev:            1,
 		ReservedCost:         0.2,
-		StartedAt:            now,
+		QueuedAt:             now,
 		TriggerKind:          string(domain.TriggerSecondRework),
 	}
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -263,7 +263,7 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 	proposerRun := domain.Run{
 		ID: "run-proposer-1", Role: domain.RunProposer, Runtime: "claude", NodeID: node.ID,
 		LeaseEpoch: 1, RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
-		IntentRev: 0, ReservedCost: 0.1, StartedAt: now, TriggerKind: "signal_cluster",
+		IntentRev: 0, ReservedCost: 0.1, QueuedAt: now, TriggerKind: "signal_cluster",
 	}
 	propA := makeProposal("prop-a", d1.ID, now)
 	propA.ProposerRunID = &proposerRun.ID
@@ -302,7 +302,7 @@ func testAuditEvolutionRecordRoundTripsAndReopen(t *testing.T, open func() TeamD
 	shadowRun := domain.Run{
 		ID: "run-shadow-1", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: node.ID, LeaseEpoch: 1, PoolID: pool.ID, RouterStateVer: "router-v1",
-		PolicyPackVer: "policy-v2", IntentRev: 1, ReservedCost: 0.3, StartedAt: now,
+		PolicyPackVer: "policy-v2", IntentRev: 1, ReservedCost: 0.3, QueuedAt: now,
 		ShadowProposalID: &propA.ID, ShadowOfRunID: &workerRun.ID, TriggerKind: "shadow",
 	}
 

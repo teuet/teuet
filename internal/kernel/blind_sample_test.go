@@ -114,7 +114,7 @@ func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool d
 	a := artifact(domain.ArtifactCommit, name)
 	check(f.t, c.tx.InsertArtifact(c.ctx, a, c.event(domain.EventArtifactRecorded, domain.EntityArtifact, domain.ID(a.SHA256), nil)))
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-		Runtime: "fake", PoolID: pool, StartedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
+		Runtime: "fake", PoolID: pool, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
 	if rework != "" {
 		run.Provenance = ptr(domain.RunFromRework)
 		event := c.event(domain.EventReworkDecided, domain.EntityDossier, d.ID, &d.ID)
@@ -157,7 +157,7 @@ func (f sampleFixture) delivery(c command, d domain.Dossier, name string, pool d
 
 func (f sampleFixture) review(c command, d domain.Dossier, decision domain.Decision) {
 	run := domain.Run{ID: f.ids.NewID(), DossierID: &d.ID, Role: domain.RunReviewer, IntentRev: d.Intent.Rev,
-		PoolID: "bob-pool", Runtime: "fake", LeaseEpoch: 1, StartedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
+		PoolID: "bob-pool", Runtime: "fake", LeaseEpoch: 1, QueuedAt: c.at, EndedAt: &c.at, Outcome: ptr(domain.RunSucceeded)}
 	lease := c.event(domain.EventRunLeased, domain.EntityRun, run.ID, &d.ID)
 	lease.Detail.ArtifactHashes = []domain.Hash{d.Delivery.ArtifactSHA256}
 	check(f.t, c.tx.InsertRun(c.ctx, run, lease))

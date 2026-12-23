@@ -40,7 +40,7 @@ func fleetFixture(node1Online bool) domain.NowView {
 		Inbox:   domain.Measured([]domain.InboxGroup{}, at),
 		Waiting: domain.Measured([]domain.DossierWait{}, at),
 		ActiveRuns: domain.Measured([]domain.ActiveRun{
-			{Run: domain.Run{ID: "run-1", DossierID: &dos, Role: domain.RunWorker, Runtime: "claude-code", Model: &model, NodeID: "node-1", StartedAt: at.Add(-8 * time.Minute)}, Handle: "O1.KR1.W1", Title: "Fleet fixture item", Stage: domain.StageWork},
+			{Run: domain.Run{ID: "run-1", DossierID: &dos, Role: domain.RunWorker, Runtime: "claude-code", Model: &model, NodeID: "node-1", QueuedAt: at.Add(-8 * time.Minute)}, Handle: "O1.KR1.W1", Title: "Fleet fixture item", Stage: domain.StageWork},
 		}, at),
 		Unclaimed:    domain.Measured([]domain.UnclaimedItem{}, at),
 		Repositories: domain.Measured([]domain.RepositoryStatus{{RepoID: "repo-core", LastSuccess: domain.Measured(at.Add(-2*time.Minute), at)}}, at),

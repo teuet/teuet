@@ -52,9 +52,9 @@ func testRecordRoundTrips(t *testing.T, open func() TeamDatabase) {
 
 	run := domain.Run{ID: "run-a", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "local", Model: ptr("example-model"),
 		ModelTier: ptr("example-tier"), NodeID: "local-node", LeaseEpoch: 2, RouterStateVer: "router-v1",
-		PolicyPackVer: d.PolicyPackVer, IntentRev: 1, ReservedCost: 0.5, StartedAt: testTime, Provenance: ptr(domain.RunFromScheduled)}
+		PolicyPackVer: d.PolicyPackVer, IntentRev: 1, ReservedCost: 0.5, QueuedAt: testTime, Provenance: ptr(domain.RunFromScheduled)}
 	systemRun := domain.Run{ID: "run-b", Role: domain.RunAuditor, Runtime: "local", NodeID: "local-node", LeaseEpoch: 1,
-		ReservedCost: 0, StartedAt: earlier, EndedAt: &later, Outcome: ptr(domain.RunSucceeded), Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
+		ReservedCost: 0, QueuedAt: earlier, EndedAt: &later, Outcome: ptr(domain.RunSucceeded), Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}
 
 	oid := strings.Repeat("c", 40)
 	hash := domain.Hash(strings.Repeat("b", 64))

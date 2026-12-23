@@ -72,7 +72,9 @@ type TokenGroup struct {
 	Name string `json:"name"`
 	Runs int    `json:"runs"`
 	TokenTally
-	Share *float64 `json:"share,omitempty"`
+	Share          *float64 `json:"share,omitempty"`
+	WorkingSeconds *float64 `json:"working_seconds,omitempty"`
+	WaitingSeconds *float64 `json:"waiting_seconds,omitempty"`
 }
 
 type ExpensiveRun struct {
@@ -84,8 +86,24 @@ type ExpensiveRun struct {
 	BeforeFirstWrite *int64   `json:"before_first_write,omitempty"`
 	AfterFirstWrite  *int64   `json:"after_first_write,omitempty"`
 	WorkingSeconds   *float64 `json:"working_seconds,omitempty"`
-	QueueSeconds     *float64 `json:"queue_seconds,omitempty"`
+	WaitingSeconds   *float64 `json:"waiting_seconds,omitempty"`
 	InputPerTurn     *float64 `json:"input_per_turn,omitempty"`
+}
+
+// DurationShare summarizes total recorded working time for one check or Go test package in the window.
+type DurationShare struct {
+	Name           string  `json:"name"`
+	Runs           int     `json:"runs"`
+	WorkingSeconds float64 `json:"working_seconds"`
+	Share          float64 `json:"share"`
+}
+
+// CheckTimings lists the slowest checks and Go test packages of the Efficiency window.
+type CheckTimings struct {
+	TotalCheckSeconds   float64         `json:"total_check_seconds"`
+	SlowestChecks       []DurationShare `json:"slowest_checks,omitempty"`
+	TotalPackageSeconds float64         `json:"total_package_seconds"`
+	SlowestPackages     []DurationShare `json:"slowest_packages,omitempty"`
 }
 
 type ConfirmedTokenCost struct {

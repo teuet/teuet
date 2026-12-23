@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -38,6 +39,13 @@ func externalWanted(d domain.Dossier, se domain.SideEffect) bool {
 	return !domain.TerminalState(d.State) && d.State != domain.DossierParked && se.IntentRev == d.Intent.Rev
 }
 
+// landingUnrecorded reports whether L0 does not know the commit a merge put on its branch: the
+// outcome was lost, or a person said it landed without naming the commit.
+func landingUnrecorded(se domain.SideEffect) bool {
+	return se.Action == domain.ActionMerge && !merge.IsExternal(se) &&
+		(se.State == domain.SideEffectOutcomeUnknown || se.State == domain.SideEffectCommitted && se.ResultRef == "")
+}
+
 // externalChanges lists the open external changes nodeID answers for.
 func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]ExternalChange, error) {
 	repos, err := r.Repositories(ctx)
@@ -51,6 +59,22 @@ func externalChanges(ctx context.Context, r store.Reader, nodeID domain.ID) ([]E
 	var out []ExternalChange
 	for _, se := range effects {
 		if !merge.ExternalOpen(se) {
+			if landingUnrecorded(se) {
+				if repo, _, ok := mergeSideEffectRepo(ctx, r, repos, se); ok && nodeServesRepo(ctx, r, nodeID, repo.ID) {
+					run, err := r.Run(ctx, se.RunID)
+					if err != nil && !errors.Is(err, store.ErrNotFound) {
+						return nil, err
+					}
+					publishTo, err := dispatch.RecordedPublishTo(ctx, r, se)
+					if err != nil {
+						return nil, err
+					}
+					if run.NodeID == nodeID && publishTo == "" {
+						out = append(out, ExternalChange{OpID: se.OpID, RunID: se.RunID, RepoID: repo.ID})
+						continue
+					}
+				}
+			}
 			if se.State == domain.SideEffectOutcomeUnknown && domain.ValidOID(se.ResultRef) {
 				if repo, entry, ok := sharedGitRepo(ctx, r, repos, se); ok && nodeServesRepo(ctx, r, nodeID, repo.ID) {
 					out = append(out, ExternalChange{

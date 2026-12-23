@@ -55,7 +55,13 @@ func (f ruleFleet) restart() {
 // lease pulls one run of role on node, or reports that there is none.
 func (f ruleFleet) lease(node domain.ID, role domain.RunRole) (kernel.PullLeaseResult, bool) {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node})
+	req := kernel.PullLeaseRequest{NodeID: node}
+	if role == domain.RunReviewer {
+		if d := f.dossier(f.d.ID); d.Delivery != nil {
+			req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256}
+		}
+	}
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), req)
 	check(f.t, err)
 	if res.Leased {
 		equal(f.t, "leased role", res.Run.Role, role)
@@ -396,7 +402,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	f.mustLease(alice, domain.RunReviewer)
 }
 
-func TestSecondMergeConflictWakesL2(t *testing.T) {
+func TestMergeConflictReworksUpToReworkLimit(t *testing.T) {
 	t.Parallel()
 	f := newRuleFleet(t)
 	conflict := func(round string) {
@@ -406,7 +412,8 @@ func TestSecondMergeConflictWakesL2(t *testing.T) {
 		f.succeed(alice, *worker, []domain.Artifact{commit}, &commit.SHA256, nil, 0)
 		f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
 		f.probe(alice, domain.VerificationPass)
-		run := f.mustLease(alice, domain.RunMerge).Run
+		runVal, _ := f.pullRole(alice, domain.RunMerge)
+		run := &runVal
 		op := domain.SideEffectOpID(f.d.ID, f.d.Intent.Rev, domain.ActionMerge, "refs/heads/main")
 		if round == "one" {
 			ask, err := f.l0.OpenAsk(f.ctx(), owner, kernel.AskRequest{
@@ -433,14 +440,17 @@ func TestSecondMergeConflictWakesL2(t *testing.T) {
 	conflict("two")
 	f.restart()
 	f.sweep()
-	f.wantRules("merge_conflict:replayed", "merge_conflict:woke_l2")
+	f.wantRules("merge_conflict:replayed", "merge_conflict:replayed")
 	for _, ask := range f.asks(&f.d.ID) {
 		if ask.State == domain.AskOpen {
-			t.Fatalf("a question is open: %+v", ask)
+			t.Fatalf("a question is open after second conflict: %+v", ask)
 		}
 	}
-	_, trigger := f.wake(alice)
-	equal(t, "cause", trigger.Cause, domain.WakeMergeConflict)
+	conflict("three")
+	f.restart()
+	f.sweep()
+	f.wantRules("merge_conflict:replayed", "merge_conflict:replayed", "merge_conflict:escalated")
+	equal(t, "held at rework limit", f.dossier(f.d.ID).WaitingOn, domain.WaitL3)
 }
 
 func TestUpstreamChangeIsRecordedOnDirectDependents(t *testing.T) {

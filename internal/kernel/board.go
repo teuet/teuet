@@ -201,7 +201,7 @@ func buildBoardView(goals domain.GoalsView, runs []domain.Run, facts map[domain.
 	// The earliest-started active run speaks for a dossier; shadow runs execute nothing.
 	active := activeRuns(runs)
 	slices.SortFunc(active, func(a, b domain.Run) int {
-		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID))
 	})
 	workers := make(map[domain.ID]*domain.BoardWorker, len(active))
 	for _, run := range active {

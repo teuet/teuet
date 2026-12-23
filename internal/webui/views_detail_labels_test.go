@@ -18,7 +18,7 @@ func TestDetailStagesHumanLabelsNoDuplicates(t *testing.T) {
 	    { id: "targeted", kind: "probe", spec: "out=$(go test ./internal/webui/ -run ^TestBoardRendersEveryRow$ -v 2>&1) && echo ok", required: true }];
 	  j.probe_results = [pr("a", "suite", "fail"), pr("b", "targeted", "pass"), pr("c", "suite", "pass"), pr("d", "targeted", "pass")];
 	  j.current_probes = j.probe_results.slice(-2);
-	  const run = (id) => ({ id, role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "succeeded", started_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" });
+	  const run = (id) => ({ id, role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "succeeded", queued_at: "2026-12-15T07:00:00Z", leased_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" });
 	  j.runs = [run("r1"), run("r2")];
 	  j.findings = [];
 	  j.side_effects = [{ op_id: sha, action: "merge", target: "main", state: "committed", result_ref: "c73e038aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", irreversible: true }];
@@ -51,14 +51,14 @@ func TestItemDetailPhoneAttemptAndProbeLinesSingleLine(t *testing.T) {
 	endedAt := time.Now().UTC().Add(-52 * time.Minute).Format(time.RFC3339)
 	p.Eval(t, fmt.Sprintf(`(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();
 	  j.dossier.intent.acceptance[0].spec = "out=$(go test ./internal/webui -run '^TestBoardRendersEveryItemExpandedByDefaultWithoutScrolling$' -v 2>&1) && echo ok";
-	  j.runs.push({ id: "run-a3", role: "worker", model: "claude-opus-5-5-extended-thinking-maximum-quality-review-variant", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "failed", started_at: %q, ended_at: %q });
+	  j.runs.push({ id: "run-a3", role: "worker", model: "claude-opus-5-5-extended-thinking-maximum-quality-review-variant", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "failed", queued_at: %q, leased_at: %q, ended_at: %q });
 	  j.attempts = [
 	    { attempt_no: 1, intent_rev: 1, run_ids: ["run-1"], verification: { result: "pass" } },
 	    { attempt_no: 2, intent_rev: 1, run_ids: ["run-1"], verification: { result: "pass" } },
 	    { attempt_no: 3, intent_rev: 2, run_ids: ["run-a3"], verification: { result: "fail" } },
 	    { attempt_no: 4, intent_rev: 3, run_ids: ["run-1"], verification: { result: "pass" } },
 	  ];
-	  return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; return true; })()`, endedAt, endedAt))
+	  return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; return true; })()`, endedAt, endedAt, endedAt))
 	p.Call(t, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 800, "deviceScaleFactor": 1, "mobile": true}, nil)
 	p.open("O4.KR2.W8", "")
 	p.Eval(t, `document.querySelector('[data-stage="work"] details').open = true`) // the earlier-attempts fold, closed by default
@@ -86,7 +86,7 @@ func TestDetailRunShowsEffort(t *testing.T) {
 		if (!url.includes("/views/dossiers/")) return r;
 		const j = await r.json();
 		j.runs = [
-			{ id: "run-1", role: "worker", runtime: "gemini", model: "gemini-4-neon", effort: "medium", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "succeeded", started_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" },
+			{ id: "run-1", role: "worker", runtime: "gemini", model: "gemini-4-neon", effort: "medium", node_id: "id-NODEXXXXXXXXXXXXXXXX4YYM", outcome: "succeeded", queued_at: "2026-12-15T07:00:00Z", leased_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" },
 		];
 		j.attempts = [{ attempt_no: 1, intent_rev: 1, run_ids: ["run-1"], verification: { result: "pass" } }];
 		return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } });

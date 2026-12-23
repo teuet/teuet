@@ -35,10 +35,10 @@ func boardFixture() domain.BoardView {
 	id := func(s string) *domain.ID { v := domain.ID(s); return &v }
 	model, ended := "opus", at.Add(time.Hour)
 	runs := []domain.Run{
-		{ID: "r1", DossierID: id("d-run"), Role: domain.RunWorker, Runtime: "claude", Model: &model, NodeID: "node-1", LeaseEpoch: 1, StartedAt: at},
-		{ID: "r2", DossierID: id("d-rev"), Role: domain.RunReviewer, Runtime: "codex", NodeID: "node-2", LeaseEpoch: 1, StartedAt: at},
-		{ID: "r3", DossierID: id("d-open"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", StartedAt: at}, // queued, never leased
-		{ID: "r4", DossierID: id("d-done"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, StartedAt: at, EndedAt: &ended},
+		{ID: "r1", DossierID: id("d-run"), Role: domain.RunWorker, Runtime: "claude", Model: &model, NodeID: "node-1", LeaseEpoch: 1, QueuedAt: at},
+		{ID: "r2", DossierID: id("d-rev"), Role: domain.RunReviewer, Runtime: "codex", NodeID: "node-2", LeaseEpoch: 1, QueuedAt: at},
+		{ID: "r3", DossierID: id("d-open"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", QueuedAt: at}, // queued, never leased
+		{ID: "r4", DossierID: id("d-done"), Role: domain.RunWorker, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: at, EndedAt: &ended},
 	}
 	return buildBoardView(buildGoalsView(objs, krs, ds, nil, at), runs, nil)
 }

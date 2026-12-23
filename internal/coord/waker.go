@@ -39,7 +39,7 @@ func (w waker) NoteTrigger(ctx context.Context, tx store.Tx, req TriggerRequest)
 	if err != nil {
 		return NoteResult{}, err
 	}
-	if req.DossierID == "" || domain.WakeRules[req.Cause].Wakes == "" {
+	if req.DossierID == "" || domain.WakeRules[req.Cause].Who != "l2" || domain.WakeRules[req.Cause].Wakes == "" {
 		return NoteResult{}, fmt.Errorf("coord: dossier %q cause %q: %w", req.DossierID, req.Cause, ErrInvalidTrigger)
 	}
 	dossier, err := tx.Dossier(ctx, req.DossierID)
@@ -236,7 +236,7 @@ func (w waker) enqueuePack(ctx context.Context, tx store.Tx, pack *ContextPack, 
 	provenance := domain.RunFromScheduled
 	run := domain.Run{
 		ID: w.ids.NewID(), Role: domain.RunCoordinator, Cause: domain.RunCauseFirst, ModelTier: &tier, ShardKey: pack.ShardKey,
-		RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy, Provenance: &provenance, StartedAt: now,
+		RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy, Provenance: &provenance, QueuedAt: now,
 	}
 	queued := w.event(now, domain.EventRunQueued, domain.EntityRun, run.ID)
 	queued.Detail.ReasonCode = pack.ShardKey

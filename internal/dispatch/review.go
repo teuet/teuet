@@ -37,6 +37,7 @@ type DeliveryReviewStatus struct {
 	Small             bool
 	SmallPending      bool
 	SmallReason       string
+	RetainedFrom      domain.Hash
 	Approvers         []domain.ID
 	Verdicts          []domain.Verdict
 	Runs              []domain.Run
@@ -70,9 +71,8 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 		return result, nil
 	}
 	result.Small, result.SmallPending, result.SmallReason, err = smallDeliveryReview(ctx, tx, d, history, runs, matches)
-	// A previous one-checkout approval is not proof for the other repositories.
-	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
-		result.Approvers = f.retainedApprovers(history, current)
+	if len(result.Approvers) == 0 && len(d.RepoTargets) > 0 {
+		result.Approvers, result.RetainedFrom = f.retainedApprovers(history, current)
 	}
 	result.Cleared = len(result.Approvers) > 0 || result.Small
 	return result, err
@@ -196,9 +196,9 @@ func (f reviewFacts) review(artifact domain.Hash, matches, roundMatches map[doma
 	return slices.Sorted(slices.Values(reviewed)), len(reviewed) == 0 && missing >= 2, false, missing
 }
 
-// retainedApprovers follows only conflict reworks with identical file transitions
-// back to the approval they inherited. It uses the enqueue event even after a store reload.
-func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) []domain.ID {
+// retainedApprovers follows conflict reworks with identical patches back to the approval
+// they inherited. It uses the enqueue event even after a store reload.
+func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domain.Hash) ([]domain.ID, domain.Hash) {
 	var currentPatch domain.Hash
 	var cleared []domain.Hash
 	var end int
@@ -206,7 +206,7 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 		if !DeliveryEvent(row) {
 			if end > 0 && row.Kind == domain.EventReworkDecided && row.Detail.ReasonCode == "merge_conflict" && cleared == nil {
 				if len(row.Detail.ArtifactHashes) == 0 {
-					return nil
+					return nil, ""
 				}
 				cleared = row.Detail.ArtifactHashes
 			}
@@ -216,22 +216,22 @@ func (f reviewFacts) retainedApprovers(history []domain.AuditRow, artifact domai
 		if end > 0 {
 			previous := row.Detail.ArtifactHashes[0]
 			if patch != currentPatch || !slices.Contains(cleared, previous) {
-				return nil
+				return nil, ""
 			}
 			prevMatches := deliveryRunMatches(history[i:end], previous, false)
 			reviewed, failed, _, _ := f.review(previous, prevMatches, reviewRoundMatches(history[i:end], previous))
 			if len(reviewed) > 0 || failed {
-				return reviewed
+				return reviewed, previous
 			}
 		} else if row.Detail.ArtifactHashes[0] != artifact {
-			return nil
+			return nil, ""
 		}
 		if patch == "" || !f.mechanical[run.ID] || run.Provenance == nil || *run.Provenance != domain.RunFromRework {
-			return nil
+			return nil, ""
 		}
 		currentPatch, end, cleared = patch, i, nil
 	}
-	return nil
+	return nil, ""
 }
 
 func (f reviewFacts) deliveryPatch(row domain.AuditRow) (domain.Hash, domain.Run) {

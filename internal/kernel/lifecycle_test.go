@@ -25,7 +25,8 @@ func TestPlanningAndIntentValidation(t *testing.T) {
 	check(t, f.svc.SetObjectivePriority(ctx, owner, f.kr.ObjectiveID, 3))
 	before := len(f.db.tx.events)
 	check(t, f.svc.SetObjectivePriority(ctx, owner, f.kr.ObjectiveID, 3))
-	equal(t, "priority replay", len(f.db.tx.events), before)
+	equal(t, "priority replay records event", len(f.db.tx.events), before+1)
+	equal(t, "priority replay has no field changes", len(f.db.tx.events[before].Detail.Changes), 0)
 
 	// P0 budget exemption (SPEC §10.1): Emergency may be set only by a human, never L3.
 	equal(t, "emergency authority", errors.Is(f.svc.SetObjectiveEmergency(ctx, l3, f.kr.ObjectiveID, true), ErrForbidden), true)
@@ -98,7 +99,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 	seedRun := func(f *fixture, d domain.Dossier, id domain.ID, role domain.RunRole, leased bool) {
 		run := domain.Run{
 			ID: id, DossierID: &d.ID, Role: role, Runtime: "codex",
-			IntentRev: d.Intent.Rev, StartedAt: f.clock.at,
+			IntentRev: d.Intent.Rev, QueuedAt: f.clock.at,
 		}
 		if leased {
 			run.NodeID = "node-1"
@@ -224,7 +225,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 			revRun := domain.Run{
 				ID: runID, DossierID: &cur.ID, Role: domain.RunReviewer, Runtime: "codex",
 				NodeID: "node-1", LeaseEpoch: 1, IntentRev: cur.Intent.Rev,
-				StartedAt: f.clock.at, EndedAt: &ended, Outcome: &out,
+				QueuedAt: f.clock.at, EndedAt: &ended, Outcome: &out,
 			}
 			put(&f.db.tx.runs, revRun.ID, revRun)
 			f.db.tx.events = append(f.db.tx.events, domain.AuditRow{
@@ -267,7 +268,7 @@ func TestInterruptingCorrectionLimit(t *testing.T) {
 			prop := domain.ID("prop-1")
 			run := domain.Run{
 				ID: id, DossierID: &cur.ID, Role: domain.RunWorker, Runtime: "codex",
-				IntentRev: cur.Intent.Rev, StartedAt: f.clock.at, ShadowProposalID: &prop,
+				IntentRev: cur.Intent.Rev, QueuedAt: f.clock.at, ShadowProposalID: &prop,
 			}
 			if leased {
 				run.NodeID = "node-1"

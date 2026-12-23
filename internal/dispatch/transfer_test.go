@@ -88,7 +88,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		end := now.Add(time.Minute)
 		tx.runs["w1"] = domain.Run{
 			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "sess-1", StartedAt: now, EndedAt: &end, Outcome: &lost,
+			IntentRev: d.Intent.Rev, SessionID: "sess-1", QueuedAt: now, EndedAt: &end, Outcome: &lost,
 		}
 		tx.audit = append(tx.audit, domain.AuditRow{Kind: domain.EventRunLeaseLost, EntityID: "w1", DossierID: &d.ID, At: end})
 		enq, err := New(&seqIDs{prefix: "ll"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: []domain.PoolSnapshot{pool}, Now: end.Add(time.Second)})
@@ -104,7 +104,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		tx2.dossiers[d2.ID] = d2
 		tx2.runs["w1"] = domain.Run{
 			ID: "w1", DossierID: &d2.ID, Role: domain.RunWorker, NodeID: node2.ID, Runtime: pool2.Runtime,
-			IntentRev: d2.Intent.Rev, SessionID: "sess-chk", StartedAt: now, EndedAt: &end, Outcome: &done,
+			IntentRev: d2.Intent.Rev, SessionID: "sess-chk", QueuedAt: now, EndedAt: &end, Outcome: &done,
 		}
 		tx2.probes = append(tx2.probes, domain.ProbeResult{
 			DossierID: d2.ID, IntentRev: d2.Intent.Rev, DeliverySHA256: hash, CheckID: "chk-1", Result: domain.VerificationFail,
@@ -137,7 +137,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 				end := now.Add(time.Minute)
 				tx.runs["w1"] = domain.Run{
 					ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime, PoolID: pool.ID,
-					IntentRev: d.Intent.Rev, SessionID: "sess-bad", StartedAt: now, EndedAt: &end, Outcome: &failed,
+					IntentRev: d.Intent.Rev, SessionID: "sess-bad", QueuedAt: now, EndedAt: &end, Outcome: &failed,
 				}
 				rawMsg, _ := json.Marshal(tc.msg)
 				tx.audit = append(tx.audit, domain.AuditRow{
@@ -165,12 +165,12 @@ func TestWorkerContinuationRule(t *testing.T) {
 		t1, t2 := now.Add(time.Minute), now.Add(2*time.Minute)
 		tx.runs["w1"] = domain.Run{
 			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "s1", StartedAt: now, EndedAt: &t1, Outcome: &failed,
+			IntentRev: d.Intent.Rev, SessionID: "s1", QueuedAt: now, EndedAt: &t1, Outcome: &failed,
 		}
 		tx.runs["w2"] = domain.Run{
 			ID: "w2", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
 			IntentRev: d.Intent.Rev, SessionID: "s2", ResumeNodeID: node.ID, ResumeRunID: "w1",
-			StartedAt: t1.Add(time.Second), EndedAt: &t2, Outcome: &failed,
+			QueuedAt: t1.Add(time.Second), EndedAt: &t2, Outcome: &failed,
 		}
 		tx.audit = append(tx.audit,
 			domain.AuditRow{Kind: domain.EventRunCompleted, EntityID: "w1", DossierID: &d.ID, At: t1, Detail: domain.EventDetail{ReasonCode: "environment"}},
@@ -192,7 +192,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		end := now.Add(time.Minute)
 		tx.runs["w1"] = domain.Run{
 			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "s1", StartedAt: now, EndedAt: &end, Outcome: &done,
+			IntentRev: d.Intent.Rev, SessionID: "s1", QueuedAt: now, EndedAt: &end, Outcome: &done,
 		}
 		tx.sideEffects = append(tx.sideEffects, domain.SideEffect{
 			OpID: "se-1", DossierID: d.ID, Action: domain.ActionMerge, State: domain.SideEffectCommitted, UpdatedAt: end.Add(time.Second),
@@ -227,7 +227,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		})
 		tx.runs["w1"] = domain.Run{
 			ID: "w1", DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, SessionID: "s1", StartedAt: now, EndedAt: &end, Outcome: &done,
+			IntentRev: d.Intent.Rev, SessionID: "s1", QueuedAt: now, EndedAt: &end, Outcome: &done,
 		}
 		tx.audit = append(tx.audit,
 			domain.AuditRow{
@@ -263,7 +263,7 @@ func TestWorkerContinuationRule(t *testing.T) {
 		tx.sideEffects[1].UpdatedAt = end.Add(4 * time.Second)
 		tx.runs[enqPartial.Run.ID] = domain.Run{
 			ID: enqPartial.Run.ID, DossierID: &d.ID, Role: domain.RunWorker, NodeID: node.ID, Runtime: pool.Runtime,
-			IntentRev: d.Intent.Rev, StartedAt: end.Add(3 * time.Second), EndedAt: new(end.Add(4 * time.Second)), Outcome: &done,
+			IntentRev: d.Intent.Rev, QueuedAt: end.Add(3 * time.Second), EndedAt: new(end.Add(4 * time.Second)), Outcome: &done,
 		}
 		enqFull, err := New(&seqIDs{prefix: "mf"}).Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Provenance: domain.RunFromScheduled, Pools: []domain.PoolSnapshot{pool}, Now: end.Add(5 * time.Second)})
 		if err != nil || !enqFull.Queued {

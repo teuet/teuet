@@ -455,8 +455,8 @@ func addMeasuredRun(tx *fakeTx, now time.Time, id domain.ID, dossierID *domain.I
 		ID: id, DossierID: dossierID, Role: role, Runtime: "codex",
 		NodeID: "node-1", LeaseEpoch: 1, RouterStateVer: RouterStateVer,
 		PolicyPackVer: PolicyPackVer, IntentRev: 1, ReservedCost: cost,
-		Cost: &cost, CostBasis: &basis, StartedAt: now.Add(-2 * time.Minute),
-		EndedAt: &ended, Outcome: &out,
+		Cost: &cost, CostBasis: &basis, QueuedAt: now.Add(-2 * time.Minute),
+		LeasedAt: new(now.Add(-2 * time.Minute)), EndedAt: &ended, Outcome: &out,
 	}
 }
 
@@ -606,7 +606,7 @@ func enqueueRouted(t *testing.T, s Scheduler, tx *fakeTx, req EnqueueRequest) (E
 	}
 	nodes, _ := tx.Nodes(t.Context())
 	active, _ := tx.ActiveRuns(t.Context())
-	arms := filterArms(nodes, pools, &d, run.Role, raised, "", countInFlight(active), run.StartedAt, nil, nil).survivors
+	arms := filterArms(nodes, pools, &d, run.Role, raised, "", countInFlight(active), run.QueuedAt, nil, nil).survivors
 	var author domain.PoolSnapshot
 	if run.Role == domain.RunReviewer || run.Role == domain.RunAuditor {
 		author, err = genome.AuthorPool(t.Context(), tx, d, run.Role)

@@ -298,7 +298,7 @@ func (c command) enqueueWorker(d domain.Dossier, pools []domain.PoolSnapshot) er
 			return err
 		}
 		runs = slices.DeleteFunc(runs, func(run domain.Run) bool { return run.Role != domain.RunWorker || run.ShadowProposalID != nil })
-		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.StartedAt.Compare(b.StartedAt) })
+		slices.SortStableFunc(runs, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 		if last := lastRun(runs); last != nil && handled[last.ID] == ruleResumed {
 			_, err := c.continueStopped(d, *last, true)
 			return err
@@ -362,21 +362,41 @@ func (c command) wakeForRegressions(d domain.Dossier, regressions []postMergeReg
 	if runs, err := c.tx.Runs(c.ctx, &d.ID); err != nil || probesRunning(runs, d) {
 		return d, err // the check is being repeated: its result decides
 	}
+	notified := false
 	if d.WaitingOn != domain.WaitL2 {
 		checks := make([]string, len(regressions))
 		for i, reg := range regressions {
 			checks[i] = string(reg.CheckID)
 		}
-		var err error
-		if d, err = c.applyRule(d, ruleEvent{domain.WakePostMergeFailure, domain.ID(d.Delivery.ArtifactSHA256),
+		handled, err := c.handledSubjects(d.ID, domain.WakePostMergeFailure)
+		if err != nil {
+			return d, err
+		}
+		subject := domain.ID(d.Delivery.ArtifactSHA256)
+		wasHandled := handled[subject] != ""
+		if d, err = c.applyRule(d, ruleEvent{domain.WakePostMergeFailure, subject,
 			"Failed twice on the merged delivery: required check " + strings.Join(checks, ", ")}, nil); err != nil {
 			return d, err
 		}
+		notified = !wasHandled && c.s.cfg.Coord != nil
 	}
-	if d.WaitingOn == domain.WaitL2 {
-		return d, nil
+	if d.WaitingOn != domain.WaitL2 {
+		var opened bool
+		var err error
+		if d, opened, err = c.notePostMergeRegressions(d, regressions); err != nil {
+			return d, err
+		}
+		notified = notified || opened
 	}
-	return c.notePostMergeRegressions(d, regressions)
+	if notified {
+		if err := c.noteUpstream(d, string(domain.WakePostMergeFailure)); err != nil {
+			return d, err
+		}
+		if err := c.reconcileDependents(d.ID); err != nil {
+			return d, err
+		}
+	}
+	return d, nil
 }
 
 // askRegressions opens the question about a check that fails after the merge, in place of a hold,
@@ -392,7 +412,7 @@ func (c command) askRegressions(d domain.Dossier) (domain.Dossier, bool, error) 
 	if d, err = c.setWaiting(d, domain.WaitNone, string(domain.WakePostMergeFailure)); err != nil {
 		return d, false, err
 	}
-	d, err = c.notePostMergeRegressions(d, acc.regressions)
+	d, _, err = c.notePostMergeRegressions(d, acc.regressions)
 	return d, true, err
 }
 

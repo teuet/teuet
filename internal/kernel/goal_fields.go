@@ -34,7 +34,7 @@ func (c command) applyGoalFields(fields domain.GoalFields, owner *domain.ID, due
 	if target == nil && (fields.TargetValue != nil || fields.CurrentValue != nil) {
 		return invalid("only key results take target_value or current_value")
 	}
-	if c.actor.Kind != domain.PrincipalHuman && (fields.Owner != nil || fields.DueOn != nil || fields.TargetValue != nil) {
+	if c.actor.Kind != domain.PrincipalHuman && c.relay == nil && (fields.Owner != nil || fields.DueOn != nil || fields.TargetValue != nil) {
 		return ErrForbidden
 	}
 	detail.ReasonCode = strings.TrimSpace(fields.Reason)

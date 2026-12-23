@@ -247,7 +247,7 @@ func TestDismissedFindingReleasesHold(t *testing.T) {
 				ID: "finding", DossierID: d.ID, AuditorRunID: run.ID, Category: domain.AuditOverBuilding, Severity: domain.SeverityP1,
 				EvidenceRefs: []string{"x"}, EvidenceHash: domain.SHA256Hex([]byte("x")), DedupeKey: "k", RecommendedAction: "Trim scope",
 				Scope: "s", ShardKey: "s", PolicyPackVer: "p", State: domain.FindingOpen, Addressee: owner.ID,
-				CreatedAt: run.StartedAt, ExpiresAt: run.StartedAt.Add(time.Hour),
+				CreatedAt: run.QueuedAt, ExpiresAt: run.QueuedAt.Add(time.Hour),
 			}
 			f.write(t, func(c command) error {
 				d, err := c.tx.Dossier(c.ctx, d.ID)

@@ -63,7 +63,7 @@ func mergedFailOnBase(t *testing.T) (*fleetFixture, domain.Dossier) {
 	put(&ff.db.tx.dossiers, d.ID, d)
 	for id, run := range ff.db.tx.runs {
 		if run.EndedAt != nil { // everything before the merge started earlier than the open verifier
-			run.StartedAt = run.StartedAt.Add(-time.Minute)
+			run.QueuedAt = run.QueuedAt.Add(-time.Minute)
 			ff.db.tx.runs[id] = run
 		}
 	}

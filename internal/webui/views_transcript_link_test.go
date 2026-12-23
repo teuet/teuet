@@ -27,7 +27,7 @@ func openCurrentRun(t *testing.T, kind, scan string, width int) *detailPage {
 			const view = await response.json();
 			const current = view.runs[0];
 			const previous = { ...current, id: "run-previous", outcome: "failed",
-				started_at: "2026-12-15T06:00:00Z", ended_at: "2026-12-15T06:10:00Z" };
+				queued_at: "2026-12-15T06:00:00Z", leased_at: "2026-12-15T06:00:00Z", ended_at: "2026-12-15T06:10:00Z" };
 			view.runs.unshift(previous);
 			const log = (sha256, secret_scan) => ({ type: "log", sha256, secret_scan, size: 100 });
 			const previousLog = log("b".repeat(64), "clean");

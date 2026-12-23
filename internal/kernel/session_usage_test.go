@@ -415,7 +415,7 @@ func TestSessionUsageSurvivesRestart(t *testing.T) {
 	run1 := domain.Run{
 		ID: "run-restart-1", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "agy",
 		NodeID: "node-alice", LeaseEpoch: 1, SessionID: "sess-restart", IntentRev: d.Intent.Rev,
-		Cause: domain.RunCauseFirst, RouterStateVer: "r1", PolicyPackVer: "p1", StartedAt: clock.at,
+		Cause: domain.RunCauseFirst, RouterStateVer: "r1", PolicyPackVer: "p1", QueuedAt: clock.at,
 	}
 	check(t, db1.Update(ctx, func(tx store.Tx) error {
 		return tx.InsertRun(ctx, run1, domain.AuditRow{
@@ -439,7 +439,7 @@ func TestSessionUsageSurvivesRestart(t *testing.T) {
 	run2 := domain.Run{
 		ID: "run-restart-2", DossierID: &d.ID, Role: domain.RunWorker, Runtime: "agy",
 		NodeID: "node-alice", LeaseEpoch: 1, SessionID: "sess-restart", IntentRev: d.Intent.Rev,
-		Cause: domain.RunCauseRejected, RouterStateVer: "r1", PolicyPackVer: "p1", StartedAt: clock.at,
+		Cause: domain.RunCauseRejected, RouterStateVer: "r1", PolicyPackVer: "p1", QueuedAt: clock.at,
 	}
 	check(t, db2.Update(ctx, func(tx store.Tx) error {
 		return tx.InsertRun(ctx, run2, domain.AuditRow{

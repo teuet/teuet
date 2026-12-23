@@ -27,7 +27,7 @@ func fenceSpeculativeMergeRejection(t *testing.T, ff *fleetFixture, d domain.Dos
 	run := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunMerge, Runtime: "merge", NodeID: ff.node.ID,
 		LeaseEpoch: 1, LeaseNonceHash: dispatch.LeaseNonceHash(nonce), RouterStateVer: dispatch.RouterStateVer,
-		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, run.ID, run)
 	opID := domain.Hash(strings.Repeat(string("0123456789abcdef"[round%16]), 64))

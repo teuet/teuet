@@ -24,7 +24,7 @@ func TestBudgetFactsUseMeasuredMedianAndReplaceReservation(t *testing.T) {
 		}
 		runs = append(runs, domain.Run{
 			DossierID: &d.ID, Role: domain.RunWorker, Cost: new(2.0), CostBasis: new(domain.BasisMeasured),
-			StartedAt: ended.Add(-time.Second), EndedAt: &ended,
+			QueuedAt: ended.Add(-time.Second), EndedAt: &ended,
 		})
 	}
 	facts := NewBudgetFacts([]domain.Dossier{d}, runs[:9], now, "")
@@ -32,9 +32,9 @@ func TestBudgetFactsUseMeasuredMedianAndReplaceReservation(t *testing.T) {
 		t.Fatalf("nine measured costs: reservation %g, want the high-tier default", got)
 	}
 	runs = append(runs,
-		domain.Run{ID: "replace", DossierID: &d.ID, Role: domain.RunWorker, ReservedCost: 1, StartedAt: now},
-		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, Cost: new(0.0), ReservedCost: 99, StartedAt: now},
-		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, ShadowProposalID: new(domain.ID("shadow")), ReservedCost: 1, StartedAt: now},
+		domain.Run{ID: "replace", DossierID: &d.ID, Role: domain.RunWorker, ReservedCost: 1, QueuedAt: now},
+		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, Cost: new(0.0), ReservedCost: 99, QueuedAt: now},
+		domain.Run{DossierID: &d.ID, Role: domain.RunWorker, ShadowProposalID: new(domain.ID("shadow")), ReservedCost: 1, QueuedAt: now},
 	)
 	facts = NewBudgetFacts([]domain.Dossier{d}, runs, now, "replace")
 	if got := facts.reservation(d, domain.RunWorker, domain.TierHigh); got != 4 {

@@ -87,7 +87,7 @@ func lastLeasedWorker(runs []domain.Run) *domain.Run {
 		if r.Role != domain.RunWorker || r.ShadowProposalID != nil || r.NodeID == "" {
 			continue
 		}
-		if last == nil || r.StartedAt.After(last.StartedAt) || (r.StartedAt.Equal(last.StartedAt) && r.ID > last.ID) {
+		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {
 			last = &runs[i]
 		}
 	}
@@ -106,7 +106,7 @@ func deliveryLandedSince(ctx context.Context, tx store.Reader, d domain.Dossier,
 		}
 	}
 	for _, recent := range committed {
-		if recent.UpdatedAt.Before(prev.StartedAt) {
+		if recent.UpdatedAt.Before(prev.QueuedAt) {
 			continue
 		}
 		var repos []domain.RepositoryDelivery
@@ -242,13 +242,13 @@ func onlyCheckOrConflict(ctx context.Context, tx store.Reader, d domain.Dossier,
 		return false, err
 	}
 	for _, v := range verdicts {
-		if v.Decision == domain.DecisionReject && !v.CreatedAt.Before(prev.StartedAt) {
+		if v.Decision == domain.DecisionReject && !v.CreatedAt.Before(prev.QueuedAt) {
 			return false, nil
 		}
 	}
 	hasConflict := false
 	for _, row := range rows {
-		if row.At.Before(prev.StartedAt) {
+		if row.At.Before(prev.QueuedAt) {
 			continue
 		}
 		switch row.Kind {
@@ -297,7 +297,7 @@ func buildResumeDelta(ctx context.Context, tx store.Reader, d domain.Dossier, pr
 		parts = append(parts, d.Approach)
 		hasTask = true
 	}
-	if asks, err := answeredAsksDelta(ctx, tx, d.ID, prev.StartedAt); err != nil {
+	if asks, err := answeredAsksDelta(ctx, tx, d.ID, prev.QueuedAt); err != nil {
 		return "", err
 	} else if asks != "" {
 		parts = append(parts, asks)

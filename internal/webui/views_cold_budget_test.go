@@ -247,7 +247,7 @@ func seedConfirmedFirstView(ctx context.Context, tx store.Tx, d domain.Dossier, 
 		row.Detail.ArtifactHashes = []domain.Hash{artifact.SHA256}
 		row.Detail.Changes = changes
 		return id, tx.InsertRun(ctx, domain.Run{ID: id, DossierID: &d.ID, Role: role, Runtime: "fake", NodeID: "node",
-			IntentRev: d.Intent.Rev, LeaseEpoch: 1, StartedAt: now, EndedAt: &now, Outcome: &outcome}, row)
+			IntentRev: d.Intent.Rev, LeaseEpoch: 1, QueuedAt: now, EndedAt: &now, Outcome: &outcome}, row)
 	}
 	deliveries := make([]domain.RepositoryDelivery, 0, len(d.RepoTargets))
 	for _, target := range d.RepoTargets {

@@ -98,6 +98,21 @@ func (h *harness) dossier(id domain.ID) domain.Dossier {
 	return dossier
 }
 
+func TestNoteTriggerRejectsNonL2Causes(t *testing.T) {
+	h := newHarness(t)
+	d := testDossier("d-1", "kr-1")
+	h.save(d)
+	for _, cause := range []domain.WakeCause{domain.WakeL2Transfer, domain.WakeItemStopped, domain.WakeItemClosed, domain.WakeMergeConflict} {
+		h.do(func(tx *ledgerTx) error {
+			_, err := h.w.NoteTrigger(h.ctx(), tx, TriggerRequest{DossierID: d.ID, Cause: cause, Now: epoch})
+			if !errors.Is(err, ErrInvalidTrigger) {
+				t.Errorf("NoteTrigger(%s) = %v, want ErrInvalidTrigger", cause, err)
+			}
+			return nil
+		})
+	}
+}
+
 func (h *harness) note(id domain.ID, cause domain.WakeCause, detail string, at time.Time) NoteResult {
 	h.t.Helper()
 	var result NoteResult
@@ -214,7 +229,7 @@ func seedCoordinatorRun(ctx context.Context, tx *ledgerTx, id domain.ID, shard s
 	return insertRun(ctx, tx.tx, domain.Run{
 		ID: id, Role: domain.RunCoordinator, ModelTier: &tier, NodeID: "",
 		ShardKey: shard, RouterStateVer: coordinatorRouter, PolicyPackVer: coordinatorPolicy,
-		Provenance: &provenance, StartedAt: started,
+		Provenance: &provenance, QueuedAt: started,
 		EndedAt: &started, Outcome: new(domain.RunSucceeded),
 	})
 }
@@ -283,8 +298,8 @@ func assertCoordinatorRun(t *testing.T, run domain.Run, shard string, at time.Ti
 	if run.ShardKey != shard || run.RouterStateVer != coordinatorRouter || run.PolicyPackVer != coordinatorPolicy {
 		t.Fatalf("routing = %+v", run)
 	}
-	if run.Provenance == nil || *run.Provenance != domain.RunFromScheduled || !run.StartedAt.Equal(at) {
-		t.Fatalf("provenance = %v started = %s", run.Provenance, run.StartedAt)
+	if run.Provenance == nil || *run.Provenance != domain.RunFromScheduled || !run.QueuedAt.Equal(at) {
+		t.Fatalf("provenance = %v started = %s", run.Provenance, run.QueuedAt)
 	}
 }
 
@@ -1326,5 +1341,5 @@ func TestCauseBudgets(t *testing.T) {
 		expect(cause, true)
 		expect(cause, false)
 	}
-	expect(domain.WakeMergeConflict, false) // the ninth of all
+	expect(domain.WakePostMergeFailure, false) // the ninth of all
 }

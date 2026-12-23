@@ -51,7 +51,7 @@ func TestBuildStageUsesDeliveryOutcomeNotLatestRun(t *testing.T) {
 	t.Parallel()
 	f := newDetailFixture()
 	p := openDetailPage(t, f, "#/work", 900)
-	p.fetchOverride(t, `j.runs.push({ id: "run-2", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "cancelled", started_at: "2026-12-15T07:20:00Z", ended_at: "2026-12-15T07:25:00Z" });`)
+	p.fetchOverride(t, `j.runs.push({ id: "run-2", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "cancelled", queued_at: "2026-12-15T07:20:00Z", leased_at: "2026-12-15T07:20:00Z", ended_at: "2026-12-15T07:25:00Z" });`)
 	p.open("O4.KR2.W8", "")
 
 	p.eq("build badge status", `document.querySelector('[data-stage="work"] .pill').dataset.status`, "ok")

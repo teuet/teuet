@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -110,6 +111,7 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 			return cached, nil
 		}
 	}
+	start := time.Now()
 	regression := false
 	switch {
 	case req.Unavailable != "":
@@ -172,6 +174,11 @@ func (v *commandVerifier) Verify(ctx context.Context, req VerifyRequest) (Verify
 		recordProbeResult(v.casRoot, probeTree, req.Check.Spec, evidence.Result, art)
 	}
 	result := VerifyResult{Result: evidence.Result, Evidence: []domain.Artifact{art}, Regression: regression}
+	if req.Unavailable == "" {
+		ms := max(int64(0), time.Since(start).Milliseconds())
+		result.DurationMs = &ms
+		result.PackageDurations = parseGoTestPackageDurations(evidenceStdouts(evidence)...)
+	}
 	if evidence.Scoped != nil {
 		result.BrokenOnBase = evidence.Scoped.SkippedBrokenBase
 	}
@@ -432,6 +439,70 @@ func (v *commandVerifier) verifyMutation(ctx context.Context, req VerifyRequest,
 }
 
 var goTestResultLine = regexp.MustCompile(`(?m)^ok\s+\S+.*$`)
+var goTestPackageTimeLine = regexp.MustCompile(`(?m)^(?:ok|FAIL)\s+(\S+)\s+([0-9]+(?:\.[0-9]+)?)s\b`)
+
+func evidenceStdouts(e verifyEvidenceEnvelope) []string {
+	var out []string
+	add := func(c *commandEvidence) {
+		if c != nil && c.Stdout != "" {
+			out = append(out, c.Stdout)
+		}
+	}
+	add(e.commandEvidence)
+	if e.FailOnBase != nil {
+		add(e.FailOnBase.Base)
+		add(e.FailOnBase.Delivery)
+	}
+	if e.Mutation != nil {
+		add(e.Mutation.Reverted)
+		add(e.Mutation.Delivered)
+	}
+	return out
+}
+
+// parseGoTestPackageDurations extracts per-package durations in milliseconds from go test
+// text or -json stdout that the verifier already captured.
+func parseGoTestPackageDurations(outputs ...string) map[string]int64 {
+	var totals map[string]int64
+	add := func(pkg string, sec float64) {
+		if pkg == "" || sec < 0 || math.IsNaN(sec) || math.IsInf(sec, 0) {
+			return
+		}
+		if redacted, changed := scanAndRedactSecrets([]byte(pkg)); changed {
+			pkg = string(redacted)
+		}
+		if totals == nil {
+			totals = make(map[string]int64)
+		}
+		totals[pkg] += int64(math.Round(sec * 1000))
+	}
+	for _, stdout := range outputs {
+		if redacted, changed := scanAndRedactSecrets([]byte(stdout)); changed {
+			stdout = string(redacted)
+		}
+		for _, m := range goTestPackageTimeLine.FindAllStringSubmatch(stdout, -1) {
+			if sec, err := strconv.ParseFloat(m[2], 64); err == nil {
+				add(m[1], sec)
+			}
+		}
+		for line := range strings.SplitSeq(stdout, "\n") {
+			if !strings.HasPrefix(line, "{") {
+				continue
+			}
+			var ev struct {
+				Action  string   `json:"Action"`
+				Package string   `json:"Package"`
+				Test    string   `json:"Test"`
+				Elapsed *float64 `json:"Elapsed"`
+			}
+			if json.Unmarshal([]byte(line), &ev) == nil && ev.Test == "" && ev.Elapsed != nil &&
+				(ev.Action == "pass" || ev.Action == "fail") {
+				add(ev.Package, *ev.Elapsed)
+			}
+		}
+	}
+	return totals
+}
 
 // goTestSelectedNoTests reports whether a "go test" run's text output shows every reported
 // package selecting zero tests (each "ok" line carries the "[no tests to run]" marker), the

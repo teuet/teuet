@@ -1,19 +1,4 @@
-// Activity: the chrome (header, two-item switch) for two sections. Feed is one reverse-chronological feed grouped
-// by day, one burst per item: a day header (Today/Yesterday/date, with a landed/rejected/findings/goals summary
-// line) followed by entries. Landed deliveries and human decisions share the list (L0 merges and orders it, K4);
-// the browser further folds consecutive single-item lines that name the same item within 60 minutes into one
-// entry with its verbs in order (each already a plain sentence, e.g. "Landed", "Finding acted on" — never a
-// trailing preposition or colon), a kind glyph, the item's title (from the Board read already loaded for
-// handles), and the actor only when it is not the signed-in principal. A line with many objects stacks the first
-// three as handle + title, then a "+N more" line that expands the rest in place. Handles and entries open
-// the detail panel in place (a history push, not a hash navigation, so the feed never unmounts). Four filter
-// toggles (All/Landed/Decisions/Goal changes) keep their state in the hash query across live updates. Live
-// updates patch the feed by data-key, so existing lines keep their DOM nodes; while the page is scrolled away
-// from the top, new lines wait behind a "N new" pill instead of moving what the reader is looking at. Conflicts,
-// dissents and relayed verdicts render below the feed only when there is something to show.
-// Decisions (#/activity/decisions) is the one place the attention split (L0, K4) is visible: "Needs you" shows
-// the owner's items in full (reusing the Needs-you queue), usually empty because L3 is handling the rest;
-// "L3 is handling" lists those items as compact read-only lines. Both sections are read-only (K4).
+// Activity: reverse-chronological feed (grouped by day, filterable, live-patched) plus Decisions.
 import * as api from '../lib/api.js';
 import { getTeam } from '../lib/api.js';
 import { shortID, fmtTime, fmtRelative, zoneAbbr } from '../lib/format.js';
@@ -142,7 +127,7 @@ function unpagePage(view, field) {
 async function load() {
   const view = await getTeam({});
   for (const field of ['steers', 'decisions', 'relayed_verdicts']) unpagePage(view, field);
-  const extra = list(view.relayed_verdicts).length;
+  const extra = list(view.relayed_verdicts).length || list(view.relayed_goals).length;
   const [handles, titles] = await Promise.all([
     extra ? loadHandles() : Promise.resolve([]),
     list(view.decisions).length ? loadTitles() : Promise.resolve([]),
@@ -543,6 +528,8 @@ function extras(st) {
   };
   const box = el('div', { class: 'stack', 'data-key': 'extras' });
   const relayed = list(view.relayed_verdicts);
+  const relayedGoals = list(view.relayed_goals);
+  if (relayedGoals.length) box.appendChild(relayedGoalsSection(st, relayedGoals, asOf));
   if (relayed.length) box.appendChild(relayedSection(relayed, asOf, ref, handleOf, goalOf));
   return box;
 }
@@ -635,6 +622,40 @@ async function updateFeed(fs, ctx) {
     const { fresh } = cached('activity', load);
     applyFeed(fs, await fresh);
   } catch (_) { /* keep what is shown */ }
+}
+
+function relayedGoalsSection(fs, goals, asOf) {
+  const auth = fs.ctx?.me?.auth?.principal;
+  const rows = goals.map((g) => {
+    const rev = !!g.reverted_at, sup = !rev && !!g.superseded;
+    const btn = !rev && !sup && auth?.kind === 'human' && auth?.id === g.on_behalf_of ? el('button', {
+      type: 'button', class: 'btn btn-sm', 'data-action': 'revert-relayed-goal', 'data-event-id': g.event_id,
+      onclick: async (ev) => {
+        ev.stopPropagation();
+        const b = ev.currentTarget;
+        b.disabled = true;
+        const { begin, send, revertRelayedGoalRequest } = await import('../lib/actions.js');
+        const res = await send(begin(`rg:${g.event_id}`, t('team.relayedGoals.takeBack')), revertRelayedGoalRequest({ eventId: g.event_id }));
+        const done = res.phase === 'done';
+        if (!done) b.disabled = false;
+        fs.ctx?.toast?.(t(done ? 'team.relayedGoals.done' : 'team.relayedGoals.failed', { error: res.message || res.phase }));
+        await updateFeed(fs, fs.ctx);
+      },
+    }, t('team.relayedGoals.takeBack')) : null;
+    const pill = rev || sup ? renderTonePill(t(rev ? 'team.relayedGoals.takenBack' : 'team.relayedGoals.superseded'), 'muted') : null;
+    return renderWorkRow({
+      key: `relayed-goal:${g.event_id}`, handle: g.handle || shortID(g.entity_id), status: g.kind.replace('okr.', ''),
+      tone: rev || sup ? 'muted' : 'relayed', summary: g.quote ? `“${g.quote}”` : g.title || shortID(g.entity_id),
+      meta: meta(g.title, pill,
+        el('span', {}, t('team.relayed.by'), ' ', el('strong', {}, principalText(g.actor))),
+        g.on_behalf_of ? el('span', {}, t('team.onBehalfOf'), ' ', mono(g.on_behalf_of)) : null,
+        g.source_msg_id ? mono(g.source_msg_id) : null, when(g.at, asOf), btn),
+    });
+  });
+  const sec = el('section', { class: 'section stack', 'data-section': 'relayed-goals' });
+  sec.appendChild(renderSectionHeader(t('team.relayedGoals.title'), { count: goals.length }));
+  sec.appendChild(el('div', { class: 'stack-sm' }, ...rows));
+  return sec;
 }
 
 function relayedSection(relayed, asOf, ref, handleOf, goalOf) {

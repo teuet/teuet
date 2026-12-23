@@ -21,6 +21,8 @@ func VerifierBeforeMerge(d domain.Dossier) bool {
 }
 
 // MutationAllowsMerge applies the pre-publication checks to the current delivery.
+// A delivery that retained approval from an identical patch whose pre-merge checks already
+// passed skips the pre-merge verifier and is tested once, on the merged result (SPEC §4.4).
 func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier) (bool, error) {
 	if !VerifierBeforeMerge(d) {
 		return true, nil
@@ -29,14 +31,82 @@ func MutationAllowsMerge(ctx context.Context, tx store.Reader, d domain.Dossier)
 	if err != nil {
 		return false, err
 	}
+	if checksAllowMerge(d, results) {
+		return true, nil
+	}
+	if len(results) > 0 {
+		return false, nil
+	}
+	review, err := DeliveryReview(ctx, tx, d)
+	if err != nil || review.RetainedFrom == "" {
+		return false, err
+	}
+	prev := d
+	prev.Delivery = &domain.Delivery{ArtifactSHA256: review.RetainedFrom, IntentRev: d.Intent.Rev}
+	prevResults, err := latestCommandResults(ctx, tx, prev, nil)
+	if err != nil {
+		return false, err
+	}
+	return checksAllowMerge(d, prevResults), nil
+}
+
+func checksAllowMerge(d domain.Dossier, results map[domain.ID]domain.VerificationResult) bool {
 	for _, check := range d.Intent.Acceptance {
 		result := results[check.ID]
 		if (check.Kind == domain.CheckMutation && result == "") ||
 			(check.Kind.IsCommand() && check.Required && result != domain.VerificationPass) {
+			return false
+		}
+	}
+	return true
+}
+
+// DependencyReleased reports whether dep releases items that depend on it: when confirmed; when
+// it was confirmed once and reopened (its first landing stands, SPEC §3.2); or once its local
+// merge has landed after its required pre-merge checks passed, provided it needs no human
+// acceptance, has no external publication, and every repository target has landed.
+func DependencyReleased(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
+	if dep.State == domain.DossierConfirmed {
+		return true, nil
+	}
+	reopened, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
+	if err != nil || len(reopened) > 0 {
+		return len(reopened) > 0, err
+	}
+	if dep.State != domain.DossierDelivered || dep.Delivery == nil || dep.Delivery.IntentRev != dep.Intent.Rev ||
+		!dep.HasMerge() || dep.Bundled() || !dep.Intent.HasRequiredCommandCheck() {
+		return false, nil
+	}
+	if slices.ContainsFunc(dep.Intent.Acceptance, func(check domain.Check) bool {
+		return check.Required && !check.Kind.IsCommand()
+	}) {
+		return false, nil
+	}
+	for _, target := range dep.RepoTargets {
+		repo, err := r.Repository(ctx, target.RepoID)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if repo.External() {
+			return false, nil
+		}
+		ref, _ := ItemBranch(repo, dep)
+		if entry, _ := repo.Target(ref); entry.PublishTo != "" {
 			return false, nil
 		}
 	}
-	return true, nil
+	ok, err := MutationAllowsMerge(ctx, r, dep)
+	if err != nil || !ok {
+		return false, err
+	}
+	review, err := DeliveryReview(ctx, r, dep)
+	if err != nil || !review.Cleared || review.Failed {
+		return false, err
+	}
+	return DeliveryPublished(ctx, r, dep, review)
 }
 
 // latestCommandResults returns, for the dossier's current delivery, each command check's most
@@ -78,7 +148,7 @@ func latestCommandResults(ctx context.Context, tx store.Reader, d domain.Dossier
 // receipt, not from whether some one matching verifier run completed without being retried (SPEC
 // K7): a later retry that lands Inconclusive or Fail on a required check must not be masked by an
 // earlier Pass on that same check from a different run.
-func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool) (bool, error) {
+func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Dossier, eligible map[domain.ID]bool, skipMutation bool) (bool, error) {
 	var keep func(domain.ID) bool
 	if eligible != nil {
 		keep = func(id domain.ID) bool { return eligible[id] }
@@ -88,6 +158,9 @@ func RequiredCommandChecksPass(ctx context.Context, tx store.Reader, d domain.Do
 		return false, err
 	}
 	for _, check := range d.Intent.Acceptance {
+		if skipMutation && check.Kind == domain.CheckMutation {
+			continue
+		}
 		if check.Required && check.Kind.IsCommand() && results[check.ID] != domain.VerificationPass {
 			return false, nil
 		}
@@ -637,6 +710,19 @@ func manifestFromHistory(rows []domain.AuditRow, artifact domain.Hash) (repos []
 		}
 	}
 	return nil
+}
+
+// RepoPatchIdentitiesField names the run_completed change that records per-repository patch identities.
+const RepoPatchIdentitiesField = "repo_patch_identities"
+
+// DeliveredRepoPatchIdentities returns the per-repository patch identities recorded for the current delivery.
+func DeliveredRepoPatchIdentities(ctx context.Context, tx store.Reader, d domain.Dossier) (map[domain.ID]domain.Hash, error) {
+	raw, err := deliveryChange(ctx, tx, d, RepoPatchIdentitiesField)
+	if raw == nil || err != nil {
+		return nil, err
+	}
+	var patches map[domain.ID]domain.Hash
+	return patches, json.Unmarshal(raw, &patches)
 }
 
 // ChangedPathsField names the run_completed change that records the paths a delivery changed.

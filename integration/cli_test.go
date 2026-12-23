@@ -51,7 +51,8 @@ func TestMain(m *testing.M) {
 	// check. Pin a restrictive umask so private-home tests are environment-independent.
 	syscall.Umask(0o077)
 	var err error
-	binaryDir, err = os.MkdirTemp("", "teuet-integration-")
+	// Keep runtime sockets short and isolate fixture run IDs from other suites.
+	binaryDir, err = os.MkdirTemp("/tmp", "teuet-integration-")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -86,6 +87,7 @@ func configureFixtures() {
 		"GIT_COMMITTER_EMAIL":                  "bob@example.invalid",
 		"GIT_COMMITTER_DATE":                   "2001-02-03T04:05:06Z",
 		"TEUET_FAKE_INSTRUCTION_SURFACE_FILES": instructions,
+		"XDG_RUNTIME_DIR":                      filepath.Join(binaryDir, "run"),
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			log.Fatal(err)
@@ -331,7 +333,7 @@ type cliNow struct {
 		Role       domain.RunRole
 		NodeID     domain.ID `json:"node_id"`
 		LeaseEpoch int64     `json:"lease_epoch"`
-		StartedAt  time.Time `json:"started_at"`
+		QueuedAt   time.Time `json:"queued_at"`
 		Cost       domain.Reading[float64]
 	}] `json:"active_runs"`
 	Unclaimed    domain.Reading[[]cliUnclaimed]
@@ -500,7 +502,7 @@ func TestCLIReleaseGate(t *testing.T) {
 	}
 	runs := readValue(t, "active runs", online.ActiveRuns)
 	if len(runs) != 1 || runs[0].ID != run.ID || runs[0].DossierID != *run.DossierID || runs[0].Role != run.Role ||
-		runs[0].NodeID != run.NodeID || runs[0].LeaseEpoch != run.LeaseEpoch || !runs[0].StartedAt.Equal(run.StartedAt) {
+		runs[0].NodeID != run.NodeID || runs[0].LeaseEpoch != run.LeaseEpoch || !runs[0].QueuedAt.Equal(run.QueuedAt) {
 		t.Fatalf("CLI active run %+v differs from L0 run %+v", runs, run)
 	}
 	unavailable(t, "run cost", runs[0].Cost)

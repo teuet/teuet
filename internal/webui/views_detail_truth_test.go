@@ -13,7 +13,7 @@ func TestStageRecordShownOnce(t *testing.T) {
 	t.Parallel()
 	f := newChangeDetailFixture()
 	review := step("review", "passed", 1)
-	review["duration_seconds"] = 9
+	review["working_seconds"] = 9
 	audit := step("audit", "skipped", 0)
 	audit["skip_reason"] = "landed_before_stage"
 	f.boardOverride = f.board()
@@ -24,7 +24,7 @@ func TestStageRecordShownOnce(t *testing.T) {
 			p := openChangePage(t, f, width, 900, width == 390)
 			p.open("O4.KR1.W1", "review")
 			p.eq("landed header", `document.querySelector(".ip-intro [data-phrase]").textContent.split(" · ").slice(0, 2).join(" · ")`, "Confirm · landed")
-			p.eq("completed review once", `(() => {const s = document.querySelector('[data-stage="review"]'); return [s.querySelector(".ip-meta").textContent, s.querySelector(".ip-dur").textContent, s.querySelector(".ip-stage-body").textContent].join("|")})()`, "passed|9s|")
+			p.eq("completed review once", `(() => {const s = document.querySelector('[data-stage="review"]'); return [s.querySelector(".ip-meta").textContent, s.querySelector(".ip-dur").textContent, s.querySelector(".ip-stage-body").textContent].join("|")})()`, "passed|working 9s|")
 			p.eq("skipped stage reason", `document.querySelector('[data-stage="audit"] .ip-meta').textContent`, "skipped (landed before this stage)")
 		})
 	}

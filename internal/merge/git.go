@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -47,17 +48,65 @@ func runGitCommand(cmd *exec.Cmd, args []string) (string, error) {
 	return string(out), nil
 }
 
-// PatchIdentity identifies the complete tree delta by path, mode, and full object IDs.
+var migrationPathPattern = regexp.MustCompile(`(/(?:[a-zA-Z0-9_-]*migrations?|migrate)/(?:[^/\s"]*/)*)(?:\d{4}|\d{12})(_[a-zA-Z0-9_-]+\.sql)($|\s|")`)
+
+// PatchIdentity identifies the patch of base..tip apart from line positions and migration numbers.
 func PatchIdentity(ctx context.Context, root, base, tip string) domain.Hash {
 	if !domain.ValidOID(base) || !domain.ValidOID(tip) {
 		return ""
 	}
-	raw, err := RunGit(ctx, root, "--no-replace-objects", "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
-		"--no-ext-diff", "--no-relative", "--ignore-submodules=none", base, tip, "--")
+	raw, err := RunGit(ctx, root, "--no-replace-objects", "diff", "--no-renames", "--no-ext-diff",
+		"--no-relative", "--ignore-submodules=none", "--unified=0", "--binary", base, tip, "--")
 	if err != nil || raw == "" {
 		return ""
 	}
-	return domain.SHA256Hex([]byte(raw))
+	var out strings.Builder
+	inHeader := false
+	for line := range strings.SplitSeq(raw, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHeader = true
+			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
+		case inHeader && strings.HasPrefix(line, "index "):
+			continue
+		case strings.HasPrefix(line, "@@ "):
+			inHeader = false
+			continue
+		case inHeader && line == "GIT binary patch":
+			inHeader = false
+		case inHeader && (strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ")):
+			line = migrationPathPattern.ReplaceAllString(line, "${1}0000${2}${3}")
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	if out.Len() == 0 {
+		return ""
+	}
+	return domain.SHA256Hex([]byte(out.String()))
+}
+
+// ManifestPatchIdentity identifies a multi-repository delivery from its per-repository patch identities.
+func ManifestPatchIdentity(patches map[domain.ID]domain.Hash) domain.Hash {
+	if len(patches) == 0 {
+		return ""
+	}
+	ids := make([]domain.ID, 0, len(patches))
+	for id := range patches {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	var out strings.Builder
+	for _, id := range ids {
+		if !domain.ValidDigest(patches[id]) {
+			return ""
+		}
+		out.WriteString(string(id))
+		out.WriteByte('=')
+		out.WriteString(string(patches[id]))
+		out.WriteByte('\n')
+	}
+	return domain.SHA256Hex([]byte(out.String()))
 }
 
 func gitCommonDir(ctx context.Context, root string) (string, error) {

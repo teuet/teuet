@@ -79,7 +79,7 @@ func DesignState(ctx context.Context, r store.Reader, d domain.Dossier) (DesignS
 		if rn.EndedAt != nil {
 			status.PriorWorkerRun = true
 		}
-		if firstWorker == nil || rn.StartedAt.Before(firstWorker.StartedAt) || (rn.StartedAt.Equal(firstWorker.StartedAt) && rn.ID < firstWorker.ID) {
+		if firstWorker == nil || rn.QueuedAt.Before(firstWorker.QueuedAt) || (rn.QueuedAt.Equal(firstWorker.QueuedAt) && rn.ID < firstWorker.ID) {
 			firstWorker = rn
 		}
 	}

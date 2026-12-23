@@ -20,7 +20,7 @@ func TestReworkLimitPerGoalRevision(t *testing.T) {
 	coordRun := domain.Run{
 		ID: ff.ids.NewID(), Role: domain.RunCoordinator, Runtime: "fake", NodeID: ff.node.ID, LeaseEpoch: 1,
 		LeaseExpiresAt: &exp, ShardKey: shardKey, RouterStateVer: dispatch.RouterStateVer,
-		PolicyPackVer: dispatch.PolicyPackVer, StartedAt: ff.clock.at,
+		PolicyPackVer: dispatch.PolicyPackVer, QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, coordRun.ID, coordRun)
 	put(&ff.db.tx.shardLocks, shardKey, domain.ShardLock{

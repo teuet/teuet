@@ -157,7 +157,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 		PolicyPackVer:  "phase1-v1",
 		IntentRev:      1,
 		ReservedCost:   0.40,
-		StartedAt:      now,
+		QueuedAt:       now,
 		Provenance:     ptr(domain.RunFromScheduled),
 	}
 	leasedRun := domain.Run{
@@ -179,7 +179,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 		PolicyPackVer:        "phase1-v1",
 		IntentRev:            1,
 		ReservedCost:         0.25,
-		StartedAt:            now,
+		QueuedAt:             now,
 	}
 	coordRun := domain.Run{
 		ID:             "run-03",
@@ -195,7 +195,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 		PolicyPackVer:  "phase1-v1",
 		IntentRev:      0,
 		ReservedCost:   0.50,
-		StartedAt:      now,
+		QueuedAt:       now,
 	}
 	mergeRun := domain.Run{
 		ID:             "run-04",
@@ -209,7 +209,7 @@ func testFleetRecordRoundTripsAndReopen(t *testing.T, open func() TeamDatabase) 
 		PolicyPackVer:  "phase1-v1",
 		IntentRev:      0,
 		ReservedCost:   0,
-		StartedAt:      now,
+		QueuedAt:       now,
 	}
 
 	claim1 := domain.PathClaim{
@@ -414,23 +414,23 @@ func testFleetRecordHeartbeatNonAuditAndLeaseExtension(t *testing.T, open func()
 	activeRun := domain.Run{
 		ID: "run-active", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: &tExp1,
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, StartedAt: t0,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, QueuedAt: t0,
 	}
 	otherNodeRun := domain.Run{
 		ID: "run-other-node", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: node2.ID, LeaseEpoch: 1, LeaseExpiresAt: &tExp1,
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, StartedAt: t0,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, QueuedAt: t0,
 	}
 	endedRun := domain.Run{
 		ID: "run-ended", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: &tExp1,
 		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2,
-		StartedAt: t0, EndedAt: &tHB1, Outcome: ptr(domain.RunSucceeded),
+		QueuedAt: t0, EndedAt: &tHB1, Outcome: ptr(domain.RunSucceeded),
 	}
 	queuedRun := domain.Run{
 		ID: "run-queued", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: "", LeaseEpoch: 0,
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, StartedAt: t0,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.2, QueuedAt: t0,
 	}
 
 	must(t, db.Update(ctx, func(tx Tx) error {
@@ -618,7 +618,7 @@ func TestFleetLeaseGrantOutboxRollbackAndStaleEpochs(t *testing.T) {
 		ID: "run-lease-1", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		Model: ptr("model-mid"), ModelTier: ptr(string(domain.TierMid)),
 		NodeID: "", LeaseEpoch: 0,
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.5, StartedAt: t0,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.5, QueuedAt: t0,
 	}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertRun(ctx, queued, event("ev-queued", domain.EventRunQueued, domain.EntityRun, queued.ID))
@@ -830,7 +830,7 @@ func TestFleetPathClaimsLifecycle(t *testing.T) {
 	run := domain.Run{
 		ID: "run-claim", DossierID: &d1.ID, Role: domain.RunWorker, Runtime: "codex",
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: ptr(testTime.Add(2 * time.Minute)),
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.1, StartedAt: testTime,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 1, ReservedCost: 0.1, QueuedAt: testTime,
 	}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertRun(ctx, run, event("ev-run-c", domain.EventRunLeased, domain.EntityRun, run.ID))
@@ -897,7 +897,7 @@ func TestFleetSideEffectOpIDIdempotencyAndStateCAS(t *testing.T) {
 	run1 := domain.Run{
 		ID: "run-m1", Role: domain.RunMerge, Runtime: "merge-runner",
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: ptr(testTime.Add(2 * time.Minute)),
-		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 0, ReservedCost: 0, StartedAt: testTime,
+		RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1", IntentRev: 0, ReservedCost: 0, QueuedAt: testTime,
 	}
 	must(t, db.Update(ctx, func(tx Tx) error {
 		return tx.InsertRun(ctx, run1, event("ev-rm1", domain.EventRunLeased, domain.EntityRun, run1.ID))
@@ -1123,7 +1123,7 @@ func TestFleetWakeTriggersAndBatchConsume(t *testing.T) {
 		ID: "run-coord-1", Role: domain.RunCoordinator, Runtime: "claude", Model: ptr("model-strong"),
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: ptr(testTime.Add(2 * time.Minute)),
 		ShardKey: "KR:kr-1", RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1",
-		IntentRev: 0, ReservedCost: 0.3, StartedAt: testTime,
+		IntentRev: 0, ReservedCost: 0.3, QueuedAt: testTime,
 	}
 	coord2 := coord1
 	coord2.ID = "run-coord-2"
@@ -1217,7 +1217,7 @@ func TestFleetShardLockEpochCASAndConcurrency(t *testing.T) {
 		ID: "run-sl-1", Role: domain.RunCoordinator, Runtime: "claude", Model: ptr("model-strong"),
 		NodeID: node1.ID, LeaseEpoch: 1, LeaseExpiresAt: ptr(testTime.Add(2 * time.Minute)),
 		ShardKey: "KR:kr-1", RouterStateVer: "phase1-static", PolicyPackVer: "phase1-v1",
-		IntentRev: 0, ReservedCost: 0.3, StartedAt: testTime,
+		IntentRev: 0, ReservedCost: 0.3, QueuedAt: testTime,
 	}
 	coord2 := coord1
 	coord2.ID = "run-sl-2"

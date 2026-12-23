@@ -20,6 +20,7 @@ export const ROUTES = Object.freeze({
   verdict: () => "/api/v1/verdicts",
   steer: (dossierId) => `/api/v1/dossiers/${enc(dossierId)}/steer`,
   decideFinding: (findingId) => `/api/v1/findings/${enc(findingId)}/decide`,
+  revertRelayedGoal: (eventId) => `/api/v1/okr/relayed/${enc(eventId)}/revert`,
   lookup: (token) => `/api/v1/actions/${enc(token)}`,
 });
 
@@ -50,6 +51,12 @@ export const findingRequest = ({ findingId, action, reason }) => ({
   path: ROUTES.decideFinding(findingId),
   field: "action_token",
   body: { finding_id: findingId, action, ...(reason ? { reason } : {}) },
+});
+
+export const revertRelayedGoalRequest = ({ eventId }) => ({
+  path: ROUTES.revertRelayedGoal(eventId),
+  field: "action_token",
+  body: {},
 });
 
 // ---- intents held in session storage -------------------------------------------------------------------------------

@@ -213,6 +213,9 @@ func doCLI(ctx context.Context, args []string, base string, flags targetOptions,
 		if !slices.ContainsFunc(*draft.acceptance, func(check domain.Check) bool { return check.Kind == domain.CheckReview && check.Required }) {
 			*draft.acceptance = append(*draft.acceptance, doReviewCheck())
 		}
+		if *detach && !slices.Contains(*draft.tags, domain.TagDetached) {
+			*draft.tags = append(*draft.tags, domain.TagDetached)
+		}
 		for _, goal := range goals {
 			*draft.goal = goal
 			res, err := create(ctx, s, cwd)

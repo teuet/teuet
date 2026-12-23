@@ -136,8 +136,8 @@ func evaluateDossierTrigger(
 		}
 		evHash := domain.EvidenceSetHash(refs)
 		var since *time.Time
-		if latestExec != nil && latestExec.StartedAt.After(time.Time{}) {
-			since = &latestExec.StartedAt
+		if latestExec != nil && latestExec.QueuedAt.After(time.Time{}) {
+			since = &latestExec.QueuedAt
 		}
 		if !alreadyAudited(dRuns, domain.TriggerSecondRework, d.Intent.Rev, since) && !evidenceAlreadyFound(dFindings, evHash, "") {
 			return trigger(domain.TriggerSecondRework, 1, evHash)
@@ -226,7 +226,7 @@ func latestRun(runs []domain.Run, matches func(domain.Run) bool) *domain.Run {
 		if r.ShadowProposalID != nil || !matches(*r) {
 			continue
 		}
-		if latest == nil || r.StartedAt.After(latest.StartedAt) || (r.StartedAt.Equal(latest.StartedAt) && r.ID > latest.ID) {
+		if latest == nil || r.QueuedAt.After(latest.QueuedAt) || (r.QueuedAt.Equal(latest.QueuedAt) && r.ID > latest.ID) {
 			latest = r
 		}
 	}
@@ -240,7 +240,7 @@ func matchesIntent(runRev, intentRev domain.Revision) bool {
 func alreadyAudited(runs []domain.Run, kind domain.AuditTriggerKind, intentRev domain.Revision, since *time.Time) bool {
 	for _, r := range runs {
 		if r.TriggerKind == string(kind) && isEffectiveAuditorRun(r) && matchesIntent(r.IntentRev, intentRev) &&
-			(since == nil || !r.StartedAt.Before(*since)) {
+			(since == nil || !r.QueuedAt.Before(*since)) {
 			return true
 		}
 	}
@@ -249,7 +249,7 @@ func alreadyAudited(runs []domain.Run, kind domain.AuditTriggerKind, intentRev d
 
 func alreadyAuditedOnDay(runs []domain.Run, dayKey string) bool {
 	for _, r := range runs {
-		if isEffectiveAuditorRun(r) && r.StartedAt.UTC().Format("2006-01-02") == dayKey {
+		if isEffectiveAuditorRun(r) && r.QueuedAt.UTC().Format("2006-01-02") == dayKey {
 			return true
 		}
 	}

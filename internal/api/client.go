@@ -258,8 +258,8 @@ func (c *Client) CreateObjective(ctx context.Context, title string, priority int
 	return send[domain.Objective](ctx, c, "/api/v1/objectives", objectiveRequest{GoalFields: domain.FirstGoalFields(fields), Title: title, Priority: priority})
 }
 
-func (c *Client) SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int) error {
-	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", objectiveID, "/priority"), nil, priorityRequest{Priority: priority}, nil)
+func (c *Client) SetObjectivePriority(ctx context.Context, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error {
+	return c.json(ctx, http.MethodPost, idPath("/api/v1/objectives/", objectiveID, "/priority"), nil, priorityRequest{MessageRelay: domain.FirstRelay(relay), Priority: priority}, nil)
 }
 
 func (c *Client) SetObjectiveEmergency(ctx context.Context, objectiveID domain.ID, emergency bool) error {
@@ -285,6 +285,10 @@ func (c *Client) SetDependencies(ctx context.Context, dossierID domain.ID, baseR
 
 func (c *Client) SetFirst(ctx context.Context, dossierID domain.ID, set domain.Setting) (domain.Dossier, error) {
 	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/first"), settingRequest{set.Reason, set.Pin})
+}
+
+func (c *Client) AwaitDossier(ctx context.Context, dossierID domain.ID) (domain.Dossier, error) {
+	return send[domain.Dossier](ctx, c, idPath("/api/v1/dossiers/", dossierID, "/await"), struct{}{})
 }
 
 func (c *Client) SetRunLimit(ctx context.Context, scope domain.ID, most *int, set domain.Setting) error {
@@ -626,6 +630,9 @@ func (c *Client) json(ctx context.Context, method, path string, q url.Values, pa
 	defer res.Body.Close()
 	if err := readRPCError(res, result); err != nil {
 		return err
+	}
+	if evID := strings.TrimSpace(res.Header.Get("X-Teuet-Event-Id")); evID != "" {
+		domain.RecordEventID(ctx, domain.ID(evID))
 	}
 	if result == nil {
 		_, err := io.Copy(io.Discard, res.Body)

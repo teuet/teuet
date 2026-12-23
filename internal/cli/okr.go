@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 )
 
 // parseOKROperator handles the OKR restructuring commands (SPEC §2.6): objective and kr
@@ -18,7 +20,7 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		return parsedOp{}, false, nil
 	}
 	rawArg := p.idArg(group, group)
-	var apply func(context.Context, *operator, domain.ID) (string, error)
+	var apply func(context.Context, *operator, domain.ID) (string, domain.MessageRelay, error)
 	var validateEdit func() error
 	switch {
 	case verb == "edit":
@@ -31,49 +33,53 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 			}
 			return nil
 		}
-		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
+		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
 			msg := "title updated"
 			patch := fields()
 			if patch.Owner != nil || patch.DueOn != nil || patch.TargetValue != nil || patch.CurrentValue != nil {
 				msg = "updated"
 			}
 			if kind == domain.EntityObjective {
-				return msg, s.l0.EditObjective(ctx, s.actor, id, *title, patch)
+				return msg, patch.MessageRelay, s.l0.EditObjective(ctx, s.actor, id, *title, patch)
 			}
-			return msg, s.l0.EditKeyResult(ctx, s.actor, id, *title, patch)
+			return msg, patch.MessageRelay, s.l0.EditKeyResult(ctx, s.actor, id, *title, patch)
 		}
 	case verb == "close" || verb == "reopen":
 		closed := verb == "close"
-		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
+		relay := relayFlags(p)
+		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
+			r := relay()
 			if kind == domain.EntityObjective {
-				return verb + "d", s.l0.SetObjectiveClosed(ctx, s.actor, id, closed)
+				return verb + "d", r, s.l0.SetObjectiveClosed(ctx, s.actor, id, closed, r)
 			}
-			return verb + "d", s.l0.SetKeyResultClosed(ctx, s.actor, id, closed)
+			return verb + "d", r, s.l0.SetKeyResultClosed(ctx, s.actor, id, closed, r)
 		}
 	case kind == domain.EntityKeyResult:
 		objective := p.text("objective", "target Objective ID or handle")
-		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
+		relay := relayFlags(p)
+		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
 			objID, err := resolveID(ctx, s, domain.EntityObjective, domain.ID(*objective))
 			if err != nil {
-				return "", err
+				return "", domain.MessageRelay{}, err
 			}
-			return "moved", s.l0.MoveKeyResult(ctx, s.actor, id, objID)
+			r := relay()
+			return "moved", r, s.l0.MoveKeyResult(ctx, s.actor, id, objID, r)
 		}
 	default:
 		kr := p.text("kr", "target Key Result ID or handle")
 		baseRev := optional(p, "base-rev", "current dossier revision (default: the revision read now)", revision)
-		apply = func(ctx context.Context, s *operator, id domain.ID) (string, error) {
+		apply = func(ctx context.Context, s *operator, id domain.ID) (string, domain.MessageRelay, error) {
 			var krID domain.ID
 			if *kr != "none" {
 				var err error
 				krID, err = resolveID(ctx, s, domain.EntityKeyResult, domain.ID(*kr))
 				if err != nil {
-					return "", err
+					return "", domain.MessageRelay{}, err
 				}
 			}
 			before, err := s.l0.Dossier(ctx, id)
 			if err != nil {
-				return "", err
+				return "", domain.MessageRelay{}, err
 			}
 			rev := before.Rev
 			if *baseRev != nil {
@@ -81,9 +87,9 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 			}
 			moved, err := s.l0.MoveDossier(ctx, s.actor, id, rev, krID)
 			if err != nil {
-				return "", err
+				return "", domain.MessageRelay{}, err
 			}
-			return "moved " + before.Handle.Handle + " -> " + moved.Handle.Handle, nil
+			return "moved " + before.Handle.Handle + " -> " + moved.Handle.Handle, domain.MessageRelay{}, nil
 		}
 	}
 	var raw domain.ID
@@ -100,11 +106,16 @@ func parseOKROperator(name string, p *options, args []string) (parsed parsedOp, 
 		if err != nil {
 			return opResult{}, err
 		}
-		msg, err := apply(ctx, s, id)
+		var eventID domain.ID
+		msg, relay, err := apply(domain.CaptureEventID(ctx, &eventID), s, id)
 		if err != nil {
+			if kind != domain.EntityDossier {
+				err = goalRefused(err, s, relay)
+			}
 			return opResult{}, err
 		}
-		return summary(success{true}, "%s %s: %s", group, shortID(id), msg), nil
+		res := summary(success{true}, "%s %s: %s", group, shortID(id), msg)
+		return withRelayedGoalLine(res, relay, eventID), nil
 	})
 	return parsed, true, err
 }
@@ -116,7 +127,23 @@ func clearable[T ~string](raw string) (T, error) {
 	return nonempty[T](raw)
 }
 
+func relayFlags(p *options) func() domain.MessageRelay {
+	onBehalfOf := optional(p, "on-behalf-of", "member ID the supervisor is acting for", nonempty[domain.ID])
+	sourceMsgID := p.String("source-msg-id", "", "verified message ID backing the goal change")
+	quote := p.String("quote", "", "quoted words from the person's message")
+	return func() domain.MessageRelay {
+		var r domain.MessageRelay
+		if *onBehalfOf != nil {
+			r.OnBehalfOf = **onBehalfOf
+		}
+		r.SourceMsgID = strings.TrimSpace(*sourceMsgID)
+		r.Quote = strings.TrimSpace(*quote)
+		return r
+	}
+}
+
 func goalFlags(p *options, kr bool) func() domain.GoalFields {
+	relay := relayFlags(p)
 	owner := optional(p, "owner", "member ID, or none", clearable[domain.ID])
 	due := optional(p, "due", "calendar date (YYYY-MM-DD), or none", clearable[string])
 	reason := p.String("reason", "", "reason for changing or clearing an owner or date")
@@ -126,6 +153,50 @@ func goalFlags(p *options, kr bool) func() domain.GoalFields {
 		current = optional(p, "current", "current value, or none", clearable[string])
 	}
 	return func() domain.GoalFields {
-		return domain.GoalFields{Owner: *owner, DueOn: *due, TargetValue: *target, CurrentValue: *current, Reason: *reason}
+		return domain.GoalFields{
+			MessageRelay: relay(),
+			Owner:        *owner,
+			DueOn:        *due,
+			TargetValue:  *target,
+			CurrentValue: *current,
+			Reason:       *reason,
+		}
 	}
+}
+
+func goalRefused(err error, s *operator, relay domain.MessageRelay) error {
+	if err == nil || (!relay.Any() && s.actor.Kind != domain.PrincipalL3) || !errors.Is(err, kernel.ErrForbidden) {
+		return err
+	}
+	return fmt.Errorf("%w; run the same command as a person without --on-behalf-of, --source-msg-id and --quote", err)
+}
+
+func withRelayedGoalLine(res opResult, relay domain.MessageRelay, eventID domain.ID) opResult {
+	if !relay.Any() || eventID == "" {
+		return res
+	}
+	tell := fmt.Sprintf("Tell %s: %s (quote: %q). To take it back: teuet okr revert %s",
+		relay.OnBehalfOf, res.text, relay.Quote, eventID)
+	res.text += "\n" + tell
+	switch v := res.data.(type) {
+	case domain.Objective:
+		res.data = struct {
+			domain.Objective
+			EventID domain.ID `json:"event_id"`
+			Tell    string    `json:"tell"`
+		}{Objective: v, EventID: eventID, Tell: tell}
+	case domain.KeyResult:
+		res.data = struct {
+			domain.KeyResult
+			EventID domain.ID `json:"event_id"`
+			Tell    string    `json:"tell"`
+		}{KeyResult: v, EventID: eventID, Tell: tell}
+	default:
+		res.data = struct {
+			OK      bool      `json:"ok"`
+			EventID domain.ID `json:"event_id"`
+			Tell    string    `json:"tell"`
+		}{OK: true, EventID: eventID, Tell: tell}
+	}
+	return res
 }

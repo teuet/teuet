@@ -1,7 +1,28 @@
 package domain
 
+// MessageRelay attributes a supervisor's write to a verified message from a person (SPEC §7.5).
+type MessageRelay struct {
+	OnBehalfOf  ID     `json:"on_behalf_of,omitempty"`
+	SourceMsgID string `json:"source_msg_id,omitempty"`
+	Quote       string `json:"quote,omitempty"`
+}
+
+// Any reports whether any relay field was supplied.
+func (r MessageRelay) Any() bool {
+	return r.OnBehalfOf != "" || r.SourceMsgID != "" || r.Quote != ""
+}
+
+// FirstRelay returns the first supplied relay or the zero value.
+func FirstRelay(relays []MessageRelay) MessageRelay {
+	if len(relays) == 0 {
+		return MessageRelay{}
+	}
+	return relays[0]
+}
+
 // GoalFields patches optional planning fields. Nil leaves a field alone and an empty value clears it.
 type GoalFields struct {
+	MessageRelay
 	Owner        *ID     `json:"owner,omitempty"`
 	DueOn        *string `json:"due_on,omitempty"`
 	TargetValue  *string `json:"target_value,omitempty"`

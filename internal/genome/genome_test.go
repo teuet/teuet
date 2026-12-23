@@ -695,7 +695,7 @@ func TestCheckRouterRegression(t *testing.T) {
 						r := domain.Run{
 							ID: domain.ID(fmt.Sprintf("run-%s-%02d", prefix, i)), Role: domain.RunCoordinator, Runtime: "claude",
 							NodeID: nodeActor.ID, LeaseEpoch: 1, RouterStateVer: version, PolicyPackVer: "policy-v1",
-							StartedAt: endedAt.Add(-time.Minute), EndedAt: &endedAt,
+							QueuedAt: endedAt.Add(-time.Minute), EndedAt: &endedAt,
 							Outcome: ptrOutcome(domain.RunSucceeded),
 						}
 						if !tc.systemScope {
@@ -1247,7 +1247,7 @@ func TestReviewerVendorWeightAndExplore(t *testing.T) {
 				ID: "run-worker", DossierID: &dossier.ID, Role: domain.RunWorker, IntentRev: dossier.Intent.Rev,
 				NodeID: "alice", PoolID: "pool-claude", Runtime: "claude", LeaseEpoch: 1,
 				RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
-				StartedAt: t0, EndedAt: &t0, Outcome: &outcome,
+				QueuedAt: t0, EndedAt: &t0, Outcome: &outcome,
 			}
 			requireNoError(t, tx.InsertRun(ctx, worker, domain.AuditRow{
 				EventID: "ev-worker", Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
@@ -1266,7 +1266,7 @@ func TestReviewerVendorWeightAndExplore(t *testing.T) {
 				ID: "run-worker-failed", DossierID: &dossier.ID, Role: domain.RunWorker, IntentRev: dossier.Intent.Rev,
 				NodeID: "alice", PoolID: "pool-codex", Runtime: "codex", LeaseEpoch: 1,
 				RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
-				StartedAt: laterFailedAt, EndedAt: &laterFailedAt, Outcome: &failed,
+				QueuedAt: laterFailedAt, EndedAt: &laterFailedAt, Outcome: &failed,
 			}
 			requireNoError(t, tx.InsertRun(ctx, laterFailed, domain.AuditRow{
 				EventID: "ev-worker-failed", Kind: domain.EventRunQueued, EntityKind: domain.EntityRun,
@@ -1427,7 +1427,7 @@ func TestLearnedRoutingOffBlocksRollbackAndIgnoresStaticRuns(t *testing.T) {
 				r := domain.Run{
 					ID: domain.ID(fmt.Sprintf("run-%s-%02d", prefix, i)), Role: domain.RunCoordinator, Runtime: "claude",
 					NodeID: nodeActor.ID, LeaseEpoch: 1, RouterStateVer: ver, PolicyPackVer: "policy-v1",
-					StartedAt: startedAt, EndedAt: &endedAt, Outcome: &outcome,
+					QueuedAt: startedAt, EndedAt: &endedAt, Outcome: &outcome,
 				}
 				requireNoError(t, tx.InsertRun(ctx, r, fixtureEvent(domain.EventRunCompleted, domain.EntityRun, r.ID, endedAt)))
 			}

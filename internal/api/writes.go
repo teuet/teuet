@@ -18,6 +18,7 @@ type objectiveRequest struct {
 }
 
 type priorityRequest struct {
+	domain.MessageRelay
 	Priority int `json:"priority"`
 }
 
@@ -111,11 +112,11 @@ type capCommand interface {
 func (rt router) writes() {
 	svc := rt.cfg.Service
 	rt.okrWrites()
-	command(rt, "POST /api/v1/objectives", human, func(ctx context.Context, actor domain.Principal, req objectiveRequest) (domain.Objective, error) {
+	command(rt, "POST /api/v1/objectives", planners, func(ctx context.Context, actor domain.Principal, req objectiveRequest) (domain.Objective, error) {
 		return svc.CreateObjective(ctx, actor, req.Title, req.Priority, req.GoalFields)
 	}, nil)
-	post(rt, "POST /api/v1/objectives/{id}/priority", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req priorityRequest) (success, error) {
-		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority)
+	post(rt, "POST /api/v1/objectives/{id}/priority", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req priorityRequest) (success, error) {
+		err := svc.SetObjectivePriority(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.Priority, req.MessageRelay)
 		return success{OK: err == nil}, err
 	})
 	post(rt, "POST /api/v1/objectives/{id}/emergency", human, func(r *http.Request, auth domain.AuthenticatedPrincipal, req emergencyRequest) (success, error) {
@@ -126,7 +127,7 @@ func (rt router) writes() {
 		err := svc.SetAlias(r.Context(), auth.Principal, req.Kind, req.ID, req.Alias)
 		return success{OK: err == nil}, err
 	})
-	command(rt, "POST /api/v1/key-results", human, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
+	command(rt, "POST /api/v1/key-results", planners, func(ctx context.Context, actor domain.Principal, req keyResultRequest) (domain.KeyResult, error) {
 		return svc.CreateKeyResult(ctx, actor, req.ObjectiveID, req.Title, req.GoalFields)
 	}, nil)
 	command(rt, "POST /api/v1/dossiers", planners, svc.CreateDossier, nil)
@@ -136,6 +137,9 @@ func (rt router) writes() {
 	})
 	post(rt, "POST /api/v1/dossiers/{id}/first", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req settingRequest) (domain.Dossier, error) {
 		return svc.SetFirst(r.Context(), auth.Principal, domain.ID(r.PathValue("id")), req.setting())
+	})
+	post(rt, "POST /api/v1/dossiers/{id}/await", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, _ struct{}) (domain.Dossier, error) {
+		return svc.AwaitDossier(r.Context(), auth.Principal, domain.ID(r.PathValue("id")))
 	})
 	post(rt, "POST /api/v1/limits", planners, func(r *http.Request, auth domain.AuthenticatedPrincipal, req limitRequest) (success, error) {
 		err := svc.SetRunLimit(r.Context(), auth.Principal, req.Scope, req.Max, req.setting())

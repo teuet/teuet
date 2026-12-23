@@ -282,8 +282,18 @@ func validateReceipt(run domain.Run, req RunReceipt) (receiptEvidence, error) {
 		return receiptEvidence{}, err
 	}
 	if req.PatchIdentity != "" && (req.DeliverySHA256 == nil || run.ShadowProposalID != nil ||
-		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit || len(req.RepoDeliveries) > 0) {
-		return receiptEvidence{}, invalid("patch identity requires a single worker commit")
+		!domain.ValidDigest(req.PatchIdentity) || evidence.artifacts[*req.DeliverySHA256].Type != domain.ArtifactCommit) {
+		return receiptEvidence{}, invalid("patch identity requires a worker commit or delivery manifest")
+	}
+	if len(req.RepoPatchIdentities) > 0 {
+		if req.DeliverySHA256 == nil || run.ShadowProposalID != nil || len(req.RepoDeliveries) == 0 {
+			return receiptEvidence{}, invalid("repository patch identities require a multi-repository delivery")
+		}
+		for repoID, patch := range req.RepoPatchIdentities {
+			if !domain.ValidDigest(patch) || !slices.ContainsFunc(req.RepoDeliveries, func(entry domain.RepositoryDelivery) bool { return entry.RepoID == repoID }) {
+				return receiptEvidence{}, invalid("repository patch identity must match a valid digest for a delivered repository")
+			}
+		}
 	}
 	if len(req.PackagesBrokenOnBase) > domain.MaxPackagesBrokenOnBase ||
 		(len(req.PackagesBrokenOnBase) > 0 && run.Role != domain.RunVerifier) {
@@ -547,8 +557,9 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		declared := slices.ContainsFunc(d.Intent.Acceptance, func(check domain.Check) bool {
 			return check.ID == p.CheckID && check.Kind.IsCommand()
 		})
-		// The scoped regression report (SPEC §4.11) is the one undeclared check L0 accepts.
-		if !declared && (p.CheckID != domain.ScopedCheckID || p.Result != domain.VerificationFail) {
+		// The scoped check (SPEC §4.11) is the one undeclared check L0 accepts: pass records
+		// timing without changing acceptance, and fail reports a regression.
+		if !declared && (p.CheckID != domain.ScopedCheckID || (p.Result != domain.VerificationPass && p.Result != domain.VerificationFail)) {
 			return invalid("probe check is absent from the current intent")
 		}
 		switch p.Result {
@@ -561,6 +572,14 @@ func validateProbes(d domain.Dossier, probes []ProbeEvidence, evidence receiptEv
 		}
 		if p.ScopedBase != "" && (p.CheckID != domain.ScopedCheckID || !domain.ValidOID(p.ScopedBase)) {
 			return invalid("probe scoped base is not valid for the check")
+		}
+		if p.DurationMs != nil && *p.DurationMs < 0 {
+			return invalid("probe duration must be non-negative")
+		}
+		for _, ms := range p.PackageDurations {
+			if ms < 0 {
+				return invalid("probe package duration must be non-negative")
+			}
 		}
 		seen[p.CheckID] = true
 	}
@@ -625,6 +644,7 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			ID: c.s.ids.NewID(), DossierID: d.ID, IntentRev: run.IntentRev, DeliverySHA256: input.DeliverySHA256,
 			CheckID: input.CheckID, RunID: run.ID, EvidenceSHA256: input.EvidenceSHA256,
 			Result: input.Result, RecordedAt: c.at,
+			DurationMs: input.DurationMs, PackageDurations: input.PackageDurations,
 		}
 		ev := c.event(domain.EventProbeRecorded, domain.EntityProbe, p.ID, &d.ID)
 		ev.Detail.RelatedIDs = []domain.ID{run.ID, p.CheckID}
@@ -851,6 +871,9 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 				// pass requeues the merge once it has, the same path a speculative rejection
 				// used before this inline requeue existed.
 			default:
+				if d.State != domain.DossierDelivered {
+					break
+				}
 				pools, err := c.currentPools()
 				if err != nil {
 					return domain.Run{}, err
@@ -971,6 +994,17 @@ func (c command) completeRun(d domain.Dossier, run domain.Run, req RunReceipt, e
 			// in-process throttle, not a ledger mutation, so it is bumped outside the
 			// transaction's own K3 guarantees.
 			c.s.recordMergeCompletion(c.at)
+			if d.State == domain.DossierDelivered {
+				released, err := dispatch.DependencyReleased(c.ctx, c.tx, d)
+				if err != nil {
+					return domain.Run{}, err
+				}
+				if released {
+					if err := c.reconcileDependents(d.ID); err != nil {
+						return domain.Run{}, err
+					}
+				}
+			}
 		}
 		d, err = c.reconcileDelivery(d, nil)
 		if err != nil {
@@ -1113,7 +1147,7 @@ func (c command) completeIsolatedRun(run domain.Run, req RunReceipt, evidence re
 }
 
 func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptEvidence) (domain.Run, error) {
-	ended := later(c.at, run.StartedAt)
+	ended := later(c.at, run.QueuedAt)
 	run.EndedAt, run.Outcome = &ended, &req.Outcome
 	if req.SessionID != "" {
 		run.SessionID = req.SessionID
@@ -1159,6 +1193,13 @@ func (c command) settleReceipt(run domain.Run, req RunReceipt, evidence receiptE
 	if req.PatchIdentity != "" {
 		raw, _ := json.Marshal(req.PatchIdentity)
 		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.PatchIdentityField, After: raw})
+	}
+	if len(req.RepoPatchIdentities) > 0 {
+		raw, err := json.Marshal(req.RepoPatchIdentities)
+		if err != nil {
+			return domain.Run{}, err
+		}
+		ev.Detail.Changes = append(ev.Detail.Changes, domain.FieldChange{Field: dispatch.RepoPatchIdentitiesField, After: raw})
 	}
 	if req.PatchWithheld != "" {
 		raw, err := json.Marshal(req.PatchWithheld)
@@ -1540,9 +1581,11 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 			eligible := matches
 			sameTree := false
 			if beforeMerge {
-				sameTree, err = dispatch.SamePublishedTree(c.ctx, c.tx, d, matches)
-				if err != nil {
-					return d, err
+				if review.RetainedFrom == "" {
+					sameTree, err = dispatch.SamePublishedTree(c.ctx, c.tx, d, matches)
+					if err != nil {
+						return d, err
+					}
 				}
 				if !sameTree {
 					publishedRuns, err := dispatch.PublishedVerifierRuns(c.ctx, c.tx, d)
@@ -1552,7 +1595,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 					eligible = publishedRuns
 				}
 			}
-			verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible)
+			verified, err := dispatch.RequiredCommandChecksPass(c.ctx, c.tx, d, eligible, beforeMerge && !sameTree)
 			if err != nil {
 				return d, err
 			}
@@ -1684,7 +1727,7 @@ func (c command) environmentRetry(d domain.Dossier, runs []domain.Run, inconclus
 			verifiers = append(verifiers, run)
 		}
 	}
-	slices.SortStableFunc(verifiers, func(a, b domain.Run) int { return a.StartedAt.Compare(b.StartedAt) })
+	slices.SortStableFunc(verifiers, func(a, b domain.Run) int { return a.QueuedAt.Compare(b.QueuedAt) })
 	n := 0
 	for i := len(verifiers) - 1; i >= 0; i-- {
 		if _, ok := inconclusive[verifiers[i].ID]; !ok {
@@ -1790,7 +1833,7 @@ func (c command) revokeRun(run domain.Run, reason string) error {
 	epoch := run.LeaseEpoch
 	run.LeaseEpoch++
 	outcome := domain.RunCancelled
-	ended := later(c.at, run.StartedAt)
+	ended := later(c.at, run.QueuedAt)
 	run.EndedAt, run.Outcome = &ended, &outcome
 	if run.Tokens == nil && run.TokensUnavailable == "" && epoch > 0 {
 		run.TokensUnavailable = domain.TokensUnavailableInterrupted
@@ -1842,7 +1885,7 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 			if r.ID == run.ID || r.SessionID != run.SessionID || r.EndedAt == nil {
 				continue
 			}
-			if r.StartedAt.After(run.StartedAt) {
+			if r.QueuedAt.After(run.QueuedAt) {
 				// A later receipt can already have charged this part of the session.
 				if req.Tokens != nil && r.Tokens != nil && r.SessionUsage != nil && r.SessionUsage.Tokens != nil {
 					total := *r.SessionUsage.Tokens
@@ -1851,7 +1894,7 @@ func (c command) applyReceiptUsage(run *domain.Run, req RunReceipt) error {
 				continue
 			}
 			if prior == nil || r.EndedAt.After(*prior.EndedAt) ||
-				(r.EndedAt.Equal(*prior.EndedAt) && (r.StartedAt.After(prior.StartedAt) || (r.StartedAt.Equal(prior.StartedAt) && r.ID > prior.ID))) {
+				(r.EndedAt.Equal(*prior.EndedAt) && (r.QueuedAt.After(prior.QueuedAt) || (r.QueuedAt.Equal(prior.QueuedAt) && r.ID > prior.ID))) {
 				prior = r
 			}
 		}

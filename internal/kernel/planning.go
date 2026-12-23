@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/teuet/teuet/internal/store"
@@ -10,13 +11,11 @@ import (
 )
 
 func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {
-	if actor.Kind != domain.PrincipalHuman {
-		return domain.Objective{}, ErrForbidden
-	}
 	if strings.TrimSpace(title) == "" || priority < 0 {
 		return domain.Objective{}, invalid("objective requires a title and nonnegative priority")
 	}
-	return write(ctx, s, actor, func(c command) (domain.Objective, error) {
+	patch := domain.FirstGoalFields(fields)
+	return goalMutation(ctx, s, actor, patch.MessageRelay, false, "", "", nil, func(c command) (domain.Objective, error) {
 		n, err := c.tx.NextOrdinal(ctx, domain.EntityObjective, "")
 		if err != nil {
 			return domain.Objective{}, err
@@ -24,39 +23,52 @@ func (s *service) CreateObjective(ctx context.Context, actor domain.Principal, t
 		o := domain.Objective{ID: s.ids.NewID(), Title: title, Priority: priority, CreatedBy: actor, CreatedAt: c.at,
 			Handle: domain.NewHandle("", "O", n)}
 		ev := c.event(domain.EventOKREntered, domain.EntityObjective, o.ID, nil)
-		if err := c.applyGoalFields(domain.FirstGoalFields(fields), &o.Owner, &o.DueOn, nil, nil, &ev.Detail); err != nil {
+		if err := c.applyGoalFields(patch, &o.Owner, &o.DueOn, nil, nil, &ev.Detail); err != nil {
 			return domain.Objective{}, err
 		}
-		return o, c.tx.InsertObjective(ctx, o, ev)
+		if err := c.tx.InsertObjective(ctx, o, ev); err != nil {
+			return domain.Objective{}, err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
+		return o, nil
 	})
 }
 
-func (s *service) SetObjectivePriority(ctx context.Context, actor domain.Principal, id domain.ID, priority int) error {
-	if actor.Kind != domain.PrincipalHuman {
-		return ErrForbidden
-	}
+func (s *service) SetObjectivePriority(ctx context.Context, actor domain.Principal, id domain.ID, priority int, relay ...domain.MessageRelay) error {
 	if priority < 0 {
 		return invalid("priority must be nonnegative")
 	}
-	return s.restructure(ctx, actor, func(c command) error {
+	_, err := goalMutation(ctx, s, actor, domain.FirstRelay(relay), false, domain.EntityObjective, id, nil, func(c command) (struct{}, error) {
 		o, err := c.tx.Objective(ctx, id)
-		if err != nil || o.Priority == priority {
-			return err
+		if err != nil {
+			return struct{}{}, err
 		}
 		ev := c.event(domain.EventOKRPrioritySet, domain.EntityObjective, id, nil)
+		if o.Priority == priority {
+			if err := c.tx.AppendEvent(ctx, ev); err != nil {
+				return struct{}{}, err
+			}
+			domain.RecordEventID(c.ctx, ev.EventID)
+			return struct{}{}, nil
+		}
 		ev.Detail.Changes, err = fieldChange(nil, "priority", o.Priority, priority)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
-		return c.tx.SetObjectivePriority(ctx, id, priority, ev)
+		if err := c.tx.SetObjectivePriority(ctx, id, priority, ev); err != nil {
+			return struct{}{}, err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
+		return struct{}{}, nil
 	})
+	return err
 }
 
 // SetObjectiveEmergency marks or clears the human-only P0 marker on an Objective (SPEC §1.2).
 // Emergency work is dispatched ahead of every ranked Objective.
 func (s *service) SetObjectiveEmergency(ctx context.Context, actor domain.Principal, id domain.ID, emergency bool) error {
 	if actor.Kind != domain.PrincipalHuman {
-		return ErrForbidden
+		return fmt.Errorf("%w: emergency objective stays with the person", ErrForbidden)
 	}
 	return s.restructure(ctx, actor, func(c command) error {
 		o, err := c.tx.Objective(ctx, id)
@@ -73,16 +85,14 @@ func (s *service) SetObjectiveEmergency(ctx context.Context, actor domain.Princi
 }
 
 func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error) {
-	if actor.Kind != domain.PrincipalHuman {
-		return domain.KeyResult{}, ErrForbidden
-	}
 	if strings.TrimSpace(title) == "" {
 		return domain.KeyResult{}, invalid("key result requires a title")
 	}
 	if objectiveID == unfiledObjective {
 		return domain.KeyResult{}, invalid("Unfiled is maintained by the project space")
 	}
-	return write(ctx, s, actor, func(c command) (domain.KeyResult, error) {
+	patch := domain.FirstGoalFields(fields)
+	return goalMutation(ctx, s, actor, patch.MessageRelay, false, domain.EntityObjective, objectiveID, nil, func(c command) (domain.KeyResult, error) {
 		parent, err := c.tx.Objective(ctx, objectiveID)
 		if err != nil {
 			return domain.KeyResult{}, err
@@ -95,10 +105,14 @@ func (s *service) CreateKeyResult(ctx context.Context, actor domain.Principal, o
 			Handle: domain.NewHandle(parent.Handle.Handle, "KR", n)}
 		ev := c.event(domain.EventOKREntered, domain.EntityKeyResult, kr.ID, nil)
 		ev.Detail.RelatedIDs = []domain.ID{objectiveID}
-		if err := c.applyGoalFields(domain.FirstGoalFields(fields), &kr.Owner, &kr.DueOn, &kr.TargetValue, &kr.CurrentValue, &ev.Detail); err != nil {
+		if err := c.applyGoalFields(patch, &kr.Owner, &kr.DueOn, &kr.TargetValue, &kr.CurrentValue, &ev.Detail); err != nil {
 			return domain.KeyResult{}, err
 		}
-		return kr, c.tx.InsertKeyResult(ctx, kr, ev)
+		if err := c.tx.InsertKeyResult(ctx, kr, ev); err != nil {
+			return domain.KeyResult{}, err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
+		return kr, nil
 	})
 }
 
@@ -117,10 +131,20 @@ func (s *service) SetAlias(ctx context.Context, actor domain.Principal, kind dom
 			if err := c.requireMayChangeItem(d.Owner); err != nil {
 				return err
 			}
+		} else if (kind == domain.EntityObjective || kind == domain.EntityKeyResult) && actor.Kind != domain.PrincipalHuman {
+			return fmt.Errorf("%w: goal alias stays with the person", ErrForbidden)
 		}
 		current, taken, err := c.aliases(kind, id, alias)
-		if err != nil || current == alias {
+		if err != nil {
 			return err
+		}
+		if current == alias {
+			if kind == domain.EntityObjective || kind == domain.EntityKeyResult {
+				ev := c.event(domain.EventAliasSet, kind, id, nil)
+				domain.RecordEventID(c.ctx, ev.EventID)
+				return c.tx.AppendEvent(ctx, ev)
+			}
+			return nil
 		}
 		if taken {
 			return invalid("alias " + alias + " is already used")
@@ -130,7 +154,11 @@ func (s *service) SetAlias(ctx context.Context, actor domain.Principal, kind dom
 		if err != nil {
 			return err
 		}
-		return c.tx.SetAlias(ctx, kind, id, alias, ev)
+		if err := c.tx.SetAlias(ctx, kind, id, alias, ev); err != nil {
+			return err
+		}
+		domain.RecordEventID(c.ctx, ev.EventID)
+		return nil
 	})
 }
 

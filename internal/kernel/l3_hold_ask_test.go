@@ -84,7 +84,7 @@ func spendWakeTriggers(t *testing.T, f l3HoldFixture, d domain.Dossier, n, seq i
 			runID := domain.ID(fmt.Sprintf("spent-coord-run-%d", idx))
 			run := domain.Run{
 				ID: runID, Role: domain.RunCoordinator, Runtime: "fake", RouterStateVer: "r",
-				PolicyPackVer: "p", StartedAt: c.at,
+				PolicyPackVer: "p", QueuedAt: c.at,
 			}
 			if err := c.tx.InsertRun(c.ctx, run, c.event(domain.EventRunQueued, domain.EntityRun, run.ID, nil)); err != nil {
 				return struct{}{}, err

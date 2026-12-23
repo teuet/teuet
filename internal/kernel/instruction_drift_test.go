@@ -16,7 +16,7 @@ func TestReceiptPersistsInstructionDigest(t *testing.T) {
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	clock, ids := &manualClock{at: at}, &sequentialIDs{}
 	svc := New(db, clock, ids, NewFleetConfig(db, clock, ids, nil, 0), nil, nil)
-	run := domain.Run{ID: ids.NewID(), Role: domain.RunProposer, Runtime: "fake", NodeID: "alice", LeaseEpoch: 1, StartedAt: at}
+	run := domain.Run{ID: ids.NewID(), Role: domain.RunProposer, Runtime: "fake", NodeID: "alice", LeaseEpoch: 1, QueuedAt: at}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: svc.(*service), tx: tx, ctx: ctx, actor: l0, at: at}
 		if err := tx.InsertRun(ctx, run, c.event(domain.EventRunStarted, domain.EntityRun, run.ID, nil)); err != nil {
@@ -74,7 +74,7 @@ func TestShadowBlocksWhenPoolDigestChanges(t *testing.T) {
 		ID: ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
 		NodeID: shadowNodeID, PoolID: "pool-strong", PolicyPackVer: "proposal:" + string(p.ID),
 		IntentRev: d.Intent.Rev, LeaseEpoch: 1, LeaseExpiresAt: ptr(at.Add(time.Hour)), ReservedCost: 1,
-		StartedAt: at, ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID,
+		QueuedAt: at, ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID,
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: svc.(*service), ctx: ctx, actor: l0, at: at}

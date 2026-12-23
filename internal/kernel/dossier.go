@@ -176,16 +176,18 @@ func (c command) dependencyWait(deps []domain.ID) (wait domain.WaitingOn, active
 		if err != nil {
 			return domain.WaitNone, false, err
 		}
-		met, err := dispatch.DependencyMet(c.ctx, c.tx, dep)
+		released, err := dispatch.DependencyReleased(c.ctx, c.tx, dep)
 		if err != nil {
 			return domain.WaitNone, false, err
 		}
-		if met {
+		if released {
 			continue
 		}
-		wait = domain.WaitDeps
-		if dep.State != domain.DossierParked && dep.State != domain.DossierCancelled {
-			active = true
+		switch dep.State {
+		case domain.DossierParked, domain.DossierCancelled:
+			wait = domain.WaitDeps
+		default:
+			wait, active = domain.WaitDeps, true
 		}
 	}
 	return wait, active, nil

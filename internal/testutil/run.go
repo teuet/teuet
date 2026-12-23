@@ -62,7 +62,8 @@ func SeedRun(t testing.TB, db store.Store, d domain.Dossier, role domain.RunRole
 			PolicyPackVer:  cur.PolicyPackVer,
 			IntentRev:      cur.Intent.Rev,
 			ReservedCost:   1,
-			StartedAt:      at,
+			QueuedAt:       at,
+			LeasedAt:       &at,
 			Provenance:     &provenance,
 		}
 		ev := domain.AuditRow{

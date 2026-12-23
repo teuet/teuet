@@ -40,7 +40,7 @@ func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 	// Round 0: the delivery a later, genuine merge-conflict rebase replaced.
 	predecessor := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-		Outcome: ptr(domain.RunSucceeded), EndedAt: ptr(ff.clock.at), StartedAt: ff.clock.at,
+		Outcome: ptr(domain.RunSucceeded), EndedAt: ptr(ff.clock.at), QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, predecessor.ID, predecessor)
 	ff.db.tx.events = append(ff.db.tx.events, changedPathsEvent(predecessor.ID, []string{"pkg/a.go"}))
@@ -49,7 +49,7 @@ func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 	// paths, exactly the case reworkRebaseKeepsReviewer is meant to excuse from review.
 	rebase := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-		Provenance: ptr(domain.RunFromRework), Outcome: ptr(domain.RunSucceeded), EndedAt: ptr(ff.clock.at), StartedAt: ff.clock.at,
+		Provenance: ptr(domain.RunFromRework), Outcome: ptr(domain.RunSucceeded), EndedAt: ptr(ff.clock.at), QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, rebase.ID, rebase)
 	ff.db.tx.events = append(ff.db.tx.events, changedPathsEvent(rebase.ID, []string{"pkg/a.go"}))
@@ -62,7 +62,7 @@ func TestReworkDeliveryQueuesReviewerNotVerifier(t *testing.T) {
 	worker := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake", NodeID: ff.node.ID,
 		LeaseEpoch: 1, RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer,
-		IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 	}
 	put(&ff.db.tx.runs, worker.ID, worker)
 

@@ -25,7 +25,7 @@ func TestResumeHintDropsForeignSession(t *testing.T) {
 			prior := domain.Run{ID: "w1", DossierID: &d.ID, NodeID: node.ID, Role: domain.RunWorker, Runtime: tc.predecessor,
 				IntentRev: d.Intent.Rev, EndedAt: &now, Outcome: &failed, SessionID: "sess-1"}
 			next := domain.Run{ID: "w2", DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev,
-				StartedAt:      now.Add(-time.Minute),
+				QueuedAt:       now.Add(-time.Minute),
 				RouterStateVer: RouterStateVer, PolicyPackVer: d.PolicyPackVer,
 				SessionID: "sess-1", ResumeNodeID: node.ID, ResumeRunID: prior.ID, ResumeBriefDelta: "Intent rev 2\nbob found a gap"}
 			tx.runs[prior.ID], tx.runs[next.ID] = prior, next

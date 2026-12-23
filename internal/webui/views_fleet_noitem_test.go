@@ -17,7 +17,7 @@ func TestFleetRunWithoutItemHasPlainLabel(t *testing.T) {
 	chromeBin := cdp.RequireChromium(t)
 	view := fleetFixture(true)
 	model := "sonnet"
-	run := domain.Run{ID: "E4CBHY7MXYZ", Role: domain.RunProposer, Runtime: "claude", Model: &model, NodeID: "node-1", StartedAt: view.AsOf.Add(-time.Minute)}
+	run := domain.Run{ID: "E4CBHY7MXYZ", Role: domain.RunProposer, Runtime: "claude", Model: &model, NodeID: "node-1", QueuedAt: view.AsOf.Add(-time.Minute)}
 	view.ActiveRuns = domain.Measured([]domain.ActiveRun{{Run: run, Stage: domain.StageWork}}, view.AsOf)
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)

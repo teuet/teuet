@@ -37,7 +37,7 @@ func TestLongBuildProgressNoSilentAlert(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAuditFixture(t)
 			run := silentRun(now)
-			run.StartedAt, run.LastEventAt = baseTime, nil
+			run.QueuedAt, run.LastEventAt = baseTime, nil
 			run.LeaseEpoch = 2
 			if tc.expired {
 				run.LeaseExpiresAt = &now
@@ -123,7 +123,7 @@ func TestProviderDelayNoIdleAlert(t *testing.T) {
 					wake := domain.WakeTrigger{
 						ID: "wake-1", ShardKey: "shard-1", DossierID: dossierID, IntentRev: tc.wakeRev,
 						Cause: domain.WakeCoordination, CreatedAt: baseTime,
-						ConsumedByRunID: &run.ID, ConsumedAt: &run.StartedAt,
+						ConsumedByRunID: &run.ID, ConsumedAt: &run.QueuedAt,
 					}
 					return tx.InsertWakeTrigger(t.Context(), wake, f.ev(domain.EventL2WakeRequested, domain.EntityWakeTrigger, wake.ID, &dossierID, baseTime))
 				})

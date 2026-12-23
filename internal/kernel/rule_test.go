@@ -90,7 +90,7 @@ func (f *ruleTestFixture) submitAutoProposal(title string, diff domain.PolicyDif
 	ctx := f.t.Context()
 	run := domain.Run{
 		ID: f.ids.NewID(), Role: domain.RunProposer, NodeID: f.node.ID, Runtime: "fake",
-		LeaseEpoch: 1, LeaseExpiresAt: ptr(f.clock.at.Add(time.Hour)), StartedAt: f.clock.at,
+		LeaseEpoch: 1, LeaseExpiresAt: ptr(f.clock.at.Add(time.Hour)), QueuedAt: f.clock.at,
 		RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
 	}
 	check(f.t, f.db.Update(ctx, func(tx store.Tx) error {
@@ -1095,7 +1095,7 @@ func TestRulesForbiddenFieldsRejected(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			run := domain.Run{
 				ID: f.ids.NewID(), Role: domain.RunProposer, NodeID: f.node.ID, Runtime: "fake",
-				LeaseEpoch: 1, LeaseExpiresAt: ptr(f.clock.at.Add(time.Hour)), StartedAt: f.clock.at,
+				LeaseEpoch: 1, LeaseExpiresAt: ptr(f.clock.at.Add(time.Hour)), QueuedAt: f.clock.at,
 				RouterStateVer: "router-v1", PolicyPackVer: "policy-v1",
 			}
 			check(t, f.db.Update(ctx, func(tx store.Tx) error {

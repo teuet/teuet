@@ -228,7 +228,7 @@ func calibrationExecution(dossiers []domain.Dossier, runs []domain.Run, w domain
 			d.ConfirmedAt != nil && !run.EndedAt.After(*d.ConfirmedAt) {
 			switch run.Role {
 			case domain.RunReviewer:
-				reviewsByDossier[d.ID] = append(reviewsByDossier[d.ID], run.StartedAt)
+				reviewsByDossier[d.ID] = append(reviewsByDossier[d.ID], run.QueuedAt)
 			case domain.RunWorker:
 				if run.EndedAt.After(latestWorker[d.ID]) {
 					latestWorker[d.ID] = *run.EndedAt

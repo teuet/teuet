@@ -243,8 +243,8 @@ func CancelQueuedRun(ctx context.Context, tx store.Tx, ids domain.IDGenerator, r
 	}
 	w := waker{ids: ids}
 	ended := now
-	if ended.Before(run.StartedAt) {
-		ended = run.StartedAt
+	if ended.Before(run.QueuedAt) {
+		ended = run.QueuedAt
 	}
 	run.EndedAt, run.Outcome = &ended, new(domain.RunCancelled)
 	run.Cost, run.CostBasis = new(0.0), new(domain.BasisMeasured)

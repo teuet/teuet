@@ -688,7 +688,7 @@ type Digest struct {
 	SentAt      time.Time `json:"sent_at"`
 }
 
-// WakeCause names the condition that requested an L2 coordinator wake (SPEC §4.2).
+// WakeCause names the condition that triggers an L0 rule, an L2 wake, a supervisor wake, or a summary entry (SPEC §4.2, §7.4).
 type WakeCause string
 
 const (
@@ -702,28 +702,45 @@ const (
 	WakeMergeConflict     WakeCause = "merge_conflict"
 	WakePostMergeFailure  WakeCause = "post_merge_failure"
 	WakeUpstreamChanged   WakeCause = "upstream_changed"
+	WakeL2Transfer        WakeCause = "l2_transfer"
+	WakeItemStopped       WakeCause = "item_stopped"
+	WakeAwaited           WakeCause = "awaited"
+	WakeKRClosed          WakeCause = "kr_closed"
+	WakeHumanWord         WakeCause = "human_word"
+	WakeInbox             WakeCause = "inbox"
+	WakeItemClosed        WakeCause = "item_closed"
+	WakeRuntimeChanged    WakeCause = "runtime_changed"
 )
 
-// WakeRule is what L0 does about an event before anything is woken (SPEC §4.2).
+// WakeRule is what L0 does about an event and who is woken: "l2", "l3", "summary", or "" (SPEC §4.2, §7.4).
 type WakeRule struct {
 	Rule  string // what L0 does by itself
 	Times int    // for how many events per goal revision it acts instead of waking L2
-	Wakes string // what wakes L2, empty if nothing does
+	Who   string // who hears of it: "l2", "l3", "summary", or ""
+	Wakes string // what wakes Who, empty if nothing does
 }
 
-// WakeRules holds every cause: what L0 does itself, how often, and what then wakes L2. Where L2
+// WakeRules holds every cause: what L0 does itself, how often, and who is woken. Where L2
 // is off, or its limit is spent, the supervisor hears of the event instead.
 var WakeRules = map[WakeCause]WakeRule{
-	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "the second stop, or a commit whose node is gone"},
-	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "a process that lives"},
-	WakeMergeConflict:     {"replay the commit on the current main", 1, "the second conflict"},
-	WakePostMergeFailure:  {"repeat the check once", 0, "the repetition fails too"},
-	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "an upstream item changed"},
-	WakeAcceptanceFailure: {"", 0, "a required check fails"},
-	WakeReviewBlock:       {"", 0, "a review ends without approval"},
-	WakeInconclusive:      {"", 0, "the evidence does not decide"},
-	WakeCoordination:      {"", 0, "several items need one order"},
-	WakeL3Request:         {"", 0, "the supervisor asks for it"},
+	WakeWorkerStopped:     {"check the commit left behind, otherwise resume the session", 1, "l2", "the second stop, or a commit whose node is gone"},
+	WakeRunSilent:         {"end and requeue a run whose process is gone", 0, "l2", "a process that lives"},
+	WakeMergeConflict:     {"send the item back to its worker with the conflict named, up to the rework limit", 0, "", ""},
+	WakePostMergeFailure:  {"repeat the check once", 0, "l2", "the repetition fails too"},
+	WakeUpstreamChanged:   {"record the change on each direct dependent", 0, "l2", "an upstream item changed"},
+	WakeAcceptanceFailure: {"", 0, "l2", "a required check fails"},
+	WakeReviewBlock:       {"", 0, "l2", "a review ends without approval"},
+	WakeInconclusive:      {"", 0, "l2", "the evidence does not decide"},
+	WakeCoordination:      {"", 0, "l2", "several items need one order"},
+	WakeL3Request:         {"", 0, "l2", "the supervisor asks for it"},
+	WakeL2Transfer:        {"", 0, "l3", "L2 transfers an item or spends its wake limit"},
+	WakeItemStopped:       {"", 0, "l3", "an item stops or is parked"},
+	WakeAwaited:           {"", 0, "l3", "an item marked with teuet await reaches a result"},
+	WakeKRClosed:          {"", 0, "l3", "all items of a key result are closed"},
+	WakeHumanWord:         {"", 0, "l3", "a person writes a note, steer, verdict, or answer"},
+	WakeInbox:             {"", 0, "l3", "an alert, finding, question, remark, or transfer addressed to the supervisor"},
+	WakeItemClosed:        {"include title and result in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
+	WakeRuntimeChanged:    {"include runtime change in the next summary", 0, "summary", "with the next wake or after 30 minutes"},
 }
 
 // WakeTrigger records one pending or consumed L2 wake signal (SPEC §4.2).

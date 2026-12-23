@@ -127,7 +127,7 @@ func newViewerRedactionFixture(t *testing.T) *viewerRedactionFixture {
 
 	auditorRun := domain.Run{
 		ID: "auditor-run-1", DossierID: &dossier.ID, IntentRev: dossier.Intent.Rev, Role: domain.RunAuditor, Runtime: "audit",
-		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: "p", StartedAt: testTime,
+		LeaseEpoch: 1, NodeID: "audit-node", RouterStateVer: "router-v1", PolicyPackVer: "p", QueuedAt: testTime,
 	}
 	if err := db.Update(ctx, func(tx store.Tx) error {
 		return tx.InsertRun(ctx, auditorRun, domain.AuditRow{

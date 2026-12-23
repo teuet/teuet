@@ -30,10 +30,33 @@ func TestScopedRegressionSendsItemToRework(t *testing.T) {
 		d = ff.dossier(d.ID)
 		equal(t, "a scoped regression reworks the item", d.State, domain.DossierRunning)
 	})
+	t.Run("passing scoped probe records timing without changing acceptance", func(t *testing.T) {
+		ff, d, commit := preMergeFixture(t)
+		lease := ff.leasePreMergeVerifier()
+		scoped := artifact(domain.ArtifactLog, "scoped-pass")
+		dur := int64(750)
+		unwrap(ff.svc.RecordReceipt(t.Context(), ff.nodeAct, scopedReceipt(lease, commit, []domain.Artifact{scoped},
+			ProbeEvidence{
+				DeliverySHA256:   commit.SHA256,
+				CheckID:          domain.ScopedCheckID,
+				EvidenceSHA256:   scoped.SHA256,
+				Result:           domain.VerificationPass,
+				DurationMs:       &dur,
+				PackageDurations: map[string]int64{"example.invalid/alice": 620},
+			},
+		)))(t)
+		// Required probe-1 has not run yet, so a passing scoped probe must not confirm the item.
+		equal(t, "passing scoped probe does not satisfy declared checks", ff.dossier(d.ID).State, domain.DossierDelivered)
+		probes := unwrap(ff.db.tx.ProbeResults(t.Context(), d.ID))(t)
+		equal(t, "scoped probe recorded", len(probes), 1)
+		equal(t, "scoped check id", probes[0].CheckID, domain.ScopedCheckID)
+		equal(t, "scoped duration", *probes[0].DurationMs, int64(750))
+		equal(t, "scoped package duration", probes[0].PackageDurations["example.invalid/alice"], int64(620))
+	})
 	t.Run("undeclared check ids are rejected", func(t *testing.T) {
 		for name, probe := range map[string]ProbeEvidence{
-			"other id":      {CheckID: "bob-check", Result: domain.VerificationFail},
-			"scoped passes": {CheckID: domain.ScopedCheckID, Result: domain.VerificationPass},
+			"other id":            {CheckID: "bob-check", Result: domain.VerificationFail},
+			"scoped inconclusive": {CheckID: domain.ScopedCheckID, Result: domain.VerificationInconclusive},
 		} {
 			ff, d, commit := preMergeFixture(t)
 			lease := ff.leasePreMergeVerifier()

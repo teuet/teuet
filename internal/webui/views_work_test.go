@@ -157,7 +157,7 @@ func boardDossier(id string) map[string]any {
 	if id == "d-kr-a-8" { // a delivered dossier with output
 		d["delivery"] = map[string]any{"artifact_sha256": strings.Repeat("ab", 32), "intent_rev": 1, "delivered_at": "2026-12-11T08:00:00Z"}
 		view["artifacts"] = []any{map[string]any{"sha256": strings.Repeat("cd", 32), "type": "report", "size": 4321, "secret_scan": "clean"}}
-		view["runs"] = []any{map[string]any{"id": "run-1", "role": "worker", "runtime": "claude", "model": "opus", "node_id": "node-1", "outcome": "succeeded", "started_at": "2026-12-11T07:00:00Z", "ended_at": "2026-12-11T07:30:00Z"}}
+		view["runs"] = []any{map[string]any{"id": "run-1", "role": "worker", "runtime": "claude", "model": "opus", "node_id": "node-1", "outcome": "succeeded", "queued_at": "2026-12-11T07:00:00Z", "ended_at": "2026-12-11T07:30:00Z"}}
 	}
 	return view
 }

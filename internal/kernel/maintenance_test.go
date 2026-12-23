@@ -437,7 +437,7 @@ func TestObservedClaimReconcilesAfterDependencyConfirmation(t *testing.T) {
 func TestNowActiveRunsExcludeNeverLeased(t *testing.T) {
 	f := newFixture(t)
 	leased := f.start(f.create(), domain.RunWorker)
-	queued := domain.Run{ID: "queued-coordinator", Role: domain.RunCoordinator, StartedAt: utc(f.clock.at)}
+	queued := domain.Run{ID: "queued-coordinator", Role: domain.RunCoordinator, QueuedAt: utc(f.clock.at)}
 	f.db.tx.runs[queued.ID] = queued
 	view := unwrap(f.svc.Now(t.Context()))(t)
 	runs := *view.ActiveRuns.Value
@@ -471,11 +471,11 @@ func (ff *fleetFixture) queueRun(d domain.Dossier, role domain.RunRole, model st
 	ff.t.Helper()
 	run := domain.Run{
 		ID: ff.ids.NewID(), DossierID: &d.ID, Role: role, Runtime: "fake", Model: &model, PoolID: "pool-a",
-		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, StartedAt: ff.clock.at,
+		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: d.PolicyPackVer, IntentRev: d.Intent.Rev, QueuedAt: ff.clock.at,
 	}
 	check(ff.t, ff.db.Update(ff.t.Context(), func(tx store.Tx) error {
 		return tx.InsertRun(ff.t.Context(), run,
-			processorEvent(ff.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.StartedAt))
+			processorEvent(ff.ids, domain.EventRunQueued, domain.EntityRun, run.ID, run.DossierID, run.QueuedAt))
 	}))
 	return run
 }

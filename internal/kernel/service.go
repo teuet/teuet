@@ -32,6 +32,10 @@ type service struct {
 	// retentionHour is the last UTC hour whose sweep ran retention: outbox pruning
 	// and CAS expiry are idempotent and day-scale, so once an hour bounds their scans.
 	retentionHour atomic.Int64
+	// proposerCheck is when the sweep last looked for proposer triggers (UnixNano). Collecting
+	// signals reads the whole audit log inside the sweep's write transaction, and signal
+	// clusters build over hours, so serve runs it at most once per cfg.ProposerCheckInterval.
+	proposerCheck atomic.Int64
 	// teamScanMu guards teamScan, the cached full steer/verdict/audit scan TeamView's Decisions
 	// and Evidence (and its member- or window-filtered history lists) reuse across repeat reads
 	// at the same ledger position (SPEC §14.1).
@@ -75,6 +79,7 @@ type command struct {
 	at      time.Time
 	planner *domain.HostedL3Lease // validated for this transaction only
 	mark    *domain.ActionMark    // operator action token stamped on the command's primary event
+	relay   *domain.MessageRelay  // verified person's message backing a relayed goal write
 	answer  *delegatedAnswer      // set when an L3 answers an Ask under a grant
 	retired *retiredNodesCache    // shared across every copy of this command within one transaction
 }
@@ -162,10 +167,15 @@ func authenticated(actor domain.Principal) bool {
 func invalid(reason string) error { return fmt.Errorf("%w: %s", ErrInvalid, reason) }
 
 func (c command) event(kind domain.EventKind, entity domain.EntityKind, id domain.ID, dossier *domain.ID) domain.AuditRow {
-	return domain.AuditRow{
+	ev := domain.AuditRow{
 		EventID: c.s.ids.NewID(), Kind: kind, EntityKind: entity, EntityID: id,
 		DossierID: dossier, Actor: c.actor, At: c.at,
 	}
+	if c.relay != nil && (entity == domain.EntityObjective || entity == domain.EntityKeyResult) {
+		relay := *c.relay
+		ev.Detail.Relay = &relay
+	}
+	return ev
 }
 
 func (c command) touch(d domain.Dossier) error {

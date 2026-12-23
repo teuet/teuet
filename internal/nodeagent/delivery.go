@@ -8,6 +8,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/plugin"
 )
 
@@ -30,6 +31,8 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	// Paths that leave out a repository are no list of the delivery. Stats cover what this run
 	// changed: L0 adds those of the deliveries whose entries are repeated (SPEC §4.9).
 	pathsKnown, statsKnown := true, true
+	patches := make(map[domain.ID]domain.Hash, len(pull.RepoIDs))
+	patchesKnown := true
 	changed := len(pull.DeliverySHA256s) == 0
 	// Repositories land in order, so the landed ones, which no claim names, come first. Their
 	// entries are repeated.
@@ -38,6 +41,15 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		if entry.CommitSHA256 != "" && !slices.ContainsFunc(claims, func(claim domain.PathClaim) bool { return claim.RepoID == id }) {
 			receipt.RepoDeliveries = append(receipt.RepoDeliveries, entry)
 			pathsKnown = false
+			patch := pull.DeliveryPatchIdentities[id]
+			if !domain.ValidDigest(patch) {
+				patch = a.commitPatchIdentity(ctx, roots[id], entry.CommitSHA256)
+			}
+			if patch != "" {
+				patches[id] = patch
+			} else {
+				patchesKnown = false
+			}
 		}
 	}
 	for i, claim := range claims {
@@ -81,7 +93,14 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			if err != nil {
 				return environmentFailure("read earlier delivery of repository %s: %v", claim.RepoID, err)
 			}
-			part = kernel.RunReceipt{Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{kept}, DeliverySHA256: &kept.SHA256}
+			keptPatch := pull.DeliveryPatchIdentities[claim.RepoID]
+			if !domain.ValidDigest(keptPatch) {
+				keptPatch = a.commitPatchIdentity(ctx, roots[claim.RepoID], kept.SHA256)
+			}
+			part = kernel.RunReceipt{
+				Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{kept}, DeliverySHA256: &kept.SHA256,
+				PatchIdentity: keptPatch,
+			}
 		} else {
 			changed = true
 		}
@@ -112,6 +131,11 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 		receipt.RepoDeliveries = append(receipt.RepoDeliveries, domain.RepositoryDelivery{
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,
 		})
+		if part.PatchIdentity != "" {
+			patches[claim.RepoID] = part.PatchIdentity
+		} else {
+			patchesKnown = false
+		}
 		receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
 		pathsKnown = pathsKnown && len(part.ChangedPaths) > 0
 		for _, p := range part.ChangedPaths {
@@ -159,7 +183,31 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	}
 	receipt.Artifacts = append(receipt.Artifacts, artifact)
 	receipt.DeliverySHA256 = &artifact.SHA256
+	if patchesKnown && len(patches) == len(receipt.RepoDeliveries) && len(patches) > 0 {
+		receipt.PatchIdentity = merge.ManifestPatchIdentity(patches)
+		receipt.RepoPatchIdentities = patches
+	}
 	return receipt
+}
+
+// commitPatchIdentity computes the patch identity of a single-parent kept or landed commit.
+func (a *agent) commitPatchIdentity(ctx context.Context, root string, artifact domain.Hash) domain.Hash {
+	if root == "" || artifact == "" || a.cfg.CASRoot == "" {
+		return ""
+	}
+	oid, err := plugin.ReadCommit(a.cfg.CASRoot, artifact)
+	if err != nil || !domain.ValidOID(oid) {
+		return ""
+	}
+	line, err := merge.RunGit(ctx, root, "rev-list", "--parents", "-n", "1", oid)
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		return ""
+	}
+	return merge.PatchIdentity(ctx, root, fields[1], oid)
 }
 
 // keptCommit is the stored commit artifact of an earlier delivery.

@@ -101,7 +101,7 @@ func TestKnownDeliveredToWorkerReviewerL2AndOldItem(t *testing.T) {
 	packJSON, _ := json.Marshal(coord.ContextPack{ShardKey: shardKey, ShardEpoch: 1})
 	l2RunID := domain.ID("run-l2-1")
 	tx.runs[l2RunID] = domain.Run{
-		ID: l2RunID, Role: domain.RunCoordinator, ShardKey: shardKey, PolicyPackVer: "policy-v1", StartedAt: now.Add(4 * time.Minute),
+		ID: l2RunID, Role: domain.RunCoordinator, ShardKey: shardKey, PolicyPackVer: "policy-v1", QueuedAt: now.Add(4 * time.Minute),
 	}
 	encodedBrief, _ := json.Marshal(string(packJSON))
 	tx.audit = append(tx.audit, domain.AuditRow{

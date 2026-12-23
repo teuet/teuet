@@ -42,7 +42,7 @@ func (b *syncBuffer) String() string {
 // run ends (drops off the node's active-run list).
 func TestNodeAttachStreamsActiveRunEvents(t *testing.T) {
 	stateDir := t.TempDir()
-	run := domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", StartedAt: baseTime}
+	run := domain.Run{ID: "run-1", DossierID: ptr(domain.ID("d-1")), LeaseEpoch: 1, Role: domain.RunWorker, Runtime: "fake", QueuedAt: baseTime}
 	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, RepoIDs: []domain.ID{"repo"}, Brief: "work"}}}
 	start := make(chan struct{})
 	finish := make(chan struct{})
@@ -139,7 +139,7 @@ func TestProgressCountsAsActivity(t *testing.T) {
 	stateDir := t.TempDir()
 	clock := &stepClock{at: baseTime}
 	progressAt := baseTime.Add(5 * time.Minute)
-	run := domain.Run{ID: "run-progress", LeaseEpoch: 1, Role: domain.RunAuditor, Runtime: "fake", StartedAt: baseTime}
+	run := domain.Run{ID: "run-progress", LeaseEpoch: 1, Role: domain.RunAuditor, Runtime: "fake", QueuedAt: baseTime}
 	client := &fakeKernelClient{
 		pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: `{"triggered":[]}`}},
 	}

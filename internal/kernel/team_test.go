@@ -114,6 +114,15 @@ func TestKernelRelayedVerdictDenialAndDailyDigest(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()
 	s := f.svc.(*service)
+	d := f.deliver(f.create())
+	req := verdict(d, "relay-reject", domain.DecisionReject)
+	req.Provenance, req.OnBehalfOf, req.SourceMsgID, req.Quote = domain.VerdictHumanRelayed, &owner.ID,
+		"unknown-message", "Please reject this delivery from /home/example/work"
+	_, err := f.svc.RecordVerdict(ctx, teamL3, req)
+	wantTeamError(t, err, ErrForbidden)
+	if !strings.Contains(err.Error(), "no message check is set up on this server") {
+		t.Fatalf("no-verifier relayed verdict error = %v, want missing-check reason", err)
+	}
 	var verified int
 	s.cfg.VerifyMessage = func(_ context.Context, human domain.ID, msg, quote string, at time.Time) (bool, error) {
 		verified++
@@ -121,14 +130,13 @@ func TestKernelRelayedVerdictDenialAndDailyDigest(t *testing.T) {
 		equal(t, "verification time", at, utc(f.clock.at))
 		return msg == "verified-message" && quote == "Please reject this delivery from /home/example/work", nil
 	}
-	d := f.deliver(f.create())
-	req := verdict(d, "relay-reject", domain.DecisionReject)
-	req.Provenance, req.OnBehalfOf, req.SourceMsgID, req.Quote = domain.VerdictHumanRelayed, &owner.ID,
-		"unknown-message", "Please reject this delivery from /home/example/work"
-	_, err := f.svc.RecordVerdict(ctx, teamL3, req)
+	_, err = f.svc.RecordVerdict(ctx, teamL3, req)
 	wantTeamError(t, err, ErrForbidden)
+	if !strings.Contains(err.Error(), "the check did not confirm that this person wrote the quoted message") {
+		t.Fatalf("unconfirmed relayed verdict error = %v, want unconfirmed reason", err)
+	}
 	rejected := unwrap(f.svc.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{domain.EventVerdictRejectedProvenance}}))(t)
-	equal(t, "durable provenance rejection", len(rejected), 1)
+	equal(t, "durable provenance rejection", len(rejected), 2)
 	req.SourceMsgID = "verified-message"
 	v := unwrap(f.svc.RecordVerdict(ctx, teamL3, req))(t)
 	equal(t, "relayed rejection state", f.dossier(d.ID).State, domain.DossierRunning)

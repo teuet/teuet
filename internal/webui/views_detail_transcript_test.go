@@ -34,8 +34,8 @@ func TestDetailBuildStageShowsTranscriptLinkOnce(t *testing.T) {
 	p := openDetailPage(t, f, "#/work", 900)
 	p.Eval(t, `(() => { const o = window.fetch; window.fetch = async (u, ...a) => { const r = await o(u, ...a); if (!String(u).includes("/views/dossiers/")) return r; const j = await r.json();
 	  j.runs = [
-	    { id: "run-1", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "failed", started_at: "2026-12-15T06:00:00Z", ended_at: "2026-12-15T06:10:00Z" },
-	    { id: "run-2", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "succeeded", started_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" },
+	    { id: "run-1", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "failed", queued_at: "2026-12-15T06:00:00Z", leased_at: "2026-12-15T06:00:00Z", ended_at: "2026-12-15T06:10:00Z" },
+	    { id: "run-2", role: "worker", model: "sonnet", node_id: "id-NODEXXXXXXXXXXXXXXXX4PMQ", outcome: "succeeded", queued_at: "2026-12-15T07:00:00Z", leased_at: "2026-12-15T07:00:00Z", ended_at: "2026-12-15T07:14:00Z" },
 	  ];
 	  return new Response(JSON.stringify(j), { status: 200, headers: { "content-type": "application/json" } }); }; return true; })()`)
 	p.open("O4.KR2.W8", "")

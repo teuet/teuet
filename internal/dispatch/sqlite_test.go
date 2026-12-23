@@ -59,7 +59,7 @@ func sqliteFleet(t *testing.T) (store.Database, *seqIDs, time.Time, domain.Dossi
 		}
 		phase0 := domain.Run{
 			ID: "phase0-run", DossierID: &dos.ID, Role: domain.RunVerifier, Runtime: "local",
-			NodeID: "local-node", LeaseEpoch: 1, IntentRev: dos.Intent.Rev, StartedAt: now.Add(-time.Hour),
+			NodeID: "local-node", LeaseEpoch: 1, IntentRev: dos.Intent.Rev, QueuedAt: now.Add(-time.Hour),
 			RouterStateVer: "phase0-local", PolicyPackVer: "phase0-v1",
 		}
 		if err := tx.InsertRun(ctx, phase0, event(domain.EventRunQueued, domain.EntityRun, phase0.ID)); err != nil {
@@ -277,7 +277,7 @@ func TestSQLitePullRechecksTokenCapAfterQueueing(t *testing.T) {
 			ID: "settled", DossierID: &d.ID, IntentRev: d.Intent.Rev, Role: domain.RunWorker,
 			Runtime: pool.Runtime, NodeID: pool.NodeID, PoolID: pool.ID, LeaseEpoch: 1,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
-			StartedAt: at.Add(-time.Minute), EndedAt: &at, Outcome: new(domain.RunSucceeded),
+			QueuedAt: at.Add(-time.Minute), EndedAt: &at, Outcome: new(domain.RunSucceeded),
 			Tokens: new(int64(100)), Cost: new(1000.0), CostBasis: new(domain.BasisMeasured),
 		}
 		return tx.InsertRun(ctx, run, domain.AuditRow{

@@ -245,11 +245,27 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 		return domain.HostedL3Lease{}, invalid("host L3 requires a member, runtime and session digest")
 	}
 	return write(ctx, s, actor, func(c command) (domain.HostedL3Lease, error) {
-		if err := c.liveHost(req.NodeID, req.MemberID, req.Instance); err != nil {
-			return domain.HostedL3Lease{}, err
-		}
 		prior, err := l3Lease(ctx, c.tx, req.MemberID)
 		if err != nil {
+			return domain.HostedL3Lease{}, err
+		}
+		// L0 can be away for longer than the lease, during an upgrade for example. An unchanged
+		// epoch and instance show that nobody took over meanwhile, so the session goes on.
+		renews := !req.Acquire && prior.Mode == domain.L3Hosted && prior.Epoch == req.Epoch && prior.NodeID == req.NodeID &&
+			prior.Instance == req.Instance && prior.ProofHash == req.ProofHash
+		if renews {
+			hb, err := c.tx.NodeHeartbeat(ctx, req.NodeID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return domain.HostedL3Lease{}, err
+			}
+			if hb.HostInstance == req.Instance && !c.hostLive(hb, req.Instance) {
+				hb.HostSeenAt = c.at
+				if err := c.tx.RecordHostInstance(ctx, hb); err != nil {
+					return domain.HostedL3Lease{}, err
+				}
+			}
+		}
+		if err := c.liveHost(req.NodeID, req.MemberID, req.Instance); err != nil {
 			return domain.HostedL3Lease{}, err
 		}
 		if !allowsHostRuntime(prior, req.Runtime) {
@@ -259,7 +275,7 @@ func (s *service) RequestHostL3(ctx context.Context, actor domain.Principal, req
 			return domain.HostedL3Lease{}, ErrStaleEpoch
 		}
 		if !req.Acquire {
-			if prior.NodeID != req.NodeID || prior.Instance != req.Instance || prior.ProofHash != req.ProofHash || !c.at.Before(prior.ExpiresAt) {
+			if !renews {
 				return domain.HostedL3Lease{}, ErrStaleEpoch
 			}
 			return c.saveL3(prior, prior)

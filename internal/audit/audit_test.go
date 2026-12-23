@@ -123,8 +123,8 @@ func (f *auditFixture) insertDossier(d domain.Dossier) {
 
 func (f *auditFixture) insertRun(r domain.Run) {
 	f.t.Helper()
-	if r.StartedAt.IsZero() {
-		r.StartedAt = baseTime
+	if r.QueuedAt.IsZero() {
+		r.QueuedAt = baseTime
 	}
 	if r.Runtime == "" {
 		r.Runtime = "fake"
@@ -136,7 +136,7 @@ func (f *auditFixture) insertRun(r domain.Run) {
 		r.IntentRev = 1
 	}
 	f.update(func(tx store.Tx) error {
-		return tx.InsertRun(f.t.Context(), r, f.ev(domain.EventRunStarted, domain.EntityRun, r.ID, r.DossierID, r.StartedAt))
+		return tx.InsertRun(f.t.Context(), r, f.ev(domain.EventRunStarted, domain.EntityRun, r.ID, r.DossierID, r.QueuedAt))
 	})
 }
 
@@ -165,7 +165,7 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 	f.insertRun(domain.Run{
 		ID: "r-exec", DossierID: ptr(domain.ID("d-budget")), Role: domain.RunWorker,
 		NodeID: "node-1", LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded), Tokens: ptr(int64(8)),
-		Cost: ptr(8.6), StartedAt: now.Add(-time.Hour), EndedAt: ptr(now.Add(-30 * time.Minute)),
+		Cost: ptr(8.6), QueuedAt: now.Add(-time.Hour), EndedAt: ptr(now.Add(-30 * time.Minute)),
 	})
 
 	// 3. delivered_unconfirmed (>72h)
@@ -191,7 +191,7 @@ func TestRunDetectorsAllEightAndAutoResolve(t *testing.T) {
 	// 6. dispatch_stall (queued >15m: LeaseEpoch == 0, EndedAt == nil)
 	f.insertRun(domain.Run{
 		ID: "r-stall", DossierID: ptr(domain.ID("d-budget")), Role: domain.RunReviewer,
-		LeaseEpoch: 0, StartedAt: now.Add(-20 * time.Minute),
+		LeaseEpoch: 0, QueuedAt: now.Add(-20 * time.Minute),
 	})
 
 	// 7. credential_invalid pool (ProbeOK == false)
@@ -266,7 +266,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	f.insertRun(domain.Run{
 		ID: "r-p2", DossierID: ptr(domain.ID("d-p2")), Role: domain.RunWorker, Runtime: "claude",
 		NodeID: "node-1", LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded), Tokens: ptr(int64(6)),
-		Cost: ptr(5.5), StartedAt: now.Add(-30 * time.Minute), EndedAt: ptr(now.Add(-20 * time.Minute)),
+		Cost: ptr(5.5), QueuedAt: now.Add(-30 * time.Minute), EndedAt: ptr(now.Add(-20 * time.Minute)),
 	})
 
 	// Priority 3: delivered
@@ -280,7 +280,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 	f.insertRun(domain.Run{
 		ID: "r-osc", DossierID: ptr(domain.ID("d-osc")), Role: domain.RunWorker, Runtime: "codex",
 		NodeID: "node-1", LeaseEpoch: 1, Provenance: ptr(domain.RunFromAudit),
-		StartedAt: now.Add(-15 * time.Minute),
+		QueuedAt: now.Add(-15 * time.Minute),
 	})
 
 	// Dossier with only high shadow + auditor spend/tokens must NOT trigger budget_50:
@@ -301,13 +301,13 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 		ID: "r-meta-shd", DossierID: ptr(domain.ID("d-meta-only")), Role: domain.RunWorker,
 		NodeID: "node-1", LeaseEpoch: 1, ShadowProposalID: ptr(domain.ID("prop-1")),
 		Outcome: ptr(domain.RunSucceeded), Cost: ptr(50.0), Tokens: ptr(int64(500)),
-		StartedAt: now.Add(-25 * time.Hour), EndedAt: ptr(now.Add(-24*time.Hour - time.Minute)),
+		QueuedAt: now.Add(-25 * time.Hour), EndedAt: ptr(now.Add(-24*time.Hour - time.Minute)),
 	})
 	f.insertRun(domain.Run{
 		ID: "r-meta-aud", DossierID: ptr(domain.ID("d-meta-only")), Role: domain.RunAuditor,
 		NodeID: "node-1", LeaseEpoch: 1, Outcome: ptr(domain.RunSucceeded),
 		Cost: ptr(2.0), Tokens: ptr(int64(500)),
-		StartedAt: now.Add(-25 * time.Hour), EndedAt: ptr(now.Add(-24*time.Hour - time.Minute)),
+		QueuedAt: now.Add(-25 * time.Hour), EndedAt: ptr(now.Add(-24*time.Hour - time.Minute)),
 	})
 
 	var triggers []audit.AuditTrigger
@@ -341,7 +341,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 		ID: "r-shadow-big", DossierID: ptr(domain.ID("d-base")), Role: domain.RunWorker,
 		NodeID: "node-1", LeaseEpoch: 1, ShadowProposalID: ptr(domain.ID("prop-1")),
 		Outcome: ptr(domain.RunSucceeded), Cost: ptr(25.0),
-		StartedAt: now.Add(-10 * time.Minute), EndedAt: ptr(now.Add(-5 * time.Minute)),
+		QueuedAt: now.Add(-10 * time.Minute), EndedAt: ptr(now.Add(-5 * time.Minute)),
 	})
 	if err := f.db.View(t.Context(), func(r store.Reader) error {
 		var err error
@@ -357,7 +357,7 @@ func TestSelectTriggersPriorityBudgetAndAntiOscillation(t *testing.T) {
 
 func TestFindingsLifecycleQuotasAndExpiry(t *testing.T) {
 	f := newAuditFixture(t)
-	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, StartedAt: baseTime}
+	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: baseTime}
 	f.insertRun(audRun)
 
 	// Insert 12 dossiers across 4 shards (kr-1..kr-4) owned by human-1 to test 3/hr shard cap & 10/day L3 cap.
@@ -470,7 +470,7 @@ func TestFindingsLifecycleQuotasAndExpiry(t *testing.T) {
 func TestAuditDoesNotFileApproachReportParperwork(t *testing.T) {
 	f := newAuditFixture(t)
 	f.insertDossier(domain.Dossier{ID: "d-paper", State: domain.DossierDelivered})
-	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, StartedAt: baseTime}
+	audRun := domain.Run{ID: "run-aud", Role: domain.RunAuditor, Runtime: "claude", NodeID: "node-1", LeaseEpoch: 1, QueuedAt: baseTime}
 	f.insertRun(audRun)
 
 	drafts := []audit.FindingDraft{
@@ -546,7 +546,7 @@ func TestBlindSamplesAndColdStartEval(t *testing.T) {
 	// The flagged item participates in the draw; the clean item is confirmed the following week.
 	f.insertDossier(domain.Dossier{ID: "d-flagged", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime)})
 	f.insertDossier(domain.Dossier{ID: "d-clean", State: domain.DossierConfirmed, ConfirmedAt: ptr(baseTime.AddDate(0, 0, 7))})
-	audRun := domain.Run{ID: "run-a", Role: domain.RunAuditor, NodeID: "node-1", LeaseEpoch: 1, StartedAt: baseTime}
+	audRun := domain.Run{ID: "run-a", Role: domain.RunAuditor, NodeID: "node-1", LeaseEpoch: 1, QueuedAt: baseTime}
 	f.insertRun(audRun)
 
 	var samples []domain.BlindSample
@@ -780,10 +780,10 @@ func TestDispatchStallNamesRoleWhenRuntimeUnassigned(t *testing.T) {
 	// Insert directly: insertRun defaults Runtime, but a never-leased run has none.
 	f.update(func(tx store.Tx) error {
 		for _, r := range []domain.Run{
-			{ID: "r-coord", Role: domain.RunCoordinator, StartedAt: now.Add(-20 * time.Minute)},
-			{ID: "r-fresh", Role: domain.RunAuditor, StartedAt: now.Add(-time.Minute)},
+			{ID: "r-coord", Role: domain.RunCoordinator, QueuedAt: now.Add(-20 * time.Minute)},
+			{ID: "r-fresh", Role: domain.RunAuditor, QueuedAt: now.Add(-time.Minute)},
 		} {
-			if err := tx.InsertRun(t.Context(), r, f.ev(domain.EventRunQueued, domain.EntityRun, r.ID, nil, r.StartedAt)); err != nil {
+			if err := tx.InsertRun(t.Context(), r, f.ev(domain.EventRunQueued, domain.EntityRun, r.ID, nil, r.QueuedAt)); err != nil {
 				return err
 			}
 		}
@@ -815,7 +815,7 @@ func silentRun(now time.Time) domain.Run {
 	return domain.Run{
 		ID: "r-silent", DossierID: ptr(domain.ID("d-silent")), Role: domain.RunWorker, Runtime: "fake",
 		NodeID: "node-1", LeaseEpoch: 1, PoolID: "pool-1", IntentRev: 1,
-		LeaseExpiresAt: &expires, LastEventAt: &last, StartedAt: now.Add(-30 * time.Minute),
+		LeaseExpiresAt: &expires, LastEventAt: &last, QueuedAt: now.Add(-30 * time.Minute),
 	}
 }
 

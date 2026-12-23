@@ -59,7 +59,7 @@ func insertEndedRun(t *testing.T, db store.Database, ids domain.IDGenerator, rol
 	run := domain.Run{
 		ID: ids.NewID(), DossierID: &d.ID, Role: role, Runtime: "fake",
 		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: "policy-v1", IntentRev: d.Intent.Rev,
-		LeaseEpoch: 1, ReservedCost: 1, StartedAt: endedAt.Add(-time.Minute),
+		LeaseEpoch: 1, ReservedCost: 1, QueuedAt: endedAt.Add(-time.Minute),
 		EndedAt: ptr(endedAt), Outcome: ptr(domain.RunSucceeded),
 		ShadowProposalID: shadowProposalID, ShadowOfRunID: shadowOfRunID,
 	}
@@ -83,7 +83,7 @@ func TestShadowReportRecordsOptionalEvidence(t *testing.T) {
 	baseline := domain.Run{
 		ID: ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
 		RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: "policy-v1", IntentRev: d.Intent.Rev,
-		LeaseEpoch: 1, ReservedCost: 1, StartedAt: at.Add(-31 * time.Minute),
+		LeaseEpoch: 1, ReservedCost: 1, QueuedAt: at.Add(-31 * time.Minute),
 		EndedAt: ptr(at.Add(-30 * time.Minute)), Outcome: ptr(domain.RunSucceeded),
 	}
 	p := domain.Proposal{
@@ -96,7 +96,7 @@ func TestShadowReportRecordsOptionalEvidence(t *testing.T) {
 		ID: ids.NewID(), DossierID: &d.ID, Role: domain.RunWorker, Runtime: "fake",
 		NodeID: shadowNodeID, RouterStateVer: dispatch.RouterStateVer, PolicyPackVer: "proposal:" + string(p.ID),
 		IntentRev: d.Intent.Rev, LeaseEpoch: 1, LeaseExpiresAt: ptr(at.Add(time.Hour)), ReservedCost: 1,
-		StartedAt: at.Add(-5 * time.Minute), ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID,
+		QueuedAt: at.Add(-5 * time.Minute), ShadowProposalID: &p.ID, ShadowOfRunID: &baseline.ID,
 	}
 	check(t, db.Update(ctx, func(tx store.Tx) error {
 		c := command{s: &service{ids: ids}, ctx: ctx, actor: l0, at: at}

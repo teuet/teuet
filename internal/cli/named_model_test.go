@@ -49,7 +49,7 @@ func TestFormatDossierViewShowsUnlistedTierCostAndUnknownModelReason(t *testing.
 			},
 		},
 		Runs: []runJSON{encodeRun(domain.Run{
-			ID: "r-1", Role: domain.RunWorker, Runtime: "codex", Model: &model, NodeID: "node-1", LeaseEpoch: 1, StartedAt: now,
+			ID: "r-1", Role: domain.RunWorker, Runtime: "codex", Model: &model, NodeID: "node-1", LeaseEpoch: 1, QueuedAt: now, LeasedAt: &now,
 		}, now)},
 	}
 	text := formatDossierView(view, now)

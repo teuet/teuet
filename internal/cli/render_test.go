@@ -58,9 +58,9 @@ func TestNow(t *testing.T) {
 				{DossierID: "old-park", State: domain.DossierParked, WaitingOn: domain.WaitNone, Since: testTime.Add(-time.Hour), Evidence: domain.EmptyEvidence()},
 			}),
 			ActiveRuns: measured([]domain.ActiveRun{
-				{Run: domain.Run{ID: "id-run-0000run11111", DossierID: ptr(waiting), Role: "worker", NodeID: "node-1", LeaseEpoch: 6, StartedAt: testTime.Add(-45 * time.Second), Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}},
-				{Run: domain.Run{ID: "run-2", Role: "verifier", LeaseEpoch: 1, StartedAt: testTime, Tokens: ptr(int64(100))}},
-				{Run: domain.Run{ID: "run-3", Role: "reviewer", StartedAt: testTime, Cost: ptr(2.3), CostBasis: ptr(domain.BasisEstimated)}},
+				{Run: domain.Run{ID: "id-run-0000run11111", DossierID: ptr(waiting), Role: "worker", NodeID: "node-1", LeaseEpoch: 6, QueuedAt: testTime.Add(-45 * time.Second), Cost: ptr(0.0), CostBasis: ptr(domain.BasisMeasured)}},
+				{Run: domain.Run{ID: "run-2", Role: "verifier", LeaseEpoch: 1, QueuedAt: testTime, Tokens: ptr(int64(100))}},
+				{Run: domain.Run{ID: "run-3", Role: "reviewer", QueuedAt: testTime, Cost: ptr(2.3), CostBasis: ptr(domain.BasisEstimated)}},
 			}),
 			Unclaimed: measured([]domain.UnclaimedItem{{
 				ID: "id-item-000item9999", ObservationID: "id-obs-0000obs88888",
@@ -97,7 +97,7 @@ func TestNow(t *testing.T) {
 			Role       domain.RunRole
 			NodeID     domain.ID `json:"node_id"`
 			LeaseEpoch int64     `json:"lease_epoch"`
-			StartedAt  time.Time `json:"started_at"`
+			QueuedAt   time.Time `json:"queued_at"`
 			Tokens     domain.Reading[int64]
 			Cost       domain.Reading[float64]
 		}] `json:"active_runs"`
@@ -140,7 +140,7 @@ func TestNow(t *testing.T) {
 		t.Fatalf("repository freshness = %+v", repos)
 	}
 	runs := *got.ActiveRuns.Value
-	if r := runs[0]; r.ID != "id-run-0000run11111" || *r.DossierID != waiting || r.Role != "worker" || r.NodeID != "node-1" || r.LeaseEpoch != 6 || r.StartedAt != testTime.Add(-45*time.Second) {
+	if r := runs[0]; r.ID != "id-run-0000run11111" || *r.DossierID != waiting || r.Role != "worker" || r.NodeID != "node-1" || r.LeaseEpoch != 6 || r.QueuedAt != testTime.Add(-45*time.Second) {
 		t.Fatalf("active run = %+v", r)
 	}
 	if runs[0].Cost.Value == nil || *runs[0].Cost.Value != 0 || *runs[0].Cost.Basis != domain.BasisMeasured || *runs[2].Cost.Basis != domain.BasisEstimated {

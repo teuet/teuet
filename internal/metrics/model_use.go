@@ -40,8 +40,8 @@ func WorkerFirstPass(ctx context.Context, r store.Reader, runs []domain.Run, thr
 		}
 		if run.Provenance != nil && *run.Provenance == domain.RunFromRework {
 			key := revision{*run.DossierID, run.IntentRev}
-			if at := reworks[key]; at.IsZero() || run.StartedAt.Before(at) {
-				reworks[key] = run.StartedAt
+			if at := reworks[key]; at.IsZero() || run.QueuedAt.Before(at) {
+				reworks[key] = run.QueuedAt
 			}
 		}
 		if run.EndedAt != nil && run.Outcome != nil && *run.Outcome == domain.RunSucceeded {
@@ -308,7 +308,7 @@ func runInWindow(run domain.Run, window domain.TimeRange) bool {
 	if run.EndedAt != nil {
 		return InWindow(*run.EndedAt, window)
 	}
-	return InWindow(run.StartedAt, window)
+	return InWindow(run.QueuedAt, window)
 }
 
 func usageCoverageReason(reported, total int) string {

@@ -82,16 +82,6 @@ func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
 	return false
 }
 
-// DependencyMet reports whether upstream dossier dep satisfies a dependency: either it is
-// confirmed now, or it was confirmed once and reopened (its first landing stands, SPEC §3.2).
-func DependencyMet(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
-	if dep.State == domain.DossierConfirmed {
-		return true, nil
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
-	return len(rows) > 0, err
-}
-
 // confirmedPostMergeVerifier reports whether d is a confirmed item eligible for a post-merge
 // verifier run: it has a published delivery on its current intent revision (SPEC §3.2, §4.5).
 func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
@@ -111,11 +101,11 @@ func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (
 		if err != nil {
 			return false, err
 		}
-		met, err := DependencyMet(ctx, r, dep)
+		released, err := DependencyReleased(ctx, r, dep)
 		if err != nil {
 			return false, err
 		}
-		if !met {
+		if !released {
 			return true, nil
 		}
 	}
@@ -241,7 +231,7 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	static := true
 	if s.genome != nil && !isDeterministicRole(run.Role) {
 		scored, err := s.genome.ScoreArms(ctx, r, genome.ScoreRequest{
-			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: avoid.Runtime, WorkerVendor: avoid.Vendor, Candidates: candidates, Now: run.StartedAt,
+			Dossier: d, Role: run.Role, RunID: run.ID, WorkerRuntime: avoid.Runtime, WorkerVendor: avoid.Vendor, Candidates: candidates, Now: run.QueuedAt,
 		})
 		if err != nil {
 			return nil, err
@@ -544,7 +534,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		PolicyPackVer:    policyVer,
 		IntentRev:        intentRev,
 		ReservedCost:     budget.reservation(dossierVal, role, reservedTier),
-		StartedAt:        now,
+		QueuedAt:         now,
 		FailoverFrom:     req.FailoverFrom,
 		Provenance:       &prov,
 		ShadowProposalID: shadowProposalID,
@@ -973,7 +963,7 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
-		ranked, held := vendor.hold(ranked, now.Sub(run.StartedAt))
+		ranked, held := vendor.hold(ranked, now.Sub(run.QueuedAt))
 		if req.Target != nil {
 			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
 		}
@@ -1016,6 +1006,9 @@ queue:
 		leased.RouterStateVer = selected.routerVersion()
 		leased.NodeID = req.NodeID
 		leased.LeaseEpoch = 1
+		if leased.LeasedAt == nil {
+			leased.LeasedAt = &now
+		}
 		nonce := string(s.ids.NewID())
 		leased.LeaseNonceHash = LeaseNonceHash(nonce)
 		leased.LeaseExpiresAt = &expires
@@ -1186,6 +1179,13 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
+		var deliveryPatchIdentities map[domain.ID]domain.Hash
+		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil &&
+			len(repoIDs) > 1 && dossierPtr.Delivery != nil && dossierPtr.Delivery.IntentRev == dossierPtr.Intent.Rev {
+			if deliveryPatchIdentities, err = DeliveredRepoPatchIdentities(ctx, tx, *dossierPtr); err != nil {
+				return PullResult{}, err
+			}
+		}
 		if len(repoIDs) == 0 {
 			claims = nil // the claim on an external place only keeps its runs apart
 		}
@@ -1241,28 +1241,29 @@ queue:
 			wallCap = dossierPtr.Budget.WallCap
 		}
 		return PullResult{
-			Leased:          true,
-			Run:             &leased,
-			LeaseNonce:      nonce,
-			Brief:           brief,
-			SpaceContext:    spaceContext,
-			PathClaims:      claims,
-			RepoIDs:         repoIDs,
-			BaseRefs:        baseRefs,
-			SharedTargets:   sharedTargets,
-			RepoDirs:        dirs,
-			Place:           leasePlace(dossier, leased.Role),
-			DeliverySHA256s: deliverySHA256s,
-			ReviewArtifact:  reviewArtifact,
-			CommitBundles:   commitBundles,
-			ChangedPaths:    reviewChangedPaths,
-			WallCap:         wallCap,
-			NamedModel:      selected.namedModel,
-			Reference:       reference,
-			DesignRun:       isDesignRun,
-			DesignReview:    isDesignReview,
-			DesignArtifact:  design.Artifact,
-			Transfer:        transfer,
+			Leased:                  true,
+			Run:                     &leased,
+			LeaseNonce:              nonce,
+			Brief:                   brief,
+			SpaceContext:            spaceContext,
+			PathClaims:              claims,
+			RepoIDs:                 repoIDs,
+			BaseRefs:                baseRefs,
+			SharedTargets:           sharedTargets,
+			RepoDirs:                dirs,
+			Place:                   leasePlace(dossier, leased.Role),
+			DeliverySHA256s:         deliverySHA256s,
+			DeliveryPatchIdentities: deliveryPatchIdentities,
+			ReviewArtifact:          reviewArtifact,
+			CommitBundles:           commitBundles,
+			ChangedPaths:            reviewChangedPaths,
+			WallCap:                 wallCap,
+			NamedModel:              selected.namedModel,
+			Reference:               reference,
+			DesignRun:               isDesignRun,
+			DesignReview:            isDesignReview,
+			DesignArtifact:          design.Artifact,
+			Transfer:                transfer,
 		}, nil
 	}
 
@@ -1339,8 +1340,8 @@ func (s *scheduler) HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []do
 
 		oldEpoch := run.LeaseEpoch
 		ended := now
-		if ended.Before(run.StartedAt) {
-			ended = run.StartedAt
+		if ended.Before(run.QueuedAt) {
+			ended = run.QueuedAt
 		}
 		if unknownRuns == nil {
 			effects, err := tx.SideEffects(ctx, nil)
@@ -2907,7 +2908,7 @@ func stoppedWorkerRuns(ctx context.Context, tx store.Reader, d domain.Dossier) (
 		if c := b.EndedAt.Compare(*a.EndedAt); c != 0 {
 			return c
 		}
-		return b.StartedAt.Compare(a.StartedAt)
+		return b.QueuedAt.Compare(a.QueuedAt)
 	})
 	return stopped, nil
 }
@@ -3430,7 +3431,7 @@ func succeededWorkerID(ctx context.Context, tx store.Reader, d *domain.Dossier) 
 		if run.Role != domain.RunWorker || run.ShadowProposalID != nil || run.Outcome == nil || *run.Outcome != domain.RunSucceeded || run.IntentRev != d.Intent.Rev {
 			continue
 		}
-		if best.ID == "" || run.StartedAt.After(best.StartedAt) || (run.StartedAt.Equal(best.StartedAt) && run.ID > best.ID) {
+		if best.ID == "" || run.QueuedAt.After(best.QueuedAt) || (run.QueuedAt.Equal(best.QueuedAt) && run.ID > best.ID) {
 			best = run
 		}
 	}

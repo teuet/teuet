@@ -220,7 +220,7 @@ func insertOpenRun(t *testing.T, db store.Database, started time.Time) {
 	open := domain.Run{
 		ID: "run-open", DossierID: &dossierID, Role: domain.RunWorker, Runtime: "local",
 		NodeID: "node-a", LeaseEpoch: 1, RouterStateVer: "phase1-static", PolicyPackVer: "phase0-v1",
-		IntentRev: 1, ReservedCost: 100, StartedAt: started,
+		IntentRev: 1, ReservedCost: 100, QueuedAt: started,
 	}
 	if err := db.Update(t.Context(), func(tx store.Tx) error {
 		return tx.InsertRun(t.Context(), open, audit("ev-open", domain.EventRunStarted, domain.EntityRun, open.ID, actor, started))
@@ -241,7 +241,7 @@ func settledRun(id domain.ID, role domain.RunRole, dossier *domain.ID, start, en
 		ID: id, DossierID: dossier, Role: role, Runtime: "local",
 		NodeID: "node-a", LeaseEpoch: 1, RouterStateVer: "phase1-static", PolicyPackVer: "phase0-v1",
 		IntentRev: intent, ReservedCost: 0, Cost: &amount, CostBasis: &basis,
-		StartedAt: start, EndedAt: &end, Outcome: &outcome,
+		QueuedAt: start, EndedAt: &end, Outcome: &outcome,
 	}
 }
 

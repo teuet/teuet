@@ -49,6 +49,9 @@ type Config struct {
 	// fleet at, or rolling it forward to, a version other than the one L0 itself happens to
 	// be running.
 	TargetVersion string
+	// ProposerCheckInterval bounds how often the sweep looks for proposer triggers: collecting
+	// signals reads the whole audit log inside the sweep's write transaction. 0 checks every sweep.
+	ProposerCheckInterval time.Duration
 	// ScanInterval is the observer scan interval (teuet serve --interval); 0 disables repo-scan staleness.
 	ScanInterval  time.Duration
 	LocalExecutor *LocalExecutor
@@ -97,8 +100,10 @@ type ProbeEvidence struct {
 	ReusedFrom domain.Hash `json:",omitempty"`
 	// TestedCommit is the commit the check ran on when the node chose it instead of the
 	// merged commit: the head of main for a repeated post-merge check (SPEC §4.5).
-	TestedCommit string `json:",omitempty"`
-	ScopedBase   string `json:",omitempty"`
+	TestedCommit     string           `json:",omitempty"`
+	ScopedBase       string           `json:",omitempty"`
+	DurationMs       *int64           `json:"duration_ms,omitempty"`
+	PackageDurations map[string]int64 `json:"package_durations,omitempty"`
 }
 
 // ReviewFinding is one structured finding reported by a reviewer receipt (SPEC §4.4).
@@ -147,9 +152,10 @@ type RunReceipt struct {
 	SessionID              string
 	WorktreePath           string
 	ChangedPaths           []string
-	FileStats              []domain.FileStat `json:"file_stats,omitempty"`
-	PatchIdentity          domain.Hash       `json:"patch_identity,omitempty"`
-	PatchWithheld          string            `json:"patch_withheld,omitempty"`
+	FileStats              []domain.FileStat         `json:"file_stats,omitempty"`
+	PatchIdentity          domain.Hash               `json:"patch_identity,omitempty"`
+	RepoPatchIdentities    map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
+	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
 	ErrorClass             string
 	ErrorMessage           string
 	RetryAt                *time.Time
@@ -319,7 +325,8 @@ type PullLeaseResult struct {
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs
 	// alone, so a reviewer always sees the exact tree the verifier will test, not the
 	// dossier's base ref (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
-	DeliverySHA256s map[domain.ID]domain.Hash `json:",omitempty"`
+	DeliverySHA256s         map[domain.ID]domain.Hash `json:",omitempty"`
+	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.
@@ -733,15 +740,16 @@ type LeaderConfig struct {
 // authentication rather than command data. Ingest and Sweep are internal L0 calls (SPEC §1.3 K1, §9.2).
 type Commands interface {
 	CreateObjective(ctx context.Context, actor domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error)
-	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int) error
+	SetObjectivePriority(ctx context.Context, actor domain.Principal, objectiveID domain.ID, priority int, relay ...domain.MessageRelay) error
 	SetObjectiveEmergency(ctx context.Context, actor domain.Principal, objectiveID domain.ID, emergency bool) error
 	SetAlias(ctx context.Context, actor domain.Principal, kind domain.EntityKind, id domain.ID, alias string) error
 	CreateKeyResult(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) (domain.KeyResult, error)
 	EditObjective(ctx context.Context, actor domain.Principal, objectiveID domain.ID, title string, fields ...domain.GoalFields) error
-	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool) error
+	SetObjectiveClosed(ctx context.Context, actor domain.Principal, objectiveID domain.ID, closed bool, relay ...domain.MessageRelay) error
 	EditKeyResult(ctx context.Context, actor domain.Principal, keyResultID domain.ID, title string, fields ...domain.GoalFields) error
-	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool) error
-	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID) error
+	SetKeyResultClosed(ctx context.Context, actor domain.Principal, keyResultID domain.ID, closed bool, relay ...domain.MessageRelay) error
+	MoveKeyResult(ctx context.Context, actor domain.Principal, keyResultID, objectiveID domain.ID, relay ...domain.MessageRelay) error
+	RevertRelayedGoal(ctx context.Context, actor domain.Principal, id domain.ID) error
 	MoveDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, keyResultID domain.ID) (domain.Dossier, error)
 	FoldDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, parentID domain.ID) (domain.Dossier, error)
 	TransferDossier(ctx context.Context, actor domain.Principal, dossierID, to domain.ID, reason string) (domain.Dossier, error)
@@ -752,6 +760,7 @@ type Commands interface {
 	CreateDossier(context.Context, domain.Principal, domain.DossierDraft) (domain.Dossier, error)
 	SetDependencies(ctx context.Context, actor domain.Principal, dossierID domain.ID, baseRev domain.Revision, order domain.Order) (domain.Dossier, error)
 	SetFirst(ctx context.Context, actor domain.Principal, dossierID domain.ID, set domain.Setting) (domain.Dossier, error)
+	AwaitDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID) (domain.Dossier, error)
 	SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error
 	SwitchL2(ctx context.Context, actor domain.Principal, scope domain.ID, on bool, set domain.Setting) error
 	RetitleDossier(ctx context.Context, actor domain.Principal, dossierID domain.ID, title string, fields ...domain.GoalFields) (domain.Dossier, error)
@@ -914,6 +923,9 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		steering = steer.NewWithVerifier(ids, func(ctx context.Context, human domain.ID, message string, at time.Time) (bool, error) {
 			ok, err := cfg.VerifyMessage(ctx, human, message, "", at)
 			if err != nil || !ok {
+				if err == nil {
+					err = errMessageNotConfirmed
+				}
 				return false, messageVerificationRefused(err)
 			}
 			return true, nil

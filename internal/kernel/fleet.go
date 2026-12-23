@@ -641,27 +641,28 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			}
 		}
 		return PullLeaseResult{
-			Leased:          true,
-			Run:             run,
-			LeaseNonce:      pulled.LeaseNonce,
-			Brief:           pulled.Brief,
-			SpaceContext:    pulled.SpaceContext,
-			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
-			RepoIDs:         pulled.RepoIDs,
-			BaseRefs:        pulled.BaseRefs,
-			SharedTargets:   pulled.SharedTargets,
-			RepoDirs:        pulled.RepoDirs,
-			Place:           pulled.Place,
-			DeliverySHA256s: pulled.DeliverySHA256s,
-			ReviewArtifact:  pulled.ReviewArtifact,
-			CommitBundles:   pulled.CommitBundles,
-			ChangedPaths:    pulled.ChangedPaths,
-			WallCap:         pulled.WallCap,
-			NamedModel:      pulled.NamedModel,
-			Reference:       pulled.Reference,
-			DesignRun:       pulled.DesignRun,
-			DesignReview:    pulled.DesignReview,
-			Transfer:        pulled.Transfer,
+			Leased:                  true,
+			Run:                     run,
+			LeaseNonce:              pulled.LeaseNonce,
+			Brief:                   pulled.Brief,
+			SpaceContext:            pulled.SpaceContext,
+			PathClaims:              append([]domain.PathClaim{}, pulled.PathClaims...),
+			RepoIDs:                 pulled.RepoIDs,
+			BaseRefs:                pulled.BaseRefs,
+			SharedTargets:           pulled.SharedTargets,
+			RepoDirs:                pulled.RepoDirs,
+			Place:                   pulled.Place,
+			DeliverySHA256s:         pulled.DeliverySHA256s,
+			DeliveryPatchIdentities: pulled.DeliveryPatchIdentities,
+			ReviewArtifact:          pulled.ReviewArtifact,
+			CommitBundles:           pulled.CommitBundles,
+			ChangedPaths:            pulled.ChangedPaths,
+			WallCap:                 pulled.WallCap,
+			NamedModel:              pulled.NamedModel,
+			Reference:               pulled.Reference,
+			DesignRun:               pulled.DesignRun,
+			DesignReview:            pulled.DesignReview,
+			Transfer:                pulled.Transfer,
 		}, nil
 	})
 	if err == nil && result.Leased && designArtifact != "" && s.cfg.CAS != nil {
@@ -2175,7 +2176,7 @@ func (c command) matchesNamedRoute(d domain.Dossier, run domain.Run) bool {
 		return true
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].At.Before(run.StartedAt) {
+		if rows[i].At.Before(run.QueuedAt) {
 			break
 		}
 		for _, ch := range rows[i].Detail.Changes {
@@ -2396,7 +2397,7 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 		if r.Role != domain.RunWorker || r.ShadowProposalID != nil {
 			continue
 		}
-		if last == nil || r.StartedAt.After(last.StartedAt) || (r.StartedAt.Equal(last.StartedAt) && r.ID > last.ID) {
+		if last == nil || r.QueuedAt.After(last.QueuedAt) || (r.QueuedAt.Equal(last.QueuedAt) && r.ID > last.ID) {
 			last = r
 		}
 	}

@@ -158,7 +158,7 @@ func (x *externalDrill) bind(to string) {
 		}
 		repo.Targets, repo.Rev = mainTarget(to), repo.Rev+1
 		return tx.UpdateRepository(x.ctx, repo.Rev-1, repo, domain.AuditRow{
-			EventID: "bind", Kind: domain.EventRepoBound, EntityKind: domain.EntityRepository, EntityID: repo.ID, Actor: x.owner, At: x.clock.at,
+			EventID: domain.ID("bind " + to), Kind: domain.EventRepoBound, EntityKind: domain.EntityRepository, EntityID: repo.ID, Actor: x.owner, At: x.clock.at,
 		})
 	}))
 }

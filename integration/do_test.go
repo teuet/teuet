@@ -216,6 +216,9 @@ func TestDoSpaceAssignmentAndDetach(t *testing.T) {
 		out := run(g, "do", "--detach", "Write the delivery")
 		item := doEventItem(t, out, "created")
 		equal(t, "detached work remains open", item.State, domain.DossierOpen)
+		if !slices.Contains(item.Tags, domain.TagDetached) {
+			t.Fatalf("detached item tags = %v, want %q", item.Tags, domain.TagDetached)
+		}
 		if !bytes.Contains(out, []byte("starts when a machine can take it")) {
 			t.Fatalf("missing queue message in %s", out)
 		}
@@ -619,7 +622,7 @@ func TestDoOptionsAndWorktree(t *testing.T) {
 		b.Priority == nil || *b.Priority != 4 ||
 		b.Deadline == nil || b.Deadline.DueOn != "2030-01-03" ||
 		!reflect.DeepEqual(b.DependsOn, []domain.ID{base.ID}) ||
-		!reflect.DeepEqual(b.Tags, []string{"sample"}) ||
+		!reflect.DeepEqual(b.Tags, []string{"sample", domain.TagDetached}) ||
 		!reflect.DeepEqual(b.RequiredCapabilities, []string{"codex"}) ||
 		b.Budget.TokensCap == nil || *b.Budget.TokensCap != 2000 ||
 		b.Budget.WallCap == nil || *b.Budget.WallCap != 15*time.Minute ||

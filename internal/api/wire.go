@@ -146,10 +146,14 @@ func post[Req, T any](rt router, pattern string, permitted access, call func(*ht
 			writeError(w, err)
 			return
 		}
-		result, err := call(r, auth, req)
+		var evID domain.ID
+		result, err := call(r.WithContext(domain.CaptureEventID(r.Context(), &evID)), auth, req)
 		if err != nil {
 			writeError(w, err)
 			return
+		}
+		if evID != "" {
+			w.Header().Set("X-Teuet-Event-Id", string(evID))
 		}
 		if legacyRPC(r.URL.Path) {
 			data, err := json.Marshal(result)

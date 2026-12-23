@@ -60,7 +60,7 @@ func TestPullReadsOnlyLiveRuns(t *testing.T) {
 		id := domain.ID(fmt.Sprintf("hist-%04d", i))
 		tx.runs[id] = domain.Run{
 			ID: id, Role: domain.RunWorker, Runtime: "codex", NodeID: "node-1", LeaseEpoch: 1,
-			IntentRev: 1, StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
+			IntentRev: 1, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
 			RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 		}
 	}
@@ -77,7 +77,7 @@ func TestPullReadsOnlyLiveRuns(t *testing.T) {
 	tx.dossiers[dos2.ID] = dos2
 	second := domain.Run{
 		ID: "lr-0002", DossierID: &dos2.ID, Role: domain.RunWorker, Runtime: "codex",
-		IntentRev: dos2.Intent.Rev, StartedAt: now, RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
+		IntentRev: dos2.Intent.Rev, QueuedAt: now, RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 	}
 	tx.runs[second.ID] = second
 
@@ -135,13 +135,13 @@ func TestPullLeasesSameRunAsBefore(t *testing.T) {
 	outcome := domain.RunSucceeded
 	tx.runs["term-run"] = domain.Run{
 		ID: "term-run", DossierID: &dTerm.ID, Role: domain.RunWorker, Runtime: "codex", NodeID: "node-1",
-		LeaseEpoch: 1, IntentRev: 1, StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
+		LeaseEpoch: 1, IntentRev: 1, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
 		RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 	}
 	// dos-b's own prior (ended) attempt run, exercising the per-dossier history fetch.
 	tx.runs["dos-b-run-1"] = domain.Run{
 		ID: "dos-b-run-1", DossierID: &dB.ID, Role: domain.RunWorker, Runtime: "codex", NodeID: "node-1",
-		LeaseEpoch: 1, IntentRev: 1, StartedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
+		LeaseEpoch: 1, IntentRev: 1, QueuedAt: ended.Add(-time.Minute), EndedAt: &ended, Outcome: &outcome,
 		RouterStateVer: RouterStateVer, PolicyPackVer: PolicyPackVer,
 	}
 

@@ -30,7 +30,7 @@ func (r *ledgerReader) tokenFacts() string {
 	).Replace(`WITH
  events AS (
   SELECT audit_events.*, @sequence AS seq FROM @audit
-  WHERE kind IN ('dossier.state_changed','run.queued','run.failover','run.leased','hosted_l3.token_usage')
+  WHERE kind IN ('dossier.state_changed','run.queued','run.failover','hosted_l3.token_usage')
  ),
  deliveries AS (
   SELECT a.dossier_id, CAST(@rev AS BIGINT) AS intent_rev, a.at, a.seq, @hash AS hash,
@@ -55,15 +55,20 @@ func (r *ledgerReader) tokenFacts() string {
  ),
  run_times AS (
   SELECT entity_id,
-   MIN(CASE WHEN kind IN ('run.queued','run.failover') THEN seq END) AS queued_seq,
-   MIN(CASE WHEN kind='run.leased' THEN at END) AS leased_at
-  FROM events WHERE kind IN ('run.queued','run.failover','run.leased') GROUP BY entity_id
+   MIN(CASE WHEN kind IN ('run.queued','run.failover') THEN seq END) AS queued_seq
+  FROM events WHERE kind IN ('run.queued','run.failover') GROUP BY entity_id
  ),
  facts AS (
-  SELECT r.*, t.leased_at,
+  SELECT r.*,
+   CASE WHEN r.leased_at IS NOT NULL AND r.ended_at IS NOT NULL
+        THEN CASE WHEN r.ended_at > r.leased_at THEN (r.ended_at - r.leased_at)/1000000.0 ELSE 0.0 END END AS working_seconds,
+   CASE WHEN r.leased_at IS NOT NULL
+        THEN CASE WHEN r.leased_at > r.queued_at THEN (r.leased_at - r.queued_at)/1000000.0 ELSE 0.0 END
+        WHEN r.ended_at IS NOT NULL
+        THEN CASE WHEN r.ended_at > r.queued_at THEN (r.ended_at - r.queued_at)/1000000.0 ELSE 0.0 END END AS waiting_seconds,
    CASE r.role
     WHEN 'worker' THEN CASE WHEN r.provenance='rework' OR
-      COALESCE(t.queued_seq > d.seq, r.started_at > d.at, FALSE) THEN 'rework' ELSE 'first_writing' END
+      COALESCE(t.queued_seq > d.seq, r.queued_at > d.at, FALSE) THEN 'rework' ELSE 'first_writing' END
     WHEN 'reviewer' THEN 'review'
     WHEN 'verifier' THEN CASE WHEN r.model IS NOT NULL THEN 'checks' ELSE 'other' END
     WHEN 'auditor' THEN 'audit'
@@ -107,7 +112,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
 	}
 	if cohortOnly {
 		view.Stages, err = readList(ctx, r.tx, scanTokenGroup, confirmed+
-			"SELECT stage, 0, SUM(tokens), NULL, NULL, NULL, '' FROM cohort GROUP BY stage", to, from, to, to)
+			"SELECT stage, 0, SUM(tokens), NULL, NULL, NULL, '', NULL, NULL FROM cohort GROUP BY stage", to, from, to, to)
 		return view, err
 	}
 	hosted := func(object, field string) string {
@@ -118,20 +123,21 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
 	}
 	hostedNumber := func(field string) string { return "CAST(" + hosted("token_increase", field) + " AS BIGINT)" }
 	window := facts + `, usage AS (
-  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable
-  FROM facts WHERE COALESCE(ended_at,started_at) >= ? AND COALESCE(ended_at,started_at) < ?
+  SELECT stage,waste,cause,id,tokens,input_tokens,cache_read_tokens,output_tokens,CAST(NULL AS TEXT) AS unavailable,working_seconds,waiting_seconds
+  FROM facts WHERE COALESCE(ended_at,queued_at) >= ? AND COALESCE(ended_at,queued_at) < ?
   UNION ALL SELECT 'supervisor', NULL, NULL, entity_id || ':' || ` + hosted("token_increase", "session") + ", " +
 		hostedNumber("tokens") + ", " + hostedNumber("input") + ", " + hostedNumber("cache_read") + ", " + hostedNumber("output") + ", " +
-		hosted("hosted_token_usage", "unavailable") + " FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)"
+		hosted("hosted_token_usage", "unavailable") + ", NULL, NULL FROM events WHERE kind='hosted_l3.token_usage' AND at >= ? AND at < ?)"
 	groups, err := readList(ctx, r.tx, scanTokenGroup, window+`
  SELECT stage, COUNT(DISTINCT id), SUM(tokens),
   CASE WHEN COUNT(input_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(input_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(cache_read_tokens) FILTER (WHERE tokens IS NOT NULL) END,
   CASE WHEN COUNT(output_tokens) FILTER (WHERE tokens IS NOT NULL)=COUNT(tokens) THEN SUM(output_tokens) FILTER (WHERE tokens IS NOT NULL) END,
-  CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END
+  CASE WHEN COUNT(tokens)=0 THEN COALESCE(MIN(unavailable),'') ELSE '' END,
+  SUM(working_seconds), SUM(waiting_seconds)
  FROM usage GROUP BY stage
- UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage WHERE waste IS NOT NULL GROUP BY waste
- UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'' FROM usage
+ UNION ALL SELECT waste,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage WHERE waste IS NOT NULL GROUP BY waste
+ UNION ALL SELECT 'cause:' || cause,COUNT(*),SUM(tokens),NULL,NULL,NULL,'',NULL,NULL FROM usage
   WHERE cause IN ('rejected','conflict','failed_check','goal_changed','interrupted') GROUP BY cause`, to, from, to, from, to)
 	if err != nil {
 		return view, err
@@ -168,10 +174,7 @@ func (r *ledgerReader) TokenReport(ctx context.Context, w domain.TimeRange, coho
 	}
 	view.Expensive, err = readList(ctx, r.tx, scanExpensiveRun, facts+`
  SELECT id,COALESCE(dossier_id,''),stage,COALESCE(model,''),tokens,input_tokens,cache_read_tokens,output_tokens,turns,tokens_before_first_write,
-  CASE WHEN leased_at BETWEEN started_at AND ended_at THEN (ended_at-leased_at)/1000000.0
-       WHEN node_id='' AND outcome='cancelled' THEN 0.0 END,
-  CASE WHEN leased_at BETWEEN started_at AND ended_at THEN (leased_at-started_at)/1000000.0
-       WHEN node_id='' AND outcome='cancelled' THEN (ended_at-started_at)/1000000.0 END
+  working_seconds, waiting_seconds
  FROM facts WHERE ended_at >= ? AND ended_at < ? AND tokens IS NOT NULL
  ORDER BY tokens DESC,id LIMIT 10`, to, from, to)
 	return view, err
@@ -190,13 +193,13 @@ func tokenGroup(groups map[string]domain.TokenGroup, name string) domain.TokenGr
 
 func scanTokenGroup(s scanner) (domain.TokenGroup, error) {
 	var g domain.TokenGroup
-	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheRead, &g.Output, &g.Unavailable)
+	err := s.Scan(&g.Name, &g.Runs, &g.Tokens, &g.Input, &g.CacheRead, &g.Output, &g.Unavailable, &g.WorkingSeconds, &g.WaitingSeconds)
 	return g, err
 }
 
 func scanExpensiveRun(s scanner) (domain.ExpensiveRun, error) {
 	var run domain.ExpensiveRun
-	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, &run.WorkingSeconds, &run.QueueSeconds)
+	err := s.Scan(&run.ID, &run.Item, &run.Stage, &run.Model, &run.Tokens, &run.Input, &run.CacheRead, &run.Output, &run.Turns, &run.BeforeFirstWrite, &run.WorkingSeconds, &run.WaitingSeconds)
 	run.Unavailable = tokenUnavailable(run.TokenTally)
 	if run.Tokens != nil && run.BeforeFirstWrite != nil {
 		before := min(*run.BeforeFirstWrite, *run.Tokens)

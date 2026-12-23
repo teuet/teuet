@@ -50,7 +50,7 @@ func (f *choiceFleet) pool(id domain.ID, change func(*domain.PoolSnapshot)) {
 func (f *choiceFleet) queue(id domain.ID, change ...func(*domain.Dossier, *domain.Run)) {
 	d := f.d
 	d.ID = "item-" + id
-	run := domain.Run{ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, StartedAt: f.now}
+	run := domain.Run{ID: id, DossierID: &d.ID, Role: domain.RunWorker, IntentRev: d.Intent.Rev, QueuedAt: f.now}
 	for _, c := range change {
 		c(&d, &run)
 	}
@@ -75,7 +75,7 @@ func (f *choiceFleet) review(id domain.ID) {
 func (f *choiceFleet) ended(id, item, node domain.ID, runtime string) {
 	outcome := domain.RunSucceeded
 	f.tx.runs[id] = domain.Run{ID: id, DossierID: &item, Role: domain.RunWorker, IntentRev: f.d.Intent.Rev, Runtime: runtime,
-		NodeID: node, PoolID: "pool-" + node, LeaseEpoch: 1, StartedAt: f.now.Add(-time.Hour), EndedAt: new(f.now), Outcome: &outcome}
+		NodeID: node, PoolID: "pool-" + node, LeaseEpoch: 1, QueuedAt: f.now.Add(-time.Hour), EndedAt: new(f.now), Outcome: &outcome}
 }
 
 func (f *choiceFleet) pull(node domain.ID, after time.Duration) *domain.Run {
@@ -300,7 +300,7 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newChoiceFleet(t)
 			// Queued hours before the closing: only the circuit bounds the wait.
-			f.queue("run-1", func(_ *domain.Dossier, run *domain.Run) { run.StartedAt = f.now.Add(-5 * time.Hour) })
+			f.queue("run-1", func(_ *domain.Dossier, run *domain.Run) { run.QueuedAt = f.now.Add(-5 * time.Hour) })
 			f.closeQuota("pool-alice", tc.opened, tc.resets)
 			f.pool("pool-alice", func(p *domain.PoolSnapshot) { p.RemainingUnits = intReading(0) })
 			d := f.tx.dossiers["item-run-1"]
@@ -652,7 +652,7 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 			f.tx.runs[failedID] = domain.Run{
 				ID: failedID, DossierID: &itemID, Role: domain.RunWorker, IntentRev: f.d.Intent.Rev,
 				Runtime: "codex", NodeID: "bob", PoolID: "pool-bob", LeaseEpoch: 1,
-				StartedAt: f.now.Add(-5 * time.Minute), EndedAt: new(f.now.Add(-time.Minute)), Outcome: &failed,
+				QueuedAt: f.now.Add(-5 * time.Minute), EndedAt: new(f.now.Add(-time.Minute)), Outcome: &failed,
 			}
 			// A failed run can link the same delivery artifact without making the delivery.
 			f.tx.links = append(f.tx.links, domain.ArtifactLink{
@@ -665,7 +665,7 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 			f.tx.runs[laterID] = domain.Run{
 				ID: laterID, DossierID: &itemID, Role: domain.RunWorker, IntentRev: f.d.Intent.Rev,
 				Runtime: "codex", NodeID: "bob", PoolID: "pool-bob", LeaseEpoch: 1,
-				StartedAt: f.now.Add(-3 * time.Minute), EndedAt: new(f.now.Add(2 * time.Minute)), Outcome: &succeeded,
+				QueuedAt: f.now.Add(-3 * time.Minute), EndedAt: new(f.now.Add(2 * time.Minute)), Outcome: &succeeded,
 			}
 			f.tx.links = append(f.tx.links, domain.ArtifactLink{
 				ID: "link-run-3", ArtifactSHA256: hashHex("run-1"), DossierID: itemID, IntentRev: f.d.Intent.Rev,
@@ -735,7 +735,7 @@ func TestFirstPlace(t *testing.T) {
 		if by != "" {
 			d.First = &domain.Setting{By: domain.Principal{Kind: by}, At: at.Add(time.Duration(minute) * time.Minute)}
 		}
-		return newQueueKey(domain.Run{Role: domain.RunWorker, StartedAt: at}, d, 0, false)
+		return newQueueKey(domain.Run{Role: domain.RunWorker, QueuedAt: at}, d, 0, false)
 	}
 	order := []queueKey{key(domain.PrincipalHuman, 2), key(domain.PrincipalHuman, 1), key(domain.PrincipalL3, 3), key("", 0)}
 	for i := range order[1:] {

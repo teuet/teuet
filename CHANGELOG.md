@@ -35,6 +35,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in one bounded and redacted reference block. Delivered files are readable in the run's temporary directory.
   `teuet say <item> --decision` records a decision, `--replaces` replaces one, and `teuet decisions` lists them.
 - Worker briefs include the item's own marked, bounded history from the ledger (latest two rounds in full with runtime/model, closing lines, rejection reasons and failed checks; older rounds in one line each; answered and open questions) and guidance on ending rounds at natural points, delegating heavy reading, and running independent commands together. Reviewer briefs show a clean view with earlier objections on the current goal revision and without the author's closing lines.
+- Let a supervisor add and edit Objectives and Key Results for the person it works for using `--on-behalf-of`, `--source-msg-id`, and `--quote` verified through `--verify-message` (emergency Objectives stay human-only, and Key Result `current_value` needs no quote). Activity lists these changes with their quotes, and the person can take one back there or with `teuet okr revert`.
 - Notifier requests can name the receiving member, and message verifiers can report `mismatch` or `unsupported` when refusing a relayed write. Both extension contracts keep their existing versions.
 - Set optional goal owners, calendar due dates and key result values from the CLI or API.
   Items inherit their key result's date unless they have their own.
@@ -50,12 +51,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key result, and close a question about a check that failed after the merge once that check passes on main. L0 refuses
   what a person or the supervisor decided. `teuet l2 off|on` switches L2 for an item, key result or objective, and
   `teuet show` lists the last actions with their reasons.
+- `teuet l3 wait` wakes at once only for L2 transfers, stopped items, `teuet await <item>` results, key results whose
+  items are all closed, words from a person, remarks or transfers on their items, and pressing alerts or questions
+  (or any event where L2 is off, or `--dossier`). Ordinary closings and routine settlements collect into one 40-line
+  L0 summary delivered with the next wake or after 30 minutes without losing events across restarts. `teuet efficiency` counts order, runtime, restart,
+  and replay actions by supervisor, L2, and rules.
 
 ### Changed
 
 - L0 assigns agents and machines in item order. Fleet and `teuet status` show the machine total and its cause. Set or lift a cap with `teuet limit node/<ID> <n>|none`.
 - **Breaking** — Upgrade nodes and L0 together. Heartbeats and lease requests carry `capacity`. Ordinary pulls no longer select roles.
 
+- **Breaking:** Run records replace `started_at` with `queued_at` and `leased_at` (backfilled from each run's first `run.leased` event; never-leased runs have no working time), `active-runs.json` uses `leased_at`, pipeline steps replace `duration_seconds` with `working_seconds` and `waiting_seconds`, expensive runs rename `queue_seconds` to `waiting_seconds`, and tier predictability renames its wall-time fields to `expected_working_seconds`, `median_working_ratio`, and `p95_working_ratio`. Every duration names waiting or working; wall-time limits count working time only; Efficiency shows working and waiting time per stage and lists the window's slowest checks and `go test` packages with their share.
+- Dependent items may start as soon as an upstream local merge lands after its required pre-merge checks and combined test pass, without waiting for post-merge checks; post-merge checks still gate closing and notify dependents with `upstream_changed` on failure. Items needing human acceptance, incomplete multi-repository publications, and external publications still release dependents at closing. Replayed deliveries with an identical patch apart from line positions and migration numbers retain approval and skip pre-merge checks to be tested once on the merged result. Merge conflicts return to the worker up to the general rework limit instead of stopping on the second conflict.
 - Reviewers reject only for an unmet goal or check, or when ordinary use fails, loses data or
   weakens security; a further round judges only what changed. Ledgers with the original text get it too.
 - Record only each run's own tokens, parts, and cost in continued sessions: adapters declare `usage_scope` (`run` or `session`) in their handshake, and L0 subtracts the prior session total once (handling counter resets and reporting an unknown earlier total as unavailable per K7), so token limits and reports do not double-count. Runs already recorded stay as they are.
@@ -92,6 +100,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Merges that landed while L0 was away close by themselves: the node reads the landed commit back from the local branch and L0 records it, also after a person answered only that it landed. Before, such an item merged again and again.
+- A hosted supervisor session survives an absence of L0 that is longer than its lease, such as an upgrade.
+- The run times migration takes well under a second on a ledger where it took almost a minute.
 - Start the next worker round of an item from a stopped round's commit on any machine, even when that commit did not become the item's delivery.
 - Keep model and tool output from misclassifying runtime failures or opening credential pool circuits after successful turns.
 - Stop cancelled or lost verifier and merge checks at the next node poll, releasing their workspaces and slots. An authorized ref update already in progress finishes.
