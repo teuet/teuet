@@ -28,6 +28,7 @@ type workFacts struct {
 	rows     []domain.AuditRow
 	goals    domain.GoalsView
 	facts    map[domain.ID]*dossierFacts
+	released map[domain.ID]bool
 	waits    []domain.DossierWait
 	groups   []domain.InboxGroup
 }
@@ -68,7 +69,11 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 		return w, err
 	}
 	mergeFoldedFacts(w.dossiers, w.facts)
-	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds)
+	w.released, err = releasedDependencies(ctx, r, w.dossiers)
+	if err != nil {
+		return w, err
+	}
+	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds, w.released)
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
@@ -106,7 +111,7 @@ func statusLines(w workFacts) []domain.StatusLine {
 			dep, known := w.byID[id]
 			if !known {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Title: string(id)})
-			} else if dep.State != domain.DossierConfirmed {
+			} else if dep.State != domain.DossierConfirmed && !w.released[dep.ID] {
 				line.WaitsFor = append(line.WaitsFor, domain.StatusBlocker{DossierID: id, Handle: dep.Handle.Handle, Title: title(dep), State: dep.State})
 			}
 		}

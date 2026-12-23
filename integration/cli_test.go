@@ -51,7 +51,8 @@ func TestMain(m *testing.M) {
 	// check. Pin a restrictive umask so private-home tests are environment-independent.
 	syscall.Umask(0o077)
 	var err error
-	binaryDir, err = os.MkdirTemp("", "teuet-integration-")
+	// Keep runtime sockets short and isolate fixture run IDs from other suites.
+	binaryDir, err = os.MkdirTemp("/tmp", "teuet-integration-")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -86,6 +87,7 @@ func configureFixtures() {
 		"GIT_COMMITTER_EMAIL":                  "bob@example.invalid",
 		"GIT_COMMITTER_DATE":                   "2001-02-03T04:05:06Z",
 		"TEUET_FAKE_INSTRUCTION_SURFACE_FILES": instructions,
+		"XDG_RUNTIME_DIR":                      filepath.Join(binaryDir, "run"),
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			log.Fatal(err)

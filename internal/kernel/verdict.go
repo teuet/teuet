@@ -426,9 +426,15 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		}
 	}
 	probeByID := make(map[domain.ID]domain.ProbeResult)
+	retainedProbeByID := make(map[domain.ID]domain.ProbeResult)
 	for _, p := range probes {
-		if p.IntentRev == d.Intent.Rev && p.DeliverySHA256 == d.Delivery.ArtifactSHA256 {
+		if p.IntentRev != d.Intent.Rev {
+			continue
+		}
+		if p.DeliverySHA256 == d.Delivery.ArtifactSHA256 {
 			probeByID[p.ID] = p
+		} else if review.RetainedFrom != "" && p.DeliverySHA256 == review.RetainedFrom {
+			retainedProbeByID[p.ID] = p
 		}
 	}
 	rows, err := c.tx.Audit(c.ctx, store.AuditFilter{
@@ -447,6 +453,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 		if err != nil {
 			return acceptanceDecision{}, err
 		}
+		if review.RetainedFrom != "" {
+			samePublishedTree = false
+		}
 	}
 	effects, err := c.tx.SideEffects(c.ctx, &d.ID)
 	if err != nil {
@@ -458,6 +467,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	var blockingReview domain.Verdict
 	var reviewReject *domain.Verdict
 	probe := make(map[domain.ID]domain.ProbeResult)
+	retainedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedProbe := make(map[domain.ID]domain.ProbeResult)
 	publishedFails := make(map[domain.ID]int)
 	testedCommit := make(map[domain.ID]string)
@@ -511,6 +521,8 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 					preMergeFailIDs[p.CheckID] = append(preMergeFailIDs[p.CheckID], p.ID)
 				}
 			}
+		} else if p, ok := retainedProbeByID[ev.EntityID]; ev.Kind == domain.EventProbeRecorded && ok {
+			retainedProbe[p.CheckID] = p
 		}
 	}
 	result := acceptanceDecision{
@@ -553,7 +565,7 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 	}
 	var required, needHuman, pending, command bool
 	for _, check := range d.Intent.Acceptance {
-		if check.Kind == domain.CheckMutation && probe[check.ID].ID == "" {
+		if check.Kind == domain.CheckMutation && probe[check.ID].ID == "" && retainedProbe[check.ID].ID == "" {
 			pending = true
 		}
 		if !check.Required {
@@ -568,6 +580,9 @@ func (c command) acceptance(d domain.Dossier) (acceptanceDecision, error) {
 			postMerge := check.Kind == domain.CheckProbe && publishedRuns != nil && !samePublishedTree
 			if postMerge {
 				p = publishedProbe[check.ID]
+			} else if check.Kind == domain.CheckMutation && p.ID == "" && retainedProbe[check.ID].ID != "" &&
+				retainedProbe[check.ID].Result == domain.VerificationPass {
+				p = retainedProbe[check.ID]
 			}
 			if p.ID != "" {
 				result.evidence.RelatedIDs = append(result.evidence.RelatedIDs, p.ID)
@@ -809,6 +824,11 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 		if err := c.scheduleProbeRetry(d); err != nil {
 			return domain.Dossier{}, err
 		}
+		if len(result.retryChecks) > 0 {
+			if err := c.reconcileDependents(d.ID); err != nil {
+				return domain.Dossier{}, err
+			}
+		}
 	}
 	if len(result.regressions) > 0 {
 		if d, err = c.wakeForRegressions(d, result.regressions); err != nil {
@@ -871,15 +891,16 @@ const postMergeRerunOption = "rerun_check"
 // already merged (SPEC §4.5): the merge stands, the item stays delivered, and it is L3
 // — not L0 — who decides whether a fix-forward item is filed. Dedupes on RootCauseKey so a repeat
 // evaluation of the same delivery never opens the same Ask twice.
-func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, error) {
+func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMergeRegression) (domain.Dossier, bool, error) {
 	asks, err := c.tx.Asks(c.ctx, &d.ID)
 	if err != nil {
-		return domain.Dossier{}, err
+		return domain.Dossier{}, false, err
 	}
 	analysis, err := c.l2Analysis(d)
 	if err != nil {
-		return domain.Dossier{}, err
+		return domain.Dossier{}, false, err
 	}
+	opened := false
 	for _, reg := range regressions {
 		key := postMergeRegressionKey(reg.CheckID, d.Delivery.ArtifactSHA256, reg.ProbeID)
 		if slices.ContainsFunc(asks, func(a domain.Ask) bool { return a.RootCauseKey == key }) {
@@ -906,10 +927,12 @@ func (c command) notePostMergeRegressions(d domain.Dossier, regressions []postMe
 		})
 		c.actor = prev
 		if err != nil {
-			return domain.Dossier{}, err
+			return domain.Dossier{}, false, err
 		}
+		opened = true
 	}
-	return c.tx.Dossier(c.ctx, d.ID)
+	next, err := c.tx.Dossier(c.ctx, d.ID)
+	return next, opened, err
 }
 
 // withdrawRegressionAsks closes every open post_merge_regression Ask of d for checkID as

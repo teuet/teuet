@@ -815,27 +815,59 @@ func irreversibleAskResolution(ask domain.Ask, option string) (domain.Hash, doma
 }
 
 // reworkMergeConflict sends a delivery whose merge no longer applies back to work, so a conflict
-// never idles in delivered. The first conflict of a goal revision is replayed, a later one wakes
-// L2 (domain.WakeRules).
+// never idles in delivered. Rebase conflicts return to the worker with the conflict named up to
+// the general rework limit, which then asks a person (SPEC §4.5, §4.9).
 func (c command) reworkMergeConflict(d domain.Dossier, se domain.SideEffect) (domain.Dossier, error) {
 	if merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se) {
 		return c.sendBack(d, se, maxMergeReworks)
 	}
-	var err error
-	if d.State == domain.DossierDelivered {
-		if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
-			return d, err
-		}
-		if err = c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
-			return d, err
-		}
+	if domain.TerminalState(d.State) || d.State == domain.DossierParked {
+		return d, nil
 	}
-	return c.applyRule(d, ruleEvent{domain.WakeMergeConflict, se.RunID,
-		"The delivery conflicts with main again. Its paths: " + strings.Join(targetPaths(d), ", ")},
-		func() (domain.Dossier, string, error) {
-			d, err := c.sendBack(d, se, math.MaxInt)
-			return d, ruleReplayed, err
-		})
+	handled, err := c.handledSubjects(d.ID, domain.WakeMergeConflict)
+	if err != nil || handled[se.RunID] != "" {
+		return d, err
+	}
+	ev := ruleEvent{domain.WakeMergeConflict, se.RunID,
+		"The delivery conflicts with main again. Its paths: " + strings.Join(targetPaths(d), ", ")}
+	if domain.ReworkAttempts(d) >= dispatch.ReworkEscalationThreshold {
+		if d.State == domain.DossierDelivered {
+			if d, err = c.setState(d, domain.DossierRunning, "merge_conflict"); err != nil {
+				return d, err
+			}
+			if err = c.revokeRunsExcept(d.ID, "merge_conflict", se.RunID); err != nil {
+				return d, err
+			}
+		}
+		if err := c.escalateReworkCap(d, ev.detail); err != nil {
+			return d, err
+		}
+		d, err = c.tx.Dossier(c.ctx, d.ID)
+		if err != nil {
+			return d, err
+		}
+		return d, c.recordRule(d.ID, ev, ruleEscalated)
+	}
+	fc := domain.FailureOther
+	d, err = c.appendAttempt(d, domain.Attempt{
+		IntentRev:           d.Intent.Rev,
+		Approach:            d.Approach,
+		Verification:        domain.Verification{Result: domain.VerificationFail, EvidenceRefs: []string{}},
+		FailureClass:        &fc,
+		LearnedHypothesis:   ev.detail,
+		CountsAgainstBudget: true,
+		RouterStateVer:      dispatch.RouterStateVer,
+		PolicyPackVer:       d.PolicyPackVer,
+		DecidedBy:           l0,
+	}, "merge_conflict")
+	if err != nil {
+		return d, err
+	}
+	d, err = c.sendBack(d, se, math.MaxInt)
+	if err != nil {
+		return d, err
+	}
+	return d, c.recordRule(d.ID, ev, ruleReplayed)
 }
 
 func targetPaths(d domain.Dossier) (paths []string) {

@@ -152,9 +152,10 @@ type RunReceipt struct {
 	SessionID              string
 	WorktreePath           string
 	ChangedPaths           []string
-	FileStats              []domain.FileStat `json:"file_stats,omitempty"`
-	PatchIdentity          domain.Hash       `json:"patch_identity,omitempty"`
-	PatchWithheld          string            `json:"patch_withheld,omitempty"`
+	FileStats              []domain.FileStat         `json:"file_stats,omitempty"`
+	PatchIdentity          domain.Hash               `json:"patch_identity,omitempty"`
+	RepoPatchIdentities    map[domain.ID]domain.Hash `json:"repo_patch_identities,omitempty"`
+	PatchWithheld          string                    `json:"patch_withheld,omitempty"`
 	ErrorClass             string
 	ErrorMessage           string
 	RetryAt                *time.Time
@@ -324,7 +325,8 @@ type PullLeaseResult struct {
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs
 	// alone, so a reviewer always sees the exact tree the verifier will test, not the
 	// dossier's base ref (dossier id-BLHZTHEIH3VLZMVIAUEE6OS37D).
-	DeliverySHA256s map[domain.ID]domain.Hash `json:",omitempty"`
+	DeliverySHA256s         map[domain.ID]domain.Hash `json:",omitempty"`
+	DeliveryPatchIdentities map[domain.ID]domain.Hash `json:",omitempty"`
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories.
 	ReviewArtifact domain.Hash `json:",omitempty"`
 	// CommitBundles lists CAS bundle artifacts carrying git objects for stopped-worker commits.

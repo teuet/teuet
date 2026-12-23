@@ -75,13 +75,20 @@ func TestMergeConflictSchedulesRebaseRework(t *testing.T) {
 	}
 
 	conflict(1)
-	equal(t, "no second replay", reworkRuns(), 1)
-	equal(t, "second conflict leaves delivered", d.State, domain.DossierRunning)
-	equal(t, "second conflict wakes L2", d.WaitingOn, domain.WaitL2)
-	triggers := unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)
-	equal(t, "one wake", len(triggers), 1)
-	equal(t, "wake cause", triggers[0].Cause, domain.WakeMergeConflict)
-	equal(t, "no question", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+	equal(t, "second conflict goes back to worker", reworkRuns(), 2)
+	equal(t, "second conflict returns to running", d.State, domain.DossierRunning)
+	equal(t, "second conflict does not stop", d.WaitingOn, domain.WaitNone)
+	equal(t, "no wake on second conflict", len(unwrap(ff.db.tx.WakeTriggers(ctx, "", true))(t)), 0)
+	equal(t, "no question on second conflict", len(unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)), 0)
+
+	conflict(2)
+	equal(t, "third conflict hits general rework limit", reworkRuns(), 2)
+	equal(t, "held on L3 at rework limit", d.WaitingOn, domain.WaitL3)
+	asks := unwrap(ff.db.tx.Asks(ctx, &d.ID))(t)
+	equal(t, "one rework_cap question", len(asks), 1)
+	if !strings.HasPrefix(asks[0].RootCauseKey, domain.ReworkCapAskPrefix) {
+		t.Fatalf("ask root cause key = %q, want prefix %q", asks[0].RootCauseKey, domain.ReworkCapAskPrefix)
+	}
 }
 
 // A delivery that fails together with main keeps its limit of two reworks and then asks.

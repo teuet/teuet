@@ -126,6 +126,9 @@ type PullResult struct {
 	// never saw the delivery. A worker on several repositories starts from these commits and
 	// repeats the entry of each repository without a path claim, because that one landed.
 	DeliverySHA256s map[domain.ID]domain.Hash
+	// DeliveryPatchIdentities maps each repository to the full patch identity recorded for the
+	// earlier multi-repository delivery so repeated landed or kept entries keep their original proof.
+	DeliveryPatchIdentities map[domain.ID]domain.Hash
 	// ReviewArtifact pins the dossier delivery, including the manifest for multiple repositories
 	// on reviewer leases, and the unmerged single-repository delivery on eligible worker leases.
 	ReviewArtifact domain.Hash `json:",omitempty"`

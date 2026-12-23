@@ -82,16 +82,6 @@ func hasOpenAsk(asks []domain.Ask, role domain.RunRole, d domain.Dossier) bool {
 	return false
 }
 
-// DependencyMet reports whether upstream dossier dep satisfies a dependency: either it is
-// confirmed now, or it was confirmed once and reopened (its first landing stands, SPEC §3.2).
-func DependencyMet(ctx context.Context, r store.Reader, dep domain.Dossier) (bool, error) {
-	if dep.State == domain.DossierConfirmed {
-		return true, nil
-	}
-	rows, err := r.Audit(ctx, store.AuditFilter{DossierID: &dep.ID, Kinds: []domain.EventKind{domain.EventDossierReopened}})
-	return len(rows) > 0, err
-}
-
 // confirmedPostMergeVerifier reports whether d is a confirmed item eligible for a post-merge
 // verifier run: it has a published delivery on its current intent revision (SPEC §3.2, §4.5).
 func confirmedPostMergeVerifier(ctx context.Context, r store.Reader, d domain.Dossier) (bool, error) {
@@ -111,11 +101,11 @@ func hasUnconfirmedDeps(ctx context.Context, r store.Reader, deps []domain.ID) (
 		if err != nil {
 			return false, err
 		}
-		met, err := DependencyMet(ctx, r, dep)
+		released, err := DependencyReleased(ctx, r, dep)
 		if err != nil {
 			return false, err
 		}
-		if !met {
+		if !released {
 			return true, nil
 		}
 	}
@@ -1189,6 +1179,13 @@ queue:
 		if err != nil {
 			return PullResult{}, err
 		}
+		var deliveryPatchIdentities map[domain.ID]domain.Hash
+		if dossierPtr != nil && leased.Role == domain.RunWorker && leased.ShadowProposalID == nil &&
+			len(repoIDs) > 1 && dossierPtr.Delivery != nil && dossierPtr.Delivery.IntentRev == dossierPtr.Intent.Rev {
+			if deliveryPatchIdentities, err = DeliveredRepoPatchIdentities(ctx, tx, *dossierPtr); err != nil {
+				return PullResult{}, err
+			}
+		}
 		if len(repoIDs) == 0 {
 			claims = nil // the claim on an external place only keeps its runs apart
 		}
@@ -1244,28 +1241,29 @@ queue:
 			wallCap = dossierPtr.Budget.WallCap
 		}
 		return PullResult{
-			Leased:          true,
-			Run:             &leased,
-			LeaseNonce:      nonce,
-			Brief:           brief,
-			SpaceContext:    spaceContext,
-			PathClaims:      claims,
-			RepoIDs:         repoIDs,
-			BaseRefs:        baseRefs,
-			SharedTargets:   sharedTargets,
-			RepoDirs:        dirs,
-			Place:           leasePlace(dossier, leased.Role),
-			DeliverySHA256s: deliverySHA256s,
-			ReviewArtifact:  reviewArtifact,
-			CommitBundles:   commitBundles,
-			ChangedPaths:    reviewChangedPaths,
-			WallCap:         wallCap,
-			NamedModel:      selected.namedModel,
-			Reference:       reference,
-			DesignRun:       isDesignRun,
-			DesignReview:    isDesignReview,
-			DesignArtifact:  design.Artifact,
-			Transfer:        transfer,
+			Leased:                  true,
+			Run:                     &leased,
+			LeaseNonce:              nonce,
+			Brief:                   brief,
+			SpaceContext:            spaceContext,
+			PathClaims:              claims,
+			RepoIDs:                 repoIDs,
+			BaseRefs:                baseRefs,
+			SharedTargets:           sharedTargets,
+			RepoDirs:                dirs,
+			Place:                   leasePlace(dossier, leased.Role),
+			DeliverySHA256s:         deliverySHA256s,
+			DeliveryPatchIdentities: deliveryPatchIdentities,
+			ReviewArtifact:          reviewArtifact,
+			CommitBundles:           commitBundles,
+			ChangedPaths:            reviewChangedPaths,
+			WallCap:                 wallCap,
+			NamedModel:              selected.namedModel,
+			Reference:               reference,
+			DesignRun:               isDesignRun,
+			DesignReview:            isDesignReview,
+			DesignArtifact:          design.Artifact,
+			Transfer:                transfer,
 		}, nil
 	}
 

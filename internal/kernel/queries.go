@@ -333,8 +333,12 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		if err != nil {
 			return domain.DossierView{}, err
 		}
+		released, err := releasedDependencies(ctx, r, group)
+		if err != nil {
+			return domain.DossierView{}, err
+		}
 		var wait *domain.DossierWait
-		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
+		if waits := dossierWaits(group, rows, asks, groupEffects, holds, released); len(waits) > 0 && waits[0].DossierID == d.ID {
 			if err := markCapabilityWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
 				return domain.DossierView{}, err
 			}
@@ -915,14 +919,37 @@ const humanDecisionWait = "human_decision"
 // ApprovalWait is the reason of a delivered item that no required check can confirm (SPEC §3.2 T4).
 const ApprovalWait = "no required check: a person has to approve or reject the delivery"
 
+// releasedDependencies maps each referenced dependency ID to whether it has already released its dependents.
+func releasedDependencies(ctx context.Context, r store.Reader, dossiers []domain.Dossier) (map[domain.ID]bool, error) {
+	byID := indexDossiers(dossiers)
+	released := make(map[domain.ID]bool)
+	for _, d := range dossiers {
+		for _, id := range d.DependsOn {
+			if _, seen := released[id]; seen {
+				continue
+			}
+			dep, ok := byID[id]
+			if !ok {
+				continue
+			}
+			ok, err := dispatch.DependencyReleased(ctx, r, dep)
+			if err != nil {
+				return nil, err
+			}
+			released[id] = ok
+		}
+	}
+	return released, nil
+}
+
 // openDependency names a dependency that holds d in its state, a cancelled one first.
-func openDependency(d domain.Dossier, states map[domain.ID]domain.DossierState) *domain.WaitDetail {
+func openDependency(d domain.Dossier, states map[domain.ID]domain.DossierState, released map[domain.ID]bool) *domain.WaitDetail {
 	var open *domain.WaitDetail
 	for _, id := range d.Holding() {
 		switch st, ok := states[id]; {
 		case st == domain.DossierCancelled:
 			return &domain.WaitDetail{Ref: id, Token: string(st)}
-		case ok && st != domain.DossierConfirmed && open == nil:
+		case ok && st != domain.DossierConfirmed && !released[id] && open == nil:
 			open = &domain.WaitDetail{Ref: id, Token: string(st)}
 		}
 	}
@@ -930,7 +957,7 @@ func openDependency(d domain.Dossier, states map[domain.ID]domain.DossierState) 
 }
 
 // waitDetail uses only facts already loaded by the query.
-func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
+func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain.DossierState, released map[domain.ID]bool, reason, held string, legacyTimedPark bool) (domain.WaitingOn, *domain.WaitDetail) {
 	kind := d.WaitingOn
 	if held != "" {
 		return kind, &domain.WaitDetail{Token: "held: predicate " + held + " unmet", HeldPredicate: held}
@@ -950,7 +977,7 @@ func waitDetail(d domain.Dossier, asks []domain.Ask, states map[domain.ID]domain
 		}
 	}
 	if kind == domain.WaitDeps || legacyTimedPark {
-		if open := openDependency(d, states); open != nil {
+		if open := openDependency(d, states, released); open != nil {
 			return domain.WaitDeps, open
 		}
 	}
@@ -1014,7 +1041,7 @@ func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Ru
 	return out, nil
 }
 
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait, released map[domain.ID]bool) []domain.DossierWait {
 	states := make(map[domain.ID]domain.DossierState, len(dossiers))
 	for _, d := range dossiers {
 		states[d.ID] = d.State
@@ -1081,7 +1108,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		case conflict != nil:
 			wait.WaitingOn, wait.Detail = hold.WaitingOn, conflict
 		case d.State != domain.DossierParked || d.WaitingOn != domain.WaitNone || held != "" || legacyTimedPark:
-			wait.WaitingOn, wait.Detail = waitDetail(d, asks, states, reason, held, legacyTimedPark)
+			wait.WaitingOn, wait.Detail = waitDetail(d, asks, states, released, reason, held, legacyTimedPark)
 			if wait.Detail == nil {
 				wait.DetailUnavailable = "wait_reason_not_recorded"
 			}
@@ -1099,7 +1126,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 			}
 		}
 		if wait.SecondaryDetail == nil && wait.WaitingOn != domain.WaitDeps {
-			wait.SecondaryDetail = openDependency(d, states)
+			wait.SecondaryDetail = openDependency(d, states, released)
 		}
 		if d.State == domain.DossierDelivered && hold.Detail != nil && strings.HasPrefix(hold.Detail.Token, dispatch.VendorWaitPrefix) &&
 			wait.Detail != nil && (wait.Detail.Token == acceptanceReview || wait.Detail.Token == humanDecisionWait) {

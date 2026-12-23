@@ -1326,5 +1326,5 @@ func TestCauseBudgets(t *testing.T) {
 		expect(cause, true)
 		expect(cause, false)
 	}
-	expect(domain.WakeMergeConflict, false) // the ninth of all
+	expect(domain.WakePostMergeFailure, false) // the ninth of all
 }
