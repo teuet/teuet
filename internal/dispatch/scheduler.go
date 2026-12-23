@@ -753,6 +753,12 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				}
 			}
 			if run.SampleReview() {
+				// At most one sample review of the ledger holds a live lease (SPEC §5.6).
+				if slices.ContainsFunc(allRuns, func(r domain.Run) bool {
+					return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+				}) {
+					continue
+				}
 				review, err := DeliveryReview(ctx, tx, d)
 				if err != nil {
 					return PullResult{}, err
