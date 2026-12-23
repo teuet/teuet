@@ -186,6 +186,7 @@ func policyItemEqual(current, next any) bool {
 	case domain.GlobalRule:
 		nxt := next.(domain.GlobalRule)
 		cur.SourceProposalID, nxt.SourceProposalID = nil, nil
+		cur.AuthorRuntime, nxt.AuthorRuntime = "", ""
 		return reflect.DeepEqual(cur, nxt)
 	default:
 		return reflect.DeepEqual(current, next)

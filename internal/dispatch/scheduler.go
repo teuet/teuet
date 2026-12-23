@@ -264,7 +264,8 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	shadowProposalID := normalizeIDPtr(req.ShadowProposalID)
 	shadowOfRunID := normalizeIDPtr(req.ShadowOfRunID)
 	isShadow := shadowProposalID != nil
-	isSample := (domain.Run{Role: role, TriggerKind: req.TriggerKind}).SampleReview()
+	asRun := domain.Run{Role: role, TriggerKind: req.TriggerKind}
+	isSample := asRun.SampleReview()
 
 	replaces := func(id domain.ID) bool { return req.FailoverFrom != nil && *req.FailoverFrom == id }
 
@@ -273,13 +274,13 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 	var dossierRuns []domain.Run
 	var kr domain.KeyResult
 
-	if req.DossierID == "" && isSystemScopedRole(role) && !isShadow {
+	if req.DossierID == "" && (isSystemScopedRole(role) || asRun.RuleReview() != "") && !isShadow {
 		allRuns, err := tx.Runs(ctx, nil)
 		if err != nil {
 			return EnqueueResult{}, err
 		}
 		for _, existing := range allRuns {
-			if existing.DossierID == nil && existing.Role == role && existing.EndedAt == nil && !replaces(existing.ID) {
+			if existing.DossierID == nil && existing.Role == role && existing.RuleReview() == asRun.RuleReview() && existing.EndedAt == nil && !replaces(existing.ID) {
 				return EnqueueResult{
 					Queued:     false,
 					WaitReason: domain.WaitNone,
@@ -429,7 +430,11 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		return EnqueueResult{}, err
 	}
 	var exclude []string
-	if dossierPtr != nil && !isDeterministicRole(role) {
+	if dossierPtr == nil {
+		if exclude, err = triggeredExclusions(ctx, tx, asRun, pools); err != nil {
+			return EnqueueResult{}, err
+		}
+	} else if !isDeterministicRole(role) {
 		vendors, err := RefusedVendors(ctx, tx, dossierPtr.ID, role)
 		if err != nil {
 			return EnqueueResult{}, err
@@ -446,7 +451,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 		}
 	}
 	filtered := filterArms(nodes, pools, dossierPtr, role, raised, budget.capReached(dossierVal, role, isShadow || isSample), countInFlight(active), now, exclude, nil)
-	if len(filtered.survivors) == 0 && !(isSample && filtered.waitReason == domain.WaitQuota) {
+	if len(filtered.survivors) == 0 && !((isSample || asRun.RuleReview() != "") && filtered.waitReason == domain.WaitQuota) {
 		cause := filtered.cause
 		if len(filtered.missing) > 0 {
 			if cause, err = repoWait(ctx, tx, filtered.missing); err != nil {
@@ -932,7 +937,7 @@ queue:
 			return PullResult{}, err
 		}
 		run.LowestEffort = raised && run.Role == domain.RunWorker
-		priced := dossierPtr != nil || domain.MetaRole(run.Role)
+		priced := dossierPtr != nil || run.SelfContained()
 		var budget BudgetFacts
 		if priced {
 			if dossierPtr != nil {
@@ -1056,7 +1061,7 @@ queue:
 				leased.SessionID = ""
 			}
 		}
-		if leased.Role == domain.RunReviewer || leased.Role == domain.RunAuditor {
+		if leased.Role == domain.RunReviewer && leased.RuleReview() == "" || leased.Role == domain.RunAuditor {
 			if leased.SampleReview() || selected.otherVendor {
 				leased.ReviewerIndependence = domain.ReviewerCrossVendor
 			} else {
@@ -2488,7 +2493,7 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 
 	var queued string
 	var lowest bool
-	if run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator ||
+	if run.SelfContained() ||
 		run.Role == domain.RunWorker && run.ShadowProposalID == nil {
 		var err error
 		if queued, lowest, err = queuedBrief(ctx, tx, run); err != nil {
@@ -2496,14 +2501,14 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 		}
 	}
 	rebaseOnly := rebaseOnly(run, queued, lowest)
-	if queued != "" && (run.Role == domain.RunAuditor || run.Role == domain.RunProposer || run.Role == domain.RunCoordinator) {
+	if queued != "" && run.SelfContained() {
 		if run.Role == domain.RunAuditor {
 			return gateQueuedAuditBrief(ctx, tx, run, d, queued)
 		}
 		if run.Role == domain.RunCoordinator {
 			return withCoordinatorContext(ctx, tx, queued)
 		}
-		return queued, nil
+		return knownText + queued, nil
 	}
 
 	var b strings.Builder
@@ -3161,7 +3166,7 @@ func RefusedVendors(ctx context.Context, r store.Reader, id domain.ID, role doma
 // of a vendor that refused the item in this role, or what a coordinator run's items exclude.
 func runExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
 	if run.DossierID == nil {
-		return triggeredExclusions(ctx, r, run)
+		return triggeredExclusions(ctx, r, run, pools)
 	}
 	if isDeterministicRole(run.Role) {
 		return nil, nil
@@ -3209,7 +3214,10 @@ func vendorLeft(ctx context.Context, r store.Reader, nodes []domain.Node, pools 
 // triggeredExclusions is the union of the not: entries of the items whose triggers built
 // a coordinator run's pack, so the run avoids runtimes those items exclude (SPEC §4.3).
 // Every consumed trigger counts, even if its item has since started waiting on a human.
-func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run) ([]string, error) {
+func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run, pools []domain.PoolSnapshot) ([]string, error) {
+	if id := run.RuleReview(); id != "" {
+		return ruleReviewExclusions(ctx, r, id, pools)
+	}
 	if run.Role != domain.RunCoordinator {
 		return nil, nil
 	}

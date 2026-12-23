@@ -138,7 +138,7 @@ Every run records **2 genome tracks**: `router_state` (fast track) updates onlin
 
 An L3 adds a rule with one command. **Half of the new dossiers** get it, fixed at creation, and L0 compares both halves on three numbers: share accepted at the first delivery, tokens per closed dossier, and problems after the merge. Every enrolled dossier counts, including parked and cancelled ones, so that a rule cannot look good by avoiding hard work. A rule that is clearly worse stops at once. After at most seven days the L3 keeps or drops it, and any version can be rolled back. When no difference shows, the report says so and names the effect it could have detected. Replay and shadow runs stay available.
 
-An L3 may put rules into effect by itself. The owner sees them daily; a veto applies at once, queued reviews and pinned dossiers included. A rule for reviewers may only make a review stricter or clearer. A model from another vendor checks this first, and anything looser or unclear needs a person's approval. Automatic proposals take the same path.
+An L3 may put rules into effect by itself. The owner sees them daily; a veto applies at once, queued reviews and pinned dossiers included. A rule for reviewers may only make a review stricter or clearer. A model from another vendor checks this first and drops anything looser or unclear. A person can approve or drop it at any time. Automatic proposals take the same path.
 
 Every accepted fix climbs the **minimum-weight ladder**: prefer a deterministic script or probe first, then a routing weight change, then a repository- or stack-tagged anti-pattern, and only as a last resort a global rule under a strict one-in, one-out cap with automatic retirement of unused rules.
 

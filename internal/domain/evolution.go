@@ -142,6 +142,8 @@ type GlobalRule struct {
 	// Role names the readers, comma-separated when several; empty means every run.
 	Role   RunRole   `json:"role,omitempty"`
 	Author Principal `json:"author,omitempty"`
+	// AuthorRuntime is the runtime of a model author; empty when unknown.
+	AuthorRuntime string `json:"author_runtime,omitempty"`
 	// Relay names the person whose rule this is, with the verified message when a supervisor wrote it.
 	Relay *MessageRelay `json:"relay,omitempty"`
 	// Stricter records the supervisor's statement that the rule loosens no review.
@@ -225,6 +227,7 @@ type RuleSummary struct {
 	Rule         GlobalRule `json:"rule"`
 	Items        int        `json:"items"`
 	ControlItems int        `json:"control_items,omitempty"`
+	Wait         string     `json:"wait,omitempty"` // why a pending rule has no reviewer yet
 	RuleRepeats
 	Comparison *RuleComparison `json:"comparison,omitempty"`
 }

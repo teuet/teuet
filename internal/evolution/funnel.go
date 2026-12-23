@@ -26,10 +26,10 @@ func isComparableProposal(p domain.Proposal) bool {
 	return hasComparable && !hasOther
 }
 
-// needsApproval reports a rule for reviewers, or one for supervisors, which no comparison of items can judge.
+// needsApproval reports a rule for supervisors, which no comparison of items can judge.
 func needsApproval(diff domain.PolicyDiff) bool {
 	return slices.ContainsFunc(diff.AddGlobalRules, func(r domain.GlobalRule) bool {
-		return r.ReadBy(domain.RunReviewer) || r.ReadBy(domain.ReaderSupervisor)
+		return r.ReadBy(domain.ReaderSupervisor)
 	})
 }
 
@@ -72,7 +72,12 @@ func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.P
 	if err != nil {
 		return nil, err
 	}
-	adding := len(p.Diff.AddGlobalRules) + len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
+	adding := len(p.Diff.AddAntiPatterns) + len(p.Diff.UpsertLenses)
+	for _, r := range p.Diff.AddGlobalRules {
+		if !r.ReadBy(domain.RunReviewer) {
+			adding++
+		}
+	}
 	if genome.ComparingCount(payload)+adding > genome.MaxComparingChanges {
 		return nil, nil
 	}
@@ -83,6 +88,9 @@ func (e *engine) tryStartComparison(ctx context.Context, tx store.Tx, p domain.P
 	for i := range diff.AddGlobalRules {
 		r := &diff.AddGlobalRules[i]
 		r.State, r.Author, r.Reason, r.AddedAt = domain.RuleComparing, p.CreatedBy, reason, now
+		if r.ReadBy(domain.RunReviewer) {
+			r.State = domain.RulePendingApproval
+		}
 		if p.ReplaceRuleID != nil && *p.ReplaceRuleID != "" && r.ReplacesRuleID == nil {
 			id := *p.ReplaceRuleID
 			r.ReplacesRuleID = &id
@@ -152,6 +160,10 @@ func (e *engine) CreateProposal(ctx context.Context, tx store.Tx, actor domain.P
 		if err != nil || !changed {
 			return domain.Proposal{}, err
 		}
+	}
+	draft.Diff.AddGlobalRules = slices.Clone(draft.Diff.AddGlobalRules)
+	for i := range draft.Diff.AddGlobalRules {
+		draft.Diff.AddGlobalRules[i].AuthorRuntime = draft.AuthorRuntime
 	}
 	if draft.Track != domain.TrackPolicyPack || !draft.Layer.Valid() || strings.TrimSpace(draft.Title) == "" {
 		return domain.Proposal{}, fmt.Errorf("proposal requires a policy pack, layer and title")

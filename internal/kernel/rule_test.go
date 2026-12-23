@@ -643,7 +643,7 @@ func TestRulesAutoProposalEmptyRoleBlockedFromReviewerBriefs(t *testing.T) {
 	prop := f.submitAutoProposal("Unscoped rule proposal", domain.PolicyDiff{
 		AddGlobalRules: []domain.GlobalRule{{ID: autoRuleID, Text: autoRuleText}},
 	}, domain.LayerPolicy, domain.LadderGlobalRule, failureIDs[:2])
-	equal(t, "empty-role auto proposal stays draft awaiting approval", prop.State, domain.ProposalDraft)
+	equal(t, "empty-role auto proposal enters the pack to be judged", prop.State, domain.ProposalPromoted)
 
 	// Create an item whose ID hashes into the treatment half of autoRuleID.
 	var target domain.Dossier
@@ -727,7 +727,7 @@ func TestRulesAutoProposalEmptyRoleBlockedFromReviewerBriefs(t *testing.T) {
 	}
 
 	// After human approval, a new item's reviewer brief receives the rule.
-	_, _, err := f.svc.ApproveProposal(ctx, f.owner, ApproveProposalRequest{ProposalID: prop.ID})
+	_, _, err := f.svc.DecideRule(ctx, f.owner, autoRuleID, true, "")
 	check(t, err)
 	afterItem := f.createItem("after human approval")
 	var afterBrief genome.BriefContext
@@ -883,6 +883,8 @@ func TestRulesReplacementComparisonKeepDropExpiry(t *testing.T) {
 	oldRev, _, err := f.svc.AddRule(ctx, f.owner, AddRuleRequest{
 		Text: "Old reviewer rule", Role: domain.RunReviewer, Why: "rev baseline", ForAll: true,
 	})
+	check(t, err)
+	_, _, err = f.svc.DecideRule(ctx, f.owner, oldRev.ID, true, "")
 	check(t, err)
 	repRev, _, err := f.svc.AddRule(ctx, f.l3, AddRuleRequest{
 		Text: "Pending reviewer replacement", Role: domain.RunReviewer, Why: "rev trial", ReplaceRuleID: &oldRev.ID,

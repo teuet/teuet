@@ -407,7 +407,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		// against main, with no dossier delivery to tie them to (SPEC §4, requirement 3).
 		batchSuite := run.DossierID == nil && run.ShadowProposalID == nil && run.Role == domain.RunVerifier
 		if dossierless {
-			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && !batchSuite {
+			if run.DossierID == nil && run.Role != domain.RunCoordinator && run.Role != domain.RunMerge && run.Role != domain.RunProposer && run.RuleReview() == "" && !batchSuite {
 				return domain.Run{}, invalid("local run lacks a dossier")
 			}
 			if !batchSuite && (len(req.Probes) > 0 || evidence.delivery != nil ||
@@ -451,7 +451,7 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 				c.s.notifyBatchSuiteResult(ctx, req.Probes)
 			}
 			if dossierless {
-				return saved, nil
+				return saved, c.recordRuleReview(saved, req)
 			}
 			if saved.SampleReview() {
 				if err := c.recordSampleReview(saved, req); err != nil {

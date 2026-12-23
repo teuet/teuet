@@ -665,3 +665,33 @@ func TestParseReviewReadsFindingAnswers(t *testing.T) {
 		}
 	}
 }
+
+// The review of a rule has no item, no checkout and no delivery to cite.
+func TestRuleReviewRunsWithItsBriefOnly(t *testing.T) {
+	rt := &fakeRuntime{
+		probeResp: plugin.ProbeResponse{OK: true},
+		startHandler: func(_ context.Context, req plugin.StartRequest, emit func(plugin.Event) error) error {
+			if files, err := os.ReadDir(req.CWD); err != nil || len(files) != 0 {
+				t.Errorf("workspace = (%v, %v), want it empty", files, err)
+			}
+			if err := emit(plugin.Event{Output: "It rejects for taste.\nReview-Disposition: request_changes"}); err != nil {
+				return err
+			}
+			return emit(plugin.Event{Exit: &plugin.ExitEvent{Code: 0}})
+		},
+	}
+	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd": rt}, qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd": {Passed: true}}}
+	run := domain.Run{ID: "rule-review", Role: domain.RunReviewer, TriggerKind: domain.RuleReviewKind("rule-1"), Runtime: "fake", LeaseEpoch: 1}
+	client := &fakeKernelClient{pulls: []kernel.PullLeaseResult{{Leased: true, Run: &run, Brief: "Judge the rule."}}}
+	cfg := Config{NodeID: "node", CASRoot: t.TempDir(), Runtimes: []RuntimeSpec{{Name: "fake", Command: "cmd"}}}
+	ag := New(cfg, client, host, nil, NewGitWorktreeManager(t.TempDir()), nil, nil, fixedClock{baseTime})
+	if err := ag.Qualify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := ag.RunOnce(t.Context()); !worked || err != nil {
+		t.Fatalf("RunOnce = (%v, %v)", worked, err)
+	}
+	if len(client.receipts) != 1 || client.receipts[0].Review == nil || client.receipts[0].Review.Decision != domain.DecisionReject {
+		t.Fatalf("receipts = %+v, want one answer", client.receipts)
+	}
+}

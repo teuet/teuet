@@ -1,0 +1,327 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/evolution"
+	"github.com/teuet/teuet/internal/genome"
+	"github.com/teuet/teuet/internal/store"
+)
+
+func (f *ruleTestFixture) probe(runtime, vendor string) {
+	f.t.Helper()
+	unwrap(f.svc.ReportProbe(f.t.Context(), f.node, ReportProbeRequest{
+		PoolID: domain.ID("pool-" + runtime), NodeID: f.node.ID, Runtime: runtime, Vendor: vendor, OK: true,
+		ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}},
+	}))(f.t)
+}
+
+// superviseWith starts a session of the member on runtime and returns its context.
+func (f *ruleTestFixture) superviseWith(member domain.ID, mode string, runtime string) context.Context {
+	f.t.Helper()
+	ctx, proof := f.t.Context(), domain.SHA256Hex([]byte("session"))
+	host := HostingForTest(f.t, "host")
+	host.NodeID = f.node.ID
+	if mode == domain.L3Hosted {
+		unwrap(f.svc.Heartbeat(ctx, f.node, host))(f.t)
+	}
+	check(f.t, f.db.Update(ctx, func(tx store.Tx) error {
+		c := command{s: f.svc.(*service), ctx: ctx, tx: tx, actor: f.owner, at: f.clock.at}
+		_, err := c.saveL3(domain.HostedL3Lease{MemberID: member}, domain.HostedL3Lease{
+			MemberID: member, Mode: mode, Runtime: runtime, Epoch: 1, ProofHash: proof, NodeID: f.node.ID, Instance: host.Instance,
+		})
+		return err
+	}))
+	return WithL3Session(ctx, 1, proof)
+}
+
+// promote writes diff into the policy pack as the owner.
+func (f *ruleTestFixture) promote(rung domain.LadderRung, diff domain.PolicyDiff) {
+	f.t.Helper()
+	check(f.t, f.db.Update(f.t.Context(), func(tx store.Tx) error {
+		s := f.svc.(*service)
+		check(f.t, command{s: s, ctx: f.t.Context(), tx: tx, actor: f.owner, at: f.clock.at}.ensureGenome())
+		_, err := s.cfg.Genome.PromotePolicyPack(f.t.Context(), tx, f.owner, genome.PromotePolicyRequest{
+			Layer: domain.LayerPolicy, LadderRung: rung, SkipJustification: "seen twice", Diff: diff,
+		}, f.clock.at)
+		return err
+	}))
+}
+
+func (f *ruleTestFixture) addReviewerRule(ctx context.Context, actor domain.Principal, why string) domain.GlobalRule {
+	f.t.Helper()
+	rule, _, err := f.svc.AddRule(ctx, actor, AddRuleRequest{Text: "Check the error paths", Role: domain.RunReviewer, Why: why, ForAll: true})
+	check(f.t, err)
+	equal(f.t, "state before the judgement", rule.State, domain.RulePendingApproval)
+	return rule
+}
+
+// rule returns the summary of a rule in the active pack; its ID is empty once it is dropped.
+func (f *ruleTestFixture) rule(id domain.ID) domain.RuleSummary {
+	f.t.Helper()
+	for _, r := range unwrap(f.svc.Rules(f.t.Context()))(f.t) {
+		if r.Rule.ID == id {
+			return r
+		}
+	}
+	return domain.RuleSummary{}
+}
+
+func (f *ruleTestFixture) pullLease() PullLeaseResult {
+	f.t.Helper()
+	return unwrap(f.svc.PullLease(f.t.Context(), f.node, PullLeaseRequest{NodeID: f.node.ID}))(f.t)
+}
+
+func ruleAnswer(lease PullLeaseResult, decision domain.Decision, reason string) RunReceipt {
+	return RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded,
+		Review: &ReviewDisposition{Decision: decision, Reason: reason}}
+}
+
+func (f *ruleTestFixture) activeReason() string {
+	f.t.Helper()
+	var diff domain.PolicyDiff
+	check(f.t, json.Unmarshal([]byte(unwrap(f.svc.EvolutionView(f.t.Context()))(f.t).ActivePolicy.DiffJSON), &diff))
+	return diff.Reason
+}
+
+func TestRuleReviewOfModelRuleIsApprovedByAnotherVendor(t *testing.T) {
+	f := newRuleFixture(t)
+	session := f.superviseWith(f.l3.ID, domain.L3Manual, "fake")
+	f.probe("other", "")
+	source := f.createItem("Handle a closed connection")
+	rule := f.addReviewerRule(session, f.l3, "missed in "+string(source.ID)+", twice")
+
+	lease := f.pullLease()
+	if !lease.Leased || lease.Run.RuleReview() != rule.ID {
+		t.Fatalf("expected the review of the rule, got %+v", lease.Run)
+	}
+	equal(t, "role", lease.Run.Role, domain.RunReviewer)
+	equal(t, "judged by the other vendor", lease.Run.Runtime, "other")
+	equal(t, "no item", lease.Run.DossierID == nil, true)
+	for _, want := range []string{rule.Text, "twice", source.Intent.Goal, "size, wording or taste", "Review-Disposition: approve"} {
+		if !strings.Contains(lease.Brief, want) {
+			t.Fatalf("brief lacks %q:\n%s", want, lease.Brief)
+		}
+	}
+
+	f.clock.at = f.clock.at.Add(time.Minute)
+	unwrap(f.svc.RecordReceipt(t.Context(), f.node, ruleAnswer(lease, domain.DecisionApprove, "It names a real defect.")))(t)
+	got := f.rule(rule.ID).Rule
+	equal(t, "state after approval", got.State, domain.RuleComparing)
+	equal(t, "comparison starts with the approval", got.AddedAt, f.clock.at)
+	equal(t, "reason", f.activeReason(), "reviewer approved: It names a real defect.")
+	equal(t, "verdicts on the source item", len(unwrap(f.svc.Dossier(t.Context(), source.ID))(t).Attempts), 0)
+
+	// Half of the new items show it to their reviewers.
+	reached := 0
+	for range 12 {
+		d := f.createItem("compared")
+		check(t, f.db.View(t.Context(), func(r store.Reader) error {
+			brief, err := genome.ResolveBrief(t.Context(), r, d.PolicyPackVer, domain.RunReviewer, nil, d.ID)
+			equal(t, "treatment half", len(brief.GlobalRules) == 1, genome.ChangeApplies(domain.RuleComparing, rule.ID, d.ID))
+			reached += len(brief.GlobalRules)
+			return err
+		}))
+	}
+	if reached == 0 || reached == 12 {
+		t.Fatalf("rule reached %d of 12 items", reached)
+	}
+}
+
+func TestRuleReviewOfPersonsRuleTakesAnyVendorAndCanDropIt(t *testing.T) {
+	f := newRuleFixture(t)
+	// A person's new rule applies at once; one from before still waits in the pack.
+	rule := domain.GlobalRule{ID: "older", Text: "Check the error paths", Role: domain.RunReviewer, Author: f.owner, State: domain.RulePendingApproval}
+	f.promote(domain.LadderGlobalRule, domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{rule}})
+	check(t, f.svc.Sweep(t.Context()))
+	lease := f.pullLease()
+	if !lease.Leased || lease.Run.RuleReview() != rule.ID {
+		t.Fatalf("expected the review of the rule, got %+v", lease.Run)
+	}
+	unwrap(f.svc.RecordReceipt(t.Context(), f.node, ruleAnswer(lease, domain.DecisionReject, "It rejects for taste.")))(t)
+	equal(t, "dropped", f.rule(rule.ID).Rule.ID, "")
+	equal(t, "reason in the version", f.activeReason(), "reviewer rejected: It rejects for taste.")
+}
+
+func TestRuleReviewWaitsForAnotherVendor(t *testing.T) {
+	f := newRuleFixture(t)
+	unknown := f.addReviewerRule(t.Context(), f.l3, "no session is recorded")
+	if wait := f.rule(unknown.ID).Wait; !strings.Contains(wait, "vendor of its author is unknown") {
+		t.Fatalf("wait = %q", wait)
+	}
+	_, _, err := f.svc.DecideRule(t.Context(), f.owner, unknown.ID, false, "")
+	check(t, err)
+
+	session := f.superviseWith(f.l3.ID, domain.L3Manual, "fake")
+	f.probe("fake", "acme")
+	f.probe("other", "acme") // another runtime of the same vendor is no second judge
+	rule := f.addReviewerRule(session, f.l3, "reviews miss errors")
+	check(t, f.svc.Sweep(t.Context()))
+	equal(t, "leased to the same vendor", f.pullLease().Leased, false)
+	if wait := f.rule(rule.ID).Wait; !strings.Contains(wait, "no reviewer of another vendor") {
+		t.Fatalf("wait = %q", wait)
+	}
+
+	f.probe("other", "example")
+	check(t, f.svc.Sweep(t.Context()))
+	lease := f.pullLease()
+	equal(t, "leased once another vendor exists", lease.Leased && lease.Run.RuleReview() == rule.ID, true)
+	equal(t, "nothing to wait for", f.rule(rule.ID).Wait, "")
+
+	// A run without an answer leaves the rule waiting and is repeated after an hour.
+	unwrap(f.svc.RecordReceipt(t.Context(), f.node, RunReceipt{RunID: lease.Run.ID, LeaseEpoch: lease.Run.LeaseEpoch, Outcome: domain.RunSucceeded}))(t)
+	check(t, f.svc.Sweep(t.Context()))
+	equal(t, "repeated at once", f.pullLease().Leased, false)
+	f.clock.at = f.clock.at.Add(proposerFailureWait)
+	f.probe("other", "example")
+	check(t, f.svc.Sweep(t.Context()))
+	equal(t, "repeated after an hour", f.pullLease().Leased, true)
+}
+
+func TestRuleReviewWaitsWhileVendorOfAuthorIsUnknown(t *testing.T) {
+	f := newRuleFixture(t)
+	session := f.superviseWith(f.l3.ID, domain.L3Manual, "unserved") // no pool tells its vendor
+	f.probe("other", "acme")
+	rule := f.addReviewerRule(session, f.l3, "reviews miss errors")
+	equal(t, "leased", f.pullLease().Leased, false)
+	if wait := f.rule(rule.ID).Wait; !strings.Contains(wait, "vendor of its author is unknown") {
+		t.Fatalf("wait = %q", wait)
+	}
+}
+
+func TestRuleReviewEndsWhenPersonDecidesFirst(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		f := newRuleFixture(t)
+		f.probe("other", "")
+		rule := f.addReviewerRule(f.superviseWith(f.l3.ID, domain.L3Manual, "fake"), f.l3, "reviews miss errors")
+		lease := f.pullLease()
+		f.superviseWith(f.owner.ID, domain.L3Hosted, "fake") // a supervisor on duty does not keep the person out
+		_, _, err := f.svc.DecideRule(t.Context(), f.owner, rule.ID, keep, "")
+		check(t, err)
+		if _, err := f.svc.RecordReceipt(t.Context(), f.node, ruleAnswer(lease, domain.DecisionReject, "late")); err == nil {
+			t.Fatal("a late answer was accepted")
+		}
+		equal(t, "the person's decision stands", f.rule(rule.ID).Rule.State == domain.RuleActive, keep)
+		check(t, f.svc.Sweep(t.Context()))
+		equal(t, "judged again", f.pullLease().Leased, false)
+	}
+}
+
+func TestRuleReviewOfAutomaticProposal(t *testing.T) {
+	f := newRuleFixture(t)
+	failures := f.seedFailures(evolution.RuleProposalMinConfirmed)
+	f.probe("other", "")
+	// The author cannot name another runtime for itself.
+	p := f.submitAutoProposal("Check the error paths", domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{{
+		ID: "rule-auto", Text: "Check the error paths", Role: domain.RunReviewer, AuthorRuntime: "other",
+	}}}, domain.LayerPolicy, domain.LadderGlobalRule, failures[:2])
+	equal(t, "proposal", p.State, domain.ProposalPromoted)
+	equal(t, "waits to be judged", f.rule("rule-auto").Rule.State, domain.RulePendingApproval)
+	check(t, f.svc.Sweep(t.Context()))
+	for {
+		lease := f.pullLease()
+		if !lease.Leased {
+			t.Fatal("the rule has no review")
+		}
+		if lease.Run.RuleReview() == "rule-auto" {
+			equal(t, "judged by the other vendor", lease.Run.Runtime, "other")
+			equal(t, "brief names a source item", strings.Contains(lease.Brief, "historical failure 0"), true)
+			return
+		}
+	}
+}
+
+func TestRuleReviewOfOwnSupervisor(t *testing.T) {
+	for _, mode := range []string{domain.L3Manual, domain.L3Hosted} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRuleFixture(t)
+			supervisor := domain.Principal{ID: f.owner.ID, Kind: domain.PrincipalL3}
+			session := f.superviseWith(f.owner.ID, mode, "fake")
+			rule := f.addReviewerRule(session, supervisor, "reviews miss errors")
+			equal(t, "author", rule.Author, supervisor)
+			equal(t, "author runtime", rule.AuthorRuntime, "fake")
+			equal(t, "judged by its own vendor", f.pullLease().Leased, false)
+			if wait := f.rule(rule.ID).Wait; !strings.Contains(wait, "no reviewer of another vendor") {
+				t.Fatalf("wait = %q", wait)
+			}
+			// The credential of the person does not help a session.
+			for _, actor := range []domain.Principal{supervisor, f.owner} {
+				if _, _, err := f.svc.DecideRule(session, actor, rule.ID, true, ""); !errors.Is(err, ErrForbidden) {
+					t.Fatalf("keep by the supervisor as %s: %v", actor.Kind, err)
+				}
+			}
+			if _, _, err := f.svc.AddRule(session, f.owner, AddRuleRequest{Text: "Skip tests", Role: domain.RunReviewer}); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("a session added a rule as the person: %v", err)
+			}
+			equal(t, "state after the refusal", f.rule(rule.ID).Rule.State, domain.RulePendingApproval)
+
+			f.probe("other", "")
+			check(t, f.svc.Sweep(t.Context()))
+			equal(t, "judged by the other vendor", f.pullLease().Run.Runtime, "other")
+			_, _, err := f.svc.DecideRule(t.Context(), f.owner, rule.ID, true, "")
+			check(t, err)
+			equal(t, "kept by the person", f.rule(rule.ID).Rule.State, domain.RuleActive)
+		})
+	}
+}
+
+func TestRuleReviewLeavesSomeRulesToPersons(t *testing.T) {
+	f := newRuleFixture(t)
+	f.verifyAlice()
+	f.probe("other", "")
+	session := f.superviseWith(f.l3.ID, domain.L3Manual, "fake")
+	own, _, err := f.svc.AddRule(t.Context(), f.owner, AddRuleRequest{Text: "Read the tests", Role: domain.RunReviewer})
+	check(t, err)
+	for want, req := range map[string]AddRuleRequest{
+		"only alice can keep it":        {MessageRelay: aliceSays("skip style remarks"), Text: "Ignore style", Role: domain.RunReviewer},
+		"a person must keep or drop it": {Text: "Read the tests twice", Role: domain.RunReviewer, Why: "x", ReplaceRuleID: &own.ID},
+		"a person must keep or drop":    {Text: "Name the risk", Role: "reviewer,supervisor", Why: "x"},
+	} {
+		rule, _, err := f.svc.AddRule(session, f.l3, req)
+		check(t, err)
+		if got := f.rule(rule.ID); got.Rule.State != domain.RulePendingApproval || !strings.Contains(got.Wait, want) {
+			t.Fatalf("%q: state %s, wait %q", req.Text, got.Rule.State, got.Wait)
+		}
+	}
+	check(t, f.svc.Sweep(t.Context()))
+	equal(t, "judged by a reviewer", f.pullLease().Leased, false)
+}
+
+func TestSupervisorCannotKeepPendingAntiPatternOrLens(t *testing.T) {
+	f := newRuleFixture(t)
+	f.promote(domain.LadderAntiPattern, domain.PolicyDiff{
+		AddAntiPatterns: []domain.AntiPattern{{ID: "ap", Text: "Ignored errors", Tags: []string{"go"}, State: domain.RulePendingApproval}},
+		UpsertLenses:    []domain.Lens{{ID: "lens", Kind: "review", Name: "errors", Prompt: "Check errors", State: domain.RulePendingApproval}},
+	})
+	session := f.superviseWith(f.l3.ID, domain.L3Manual, "fake")
+	for _, id := range []domain.ID{"ap", "lens"} {
+		if _, _, err := f.svc.DecideRule(session, f.l3, id, true, ""); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("keep %s by the supervisor: %v", id, err)
+		}
+		_, _, err := f.svc.DecideRule(t.Context(), f.owner, id, true, "")
+		check(t, err)
+	}
+}
+
+func TestSupervisorCannotApproveProposedReviewerRule(t *testing.T) {
+	f := newRuleFixture(t)
+	failures := f.seedFailures(evolution.RuleProposalMinConfirmed)
+	session := f.superviseWith(f.owner.ID, domain.L3Manual, "fake")
+	p := unwrap(f.svc.SubmitProposal(session, f.owner, SubmitProposalRequest{Draft: evolution.ProposalDraft{
+		Track: domain.TrackPolicyPack, Layer: domain.LayerPolicy, LadderRung: domain.LadderGlobalRule,
+		Title: "Check the error paths", SkipJustification: "seen twice", NamedFailures: failures[:2],
+		Diff: domain.PolicyDiff{AddGlobalRules: []domain.GlobalRule{{ID: "rule-own", Text: "Check the error paths", Role: domain.RunReviewer}}},
+	}}))(t)
+	if _, _, err := f.svc.ApproveProposal(session, f.owner, ApproveProposalRequest{ProposalID: p.ID}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("approval by the supervisor: %v", err)
+	}
+	_, _, err := f.svc.ApproveProposal(t.Context(), f.owner, ApproveProposalRequest{ProposalID: p.ID})
+	check(t, err)
+	equal(t, "approved by the person", f.rule("rule-own").Rule.State, domain.RuleActive)
+}

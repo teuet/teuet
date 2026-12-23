@@ -128,7 +128,7 @@ func settledAmount(run domain.Run, window domain.TimeRange) (float64, bool) {
 }
 
 func isMetaRun(run domain.Run) bool {
-	return domain.MetaRole(run.Role) || run.ShadowProposalID != nil || run.SampleReview()
+	return run.SelfContained() || run.ShadowProposalID != nil || run.SampleReview()
 }
 
 // dossierCosts reports per-dossier attributable cost in the window alongside fleet cost per confirmed dossier (SPEC §13.1).

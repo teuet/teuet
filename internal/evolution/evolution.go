@@ -93,6 +93,7 @@ type ProposalDraft struct {
 	DeletesRuleID     *domain.ID            `json:"deletes_rule_id,omitempty"`
 	ProposerRunID     *domain.ID            `json:"proposer_run_id,omitempty"`
 	PolicyPackArchive json.RawMessage       `json:"policy_pack_archive,omitempty"`
+	AuthorRuntime     string                `json:"-"` // recorded by the kernel, never taken from the author
 }
 
 // ShadowInstructionPinDeviation compares the two executions within a pool.

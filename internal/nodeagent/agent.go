@@ -1516,8 +1516,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	var wt Worktree
 	var preparedBase, priorDeliveryOID, replayedOID, outputDir string
 	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
-	if domain.MetaRole(run.Role) {
-		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
+	if run.SelfContained() {
+		// Coordinator, auditor, proposer and rule review briefs are self-contained (SPEC §1.4: L2 is
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
 		// dependencies", proposer "bounded to the signal cluster"). None of them get a repo
 		// checkout, so none can explore the repository looking for context the brief omitted.
@@ -1756,7 +1756,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 
 	sessionID := run.SessionID
-	if domain.MetaRole(run.Role) || isShadow {
+	if run.SelfContained() || isShadow {
 		// SPEC §4.2, §5.2, §6.3–§6.4: coordinator, auditor, proposer, and shadow runs never resume prior sessions.
 		sessionID = ""
 	} else if run.ResumeNodeID != "" && !resumed {
@@ -2088,7 +2088,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 					stream.writeLine(note)
 				}
 			}
-			if review != nil && pull.ReviewArtifact != "" {
+			if review != nil && (pull.ReviewArtifact != "" || run.RuleReview() != "") {
 				review.ArtifactSHA256 = pull.ReviewArtifact
 				receipt.Review = review
 				if run.CommentReview() {
