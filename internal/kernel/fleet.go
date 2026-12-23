@@ -566,15 +566,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		if !pulled.Leased || pulled.Run == nil {
-			if t := req.Target; t != nil && t.Role == domain.RunReviewer {
-				d, err := c.tx.Dossier(ctx, t.DossierID)
-				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return PullLeaseResult{}, err
-				}
-				if dispatch.UnsupportedReview(d, t.Role) && d.Intent.Rev == t.IntentRev && d.Delivery != nil && d.Delivery.IntentRev == t.IntentRev && d.Delivery.ArtifactSHA256 == t.ArtifactSHA256 {
-					return PullLeaseResult{}, invalid(dispatch.MultiRepoReviewUnsupported)
-				}
-			}
 			return PullLeaseResult{Leased: false}, nil
 		}
 		run := pulled.Run
@@ -602,6 +593,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,
+			RepoDirs:        pulled.RepoDirs,
 			Place:           pulled.Place,
 			DeliverySHA256s: pulled.DeliverySHA256s,
 			ReviewArtifact:  pulled.ReviewArtifact,

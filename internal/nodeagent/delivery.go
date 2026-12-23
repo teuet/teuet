@@ -2,6 +2,8 @@ package nodeagent
 
 import (
 	"context"
+	"path"
+
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
@@ -23,6 +25,7 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	var cost float64
 	basis := domain.BasisMeasured
 	tokensKnown, costKnown := true, true
+	pathsKnown, statsKnown := true, true // a list that leaves out a repository is no list of the delivery
 	for _, claim := range claims {
 		one := pull
 		one.Brief += "\n\nFor this run, implement only the changes for repository " + string(claim.RepoID) + "."
@@ -54,7 +57,15 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 			RepoID: claim.RepoID, CommitSHA256: *part.DeliverySHA256,
 		})
 		receipt.Artifacts = append(receipt.Artifacts, part.Artifacts...)
-		receipt.FileStats = append(receipt.FileStats, part.FileStats...)
+		pathsKnown = pathsKnown && len(part.ChangedPaths) > 0
+		for _, p := range part.ChangedPaths {
+			receipt.ChangedPaths = append(receipt.ChangedPaths, path.Join(pull.RepoDirs[claim.RepoID], p))
+		}
+		statsKnown = statsKnown && len(part.FileStats) > 0
+		for _, stat := range part.FileStats {
+			stat.Path = path.Join(pull.RepoDirs[claim.RepoID], stat.Path)
+			receipt.FileStats = append(receipt.FileStats, stat)
+		}
 		if part.PatchWithheld != "" && receipt.PatchWithheld == "" {
 			receipt.PatchWithheld = part.PatchWithheld
 		}
@@ -65,8 +76,14 @@ func (a *agent) executeWorkerRun(ctx context.Context, run domain.Run, pull kerne
 	if costKnown {
 		receipt.Cost, receipt.CostBasis = &cost, &basis
 	}
+	if !pathsKnown {
+		receipt.ChangedPaths = nil
+	}
+	if !statsKnown {
+		receipt.FileStats = nil
+	}
 	if receipt.Outcome != domain.RunSucceeded {
-		receipt.RepoDeliveries = nil
+		receipt.RepoDeliveries, receipt.ChangedPaths, receipt.FileStats = nil, nil, nil
 		return receipt
 	}
 	artifact, err := plugin.PutDelivery(a.cfg.CASRoot, receipt.RepoDeliveries)

@@ -14,8 +14,6 @@ import (
 
 // dossierFacts is what one dossier's pipeline is derived from: its runs and the records each stage leaves behind.
 type dossierFacts struct {
-	reviewUnsupported bool // Derived only for this read. Historical approvals cannot cover an active multi-repo delivery.
-
 	runs          []domain.Run
 	probes        []domain.ProbeResult
 	currentProbes []domain.ProbeResult // non-nil when verification is bound to a landed delivery
@@ -106,7 +104,6 @@ func collectFacts(ctx context.Context, r store.Reader, dossiers []domain.Dossier
 	facts := make(map[domain.ID]*dossierFacts, len(dossiers))
 	for _, d := range dossiers {
 		f := &dossierFacts{confirmedAt: d.ConfirmedAt, noMerge: !d.HasMerge(), mergeName: d.MergeName()}
-		f.reviewUnsupported = !domain.TerminalState(d.State) && dispatch.UnsupportedReview(d, domain.RunReviewer)
 		for _, c := range d.Intent.Acceptance {
 			f.probed = f.probed || c.Kind.IsCommand()
 		}
@@ -608,9 +605,6 @@ func reviewStep(f *dossierFacts) domain.PipelineStep {
 		st.Status, st.SkipReason = domain.PipelineSkipped, "run_cancelled"
 	case st.EndedAt != nil:
 		st.Status = domain.PipelinePassed
-	}
-	if f.reviewUnsupported && st.Status == domain.PipelinePassed {
-		return step(domain.StageReview, domain.PipelinePending, st.Attempts, nil)
 	}
 	return st
 }

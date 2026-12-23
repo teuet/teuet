@@ -12,13 +12,6 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-const MultiRepoReviewUnsupported = "multi_repository_review_unsupported"
-
-// A reviewer checks out one repository. Its verdict cannot cover a manifest.
-func UnsupportedReview(d domain.Dossier, role domain.RunRole) bool {
-	return role == domain.RunReviewer && len(d.RepoTargets) > 1
-}
-
 const ReviewDispositionCode = "review_disposition"
 const ReviewReopenedCode = "review_reopened"
 const PatchIdentityField = "patch_identity"
@@ -79,7 +72,7 @@ func DeliveryReview(ctx context.Context, tx store.Reader, d domain.Dossier) (Del
 	if len(result.Approvers) == 0 && len(d.RepoTargets) == 1 {
 		result.Approvers = f.retainedApprovers(history, current)
 	}
-	result.Cleared = (len(result.Approvers) > 0 && !UnsupportedReview(d, domain.RunReviewer)) || result.Small
+	result.Cleared = len(result.Approvers) > 0 || result.Small
 	return result, err
 }
 

@@ -1359,31 +1359,13 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
 	reviewsCommit := liveReview && !bundled
 	repoID, repoRoot := resolveRepo(roots, claims, pull.RepoIDs)
-	var reviewOID, mergeTargetRef, mergeTargetOID string
+	var reviews []reviewCheckout
 	if reviewsCommit {
-		if len(pull.DeliverySHA256s) != 1 || len(pull.RepoIDs) > 1 || pull.ReviewArtifact == "" {
-			return environmentFailure("reviewer lease requires a single repository delivery")
-		}
-		for id, digest := range pull.DeliverySHA256s {
-			if digest != pull.ReviewArtifact || len(pull.RepoIDs) == 1 && pull.RepoIDs[0] != id {
-				return environmentFailure("reviewer delivery does not match the leased artifact and repository")
-			}
-			repoID, repoRoot = id, roots[id]
-		}
-		if a.worktrees == nil || repoRoot == "" {
-			return environmentFailure("reviewer checkout unavailable for repository %s", repoID)
-		}
 		var err error
-		reviewOID, err = plugin.ReadCommit(a.cfg.CASRoot, pull.ReviewArtifact)
-		if err != nil {
-			return environmentFailure("read reviewer delivery commit: %v", err)
+		if reviews, err = a.reviewCheckouts(ctx, pull, roots); err != nil {
+			return environmentFailure("%v", err)
 		}
-		if targetRef := strings.TrimSpace(pull.BaseRefs[repoID]); targetRef != "" {
-			mergeTargetRef, mergeTargetOID, err = resolveMergeTarget(ctx, repoRoot, targetRef)
-			if err != nil {
-				return environmentFailure("resolve merge target %q: %v", targetRef, err)
-			}
-		}
+		repoID, repoRoot = reviews[0].repoID, reviews[0].root
 	}
 	var wt Worktree
 	var preparedBase, replayedOID, outputDir string
@@ -1423,12 +1405,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		if err != nil {
 			return environmentFailure("prepare workspace: %v", err)
 		}
-	} else if a.worktrees != nil && repoRoot != "" {
-		dossierID := run.ID
-		if run.DossierID != nil {
-			dossierID = *run.DossierID
+	} else if reviewsCommit {
+		prepared, bases, err := a.prepareReview(ctx, run, reviews)
+		if err != nil {
+			return environmentFailure("%v", err)
 		}
-		baseRef := cmp.Or(reviewOID, pull.BaseRefs[repoID])
+		wt = prepared
+		prompt += bases
+	} else if a.worktrees != nil && repoRoot != "" {
+		dossierID, baseRef := worktreeOwner(run), pull.BaseRefs[repoID]
 		if resumeEligible {
 			a.mu.Lock()
 			prior, active := a.activeRuntimes[run.ResumeRunID]
@@ -1468,21 +1453,6 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	} else {
 		wt.Path = run.WorktreePath
 	}
-	if reviewsCommit {
-		if wt.Path == "" {
-			return environmentFailure("prepared reviewer checkout has no path")
-		}
-		if mergeTargetRef != "" {
-			if _, err := merge.RunGit(ctx, wt.Path, "update-ref", mergeTargetRef, mergeTargetOID); err != nil {
-				return environmentFailure("create merge target ref %q: %v", mergeTargetRef, err)
-			}
-		}
-		head, err := merge.RunGit(ctx, wt.Path, "rev-parse", "--verify", "HEAD")
-		if err != nil || strings.TrimSpace(head) != reviewOID {
-			return environmentFailure("reviewer checkout is not at the leased delivery commit")
-		}
-	}
-
 	rt, release, err := a.acquireAdapter(ctx, run.Runtime, rt, spec)
 	if err != nil {
 		return environmentFailure("start another %q adapter: %v", run.Runtime, err)
@@ -1880,7 +1850,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		switch {
 		case reviewerReportsNoDelivery(output):
 			failReceipt(&receipt, plugin.ErrorEnvironment, "reviewer reported it could not see the delivery")
-		case !reviewCitesChangedFile(output, pull.ChangedPaths):
+		case !reviewCitesChangedFile(output, pull.ChangedPaths, slices.Collect(maps.Values(pull.RepoDirs))...):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
 			answer := strings.ReplaceAll(output, wt.Path+"/", "")
@@ -2650,7 +2620,9 @@ var reviewCitationPattern = regexp.MustCompile(`([\w./%-]+\.[A-Za-z0-9_]+)(?::\d
 // be applied; it never fails a review on data it did not cause to go missing. Likewise, an
 // adapter that reported no review text at all is unchanged by this check: this is a check on
 // the evidence a review's own prose cites, not a requirement that a reviewer say anything.
-func reviewCitesChangedFile(output string, changed []string) bool {
+// dirs are the directories of a workspace with several repositories: a path that leaves its
+// directory out could name a file of any of them, so it cites none.
+func reviewCitesChangedFile(output string, changed []string, dirs ...string) bool {
 	if len(changed) == 0 || strings.TrimSpace(output) == "" {
 		return true
 	}
@@ -2660,7 +2632,7 @@ func reviewCitesChangedFile(output string, changed []string) bool {
 			path = unescaped
 		}
 		for _, c := range changed {
-			if path == c || strings.HasSuffix(path, "/"+c) || strings.HasSuffix(c, "/"+path) {
+			if path == c || strings.HasSuffix(path, "/"+c) || len(dirs) == 0 && strings.HasSuffix(c, "/"+path) {
 				return true
 			}
 		}

@@ -424,9 +424,6 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 			return domain.Run{}, invalid("dossier cannot accept receipts")
 		}
-		if dispatch.UnsupportedReview(d, run.Role) && req.Outcome == domain.RunSucceeded {
-			return domain.Run{}, invalid(dispatch.MultiRepoReviewUnsupported)
-		}
 		if evidence.delivery != nil {
 			if err := validateRepositoryDelivery(d, req.RepoDeliveries, evidence); err != nil {
 				return domain.Run{}, err
@@ -1253,8 +1250,7 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 	// Review is queued unconditionally whenever it is still outstanding, whatever else is
 	// (dossier goal: run the reviewer and the pre-merge verifier concurrently -- the switch
 	// below decides the verifier/merge side independently, never gating this on it).
-	unsupported := !reviewed && dispatch.UnsupportedReview(d, domain.RunReviewer)
-	if !reviewed && !unsupported {
+	if !reviewed {
 		roles = append(roles, domain.RunReviewer)
 	}
 	switch {
@@ -1358,10 +1354,6 @@ func (c command) reconcileDelivery(d domain.Dossier, pools []domain.PoolSnapshot
 		if err != nil || d.State != domain.DossierDelivered {
 			return d, err
 		}
-	}
-	// Keep independent probes runnable, and expose the hold once on the normal wait view.
-	if unsupported && d.WaitingOn == domain.WaitNone {
-		return c.setWaiting(d, domain.WaitNode, dispatch.MultiRepoReviewUnsupported)
 	}
 	return d, nil
 }
