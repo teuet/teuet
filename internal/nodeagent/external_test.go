@@ -1068,3 +1068,47 @@ func TestSameContent(t *testing.T) {
 		t.Fatal("a commit that was not fetched must be an error, not a mismatch")
 	}
 }
+
+// A person resolved a conflict with main in a merge commit, and main moved again before the
+// change landed. Replaying the delivery without its merge commit conflicts.
+func TestSameContentAfterResolvedConflict(t *testing.T) {
+	edit := func(first, last string) string { return "shared.txt=" + first + "\n1\n2\n3\n4\n5\n6\n" + last }
+	root := testRepository(t)
+	land := func(content string, parents ...string) string {
+		t.Helper()
+		args := []string{"commit-tree", content + "^{tree}", "-m", "landed"}
+		for _, parent := range parents {
+			args = append(args, "-p", parent)
+		}
+		return testGit(t, root, args...)
+	}
+	base := commitFiles(t, root, "main", edit("old", "old"))
+	alice := commitFiles(t, root, base, edit("alice", "old"))
+	bob := commitFiles(t, root, base, edit("bob", "old"))
+	delivery := land(commitFiles(t, root, bob, edit("alice and bob", "old")), alice, bob)
+	moved := commitFiles(t, root, bob, edit("bob", "moved"))
+	merged := commitFiles(t, root, moved, edit("alice and bob", "moved"))
+	edited := commitFiles(t, root, moved, edit("alice or bob", "moved"))
+	conflicting := commitFiles(t, root, bob, edit("bob again", "old"))
+
+	for name, tc := range map[string]struct {
+		landed string
+		want   bool
+	}{
+		"merge commit":                    {land(merged, moved, delivery), true},
+		"squash":                          {land(merged, moved), true},
+		"merge commit with a line edited": {land(edited, moved, delivery), false},
+		"squash with a line edited":       {land(edited, moved), false},
+		"a merge that conflicts too":      {land(delivery, conflicting, delivery), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := sameContent(t.Context(), root, tc.landed, delivery)
+			if err != nil || got != tc.want {
+				t.Fatalf("sameContent = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+	if got := testGit(t, root, "worktree", "list"); strings.Count(got, "\n") != 0 {
+		t.Fatalf("a scratch worktree is left:\n%s", got)
+	}
+}

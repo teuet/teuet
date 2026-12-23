@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,6 +128,52 @@ func TestPublisherCheckCommand(t *testing.T) {
 			code, out, errOut, _ := run(t, tc.script, tc.args...)
 			if code != tc.code || !strings.Contains(out+errOut, tc.want) {
 				t.Fatalf("exit %d, want %d and %q in:\n%s%s", code, tc.code, tc.want, out, errOut)
+			}
+		})
+	}
+
+	// This publisher ignores the op_id: every publish opens another change, a query answers with
+	// the newest open one, and $S/changes holds the open ones.
+	const ignoresOpID = `printf '%s\n' '{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query","withdraw"],"deliveries":["files"]}'
+mkdir -p "$S/changes"
+read -r line
+ref=$(printf '%s' "$line" | sed -n 's/.*"external_ref":"\([^"]*\)".*/\1/p')
+newest=$(ls "$S/changes" | tail -n 1)
+submitted() { printf '{"state":"submitted","external_ref":"%s"}\n' "$1"; }
+rejected() { rm -f "$S/changes/$1"; printf '{"state":"rejected","external_ref":"%s","reason":"withdrawn"}\n' "$1"; }
+case "$line" in
+*'"target":""'*) printf '%s\n' '{"error":{"class":"invalid","message":"no target"}}' ;;
+*'"op":"publish"'*) echo >>"$S/count"; new="change-$(wc -l <"$S/count" | tr -d ' ')"; touch "$S/changes/$new"; PUBLISHED ;;
+*'"op":"withdraw"'*) WITHDRAW ;;
+*) if [ -n "$newest" ]; then submitted "$newest"; else printf '%s\n' '{"state":"unknown","reason":"no change"}'; fi ;;
+esac`
+	for _, tc := range []struct {
+		name, published, withdraw string
+		open, left                []string
+	}{
+		{"withdraws every change", `submitted "$new"`, `rejected "$ref"`, nil, nil},
+		{"withdraws changes only a query names", `submitted change-1`, `rejected "$ref"`, nil, nil},
+		{"names what the publisher keeps open", `submitted "$new"`, `if [ "$ref" = change-2 ]; then submitted "$ref"; else rejected "$ref"; fi`, []string{"change-2"}, []string{"change-2"}},
+		{"does not count another change as withdrawn", `submitted "$new"`, `rejected change-3`, []string{"change-1", "change-2"}, []string{"change-1", "change-2"}},
+		{"names a change that is open after its withdrawal", `submitted change-1; rm -f "$S/changes/change-2" "$S/changes/change-3"`,
+			`printf '{"state":"rejected","external_ref":"%s"}\n' "$ref"`, []string{"change-1"}, []string{"change-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := strings.NewReplacer("PUBLISHED", tc.published, "WITHDRAW", tc.withdraw).Replace(ignoresOpID)
+			code, out, errOut, changes := run(t, script, "--publish", "--json")
+			var report plugin.PublisherReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 {
+				t.Fatalf("exit %d, %v: %s%s", code, err, out, errOut)
+			}
+			var open, left []string
+			for _, path := range changes {
+				open = append(open, filepath.Base(path))
+			}
+			for _, line := range report.Left {
+				left = append(left, strings.Fields(line)[1])
+			}
+			if !slices.Equal(open, tc.open) || !slices.Equal(left, tc.left) {
+				t.Fatalf("open %q, want %q; left %q, want %q:\n%s", open, tc.open, left, tc.left, out)
 			}
 		})
 	}

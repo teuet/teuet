@@ -287,7 +287,8 @@ func containLanded(ctx context.Context, root, ref, landed string, opID domain.Ha
 }
 
 // sameContent reports whether landed carries exactly the reviewed delivery, replayed onto what
-// landed before it by the same replay as a local merge (SPEC §4.10).
+// landed before it by the same replay as a local merge, or merged with it when that replay
+// conflicts (SPEC §4.10).
 func sameContent(ctx context.Context, root, landed, delivery string) (bool, error) {
 	if landed == delivery {
 		return true, nil
@@ -307,12 +308,19 @@ func sameContent(ctx context.Context, root, landed, delivery string) (bool, erro
 		}
 	}
 	want, replayErr := replayedTrees(ctx, root, parent, delivery)
+	if errors.Is(replayErr, merge.ErrTextConflict) {
+		// The replay drops merge commits, and with them the conflicts a person resolved there.
+		want, replayErr = mergedTree(ctx, root, parent, delivery)
+	}
+	if errors.Is(replayErr, merge.ErrApplyFailed) {
+		replayErr = nil
+	}
 	if err := errors.Join(replayErr, treeErr); err != nil {
 		return false, err
 	}
-	// One commit, a squash or a merge: the tree of the replay, and the same changed lines.
+	// One commit, a squash or a merge: the tree made above, and the same changed lines.
 	// Without the second condition a part that landed before would go unnoticed, because
-	// replaying it again changes nothing.
+	// applying it again changes nothing.
 	if len(want) > 0 && want[len(want)-1] == tree {
 		base, baseErr := gitLine(ctx, root, "merge-base", parent, delivery)
 		reviewed, reviewedErr := changedLines(ctx, root, base, delivery)
@@ -335,6 +343,9 @@ func sameContent(ctx context.Context, root, landed, delivery string) (bool, erro
 		return false, err
 	}
 	want, err = replayedTrees(ctx, root, start, delivery)
+	if errors.Is(err, merge.ErrApplyFailed) {
+		return false, nil
+	}
 	return slices.Equal(got, want), err
 }
 
@@ -355,13 +366,10 @@ func firstParent(ctx context.Context, root, oid, n string) (string, error) {
 	return gitLine(ctx, root, "rev-list", "--first-parent", "--skip="+n, "--max-count=1", oid)
 }
 
-// replayedTrees replays delivery onto start and returns the tree of every step, or none when
-// the replay conflicts.
+// replayedTrees replays delivery onto start and returns the tree of every step.
 func replayedTrees(ctx context.Context, root, start, delivery string) ([]string, error) {
 	head, err := replay(ctx, root, start, delivery)
-	if errors.Is(err, merge.ErrApplyFailed) {
-		return nil, nil
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return linearTrees(ctx, root, start, head)

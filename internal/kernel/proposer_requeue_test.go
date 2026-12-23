@@ -51,7 +51,8 @@ func reportEscapedDefect(t *testing.T, db store.Database, ids domain.IDGenerator
 // A proposer run whose output fails to decode counts as an attempt for its signal fingerprint:
 // after proposerDecodeFailureLimit failed decodes the fingerprint is declined (no immediate
 // re-queue) until its signal set changes (SPEC §1.4, §6.3, §6.9). Without this, a brief the
-// model can never satisfy goes back to a strong model every sweep.
+// model can never satisfy keeps going back to a strong model. After any failure nothing is
+// queued for an hour, not even for new evidence.
 func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 	ctx := t.Context()
 	db := unwrap(store.OpenSQLite(ctx, ":memory:"))(t)
@@ -65,9 +66,13 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 		AcceptFrom: []domain.ID{owner.ID}, Repos: []domain.ID{"repo-1"}, Runtimes: []string{"fake"},
 	}))(t)
 	nodeAct := domain.Principal{ID: node.ID, Kind: domain.PrincipalNode}
-	unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
-		PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
-	}))(t)
+	probe := func() {
+		t.Helper()
+		unwrap(svc.ReportProbe(ctx, nodeAct, ReportProbeRequest{
+			PoolID: "pool-strong", NodeID: node.ID, Runtime: "fake", ModelCapabilities: []domain.ModelCapability{{Name: "strong", Tier: domain.TierStrong}}, OK: true,
+		}))(t)
+	}
+	probe()
 
 	o := unwrap(svc.CreateObjective(ctx, owner, "Objective", 1))(t)
 	kr := unwrap(svc.CreateKeyResult(ctx, owner, o.ID, "KR"))(t)
@@ -81,6 +86,15 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 	reportEscapedDefect(t, db, ids, d2, clock.at.Add(-2*time.Minute))
 	reportEscapedDefect(t, db, ids, d1, clock.at.Add(-time.Minute))
 
+	failDecode := func(leased PullLeaseResult) {
+		t.Helper()
+		unwrap(svc.RecordReceipt(ctx, nodeAct, RunReceipt{
+			RunID: leased.Run.ID, LeaseEpoch: leased.Run.LeaseEpoch, Outcome: domain.RunFailed,
+			ErrorClass: "failure",
+			ErrorMessage: "decode proposer output: json: cannot unmarshal string into Go struct " +
+				"field ProposalDraft.diff of type domain.PolicyDiff",
+		}))(t)
+	}
 	leaseAndFailDecode := func() domain.ID {
 		t.Helper()
 		check(t, svc.Sweep(ctx))
@@ -88,20 +102,30 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 		if !leased.Leased || leased.Run.Role != domain.RunProposer {
 			t.Fatalf("expected a queued proposer run, got %+v", leased)
 		}
-		unwrap(svc.RecordReceipt(ctx, nodeAct, RunReceipt{
-			RunID: leased.Run.ID, LeaseEpoch: leased.Run.LeaseEpoch, Outcome: domain.RunFailed,
-			ErrorClass: "failure",
-			ErrorMessage: "decode proposer output: json: cannot unmarshal string into Go struct " +
-				"field ProposalDraft.diff of type domain.PolicyDiff",
-		}))(t)
+		failDecode(leased)
 		return leased.Run.ID
 	}
 
+	// waitOut shows that nothing is queued until an hour after the failure.
+	waitOut := func() {
+		t.Helper()
+		runs := countProposerRuns(t, db)
+		check(t, svc.Sweep(ctx))
+		clock.at = clock.at.Add(time.Hour - time.Second)
+		check(t, svc.Sweep(ctx))
+		equal(t, "proposer runs within an hour of a failure", countProposerRuns(t, db), runs)
+		clock.at = clock.at.Add(time.Second)
+		probe()
+	}
+
 	first := leaseAndFailDecode()
+	waitOut()
 	second := leaseAndFailDecode()
 	if first == second {
 		t.Fatalf("expected two distinct proposer runs, got the same run twice: %s", first)
 	}
+
+	waitOut()
 
 	// A third sweep must not queue a third proposer run for the same fingerprint: 2 failed
 	// decodes already counted as 2 attempts against proposerDecodeFailureLimit.
@@ -122,6 +146,13 @@ func TestProposerDecodeFailuresStopRequeue(t *testing.T) {
 		t.Fatalf("expected a new proposer run once the signal set changed, got %+v", leased)
 	}
 	equal(t, "a changed signal set re-queues", countProposerRuns(t, db), 3)
+
+	// New evidence does not shorten the wait after a failure.
+	failDecode(leased)
+	reportEscapedDefect(t, db, ids, d3, clock.at)
+	waitOut()
+	check(t, svc.Sweep(ctx))
+	equal(t, "new evidence is queued after the wait", countProposerRuns(t, db), 4)
 }
 
 func countProposerRuns(t *testing.T, db store.Database) int {

@@ -381,7 +381,17 @@ tells the next worker what to do:
 [{"dossier_id":"<id>","base_rev":4,"decision":"patch","brief":"Name the owner in notes.md:3.","failure_class":"wrong_approach","hypothesis":"The worker missed the owner."}]
 ```
 
-When the answer of an auditor or a coordinator is not such JSON, the node asks once
+**Proposer.** One JSON object. `{"proposal":null}` means no change is justified.
+`layer` is `policy`, `routing` or `audit`, and `ladder_rung` is the number of the lightest
+rung that works: 1 script or probe, 2 routing, 3 anti-pattern, 4 global rule. `diff` is an
+object, never the text of a diff. `named_failures` are dossier IDs from the evidence, and
+`tags` come from `eval_case_tags_in_scope` in the prompt:
+
+```json
+{"proposal":{"track":"policy_pack","layer":"policy","ladder_rung":3,"title":"Warn about mocked integrations","diff":{"add_anti_patterns":[{"id":"ap-mocked-integration","tags":["go"],"text":"Do not mock the integration a test is meant to exercise."}]},"named_failures":["<id>","<id>"]}}
+```
+
+When the answer of an auditor, a coordinator or a proposer is not such JSON, the node asks once
 more in the same run. After that the run fails.
 
 **Without a runtime that answers as coordinator, a rejected item is not corrected.**

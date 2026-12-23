@@ -88,6 +88,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The web page says when a review waits for another vendor, as the command line does.
 - One runtime without quota or login no longer blocks other changes to `node.json`.
 - A failing check counts as a regression only when the same test fails twice.
+- A change whose conflict a person resolved in a merge commit is no longer reviewed again
+  when it lands unchanged on a target that moved. A failed proposer run is retried after an hour.
+- `teuet publisher check --publish` withdraws every change the publisher named and lists each
+  one that stays open.
 - Rework finds the current target commit in a resumed worktree, and a replacement run
   keeps the brief of the run it replaces.
 - A repeated merge conflict asks the owner instead of leaving the item without a next step.
