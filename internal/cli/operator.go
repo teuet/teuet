@@ -254,7 +254,7 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 			}
 			return summary(d, "dossier %s created (rev %d, %s): %q%s", shortID(d.ID), d.Rev, d.State, d.Intent.Goal, note), nil
 		}
-	case "dossier show":
+	case "show", "dossier show":
 		dossierFlag := p.dossierArg()
 		var rawID domain.ID
 		validate = func() (err error) {
@@ -271,6 +271,16 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 				return opResult{}, notFound(domain.EntityDossier, id, err)
 			}
 			data := encodeDossier(view)
+			if name == "dossier show" { // JSON only; `teuet show` is for reading
+				return opResult{data: data}, nil
+			}
+			now, err := s.l0.Now(ctx)
+			if err != nil {
+				return opResult{}, err
+			}
+			if i := slices.IndexFunc(now.Status, func(l domain.StatusLine) bool { return l.DossierID == id }); i >= 0 {
+				data.Status = &now.Status[i]
+			}
 			return opResult{data: data, text: formatDossierView(data, s.now())}, nil
 		}
 	case "dossier retitle":
@@ -455,19 +465,22 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		return rollbackGenomeOperation(p, rest)
 	case "node retire":
 		return retireNodeOperation(p, rest)
-	case "now":
-		unclaimedOnly := p.Bool("unclaimed", false, "show only unclaimed work items")
-		showAll := p.Bool("all", false, "include retired nodes and show all unclaimed items without grouping/truncating")
+	case "status":
+		all := p.Bool("all", false, "show every line, and retired nodes in JSON")
+		since := optional(p, "since", "only lines that changed since a time or within a duration (e.g. 2h, 1d)", parseRetroSince)
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
-			view, err := readNow(ctx, s.l0, *showAll && !*unclaimedOnly)
+			view, err := readNow(ctx, s.l0, *all)
 			if err != nil {
 				return opResult{}, err
 			}
-			if *unclaimedOnly {
-				return unclaimedResult(view, *showAll), nil
+			if view.Status == nil {
+				return opResult{}, errors.New("this server does not report the status yet; upgrade it first")
 			}
-			data := encodeNow(view)
-			return opResult{data: data, text: formatNowWithOptions(data, *showAll)}, nil
+			if *since != nil {
+				from := (*since).from(view.AsOf)
+				view.Status = slices.DeleteFunc(slices.Clone(view.Status), func(l domain.StatusLine) bool { return l.Since.Before(from) })
+			}
+			return opResult{data: encodeNow(view), text: formatStatus(view.Status, view.AsOf, *all)}, nil
 		}
 	case "goals":
 		op = func(ctx context.Context, s *operator, _ string) (opResult, error) {
@@ -723,18 +736,18 @@ func unclaimedOperation(p *options, args []string) (parsedOp, error) {
 			})
 			view.Unclaimed.Value = &items
 		}
-		return unclaimedResult(view, true), nil
+		return unclaimedResult(view), nil
 	})
 }
 
-func unclaimedResult(view domain.NowView, showAll bool) opResult {
+func unclaimedResult(view domain.NowView) opResult {
 	return opResult{
 		data: struct {
 			ContractVersion int                                 `json:"contract_version"`
 			AsOf            time.Time                           `json:"as_of"`
 			Unclaimed       domain.Reading[[]unclaimedItemJSON] `json:"unclaimed"`
 		}{view.ContractVersion, view.AsOf, encodeUnclaimed(view.Unclaimed)},
-		text: formatNowUnclaimed(view, showAll),
+		text: formatUnclaimed(view),
 	}
 }
 

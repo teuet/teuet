@@ -144,11 +144,10 @@ func TestObjectiveIdleWhenWorkLandedButKRsOpen(t *testing.T) {
 	}
 }
 
-// TestBoardTerminalCellsCarryNoLiveStepsAndInFlightOrder: SPEC §5.2 items 4–5. A confirmed dossier
+// TestBoardTerminalCellsCarryNoLiveSteps: SPEC §5.2 items 4–5. A confirmed dossier
 // with an unacknowledged audit finding reads flagged, not waiting_human, and needs no human;
-// BoardView.InFlight orders needs-human, failed, running, waiting, then handle order, excluding
-// landed, parked, and cancelled items; TreeProgress.Failed counts the failed one.
-func TestBoardTerminalCellsCarryNoLiveStepsAndInFlightOrder(t *testing.T) {
+// TreeProgress.Failed counts the failed one.
+func TestBoardTerminalCellsCarryNoLiveSteps(t *testing.T) {
 	obj := domain.Objective{ID: "o1", Priority: 1}
 	obj.Ordinal, obj.Handle.Handle = 1, "O1"
 	kr := domain.KeyResult{ID: "kr1", ObjectiveID: "o1"}
@@ -202,10 +201,6 @@ func TestBoardTerminalCellsCarryNoLiveStepsAndInFlightOrder(t *testing.T) {
 	}
 	if done.NeedsHuman {
 		t.Error("confirmed cell: NeedsHuman = true, want false")
-	}
-
-	if got, want := board.InFlight, []domain.ID{"d-needs", "d-failed", "d-running", "d-waiting"}; !slices.Equal(got, want) {
-		t.Fatalf("InFlight = %v, want %v", got, want)
 	}
 
 	if krView.Tree.Failed != 1 {

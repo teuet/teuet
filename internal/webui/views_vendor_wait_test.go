@@ -36,7 +36,7 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 		}
 		// A check queued beside the held review leaves Verify pending; the kernel keeps the headline on the review.
 		rows[0].Pipeline[1].Status = domain.PipelinePending
-		view.InFlight = nil // the kernel lists no item whose headline is pending
+		view.Status = nil // the strip has a test of its own
 		return view
 	}
 	held := board(domain.PipelinePending, vendor)

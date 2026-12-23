@@ -181,7 +181,7 @@ func (w *walk) reach(id domain.ID, what string, reached func(walkView) bool) wal
 	var view walkView
 	defer func() {
 		if w.t.Failed() {
-			w.t.Logf("last view of the item:\n%s", w.run("--text", "dossier", "show", string(id)))
+			w.t.Logf("last view of the item:\n%s", w.run("--text", "show", string(id)))
 			for _, run := range view.Runs {
 				w.t.Logf("%s run on %s: %s %s", run.Role, run.Runtime, run.ErrorClass, run.ErrorMessage)
 			}
@@ -443,8 +443,8 @@ func walkOtherVendor(t *testing.T) {
 	w.join(roots)
 	w.server.run("autonomy", "set", "--other-vendor-wait", "-1")
 	id := w.add("Write a file", "--repo-target", target(repo, ""), "--complexity", "M", "--check", probeCheck)
-	w.poll("the reason in teuet now", func() bool {
-		return strings.Contains(string(w.run("--text", "now")), "waiting for a reviewer of another vendor than example")
+	w.poll("the reason in teuet status", func() bool {
+		return strings.Contains(string(w.run("--text", "status")), "waiting for a reviewer of another vendor than example")
 	})
 	w.configure(roots, "example", "other")
 	reviews := runsOf(w.confirmed(id), domain.RunReviewer)

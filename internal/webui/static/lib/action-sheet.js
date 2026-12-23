@@ -208,18 +208,6 @@ export function openActionSheet(ctx, spec) {
 
 const handleOf = (c) => c?.handle || c?.dossier_id || "";
 
-export function askRoutingText(ask) {
-  if (ask.supervisor_since) {
-    return t("inbox.supervisorSince", { time: fmtTime(ask.supervisor_since) });
-  }
-  const key = {
-    "No supervisor is assigned.": "inbox.noSupervisor",
-    "The supervisor is absent.": "inbox.supervisorAbsent",
-    "The question has been open for four hours.": "inbox.supervisorExpired",
-  }[ask.owner_reason];
-  return typeof key === "string" ? t(key) : ask.owner_reason;
-}
-
 export function openAskSheet(ctx, ask, option, settled) {
   const weight = askWeight(ask, option);
   return openActionSheet(ctx, {

@@ -79,7 +79,11 @@ func nodeState(node domain.NodeStatus) string {
 }
 
 func formatTeamNode(node domain.NodeStatus) string {
-	return fmt.Sprintf("%s · owner %s · %s", nodeDisplayID(node.ID), node.Owner, nodeState(node))
+	state := nodeState(node)
+	if neverStarted(node) {
+		state += "; run `teuet node run` (or `teuet node service install`)"
+	}
+	return fmt.Sprintf("%s · owner %s · %s", nodeDisplayID(node.ID), node.Owner, state)
 }
 
 type nodeRunDeps struct {

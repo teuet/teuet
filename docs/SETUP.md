@@ -283,7 +283,7 @@ git -c core.hooksPath=/dev/null commit -m "Fix the notes"
 When the publisher reports comments, teuet reviews unresolved comments together
 after two quiet queries. It sends adopted feedback as one correction to the
 same open change. If a decision needs you or your L3, answer the Ask before
-rework begins. The item page and `teuet dossier show` display the author,
+rework begins. The item page and `teuet show` display the author,
 decision, reason and delivery for each comment.
 
 
@@ -329,7 +329,7 @@ teuet dossier add --kr <KR_ID> --goal "Rename the field in both services" \
 ```
 
 Each goes to the target of its own branch, and the next starts only when the one
-before has landed. `teuet dossier show` has one line for each. Outside systems
+before has landed. `teuet show` has one line for each. Outside systems
 give no transaction over several repositories, so the first may have landed while
 the second is still open, was closed, or never starts because you cancelled the
 item. What landed stays. If the parts must not depend on each other this way,

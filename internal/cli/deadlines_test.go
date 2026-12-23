@@ -47,7 +47,7 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 	snapshots := func(svc kernel.Service) [3][2]string {
 		t.Helper()
 		var values [3][2]string
-		for i, command := range []string{"goals", "now", "dossier show O1.KR1.W1"} {
+		for i, command := range []string{"goals", "status", "show O1.KR1.W1"} {
 			result := run(svc, command)
 			wire, err := json.Marshal(result.data)
 			fail(err)
@@ -121,8 +121,7 @@ func TestDeadlineCLIAndExistingLedger(t *testing.T) {
 		}
 	}
 	requireText("goals", "[overdue]", "[due soon]", `target="12"`, `current="8"`)
-	requireText("now", "O1.KR1", "[overdue]")
-	requireText("dossier show O1.KR1.W1", "due 2026-01-05 [due soon]")
+	requireText("show O1.KR1.W1", "due 2026-01-05 [due soon]")
 	run(remote, "dossier retitle O1.KR1.W1 --due none --reason Align")
-	requireText("dossier show O1.KR1.W1", "due 2026-01-01 (inherited) [overdue]")
+	requireText("show O1.KR1.W1", "due 2026-01-01 (inherited) [overdue]")
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -59,250 +58,150 @@ func formatShortIDs(ids []domain.ID) string {
 	return strings.Join(mapList(ids, shortID), ",")
 }
 
+// Without --all the status fits in 60 lines: each of the five groups takes at most a blank line, a
+// heading and a count of the rest, next to the first line of the screen.
 const (
-	unclaimedGroupCollapseThreshold = 5
-	unclaimedGroupPreviewCount      = 3
+	statusItemLines  = 36
+	statusQuotaLines = 8
 )
 
-func nowSection[T any](b *strings.Builder, empty *[]string, title string, r domain.Reading[[]T], showUnavailable bool, write func([]T)) {
-	if r.Value == nil {
-		if showUnavailable {
-			fmt.Fprintf(b, "\n%s: unavailable (%s)\n", title, r.Unavailable)
-		}
-		return
-	}
-	if len(*r.Value) == 0 {
-		*empty = append(*empty, title)
-		return
-	}
-	if title != "Inbox" {
-		fmt.Fprintf(b, "\n%s (%d)\n", title, len(*r.Value))
-	}
-	write(*r.Value)
+var statusHeadings = map[domain.StatusGroup]string{
+	domain.StatusNeedsYou: "Needs you", domain.StatusStopped: "Stopped", domain.StatusRunning: "Running",
+	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 
-func writeAlertReading[T any](b *strings.Builder, label string, r domain.Reading[T], format func(T) string, showBasis bool) {
-	if r.Value == nil {
-		fmt.Fprintf(b, "  %-10s unavailable (%s)\n", label+":", r.Unavailable)
-		return
-	}
-	fmt.Fprintf(b, "  %-10s %s", label+":", format(*r.Value))
-	if showBasis && r.Basis != nil {
-		fmt.Fprintf(b, " (%s)", *r.Basis)
-	}
-	if r.Stale {
-		b.WriteString(" [stale]")
-	}
-	b.WriteByte('\n')
-}
-
-func formatNowWithOptions(view nowJSON, showAllUnclaimed bool) string {
+func formatStatus(lines []domain.StatusLine, asOf time.Time, all bool) string {
 	var b strings.Builder
-	asOf := view.AsOf
-	if asOf.IsZero() {
-		b.WriteString("Now\n")
-	} else {
-		fmt.Fprintf(&b, "Now (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
-	}
-
-	if len(view.Deadlines) > 0 {
-		fmt.Fprintf(&b, "\nDue dates (%d)\n", len(view.Deadlines))
-		for _, entry := range view.Deadlines {
-			fmt.Fprintf(&b, "  %s%s\n", entry.Handle, deadlineText(entry.Deadline))
+	fmt.Fprintf(&b, "Status (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	room := statusItemLines
+	for _, group := range domain.StatusGroups {
+		rows := slices.DeleteFunc(slices.Clone(lines), func(l domain.StatusLine) bool { return l.Group != group })
+		if len(rows) == 0 {
+			continue
+		}
+		shown := min(len(rows), room)
+		if group == domain.StatusQuota {
+			shown = min(len(rows), statusQuotaLines)
+		} else {
+			room -= shown
+		}
+		if all {
+			shown = len(rows)
+		}
+		fmt.Fprintf(&b, "\n%s (%d)\n", statusHeadings[group], len(rows))
+		for _, line := range rows[:shown] {
+			fmt.Fprintf(&b, "  %s\n", statusText(line, asOf))
+		}
+		if rest := len(rows) - shown; rest > 0 {
+			fmt.Fprintf(&b, "  … %d more, `teuet status --all`\n", rest)
 		}
 	}
-	var empty []string
-	nowSection(&b, &empty, "Inbox", view.Inbox, true, func(groups []domain.InboxGroup) {
-		count := 0
-		for _, g := range groups {
-			count += len(g.Asks) + len(g.Conflicts) + len(g.Alerts) + len(g.Findings)
-		}
-		if count == 0 {
-			count = len(groups)
-		}
-		fmt.Fprintf(&b, "\nInbox (%d)\n", count)
-		for _, g := range groups {
-			for _, ask := range g.Asks {
-				fmt.Fprintf(&b, "  [%s] %s  %s  due %s", ask.Tier, shortID(ask.ID), ask.Kind, relativeTime(ask.Deadline, asOf))
-				if len(ask.DossierIDs) > 0 {
-					fmt.Fprintf(&b, "  dossiers=%s", formatShortIDs(ask.DossierIDs))
-				}
-				if ask.Question != "" {
-					fmt.Fprintf(&b, "  %q", ask.Question)
-				}
-				if ask.OwnerReason != "" {
-					fmt.Fprintf(&b, "  %s", ask.OwnerReason)
-				}
-				if len(ask.Options) > 0 {
-					fmt.Fprintf(&b, "  [%s]", strings.Join(ask.Options, "/"))
-				}
-				b.WriteByte('\n')
-			}
-			for _, c := range g.Conflicts {
-				fmt.Fprintf(&b, "  [%s] conflict %s  dossier=%s  effective=%s vs %s\n",
-					g.Tier, shortID(c.ID), shortID(c.DossierID), shortID(c.EffectiveSteerID), shortID(c.ChallengingSteerID))
-			}
-			for _, alert := range g.Alerts {
-				fmt.Fprintf(&b, "  [%s] alert %s  %s  cause=%s", alert.Tier, shortID(alert.ID), alert.Kind, alert.RootCauseKey)
-				if alert.PoolID != nil {
-					fmt.Fprintf(&b, "  pool=%s", nodeDisplayID(*alert.PoolID))
-				}
-				if len(alert.DossierIDs) > 0 {
-					fmt.Fprintf(&b, "  dossiers=%s", formatShortIDs(alert.DossierIDs))
-				}
-				if alert.Message != "" {
-					fmt.Fprintf(&b, "  %q", alert.Message)
-				}
-				b.WriteByte('\n')
-			}
-			for _, f := range g.Findings {
-				fmt.Fprintf(&b, "  [%s] finding %s  %s  dossier=%s  state=%s",
-					f.Severity, shortID(f.ID), f.Category, shortID(f.DossierID), f.State)
-				if f.RecommendedAction != "" {
-					fmt.Fprintf(&b, "  %q", f.RecommendedAction)
-				}
-				b.WriteByte('\n')
-			}
-		}
-	})
-
-	for _, ask := range view.SupervisorAsks {
-		fmt.Fprintf(&b, "  %s  %q  with the supervisor since %s\n", shortID(ask.ID), ask.Question, ask.SupervisorSince.UTC().Format(time.RFC3339))
+	if len(lines) == 0 {
+		b.WriteString("Nothing to show\n")
 	}
-	nowSection(&b, &empty, "Waiting", view.Waiting, true, func(rows []waitJSON) {
-		var approveReject []string
-		for _, w := range rows {
-			fmt.Fprintf(&b, "  %s  %s  waiting_on=%s  since %s", shortID(w.DossierID), w.State, w.WaitingOn, relativeTime(w.Since, asOf))
-			if w.ParkReason != nil {
-				fmt.Fprintf(&b, "  reason=%q (%s)", w.ParkReason.Text, w.ParkReason.Kind)
-				if w.ParkReason.ReactivateWhen != nil {
-					fmt.Fprintf(&b, "  reactivate %s", relativeTime(*w.ParkReason.ReactivateWhen, asOf))
-				}
-			} else if reason := routingWaitText(&w.DossierWait); reason != "" {
-				fmt.Fprintf(&b, "  reason=%s", reason)
-			} else if w.ParkReasonUnavailable != "" {
-				fmt.Fprintf(&b, "  park_reason unavailable (%s)", w.ParkReasonUnavailable)
-			}
-			if w.CancelledDependency() {
-				fmt.Fprintf(&b, "  reason=dependency %s is cancelled", shortID(w.Detail.Ref))
-			}
-			if also := alsoOrdered(&w.DossierWait); also != "" {
-				fmt.Fprintf(&b, "  also=%s", also)
-			}
-			b.WriteByte('\n')
-			// A delivered item can also wait for a reviewer, a check or the external system.
-			if w.State == domain.DossierDelivered && w.WaitingOn == domain.WaitHuman {
-				approveReject = append(approveReject, shortID(w.DossierID))
-			}
-		}
-		if len(approveReject) > 0 {
-			fmt.Fprintf(&b, "  awaiting approve/reject: %s\n", strings.Join(approveReject, ", "))
-		}
-	})
-
-	nowSection(&b, &empty, "Running", view.ActiveRuns, true, func(runs []runJSON) {
-		for _, r := range runs {
-			dossier := "-"
-			if r.DossierID != nil {
-				dossier = shortID(*r.DossierID)
-			}
-			fmt.Fprintf(&b, "  %s  %s  dossier=%s  node=%s  epoch=%d  started %s",
-				shortID(r.ID), r.Role, dossier, nodeDisplayOrDash(r.NodeID), r.LeaseEpoch, relativeTime(r.StartedAt, asOf))
-			if r.Tokens.Value != nil {
-				fmt.Fprintf(&b, "  tokens=%d", *r.Tokens.Value)
-			}
-			fmt.Fprintf(&b, "  cost=%s", formatReadingFloat(r.Cost, "$%.2f"))
-			b.WriteByte('\n')
-		}
-	})
-
-	nowSection(&b, &empty, "Unclaimed", view.Unclaimed, true, func(items []domain.UnclaimedItem) {
-		writeUnclaimedItems(&b, items, asOf, showAllUnclaimed)
-	})
-
-	nowSection(&b, &empty, "Repositories", view.Repositories, true, func(repos []domain.RepositoryStatus) {
-		for _, r := range repos {
-			if r.LastSuccess.Value != nil {
-				fmt.Fprintf(&b, "  %s  scanned %s\n", shortID(r.RepoID), relativeTime(*r.LastSuccess.Value, asOf))
-			} else {
-				fmt.Fprintf(&b, "  %s  unavailable (%s)\n", shortID(r.RepoID), r.LastSuccess.Unavailable)
-			}
-		}
-	})
-
-	nowSection(&b, &empty, "Nodes", view.Nodes, false, func(nodes []domain.NodeStatus) {
-		for _, n := range nodes {
-			state := nodeState(n)
-			if neverStarted(n) {
-				state += "; run `teuet node run` (or `teuet node service install`)"
-			}
-			fmt.Fprintf(&b, "  %s  owner=%s  %s  sharing=%s", nodeDisplayID(n.ID), n.Owner, state, n.QuotaSharing)
-			if len(n.Runtimes) > 0 {
-				fmt.Fprintf(&b, "  runtimes=%s", strings.Join(n.Runtimes, ","))
-			}
-			if n.LastHeartbeat.Value != nil {
-				fmt.Fprintf(&b, "  heartbeat %s", relativeTime(*n.LastHeartbeat.Value, asOf))
-				if n.LastHeartbeat.Stale {
-					fmt.Fprint(&b, " [stale]")
-				}
-			} else if n.LastHeartbeat.Unavailable != "" {
-				fmt.Fprintf(&b, "  heartbeat unavailable (%s)", n.LastHeartbeat.Unavailable)
-			}
-			b.WriteByte('\n')
-		}
-	})
-
-	nowSection(&b, &empty, "Pools", view.Pools, false, func(pools []domain.PoolSnapshot) {
-		locale := cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG"))
-		chinese := locale == "zh" || strings.HasPrefix(locale, "zh_") || strings.HasPrefix(locale, "zh-")
-		for _, p := range pools {
-			fmt.Fprintf(&b, "  %s  node=%s  runtime=%s  circuit=%s", nodeDisplayID(p.ID), nodeDisplayID(p.NodeID), p.Runtime, p.Circuit)
-			if p.ReservePercent != nil && *p.ReservePercent == 100 {
-				fmt.Fprintf(&b, "  %s\n", pick(chinese, "完全预留", "reserved completely"))
-				continue
-			}
-			if p.RemainingUnits.Value != nil {
-				fmt.Fprintf(&b, "  units=%d", *p.RemainingUnits.Value)
-				if p.RemainingUnits.Stale {
-					fmt.Fprint(&b, " [stale]")
-				}
-			}
-			if p.RemainingFraction.Value != nil {
-				fmt.Fprintf(&b, "  quota=%.2f", *p.RemainingFraction.Value)
-				if p.RemainingFraction.Stale {
-					fmt.Fprint(&b, " [stale]")
-				}
-			} else if p.RemainingFraction.Unavailable != "" {
-				fmt.Fprintf(&b, "  quota=unavailable (%s)", p.RemainingFraction.Unavailable)
-			}
-			if p.ReservePercent != nil {
-				if p.ActualRemainingPercent != nil && (p.RemainingFraction.Value != nil || p.RemainingUnits.Value != nil) {
-					fmt.Fprintf(&b, pick(chinese, "  剩余 %g%%，", "  %g%% left, "), *p.ActualRemainingPercent)
-				} else {
-					b.WriteString("  ")
-				}
-				fmt.Fprintf(&b, pick(chinese, "预留 %g%%", "%g%% reserved"), *p.ReservePercent)
-			}
-			if p.RetryAt != nil {
-				fmt.Fprintf(&b, "  retry %s", relativeTime(*p.RetryAt, asOf))
-			}
-			b.WriteByte('\n')
-		}
-	})
-
-	if len(empty) > 0 {
-		fmt.Fprintf(&b, "\nEmpty: %s\n", strings.Join(empty, ", "))
-	}
-
-	b.WriteString("\nAlerts\n")
-	writeAlertReading(&b, "detectors", view.DetectorAlerts, func(v int) string { return fmt.Sprintf("%d", v) }, false)
-	writeAlertReading(&b, "nodes", view.NodeHealth, func(v int) string { return fmt.Sprintf("%d", v) }, false)
-	writeAlertReading(&b, "quota", view.Quota, func(v float64) string { return fmt.Sprintf("%.2f", v) }, false)
-	writeAlertReading(&b, "budget", view.Budget, func(v float64) string { return fmt.Sprintf("$%.2f", v) }, true)
 	return b.String()
 }
 
-func formatNowUnclaimed(view domain.NowView, showAll bool) string {
+var statusWhys = map[string]string{
+	"ask": "asks", "conflict": "contested steers", "alert": "alert", "finding": "audit finding", "decision": "waits for a decision",
+	"parked": "parked", "quota_reserved": "reserved completely", "quota_paused": "paused", "quota_unknown": "unknown",
+}
+
+var statusNexts = map[string]string{
+	"answer": "answer it", "approve": "approve or reject", "decide": "decide how it goes on", "look": "look into it",
+	"acknowledge": "acknowledge or dismiss it", "coordinate": "the coordinator decides", "reactivate": "reactivate it",
+	"resume": "resumes", "start": "starts by itself", "retry": "tries again", "reset": "resets",
+}
+
+// statusText is one line of the status: title, short ID, why it stands there, for how long, what
+// comes next, and the command where the reader can act.
+func statusText(l domain.StatusLine, asOf time.Time) string {
+	why := statusWhys[l.Why]
+	switch l.Why {
+	case "failed":
+		why = string(l.Stage) + " failed"
+	case "running":
+		why = string(l.Stage) + " runs"
+	case "waiting":
+		why = "waits for " + cmp.Or(waitingOnWords[l.WaitingOn], string(l.WaitingOn))
+		if len(l.WaitsFor) > 0 {
+			why = "waits for " + strings.Join(mapList(l.WaitsFor, func(b domain.StatusBlocker) string {
+				return fmt.Sprintf("%q (%s)", b.Title, cmp.Or(string(b.State), "not in this ledger"))
+			}), ", ")
+		} else if reason := routingWaitText(&domain.DossierWait{Detail: l.Detail}); reason != "" {
+			why = reason
+		}
+	case "decision":
+		if l.Stage != "" {
+			why += ", " + string(l.Stage) + " failed"
+		}
+	case "quota_left":
+		why = l.Left + " left"
+	case "quota_units":
+		why = l.Left + " units left"
+	}
+	if l.Question != "" {
+		why += ": " + l.Question
+	}
+	if l.More > 0 {
+		why += fmt.Sprintf(" (+%d)", l.More)
+	}
+	if l.SupervisorSince != nil {
+		why += ", with the supervisor since " + l.SupervisorSince.UTC().Format(time.RFC3339)
+	} else if l.OwnerReason != "" {
+		why += ", " + l.OwnerReason
+	}
+	if l.Reason != "" {
+		why += ": " + l.Reason
+	}
+	if l.ReasonUnavailable != "" {
+		why += " (" + strings.ReplaceAll(l.ReasonUnavailable, "_", " ") + ")"
+	}
+	if l.Stale {
+		why += " [stale]"
+	}
+	id := shortID(cmp.Or(l.DossierID, l.Ref))
+	if l.Group == domain.StatusQuota {
+		id = nodeDisplayID(l.Ref)
+	}
+	text := fmt.Sprintf("%s [%s]  %s  %s", l.Title, id, why, relativeTime(l.Since, asOf))
+	if next := cmp.Or(statusNexts[l.Next], l.Next); next != "" {
+		text += "  next: " + next
+		if l.Until != nil {
+			text += " " + relativeTime(*l.Until, asOf)
+		}
+	}
+	if command := statusCommand(l); command != "" {
+		text += "  `" + command + "`"
+	}
+	return text
+}
+
+var waitingOnWords = map[domain.WaitingOn]string{
+	"": "a node", domain.WaitNone: "its turn", domain.WaitDeps: "other items", domain.WaitNode: "a node",
+	domain.WaitQuota: "quota", domain.WaitL2: "the coordinator", domain.WaitExternal: "an outside system", domain.WaitTime: "its time",
+}
+
+func statusCommand(l domain.StatusLine) string {
+	item, ref := shortID(l.DossierID), shortID(l.Ref)
+	switch {
+	case l.Next == "answer":
+		return "teuet ask answer --ask " + ref + " --option OPTION"
+	case l.Next == "acknowledge":
+		return "teuet finding ack " + ref
+	case item == "":
+		return ""
+	case l.Next == "approve":
+		return "teuet approve " + item
+	case l.Next == "reactivate":
+		return "teuet steer --dossier " + item + " --scope reactivate"
+	case l.Next == "decide" || l.Next == "look":
+		return "teuet show " + item
+	}
+	return ""
+}
+
+func formatUnclaimed(view domain.NowView) string {
 	if view.Unclaimed.Value == nil {
 		return fmt.Sprintf("Unclaimed: unavailable (%s)\n", view.Unclaimed.Unavailable)
 	}
@@ -312,62 +211,17 @@ func formatNowUnclaimed(view domain.NowView, showAll bool) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Unclaimed (%d)\n", len(items))
-	writeUnclaimedItems(&b, items, view.AsOf, showAll)
+	slices.SortFunc(items, func(a, b domain.UnclaimedItem) int {
+		return cmp.Or(cmp.Compare(a.RepoID, b.RepoID), cmp.Compare(a.Ref, b.Ref),
+			b.ObservedAt.Compare(a.ObservedAt), b.ExpiresAt.Compare(a.ExpiresAt), cmp.Compare(b.ID, a.ID))
+	})
+	for _, item := range items {
+		writeUnclaimedLine(&b, item, view.AsOf)
+	}
 	return b.String()
 }
 
-type unclaimedGroup struct {
-	repoID domain.ID
-	ref    string
-	items  []domain.UnclaimedItem
-}
-
-func groupUnclaimedItems(items []domain.UnclaimedItem) []unclaimedGroup {
-	type key struct {
-		repoID domain.ID
-		ref    string
-	}
-	byKey := make(map[key][]domain.UnclaimedItem)
-	for _, u := range items {
-		k := key{u.RepoID, u.Ref}
-		byKey[k] = append(byKey[k], u)
-	}
-	groups := make([]unclaimedGroup, 0, len(byKey))
-	for k, groupItems := range byKey {
-		slices.SortFunc(groupItems, func(a, b domain.UnclaimedItem) int {
-			if a.ObservedAt.IsZero() != b.ObservedAt.IsZero() {
-				if a.ObservedAt.IsZero() {
-					return 1
-				}
-				return -1
-			}
-			return cmp.Or(b.ObservedAt.Compare(a.ObservedAt), b.ExpiresAt.Compare(a.ExpiresAt), cmp.Compare(b.ID, a.ID))
-		})
-		groups = append(groups, unclaimedGroup{k.repoID, k.ref, groupItems})
-	}
-	slices.SortFunc(groups, func(a, b unclaimedGroup) int {
-		return cmp.Or(cmp.Compare(a.repoID, b.repoID), cmp.Compare(a.ref, b.ref))
-	})
-	return groups
-}
-
-func writeUnclaimedItems(b *strings.Builder, items []domain.UnclaimedItem, asOf time.Time, showAll bool) {
-	for _, g := range groupUnclaimedItems(items) {
-		if !showAll && len(g.items) > unclaimedGroupCollapseThreshold {
-			fmt.Fprintf(b, "  repo=%s  %s (%d items)\n", shortOrDash(g.repoID), orDash(g.ref), len(g.items))
-			for _, u := range g.items[:unclaimedGroupPreviewCount] {
-				writeUnclaimedLine(b, "    ", u, asOf)
-			}
-			fmt.Fprintf(b, "    … %d more, `teuet now --unclaimed --all`\n", len(g.items)-unclaimedGroupPreviewCount)
-			continue
-		}
-		for _, u := range g.items {
-			writeUnclaimedLine(b, "  ", u, asOf)
-		}
-	}
-}
-
-func writeUnclaimedLine(b *strings.Builder, indent string, u domain.UnclaimedItem, asOf time.Time) {
+func writeUnclaimedLine(b *strings.Builder, u domain.UnclaimedItem, asOf time.Time) {
 	shaLabel := u.ShortOID
 	if shaLabel == "" {
 		shaLabel = "obs=" + shortID(u.ObservationID)
@@ -376,8 +230,8 @@ func writeUnclaimedLine(b *strings.Builder, indent string, u domain.UnclaimedIte
 	if !u.ObservedAt.IsZero() {
 		ageLabel = relativeTime(u.ObservedAt, asOf)
 	}
-	fmt.Fprintf(b, "%s%s  repo=%s  %s  %s  %s  expires %s\n",
-		indent, shortID(u.ID), shortOrDash(u.RepoID), orDash(u.Ref), shaLabel, ageLabel, relativeTime(u.ExpiresAt, asOf))
+	fmt.Fprintf(b, "  %s  repo=%s  %s  %s  %s  expires %s\n",
+		shortID(u.ID), shortOrDash(u.RepoID), orDash(u.Ref), shaLabel, ageLabel, relativeTime(u.ExpiresAt, asOf))
 }
 
 func dossierSection[T any](b *strings.Builder, title string, items []T, write func(T)) {
@@ -557,6 +411,12 @@ func formatDossierView(view dossierJSON, now time.Time) string {
 	asOf := view.AsOf
 	if asOf.IsZero() {
 		asOf = now
+	}
+	if view.Status != nil {
+		fmt.Fprintf(&b, "%s\n", statusText(*view.Status, asOf))
+		if view.Status.Evidence != "" {
+			fmt.Fprintf(&b, "  Evidence:   /api/v1/artifacts/%s\n", view.Status.Evidence)
+		}
 	}
 	b.WriteString(formatDossier(view.DossierView, asOf))
 	if view.Dossier.Place() != "" {

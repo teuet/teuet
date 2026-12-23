@@ -91,15 +91,15 @@ teuet dossier add --kr <KR_ID> --goal "Deliver first tracked change"
 teuet repo bind --dossier <DOSSIER_ID>
 
 # 6. Commit on the bound branch. teuet watch and teuet serve scan every 30 seconds (--interval).
-#    The dossier moves to delivered within 30 seconds. teuet dossier show may need a moment.
+#    The dossier moves to delivered within 30 seconds. teuet show may need a moment.
 git commit --allow-empty -m "Implement change"
-teuet dossier show <DOSSIER_ID>
+teuet show <DOSSIER_ID>
 
 # 7. Approve the delivery -> dossier moves to confirmed
 teuet approve <DOSSIER_ID> --reason "Verified locally"
 
-# 8. Inspect the Now view and baseline metrics
-teuet now
+# 8. See where the work stands, and the baseline metrics
+teuet status
 teuet metrics
 ```
 
@@ -134,7 +134,7 @@ EOF
 teuet node run --node local
 ```
 
-`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet dossier show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet now` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet dossier show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
+`node.json` in the ledger home holds the node's settings ([Node configuration](docs/DEPLOY.md#node-configuration)). `command` is the absolute path from the build above, and this shell's working directory is the checkout. `teuet show <DOSSIER_ID>` lists the worker run (it is also under Running in `teuet status` while the lease is held), then the probe — no review round here: this dossier is complexity-S and `delivery.txt` is a small enough delivery (≤200 changed lines) that the reviewer is skipped ([SPEC §4.4](docs/SPEC.md)). A protected merge is undone by a revert, so the autonomy policy lets the node fast-forward `main` to that commit without asking; the published commit is verified (the same tree and command can reuse the probe result), and `teuet show <DOSSIER_ID>` reaches `confirmed` with `confirm_basis` `probe`. When the policy does hold a merge, it opens an authorization Ask (see [Operating a dossier](#operating-a-dossier)).
 
 Leave `TEUET_FAKE_MODE` unset for that path. Set it in the environment of `teuet node run` to see a run end another way: `noop` (exit without writing files); `quota`, `auth`, `environment`, and `failure` (report that error class on the run); `hang` (block until the run is cancelled); `growing_usage` (report increasing usage for up to 1,000 steps by default). The node still qualifies the runtime at startup with these. `no_session`, `write_ledger`, and `approval_prompt` instead make that startup qualification fail, which is how a misbehaving runtime is refused.
 
@@ -215,7 +215,7 @@ Open `http://server.example.com:8080/` in a browser and paste the human token fr
 
 ## Operating a dossier
 
-See what needs you with `teuet now`; inspect one dossier, including its runs, with `teuet dossier show <dossier>`. Short IDs (last 8 characters) work everywhere.
+See what needs you, what stopped and why with `teuet status`; inspect one dossier, including its runs, with `teuet show <dossier>`. Short IDs (last 8 characters) work everywhere.
 
 **Authorizing a merge.** A protected merge proceeds when the autonomy policy allows it ([SPEC §9.10](docs/SPEC.md)). When the policy holds it (an unaccepted key-decision assumption, or the circuit breaker after an escaped defect), L0 opens an `authorization` Ask ("Authorize the protected merge to <target>?") with options `approve` and `deny`. Answer it:
 
@@ -242,9 +242,9 @@ teuet dossier show <dossier> --json
 | Audit | `finding ack\|act\|dismiss` decides a finding; `blind-sample review` records the weekly sample; `defect report` records a post-confirmation defect; `eval add` adds an evaluation case; `eval cold-start` scores a candidate lens against held-out cases and gates it onto the live brief; `efficiency` reads audit and cost health. [SPEC §5](docs/SPEC.md), [§13](docs/SPEC.md), [§14.1](docs/SPEC.md). |
 | Self-improvement | `proposal show\|replay\|canary\|approve\|reject` advances a harness change; `genome export\|import` shares a `policy_pack` and `genome rollback` rolls back `router_state` or `policy_pack`; `evolution` reads that history; `calibrate` reports whether a default is binding. [SPEC §6](docs/SPEC.md), [Appendix A](docs/SPEC.md). |
 | Team | `steer` directs a dossier; `say` sends an informational note to a dossier's active or next run; `verdict` and `verdict deny` record or deny a judgement; `grant add\|revoke` manages L3 pre-authorization; `l3 brief` is the continuity summary; `l3 journal set\|show` writes or reads the rotation journal; `l3 attention` records a hosted L3's pending-attention signal; `member set\|list` edits profiles; `goals` reads the objective tree and who waits on whom. [SPEC §2.4](docs/SPEC.md), [§2.7](docs/SPEC.md), [§7](docs/SPEC.md), [§9.2](docs/SPEC.md), [§9.7](docs/SPEC.md), [§14.1](docs/SPEC.md). |
-| Recovery | `budget set` records the team's daily spend reference shown in `now` (cost never gates dispatch); `dossier fold` folds a cancelled or superseded dossier into its parent; `objective renumber` compacts Objective handles; `okr prune` lists or removes orphaned Objective/KR records; `alias set` sets or clears a short alias; `deadman` checks the daily digest; `snapshot export` writes an allowlisted snapshot; `side-effect resolve` records an irreversible outcome; `node retire` removes a node. [SPEC §2.6](docs/SPEC.md), [§4.10](docs/SPEC.md), [§8](docs/SPEC.md), [§10.1](docs/SPEC.md), [§14.3](docs/SPEC.md). |
+| Recovery | `budget set` records the team's daily spend reference in the JSON of `teuet status` (cost never gates dispatch); `dossier fold` folds a cancelled or superseded dossier into its parent; `objective renumber` compacts Objective handles; `okr prune` lists or removes orphaned Objective/KR records; `alias set` sets or clears a short alias; `deadman` checks the daily digest; `snapshot export` writes an allowlisted snapshot; `side-effect resolve` records an irreversible outcome; `node retire` removes a node. [SPEC §2.6](docs/SPEC.md), [§4.10](docs/SPEC.md), [§8](docs/SPEC.md), [§10.1](docs/SPEC.md), [§14.3](docs/SPEC.md). |
 
-Fields that show up on `teuet dossier show`, `teuet now`, and `teuet metrics`:
+Fields that show up on `teuet show`, `teuet status`, and `teuet metrics`:
 
 - `waiting_on` is derived visibility, not a state: `none`, `deps`, `node`, `quota`, `budget`, `l2`, `l3`, `human`, `time`, or `external` ([SPEC §2.1](docs/SPEC.md), [§3.2](docs/SPEC.md)).
 - `complexity_tier` is `S`, `M`, or `L`, declared or derived at creation ([SPEC §4.3](docs/SPEC.md), [§4.4](docs/SPEC.md), [Appendix A](docs/SPEC.md)).

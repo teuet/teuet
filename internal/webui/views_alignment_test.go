@@ -235,11 +235,12 @@ func TestListColumnsAlignAcrossRows(t *testing.T) {
 			browser.AssertClean(t)
 			// The desktop 4-column grid only applies above the 640px breakpoint (tree.css); below it
 			// the track turns into a wrapped strip of its own, by design, so only check it at 1280.
-			checks := `[{ rows: ".now-row", cells: [".now-handle", ".now-title", ".now-phrase"] }]`
+			// Each group of the strip sizes its own phrase column, so only the first two line up across all.
+			checks := `[{ rows: ".now-row", cells: [".now-handle", ".now-title"] }]`
 			if width >= 641 {
 				checks = `[
 					{ rows: '.w-row[data-landed="true"]', cells: [":scope > :nth-child(2)", ":scope > :nth-child(3)", ":scope > :nth-child(4)"] },
-					{ rows: ".now-row", cells: [".now-handle", ".now-title", ".now-phrase"] }
+					{ rows: ".now-row", cells: [".now-handle", ".now-title"] }
 				]`
 			}
 			assertColumnsAligned(t, browser, fmt.Sprintf("work tree/now strip at %dpx", width), checks)

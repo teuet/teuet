@@ -38,6 +38,8 @@ export const messages = {
   "reason.rolling_cap_unconfigured": { en: "no rolling cap configured", zh: "未配置滚动上限" },
   "reason.run_cost_unavailable": { en: "run cost not reported", zh: "运行成本未上报" },
   "reason.provider_omitted": { en: "the provider did not report it", zh: "供应商未上报" },
+  "reason.evidence_unavailable": { en: "the evidence cannot be read", zh: "无法读取证据" },
+  "reason.stop_reason_not_recorded": { en: "no reason was recorded", zh: "未记录原因" },
   "reason.missing": { en: "not reported", zh: "未上报" },
 
   "wait.on.none": { en: "under review", zh: "审核中" },

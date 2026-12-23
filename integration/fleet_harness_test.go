@@ -608,7 +608,7 @@ func (p *cliFixture) showFleetDossier(id domain.ID) m1Show {
 
 func (p *cliFixture) snapshot() m1Now {
 	p.t.Helper()
-	return decodeJSON[m1Now](p.t, p.runJSON("now"))
+	return decodeJSON[m1Now](p.t, p.runJSON("status"))
 }
 
 func decodeID(t *testing.T, raw []byte) domain.ID {

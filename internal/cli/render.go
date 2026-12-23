@@ -151,13 +151,14 @@ func encodeNow(view domain.NowView) nowJSON {
 	}
 }
 
-// dossierJSON is the one shape for `dossier show`: domain.DossierView's own fields
+// dossierJSON is the one shape for `show` and `dossier show`: domain.DossierView's own fields
 // (the nested "dossier" object and its one "attempts" list), with Runs re-encoded for
 // display metadata (cost freshness, and so on). dossier.* lives only at view.dossier.*;
 // it is never duplicated at the top level.
 type dossierJSON struct {
 	domain.DossierView
-	Runs []runJSON `json:"runs"`
+	Runs   []runJSON          `json:"runs"`
+	Status *domain.StatusLine `json:"status,omitempty"` // the item's line of the status; `show` only
 }
 
 func encodeDossier(view domain.DossierView) dossierJSON {

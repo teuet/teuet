@@ -170,7 +170,7 @@ func TestWorkEveryKRExpandedByDefaultAndManualCollapseRemembered(t *testing.T) {
 
 // TestWorkQuietTrackNowStripAndRailAgreeWithTree pins SPEC §2.5, §2.6: a landed row carries no superscript, flag
 // or waiting_human glyph and the legend is gone; a live row's headline stage is the one highlighted cell; the Now
-// strip mirrors BoardView.InFlight with its empty line; and the rail paints every block up front even while idle
+// strip mirrors BoardView.Status with its empty line; and the rail paints every block up front even while idle
 // slicing is still filling in rows (fixes W7 at the new granularity).
 func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 	t.Parallel()
@@ -203,18 +203,10 @@ func TestWorkQuietTrackNowStripAndRailAgreeWithTree(t *testing.T) {
 		t.Errorf("headline cells on a live row = %s, want 1", got)
 	}
 
-	// The Now strip lists in_flight handles in L0's order.
-	wantHandles := make([]string, 0, len(view.InFlight))
-	for _, id := range view.InFlight {
-		for _, lane := range view.Lanes {
-			for _, kr := range lane.KeyResults {
-				for _, c := range kr.Rows {
-					if c.DossierID == id {
-						wantHandles = append(wantHandles, c.Handle)
-					}
-				}
-			}
-		}
+	// The Now strip lists the status lines in L0's order.
+	var wantHandles []string
+	for _, line := range view.Status {
+		wantHandles = append(wantHandles, line.Handle)
 	}
 	if got := js(`return [...document.querySelectorAll(".now-row .now-handle")].map((n) => n.textContent).join(",")`); got != strings.Join(wantHandles, ",") {
 		t.Errorf("Now strip order = %s, want %s", got, strings.Join(wantHandles, ","))
@@ -334,68 +326,6 @@ func TestWorkObjectiveMetaHasNoRunTogetherStageLegend(t *testing.T) {
 	browser.Wait(t, `document.querySelectorAll(".w-row").length === 40`)
 	if got := js(`return document.querySelector('[data-key="o:o1"] .o-meta').textContent.includes("BuildVerify")`); got != "false" {
 		t.Error(".o-meta textContent still contains the run-together stage legend")
-	}
-}
-
-// inconclusiveBoard builds four live items in one KR: a Verify failure that is really a retry in progress, a
-// Merge failure held on a node, a genuine terminal Review failure, and a Verify failure held under L2/L3 triage
-// (which must still read red "Failed", not "Re-verifying", since it will not resolve on its own).
-func inconclusiveBoard() domain.BoardView {
-	view := workBoard([]wObj{{title: "Post-merge waits", krs: []wKR{{title: "K", items: []wItem{
-		{state: domain.DossierOpen, title: "Re-verifying item"},
-		{state: domain.DossierOpen, title: "Node-held item"},
-		{state: domain.DossierOpen, title: "Truly failed item"},
-		{state: domain.DossierOpen, title: "L2-held verify failure"},
-	}}}}})
-	rows := view.Lanes[0].KeyResults[0].Rows
-
-	rows[0].Pipeline[0] = domain.PipelineStep{Stage: domain.StageWork, Status: domain.PipelinePassed, Attempts: 1}
-	rows[0].Pipeline[1] = domain.PipelineStep{Stage: domain.StageVerify, Status: domain.PipelineFailed, Attempts: 2}
-	rows[0].Headline = headlineOf(rows[0].Pipeline, domain.WaitNone)
-	rows[0].Headline.FailureDisposition = "reverifying"
-
-	for i := 0; i < 4; i++ {
-		rows[1].Pipeline[i] = domain.PipelineStep{Stage: rows[1].Pipeline[i].Stage, Status: domain.PipelinePassed, Attempts: 1}
-	}
-	rows[1].Pipeline[4] = domain.PipelineStep{Stage: domain.StageMerge, Status: domain.PipelineFailed, Attempts: 1}
-	rows[1].WaitingOn = domain.WaitNode
-	rows[1].Headline = headlineOf(rows[1].Pipeline, domain.WaitNode)
-	rows[1].Headline.FailureDisposition = "waitingNode"
-
-	rows[2].Pipeline[2] = domain.PipelineStep{Stage: domain.StageReview, Status: domain.PipelineFailed, Attempts: 1}
-	rows[2].Headline = headlineOf(rows[2].Pipeline, domain.WaitNone)
-
-	rows[3].Pipeline[0] = domain.PipelineStep{Stage: domain.StageWork, Status: domain.PipelinePassed, Attempts: 1}
-	rows[3].Pipeline[1] = domain.PipelineStep{Stage: domain.StageVerify, Status: domain.PipelineFailed, Attempts: 1}
-	rows[3].WaitingOn = domain.WaitL2
-	rows[3].Headline = headlineOf(rows[3].Pipeline, domain.WaitL2)
-
-	view.InFlight = inFlightOf(view.Lanes)
-	return view
-}
-
-// TestWorkNowStripDistinguishesInconclusiveFromFailed: the Now strip names what L0 is actually
-// waiting on (a retry, a held node) instead of flattening every failed headline to red "Failed"; red "Failed"
-// stays for the one item whose failure will not resolve itself.
-func TestWorkNowStripDistinguishesInconclusiveFromFailed(t *testing.T) {
-	t.Parallel()
-	h := newWorkShell(t, inconclusiveBoard())
-	browser, cancel := workBrowser(t)
-	defer cancel()
-	js := func(expr string) string { return browser.EvalString(t, `String((() => { `+expr+` })())`) }
-	setViewport(t, browser, 1280, 900, false)
-	browser.Navigate(t, h.srv.URL+"/#/work")
-	browser.Wait(t, `document.querySelectorAll(".now-row").length === 4`)
-	browser.AssertClean(t)
-
-	if got := js(`return [...document.querySelectorAll(".now-row")].map((r) => r.querySelector(".now-phrase").textContent).join("|")`); got != "Re-verifying|Waiting for node|Failed · Review|Failed · Verify" {
-		t.Errorf("Now strip phrases = %q", got)
-	}
-	if got := js(`const colour = (sel) => getComputedStyle(document.querySelector(sel + " .now-phrase")).color;
-		const failedColour = colour('.now-row[data-hl="failed"]');
-		const other = [...document.querySelectorAll('.now-row:not([data-hl="failed"]) .now-phrase')].every((n) => getComputedStyle(n).color !== failedColour);
-		return [document.querySelectorAll('.now-row[data-hl="failed"]').length, other].join()`); got != "2,true" {
-		t.Errorf("red Failed colour leaked onto a non-failed row: %s", got)
 	}
 }
 

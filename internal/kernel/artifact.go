@@ -65,6 +65,15 @@ func (s *service) NodeArtifact(ctx context.Context, actor domain.Principal, sha2
 }
 
 func (s *service) ArtifactContent(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error) {
+	artifact, body, err := s.artifactBody(ctx, sha256)
+	if err != nil {
+		return domain.Artifact{}, nil, err
+	}
+	return artifact, []byte(redact(string(body))), nil
+}
+
+// artifactBody reads and checks an artifact. The caller redacts what it shows of it.
+func (s *service) artifactBody(ctx context.Context, sha256 domain.Hash) (domain.Artifact, []byte, error) {
 	if !validHash(sha256) {
 		return domain.Artifact{}, nil, invalid("invalid artifact hash")
 	}
@@ -89,5 +98,5 @@ func (s *service) ArtifactContent(ctx context.Context, sha256 domain.Hash) (doma
 	if !ok || domain.SHA256Hex(content) != sha256 || int64(len(content)) != artifact.Size {
 		return domain.Artifact{}, nil, cas.ErrDigestMismatch
 	}
-	return artifact, []byte(redact(string(body))), nil
+	return artifact, body, nil
 }

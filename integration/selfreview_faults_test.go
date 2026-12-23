@@ -613,7 +613,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 	nowView := decodeJSON[struct {
 		ContractVersion int                 `json:"contract_version"`
 		DetectorAlerts  domain.Reading[int] `json:"detector_alerts"`
-	}](t, p.runJSON("now"))
+	}](t, p.runJSON("status"))
 	equal(t, "now v3 contract", nowView.ContractVersion, domain.ReadContractVersion)
 	if nowView.DetectorAlerts.Value == nil {
 		t.Fatalf("expected measured detector_alerts in now view: %+v", nowView.DetectorAlerts)
@@ -692,7 +692,7 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 
 	// Observe another maintenance cycle before checking the proposal count.
 	lastScan := func() time.Time {
-		repos := readValue(t, "repositories", cliJSON[cliNow](p, "now").Repositories)
+		repos := readValue(t, "repositories", cliJSON[cliNow](p, "status").Repositories)
 		return readValue(t, "last successful scan", repos[0].LastSuccess)
 	}
 	previousScan := lastScan()

@@ -68,13 +68,11 @@ func TestNodeRetireCLIAndViews(t *testing.T) {
 	if _, err := svc.AuthenticateToken(ctx, retiring.TokenHash); !errors.Is(err, kernel.ErrForbidden) {
 		t.Fatalf("idle node token authentication = %v, want ErrForbidden", err)
 	}
-	for _, view := range []string{"now", "team"} {
-		if out := run(0, view); strings.Contains(out, retiringID) || !strings.Contains(out, activeID) {
-			t.Fatalf("%s should show only the active node, output = %q", view, out)
-		}
-		if out := run(0, view, "--all"); !strings.Contains(out, retiringID) || !strings.Contains(out, activeID) || !strings.Contains(out, "retired") {
-			t.Fatalf("%s --all should show both nodes and mark retirement, output = %q", view, out)
-		}
+	if out := run(0, "team"); strings.Contains(out, retiringID) || !strings.Contains(out, activeID) {
+		t.Fatalf("team should show only the active node, output = %q", out)
+	}
+	if out := run(0, "team", "--all"); !strings.Contains(out, retiringID) || !strings.Contains(out, activeID) || !strings.Contains(out, "retired") {
+		t.Fatalf("team --all should show both nodes and mark retirement, output = %q", out)
 	}
 
 	startTestWatcher(t, home, &operator{l0: svc, actor: testActor, clock: clock}, nil)

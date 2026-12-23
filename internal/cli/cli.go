@@ -45,7 +45,7 @@ Commands:
   okr prune                 List or remove (--apply) orphaned Objective/KR records
   alias set                 Set or clear a short alias on an Objective, KR, or dossier
   kr add                    Create a Key Result
-  dossier add|show          Create or inspect a dossier view
+  dossier add|show          Create a dossier, or print its view as JSON
   dossier retitle <D>       Edit a dossier title (--title) or due date (--due)
   dossier fold <child>      Fold a cancelled or superseded dossier into its parent (--into)
   repo add|bind             Register a checkout (--since|--all) or bind a local ref
@@ -72,7 +72,8 @@ Commands:
   genome export|import      Share a policy pack
   genome rollback           Roll back router_state or policy_pack
   autonomy show|set         Read or set the autonomy envelope and taxonomy (human only)
-  now                       Read the Now projection (--unclaimed, --all)
+  status                    Show what needs you, stopped, runs or waits, and the quota (--all, --since TIME)
+  show <dossier>            Show one item: where it stands, why it stopped, and its history
   goals                     Read the Goals & Dependencies projection
   efficiency                Read the Efficiency projection
   evolution                 Read the Evolution projection

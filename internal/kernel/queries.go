@@ -323,9 +323,11 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 		}
 		var wait *domain.DossierWait
 		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
-			if err := markVendorWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf); err != nil {
+			held, err := vendorWaits(ctx, r, map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf)
+			if err != nil {
 				return domain.DossierView{}, err
 			}
+			markVendorWaits(waits[:1], held)
 			if err := markCapabilityWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
 				return domain.DossierView{}, err
 			}
@@ -553,13 +555,9 @@ func (s *service) NowAll(ctx context.Context) (domain.NowView, error) {
 }
 
 func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error) {
-	return read(ctx, s.viewDB(), func(r store.Reader) (domain.NowView, error) {
+	view, err := read(ctx, s.viewDB(), func(r store.Reader) (domain.NowView, error) {
 		asOf := utc(s.clock.Now())
-		dossiers, err := r.Dossiers(ctx)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		runs, err := r.Runs(ctx, nil)
+		w, err := s.readWork(ctx, r, asOf, domain.EventObservationRecorded, domain.EventUnclaimedDetected)
 		if err != nil {
 			return domain.NowView{}, err
 		}
@@ -576,63 +574,24 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 		if err != nil {
 			return domain.NowView{}, err
 		}
-		asks, err := r.Asks(ctx, nil)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		rows, err := r.Audit(ctx, store.AuditFilter{Kinds: []domain.EventKind{
-			domain.EventDossierCreated, domain.EventDossierStateChanged, domain.EventDossierWaitingChanged,
-			domain.EventDossierAutoParked, domain.EventDossierSteered, domain.EventDependencyChanged, domain.EventDossierFirstSet, domain.EventIntentRevised,
-			domain.EventObservationRecorded, domain.EventUnclaimedDetected, domain.EventRunCompleted,
-		}})
-		if err != nil {
-			return domain.NowView{}, err
-		}
-
-		goals, err := loadGoals(ctx, r, dossiers, nil, asOf)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		active := describeRuns(activeRuns(runs), goals.DAG)
-		sideEffects, err := r.SideEffects(ctx, nil)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		unclaimed := unclaimedItems(items, observations, repos, rows, metrics.DeliveredCommits(sideEffects, rows), asOf)
+		active := describeRuns(activeRuns(w.runs), w.goals.DAG)
+		unclaimed := unclaimedItems(items, observations, repos, w.rows, metrics.DeliveredCommits(w.effects, w.rows), asOf)
 		status := make([]domain.RepositoryStatus, 0, len(repos))
 		for _, repo := range repos {
 			status = append(status, repo.ScanStatus(asOf, s.cfg.ScanInterval))
-		}
-		claims, err := r.PathClaims(ctx, nil)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		byDossier := indexDossiers(dossiers)
-		holds, err := runHolds(ctx, r, byDossier, runs, claims, asOf)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-
-		waits := dossierWaits(dossiers, rows, asks, sideEffects, holds)
-		if err := markVendorWaits(ctx, r, waits, byDossier, runs, asOf); err != nil {
-			return domain.NowView{}, err
-		}
-		if err := markCapabilityWaits(ctx, r, waits, byDossier); err != nil {
-			return domain.NowView{}, err
 		}
 
 		view := domain.NowView{
 			ContractVersion: domain.ReadContractVersion,
 			AsOf:            asOf,
-			Deadlines:       dueEntries(goals),
-			Waiting:         domain.Measured(waits, asOf),
+			Status:          statusLines(w),
+			Deadlines:       dueEntries(w.goals),
+			Waiting:         domain.Measured(w.waits, asOf),
 			ActiveRuns:      domain.Measured(active, asOf),
 			Unclaimed:       domain.Measured(unclaimed, asOf),
 			Repositories:    domain.Measured(status, asOf),
 			DetectorAlerts:  domain.Unavailable[int]("phase_2_detector_catalog", asOf),
 		}
-
-		inboxReader := r
 		if s.cfg.Audit != nil {
 			open := domain.AlertOpen
 			alerts, err := r.Alerts(ctx, &open)
@@ -640,42 +599,44 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 				return domain.NowView{}, err
 			}
 			view.DetectorAlerts = domain.Measured(audit.CountDetectorAlerts(alerts), asOf)
-		} else if !s.fleetMode() {
-			inboxReader = localInboxReader{r}
 		}
-		if err := routeAsks(ctx, r, asks, asOf); err != nil {
-			return domain.NowView{}, err
-		}
-		for _, a := range asks {
+		for _, a := range w.asks {
 			if a.SupervisorSince != nil {
 				view.SupervisorAsks = append(view.SupervisorAsks, a)
 			}
 		}
-		groups, err := s.inboxRouter().Aggregate(ctx, ownerInboxReader{inboxReader, asks}, asOf)
-		if err != nil {
-			return domain.NowView{}, err
-		}
-		groups = append([]domain.InboxGroup{}, groups...)
+		groups := append([]domain.InboxGroup{}, w.groups...)
 		for i := range groups {
 			groups[i].Findings = slices.Clone(groups[i].Findings)
 			normalizeFindingEvidence(groups[i].Findings)
 			for _, id := range groups[i].DossierIDs {
-				if d, ok := byDossier[id]; ok && d.Handle.Handle != "" {
+				if d, ok := w.byID[id]; ok && d.Handle.Handle != "" {
 					groups[i].DossierHandles = append(groups[i].DossierHandles, d.Handle.Handle)
 				}
 			}
 		}
 		view.Inbox = domain.Measured(groups, asOf)
 
-		if err := s.loadCapacity(ctx, r, &view, runs, asOf, all); err != nil {
+		if err := s.loadCapacity(ctx, r, &view, w.runs, asOf, all); err != nil {
 			return view, err
 		}
 		if pools := view.Pools.Value; pools != nil && len(*pools) > 0 {
-			view.PoolProfiles = poolProfileHeadlines(*pools, runs, byDossier, asOf)
+			view.Status = append(view.Status, quotaLines(*pools)...)
+			view.PoolProfiles = poolProfileHeadlines(*pools, w.runs, w.byID, asOf)
 		}
 		view.Coverage = coverageGaps(view)
 		return view, nil
 	})
+	s.explain(ctx, view.Status)
+	return view, err
+}
+
+// inboxGroups reads the inbox. A local ledger without audit shows only what it can raise itself.
+func (s *service) inboxGroups(ctx context.Context, r store.Reader, at time.Time) ([]domain.InboxGroup, error) {
+	if s.cfg.Audit == nil && !s.fleetMode() {
+		r = localInboxReader{r}
+	}
+	return s.inboxRouter().Aggregate(ctx, r, at)
 }
 
 func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain.NowView, runs []domain.Run, asOf time.Time, all bool) error {
@@ -710,21 +671,9 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	view.NodeHealth = nodeHealth
 	view.TargetVersion = s.targetVersion()
 
-	pools, err := r.Pools(ctx, nil)
+	pools, err := s.poolReadings(ctx, r, asOf)
 	if err != nil {
 		return err
-	}
-	if s.cfg.Broker != nil {
-		pools = s.cfg.Broker.Snapshot(pools, asOf)
-	}
-	pools = append([]domain.PoolSnapshot{}, pools...)
-	for i := range pools {
-		p := &pools[i]
-		p.Models = append([]string{}, p.Models...)
-		p.ModelCapabilities = domain.CloneModelCapabilities(p.ModelCapabilities)
-		p.AllowedRepos = append([]domain.ID{}, p.AllowedRepos...)
-		completePoolReading(&p.RemainingUnits, asOf, "remaining pool units unavailable")
-		completePoolReading(&p.RemainingFraction, asOf, "remaining pool quota fraction unavailable")
 	}
 	activePools := activeNodePools(pools, retired)
 	view.Quota = buildQuotaReading(activePools, asOf)
@@ -740,6 +689,26 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	view.Budget = budget
 	view.BudgetCapped = capped
 	return nil
+}
+
+func (s *service) poolReadings(ctx context.Context, r store.Reader, asOf time.Time) ([]domain.PoolSnapshot, error) {
+	pools, err := r.Pools(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg.Broker != nil {
+		pools = s.cfg.Broker.Snapshot(pools, asOf)
+	}
+	pools = append([]domain.PoolSnapshot{}, pools...)
+	for i := range pools {
+		p := &pools[i]
+		p.Models = append([]string{}, p.Models...)
+		p.ModelCapabilities = domain.CloneModelCapabilities(p.ModelCapabilities)
+		p.AllowedRepos = append([]domain.ID{}, p.AllowedRepos...)
+		completePoolReading(&p.RemainingUnits, asOf, "remaining pool units unavailable")
+		completePoolReading(&p.RemainingFraction, asOf, "remaining pool quota fraction unavailable")
+	}
+	return pools, nil
 }
 
 func completePoolReading[T any](reading *domain.Reading[T], asOf time.Time, reason string) {
@@ -1471,18 +1440,13 @@ func vendorWaits(ctx context.Context, r store.Reader, byDossier map[domain.ID]do
 
 // markVendorWaits names the vendor a queued review waits for on each delivered item that has no
 // more specific wait. An audit does not hold its item, so its wait is not the item's.
-func markVendorWaits(ctx context.Context, r store.Reader, waits []domain.DossierWait, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) error {
-	held, err := vendorWaits(ctx, r, byDossier, runs, now)
-	if err != nil {
-		return err
-	}
+func markVendorWaits(waits []domain.DossierWait, held map[queuedStage]string) {
 	for i, w := range waits {
 		vendor := held[queuedStage{w.DossierID, domain.RunReviewer}]
 		if vendor != "" && w.Detail != nil && w.Detail.Token == acceptanceReview {
 			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: dispatch.VendorWaitPrefix + vendor}
 		}
 	}
-	return nil
 }
 
 // CapabilityWaitPrefix precedes the required capabilities that no live node offers.

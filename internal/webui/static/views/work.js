@@ -105,6 +105,14 @@ function pick(c, stage = "") {
   modules().then((m) => m.openItem?.(W.ctx, c.handle, stage, false, m.locate?.(W.view, c.handle)));
 }
 
+// pickLine opens what a status line is about: its item (at the stage that stopped it), its Ask, the fleet for quota, else the inbox.
+function pickLine(line, c) {
+  if (c) return void pick(c, line.group === "stopped" ? line.stage : "");
+  window.location.hash = line.handle ? `#/work/${encodeURIComponent(line.handle)}`
+    : line.why === "ask" ? `#/now?ask=${encodeURIComponent(line.ref)}`
+      : line.group === "quota" ? "#/fleet" : "#/activity";
+}
+
 // ---- prefetch and the stage preview --------------------------------------------------------------------
 
 const asked = new Map();
@@ -297,12 +305,11 @@ function paint(view, budget, fx) {
   W.scopeBar.querySelector('[data-scope="archived"]').textContent = t("work.scope.archived", { n: archived });
   W.scopeBar.hidden = archived === 0 && W.scope === "open";
   W.empty.hidden = lanes.length > 0;
-  const inFlight = (view.in_flight || []).map((id) => W.cells.get(id)).filter(Boolean);
   if (W._lastLandedView !== view) {
     W._lastLandedView = view;
     W._lastLandedText = lastLandedText(view);
   }
-  patchNow(W.now, W.nowEmpty, inFlight, W._lastLandedText, fx, (c) => pick(c));
+  patchNow(W.now, W.nowEmpty, view.status || [], W.cells, view.as_of, W._lastLandedText, fx, pickLine);
   const left = { n: budget };
   let complete = true;
   const plans = lanes.map((lane) => {
@@ -458,7 +465,7 @@ function onKey(e) {
   const c = W.cells.get(W.selected);
   const blocks = [...W.tree.querySelectorAll(".o-block")];
   if (e.key === "n") {
-    const rows = [...W.now.querySelectorAll(".now-row")];
+    const rows = [...W.now.querySelectorAll(".now-group[open] .now-row")].filter((r) => r._cell);
     const at = rows.findIndex((r) => r._cell?.dossier_id === W.selected);
     const next = rows[(at + 1) % rows.length];
     if (next) { pick(next._cell); next.scrollIntoView({ block: "center", behavior: "auto" }); next.focus({ preventScroll: true }); }
@@ -497,7 +504,7 @@ function build(root, ctx) {
   const scopeBar = el("div", { class: "work-scope", role: "group", "aria-label": t("work.scope.label"), hidden: true },
     ["open", "archived"].map((s) => el("button", { type: "button", class: "scope-btn", dataset: { scope: s }, "aria-pressed": String(s === "open"), on: { click: () => setScope(s) } })));
   rail.append(scopeBar);
-  const now = el("div", { class: "now-rows" });
+  const now = el("div", { class: "now-groups" });
   const nowEmpty = el("p", { class: "now-empty muted" });
   const nowExpand = el("button", { type: "button", class: "btn btn-sm now-expand", on: { click: () => toggleExpandAll() } }, t("work.now.expandAll"));
   const nowStrip = el("div", { class: "now-strip" },

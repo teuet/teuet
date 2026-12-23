@@ -111,7 +111,8 @@ func TestL3WaitRetriesGatewayErrorsWithinBudget(t *testing.T) {
 		}
 		jsonResult(w, domain.WaitInboxResult{
 			Owner: "alice", Cursor: 9, TimedOut: false,
-			Asks: []domain.Ask{{ID: "ask-1", Kind: "clarify", Question: "which repo?"}},
+			Asks:   []domain.Ask{{ID: "ask-1", Kind: "clarify", Question: "which repo?"}},
+			Status: []domain.StatusLine{{Group: domain.StatusNeedsYou, Ref: "ask-1", Title: "which repo?", Why: "ask", Next: "answer"}},
 		})
 	}))
 	defer server.Close()

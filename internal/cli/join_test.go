@@ -137,8 +137,7 @@ func TestNeverStartedNodeNotUnhealthy(t *testing.T) {
 		ID: "node-lost", Owner: "bob", QuotaSharing: domain.QuotaOwnOnly,
 		LastHeartbeat: measured(testTime.Add(-time.Hour)), LostAt: &testTime,
 	}
-	view := domain.NowView{ContractVersion: domain.ReadContractVersion, AsOf: testTime, Nodes: measured([]domain.NodeStatus{never, stale})}
-	text := formatNowWithOptions(encodeNow(view), false)
+	text := formatTeam(domain.TeamView{AsOf: testTime, Nodes: []domain.NodeStatus{never, stale}})
 
 	wantNew := "not started yet; run `teuet node run` (or `teuet node service install`)"
 	var newLine, lostLine string

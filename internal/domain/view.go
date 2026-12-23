@@ -209,6 +209,7 @@ type DueEntry struct {
 
 // NowView is the L0-computed CLI read model (SPEC §1.3 K4, §14.1–§14.2).
 type NowView struct {
+	Status          []StatusLine                `json:"status"`
 	Deadlines       []DueEntry                  `json:"deadlines,omitempty"`
 	ContractVersion int                         `json:"contract_version"`
 	AsOf            time.Time                   `json:"as_of"`
@@ -652,10 +653,8 @@ type BoardView struct {
 	Stages          []BoardStageCount `json:"stages"`
 	Lanes           []BoardLane       `json:"lanes"`
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
-	Archived []BoardLane `json:"archived"`
-	// InFlight lists dossier ids that are not landed, cancelled, or parked and carry a non-pending
-	// headline, ordered needs-human, failed, running, waiting, then handle order (SPEC §5.2 item 5).
-	InFlight []ID `json:"in_flight"`
+	Archived []BoardLane  `json:"archived"`
+	Status   []StatusLine `json:"status"`
 }
 
 // MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).
@@ -924,4 +923,5 @@ type WaitInboxResult struct {
 	Alerts          []Alert         `json:"alerts,omitempty"`
 	Findings        []AuditFinding  `json:"findings,omitempty"`
 	Dossier         *Dossier        `json:"dossier,omitempty"`
+	Status          []StatusLine    `json:"status,omitempty"` // the lines of the status for what matched
 }

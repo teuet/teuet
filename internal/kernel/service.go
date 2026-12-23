@@ -58,6 +58,8 @@ type service struct {
 	// (SPEC §4.5). It is lost with L0, which then waits for the next heartbeat.
 	processGoneMu sync.Mutex
 	processGone   map[domain.ID]map[domain.ID]bool
+	// failures holds what the evidence of each failed check says, by its hash (see explain).
+	failures sync.Map
 	// runLimits holds each node's latest heartbeated run-capacity limit line (transient, not in DB).
 	runLimitsMu sync.Mutex
 	runLimits   map[domain.ID]string
