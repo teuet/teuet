@@ -31,6 +31,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Reviewers reject only for an unmet goal or check, or when ordinary use fails, loses data or
   weakens security; a further round judges only what changed. Ledgers with the original text get it too.
+- L0 assigns agents and machines in item order. Fleet and `teuet status` show the machine total and its cause. Set or lift a cap with `teuet limit node/<ID> <n>|none`.
+- **Breaking** — Upgrade nodes and L0 together. Heartbeats and lease requests carry `capacity`. Ordinary pulls no longer select roles.
+
 - Apply the steer correction limit (2 per 30 minutes per author and item) only to approach or goal corrections that end a leased run or take back a review-approved delivery. Refusals report when the next correction is accepted and suggest `teuet say` to reach a running worker without ending it. Removed the intent-consolidation question.
 - Learned routing now defaults to recording only: observations are written without publishing a learned router version or rollback and without changing the static model order, even after the cold start or if a learned version was already published. `teuet node doctor` and the Evolution view report recording only; switch it on with `teuet autonomy set --learned-routing on`.
 

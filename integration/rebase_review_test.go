@@ -39,9 +39,11 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			check(t, err)
 			actor := nodePrincipal(node.ID)
 			pull := func(role domain.RunRole) kernel.PullLeaseResult {
-				res, err := f.l0.PullLease(t.Context(), actor, kernel.PullLeaseRequest{
-					NodeID: node.ID, OnlyRoles: []domain.RunRole{role},
-				})
+				req := kernel.PullLeaseRequest{NodeID: node.ID}
+				if role == domain.RunReviewer {
+					req.Target = &dispatch.AcceptanceTarget{Role: role, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: f.dossier(d.ID).Delivery.ArtifactSHA256}
+				}
+				res, err := f.l0.PullLease(t.Context(), actor, req)
 				check(t, err)
 				return res
 			}
@@ -147,7 +149,11 @@ func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
 			})
 			equal(t, "fresh reviewer leased", pull(domain.RunReviewer).Leased, name != "unchanged")
 			if name == "unchanged" {
-				equal(t, "new delivery needs fresh probe", pull(domain.RunMerge).Leased, false)
+				for _, run := range f.runs(d.ID) {
+					if run.Role == domain.RunMerge && run.EndedAt == nil {
+						t.Fatal("new delivery needs fresh probe")
+					}
+				}
 				f.passRequiredChecks(node.ID, current)
 				equal(t, "merge leased after fresh probe", pull(domain.RunMerge).Leased, true)
 			}

@@ -343,7 +343,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		nodeagent.Config{
 			NodeConfig: cfg.NodeConfig, NodeID: cfg.NodeID, CASRoot: casDir, StateDir: stateDir,
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
-			MergeConcurrency: 1, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
+			Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
 			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
 			PrepareRepoRoots: func(ctx context.Context, roots map[domain.ID]string) (map[domain.ID]string, error) {
 				if len(roots) == 0 {

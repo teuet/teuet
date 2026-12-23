@@ -60,32 +60,15 @@ func (s *service) readWork(ctx context.Context, r store.Reader, asOf time.Time, 
 	if w.effects, err = r.SideEffects(ctx, nil); err != nil {
 		return w, err
 	}
-	claims, err := r.PathClaims(ctx, nil)
-	if err != nil {
-		return w, err
-	}
 	if w.facts, err = collectFacts(ctx, r, w.dossiers, w.runs); err != nil {
 		return w, err
 	}
-	held, err := vendorWaits(ctx, r, w.byID, w.runs, asOf)
+	holds, err := s.runHolds(ctx, r, w.runs, w.facts, asOf)
 	if err != nil {
 		return w, err
-	}
-	for stage, vendor := range held {
-		switch f := w.facts[stage.dossier]; stage.role {
-		case domain.RunReviewer:
-			f.reviewNot = vendor
-		case domain.RunAuditor:
-			f.auditNot = vendor
-		}
 	}
 	mergeFoldedFacts(w.dossiers, w.facts)
-	holds, err := runHolds(ctx, r, w.byID, w.runs, claims, asOf)
-	if err != nil {
-		return w, err
-	}
 	w.waits = dossierWaits(w.dossiers, w.rows, w.asks, w.effects, holds)
-	markVendorWaits(w.waits, held)
 	if err = markCapabilityWaits(ctx, r, w.waits, w.byID); err != nil {
 		return w, err
 	}
@@ -265,7 +248,7 @@ func blockers(line domain.StatusLine, d domain.Dossier) []domain.ID {
 		return nil
 	case line.WaitingOn == domain.WaitDeps:
 		return d.Holding()
-	case line.Detail != nil && line.Detail.Ref != "":
+	case line.Detail != nil && line.Detail.Ref != "" && !strings.HasPrefix(line.Detail.Token, LimitWaitPrefix):
 		return []domain.ID{line.Detail.Ref}
 	}
 	return nil

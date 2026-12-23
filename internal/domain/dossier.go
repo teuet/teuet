@@ -375,9 +375,9 @@ type Order struct {
 	Setting
 }
 
-// RunLimit is the most worker runs of one key result or runtime at the same time (SPEC §7.3).
+// RunLimit caps model runs of a node or worker runs of one key result or runtime at the same time (SPEC §7.3).
 type RunLimit struct {
-	Scope ID  `json:"scope"` // key result ID or runtime name
+	Scope ID  `json:"scope"` // key result ID, runtime name or node/<id>
 	Max   int `json:"max"`
 	Setting
 }

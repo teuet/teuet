@@ -165,10 +165,7 @@ type agent struct {
 	inFlightWorkers    int
 	settledRuns        map[domain.ID]bool // active model runs whose memory use a reading shows
 	activeVerifiers    int
-	activeMerges       int
-	workerNotify       chan struct{}
-	verifierNotify     chan struct{}
-	mergeNotify        chan struct{}
+	workReady          chan struct{}
 	pools              map[domain.ID]domain.PoolSnapshot // L0's answer to the last probe of each pool
 
 	// Live node.json watch state: reloadMu is held by the one reload in flight, reloads waits for it; configError is
@@ -194,10 +191,6 @@ type agent struct {
 	// activeRuns is the node-local list of runs this node is currently executing, for
 	// `teuet node runs`/`teuet node attach`; nil disables it (attach.go).
 	activeRuns *activeRunRegistry
-
-	// idle, verifierIdle and mergeIdle coordinate PullLease backoff and coalescing per
-	// slot class while idle (SPEC §4.1, §8.3); see idle_poll.go.
-	idle, verifierIdle, mergeIdle *idlePoll
 
 	// hostL3 keeps cfg.HostL3's session alive, when set (SPEC §8.3); see
 	// host_l3.go. nil when the node is not hosting an L3 for anyone.
@@ -260,9 +253,6 @@ func New(
 	if cfg.Concurrency < 0 {
 		cfg.Concurrency = 0
 	}
-	if cfg.MergeConcurrency < 0 {
-		cfg.MergeConcurrency = 0
-	}
 	if clock == nil {
 		clock = wallClock{}
 	}
@@ -295,17 +285,12 @@ func New(
 		failed:             failed,
 		concurrency:        cfg.Concurrency,
 		verifierConfigured: cfg.VerifierConcurrency,
-		workerNotify:       make(chan struct{}),
-		verifierNotify:     make(chan struct{}),
-		mergeNotify:        make(chan struct{}),
+		workReady:          make(chan struct{}, 1),
 		pools:              make(map[domain.ID]domain.PoolSnapshot),
 		probeSync:          make(chan struct{}, 1),
 		registry:           newProcessRegistry(cfg.StateDir),
 		activeRuns:         newActiveRunRegistry(cfg.StateDir),
 		instance:           rand.Text(),
-		idle:               newIdlePoll(),
-		verifierIdle:       newIdlePoll(),
-		mergeIdle:          newIdlePoll(),
 	}
 	a.initConfigWatch()
 	if cfg.HostL3 != nil {
@@ -598,7 +583,7 @@ func (a *agent) requalifyFailed(ctx context.Context) error {
 		qualifiedAny = true
 	}
 	if qualifiedAny {
-		a.resetLeasePolls()
+		a.wakePoll()
 	}
 	return errors.Join(errs...)
 }
@@ -717,7 +702,7 @@ func (a *agent) probeSpecCtx(probeCtx, reportCtx context.Context, spec RuntimeSp
 	}
 	a.mu.Lock()
 	a.pools[spec.PoolID] = snapshot
-	notifySlotLocked(&a.workerNotify)
+	a.wakePoll()
 	a.mu.Unlock()
 	if reset := quotaResetFromProbe(req, snapshot); reset != nil {
 		a.noteQuotaReset(spec.PoolID, *reset)
@@ -1055,14 +1040,8 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 	// responsibility, and it must not start claiming work while one might still be
 	// running unsupervised.
 	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	req := kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target}
-	capacity := a.admitRun()
-	if capacity.Allowed {
-		defer a.release(&a.inFlightWorkers, &a.workerNotify)
-	} else {
-		req.OnlyRoles = []domain.RunRole{domain.RunVerifier, domain.RunMerge} // these wait for no model
-	}
-	pull, err := a.pullLease(ctx, req)
+	capacity, room := a.capacity()
+	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Target: target, Capacity: room})
 	if err != nil {
 		return false, err
 	}
@@ -1072,14 +1051,21 @@ func (a *agent) pullAndRun(ctx context.Context, target *dispatch.AcceptanceTarge
 		}
 		return false, nil
 	}
+	defer a.countRun(pull.Run.Role)()
+	return true, a.runClaimedLease(ctx, pull)
+}
+
+func (a *agent) runClaimedLease(ctx context.Context, pull kernel.PullLeaseResult) error {
 	receipt, err := a.runLeasedRun(ctx, *pull.Run, pull)
 	if errors.Is(err, errRunEnded) {
-		return true, nil
+		return nil
 	}
 	if err != nil {
-		return true, err
+		return err
 	}
-	return true, a.recordReceipt(ctx, receipt)
+	err = a.recordReceipt(ctx, receipt)
+	_, _ = a.reportReserved(ctx, pull.Run.Runtime)
+	return err
 }
 
 var errRunEnded = errors.New("run ended in the ledger")
@@ -1281,7 +1267,7 @@ func transientNetworkError(err error) bool {
 }
 
 // acquireAdapter gives a run an adapter process of its own. An adapter runs one
-// operation at a time, so while another slot's run holds the qualified adapter this
+// operation at a time, so while another run holds the qualified adapter this
 // run starts another process of the same qualified command, closed when it ends.
 func (a *agent) acquireAdapter(ctx context.Context, name string, qualified plugin.Runtime, spec RuntimeSpec) (plugin.Runtime, func(), error) {
 	a.mu.Lock()
@@ -2870,7 +2856,7 @@ func (a *agent) settleRun(id domain.ID) {
 			a.settledRuns = make(map[domain.ID]bool)
 		}
 		a.settledRuns[id] = true
-		notifySlotLocked(&a.workerNotify)
+		a.wakePoll()
 	}
 	a.mu.Unlock()
 }
@@ -3003,10 +2989,16 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	a.mu.Lock()
 	a.heartbeats++
 	heartbeat := a.heartbeats
-	poolIDs := make([]domain.ID, 0, len(a.specs))
-	for _, name := range slices.Sorted(maps.Keys(a.specs)) {
-		if id := a.specs[name].PoolID; id != "" {
-			poolIDs = append(poolIDs, id)
+	// A reload may already have probed a new pool. Sending the old set
+	// would retire it and erase its probe before the next heartbeat.
+	var poolIDs []domain.ID
+	if a.reloadMu.TryLock() {
+		a.reloadMu.Unlock()
+		poolIDs = make([]domain.ID, 0, len(a.specs))
+		for _, name := range slices.Sorted(maps.Keys(a.specs)) {
+			if id := a.specs[name].PoolID; id != "" {
+				poolIDs = append(poolIDs, id)
+			}
 		}
 	}
 	// L0 retires a pool that is missing here and forgets its probe.
@@ -3035,12 +3027,12 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	runtimes := a.heartbeatRuntimes()
-	var runLimit string
+	var room *domain.NodeCapacity
 	if hosting {
 		// The separate hosted service cannot declare the worker's pools unavailable.
 		poolIDs, runtimes = nil, nil
 	} else if !draining {
-		runLimit = a.runCapacity().Reason
+		_, room = a.capacity()
 	}
 	res, err := a.client.Heartbeat(ctx, kernel.HeartbeatRequest{
 		PoolIDs:     poolIDs,
@@ -3057,7 +3049,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		Roots:       a.rootReport(),
 		Upgrade:     upgrade,
 		ConfigError: configErr,
-		RunLimit:    runLimit,
+		Capacity:    room,
 	})
 	if err != nil {
 		return err
@@ -3081,6 +3073,7 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 		a.upgradeFailure = nil
 	}
 	a.mu.Unlock()
+	a.wakePoll()
 	return nil
 }
 
@@ -3295,15 +3288,8 @@ func (a *agent) maybeStartRunHeartbeat(ctx context.Context) func() {
 // ErrUpgraded signals that the node installed an upgrade and drained its runs.
 var ErrUpgraded = errors.New("node upgraded")
 
-// Run executes the steady-state poll, probe, and heartbeat loops. Cancelling claimCtx
-// (the node's first SIGTERM/SIGINT) starts draining: every worker slot stops claiming
-// new leases immediately, while the heartbeat, probe, and worktree-GC loops and any
-// run already in flight keep going on runCtx. Draining ends, and Run returns nil, once
-// every slot has stopped (no more leases in flight); cancelling runCtx directly (a
-// second signal) or letting Config.DrainTimeout elapse while draining cancels any
-// still-running run exactly as a lost lease does today (SPEC §8.1, §8.3).
-// Ordinary leases run while CheckRunCapacity allows one more; verifier leases (SPEC §4.11, rule 4)
-// and merge leases (rule 5) have dedicated capacity.
+// Run stops pulling on claimCtx cancellation. Heartbeats and in-flight runs
+// continue until they finish, runCtx is cancelled or the drain timeout expires.
 func (a *agent) Run(claimCtx, runCtx context.Context) error {
 	if a.client == nil {
 		return errors.New("kernel client is required")
@@ -3328,14 +3314,10 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 
 	var runs sync.WaitGroup
 	if a.cfg.HostL3 == nil {
-		runs.Go(func() { a.pollWorkerLeases(claimCtx, runCtx, &runs) })
-		runs.Go(func() { a.pollVerifierLeases(claimCtx, runCtx, &runs) })
-		if a.cfg.MergeConcurrency > 0 {
-			runs.Go(func() { a.pollMergeLeases(claimCtx, runCtx, &runs) })
-		}
+		runs.Go(func() { a.pollLeases(claimCtx, runCtx, &runs) })
 	}
 	go func() {
-		// Draining is complete once claimCtx is cancelled and every poller and in-flight
+		// Draining is complete once claimCtx is cancelled and the poller and every in-flight
 		// run has finished (or runCtx was already cancelled).
 		<-claimCtx.Done()
 		runs.Wait()
@@ -3437,28 +3419,6 @@ func (a *agent) supersededLocked() bool {
 	return (a.Draining() || a.upgradePending.Load()) && a.observedInstance != "" && a.observedInstance != a.instance
 }
 
-var mergeOnlyRoles = []domain.RunRole{domain.RunMerge}
-
-// workerOnlyRoles restricts ordinary worker slots to merge runs while any
-// configured runtime is awaiting its first qualification check, or when
-// runtimes are configured and none are qualified yet (SPEC §8.1, §12.2).
-func (a *agent) workerOnlyRoles() []domain.RunRole {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.specs) == 0 {
-		return nil
-	}
-	if len(a.runtimes) == 0 {
-		return mergeOnlyRoles
-	}
-	for _, fr := range a.failed {
-		if fr.backoff == 0 {
-			return mergeOnlyRoles
-		}
-	}
-	return nil
-}
-
 // poolUnavailableLocked applies dispatch's own circuit rule to L0's last answers, so the node never
 // waits on a pool L0 would let recover.
 func (a *agent) poolUnavailableLocked() bool {
@@ -3470,12 +3430,6 @@ func (a *agent) poolUnavailableLocked() bool {
 	return len(a.specs) > 0
 }
 
-func (a *agent) runCapacity() RunCapacity {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.runCapacityLocked()
-}
-
 func (a *agent) readMachine() Machine {
 	if a.cfg.Machine != nil {
 		return a.cfg.Machine()
@@ -3483,147 +3437,74 @@ func (a *agent) readMachine() Machine {
 	return CurrentMachine()
 }
 
-// runCapacityLocked reads the machine under mu, so the reading is never older than the charges.
-func (a *agent) runCapacityLocked() RunCapacity {
-	return CheckRunCapacity(RunCapacityInput{
-		Configured:      a.concurrency,
-		Active:          a.inFlightWorkers,
-		Starting:        max(0, a.inFlightWorkers-len(a.settledRuns)),
-		Machine:         a.readMachine(),
-		PoolUnavailable: a.poolUnavailableLocked(),
-		HostingL3:       a.cfg.HostL3 != nil,
-	})
-}
-
-// admitRun grants and charges one model run if it may start. The caller releases the grant.
-func (a *agent) admitRun() RunCapacity {
+// Read memory and outstanding starts together so a new grant cannot slip between them.
+func (a *agent) capacity() (RunCapacity, *domain.NodeCapacity) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	capacity := a.runCapacityLocked()
-	if capacity.Allowed {
-		a.inFlightWorkers++
+	machine := a.readMachine()
+	c := CheckRunCapacity(RunCapacityInput{
+		Configured: a.concurrency, Active: a.inFlightWorkers, Starting: max(0, a.inFlightWorkers-len(a.settledRuns)),
+		Machine: machine, PoolUnavailable: a.poolUnavailableLocked(), HostingL3: a.cfg.HostL3 != nil,
+	})
+	if len(a.specs) > 0 && len(a.runtimes) == 0 && c.Allowed {
+		c = RunCapacity{Reason: "waiting for runtime qualification"}
 	}
-	return capacity
+	return c, &domain.NodeCapacity{Active: a.inFlightWorkers, More: c.More, Reason: c.Reason,
+		Verifying: a.activeVerifiers, Verifiers: max(0, effectiveVerifierLimit(a.verifierConfigured, machine.UsableCores())-a.activeVerifiers)}
 }
 
-// pollWorkerLeases pulls ordinary worker/reviewer/coordinator/auditor leases while admitRun
-// allows another run, spawning each claimed run on runs.
-func (a *agent) pollWorkerLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	exclude := []domain.RunRole{domain.RunVerifier}
-	a.pollClassLeases(claimCtx, runCtx, runs, a.idle, a.workerOnlyRoles, exclude, &a.inFlightWorkers, &a.workerNotify,
-		func() bool { return a.admitRun().Allowed })
-}
-
-// pollVerifierLeases pulls verifier leases up to verifier_concurrency in dedicated capacity (SPEC §4.11, rule 4).
-func (a *agent) pollVerifierLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	only := []domain.RunRole{domain.RunVerifier}
-	a.pollClassLeases(claimCtx, runCtx, runs, a.verifierIdle, func() []domain.RunRole { return only }, nil, &a.activeVerifiers, &a.verifierNotify, func() bool {
-		cores := a.readMachine().UsableCores()
+// Count the grant before the next pull, including while the goroutine is starting.
+func (a *agent) countRun(role domain.RunRole) func() {
+	count := &a.inFlightWorkers
+	if role == domain.RunVerifier {
+		count = &a.activeVerifiers
+	}
+	if role != domain.RunMerge {
 		a.mu.Lock()
-		ok := a.activeVerifiers < effectiveVerifierLimit(a.verifierConfigured, cores)
-		if ok {
-			a.activeVerifiers++
-		}
+		*count++
 		a.mu.Unlock()
-		return ok
-	})
+	}
+	return func() {
+		if role != domain.RunMerge {
+			a.mu.Lock()
+			*count--
+			a.mu.Unlock()
+		}
+		a.wakePoll()
+	}
 }
 
-// pollMergeLeases pulls merge leases in dedicated capacity (SPEC §4.11, rule 5).
-func (a *agent) pollMergeLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
-	a.pollClassLeases(claimCtx, runCtx, runs, a.mergeIdle, func() []domain.RunRole { return mergeOnlyRoles }, nil, &a.activeMerges, &a.mergeNotify, func() bool {
-		a.mu.Lock()
-		ok := a.activeMerges < a.cfg.MergeConcurrency
-		if ok {
-			a.activeMerges++
-		}
-		a.mu.Unlock()
-		return ok
-	})
+func (a *agent) wakePoll() {
+	select {
+	case a.workReady <- struct{}{}:
+	default:
+	}
 }
 
-func (a *agent) pollClassLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup, idle *idlePoll, onlyRoles func() []domain.RunRole, excludeRoles []domain.RunRole, active *int, notify *chan struct{}, tryAcquire func() bool) {
-	for {
-		if claimCtx.Err() != nil {
-			return
-		}
-		if !a.waitForCapacity(claimCtx, notify, tryAcquire) {
-			return
-		}
-		var claimed *kernel.PullLeaseResult
-		leased, err := idle.poll(claimCtx, func(ctx context.Context) (bool, error) {
-			pull, err := a.claimLease(ctx, onlyRoles(), excludeRoles)
-			if err != nil {
-				return false, err
-			}
-			claimed = pull
-			return pull != nil, nil
-		})
-		if claimed != nil && runCtx.Err() == nil {
-			pull := *claimed
+func (a *agent) pollLeases(claimCtx, runCtx context.Context, runs *sync.WaitGroup) {
+	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
+	backoff := time.Second
+	for claimCtx.Err() == nil {
+		_, room := a.capacity()
+		pull, err := a.pullLease(claimCtx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID, Instance: a.instance, Capacity: room})
+		if err == nil && pull.Leased && pull.Run != nil && runCtx.Err() == nil {
+			done := a.countRun(pull.Run.Role)
 			runs.Go(func() {
-				defer a.release(active, notify)
-				a.runClaimedLease(runCtx, pull)
+				defer done()
+				_ = a.runClaimedLease(runCtx, pull)
 			})
-			continue // more work may be queued; try again immediately
+			backoff = time.Second
+			continue
 		}
-		a.release(active, notify)
-		if claimCtx.Err() != nil {
-			return
-		}
-		if err != nil {
-			leased = false // a transient claim error is not "nothing queued", but still waits
-		}
-		wake := idle.waitChan()
-		timer := time.NewTimer(idle.next(leased))
 		select {
 		case <-claimCtx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
-		case <-wake:
-			timer.Stop()
+		case <-a.workReady:
+			backoff = time.Second
+		case <-time.After(min(jitter(backoff), dispatch.HeartbeatInterval)):
+			backoff = min(2*backoff, dispatch.HeartbeatInterval)
 		}
 	}
-}
-
-// release returns what a granted start took, whether it ran, failed, or found nothing queued.
-func (a *agent) release(active *int, notify *chan struct{}) {
-	a.mu.Lock()
-	*active--
-	notifySlotLocked(notify)
-	a.mu.Unlock()
-}
-
-func (a *agent) waitForCapacity(ctx context.Context, notify *chan struct{}, tryAcquire func() bool) bool {
-	for {
-		if tryAcquire() {
-			return true
-		}
-		a.mu.Lock()
-		ch := *notify
-		a.mu.Unlock()
-		recheck := a.cfg.PollInterval
-		if recheck <= 0 {
-			recheck = minPollBackoff
-		}
-		timer := time.NewTimer(recheck)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-func notifySlotLocked(notify *chan struct{}) {
-	if *notify != nil {
-		close(*notify)
-	}
-	*notify = make(chan struct{})
 }
 
 // pullLease asks L0 for a lease. An answer it cannot read is logged once per cause and reported on
@@ -3645,49 +3526,6 @@ func (a *agent) pullLease(ctx context.Context, req kernel.PullLeaseRequest) (ker
 		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", problem)
 	}
 	return pull, err
-}
-
-// claimLease issues one PullLease RPC, reporting the grant only to its own caller:
-// idle.poll coalesces this call itself across idle slots with the same role
-// filter, sending one request per class per round (SPEC §4.1, §8.3).
-// onlyRoles and excludeRoles are the node's own scheduling filters for this one
-// call (SPEC §4.11, rules 4 and 5); either or both may be nil.
-func (a *agent) claimLease(ctx context.Context, onlyRoles, excludeRoles []domain.RunRole) (*kernel.PullLeaseResult, error) {
-	// Reap, once, before this node claims its first lease (SPEC §9.11): any adapter
-	// process group a prior incarnation of this node left running is this node's own
-	// responsibility, and it must not start claiming work while one might still be
-	// running unsupervised.
-	a.reapOnce.Do(func() { _ = reapOrphans(a.registry) })
-	pull, err := a.pullLease(ctx, kernel.PullLeaseRequest{
-		NodeID: a.cfg.NodeID, OnlyRoles: onlyRoles, ExcludeRoles: excludeRoles,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !pull.Leased || pull.Run == nil {
-		return nil, nil
-	}
-	return &pull, nil
-}
-
-func (a *agent) resetLeasePolls() {
-	a.idle.reset()
-	a.verifierIdle.reset()
-	a.mergeIdle.reset()
-}
-
-// runClaimedLease executes and reports a lease this slot (and no other) claimed. Its
-// grant, and then its end, each reset every slot's idle wait to the minimum (SPEC
-// §4.1, §8.3): the queue has very likely changed either way.
-func (a *agent) runClaimedLease(runCtx context.Context, pull kernel.PullLeaseResult) {
-	a.resetLeasePolls()
-	receipt, err := a.runLeasedRun(runCtx, *pull.Run, pull)
-	if err == nil {
-		_ = a.recordReceipt(runCtx, receipt)
-		// A quota or login failure in the receipt replaced the reading of a reserved pool.
-		_, _ = a.reportReserved(runCtx, pull.Run.Runtime)
-	}
-	a.resetLeasePolls()
 }
 
 // reclaimWorktrees removes worktrees of dossiers the kernel reports terminal, sparing runs this node still leases.

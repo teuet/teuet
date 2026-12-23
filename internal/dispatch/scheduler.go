@@ -168,6 +168,20 @@ func (s *scheduler) routeRun(ctx context.Context, r store.Reader, d domain.Dossi
 	vendorKnown := domain.PoolVendor(avoid) != ""
 	for i := range arms {
 		arm := &arms[i]
+		if resumed.Runtime != "" && arm.pool.Runtime == resumed.Runtime && modelName(arm.model) == modelName(resumed.Model) && !arm.returning && !run.LowestEffort {
+			arm.previous = arm.effort == resumed.Effort
+			for _, cap := range arm.pool.ModelCapabilities {
+				if cap.Name != modelName(arm.model) {
+					continue
+				}
+				for _, profile := range cap.Efforts {
+					tier, cost := cap.EffortTierCost(profile)
+					if profile.Name == resumed.Effort && tierRank(tier) >= arm.band {
+						arm.previous, arm.effort, arm.tier, arm.cost = true, profile.Name, tier, cost
+					}
+				}
+			}
+		}
 		arm.otherVendor = vendorKnown && !domain.SamePoolVendor(avoid, arm.pool)
 		if arm.node.ID == run.ResumeNodeID {
 			arm.resume = 1
@@ -503,15 +517,19 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 }
 
 func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error) {
-	now := domain.UTC(req.Now)
-	node, err := tx.Node(ctx, req.NodeID)
-	if err != nil {
-		return PullResult{}, err
-	}
-	if node.LostAt != nil {
-		return PullResult{Leased: false}, nil
-	}
+	return s.schedule(ctx, tx, req, tx, nil)
+}
 
+// Waits projects the same queue pass without granting leases or repairing stranded runs.
+func (s *scheduler) Waits(ctx context.Context, r store.Reader, req PullRequest) (map[domain.ID]domain.DossierWait, error) {
+	waits := map[domain.ID]domain.DossierWait{}
+	_, err := s.schedule(ctx, r, req, nil, waits)
+	return waits, err
+}
+
+func (s *scheduler) schedule(ctx context.Context, tx store.Reader, req PullRequest, grant store.Tx, waits map[domain.ID]domain.DossierWait) (PullResult, error) {
+	now := domain.UTC(req.Now)
+	var err error
 	allPools := req.Pools
 	if allPools == nil {
 		allPools, err = tx.Pools(ctx, nil)
@@ -635,21 +653,39 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	if err != nil {
 		return PullResult{}, err
 	}
-	reached, err := ReachedLimits(ctx, tx, allRuns)
+	used, err := runUsage(ctx, tx, allRuns, dossierByID)
 	if err != nil {
 		return PullResult{}, err
 	}
+	beats, err := tx.NodeHeartbeats(ctx)
+	if err != nil {
+		return PullResult{}, err
+	}
+	room := map[domain.ID]domain.NodeCapacity{}
+	offline := map[domain.ID]bool{}
+	for _, hb := range beats {
+		offline[hb.NodeID] = hb.Draining || now.Sub(hb.LastSeenAt) >= LeaseTTL
+		if hb.Capacity != nil {
+			room[hb.NodeID] = *hb.Capacity
+		}
+		if hb.NodeID == req.NodeID && req.Instance != "" && hb.Instance != "" && hb.Instance != req.Instance {
+			return PullResult{}, nil
+		}
+	}
+	if req.Capacity != nil {
+		room[req.NodeID] = *req.Capacity
+	}
+	fleetNodes = slices.DeleteFunc(fleetNodes, func(n domain.Node) bool {
+		// Registration alone must not divert work from a reporting machine.
+		_, reported := room[n.ID]
+		return offline[n.ID] || req.Retired[n.ID] != nil || len(room) != 0 && !reported
+	})
+	merging := mergeOwners(allClaims, allRuns)
+	sampleBusy := slices.ContainsFunc(allRuns, func(r domain.Run) bool {
+		return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
+	})
+queue:
 	for _, run := range queued {
-		// Node-side scheduling filters (SPEC §4, requirements 4 and 6): a merge-priority
-		// slot asking OnlyRoles=[merge] never claims a model run in its place, and a node
-		// already at its local verifier/probe cap excludes verifier so it is never leased
-		// more of it than it can run.
-		if len(req.OnlyRoles) > 0 && !slices.Contains(req.OnlyRoles, run.Role) {
-			continue
-		}
-		if slices.Contains(req.ExcludeRoles, run.Role) {
-			continue
-		}
 		var dossierPtr *domain.Dossier
 		var vendor vendorRule
 		var pinned *domain.Run // the only node that has the commit of this run
@@ -700,14 +736,14 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 				if err != nil {
 					return PullResult{}, err
 				}
-				if !reviewed && run.ShadowProposalID == nil && pinned == nil {
+				if grant != nil && !reviewed && run.ShadowProposalID == nil && pinned == nil {
 					// Safety net: a queued verifier or merge stranded on
 					// an unreviewed delivery -- most often a rework the kernel's own queueing
 					// missed -- must not wait on a reviewer run that nothing ever queues. Queue
 					// it now, in this same transaction (K3). Enqueue's own active-run check
 					// (reused, not duplicated here) makes this a no-op once a reviewer is already
 					// queued or in flight for this delivery.
-					if _, err := s.Enqueue(ctx, tx, EnqueueRequest{
+					if _, err := s.Enqueue(ctx, grant, EnqueueRequest{
 						DossierID:  d.ID,
 						Role:       domain.RunReviewer,
 						Pools:      allPools,
@@ -761,15 +797,18 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			}
 			// At most one merge run per repository is leased at a time (SPEC §4.9).
 			if run.ShadowProposalID == nil && run.Role == domain.RunMerge {
-				if ActiveRepoMerge(d, run.ID, allClaims, allRuns) != nil {
-					continue
+				for _, target := range d.RepoTargets {
+					if owner := merging[target.RepoID]; owner != "" {
+						if waits != nil {
+							waits[run.ID] = domain.DossierWait{WaitingOn: domain.WaitNone, Detail: &domain.WaitDetail{Ref: owner, Token: fmt.Sprintf("merge_busy:%s:%s", owner, target.RepoID)}}
+						}
+						continue queue
+					}
 				}
 			}
 			if run.SampleReview() {
 				// At most one sample review of the ledger holds a live lease (SPEC §5.6).
-				if slices.ContainsFunc(allRuns, func(r domain.Run) bool {
-					return r.SampleReview() && r.LeaseExpiresAt != nil && now.Before(*r.LeaseExpiresAt)
-				}) {
+				if sampleBusy {
 					continue
 				}
 				review, err := DeliveryReview(ctx, tx, d)
@@ -828,10 +867,11 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if pinned != nil {
 			filtered.survivors = slices.DeleteFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID != pinned.NodeID })
 		}
+		var limit *domain.RunLimit
 		if run.Role == domain.RunWorker {
-			filtered.survivors, _ = limitArms(reached, dossier.KRID, filtered.survivors)
+			filtered.survivors, limit = limitArms(used.reached, dossier.KRID, filtered.survivors)
 		}
-		if !slices.ContainsFunc(filtered.survivors, func(c armCandidate) bool { return c.node.ID == node.ID }) {
+		if len(filtered.survivors) == 0 && waits == nil {
 			continue
 		}
 		var resumed domain.Run
@@ -844,12 +884,41 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 		if err != nil {
 			return PullResult{}, err
 		}
-		ranked, _ = vendor.hold(ranked, now.Sub(run.StartedAt))
-		selected, ok := takeArm(ranked, node.ID, req.Idle, now.Before(run.StartedAt.Add(QuotaWaitWindow)))
-		if !ok {
+		ranked, held := vendor.hold(ranked, now.Sub(run.StartedAt))
+		if req.Target != nil {
+			ranked = slices.DeleteFunc(ranked, func(a armCandidate) bool { return a.node.ID != req.NodeID })
+		}
+		selected, wait := used.choose(run, ranked, room)
+		if selected.node.ID == "" {
+			if waits != nil {
+				switch {
+				case held || vendor.minutes < 0 && len(ranked) == 0:
+					wait = domain.DossierWait{WaitingOn: domain.WaitNode, Detail: &domain.WaitDetail{Token: VendorWaitPrefix + domain.PoolVendor(vendor.avoid)}}
+				case limit != nil && len(ranked) == 0:
+					wait = limitWait(*limit)
+				case filtered.cause != "":
+					wait = domain.DossierWait{WaitingOn: filtered.waitReason, Detail: &domain.WaitDetail{Token: filtered.cause}}
+				}
+				if wait.Detail != nil {
+					waits[run.ID] = wait
+				}
+			}
 			continue
 		}
-
+		if selected.node.ID != req.NodeID || grant == nil {
+			used.start(run.Role, selected.node.ID, dossier.KRID, selected.pool.Runtime)
+			if run.SampleReview() {
+				sampleBusy = true
+			}
+			if run.Role == domain.RunMerge && run.ShadowProposalID == nil {
+				for _, target := range dossier.RepoTargets {
+					merging[target.RepoID] = dossier.ID
+				}
+			}
+			inFlightByPool[selected.pool.ID]++
+			continue
+		}
+		tx := grant
 		expires := now.Add(LeaseTTL)
 		leased := run
 		if priced {

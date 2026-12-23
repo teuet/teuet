@@ -43,14 +43,14 @@ func TestCheckRunCapacity(t *testing.T) {
 			in:         RunCapacityInput{Configured: 0, Active: 2, Machine: plenty},
 			wantAllow:  true,
 			wantLimit:  LimitNone,
-			wantSubstr: "nothing (automatic",
+			wantSubstr: "memory (up to 15 runs at once)",
 		},
 		{
 			name:       "given limit below cap",
 			in:         RunCapacityInput{Configured: 4, Active: 2, Machine: plenty},
 			wantAllow:  true,
 			wantLimit:  LimitNone,
-			wantSubstr: "nothing (up to 4 runs at once)",
+			wantSubstr: "given limit (up to 4 runs at once)",
 		},
 		{
 			name:       "given limit reached",
@@ -193,7 +193,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 		waitUntil(t, "heartbeat reports memory limit", func() bool {
 			client.mu.Lock()
 			defer client.mu.Unlock()
-			return len(client.heartbeats) > 0 && strings.Contains(client.heartbeats[len(client.heartbeats)-1].RunLimit, "memory")
+			return len(client.heartbeats) > 0 && strings.Contains(client.heartbeats[len(client.heartbeats)-1].Capacity.Reason, "memory")
 		})
 		if len(started) != 0 {
 			t.Fatalf("started %d runs while memory short, want 0", len(started))
@@ -204,7 +204,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 		machine.MemoryAvailable = 12 * gib
 		mu.Unlock()
 		ag.mu.Lock()
-		notifySlotLocked(&ag.workerNotify)
+		ag.wakePoll()
 		ag.mu.Unlock()
 
 		r1 := <-started
@@ -224,7 +224,7 @@ func TestAutomaticConcurrencyMemoryPoolAndCPUCap(t *testing.T) {
 			NodeConfig: NodeConfig{Runtimes: []RuntimeSpec{{Name: "alice", Command: "cmd-alice", PoolID: "pool-alice", Reserve: &reserve}}},
 			Machine:    func() Machine { return Machine{Cores: 8, CPUSet: 8, MemoryTotal: 16 * gib, MemoryAvailable: 12 * gib} },
 		}, client, nil, nil, nil, nil, nil, fixedClock{baseTime}).(*agent)
-		cap := ag.runCapacity()
+		cap, _ := ag.capacity()
 		if cap.Allowed || cap.Limit != LimitPool {
 			t.Fatalf("runCapacity with 100%% reserve = %+v, want LimitPool", cap)
 		}
@@ -517,7 +517,7 @@ func TestStartingRunStaysCharged(t *testing.T) {
 				if len(started) != 1 {
 					t.Fatalf("%d runs started with memory for one", len(started))
 				}
-				if got := client.lastHeartbeat().RunLimit; !strings.HasPrefix(got, "memory") {
+				if got := client.lastHeartbeat().Capacity.Reason; !strings.HasPrefix(got, "memory") {
 					t.Fatalf("reported limit = %q, want memory", got)
 				}
 				proceed <- struct{}{}
@@ -536,7 +536,7 @@ func TestStartingRunStaysCharged(t *testing.T) {
 				t.Fatalf("RunOnce = %v, %v", worked, err)
 			}
 		}
-		if got := ag.runCapacity(); !got.Allowed {
+		if got, _ := ag.capacity(); !got.Allowed {
 			t.Fatalf("an empty pull kept its charge: %+v", got)
 		}
 	})
@@ -600,7 +600,7 @@ func TestPoolGateFollowsDispatch(t *testing.T) {
 	closed := func(t *testing.T, client *probeLedger, started chan domain.ID) {
 		t.Helper()
 		synctest.Wait()
-		if got := client.lastHeartbeat().RunLimit; len(started) != 0 || !strings.HasPrefix(got, "pool") {
+		if got := client.lastHeartbeat().Capacity.Reason; len(started) != 0 || !strings.HasPrefix(got, "pool") {
 			t.Fatalf("%d runs started, reported limit %q; want none and the pool", len(started), got)
 		}
 	}
@@ -669,8 +669,8 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 				defer stop()
 				time.Sleep(15 * time.Second)
 				synctest.Wait()
-				if got := client.lastHeartbeat(); len(got.Leases) != 1 || got.RunLimit != "given limit (1 runs at once)" {
-					t.Fatalf("at concurrency 1: %d leases, limit %q", len(got.Leases), got.RunLimit)
+				if got := client.lastHeartbeat(); len(got.Leases) != 1 || got.Capacity.Reason != "given limit (1 runs at once)" {
+					t.Fatalf("at concurrency 1: %d leases, limit %q", len(got.Leases), got.Capacity.Reason)
 				}
 
 				writeConfigFile(t, path, `{"runtimes":[`+alice+`,`+bob+`]}`)
@@ -683,8 +683,8 @@ func TestLeasesRenewWhileAReloadQualifies(t *testing.T) {
 					t.Fatalf("%d heartbeats, want at least %d", len(beats), want)
 				}
 				last := beats[len(beats)-1]
-				if len(last.Leases) != 2 || !strings.HasPrefix(last.RunLimit, "nothing (automatic") || !slices.Equal(last.Runtimes, []string{"alice"}) {
-					t.Fatalf("while bob qualifies: %d leases, limit %q, runtimes %v", len(last.Leases), last.RunLimit, last.Runtimes)
+				if len(last.Leases) != 2 || !strings.HasPrefix(last.Capacity.Reason, "automatic (") || !slices.Equal(last.Runtimes, []string{"alice"}) {
+					t.Fatalf("while bob qualifies: %d leases, limit %q, runtimes %v", len(last.Leases), last.Capacity.Reason, last.Runtimes)
 				}
 				// L0 retires a pool that a heartbeat leaves out, and its first probe comes before the switch.
 				if !slices.Equal(last.PoolIDs, []domain.ID{"pool-alice", "pool-bob"}) {

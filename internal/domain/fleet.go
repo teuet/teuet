@@ -206,10 +206,21 @@ type Node struct {
 	LostAt       *time.Time   `json:"lost_at,omitempty"`
 }
 
+// NodeCapacity reports room beyond the model runs the process already counts.
+// Verifiers is the independent room from the node's CPU set.
+type NodeCapacity struct {
+	Active    int    `json:"active"`
+	More      int    `json:"more"`
+	Verifying int    `json:"verifying"`
+	Verifiers int    `json:"verifiers"`
+	Reason    string `json:"reason"`
+}
+
 // NodeHeartbeat records the latest kernel-clock heartbeat for one node outside the audit log (SPEC §8.3).
 type NodeHeartbeat struct {
-	NodeID     ID        `json:"node_id"`
-	LastSeenAt time.Time `json:"last_seen_at"`
+	Capacity   *NodeCapacity `json:"capacity,omitempty"`
+	NodeID     ID            `json:"node_id"`
+	LastSeenAt time.Time     `json:"last_seen_at"`
 	// Build is the build the node last reported; BuildChangedAt is when it last differed (nil when unreported).
 	Build          string     `json:"build,omitempty"`
 	BuildChangedAt *time.Time `json:"build_changed_at,omitempty"`

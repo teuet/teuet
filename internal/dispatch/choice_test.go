@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,29 +78,25 @@ func (f *choiceFleet) ended(id, item, node domain.ID, runtime string) {
 		NodeID: node, PoolID: "pool-" + node, LeaseEpoch: 1, StartedAt: f.now.Add(-time.Hour), EndedAt: new(f.now), Outcome: &outcome}
 }
 
-func (f *choiceFleet) pull(node domain.ID, after time.Duration, idle ...domain.ID) *domain.Run {
+func (f *choiceFleet) pull(node domain.ID, after time.Duration) *domain.Run {
 	f.t.Helper()
-	room := map[domain.ID]bool{}
-	for _, id := range idle {
-		room[id] = true
-	}
-	res, err := f.s.Pull(context.Background(), f.tx, PullRequest{NodeID: node, Now: f.now.Add(after), Idle: room})
+	res, err := f.s.Pull(context.Background(), f.tx, PullRequest{NodeID: node, Now: f.now.Add(after)})
 	if err != nil {
 		f.t.Fatalf("pull by %s: %v", node, err)
 	}
 	return res.Run
 }
 
-func (f *choiceFleet) waits(node domain.ID, after time.Duration, idle ...domain.ID) {
+func (f *choiceFleet) waits(node domain.ID, after time.Duration) {
 	f.t.Helper()
-	if run := f.pull(node, after, idle...); run != nil {
+	if run := f.pull(node, after); run != nil {
 		f.t.Fatalf("%s got %s on %s after %s, want it to wait", node, run.ID, run.PoolID, after)
 	}
 }
 
-func (f *choiceFleet) leases(node, want domain.ID, after time.Duration, idle ...domain.ID) *domain.Run {
+func (f *choiceFleet) leases(node, want domain.ID, after time.Duration) *domain.Run {
 	f.t.Helper()
-	run := f.pull(node, after, idle...)
+	run := f.pull(node, after)
 	if run == nil || run.ID != want {
 		f.t.Fatalf("%s got %+v after %s, want %s", node, run, after, want)
 	}
@@ -121,10 +118,11 @@ func (f *choiceFleet) online(id domain.ID, online bool) {
 // reason checks what the wait projection says about the review run-1.
 func (f *choiceFleet) reason(after time.Duration, want string) {
 	f.t.Helper()
-	ctx, run := context.Background(), f.tx.runs["run-1"]
-	nodes, _ := f.tx.Nodes(ctx)
-	pools, _ := f.tx.Pools(ctx, nil)
-	got, err := VendorWait(ctx, f.tx, f.tx.dossiers[*run.DossierID], run, nodes, pools, nil, f.now.Add(after))
+	waits, err := f.s.Waits(f.t.Context(), f.tx, PullRequest{Now: f.now.Add(after)})
+	got := ""
+	if w := waits["run-1"]; w.Detail != nil {
+		got = w.Detail.Token
+	}
 	if err != nil || got != want {
 		f.t.Fatalf("wait after %s = (%q, %v), want %q", after, got, err, want)
 	}
@@ -150,45 +148,51 @@ func TestBetterNodeGoesFirst(t *testing.T) {
 		f.queue("run-1")
 		f.queue("run-2")
 		f.queue("run-3")
-		f.leases("bob", "run-1", 0, "alice")
+		f.leases("bob", "run-1", 0)
 		alice.LostAt = nil
 		f.tx.nodes["alice"] = alice
-		f.waits("bob", time.Minute, "alice")
-		if run := f.leases("alice", "run-2", time.Minute, "bob"); run.Runtime != "codex" || modelName(run.Model) != "codex-mid" {
+		f.waits("bob", time.Minute)
+		if run := f.leases("alice", "run-2", time.Minute); run.Runtime != "codex" || modelName(run.Model) != "codex-mid" {
 			t.Fatalf("lease = %+v, want the arm of alice", run)
 		}
-		f.leases("alice", "run-3", time.Minute, "bob")
-	})
-	t.Run("two sizes of one runtime", func(t *testing.T) {
-		for _, first := range []domain.ID{"alice", "bob"} {
-			f := newChoiceFleet(t)
-			bob := f.tx.nodes["bob"]
-			bob.Runtimes = []string{"codex"}
-			f.tx.nodes["bob"] = bob
-			f.pool("pool-bob", func(p *domain.PoolSnapshot) {
-				alice := f.tx.pools["pool-alice"]
-				p.Runtime, p.Models, p.ModelCapabilities = alice.Runtime, alice.Models, alice.ModelCapabilities
-				p.RemainingUnits = intReading(3)
-			})
-			f.queue("run-1")
-			f.leases(first, "run-1", 0, "alice", "bob")
-		}
+		f.leases("alice", "run-3", time.Minute)
 	})
 	t.Run("run that cannot go is no obstacle", func(t *testing.T) {
 		f := newChoiceFleet(t)
 		f.queue("run-1")
 		f.queue("run-2", func(d *domain.Dossier, _ *domain.Run) { d.RequiredCapabilities = []string{"claude"} })
-		f.leases("bob", "run-2", 0, "alice")
+		f.leases("bob", "run-2", 0)
 	})
 }
 
+func (f *choiceFleet) fullBob(at time.Time) {
+	f.tx.beats = []domain.NodeHeartbeat{
+		{NodeID: "alice", LastSeenAt: at, Capacity: &domain.NodeCapacity{More: 1}},
+		{NodeID: "bob", LastSeenAt: at, Capacity: &domain.NodeCapacity{}},
+	}
+}
+
+func TestRegistrationDoesNotDivertWork(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.tx.beats = []domain.NodeHeartbeat{{NodeID: "bob", LastSeenAt: f.now, Capacity: &domain.NodeCapacity{More: 1, Verifiers: 1}}}
+	f.queue("run-1")
+	f.leases("bob", "run-1", 0)
+}
+
+func TestNoRoomUntilTheNextReport(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.queue("run-1")
+	f.online("bob", false)
+	// The receipt is in, but the previous process has not released its memory.
+	room := &domain.NodeCapacity{Active: 1, Reason: "memory"}
+	f.tx.beats = []domain.NodeHeartbeat{{NodeID: "alice", LastSeenAt: f.now, Capacity: room}}
+	f.waits("alice", 0)
+	f.reason(0, "waiting for memory on alice (codex/codex-mid)")
+	room.Active, room.More = 0, 1
+	f.leases("alice", "run-1", 0)
+}
+
 func TestFullPoolDoesNotHoldRuns(t *testing.T) {
-	t.Run("cheaper runtime", func(t *testing.T) {
-		f := newChoiceFleet(t)
-		f.queue("run-1")
-		f.waits("bob", 0, "alice")
-		f.leases("bob", "run-1", 0)
-	})
 	t.Run("exclusion never expires", func(t *testing.T) {
 		f := newChoiceFleet(t)
 		f.queue("run-1", func(d *domain.Dossier, _ *domain.Run) { d.RequiredCapabilities = []string{"not:claude"} })
@@ -204,7 +208,7 @@ func TestFullPoolDoesNotHoldRuns(t *testing.T) {
 			d.Attempts = []domain.Attempt{{IntentRev: d.Intent.Rev, FailureClass: &failure}}
 		})
 		f.waits("alice", QuotaWaitWindow-time.Second)
-		f.leases("alice", "run-1", QuotaWaitWindow)
+		f.leases("bob", "run-1", QuotaWaitWindow)
 	})
 	t.Run("verifier needs no pool", func(t *testing.T) {
 		f := newChoiceFleet(t)
@@ -214,7 +218,7 @@ func TestFullPoolDoesNotHoldRuns(t *testing.T) {
 		run := f.tx.runs["run-1"]
 		run.Role = domain.RunVerifier
 		f.tx.runs[run.ID] = run
-		leased := f.leases("alice", "run-1", 0, "bob")
+		leased := f.leases("alice", "run-1", 0)
 		if leased.PoolID != "" || leased.Runtime != "" || leased.Model != nil {
 			t.Fatalf("verifier lease = %+v, want no pool and no model", leased)
 		}
@@ -245,13 +249,14 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 		f := newChoiceFleet(t)
 		resume(f, "bob", "claude")
 		f.waits("alice", QuotaWaitWindow-time.Second)
-		if run := f.leases("bob", "run-1", time.Minute, "alice"); run.SessionID != "session" {
+		if run := f.leases("bob", "run-1", time.Minute); run.SessionID != "session" {
 			t.Fatalf("session = %q, want it kept", run.SessionID)
 		}
 	})
-	t.Run("window ends", func(t *testing.T) {
+	t.Run("predecessor machine full", func(t *testing.T) {
 		f := newChoiceFleet(t)
 		resume(f, "bob", "claude")
+		f.fullBob(f.now.Add(QuotaWaitWindow))
 		if run := f.leases("alice", "run-1", QuotaWaitWindow); run.SessionID != "" || run.ResumeRunID != "run-0" {
 			t.Fatalf("lease = %+v, want no session and the predecessor kept", run)
 		}
@@ -306,6 +311,10 @@ func TestResumeAndQuotaAtLease(t *testing.T) {
 				t.Fatalf("capacity wait until %v, %v", until, err)
 			}
 			if tc.wait {
+				waits, err := f.s.Waits(t.Context(), f.tx, PullRequest{Now: f.now})
+				if w := waits["run-1"]; err != nil || w.Detail == nil || !strings.Contains(w.Detail.Token, "alternative claude/claude-mid on bob") {
+					t.Fatalf("alternative missing from %+v, %v", w.Detail, err)
+				}
 				f.waits("bob", 0)
 			} else {
 				f.leases("bob", "run-1", 0)
@@ -386,12 +395,14 @@ func TestReviewPrefersOtherVendor(t *testing.T) {
 			}
 			f := setup()
 			f.waits("alice", QuotaWaitWindow-time.Second)
-			run := f.leases("bob", "run-1", time.Minute, "alice")
+			run := f.leases("bob", "run-1", time.Minute)
 			if run.ReviewerIndependence != domain.ReviewerCrossVendor || router != nil && run.RouterStateVer != "router-v9" {
 				t.Fatalf("review = %+v, want cross_vendor by the current router", run)
 			}
 
-			if run := setup().leases("alice", "run-1", QuotaWaitWindow); run.ReviewerIndependence != domain.ReviewerSessionOnly {
+			f = setup()
+			f.fullBob(f.now.Add(QuotaWaitWindow))
+			if run := f.leases("alice", "run-1", QuotaWaitWindow); run.ReviewerIndependence != domain.ReviewerSessionOnly {
 				t.Fatalf("independence after the window = %q, want session_only", run.ReviewerIndependence)
 			}
 
@@ -399,7 +410,7 @@ func TestReviewPrefersOtherVendor(t *testing.T) {
 			d := f.tx.dossiers["item-run-1"]
 			d.RequiredCapabilities = []string{"not:claude"}
 			f.tx.dossiers[d.ID] = d
-			f.leases("alice", "run-1", 0, "bob")
+			f.leases("alice", "run-1", 0)
 		})
 	}
 }
@@ -442,7 +453,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 			f.waits("alice", time.Hour)
 			f.reason(time.Hour, reason)
 			f.online("bob", true)
-			if run := f.leases("bob", "run-1", time.Hour, "alice"); run.ReviewerIndependence != domain.ReviewerCrossVendor {
+			if run := f.leases("bob", "run-1", time.Hour); run.ReviewerIndependence != domain.ReviewerCrossVendor {
 				t.Fatalf("independence = %q, want cross_vendor", run.ReviewerIndependence)
 			}
 		})
@@ -484,6 +495,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 			f := setup(t, tc.policy)
 			f.online("bob", true)
 			f.pool("pool-bob", func(p *domain.PoolSnapshot) { p.Vendor = "" }) // counts by its runtime name
+			f.fullBob(f.now.Add(tc.wait))
 			f.waits("alice", tc.wait-time.Second)
 			f.reason(tc.wait-time.Second, reason)
 			f.reason(tc.wait, "")
@@ -494,17 +506,7 @@ func TestReviewWaitsForAnotherVendor(t *testing.T) {
 			f.leases("alice", "run-1", 0)
 		})
 	}
-	t.Run("a stronger tier keeps its own window", func(t *testing.T) {
-		f := setup(t, `{"autonomy":{"other_vendor_wait_minutes":10}}`)
-		f.online("bob", true)
-		arms := []armCandidate{
-			{node: f.tx.nodes["bob"], pool: f.tx.pools["pool-bob"], band: 1, otherVendor: true},
-			{node: f.tx.nodes["alice"], pool: f.tx.pools["pool-alice"]},
-		}
-		if _, ok := takeArm(arms, "alice", nil, true); ok {
-			t.Fatal("alice took a run held for a stronger tier")
-		}
-	})
+
 }
 
 func TestReviewVendorIsNotRuntimeName(t *testing.T) {
@@ -562,7 +564,7 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 		f.waits("alice", QuotaWaitWindow-time.Second)
 
 		// The review goes to bob (codex) as cross_vendor.
-		run := f.leases("bob", "run-1", time.Minute, "alice")
+		run := f.leases("bob", "run-1", time.Minute)
 		if run.Runtime != "codex" || run.ReviewerIndependence != domain.ReviewerCrossVendor {
 			t.Fatalf("review = %+v, want codex cross_vendor", run)
 		}
@@ -678,7 +680,7 @@ func TestReviewVendorIsNotRuntimeName(t *testing.T) {
 		f.waits("alice", QuotaWaitWindow-time.Second)
 
 		// bob's codex takes it as cross_vendor.
-		run := f.leases("bob", "run-1", time.Minute, "alice")
+		run := f.leases("bob", "run-1", time.Minute)
 		if run.Runtime != "codex" || run.ReviewerIndependence != domain.ReviewerCrossVendor {
 			t.Fatalf("bob review after later codex workers = %+v, want codex cross_vendor", run)
 		}
@@ -741,4 +743,85 @@ func TestFirstPlace(t *testing.T) {
 			t.Fatalf("place %d does not come before place %d", i, i+1)
 		}
 	}
+}
+
+func TestFleetChoicesIgnorePullOrder(t *testing.T) {
+	for _, first := range []domain.ID{"alice", "bob"} {
+		f := newChoiceFleet(t)
+		for _, id := range []domain.ID{"alice", "bob"} {
+			f.tx.beats = append(f.tx.beats, domain.NodeHeartbeat{NodeID: id, LastSeenAt: f.now, Capacity: &domain.NodeCapacity{More: 1}})
+		}
+		f.queue("a")
+		f.queue("b", func(d *domain.Dossier, _ *domain.Run) {
+			d.First = &domain.Setting{By: domain.Principal{Kind: domain.PrincipalHuman}, At: f.now}
+		})
+		f.queue("c")
+		waits, err := f.s.Waits(t.Context(), f.tx, PullRequest{Now: f.now})
+		if err != nil || len(waits) != 1 || waits["c"].Detail == nil {
+			t.Fatalf("waits=%+v err=%v", waits, err)
+		}
+		nodes := []domain.ID{"alice", "bob"}
+		if first == "bob" {
+			nodes[0], nodes[1] = nodes[1], nodes[0]
+		}
+		for _, id := range nodes {
+			want := map[domain.ID]domain.ID{"alice": "b", "bob": "a"}[id]
+			run := f.leases(id, want, 0)
+			if modelName(run.Model) != run.Runtime+"-mid" {
+				t.Fatalf("wrong agent: %+v", run)
+			}
+		}
+		f.waits(first, 0)
+	}
+}
+
+func TestPredecessorAgent(t *testing.T) {
+	for _, why := range []string{"keep", "refused", "excluded", "quota", "named"} {
+		t.Run(why, func(t *testing.T) {
+			f := newChoiceFleet(t)
+			f.pool("pool-bob", func(p *domain.PoolSnapshot) {
+				p.ModelCapabilities[0].Efforts = []domain.EffortProfile{{Name: "low", Tier: domain.TierMid}, {Name: "high", Tier: domain.TierHigh}}
+			})
+			f.queue("next", func(d *domain.Dossier, r *domain.Run) {
+				f.ended("prior", d.ID, "bob", "claude")
+				prev := f.tx.runs["prior"]
+				prev.Model, prev.Effort = new("claude-mid"), "high"
+				f.tx.runs["prior"] = prev
+				r.ResumeRunID = "prior"
+				switch why {
+				case "refused":
+					f.tx.audit = append(f.tx.audit, domain.AuditRow{Kind: domain.EventRunCompleted, EntityID: prev.ID, DossierID: &d.ID, Detail: domain.EventDetail{ReasonCode: "refused"}})
+				case "excluded":
+					d.RequiredCapabilities = []string{"not:claude/claude-mid"}
+				case "named":
+					d.RequiredCapabilities = []string{"codex"}
+				case "quota":
+					f.closeQuota("pool-bob", 0, 2*time.Hour)
+				}
+			})
+			if why != "keep" {
+				f.leases("alice", "next", 0)
+				return
+			}
+			f.waits("alice", 0)
+			run := f.leases("bob", "next", 0)
+			if run.Effort != "high" || modelName(run.Model) != "claude-mid" {
+				t.Fatalf("changed agent: %+v", run)
+			}
+		})
+	}
+}
+
+func TestFullAccountAndRecovery(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.queue("a", func(d *domain.Dossier, _ *domain.Run) { d.RequiredCapabilities = []string{"codex"} })
+	f.queue("b", func(d *domain.Dossier, _ *domain.Run) { d.RequiredCapabilities = []string{"claude"} })
+	f.closeQuota("pool-alice", 0, 10*time.Minute)
+	f.leases("bob", "b", 0)
+	waits, err := f.s.Waits(t.Context(), f.tx, PullRequest{Now: f.now})
+	w := waits["a"]
+	if err != nil || w.WaitingOn != domain.WaitQuota || w.Detail == nil || !strings.Contains(w.Detail.Token, "pool-alice") || !strings.Contains(w.Detail.Token, f.now.Add(10*time.Minute).Format(time.RFC3339)) {
+		t.Fatalf("wait=%+v err=%v", w, err)
+	}
+	f.leases("alice", "a", 10*time.Minute)
 }

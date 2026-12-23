@@ -318,7 +318,7 @@ func TestNewProcessWorksWhileOldDrains(t *testing.T) {
 	}
 	newAg := New(Config{
 		NodeID: nodeActor.ID, StateDir: stateDir, CASRoot: casDir,
-		Concurrency: 1, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
+		Concurrency: 2, HeartbeatInterval: 20 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Runtimes: []RuntimeSpec{spec}, RepoRoots: map[domain.ID]string{repo.ID: repoDir},
 	}, client, newHost, &fakeKeystore{}, NewGitWorktreeManager(wtDir), nil, nil, clock).(*agent)
 	check(newAg.Qualify(ctx))

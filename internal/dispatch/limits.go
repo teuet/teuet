@@ -8,31 +8,69 @@ import (
 	"github.com/teuet/teuet/internal/store"
 )
 
-// ReachedLimits returns, by scope, the limits that let no further worker run begin (SPEC §7.3).
-func ReachedLimits(ctx context.Context, r store.Reader, runs []domain.Run) (map[domain.ID]domain.RunLimit, error) {
-	limits, err := r.RunLimits(ctx)
-	if err != nil || len(limits) == 0 {
-		return nil, err
+// A pass charges live leases and earlier choices against the same limits.
+type usage struct {
+	limits  map[domain.ID]domain.RunLimit
+	busy    map[domain.ID]int
+	reached map[domain.ID]domain.RunLimit
+}
+
+func (u usage) charge(scope domain.ID) {
+	u.busy[scope]++
+	if l, ok := u.limits[scope]; ok && u.busy[scope] >= l.Max {
+		u.reached[scope] = l
 	}
-	busy := make(map[domain.ID]int)
+}
+
+func (u usage) start(role domain.RunRole, node, kr domain.ID, runtime string) {
+	if role == domain.RunVerifier {
+		u.charge("verify/" + node)
+		return
+	}
+	if role == domain.RunMerge {
+		return
+	}
+	u.charge("node/" + node)
+	if role == domain.RunWorker {
+		u.charge(kr)
+		u.charge(domain.ID(runtime))
+	}
+}
+
+func runUsage(ctx context.Context, r store.Reader, runs []domain.Run, items map[domain.ID]domain.Dossier) (usage, error) {
+	limits, err := r.RunLimits(ctx)
+	u := usage{map[domain.ID]domain.RunLimit{}, map[domain.ID]int{}, map[domain.ID]domain.RunLimit{}}
+	if err != nil {
+		return u, err
+	}
+	for _, l := range limits {
+		u.limits[l.Scope] = l
+		if l.Max == 0 {
+			u.reached[l.Scope] = l
+		}
+	}
 	for _, run := range runs {
-		if run.Role != domain.RunWorker || run.LeaseEpoch == 0 || run.EndedAt != nil || run.DossierID == nil {
+		if run.LeaseEpoch == 0 || run.EndedAt != nil {
 			continue
 		}
-		d, err := r.Dossier(ctx, *run.DossierID)
-		if err != nil {
-			return nil, err
+		var d domain.Dossier
+		if run.Role == domain.RunWorker && run.DossierID != nil && len(limits) > 0 {
+			var ok bool
+			if d, ok = items[*run.DossierID]; !ok {
+				d, err = r.Dossier(ctx, *run.DossierID)
+				if err != nil {
+					return u, err
+				}
+			}
 		}
-		busy[d.KRID]++
-		busy[domain.ID(run.Runtime)]++
+		u.start(run.Role, run.NodeID, d.KRID, run.Runtime)
 	}
-	reached := make(map[domain.ID]domain.RunLimit)
-	for _, limit := range limits {
-		if busy[limit.Scope] >= limit.Max {
-			reached[limit.Scope] = limit
-		}
-	}
-	return reached, nil
+	return u, nil
+}
+
+func ReachedLimits(ctx context.Context, r store.Reader, runs []domain.Run) (map[domain.ID]domain.RunLimit, error) {
+	u, err := runUsage(ctx, r, runs, nil)
+	return u.reached, err
 }
 
 // limitArms keeps the arms of a worker run that no reached limit closes, and names one that does.

@@ -538,15 +538,12 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 	if s.cfg.Dispatch == nil {
 		return PullLeaseResult{}, invalid("fleet dispatch scheduler is unavailable")
 	}
-	var at time.Time
-	result, err := write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
-		at = c.at
+	return write(ctx, s, actor, func(c command) (PullLeaseResult, error) {
 		if _, err := c.tx.Node(ctx, req.NodeID); err != nil {
 			return PullLeaseResult{}, err
 		}
-		if err := c.requireActiveNode(req.NodeID); errors.Is(err, ErrForbidden) {
-			return PullLeaseResult{Leased: false}, nil
-		} else if err != nil {
+		retired, err := c.retiredNodes()
+		if err != nil || retired[req.NodeID] != nil {
 			return PullLeaseResult{}, err
 		}
 		pools, err := c.currentPools()
@@ -554,13 +551,11 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			return PullLeaseResult{}, err
 		}
 		pulled, err := s.cfg.Dispatch.Pull(ctx, c.tx, dispatch.PullRequest{
-			Target:       req.Target,
-			NodeID:       req.NodeID,
-			Pools:        pools,
-			Now:          c.at,
-			Idle:         s.idleNodes(c.at),
-			OnlyRoles:    req.OnlyRoles,
-			ExcludeRoles: req.ExcludeRoles,
+			Target:   req.Target,
+			NodeID:   req.NodeID,
+			Pools:    pools,
+			Now:      c.at,
+			Capacity: req.Capacity, Instance: req.Instance, Retired: retired,
 		})
 		if err != nil {
 			return PullLeaseResult{}, err
@@ -602,34 +597,6 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Reference:       pulled.Reference,
 		}, nil
 	})
-	// Only an ordinary pull speaks for model runs, not a merge-only or an acceptance pull.
-	if err == nil && req.Target == nil && len(req.OnlyRoles) == 0 {
-		s.recordPull(req.NodeID, result.Leased, at)
-	}
-	return result, err
-}
-
-// recordPull remembers that a node has room after a pull that found nothing, and forgets it
-// after a filled one. Like batchSuite it is a hint in memory, not ledger state.
-func (s *service) recordPull(node domain.ID, leased bool, at time.Time) {
-	s.emptyPullsMu.Lock()
-	defer s.emptyPullsMu.Unlock()
-	if leased {
-		delete(s.emptyPulls, node)
-	} else {
-		s.emptyPulls[node] = at
-	}
-}
-
-// idleNodes names the nodes whose last pull found nothing and that have not missed the next one.
-func (s *service) idleNodes(now time.Time) map[domain.ID]bool {
-	s.emptyPullsMu.Lock()
-	defer s.emptyPullsMu.Unlock()
-	idle := make(map[domain.ID]bool, len(s.emptyPulls))
-	for node, at := range s.emptyPulls {
-		idle[node] = now.Before(at.Add(dispatch.IdlePullMax + dispatch.IdlePullMargin))
-	}
-	return idle
 }
 
 func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req HeartbeatRequest) (HeartbeatResult, error) {
@@ -776,13 +743,14 @@ func (s *service) Heartbeat(ctx context.Context, actor domain.Principal, req Hea
 		if observer {
 			err = s.db.RecordObserverHeartbeat(ctx, req.NodeID, req.Build, version, upgradePolicy, req.Draining, at)
 		} else {
-			err = s.db.RecordHeartbeat(ctx, req.NodeID, req.Build, req.Instance, version, upgradePolicy, req.Draining, at, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
+			hb := domain.NodeHeartbeat{
+				NodeID: req.NodeID, Build: req.Build, Instance: req.Instance, Version: version, UpgradePolicy: upgradePolicy,
+				Draining: req.Draining, LastSeenAt: at, Capacity: req.Capacity,
+			}
+			err = s.db.RecordHeartbeat(ctx, hb, expiresAt, normalizeLeaseEvents(req.Leases, req.NodeNow, at))
 		}
 		if err != nil {
 			return HeartbeatResult{}, err
-		}
-		if !observer && !drainingSuperseded && (hasText(req.RunLimit) || req.Draining) {
-			s.setNodeRunLimit(req.NodeID, req.RunLimit)
 		}
 	}
 	currentInstance := priorHB.Instance

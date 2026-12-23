@@ -67,7 +67,7 @@ func TestLongBuildProgressNoSilentAlert(t *testing.T) {
 				if tc.stale {
 					epoch--
 				}
-				if err := f.db.RecordHeartbeat(t.Context(), run.NodeID, "", "", "", "", false, now, now.Add(time.Minute),
+				if err := f.db.RecordHeartbeat(t.Context(), domain.NodeHeartbeat{NodeID: run.NodeID, LastSeenAt: now}, now.Add(time.Minute),
 					[]domain.LeaseHeartbeat{{RunID: run.ID, LeaseEpoch: epoch, LastEventAt: *tc.event}}); err != nil {
 					t.Fatal(err)
 				}

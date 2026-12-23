@@ -61,7 +61,6 @@ func branchFixtureWithL3(t *testing.T, withL3 bool, targets ...domain.Publicatio
 	}
 	f.scan()
 	f.node = f.registerNode("node-alice", []domain.ID{f.repo.ID})
-	f.publisher = f.registerNode("node-bob", []domain.ID{f.repo.ID})
 	f.reportProbe(f.node.ID, "pool-alice", 50, true, "", nil)
 	if withL3 {
 		const raw = "supervisor-fixture"
@@ -121,10 +120,10 @@ func (f *branchFixture) bind(d domain.Dossier, ref string) error {
 
 func (f *branchFixture) lease(role domain.RunRole) kernel.PullLeaseResult {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(f.node.ID), kernel.PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}})
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(f.node.ID), kernel.PullLeaseRequest{NodeID: f.node.ID})
 	check(f.t, err)
-	if !res.Leased {
-		f.t.Fatalf("no %s run is queued", role)
+	if !res.Leased || res.Run.Role != role {
+		f.t.Fatalf("want %s, got %+v", role, res.Run)
 	}
 	return res
 }
@@ -222,6 +221,7 @@ func landReleaseItems(t *testing.T, scanBeforeReport bool) {
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TEUET_FAKE_PUBLISHER_DIR", t.TempDir())
 	f := newBranchFixture(t, published("main", "release/1", "release/2")...)
+	f.publisher = f.registerNode("bob", []domain.ID{f.repo.ID})
 
 	specs := []struct{ file, names, bound, branch string }{
 		{"alice.md", "release/1", "", "release/1"},
@@ -237,6 +237,10 @@ func landReleaseItems(t *testing.T, scanBeforeReport bool) {
 	// their outside changes.
 	submit := func(end int) {
 		t.Helper()
+		for _, id := range []domain.ID{f.node.ID, f.publisher.ID} {
+			_, err := f.l0.Heartbeat(f.ctx(), nodePrincipal(id), kernel.HeartbeatRequest{NodeID: id, Capacity: &domain.NodeCapacity{More: 1}})
+			check(t, err)
+		}
 		for _, spec := range specs[len(items):end] {
 			// The person's check keeps the item open after the landing. Documents need no other.
 			d, err := f.create("Add "+spec.file, domain.CheckHuman, domain.RepoTarget{RepoID: f.repo.ID, Branch: spec.names, PathsHint: []string{"docs/" + spec.file}})

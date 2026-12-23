@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/teuet/teuet/internal/audit"
-	"github.com/teuet/teuet/internal/broker"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/metrics"
@@ -331,36 +329,20 @@ func (s *service) DossierView(ctx context.Context, id domain.ID) (domain.Dossier
 				decisions = append(decisions, domain.EffectDecision{OpID: domain.Hash(row.EntityID), EventID: row.EventID, At: row.At, Decision: *row.Detail.Decision})
 			}
 		}
-		claims, err := r.PathClaims(ctx, nil)
-		if err != nil {
-			return domain.DossierView{}, err
-		}
-		// runHolds needs every item's runs to tell whether a claim it finds is held by
-		// another active leased merge run (SPEC §4.9).
 		allRuns, err := r.Runs(ctx, nil)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
-		holds, err := runHolds(ctx, r, map[domain.ID]domain.Dossier{d.ID: d}, allRuns, claims, asOf)
+		holds, err := s.runHolds(ctx, r, allRuns, nil, asOf)
 		if err != nil {
 			return domain.DossierView{}, err
 		}
 		var wait *domain.DossierWait
 		if waits := dossierWaits(group, rows, asks, groupEffects, holds); len(waits) > 0 && waits[0].DossierID == d.ID {
-			held, err := vendorWaits(ctx, r, map[domain.ID]domain.Dossier{d.ID: d}, allRuns, asOf)
-			if err != nil {
-				return domain.DossierView{}, err
-			}
-			markVendorWaits(waits[:1], held)
 			if err := markCapabilityWaits(ctx, r, waits[:1], map[domain.ID]domain.Dossier{d.ID: d}); err != nil {
 				return domain.DossierView{}, err
 			}
 			wait = &waits[0]
-		}
-		if wait != nil {
-			if err := markCapacityWait(ctx, r, wait, d, runs, asOf); err != nil {
-				return domain.DossierView{}, err
-			}
 		}
 		if wait != nil {
 			if err := markNoAsker(ctx, r, wait, sideEffects); err != nil {
@@ -690,7 +672,7 @@ func (s *service) loadCapacity(ctx context.Context, r store.Reader, view *domain
 	if err != nil {
 		return err
 	}
-	s.attachRunLimits(nodeStatuses)
+
 	view.Nodes = domain.Measured(nodeStatuses, asOf)
 	view.NodeHealth = nodeHealth
 	view.TargetVersion = s.targetVersion()
@@ -771,7 +753,11 @@ func buildNodeHealth(nodes []domain.Node, hbs []domain.NodeHeartbeat, asOf time.
 				healthyCount++
 			}
 		}
-		statuses = append(statuses, domain.NodeStatus{
+		var limit string
+		if healthy && !hb.Draining && hb.Capacity != nil {
+			limit = hb.Capacity.Reason
+		}
+		statuses = append(statuses, domain.NodeStatus{RunLimit: limit,
 			ID:            n.ID,
 			Owner:         n.Owner,
 			AcceptFrom:    append([]domain.ID{}, n.AcceptFrom...),
@@ -983,54 +969,45 @@ func heldPredicates(sideEffects []domain.SideEffect) map[domain.ID]string {
 // LimitWaitPrefix precedes the scope and the number of the limit that holds an item's worker.
 const LimitWaitPrefix = "limit:"
 
-// runHolds names, for each item with a queued run that is held although the item is ready, what
-// holds it: another merge in the same repository (SPEC §4.9) or a limit (§7.3). It reuses the
-// functions Pull applies, so the explanation cannot drift (§1.3 K7).
-func runHolds(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, claims []domain.PathClaim, now time.Time) (map[domain.ID]*domain.WaitDetail, error) {
-	out := make(map[domain.ID]*domain.WaitDetail)
-	reached, err := dispatch.ReachedLimits(ctx, r, runs)
+// runHolds uses the whole queue even for one item. Earlier choices consume room.
+func (s *service) runHolds(ctx context.Context, r store.Reader, runs []domain.Run, facts map[domain.ID]*dossierFacts, now time.Time) (map[domain.ID]domain.DossierWait, error) {
+	if s.cfg.Dispatch == nil || !slices.ContainsFunc(runs, func(run domain.Run) bool { return run.LeaseEpoch == 0 && run.EndedAt == nil }) {
+		return nil, nil
+	}
+	retired, err := retiredNodes(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	var nodes []domain.Node
-	var pools []domain.PoolSnapshot
-	if len(reached) > 0 {
-		if nodes, err = r.Nodes(ctx); err != nil {
-			return nil, err
-		}
-		if pools, err = r.Pools(ctx, nil); err != nil {
-			return nil, err
-		}
+	pools, err := s.poolReadings(ctx, r, now)
+	if err != nil {
+		return nil, err
 	}
+	waits, err := s.cfg.Dispatch.Waits(ctx, r, dispatch.PullRequest{Now: now, Retired: retired, Pools: activeNodePools(pools, retired)})
+	if err != nil {
+		return nil, err
+	}
+	out := map[domain.ID]domain.DossierWait{}
 	for _, run := range runs {
-		if run.DossierID == nil || run.EndedAt != nil || run.LeaseEpoch != 0 {
+		wait := waits[run.ID]
+		if wait.Detail == nil || run.DossierID == nil || run.SampleReview() || run.ShadowProposalID != nil {
 			continue
 		}
-		d, ok := byDossier[*run.DossierID]
-		if !ok || out[d.ID] != nil || d.WaitingOn == domain.WaitDeps {
-			continue
+		id := *run.DossierID
+		if vendor, ok := strings.CutPrefix(wait.Detail.Token, dispatch.VendorWaitPrefix); ok && facts[id] != nil {
+			if run.Role == domain.RunReviewer {
+				facts[id].reviewNot = vendor
+			} else {
+				facts[id].auditNot = vendor
+			}
 		}
-		if run.Role == domain.RunMerge {
-			if hold := dispatch.ActiveRepoMerge(d, run.ID, claims, runs); hold != nil {
-				out[d.ID] = &domain.WaitDetail{
-					Ref:   hold.DossierID,
-					Token: "merge_busy:" + string(hold.DossierID) + ":" + string(hold.RepoID),
-				}
-			}
-		} else if d.WaitingOn == domain.WaitNone && run.ShadowProposalID == nil {
-			limit, err := dispatch.LimitHold(ctx, r, reached, d, run, nodes, pools, now)
-			if err != nil {
-				return nil, err
-			}
-			if limit != nil {
-				out[d.ID] = &domain.WaitDetail{Token: LimitWaitPrefix + string(limit.Scope) + ":" + strconv.Itoa(limit.Max)}
-			}
+		if run.Role != domain.RunAuditor && (out[id].Detail == nil || run.Role == domain.RunReviewer) {
+			out[id] = wait
 		}
 	}
 	return out, nil
 }
 
-func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, conflicts map[domain.ID]*domain.WaitDetail) []domain.DossierWait {
+func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []domain.Ask, sideEffects []domain.SideEffect, holds map[domain.ID]domain.DossierWait) []domain.DossierWait {
 	states := make(map[domain.ID]domain.DossierState, len(dossiers))
 	for _, d := range dossiers {
 		states[d.ID] = d.State
@@ -1045,7 +1022,11 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 	waits := []domain.DossierWait{}
 	for _, d := range dossiers {
 		held := heldByDossier[d.ID]
-		conflict := conflicts[d.ID]
+		hold := holds[d.ID]
+		conflict := hold.Detail
+		if d.WaitingOn != domain.WaitNone && d.WaitingOn != domain.WaitQuota || held != "" {
+			conflict = nil
+		}
 		if domain.TerminalState(d.State) || (held == "" && conflict == nil && d.WaitingOn == domain.WaitNone &&
 			d.State != domain.DossierParked && d.State != domain.DossierDelivered) {
 			continue
@@ -1091,7 +1072,7 @@ func dossierWaits(dossiers []domain.Dossier, rows []domain.AuditRow, asks []doma
 		legacyTimedPark := outsideWait == domain.WaitTime && d.WaitingOn == domain.WaitNone
 		switch {
 		case conflict != nil:
-			wait.Detail = conflict
+			wait.WaitingOn, wait.Detail = hold.WaitingOn, conflict
 		case d.State != domain.DossierParked || d.WaitingOn != domain.WaitNone || held != "" || legacyTimedPark:
 			wait.WaitingOn, wait.Detail = waitDetail(d, asks, states, reason, held, legacyTimedPark)
 			if wait.Detail == nil {
@@ -1421,58 +1402,6 @@ func describeRuns(runs []domain.Run, dag []domain.DAGNode) []domain.ActiveRun {
 	return out
 }
 
-// queuedStage is an item's queued review or audit.
-type queuedStage struct {
-	dossier domain.ID
-	role    domain.RunRole
-}
-
-// vendorWaits names the author's vendor for each queued review or audit of the given items that
-// waits for another one.
-func vendorWaits(ctx context.Context, r store.Reader, byDossier map[domain.ID]domain.Dossier, runs []domain.Run, now time.Time) (map[queuedStage]string, error) {
-	var nodes []domain.Node
-	var pools []domain.PoolSnapshot
-	held := map[queuedStage]string{}
-	for _, run := range runs {
-		if run.Role != domain.RunReviewer && run.Role != domain.RunAuditor || run.SampleReview() ||
-			run.LeaseEpoch != 0 || run.EndedAt != nil || run.ShadowProposalID != nil {
-			continue
-		}
-		d, ok := byDossier[ptrID(run.DossierID)]
-		if !ok || domain.TerminalState(d.State) || d.Intent.Rev != run.IntentRev {
-			continue
-		}
-		if nodes == nil {
-			var err error
-			if nodes, err = r.Nodes(ctx); err != nil {
-				return nil, err
-			}
-			if pools, err = r.Pools(ctx, nil); err != nil {
-				return nil, err
-			}
-		}
-		reason, err := dispatch.VendorWait(ctx, r, d, run, nodes, pools, runs, now)
-		if err != nil {
-			return nil, err
-		}
-		if reason != "" {
-			held[queuedStage{d.ID, run.Role}] = strings.TrimPrefix(reason, dispatch.VendorWaitPrefix)
-		}
-	}
-	return held, nil
-}
-
-// markVendorWaits names the vendor a queued review waits for on each delivered item that has no
-// more specific wait. An audit does not hold its item, so its wait is not the item's.
-func markVendorWaits(waits []domain.DossierWait, held map[queuedStage]string) {
-	for i, w := range waits {
-		vendor := held[queuedStage{w.DossierID, domain.RunReviewer}]
-		if vendor != "" && w.Detail != nil && w.Detail.Token == acceptanceReview {
-			waits[i].WaitingOn, waits[i].Detail = domain.WaitNode, &domain.WaitDetail{Token: dispatch.VendorWaitPrefix + vendor}
-		}
-	}
-}
-
 // CapabilityWaitPrefix precedes the required capabilities that no live node offers.
 const CapabilityWaitPrefix = "no node offers the capability "
 
@@ -1566,33 +1495,4 @@ func offeredCapabilities(ctx context.Context, r store.Reader) (map[string]bool, 
 		offered[p.Runtime] = true
 	}
 	return offered, nil
-}
-
-// markCapacityWait words a wait on a queued run that waits for provider capacity as such a wait with its until-time, instead of an unexplained wait.
-func markCapacityWait(ctx context.Context, r store.Reader, wait *domain.DossierWait, d domain.Dossier, runs []domain.Run, now time.Time) error {
-	if wait.Detail != nil && wait.WaitingOn != domain.WaitQuota {
-		return nil
-	}
-	pools, err := r.Pools(ctx, nil)
-	if err != nil {
-		return err
-	}
-	nodes, err := r.Nodes(ctx)
-	if err != nil {
-		return err
-	}
-	for _, run := range runs {
-		if run.LeaseEpoch != 0 || run.EndedAt != nil {
-			continue
-		}
-		until, err := dispatch.CapacityWait(ctx, r, &d, run, nodes, pools, now)
-		if err != nil {
-			return err
-		}
-		if !until.IsZero() {
-			wait.Detail, wait.DetailUnavailable = &domain.WaitDetail{Token: broker.CapacityWaitText(until)}, ""
-			return nil
-		}
-	}
-	return nil
 }

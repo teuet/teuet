@@ -219,15 +219,15 @@ func (s *testStore) View(_ context.Context, read func(store.Reader) error) error
 	return read(&s.tx)
 }
 
-func (s *testStore) RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
-	return s.recordHeartbeat(ctx, nodeID, build, instance, version, upgradePolicy, draining, at, leaseExpiresAt, leases, false)
+func (s *testStore) RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error {
+	return s.recordHeartbeat(ctx, hb.NodeID, hb.Build, hb.Instance, hb.Version, hb.UpgradePolicy, hb.Draining, hb.LastSeenAt, leaseExpiresAt, leases, false, hb.Capacity)
 }
 
 func (s *testStore) RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error {
-	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true)
+	return s.recordHeartbeat(ctx, nodeID, build, "", version, upgradePolicy, draining, at, time.Time{}, nil, true, nil)
 }
 
-func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool) error {
+func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat, observer bool, capacity *domain.NodeCapacity) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.tx.nodes[nodeID]; !ok {
@@ -238,7 +238,7 @@ func (s *testStore) recordHeartbeat(_ context.Context, nodeID domain.ID, build, 
 		return nil
 	}
 	if !(draining && hb.Instance != "" && instance != "" && hb.Instance != instance) {
-		hb.NodeID, hb.LastSeenAt = nodeID, at
+		hb.NodeID, hb.LastSeenAt, hb.Capacity = nodeID, at, capacity
 		if build != "" && build != hb.Build {
 			hb.Build, hb.BuildChangedAt = build, &at
 		}

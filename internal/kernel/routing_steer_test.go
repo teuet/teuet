@@ -37,7 +37,7 @@ func TestRoutingSteerKeepsTheDelivery(t *testing.T) {
 	}
 	pull := func() domain.Run {
 		t.Helper()
-		lease := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, PullLeaseRequest{NodeID: node.ID, OnlyRoles: []domain.RunRole{domain.RunReviewer}}))(t)
+		lease := unwrap(ff.svc.PullLease(t.Context(), ff.nodeAct, acceptancePull(node.ID, d, domain.RunReviewer)))(t)
 		if !lease.Leased {
 			t.Fatal("no review was leased")
 		}

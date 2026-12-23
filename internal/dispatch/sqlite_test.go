@@ -103,6 +103,9 @@ func TestSQLiteRunLifecycleAndAuditOutboxPairing(t *testing.T) {
 		t.Fatalf("tx1 failed: %v", err)
 	}
 
+	if err := db.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: poolA.NodeID, LastSeenAt: now}, now.Add(LeaseTTL), nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Update(ctx, func(tx store.Tx) error {
 		early, err := s.HeartbeatExpiry(ctx, tx, pools, now.Add(LeaseTTL-time.Microsecond))
 		if err != nil || len(early) != 0 {

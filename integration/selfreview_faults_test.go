@@ -193,8 +193,8 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	// after the replay, never the confirmed failures behind the proposal. That delivery's own
 	// audit runs on the audit node first, as in part 1.
 	baseDossier := f.delivered(f.create(domain.DossierDraft{
-		Intent: domain.IntentDraft{Goal: "Live work for the shadow pair"},
-		Tags:   []string{"service"}, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
+		Intent: domain.IntentDraft{Goal: "Live work for the shadow pair"}, RequiredCapabilities: []string{m1Runtime},
+		Tags: []string{"service"}, RepoTargets: []domain.RepoTarget{{RepoID: repo.ID}},
 	}), domain.DossierDelivered)
 	baselineRun := f.completedWorker(baseDossier, "router-v1", m1Runtime, false, 15)
 	attemptsBeforeShadow := len(f.dossier(baseDossier.ID).Attempts)

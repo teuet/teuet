@@ -30,6 +30,7 @@ type fakeTx struct {
 	store.Tx
 	objectives map[domain.ID]domain.Objective
 	limits     []domain.RunLimit
+	beats      []domain.NodeHeartbeat
 	krs        map[domain.ID]domain.KeyResult
 	dossiers   map[domain.ID]domain.Dossier
 	runs       map[domain.ID]domain.Run
@@ -334,6 +335,7 @@ func (f *fakeTx) PathClaims(_ context.Context, repoID *domain.ID) ([]domain.Path
 func (f *fakeTx) SideEffects(_ context.Context, _ *domain.ID) ([]domain.SideEffect, error) {
 	return slices.Clone(f.sideEffects), nil
 }
+func (f *fakeTx) NodeHeartbeats(context.Context) ([]domain.NodeHeartbeat, error) { return f.beats, nil }
 func (f *fakeTx) Nodes(_ context.Context) ([]domain.Node, error) {
 	out := make([]domain.Node, 0, len(f.nodes))
 	for _, n := range f.nodes {

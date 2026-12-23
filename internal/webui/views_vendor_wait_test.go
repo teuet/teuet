@@ -44,9 +44,9 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 	browser, cancel := workBrowser(t)
 	defer cancel()
 
-	for lang, want := range map[string]struct{ held, queued, noPool, node string }{
-		"en": {"Waiting for a reviewer of another vendor than alice", "Not reached yet.", "no credential pool available", "Waiting for a node"},
-		"zh": {"等待 alice 以外厂商的审阅者", "尚未到达此阶段。", "没有可用的凭据资源池", "等待节点"},
+	for lang, want := range map[string]struct{ held, queued, noPool, node, limit string }{
+		"en": {"Waiting for a reviewer of another vendor than alice", "Not reached yet.", "no credential pool available", "Waiting for a node", "Limit of 2 on node/bob set by alice"},
+		"zh": {"等待 alice 以外厂商的审阅者", "尚未到达此阶段。", "没有可用的凭据资源池", "等待节点", "alice 为 node/bob 设置的上限为 2"},
 	} {
 		for _, width := range []int{1280, 390} {
 			name := fmt.Sprintf("%s-%d", lang, width)
@@ -108,6 +108,9 @@ func TestHeldReviewNamesVendor(t *testing.T) {
 				eq(fmt.Sprintf("wait %q", reason), fmt.Sprintf(`import(%q).then((m) =>
 					m.waitDetailText({ waiting_on: "node", detail: { token: %q } }))`, bundledModuleURL("/lib/components.js"), reason), want)
 			}
+
+			eq("machine limit", fmt.Sprintf(`import(%q).then((m) =>
+                m.waitDetailText({ waiting_on: "none", detail: { token: "limit:node/bob:2", ref: "alice" } }))`, bundledModuleURL("/lib/components.js")), want.limit)
 
 			open := func(item int, stage, want string) {
 				t.Helper()

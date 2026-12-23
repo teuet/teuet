@@ -188,7 +188,7 @@ func TestPostgresUpdateRetryAndReadOnly(t *testing.T) {
 		t.Fatal("read-only store invoked a writer")
 		return nil
 	}), ErrReadOnly)
-	equal(t, replica.RecordHeartbeat(ctx, "node", "", "", "", "", false, testTime, testTime, nil), ErrReadOnly)
+	equal(t, replica.RecordHeartbeat(ctx, domain.NodeHeartbeat{NodeID: "node", LastSeenAt: testTime}, testTime, nil), ErrReadOnly)
 	_, acquired, err := replica.TryAcquire(ctx)
 	equal(t, acquired, false)
 	equal(t, err, ErrReadOnly)

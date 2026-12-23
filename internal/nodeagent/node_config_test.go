@@ -402,7 +402,7 @@ func TestUnreadableLeaseIsReported(t *testing.T) {
 		t.Helper()
 		answer, failure = pull, err
 		for range 3 {
-			_, _ = a.claimLease(x.ctx, nil, nil)
+			_, _ = a.pullLease(x.ctx, kernel.PullLeaseRequest{NodeID: a.cfg.NodeID})
 			x.ok(a.sendHeartbeat(x.ctx))
 		}
 		x.equal(name+": lines in the log", strings.Count(log.String(), "lease request:"), lines)

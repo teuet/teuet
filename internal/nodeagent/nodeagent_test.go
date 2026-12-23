@@ -67,11 +67,17 @@ type fakeKernelClient struct {
 	heartbeatErr     error
 }
 
-// PullLease returns the first still-queued canned result whose run role satisfies
-// req's OnlyRoles/ExcludeRoles filters (SPEC §4, requirements 4 and 6), same as the
-// real scheduler would skip an ineligible queued run for a filtered pull. A canned
-// "nothing queued" entry (no Run) matches any filter and is consumed by whichever
-// caller reaches it first.
+func canStart(req kernel.PullLeaseRequest, r *domain.Run) bool {
+	c := req.Capacity
+	if r == nil || c == nil || r.Role == domain.RunMerge {
+		return true
+	}
+	if r.Role == domain.RunVerifier {
+		return c.Verifiers > 0
+	}
+	return c.More > 0
+}
+
 func (c *fakeKernelClient) PullLease(_ context.Context, req kernel.PullLeaseRequest) (kernel.PullLeaseResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -79,13 +85,8 @@ func (c *fakeKernelClient) PullLease(_ context.Context, req kernel.PullLeaseRequ
 		return kernel.PullLeaseResult{}, c.pullErr
 	}
 	for i, p := range c.pulls {
-		if p.Run != nil {
-			if len(req.OnlyRoles) > 0 && !slices.Contains(req.OnlyRoles, p.Run.Role) {
-				continue
-			}
-			if slices.Contains(req.ExcludeRoles, p.Run.Role) {
-				continue
-			}
+		if !canStart(req, p.Run) {
+			continue
 		}
 		c.pulls = slices.Delete(c.pulls, i, i+1)
 		return p, nil

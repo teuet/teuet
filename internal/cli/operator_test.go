@@ -320,6 +320,8 @@ func TestOperatorRouting(t *testing.T) {
 			domain.Order{After: []domain.ID{"d-2", "d-3"}, AtMerge: true, Setting: domain.Setting{Reason: "files", Pin: true}}}},
 		{args: "order d-1 --after none", want: []any{"order", testActor, domain.ID("d-1"), domain.Revision(0), domain.Order{}}},
 		{args: "first d-1 --reason demo", want: []any{"first", testActor, domain.ID("d-1"), domain.Setting{Reason: "demo"}}},
+		{args: "limit node/alice 2", want: []any{"limit", testActor, domain.ID("node/alice"), new(2), domain.Setting{}}},
+		{args: "limit node/bob none", want: []any{"limit", testActor, domain.ID("node/bob"), (*int)(nil), domain.Setting{}}},
 		{args: "limit claude 0", want: []any{"limit", testActor, domain.ID("claude"), new(0), domain.Setting{}}},
 		{args: "limit kr-1 none", want: []any{"limit", testActor, domain.ID("kr-1"), (*int)(nil), domain.Setting{}}},
 		{args: "kr add --objective o-1 --title Ship", want: []any{"kr add", testActor, domain.ID("o-1"), "Ship"}},

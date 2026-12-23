@@ -264,13 +264,10 @@ type ReportLoginChallengeRequest struct {
 // PullLeaseRequest asks L0 to grant one eligible queued run to an authenticated node (SPEC §4.1, §8.3, §9.3).
 type PullLeaseRequest struct {
 	// Omit on ordinary pulls. Older servers reject unknown request fields.
-	Target *dispatch.AcceptanceTarget `json:",omitempty"`
-	NodeID domain.ID
-	// OnlyRoles and ExcludeRoles are the node's own scheduling filters (SPEC §4,
-	// requirements 4 and 6): see dispatch.PullRequest, which these pass through to
-	// unchanged.
-	OnlyRoles    []domain.RunRole
-	ExcludeRoles []domain.RunRole
+	Target   *dispatch.AcceptanceTarget `json:",omitempty"`
+	NodeID   domain.ID
+	Capacity *domain.NodeCapacity `json:"capacity,omitempty"`
+	Instance string               `json:",omitempty"`
 }
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
@@ -381,9 +378,8 @@ type HeartbeatRequest struct {
 	Upgrade *domain.NodeUpgradeReport
 	// ConfigError reports why a live node.json reload was rejected or a lease could not be read,
 	// so the node owner sees it; empty once neither holds.
-	ConfigError string `json:"config_error,omitempty"`
-	// RunLimit states in one line what currently limits starting another run on this node.
-	RunLimit string `json:"run_limit,omitempty"`
+	ConfigError string               `json:"config_error,omitempty"`
+	Capacity    *domain.NodeCapacity `json:"capacity,omitempty"`
 }
 
 // HeartbeatResult includes the node owner's selection epoch on host registration.
@@ -865,5 +861,5 @@ func New(db store.Store, clock domain.Clock, ids domain.IDGenerator, cfg Config,
 		executor := *cfg.LocalExecutor
 		cfg.LocalExecutor = &executor
 	}
-	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, emptyPulls: make(map[domain.ID]time.Time), processGone: make(map[domain.ID]map[domain.ID]bool)}
+	return &service{db: db, clock: clock, ids: ids, cfg: cfg, steering: steering, intake: intake, processGone: make(map[domain.ID]map[domain.ID]bool)}
 }

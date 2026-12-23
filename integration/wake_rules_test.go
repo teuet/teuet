@@ -55,9 +55,10 @@ func (f ruleFleet) restart() {
 // lease pulls one run of role on node, or reports that there is none.
 func (f ruleFleet) lease(node domain.ID, role domain.RunRole) (kernel.PullLeaseResult, bool) {
 	f.t.Helper()
-	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node, OnlyRoles: []domain.RunRole{role}})
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node})
 	check(f.t, err)
 	if res.Leased {
+		equal(f.t, "leased role", res.Run.Role, role)
 		f.nonces[res.Run.ID] = res.LeaseNonce
 	}
 	return res, res.Leased
@@ -83,7 +84,13 @@ func (f ruleFleet) stop(node domain.ID, run domain.Run, commits ...domain.Artifa
 
 func (f ruleFleet) probe(node domain.ID, result domain.VerificationResult) {
 	f.t.Helper()
-	run := f.mustLease(node, domain.RunVerifier).Run
+	d := f.dossier(f.d.ID)
+	res, err := f.l0.PullLease(f.ctx(), nodePrincipal(node), kernel.PullLeaseRequest{NodeID: node, Target: &dispatch.AcceptanceTarget{Role: domain.RunVerifier, DossierID: d.ID, IntentRev: d.Intent.Rev, ArtifactSHA256: d.Delivery.ArtifactSHA256}})
+	check(f.t, err)
+	if !res.Leased {
+		f.t.Fatal("no verifier run")
+	}
+	run := res.Run
 	evidence := fixtureArtifact(domain.ArtifactAcceptanceReceipt, "probe "+string(run.ID))
 	f.succeed(node, *run, []domain.Artifact{evidence}, nil, []kernel.ProbeEvidence{{
 		DeliverySHA256: f.dossier(f.d.ID).Delivery.ArtifactSHA256, CheckID: "probe", EvidenceSHA256: evidence.SHA256, Result: result,
@@ -152,8 +159,8 @@ func TestStoppedWorkerCommitThatPassesIsTheDelivery(t *testing.T) {
 	f.restart()
 	f.sweep()
 	f.wantRules("worker_stopped:checks_queued")
-	for _, node := range []domain.ID{alice, bob} {
-		if _, ok := f.lease(node, domain.RunReviewer); ok {
+	for _, run := range f.runs(f.d.ID) {
+		if run.Role == domain.RunReviewer && run.EndedAt == nil {
 			t.Fatal("the review must wait for the checks")
 		}
 	}
@@ -164,7 +171,7 @@ func TestStoppedWorkerCommitThatPassesIsTheDelivery(t *testing.T) {
 	d := f.dossier(f.d.ID)
 	equal(t, "state", d.State, domain.DossierDelivered)
 	equal(t, "delivery", d.Delivery.ArtifactSHA256, commit.SHA256)
-	f.approveReview(bob, *f.mustLease(bob, domain.RunReviewer).Run, commit.SHA256, nil)
+	f.approveReview(alice, *f.mustLease(alice, domain.RunReviewer).Run, commit.SHA256, nil)
 	if brief := f.mustLease(alice, domain.RunMerge).Brief; !strings.Contains(brief, string(worker.ID)) {
 		t.Fatalf("merge brief %q does not name the branch of the stopped run", brief)
 	}
@@ -289,7 +296,7 @@ func TestSilentRunAsksItsNode(t *testing.T) {
 			f.advance(coord.CoalesceWindow)
 			f.heartbeat(alice, []domain.LeaseHeartbeat{lease})
 			f.sweep()
-			f.decide(alice, *f.mustLease(alice, domain.RunCoordinator).Run, domain.CoordPatch)
+			f.decide(bob, *f.mustLease(bob, domain.RunCoordinator).Run, domain.CoordPatch)
 			next := f.mustLease(alice, domain.RunWorker).Run
 			equal(t, "the decision replaces the silent run", next.ResumeRunID, worker.ID)
 		})
@@ -341,7 +348,7 @@ func TestSilentRunThatDeliversEndsItsWake(t *testing.T) {
 	f.advance(coord.CoalesceWindow)
 	f.heartbeat(alice, nil)
 	f.sweep()
-	if _, ok := f.lease(alice, domain.RunCoordinator); ok {
+	if len(f.triggers()) != 0 {
 		t.Fatal("the wake must end with the delivery")
 	}
 	f.mustLease(alice, domain.RunReviewer)

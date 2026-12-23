@@ -70,6 +70,7 @@ func (x *externalDrill) handIn(content string) (lease kernel.PullLeaseResult, bu
 // clear lets the node run the checks of bundle and approves it. Nothing is published before both.
 func (x *externalDrill) clear(bundle domain.Hash) {
 	x.t.Helper()
+	review := x.pull(domain.RunReviewer)
 	verify := x.pull(domain.RunVerifier)
 	receipt := x.node.executeVerifierRun(x.ctx, *verify.Run, verify.Brief, verify.PathClaims)
 	if len(receipt.Probes) != 1 || receipt.Probes[0].Result != domain.VerificationPass {
@@ -77,7 +78,6 @@ func (x *externalDrill) clear(bundle domain.Hash) {
 	}
 	x.finish(verify.Run, receipt)
 	x.idle(domain.RunMerge)
-	review := x.pull(domain.RunReviewer)
 	x.equal("reviewed bundle", review.ReviewArtifact, bundle)
 	x.equal("place the files leave for", review.Place, "notes")
 	x.finish(review.Run, kernel.RunReceipt{
@@ -194,6 +194,7 @@ func TestChangedBundleOutsideIsNotConfirmed(t *testing.T) {
 	x.pass(x.node, askDue)
 	x.equal("another delivery", x.dossier(d).Delivery.ArtifactSHA256 != first, true)
 	x.pass(x.node, askDue)
+	x.pull(domain.RunReviewer) // Review is still in flight when the check passes.
 	verify := x.pull(domain.RunVerifier)
 	x.finish(verify.Run, x.node.executeVerifierRun(x.ctx, *verify.Run, verify.Brief, verify.PathClaims))
 	x.ok(x.l0.Sweep(x.ctx))

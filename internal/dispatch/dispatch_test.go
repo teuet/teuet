@@ -106,7 +106,7 @@ func TestHardFilterOrder(t *testing.T) {
 			},
 			wantQueued: false,
 			wantWait:   domain.WaitQuota,
-			wantCause:  "filter_quota_circuit",
+			wantCause:  "waiting for quota of pool-a (codex) until " + now.Add(5*time.Minute).Format(time.RFC3339),
 		},
 		{
 			name: "filter 4 open circuit after retry_at passes",
@@ -125,7 +125,7 @@ func TestHardFilterOrder(t *testing.T) {
 			},
 			wantQueued: false,
 			wantWait:   domain.WaitQuota,
-			wantCause:  "filter_quota_circuit",
+			wantCause:  "waiting for quota of pool-a (codex)",
 		},
 		{
 			name: "filter 4 unavailable remaining units does not block (K7)",
@@ -142,7 +142,7 @@ func TestHardFilterOrder(t *testing.T) {
 			},
 			wantQueued: false,
 			wantWait:   domain.WaitQuota,
-			wantCause:  "filter_quota_circuit",
+			wantCause:  "waiting for quota of pool-a (codex)",
 		},
 		{
 			name: "filter 5 holds a dossier whose token cap is spent",
@@ -646,14 +646,17 @@ func TestClassifyKernelFailure(t *testing.T) {
 		node2.TokenHash = hashHex("node-2-token")
 		tx.nodes[node2.ID] = node2
 		pool2 := pool1
-		pool2.ID = "pool-2"
+		pool2.ID = "pool-b"
 		pool2.NodeID = node2.ID
 		tx.pools[pool2.ID] = pool2
 
 		s := New(&seqIDs{prefix: "ef"})
 		pools := []domain.PoolSnapshot{pool1, pool2}
 		_, _ = s.Enqueue(ctx, tx, EnqueueRequest{DossierID: d.ID, Role: domain.RunWorker, Pools: pools, Now: now})
-		pull, _ := s.Pull(ctx, tx, PullRequest{NodeID: node1.ID, Pools: pools, Now: now})
+		pull, err := s.Pull(ctx, tx, PullRequest{NodeID: node1.ID, Pools: pools, Now: now})
+		if err != nil || !pull.Leased {
+			t.Fatalf("initial lease = %+v, %v", pull, err)
+		}
 
 		res, err := s.ClassifyKernelFailure(ctx, tx, KernelFailureRequest{
 			Run:        *pull.Run,
@@ -1237,14 +1240,20 @@ func TestReviewerAndVerifierRunConcurrently(t *testing.T) {
 
 	s := New(&seqIDs{prefix: "cc"})
 
-	first, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+	req := PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now, Capacity: &domain.NodeCapacity{More: 1}}
+	first, err := s.Pull(ctx, tx, req)
 	if err != nil || !first.Leased || first.Run.Role != domain.RunReviewer {
 		t.Fatalf("first Pull: err=%v res=%+v, want the reviewer leased first", err, first)
 	}
 
 	// Lease the verifier too, in the same cycle, before the reviewer's own receipt is
 	// recorded: proves the verifier does not wait on review (the old gate it used to wait on).
-	second, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+	req.Capacity.More = 0
+	if blocked, err := s.Pull(ctx, tx, req); err != nil || blocked.Leased {
+		t.Fatalf("no verifier room: %+v, %v", blocked.Run, err)
+	}
+	req.Capacity.Verifiers = 1
+	second, err := s.Pull(ctx, tx, req)
 	if err != nil || !second.Leased || second.Run.Role != domain.RunVerifier {
 		t.Fatalf("second Pull: err=%v res=%+v, want the verifier leased concurrently with the still-unreviewed reviewer", err, second)
 	}
@@ -1378,6 +1387,7 @@ func TestReplacementKeepsBriefAndEffort(t *testing.T) {
 		if err != nil || len(expired) != 1 {
 			t.Fatalf("HeartbeatExpiry = %+v, %v", expired, err)
 		}
+		tx.beats = []domain.NodeHeartbeat{{NodeID: run.NodeID, LastSeenAt: now}}
 		rep := expired[0].RequeuedRun
 		assertReplacement(t, tx, d, rep, domain.RunFromRework, rebaseBrief, true)
 

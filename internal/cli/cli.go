@@ -52,7 +52,7 @@ Commands:
   claim                     Claim observed work (--item or --ref)
   unclaimed                 List open unclaimed work items
   order <later>             Start or merge an item after others landed (--after ID, --at merge, --after none)
-  limit <KR|runtime> <n>    Cap the worker runs at the same time (0 holds new ones, none removes)
+  limit <KR|runtime|node/ID> <n>  Cap simultaneous runs (0 holds new ones, none removes)
   first <item>              Put an item before the others of its rank
   steer                     Submit a dossier steer
   route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)

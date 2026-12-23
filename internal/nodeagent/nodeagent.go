@@ -285,12 +285,6 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	ProbeInterval     time.Duration
 	PollInterval      time.Duration
-	// MergeConcurrency is the number of slots Run keeps dedicated to merge leases, on
-	// top of Concurrency's worker slots (SPEC §4, requirement 6): merge runs are
-	// short and deterministic and must never wait for a model slot. 0 (the default)
-	// adds none -- merge leases are claimed through the ordinary worker slots, same
-	// as before this existed; `node run` sets it for a real deployment.
-	MergeConcurrency int
 	// DrainTimeout bounds how long Run waits, once claimCtx is cancelled, for
 	// in-flight runs to finish on their own before cancelling them too (the
 	// lease_lost path). Values at or below zero use DefaultDrainTimeout.

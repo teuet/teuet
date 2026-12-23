@@ -89,12 +89,21 @@ func TestOneMergePerRepository(t *testing.T) {
 	s := New(&seqIDs{prefix: "turn"})
 	pull := func() PullResult {
 		t.Helper()
-		res, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now})
+		res, err := s.Pull(ctx, tx, PullRequest{NodeID: node.ID, Pools: []domain.PoolSnapshot{pool}, Now: now, Capacity: &domain.NodeCapacity{}})
 		if err != nil {
 			t.Fatalf("Pull: %v", err)
 		}
 		return res
 	}
+
+	checkWait := func() {
+		t.Helper()
+		waits, err := s.Waits(ctx, tx, PullRequest{Now: now})
+		if hold := waits[lowRun.ID].Detail; err != nil || hold == nil || hold.Ref != dHigh.ID || !strings.HasSuffix(hold.Token, ":repo-1") {
+			t.Fatalf("merge wait = %+v, %v", hold, err)
+		}
+	}
+	checkWait()
 
 	// 1. Higher priority on repo-1 goes first.
 	first := pull()
@@ -113,19 +122,7 @@ func TestOneMergePerRepository(t *testing.T) {
 	if third.Leased {
 		t.Fatalf("third pull leased %s while %s was still active on repo-1", third.Run.ID, highRun.ID)
 	}
-	// ActiveRepoMerge names the item whose merge is running.
-	allRuns := make([]domain.Run, 0, len(tx.runs))
-	for _, r := range tx.runs {
-		allRuns = append(allRuns, r)
-	}
-	allClaims := make([]domain.PathClaim, 0, len(tx.claims))
-	for _, c := range tx.claims {
-		allClaims = append(allClaims, c)
-	}
-	hold := ActiveRepoMerge(dLow, lowRun.ID, allClaims, allRuns)
-	if hold == nil || hold.DossierID != dHigh.ID || hold.RunID != highRun.ID || hold.RepoID != "repo-1" {
-		t.Fatalf("ActiveRepoMerge = %+v, want dossier %s run %s repo-1", hold, dHigh.ID, highRun.ID)
-	}
+	checkWait()
 
 	// 4. Once highRun ends, the second merge on repo-1 is leased.
 	ended := now.Add(time.Minute)

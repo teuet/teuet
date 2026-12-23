@@ -75,7 +75,7 @@ type PostgresConfig struct {
 type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error
-	RecordHeartbeat(ctx context.Context, nodeID domain.ID, build, instance, version, upgradePolicy string, draining bool, at time.Time, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error
+	RecordHeartbeat(ctx context.Context, hb domain.NodeHeartbeat, leaseExpiresAt time.Time, leases []domain.LeaseHeartbeat) error
 	// An observer may report node liveness only while no worker instance is present.
 	RecordObserverHeartbeat(ctx context.Context, nodeID domain.ID, build, version, upgradePolicy string, draining bool, at time.Time) error
 	RecordL3Heartbeat(ctx context.Context, principalID domain.ID, owner domain.ID, at time.Time) error

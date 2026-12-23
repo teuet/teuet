@@ -37,7 +37,7 @@ func TestItemWithoutRepositoryIsConfirmed(t *testing.T) {
 	}))(t)
 	pull := func(role domain.RunRole) PullLeaseResult {
 		t.Helper()
-		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}}))(t)
+		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, unwrap(f.svc.Dossier(f.ctx, d.ID))(t), role)))(t)
 		if lease.Run == nil {
 			t.Fatalf("no %s to lease: %+v", role, unwrap(f.svc.Dossier(f.ctx, d.ID))(t))
 		}
@@ -222,6 +222,7 @@ func TestNodeReadsArtifactsOfItsLeases(t *testing.T) {
 // and the worker writes the approved files of alice back.
 func TestRestoredBundleIsAccepted(t *testing.T) {
 	f := newL3HoldFixture(t)
+	f.svc.(*service).cfg.Audit = nil
 	const target = "example.invalid/alice/notes"
 	f.write(t, func(c command) error {
 		return c.tx.InsertRepository(c.ctx, domain.Repository{
@@ -243,9 +244,9 @@ func TestRestoredBundleIsAccepted(t *testing.T) {
 	pull := func(role domain.RunRole) PullLeaseResult {
 		t.Helper()
 		check(t, f.svc.Sweep(f.ctx))
-		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}}))(t)
-		if lease.Run == nil {
-			t.Fatalf("no %s to lease: %+v", role, item())
+		lease := unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, item(), role)))(t)
+		if lease.Run == nil || lease.Run.Role != role {
+			t.Fatalf("want %s, got %+v", role, lease.Run)
 		}
 		return lease
 	}

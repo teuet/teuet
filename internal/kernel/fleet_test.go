@@ -105,6 +105,10 @@ func (d *fakeDispatch) Enqueue(ctx context.Context, tx store.Tx, req dispatch.En
 	return dispatch.EnqueueResult{Queued: true, Run: &run}, nil
 }
 
+func (d *fakeDispatch) Waits(ctx context.Context, r store.Reader, req dispatch.PullRequest) (map[domain.ID]domain.DossierWait, error) {
+	return dispatch.New(d.ids).Waits(ctx, r, req)
+}
+
 func (d *fakeDispatch) Pull(ctx context.Context, tx store.Tx, req dispatch.PullRequest) (dispatch.PullResult, error) {
 	if d.pullFn != nil {
 		return d.pullFn(ctx, tx, req)

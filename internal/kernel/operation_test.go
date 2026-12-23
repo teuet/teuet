@@ -54,7 +54,7 @@ func (f operationFixture) dossier(t *testing.T) domain.Dossier {
 
 func (f operationFixture) pull(t *testing.T, role domain.RunRole) PullLeaseResult {
 	t.Helper()
-	return unwrap(f.svc.PullLease(f.ctx, f.nodeActor, PullLeaseRequest{NodeID: f.node.ID, OnlyRoles: []domain.RunRole{role}}))(t)
+	return unwrap(f.svc.PullLease(f.ctx, f.nodeActor, acceptancePull(f.node.ID, f.dossier(t), role)))(t)
 }
 
 // lease sweeps and returns the run of role that has to be queued then.

@@ -50,7 +50,7 @@ func TestCancelledVerifierReleasesSlot(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		var runs sync.WaitGroup
-		ag.pollVerifierLeases(ctx, ctx, &runs)
+		ag.pollLeases(ctx, ctx, &runs)
 		runs.Wait()
 	}()
 	t.Cleanup(func() { cancel(); <-stopped })

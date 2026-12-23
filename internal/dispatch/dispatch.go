@@ -18,14 +18,10 @@ import (
 // RunCapMultiplier and DossierCapMultiplier only seed cost-cap calibration rows; cost
 // never stops, downgrades, or parks work (SPEC §10.1).
 const (
-	PolicyPackVer     = "phase1-v1"
-	RouterStateVer    = "phase1-static"
-	HeartbeatInterval = 30 * time.Second
-	LeaseTTL          = 120 * time.Second
-	// IdlePullMax bounds an idle node's wait between two pulls. A pull that found nothing means
-	// the node has room until it must have pulled again, IdlePullMargin for the round trip included.
-	IdlePullMax               = 30 * time.Second
-	IdlePullMargin            = 5 * time.Second
+	PolicyPackVer             = "phase1-v1"
+	RouterStateVer            = "phase1-static"
+	HeartbeatInterval         = 30 * time.Second
+	LeaseTTL                  = 120 * time.Second
 	QuotaWaitWindow           = 30 * time.Minute
 	QuotaWaitOverdueGrace     = 5 * time.Minute
 	TierMedianMinSamples      = 10
@@ -91,22 +87,13 @@ func (t AcceptanceTarget) Valid() bool {
 
 // PullRequest asks the scheduler to grant one eligible queued run to a pull-only node (SPEC §4.1, §4.9, §8.3, §9.3).
 type PullRequest struct {
-	Target *AcceptanceTarget
-	NodeID domain.ID
-	Pools  []domain.PoolSnapshot
-	Now    time.Time
-	// Idle names the nodes whose last pull found nothing: a better arm there goes first.
-	Idle map[domain.ID]bool
-	// OnlyRoles, when non-empty, restricts the pull to queued runs whose role is in
-	// this set (SPEC §4, requirement 6): a node's merge-priority slot asks for
-	// RunMerge only, so a merge lease is never displaced by a model run claiming the
-	// same pull.
-	OnlyRoles []domain.RunRole
-	// ExcludeRoles, when non-empty, skips queued runs whose role is in this set (SPEC
-	// §4, requirement 4): a node already at its local verifier/probe concurrency cap
-	// excludes RunVerifier, so it is never leased more verifier work than it can run,
-	// instead of holding an idle lease.
-	ExcludeRoles []domain.RunRole
+	Target   *AcceptanceTarget
+	NodeID   domain.ID
+	Pools    []domain.PoolSnapshot
+	Now      time.Time
+	Capacity *domain.NodeCapacity
+	Instance string
+	Retired  map[domain.ID]*time.Time
 }
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).
@@ -200,6 +187,7 @@ type KernelFailureResult struct {
 // Scheduler evaluates deterministic fast-path routing, leasing, expiry reclaim, and transient failure
 // classification within a kernel-owned transaction (SPEC §1.3 K2, §4.1, §4.3–§4.6, §8.3–§8.5, §10.1).
 type Scheduler interface {
+	Waits(context.Context, store.Reader, PullRequest) (map[domain.ID]domain.DossierWait, error)
 	Enqueue(ctx context.Context, tx store.Tx, req EnqueueRequest) (EnqueueResult, error)
 	Pull(ctx context.Context, tx store.Tx, req PullRequest) (PullResult, error)
 	HeartbeatExpiry(ctx context.Context, tx store.Tx, pools []domain.PoolSnapshot, now time.Time) ([]ExpiryResult, error)

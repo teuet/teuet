@@ -558,14 +558,19 @@ func (s *service) SetFirst(ctx context.Context, actor domain.Principal, id domai
 	})
 }
 
-// SetRunLimit limits the worker runs of a key result or runtime, or removes the limit when most is nil.
+// SetRunLimit limits model runs on a node or workers of a key result or runtime, or removes the limit when most is nil.
 func (s *service) SetRunLimit(ctx context.Context, actor domain.Principal, scope domain.ID, most *int, set domain.Setting) error {
 	if most != nil && *most < 0 {
 		return invalid("a limit is 0 or more")
 	}
 	return s.plannerUpdate(ctx, actor, func(c command) error {
 		kr := scope
-		if _, err := c.tx.KeyResult(ctx, scope); errors.Is(err, store.ErrNotFound) {
+		if id, ok := strings.CutPrefix(string(scope), "node/"); ok {
+			if _, err := c.tx.Node(ctx, domain.ID(id)); err != nil {
+				return err
+			}
+			kr = ""
+		} else if _, err := c.tx.KeyResult(ctx, scope); errors.Is(err, store.ErrNotFound) {
 			pools, err := c.tx.Pools(ctx, nil)
 			if err != nil {
 				return err

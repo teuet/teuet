@@ -31,7 +31,7 @@ type NodeConfig struct {
 	// automatic; a process that hosts a supervisor takes no worker runs.
 	Concurrency int `json:"concurrency,omitzero"`
 	// VerifierConcurrency caps how many verifier (heavy probe/suite) runs this node executes at
-	// once in dedicated slots, on top of Concurrency (SPEC §4.11). 0 means max(1, usableCores/8).
+	// once, independently of Concurrency (SPEC §4.11). 0 means max(1, usableCores/8).
 	VerifierConcurrency int `json:"verifier_concurrency,omitzero"`
 	// UpgradePolicy is this node's self-upgrade posture; omitted means notify.
 	UpgradePolicy UpgradePolicy `json:"upgrade_policy,omitzero"`
@@ -259,13 +259,9 @@ func (a *agent) readConfig() ([]byte, NodeConfig, error) {
 func (a *agent) applyRunLimits(next NodeConfig) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.concurrency != next.Concurrency {
-		a.concurrency = next.Concurrency
-		notifySlotLocked(&a.workerNotify)
-	}
-	if a.verifierConfigured != next.VerifierConcurrency {
-		a.verifierConfigured = next.VerifierConcurrency
-		notifySlotLocked(&a.verifierNotify)
+	if a.concurrency != next.Concurrency || a.verifierConfigured != next.VerifierConcurrency {
+		a.concurrency, a.verifierConfigured = next.Concurrency, next.VerifierConcurrency
+		a.wakePoll()
 	}
 }
 
@@ -303,7 +299,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 		}
 		// A probe also reports the repositories of the pool. The one that follows a qualification
 		// still names the old ones. A pool that was reserved completely opens only once the
-		// slots can serve it.
+		// node can serve it.
 		if spec.PoolID != "" && (reposChanged || old.fullyReserved() || !qualify && !sameRuntimeMetadata(old, spec)) {
 			needReprobe = append(needReprobe, spec)
 		}
@@ -344,7 +340,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 		closeStaged()
 		return
 	}
-	// Report initial probes for newly qualified runtimes before exposing their adapters to worker slots.
+	// Report initial probes for newly qualified runtimes before exposing their adapters to runs.
 	for _, spec := range needQualify {
 		if rt := staged[spec.Name]; rt != nil && a.client != nil && spec.PoolID != "" && !oldSpecs[spec.Name].fullyReserved() {
 			_, _ = a.probeSpec(ctx, spec, rt, true, nil)
@@ -380,7 +376,7 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 
 	a.cfg.RepoRoots = next.RepoRoots
 	a.cfg.UpgradePolicy, a.cfg.IsolateUserConfig = next.UpgradePolicy, next.IsolateUserConfig
-	notifySlotLocked(&a.workerNotify)
+	a.wakePoll()
 	a.mu.Unlock()
 	for _, wait := range schedule {
 		wait()
@@ -405,13 +401,13 @@ func (a *agent) reloadConfig(ctx context.Context, data []byte, next NodeConfig) 
 		probes.Go(func() { _ = a.probePool(ctx, spec) })
 	}
 	probes.Wait()
-	// L0 hears of a runtime or repository only once the slots can serve it. Everything above is
+	// L0 hears of a runtime or repository only once the node can serve it. Everything above is
 	// already in place, so the next heartbeat repeats just a failed report.
 	if err := errors.Join(reservedErr, a.reportDeclaration(ctx)); err != nil {
 		a.recordConfigError(nil, false, err)
 		return
 	}
-	a.resetLeasePolls()
+	a.wakePoll()
 
 	a.mu.Lock()
 	a.configError = ""
