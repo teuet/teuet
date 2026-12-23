@@ -346,5 +346,9 @@ Create an item with the place as its only target,
 `Outside target: notes`. The worker delivers files, and after their review and
 checks the node publishes them. The item is confirmed when the node has read the
 files back from the place and they are the reviewed ones.
-Otherwise a worker gets the item again. If you say yourself that a publication
+Otherwise a worker gets the item again.
+
+A file with a key, a token, a password or an address with a login refuses the delivery.
+Links, email addresses, IP addresses and paths are allowed. Before publication the reviewer
+has to judge each email address, IP address, internal host name and local path. If you say yourself that a publication
 with an unknown outcome landed, the node still reads the files back first.

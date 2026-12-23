@@ -54,6 +54,7 @@ func (x *externalDrill) handIn(content string) (lease kernel.PullLeaseResult, bu
 	x.t.Helper()
 	lease = x.pull(domain.RunWorker)
 	x.equal("operation of the lease", lease.Place, "")
+	x.equal("the brief says what refuses a file", strings.Contains(lease.Brief, "No file or file name may contain a private key"), true)
 	x.equal("repositories and claims of the lease", len(lease.RepoIDs)+len(lease.BaseRefs)+len(lease.PathClaims), 0)
 	dir := x.t.TempDir()
 	writeOutput(x.t, dir, "notes.md", content)
@@ -78,6 +79,7 @@ func (x *externalDrill) clear(bundle domain.Hash) {
 	x.idle(domain.RunMerge)
 	review := x.pull(domain.RunReviewer)
 	x.equal("reviewed bundle", review.ReviewArtifact, bundle)
+	x.equal("place the files leave for", review.Place, "notes")
 	x.finish(review.Run, kernel.RunReceipt{
 		Outcome: domain.RunSucceeded, Artifacts: []domain.Artifact{fixtureKernelArtifact(domain.ArtifactReview, "reviewed "+string(bundle))},
 		Review: &kernel.ReviewDisposition{ArtifactSHA256: bundle, Decision: domain.DecisionApprove},

@@ -1599,14 +1599,14 @@ func TestRunWithoutCommitReportsTheReason(t *testing.T) {
 			t.Fatalf("ErrorMessage missing prefix %q: %q", sep, receipt.ErrorMessage)
 		}
 		gotTail := strings.TrimPrefix(receipt.ErrorMessage, sep)
-		if len(gotTail) > maxNoCommitAnswerBytes {
-			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), maxNoCommitAnswerBytes)
+		if len(gotTail) > domain.MaxErrorDetailBytes {
+			t.Fatalf("appended answer length = %d, want <= %d", len(gotTail), domain.MaxErrorDetailBytes)
 		}
 		if !utf8.ValidString(gotTail) {
 			t.Fatalf("appended answer is not valid UTF-8: %q", gotTail)
 		}
 		if strings.Contains(gotTail, "HEAD-ONLY") || !strings.HasSuffix(gotTail, "tail-reason") {
-			t.Fatalf("expected last %d bytes of answer, got %q", maxNoCommitAnswerBytes, gotTail)
+			t.Fatalf("expected last %d bytes of answer, got %q", domain.MaxErrorDetailBytes, gotTail)
 		}
 	})
 

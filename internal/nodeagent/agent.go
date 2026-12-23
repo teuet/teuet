@@ -105,7 +105,7 @@ type agent struct {
 	mergeRunner merge.Runner
 	verifier    plugin.Verifier
 	clock       domain.Clock
-	scanContent func([]byte) ([]byte, domain.SecretScan)
+	scanContent func(domain.ArtifactType, []byte) ([]byte, domain.SecretScan)
 
 	mu             sync.Mutex
 	specs          map[string]RuntimeSpec
@@ -1318,6 +1318,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	}
 	var wt Worktree
 	var preparedBase, replayedOID, outputDir string
+	var exposed []domain.Hit // what the reviewer must judge before the files leave for pull.Place
 	if domain.MetaRole(run.Role) {
 		// Coordinator, auditor, and proposer briefs are self-contained (SPEC §1.4: L2 is
 		// "short and hard-capped", auditor "bounded to the triggering dossier and its direct
@@ -1339,6 +1340,10 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			// The review must cite one of the files in front of the reviewer.
 			if pull.ChangedPaths, err = a.unpackBundle(ctx, pull.ReviewArtifact, dir); err == nil {
 				err = makeReadOnly(dir)
+			}
+			if err == nil && pull.Place != "" {
+				exposed, err = plugin.ExposureHits(dir)
+				prompt += exposurePrompt(pull.Place, exposed)
 			}
 		} else {
 			outputDir = filepath.Join(dir, "output")
@@ -1682,7 +1687,14 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			return environmentFailure("the runtime was not started: %v", err)
 		}
 	}
-	execErr := execute(startReq)
+	var execErr error
+	if len(exposed) > domain.MaxHits {
+		// Too many places to judge one by one: the node itself answers for the reviewer.
+		setZeroCost(&receipt)
+		execErr = onEvent(plugin.Event{Output: tooManyExposed(pull.Place, exposed)})
+	} else {
+		execErr = execute(startReq)
+	}
 	// A resume that ended with an error before any Output, Progress or Usage event means the
 	// vendor no longer knows the session: start a new one once, in the same run and
 	// worktree. Failing again is an environment failure, not rework (SPEC §8.7). A platform
@@ -1802,7 +1814,15 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		case !reviewCitesChangedFile(output, pull.ChangedPaths):
 			failReceipt(&receipt, plugin.ErrorFailure, "review cites no file:line location in a file the delivery changed")
 		default:
-			if decision, reason := reviewDecision(strings.ReplaceAll(output, wt.Path+"/", "")); decision != "" && pull.ReviewArtifact != "" {
+			answer := strings.ReplaceAll(output, wt.Path+"/", "")
+			decision, reason := reviewDecision(answer)
+			if left := unnamed(answer, exposed); decision == domain.DecisionApprove && len(left) > 0 {
+				decision = "" // a review without a conclusion runs again
+				note := "teuet: the approval does not count, it leaves out " + domain.HitList(left)
+				tee.writeLine(note)
+				stream.writeLine(note)
+			}
+			if decision != "" && pull.ReviewArtifact != "" {
 				receipt.Review = &kernel.ReviewDisposition{ArtifactSHA256: pull.ReviewArtifact, Decision: decision, Reason: reason}
 			}
 		}
@@ -1888,14 +1908,11 @@ func noNewCommit(tip, base, priorDelivery, replayed string) bool {
 // requires a deliverable, so this must not be reported as a successful delivery.
 var errNoNewCommit = errors.New("worker run made no new commit")
 
-const (
-	noCommitMessage        = "worker run exited cleanly but produced no new commit"
-	maxNoCommitAnswerBytes = 1500
-)
+const noCommitMessage = "worker run exited cleanly but produced no new commit"
 
 // withAnswer appends the end of the worker's answer, which often says why it stopped.
 func withAnswer(message, output string) string {
-	tail := tailUTF8(strings.TrimSpace(output), maxNoCommitAnswerBytes)
+	tail := tailUTF8(strings.TrimSpace(output), domain.MaxErrorDetailBytes)
 	if tail == "" {
 		return message
 	}
@@ -1950,7 +1967,7 @@ func (a *agent) collectWorkerChange(ctx context.Context, root, tip, base string)
 	if scan == nil {
 		scan = cas.ScanContent
 	}
-	sanitized, status := scan(capPatchBytes([]byte(diffOut), maxPatchBytes))
+	sanitized, status := scan(domain.ArtifactPatch, capPatchBytes([]byte(diffOut), maxPatchBytes))
 	if status == domain.ScanBlocked {
 		return nil, stats, domain.PatchWithheldSecretScan, nil
 	}

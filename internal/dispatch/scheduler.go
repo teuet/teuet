@@ -1001,7 +1001,7 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
-			Place:           dossier.Operation(),
+			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
 			ReviewArtifact:  reviewArtifact,
 			ChangedPaths:    reviewChangedPaths,
@@ -1010,6 +1010,18 @@ func (s *scheduler) Pull(ctx context.Context, tx store.Tx, req PullRequest) (Pul
 	}
 
 	return PullResult{Leased: false}, nil
+}
+
+// leasePlace is the place a run needs to know. A reviewer judges what files may show at the place
+// they are published to; the evidence of an operation leaves for none.
+func leasePlace(d domain.Dossier, role domain.RunRole) string {
+	if role != domain.RunReviewer {
+		return d.Operation()
+	}
+	if d.Operation() != "" {
+		return ""
+	}
+	return d.Place()
 }
 
 func (s *scheduler) releaseRunPathClaims(ctx context.Context, tx store.Tx, runID domain.ID, reason string, now time.Time) error {
@@ -2276,6 +2288,9 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			b.WriteString("This item has no repository: its delivery is the set of files you leave in the given directory, not a commit.\n")
 		} else {
 			b.WriteString("Commit your work to the current branch of the given worktree. Verify the commit with git log -1 before finishing.\n")
+		}
+		if d.Bundled() {
+			b.WriteString("No file or file name may contain a private key, a token, a key of a known service, a password-like value or an address with a user name and password: one of them refuses the whole delivery.\n")
 		}
 		// Ask for a short structured close-out anchored on the exact "Approach:" heading so all
 		// four runtime adapters (plugins/runtime/internal/approach.go) keep extracting it into

@@ -82,7 +82,7 @@ func (a *agent) storeTranscript(tee *transcriptTee) (*domain.Artifact, error) {
 	if scan == nil {
 		scan = cas.ScanContent
 	}
-	sanitized, status := scan(body)
+	sanitized, status := scan(domain.ArtifactLog, body)
 	if status == domain.ScanBlocked {
 		return nil, nil
 	}

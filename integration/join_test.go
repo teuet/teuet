@@ -51,7 +51,7 @@ func (s *fixtureS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "object does not match its address", http.StatusBadRequest)
 			return
 		}
-		if _, status := cas.ScanContent(body); status != domain.ScanClean {
+		if _, status := cas.ScanContent(domain.ArtifactLog, body); status != domain.ScanClean {
 			http.Error(w, "object contains an unredacted secret", http.StatusBadRequest)
 			return
 		}

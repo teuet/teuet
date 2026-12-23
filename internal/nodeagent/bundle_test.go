@@ -264,3 +264,59 @@ func TestBundleIsFetchedFromTheLedger(t *testing.T) {
 		t.Fatalf("fetched %v, want %v", n.client.fetched, want)
 	}
 }
+
+// TestOutsideReviewNamesEveryHit: the reviewer of files that leave for a place judges every
+// address and path in them.
+func TestOutsideReviewNamesEveryHit(t *testing.T) {
+	n := newBundleNode(t)
+	var prompt, answer string
+	n.work = func(req plugin.StartRequest) string {
+		prompt = req.Prompt
+		return answer
+	}
+	review := func(place string, files map[string]string) kernel.RunReceipt {
+		t.Helper()
+		prompt = ""
+		return n.run(t, domain.RunReviewer, kernel.PullLeaseResult{Brief: "review it", Place: place, ReviewArtifact: putBundle(t, n.cas, files)})
+	}
+	files := map[string]string{
+		"letter.md": "Dear bob\nwrite to alice@example.invalid\n/home/alice/a or `/tmp/b`\nhttps://example.invalid/home/x",
+		"my hosts":  "192.0.2.7\nbuild.internal",
+	}
+	const approve = "\nReview-Disposition: approve"
+	hits := []string{
+		"letter.md:2 an email address", "letter.md:3 an absolute local path",
+		`"my hosts":1 an IP address or internal host name`, `"my hosts":2 an IP address or internal host name`,
+	}
+
+	answer = "letter.md:2 is the public address, letter.md:3 an example.\n\"my hosts\":1 and \"my hosts\":2 are examples." + approve
+	receipt := review("notes", files)
+	if !strings.HasPrefix(prompt, "review it\n") || !strings.Contains(prompt, "leave for notes") ||
+		!strings.HasSuffix(prompt, "\n- "+strings.Join(hits, "\n- ")+"\n") {
+		t.Fatalf("prompt = %s", prompt)
+	}
+	if receipt.Review == nil || receipt.Review.Decision != domain.DecisionApprove {
+		t.Fatalf("a complete approval = %+v", receipt)
+	}
+
+	// letter.md:31 is another line than letter.md:3, and old/letter.md another file.
+	answer = "letter.md:2, letter.md:31, old/letter.md:3, \"my hosts\":1 and \"my hosts\":2 are fine." + approve
+	if receipt := review("notes", files); receipt.Outcome != domain.RunSucceeded || receipt.Review != nil {
+		t.Fatalf("an approval without letter.md:3 = %+v", receipt)
+	}
+	answer = "letter.md:2 is private.\nReview-Disposition: request_changes"
+	if receipt := review("notes", files); receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject {
+		t.Fatalf("a rejection = %+v", receipt)
+	}
+
+	answer = "letter.md is fine." + approve
+	if receipt := review("", files); prompt != "review it" || receipt.Review == nil {
+		t.Fatalf("without an outside target: prompt = %s, receipt = %+v", prompt, receipt)
+	}
+
+	receipt = review("notes", map[string]string{"list.csv": strings.Repeat("bob@example.invalid\n", 51)})
+	if prompt != "" || receipt.Review == nil || receipt.Review.Decision != domain.DecisionReject ||
+		!strings.Contains(receipt.Review.Reason, "list.csv:1 an email address; list.csv:2 ") || !strings.HasSuffix(receipt.Review.Reason, " more") {
+		t.Fatalf("51 hits: prompt = %q, receipt = %+v, review = %+v", prompt, receipt, receipt.Review)
+	}
+}

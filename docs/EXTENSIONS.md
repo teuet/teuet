@@ -70,6 +70,7 @@ event payloads, MCP tools, action tokens, and CAS backend behavior.
   SHA-256 over the frame. As a node or scoped run, POST the digest and size to
   `/api/v1/cas/presign`, then upload to the signed URL. Authorized readers use
   `GET /api/v1/artifacts/{sha256}`. Preserve scanning and digest verification.
+  The type decides what the scan refuses ([SPEC §9.5](SPEC.md)).
 
 ## Checked exchanges
 
@@ -165,7 +166,8 @@ Rules, enforced by `TestPublisherContract`:
   only when the directory has the hash of the delivery. Other files become the
   delivery of the item and are reviewed, so a file of your own would be too. An
   empty directory, one over the limits of a bundle, or a file with a secret
-  sends the item back to a worker. When you could not read the target, reply
+  ([SPEC §9.5](SPEC.md)) sends the item back to a worker. Links, email addresses
+  and paths are no secrets; the reviewer judges them. When you could not read the target, reply
   with an error instead of `committed`.
 - The publisher holds its own credentials, gets none from teuet and never
   prints them.

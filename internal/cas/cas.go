@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"time"
 
@@ -90,12 +89,20 @@ func Envelope(artifactType domain.ArtifactType, schemaVer int, body []byte) ([]b
 	return framed, domain.Hash(hex.EncodeToString(sum[:]))
 }
 
-var privateKeyHeaderRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+var privateKeyHeaderRe = domain.PrivateKeyHeader
 
 // ScanContent scans artifact bytes for credentials and returns sanitized bytes plus the scan classification (SPEC §9.5).
-// Raw redaction runs first; only when it invalidates a valid JSON body does redaction fall back to
-// decoded string values and object keys, re-encode, and re-verify against the raw byte scan.
-func ScanContent(body []byte) ([]byte, domain.SecretScan) {
+// The files of a bundle and its path list are never changed: a real secret blocks them and
+// everything else passes. In all other types every rule redacts. Raw redaction runs first; only
+// when it invalidates a valid JSON body does redaction fall back to decoded string values and
+// object keys, re-encode, and re-verify against the raw byte scan.
+func ScanContent(artifactType domain.ArtifactType, body []byte) ([]byte, domain.SecretScan) {
+	if artifactType == domain.ArtifactOther || artifactType == domain.ArtifactBundle {
+		if len(domain.SecretHits("", body)) > 0 {
+			return nil, domain.ScanBlocked
+		}
+		return bytes.Clone(body), domain.ScanClean
+	}
 	if privateKeyHeaderRe.Match(body) {
 		return nil, domain.ScanBlocked
 	}
@@ -278,7 +285,8 @@ func checkRawContent(expected domain.Hash, content []byte) error {
 	if domain.SHA256Hex(content) != expected {
 		return ErrDigestMismatch
 	}
-	if _, scan := ScanContent(content); scan != domain.ScanClean {
+	frameType, _, _ := bytes.Cut(content, []byte{0})
+	if _, scan := ScanContent(domain.ArtifactType(frameType), content); scan != domain.ScanClean {
 		return fmt.Errorf("%w: unredacted secret (%s)", ErrSecretBlocked, scan)
 	}
 	return nil
@@ -294,7 +302,7 @@ func putObject(ctx context.Context, s Store, artifactType domain.ArtifactType, s
 	if schemaVer <= 0 {
 		schemaVer = 1
 	}
-	sanitized, scan := ScanContent(body)
+	sanitized, scan := ScanContent(artifactType, body)
 	if scan == domain.ScanBlocked {
 		return domain.Artifact{}, ErrSecretBlocked
 	}
@@ -330,7 +338,7 @@ func verifyObject(ctx context.Context, s Store, artifact domain.Artifact) error 
 	if int64(len(data)) != artifact.Size {
 		return fmt.Errorf("%w: size %d does not match declared %d", ErrDigestMismatch, len(data), artifact.Size)
 	}
-	if _, scan := ScanContent(data); scan != domain.ScanClean {
+	if _, scan := ScanContent(artifact.Type, data); scan != domain.ScanClean {
 		return fmt.Errorf("%w: stored object contains unredacted secrets (%s)", ErrSecretBlocked, scan)
 	}
 	if artifact.SecretScan == domain.ScanRedacted && !bytes.Contains(data, []byte("[REDACTED")) {

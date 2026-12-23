@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,6 +91,96 @@ func TestBundleRoundTrip(t *testing.T) {
 	}
 }
 
+// TestBundleKeepsAddressesAndPaths: what a log hides may be part of a delivery, a secret may not.
+func TestBundleKeepsAddressesAndPaths(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text   string
+		secret string // empty when the text passes
+	}{
+		"web address":      {"see https://example.invalid/home/report?page=2", ""},
+		"email":            {"write to alice@example.invalid", ""},
+		"IP address":       {"listens on 192.0.2.7:8080", ""},
+		"internal host":    {"runs on build.internal", ""},
+		"local path":       {"kept in /home/alice/notes", ""},
+		"user in address":  {"clone ssh://git@example.invalid/notes", ""},
+		"port and at sign": {"https://example.invalid:8080/@alice", ""},
+		"private key":      {"-----BEGIN PRIVATE KEY-----\nabc", "a private key"},
+		"token":            {"Authorization: Bearer sample-token", "a token"},
+		"service key":      {"ghp_abcdefghijklmnopqrstuvwxyz", "a key of a known service"},
+		"password":         {"password=hunter22", "a password-like value"},
+		"login":            {"https://alice:hunter22@example.invalid/notes", "an address with a user name and password"},
+		"database login":   {"mysql://alice:hunter22@db.example.invalid", "an address with a user name and password"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			casRoot := t.TempDir()
+			manifest, files, _, err := PutBundle(casRoot, bundleDir(t, map[string]string{"notes.md": "Dear bob\n" + tc.text}))
+			if tc.secret != "" {
+				if !errors.Is(err, cas.ErrSecretBlocked) || !strings.HasSuffix(err.Error(), ": notes.md:2 "+tc.secret) {
+					t.Fatalf("err = %v, want notes.md:2 %s", err, tc.secret)
+				}
+				// The upload and the ledger refuse the same content from a node that did not look.
+				framed, hash := cas.Envelope(domain.ArtifactOther, 1, []byte(tc.text))
+				store, _ := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+				if err := store.PutRaw(t.Context(), hash, framed); !errors.Is(err, cas.ErrSecretBlocked) {
+					t.Fatalf("upload = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range append(files, manifest) {
+				if err := VerifyCASArtifact(casRoot, a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Contains(name, "at sign") || strings.Contains(name, "user in") {
+				return
+			}
+			store, _ := cas.NewLocal(cas.LocalConfig{Root: casRoot})
+			log, err := store.Put(t.Context(), domain.ArtifactLog, 1, "", []byte(tc.text))
+			if err != nil || log.SecretScan != domain.ScanRedacted {
+				t.Fatalf("log = %+v, %v, want it redacted", log, err)
+			}
+		})
+	}
+	if _, _, _, err := PutBundle(t.TempDir(), bundleDir(t, map[string]string{"alice@example.invalid/192.0.2.7": "ok"})); err != nil {
+		t.Fatalf("addresses in the path list: %v", err)
+	}
+}
+
+func TestBundleRefusalNamesEveryHit(t *testing.T) {
+	refusal := func(files map[string]string) string {
+		t.Helper()
+		_, _, _, err := PutBundle(t.TempDir(), bundleDir(t, files))
+		if !errors.Is(err, cas.ErrSecretBlocked) || strings.Contains(err.Error(), "hunter") {
+			t.Fatalf("err = %v", err)
+		}
+		return strings.TrimPrefix(err.Error(), cas.ErrSecretBlocked.Error()+": ")
+	}
+	got := refusal(map[string]string{
+		"b.env": "ok\npassword=hunter22\nhttps://bob:hunter22@example.invalid\npassword=hunter33",
+		"a.txt": "\n\nBearer hunter-token\n", "my notes": "secret=hunter22", "password=hunter22": "token=hunter22",
+	})
+	want := "a.txt:3 a token; b.env:2 a password-like value; b.env:3 an address with a user name and password; " +
+		"b.env:4 a password-like value; \"my notes\":1 a password-like value; name-of-file-4 a password-like value; file-4:1 a password-like value"
+	if got != want {
+		t.Fatalf("refusal =\n%s\nwant\n%s", got, want)
+	}
+
+	many := strings.Repeat("password=hunter22\n", 60)
+	got = refusal(map[string]string{"a": many})
+	if places := strings.Split(got, "; "); len(places) != domain.MaxHits+1 || places[49] != "a:50 a password-like value" || places[50] != "and 10 more" {
+		t.Fatalf("refusal = %s", got)
+	}
+	got = refusal(map[string]string{strings.Repeat("long", 40): many})
+	places := strings.Split(got, "; ")
+	last := len(places) - 1
+	if len(got) > domain.MaxErrorDetailBytes || last < 5 || places[last] != fmt.Sprintf("and %d more", 60-last) || !strings.HasSuffix(places[last-1], " a password-like value") {
+		t.Fatalf("refusal of %d bytes = %s", len(got), got)
+	}
+}
+
 func TestBundleRefusals(t *testing.T) {
 	refuse := func(name, dir string, wants ...string) {
 		t.Run(name, func(t *testing.T) {
@@ -111,8 +202,8 @@ func TestBundleRefusals(t *testing.T) {
 			}
 		})
 	}
-	refuse("secret", bundleDir(t, map[string]string{"a.txt": "ok", "z/bob.env": "password=hunter22"}), "z/bob.env", "credential")
-	refuse("secret in a path", bundleDir(t, map[string]string{"password=hunter22": "ok"}), "list of paths", "credential")
+	refuse("secret", bundleDir(t, map[string]string{"a.txt": "ok", "z/bob.env": "password=hunter22"}), "z/bob.env:1 a password-like value")
+	refuse("secret in a path", bundleDir(t, map[string]string{"password=hunter22": "ok"}), "name-of-file-1 a password-like value")
 	refuse("empty", bundleDir(t, nil), "at least one file")
 
 	linked := bundleDir(t, map[string]string{"a.txt": "ok"})

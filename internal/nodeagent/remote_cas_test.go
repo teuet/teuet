@@ -34,7 +34,7 @@ type uploadKernelClient struct {
 	CASPresigner
 }
 
-func testCASScan(body []byte) ([]byte, domain.SecretScan) {
+func testCASScan(_ domain.ArtifactType, body []byte) ([]byte, domain.SecretScan) {
 	if bytes.Contains(body, []byte("-----BEGIN PRIVATE KEY-----")) {
 		return nil, domain.ScanBlocked
 	}

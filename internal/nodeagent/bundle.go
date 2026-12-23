@@ -7,6 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/teuet/teuet/internal/cas"
 	"github.com/teuet/teuet/internal/domain"
@@ -147,6 +150,33 @@ func (a *agent) observeBundle(dir string, delivery domain.Hash, out *kernel.Reso
 	}
 	out.ObservedArtifact, out.ObservedFiles, out.BundleFiles = &manifest, files, list
 	return nil
+}
+
+// exposurePrompt asks the reviewer to judge every hit in files that leave for place.
+func exposurePrompt(place string, hits []domain.Hit) string {
+	if len(hits) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nAfter approval these files leave for %s. Approve only when each of these may be public there. "+
+		"Name each place in your review exactly as written here, with one reason. An approval that leaves one out does not count.\n", place)
+	for _, h := range hits {
+		fmt.Fprintf(&b, "- %s %s\n", h.Place, h.What)
+	}
+	return b.String()
+}
+
+// tooManyExposed is the review of files with more hits than one review can judge.
+func tooManyExposed(place string, hits []domain.Hit) string {
+	return fmt.Sprintf("These files leave for %s and hold %d places that may not be public, more than the %d one review can judge. "+
+		"Remove what is not needed there: %s\nReview-Disposition: request_changes", place, len(hits), domain.MaxHits, domain.HitList(hits))
+}
+
+// unnamed returns the hits whose place answer does not name as a whole word.
+func unnamed(answer string, hits []domain.Hit) []domain.Hit {
+	return slices.DeleteFunc(slices.Clone(hits), func(h domain.Hit) bool {
+		return regexp.MustCompile(`(^|[^\p{L}\p{N}._/-])` + regexp.QuoteMeta(h.Place) + `($|\D)`).MatchString(answer)
+	})
 }
 
 // makeReadOnly removes the write permission from everything below dir and from dir.

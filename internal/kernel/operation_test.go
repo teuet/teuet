@@ -65,7 +65,11 @@ func (f operationFixture) lease(t *testing.T, role domain.RunRole) PullLeaseResu
 	if lease.Run == nil {
 		t.Fatalf("no %s to lease: %+v", role, unwrap(f.svc.DossierView(f.ctx, f.id))(t).Wait)
 	}
-	equal(t, "place of the lease", lease.Place, operationPlace)
+	place := operationPlace
+	if role == domain.RunReviewer {
+		place = "" // the evidence leaves for no place
+	}
+	equal(t, "place of the lease", lease.Place, place)
 	return lease
 }
 
