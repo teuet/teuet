@@ -585,6 +585,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			Run:             run,
 			LeaseNonce:      pulled.LeaseNonce,
 			Brief:           pulled.Brief,
+			SpaceContext:    pulled.SpaceContext,
 			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,

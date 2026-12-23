@@ -99,11 +99,12 @@ type PullRequest struct {
 
 // PullResult returns the granted lease, deterministic default brief, and soft path claims (SPEC §4.1, §4.9, §8.3).
 type PullResult struct {
-	Leased     bool
-	Run        *domain.Run
-	LeaseNonce string
-	Brief      string
-	PathClaims []domain.PathClaim
+	Leased       bool
+	Run          *domain.Run
+	LeaseNonce   string
+	Brief        string
+	SpaceContext string
+	PathClaims   []domain.PathClaim
 	// RepoIDs are the dossier's explicit repo targets in brief order, or in publication order for a
 	// worker on several; BaseRefs maps each repository the run works on to its resolved protected
 	// ref (worker/reviewer leases only). The node

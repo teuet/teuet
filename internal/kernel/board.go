@@ -35,6 +35,13 @@ func (s *service) BoardView(ctx context.Context) (domain.BoardView, error) {
 			}
 			board.Status = append(board.Status, quotaLines(activeNodePools(pools, retired))...)
 		}
+		known, err := loadKnownPage(ctx, r)
+		if err != nil {
+			return domain.BoardView{}, err
+		}
+		if len(known.Entries) > 0 {
+			board.Known = &known
+		}
 		return board, nil
 	})
 	s.explain(ctx, board.Status)

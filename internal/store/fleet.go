@@ -577,6 +577,19 @@ func (r *ledgerReader) LatestL3Journal(ctx context.Context, memberID domain.ID) 
 		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT 1", memberID)
 }
 
+func (r *ledgerReader) L3Journals(ctx context.Context, memberID domain.ID) ([]domain.L3Journal, error) {
+	return readList(ctx, r.tx, scanL3Journal,
+		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version ASC", memberID)
+}
+
+func (r *ledgerReader) RecentL3Journals(ctx context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error) {
+	if limit <= 0 {
+		return []domain.L3Journal{}, nil
+	}
+	return readList(ctx, r.tx, scanL3Journal,
+		"SELECT "+l3JournalColumns+" FROM l3_journals WHERE member_id = ? ORDER BY version DESC LIMIT ?", memberID, limit)
+}
+
 // InsertL3Journal appends the next version of a member's journal artifact (SPEC §8.3,
 // requirement 1): versions are append-only per member, like a genome version, never edited in
 // place; the caller computes the next version from LatestL3Journal within the same write.

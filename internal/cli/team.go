@@ -386,6 +386,21 @@ func formatL3Journal(h domain.L3Journal) string {
 
 func formatBrief(b domain.L3Brief) string {
 	text := fmt.Sprintf("L3 brief for %s as of %s\n", b.Owner, b.AsOf.UTC().Format(time.RFC3339))
+	if b.Known != nil && len(b.Known.Entries) > 0 {
+		text += domain.RenderKnown(*b.Known)
+	}
+	if len(b.RecentKnownChanges) > 0 {
+		text += formatRows("Recent space context changes", b.RecentKnownChanges, func(c domain.KnownChange) string {
+			line := fmt.Sprintf("v%d by %s: %s", c.Version, c.Author.ID, c.What)
+			if c.Reason != "" {
+				line += " (reason: " + c.Reason + ")"
+			}
+			return line
+		})
+	}
+	if b.KnownChangesTruncated {
+		text += "(more space context changes omitted; see `teuet known history`)\n"
+	}
 	if b.IntentGuidance != "" {
 		text += "Intent guidance:\n" + b.IntentGuidance + "\n"
 	}

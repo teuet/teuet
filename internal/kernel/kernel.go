@@ -284,11 +284,12 @@ type PullLeaseRequest struct {
 
 // PullLeaseResult carries the leased run, deterministic default brief, and claimed paths (SPEC §4.1, §4.9, §8.3).
 type PullLeaseResult struct {
-	Leased     bool
-	Run        *domain.Run
-	LeaseNonce string `json:",omitempty"`
-	Brief      string
-	PathClaims []domain.PathClaim
+	Leased       bool
+	Run          *domain.Run
+	LeaseNonce   string `json:",omitempty"`
+	Brief        string
+	SpaceContext string `json:",omitempty"`
+	PathClaims   []domain.PathClaim
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
 	RepoIDs  []domain.ID          `json:",omitempty"`
 	BaseRefs map[domain.ID]string `json:",omitempty"`
@@ -751,6 +752,8 @@ type Commands interface {
 	// requirement 1): K1 (L0 is the sole writer) and K3 (one transaction with its audit and
 	// outbox row).
 	L3JournalSet(context.Context, domain.Principal, L3JournalRequest) (domain.L3Journal, error)
+	// KnownMutate appends a new version of the space's "what holds now" page in l3_journals.
+	KnownMutate(context.Context, domain.Principal, KnownMutationRequest) (domain.KnownPage, error)
 	Heartbeat(context.Context, domain.Principal, HeartbeatRequest) (HeartbeatResult, error)
 	// LiveMessages hands a node its active leases' pending `teuet say` notes and
 	// records delivery for the ones it acknowledges (SPEC §2.7).
@@ -807,6 +810,10 @@ type Queries interface {
 	// L3JournalShow returns a member's latest stored journal artifact (SPEC §8.3,
 	// requirement 1), or ErrNotFound when none has ever been set.
 	L3JournalShow(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.L3Journal, error)
+	// KnownShow returns the space's current "what holds now" page.
+	KnownShow(context.Context) (domain.KnownPage, error)
+	// KnownHistory lists every version of the space's "what holds now" page.
+	KnownHistory(context.Context) ([]domain.KnownVersion, error)
 	WaitInbox(ctx context.Context, actor domain.Principal, req WaitInboxRequest) (domain.WaitInboxResult, error)
 	MineView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.MineView, error)
 	AttentionView(ctx context.Context, actor domain.Principal, owner domain.ID) (domain.AttentionView, error)

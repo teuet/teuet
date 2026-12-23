@@ -58,7 +58,7 @@ func (s *service) L3JournalSet(ctx context.Context, actor domain.Principal, req 
 		return domain.L3Journal{}, invalid("l3 journal set requires content")
 	}
 	return plannerWrite(ctx, s, actor, func(c command) (domain.L3Journal, error) {
-		if req.Owner != "" && req.Owner != c.planner.MemberID {
+		if req.Owner == domain.KnownMemberID || (req.Owner != "" && req.Owner != c.planner.MemberID) {
 			return domain.L3Journal{}, ErrForbidden
 		}
 		return c.setL3Journal(c.planner.MemberID, req)
@@ -97,6 +97,9 @@ func (s *service) L3JournalShow(ctx context.Context, actor domain.Principal, own
 		resolved, err := resolveL3Owner(ctx, r, actor, owner, at)
 		if err != nil {
 			return domain.L3Journal{}, err
+		}
+		if resolved == domain.KnownMemberID {
+			return domain.L3Journal{}, ErrForbidden
 		}
 		journal, err := r.LatestL3Journal(ctx, resolved)
 		if errors.Is(err, store.ErrNotFound) {

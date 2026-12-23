@@ -1387,17 +1387,23 @@ func (a *agent) recordActiveRun(run domain.Run) func() {
 }
 
 // resumePrompt decides the prompt for a worker run carrying a resume delta: a real resume
-// (non-empty sessionID) gets any marked item history from brief followed by the delta; any
-// fresh start gets the full brief followed by the delta (SPEC §4.1, §8.7).
-func resumePrompt(brief, delta, sessionID string) string {
+// (non-empty sessionID) gets the current space context (when changed), any marked item
+// history from brief, and the delta; any fresh start gets the full brief followed by the
+// delta (SPEC §4.1, §8.7).
+func resumePrompt(brief, delta, sessionID, spaceContext string) string {
 	if delta == "" {
 		return brief
 	}
 	if sessionID != "" {
-		if hist := dispatch.ExtractWorkerHistory(brief); hist != "" {
-			return hist + "\n" + delta
+		var parts []string
+		if spaceContext != "" {
+			parts = append(parts, spaceContext)
 		}
-		return delta
+		if hist := dispatch.ExtractWorkerHistory(brief); hist != "" {
+			parts = append(parts, hist)
+		}
+		parts = append(parts, delta)
+		return strings.Join(parts, "\n")
 	}
 	return brief + "\n\n" + delta
 }
@@ -1417,7 +1423,11 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	prompt := brief
 	var shadowChecks []domain.Check
 	if run.Role == domain.RunCoordinator {
-		prompt = coordinatorPrompt + brief
+		if pull.SpaceContext != "" {
+			prompt = coordinatorPrompt + pull.SpaceContext + "\n" + brief
+		} else {
+			prompt = coordinatorPrompt + brief
+		}
 	}
 	if isShadow {
 		prompt, shadowChecks = parseShadowBrief(brief)
@@ -1689,8 +1699,8 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 		delta = run.ResumeBriefDelta
 	}
 	reference := a.stageReference(ctx, pull.Reference, tmpDir)
-	freshPrompt := reference + resumePrompt(prompt, delta, "")
-	prompt = reference + resumePrompt(prompt, delta, sessionID)
+	freshPrompt := reference + resumePrompt(prompt, delta, "", "")
+	prompt = reference + resumePrompt(prompt, delta, sessionID, pull.SpaceContext)
 	startReq := plugin.StartRequest{
 		RunID: run.ID, LeaseEpoch: run.LeaseEpoch, SessionID: sessionID,
 		CWD: wt.Path, Prompt: prompt, Model: model, Tier: tier, Effort: run.Effort, Sandbox: sandbox, Env: env,

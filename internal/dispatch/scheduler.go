@@ -981,6 +981,20 @@ queue:
 				leased.ReviewerIndependence = domain.ReviewerSessionOnly
 			}
 		}
+		var spaceContext string
+		if leased.Role == domain.RunWorker || leased.Role == domain.RunReviewer || leased.Role == domain.RunCoordinator {
+			knownVer, knownText, err := loadSpaceContext(ctx, tx)
+			if err != nil {
+				return PullResult{}, err
+			}
+			if knownText != "" {
+				leased.KnownVersion = knownVer
+				spaceContext = knownText
+			} else if leased.Role == domain.RunWorker && leased.SessionID != "" && resumed.KnownVersion > 0 && resumed.KnownVersion != knownVer {
+				leased.KnownVersion = knownVer
+				spaceContext = fmt.Sprintf("Space context (what holds now, v%d): empty; earlier entries no longer hold.\n", knownVer)
+			}
+		}
 
 		leaseEv := domain.AuditRow{
 			EventID:    s.ids.NewID(),
@@ -1114,6 +1128,7 @@ queue:
 			Run:             &leased,
 			LeaseNonce:      nonce,
 			Brief:           brief,
+			SpaceContext:    spaceContext,
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
@@ -2158,8 +2173,15 @@ func foldPendingLiveMessages(ctx context.Context, tx store.Tx, dossierID domain.
 }
 
 func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run, baseRefs map[domain.ID]string, published map[domain.ID]string, reviewChangedPaths []string) (string, error) {
+	var knownText string
+	if run.Role == domain.RunWorker || run.Role == domain.RunReviewer {
+		var err error
+		if _, knownText, err = loadSpaceContext(ctx, tx); err != nil {
+			return "", err
+		}
+	}
 	if run.SampleReview() && d != nil {
-		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths)
+		return s.sampleReviewBrief(ctx, tx, *d, run, baseRefs, reviewChangedPaths, knownText)
 	}
 	var payload any
 	switch run.Role {
@@ -2283,13 +2305,16 @@ func (s *scheduler) renderLeaseBrief(ctx context.Context, tx store.Reader, d *do
 			return gateQueuedAuditBrief(ctx, tx, queued)
 		}
 		if run.Role == domain.RunCoordinator {
-			return withIntentGuidance(ctx, tx, queued)
+			return withCoordinatorContext(ctx, tx, queued)
 		}
 		return queued, nil
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Policy: %s | Router: %s | Role: %s\n", run.PolicyPackVer, run.RouterStateVer, run.Role)
+	if knownText != "" {
+		b.WriteString(knownText)
+	}
 	if d == nil {
 		fmt.Fprintf(&b, "Run: %s | Shard: %s\n", run.ID, run.ShardKey)
 		return b.String(), nil
@@ -2746,20 +2771,43 @@ func triggeredExclusions(ctx context.Context, r store.Reader, run domain.Run) ([
 	return slices.Compact(out), nil
 }
 
-// A queued coordinator pack is stored before its lease; the active policy's intent guidance is added at lease time.
-func withIntentGuidance(ctx context.Context, r store.Reader, brief string) (string, error) {
+func loadSpaceContext(ctx context.Context, r store.Reader) (int, string, error) {
+	if r == nil {
+		return 0, "", nil
+	}
+	j, err := r.LatestL3Journal(ctx, domain.KnownMemberID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	page, err := domain.KnownPageFromJournal(j)
+	if err != nil {
+		return 0, "", err
+	}
+	return page.Version, domain.RenderKnown(page), nil
+}
+
+// A queued coordinator pack is stored before its lease; the active policy's intent guidance
+// is added at lease time.
+func withCoordinatorContext(ctx context.Context, r store.Reader, brief string) (string, error) {
+	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return brief, nil
+		}
+		return "", err
+	}
+	guidance, _ := domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
+	if guidance == "" {
+		return brief, nil
+	}
 	var pack coord.ContextPack
 	if err := json.Unmarshal([]byte(brief), &pack); err != nil {
 		return "", err
 	}
-	_, policy, err := genome.ReadPolicyPack(ctx, r, "")
-	if errors.Is(err, store.ErrNotFound) {
-		return brief, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	pack.IntentGuidance, _ = domain.RedactText(policy.BriefTemplates[domain.RunCoordinator])
+	pack.IntentGuidance = guidance
 	out, err := json.Marshal(pack)
 	return string(out), err
 }

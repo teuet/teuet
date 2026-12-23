@@ -53,7 +53,29 @@ type fakeTx struct {
 	probes       []domain.ProbeResult
 	steers       []domain.Steer
 	triggers     []domain.WakeTrigger
+	l3Journals   map[domain.ID][]domain.L3Journal
 	policyPack   string // payload of the active policy pack, none when empty
+}
+
+func (f *fakeTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain.L3Journal, error) {
+	rows := f.l3Journals[memberID]
+	if len(rows) == 0 {
+		return domain.L3Journal{}, store.ErrNotFound
+	}
+	return rows[len(rows)-1], nil
+}
+
+func (f *fakeTx) L3Journals(_ context.Context, memberID domain.ID) ([]domain.L3Journal, error) {
+	return append([]domain.L3Journal(nil), f.l3Journals[memberID]...), nil
+}
+
+func (f *fakeTx) RecentL3Journals(_ context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error) {
+	rows := f.l3Journals[memberID]
+	out := make([]domain.L3Journal, 0, min(len(rows), max(0, limit)))
+	for i := len(rows) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, rows[i])
+	}
+	return out, nil
 }
 
 func (f *fakeTx) ActiveGenome(_ context.Context, track domain.GenomeTrack) (domain.GenomeVersion, error) {

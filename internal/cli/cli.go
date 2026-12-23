@@ -151,6 +151,10 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, dial c
 		fmt.Fprintln(stdout, Version)
 		return 0
 	}
+	if args[0] == "known" && len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
+		fmt.Fprint(stdout, knownHelp)
+		return 0
+	}
 	if (args[0] == "node" || slices.Contains(operatorGroups, args[0])) &&
 		(len(args) == 1 || args[1] == "-h" || args[1] == "--help") {
 		fmt.Fprint(stdout, usage)

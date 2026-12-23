@@ -657,6 +657,8 @@ type BoardView struct {
 	// Archived is the closed objectives in the same shape, items included; they count in no stage total.
 	Archived []BoardLane  `json:"archived"`
 	Status   []StatusLine `json:"status"`
+	// Known is the space's current "what holds now" page, nil when empty.
+	Known *KnownPage `json:"known,omitempty"`
 }
 
 // MetricRatio carries raw counts alongside a rate reading so n < 10 never displays a percentage (SPEC §13.4).

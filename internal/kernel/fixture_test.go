@@ -878,6 +878,19 @@ func (tx *testTx) LatestL3Journal(_ context.Context, memberID domain.ID) (domain
 	return versions[len(versions)-1], nil
 }
 
+func (tx *testTx) L3Journals(_ context.Context, memberID domain.ID) ([]domain.L3Journal, error) {
+	return slices.Clone(tx.l3Journals[memberID]), nil
+}
+
+func (tx *testTx) RecentL3Journals(_ context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error) {
+	rows := tx.l3Journals[memberID]
+	out := make([]domain.L3Journal, 0, min(len(rows), max(0, limit)))
+	for i := len(rows) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, rows[i])
+	}
+	return out, nil
+}
+
 func (tx *testTx) InsertL3Journal(ctx context.Context, h domain.L3Journal, ev domain.AuditRow) error {
 	if tx.l3Journals == nil {
 		tx.l3Journals = make(map[domain.ID][]domain.L3Journal)

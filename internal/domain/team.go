@@ -344,6 +344,12 @@ type L3Brief struct {
 	// Journal is the owner's latest stored journal artifact, nil when none has ever been set
 	// (SPEC §8.3, requirement 1-2).
 	Journal *L3JournalBrief `json:"journal,omitempty"`
+	// Known is the space's current "what holds now" page, nil when empty.
+	Known *KnownPage `json:"known,omitempty"`
+	// RecentKnownChanges lists recent space-context changes made by other members or supervisors.
+	RecentKnownChanges []KnownChange `json:"recent_known_changes,omitempty"`
+	// KnownChangesTruncated is true when the brief size backstop reduced or dropped RecentKnownChanges.
+	KnownChangesTruncated bool `json:"known_changes_truncated,omitempty"`
 }
 
 // BriefObjective is one Objective in the L3 brief: its title and Key Results with counts only

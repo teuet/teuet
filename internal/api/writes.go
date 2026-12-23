@@ -161,6 +161,7 @@ func (rt router) writes() {
 	command(rt, "POST /api/v1/eval-cases", human, svc.AddEvalCase, nil)
 	command(rt, "POST /api/v1/audit/cold-start", human, svc.EvaluateAuditColdStart, nil)
 	command(rt, "POST /api/v1/l3/journal", planners, svc.L3JournalSet, nil)
+	command(rt, "POST /api/v1/known", planners, svc.KnownMutate, nil)
 	command(rt, "POST /api/v1/tokens", human, svc.IssueToken, nil)
 	action(rt, "POST /api/v1/tokens/{id}/revoke", acknowledge(rt.revokeToken))
 	command(rt, "POST /api/v1/members/profile", human, svc.UpsertMember, nil)

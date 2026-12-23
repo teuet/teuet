@@ -108,6 +108,9 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 		}
 		name, rest = name+" "+rest[0], rest[1:]
 	}
+	if name == "known" && len(rest) > 0 && slices.Contains([]string{"add", "remove", "history"}, rest[0]) {
+		name, rest = name+" "+rest[0], rest[1:]
+	}
 	// "l3 journal set|show" is the one three-word operator command: a second grouping pass
 	// folds in its own subcommand the same way the first folded in "journal".
 	if name == "l3 journal" {
@@ -120,6 +123,8 @@ func parseOperatorInput(args []string, input io.Reader) (parsedOp, error) {
 	var validate func() error
 	var op operation
 	switch name {
+	case "known", "known add", "known remove", "known history":
+		return parseKnownCommand(name, p, rest)
 	case "objective add":
 		fields := goalFlags(p, false)
 		title := p.text("title", "Objective title")

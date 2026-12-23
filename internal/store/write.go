@@ -651,7 +651,7 @@ func runValues(d domain.Run) []any {
 		d.ShadowProposalID, d.ShadowOfRunID, nullString(d.TriggerKind), d.LeaseNonceHash,
 		nullString(string(d.ResumeNodeID)), nullString(string(d.ResumeRunID)), nullString(d.ResumeBriefDelta),
 		nullString(d.InstructionSurfaceDigest), d.Input, d.CacheRead, d.Output, d.Turns,
-		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage}
+		nullString(string(d.Cause)), d.TokensBeforeFirstWrite, nullString(d.TokensUnavailable), sessionUsage, d.KnownVersion}
 }
 
 func (t *ledgerTx) InsertRun(ctx context.Context, d domain.Run, e domain.AuditRow) error {

@@ -179,6 +179,10 @@ type Reader interface {
 	// LatestL3Journal returns a member's highest-versioned stored journal artifact, or
 	// ErrNotFound when none has ever been set (SPEC §8.3, requirement 1).
 	LatestL3Journal(ctx context.Context, memberID domain.ID) (domain.L3Journal, error)
+	// L3Journals returns every stored journal version for memberID in ascending version order.
+	L3Journals(ctx context.Context, memberID domain.ID) ([]domain.L3Journal, error)
+	// RecentL3Journals returns up to limit most recent journal versions for memberID in descending version order.
+	RecentL3Journals(ctx context.Context, memberID domain.ID, limit int) ([]domain.L3Journal, error)
 	BudgetPolicy(ctx context.Context, scope string) (domain.BudgetPolicy, error)
 	BudgetPolicies(context.Context) ([]domain.BudgetPolicy, error)
 

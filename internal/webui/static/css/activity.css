@@ -40,6 +40,7 @@
 .feed-entry-line2 { color: var(--muted); }
 .feed-handle { white-space: nowrap; }
 .feed-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-title-wrap { grid-column: 2 / -1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .feed-verbs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
 .feed-more {
   white-space: nowrap; background: none; border: 0; padding: 0; font: inherit; color: var(--link, inherit);

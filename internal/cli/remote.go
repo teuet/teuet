@@ -152,6 +152,9 @@ type operatorLedger interface {
 	L3Brief(context.Context, domain.Principal, domain.ID) (domain.L3Brief, error)
 	L3JournalSet(context.Context, domain.Principal, kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(context.Context, domain.Principal, domain.ID) (domain.L3Journal, error)
+	KnownShow(context.Context) (domain.KnownPage, error)
+	KnownHistory(context.Context) ([]domain.KnownVersion, error)
+	KnownMutate(context.Context, domain.Principal, kernel.KnownMutationRequest) (domain.KnownPage, error)
 	ExternalSnapshot(context.Context, kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Proposals(context.Context, *domain.ProposalState) ([]domain.Proposal, error)
 	Tokens(context.Context, *domain.ID) ([]domain.PrincipalToken, error)
@@ -216,6 +219,9 @@ type commandClient interface {
 	L3Brief(ctx context.Context, owner domain.ID) (domain.L3Brief, error)
 	L3JournalSet(ctx context.Context, req kernel.L3JournalRequest) (domain.L3Journal, error)
 	L3JournalShow(ctx context.Context, owner domain.ID) (domain.L3Journal, error)
+	KnownShow(ctx context.Context) (domain.KnownPage, error)
+	KnownHistory(ctx context.Context) ([]domain.KnownVersion, error)
+	KnownMutate(ctx context.Context, req kernel.KnownMutationRequest) (domain.KnownPage, error)
 	WaitInbox(ctx context.Context, req kernel.WaitInboxRequest) (domain.WaitInboxResult, error)
 	ExternalSnapshot(ctx context.Context, req kernel.SnapshotRequest) (domain.ExternalSnapshot, error)
 	Tokens(ctx context.Context, owner *domain.ID) ([]domain.PrincipalToken, error)
@@ -306,6 +312,18 @@ func (r remoteLedger) L3JournalSet(ctx context.Context, _ domain.Principal, req 
 
 func (r remoteLedger) L3JournalShow(ctx context.Context, _ domain.Principal, owner domain.ID) (domain.L3Journal, error) {
 	return r.commandClient.L3JournalShow(ctx, owner)
+}
+
+func (r remoteLedger) KnownShow(ctx context.Context) (domain.KnownPage, error) {
+	return r.commandClient.KnownShow(ctx)
+}
+
+func (r remoteLedger) KnownHistory(ctx context.Context) ([]domain.KnownVersion, error) {
+	return r.commandClient.KnownHistory(ctx)
+}
+
+func (r remoteLedger) KnownMutate(ctx context.Context, _ domain.Principal, req kernel.KnownMutationRequest) (domain.KnownPage, error) {
+	return r.commandClient.KnownMutate(ctx, req)
 }
 
 func (r remoteLedger) CreateObjective(ctx context.Context, _ domain.Principal, title string, priority int, fields ...domain.GoalFields) (domain.Objective, error) {

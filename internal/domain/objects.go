@@ -86,6 +86,7 @@ type Run struct {
 	PolicyPackVer        string               `json:"policy_pack_ver,omitempty"`
 	// InstructionSurfaceDigest is the adapter-reported execution digest. Empty means unreported.
 	InstructionSurfaceDigest string        `json:"instruction_surface_digest,omitempty"`
+	KnownVersion             int           `json:"known_version,omitempty"`
 	IntentRev                Revision      `json:"intent_rev"`
 	Cause                    RunCause      `json:"cause,omitempty"`
 	Tokens                   *int64        `json:"tokens,omitempty"`

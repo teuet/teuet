@@ -64,6 +64,8 @@ export const messages = {
   "team.did.parkN": { en: "{n} items parked", zh: "{n} 项已搁置" },
   "team.did.info": { en: "Noted", zh: "已备注" },
   "team.did.infoN": { en: "{n} items noted", zh: "{n} 项已备注" },
+  "team.did.known": { en: "Space context updated", zh: "当前共识已更新" },
+  "team.did.knownN": { en: "Space context updated ({n})", zh: "当前共识已更新（{n}）" },
   "team.evidenceTitle": { en: "Team view evidence", zh: "团队视图证据" },
   "activity.today": { en: "Today", zh: "今天" },
   "activity.yesterday": { en: "Yesterday", zh: "昨天" },

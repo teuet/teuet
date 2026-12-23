@@ -113,7 +113,7 @@ var teamDecisionAuditKinds = []domain.EventKind{
 	domain.EventSteerApplied, domain.EventSteerDissentRecorded, domain.EventSteerContested, domain.EventSteerResolved,
 	domain.EventVerdictRecorded, domain.EventVerdictDenied, domain.EventMemberUpdated, domain.EventMemberJoined,
 	domain.EventFindingActed, domain.EventFindingDismissed, domain.EventOKRClosed, domain.EventOKRReopened,
-	domain.EventOKRMoved, domain.EventDossierMoved,
+	domain.EventOKRMoved, domain.EventDossierMoved, domain.EventL3JournalSet,
 }
 
 // parseTeamCursor decodes one TeamFilter.Cursors entry: an empty cursor starts at the most recent
@@ -864,6 +864,27 @@ func teamDecisions(ctx context.Context, r store.Reader, rows []domain.AuditRow, 
 	}
 	for _, row := range rows {
 		if paired[row.EventID] {
+			continue
+		}
+		if row.Kind == domain.EventL3JournalSet && row.EntityID == domain.KnownMemberID {
+			if !metrics.InWindow(row.At, window) || !matches(row.Actor, nil, "") {
+				continue
+			}
+			var summary string
+			for _, ch := range row.Detail.Changes {
+				if ch.Field == "known_summary" {
+					_ = json.Unmarshal(ch.After, &summary)
+				}
+			}
+			text := summary
+			if row.Detail.ReasonCode != "" {
+				if text != "" {
+					text += " — " + row.Detail.ReasonCode
+				} else {
+					text = row.Detail.ReasonCode
+				}
+			}
+			add(row.EventID, row.Actor.ID, "known", row.At, domain.TeamDecisionItem{Text: redact(text)}, row.EventID)
 			continue
 		}
 		if row.Actor.Kind != domain.PrincipalHuman || !metrics.InWindow(row.At, window) {
