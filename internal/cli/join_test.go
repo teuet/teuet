@@ -428,3 +428,19 @@ func TestJoinedRuntimeGetsPoolAndNamesMissingModels(t *testing.T) {
 		t.Errorf("doctor with a model = %+v", check)
 	}
 }
+
+// TestJoinOnServerNamesOwnHome: the home of a running server is taken, and the error says what to run.
+func TestJoinOnServerNamesOwnHome(t *testing.T) {
+	home := t.TempDir()
+	lock, err := acquireWriter(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	var stdout, stderr bytes.Buffer
+	args := []string{"--home", home, "join", "https://team.invalid", "--token", "invite-fixture", "--member", "alice"}
+	code := runCLI(t.Context(), args, &stdout, &stderr, nil, watchDeps{}, nil)
+	if code == 0 || !strings.Contains(stderr.String(), errWriterActive.Error()) || !strings.Contains(stderr.String(), "teuet --home <dir> join") {
+		t.Fatalf("join exit=%d stderr=%s", code, &stderr)
+	}
+}

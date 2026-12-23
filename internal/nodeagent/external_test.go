@@ -594,6 +594,68 @@ func TestOpenChangeWithNewCommitBecomesTheDelivery(t *testing.T) {
 	x.equal("local branch", x.main(), squash)
 }
 
+// lateHeartbeatClient runs before while the answer of a heartbeat is on its way.
+type lateHeartbeatClient struct {
+	KernelClient
+	before func()
+}
+
+func (c lateHeartbeatClient) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	res, err := c.KernelClient.Heartbeat(ctx, req)
+	c.before()
+	return res, err
+}
+
+// TestExternalReportWaitsForNewerList: after a report of other content the node asks again only
+// when a heartbeat that began after the report has listed the change.
+func TestExternalReportWaitsForNewerList(t *testing.T) {
+	for name, wentBack := range map[string]bool{"reviewed content lands": false, "change goes back": true} {
+		t.Run(name, func(t *testing.T) {
+			x := newExternalDrill(t, "fake")
+			base := x.main()
+			first, edited := x.commit(base, "a.txt=1"), x.commit(base, "a.txt=other")
+			d := x.submitted(first)
+			ask := func() { // the fake wants to be asked again after a second
+				x.clock.at = x.clock.at.Add(2 * time.Second)
+				x.ok(x.node.askExternal(x.ctx))
+			}
+			holds := func(commit string) {
+				t.Helper()
+				content, err := plugin.PutCommit(x.node.cfg.CASRoot, commit)
+				x.ok(err)
+				x.equal("delivery", x.dossier(d).Delivery.ArtifactSHA256, content.SHA256)
+			}
+			x.ok(x.node.sendHeartbeat(x.ctx))
+			x.observe(x.effect(d), edited)
+			client := x.node.client
+			x.node.client = lateHeartbeatClient{client, ask}
+			x.ok(x.node.sendHeartbeat(x.ctx)) // answered before the report, received after it
+			x.node.client = client
+			holds(edited)
+			x.reviewed(edited)
+			x.approve(d)
+
+			landed := edited
+			if wentBack {
+				landed = first
+			}
+			x.land(x.effect(d), landed)
+			before := x.audit()
+			ask()
+			x.equal("events with the old list", x.audit(), before)
+
+			x.pass(x.node, askDue)
+			holds(landed)
+			if wentBack {
+				x.equal("item before its review", x.dossier(d).State, domain.DossierDelivered)
+				x.reviewed(first)
+				x.approve(d)
+			}
+			x.expect(d, domain.DossierConfirmed, domain.WaitNone, domain.SideEffectCommitted)
+		})
+	}
+}
+
 // TestExternalCommitDuringRework: a commit from outside replaces the rejected delivery and ends
 // the worker run that was correcting it.
 func TestExternalCommitDuringRework(t *testing.T) {
@@ -693,7 +755,7 @@ func TestExternalRateLimit(t *testing.T) {
 	// A rate-limited query is repeated after the time the publisher named, not earlier.
 	x.outside(domain.SideEffect{}, "arm", "rate-limit")
 	x.pass(x.node, time.Second)
-	limited := x.node.externalWatches[x.node.external[0]]
+	limited := x.node.externalWatches[x.node.external[0].OpID]
 	x.equal("next call", limited.next, x.clock.at.Add(30*time.Second))
 	x.equal("failed calls", limited.failures, 1)
 

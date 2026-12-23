@@ -25,8 +25,10 @@ const (
 )
 
 type externalWatch struct {
+	change   kernel.ExternalChange
 	next     time.Time
 	failures int
+	reported int64 // the last heartbeat started before other content was reported; its list may be out of date
 }
 
 // publisherFor finds teuet-publisher-<name> on the node's own path for "<name>=<target>" and
@@ -134,15 +136,19 @@ func (a *agent) publishExternal(ctx context.Context, run domain.Run, batch merge
 }
 
 // askExternal asks about every listed change that is due. The waits live in memory only; a
-// restarted node asks at once.
+// restarted node asks at once. Other content that was reported became the delivery, so the change
+// is not compared again before a heartbeat that began after the report has listed it.
 func (a *agent) askExternal(ctx context.Context) error {
 	a.mu.Lock()
-	changes := a.external
+	changes, from := a.external, a.externalFrom
 	a.mu.Unlock()
-	watches := make(map[kernel.ExternalChange]externalWatch, len(changes))
+	watches := make(map[domain.Hash]externalWatch, len(changes))
 	for _, change := range changes {
-		watch := a.externalWatches[change]
-		if !a.now().Before(watch.next) {
+		watch := a.externalWatches[change.OpID]
+		if watch.change != change {
+			watch = externalWatch{change: change, reported: watch.reported}
+		}
+		if from > watch.reported && !a.now().Before(watch.next) {
 			answer, seconds, err := a.askPublisher(ctx, change)
 			watch.failures++
 			if err == nil {
@@ -156,9 +162,14 @@ func (a *agent) askExternal(ctx context.Context) error {
 				if err := a.reportExternal(ctx, answer); err != nil {
 					watch.next = time.Time{}
 				}
+				if answer.ObservedArtifact != nil { // also after an error: L0 may have recorded it
+					a.mu.Lock()
+					watch.reported = a.heartbeats
+					a.mu.Unlock()
+				}
 			}
 		}
-		watches[change] = watch
+		watches[change.OpID] = watch
 	}
 	a.externalWatches = watches
 	return nil

@@ -232,6 +232,9 @@ func runJoin(ctx context.Context, home string, cfg joinConfig, stdout io.Writer,
 		return err
 	}
 	lock, err := acquireWriter(home)
+	if errors.Is(err, errWriterActive) {
+		return fmt.Errorf("%w: on the machine of the server, join the node from a home of its own with teuet --home <dir> join ...", err)
+	}
 	if err != nil {
 		return err
 	}

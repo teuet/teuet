@@ -64,7 +64,16 @@ member ID.
 teuet join <server> --member <member> --token-file teuet-invite.token
 ```
 
-This registers you as a team member and registers one pull-only node for
+On the machine of the server, the server already uses the default home, and join
+there ends with `a writer already owns this ledger`. Give the node a home of its own:
+
+```sh
+teuet --home <dir> join <server> --member <member> --token-file teuet-invite.token
+```
+
+Use the same `--home <dir>` with every later `teuet node` command for this node.
+
+Join registers you as a team member and registers one pull-only node for
 this machine in the same step, checking this machine's environment (PATH
 tools, a short-enough `TMPDIR`, every declared repository checkout, and
 that the server is reachable) along the way. Add
@@ -451,6 +460,15 @@ give no transaction over several repositories, so the first may have landed whil
 the second is still open, was closed, or never starts because you cancelled the
 item. What landed stays. If the parts must not depend on each other this way,
 create one item for each repository and tie them with `--depends-on`.
+
+The checks of such an item run in a directory that holds one clone for each
+repository, detached at its delivered or landed commit. Each clone is named by its
+repository ID, the one `teuet repo add` prints, not by the name of the repository. A
+check starts above the clones, so it has to enter them:
+
+```sh
+--check '{"id":"tests","kind":"probe","spec":"(cd <ALICE_REPO_ID> && go test ./...) && (cd <BOB_REPO_ID> && go test ./...)","required":true}'
+```
 
 A place without a checkout is registered by name:
 
