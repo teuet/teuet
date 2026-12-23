@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/plugin"
@@ -134,8 +135,6 @@ func (c NodeConfig) ForProcess(hosting bool) (NodeConfig, error) {
 // needsRestart names a changed setting that a running process cannot apply (SPEC §9.3).
 func (c NodeConfig) needsRestart(next NodeConfig) error {
 	switch {
-	case !maps.Equal(c.RepoRoots, next.RepoRoots):
-		return errors.New("a changed repo_roots needs a restart")
 	case c.DeadmanNotifier != next.DeadmanNotifier:
 		return errors.New("a changed deadman_notifier needs a restart")
 	case c.HostL3 != nil && (c.HostL3.Member != next.HostL3.Member || c.HostL3.Runtime != next.HostL3.Runtime):
@@ -224,27 +223,35 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		a.recordConfigError(data, true, err)
 		return
 	}
+	if a.cfg.PrepareRepoRoots != nil {
+		if next.RepoRoots, err = a.cfg.PrepareRepoRoots(ctx, next.RepoRoots); err != nil {
+			// Not remembered as seen: the next heartbeat tries again, so registering the
+			// repository or fixing the checkout is enough.
+			a.recordConfigError(nil, false, err)
+			return
+		}
+	}
 
 	var staged map[string]plugin.Runtime
 	var needQualify, needReprobe []RuntimeSpec
 	a.mu.Lock()
 	oldSpecs := maps.Clone(a.specs)
 	oldRuntimes := maps.Clone(a.runtimes)
+	reposChanged := !maps.Equal(a.cfg.RepoRoots, next.RepoRoots)
 	a.mu.Unlock()
 
-	newNames := make([]string, 0, len(next.Runtimes))
 	for _, spec := range next.Runtimes {
-		newNames = append(newNames, spec.Name)
 		old, existed := oldSpecs[spec.Name]
-		if !existed || oldRuntimes[spec.Name] == nil || !sameAdapterIdentity(old, spec) {
+		qualify := !existed || oldRuntimes[spec.Name] == nil || !sameAdapterIdentity(old, spec)
+		if qualify {
 			needQualify = append(needQualify, spec)
-		} else if !sameRuntimeMetadata(old, spec) && spec.PoolID != "" {
+		}
+		// A probe also reports the repositories of the pool. The one that follows a qualification
+		// still names the old ones.
+		if spec.PoolID != "" && (reposChanged || !qualify && !sameRuntimeMetadata(old, spec)) {
 			needReprobe = append(needReprobe, spec)
 		}
 	}
-	oldNames := slices.Sorted(maps.Keys(oldSpecs))
-	slices.Sort(newNames)
-	runtimesChanged := !slices.Equal(oldNames, newNames)
 
 	if len(needQualify) > 0 {
 		if a.host == nil {
@@ -273,7 +280,6 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 
 	// Commit the entire configuration atomically under a.mu.
 	var toClose []plugin.Runtime
-	var concIncreased, verifierIncreased bool
 	newVLimit := effectiveVerifierLimit(next.VerifierConcurrency)
 
 	a.mu.Lock()
@@ -303,19 +309,17 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 	oldConc := a.concurrency
 	oldVLimit := a.verifierLimit
 	a.concurrency = next.Concurrency
+	a.cfg.RepoRoots = next.RepoRoots
 	a.cfg.UpgradePolicy, a.cfg.IsolateUserConfig = next.UpgradePolicy, next.IsolateUserConfig
 	a.verifierLimit = newVLimit
 	if next.Concurrency > oldConc {
-		concIncreased = true
 		a.spawnWorkerSlotsLocked()
 		notifySlotLocked(&a.workerNotify)
 	}
 	if newVLimit > oldVLimit {
-		verifierIncreased = true
 		a.spawnWorkerSlotsLocked()
 		notifySlotLocked(&a.verifierNotify)
 	}
-	a.configError = ""
 	a.mu.Unlock()
 	if a.hostL3 != nil {
 		// The heartbeats of a host run one at a time, so no tick reads the spec now. The live session keeps
@@ -323,24 +327,30 @@ func (a *agent) maybeReloadConfig(ctx context.Context) {
 		a.hostL3.spec, a.hostL3.probe = *next.HostL3, claudeContextProbe(*next.HostL3)
 	}
 
-	a.lastConfigBytes = bytes.Clone(data)
-	a.lastConfigExists = true
-	a.lastConfigErrKey = ""
-	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s\n", appliedSummary(next, newVLimit))
-
 	for _, rt := range toClose {
 		_ = rt.Close()
 	}
 	a.notifyProbeLoops()
-	if concIncreased || verifierIncreased || len(needQualify) > 0 || len(needReprobe) > 0 || runtimesChanged {
-		a.resetLeasePolls()
-	}
-	if runtimesChanged {
-		_ = a.syncDeclaredRuntimes(ctx)
-	}
+	var probes sync.WaitGroup
 	for _, spec := range needReprobe {
-		_ = a.probePool(ctx, spec)
+		probes.Go(func() { _ = a.probePool(ctx, spec) })
 	}
+	probes.Wait()
+	// L0 hears of a runtime or repository only once the slots can serve it. Everything above is
+	// already in place, so the next heartbeat repeats just a failed report.
+	if err := a.reportDeclaration(ctx); err != nil {
+		a.recordConfigError(nil, false, err)
+		return
+	}
+	a.resetLeasePolls()
+
+	a.mu.Lock()
+	a.configError = ""
+	a.mu.Unlock()
+	a.lastConfigBytes = bytes.Clone(data)
+	a.lastConfigExists = true
+	a.lastConfigErrKey = ""
+	fmt.Fprintf(a.stderr(), "teuet node run: config applied: %s\n", appliedSummary(next, newVLimit))
 }
 
 func (a *agent) qualifyCandidate(ctx context.Context, spec RuntimeSpec) (plugin.Runtime, error) {

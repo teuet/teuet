@@ -86,7 +86,7 @@ func (s *operator) handleNode(w http.ResponseWriter, r *http.Request) {
 	case "/node/report-login-challenge":
 		serveRPC(w, r, principal, s.local().ReportLoginChallenge, func(req *kernel.ReportLoginChallengeRequest) *domain.ID { return &req.NodeID })
 	case "/node/sync-runtimes":
-		serveRPC(w, r, principal, s.local().SyncNodeRuntimes, func(req *kernel.SyncNodeRuntimesRequest) *domain.ID { return &req.NodeID })
+		serveRPC(w, r, principal, s.local().SyncNodeDeclaration, func(req *kernel.SyncNodeDeclarationRequest) *domain.ID { return &req.NodeID })
 	case "/node/receipt":
 		serveRPC(w, r, principal, s.recordFleetReceipt, nil)
 	case "/node/check-side-effect":
@@ -247,7 +247,7 @@ func (c *socketKernelClient) LiveMessages(ctx context.Context, req kernel.LiveMe
 	return socketResult[kernel.LiveMessagesResult](ctx, c, "/node/live-messages", req)
 }
 
-func (c *socketKernelClient) SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (c *socketKernelClient) SyncNodeDeclaration(ctx context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	return socketResult[domain.Node](ctx, c, "/node/sync-runtimes", req)
 }
 

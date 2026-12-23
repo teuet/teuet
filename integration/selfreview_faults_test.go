@@ -174,7 +174,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 	propOut, err := json.Marshal(draft)
 	check(t, err)
 	propHost := &observedRuntimeHost{Host: plugin.NewHost(), t: t, output: propOut}
-	propAgent := f.agent("audit-node", auditRuntime, nil, propHost)
+	propAgent := f.agent("audit-node", auditRuntime, map[domain.ID]string{repo.ID: git.root}, propHost)
 	worked, err = propAgent.RunOnce(f.ctx())
 	check(t, err)
 	equal(t, "replacement proposer executed", worked, true)

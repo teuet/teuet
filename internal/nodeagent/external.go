@@ -184,7 +184,7 @@ func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) 
 		return answer, 0, err
 	}
 	defer removeTree(observe)
-	publisher, call, err := publisherFor(change.PublishTo, change.LocalRef, a.cfg.RepoRoots[change.RepoID], observe, change.OpID)
+	publisher, call, err := publisherFor(change.PublishTo, change.LocalRef, a.repoRoots()[change.RepoID], observe, change.OpID)
 	if err != nil {
 		return answer, 0, err
 	}

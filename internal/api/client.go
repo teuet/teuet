@@ -414,7 +414,7 @@ func (c *Client) LiveMessages(ctx context.Context, req kernel.LiveMessagesReques
 	return send[kernel.LiveMessagesResult](ctx, c, "/node/live-messages", req)
 }
 
-func (c *Client) SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (c *Client) SyncNodeDeclaration(ctx context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	return send[domain.Node](ctx, c, "/node/sync-runtimes", req)
 }
 

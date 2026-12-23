@@ -210,24 +210,12 @@ type RegisterNodeRequest struct {
 	QuotaSharing domain.QuotaSharing
 }
 
-// UpdateNodeDeclarationRequest updates a node's capability declaration with revision CAS (SPEC §9.3).
-type UpdateNodeDeclarationRequest struct {
-	NodeID       domain.ID
-	BaseRev      domain.Revision
-	AcceptFrom   []domain.ID
-	Repos        []domain.ID
-	Runtimes     []string
-	Capabilities []string
-	QuotaSharing domain.QuotaSharing
-}
-
-// SyncNodeRuntimesRequest lets a running node keep its own declaration's runtimes field (SPEC
-// §9.3) current with the runtimes it was started with, using its node token. It is scoped to
-// the calling node's own record and the runtimes field only; every other declaration field
-// stays human-set via UpdateNodeDeclaration.
-type SyncNodeRuntimesRequest struct {
+// SyncNodeDeclarationRequest is a running node's report, under its node token, of the runtimes and
+// repositories in its configuration (SPEC §9.3). Repos is empty, never nil, when it serves none.
+type SyncNodeDeclarationRequest struct {
 	NodeID   domain.ID
 	Runtimes []string
+	Repos    []domain.ID
 }
 
 // ReportProbeRequest records one live credential pool probe outcome without any secret material (SPEC §8.1, §9.1).
@@ -719,8 +707,7 @@ type Commands interface {
 	SetRollingCap(context.Context, domain.Principal, SetRollingCapRequest) (domain.BudgetPolicy, error)
 	RegisterNode(context.Context, domain.Principal, RegisterNodeRequest) (domain.Node, error)
 	RetireNode(context.Context, domain.Principal, RetireNodeRequest) error
-	UpdateNodeDeclaration(context.Context, domain.Principal, UpdateNodeDeclarationRequest) (domain.Node, error)
-	SyncNodeRuntimes(context.Context, domain.Principal, SyncNodeRuntimesRequest) (domain.Node, error)
+	SyncNodeDeclaration(context.Context, domain.Principal, SyncNodeDeclarationRequest) (domain.Node, error)
 	ReportProbe(context.Context, domain.Principal, ReportProbeRequest) (domain.PoolSnapshot, error)
 	ReportLoginChallenge(context.Context, domain.Principal, ReportLoginChallengeRequest) (domain.Ask, error)
 	PullLease(context.Context, domain.Principal, PullLeaseRequest) (PullLeaseResult, error)

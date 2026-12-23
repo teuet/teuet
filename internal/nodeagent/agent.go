@@ -346,10 +346,7 @@ func readL3Journal(ctx context.Context) (domain.L3JournalBrief, error) {
 // reports what actually started, which is what a caller should check to decide whether to abort
 // (zero qualified) or proceed with a subset (SPEC §4.3, §8.1, §8.3).
 func (a *agent) Qualify(ctx context.Context) error {
-	if len(a.cfg.Runtimes) == 0 {
-		return nil
-	}
-	if a.host == nil {
+	if len(a.cfg.Runtimes) > 0 && a.host == nil {
 		return errors.New("plugin host is required to qualify runtimes")
 	}
 	var errs []error
@@ -358,25 +355,43 @@ func (a *agent) Qualify(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("runtime %q: %w", spec.Name, err))
 		}
 	}
-	if err := a.syncDeclaredRuntimes(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("sync declared runtimes: %w", err))
+	if err := a.reportDeclaration(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-// syncDeclaredRuntimes brings the node's own declaration's runtimes field in line with the
-// runtimes it was started with — its own config/flags, not just the subset that happened to
-// qualify — using its node token (SPEC §9.3). Without a client (a local solo CAS-only run),
-// there is no declaration to sync.
-func (a *agent) syncDeclaredRuntimes(ctx context.Context) error {
-	if a.client == nil {
+// reportDeclaration tells L0 the runtimes and repositories of the running configuration, every
+// configured runtime and not just the subset that happened to qualify (SPEC §9.3). A process
+// that hosts a supervisor serves neither and leaves the report to the workers.
+func (a *agent) reportDeclaration(ctx context.Context) error {
+	if a.client == nil || a.cfg.HostL3 != nil {
 		return nil
 	}
 	a.mu.Lock()
 	names := slices.Sorted(maps.Keys(a.specs))
 	a.mu.Unlock()
-	_, err := a.client.SyncNodeRuntimes(ctx, kernel.SyncNodeRuntimesRequest{NodeID: a.cfg.NodeID, Runtimes: names})
-	return err
+	_, err := a.client.SyncNodeDeclaration(ctx, kernel.SyncNodeDeclarationRequest{
+		NodeID: a.cfg.NodeID, Runtimes: names, Repos: a.allowedRepos(),
+	})
+	if err != nil {
+		return fmt.Errorf("report runtimes and repositories: %w", err)
+	}
+	return nil
+}
+
+// reportStartDeclaration repeats the first report until L0 answers it. The lock keeps a
+// concurrent reload from being overwritten with the older lists.
+func (a *agent) reportStartDeclaration(ctx context.Context) {
+	err := retryTransient(ctx, func() error {
+		a.reloadMu.Lock()
+		defer a.reloadMu.Unlock()
+		return a.reportDeclaration(ctx)
+	})
+	if err != nil && ctx.Err() == nil {
+		msg, _ := domain.RedactText(err.Error())
+		fmt.Fprintf(a.stderr(), "teuet node run: %s\n", msg)
+	}
 }
 
 func (a *agent) qualifyOne(ctx context.Context, spec RuntimeSpec) error {
@@ -867,8 +882,16 @@ func (a *agent) recoverAuthFailure(ctx context.Context, rt plugin.Runtime, env m
 	return false
 }
 
+// repoRoots returns the current repo_roots. A reload replaces the map and never changes it, so a
+// run that takes it once keeps the paths it started with.
+func (a *agent) repoRoots() map[domain.ID]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.RepoRoots
+}
+
 func (a *agent) allowedRepos() []domain.ID {
-	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.cfg.RepoRoots))...)
+	return append([]domain.ID{}, slices.Sorted(maps.Keys(a.repoRoots()))...)
 }
 
 func (a *agent) mintProbeEnv(ctx context.Context, poolID domain.ID) (map[string]string, func(), error) {
@@ -968,7 +991,7 @@ func (a *agent) runLeasedRun(ctx context.Context, run domain.Run, pull kernel.Pu
 		if run.Role == domain.RunWorker {
 			receipt = a.executeWorkerRun(runtimeCtx, run, pull)
 		} else {
-			receipt = a.executeRuntimeRun(runtimeCtx, run, pull)
+			receipt = a.executeRuntimeRun(runtimeCtx, run, pull, a.repoRoots())
 		}
 		// A live-message response can arrive while the receipt is being prepared or sent.
 		a.mu.Lock()
@@ -1235,7 +1258,7 @@ func resumePrompt(brief, delta, sessionID string) string {
 	return brief + "\n\n" + delta
 }
 
-func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult) (receipt kernel.RunReceipt) {
+func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kernel.PullLeaseResult, roots map[domain.ID]string) (receipt kernel.RunReceipt) {
 	brief, claims := pull.Brief, pull.PathClaims
 	a.mu.Lock()
 	rt := a.runtimes[run.Runtime]
@@ -1266,7 +1289,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 	// An operation, or a lease that names no repository to check out, delivers a bundle instead of a commit.
 	bundled := pull.Place != "" || len(claims) == 0 && len(pull.RepoIDs) == 0 && len(pull.DeliverySHA256s) == 0
 	reviewsCommit := liveReview && !bundled
-	repoID, repoRoot := a.resolveRepo(claims, pull.RepoIDs)
+	repoID, repoRoot := resolveRepo(roots, claims, pull.RepoIDs)
 	var reviewOID, mergeTargetRef, mergeTargetOID string
 	if reviewsCommit {
 		if len(pull.DeliverySHA256s) != 1 || len(pull.RepoIDs) > 1 || pull.ReviewArtifact == "" {
@@ -1276,7 +1299,7 @@ func (a *agent) executeRuntimeRun(ctx context.Context, run domain.Run, pull kern
 			if digest != pull.ReviewArtifact || len(pull.RepoIDs) == 1 && pull.RepoIDs[0] != id {
 				return environmentFailure("reviewer delivery does not match the leased artifact and repository")
 			}
-			repoID, repoRoot = id, a.cfg.RepoRoots[id]
+			repoID, repoRoot = id, roots[id]
 		}
 		if a.worktrees == nil || repoRoot == "" {
 			return environmentFailure("reviewer checkout unavailable for repository %s", repoID)
@@ -2056,6 +2079,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 	if a.verifier == nil {
 		return environmentFailure("verifier plugin is not configured")
 	}
+	roots := a.repoRoots()
 	// The batch-suite run (SPEC §4, requirement 3) is the one dossierless verifier run:
 	// the full suite against main's head, not any dossier's delivery. Every other
 	// verifier run must name its dossier.
@@ -2110,7 +2134,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			return environmentFailure("prepare verifier workspace: %v", err)
 		}
 		defer os.RemoveAll(root)
-		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, root); err != nil {
+		if worktreePath, err = a.checkoutMainHead(ctx, payload, claims, roots, root); err != nil {
 			return environmentFailure("checkout main for batch suite: %v", err)
 		}
 	} else if payload.BundleSHA256 != "" {
@@ -2134,7 +2158,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		defer os.RemoveAll(root)
 		// A head that cannot be resolved, or that does not contain the merged commit, proves
 		// nothing about the item: the checks report inconclusive without running.
-		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, root); err != nil {
+		if worktreePath, testedCommit, err = a.checkoutMainContaining(ctx, payload, commits[payload.RepoID], claims, roots, root); err != nil {
 			unavailable = err.Error()
 		}
 	} else if len(commits) > 1 {
@@ -2144,16 +2168,16 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 		}
 		defer os.RemoveAll(root)
 		for _, id := range slices.Sorted(maps.Keys(commits)) {
-			if !domain.ValidOID(commits[id]) || a.cfg.RepoRoots[id] == "" {
+			if !domain.ValidOID(commits[id]) || roots[id] == "" {
 				return environmentFailure("verifier lacks the published commit for repository %q", id)
 			}
-			if err := checkoutPublished(ctx, a.cfg.RepoRoots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
+			if err := checkoutPublished(ctx, roots[id], filepath.Join(root, domain.FleetPathSegment(string(id))), commits[id]); err != nil {
 				return environmentFailure("checkout published repository %q: %v", id, err)
 			}
 		}
 		worktreePath = root
 	} else if payload.CommitSHA256 != "" {
-		repoRoot := a.cfg.RepoRoots[payload.RepoID]
+		repoRoot := roots[payload.RepoID]
 		if a.worktrees == nil || repoRoot == "" || payload.CommitSHA256 != payload.DeliverySHA256 {
 			return environmentFailure("verifier lacks a workspace for its commit artifact")
 		}
@@ -2189,7 +2213,7 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 			return environmentFailure("checkout verifier delivery: %v", err)
 		}
 	} else if worktreePath == "" && a.worktrees != nil {
-		if _, repoRoot := a.resolveRepo(claims, []domain.ID{payload.RepoID}); repoRoot != "" {
+		if _, repoRoot := resolveRepo(roots, claims, []domain.ID{payload.RepoID}); repoRoot != "" {
 			wt, err := a.worktrees.Prepare(ctx, repoRoot, *run.DossierID, run.ID, true, "")
 			if err != nil {
 				return environmentFailure("prepare verifier worktree: %v", err)
@@ -2303,21 +2327,21 @@ func (a *agent) executeVerifierRun(ctx context.Context, run domain.Run, brief st
 // checkoutMainHead clones the batch-suite repository into a scratch directory under
 // root, detached at the head of main (the brief's base ref when it names one), and
 // returns the checkout's path. The repository is the brief's, or the node's only one.
-func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, root string) (string, error) {
-	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, root)
+func (a *agent) checkoutMainHead(ctx context.Context, payload verifyBriefPayload, claims []domain.PathClaim, roots map[domain.ID]string, root string) (string, error) {
+	path, _, err := a.checkoutMainContaining(ctx, payload, "", claims, roots, root)
 	return path, err
 }
 
 // checkoutMainContaining is checkoutMainHead that also returns the head it checked out and,
 // when merged is not empty, requires merged to be an ancestor of that head.
-func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, root string) (string, string, error) {
-	repoID, repoRoot := payload.RepoID, a.cfg.RepoRoots[payload.RepoID]
+func (a *agent) checkoutMainContaining(ctx context.Context, payload verifyBriefPayload, merged string, claims []domain.PathClaim, roots map[domain.ID]string, root string) (string, string, error) {
+	repoID, repoRoot := payload.RepoID, roots[payload.RepoID]
 	if repoID == "" {
-		repoID, repoRoot = a.resolveRepo(claims, nil)
+		repoID, repoRoot = resolveRepo(roots, claims, nil)
 	}
 	// The batch suite belongs to no item, so nothing else can name its repository.
 	if repoID == "" {
-		checkouts := maps.Clone(a.cfg.RepoRoots)
+		checkouts := maps.Clone(roots)
 		maps.DeleteFunc(checkouts, func(_ domain.ID, root string) bool { return root == "" })
 		if len(checkouts) == 1 {
 			for id, root := range checkouts {
@@ -2378,21 +2402,22 @@ func (a *agent) executeMergeRun(ctx context.Context, run domain.Run, brief strin
 	if len(batches) == 0 {
 		batches = []mergeBatchInput{payload.mergeBatchInput}
 	}
+	roots := a.repoRoots()
 	for _, batch := range batches {
 		// An external place has no branch and no checkout, only an entry.
-		if root, served := a.cfg.RepoRoots[batch.RepoID]; batch.RepoID != "" && (!served || root == "" && batch.TargetRef != "") {
+		if root, served := roots[batch.RepoID]; batch.RepoID != "" && (!served || root == "" && batch.TargetRef != "") {
 			return environmentFailure("repository %q is not configured on node %s", batch.RepoID, a.cfg.NodeID)
 		}
 	}
 	for _, batch := range batches {
-		if receipt := a.executeMergeBatch(ctx, run, batch); receipt.Outcome != domain.RunSucceeded {
+		if receipt := a.executeMergeBatch(ctx, run, batch, roots[batch.RepoID]); receipt.Outcome != domain.RunSucceeded {
 			return receipt
 		}
 	}
 	return kernel.RunReceipt{Outcome: domain.RunSucceeded}
 }
 
-func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput) kernel.RunReceipt {
+func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload mergeBatchInput, repoRoot string) kernel.RunReceipt {
 	batch := payload.Batch
 	if payload.DeliverySHA256 != "" {
 		if len(batch.Candidates) != 1 {
@@ -2407,7 +2432,6 @@ func (a *agent) executeMergeBatch(ctx context.Context, run domain.Run, payload m
 		}
 		batch.Candidates[0].CommitOID = oid
 	}
-	repoRoot := a.cfg.RepoRoots[batch.RepoID]
 	if batch.RepoID == "" {
 		repoRoot = run.WorktreePath
 	}
@@ -2605,14 +2629,14 @@ func boundApproachText(s string) string {
 }
 
 // resolveRepo returns the first configured repository the run names, or none.
-func (a *agent) resolveRepo(claims []domain.PathClaim, repoIDs []domain.ID) (domain.ID, string) {
+func resolveRepo(roots map[domain.ID]string, claims []domain.PathClaim, repoIDs []domain.ID) (domain.ID, string) {
 	for _, claim := range claims {
-		if root, ok := a.cfg.RepoRoots[claim.RepoID]; ok && root != "" {
+		if root, ok := roots[claim.RepoID]; ok && root != "" {
 			return claim.RepoID, root
 		}
 	}
 	for _, id := range repoIDs {
-		if root := a.cfg.RepoRoots[id]; root != "" {
+		if root := roots[id]; root != "" {
 			return id, root
 		}
 	}
@@ -2780,6 +2804,9 @@ func (a *agent) sendHeartbeat(ctx context.Context) error {
 	}
 	concZero := a.concurrency == 0
 	configErr := a.configError
+	if draining && a.observedInstance != "" && a.observedInstance != a.instance {
+		configErr = "" // node.json belongs to the process that took over
+	}
 	failure := a.upgradeFailure
 	var upgrade *domain.NodeUpgradeReport
 	if a.cfg.Version != "" {
@@ -3131,8 +3158,8 @@ func (a *agent) Run(claimCtx, runCtx context.Context) error {
 		case <-runCtx.Done():
 			return
 		}
+		a.reportStartDeclaration(claimCtx)
 		if a.hasUncheckedRuntimes() {
-			_ = a.syncDeclaredRuntimes(claimCtx)
 			err := a.requalifyFailed(claimCtx)
 			if err != nil && claimCtx.Err() == nil && runCtx.Err() == nil {
 				_ = a.sendHeartbeat(runCtx)

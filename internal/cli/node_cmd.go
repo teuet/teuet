@@ -235,6 +235,29 @@ func resolveRepoRoots(roots map[domain.ID]string, registered []domain.ID) (map[d
 	return resolved, nil
 }
 
+// checkRepoRoots refuses a repository the server does not know and protects every checkout
+// before the node serves it, at startup and when repo_roots changes.
+func checkRepoRoots(ctx context.Context, roots map[domain.ID]string, registered []domain.ID, regErr error) error {
+	if len(roots) > 0 && regErr != nil {
+		return fmt.Errorf("check registered repositories: %w", regErr)
+	}
+	ids := slices.Sorted(maps.Keys(roots))
+	for _, id := range ids {
+		if registered != nil && !slices.Contains(registered, id) {
+			return fmt.Errorf("repo_roots %s=%s: repository %q is not registered; run `teuet repo add` first", id, roots[id], id)
+		}
+	}
+	for _, id := range ids {
+		if roots[id] == "" {
+			continue // an external place has no checkout
+		}
+		if err := merge.ProtectRepository(ctx, roots[id]); err != nil {
+			return fmt.Errorf("protect repository %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
 func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io.Writer, deps nodeRunDeps) error {
 	cfg, target, err := resolveNodeRunTarget(home, cfg)
 	if err != nil {
@@ -269,15 +292,8 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		}
 	}
 	logDoctorWarnings(cfg, registered, regErr, stderr)
-	if len(cfg.RepoRoots) > 0 {
-		if regErr != nil {
-			return fmt.Errorf("check registered repositories: %w", regErr)
-		}
-		for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
-			if registered != nil && !slices.Contains(registered, id) {
-				return fmt.Errorf("repo_roots %s=%s: repository %q is not registered; run `teuet repo add` first", id, cfg.RepoRoots[id], id)
-			}
-		}
+	if err := checkRepoRoots(ctx, cfg.RepoRoots, registered, regErr); err != nil {
+		return err
 	}
 	casDir := filepath.Join(home, casName)
 	if err := ensurePrivateDir(casDir); err != nil {
@@ -308,14 +324,6 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			}, io.Discard, true, deadmanClient, nil, wallClock{}, filepath.Join(home, deadmanStateFile))
 		}()
 	}
-	for _, id := range slices.Sorted(maps.Keys(cfg.RepoRoots)) {
-		if cfg.RepoRoots[id] == "" {
-			continue // an external place has no checkout
-		}
-		if err := merge.ProtectRepository(ctx, cfg.RepoRoots[id]); err != nil {
-			return fmt.Errorf("protect repository %s: %w", id, err)
-		}
-	}
 	var buildVersion string
 	var upgrader *nodeagent.Upgrader
 	if Version != "" && Version != "dev" {
@@ -333,6 +341,17 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 			HeartbeatInterval: cfg.HeartbeatInterval, ProbeInterval: cfg.ProbeInterval, PollInterval: cfg.PollInterval,
 			MergeConcurrency: 1, Stderr: stderr, Version: buildVersion, Upgrader: upgrader,
 			ConfigFile: filepath.Join(home, nodeagent.NodeConfigName),
+			PrepareRepoRoots: func(ctx context.Context, roots map[domain.ID]string) (map[domain.ID]string, error) {
+				if len(roots) == 0 {
+					return roots, nil
+				}
+				registered, regErr := client.RepositoryIDs(ctx)
+				roots, err := resolveRepoRoots(roots, registered)
+				if err != nil {
+					return nil, err
+				}
+				return roots, checkRepoRoots(ctx, roots, registered, regErr)
+			},
 		},
 		client, deps.newHost(), deps.newKeystore(localIDs{owner: cfg.NodeID}),
 		deps.newWorktrees(filepath.Join(home, worktreeDir)), deps.newMerge(client), deps.newVerifier(casDir), deps.clock,
@@ -343,7 +362,7 @@ func runNodeAgent(ctx context.Context, home string, cfg nodeRunConfig, stderr io
 		// background. The node only refuses to start when none of its declared runtimes
 		// qualified, since a node with zero qualified runtimes can never lease any work.
 		if err := ag.Qualify(ctx); err != nil {
-			if len(ag.QualifiedRuntimes()) == 0 {
+			if len(cfg.Runtimes) > 0 && len(ag.QualifiedRuntimes()) == 0 {
 				return err
 			}
 			fmt.Fprintf(stderr, "teuet node run: %s\n", redactedError(err))
@@ -467,7 +486,7 @@ func (r nodeRegistration) validateQuotaSharing() error {
 }
 
 // validateDeclaresCapability rejects a node with no declared runtime or repo (H3):
-// a node declares {accept_from, repos, runtimes, quota_sharing} (SPEC §9.3), and the
+// a node declaration is {accept_from, repos, runtimes, quota_sharing} (SPEC §9.3), and the
 // router only ever matches it to work through runtimes/repos. Registering with
 // neither silently creates a real node that can never be dispatched to, with no
 // usage error pointing at why.

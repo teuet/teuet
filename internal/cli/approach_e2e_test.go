@@ -33,8 +33,8 @@ func (c directKernelClient) Heartbeat(ctx context.Context, req kernel.HeartbeatR
 func (c directKernelClient) LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error) {
 	return c.svc.LiveMessages(ctx, c.actor, req)
 }
-func (c directKernelClient) SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
-	return c.svc.SyncNodeRuntimes(ctx, c.actor, req)
+func (c directKernelClient) SyncNodeDeclaration(ctx context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
+	return c.svc.SyncNodeDeclaration(ctx, c.actor, req)
 }
 func (c directKernelClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {
 	return c.svc.ReportProbe(ctx, c.actor, req)

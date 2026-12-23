@@ -2,6 +2,8 @@ package nodeagent
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -10,7 +12,10 @@ import (
 	"time"
 
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/kernel"
 	"github.com/teuet/teuet/internal/plugin"
+	"github.com/teuet/teuet/internal/store"
+	"github.com/teuet/teuet/internal/work"
 )
 
 // TestNodeConfigFile covers node.json as the only place for the settings of a node (SPEC §9.3):
@@ -92,10 +97,10 @@ func TestNodeConfigFile(t *testing.T) {
 				concurrency: 2, policy: "pinned v0.9.0", isolate: true},
 			{name: "another supervisor does not concern workers", file: `{` + base + `,"upgrade_policy":"pinned v0.9.0","isolate_user_config":true,"host_l3":{"member":"bob","runtime":"codex"}}`,
 				concurrency: 2, policy: "pinned v0.9.0", isolate: true},
-			{name: "a new checkout applies nothing", file: `{"repo_roots":{"repo":"/bob/repo"},"concurrency":5}`,
-				concurrency: 2, policy: "pinned v0.9.0", isolate: true, refused: "repo_roots"},
+			{name: "a new checkout", file: `{"repo_roots":{"repo":"/bob/repo"},"concurrency":5}`,
+				concurrency: 5, policy: "notify"},
 			{name: "a new notifier applies nothing", file: `{` + base + `,"deadman_notifier":"/bin/notify"}`,
-				concurrency: 2, policy: "pinned v0.9.0", isolate: true, refused: "deadman_notifier"},
+				concurrency: 5, policy: "notify", refused: "deadman_notifier"},
 			{name: "omitted keys return to their defaults", file: `{"repo_roots":{"repo":"/alice/repo"},"runtimes":[{"name":"alice","command":"cmd-alice"}]}`,
 				concurrency: 1, policy: "notify", runtimes: 1},
 			{name: "the start file", file: start, concurrency: 2, policy: "notify"},
@@ -198,4 +203,169 @@ func TestHostAppliesLiveSettings(t *testing.T) {
 	if len(launches) != 2 || !strings.Contains(launches[1], "opus") {
 		t.Fatalf("launches after an exit = %q", launches)
 	}
+}
+
+// configuredNode starts a process of node-alice from the node.json at path, against the ledger of x.
+func configuredNode(x *externalDrill, path string) *agent {
+	x.t.Helper()
+	data, err := os.ReadFile(path)
+	x.ok(err)
+	cfg, err := ParseNodeConfig(data)
+	x.ok(err)
+	client := directLedgerClient{fakeKernelClient: &fakeKernelClient{}, svc: x.l0, node: domain.Principal{ID: "node-alice", Kind: domain.PrincipalNode}}
+	host := &fakeHost{runtimes: map[string]*fakeRuntime{"cmd-alice": {probeResp: plugin.ProbeResponse{OK: true}}},
+		qualifyRes: map[string]plugin.ProbeSuiteResult{"cmd-alice": {Passed: true}}}
+	a := New(Config{NodeConfig: cfg, NodeID: "node-alice", CASRoot: x.t.TempDir(), ConfigFile: path, Stderr: &syncBuffer{}},
+		client, host, &fakeKeystore{}, nil, nil, nil, x.clock).(*agent)
+	x.ok(a.Qualify(x.ctx))
+	x.ok(a.sendHeartbeat(x.ctx))
+	return a
+}
+
+// configuredLedger is a ledger with one repository, which node-alice serves by its node.json.
+func configuredLedger(t *testing.T) (x *externalDrill, node func() domain.Node) {
+	t.Helper()
+	x = newLedgerDrill(t)
+	x.root = testRepository(t)
+	repo, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{Root: x.root, All: true})
+	x.ok(err)
+	x.repo = repo
+	_, err = x.l0.RegisterNode(x.ctx, x.owner, kernel.RegisterNodeRequest{
+		ID: "node-alice", Owner: x.owner.ID, TokenHash: domain.SHA256Hex([]byte("node-alice")),
+		AcceptFrom: []domain.ID{"alice", "bob"}, Runtimes: []string{"alice"}, Capabilities: []string{"git"},
+	})
+	x.ok(err)
+	return x, func() (n domain.Node) {
+		t.Helper()
+		x.ok(x.db.View(x.ctx, func(r store.Reader) (err error) {
+			n, err = r.Node(x.ctx, "node-alice")
+			return err
+		}))
+		return n
+	}
+}
+
+const aliceRuntime = `"runtimes":[{"name":"alice","command":"cmd-alice","pool_id":"pool-alice","models":[
+	{"name":"low","tier":"low"},{"name":"mid","tier":"mid"},{"name":"strong","tier":"strong"}]}]`
+
+// TestNodeReportsItsRepositories adds an external place to node.json of a running node: the item
+// that waited for it is leased without a restart (SPEC §9.3).
+func TestNodeReportsItsRepositories(t *testing.T) {
+	x, node := configuredLedger(t)
+	path := filepath.Join(t.TempDir(), NodeConfigName)
+	checkout := fmt.Sprintf("%q:%q", x.repo.ID, x.root)
+	configure := func(roots string) {
+		writeConfigFile(t, path, `{"repo_roots":{`+roots+`},`+aliceRuntime+`}`)
+	}
+	configure(checkout)
+	a := configuredNode(x, path)
+	if got := node().Repos; !slices.Equal(got, []domain.ID{x.repo.ID}) {
+		t.Fatalf("repositories after the start = %v, want %s", got, x.repo.ID)
+	}
+	registered := node()
+
+	place, err := x.l0.RegisterRepositoryWithOptions(x.ctx, x.owner, work.RegisterRequest{
+		Root: "external:notes", Targets: []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice/notes"}},
+	})
+	x.ok(err)
+	x.repo = place
+	item := x.create("Publish the notes")
+	pull := func() kernel.PullLeaseResult {
+		t.Helper()
+		res, err := a.client.PullLease(x.ctx, kernel.PullLeaseRequest{NodeID: "node-alice"})
+		x.ok(err)
+		return res
+	}
+	if pull().Leased {
+		t.Fatal("leased an item for a place the node does not serve")
+	}
+
+	started := a.repoRoots()
+	// The same change replaces the pool, whose first probe comes before the new list applies.
+	roots := checkout + fmt.Sprintf(`,%q:""`, place.ID)
+	writeConfigFile(t, path, `{"repo_roots":{`+roots+`},`+strings.Replace(aliceRuntime, "pool-alice", "pool-bob", 1)+`}`)
+	x.ok(a.sendHeartbeat(x.ctx))
+	x.ok(x.l0.Sweep(x.ctx))
+	if lease := pull(); !lease.Leased || *lease.Run.DossierID != item.ID {
+		t.Fatalf("lease = %+v, want one for %s", lease, item.ID)
+	}
+	if len(started) != 1 {
+		t.Fatalf("paths of a run in progress changed to %v", started)
+	}
+
+	// An unknown repository is refused by name, on every heartbeat, until the file is repaired.
+	served := node()
+	configure(checkout + `,"bob-repo":""`)
+	for range 2 {
+		x.ok(a.sendHeartbeat(x.ctx))
+		if !strings.Contains(a.configError, `"bob-repo" is not registered`) {
+			t.Fatalf("reported %q, want a refusal that names bob-repo", a.configError)
+		}
+	}
+	if got := node(); !reflect.DeepEqual(got, served) {
+		t.Fatalf("a refused report changed the node to %+v", got)
+	}
+	configure(checkout)
+	x.ok(a.sendHeartbeat(x.ctx))
+	got := node()
+	if a.configError != "" || !slices.Equal(got.Repos, registered.Repos) {
+		t.Fatalf("after the repair: repositories %v, error %q", got.Repos, a.configError)
+	}
+	if !slices.Equal(got.AcceptFrom, []domain.ID{"alice", "bob"}) || got.QuotaSharing != registered.QuotaSharing || !slices.Equal(got.Capabilities, registered.Capabilities) {
+		t.Fatalf("the report changed what the owner decides: %+v", got)
+	}
+}
+
+// TestDrainingNodeKeepsItsConfig: once another process of the node took over, the old one neither
+// reads node.json nor repeats an earlier refusal, so its owner gets no question about it.
+func TestDrainingNodeKeepsItsConfig(t *testing.T) {
+	x, node := configuredLedger(t)
+	path := filepath.Join(t.TempDir(), NodeConfigName)
+	base := fmt.Sprintf(`"repo_roots":{%q:%q},`, x.repo.ID, x.root) + aliceRuntime
+	questions := func() (open int) {
+		t.Helper()
+		x.ok(x.db.View(x.ctx, func(r store.Reader) error {
+			asks, err := r.Asks(x.ctx, nil)
+			for _, ask := range asks {
+				if ask.State == domain.AskOpen && strings.Contains(ask.Question, "rejected a config change") {
+					open++
+				}
+			}
+			return err
+		}))
+		return open
+	}
+	writeConfigFile(t, path, `{`+base+`}`)
+	old := configuredNode(x, path)
+	writeConfigFile(t, path, `{`+base+`,"deadman_notifier":"/bin/notify"}`)
+	x.ok(old.sendHeartbeat(x.ctx))
+	x.equal("questions about the refused change", questions(), 1)
+
+	// The new process starts with the change the old one refused.
+	old.draining.Store(true)
+	next := configuredNode(x, path)
+	x.equal("questions after the start of the new process", questions(), 0)
+	writeConfigFile(t, path, `{"concurrency":5,"deadman_notifier":"/bin/notify",`+aliceRuntime+`}`)
+	recorder := &heartbeatRecorder{KernelClient: old.client}
+	old.client = recorder
+	for range 3 {
+		x.ok(next.sendHeartbeat(x.ctx))
+		x.ok(old.sendHeartbeat(x.ctx))
+		x.equal("questions while the old process drains", questions(), 0)
+	}
+	x.equal("concurrency of the new process", next.concurrency, 5)
+	x.equal("concurrency of the old process", old.concurrency, 1)
+	x.equal("paths of the old process", old.repoRoots()[x.repo.ID], x.root)
+	x.equal("repositories of the node", len(node().Repos), 0)
+	x.equal("config error of the old process", recorder.last.ConfigError, "")
+}
+
+type heartbeatRecorder struct {
+	KernelClient
+	last kernel.HeartbeatRequest
+}
+
+func (c *heartbeatRecorder) Heartbeat(ctx context.Context, req kernel.HeartbeatRequest) (kernel.HeartbeatResult, error) {
+	c.last = req
+	return c.KernelClient.Heartbeat(ctx, req)
 }

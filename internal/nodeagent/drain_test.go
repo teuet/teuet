@@ -128,8 +128,8 @@ func (c directLedgerClient) LiveMessages(ctx context.Context, req kernel.LiveMes
 	return c.svc.LiveMessages(ctx, c.node, req)
 }
 
-func (c directLedgerClient) SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
-	return c.svc.SyncNodeRuntimes(ctx, c.node, req)
+func (c directLedgerClient) SyncNodeDeclaration(ctx context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
+	return c.svc.SyncNodeDeclaration(ctx, c.node, req)
 }
 
 func (c directLedgerClient) ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error) {

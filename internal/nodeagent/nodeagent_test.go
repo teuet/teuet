@@ -58,7 +58,7 @@ type fakeKernelClient struct {
 	recordSideEffect []kernel.RecordSideEffectRequest
 	decisions        []kernel.ApplyCoordinatorDecisionRequest
 	repoIDs          []domain.ID
-	syncs            []kernel.SyncNodeRuntimesRequest
+	syncs            []kernel.SyncNodeDeclarationRequest
 	syncErr          error
 	liveReqs         []kernel.LiveMessagesRequest
 	liveResult       kernel.LiveMessagesResult
@@ -117,7 +117,7 @@ func (c *fakeKernelClient) LiveMessages(_ context.Context, req kernel.LiveMessag
 	return c.liveResult, nil
 }
 
-func (c *fakeKernelClient) SyncNodeRuntimes(_ context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error) {
+func (c *fakeKernelClient) SyncNodeDeclaration(_ context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.syncs = append(c.syncs, req)

@@ -251,88 +251,44 @@ func (c command) registerNode(req RegisterNodeRequest) (domain.Node, error) {
 	return node, nil
 }
 
-func (s *service) UpdateNodeDeclaration(ctx context.Context, actor domain.Principal, req UpdateNodeDeclarationRequest) (domain.Node, error) {
-	if actor.Kind != domain.PrincipalHuman {
-		return domain.Node{}, ErrForbidden
-	}
-	if !hasText(string(req.NodeID)) || req.BaseRev <= 0 {
-		return domain.Node{}, invalid("node declaration update requires a node ID and positive base revision")
-	}
-	if req.QuotaSharing != "" && !validQuotaSharing(req.QuotaSharing) {
-		return domain.Node{}, invalid("unknown quota sharing mode")
-	}
-	declaration, err := normalizeNodeDeclaration(req.AcceptFrom, req.Repos, req.Runtimes, req.Capabilities)
-	if err != nil {
-		return domain.Node{}, err
-	}
-	return write(ctx, s, actor, func(c command) (domain.Node, error) {
-		before, err := c.tx.Node(ctx, req.NodeID)
-		if err != nil {
-			return domain.Node{}, err
-		}
-		if actor.ID != before.Owner {
-			return domain.Node{}, ErrForbidden
-		}
-		if before.Rev != req.BaseRev {
-			return domain.Node{}, store.ErrConflict
-		}
-		after := before
-		after.AcceptFrom, after.Repos = declaration.AcceptFrom, declaration.Repos
-		after.Runtimes, after.Capabilities = declaration.Runtimes, declaration.Capabilities
-		if req.QuotaSharing != "" {
-			after.QuotaSharing = req.QuotaSharing
-		}
-		var changes []domain.FieldChange
-		for _, f := range []struct {
-			name          string
-			before, after any
-		}{
-			{"accept_from", append([]domain.ID{}, before.AcceptFrom...), after.AcceptFrom},
-			{"repos", append([]domain.ID{}, before.Repos...), after.Repos},
-			{"runtimes", append([]string{}, before.Runtimes...), after.Runtimes},
-			{"capabilities", append([]string{}, before.Capabilities...), after.Capabilities},
-			{"quota_sharing", before.QuotaSharing, after.QuotaSharing},
-		} {
-			changes, err = fieldChange(changes, f.name, f.before, f.after)
-			if err != nil {
-				return domain.Node{}, err
-			}
-		}
-		if len(changes) == 0 {
-			return before, nil
-		}
-		after.Rev = before.Rev + 1
-		ev := c.event(domain.EventNodeDeclarationChanged, domain.EntityNode, after.ID, nil)
-		ev.Detail.Changes = changes
-		if err := c.tx.UpdateNode(ctx, before.Rev, after, ev); err != nil {
-			return domain.Node{}, err
-		}
-		return after, nil
-	})
-}
-
-// SyncNodeRuntimes lets a node bring its own declaration's runtimes field in line with the
-// runtimes it was started with (SPEC §9.3), using its node token. Only the calling node's own
-// record may be touched this way, and only the runtimes field; every other field (accept_from,
-// repos, quota_sharing, capabilities) stays human-set via UpdateNodeDeclaration. It shares that
-// method's event shape (domain.EventNodeDeclarationChanged with a runtimes field change) and
-// commit path, and is a no-op (no write) when the declared runtimes already match.
-func (s *service) SyncNodeRuntimes(ctx context.Context, actor domain.Principal, req SyncNodeRuntimesRequest) (domain.Node, error) {
+// SyncNodeDeclaration replaces the runtimes and repositories a node declares with those of its
+// running configuration (SPEC §9.3). A node can change only its own record, and never whose work
+// it takes (accept_from, quota_sharing) or its capabilities. The same lists again write nothing.
+func (s *service) SyncNodeDeclaration(ctx context.Context, actor domain.Principal, req SyncNodeDeclarationRequest) (domain.Node, error) {
 	if actor.Kind != domain.PrincipalNode || actor.ID != req.NodeID {
 		return domain.Node{}, ErrForbidden
+	}
+	if req.Repos == nil {
+		// A node from before this field would otherwise withdraw every repository.
+		return domain.Node{}, invalid("the report names no repository list; upgrade the node")
 	}
 	runtimes, err := orderedStrings(req.Runtimes)
 	if err != nil {
 		return domain.Node{}, err
 	}
+	repos, err := validateNonEmptyIDs(req.Repos)
+	if err != nil {
+		return domain.Node{}, err
+	}
 	return write(ctx, s, actor, func(c command) (domain.Node, error) {
 		before, err := c.tx.Node(ctx, req.NodeID)
 		if err != nil {
 			return domain.Node{}, err
 		}
+		for _, id := range repos {
+			if _, err := c.tx.Repository(ctx, id); errors.Is(err, store.ErrNotFound) {
+				return domain.Node{}, invalid(fmt.Sprintf("repository %q is not registered", id))
+			} else if err != nil {
+				return domain.Node{}, err
+			}
+		}
 		after := before
-		after.Runtimes = runtimes
-		changes, err := fieldChange(nil, "runtimes", append([]string{}, before.Runtimes...), after.Runtimes)
+		after.Runtimes, after.Repos = runtimes, repos
+		changes, err := fieldChange(nil, "repos", append([]domain.ID{}, before.Repos...), after.Repos)
+		if err != nil {
+			return domain.Node{}, err
+		}
+		changes, err = fieldChange(changes, "runtimes", append([]string{}, before.Runtimes...), after.Runtimes)
 		if err != nil {
 			return domain.Node{}, err
 		}

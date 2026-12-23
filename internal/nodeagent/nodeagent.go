@@ -55,9 +55,9 @@ type KernelClient interface {
 	// LiveMessages pulls pending `teuet say` notes for the node's active leases and
 	// reports delivery for ones it already handed to a runtime (SPEC §2.7). Called on the same cadence as Heartbeat.
 	LiveMessages(ctx context.Context, req kernel.LiveMessagesRequest) (kernel.LiveMessagesResult, error)
-	// SyncNodeRuntimes keeps the node's own declaration's runtimes field current with the
-	// runtimes it was started with (SPEC §9.3).
-	SyncNodeRuntimes(ctx context.Context, req kernel.SyncNodeRuntimesRequest) (domain.Node, error)
+	// SyncNodeDeclaration keeps the runtimes and repositories of the node's own declaration
+	// current with its configuration (SPEC §9.3).
+	SyncNodeDeclaration(ctx context.Context, req kernel.SyncNodeDeclarationRequest) (domain.Node, error)
 	ReportProbe(ctx context.Context, req kernel.ReportProbeRequest) (domain.PoolSnapshot, error)
 	// ReportLoginChallenge hands L0 a device-login challenge an adapter returned after its own
 	// non-interactive login attempt could not complete without a human (SPEC §8.1). The URL
@@ -316,8 +316,11 @@ type Config struct {
 	// it runs far less often than the heartbeat that merely learns the target.
 	UpgradeCheckInterval time.Duration
 	// ConfigFile is the node home config file (node.json) watched on every heartbeat for
-	// live runtime and concurrency changes without restarting (SPEC §9.3). Empty disables reload.
+	// live changes without restarting (SPEC §9.3). Empty disables reload.
 	ConfigFile string
+	// PrepareRepoRoots resolves and checks the repo_roots of a changed ConfigFile exactly as the
+	// start of the process did with its own. Nil takes them as they are.
+	PrepareRepoRoots func(context.Context, map[domain.ID]string) (map[domain.ID]string, error)
 }
 
 // Agent runs the pull-only node execution lifecycle (SPEC §4.1, §8.1, §8.3, §9.4, §12.2).

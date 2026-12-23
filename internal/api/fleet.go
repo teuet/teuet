@@ -43,7 +43,7 @@ func (rt router) fleet() {
 	nodeCommand(rt, "POST /node/host-l3", svc.RequestHostL3, func(req *kernel.HostL3Request) *domain.ID { return &req.NodeID })
 	nodeCommand(rt, "POST /node/heartbeat", optionalCommand(svc, heartbeatCommand.Heartbeat), func(req *kernel.HeartbeatRequest) *domain.ID { return &req.NodeID })
 	nodeCommand(rt, "POST /node/live-messages", svc.LiveMessages, func(req *kernel.LiveMessagesRequest) *domain.ID { return &req.NodeID })
-	nodeCommand(rt, "POST /node/sync-runtimes", svc.SyncNodeRuntimes, func(req *kernel.SyncNodeRuntimesRequest) *domain.ID { return &req.NodeID })
+	nodeCommand(rt, "POST /node/sync-runtimes", svc.SyncNodeDeclaration, func(req *kernel.SyncNodeDeclarationRequest) *domain.ID { return &req.NodeID })
 	nodeCommand(rt, "POST /node/report-probe", optionalCommand(svc, probeCommand.ReportProbe),
 		func(req *kernel.ReportProbeRequest) *domain.ID { return &req.NodeID })
 	nodeCommand(rt, "POST /node/report-login-challenge", optionalCommand(svc, loginChallengeCommand.ReportLoginChallenge),
