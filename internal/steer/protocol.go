@@ -202,8 +202,14 @@ func validateTransition(state domain.DossierState, scope domain.SteerScope) erro
 	return nil
 }
 
-func isCorrective(scope domain.SteerScope) bool {
-	return scope == domain.SteerApproach || scope == domain.SteerGoalAcceptance
+func RoutingOnly(s domain.Steer) bool {
+	p := s.Payload
+	return s.Scope == domain.SteerGoalAcceptance && p.Intent == nil && p.RepoTargets == nil && p.DependsOn == nil &&
+		(p.RequiredCapabilities != nil || p.MinModelTier != nil)
+}
+
+func isCorrective(s domain.Steer) bool {
+	return s.Scope == domain.SteerApproach || s.Scope == domain.SteerGoalAcceptance && !RoutingOnly(s)
 }
 
 func inCorrectionWindow(at, now time.Time) bool {
@@ -213,7 +219,7 @@ func inCorrectionWindow(at, now time.Time) bool {
 func correctionLimitReached(history []domain.Steer, candidate domain.Steer) bool {
 	count := 0
 	for _, prior := range history {
-		if prior.Author.ID == candidate.Author.ID && isCorrective(prior.Scope) && inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
+		if prior.Author.ID == candidate.Author.ID && isCorrective(prior) && inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
 			count++
 			if count >= CorrectionLimit {
 				return true
@@ -225,8 +231,9 @@ func correctionLimitReached(history []domain.Steer, candidate domain.Steer) bool
 
 // Park and reactivate change the same reversible lifecycle decision. Cancellation
 // is terminal and has its own guard.
-func samePosition(a, b domain.SteerScope) bool {
-	return a == b ||
+func samePosition(first, second domain.Steer) bool {
+	a, b := first.Scope, second.Scope
+	return a == b && RoutingOnly(first) == RoutingOnly(second) ||
 		(a == domain.SteerPark && b == domain.SteerReactivate) ||
 		(a == domain.SteerReactivate && b == domain.SteerPark)
 }
@@ -235,7 +242,7 @@ func informedOverride(history []domain.Steer, dossier domain.Dossier, candidate 
 	var previous *domain.Steer
 	for i := range history {
 		prior := &history[i]
-		if prior.AppliedRev != nil && samePosition(prior.Scope, candidate.Scope) &&
+		if prior.AppliedRev != nil && samePosition(*prior, candidate) &&
 			(previous == nil || *prior.AppliedRev > *previous.AppliedRev) {
 			previous = prior
 		}
@@ -254,7 +261,7 @@ func informedOverride(history []domain.Steer, dossier domain.Dossier, candidate 
 	seen := make(map[domain.ID]bool, len(candidate.Overrides))
 	for _, id := range candidate.Overrides {
 		prior := byID[id]
-		if seen[id] || prior.AppliedRev == nil || prior.Author.ID == candidate.Author.ID || !samePosition(prior.Scope, candidate.Scope) {
+		if seen[id] || prior.AppliedRev == nil || prior.Author.ID == candidate.Author.ID || !samePosition(prior, candidate) {
 			return nil, fmt.Errorf("override references must be distinct applied positions on this scope by another author: %w", store.ErrConflict)
 		}
 		seen[id] = true
@@ -270,7 +277,7 @@ func replacesPosition(previous, candidate domain.Steer, dossier domain.Dossier) 
 		return dossier.Priority == nil || *candidate.Payload.Priority != *dossier.Priority
 	case domain.SteerGoalAcceptance:
 		intent := candidate.Payload.Intent
-		return (intent != nil && (intent.Goal != dossier.Intent.Goal || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance))) ||
+		return (intent != nil && (intent.Goal != dossier.Intent.Goal || intent.Title != "" && intent.Title != dossier.Intent.Title || !slices.Equal(intent.Acceptance, dossier.Intent.Acceptance))) ||
 			!reflect.DeepEqual(candidate.Payload.ModelTierAfter(dossier.MinModelTier), dossier.MinModelTier) ||
 			(candidate.Payload.RequiredCapabilities != nil && !slices.Equal(*candidate.Payload.RequiredCapabilities, dossier.RequiredCapabilities)) ||
 			(candidate.Payload.DependsOn != nil && !slices.Equal(*candidate.Payload.DependsOn, dossier.DependsOn)) ||
@@ -321,7 +328,7 @@ func reversedSteer(steer domain.Steer, byID map[domain.ID]domain.Steer) domain.S
 }
 
 func reasserts(prior, candidate domain.Steer) bool {
-	if prior.Author.ID != candidate.Author.ID || prior.Scope != candidate.Scope {
+	if prior.Author.ID != candidate.Author.ID || !samePosition(prior, candidate) {
 		return false
 	}
 	switch candidate.Scope {
@@ -356,7 +363,7 @@ func isContest(history []domain.Steer, previous, candidate domain.Steer) bool {
 	count := 1
 	for _, prior := range history {
 		if prior.AppliedRev == nil || prior.Author.ID != previous.Author.ID ||
-			!samePosition(prior.Scope, candidate.Scope) || !inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
+			!samePosition(prior, candidate) || !inCorrectionWindow(prior.CreatedAt, candidate.CreatedAt) {
 			continue
 		}
 		if reversedSteer(prior, byID).Author.ID == candidate.Author.ID {
@@ -369,14 +376,14 @@ func isContest(history []domain.Steer, previous, candidate domain.Steer) bool {
 	return false
 }
 
-func openContest(conflicts []domain.SteerConflict, history []domain.Steer, scope domain.SteerScope) *domain.SteerConflict {
+func openContest(conflicts []domain.SteerConflict, history []domain.Steer, candidate domain.Steer) *domain.SteerConflict {
 	for i := range conflicts {
 		conflict := &conflicts[i]
 		if conflict.ResolvedAt != nil {
 			continue
 		}
 		for _, prior := range history {
-			if prior.ID == conflict.EffectiveSteerID && samePosition(prior.Scope, scope) {
+			if prior.ID == conflict.EffectiveSteerID && samePosition(prior, candidate) {
 				return conflict
 			}
 		}

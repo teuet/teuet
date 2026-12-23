@@ -309,3 +309,38 @@ func TestAskClassificationComesFromLedger(t *testing.T) {
 		})
 	}
 }
+
+func TestRoutingSteersHaveTheirOwnPositionAndCorrectionBudget(t *testing.T) {
+	f := newFixture(t, domain.DossierOpen)
+	alice := domain.Principal{ID: "alice", Kind: domain.PrincipalHuman}
+	bob := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
+	route := func(base domain.Revision, runtime string, overrides ...domain.ID) Request {
+		caps := []string{runtime}
+		req := mutation(domain.SteerGoalAcceptance, base, domain.SteerPayload{RequiredCapabilities: &caps})
+		req.Overrides = overrides
+		return req
+	}
+	submit(t, f, alice, route(1, "alice"), testEpoch, Applied)
+	submit(t, f, alice, route(2, "bob"), testEpoch, Applied)
+	lastRoute := submit(t, f, alice, route(3, "not:bob"), testEpoch, Applied)
+	// The same author still has both corrections after three routing changes.
+	submit(t, f, alice, goal(4, "Write the report"), testEpoch, Applied)
+	second := goal(5, "Write the report in English")
+	tier := domain.TierHigh
+	second.Payload.MinModelTier = &tier
+	submit(t, f, alice, second, testEpoch, Applied)
+	if _, err := f.apply(t.Context(), bob, route(6, "bob"), testEpoch); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("reversing a routing position without citing it returned %v", err)
+	}
+	submit(t, f, bob, route(6, "bob", lastRoute.Steer.ID), testEpoch, Applied)
+	submit(t, f, alice, goal(7, "Write the report in French"), testEpoch, RateLimited)
+	f = newFixture(t, domain.DossierOpen)
+	submit(t, f, alice, goal(1, "Write the report"), testEpoch, Applied)
+	submit(t, f, alice, goal(2, "Write the report in English"), testEpoch, Applied)
+	submit(t, f, alice, route(3, "alice"), testEpoch, Applied)
+	submit(t, f, alice, goal(4, "Write the report in French"), testEpoch, RateLimited)
+	// A different author's goal can follow a routing-only change.
+	f = newFixture(t, domain.DossierOpen)
+	submit(t, f, alice, route(1, "alice"), testEpoch, Applied)
+	submit(t, f, bob, goal(2, "Write the report"), testEpoch, Applied)
+}

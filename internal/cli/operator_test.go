@@ -1205,3 +1205,52 @@ func TestWeightFlagIsRefused(t *testing.T) {
 		t.Fatalf("--weight = %v, want %q", err, domain.WeightRemoved)
 	}
 }
+
+type routeRace struct {
+	routes
+	current        domain.Dossier
+	routingChanged bool
+	bases          []domain.Revision
+}
+
+func (r *routeRace) Dossier(context.Context, domain.ID) (domain.Dossier, error) {
+	return r.current, nil
+}
+
+func (r *routeRace) ApplySteer(_ context.Context, _ domain.Principal, req steer.Request) (steer.Result, error) {
+	r.bases = append(r.bases, *req.BaseRev)
+	if len(r.bases) == 1 {
+		r.current.Rev++
+		if r.routingChanged {
+			r.current.RequiredCapabilities = []string{"bob"}
+		}
+		return steer.Result{Outcome: steer.Stale, CurrentRev: r.current.Rev}, store.ErrConflict
+	}
+	old := steer.RoutingOf(r.current)
+	r.current.RequiredCapabilities = *req.Payload.RequiredCapabilities
+	r.current.Rev++
+	next := steer.RoutingOf(r.current)
+	return steer.Result{Outcome: steer.Applied, CurrentRev: r.current.Rev, OldRouting: &old, NewRouting: &next}, nil
+}
+
+func TestRouteChecksRoutingBeforeRetry(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		op, err := parseOperator(strings.Fields("route d-1 codex/gpt-6.2-sol --tier high --now --json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l0 := &routeRace{current: domain.Dossier{ID: "d-1", Rev: 2}, routingChanged: changed}
+		out, err := op.run(t.Context(), &operator{l0: l0, actor: testActor}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := out.data.(steer.Result)
+		if changed {
+			if !reflect.DeepEqual(l0.bases, []domain.Revision{2}) || result.Outcome != steer.Stale || !strings.Contains(out.text, "bob") {
+				t.Fatalf("routing changed: revisions %v, result %s", l0.bases, out.text)
+			}
+		} else if !reflect.DeepEqual(l0.bases, []domain.Revision{2, 3}) || result.Outcome != steer.Applied || !strings.Contains(out.text, "codex/gpt-6.2-sol") {
+			t.Fatalf("routing stayed: revisions %v, result %s", l0.bases, out.text)
+		}
+	}
+}

@@ -379,7 +379,8 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 			if isolated && (len(req.Probes) > 0 || evidence.delivery != nil || len(evidence.paths) > 0 || len(evidence.fileStats) > 0 || req.PatchWithheld != "") {
 				return domain.Run{}, invalid("auditor run cannot carry dossier delivery, probes or live changes")
 			}
-			if !isolated && d.Intent.Rev != run.IntentRev {
+			outdatedWorker := !isolated && run.Role == domain.RunWorker && d.Intent.Rev > run.IntentRev
+			if !isolated && !outdatedWorker && d.Intent.Rev != run.IntentRev {
 				return domain.Run{}, store.ErrConflict
 			}
 		}
@@ -423,6 +424,13 @@ func (s *service) RecordReceipt(ctx context.Context, actor domain.Principal, req
 		}
 		if domain.TerminalState(d.State) || d.State == domain.DossierParked {
 			return domain.Run{}, invalid("dossier cannot accept receipts")
+		}
+		if d.Intent.Rev != run.IntentRev {
+			saved, err := c.completeIsolatedRun(run, req, evidence)
+			if err == nil && s.fleetMode() && run.PoolID != "" && (req.ErrorClass == "quota" || req.ErrorClass == "auth") {
+				err = c.openPoolCircuitForError(run.PoolID, req.ErrorClass, req.RetryAt, d)
+			}
+			return saved, err
 		}
 		if evidence.delivery != nil {
 			landed, err := c.landedEntries(d)

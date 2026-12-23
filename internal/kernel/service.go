@@ -58,7 +58,7 @@ type service struct {
 
 var (
 	_ Service         = (*service)(nil)
-	_ steer.Lifecycle = steerEffects{}
+	_ steer.Lifecycle = (*steerEffects)(nil)
 	_ work.Lifecycle  = (*service)(nil)
 	_ coord.Lifecycle = coordEffects{}
 	_ inbox.Lifecycle = inboxEffects{}

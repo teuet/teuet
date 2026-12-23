@@ -776,13 +776,18 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		target = cmp.Or(res.Steer.DossierID, target)
 	}
 	dos := shortID(target)
+	runs := ""
+	if res.RunNotice != "" {
+		runs = fmt.Sprintf("Runs ended: %v\nRuns continuing: %v\n%s\n",
+			mapList(res.EndedRuns, shortID), mapList(res.ContinuingRuns, shortID), res.RunNotice)
+	}
 	switch res.Outcome {
 	case steer.Applied:
 		scope := ""
 		if res.Steer != nil {
 			scope = fmt.Sprintf("scope=%s, ", res.Steer.Scope)
 		}
-		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev)
+		return fmt.Sprintf("steer %sapplied to dossier %s (%srev %d)\n", id, dos, scope, res.CurrentRev) + runs
 	case steer.Dissent:
 		return fmt.Sprintf("steer %srecorded as dissent on dossier %s (rev %d)\n", id, dos, res.CurrentRev)
 	case steer.Contested:
@@ -790,7 +795,7 @@ func formatSteerResult(res steer.Result, dossierID domain.ID) string {
 		if res.Conflict != nil {
 			conflict = fmt.Sprintf("conflict %s, ", shortID(res.Conflict.ID))
 		}
-		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev)
+		return fmt.Sprintf("steer %scontested on dossier %s (%srev %d)\n", id, dos, conflict, res.CurrentRev) + runs
 	case steer.Stale:
 		delta := ""
 		if len(res.Delta) > 0 {

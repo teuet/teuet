@@ -1996,6 +1996,12 @@ func (c command) enqueueRun(dp *domain.Dossier, req dispatch.EnqueueRequest) (di
 	if c.s.cfg.Dispatch == nil {
 		return dispatch.EnqueueResult{}, nil
 	}
+	if dp != nil && req.Role == domain.RunWorker && req.ShadowProposalID == nil && req.ResumeRunID == "" {
+		if err := c.resumeRevisedWorker(*dp, &req); err != nil {
+			return dispatch.EnqueueResult{}, err
+		}
+	}
+
 	if dp != nil && dp.Operation() != "" && req.Role == domain.RunWorker {
 		if req.ShadowProposalID != nil {
 			return dispatch.EnqueueResult{Cause: "an operation has no shadow run"}, nil

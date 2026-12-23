@@ -185,6 +185,14 @@ func testLifecycle(ids *testIDs) lifecycleFunc {
 			next.Approach = *s.Payload.Approach
 			change = diff("approach", d.Approach, next.Approach)
 		case domain.SteerGoalAcceptance:
+			next.MinModelTier = s.Payload.ModelTierAfter(d.MinModelTier)
+			if s.Payload.RequiredCapabilities != nil {
+				next.RequiredCapabilities = *s.Payload.RequiredCapabilities
+			}
+			if s.Payload.Intent == nil {
+				change = diff("required_capabilities", d.RequiredCapabilities, next.RequiredCapabilities)
+				break
+			}
 			next.Intent.IntentDraft = *s.Payload.Intent
 			next.Intent.Rev++
 			next.Intent.SHA256 = domain.Hash(fmt.Sprintf("%x", sha256.Sum256([]byte(encode(s.Payload.Intent)))))

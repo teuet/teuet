@@ -84,7 +84,7 @@ func TestCorrectiveSteerLimitAsksAuthorToConsolidate(t *testing.T) {
 	ctx := t.Context()
 	s := f.svc.(*service)
 	s.steering = steer.New(s.ids)
-	author := domain.Principal{ID: "peer", Kind: domain.PrincipalHuman}
+	author := domain.Principal{ID: "bob", Kind: domain.PrincipalHuman}
 	d := f.create()
 	apply := func(rev domain.Revision, approach string) (steer.Result, error) {
 		return s.ApplySteer(ctx, author, steer.Request{
@@ -97,17 +97,23 @@ func TestCorrectiveSteerLimitAsksAuthorToConsolidate(t *testing.T) {
 	equal(t, "stale correction keeps CAS outcome", unwrap(apply(first.CurrentRev, "Third correction"))(t).Outcome, steer.Stale)
 	asks := func() []domain.Ask { return unwrap(f.db.tx.Asks(ctx, &d.ID))(t) }
 	equal(t, "stale steer opens no Ask", len(asks()), 0)
+	routed := unwrap(s.ApplySteer(ctx, author, steer.Request{
+		DossierID: d.ID, BaseRev: &second.CurrentRev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance,
+		Payload: domain.SteerPayload{RequiredCapabilities: ptr([]string{"codex"})},
+	}))(t)
+	equal(t, "routing applies after two corrections", routed.Outcome, steer.Applied)
+	equal(t, "routing opens no Ask", len(asks()), 0)
 
 	before := len(f.db.tx.events)
 	f.db.failOn = domain.EventAskOpened
-	_, err := apply(second.CurrentRev, "Third correction")
+	_, err := apply(routed.CurrentRev, "Third correction")
 	equal(t, "Ask failure aborts rate-limit record", err != nil, true)
 	equal(t, "failed write is atomic", len(f.db.tx.events), before)
 	f.db.failOn = ""
 	for range 2 {
-		result := unwrap(apply(second.CurrentRev, "Third correction"))(t)
+		result := unwrap(apply(routed.CurrentRev, "Third correction"))(t)
 		equal(t, "next correction limited", result.Outcome, steer.RateLimited)
-		equal(t, "revision unchanged", result.CurrentRev, second.CurrentRev)
+		equal(t, "revision unchanged", result.CurrentRev, routed.CurrentRev)
 	}
 	got := f.dossier(d.ID)
 	equal(t, "approach unchanged", got.Approach, "Second correction")
@@ -296,8 +302,11 @@ func TestLocalRegistrationAndReceiptGuards(t *testing.T) {
 		{"park revoked lease", nil, func(f *fixture, d domain.Dossier) {
 			f.steer(d, domain.SteerPark, domain.SteerPayload{Park: &domain.ParkReason{Text: "Review the design"}})
 		}, ErrStaleEpoch},
-		{"new brief revoked lease", nil, func(f *fixture, d domain.Dossier) {
-			f.steer(d, domain.SteerGoalAcceptance, domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revise the design"}})
+		{"immediate goal steer revoked lease", nil, func(f *fixture, d domain.Dossier) {
+			unwrap(f.svc.ApplySteer(f.t.Context(), owner, steer.Request{
+				DossierID: d.ID, BaseRev: &d.Rev, Kind: domain.SteerStateMutating, Scope: domain.SteerGoalAcceptance, Now: true,
+				Payload: domain.SteerPayload{Intent: &domain.IntentDraft{Goal: "Revise the design"}},
+			}))(f.t)
 		}, ErrStaleEpoch},
 		{"blocked content", func(r *RunReceipt) { r.Artifacts[0].SecretScan = domain.ScanBlocked }, nil, ErrInvalid},
 		{"non-content address", func(r *RunReceipt) { r.Artifacts[0].CASRef = "invalid-reference" }, nil, ErrInvalid},

@@ -51,6 +51,7 @@ Commands:
   claim                     Claim observed work (--item or --ref)
   unclaimed                 List open unclaimed work items
   steer                     Submit a dossier steer
+  route ITEM [ENTRY...]     Change item routing (--tier TIER, --now)
   say <dossier> <text>      Append an informational note to a dossier
   verdict                   Record a verdict
   verdict deny              Deny a relayed or delegated verdict
