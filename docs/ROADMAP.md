@@ -18,12 +18,14 @@ self-review, evolution and the portal. Delivery and fault drills passed (P1).
 M9–M11 shipped the public release, node upgrades, owner-defined routing costs,
 quota probes, L3 journals and both MCP roles. See [CHANGELOG](../CHANGELOG.md).
 
-## Shipped after v0.2.0
+## Shipped in v0.3.0
 
 M18 is met. An item can finish without a commit, deliver commits or files to an external place, or run
 one operation there ([SPEC §4.9](SPEC.md#49-merge-coordination-and-multi-repo),
 [§4.10](SPEC.md#410-side-effect-fencing-and-idempotency)). Each branch of a repository has its own
-target, served by a [publisher](EXTENSIONS.md#publisher) or merged locally. A review can
+target, served by a [publisher](EXTENSIONS.md#publisher) or merged locally. An item names the
+branch it lands on, and one item can change several repositories, which are reviewed together and
+published one after another. A review can
 wait without end for a reviewer of another vendor ([SPEC §4.3](SPEC.md#43-routing)).
 
 ## Next milestones
@@ -40,8 +42,6 @@ only when a milestone opens, closes or changes scope.
 
 Independent authors can test a release and connect existing apps safely.
 
-- Pin watch replay and redaction, runtime and notifier transcripts, and policy and CAS digest examples.
-- Match MCP tools to permissions, deny node Asks at HTTP, expose operator attention and open the requested Ask on phones.
 - Publish an owner-maintained extension index and four tested recipes.
 - Before a push channel is relied on, a failed urgent push must be recorded and counted, which `flushNotifications` does not do today.
 
@@ -51,7 +51,7 @@ Independent authors can test a release and connect existing apps safely.
 
 Operators can recover failed work and maintain nodes without custom supervision.
 
-- Trace batch failures to a verified culprit, isolate user settings and preserve hosted sessions across restarts.
+- Trace batch failures to a verified culprit.
 - Exercise release upgrades, rollback, backup verification and recovery on a live node.
 
 **Exit** — A seeded regression produces one linked repair, isolation passes with working credentials and a node upgrades without an external watcher.
@@ -60,8 +60,8 @@ Operators can recover failed work and maintain nodes without custom supervision.
 
 Operators can spot a blocker quickly and small changes land with little overhead.
 
-- Render all four cold views in under two seconds on a throttled 390 px phone and show Fleet cost on first paint.
-- Show ownership, estimates, wait causes, coverage gaps and complete delivery evidence. Bound concurrent streams.
+- Render all four cold views in under two seconds on a throttled 390 px phone.
+- Show ownership, estimates, wait causes, coverage gaps and complete delivery evidence.
 - Measure and reduce delays from dispatch through confirmation.
 - Before a ledger grows to ten times today's size of about 7000 runs, a lease must stop reading the whole history (`PullLease` reads all path claims).
 
@@ -93,7 +93,6 @@ Prove shared operation across machines and repositories when the workload warran
 - Onboard a teammate on another machine, exercise remote publication and test Postgres failover with shared CAS.
 - Move existing workloads individually with owner approval if the trial succeeds.
 - Before several owners share a fleet, a login or quota failure of a pool must notify the owner of the node, while today it notifies the owner of the item (`openPoolCircuitForError`).
-- Before items span several repositories, how such an item is reviewed and confirmed must be checked, which has not been done.
 - Before a held publish, delete or message is available, it must open an authorization question to the item's owner ([SPEC §4.10](SPEC.md#410-side-effect-fencing-and-idempotency)).
 
 **Exit** — Two machines deliver across two repositories on a shared genome, and failover preserves one writer and rejects stale publishes.

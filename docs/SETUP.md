@@ -32,7 +32,7 @@ github.com/teuet/teuet/cmd/teuet@latest` works as a fallback.
 teuet version
 ```
 
-Expected output: a version string (for example `v0.2.0` for an installed
+Expected output: a version string (for example `v0.3.0` for an installed
 release, or `dev` for a source build), not an error such as
 `command not found`.
 
@@ -222,6 +222,37 @@ manager to restart the node after a clean exit.
 If the new binary fails after installation, use
 `teuet node upgrade --rollback` to restore the previous binary, then restart
 the node.
+
+### Upgrade from v0.2.0
+
+The [changelog](../CHANGELOG.md) lists what breaks.
+
+1. Back up the ledger on the team server, for Postgres with `pg_dump`:
+
+   ```sh
+   teuet ledger backup --to /path/to/backups
+   ```
+
+   The new server migrates the ledger at startup, and an older binary refuses it then.
+2. Remove `weight` and `spot_check` from your own scripts and item drafts. Use the
+   check kind `human` where a person decides.
+3. List every repository a node serves in `repo_roots` of its `node.json`. The list
+   replaces the one from `--repo` at registration.
+4. Replace the server and every command line together. An older command line sends
+   `weight` with each new item and is refused.
+5. Upgrade the nodes right after the server. Until then an older node serves nothing new.
+6. Upgrade your publishers and check each one, and again with `--publish` where test
+   changes are allowed:
+
+   ```sh
+   teuet publisher check ./teuet-publisher-fake --target example.invalid/alice/project:main
+   ```
+
+   An existing `publish_to` became the target of `refs/heads/main`. For each other
+   branch items are bound to, set the [whole list](#publish-to-an-external-system)
+   again, main included, because `--target` replaces it.
+7. Set `concurrency` again if you had lowered it to leave room for verifier runs. They
+   now have their own slots, `verifier_concurrency`.
 
 ### Move old flags to node.json
 
