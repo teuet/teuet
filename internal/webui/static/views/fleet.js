@@ -193,14 +193,20 @@ function poolUpdate(row, p, hideStaleReason) {
     ? "quota_probe_failed"
     : realRuntime && reportedReason === PROBE_OMITTED_UNITS ? "quota_source_unsupported" : reportedReason;
   const staleShownOnHeader = Boolean(hideStaleReason) && reason === PROBE_STALE;
-  const reserve = p.reserve_percent == null ? "" : p.actual_remaining_percent == null || (v == null && units == null)
+  const reservedCompletely = p.reserve_percent === 100;
+  const reserve = reservedCompletely ? t("fleet.quotaReservedCompletely") : p.reserve_percent == null ? "" : p.actual_remaining_percent == null || (v == null && units == null)
     ? t("fleet.quotaReserve", { reserve: p.reserve_percent })
     : t("fleet.quotaActualAndReserve", { left: p.actual_remaining_percent, reserve: p.reserve_percent });
   const sig = JSON.stringify([label, reserve, p.remaining_fraction, p.remaining_units, p.window, p.resets_at, p.probe_ok, p.unavailable, p.circuit, p.retry_at, modelsText, staleShownOnHeader, headline]);
   if (row._sig === sig) return;
   row._sig = sig;
   const uninformative = v == null && p.circuit !== "open" && (reason === PROBE_OMITTED_UNITS || staleShownOnHeader);
-  if (v != null) {
+  if (reservedCompletely) {
+    main.replaceChildren(
+      el("span", { class: "fleet-pool-label mono" }, label),
+      el("span", { class: "fleet-pool-reason muted" }, reserve),
+    );
+  } else if (v != null) {
     main.replaceChildren(renderBarRow(label, p.remaining_fraction, fmtPct(v)));
   } else if (units != null) {
     main.replaceChildren(
@@ -215,7 +221,7 @@ function poolUpdate(row, p, hideStaleReason) {
       el("span", { class: "fleet-pool-reason muted" }, humanToken("reason", reason || t("common.unavailableReason"))),
     );
   }
-  if (reserve || v != null || units != null) {
+  if (!reservedCompletely && (reserve || v != null || units != null)) {
     const reset = parseDate(p.resets_at);
     const measured = realRuntime && (p.remaining_fraction?.basis === "measured" || p.remaining_units?.basis === "measured");
     const detail = [
@@ -228,7 +234,7 @@ function poolUpdate(row, p, hideStaleReason) {
   if (headline) main.append(el("span", { class: "fleet-pool-profile small muted", title: headline }, headline));
   const tailChildren = [];
   delete row._tickRetry;
-  if (p.circuit === "open") {
+  if (!reservedCompletely && p.circuit === "open") {
     const pill = renderTonePill(t("fleet.circuitOpen"), "danger");
     const retryAt = parseDate(p.retry_at);
     if (retryAt) {

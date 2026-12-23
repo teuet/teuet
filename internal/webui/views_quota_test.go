@@ -90,6 +90,11 @@ func TestFleetShowsReserve(t *testing.T) {
 	pools[0].QuotaWindow = domain.QuotaWindow{ActualRemainingPercent: new(8.0), ReservePercent: new(10.0), Window: "90m"}
 	pools[0].RemainingFraction = domain.Measured(0.0, view.AsOf)
 	pools[1].RemainingFraction = domain.Measured(0.08, view.AsOf)
+	retry := view.AsOf.Add(time.Hour)
+	pools = append(pools, domain.PoolSnapshot{ID: "pool-alice", NodeID: pools[0].NodeID, Runtime: "claude",
+		Circuit: domain.CircuitOpen, RetryAt: &retry, RemainingFraction: domain.Measured(0.0, view.AsOf),
+		QuotaWindow: domain.QuotaWindow{ReservePercent: new(100.0)}})
+	view.Pools.Value = &pools
 	var served atomic.Pointer[domain.NowView]
 	served.Store(&view)
 	srv := fleetShell(t, &served)
@@ -106,7 +111,12 @@ func TestFleetShowsReserve(t *testing.T) {
 	if row := text("pool-2"); !strings.Contains(row, "8.0%") || strings.Contains(row, "reserved") {
 		t.Errorf("pool without reserve = %q", row)
 	}
+	// Exact text: no quota bar, window, reset time or circuit pill suggests that the pool comes back.
+	if row := text("pool-alice"); row != "claude alicereserved completely" {
+		t.Errorf("completely reserved pool = %q", row)
+	}
 	browser.Eval(t, `document.getElementById('btn-lang').click()`)
+	browser.Wait(t, `document.querySelector('[data-key="pool-alice"]')?.textContent === 'claude alice完全预留'`)
 	browser.Wait(t, `document.querySelector('[data-key="pool-1"]')?.textContent.includes('剩余 8%，预留 10%')`)
 	if row := text("pool-2"); strings.Contains(row, "预留") {
 		t.Errorf("localized pool without reserve = %q", row)

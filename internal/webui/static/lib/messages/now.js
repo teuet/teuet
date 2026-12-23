@@ -30,6 +30,7 @@ export const messages = {
   "fleet.quotaUnits": { en: "{n} units remaining", zh: "剩余 {n} 单位" },
   "fleet.quotaActualAndReserve": { en: "{left}% left, {reserve}% reserved", zh: "剩余 {left}%，预留 {reserve}%" },
   "fleet.quotaReserve": { en: "{reserve}% reserved", zh: "预留 {reserve}%" },
+  "fleet.quotaReservedCompletely": { en: "reserved completely", zh: "完全预留" },
   "fleet.quotaWindow": { en: "{window} window", zh: "{window} 窗口" },
   "fleet.quotaWindowMissing": { en: "window not reported", zh: "未上报配额窗口" },
   "fleet.quotaReset": { en: "resets {time}", zh: "{time} 重置" },

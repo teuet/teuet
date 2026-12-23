@@ -1292,11 +1292,17 @@ func TestPoolLineShowsReserve(t *testing.T) {
 			{ID: "pool-alice", Runtime: "codex", RemainingFraction: domain.Measured(0.0, at),
 				QuotaWindow: domain.QuotaWindow{ActualRemainingPercent: new(8.0), ReservePercent: new(10.0)}},
 			{ID: "pool-bob", Runtime: "claude", RemainingFraction: domain.Measured(0.08, at)},
+			{ID: "pool-reserved", Runtime: "claude", Circuit: domain.CircuitOpen, RetryAt: new(at.Add(time.Hour)),
+				RemainingFraction: domain.Measured(0.0, at), QuotaWindow: domain.QuotaWindow{ReservePercent: new(100.0)}},
 		}, at),
 	}
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LC_MESSAGES", "")
-	for locale, want := range map[string]string{"en_US.UTF-8": "8% left, 10% reserved", "zh_CN.UTF-8": "剩余 8%，预留 10%"} {
+	for locale, wants := range map[string][2]string{
+		"en_US.UTF-8": {"8% left, 10% reserved", "reserved completely"},
+		"zh_CN.UTF-8": {"剩余 8%，预留 10%", "完全预留"},
+	} {
+		want, complete := wants[0], wants[1]
 		t.Run(locale, func(t *testing.T) {
 			t.Setenv("LANG", locale)
 			out := formatNowWithOptions(encodeNow(view), false)
@@ -1304,8 +1310,11 @@ func TestPoolLineShowsReserve(t *testing.T) {
 				if strings.Contains(line, "pool-bob") && !strings.HasSuffix(line, "quota=0.08") {
 					t.Errorf("pool without a reserve changed: %q", line)
 				}
+				if strings.Contains(line, "pool-reserved") && !strings.HasSuffix(line, "circuit=open  "+complete) {
+					t.Errorf("completely reserved pool = %q", line)
+				}
 			}
-			if !strings.Contains(out, "pool-bob") || !strings.Contains(out, "quota=0.00  "+want) {
+			if !strings.Contains(out, "pool-bob") || !strings.Contains(out, "pool-reserved") || !strings.Contains(out, "quota=0.00  "+want) {
 				t.Fatalf("expected both pool lines and localized reserve %q, got %s", want, out)
 			}
 		})

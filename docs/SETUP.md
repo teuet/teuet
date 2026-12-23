@@ -138,7 +138,7 @@ This list replaces the one given by `--repo` when the node was registered. An ID
 the server does not know is refused by name and tried again on every heartbeat.
 Whose work the node takes does not change.
 
-Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet.
+Set `reserve` in a runtime declaration (for example, `"reserve": 10`) to leave that percentage of the account quota available for use outside the fleet; `100` keeps the fleet off the account completely: the node starts, qualifies and probes nothing for this runtime until you lower the value.
 Each model can be a name or an object with routing attributes. Nodes that share
 one home share the file; a node with other settings joins from its own home.
 

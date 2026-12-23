@@ -22,6 +22,11 @@ func DiscoverRuntimes(ctx context.Context, host plugin.Host, candidates []Runtim
 			return results, err
 		}
 		entry := DiscoveredRuntime{Spec: spec}
+		if spec.fullyReserved() { // nothing to qualify, and the vendor must not be called
+			entry.Qualified = true
+			results = append(results, entry)
+			continue
+		}
 		rt, err := host.StartRuntime(ctx, spec.Command, spec.Args...)
 		if err != nil {
 			entry.Error = fmt.Sprintf("start adapter: %v", err)

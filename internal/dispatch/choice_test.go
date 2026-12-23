@@ -404,6 +404,21 @@ func TestReviewPrefersOtherVendor(t *testing.T) {
 	}
 }
 
+func TestReviewLeavesReservedVendor(t *testing.T) {
+	f := newChoiceFleet(t)
+	f.review("run-1")
+	f.ended("work-run-1", "item-run-1", "bob", "claude")
+	f.waits("bob", 0) // alice is the other vendor
+	// The kernel stores the report of a completely reserved pool like this.
+	f.pool("pool-alice", func(p *domain.PoolSnapshot) {
+		p.Circuit, p.ProbeOK, p.RetryAt = domain.CircuitOpen, new(false), new(f.now.Add(-time.Second))
+		p.RemainingUnits, p.RemainingFraction = unavailIntReading("probe_omitted_units"), domain.Measured(0.0, f.now)
+		p.ReservePercent = new(100.0)
+	})
+	f.waits("alice", 0)
+	f.leases("bob", "run-1", 0)
+}
+
 func TestReviewWaitsForAnotherVendor(t *testing.T) {
 	// The author's vendor is openai on alice; bob is offline.
 	setup := func(t *testing.T, policy string) *choiceFleet {
