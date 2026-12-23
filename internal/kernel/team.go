@@ -384,6 +384,9 @@ func (c command) join(req JoinRequest) (JoinResult, error) {
 		return JoinResult{}, err
 	}
 	result.ActiveRouter, result.ActivePolicy, err = activeGenomes(c.ctx, c.tx)
+	if err == nil && result.Node != nil && len(result.Node.Repos) > 0 {
+		result.Warnings, err = unregisteredSharedRepoWarnings(c.ctx, c.tx, result.Node.Repos)
+	}
 	return result, err
 }
 

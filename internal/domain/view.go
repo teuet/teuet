@@ -236,6 +236,8 @@ type NowView struct {
 	BudgetCapped bool `json:"budget_capped"`
 	// Coverage aggregates the unavailable and stale readings above; empty means every tracked value is measured and fresh.
 	Coverage []CoverageGap `json:"coverage"`
+	// Warnings lists operator-visible configuration warnings (e.g. a repository served by several nodes without a shared target).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // CoverageGap names one reading that is unavailable (Reason set) or measured but Stale (SPEC §1.3 K7).

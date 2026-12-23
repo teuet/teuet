@@ -263,6 +263,50 @@ func UpdateProtectedRef(ctx context.Context, root, target, oldOID, newOID string
 	return nil
 }
 
+// fastForwardProtectedRef advances a local protected branch from oldOID to newOID under
+// the repository's reference-transaction permit without writing an operation marker.
+func fastForwardProtectedRef(ctx context.Context, root, target, oldOID, newOID string) error {
+	if !strings.HasPrefix(target, "refs/heads/") || IsFleetBranch(target) ||
+		!domain.ValidOID(oldOID) || !domain.ValidOID(newOID) {
+		return ErrPushRejected
+	}
+	common, hookDir, err := repositoryProtection(ctx, root, true)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(common, "teuet-permits")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, "permit-*")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	defer os.Remove(file.Name())
+
+	permission := fmt.Sprintf("%s %s %s\n", oldOID, newOID, target)
+	updates := fmt.Sprintf("update %s %s %s\n", target, newOID, oldOID)
+	cmd := gitCommand(ctx, root, forwardHookEnv("TEUET_REF_PERMIT="+filepath.Base(file.Name())),
+		"-c", "core.hooksPath="+hookDir, "update-ref", "--no-deref", "--stdin")
+	var checkout checkoutRecovery
+	err = commitRefTransaction(cmd, updates, file, permission, func() error {
+		path, err := checkedOutWorktree(ctx, root, target, oldOID, newOID)
+		if err != nil || path == "" {
+			return err
+		}
+		checkout = checkoutRecovery{Target: target, OldOID: oldOID, NewOID: newOID, Worktree: path}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if checkout.Worktree != "" {
+		return checkout.updateWorktree(ctx)
+	}
+	return nil
+}
+
 func commitRefTransaction(cmd *exec.Cmd, updates string, permit *os.File, permission string, beforeCommit func() error) error {
 	// A hook can write a path or credential to stderr. That text stays in this
 	// process; callers persist ReasonRefTransactionRejected instead (K5).

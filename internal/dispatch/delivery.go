@@ -345,7 +345,7 @@ func PublicationTarget(ctx context.Context, tx store.Reader, d domain.Dossier, r
 	if se, ok := landed[repo.ID]; ok {
 		return se.Target, nil
 	}
-	if entry, _ := repo.Target(ref); entry.PublishTo != "" { // the fence refuses an unlisted branch
+	if entry, _ := repo.Target(ref); entry.External() != "" { // the fence refuses an unlisted branch
 		return externalTarget(ctx, tx, d, entry)
 	}
 	if len(d.RepoTargets) > 1 {
@@ -426,34 +426,59 @@ func ItemBranch(repo domain.Repository, d domain.Dossier) (ref string, selected 
 	return "refs/heads/main", false
 }
 
-// PublishedTargets maps every published repository to its protected commit for this delivery,
-// and an external place to the delivery itself: the node compared what the place holds with it.
-func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
-	if len(d.RepoTargets) > 1 {
-		landed, err := Landed(ctx, tx, d)
-		out := make(map[domain.ID]string, len(landed))
-		for id, se := range landed {
-			if domain.ValidOID(se.ResultRef) {
-				out[id] = se.ResultRef
+// SideEffectPublishToField is the EventSideEffectRequested change key that records the
+// granted publication target ("git=<URL>#<branch>") with the merge operation.
+const SideEffectPublishToField = "publish_to"
+
+// RecordedPublishTo returns the publication target recorded with se's grant, or "" if
+// the operation landed locally or had no recorded shared target.
+func RecordedPublishTo(ctx context.Context, r store.Reader, se domain.SideEffect) (string, error) {
+	rows, err := r.Audit(ctx, store.AuditFilter{
+		DossierID: &se.DossierID,
+		Kinds:     []domain.EventKind{domain.EventSideEffectRequested},
+	})
+	if err != nil {
+		return "", err
+	}
+	var publishTo string
+	for _, row := range rows {
+		if row.EntityID != domain.ID(se.OpID) || !slices.Contains(row.Detail.RelatedIDs, se.RunID) {
+			continue
+		}
+		for _, change := range row.Detail.Changes {
+			var v string
+			if change.Field == SideEffectPublishToField && json.Unmarshal(change.After, &v) == nil {
+				publishTo = v
 			}
 		}
-		return out, err
+	}
+	return publishTo, nil
+}
+
+// PublishedSideEffects maps every published repository to its committed merge side effect
+// for this delivery.
+func PublishedSideEffects(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]domain.SideEffect, error) {
+	if len(d.RepoTargets) > 1 {
+		return Landed(ctx, tx, d)
 	}
 	effects, err := tx.SideEffects(ctx, &d.ID)
 	if err != nil {
 		return nil, err
 	}
-	committed := make(map[domain.Hash]string)
-	for _, se := range effects {
+	committed := make(map[domain.Hash]domain.SideEffect)
+	var fallback *domain.SideEffect
+	for i := range effects {
+		se := effects[i]
 		if se.Action == domain.ActionMerge && se.State == domain.SideEffectCommitted &&
 			se.IntentRev == d.Intent.Rev && matches[se.RunID] && se.ResultRef != "" {
-			committed[se.OpID] = se.ResultRef
+			committed[se.OpID] = se
+			fallback = &effects[i]
 		}
 	}
 	if len(committed) == 0 {
 		return nil, nil
 	}
-	out := make(map[domain.ID]string)
+	out := make(map[domain.ID]domain.SideEffect)
 	for _, target := range d.RepoTargets {
 		repo, err := tx.Repository(ctx, target.RepoID)
 		if err != nil {
@@ -467,12 +492,32 @@ func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, ma
 		if err != nil {
 			return nil, err
 		}
-		landed := committed[domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)]
-		if repo.External() && landed != "" {
-			landed = string(d.Delivery.ArtifactSHA256)
+		if se, ok := committed[domain.SideEffectOpID(d.ID, d.Intent.Rev, domain.ActionMerge, ref)]; ok {
+			out[repo.ID] = se
+		} else if fallback != nil {
+			out[repo.ID] = *fallback
+		}
+	}
+	return out, nil
+}
+
+// PublishedTargets maps every published repository to its protected commit for this delivery,
+// and an external place to the delivery itself: the node compared what the place holds with it.
+func PublishedTargets(ctx context.Context, tx store.Reader, d domain.Dossier, matches map[domain.ID]bool) (map[domain.ID]string, error) {
+	effects, err := PublishedSideEffects(ctx, tx, d, matches)
+	if err != nil || len(effects) == 0 {
+		return nil, err
+	}
+	out := make(map[domain.ID]string, len(effects))
+	for id, se := range effects {
+		landed := se.ResultRef
+		if len(d.RepoTargets) == 1 {
+			if repo, err := tx.Repository(ctx, id); err == nil && repo.External() && landed != "" && d.Delivery != nil {
+				landed = string(d.Delivery.ArtifactSHA256)
+			}
 		}
 		if domain.ValidOID(landed) {
-			out[repo.ID] = landed
+			out[id] = landed
 		}
 	}
 	return out, nil

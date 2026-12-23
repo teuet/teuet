@@ -1157,7 +1157,8 @@ func (c command) handleFleetReceiptError(d domain.Dossier, run domain.Run, req R
 			if slices.ContainsFunc(effects, func(se domain.SideEffect) bool {
 				return se.RunID == run.ID && se.Action == domain.ActionMerge && se.State == domain.SideEffectFenceRejected &&
 					(se.Reason == merge.ReasonRebaseConflict || se.Reason == merge.ReasonSpeculativeRejected ||
-						se.Reason == merge.ReasonStaleBase || merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
+						se.Reason == merge.ReasonStaleBase || se.Reason == merge.ReasonTargetChanged ||
+						merge.IsCombinedFailure(se.Reason) || merge.NeedsNewDelivery(se))
 			}) {
 				return c.tx.Dossier(c.ctx, d.ID)
 			}

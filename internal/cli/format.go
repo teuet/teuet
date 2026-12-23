@@ -70,9 +70,12 @@ var statusHeadings = map[domain.StatusGroup]string{
 	domain.StatusWaiting: "Waiting", domain.StatusQuota: "Quota",
 }
 
-func formatStatus(lines []domain.StatusLine, asOf time.Time, all bool, nodes *[]domain.NodeStatus) string {
+func formatStatus(lines []domain.StatusLine, warnings []string, asOf time.Time, all bool, nodes *[]domain.NodeStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Status (as of %s)\n", asOf.UTC().Format("2006-01-02 15:04 UTC"))
+	for _, w := range warnings {
+		fmt.Fprintf(&b, "warning: %s\n", w)
+	}
 	room := statusItemLines
 	if nodes != nil {
 		for _, n := range *nodes {

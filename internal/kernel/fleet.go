@@ -15,6 +15,7 @@ import (
 	"github.com/teuet/teuet/internal/coord"
 	"github.com/teuet/teuet/internal/dispatch"
 	"github.com/teuet/teuet/internal/domain"
+	"github.com/teuet/teuet/internal/merge"
 	"github.com/teuet/teuet/internal/store"
 )
 
@@ -589,6 +590,7 @@ func (s *service) PullLease(ctx context.Context, actor domain.Principal, req Pul
 			PathClaims:      append([]domain.PathClaim{}, pulled.PathClaims...),
 			RepoIDs:         pulled.RepoIDs,
 			BaseRefs:        pulled.BaseRefs,
+			SharedTargets:   pulled.SharedTargets,
 			RepoDirs:        pulled.RepoDirs,
 			Place:           pulled.Place,
 			DeliverySHA256s: pulled.DeliverySHA256s,
@@ -2181,14 +2183,30 @@ func (c command) inferRunCause(dp *domain.Dossier, req dispatch.EnqueueRequest) 
 }
 
 const (
-	mergeScopeAskPrefix      = dispatch.MergeScopeRejected + ":"
-	mergeRetryLimitAskPrefix = dispatch.MergeRetryLimit + ":"
+	mergeScopeAskPrefix         = dispatch.MergeScopeRejected + ":"
+	mergeRetryLimitAskPrefix    = dispatch.MergeRetryLimit + ":"
+	mergeRemoteRefusedAskPrefix = dispatch.MergeRemoteRefused + ":"
 )
 
 func (c command) openMergeStopAsk(d domain.Dossier, reason string) error {
 	question := "Merge retries are exhausted for this intent revision. Review the failed runs and revise the dossier intent to try again."
-	if reason == dispatch.MergeScopeRejected {
+	switch reason {
+	case dispatch.MergeScopeRejected:
 		question = "The broker rejected the credential scope for this run, so it will not be retried. Fix the repository, action, or branch grant."
+	case dispatch.MergeRemoteRefused:
+		detail := ""
+		if effects, err := c.tx.SideEffects(c.ctx, &d.ID); err == nil {
+			for _, se := range effects {
+				if se.IntentRev == d.Intent.Rev && se.Action == domain.ActionMerge && strings.HasPrefix(se.Reason, merge.ReasonRemoteRefused) {
+					detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(se.Reason, merge.ReasonRemoteRefused), ":"))
+				}
+			}
+		}
+		question = "The remote refused the push and did not land it."
+		if detail != "" {
+			question = fmt.Sprintf("The remote refused the push and did not land it: %s.", detail)
+		}
+		question += " Fix the remote rights, branch protection, hook, or target before retrying."
 	}
 	return c.openMergeAsk(d, fmt.Sprintf("%s:%s:%d", reason, d.ID, d.Intent.Rev), question)
 }
@@ -2215,6 +2233,7 @@ func (c command) withdrawMergeAsks(id domain.ID) error {
 	for _, ask := range asks {
 		merge := strings.HasPrefix(ask.RootCauseKey, mergeScopeAskPrefix+string(id)) ||
 			strings.HasPrefix(ask.RootCauseKey, mergeRetryLimitAskPrefix+string(id)) ||
+			strings.HasPrefix(ask.RootCauseKey, mergeRemoteRefusedAskPrefix+string(id)) ||
 			strings.HasPrefix(ask.RootCauseKey, sideEffectAuthorizationPrefix)
 		if !merge || (ask.State != domain.AskOpen && ask.State != domain.AskTimedOut) {
 			continue

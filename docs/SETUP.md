@@ -288,6 +288,22 @@ rework begins. The item page and `teuet show` display the author,
 decision, reason and delivery for each comment.
 
 
+When several people or machines share one repository, register the shared Git
+branch so every node fetches before work and fast-forward pushes to the same
+line:
+
+```sh
+teuet repo add --path /path/to/checkout --target "main:git=ssh://git@example.invalid/alice/project.git#main"
+```
+
+Only a person can set or change targets (L0 refuses a supervisor). The URL must
+not embed a password or token; each machine uses its own Git configuration and
+credentials (including `url.<base>.insteadOf`), non-interactively. Without a
+target list everything merges locally and nothing is pushed; when two or more
+nodes serve such a repository, `teuet join`, `teuet node register`, and
+`teuet status` warn once until a target (including `--target "main:local"`) is
+registered.
+
 When deliveries are reviewed and merged elsewhere, bind the repository to a
 [publisher](EXTENSIONS.md#publisher) on the machine that holds the
 ledger:

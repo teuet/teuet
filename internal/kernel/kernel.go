@@ -291,10 +291,11 @@ type PullLeaseResult struct {
 	SpaceContext string `json:",omitempty"`
 	PathClaims   []domain.PathClaim
 	// RepoIDs and BaseRefs are optional (omitted by older watchers): see dispatch.PullResult.
-	RepoIDs  []domain.ID          `json:",omitempty"`
-	BaseRefs map[domain.ID]string `json:",omitempty"`
-	RepoDirs map[domain.ID]string `json:",omitempty"`
-	Place    string               `json:",omitempty"`
+	RepoIDs       []domain.ID          `json:",omitempty"`
+	BaseRefs      map[domain.ID]string `json:",omitempty"`
+	SharedTargets map[domain.ID]string `json:",omitempty"`
+	RepoDirs      map[domain.ID]string `json:",omitempty"`
+	Place         string               `json:",omitempty"`
 	// DeliverySHA256s maps each repository to the commit artifact hash the current
 	// delivery pins there (reviewer leases only, SPEC §4.3): the node resolves this hash's
 	// git OID from CAS and checks the reviewer's worktree out at it, never at BaseRefs
@@ -438,10 +439,11 @@ type CheckSideEffectRequest struct {
 
 // MergeRefUpdate asks the local target proxy to apply a protected fast-forward under the lease fence.
 type MergeRefUpdate struct {
-	RepoID domain.ID
-	Root   string
-	OldOID string
-	NewOID string
+	RepoID    domain.ID
+	Root      string
+	OldOID    string
+	NewOID    string
+	PublishTo string `json:",omitempty"`
 }
 
 // CheckSideEffectResult reports whether L0 authorized the side effect and the persisted record (SPEC §4.10).
@@ -651,6 +653,7 @@ type JoinResult struct {
 	Node         *domain.Node           `json:"node,omitempty"`
 	ActiveRouter *domain.GenomeVersion  `json:"active_router,omitempty"`
 	ActivePolicy *domain.GenomeVersion  `json:"active_policy,omitempty"`
+	Warnings     []string               `json:"warnings,omitempty"`
 }
 
 // TeamFilter scopes TeamView reads (SPEC §14.1). Empty fields select the full team ledger.

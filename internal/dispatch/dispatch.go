@@ -111,6 +111,9 @@ type PullResult struct {
 	// resolves repo and worktree base from these, never from brief prose.
 	RepoIDs  []domain.ID
 	BaseRefs map[domain.ID]string
+	// SharedTargets maps each repository whose branch lands on a shared Git remote to its
+	// "git=<URL>#<branch>" target so the node fetches it before preparing any worktree.
+	SharedTargets map[domain.ID]string
 	// RepoDirs names the directory of each repository of an item with several (see repoDirs).
 	RepoDirs map[domain.ID]string
 	// Place is the place of an operation, whose permission a worker takes before it starts. On a

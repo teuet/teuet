@@ -48,6 +48,14 @@ var (
 	// actually change). The raw subprocess diagnostic stays on the node (K5).
 	// It satisfies errors.Is(err, ErrPushRejected).
 	ErrRefTransactionRejected = fmt.Errorf("%w: ref transaction rejected", ErrPushRejected)
+	// ErrRemoteRefused means a shared Git remote refused the push due to rights, a
+	// protected branch, or a remote hook. It is not retried until something changes.
+	// It satisfies errors.Is(err, ErrPushRejected).
+	ErrRemoteRefused = fmt.Errorf("%w: remote refused push", ErrPushRejected)
+	// ErrTargetChanged means the branch's registered publication target changed after the
+	// merge was leased; nothing was pushed and the merge should be leased again.
+	// It satisfies errors.Is(err, ErrPushRejected).
+	ErrTargetChanged = fmt.Errorf("%w: publication target changed", ErrPushRejected)
 	// ErrMigrationKindsRegression means a migration the delivery adds collided with one
 	// already on the tip, the collision was resolved by renaming, but the renamed
 	// migration rebuilds the alerts table without a kind already present on the tip.
@@ -72,6 +80,13 @@ const ReasonSpeculativeRejected = "speculative_merge_rejected"
 
 // ReasonRefTransactionRejected is the stable ledger reason for ErrRefTransactionRejected.
 const ReasonRefTransactionRejected = "ref_transaction_rejected"
+
+// ReasonRemoteRefused prefixes the ledger reason for ErrRemoteRefused, followed by the redacted remote text.
+const ReasonRemoteRefused = "remote_refused"
+
+// ReasonTargetChanged is the ledger reason when a branch's registered publication target
+// changed before the final publish fence check.
+const ReasonTargetChanged = "publish_target_changed"
 
 // ReasonMigrationKindsRegression is the stable ledger reason for ErrMigrationKindsRegression.
 const ReasonMigrationKindsRegression = "migration_rebuild_missing_tip_kinds"
@@ -190,9 +205,10 @@ type FenceCheckRequest struct {
 
 // FenceCheckResult reports whether L0 authorized the protected-ref update (SPEC §4.10).
 type FenceCheckResult struct {
-	Allowed bool
-	State   domain.SideEffectState
-	Reason  string
+	Allowed    bool
+	State      domain.SideEffectState
+	Reason     string
+	PendingOID string
 }
 
 // Fence is the kernel fencing client invoked before any protected-ref update and after completion or timeout (SPEC §4.10, §8.6).

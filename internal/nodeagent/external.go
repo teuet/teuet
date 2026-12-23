@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,8 +161,10 @@ func (a *agent) askExternal(ctx context.Context) error {
 			watch.failures++
 			if err == nil {
 				watch.failures = 0
-			} else if answer = (kernel.ResolveSideEffectRequest{}); watch.failures >= externalFailureLimit {
+			} else if _, _, shared := domain.ParseSharedGit(change.PublishTo); !shared && watch.failures >= externalFailureLimit {
 				answer = kernel.ResolveSideEffectRequest{State: domain.SideEffectOutcomeUnknown, Reason: "external_unreachable"}
+			} else {
+				answer = kernel.ResolveSideEffectRequest{}
 			}
 			watch.next = a.now().Add(time.Duration(cmp.Or(seconds, externalAskSeconds)) * time.Second)
 			if answer.State != "" {
@@ -198,6 +201,28 @@ func (a *agent) reportExternal(ctx context.Context, answer kernel.ResolveSideEff
 // of the change needs no query, except that only a query fills the directory of landed files. It also returns the seconds
 // the publisher wants to be left alone.
 func (a *agent) askPublisher(ctx context.Context, change kernel.ExternalChange) (answer kernel.ResolveSideEffectRequest, seconds int, err error) {
+	if url, branch, ok := domain.ParseSharedGit(change.PublishTo); ok {
+		root := a.repoRoots()[change.RepoID]
+		if root == "" {
+			return answer, 0, fmt.Errorf("repository %q is not configured on node %s", change.RepoID, a.cfg.NodeID)
+		}
+		contains, known, tipOID, err := merge.SharedBranchContains(ctx, root, url, branch, change.LocalRef, change.ExternalRef)
+		if err != nil || !known {
+			return answer, 0, err
+		}
+		if contains {
+			return kernel.ResolveSideEffectRequest{
+				State:     domain.SideEffectCommitted,
+				ResultRef: change.ExternalRef,
+				Reason:    "commit observed on shared branch",
+			}, 0, nil
+		}
+		return kernel.ResolveSideEffectRequest{
+			State:     domain.SideEffectFenceRejected,
+			ResultRef: tipOID,
+			Reason:    "commit absent from shared branch",
+		}, 0, nil
+	}
 	observe, err := os.MkdirTemp("", "teuet-observed-*")
 	if err != nil {
 		return answer, 0, err

@@ -988,6 +988,9 @@ func TestRepoAddRetroFlagsAndClaimRefRouting(t *testing.T) {
 		{name: "targets", args: []string{"repo", "add", "--target", "refs/heads/main:fake=example.invalid/alice/project:main", "--target", "refs/heads/release/1:local"},
 			want: work.RegisterRequest{Root: "/fixture/canonical", Targets: []domain.PublicationTarget{
 				{Branch: "refs/heads/main", PublishTo: "fake=example.invalid/alice/project:main"}, {Branch: "refs/heads/release/1"}}}},
+		{name: "shared git and short branch targets", args: []string{"repo", "add", "--target", "main:git=ssh://git@example.invalid/alice/project.git#main", "--target", "release/1:local"},
+			want: work.RegisterRequest{Root: "/fixture/canonical", Targets: []domain.PublicationTarget{
+				{Branch: "refs/heads/main", PublishTo: "git=ssh://git@example.invalid/alice/project.git#main"}, {Branch: "refs/heads/release/1"}}}},
 		{name: "clear targets", args: []string{"repo", "add", "--target", "none"}, want: work.RegisterRequest{Root: "/fixture/canonical", Targets: []domain.PublicationTarget{}}},
 		{name: "external place", args: []string{"repo", "add", "--external", "notes", "--target", "fake=example.invalid/alice:notes"},
 			want: work.RegisterRequest{Root: "external:notes", Targets: []domain.PublicationTarget{{PublishTo: "fake=example.invalid/alice:notes"}}}},

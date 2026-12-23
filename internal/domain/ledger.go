@@ -202,18 +202,42 @@ type Repository struct {
 // ExternalRootPrefix starts the Root of a repository that is an external place without a checkout.
 const ExternalRootPrefix = "external:"
 
+// SharedGitPrefix starts PublishTo for a branch that lands on a shared Git remote ("git=<URL>#<branch>").
+const SharedGitPrefix = "git="
+
 // External reports whether r is a place without a checkout and Git refs.
 func (r Repository) External() bool { return strings.HasPrefix(r.Root, ExternalRootPrefix) }
 
 // PublicationTarget says how deliveries for one branch land. Branch is a full ref, or "" for an
-// external place. PublishTo is "<publisher>=<external target>"; empty means a local merge.
+// external place. PublishTo is "<publisher>=<external target>", "git=<URL>#<branch>", or "" for a local merge.
 type PublicationTarget struct {
 	Branch    string `json:"branch"`
 	PublishTo string `json:"publish_to,omitempty"`
 }
 
-// External is the external target of t, or "" when t merges locally.
+// ParseSharedGit splits a "git=<URL>#<branch>" target into its URL and remote branch name.
+func ParseSharedGit(raw string) (url, branch string, ok bool) {
+	rest, ok := strings.CutPrefix(raw, SharedGitPrefix)
+	if !ok {
+		return "", "", false
+	}
+	i := strings.LastIndex(rest, "#")
+	if i <= 0 || i == len(rest)-1 {
+		return "", "", false
+	}
+	return rest[:i], rest[i+1:], true
+}
+
+// SharedGit returns the remote URL and branch when t lands on a shared Git branch.
+func (t PublicationTarget) SharedGit() (url, branch string, ok bool) {
+	return ParseSharedGit(t.PublishTo)
+}
+
+// External is the external publisher target of t, or "" when t merges locally or to a shared Git branch.
 func (t PublicationTarget) External() string {
+	if strings.HasPrefix(t.PublishTo, SharedGitPrefix) {
+		return ""
+	}
 	_, external, _ := strings.Cut(t.PublishTo, "=")
 	return external
 }

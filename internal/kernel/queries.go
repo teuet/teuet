@@ -632,6 +632,9 @@ func (s *service) nowView(ctx context.Context, all bool) (domain.NowView, error)
 			view.PoolProfiles = poolProfileHeadlines(*pools, w.runs, w.byID, asOf)
 		}
 		view.Coverage = coverageGaps(view)
+		if view.Warnings, err = unregisteredSharedRepoWarnings(ctx, r, nil); err != nil {
+			return view, err
+		}
 		return view, nil
 	})
 	s.explain(ctx, view.Status)

@@ -44,6 +44,17 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 	} else if reason != "" {
 		return fmt.Errorf("%w: %s", merge.ErrPushRejected, reason)
 	}
+	ref, err := dispatch.ProtectedRef(repo, d)
+	if err != nil {
+		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
+	}
+	entry, err := repo.Target(ref)
+	if err != nil {
+		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
+	}
+	if req.Publish.PublishTo != entry.PublishTo {
+		return merge.ErrTargetChanged
+	}
 	return nil
 }
 

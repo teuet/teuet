@@ -45,8 +45,19 @@ func (a *agent) reviewCheckouts(ctx context.Context, pull kernel.PullLeaseResult
 			return nil, fmt.Errorf("read reviewer delivery commit: %w", err)
 		}
 		if ref := strings.TrimSpace(pull.BaseRefs[id]); ref != "" {
-			if r.targetRef, r.targetOID, err = resolveMergeTarget(ctx, r.root, ref); err != nil {
-				return nil, fmt.Errorf("resolve merge target %q: %w", ref, err)
+			if raw, ok := pull.SharedTargets[id]; ok {
+				if url, branch, ok := domain.ParseSharedGit(raw); ok {
+					oid, _, err := merge.FetchSharedBranch(ctx, r.root, url, branch, ref)
+					if err != nil {
+						return nil, fmt.Errorf("fetch shared branch: %w", err)
+					}
+					r.targetRef, r.targetOID = ref, oid
+				}
+			}
+			if r.targetOID == "" {
+				if r.targetRef, r.targetOID, err = resolveMergeTarget(ctx, r.root, ref); err != nil {
+					return nil, fmt.Errorf("resolve merge target %q: %w", ref, err)
+				}
 			}
 		}
 		out = append(out, r)

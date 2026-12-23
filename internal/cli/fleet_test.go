@@ -104,6 +104,10 @@ func (f *fleetKernelStub) SetRollingCap(_ context.Context, actor domain.Principa
 	return f.lastBudget, nil
 }
 
+func (f *fleetKernelStub) Now(context.Context) (domain.NowView, error) {
+	return f.nowValue, nil
+}
+
 func (f *fleetKernelStub) RegisterNode(_ context.Context, actor domain.Principal, req kernel.RegisterNodeRequest) (domain.Node, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1201,8 +1205,6 @@ func TestNodeRegisterRejectsUnregisteredRepo(t *testing.T) {
 		t.Fatalf("status=%d stdout=%q stderr=%q", status, &stdout, &stderr)
 	}
 }
-
-func (f *fleetKernelStub) Now(context.Context) (domain.NowView, error) { return f.nowValue, nil }
 
 func (f *fleetKernelStub) GoalsView(context.Context) (domain.GoalsView, error) {
 	return domain.GoalsView{}, nil

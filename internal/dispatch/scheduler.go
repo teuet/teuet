@@ -317,7 +317,7 @@ func (s *scheduler) enqueueInternal(ctx context.Context, tx store.Tx, req Enqueu
 					return EnqueueResult{Cause: "sample review retry backoff"}, nil
 				}
 			}
-			_, refs, commits, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
+			_, refs, commits, _, err := leaseTargets(ctx, tx, dossierPtr, domain.Run{Role: role})
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return EnqueueResult{}, err
 			}
@@ -1077,7 +1077,7 @@ queue:
 			}
 		}
 
-		repoIDs, baseRefs, deliverySHA256s, err := leaseTargets(ctx, tx, dossierPtr, leased)
+		repoIDs, baseRefs, deliverySHA256s, sharedTargets, err := leaseTargets(ctx, tx, dossierPtr, leased)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -1132,6 +1132,7 @@ queue:
 			PathClaims:      claims,
 			RepoIDs:         repoIDs,
 			BaseRefs:        baseRefs,
+			SharedTargets:   sharedTargets,
 			RepoDirs:        dirs,
 			Place:           leasePlace(dossier, leased.Role),
 			DeliverySHA256s: deliverySHA256s,
@@ -1509,6 +1510,7 @@ func (s *scheduler) ReapUnleasableQueuedRuns(ctx context.Context, tx store.Tx, p
 const (
 	MergeScopeRejected = "merge_scope_rejected"
 	MergeRetryLimit    = "merge_retry_limit"
+	MergeRemoteRefused = "merge_remote_refused"
 )
 
 // environmentFailureCircuitThreshold is how many consecutive environment-class
@@ -1761,16 +1763,19 @@ func MergeRetryStopReason(ctx context.Context, tx store.Reader, d domain.Dossier
 			if ScopeRejectedText(message) {
 				return MergeScopeRejected, nil
 			}
-			switch fence.Detail.ReasonCode {
-			case domain.SideEffectAuthorizationRequired:
+			switch {
+			case fence.Detail.ReasonCode == domain.SideEffectAuthorizationRequired:
 				if message == domain.SideEffectAuthorizationRequired {
 					continue
 				}
-			case merge.ReasonStaleBase, merge.ReasonSpeculativeRejected, merge.ReasonRebaseConflict:
-				// The target moved out from under this candidate; neither a stale base nor a
-				// speculative rejection ever counts toward the merge retry limit (SPEC §4.9).
+			case fence.Detail.ReasonCode == merge.ReasonStaleBase || fence.Detail.ReasonCode == merge.ReasonSpeculativeRejected ||
+				fence.Detail.ReasonCode == merge.ReasonTargetChanged || fence.Detail.ReasonCode == merge.ReasonRebaseConflict:
+				// The target moved out from under this candidate or its registration changed;
+				// none of these ever counts toward the merge retry limit (SPEC §4.9).
 				// A conflict has its own rule and wake budget (domain.WakeRules).
 				continue
+			case strings.HasPrefix(fence.Detail.ReasonCode, merge.ReasonRemoteRefused):
+				return MergeRemoteRefused, nil
 			}
 			failures++
 		case domain.EventSideEffectFenceRejected:
@@ -1985,12 +1990,27 @@ func (s *scheduler) ClassifyKernelFailure(ctx context.Context, tx store.Tx, req 
 // id-BLHZTHEIH3VLZMVIAUEE6OS37D): a reviewer whose worktree stays on its base ref never
 // sees the delivery it was leased to review, and a review drawn from that checkout is not
 // a review result.
-func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, error) {
+func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run domain.Run) ([]domain.ID, map[domain.ID]string, map[domain.ID]domain.Hash, map[domain.ID]string, error) {
 	if d == nil {
-		return nil, nil, nil, nil
+		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
+			shared := map[domain.ID]string{}
+			if repos, err := tx.Repositories(ctx); err == nil {
+				for _, repo := range repos {
+					if entry, err := repo.Target("refs/heads/main"); err == nil {
+						if _, _, ok := entry.SharedGit(); ok {
+							shared[repo.ID] = entry.PublishTo
+						}
+					}
+				}
+			}
+			if len(shared) > 0 {
+				return nil, nil, nil, shared, nil
+			}
+		}
+		return nil, nil, nil, nil, nil
 	}
 	if d.Bundled() {
-		return nil, nil, nil, nil // the lease names repositories to check out only
+		return nil, nil, nil, nil, nil // the lease names repositories to check out only
 	}
 	var ids []domain.ID
 	for _, t := range d.RepoTargets {
@@ -2000,12 +2020,44 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 	if !delivers { // the manifest of a worker names the repositories in publication order
 		slices.Sort(ids)
 	}
+	shared := map[domain.ID]string{}
+	addShared := func(repo domain.Repository, ref string) {
+		if entry, err := repo.Target(ref); err == nil {
+			if _, _, ok := entry.SharedGit(); ok {
+				shared[repo.ID] = entry.PublishTo
+			}
+		}
+	}
 	if run.ShadowProposalID != nil || run.Role == domain.RunVerifier || run.Role == domain.RunMerge {
-		return ids, nil, nil, nil
+		if run.Role == domain.RunVerifier && run.ShadowProposalID == nil {
+			var publishedEffects map[domain.ID]domain.SideEffect
+			if matches, err := DeliveryRuns(ctx, tx, *d); err == nil {
+				publishedEffects, _ = PublishedSideEffects(ctx, tx, *d, matches)
+			}
+			for _, t := range d.RepoTargets {
+				if se, landed := publishedEffects[t.RepoID]; landed {
+					if pubTo, err := RecordedPublishTo(ctx, tx, se); err == nil {
+						if _, _, ok := domain.ParseSharedGit(pubTo); ok {
+							shared[t.RepoID] = pubTo
+						}
+					}
+					continue
+				}
+				if repo, err := tx.Repository(ctx, t.RepoID); err == nil {
+					if ref, err := ProtectedRef(repo, *d); err == nil {
+						addShared(repo, ref)
+					}
+				}
+			}
+		}
+		if len(shared) == 0 {
+			shared = nil
+		}
+		return ids, nil, nil, shared, nil
 	}
 	open, err := openTargets(ctx, tx, *d, run)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	refs := map[domain.ID]string{}
 	for _, t := range open {
@@ -2016,15 +2068,19 @@ func leaseTargets(ctx context.Context, tx store.Reader, d *domain.Dossier, run d
 		}
 		if ref, err := ProtectedRef(repo, *d); err == nil {
 			refs[id] = ref
+			addShared(repo, ref)
 		}
 	}
 	var deliveries map[domain.ID]domain.Hash
 	if (run.Role == domain.RunReviewer || delivers) && d.Delivery != nil && d.Delivery.IntentRev == d.Intent.Rev {
 		if deliveries, err = reviewerDeliveryCommits(ctx, tx, *d, ids); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
-	return ids, refs, deliveries, nil
+	if len(shared) == 0 {
+		shared = nil
+	}
+	return ids, refs, deliveries, shared, nil
 }
 
 // repoDirs names the directory of each repository of an item with several, in the workspace of
@@ -2913,8 +2969,8 @@ func mergeLeaseBrief(ctx context.Context, tx store.Reader, d *domain.Dossier) (a
 			return nil, err
 		}
 		payload.Batches = append(payload.Batches, batch)
-		if batch.PublishTo != "" {
-			break // the next repository starts once this one landed
+		if (domain.PublicationTarget{PublishTo: batch.PublishTo}).External() != "" {
+			break // the next repository starts once this external change landed
 		}
 	}
 	return payload, nil
