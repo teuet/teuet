@@ -45,18 +45,47 @@ func TestMain(m *testing.M) {
 	// ambient umask, so a permissive CI umask (022) would create 0755 homes and fail that
 	// check. Pin a restrictive umask so private-home tests are environment-independent.
 	syscall.Umask(0o077)
-	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER"} {
-		if err := os.Unsetenv(key); err != nil {
-			log.Fatal(err)
-		}
-	}
 	var err error
 	binaryDir, err = os.MkdirTemp("", "teuet-integration-")
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer os.RemoveAll(binaryDir)
+	configureFixtures()
 	m.Run()
+}
+
+// Install the common environment once so independent fixtures can run in parallel.
+func configureFixtures() {
+	for _, key := range []string{"TEUET_L3_SESSION", "TEUET_HOME", "TEUET_HOST_L3_MEMBER", "TEUET_PG", "TEUET_PG_REPLICA"} {
+		if err := os.Unsetenv(key); err != nil {
+			log.Fatal(err)
+		}
+	}
+	for _, key := range gitEnvKeys() {
+		if err := os.Unsetenv(key); err != nil {
+			log.Fatal(err)
+		}
+	}
+	instructions := filepath.Join(binaryDir, "instructions.md")
+	if err := os.WriteFile(instructions, []byte("Fixture instructions"), 0o600); err != nil {
+		log.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"GIT_CONFIG_NOSYSTEM":                  "1",
+		"GIT_CONFIG_GLOBAL":                    filepath.Join(binaryDir, "unused-gitconfig"),
+		"GIT_AUTHOR_NAME":                      "alice",
+		"GIT_AUTHOR_EMAIL":                     "alice@example.invalid",
+		"GIT_AUTHOR_DATE":                      "2001-02-03T04:05:06Z",
+		"GIT_COMMITTER_NAME":                   "bob",
+		"GIT_COMMITTER_EMAIL":                  "bob@example.invalid",
+		"GIT_COMMITTER_DATE":                   "2001-02-03T04:05:06Z",
+		"TEUET_FAKE_INSTRUCTION_SURFACE_FILES": instructions,
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			log.Fatal(err)
+		}
+	}
 }
 
 func buildBinary(name, pkg string) (string, error) {
@@ -80,10 +109,6 @@ func fakeBinary(t *testing.T) string {
 
 func newCLI(t *testing.T) *cliFixture {
 	t.Helper()
-	// The fixture writes the local SQLite ledger; a Postgres DSN in the
-	// developer's environment must not redirect the CLI under test.
-	t.Setenv("TEUET_PG", "")
-	t.Setenv("TEUET_PG_REPLICA", "")
 	bin, err := buildTeuet()
 	check(t, err)
 	f := &cliFixture{t: t, bin: bin, home: filepath.Join(testutil.SocketDir(t), "home")}

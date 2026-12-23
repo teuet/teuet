@@ -24,6 +24,7 @@ func verifyFixtureRelay(_ context.Context, human domain.ID, msg, quote string, a
 }
 
 func TestM3HTTPMultiL3ConflictAndRelay(t *testing.T) {
+	t.Parallel()
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{VerifyMessage: verifyFixtureRelay})
 	g, _, _ := protectableRepo(t)
 	repo := f.registerRepo(g)

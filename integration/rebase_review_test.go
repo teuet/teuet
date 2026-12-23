@@ -15,6 +15,7 @@ import (
 )
 
 func TestMechanicalRebaseReviewAcrossReload(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"unchanged", "changed content", "added path", "missing proof"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFleet(t)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestM2CLIReadContract(t *testing.T) {
+	t.Parallel()
 	p := newCLI(t)
 	f := newM2Fleet(t, p.home)
 

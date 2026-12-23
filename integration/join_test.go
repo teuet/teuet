@@ -97,6 +97,7 @@ func newFixtureS3(t *testing.T) (*fixtureS3, cas.Store) {
 }
 
 func TestM3JoinRemoteNodeAndPresignedCAS(t *testing.T) {
+	t.Parallel()
 	s3, objects := newFixtureS3(t)
 	f := newM2FleetWithConfig(t, t.TempDir(), kernel.Config{CAS: objects})
 	g := newGitRepo(t)

@@ -26,6 +26,7 @@ import (
 )
 
 func TestNodeUpgradeWithRealBinaries(t *testing.T) {
+	t.Parallel()
 	const oldVersion, newVersion = "v0.1.0", "v0.2.0"
 	dir := t.TempDir()
 	build := func(name, version string) string {

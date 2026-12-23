@@ -142,6 +142,7 @@ func TestCrashRecovery(t *testing.T) {
 
 // P0-01: the same L0 command and injected values on equivalent ledgers have equal results.
 func TestDeterministicParkDecision(t *testing.T) {
+	t.Parallel()
 	type snapshot struct {
 		dossier domain.Dossier
 		result  steer.Result

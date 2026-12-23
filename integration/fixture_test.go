@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,8 +77,28 @@ func newLedger(t *testing.T) *ledger {
 	return f
 }
 
+// Close the empty ledger before copying it so SQLite checkpoints its schema to the main file.
+var emptyLedger = sync.OnceValues(func() ([]byte, error) {
+	path := filepath.Join(binaryDir, "empty-ledger.sqlite")
+	db, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func openTestLedger(t *testing.T, path string) store.Database {
 	t.Helper()
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		schema, err := emptyLedger()
+		check(t, err)
+		check(t, os.WriteFile(path, schema, 0o600))
+	} else {
+		check(t, err)
+	}
 	db, err := store.OpenSQLite(t.Context(), path)
 	check(t, err)
 	t.Cleanup(func() { check(t, db.Close()) })
@@ -260,15 +281,15 @@ type gitRepo struct {
 	root string
 }
 
-func unsetGitEnv(t *testing.T) {
-	t.Helper()
+func gitEnvKeys() []string {
+	var keys []string
 	for _, env := range os.Environ() {
 		name, _, _ := strings.Cut(env, "=")
 		if strings.HasPrefix(name, "GIT_") {
-			t.Setenv(name, "")
-			check(t, os.Unsetenv(name))
+			keys = append(keys, name)
 		}
 	}
+	return keys
 }
 
 func newGitRepo(t *testing.T) gitRepo {
@@ -276,16 +297,7 @@ func newGitRepo(t *testing.T) gitRepo {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("the Phase 0 release gate requires Git: %v", err)
 	}
-	unsetGitEnv(t)
 	root := t.TempDir()
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "unused-gitconfig"))
-	t.Setenv("GIT_AUTHOR_NAME", "Fixture Author")
-	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
-	t.Setenv("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z")
-	t.Setenv("GIT_COMMITTER_NAME", "Fixture Committer")
-	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-	t.Setenv("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z")
 
 	g := gitRepo{t: t, root: filepath.Join(root, "checkout")}
 	check(t, os.Mkdir(g.root, 0o700))

@@ -21,6 +21,7 @@ import (
 // deliveries land one after another, each runs the combined test once, none ends as a stale
 // base, and the sixth goes back to its worker.
 func TestDisjointMergesLandInTurn(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	cas := t.TempDir()

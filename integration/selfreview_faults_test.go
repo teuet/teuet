@@ -21,6 +21,7 @@ import (
 )
 
 func TestM2LeaseExpiryRecovery(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	git := newGitRepo(t)
 	git.commit("baseline")
@@ -254,6 +255,7 @@ func TestM2LeaseExpiryRecovery(t *testing.T) {
 }
 
 func TestM2ShadowIsolation(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	git := newGitRepo(t)
 	baseRef := git.commit("baseline")
@@ -423,6 +425,7 @@ func TestM2ShadowIsolation(t *testing.T) {
 }
 
 func TestM2EmergencyRollbackOverridesActivePins(t *testing.T) {
+	t.Parallel()
 	f := newM2Fleet(t, t.TempDir())
 	// Promote policy-v2 so new dossiers pin to policy-v2.
 	promoted, err := f.promotePolicy(genome.PromotePolicyRequest{
@@ -500,7 +503,7 @@ func m2Timeout(d time.Duration) time.Duration {
 }
 
 func TestM2WatchAndNodeProcesses(t *testing.T) {
-	setFixtureInstructionSurface(t)
+	t.Parallel()
 	g := newGitRepo(t)
 	baseRef := g.commit("anchor")
 	p := newCLI(t)
@@ -696,8 +699,15 @@ func TestM2WatchAndNodeProcesses(t *testing.T) {
 		t.Fatalf("expected measured CostPerConfirmed before shadow: %+v", costBefore)
 	}
 
-	// Confirm teuet watch did not spam duplicate proposals for the same in-flight cluster.
-	time.Sleep(m2Timeout(250 * time.Millisecond))
+	// Observe another maintenance cycle before checking the proposal count.
+	lastScan := func() time.Time {
+		repos := readValue(t, "repositories", cliJSON[cliNow](p, "now").Repositories)
+		return readValue(t, "last successful scan", repos[0].LastSuccess)
+	}
+	previousScan := lastScan()
+	p.until("another repository scan", func() bool {
+		return lastScan().After(previousScan)
+	})
 	evoView := decodeJSON[domain.EvolutionView](t, p.runJSON("evolution"))
 	equal(t, "single proposal created for signal cluster", len(evoView.Proposals), 1)
 

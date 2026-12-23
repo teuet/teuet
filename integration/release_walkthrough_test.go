@@ -15,6 +15,7 @@ import (
 
 	"github.com/teuet/teuet/internal/domain"
 	"github.com/teuet/teuet/internal/nodeagent"
+	"github.com/teuet/teuet/internal/steer"
 	"github.com/teuet/teuet/internal/testutil"
 )
 
@@ -33,9 +34,6 @@ reviewer)
 	find . -name '*.md' | sed 's,^\./,,; s,$,:1 was read,'
 	if grep -rq --include='*.md' wrong .; then echo 'Review-Disposition: request_changes'
 	else echo 'Review-Disposition: approve'; fi
-	;;
-coordinator)
-	echo "$brief" | sed -n 's/.*"Triggered":\[{"Dossier":{"id":"\([^"]*\)","kr_id":"[^"]*","owner":"[^"]*","rev":\([0-9]*\),.*/[{"dossier_id":"\1","base_rev":\2,"decision":"patch","brief":"Correct the file"}]/p'
 	;;
 esac
 `
@@ -88,8 +86,6 @@ func newWalk(t *testing.T) *walk {
 	return w
 }
 
-// wait polls with a limit that only a broken step reaches. A rejected delivery alone takes over a
-// minute to come back to a worker, because the coordinator collects wakes for 60 seconds.
 func (f *cliFixture) wait(what string, attempt func() bool) {
 	f.t.Helper()
 	f.poll(what, 100*time.Second, attempt)
@@ -147,7 +143,10 @@ func (w *walk) join(roots map[string]string) string {
 
 // walkView is what the steps read of the JSON of teuet dossier show.
 type walkView struct {
-	Dossier      struct{ State domain.DossierState }
+	Dossier struct {
+		State domain.DossierState
+		Rev   domain.Revision
+	}
 	Wait         *domain.DossierWait
 	Repositories []domain.RepositoryPublication
 	Deliveries   int
@@ -254,18 +253,19 @@ const (
 // TestReleaseWalkthrough does what a person with only the release archive and its documents does:
 // real processes, HTTP, and nothing but the command line. A step that fails here fails for users.
 func TestReleaseWalkthrough(t *testing.T) {
-	unsetGitEnv(t)
+	for _, key := range gitEnvKeys() {
+		t.Setenv(key, "")
+		check(t, os.Unsetenv(key))
+	}
 	config := filepath.Join(t.TempDir(), "gitconfig")
 	check(t, os.WriteFile(config, []byte("[user]\n\tname = alice\n\temail = alice@example.invalid\n"), 0o600))
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("TEUET_PG", "")
-	t.Setenv("TEUET_PG_REPLICA", "")
 	for _, step := range []struct {
 		name string
 		run  func(*testing.T)
 	}{
-		{"files for an outside place", walkFiles}, // first, because it takes longest
+		{"files for an outside place", walkFiles},
 		{"join and a plain item", walkPlainItem},
 		{"items for two branches", walkBranches},
 		{"an item over repositories", walkRepositories},
@@ -300,9 +300,16 @@ func walkFiles(t *testing.T) {
 	repo := w.register("--external", "notes", "--target", "fake="+place)
 	w.join(map[string]string{repo: ""})
 	id := w.add("Write notes; the first version starts wrong", "--repo-target", target(repo, ""))
+	// Alice can resolve the rejected delivery while the coordinator is still collecting wakes.
+	view := w.reach(id, "the rejected delivery to wait for L2", func(v walkView) bool {
+		return v.Wait != nil && v.Wait.WaitingOn == domain.WaitL2
+	})
+	correction := cliJSON[steer.Result](w.cliFixture, "steer", "--dossier", string(id), "--scope", "approach",
+		"--base-rev", fmt.Sprint(view.Dossier.Rev), "--approach", "Correct the file")
+	equal(t, "correction applied", correction.Outcome, steer.Applied)
 	change := w.open(id, place)
 	w.play(change, "merge", "unchanged")
-	view := w.reach(id, "the published files to be compared", func(v walkView) bool { return v.SideEffects[0].State == domain.SideEffectCommitted })
+	view = w.reach(id, "the published files to be compared", func(v walkView) bool { return v.SideEffects[0].State == domain.SideEffectCommitted })
 	equal(t, "state before a person approves", view.Dossier.State, domain.DossierDelivered)
 	w.run("approve", string(id), "--reason", "alice has read the notes")
 	view = w.confirmed(id)

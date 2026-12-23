@@ -20,6 +20,7 @@ import (
 // TestM1DeliveryKernel walks objective → KR → dossier → lease → reviewer note →
 // verifier probe → fenced fast-forward → confirmed, then repeats the sweep.
 func TestM1DeliveryKernel(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	g, base, tip := protectableRepo(t)
@@ -114,6 +115,7 @@ func TestM1DeliveryKernel(t *testing.T) {
 }
 
 func TestM1AcceptanceFailureWithoutBaseTierPool(t *testing.T) {
+	t.Parallel()
 	for _, queued := range []bool{false, true} {
 		name := "low tier only"
 		if queued {
@@ -219,6 +221,7 @@ func TestM1SweepRetriesReviewWhenPoolRecovers(t *testing.T) {
 }
 
 func TestM1MultiRepoDelivery(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	first, _, tipA := protectableRepo(t)
@@ -308,6 +311,7 @@ func TestM1MultiRepoDelivery(t *testing.T) {
 // TestM1DeliveryProcesses drives the built teuet binary and the fake runtime.
 // Deadline-sensitive drills stay in-process: teuet watch hardcodes wallClock.
 func TestM1DeliveryProcesses(t *testing.T) {
+	t.Parallel()
 	g := newGitRepo(t)
 	g.commit("anchor")
 	p := newCLI(t)

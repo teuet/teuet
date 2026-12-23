@@ -21,6 +21,7 @@ import (
 )
 
 func TestM1NodeDrop(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t)
 	f.setCap(1000)
 	node1 := f.registerNode("node-1", nil)
@@ -151,6 +152,7 @@ func TestM1NodeDrop(t *testing.T) {
 }
 
 func TestM1QuotaFailover(t *testing.T) {
+	t.Parallel()
 	fakeBin := fakeBinary(t)
 	f := newFleet(t)
 	f.setCap(1000)
@@ -506,6 +508,7 @@ func TestM1OutstandingIrreversibleGrantSurvivesReclaim(t *testing.T) {
 }
 
 func TestM1MultiSteerConflict(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		winner domain.Principal
