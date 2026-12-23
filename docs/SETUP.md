@@ -284,6 +284,28 @@ Tell the person who invited you: the `<NODE_ID>` from step 3, and the full
 output of every verify command above. They can confirm you joined with
 `teuet team --member <member>` from the server.
 
+## Optional settings of an item
+
+`teuet dossier add` takes these besides the goal, checks and targets:
+
+| Setting | Meaning | At the limit |
+|---|---|---|
+| `--complexity` | `S`, `M` or `L`. Without it teuet derives the size. For `S` workers start with low tier models, otherwise with mid tier ones. | A small delivery of an `S` item gets [no review](#require-a-reviewer-of-another-vendor). |
+| `--task-type` | One word for the kind of work, used like a tag. `deploy`, `migration`, `release`, `publish` and `purchase` get a high tier reviewer, and an L3 can never give the approval of a person for them. | No limit. |
+| `--tag` | Prefers models with this tag and adds the policy pack's advice for it. Repeatable. | No limit: without such a model another one takes the work. |
+| `--depends-on` | ID of an item that has to be confirmed first. Repeatable. | The item waits on `deps`, also when the other item was cancelled. |
+| `--capability` | What the node or runtime must have, or `not:<runtime>` to keep every model run off it. Repeatable. | The item waits on `node` until one fits. |
+| `--min-model-tier` | `low`, `mid`, `high` or `strong`: the weakest model a worker may use. | The item waits on `node` until one fits. |
+| `--tokens-cap` | Tokens of all runs of the item together. | No new run starts, nothing is published and the item waits on `budget`. The same when a finished run did not report its tokens. A run in progress is not stopped. |
+| `--wall-cap` | Time of all runs of the item together, for example `3h`. | As for tokens. A single run that takes the whole cap alone is stopped and fails. |
+| `--cost-cap` | An amount in USD to compare with. | It stops nothing. |
+
+**From when a wall cap counts.** For the sum, each run counts from the moment it is
+queued, not from its start, until it ends. Waiting for a free node uses up the cap, and
+runs at the same time count separately. Coordinator and audit runs do not count. The
+limit of a single run counts from the start of its runtime; without a wall cap it is two
+hours. No command changes a cap later.
+
 ## Require a reviewer of another vendor
 
 By default a review waits 30 minutes for a vendor other than the author's, then
@@ -303,6 +325,47 @@ minutes, and `0` returns to the default.
 
 This is one setting for the whole ledger, not for a repository or a kind of work.
 Work that needs another rule belongs in a ledger of its own.
+
+**The setting does not bring a review where none takes place.** A delivery is not
+reviewed when all of this is true: the item has complexity `S`, it has a required check
+of kind `probe` or `mutation`, it delivers commits, and at most 200 lines changed.
+teuet derives `S` for most small items. To get a review for every item, create each one
+with `--complexity M` or `L`.
+
+Content that somebody changed on an external system has no author known to teuet, so a
+reviewer of any vendor may take it.
+
+## Let a person decide on a delivery
+
+`teuet autonomy set` does not make reviewed files or commits wait for a person before
+they are published. To have a person decide, add a required check of kind `human`:
+
+```sh
+teuet dossier add --kr <KR_ID> --goal "Write the notes" --check '{"id":"read","kind":"human","spec":"alice has read the notes","required":true}'
+```
+
+**The person is asked after the publication, not before.** The check holds only the
+confirmation: the reviewed delivery is merged or published first, then the item waits on
+`human` until `teuet approve <item>` or `teuet reject <item> --reason "..."`. A rejection
+does not take back what was published. When a person has to agree before anything is
+visible, use a [publisher](EXTENSIONS.md#publisher) whose external system asks for that
+approval itself.
+
+## Protected branches in your checkout
+
+A node installs a Git hook, `reference-transaction`, in every checkout in its
+`repo_roots` when it starts. `teuet join --install-hooks` installs it at once;
+`teuet repo add` alone does not. The hook refuses every change of a local branch outside
+`fleet/`, also your own `git commit`, with `refs/heads/main is protected`. A hook of the
+same name that was there before still runs.
+
+To move a branch yourself, switch the hooks off for that one command:
+
+```sh
+git -c core.hooksPath=/dev/null commit -m "Fix the notes"
+```
+
+This also skips your other hooks for that command.
 
 ## Publish to an external system
 

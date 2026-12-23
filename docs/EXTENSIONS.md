@@ -9,7 +9,17 @@ Unmarked contracts are tested against teuet `v0.2.0`.
 This pin covers bare notifier replies, message verifiers, verifier scripts,
 event payloads, MCP tools, action tokens, and CAS backend behavior.
 
+The release archive holds only `teuet` and the runtime adapters for real CLIs. Test
+files, the fakes and every path under `internal/` or `plugins/` named here are in the
+[source repository](https://github.com/teuet/teuet). Use the tag of your release.
+
 ## Give an extension its own account
+
+**Run only extensions you trust.** The token of an extension is not limited to a
+repository, an operation or its own items. **It can change the priority or the goal of items of other
+members and cancel them.** Adding `--headless-l3` when minting takes away creating
+items and cancelling, but the token can still change goals and priorities. Use it for
+an extension that only reads and writes notes.
 
 An extension that writes to teuet gets its own member and an L3 token of that
 member. A person makes both on the team server:
@@ -43,12 +53,6 @@ without such a node the item waits.
 **Ending it.** `teuet token list` shows the token. `teuet token revoke <token id>`
 ends it at once and touches no other token.
 
-**What this does not do.** The token is not limited to a repository, an operation or
-its own items. It can change the priority or the goal of items of other members and
-cancel them. Adding `--headless-l3` when minting takes away creating items and
-cancelling, but the token can still change goals and priorities. Use it for an
-extension that only reads and writes notes, and run only extensions you trust.
-
 ## Commands and data
 
 - **Runtime adapter.** Follow the [stdio protocol](../plugins/runtime/README.md#wire-protocol-v1).
@@ -73,7 +77,8 @@ extension that only reads and writes notes, and run only extensions you trust.
   results may be reused by tree and command (except the built-in scoped Go test
   check), so avoid mutable external inputs.
 - **Policy pack.** Start with an export. Preserve lineage and provenance. Hash the
-  compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go`.
+  compact, HTML-escaped JSON of `content` as in `internal/genome/archive.go` of the
+  source repository.
   Import computes a proposed delta. Evaluation, human approval, forbidden fields
   and dossier pins still apply (§6).
 
@@ -277,8 +282,8 @@ A check from outside cannot show these rules and lists them as not checked:
 - A change whose reply was lost is found again, and a rate limit is an error.
 - Credentials are never printed.
 
-Play them through once by hand at your target. `TestPublisherContract` shows
-them for the fake.
+Play them through once by hand at your target. `TestPublisherContract` in
+`internal/plugin/publisher_test.go` of the source repository shows them for the fake.
 
 ### Message verifier and verifier scripts
 
@@ -398,7 +403,8 @@ credential is forbidden from presigning an upload.
 
 ## Conformance and recipes
 
-Use the target tag's tests as examples. Under `internal/`, see
+Use the tests of the target tag in the source repository as examples. They are not in
+the release archive. Under `internal/`, see
 `plugin/plugin_test.go` (handshake and notifier), `plugin/verifier_test.go`,
 `cli/team_test.go` (message verification), `evolution/pack_test.go`,
 `api/api_test.go` (including SSE), `mcp/{server,operator_tools}_test.go`,

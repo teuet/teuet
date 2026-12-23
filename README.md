@@ -41,6 +41,16 @@ release's `SHA256SUMS`, and installs `teuet` plus every runtime adapter into
 `scripts/install.sh [flags]` to pass these). See
 [docs/RELEASE.md](docs/RELEASE.md) for how releases are built.
 
+To install from local files, for example on a machine without internet access, put the
+tarball for your platform, `SHA256SUMS` of the same release and `scripts/install.sh`
+from the source repository on that machine. `--version` is required then:
+
+```sh
+TEUET_INSTALL_SOURCE_DIR=/path/to/files sh install.sh --version vX.Y.Z
+```
+
+The checksum is verified as for a download.
+
 Building from source instead (to track an unreleased change):
 
 ```sh
@@ -96,9 +106,11 @@ Operator commands print concise human-readable summaries on a TTY and JSON when 
 
 `plugins/runtime/fake` is a runtime with no model. It writes `delivery.txt` and commits in the leased worktree, so you can see a run, a merge, and a probe. Real adapters (claude, codex, grok, agy) are documented in [plugins/runtime/README.md](plugins/runtime/README.md).
 
-From this repository:
+The release archive does not contain the fake runtime. Build it from the source of your
+release (`teuet version` prints it). This needs Go:
 
 ```sh
+git clone --branch vX.Y.Z https://github.com/teuet/teuet && cd teuet
 go build -o bin/teuet-runtime-fake ./plugins/runtime/fake
 FAKE=$(pwd)/bin/teuet-runtime-fake
 ```

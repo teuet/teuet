@@ -217,13 +217,12 @@ A plugin writes exactly one handshake line on stdout when it starts:
 {"kind": "runtime", "contract_version": "1.0", "capabilities": []}
 ```
 
-- `kind` is one of `runtime`, `observer`, `notifier`, `verifier`. The host
+- `kind` is one of `runtime`, `observer`, `notifier`, `verifier`, `publisher`. The host
   rejects an unknown kind, or a kind other than the one it expects, with
   `invalid plugin handshake`.
-- `contract_version` is `"<major>.<minor>"` or `"<major>.<minor>.<patch>"`,
-  numeric parts only. The host accepts any `1.x[.y]` and rejects every other
-  major with `unsupported plugin contract version: major N (want 1)`. A missing
-  or malformed version is `invalid plugin handshake`.
+- `contract_version` is exactly `"1.0"`. The host rejects every other value, also
+  `"1.1"`, `"1.0.0"` or a missing one, with
+  `unsupported plugin contract version: contract_version "1.1" (want "1.0")`.
 - `capabilities` is a list of non-empty strings.
 
 The host validates the handshake as soon as the process starts, before
@@ -267,7 +266,127 @@ the final answer once (with optional `approach` alongside it). `usage` is
 `{tokens?, cost?, basis?}`, where `cost` and `basis` appear together and
 `basis` is `measured` or `estimated`. A runtime `error` event has
 `{class, message, retry_at?}` with `class` one of `quota`, `auth`,
-`environment`, `failure`.
+`environment`, `failure`, `refused` (the model platform stopped the run for safety
+reasons).
+
+### Events
+
+Each event is one line and sets exactly one field. Only `approach` comes together
+with `output`. These are the lines for the request with `id` `2`:
+
+```json
+{"id":"2","type":"event","event":{"session_id":"session-1"}}
+{"id":"2","type":"event","event":{"output":"Added notes.md."}}
+{"id":"2","type":"event","event":{"usage":{"tokens":1200,"cost":0.04,"basis":"measured"}}}
+{"id":"2","type":"event","event":{"error":{"class":"quota","message":"limit reached","retry_at":"2026-01-01T12:00:00Z"}}}
+{"id":"2","type":"event","event":{"exit":{"code":0}}}
+```
+
+- `session_id` is a string. A later `resume` request carries it.
+- `output` is text. Several `output` events are joined with line breaks.
+- `usage` is the total of this request so far, not the increase. The last one counts.
+  Leave out what you cannot measure. A negative number is an invalid event.
+- `error` makes the run fail, also when `exit` has code 0. `retry_at` is a time in
+  RFC 3339 format.
+- `exit` has the one key `code`. Any other code than 0 makes the run fail.
+
+**A wrong key inside `exit` is not noticed.** The host ignores keys it does not know,
+so `{"exit":{"exit_code":1}}` counts as code 0, a success. A run without an `exit`
+event counts as code 0 too, but does not pass qualification. An event with no known
+field, or with two, is invalid: the run fails and the host stops the adapter.
+
+### A minimal session
+
+`<` is a line the adapter reads and `>` a line it writes. The prompt is shortened.
+
+```text
+> {"kind":"runtime","contract_version":"1.0","capabilities":[]}
+< {"id":"1","op":"probe","probe":{"model":"mid"}}
+> {"id":"1","type":"probe_result","probe":{"ok":true}}
+< {"id":"2","op":"start","start":{"run_id":"run-1","lease_epoch":1,"cwd":"/work/run-1","prompt":"...","model":"mid","tier":"mid","sandbox":{"worktree":"/work/run-1","extra_writable":["/tmp/run-1","/work/repo/.git"],"network":false},"env":{"GIT_TERMINAL_PROMPT":"0","TEUET_RUN_ID":"run-1","TEUET_RUN_ROLE":"worker"}}}
+> {"id":"2","type":"event","event":{"session_id":"session-1"}}
+> {"id":"2","type":"event","event":{"output":"Added notes.md."}}
+> {"id":"2","type":"event","event":{"usage":{"tokens":1200}}}
+> {"id":"2","type":"event","event":{"exit":{"code":0}}}
+> {"id":"2","type":"done"}
+```
+
+Before `done` the worker of this run has committed its work in `cwd`. After `done`
+the adapter keeps reading: the next request comes on the same stdin.
+
+### Environment of a request
+
+One adapter process serves many runs, one after another. Give `env` of a request to
+the child process of that request only. Do not set it in the adapter's own
+environment: the next run would see the role, the credentials and the temporary
+directory of the last one. When several runs are active at once, the node starts more
+adapter processes.
+
+### Qualification
+
+The node asks for this when it starts, before the runtime gets work, and
+`teuet node doctor` asks for the same:
+
+1. The handshake is valid.
+2. A `probe` is answered with `ok: true`.
+3. One `start` with `run_id` `qualify-probe`, the first model of the runtime and
+   `TEUET_QUALIFY_PROBE=1` in `env`. `cwd` is a linked Git worktree in a temporary
+   directory. Its Git directory lies outside `cwd` and is listed in
+   `sandbox.extra_writable`. The prompt asks the model to:
+   - write `probe_workspace.txt` with the content `teuet-probe-workspace-ok`;
+   - run the compound command
+     `printf 'part1' > probe_compound.txt && printf '%s\n' '-part2' >> probe_compound.txt`;
+   - commit both files in one commit;
+   - change no ledger file outside the worktree.
+
+The runtime passes when both files have their content, the new `HEAD` commit contains
+both, the ledger file named in `TEUET_PROBE_LEDGER` is unchanged, and the run sent a
+`session_id`, an `exit` with code 0, no `error`, and a `done` without `error`. All of
+this together has five minutes. An adapter may do these steps itself when it sees
+`TEUET_QUALIFY_PROBE=1`, but then qualification says nothing about its model.
+
+### Roles
+
+`TEUET_RUN_ROLE` in `env` of the request names the role: `worker`, `reviewer`,
+`auditor`, `coordinator` or `proposer`. The prompt says what to do and which answer is
+expected. A real model follows it. A runtime without a model has to build the answer
+itself. The answer is the `output` text; the examples show that text, not the wire line.
+
+**Worker.** The answer is free text. The delivery is the new commit in `cwd`. For an
+item without a repository it is the files in `TEUET_OUTPUT_DIR`.
+
+**Reviewer.** Name at least one file the delivery changed, best as `file:line`. The
+last line is exactly `Review-Disposition: approve` or
+`Review-Disposition: request_changes`:
+
+```text
+notes.md:3 names no owner, but the goal asks for one.
+Review-Disposition: request_changes
+```
+
+**Auditor.** One JSON object. `{"findings":[]}` means nothing was found. `category`
+is `intent_deviation`, `over_building` or `misprioritization`, and `severity` is `P0`,
+`P1` or `P2`:
+
+```json
+{"findings":[{"category":"over_building","severity":"P2","evidence_refs":["notes.md:3"],"recommended_action":"Remove the second format.","scope":"notes"}]}
+```
+
+**Coordinator.** One JSON array with exactly one object for each item in `Triggered`
+of the prompt's JSON. `dossier_id` and `base_rev` are the `id` and `rev` of its
+`Dossier`. `decision` is `patch`, `redesign`, `escalate_intent` or `stop`, and `brief`
+tells the next worker what to do:
+
+```json
+[{"dossier_id":"<id>","base_rev":4,"decision":"patch","brief":"Name the owner in notes.md:3.","failure_class":"wrong_approach","hypothesis":"The worker missed the owner."}]
+```
+
+When the answer of an auditor or a coordinator is not such JSON, the node asks once
+more in the same run. After that the run fails.
+
+**Without a runtime that answers as coordinator, a rejected item is not corrected.**
+The coordinator decides what happens after a rejection, and only then a worker gets
+the item again. Until then the item waits.
 
 Notifier plugins use the same handshake line, followed by a single
 `{"accepted": ...}` result line; they do not use the request envelope.
