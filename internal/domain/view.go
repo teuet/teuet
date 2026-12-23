@@ -253,6 +253,8 @@ type DossierView struct {
 	NoTarget bool `json:"no_target"`
 	// Operation is set for an item that is an operation on an outside place.
 	Operation *OperationStatus `json:"operation,omitempty"`
+	// Repositories has one entry for each repository of an item over several, in publication order.
+	Repositories []RepositoryPublication `json:"repositories,omitempty"`
 	// Outcome is set once the item is confirmed.
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// MergeName is what clients call the merge stage when it is not a merge; see PipelineStep.Name.
@@ -297,6 +299,17 @@ type DossierView struct {
 type OperationStatus struct {
 	Place string `json:"place"`
 	State string `json:"state"`
+}
+
+// RepositoryPublication says how far one repository of an item over several is for the current goal
+// (SPEC §4.10). State is not_started, submitted, landed, closed or outcome_unknown. Ref is the
+// external reference, or the version that landed.
+type RepositoryPublication struct {
+	RepoID ID     `json:"repo_id"`
+	Name   string `json:"name,omitempty"`
+	State  string `json:"state"`
+	Ref    string `json:"ref,omitempty"`
+	Reason string `json:"reason,omitempty"` // why it was closed
 }
 
 // OutcomeKind names how a confirmed item ended.

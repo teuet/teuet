@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -232,6 +233,9 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 				return out, err
 			}
 			out.ObservedArtifact = &content
+			if err := a.observedManifest(change, &out); err != nil {
+				return out, err
+			}
 		}
 	}
 	switch reply.State {
@@ -249,6 +253,25 @@ func (a *agent) externalOutcome(ctx context.Context, call plugin.PublisherReques
 		return out, containLanded(ctx, root, change.LocalRef, reply.ObservedCommit, change.OpID)
 	}
 	return out, nil
+}
+
+// observedManifest replaces the observed commit in out by the manifest of an item over several
+// repositories, in which only the entry of the changed repository differs.
+func (a *agent) observedManifest(change kernel.ExternalChange, out *kernel.ResolveSideEffectRequest) error {
+	if change.Manifest == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(change.Manifest), &out.RepoDeliveries); err != nil {
+		return err
+	}
+	for i, entry := range out.RepoDeliveries {
+		if entry.RepoID == change.RepoID {
+			out.RepoDeliveries[i].CommitSHA256 = out.ObservedArtifact.SHA256
+		}
+	}
+	manifest, err := plugin.PutDelivery(a.cfg.CASRoot, out.RepoDeliveries)
+	out.ObservedFiles, out.ObservedArtifact = []domain.Artifact{*out.ObservedArtifact}, &manifest
+	return err
 }
 
 // containLanded fast-forwards the local branch to landed unless it already contains it.

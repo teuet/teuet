@@ -1083,6 +1083,9 @@ function paintContent(entry, { quiet = false } = {}) {
   $("[data-operation]")?.remove();
   if (view.operation) $('[data-stage="work"]').after(el("p", { class: "ip-no-target muted small", dataset: { operation: view.operation.state } },
     t("detail.operation", { place: view.operation.place, state: t(`detail.operation.${view.operation.state}`) })));
+  document.querySelectorAll("[data-repository]").forEach((line) => line.remove());
+  $('[data-stage="work"]').after(...(view.repositories || []).map((r) => el("p", { class: "ip-no-target muted small", dataset: { repository: r.repo_id } },
+    [r.name || r.repo_id, t(`detail.repository.${r.state}`), oneLine(r.ref || "", 60), oneLine(r.reason || "", 120)].filter(Boolean).join(" · "))));
   $("[data-no-target]")?.remove();
   if (view.no_target) merge.after(el("p", { class: "ip-no-target muted small", dataset: { noTarget: "" } }, t("detail.noTarget")));
   paintShell(entry);

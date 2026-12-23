@@ -39,24 +39,6 @@ func (c command) authorizePublish(d domain.Dossier, run domain.Run, req CheckSid
 		// This branch is published through its publisher, never merged locally.
 		return fmt.Errorf("%w: invalid_merge_target", merge.ErrPushRejected)
 	}
-	if len(d.RepoTargets) > 1 {
-		matches, err := dispatch.DeliveryRuns(c.ctx, c.tx, d)
-		if err != nil {
-			return err
-		}
-		published, err := dispatch.PublishedTargets(c.ctx, c.tx, d, matches)
-		if err != nil {
-			return err
-		}
-		for _, prior := range d.RepoTargets {
-			if prior.RepoID == repo.ID {
-				break
-			}
-			if published[prior.RepoID] == "" {
-				return merge.ErrPushRejected
-			}
-		}
-	}
 	if reason, err := c.invalidMergeTarget(d, req.Target); err != nil {
 		return err
 	} else if reason != "" {
@@ -78,9 +60,8 @@ func (c command) publicationMatch(d domain.Dossier, target string, repos []domai
 			continue
 		}
 		hasProtectedRef = true
-		entry, err := repo.Target(ref)
-		if err != nil || entry.PublishTo != "" && len(d.RepoTargets) > 1 {
-			continue // an unlisted branch, or a publisher: its contract covers one repository per item
+		if _, err := repo.Target(ref); err != nil {
+			continue // an unlisted branch
 		}
 		scoped, err := dispatch.PublicationTarget(c.ctx, c.tx, d, repo, ref)
 		if err != nil {
@@ -95,6 +76,24 @@ func (c command) publicationMatch(d domain.Dossier, target string, repos []domai
 		id = ""
 	}
 	return id, matches, hasProtectedRef, nil
+}
+
+// earlierNotLanded reports whether a repository before the one that target names still has to land.
+func (c command) earlierNotLanded(d domain.Dossier, target string) (bool, error) {
+	landed, err := dispatch.Landed(c.ctx, c.tx, d)
+	if err != nil || len(d.RepoTargets) <= 1 {
+		return false, err
+	}
+	id, _, err := c.resolvePublicationRepo(d, target)
+	for _, prior := range d.RepoTargets {
+		if err != nil || prior.RepoID == id {
+			break
+		}
+		if _, done := landed[prior.RepoID]; !done {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // resolvePublicationRepo returns the single repository whose canonical publication

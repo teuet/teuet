@@ -462,10 +462,13 @@ type ResolveSideEffectRequest struct {
 	ResultRef string
 	Reason    string
 	// ObservedArtifact is the commit or the bundle an external change holds instead of the delivery
-	// (SPEC §4.10). For a bundle ObservedFiles are its stored files and BundleFiles is its list.
-	ObservedArtifact *domain.Artifact    `json:"observed_artifact,omitempty"`
-	ObservedFiles    []domain.Artifact   `json:"observed_files,omitempty"`
-	BundleFiles      []domain.BundleFile `json:"bundle_files,omitempty"`
+	// (SPEC §4.10). For a bundle ObservedFiles are its stored files and BundleFiles is its list. For
+	// an item over several repositories it is the new manifest, ObservedFiles is the commit and
+	// RepoDeliveries are the entries.
+	ObservedArtifact *domain.Artifact            `json:"observed_artifact,omitempty"`
+	ObservedFiles    []domain.Artifact           `json:"observed_files,omitempty"`
+	BundleFiles      []domain.BundleFile         `json:"bundle_files,omitempty"`
+	RepoDeliveries   []domain.RepositoryDelivery `json:"repo_deliveries,omitempty"`
 }
 
 // ApplyCoordinatorDecisionRequest submits one L2 decision from a leased coordinator run (SPEC §4.2, §4.5).

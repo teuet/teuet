@@ -835,7 +835,8 @@ func (c command) applyAcceptance(d domain.Dossier, result acceptanceDecision) (d
 	}
 	next := d
 	if result.failed {
-		if result.merged && result.human.Decision == domain.DecisionReject {
+		// Several repositories that all landed are final, so no worker has anything left to change.
+		if result.merged && (result.human.Decision == domain.DecisionReject || len(d.RepoTargets) > 1) {
 			return c.openFixForwardFinding(d)
 		}
 		next.State = domain.DossierRunning

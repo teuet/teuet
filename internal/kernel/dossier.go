@@ -197,7 +197,7 @@ func (c command) repoTargets(draft []domain.RepoTarget, item domain.Dossier) ([]
 				return nil, invalid(err.Error())
 			}
 			if len(targets) > 1 {
-				return nil, invalid(repo.Root + " is an external place: its item names no other repository")
+				return nil, invalid(repo.Root + " is an external place without a checkout: its item names no other repository, because several repositories publish commits only")
 			}
 			targets[i].Publishes = len(repo.Targets) > 0
 			targets[i].Place = strings.TrimPrefix(repo.Root, domain.ExternalRootPrefix)
