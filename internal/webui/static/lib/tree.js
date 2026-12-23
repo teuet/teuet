@@ -24,6 +24,31 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+export function patchPlanning(anchor, { owner, deadline, current_value, target_value } = {}) {
+  const fields = [
+    owner && t("work.krOwner", { owner }),
+    deadline?.due_on && t(deadline.own === false ? "planning.inherited" : "planning.due", { date: deadline.due_on }),
+    current_value && t("planning.current", { value: current_value }),
+    target_value && t("planning.target", { value: target_value }),
+  ].filter(Boolean);
+  const status = deadline?.overdue ? "overdue" : deadline?.due_soon ? "soon" : "";
+  let line = anchor.nextElementSibling;
+  if (!line?.matches(".planning")) line = null;
+  if (!fields.length) {
+    line?.remove();
+    return;
+  }
+  if (!line) {
+    line = el("span", { class: "planning" });
+    anchor.after(line);
+  }
+  const mark = status ? t(`planning.${status}`) : "";
+  const text = fields.join(" · ");
+  if (line.textContent === text + (mark ? ` · ${mark}` : "")) return;
+  line.replaceChildren(text);
+  if (mark) line.append(" · ", el("span", { dataset: { due: status } }, mark));
+}
+
 // A counter node ticks to its new number instead of being replaced (3.4: the Objective's 1/3 ticks to 2/3).
 function setNum(node, n, fx) {
   if (!fx.on || !node.firstChild) { node._tick = null; setText(node, String(n)); return; }
@@ -312,7 +337,7 @@ export function createRow(hooks) {
 // lets patchRow skip its DOM work (several querySelector calls, translation lookups, cell-by-cell patching)
 // whenever a fetch brought back the same cell unchanged — the common case for most rows on a 30 s idle
 // refresh, where only a handful of items actually moved.
-const rowSignature = (c, asOf) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, asOf]);
+const rowSignature = (c, asOf) => JSON.stringify([c.state, c.needs_human, c.label, c.handle, c.title, c.headline, c.pipeline, c.deadline, asOf]);
 
 // patchRow brings a row to its cell c. A density change (live to landed) animates the height.
 export function patchRow(row, c, fx, settled, asOf) {
@@ -345,6 +370,7 @@ export function patchRow(row, c, fx, settled, asOf) {
     if (settled && had && text && fx.take()) animate(ph, [{ opacity: 0 }, { opacity: 1 }], { dur: "fast" });
   }
   ph.hidden = text === "";
+  patchPlanning(ph, { deadline: c.deadline });
   const headlineStage = landed ? "" : c.headline?.stage || "";
   STAGES.forEach((s, i) => patchCell(row.querySelector(".w-track").children[i], c, s, fx, settled, s === headlineStage));
   patchMarks(row.querySelector(".w-early"), c, EARLY_STAGES);
@@ -489,10 +515,12 @@ export function patchKR(blk, kr, fx, settled, rows, asOf) {
   title.title = k.title || "";
   const outlook = blk.querySelector(".kr-outlook");
   const { owner, eta_seconds: eta } = kr.progress || {};
+  const outlookOwner = k.owner ? "" : owner;
   const etaText = eta?.value == null ? humanToken("reason", eta?.unavailable) : fmtDurationSec(eta.value);
-  outlook.hidden = !owner && !etaText;
-  setText(outlook.querySelector(".kr-owner"), owner ? t("work.krOwner", { owner }) : "");
+  outlook.hidden = !outlookOwner && !etaText;
+  setText(outlook.querySelector(".kr-owner"), outlookOwner ? t("work.krOwner", { owner: outlookOwner }) : "");
   setText(outlook.querySelector(".kr-eta"), etaText ? t("work.krETA", { eta: etaText }) : "");
+  patchPlanning(outlook, k);
   const figure = blk.querySelector(".kr-figure");
   const nowork = blk.querySelector(".kr-nowork");
   const bar = blk.querySelector(".kr-bar");
@@ -592,6 +620,7 @@ export function patchBlock(obj, lane, fx, settled, plan, scrollToKR, asOf) {
   const title = obj.querySelector(".o-title");
   setText(title, o.title || lastSeg(o.handle));
   title.title = o.title || "";
+  patchPlanning(title.parentElement, o);
   setNumberPair(obj.querySelector(".o-num"), outcome.achieved ?? 0, outcome.krs ?? 0, fx);
   setText(obj.querySelector(".o-unit"), t("work.krsUnit"));
   patchMeter(obj.querySelector(".o-meter-row .meter"), (lane.key_results || []).map((kr) => ({

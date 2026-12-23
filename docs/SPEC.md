@@ -245,6 +245,9 @@ Closed goals and finished items carry no due status. Maintenance keeps one open
 overdue alert per ID and resolves it when the date moves, the item ends or the goal
 closes. Inheriting items rely on the Key Result alert, which reports its open item
 count. Alerts for overdue records without an owner go to `operator`.
+Work shows configured owners, dates and values on goal headers and effective dates
+on item rows and pages. It displays L0's due status in words and labels inherited
+item dates. Unset fields add nothing to the view.
 
 #### 2.6.2 Display state (KRState and ObjectiveStatus)
 Progress and status are L0-computed read-model fields, never stored, derived fresh on every read (K4):

@@ -88,6 +88,8 @@
 .is-compact .o-title { font-size: 16px; line-height: 24px; }
 .is-compact .o-num { font-size: 16px; line-height: 24px; }
 .is-compact .o-meter-row, .is-compact .o-meta { display: none; }
+.o-block > .o-head:has(> .planning) { height: auto; }
+.o-block:has(> .o-head > .planning) .kr { scroll-margin-top: calc(var(--stick) + var(--h-o) + 38px); }
 
 /* ---- Key Result band: the band + 3px rail + rows container shared with Detail/Fleet (lib/components.js
    block()). .kr layers the Work-specific figure, bar and state column onto .blk (2.1, 2.4). ---- */
@@ -115,6 +117,7 @@
 .kr-band[aria-expanded="false"] .chev { transform: rotate(-45deg) translate(-1px, -1px); }
 .kr-outlook { order: 4; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px var(--space-3); font-size: var(--t-meta); overflow-wrap: anywhere; padding-bottom: 4px; }
 .kr-outlook[hidden] { display: none; }
+.kr-band-inner > .planning { order: 4; flex-basis: 100%; padding-bottom: 4px; }
 .kr-rows[hidden] { display: none; }
 
 /* Cancelled fold (2.6): history, not progress, so it sits below the KR's own rows, collapsed,
@@ -128,6 +131,8 @@
    landed-time column, no superscript, no flag (2.5). */
 .w-row { position: relative; display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) 348px 64px; align-items: center; height: var(--h-w); padding: 0 var(--pad) 0 calc(var(--rail) + var(--pad)); box-sizing: border-box; border-top: 1px solid var(--line-soft); cursor: pointer; box-shadow: none; transition: background 80ms var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
 .w-row[data-landed="false"] { height: var(--h-w-live); }
+.w-row:has(.planning) { height: auto; min-height: var(--h-w); padding-block: 6px; }
+.w-row[data-landed="false"]:has(.planning) { min-height: var(--h-w-live); }
 .w-row:hover { background: var(--panel-2); }
 .w-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .w-row[aria-current="true"] { z-index: 1; background: var(--surface); box-shadow: inset 2px 0 0 var(--accent), 0 1px 0 var(--line), 0 4px 12px color-mix(in srgb, var(--ink) 8%, transparent); }

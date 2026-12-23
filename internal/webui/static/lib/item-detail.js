@@ -6,7 +6,7 @@
 import { getBoard, getDossier, getArtifact, getArtifactBytes, getPatchText, getAudit } from "./api.js";
 import { cached } from "./swr.js";
 import { slide, skeleton, whenSlow, reduced, frame, animate, scrollToAndFlash } from "./motion.js";
-import { outcomeText, phrase, unfoldKR } from "./tree.js";
+import { outcomeText, patchPlanning, phrase, unfoldKR } from "./tree.js";
 import { drag } from "./gesture.js";
 import { el, oneLine, renderInlineCode } from "./components.js";
 import { t } from "./i18n.js";
@@ -783,11 +783,13 @@ function paintNav(ctx) {
   oLink.href = ctx?.objective?.handle ? hashFor(ctx.objective.handle) : "#";
   oLink.querySelector(".ip-ctx-pill").textContent = o.handle;
   oLink.querySelector(".ip-ctx-title").textContent = o.title;
+  patchPlanning(oLink, ctx?.objective);
   const krSeg = kr.handle.split(".").pop() || kr.handle;
   krLink.dataset.target = ctx?.kr?.id ? `kr:${ctx.kr.id}` : "";
   krLink.href = ctx?.kr?.handle ? hashFor(ctx.kr.handle) : "#";
   krLink.querySelector(".ip-ctx-pill").textContent = krSeg;
   krLink.querySelector(".ip-ctx-title").textContent = kr.title;
+  patchPlanning(krLink, ctx?.kr);
 
   S.order = ctx?.order || [];
   const i = S.order.findIndex((c) => c.handle === S.handle);
@@ -838,6 +840,7 @@ function paintShell(ctx) {
   $("[data-item-handle]").textContent = handle; // goal item 5: the item's own handle, not just its title
   $("[data-item-title]").textContent = cell?.title || handle;
   $("[data-phrase]").textContent = phraseOf(cell);
+  patchPlanning($("[data-phrase]"), { deadline: ctx?.view ? ctx.view.dossier.deadline : cell?.deadline });
   for (const s of STAGES) {
     const step = cell?.pipeline?.find((p) => p.stage === s);
     const sec = $(`[data-stage="${s}"]`);
@@ -1164,7 +1167,7 @@ function paintContent(entry, { quiet = false } = {}) {
   }
   body.scrollTop = top;
   S.entry = entry;
-  S.sig = JSON.stringify([cell, { ...view, as_of: 0 }]);
+  S.sig = entrySignature(entry);
 }
 
 // plainGoal turns a markdown task prompt into readable text: no heading hashes, bullets for list items, no emphasis marks.
@@ -1356,8 +1359,12 @@ export async function refreshItem(ctx, known = null) {
   const seq = S.seq;
   forgetItem(S.handle);
   const entry = await loadEntry(S.handle, undefined, known).catch(() => null);
-  if (!entry || seq !== S.seq || JSON.stringify([entry.cell, { ...entry.view, as_of: 0 }]) === S.sig) return;
+  if (!entry || seq !== S.seq || entrySignature(entry) === S.sig) return;
   paintContent(entry, { quiet: true });
+}
+
+function entrySignature({ cell, objective, kr, view }) {
+  return JSON.stringify([cell, objective, kr, { ...view, as_of: 0 }]);
 }
 
 addEventListener("hashchange", () => {

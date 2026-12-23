@@ -387,6 +387,8 @@ Use `dossier add --due` or `dossier retitle <id> --due` to give an item its own
 date. Pass `none` to clear a field and `--reason` when moving or clearing a set
 date or changing or clearing a set owner. Without its own date, an item follows
 its Key Result. Overdue alerts go to the owner, with `operator` as the fallback.
+In Work, goal headers show the fields you set. Item rows and pages show the
+effective date, its source when inherited, and any due status.
 
 ## Require a reviewer of another vendor
 

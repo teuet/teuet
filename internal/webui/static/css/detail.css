@@ -39,6 +39,7 @@ body[data-item-open][data-item-full="1"] .view-root { margin-right: 0; }
 .item-panel:focus, .ip-title:focus { outline: none; }
 .ip-phrase { margin: var(--space-1) 0 0; font-size: 13px; color: var(--muted); }
 .ip-phrase:empty { display: none; }
+.ip-intro .planning { margin-top: var(--space-1); }
 .ip-label { margin: 0 0 var(--space-1); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 
 /* What it did: lead sentence, decision/risk lines, evidence test chips, compact area bars, on-demand diff/design. */
