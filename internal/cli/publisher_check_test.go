@@ -1,0 +1,113 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/teuet/teuet/internal/merge"
+	"github.com/teuet/teuet/internal/plugin"
+)
+
+func TestPublisherCheckCommand(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "fake")
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", fake, "../../plugins/publisher/fake").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	repo := filepath.Join(dir, "repo")
+	for _, args := range [][]string{
+		{"init", "-q", repo},
+		{"-C", repo, "-c", "user.name=bob", "-c", "user.email=bob@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"},
+	} {
+		if _, err := merge.RunGit(t.Context(), dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each publisher is a script around the fake, whose state directory is $S.
+	const target = "example.invalid/alice/project:main"
+	run := func(t *testing.T, script string, args ...string) (code int, stdout, stderr string, changes []string) {
+		t.Helper()
+		state := t.TempDir()
+		command := filepath.Join(state, "publisher")
+		body := fmt.Sprintf("#!/bin/sh\nexport TEUET_FAKE_PUBLISHER_DIR='%s' S='%s' FAKE='%s'\n%s\n", state, state, fake, script)
+		if err := os.WriteFile(command, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		home := filepath.Join(state, "no-ledger")
+		code = Run(t.Context(), append([]string{"--home", home, "publisher", "check", command, "--target", target}, args...), nil, &out, &errOut)
+		if _, err := os.Stat(home); !os.IsNotExist(err) {
+			t.Errorf("the check touched the ledger home: %v", err)
+		}
+		changes, _ = filepath.Glob(filepath.Join(state, "changes", "*"))
+		return code, out.String(), errOut.String(), changes
+	}
+	publish := []string{"--publish", "--repository", repo}
+
+	t.Run("all rules pass", func(t *testing.T) {
+		code, out, errOut, changes := run(t, `exec "$FAKE"`, append(publish, "--json")...)
+		var report plugin.PublisherReport
+		if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 {
+			t.Fatalf("exit %d, %v: %s%s", code, err, out, errOut)
+		}
+		passed := map[string]int{}
+		for _, rule := range report.Rules {
+			if rule.Status == plugin.RulePassed {
+				passed[rule.Form]++
+			} else if rule.Status != plugin.RuleNotChecked || rule.Detail == "" {
+				t.Errorf("rule %+v", rule)
+			}
+		}
+		if passed[""] != 2 || passed["commit"] != 9 || passed["files"] != 9 || len(report.Left) != 0 || len(changes) != 2 {
+			t.Errorf("passed %v, left %q, changes %q: %s", passed, report.Left, changes, out)
+		}
+		if !strings.Contains(errOut, "creates changes at "+target) || !strings.Contains(errOut, report.OpID) {
+			t.Errorf("announced %q", errOut)
+		}
+		if refs, err := merge.RunGit(t.Context(), repo, "rev-list", "--all", "--count"); err != nil || strings.TrimSpace(refs) != "1" {
+			t.Errorf("the source checkout has %s commits, %v", refs, err)
+		}
+	})
+	t.Run("nothing is published without --publish", func(t *testing.T) {
+		code, out, errOut, changes := run(t, `tee -a "$S/requests" | "$FAKE"; ! grep -q '"op":"[pw]' "$S/requests" || touch "$S/changes"`)
+		if code != 0 || len(changes) != 0 || !strings.Contains(out, "not checked  publish creates a change (files): needs --publish\n") {
+			t.Fatalf("exit %d, changes %q: %s%s", code, changes, out, errOut)
+		}
+	})
+
+	const handshake = `{"kind":"publisher","contract_version":"1.0","capabilities":["publish","query"],"deliveries":["files"]}`
+	for _, tc := range []struct {
+		name, script string
+		args         []string
+		code         int
+		want         string
+	}{
+		{"reads first", `read -r line; printf '%s\n' "$line" | "$FAKE"`, nil, 1,
+			"failed       the handshake comes before stdin is read: expected the handshake line before any input"},
+		{"submitted for an unknown operation", `printf '%s\n' '` + handshake + `'; read -r line; printf '%s\n' '{"state":"submitted","external_ref":"change-1"}'`, nil, 1,
+			"failed       an operation that was never published is unknown, with a reason (files): expected state unknown with a reason, got state submitted"},
+		{"no deliveries", `printf '%s\n' '` + strings.Replace(handshake, `["files"]`, `[]`, 1) + `'; cat >"$S/changes"`, nil, 1,
+			"failed       the handshake names kind, version, operations and deliveries: expected commit, files or both in deliveries, got []"},
+		{"too long an answer", `printf '%s\n' '` + handshake + `'; read -r line; printf '%070000d\n' 0`, nil, 1,
+			"failed       answers stay within the limits (files): publisher query: invalid publisher reply: output exceeds 65536 bytes"},
+		{"forgets a withdrawn change", `"$FAKE"; grep -ls withdrawn "$S"/changes/* | xargs rm -f`, publish, 0,
+			"passed       a query after withdraw answers rejected or unknown (files)"},
+		{"keeps the change without withdraw", `"$FAKE" | while read -r line; do printf '%s\n' "$line" | sed 's/,"withdraw"//'; done`, publish, 0,
+			"not cleaned up: change change-"},
+		{"commits need a repository", `exec "$FAKE"`, []string{"--publish"}, 0,
+			"not checked  publish creates a change (commit): needs --repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut, _ := run(t, tc.script, tc.args...)
+			if code != tc.code || !strings.Contains(out, tc.want) {
+				t.Fatalf("exit %d, want %d and %q in:\n%s%s", code, tc.code, tc.want, out, errOut)
+			}
+		})
+	}
+}

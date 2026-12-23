@@ -6,6 +6,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- `teuet publisher check COMMAND --target TARGET` checks a publisher against the
+  experimental contract, without a ledger or a node. With `--publish` it also creates,
+  updates and withdraws a change at the target. It replaces `TEUET_TEST_PUBLISHER`.
 - Delivered files may contain links, email addresses, IP addresses and paths. Only real
   secrets refuse them, and the refusal names every place. Before files are published, the
   reviewer has to judge each address, internal host name and local path in them.

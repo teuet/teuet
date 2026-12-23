@@ -35,6 +35,9 @@ const (
 // ErrBadPublisherReply marks a reply that breaks the contract. Nothing was learned.
 var ErrBadPublisherReply = errors.New("invalid publisher reply")
 
+// errPublisherOutput marks an answer that is too long.
+var errPublisherOutput = fmt.Errorf("%w: output exceeds %d bytes", ErrBadPublisherReply, publisherReplyLimit)
+
 // ErrPublisherUnsupported marks an operation the publisher does not list.
 var ErrPublisherUnsupported = fmt.Errorf("%w: operation is not listed", ErrBadHandshake)
 
@@ -145,6 +148,11 @@ func (p *CommandPublisher) call(ctx context.Context, req PublisherRequest) (Publ
 	if err := validatePublisherRequest(req); err != nil {
 		return PublisherReply{}, err
 	}
+	return p.exchange(ctx, req)
+}
+
+// exchange sends a request as it is; the publisher check also sends one that is not valid.
+func (p *CommandPublisher) exchange(ctx context.Context, req PublisherRequest) (PublisherReply, error) {
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return PublisherReply{}, err
@@ -169,7 +177,7 @@ func (p *CommandPublisher) call(ctx context.Context, req PublisherRequest) (Publ
 			return err
 		}
 		if len(handshake)+len(rest) > publisherReplyLimit {
-			return fmt.Errorf("%w: output exceeds %d bytes", ErrBadPublisherReply, publisherReplyLimit)
+			return errPublisherOutput
 		}
 		reply, err = parsePublisherReply(req, string(rest))
 		return err

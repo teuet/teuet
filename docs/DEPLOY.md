@@ -205,11 +205,12 @@ moving the ref, like any other failed merge.
 
 ## 5. Landing confirmed work upstream
 
-A reviewed branch merges into the node checkout's **local** `main`, or goes
-through a publisher when the repository is bound to one, for example to a review
-system; see [Setup](SETUP.md#publish-to-an-external-system). teuet itself never
-pushes to a Git remote. Without a publisher, the simple alternative is a script
-that pushes the local `main` to your remote after an item confirms.
+A reviewed branch merges into the node checkout's **local** `main`. To land work
+in a review system or another external place, give the repository a target:
+teuet then publishes each reviewed delivery through a publisher and follows it
+until it lands. [Setup](SETUP.md#publish-to-an-external-system) shows how, and
+`teuet publisher check` [checks a publisher](EXTENSIONS.md#check-a-publisher)
+before you use it. teuet itself never pushes to a Git remote.
 
 ## 6. Security checklist
 

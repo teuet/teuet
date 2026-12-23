@@ -31,6 +31,7 @@ func TestUsageListsEveryOperatorCommand(t *testing.T) {
 		"node doctor",
 		"node runs",
 		"node attach",
+		"publisher check",
 		"deadman",
 		"ledger backup",
 		"ledger verify",
